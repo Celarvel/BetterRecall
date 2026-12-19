@@ -1244,6 +1244,7 @@
  "Sends a screenshot off this PC": "Gửi ảnh chụp màn hình ra khỏi PC này",
  "Sends captures you approve to an AI provider.": "Gửi các bản ghi bạn phê duyệt tới nhà cung cấp AI.",
  "Sends data to an address built when it runs: {0}": "Gửi dữ liệu tới một địa chỉ được tạo khi chạy: {0}",
+ "Runs while BetterRecall is locked": "Chạy khi BetterRecall đang khóa",
  "Sends data to {0}": "Gửi dữ liệu tới {0}",
  "Sensitivity of the search-vector check": "Độ nhạy của kiểm tra vectơ tìm kiếm",
  "Server status": "Trạng thái máy chủ",

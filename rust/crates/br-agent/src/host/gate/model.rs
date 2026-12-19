@@ -399,6 +399,49 @@ impl RuleSet {
         out
     }
 
+    pub fn has_capture_rules(&self) -> bool {
+        self.rules
+            .iter()
+            .any(|r| r.enabled && matches!(r.trigger.kind, TriggerKind::Capture { .. }))
+    }
+
+    pub fn presence_changes(&self, old: Option<&RuleSet>, default_while_locked: bool) -> Vec<String> {
+        let runs_locked = |r: &RuleDef| r.while_locked.unwrap_or(default_while_locked);
+        self.rules
+            .iter()
+            .filter(|r| r.enabled)
+            .filter(|r| {
+                let prev = old.and_then(|o| o.rules.iter().find(|p| p.name == r.name && p.enabled));
+                let powerful = steps_are_powerful(&r.steps);
+                let newly_locked = runs_locked(r) && !prev.is_some_and(runs_locked);
+                if newly_locked && !default_while_locked {
+                    return true;
+                }
+                if !powerful {
+                    return false;
+                }
+                match prev {
+                    Some(p) if steps_are_powerful(&p.steps) => {
+                        format!("{:?}{:?}", p.steps, p.trigger) != format!("{:?}{:?}", r.steps, r.trigger)
+                            || newly_locked
+                    }
+                    _ => true,
+                }
+            })
+            .map(|r| r.name.clone())
+            .collect()
+    }
+
+    pub fn presence_summary(&self, names: &[String], default_while_locked: bool) -> Vec<String> {
+        let mut out = self.powerful_summary(names);
+        for r in self.rules.iter().filter(|r| names.contains(&r.name)) {
+            if r.while_locked.unwrap_or(default_while_locked) && !default_while_locked {
+                out.push(format!("{}\twhile-locked\tRuns while BetterRecall is locked", one_line(&r.name)));
+            }
+        }
+        out
+    }
+
     pub fn protect_violations(&self, data_home: &std::path::Path) -> Vec<String> {
         let mut out = Vec::new();
         for r in &self.rules {
@@ -1977,5 +2020,41 @@ fn trigger_summary(kind: &TriggerKind) -> String {
         TriggerKind::Message(m) => format!("message {m}"),
         TriggerKind::Schedule(spec) => spec.summary(),
         TriggerKind::Manual => "manual".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rules(command: &str, while_locked: Option<bool>) -> RuleSet {
+        let wl = while_locked.map(|b| format!("while_locked = {b}\n")).unwrap_or_default();
+        let text = format!(
+            "version = 1\n\n[[rule]]\nname = \"backup\"\n{wl}[rule.trigger]\nmanual = true\n[[rule.step]]\npowershell = {{ command = \"{command}\" }}\n"
+        );
+        RuleSet::parse(&text).unwrap_or_else(|e| panic!("parse failed: {e:?}"))
+    }
+
+    #[test]
+    fn changed_powerful_rule_needs_presence() {
+        let _why = br_testwhy::why!("S18-2-02: editing an approved powerful rule kept its name, so it saved with no Review/Hello; presence_changes compares the rule's steps");
+        let old = rules("Get-Date", None);
+        assert!(rules("Get-Date", None).presence_changes(Some(&old), false).is_empty());
+        assert_eq!(rules("Remove-Item old.txt", None).presence_changes(Some(&old), false), vec!["backup".to_string()]);
+        assert_eq!(rules("Get-Date", None).presence_changes(None, false), vec!["backup".to_string()]);
+        let moved = RuleSet::parse("version = 1\n\n[[rule]]\nname = \"backup\"\n[rule.trigger]\nstarted = true\n[[rule.step]]\npowershell = { command = \"Get-Date\" }\n")
+            .unwrap_or_else(|e| panic!("parse failed: {e:?}"));
+        assert_eq!(moved.presence_changes(Some(&old), false), vec!["backup".to_string()]);
+    }
+
+    #[test]
+    fn while_locked_turned_on_needs_presence() {
+        let _why = br_testwhy::why!("S18-2-06/S18-3-07: while_locked = true in TOML weakened the lock like ipc.workWhileLocked with no presence; turning it on now needs presence when the global default is off");
+        let old = rules("Get-Date", Some(false));
+        let next = rules("Get-Date", Some(true));
+        assert_eq!(next.presence_changes(Some(&old), false), vec!["backup".to_string()]);
+        assert!(next.presence_changes(Some(&next), false).is_empty());
+        assert!(old.presence_changes(Some(&next), false).is_empty());
+        assert!(next.presence_summary(&["backup".to_string()], false).iter().any(|l| l.contains("\twhile-locked\t")));
     }
 }

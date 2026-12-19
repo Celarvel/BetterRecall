@@ -126,9 +126,9 @@ impl GpuYield {
                     .iter()
                     .map(|p| {
                         if p.vram_mb > 0 {
-                            format!("{} ({}, {} MB)", p.name, p.runtime, p.vram_mb)
+                            format!("a program ({}, {} MB)", p.runtime, p.vram_mb)
                         } else {
-                            format!("{} ({})", p.name, p.runtime)
+                            format!("a program ({})", p.runtime)
                         }
                     })
                     .collect()

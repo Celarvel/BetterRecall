@@ -590,6 +590,14 @@ impl SettingsShellView {
         cx.notify();
     }
 
+    pub fn on_locked_changed(&mut self, locked: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if locked {
+            self.gate_view.update(cx, |v, cx| v.on_lock(window, cx));
+        } else if self.active_group == "gate" {
+            self.gate_view.update(cx, |v, cx| v.reload(cx));
+        }
+    }
+
     pub fn show_group(&mut self, group: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let to = match group {
             Some(g) => resolve_route(Some(g)),
@@ -4333,6 +4341,7 @@ impl Render for SettingsShellView {
             .or_else(|| {
                 let on_gate = self.active_group == "gate";
                 self.gate_view.update(cx, |v, cx| {
+                    v.set_on_page(on_gate);
                     if !on_gate && !v.has_dialog() {
                         return None;
                     }

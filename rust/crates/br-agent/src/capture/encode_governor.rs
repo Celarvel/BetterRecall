@@ -328,4 +328,8 @@ impl<T> EncodeGovernor<T> {
     pub fn clear(&mut self) {
         self.waiting.clear();
     }
+
+    pub fn discard_where(&mut self, mut stale: impl FnMut(&T) -> bool) {
+        self.waiting.retain(|(_, item, _)| !stale(item));
+    }
 }

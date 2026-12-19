@@ -2400,6 +2400,7 @@ fn drain_governor(inner: &PipelineInner, ticket: Option<u64>) -> usize {
             let Some(ref mut gov) = *g else {
                 return 0;
             };
+            gov.discard_where(|p| inner.flushed_since(p.flush_gen));
             let job = gov.next_job();
             if job.is_none()
                 && let Some(t) = ticket

@@ -216,6 +216,12 @@ pub fn redact(message: &str) -> String {
                 }
                 j += 1;
             }
+            if c == '"'
+                && close.is_some()
+                && close != chars[i + 1..].iter().position(|&x| x == '"').map(|p| p + i + 1)
+            {
+                close = chars.iter().rposition(|&x| x == '"');
+            }
             let inner: String = chars[i + 1..close.unwrap_or(chars.len())].iter().collect();
             out.push(c);
             if c == '`' && close.is_some() && code_name(&inner) {

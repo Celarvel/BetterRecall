@@ -1244,6 +1244,7 @@
  "Sends a screenshot off this PC": "이 PC 외부로 스크린샷을 전송합니다",
  "Sends captures you approve to an AI provider.": "승인한 캡처를 AI 공급자에게 전송합니다.",
  "Sends data to an address built when it runs: {0}": "실행할 때 만들어지는 주소로 데이터를 보냅니다: {0}",
+ "Runs while BetterRecall is locked": "BetterRecall이 잠겨 있는 동안 실행됩니다",
  "Sends data to {0}": "{0}(으)로 데이터를 보냅니다",
  "Sensitivity of the search-vector check": "검색 벡터 확인 민감도",
  "Server status": "서버 상태",

@@ -48,6 +48,15 @@ fn escaped_quotes_inside_debug_strings_stay_hidden() {
 }
 
 #[test]
+fn display_path_ending_in_backslash_keeps_next_quote_hidden() {
+    let _why = br_testwhy::why!("S18-4-04: a Display path ending in \\ inside quotes swallowed the closing quote and the next quoted text printed raw; an escape-vs-raw close mismatch now redacts to the last quote");
+    let out = panic_report::redact(r#"dir "C:\Users\Alice\" token "my-secret" end"#);
+    assert!(!out.contains("my-secret"), "{out}");
+    assert!(!out.contains("Alice"), "{out}");
+    assert_eq!(out, r#"dir "..." end"#);
+}
+
+#[test]
 fn numbers_and_newlines_survive_as_one_line() {
     let _why = br_testwhy::why!("documented: panic log line collapses newlines into one ERR line while preserving numeric diagnostics (System Capabilities)");
     let out = panic_report::redact("index out of bounds: the len is 3\nbut the index is 5");

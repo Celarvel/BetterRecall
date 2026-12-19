@@ -16,6 +16,7 @@ use chrono::{DateTime, Utc};
 use crate::ai::{ApiKeyStore, CloudDescriber, DescribeRedactor, PassThroughRedactor};
 use crate::cancel::{CancelToken, ListenerGuard};
 use crate::crypto::{BlobCipher, KeyVault, UnlockPassword};
+use crate::gate_guard::GateGuard;
 use crate::ipc::{CommandDeps, CommandProcessor, PipeManager, PipeNameFn};
 use crate::log::Log;
 use crate::settings_store::SettingsStore;
@@ -533,6 +534,7 @@ impl CoreHost {
         {
             Log::error_err("settings-guard delete failed", &e.to_string());
         }
+        GateGuard::delete_files(&self.options.home);
 
         let replays = DataPaths::replays_dir(&self.options.home);
         let mut undeleted = 0i32;

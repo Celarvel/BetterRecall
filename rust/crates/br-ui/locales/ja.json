@@ -1244,6 +1244,7 @@
  "Sends a screenshot off this PC": "スクリーンショットを外部へ送信します",
  "Sends captures you approve to an AI provider.": "承認したキャプチャのみを AI プロバイダーに送信します。",
  "Sends data to an address built when it runs: {0}": "実行時に作成されるアドレスにデータを送信します: {0}",
+ "Runs while BetterRecall is locked": "BetterRecall のロック中も実行します",
  "Sends data to {0}": "{0} にデータを送信します",
  "Sensitivity of the search-vector check": "検索ベクトル確認の感度",
  "Server status": "サーバー状態",

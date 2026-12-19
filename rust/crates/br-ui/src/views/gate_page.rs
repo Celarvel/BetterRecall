@@ -70,13 +70,14 @@ enum GateDialog {
     LockedNotice,
 }
 
-const NOTICE_GATE_LOCKED: &str = "gate-locked";
+pub(crate) const NOTICE_GATE_LOCKED: &str = "gateLocked";
 
 #[derive(Debug, Clone)]
 enum PendingGateAction {
     SetToml { toml: String, is_add: bool },
     ImportToml(String),
     EnableRule { rule: String, on: bool },
+    WhileLocked { rule: String, on: bool },
     AcceptRejected(String),
     EditApply(String),
 }
@@ -87,6 +88,7 @@ pub struct GateView {
     expanded: HashSet<String>,
     notice_pending: bool,
     notice_armed: bool,
+    on_page: bool,
     busy: bool,
     banner: Option<(InfoBarSeverity, String)>,
     edit_session: Option<GateEditBeginReply>,
@@ -159,6 +161,7 @@ impl GateView {
             expanded: HashSet::new(),
             notice_pending: false,
             notice_armed: false,
+            on_page: true,
             busy: false,
             banner: None,
             edit_session: None,
@@ -175,8 +178,30 @@ impl GateView {
         self.dialog.is_some()
     }
 
+    pub fn set_on_page(&mut self, on: bool) {
+        self.on_page = on;
+    }
+
+    pub fn on_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dialog = None;
+        self.pending_presence = None;
+        self.presence_busy = false;
+        self.presence_input
+            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        self.editor_input
+            .update(cx, |st, cx| st.set_value(String::new(), window, cx));
+        self.list = GateListReply::default();
+        self.expanded.clear();
+        self.notice_pending = false;
+        self.banner = None;
+        cx.notify();
+    }
+
     pub fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.dialog, Some(GateDialog::Presence { .. })) {
+        if matches!(
+            self.dialog,
+            Some(GateDialog::Presence { .. } | GateDialog::Review { .. })
+        ) {
             self.cancel_presence(window, cx);
             return;
         }
@@ -234,11 +259,13 @@ impl GateView {
         cx.spawn(async move |weak, cx| {
             let res = cx
                 .background_spawn(async move {
-                    agent.set_string_setting("ui.noticesHidden", hidden)?;
-                    if turn_off {
-                        agent.set_bool_setting("ipc.workWhileLocked", false)?;
-                    }
-                    Ok::<(), AgentError>(())
+                    let off = if turn_off {
+                        agent.set_bool_setting("ipc.workWhileLocked", false).map(|_| ())
+                    } else {
+                        Ok(())
+                    };
+                    let hide = agent.set_string_setting("ui.noticesHidden", hidden).map(|_| ());
+                    off.and(hide)
                 })
                 .await;
             let _ = weak.update(cx, |this, cx| {
@@ -254,7 +281,7 @@ impl GateView {
         .detach();
     }
 
-    fn set_while_locked(&mut self, rule: String, on: bool, cx: &mut Context<Self>) {
+    fn set_while_locked(&mut self, rule: String, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
@@ -262,14 +289,19 @@ impl GateView {
         self.banner = None;
         cx.notify();
         let agent = self.agent.clone();
-        cx.spawn(async move |weak, cx| {
+        let rule_call = rule.clone();
+        cx.spawn_in(window, async move |weak, cx| {
             let res = cx
-                .background_spawn(async move { agent.gate_while_locked(&rule, on) })
+                .background_spawn(async move { agent.gate_while_locked(&rule_call, on) })
                 .await;
-            let _ = weak.update(cx, |this, cx| {
+            let _ = weak.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match res {
                     Ok(()) => this.reload(cx),
+                    Err(e) if AgentErrors::is_presence_required(&e.message) => {
+                        this.pending_presence = Some(PendingGateAction::WhileLocked { rule, on });
+                        this.review_then_presence(&e.message, window, cx);
+                    }
                     Err(e) => {
                         this.banner = Some((
                             InfoBarSeverity::Error,
@@ -944,6 +976,7 @@ impl GateView {
                         PendingGateAction::SetToml { toml, .. } => agent.gate_set(&toml),
                         PendingGateAction::ImportToml(toml) => agent.gate_import(&toml),
                         PendingGateAction::EnableRule { rule, on } => agent.gate_enable(&rule, on),
+                        PendingGateAction::WhileLocked { rule, on } => agent.gate_while_locked(&rule, on),
                         PendingGateAction::AcceptRejected(name) => agent.gate_accept_rejected(&name),
                         PendingGateAction::EditApply(nonce) => agent.gate_edit_apply(&nonce),
                     }
@@ -967,7 +1000,8 @@ impl GateView {
                             PendingGateAction::AcceptRejected(_) => {
                                 Some(tr("Changed rules file accepted.").to_string())
                             }
-                            PendingGateAction::EnableRule { .. } => None,
+                            PendingGateAction::EnableRule { .. }
+                            | PendingGateAction::WhileLocked { .. } => None,
                         };
                         if let Some(m) = msg {
                             this.banner = Some((InfoBarSeverity::Success, m));
@@ -1006,7 +1040,7 @@ impl GateView {
                 cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
                 let _ = weak.update(cx, |this, cx| {
                     this.notice_armed = false;
-                    if this.notice_pending && this.dialog.is_none() {
+                    if this.notice_pending && this.on_page && this.dialog.is_none() {
                         this.notice_pending = false;
                         this.dialog = Some(GateDialog::LockedNotice);
                         cx.notify();
@@ -1425,10 +1459,10 @@ impl GateView {
                                     FluentToggleSwitch::new(("gate-rule-locked", idx), rule.while_locked)
                                         .accessible_name(tr("Run while BetterRecall is locked"))
                                         .disabled(self.busy)
-                                        .on_toggle(move |on, _window, cx| {
+                                        .on_toggle(move |on, window, cx| {
                                             let name = name_locked.clone();
                                             let _ = weak.update(cx, |this, cx| {
-                                                this.set_while_locked(name, on, cx);
+                                                this.set_while_locked(name, on, window, cx);
                                             });
                                         }),
                                 )
@@ -1681,9 +1715,27 @@ fn review_lines(message: &str) -> Vec<(String, String)> {
                 "write" => trf("Writes to the file {0}", &[&detail]),
                 "http" => trf("Sends data to {0}", &[&detail]),
                 "http-dynamic" => trf("Sends data to an address built when it runs: {0}", &[&detail]),
+                "while-locked" => tr("Runs while BetterRecall is locked").to_string(),
                 _ => detail.to_string(),
             };
             Some((rule, what))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn notice_ids_pass_the_agent_validator() {
+        let _why = br_testwhy::why!("S18-4-01: notice id gate-locked failed ui.noticesHidden validation, so OK never stuck and Turn off never cleared ipc.workWhileLocked; ids are alphanumeric now");
+        let ids = [
+            super::NOTICE_GATE_LOCKED,
+            crate::views::home::NOTICE_BENCH_OFFER,
+            crate::views::models_page::NOTICE_EMB_PRECISION,
+            crate::views::shell::NOTICE_CAPTURE_BORDER,
+        ];
+        let mut s = br_contracts::settings::Settings::default();
+        s.ui.notices_hidden = ids.join(",");
+        assert_eq!(None, br_contracts::validate_settings(&s), "{}", s.ui.notices_hidden);
+    }
 }

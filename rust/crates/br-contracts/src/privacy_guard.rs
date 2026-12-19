@@ -603,13 +603,15 @@ pub fn restore_weakened_keys(
     guard_values: &BTreeMap<String, Value>,
     file: &mut Settings,
 ) -> Vec<&'static str> {
+    let mut baseline = extract_guarded_values(&Settings::default());
+    baseline.extend(guard_values.iter().map(|(k, v)| (k.clone(), v.clone())));
     let mut guard_settings = file.clone();
-    for (k, v) in guard_values {
+    for (k, v) in &baseline {
         apply_guarded_key(&mut guard_settings, k, v);
     }
     let weakened = weakened_keys(&guard_settings, file);
     for &k in &weakened {
-        if let Some(v) = guard_values.get(k) {
+        if let Some(v) = baseline.get(k) {
             apply_guarded_key(file, k, v);
         }
     }
@@ -833,6 +835,18 @@ mod tests {
         assert_eq!(restored, vec!["security.backgroundRelockMin", "ai.endpoint"]);
         assert_eq!(file.security.background_relock_min, guard.security.background_relock_min);
         assert_eq!(file.ai.endpoint, guard.ai.endpoint);
+    }
+
+    #[test]
+    fn key_missing_from_old_snapshot_compares_against_default() {
+        let _why = br_testwhy::why!("S18-LB-07: guarded keys added in 0.6.0 (gate.*) missing from an older guard snapshot took the file value; a missing key now compares against Settings::default()");
+        let mut vals = extract_guarded_values(&s());
+        vals.remove("gate.protectSystem");
+        let mut file = s();
+        file.gate.protect_system = false;
+        let restored = restore_weakened_keys(&vals, &mut file);
+        assert_eq!(restored, vec!["gate.protectSystem"]);
+        assert!(file.gate.protect_system);
     }
 
     #[test]

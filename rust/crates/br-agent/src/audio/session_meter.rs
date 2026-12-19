@@ -126,24 +126,26 @@ pub fn host_label(pid: u32, own_stem: &str, procs: &HashMap<u32, (u32, String)>)
     if !own_stem.eq_ignore_ascii_case("msedgewebview2") {
         return own_stem.to_string();
     }
+    host_pid(pid, procs)
+        .and_then(|h| procs.get(&h))
+        .map(|(_, exe)| stem(exe))
+        .unwrap_or_else(|| own_stem.to_string())
+}
+
+pub fn host_pid(pid: u32, procs: &HashMap<u32, (u32, String)>) -> Option<u32> {
     let mut cur = pid;
     for _ in 0..16 {
-        let Some(&(parent, _)) = procs.get(&cur) else {
-            break;
-        };
+        let &(parent, _) = procs.get(&cur)?;
         if parent == 0 || parent == cur {
-            break;
+            return None;
         }
-        let Some((_, exe)) = procs.get(&parent) else {
-            break;
-        };
-        let s = stem(exe);
-        if !s.eq_ignore_ascii_case("msedgewebview2") {
-            return s;
+        let (_, exe) = procs.get(&parent)?;
+        if !stem(exe).eq_ignore_ascii_case("msedgewebview2") {
+            return Some(parent);
         }
         cur = parent;
     }
-    own_stem.to_string()
+    None
 }
 
 fn process_snapshot() -> HashMap<u32, (u32, String)> {
@@ -262,6 +264,10 @@ impl SessionMeter {
 
     pub fn clear(&self) {
         self.denied_now.store(false, Ordering::Release);
+        self.clear_history();
+    }
+
+    pub fn clear_history(&self) {
         self.timeline
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -437,17 +443,26 @@ fn active_sessions(
             if let Some(c) = creation {
                 seen.push((pid, c));
             }
-            let (label, path) = cached_label(labels, pid, creation, || {
+            let (label, path, host_path) = cached_label(labels, pid, creation, || {
                 let path = WindowInspector::process_path(pid);
                 let s = stem(&path);
                 let procs = procs.get_or_insert_with(process_snapshot);
-                (Arc::from(host_label(pid, &s, procs)), path)
+                let host_path = if s.eq_ignore_ascii_case("msedgewebview2") {
+                    host_pid(pid, procs)
+                        .map(WindowInspector::process_path)
+                        .filter(|p| !p.is_empty())
+                } else {
+                    None
+                };
+                (Arc::from(host_label(pid, &s, procs)), path, host_path)
             });
             if label.is_empty() {
                 continue;
             }
-            // PRIVACY: flag denied audio sessions by both exe path and resolved WebView2 host so background denied apps are excluded from transcripts.
-            let denied = denied_exe(&path) || denied_exe(&format!("{label}.exe"));
+            // PRIVACY: flag denied audio sessions by exe path, resolved WebView2 host name and host path so background denied apps (incl. denyPathPrefixes) are excluded from transcripts and muted in replays.
+            let denied = denied_exe(&path)
+                || denied_exe(&format!("{label}.exe"))
+                || host_path.as_deref().is_some_and(|h| denied_exe(h));
             out.push(Session {
                 meter,
                 label,
@@ -459,14 +474,15 @@ fn active_sessions(
     out
 }
 
-type Labels = HashMap<(u32, u64), (Arc<str>, String)>;
+type Label = (Arc<str>, String, Option<String>);
+type Labels = HashMap<(u32, u64), Label>;
 
 fn cached_label(
     labels: &mut Labels,
     pid: u32,
     creation: Option<u64>,
-    make: impl FnOnce() -> (Arc<str>, String),
-) -> (Arc<str>, String) {
+    make: impl FnOnce() -> Label,
+) -> Label {
     match creation {
         Some(c) => labels.entry((pid, c)).or_insert_with(make).clone(),
         None => make(),
@@ -547,17 +563,17 @@ mod tests {
         let _why = br_testwhy::why!("S17-1-03 (bcd1132): reused PIDs kept an old allowed process label; label cache must key by PID plus creation time and skip unknown creation time");
         let mut labels = Labels::new();
         let first = cached_label(&mut labels, 77, Some(1), || {
-            (Arc::from("notepad"), r"C:\Windows\notepad.exe".to_string())
+            (Arc::from("notepad"), r"C:\Windows\notepad.exe".to_string(), None)
         });
         assert_eq!("notepad", &*first.0);
         let again = cached_label(&mut labels, 77, Some(1), || unreachable!());
         assert_eq!("notepad", &*again.0);
         let reused = cached_label(&mut labels, 77, Some(2), || {
-            (Arc::from("vault"), r"C:\Apps\vault.exe".to_string())
+            (Arc::from("vault"), r"C:\Apps\vault.exe".to_string(), None)
         });
         assert_eq!("vault", &*reused.0);
         assert_eq!(r"C:\Apps\vault.exe", reused.1);
-        let unknown = cached_label(&mut labels, 78, None, || (Arc::from("x"), String::new()));
+        let unknown = cached_label(&mut labels, 78, None, || (Arc::from("x"), String::new(), None));
         assert_eq!("x", &*unknown.0);
         assert!(!labels.keys().any(|(pid, _)| *pid == 78));
     }
@@ -574,5 +590,31 @@ mod tests {
         m.note_denied(3 * SEC, Some("vault"));
         m.clear();
         assert!(!m.denied_now());
+    }
+
+    #[test]
+    fn webview2_session_resolves_the_host_pid_for_path_deny_rules() {
+        let _why = br_testwhy::why!("S18-1-02: WebView2 audio of a denyPathPrefixes app was not muted or blocked; resolve the host pid so its full path is checked against deny rules");
+        let mut procs = HashMap::new();
+        procs.insert(30, (20, "msedgewebview2.exe".to_string()));
+        procs.insert(20, (10, "msedgewebview2.exe".to_string()));
+        procs.insert(10, (4, "vault.exe".to_string()));
+        procs.insert(4, (0, "explorer.exe".to_string()));
+        assert_eq!(Some(10), host_pid(30, &procs));
+        let mut lone = HashMap::new();
+        lone.insert(5, (0, "msedgewebview2.exe".to_string()));
+        assert_eq!(None, host_pid(5, &lone));
+    }
+
+    #[test]
+    fn scoped_clear_keeps_the_denied_now_state() {
+        let _why = br_testwhy::why!("S18-1-01: scoped purge cleared denied_now and let denied audio into the fresh replay ring for up to 100 ms; clear_history keeps denied_now");
+        let m = SessionMeter::for_test();
+        m.note_denied(SEC, Some("vault"));
+        m.note(SEC, Some("vault"));
+        m.clear_history();
+        assert!(m.denied_now());
+        assert!(m.denied_spans(0, 2 * SEC).is_empty());
+        assert_eq!(None, m.loudest_app(0, 2 * SEC));
     }
 }

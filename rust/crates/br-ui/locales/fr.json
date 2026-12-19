@@ -1244,6 +1244,7 @@
  "Sends a screenshot off this PC": "Envoie une capture hors de ce PC",
  "Sends captures you approve to an AI provider.": "Envoie les captures approuvées à un fournisseur d'IA.",
  "Sends data to an address built when it runs: {0}": "Envoie des données à une adresse créée à l'exécution : {0}",
+ "Runs while BetterRecall is locked": "S'exécute pendant que BetterRecall est verrouillé",
  "Sends data to {0}": "Envoie des données à {0}",
  "Sensitivity of the search-vector check": "Sensibilité de la vérification du vecteur de recherche",
  "Server status": "État du serveur",

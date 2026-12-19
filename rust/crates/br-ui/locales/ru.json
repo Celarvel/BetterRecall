@@ -1244,6 +1244,7 @@
  "Sends a screenshot off this PC": "Отправляет снимок за пределы ПК",
  "Sends captures you approve to an AI provider.": "Отправляет одобренные вами снимки ИИ-провайдеру.",
  "Sends data to an address built when it runs: {0}": "Отправляет данные на адрес, создаваемый при запуске: {0}",
+ "Runs while BetterRecall is locked": "Выполняется, пока BetterRecall заблокирован",
  "Sends data to {0}": "Отправляет данные на {0}",
  "Sensitivity of the search-vector check": "Чувствительность проверки вектора поиска",
  "Server status": "Статус сервера",

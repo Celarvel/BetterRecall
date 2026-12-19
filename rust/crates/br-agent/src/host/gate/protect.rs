@@ -187,23 +187,7 @@ pub(crate) struct ProtectScan;
 
 impl ProtectScan {
     pub fn powershell_text(text: &str) -> Option<&'static str> {
-        let t = normalize(text);
-        if any_sub(&t, BETTERRECALL_ANY) || ends_in_betterrecall(&t) {
-            return Some(REASON_BETTERRECALL);
-        }
-        if any_sub(&t, REGISTRY_ANY) || any_word(&t, REGISTRY_WORDS) {
-            return Some(REASON_REGISTRY);
-        }
-        if any_sub(&t, DEVICE_ANY) || any_word(&t, DEVICE_WORDS) {
-            return Some(REASON_DEVICE);
-        }
-        if any_sub(&t, HIDDEN_ANY) || any_word(&t, HIDDEN_WORDS) {
-            return Some(REASON_HIDDEN);
-        }
-        if any_word(&t, SHELL_WORDS) {
-            return Some(REASON_SHELL);
-        }
-        None
+        scan_text(&normalize(text)).or_else(|| scan_text(&normalize(&join_concat(text))))
     }
 
     pub fn powershell_file(path: &str, args: &[String]) -> Option<&'static str> {
@@ -222,9 +206,12 @@ impl ProtectScan {
         if lower.contains("\\betterrecall\\") {
             return Some(REASON_BETTERRECALL);
         }
-        let name = lower.rsplit('\\').next().unwrap_or(&lower);
+        let name = lower.rsplit('\\').next().unwrap_or(&lower).trim_end_matches(['.', ' ']);
         if let Some((_, reason)) = BLOCKED_PROGRAMS.iter().find(|(n, _)| *n == name) {
             return Some(reason);
+        }
+        if name.ends_with(".cmd") || name.ends_with(".bat") {
+            return Some(REASON_SHELL);
         }
         Self::args(args)
     }
@@ -237,17 +224,124 @@ impl ProtectScan {
     }
 
     pub fn write_path(path: &Path, data_home: &Path) -> Option<&'static str> {
-        let p = path.to_string_lossy().to_ascii_lowercase().replace('/', "\\");
-        let home = data_home.to_string_lossy().to_ascii_lowercase().replace('/', "\\");
-        let home = home.trim_end_matches('\\');
-        if !home.is_empty() && (p == home || p.starts_with(&format!("{home}\\"))) {
-            return Some(REASON_BETTERRECALL);
-        }
-        if p.contains("\\betterrecall\\") || p.ends_with("\\betterrecall") {
-            return Some(REASON_BETTERRECALL);
+        let homes = path_forms(data_home);
+        for p in path_forms(path) {
+            for home in &homes {
+                if !home.is_empty() && (p == *home || p.starts_with(&format!("{home}\\"))) {
+                    return Some(REASON_BETTERRECALL);
+                }
+            }
+            if p.contains("\\betterrecall\\") || p.ends_with("\\betterrecall") {
+                return Some(REASON_BETTERRECALL);
+            }
         }
         None
     }
+}
+
+fn path_forms(path: &Path) -> Vec<String> {
+    let mut out = vec![lexical_key(&path.to_string_lossy())];
+    let mut tail = Vec::new();
+    let mut cur = path;
+    loop {
+        if let Ok(canon) = std::fs::canonicalize(cur) {
+            let mut full = canon;
+            for t in tail.iter().rev() {
+                full.push(t);
+            }
+            let key = lexical_key(&full.to_string_lossy());
+            if !out.contains(&key) {
+                out.push(key);
+            }
+            break;
+        }
+        match (cur.parent(), cur.file_name()) {
+            (Some(parent), Some(name)) => {
+                tail.push(name.to_os_string());
+                cur = parent;
+            }
+            _ => break,
+        }
+    }
+    out
+}
+
+fn lexical_key(raw: &str) -> String {
+    let s = raw.replace('/', "\\").to_ascii_lowercase();
+    let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    let (prefix, rest) = match s.strip_prefix(r"\\") {
+        Some(r) => (r"\\", r),
+        None => ("", s),
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for comp in rest.split('\\') {
+        match comp {
+            "" | "." => {}
+            ".." => {
+                if parts.len() > 1 {
+                    parts.pop();
+                }
+            }
+            c => {
+                let t = c.trim_end_matches(['.', ' ']);
+                if !t.is_empty() {
+                    parts.push(t);
+                }
+            }
+        }
+    }
+    format!("{prefix}{}", parts.join("\\"))
+}
+
+fn scan_text(t: &str) -> Option<&'static str> {
+    if any_sub(t, BETTERRECALL_ANY)
+        || ends_in_betterrecall(t)
+        || (has_word(t, "betterrecall") && (t.contains("localappdata") || t.contains("join-path")))
+    {
+        return Some(REASON_BETTERRECALL);
+    }
+    if any_sub(t, REGISTRY_ANY) || any_word(t, REGISTRY_WORDS) {
+        return Some(REASON_REGISTRY);
+    }
+    if any_sub(t, DEVICE_ANY) || any_word(t, DEVICE_WORDS) {
+        return Some(REASON_DEVICE);
+    }
+    if any_sub(t, HIDDEN_ANY) || any_word(t, HIDDEN_WORDS) {
+        return Some(REASON_HIDDEN);
+    }
+    if any_word(t, SHELL_WORDS) || t.contains("comspec") {
+        return Some(REASON_SHELL);
+    }
+    None
+}
+
+fn join_concat(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let is_quote = |c: char| c == '\'' || c == '"';
+    let skip_ws = |mut j: usize| {
+        while j < chars.len() && chars[j].is_whitespace() {
+            j += 1;
+        }
+        j
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if is_quote(c) {
+            let j = skip_ws(i + 1);
+            if j < chars.len() && chars[j] == '+' {
+                let k = skip_ws(j + 1);
+                if k < chars.len() && is_quote(chars[k]) {
+                    i = k + 1;
+                    continue;
+                }
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
 }
 
 fn read_capped(path: &Path) -> Option<String> {
@@ -258,17 +352,27 @@ fn read_capped(path: &Path) -> Option<String> {
     if buf.len() as u64 > SCRIPT_READ_LIMIT {
         return None;
     }
-    if buf.len() >= 2 && buf[0] == 0xFF && buf[1] == 0xFE {
+    let utf16 = |be: bool| {
         let units: Vec<u16> = buf[2..]
             .as_chunks::<2>()
             .0
             .iter()
-            .map(|c| u16::from_le_bytes(*c))
+            .map(|c| if be { u16::from_be_bytes(*c) } else { u16::from_le_bytes(*c) })
             .collect();
-        return Some(String::from_utf16_lossy(&units));
+        String::from_utf16_lossy(&units)
+    };
+    let text = if buf.starts_with(&[0xFF, 0xFE]) {
+        utf16(false)
+    } else if buf.starts_with(&[0xFE, 0xFF]) {
+        utf16(true)
+    } else {
+        let start = if buf.starts_with(&[0xEF, 0xBB, 0xBF]) { 3 } else { 0 };
+        String::from_utf8_lossy(&buf[start..]).into_owned()
+    };
+    if text.contains('\0') {
+        return None;
     }
-    let start = if buf.starts_with(&[0xEF, 0xBB, 0xBF]) { 3 } else { 0 };
-    Some(String::from_utf8_lossy(&buf[start..]).into_owned())
+    Some(text)
 }
 
 fn normalize(text: &str) -> String {
@@ -335,4 +439,64 @@ fn has_word(hay: &str, needle: &str) -> bool {
 
 fn any_word(hay: &str, needles: &[&str]) -> bool {
     needles.iter().any(|n| has_word(hay, n))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_path_folds_trailing_dots_and_parent_steps() {
+        let _why = br_testwhy::why!("S18-2-04: write_path checked the raw path, so 'BetterRecall.\\' or 'Gate\\..\\..' got past protectSystem; it now checks the normalised and canonical forms");
+        let home = Path::new(r"Q:\Users\x\AppData\Local\BetterRecall");
+        let dot = Path::new(r"Q:\Users\x\AppData\Local\BetterRecall.\settings.json");
+        let up = Path::new(r"Q:\Users\x\Gate\..\AppData\Local\Other\..\BetterRecall\x.txt");
+        let other = Path::new(r"Q:\Users\x\Documents\out.txt");
+        assert_eq!(ProtectScan::write_path(dot, home), Some(REASON_BETTERRECALL));
+        assert_eq!(ProtectScan::write_path(up, home), Some(REASON_BETTERRECALL));
+        assert_eq!(ProtectScan::write_path(other, home), None);
+    }
+
+    #[test]
+    fn utf16_be_script_is_scanned() {
+        let _why = br_testwhy::why!("S18-2-05/S18-3-02: UTF-16BE .ps1 was read as UTF-8 with NULs so the scan saw nothing; read_capped decodes FE FF and refuses NUL text");
+        let dir = std::path::PathBuf::from(std::env::var("BR_TEST_TMP").unwrap_or_else(|_| r"K:\scratch\br-test-tmp".to_string()))
+            .join(format!("gate-protect-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let be = dir.join("be.ps1");
+        let mut bytes = vec![0xFE, 0xFF];
+        for u in "reg add HKCU\\Software\\X".encode_utf16() {
+            bytes.extend_from_slice(&u.to_be_bytes());
+        }
+        std::fs::write(&be, &bytes).expect("write be");
+        let nul = dir.join("nul.ps1");
+        let mut raw = Vec::new();
+        for u in "Get-Date".encode_utf16() {
+            raw.extend_from_slice(&u.to_le_bytes());
+        }
+        std::fs::write(&nul, &raw).expect("write nul");
+        let be_hit = ProtectScan::powershell_file(&be.to_string_lossy(), &[]);
+        let nul_hit = ProtectScan::powershell_file(&nul.to_string_lossy(), &[]);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(be_hit, Some(REASON_REGISTRY));
+        assert_eq!(nul_hit, Some(REASON_UNREADABLE));
+    }
+
+    #[test]
+    fn string_building_and_batch_files_are_caught() {
+        let _why = br_testwhy::why!("S18-LA-01: 'HK'+'CU:', Join-Path $env:LOCALAPPDATA BetterRecall, $env:ComSpec and .cmd/.bat program paths beat the protectSystem scan; joined literals and these forms are now flagged");
+        assert_eq!(
+            ProtectScan::powershell_text("Set-Item -Path ('HK' + 'CU:\\Software\\X') -Value 1"),
+            Some(REASON_REGISTRY)
+        );
+        assert_eq!(
+            ProtectScan::powershell_text("$p = Join-Path $env:LOCALAPPDATA BetterRecall"),
+            Some(REASON_BETTERRECALL)
+        );
+        assert_eq!(ProtectScan::powershell_text("& $env:ComSpec /c dir"), Some(REASON_SHELL));
+        assert_eq!(ProtectScan::program(r"C:\x\a.cmd", &[]), Some(REASON_SHELL));
+        assert_eq!(ProtectScan::program(r"C:\x\a.BAT.", &[]), Some(REASON_SHELL));
+        assert_eq!(ProtectScan::program(r"C:\x\tool.exe", &[]), None);
+        assert_eq!(ProtectScan::powershell_text("Get-Date | Out-File out.txt"), None);
+    }
 }

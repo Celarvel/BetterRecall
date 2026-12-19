@@ -912,11 +912,21 @@ impl LauncherView {
     }
 
     pub fn toggle_launcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_shown && self.closing.is_none() {
-            self.hide_launcher(window, cx);
-        } else {
-            self.show_launcher(None, false, window, cx);
+        match toggle_action(self.is_shown && self.closing.is_none(), window.is_window_active()) {
+            ToggleAction::Hide => self.hide_launcher(window, cx),
+            ToggleAction::Focus => self.focus_shown_launcher(window, cx),
+            ToggleAction::Show => self.show_launcher(None, false, window, cx),
         }
+    }
+
+    fn focus_shown_launcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(hwnd) = platform::hwnd_from_window(window) {
+            platform::apply_display_affinity(hwnd, self.capturable);
+            platform::show_hwnd(hwnd);
+        }
+        window.activate();
+        self.shown_at = Some(std::time::Instant::now());
+        cx.notify();
     }
 
     pub fn hide_launcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3433,6 +3443,21 @@ fn same_search(running_or_shown: Option<&str>, next: &str) -> bool {
     running_or_shown == Some(next)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ToggleAction {
+    Hide,
+    Focus,
+    Show,
+}
+
+fn toggle_action(shown: bool, active: bool) -> ToggleAction {
+    match (shown, active) {
+        (true, true) => ToggleAction::Hide,
+        (true, false) => ToggleAction::Focus,
+        (false, _) => ToggleAction::Show,
+    }
+}
+
 #[cfg(test)]
 mod search_key_tests {
     use super::same_search;
@@ -3455,6 +3480,16 @@ mod search_key_tests {
         assert_eq!("1 result", result_message(1, None));
         assert_eq!("No matches.", result_message(0, None));
         assert!(!result_message(5, Some("vector")).contains(" ms"));
+    }
+
+    #[test]
+    fn toggle_focuses_an_inactive_launcher() {
+        let _why = br_testwhy::why!("S18-4-03: Start-menu launch or hotkey hid a shown but inactive search window; toggle hides only when shown and active, else focuses");
+        use super::{ToggleAction, toggle_action};
+        assert_eq!(ToggleAction::Hide, toggle_action(true, true));
+        assert_eq!(ToggleAction::Focus, toggle_action(true, false));
+        assert_eq!(ToggleAction::Show, toggle_action(false, false));
+        assert_eq!(ToggleAction::Show, toggle_action(false, true));
     }
 
     #[test]

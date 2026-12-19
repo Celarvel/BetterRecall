@@ -1555,3 +1555,25 @@ fn audio_on_with_models_is_saved() {
     assert!(ok, "{err:?}");
     assert_eq!(true, s.unwrap()["audio"]["mic"]);
 }
+
+#[test]
+fn gate_run_locked_needs_presence_like_work_while_locked() {
+    let _why = br_testwhy::why!("S18-3-07: gate run-locked let a rule keep IPC access after auto-relock with no presence, while ipc.workWhileLocked needs Hello/password; run-locked now needs fresh presence unless workWhileLocked is already on");
+    let f = PortFixture::new();
+    let mut ui_s = PortFixture::ui();
+    f.set_settings(json!({"ipc": {"workWhileLocked": false}}));
+    let (ok, _, err) = f.call(&mut ui_s, "gate run-locked backup");
+    assert!(!ok);
+    assert_eq!(Some(CommandProcessor::ERR_PRESENCE_REQUIRED), err.as_deref());
+    let (_, _, err) = f.call(&mut ui_s, "gate hold-locked backup");
+    assert_eq!(Some("Not supported."), err.as_deref());
+    assert!(f.call(&mut ui_s, "confirm-presence").0);
+    let (_, _, err) = f.call(&mut ui_s, "gate run-locked backup");
+    assert_eq!(Some("Not supported."), err.as_deref());
+
+    let f = PortFixture::new();
+    let mut ui_s = PortFixture::ui();
+    f.set_settings(json!({"ipc": {"workWhileLocked": true}}));
+    let (_, _, err) = f.call(&mut ui_s, "gate run-locked backup");
+    assert_eq!(Some("Not supported."), err.as_deref());
+}

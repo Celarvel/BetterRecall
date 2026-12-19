@@ -544,6 +544,11 @@ pub(crate) fn run_write_file(
     }
 
     let final_path = canon_parent.join(file_name);
+    if cfg.protect_system
+        && let Some(reason) = super::protect::ProtectScan::write_path(&final_path, &cfg.data_home)
+    {
+        return Err(format!("blocked by Recall Gate protection: it {reason}"));
+    }
     if let Ok(meta) = std::fs::symlink_metadata(&final_path)
         && (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
     {

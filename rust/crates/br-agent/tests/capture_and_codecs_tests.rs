@@ -1157,6 +1157,30 @@ fn next_job_hands_out_work_without_encoding_and_finish_charges_it() {
     assert_eq!((25.0, 25.0), g.used());
 }
 
+#[test]
+fn flushed_items_are_discarded_without_counting_as_budget_work() {
+    let _why = br_testwhy::why!("S18-1-06: drain_governor popped flushed keyframes and bumped dropped/webp/overdraft stats and logs; discard_where removes them before next_job");
+    let drops = Arc::new(AtomicUsize::new(0));
+    let d = drops.clone();
+    let mut g = TestGov::<u32>::new(
+        || 0,
+        4,
+        |_, _| 10.0,
+        move |_, _| {
+            d.fetch_add(1, Ordering::AcqRel);
+        },
+        [500.0; 4],
+    );
+    for i in 0..(EncodeGovernor::<u32>::QUEUE_CAPACITY as u32 + 2) {
+        g.enqueue(i);
+    }
+    g.discard_where(|_| true);
+    assert_eq!(0, g.waiting());
+    assert!(g.next_job().is_none());
+    assert_eq!((0, 0, 0), (g.dropped, g.webp_fallbacks, g.overdrafts));
+    assert_eq!(0, drops.load(Ordering::Acquire));
+}
+
 fn thumb_of(id: &str, size: usize) -> ThumbData {
     ThumbData {
         id: id.to_string(),

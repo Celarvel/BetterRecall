@@ -1152,7 +1152,7 @@ impl TranscriptSource {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
         {
-            m.clear();
+            m.clear_history();
         }
     }
 

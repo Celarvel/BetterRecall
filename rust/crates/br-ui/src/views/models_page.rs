@@ -104,7 +104,7 @@ pub(crate) fn embedding_precision_banner() -> (&'static str, &'static str) {
     )
 }
 
-const NOTICE_EMB_PRECISION: &str = "embPrecision";
+pub(crate) const NOTICE_EMB_PRECISION: &str = "embPrecision";
 const CHOICES_OCR: &str = "ocr";
 const CHOICES_EMBEDDING: &str = "embedding";
 const CHOICES_NER: &str = "ner";

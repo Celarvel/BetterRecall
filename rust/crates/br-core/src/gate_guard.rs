@@ -254,6 +254,20 @@ impl GateGuard {
         GateStartOutcome::Empty
     }
 
+    pub fn delete_files(home: &Path) {
+        set_last_write(sha256_bytes(b""));
+        for path in [
+            DataPaths::gate_rules_file(home),
+            DataPaths::gate_guard_file(home),
+        ] {
+            if path.exists()
+                && let Err(e) = fs::remove_file(&path)
+            {
+                Log::error_err("recall-gate file delete failed", &e.to_string());
+            }
+        }
+    }
+
     pub fn is_own_write(_home: &Path, bytes: &[u8]) -> bool {
         let digest = sha256_bytes(bytes);
         let g = LAST_WRITE.lock().unwrap_or_else(|e| e.into_inner());
@@ -272,6 +286,11 @@ impl GateGuard {
             .get_meta(GATE_RULES_META_KEY)
             .map_err(|e| io::Error::other(e.to_string()))?
         else {
+            let rules_path = DataPaths::gate_rules_file(home);
+            if rules_path.exists() {
+                move_to_rejected(home, &rules_path)?;
+                log_privacy(home, PRIVACY_SET_ASIDE);
+            }
             return Ok(None);
         };
         let digest = sha256_bytes(text.as_bytes());
@@ -483,5 +502,85 @@ fn validate_rejected_path(path: &Path) -> io::Result<()> {
 fn log_privacy(home: &Path, event: &str) {
     if let Err(e) = privacy_log::append(home, Utc::now(), event, &[]) {
         Log::warn_err("privacy.log append failed", &e.to_string());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use br_contracts::Settings;
+
+    fn temp_home(tag: &str) -> PathBuf {
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::var_os("BR_TEST_TMP")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("br_gate_guard_test_{tag}_{}_{n}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn vault_with_key(home: &Path) -> KeyVault {
+        let kv = KeyVault::new(
+            home,
+            || {
+                let mut s = Settings::default();
+                s.security.key_protection = "dpapi".to_string();
+                s
+            },
+            None,
+            false,
+        );
+        let _ = kv.try_load_silent().unwrap();
+        kv
+    }
+
+    fn open_store(home: &Path, kv: &KeyVault) -> EncryptedStore {
+        let key = kv.derive("betterrecall-db-test").unwrap().to_vec();
+        EncryptedStore::open(home, move || key.clone(), None).unwrap()
+    }
+
+    #[test]
+    fn delete_files_leaves_nothing_to_flag_at_start() {
+        let _why = br_testwhy::why!("S18-3-01: purge all kept rules.toml and its guard, so the next start (new key, new store) set the rules aside as changed outside BetterRecall; purge all now deletes both");
+        let home = temp_home("purge");
+        let kv = vault_with_key(&home);
+        let db = open_store(&home, &kv);
+        GateGuard::write(&home, &kv, Some(&db), "[[rule]]\n").unwrap();
+        assert!(DataPaths::gate_rules_file(&home).exists());
+        GateGuard::delete_files(&home);
+        assert!(!DataPaths::gate_rules_file(&home).exists());
+        assert!(!DataPaths::gate_guard_file(&home).exists());
+        assert!(GateGuard::is_own_write(&home, b""));
+        drop(db);
+        let fresh = temp_home("purge_fresh_store");
+        let db2 = open_store(&fresh, &kv);
+        assert_eq!(
+            GateGuard::check_at_start(&home, &kv, Some(&db2)),
+            GateStartOutcome::Empty
+        );
+        assert!(GateGuard::rejected_files(&home).is_empty());
+        drop(db2);
+        let _ = fs::remove_dir_all(&home);
+        let _ = fs::remove_dir_all(&fresh);
+    }
+
+    #[test]
+    fn restore_without_saved_rules_sets_the_file_aside() {
+        let _why = br_testwhy::why!("S18-2-10: with no rules ever saved, restore_last_good returned Ok(None) and left a planted rules.toml in place; it now moves the file to gate\\rejected");
+        let home = temp_home("restore_none");
+        let kv = vault_with_key(&home);
+        let db = open_store(&home, &kv);
+        let rules = DataPaths::gate_rules_file(&home);
+        fs::create_dir_all(rules.parent().unwrap()).unwrap();
+        fs::write(&rules, "[[rule]]\n").unwrap();
+        assert_eq!(GateGuard::restore_last_good(&home, &kv, Some(&db)).unwrap(), None);
+        assert!(!rules.exists());
+        assert_eq!(GateGuard::rejected_files(&home).len(), 1);
+        drop(db);
+        let _ = fs::remove_dir_all(&home);
     }
 }

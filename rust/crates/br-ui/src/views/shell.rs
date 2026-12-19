@@ -643,6 +643,8 @@ impl MainShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.settings_view
+            .update(cx, |v, cx| v.on_locked_changed(locked, window, cx));
         if locked {
             // PRIVACY: drop all cached history, thumbnails, replays, and active playback immediately when the store locks.
             self.drop_data_pages(window, cx);
@@ -2439,7 +2441,11 @@ pub fn is_text_recognition_warning(code: &str) -> bool {
 }
 
 pub fn is_informational_warning(code: &str) -> bool {
-    matches!(code, "replay-text-behind" | "replay-text-starting" | "capture-wgc")
+    matches!(code, "replay-text-behind" | "replay-text-starting")
+}
+
+pub fn is_diagnostics_only_warning(code: &str) -> bool {
+    code == "capture-wgc"
 }
 
 fn border_switch(code: &str) -> Option<&'static str> {
@@ -2578,7 +2584,7 @@ pub fn warning_banners(codes: &[String], build: u32) -> Vec<WarningBanner> {
     let mut seen: Vec<&str> = Vec::new();
     let mut out = Vec::new();
     for c in codes.iter().map(String::as_str) {
-        if c.is_empty() || seen.contains(&c) {
+        if c.is_empty() || is_diagnostics_only_warning(c) || seen.contains(&c) {
             continue;
         }
         seen.push(c);
@@ -2649,12 +2655,6 @@ pub fn warning_banners(codes: &[String], build: u32) -> Vec<WarningBanner> {
             "capture-output-stalled" => (
                 tr("A screen gets no images").to_string(),
                 tr("Windows keeps refusing one of your screens to BetterRecall, so nothing new is stored from it. BetterRecall keeps trying. The log names the screen.").to_string(),
-                false,
-                false,
-            ),
-            "capture-wgc" => (
-                tr("Windows screen capture in use").to_string(),
-                tr("This laptop's screen is captured through Windows screen capture because BetterRecall runs on the other graphics card.").to_string(),
                 false,
                 false,
             ),
@@ -2935,7 +2935,6 @@ mod warning_banner_tests {
     fn wgc_and_border_banners_have_their_own_copy() {
         let _why = br_testwhy::why!("01faf27: WGC and screenshot border warnings fell back to generic banner copy; each capture-wgc and capture-border-* code must have dedicated copy");
         let codes: Vec<String> = [
-            "capture-wgc",
             "capture-border-off:device",
             "capture-border-off:apps",
             "capture-border-off:desktop",
@@ -2946,18 +2945,25 @@ mod warning_banner_tests {
         .map(|s| s.to_string())
         .collect();
         let b = banners(&codes);
-        assert_eq!(6, b.len());
+        assert_eq!(5, b.len());
         assert!(b.iter().all(|w| w.title != "BetterRecall reported a problem"));
-        assert_eq!(InfoBarSeverity::Informational, b[0].severity);
-        assert!(b[1].message.contains("an administrator can change it"));
-        assert!(b[2].message.contains("Let apps turn off the screenshot border"));
+        assert!(b[0].message.contains("an administrator can change it"));
+        assert!(b[1].message.contains("Let apps turn off the screenshot border"));
+        assert!(b[2].message.contains("Let desktop apps turn off the screenshot border"));
         assert!(b[3].message.contains("Let desktop apps turn off the screenshot border"));
-        assert!(b[4].message.contains("Let desktop apps turn off the screenshot border"));
-        for w in &b[1..] {
+        for w in &b {
             assert_eq!(InfoBarSeverity::Warning, w.severity);
             assert!(w.closable);
         }
-        assert_eq!("Screen capture is blocked by a policy", b[5].title);
+        assert_eq!("Screen capture is blocked by a policy", b[4].title);
+    }
+
+    #[test]
+    fn capture_wgc_shows_no_banner() {
+        let _why = br_testwhy::why!("MDang 2026-12-19: the informational capture-wgc banner read as screen capture turning off and on (it also flapped on capture rebuilds); capture-wgc stays in Diagnostics only, no banner");
+        let b = banners(&["capture-wgc".to_string(), "capture-stalled".to_string()]);
+        assert_eq!(1, b.len());
+        assert_eq!("capture-stalled", b[0].code);
     }
 
     #[test]

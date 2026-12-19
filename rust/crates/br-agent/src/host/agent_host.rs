@@ -2935,6 +2935,9 @@ impl AgentHost {
                 rx.on_space_changed();
             }
             self.replays().on_purge_all();
+            if let Some(g) = self.gate_rt() {
+                g.on_purge_all();
+            }
             if self.settings().security.key_protection == KeyVault::MODE_PASSPHRASE {
                 self.pause.set("keylocked", None);
             }
@@ -3152,14 +3155,7 @@ impl AgentHost {
                 self.as_ref(),
                 Arc::new(move |m: &CaptureMeta| {
                     if let Some(rt) = rt.upgrade() {
-                        rt.event(crate::host::gate::GateEvent::Capture {
-                            id: m.id.clone(),
-                            ts: m.ts.timestamp_millis(),
-                            kind: format!("{:?}", m.kind).to_ascii_lowercase(),
-                            app: m.app.clone(),
-                            title: Some(m.title.clone()),
-                            text: None,
-                        });
+                        rt.capture_event(m);
                     }
                 }),
             ));
@@ -3196,6 +3192,7 @@ impl AgentHost {
         if !store_open {
             return;
         }
+        g.restart_after_purge();
         let keylocked = self.pause.has("keylocked") || self.pause.has("panic");
         let locked = !self.is_unlocked_for_pipes();
         g.update_lock(user_locked || keylocked, locked, s.ipc.work_while_locked);

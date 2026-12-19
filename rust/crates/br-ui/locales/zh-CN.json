@@ -1244,6 +1244,7 @@
  "Sends a screenshot off this PC": "向外部发送屏幕截图",
  "Sends captures you approve to an AI provider.": "将你批准的捕获内容发送给 AI 提供商。",
  "Sends data to an address built when it runs: {0}": "向运行时生成的地址发送数据：{0}",
+ "Runs while BetterRecall is locked": "在 BetterRecall 锁定时运行",
  "Sends data to {0}": "向 {0} 发送数据",
  "Sensitivity of the search-vector check": "搜索向量检查的灵敏度",
  "Server status": "服务器状态",

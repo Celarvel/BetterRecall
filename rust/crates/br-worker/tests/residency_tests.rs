@@ -84,3 +84,18 @@ fn unloaded_frees_budget() {
     r.unloaded(Slot::Whisper);
     assert_eq!(400, r.resident_mb());
 }
+
+#[test]
+fn forgotten_whisper_stays_counted() {
+    let _why = br_testwhy::why!("S18-3-04: a forgotten failed Whisper GPU pipeline was marked freed and residency under-counted ~850 MB; forgotten() keeps its cost resident");
+    let t0 = Instant::now();
+    let mut r = Residency::for_edition(false);
+    r.budget_mb = 1_000;
+    r.loaded(Slot::Whisper, 850, t0);
+    r.forgotten(Slot::Whisper);
+    r.unloaded(Slot::Whisper);
+    assert!(!r.has(Slot::Whisper));
+    assert_eq!(850, r.resident_mb());
+    r.loaded(Slot::Ocr, 100, t0);
+    assert_eq!(vec![Slot::Ocr], r.make_room(100, Slot::Ner));
+}

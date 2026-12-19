@@ -10,6 +10,7 @@ use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
     ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM,
@@ -158,9 +159,30 @@ struct WindowInner {
     tray_light: AtomicBool,
     tip: Mutex<String>,
     hotkey_names: Mutex<HashMap<i32, String>>,
+    hotkey_repeat: Mutex<HotkeyRepeatFilter>,
     invokes: Mutex<VecDeque<InvokeFn>>,
     // LOCK: Always clone the callback Arc and drop callbacks before invoking so handlers can re-enter MessageWindow.
     callbacks: Mutex<WindowCallbacks>,
+}
+
+pub const HOTKEY_REPEAT_MS: u64 = 400;
+
+#[derive(Default)]
+pub struct HotkeyRepeatFilter {
+    last: HashMap<i32, Instant>,
+}
+
+impl HotkeyRepeatFilter {
+    pub fn accept(&mut self, id: i32, now: Instant) -> bool {
+        let repeat = self
+            .last
+            .get(&id)
+            .is_some_and(|t| now.saturating_duration_since(*t) < Duration::from_millis(HOTKEY_REPEAT_MS));
+        if !repeat {
+            self.last.insert(id, now);
+        }
+        !repeat
+    }
 }
 
 static ACTIVE_WINDOW: Mutex<Option<Arc<WindowInner>>> = Mutex::new(None);
@@ -192,6 +214,7 @@ impl MessageWindow {
             tray_light: AtomicBool::new(false),
             tip: Mutex::new("BetterRecall".to_string()),
             hotkey_names: Mutex::new(HashMap::new()),
+            hotkey_repeat: Mutex::new(HotkeyRepeatFilter::default()),
             invokes: Mutex::new(VecDeque::new()),
             callbacks: Mutex::new(WindowCallbacks {
                 hotkey: None,
@@ -832,6 +855,14 @@ unsafe extern "system" fn wnd_proc(
 
     match msg {
         WM_HOTKEY => {
+            if !w
+                .hotkey_repeat
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .accept(wparam.0 as i32, Instant::now())
+            {
+                return LRESULT(0);
+            }
             let name = w
                 .hotkey_names
                 .lock()
@@ -967,4 +998,21 @@ unsafe extern "system" fn wnd_proc(
 
     // SAFETY: Forwards unhandled Win32 window message parameters verbatim to DefWindowProcW.
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod hotkey_repeat_tests {
+    use super::*;
+
+    #[test]
+    fn a_second_press_within_the_repeat_window_is_dropped() {
+        let _why = br_testwhy::why!("MDang 2026-12-19 logs: each search hotkey press arrived as two WM_HOTKEY 5-270 ms apart; with 0.6.0 press-again-to-close the window opened then closed; HotkeyRepeatFilter drops a repeat of the same id within HOTKEY_REPEAT_MS");
+        let mut f = HotkeyRepeatFilter::default();
+        let t0 = Instant::now();
+        assert!(f.accept(1, t0));
+        assert!(!f.accept(1, t0 + Duration::from_millis(10)));
+        assert!(!f.accept(1, t0 + Duration::from_millis(270)));
+        assert!(f.accept(2, t0 + Duration::from_millis(20)));
+        assert!(f.accept(1, t0 + Duration::from_millis(HOTKEY_REPEAT_MS + 1)));
+    }
 }

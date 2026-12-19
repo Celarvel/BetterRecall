@@ -43,6 +43,7 @@ pub struct Entry {
 pub struct Residency {
     pub budget_mb: u32,
     entries: Vec<Entry>,
+    leaked_mb: u32,
 }
 
 impl Residency {
@@ -62,6 +63,7 @@ impl Residency {
         Self {
             budget_mb: br_contracts::model_pick::worker_share_mb(lite) as u32,
             entries: Vec::new(),
+            leaked_mb: 0,
         }
     }
 
@@ -103,12 +105,26 @@ impl Residency {
         self.entries.retain(|e| e.slot != slot);
     }
 
+    pub fn forgotten(&mut self, slot: Slot) {
+        let cost = self
+            .entries
+            .iter()
+            .find(|e| e.slot == slot)
+            .map_or_else(|| Self::estimate_mb(slot), |e| e.cost_mb);
+        self.leaked_mb = self.leaked_mb.saturating_add(cost);
+        self.unloaded(slot);
+    }
+
     pub fn has(&self, slot: Slot) -> bool {
         self.entries.iter().any(|e| e.slot == slot)
     }
 
     pub fn resident_mb(&self) -> u32 {
-        self.entries.iter().map(|e| e.cost_mb).sum()
+        self.entries
+            .iter()
+            .map(|e| e.cost_mb)
+            .sum::<u32>()
+            .saturating_add(self.leaked_mb)
     }
 
     pub fn make_room(&self, need_mb: u32, in_use: Slot) -> Vec<Slot> {
@@ -122,6 +138,7 @@ impl Residency {
             list.iter()
                 .map(|e| e.cost_mb)
                 .sum::<u32>()
+                .saturating_add(self.leaked_mb)
                 .saturating_add(need_mb)
         };
 
@@ -166,6 +183,9 @@ impl Residency {
                 parts.push(',');
             }
             let _ = write!(parts, "{}:{}MB", e.slot.label(), e.cost_mb);
+        }
+        if self.leaked_mb > 0 {
+            let _ = write!(parts, " kept={}MB", self.leaked_mb);
         }
         let _ = write!(parts, "] budget={}", self.budget_mb);
         parts

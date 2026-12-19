@@ -1796,7 +1796,10 @@ impl Scheduler {
         let locked_tag = if locked_run { " [locked]" } else { "" };
         self.host.log(
             GateLogLevel::Info,
-            &format!("gate run {rule_name} #{run_id} start ({trigger_desc}){locked_tag}"),
+            &format!(
+                "gate run {rule_name} #{run_id} start ({}){locked_tag}",
+                trigger_log_desc(&trigger_desc)
+            ),
         );
         let chain = match call_chain {
             Some(mut c) => {
@@ -3658,6 +3661,13 @@ fn event_trigger_desc(ev: &GateEvent) -> String {
     }
 }
 
+fn trigger_log_desc(desc: &str) -> &str {
+    match desc.split_once(':') {
+        Some((kind @ ("capture" | "app_switch"), _)) => kind,
+        _ => desc,
+    }
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -3667,4 +3677,26 @@ fn now_ms() -> i64 {
 
 fn now_iso() -> String {
     Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_log_drops_app_names() {
+        let _why = br_testwhy::why!("S18-2-07: 'gate run ... start (capture:<app>)' put exe names into agent logs; the log line keeps only the trigger kind");
+        let ev = GateEvent::Capture {
+            id: "1".to_string(),
+            ts: 0,
+            kind: "screen".to_string(),
+            app: "secret.exe".to_string(),
+            title: None,
+            text: None,
+        };
+        assert_eq!(trigger_log_desc(&event_trigger_desc(&ev)), "capture");
+        let sw = GateEvent::AppSwitch { app: "secret.exe".to_string(), title: String::new() };
+        assert_eq!(trigger_log_desc(&event_trigger_desc(&sw)), "app_switch");
+        assert_eq!(trigger_log_desc("manual:ui"), "manual:ui");
+    }
 }

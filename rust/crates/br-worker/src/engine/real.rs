@@ -4480,6 +4480,7 @@ impl RealState {
                         && let Some(w) = self.whisper.take()
                     {
                         std::mem::forget(w);
+                        self.residency.forgotten(Slot::Whisper);
                         Log::warn(
                             "whisper: the failed graphics pipeline is kept in memory until the worker restarts (freeing it after a device error ends the worker)",
                         );

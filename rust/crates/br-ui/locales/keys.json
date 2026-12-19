@@ -1244,6 +1244,7 @@
 "Sends a screenshot off this PC",
 "Sends captures you approve to an AI provider.",
 "Sends data to an address built when it runs: {0}",
+"Runs while BetterRecall is locked",
 "Sends data to {0}",
 "Sensitivity of the search-vector check",
 "Server status",

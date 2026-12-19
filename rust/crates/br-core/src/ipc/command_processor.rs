@@ -4888,6 +4888,13 @@ impl CommandProcessor {
                 if !valid_gate_rule_name(rule) {
                     return Reply::err("Invalid rule name.");
                 }
+                // PRIVACY: run-locked weakens the lock like ipc.workWhileLocked, so it needs the same fresh presence.
+                if sub == "run-locked"
+                    && !self.settings().ipc.work_while_locked
+                    && !self.fresh_presence()
+                {
+                    return Reply::err(Self::ERR_PRESENCE_REQUIRED);
+                }
                 GateCall::WhileLocked {
                     rule: rule.to_string(),
                     on: sub == "run-locked",
@@ -4942,7 +4949,7 @@ impl CommandProcessor {
                     nonce: nonce.to_string(),
                 }
             }
-            _ => return Reply::err("Usage: gate list|get|export|set|import|run|dry-run|enable|disable|history|rejected|accept-rejected|discard-rejected|edit-begin|edit-apply|edit-cancel"),
+            _ => return Reply::err("Usage: gate list|get|export|set|import|run|dry-run|enable|disable|run-locked|hold-locked|history|rejected|accept-rejected|discard-rejected|edit-begin|edit-apply|edit-cancel"),
         };
 
         map_gate_reply(self.d.agent.gate(call))

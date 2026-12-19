@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::Duration;
 
-use br_contracts::{DataPaths, Settings};
+use br_contracts::{CaptureMeta, DataPaths, Settings};
 use br_core::{
     AgentError, ClientSession, CoreHost, GateCall, GateGuard, GateSource, GateStartOutcome,
     PipeKind,
@@ -210,6 +210,7 @@ struct Inner {
     told_missed: bool,
     told_unlock: bool,
     ever_allowed: bool,
+    purged: bool,
 }
 
 pub struct GateRuntime {
@@ -245,17 +246,7 @@ impl GateRuntime {
             .gate
             .write_folders
             .iter()
-            .filter_map(|f| {
-                let expanded = if f.len() >= 13 && f[..13].eq_ignore_ascii_case("%USERPROFILE%") {
-                    if profile.is_empty() {
-                        return None;
-                    }
-                    format!("{profile}{}", &f[13..])
-                } else {
-                    f.clone()
-                };
-                Some(PathBuf::from(expanded))
-            })
+            .filter_map(|f| expand_write_folder(f, &profile))
             .collect();
         GateConfig {
             write_folders,
@@ -323,10 +314,20 @@ impl GateRuntime {
             }
         });
         let mut g = self.lock();
-        engine.event(GateEvent::Started);
-        if let Some((paused, locked, default_wl)) = g.lock_state {
-            engine.set_paused(paused, locked, default_wl);
+        if g.engine.is_some() {
+            drop(g);
+            if let Some(w) = watcher {
+                w.stop();
+            }
+            engine.shutdown();
+            return;
         }
+        // LOCK: lock state is unknown until the first gate tick, so started rules see a locked store until then.
+        let (paused, locked, default_wl) = g
+            .lock_state
+            .unwrap_or((false, true, settings.ipc.work_while_locked));
+        engine.set_paused(paused, locked, default_wl);
+        engine.event(GateEvent::Started);
         g.engine = Some(engine);
         g.rules = rules;
         g.watcher = watcher;
@@ -352,6 +353,26 @@ impl GateRuntime {
         }
     }
 
+    pub fn on_purge_all(&self) {
+        self.stop();
+        let mut g = self.lock();
+        g.rules = None;
+        g.purged = true;
+        drop(g);
+        AgentLog::info("recall gate: rules cleared after purge all");
+    }
+
+    pub fn restart_after_purge(&self) {
+        if !self.lock().purged || self.core.store().is_none() {
+            return;
+        }
+        self.start();
+        let mut g = self.lock();
+        if g.engine.is_some() {
+            g.purged = false;
+        }
+    }
+
     fn on_file_changed(&self) {
         let home = self.home();
         let path = DataPaths::gate_rules_file(&home);
@@ -364,7 +385,14 @@ impl GateRuntime {
             return;
         };
         match GateGuard::restore_last_good(&home, self.core.keys(), Some(&store)) {
-            Ok(_) => {
+            Ok(None) => {
+                AgentLog::warn("recall gate: rules file changed outside BetterRecall; set aside");
+                (self.notify)(
+                    "Recall Gate",
+                    "The rules file was changed outside BetterRecall. It was set aside and not loaded.",
+                );
+            }
+            Ok(Some(_)) => {
                 AgentLog::warn("recall gate: rules file changed outside BetterRecall; restored");
                 (self.notify)(
                     "Recall Gate",
@@ -379,6 +407,33 @@ impl GateRuntime {
         if let Some(engine) = &self.lock().engine {
             engine.event(e);
         }
+    }
+
+    pub fn capture_event(&self, m: &CaptureMeta) {
+        let wants_text = {
+            let g = self.lock();
+            if g.engine.is_none() {
+                return;
+            }
+            g.rules.as_ref().is_some_and(|r| r.has_capture_rules())
+        };
+        // PRIVACY: capture text is read only for capture rules, after redaction, and stays out of logs.
+        let text = if wants_text {
+            self.core
+                .store()
+                .and_then(|s| s.get(&m.id).ok().flatten())
+                .map(|d| d.text)
+        } else {
+            None
+        };
+        self.event(GateEvent::Capture {
+            id: m.id.clone(),
+            ts: m.ts.timestamp_millis(),
+            kind: format!("{:?}", m.kind).to_ascii_lowercase(),
+            app: m.app.clone(),
+            title: Some(m.title.clone()),
+            text,
+        });
     }
 
     pub fn set_wait_reason(&self, reason: WaitReason) {
@@ -489,33 +544,21 @@ impl GateRuntime {
             .unwrap_or_default()
     }
 
+    fn presence_names(&self, new: &RuleSet, all: bool) -> Vec<String> {
+        let old = if all { None } else { self.lock().rules.clone() };
+        let default_wl = self.core.settings().current().ipc.work_while_locked;
+        new.presence_changes(old.as_ref(), default_wl)
+    }
+
     fn needs_presence(&self, new: &RuleSet) -> bool {
-        let old: Vec<String> = self
-            .lock()
-            .rules
-            .as_ref()
-            .map(|r| r.powerful_rules())
-            .unwrap_or_default();
-        new.powerful_rules().iter().any(|n| !old.contains(n))
+        !self.presence_names(new, false).is_empty()
     }
 
     fn presence_error(&self, new: &RuleSet, all: bool) -> AgentError {
-        let old: Vec<String> = if all {
-            Vec::new()
-        } else {
-            self.lock()
-                .rules
-                .as_ref()
-                .map(|r| r.powerful_rules())
-                .unwrap_or_default()
-        };
-        let names: Vec<String> = new
-            .powerful_rules()
-            .into_iter()
-            .filter(|n| !old.contains(n))
-            .collect();
+        let names = self.presence_names(new, all);
+        let default_wl = self.core.settings().current().ipc.work_while_locked;
         let mut msg = ERR_PRESENCE.to_string();
-        for line in new.powerful_summary(&names) {
+        for line in new.presence_summary(&names, default_wl) {
             msg.push('\n');
             msg.push_str(&line);
         }
@@ -749,8 +792,37 @@ impl GateRuntime {
     }
 }
 
+pub fn expand_write_folder(f: &str, profile: &str) -> Option<PathBuf> {
+    match f.get(..13) {
+        Some(p) if p.eq_ignore_ascii_case("%USERPROFILE%") => {
+            if profile.is_empty() {
+                return None;
+            }
+            Some(PathBuf::from(format!("{profile}{}", &f[13..])))
+        }
+        _ => Some(PathBuf::from(f)),
+    }
+}
+
 fn new_nonce() -> String {
     let mut b = [0u8; 12];
     br_core::win32::fill_random(&mut b);
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_ascii_write_folder_does_not_panic() {
+        let _why = br_testwhy::why!("S18-3-03/S18-2-03: f[..13] on gate.writeFolders panicked when byte 13 split a multi-byte char (C:\\Users\\田中\\x); prefix check uses get(..13)");
+        let cjk = "C:\\Users\\田中\\x";
+        assert_eq!(expand_write_folder(cjk, "C:\\Users\\me"), Some(PathBuf::from(cjk)));
+        assert_eq!(
+            expand_write_folder("%userprofile%\\Đỗ\\out", "C:\\Users\\Đỗ"),
+            Some(PathBuf::from("C:\\Users\\Đỗ\\Đỗ\\out"))
+        );
+        assert_eq!(expand_write_folder("%USERPROFILE%\\out", ""), None);
+    }
 }
