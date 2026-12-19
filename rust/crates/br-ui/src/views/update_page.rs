@@ -664,6 +664,7 @@ impl Render for UpdateView {
         let weak_auto = cx.entity().downgrade();
         let auto_body = v_flex()
             .w_full()
+            .min_w_0()
             .gap(px(6.0))
             .child(
                 FluentToggleSwitch::new("update-auto-toggle", st.auto)
@@ -680,6 +681,8 @@ impl Render for UpdateView {
                 caption(tr(
                     "When on, BetterRecall checks GitHub every 12 hours and installs signed updates while you are away from the PC. When off, it connects only when you select Check for updates. Revocations reach this PC only through update checks.",
                 ))
+                .w_full()
+                .min_w_0()
                 .text_color(t.text_secondary),
             );
 

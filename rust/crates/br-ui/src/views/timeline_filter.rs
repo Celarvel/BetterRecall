@@ -4,6 +4,7 @@
 //! 0.4.4 item 6: filters on the Timeline page (type, app, website, text), applied to the loaded
 //! day before the hour filter, so the histogram, the count line and the grid all follow them.
 
+use unicode_normalization::UnicodeNormalization;
 use crate::i18n::{tr, trf};
 use crate::mock::CaptureKind;
 
@@ -74,14 +75,11 @@ impl TimelineFilter {
         if text.is_empty() {
             return true;
         }
-        let hay = format!(
+        let hay = fold(&format!(
             "{}\n{}\n{}\n{}",
             item.title, item.app, item.site, item.snippet
-        )
-        .to_lowercase();
-        text.to_lowercase()
-            .split_whitespace()
-            .all(|w| hay.contains(w))
+        ));
+        fold(text).split_whitespace().all(|w| hay.contains(w))
     }
 
     pub fn apply(&self, items: &[CaptureItem]) -> Vec<CaptureItem> {
@@ -90,6 +88,13 @@ impl TimelineFilter {
         }
         items.iter().filter(|i| self.matches(i)).cloned().collect()
     }
+}
+
+fn fold(text: &str) -> String {
+    text.nfd()
+        .filter(|c| !unicode_normalization::char::is_combining_mark(*c))
+        .collect::<String>()
+        .to_lowercase()
 }
 
 pub fn facet_options(
@@ -128,4 +133,37 @@ pub fn facet_options(
 pub fn filtered_count_text(shown: usize, total: usize) -> String {
     let n = |v: usize| crate::mock::format_int_commas(v as i64);
     trf("{0} of {1} captures match the filters", &[&n(shown), &n(total)])
+}
+
+#[cfg(test)]
+mod accent_tests {
+    use super::*;
+
+    #[test]
+    fn text_filter_ignores_accents_s19_optiplex() {
+        let _why = br_testwhy::why!("S19 Optiplex batch 1: Timeline text filter 'Ecrire' found 0 of 926 'Écrire' captures while Search matched; filter folds accents (NFD, marks dropped)");
+        let item = CaptureItem {
+            id: "1".into(),
+            ts: chrono::Utc::now(),
+            kind: CaptureKind::Screen,
+            app: "Écrire Ñotes 日本語".into(),
+            title: String::new(),
+            snippet: String::new(),
+            has_thumb: false,
+            duration_s: None,
+            is_weak: false,
+            site: String::new(),
+            replay_id: None,
+            replay_offset_ms: None,
+            text_match: false,
+            query: String::new(),
+            ago: String::new(),
+        };
+        for q in ["Ecrire", "écrire", "notes", "日本語"] {
+            let f = TimelineFilter { text: q.into(), ..Default::default() };
+            assert!(f.matches(&item), "{q}");
+        }
+        let f = TimelineFilter { text: "Ecrira".into(), ..Default::default() };
+        assert!(!f.matches(&item));
+    }
 }

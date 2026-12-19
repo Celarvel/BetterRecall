@@ -45,6 +45,15 @@ schedule = { every = "5m" }
 notify = { title = "Recall Gate", text = "Rule ran" }
 "#;
 
+fn new_rule_template(existing: &str) -> String {
+    let taken = |name: &str| existing.contains(&format!("name = \"{name}\""));
+    let name = (1..)
+        .map(|i| if i == 1 { "new-rule".to_string() } else { format!("new-rule-{i}") })
+        .find(|n| !taken(n))
+        .unwrap_or_else(|| "new-rule".to_string());
+    NEW_RULE_TEMPLATE.replacen("name = \"new-rule\"", &format!("name = \"{name}\""), 1)
+}
+
 #[derive(Debug, Clone)]
 enum GateDialog {
     Editor {
@@ -449,7 +458,8 @@ impl GateView {
                                     toml.push('\n');
                                 }
                                 toml.push('\n');
-                                toml.push_str(NEW_RULE_TEMPLATE);
+                                let template = new_rule_template(&toml);
+                                toml.push_str(&template);
                             }
                         }
                         this.editor_input.update(cx, |st, cx| {
@@ -1731,6 +1741,16 @@ fn review_lines(message: &str) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn add_rule_template_takes_a_free_name() {
+        let _why = br_testwhy::why!("S19 Optiplex batch 1: Add rule appended a second new-rule, so saving it unedited failed on a duplicate name; template now picks new-rule-N");
+        assert!(super::new_rule_template("").contains("name = \"new-rule\""));
+        let one = "[[rule]]\nname = \"new-rule\"\n";
+        assert!(super::new_rule_template(one).contains("name = \"new-rule-2\""));
+        let two = "[[rule]]\nname = \"new-rule\"\n[[rule]]\nname = \"new-rule-2\"\n";
+        assert!(super::new_rule_template(two).contains("name = \"new-rule-3\""));
+    }
+
     #[test]
     fn notice_ids_pass_the_agent_validator() {
         let _why = br_testwhy::why!("S18-4-01: notice id gate-locked failed ui.noticesHidden validation, so OK never stuck and Turn off never cleared ipc.workWhileLocked; ids are alphanumeric now");
