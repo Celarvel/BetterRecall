@@ -1076,6 +1076,8 @@ impl GateView {
             )),
             GateDialog::Review { lines } => {
                 let mut col = v_flex()
+                    .id("gate-review-list")
+                    .overflow_y_scroll()
                     .w(px(520.0))
                     .max_h(px(380.0))
                     .gap(px(6.0))

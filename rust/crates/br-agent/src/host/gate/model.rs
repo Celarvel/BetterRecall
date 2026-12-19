@@ -628,12 +628,51 @@ fn collect_protect(steps: &[StepDef], data_home: &std::path::Path, out: &mut Vec
     }
 }
 
+pub const SUMMARY_MAX_CHARS: usize = 8_000;
+const SUMMARY_KEEP_CHARS: usize = 3_000;
+
+pub fn is_hidden_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{17B4}'
+            | '\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
+}
+
 fn one_line(s: &str) -> String {
-    let s: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-    if s.chars().count() > 120 {
-        s.chars().take(117).collect::<String>() + "..."
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_control() {
+            out.push(' ');
+        } else if is_hidden_char(c) {
+            out.push_str(&format!("[U+{:04X}]", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    let n = out.chars().count();
+    if n > SUMMARY_MAX_CHARS {
+        let head: String = out.chars().take(SUMMARY_KEEP_CHARS).collect();
+        let tail: String = out.chars().skip(n - SUMMARY_KEEP_CHARS).collect();
+        format!("{head} [... {} characters not shown ...] {tail}", n - 2 * SUMMARY_KEEP_CHARS)
     } else {
-        s
+        out
     }
 }
 
@@ -2045,6 +2084,20 @@ mod tests {
         let moved = RuleSet::parse("version = 1\n\n[[rule]]\nname = \"backup\"\n[rule.trigger]\nstarted = true\n[[rule.step]]\npowershell = { command = \"Get-Date\" }\n")
             .unwrap_or_else(|e| panic!("parse failed: {e:?}"));
         assert_eq!(moved.presence_changes(Some(&old), false), vec!["backup".to_string()]);
+    }
+
+    #[test]
+    fn review_shows_the_whole_command_and_marks_hidden_characters() {
+        let _why = br_testwhy::why!("2026-12-19 review: Review cut commands at 120 chars (damage could sit after char 117) and kept bidi overrides that spoof a shown path; one_line keeps up to SUMMARY_MAX_CHARS with the end always shown and writes hidden/bidi characters as [U+XXXX]");
+        let long = format!("Get-Date; {}; Remove-Item C:\\x", "a".repeat(200));
+        let shown = one_line(&long);
+        assert!(shown.ends_with("Remove-Item C:\\x"), "{shown}");
+        let huge = format!("start {} Remove-Item end", "b".repeat(SUMMARY_MAX_CHARS));
+        let cut = one_line(&huge);
+        assert!(cut.starts_with("start ") && cut.ends_with("Remove-Item end"));
+        assert!(cut.contains("characters not shown"));
+        let spoof = one_line("C:\\safe\u{202E}txt.exe\u{200B}");
+        assert_eq!("C:\\safe[U+202E]txt.exe[U+200B]", spoof);
     }
 
     #[test]
