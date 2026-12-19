@@ -395,6 +395,7 @@ impl ModelsView {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.open_dropdown = None;
                                 this.edition_dialog = Some(to);
+                                this.reload(cx);
                                 cx.notify();
                             })),
                     ),
@@ -926,7 +927,7 @@ impl ModelsView {
             },
             tr("Cancel"),
             to == Edition::Lite,
-            !enough,
+            !enough || self.busy,
             t,
             cx.listener(move |this, _, _, cx| this.switch_edition(to, cx)),
             cx.listener(|this, _, _, cx| {
@@ -987,6 +988,7 @@ impl ModelsView {
             target,
             target_label,
         });
+        self.reload(cx);
         cx.notify();
     }
 
@@ -1161,7 +1163,7 @@ impl ModelsView {
             tr("Download"),
             tr("Cancel"),
             false,
-            !enough,
+            !enough || self.busy,
             t,
             cx.listener(move |this, _, _, cx| {
                 this.execute_download(&target_key, cx);
