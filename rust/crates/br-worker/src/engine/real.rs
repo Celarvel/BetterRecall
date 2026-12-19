@@ -49,6 +49,7 @@ const WHISPER_RETRY_AFTER: Duration = Duration::from_secs(60);
 pub const MODELS_LOG_EVERY: Duration = Duration::from_secs(3600);
 const EMBEDDER_LOADING: &str = "embedder";
 const NSFW_LOADING: &str = "nsfw gate";
+const WHISPER_LOADING: &str = "Whisper";
 pub const BENCH_TEXT: &str =
     "BetterRecall benchmark: quarterly sales spreadsheet, Tabelle mit Umsatzzahlen, bảng doanh thu.";
 
@@ -137,6 +138,7 @@ struct RealState {
     whisper: Option<WhisperGenAi>,
     whisper_device: Option<DeviceInfo>,
     whisper_model: Option<WhisperModel>,
+    whisper_loading: Arc<Mutex<Option<&'static str>>>,
     pending_picks: Vec<(PathBuf, br_contracts::model_pick::ModelPick)>,
     deferred_writes: Option<Vec<Box<dyn FnOnce() + Send>>>,
     amd_bench_kind: Option<&'static str>,
@@ -371,6 +373,11 @@ impl RealEngine {
             Log::warn("embedder still checked out after 60 s; loading another copy");
         }
         st
+    }
+
+    #[doc(hidden)]
+    pub fn whisper_loading_label_for_test(&self) -> String {
+        self.state.lock().expect("real engine lock").whisper_loading_label()
     }
 
     #[doc(hidden)]
@@ -708,6 +715,7 @@ impl RealState {
             whisper: None,
             whisper_device: None,
             whisper_model: None,
+            whisper_loading: Arc::new(Mutex::new(None)),
             pending_picks: Vec::new(),
             deferred_writes: None,
             amd_bench_kind: None,
@@ -754,6 +762,7 @@ impl RealState {
         s.ocr_fallback_logged = self.ocr_fallback_logged;
         s.last_ocr_err = self.last_ocr_err.clone();
         s.power = Arc::clone(&self.power);
+        s.whisper_loading = Arc::clone(&self.whisper_loading);
         s
     }
 
@@ -4334,6 +4343,19 @@ impl RealState {
         unreachable!("the second attempt always returns")
     }
 
+    fn whisper_loading_label(&self) -> String {
+        self.whisper_model
+            .map(WhisperModel::component_id)
+            .or_else(|| *self.whisper_loading.lock().unwrap_or_else(|e| e.into_inner()))
+            .or_else(|| {
+                WhisperModel::from_setting(&self.s.whisper_model)
+                    .filter(|m| WhisperModel::installed(&self.s.model_dir).contains(m))
+                    .map(WhisperModel::component_id)
+            })
+            .unwrap_or(WHISPER_LOADING)
+            .to_string()
+    }
+
     fn load_whisper(&mut self) -> Result<(), WorkerError> {
         if self.whisper.is_some() {
             return Ok(());
@@ -4341,6 +4363,7 @@ impl RealState {
         let (_, p0) = crate::memory::process_memory_mb();
         self.make_room_for(Slot::Whisper);
         let res = self.load_whisper_inner();
+        *self.whisper_loading.lock().unwrap_or_else(|e| e.into_inner()) = None;
         crate::memory::log_step("load_whisper");
         if res.is_ok() {
             self.note_residency_load(Slot::Whisper, p0);
@@ -4409,6 +4432,7 @@ impl RealState {
             let comp = wm.component_id();
             let model_dir = ModelCatalog::dir(&self.s.model_dir, comp);
             let cache_dir = self.whisper_cache_dir(main.as_ref(), comp, &model_dir);
+            *self.whisper_loading.lock().unwrap_or_else(|e| e.into_inner()) = Some(comp);
             match WhisperGenAi::new(&model_dir, &dev.id, Some(&cache_dir)) {
                 Ok(w) => {
                     Log::info(&format!("whisper {comp} on {} ({})", dev.label(), dev.id));
@@ -5071,13 +5095,14 @@ impl IWorkerEngine for RealEngine {
             {
                 return Err(WorkerError::DeviceFailed(msg.clone()));
             }
+            let label = st.whisper_loading_label();
             if !st.preload.whisper {
                 st.preload.set(PreloadStep::Whisper, true);
                 Log::info("whisper: loading in the background");
                 drop(st);
                 self.spawn_preload(vec![PreloadStep::Whisper]);
             }
-            return Err(WorkerError::Loading(ModelCatalog::WHISPER.to_string()));
+            return Err(WorkerError::Loading(label));
         }
         st.load_whisper()?;
         st.residency.touch(Slot::Whisper, Instant::now());
@@ -5090,7 +5115,7 @@ impl IWorkerEngine for RealEngine {
             .map_or(ModelCatalog::WHISPER, WhisperModel::component_id);
         let whisper_key = st.whisper_device.as_ref().map_or_else(|| "cpu".to_string(), DeviceGate::key);
         let Some(whisper) = st.whisper.take() else {
-            return Err(WorkerError::Loading(ModelCatalog::WHISPER.to_string()));
+            return Err(WorkerError::Loading(st.whisper_loading_label()));
         };
         st.out.push(Slot::Whisper);
         drop(st);

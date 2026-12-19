@@ -2433,3 +2433,31 @@ fn embedder_users_wait_for_a_checked_out_embedder_instead_of_loading_a_copy() {
     t.join().unwrap();
     assert!(!engine.embedder_out_after_wait_for_test(), "no wait when nothing is checked out");
 }
+
+#[test]
+fn whisper_loading_reply_names_the_model_being_loaded() {
+    let _why = br_testwhy::why!("S19 Optiplex ce0d0ea: first transcribe after each worker start said 'Model loading: whisper-large-v3-turbo.' while whisper-base was loading; the Loading reply now names the Whisper model being loaded, else plain 'Whisper'");
+    let dir = ScopedDir::new("whisper-loading-label");
+    let s = test_settings(dir.path(), |x| {
+        x.audio.whisper_model = "base".into();
+        x.ocr.enabled = false;
+        x.privacy.nsfw_filter = false;
+    });
+    let engine = RealEngine::new(s, dir.path().to_path_buf());
+    assert_eq!("Whisper", engine.whisper_loading_label_for_test());
+    let base = ModelCatalog::dir(&dir.path().join("models"), ModelCatalog::WHISPER_BASE);
+    fs::create_dir_all(&base).unwrap();
+    for f in [
+        "openvino_encoder_model.xml",
+        "openvino_decoder_model.xml",
+        "openvino_tokenizer.xml",
+        "openvino_detokenizer.xml",
+    ] {
+        fs::write(base.join(f), b"").unwrap();
+    }
+    assert_eq!("whisper-base", engine.whisper_loading_label_for_test());
+    assert_eq!(
+        "Model loading: whisper-base.",
+        WorkerError::Loading(engine.whisper_loading_label_for_test()).to_string()
+    );
+}

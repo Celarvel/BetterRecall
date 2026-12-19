@@ -4,7 +4,7 @@
 //! LoopbackHub, AudioReplayEncoder, TranscriptSource, AudioGuardTimeline, and Transcriber (`Audio\AudioServices.cs`).
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -681,6 +681,8 @@ pub struct TranscriptSource {
     model_missing_logged: AtomicBool,
     session_meter: Mutex<Option<Arc<SessionMeter>>>,
     disposed: AtomicBool,
+    backlog_hold: AtomicU8,
+    worker_warming: Mutex<Option<BoolProvider>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -690,7 +692,12 @@ impl TranscriptSource {
     pub const QUEUE_SEGMENTS: usize = 8;
     pub const QUEUE_MAX_AUDIO_MS: i64 = 120_000;
     pub const QUEUE_MAX_SEGMENTS: usize = 64;
+    pub const LOADING_MAX_AUDIO_MS: i64 = 300_000;
+    pub const LOADING_MAX_SEGMENTS: usize = 512;
     pub const GUARD_PAD_100NS: i64 = 2_500_000;
+    const HOLD_NONE: u8 = 0;
+    const HOLD_LOADING: u8 = 1;
+    const HOLD_CATCH_UP: u8 = 2;
 
     fn alloc(
         source: &str,
@@ -735,7 +742,33 @@ impl TranscriptSource {
             model_missing_logged: AtomicBool::new(false),
             session_meter: Mutex::new(None),
             disposed: AtomicBool::new(false),
+            backlog_hold: AtomicU8::new(Self::HOLD_NONE),
+            worker_warming: Mutex::new(None),
         })
+    }
+
+    pub fn set_worker_warming(&self, warming: BoolProvider) {
+        *self
+            .worker_warming
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(warming);
+    }
+
+    pub fn note_model_loading(&self, loading: bool) {
+        if loading {
+            self.backlog_hold.store(Self::HOLD_LOADING, Ordering::Release);
+        } else {
+            let _ = self.backlog_hold.compare_exchange(
+                Self::HOLD_LOADING,
+                Self::HOLD_CATCH_UP,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        }
+    }
+
+    pub fn backlog_held(&self) -> bool {
+        self.backlog_hold.load(Ordering::Acquire) != Self::HOLD_NONE
     }
 
     pub fn set_session_meter(&self, meter: Arc<SessionMeter>) {
@@ -990,7 +1023,13 @@ impl TranscriptSource {
     ) -> Option<(SpeechSegment, usize)> {
         self.segments_count.fetch_add(1, Ordering::AcqRel);
         let produced_ms = seg.duration_ms.max(0) as i64;
-        let evicted = {
+        let warming = self
+            .worker_warming
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .is_some_and(|f| f());
+        let (evicted, loading, max_ms) = {
             let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
             if q.closed {
                 // PRIVACY: zeroize rejected PCM samples when the queue is closed so audio does not linger in heap memory.
@@ -1001,9 +1040,25 @@ impl TranscriptSource {
             let mut queued_ms: i64 = q.items.iter().map(|s| s.duration_ms.max(0) as i64).sum();
             let new_ms = seg.duration_ms.max(0) as i64;
             let mut ev = Vec::new();
-            let cap = (self.settings)().budget.transcribe_queue.max(1);
+            let mut cap = (self.settings)().budget.transcribe_queue.max(1);
+            let mut max_ms = Self::QUEUE_MAX_AUDIO_MS;
+            let hold = self.backlog_hold.load(Ordering::Acquire);
+            let caught_up = queued_ms + new_ms <= Self::QUEUE_MAX_AUDIO_MS && q.items.len() < cap;
+            if hold == Self::HOLD_CATCH_UP && caught_up {
+                let _ = self.backlog_hold.compare_exchange(
+                    Self::HOLD_CATCH_UP,
+                    Self::HOLD_NONE,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+            }
+            let loading = hold == Self::HOLD_LOADING;
+            if warming || loading || (hold == Self::HOLD_CATCH_UP && !caught_up) {
+                max_ms = Self::LOADING_MAX_AUDIO_MS;
+                cap = Self::LOADING_MAX_SEGMENTS;
+            }
             while !q.items.is_empty()
-                && (queued_ms + new_ms > Self::QUEUE_MAX_AUDIO_MS || q.items.len() >= cap)
+                && (queued_ms + new_ms > max_ms || q.items.len() >= cap)
             {
                 if let Some(old) = q.items.pop_front() {
                     queued_ms -= old.duration_ms.max(0) as i64;
@@ -1012,7 +1067,7 @@ impl TranscriptSource {
             }
             q.items.push_back(seg);
             self.queue_cv.notify_one();
-            ev
+            (ev, loading, max_ms)
         };
         self.loss
             .lock()
@@ -1021,7 +1076,11 @@ impl TranscriptSource {
         let dropped = evicted.len() as i64;
         if dropped > 0 {
             let ms: i64 = evicted.iter().map(|s| s.duration_ms.max(0) as i64).sum();
-            self.note_dropped_at(now_ms, ms);
+            if loading {
+                self.dropped_ms.fetch_add(ms, Ordering::AcqRel);
+            } else {
+                self.note_dropped_at(now_ms, ms);
+            }
         }
         let mut first: Option<(SpeechSegment, usize)> = None;
         for mut old in evicted {
@@ -1046,9 +1105,10 @@ impl TranscriptSource {
             };
             if should_warn {
                 AgentLog::warn(&format!(
-                    "transcribe {}: the worker is behind, {} s of audio wait and the oldest was dropped ({n} so far{})",
+                    "transcribe {}: the worker is {}, {} s of audio wait and the oldest was dropped ({n} so far{})",
                     self.source,
-                    Self::QUEUE_MAX_AUDIO_MS / 1000,
+                    if loading { "loading Whisper" } else { "behind" },
+                    max_ms / 1000,
                     self.loss_share_at(now_ms)
                         .map(|p| format!(", {:.0} % of speech in the last 10 min", p * 100.0))
                         .unwrap_or_default()
@@ -1095,7 +1155,7 @@ impl TranscriptSource {
     pub fn recv_if_timeout(
         &self,
         timeout: Duration,
-        take: impl Fn(i64, i32) -> bool,
+        take: impl Fn(&SpeechSegment) -> bool,
     ) -> RecvIf {
         let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         if q.items.is_empty() && !q.closed && !timeout.is_zero() {
@@ -1106,7 +1166,7 @@ impl TranscriptSource {
                 .0;
         }
         match q.items.front() {
-            Some(s) if take(s.start_qpc_100ns, s.duration_ms) => {
+            Some(s) if take(s) => {
                 q.items.pop_front().map_or(RecvIf::Empty, RecvIf::Took)
             }
             Some(_) => RecvIf::Refused,
@@ -1270,6 +1330,10 @@ pub trait TranscribeBackend: Send + Sync {
         language: &str,
         ct: &CancelToken,
     ) -> Result<TranscribeResult, WorkerError>;
+
+    fn warming(&self) -> bool {
+        false
+    }
 }
 
 impl TranscribeBackend for WorkerClient {
@@ -1281,6 +1345,10 @@ impl TranscribeBackend for WorkerClient {
         ct: &CancelToken,
     ) -> Result<TranscribeResult, WorkerError> {
         WorkerClient::transcribe(self, pcm_16k_mono, source, language, ct)
+    }
+
+    fn warming(&self) -> bool {
+        self.supervisor().is_starting()
     }
 }
 
@@ -1397,6 +1465,7 @@ impl Transcriber {
     pub const FILLER_MAX_SPEECH_MS: i64 = 2_000;
     pub const COALESCE_GAP_100NS: i64 = 100_000_000;
     pub const COALESCE_SILENCE_SAMPLES: usize = 4_800;
+    pub const WHISPER_WINDOW_SAMPLES: usize = 480_000;
     pub const BATCH_IDLE_MS: i64 = 10_000;
     pub const BATCH_MAX_WAIT_MS: i64 = 90_000;
     pub const SILENT_DBFS: f64 = -50.0;
@@ -1591,24 +1660,26 @@ impl Transcriber {
         ct: &CancelToken,
     ) -> Vec<SpeechSegment> {
         let max_ms = ((self.settings)().audio.max_segment_s.clamp(5, 30) as i64) * 1000;
-        let mut total = first.duration_ms.max(0) as i64;
+        let max_samples = (max_ms as usize * 16).min(Self::WHISPER_WINDOW_SAMPLES);
+        let mut joined = first.samples.len();
         let mut prev_end = first.start_qpc_100ns + (first.duration_ms as i64) * 10_000;
         let mut batch = vec![first];
         let gen0 = src.generation().0;
         let started = tick_count64();
         let mut last_at = started;
-        while total < max_ms {
-            let (pe, tot) = (prev_end, total);
+        while joined < max_samples {
+            let (pe, len) = (prev_end, joined);
             let wait = if self.batch_idle_ms > 0 {
                 Duration::from_millis(100)
             } else {
                 Duration::ZERO
             };
-            match src.recv_if_timeout(wait, move |start, dur| {
-                start - pe <= Self::COALESCE_GAP_100NS && tot + dur.max(0) as i64 <= max_ms
+            match src.recv_if_timeout(wait, move |next| {
+                next.start_qpc_100ns - pe <= Self::COALESCE_GAP_100NS
+                    && len + Self::COALESCE_SILENCE_SAMPLES + next.samples.len() <= max_samples
             }) {
                 RecvIf::Took(next) => {
-                    total += next.duration_ms.max(0) as i64;
+                    joined += Self::COALESCE_SILENCE_SAMPLES + next.samples.len();
                     prev_end = next.start_qpc_100ns + (next.duration_ms as i64) * 10_000;
                     batch.push(next);
                     last_at = tick_count64();
@@ -1690,6 +1761,8 @@ impl Transcriber {
                 .1
                 .clone()
         };
+        let worker = self.worker.clone();
+        src.set_worker_warming(Arc::new(move || worker.warming()));
 
         loop {
             if ct.is_cancelled() {
@@ -1835,7 +1908,14 @@ impl Transcriber {
                 continue;
             };
             let mut j = i + 1;
-            while j < pieces.len() && labels[j].is_some() && labels[j] == labels[i] {
+            let mut len = pieces[i].0.samples.len();
+            while j < pieces.len()
+                && labels[j].is_some()
+                && labels[j] == labels[i]
+                && len + Self::COALESCE_SILENCE_SAMPLES + pieces[j].0.samples.len()
+                    <= Self::WHISPER_WINDOW_SAMPLES
+            {
+                len += Self::COALESCE_SILENCE_SAMPLES + pieces[j].0.samples.len();
                 j += 1;
             }
             let start = pieces[i].0.start_qpc_100ns;
@@ -1996,8 +2076,12 @@ impl Transcriber {
         loop {
             let lang = (self.settings)().audio.language;
             match self.worker.transcribe(samples, src.source(), &lang, ct) {
-                Ok(r) => return Ok(Some(r)),
+                Ok(r) => {
+                    src.note_model_loading(false);
+                    return Ok(Some(r));
+                }
                 Err(e) if e.model_loading() => {
+                    src.note_model_loading(true);
                     AgentLog::debug(&format!(
                         "transcribe {}: {} Segment kept",
                         src.source(),
@@ -2010,7 +2094,10 @@ impl Transcriber {
                         return Ok(None);
                     }
                 }
-                Err(WorkerError::Reply(msg)) => return Err(msg),
+                Err(WorkerError::Reply(msg)) => {
+                    src.note_model_loading(false);
+                    return Err(msg);
+                }
                 Err(WorkerError::Cancelled) if ct.is_cancelled() => return Ok(None),
                 Err(e) if attempt < Self::MAX_ATTEMPTS => {
                     self.retried.fetch_add(1, Ordering::AcqRel);
@@ -2035,6 +2122,7 @@ impl Transcriber {
                     attempt += 1;
                 }
                 Err(e) => {
+                    src.note_model_loading(false);
                     self.gave_up.fetch_add(1, Ordering::AcqRel);
                     src.note_dropped_at(tick_count64(), samples.len() as i64 / 16);
                     return Err(format!(

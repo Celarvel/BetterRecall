@@ -2060,11 +2060,12 @@ fn transcriber_joins_queued_segments_up_to_max_segment() {
     let step = 75_000_000;
     let segs: Vec<SpeechSegment> = (0..8).map(|i| five_s_segment(base + i * step)).collect();
     let (lens, rows) = run_join_case(segs, 3);
-    let joined = 6 * 80_000 + 5 * Transcriber::COALESCE_SILENCE_SAMPLES;
-    assert_eq!(vec![80_000, joined, 80_000], lens);
+    let joined = 5 * 80_000 + 4 * Transcriber::COALESCE_SILENCE_SAMPLES;
+    let rest = 2 * 80_000 + Transcriber::COALESCE_SILENCE_SAMPLES;
+    assert_eq!(vec![80_000, joined, rest], lens);
     let row = rows
         .iter()
-        .find(|r| r.duration_ms == 5 * 7_500 + 5_000)
+        .find(|r| r.duration_ms == 4 * 7_500 + 5_000)
         .expect("joined row spans the pieces");
     let off = (row.ts - Transcriber::qpc_to_wall(base + step)).num_milliseconds();
     assert!(off.abs() < 1_000, "row ts off by {off} ms");
@@ -2151,6 +2152,134 @@ fn transcriber_does_not_join_across_a_10_s_gap() {
     let (lens, rows) = run_join_case(segs, 3);
     assert_eq!(vec![80_000, 80_000, 80_000], lens);
     assert!(rows.iter().all(|r| r.duration_ms == 5_000));
+}
+
+#[test]
+fn joined_window_never_exceeds_30_s_of_samples() {
+    let _why = br_testwhy::why!("S19 Optiplex ce0d0ea: worker transcribe input reached 2,405,120 B (37.6 s) because take_batch counted speech duration_ms but not the 300 ms gaps join_pieces adds; a window is now capped at 480,000 samples and the rest waits for the next window");
+    let base = OutputCapture::qpc_100ns(qpc()) - 900_000_000;
+    let step = 40_000_000;
+    let segs: Vec<SpeechSegment> = (0..9)
+        .map(|i| SpeechSegment {
+            samples: vec![0.2f32; 57_600],
+            start_qpc_100ns: base + i * step,
+            duration_ms: 3_600,
+            app: String::new(),
+        })
+        .collect();
+    let (lens, _) = run_join_case(segs, 3);
+    let full = 7 * 57_600 + 6 * Transcriber::COALESCE_SILENCE_SAMPLES;
+    assert_eq!(vec![57_600, full, 57_600], lens);
+    assert!(lens.iter().all(|&n| n <= Transcriber::WHISPER_WINDOW_SAMPLES));
+}
+
+fn queue_test_source() -> Arc<TranscriptSource> {
+    let hub = Arc::new(LoopbackHub::with_opener(Arc::new(|_| Ok(FakeStream::new(None)))));
+    TranscriptSource::new(
+        "system",
+        Some(hub),
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(AudioVerdict::allowed),
+    )
+    .unwrap()
+}
+
+fn queued_30_s(i: i64) -> SpeechSegment {
+    SpeechSegment {
+        samples: vec![0.1f32; 16],
+        start_qpc_100ns: i,
+        duration_ms: 30_000,
+        app: String::new(),
+    }
+}
+
+#[test]
+fn audio_waits_while_whisper_loads_and_catches_up_after() {
+    let _why = br_testwhy::why!("S19 Optiplex ce0d0ea: after each worker restart Whisper took about 80 s to load and the 120 s queue cap dropped audio and raised the audio-dropping banner; while Whisper loads the queue holds up to 300 s, drops then do not count as loss, and the 120 s cap returns once the backlog is caught up");
+    let src = queue_test_source();
+    let now = 1_000_000i64;
+    src.note_model_loading(true);
+    for i in 0..10 {
+        assert!(
+            src.enqueue_segment_at(queued_30_s(i), now).is_none(),
+            "segment {i} dropped while Whisper loads"
+        );
+    }
+    assert!(src.enqueue_segment_at(queued_30_s(10), now).is_some(), "300 s bound");
+    assert_eq!(1, src.evicted());
+    assert_eq!(30_000, src.dropped_ms());
+    assert_eq!(Some(0.0), src.loss_share_at(now), "a drop during the load must not raise the banner");
+    src.note_model_loading(false);
+    assert!(src.backlog_held(), "catch-up keeps the raised cap");
+    for _ in 0..5 {
+        assert!(src.try_recv().is_some());
+    }
+    assert!(src.enqueue_segment_at(queued_30_s(11), now).is_none(), "catch-up dropped audio");
+    for _ in 0..4 {
+        assert!(src.try_recv().is_some());
+    }
+    assert!(src.enqueue_segment_at(queued_30_s(12), now).is_none());
+    assert!(!src.backlog_held(), "under 120 s the backlog is caught up");
+    assert!(src.enqueue_segment_at(queued_30_s(13), now).is_none());
+    assert!(src.enqueue_segment_at(queued_30_s(14), now).is_some(), "120 s cap is back");
+    assert!(src.loss_share_at(now).unwrap() > 0.0);
+
+    let starting = queue_test_source();
+    starting.set_worker_warming(Arc::new(|| true));
+    for i in 0..10 {
+        assert!(
+            starting.enqueue_segment_at(queued_30_s(i), now).is_none(),
+            "segment {i} dropped while the worker starts"
+        );
+    }
+}
+
+#[test]
+fn transcriber_marks_the_source_while_whisper_loads() {
+    let _why = br_testwhy::why!("S19 Optiplex ce0d0ea: the 'Model loading' reply must switch the source to the raised load cap so audio waits instead of being dropped at 120 s");
+    let calls = Arc::new(AtomicI32::new(0));
+    let calls_cb = calls.clone();
+    let backend = FakeBackend::new(move |_, _, _, _| {
+        calls_cb.fetch_add(1, Ordering::AcqRel);
+        Err(WorkerError::Reply("Model loading: whisper-base.".to_string()))
+    });
+    let src = queue_test_source();
+    src.note_guard(
+        0,
+        AudioVerdict {
+            gate: AudioGate::Allowed,
+            app: "teams".to_string(),
+            epoch: 0,
+            hwnd: 0,
+        },
+    );
+    let tr = Arc::new(
+        Transcriber::new(
+            backend,
+            Arc::new(|| None),
+            Arc::new(Settings::default),
+            Arc::new(|| {}),
+        )
+        .with_timing(
+            Arc::new(|_| Duration::from_millis(200)),
+            Duration::from_millis(300),
+            100,
+        )
+        .with_batch_idle(0),
+    );
+    let base = OutputCapture::qpc_100ns(qpc()) - 900_000_000;
+    src.enqueue_segment(five_s_segment(base));
+    let cts = CancelSource::new();
+    let (tr_bg, src_bg, tok) = (tr.clone(), src.clone(), cts.token());
+    let handle = thread::spawn(move || tr_bg.run(src_bg, &tok));
+    assert!(until(|| calls.load(Ordering::Acquire) >= 1, Duration::from_secs(5)));
+    assert!(until(|| src.backlog_held(), Duration::from_secs(2)));
+    for i in 0..8 {
+        assert!(src.enqueue_segment_for_test(queued_30_s(i)).is_none(), "segment {i} dropped");
+    }
+    cts.cancel();
+    handle.join().unwrap();
 }
 
 #[test]
