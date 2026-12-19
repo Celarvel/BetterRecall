@@ -1,4 +1,10 @@
 {
+ "BetterRecall locked before you saved the recovery code. Create a new one.": "在你保存恢复代码之前，BetterRecall 已锁定。请创建一个新的恢复代码。",
+ "More captures keep arriving. Pause capture and try again.": "仍有新的捕获不断加入。请暂停捕获后重试。",
+ "The results changed before the copy finished, so nothing was copied.": "复制完成前结果已更改，因此未复制任何内容。",
+ "An export is already running.": "已有导出正在进行。",
+ "Deleting…": "正在删除…",
+ "Re-indexing did not start: {0}": "未能开始重新索引：{0}",
  "  ·  No-network guarantee off: cloud describe is on.": "  ·  无网络保证已关闭：云端描述已开启。",
  " Too many wrong tries. Try again in {0} s.": " 错误次数过多，请在 {0} 秒后重试。",
  " Try again after {0}": " 请在 {0} 后重试",
@@ -51,6 +57,7 @@
  "72 fps": "72 fps",
  "75 fps": "75 fps",
  "768 (most accurate)": "768（最准确）",
+ "8 to 1024 characters. A forgotten passphrase cannot be recovered.": "8 到 1024 个字符。忘记的密码短语无法恢复。",
  "90 fps": "90 fps",
  "A benchmark measures your graphics adapters and AI devices and proposes settings. It takes a few minutes and changes nothing until you apply.": "基准测试将检测你的图形适配器和 AI 设备并给出推荐设置。需几分钟，在应用前不会修改任何设置。",
  "A build that is not installed downloads after Save.": "未安装的版本会在保存后下载。",

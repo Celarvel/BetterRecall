@@ -569,7 +569,11 @@ impl McpView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let ok = res.is_ok();
         self.settings_msg = res.err().map(|e| (true, e));
+        if ok {
+            self.refresh(cx);
+        }
         cx.notify();
     }
 
@@ -718,6 +722,7 @@ impl McpView {
                     Ok(_) => {
                         this.bypass.close(window, cx);
                         this.settings_msg = None;
+                        this.refresh(cx);
                     }
                     Err(e) => this.bypass.failed(&e),
                 }

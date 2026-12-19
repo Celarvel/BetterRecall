@@ -32,6 +32,7 @@ use super::typography::{
 };
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type KeyHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
 type ToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 type SliderValueHandler = Rc<dyn Fn(f32, &mut Window, &mut App)>;
 
@@ -1455,6 +1456,31 @@ pub struct FluentDropdownButton {
     disabled: bool,
     open: bool,
     on_click: Option<ClickHandler>,
+    on_open_key: Option<KeyHandler>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropdownNav {
+    Move(usize),
+    Pick(usize),
+    Close,
+    Ignore,
+}
+
+pub fn dropdown_nav(key: &str, highlighted: Option<usize>, selected: usize, len: usize) -> DropdownNav {
+    if len == 0 {
+        return if key == "escape" { DropdownNav::Close } else { DropdownNav::Ignore };
+    }
+    let at = highlighted.unwrap_or(selected).min(len - 1);
+    match key {
+        "down" => DropdownNav::Move((at + 1).min(len - 1)),
+        "up" => DropdownNav::Move(at.saturating_sub(1)),
+        "home" | "pageup" => DropdownNav::Move(0),
+        "end" | "pagedown" => DropdownNav::Move(len - 1),
+        "enter" | "space" => DropdownNav::Pick(at),
+        "escape" | "tab" => DropdownNav::Close,
+        _ => DropdownNav::Ignore,
+    }
 }
 
 const COMBO_CHROME_W: f32 = 50.0;
@@ -1475,7 +1501,13 @@ impl FluentDropdownButton {
             disabled: false,
             open: false,
             on_click: None,
+            on_open_key: None,
         }
+    }
+
+    pub fn on_open_key(mut self, f: impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_open_key = Some(Rc::new(f));
+        self
     }
 
     pub fn fit_choices(mut self, choices: Vec<SharedString>) -> Self {
@@ -1544,6 +1576,7 @@ impl RenderOnce for FluentDropdownButton {
 
         let on_click_mouse = self.on_click.clone();
         let on_click_key = self.on_click;
+        let open_key = self.on_open_key.filter(|_| self.open);
         let fixed_w = self.choices.as_ref().map(|choices| {
             let min_w = self.min_width.map_or(0.0, f32::from);
             let w = combo_width_for(
@@ -1592,7 +1625,15 @@ impl RenderOnce for FluentDropdownButton {
                         }
                     })
                 })
-                .when_some(on_click_key, |d, cb| {
+                .when_some(open_key.clone(), |d, cb| {
+                    d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                        if dropdown_nav(&ev.keystroke.key, None, 0, 1) != DropdownNav::Ignore {
+                            cb(ev, window, cx);
+                            cx.stop_propagation();
+                        }
+                    })
+                })
+                .when_some(on_click_key.filter(|_| open_key.is_none()), |d, cb| {
                     d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
                         if matches!(ev.keystroke.key.as_str(), "enter" | "space" | "down") {
                             cb(&ClickEvent::default(), window, cx);
@@ -3628,7 +3669,7 @@ impl RenderOnce for FluentCheckBox {
 
 #[cfg(test)]
 mod tests {
-    use super::combo_width_for;
+    use super::{DropdownNav, combo_width_for, dropdown_nav};
 
     #[test]
     fn combo_width_follows_the_widest_choice_not_the_value_v17() {
@@ -3636,5 +3677,18 @@ mod tests {
         assert_eq!(combo_width_for([130.4, 30.0, 32.0], 160.0), 181.0);
         assert_eq!(combo_width_for([30.0, 32.0], 160.0), 160.0);
         assert_eq!(combo_width_for([], 160.0), 160.0);
+    }
+
+    #[test]
+    fn open_dropdown_moves_and_picks_by_key_s19_a08() {
+        let _why = br_testwhy::why!("S19-A-08: open dropdown popups ignored Up/Down/Enter/Escape; dropdown_nav maps keys to move/pick/close starting from the selected item");
+        assert_eq!(dropdown_nav("down", None, 1, 3), DropdownNav::Move(2));
+        assert_eq!(dropdown_nav("down", Some(2), 1, 3), DropdownNav::Move(2));
+        assert_eq!(dropdown_nav("up", None, 0, 3), DropdownNav::Move(0));
+        assert_eq!(dropdown_nav("end", None, 0, 3), DropdownNav::Move(2));
+        assert_eq!(dropdown_nav("enter", Some(1), 0, 3), DropdownNav::Pick(1));
+        assert_eq!(dropdown_nav("enter", None, 2, 3), DropdownNav::Pick(2));
+        assert_eq!(dropdown_nav("escape", Some(1), 0, 3), DropdownNav::Close);
+        assert_eq!(dropdown_nav("a", None, 0, 3), DropdownNav::Ignore);
     }
 }

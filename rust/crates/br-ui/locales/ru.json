@@ -1,4 +1,10 @@
 {
+ "BetterRecall locked before you saved the recovery code. Create a new one.": "BetterRecall заблокировался до того, как вы сохранили код восстановления. Создайте новый.",
+ "More captures keep arriving. Pause capture and try again.": "Продолжают поступать новые снимки. Приостановите захват и повторите попытку.",
+ "The results changed before the copy finished, so nothing was copied.": "Результаты изменились до завершения копирования, поэтому ничего не скопировано.",
+ "An export is already running.": "Экспорт уже выполняется.",
+ "Deleting…": "Удаление…",
+ "Re-indexing did not start: {0}": "Переиндексация не запущена: {0}",
  "  ·  No-network guarantee off: cloud describe is on.": "  ·  Гарантия без сети отключена: облачное описание включено.",
  " Too many wrong tries. Try again in {0} s.": " Слишком много попыток. Повторите через {0} с.",
  " Try again after {0}": " Повторите после {0}",
@@ -51,6 +57,7 @@
  "72 fps": "72 fps",
  "75 fps": "75 fps",
  "768 (most accurate)": "768 (точнее всего)",
+ "8 to 1024 characters. A forgotten passphrase cannot be recovered.": "От 8 до 1024 символов. Забытую парольную фразу нельзя восстановить.",
  "90 fps": "90 fps",
  "A benchmark measures your graphics adapters and AI devices and proposes settings. It takes a few minutes and changes nothing until you apply.": "Тест проверит видеоадаптеры и ИИ-устройства и предложит параметры. Он займёт пару минут и ничего не изменит до применения.",
  "A build that is not installed downloads after Save.": "Неустановленная сборка скачивается после сохранения.",

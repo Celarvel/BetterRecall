@@ -150,6 +150,7 @@ pub struct DangerZoneView {
     picker_bounds: PickerBounds,
 
     all_confirm_open: bool,
+    purge_all_busy: bool,
     all_phrase_input: Entity<InputState>,
     all_pass_input: Entity<InputState>,
     all_pass_hint: &'static str,
@@ -231,6 +232,7 @@ impl DangerZoneView {
             time_min_scroll: gpui::ScrollHandle::new(),
             picker_bounds: Rc::new(RefCell::new(HashMap::new())),
             all_confirm_open: false,
+            purge_all_busy: false,
             all_phrase_input,
             all_pass_input,
             all_pass_hint: "Passphrase",
@@ -263,6 +265,19 @@ impl DangerZoneView {
                 .update(cx, |i, cx| i.set_value(String::new(), window, cx));
             self.all_phrase_input.update(cx, |i, cx| i.focus(window, cx));
         }
+        cx.notify();
+    }
+
+    pub fn on_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dialog = None;
+        self.open_picker = None;
+        self.all_confirm_open = false;
+        self.force_pass = false;
+        self.wipe_refused = false;
+        self.all_phrase_input
+            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        self.all_pass_input
+            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
         cx.notify();
     }
 
@@ -348,6 +363,7 @@ impl DangerZoneView {
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 match res {
+                    Ok(_) if this.agent.status().locked => {}
                     Ok(reply) => {
                         let rows = reply.rows.unwrap_or(0);
                         let what = trf(
@@ -385,6 +401,7 @@ impl DangerZoneView {
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 match res {
+                    Ok(_) if this.agent.status().locked => {}
                     Ok((reply, app)) => {
                         let rows = reply.rows.unwrap_or(0);
                         let what = trf("Delete everything captured from {0}?", &[&app]);
@@ -429,6 +446,9 @@ impl DangerZoneView {
     }
 
     fn cancel_all_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.purge_all_busy {
+            return;
+        }
         self.all_confirm_open = false;
         self.force_pass = false;
         self.wipe_refused = false;
@@ -446,7 +466,7 @@ impl DangerZoneView {
     }
 
     fn execute_purge_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.phrase_matches(cx) {
+        if self.purge_all_busy || !self.phrase_matches(cx) {
             return;
         }
         let mode = effective_unlock_mode(self.agent.as_ref());
@@ -467,11 +487,14 @@ impl DangerZoneView {
 
         let wipe_only = self.wipe_only;
         let agent = self.agent.clone();
+        self.purge_all_busy = true;
+        cx.notify();
         cx.spawn_in(window, async move |weak, cx| {
             let res = cx
                 .background_spawn(async move { agent.purge_all(pass.as_deref(), wipe_only) })
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| {
+                this.purge_all_busy = false;
                 match res {
                     Ok(res) => {
                         this.wipe_only = false;
@@ -962,7 +985,13 @@ impl DangerZoneView {
                 self.open_dialog(DangerDialog::PurgeConfirm { what, rows, scope, round: round + 1 });
                 cx.notify();
             }
-            FreshPurge::More(_) => cx.notify(),
+            FreshPurge::More(_) => {
+                self.result_bar = Some((
+                    InfoBarSeverity::Warning,
+                    tr("More captures keep arriving. Pause capture and try again.").to_string(),
+                ));
+                cx.notify();
+            }
         }
     }
 
@@ -1019,7 +1048,8 @@ impl Render for DangerZoneView {
         };
         let phrase_ok = self.phrase_matches(cx);
         let pass_ok = !show_pass_field || !self.all_pass_input.read(cx).value().is_empty();
-        let can_purge_all = phrase_ok && pass_ok;
+        let can_purge_all = phrase_ok && pass_ok && !self.purge_all_busy;
+        let purge_all_busy = self.purge_all_busy;
 
         let picker_row = |a: AnyElement, b: AnyElement| -> AnyElement {
             if stack_pickers {
@@ -1584,9 +1614,11 @@ impl Render for DangerZoneView {
                                                                     )
                                                                     .danger()
                                                                     .disabled(!can_purge_all)
-                                                                    .label(tr(
-                                                                        "Unlock and delete everything",
-                                                                    ))
+                                                                    .label(if purge_all_busy {
+                                                                        tr("Deleting\u{2026}")
+                                                                    } else {
+                                                                        tr("Unlock and delete everything")
+                                                                    })
                                                                     .on_click(cx.listener(
                                                                         |this, _, window, cx| {
                                                                             this.execute_purge_all(
@@ -1599,6 +1631,7 @@ impl Render for DangerZoneView {
                                                                     FluentButton::new(
                                                                         "danger-all-cancel",
                                                                     )
+                                                                    .disabled(purge_all_busy)
                                                                     .label(tr("Cancel"))
                                                                     .on_click(cx.listener(
                                                                         |this, _, window, cx| {

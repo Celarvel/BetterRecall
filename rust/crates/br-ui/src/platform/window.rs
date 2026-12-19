@@ -145,6 +145,20 @@ pub fn center_launcher_on_cursor_monitor(
 
         let mut wr = RECT::default();
         let mut cr = RECT::default();
+        let client_w_before = if GetClientRect(hwnd, &mut cr).is_ok() {
+            cr.right - cr.left
+        } else {
+            0
+        };
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            work.left,
+            work.top,
+            0,
+            0,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE,
+        );
         let (nc_w, nc_h) = if GetWindowRect(hwnd, &mut wr).is_ok()
             && GetClientRect(hwnd, &mut cr).is_ok()
         {
@@ -157,6 +171,7 @@ pub fn center_launcher_on_cursor_monitor(
         };
 
         let s = if scale > 0.0 { scale } else { 1.0 };
+        let s = moved_scale(s, client_w_before, cr.right - cr.left);
         let w = ((client_width_dip * s).round() as i32 + nc_w).min(work_w - 32);
         let h = ((client_height_dip * s).round() as i32 + nc_h).min(work_h - 32);
         let _ = SetWindowPos(
@@ -183,6 +198,14 @@ pub fn center_launcher_on_cursor_monitor(
             0,
             SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE,
         );
+    }
+}
+
+fn moved_scale(scale: f32, client_w_before: i32, client_w_after: i32) -> f32 {
+    if client_w_before > 0 && client_w_after > 0 && client_w_before != client_w_after {
+        scale * client_w_after as f32 / client_w_before as f32
+    } else {
+        scale
     }
 }
 
@@ -597,6 +620,15 @@ mod tests {
             first_existing_dir([None, Some(PathBuf::new()), Some(missing.clone()), Some(real.clone())])
         );
         assert_eq!(None, first_existing_dir([None, Some(missing)]));
+    }
+
+    #[test]
+    fn moved_scale_follows_the_target_monitor_dpi() {
+        let _why = br_testwhy::why!("S19-B-01: launcher sized with the old monitor's scale after moving to another DPI monitor; scale is rescaled by the client width change the DPI move applied");
+        assert_eq!(moved_scale(1.0, 1204, 1204), 1.0);
+        assert_eq!(moved_scale(1.0, 1204, 1806), 1.5);
+        assert_eq!(moved_scale(1.5, 1806, 1204), 1.0);
+        assert_eq!(moved_scale(1.25, 0, 900), 1.25);
     }
 
     #[test]

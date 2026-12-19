@@ -10,6 +10,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 const SHOW_SETTLE: std::time::Duration = std::time::Duration::from_millis(600);
+const START_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(20);
 
 use chrono::Local;
 use gpui::{
@@ -56,8 +57,11 @@ use crate::views::viewer::{
 
 pub type ShowMainCallback = Rc<dyn Fn(Page, Option<String>, &mut Window, &mut App)>;
 pub type VisibilityChangedCb = Rc<dyn Fn(bool, &mut App)>;
+type DropdownBounds = Rc<
+    std::cell::RefCell<std::collections::HashMap<ActiveDropdown, gpui::Bounds<gpui::Pixels>>>,
+>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum ActiveDropdown {
     Range,
     Kind,
@@ -117,6 +121,7 @@ pub struct LauncherView {
     detail_seq: u64,
     facets_seq: u64,
     start_busy: bool,
+    start_gen: u64,
 
     search_input: Entity<InputState>,
     root_focus: FocusHandle,
@@ -149,6 +154,7 @@ pub struct LauncherView {
     thumbs: ThumbnailCache,
 
     active_dropdown: Option<(ActiveDropdown, Option<usize>)>,
+    dropdown_bounds: DropdownBounds,
     card_menu: Option<CardMenuState>,
     modal_dialog: Option<ModalDialog>,
     describe_seq: u64,
@@ -220,11 +226,13 @@ impl LauncherView {
                 InputEvent::PressEnter { .. } => {
                     if this.ask_mode {
                         let q = this.query_text.trim().to_string();
-                        if !q.is_empty() && this.agent.settings().ai.enabled {
+                        if !q.is_empty()
+                            && this.agent.settings().ai.enabled
+                            && this.chat_view.update(cx, |v, cx| v.send_text(&q, window, cx))
+                        {
                             this.query_text.clear();
                             this.search_input
                                 .update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
-                            this.chat_view.update(cx, |v, cx| v.send_text(&q, window, cx));
                         }
                         cx.notify();
                     } else if !this.agent.status().locked {
@@ -334,6 +342,7 @@ impl LauncherView {
             detail_seq: 0,
             facets_seq: 0,
             start_busy: false,
+            start_gen: 0,
             search_input,
             root_focus,
             results_focus,
@@ -364,6 +373,7 @@ impl LauncherView {
             detail: DetailState::default(),
             thumbs: ThumbnailCache::default(),
             active_dropdown: None,
+            dropdown_bounds: Rc::default(),
             card_menu: None,
             modal_dialog: None,
             describe_seq: 0,
@@ -581,6 +591,13 @@ impl LauncherView {
                     &i.title,
                 )
             });
+        let image_failed = image.is_none()
+            && is_live
+            && self
+                .detail
+                .item
+                .as_ref()
+                .is_some_and(|i| self.thumbs.keyframe_failed(&i.id));
         let pos = (
             self.selected_index.map(|i| i + 1).unwrap_or(0),
             self.flat_results.len(),
@@ -641,6 +658,7 @@ impl LauncherView {
             state,
             detail: &self.detail,
             image,
+            image_failed,
             pos,
             ai_enabled: self.agent.settings().ai.enabled,
             viewport: (self.last_viewport_w, self.last_viewport_h),
@@ -1447,7 +1465,12 @@ impl LauncherView {
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 if this.agent.status().locked || this.search_seq != copy_seq {
-                    this.message_text = tr("BetterRecall locked before it was done, so nothing was written.").to_string();
+                    this.message_text = if this.agent.status().locked {
+                        tr("BetterRecall locked before it was done, so nothing was written.")
+                    } else {
+                        tr("The results changed before the copy finished, so nothing was copied.")
+                    }
+                    .to_string();
                     this.mirror_to_viewer();
                     cx.notify();
                     return;
@@ -1677,6 +1700,12 @@ impl LauncherView {
                                 rows: more,
                                 round: round + 1,
                             });
+                        } else {
+                            this.message_text = tr(
+                                "More captures keep arriving. Pause capture and try again.",
+                            )
+                            .to_string();
+                            this.mirror_to_viewer();
                         }
                         cx.notify();
                         return;
@@ -2316,10 +2345,11 @@ impl LauncherView {
                         let ai_on = this.agent.settings().ai.enabled;
                         let q = this.query_text.trim().to_string();
                         if ai_on && !q.is_empty() && this.chat_view.read(cx).chat_id().is_none() {
-                            this.query_text.clear();
-                            this.search_input
-                                .update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
-                            this.chat_view.update(cx, |v, cx| v.send_text(&q, window, cx));
+                            if this.chat_view.update(cx, |v, cx| v.send_text(&q, window, cx)) {
+                                this.query_text.clear();
+                                this.search_input
+                                    .update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
+                            }
                         } else {
                             if !q.is_empty() {
                                 this.query_text.clear();
@@ -2416,32 +2446,52 @@ impl LauncherView {
             .items_center()
             .flex_shrink_0()
             .child(
-                FluentDropdownButton::new("filter-range", self.range.label())
-                    .min_w(px(150.0))
-                    .open(open_kind == Some(ActiveDropdown::Range))
-                    .on_click(toggle(ActiveDropdown::Range)),
+                div()
+                    .relative()
+                    .child(
+                        FluentDropdownButton::new("filter-range", self.range.label())
+                            .min_w(px(150.0))
+                            .open(open_kind == Some(ActiveDropdown::Range))
+                            .on_click(toggle(ActiveDropdown::Range)),
+                    )
+                    .child(self.dropdown_bounds_probe(ActiveDropdown::Range)),
             )
             .child(
-                FluentDropdownButton::new("filter-kind", self.kind.label())
-                    .min_w(px(130.0))
-                    .open(open_kind == Some(ActiveDropdown::Kind))
-                    .on_click(toggle(ActiveDropdown::Kind)),
+                div()
+                    .relative()
+                    .child(
+                        FluentDropdownButton::new("filter-kind", self.kind.label())
+                            .min_w(px(130.0))
+                            .open(open_kind == Some(ActiveDropdown::Kind))
+                            .on_click(toggle(ActiveDropdown::Kind)),
+                    )
+                    .child(self.dropdown_bounds_probe(ActiveDropdown::Kind)),
             )
             .child(
-                FluentDropdownButton::new("filter-app", app_sel_label)
-                    .min_w(px(150.0))
-                    .max_w(px(240.0))
-                    .disabled(!app_enabled)
-                    .open(open_kind == Some(ActiveDropdown::App))
-                    .on_click(toggle(ActiveDropdown::App)),
+                div()
+                    .relative()
+                    .child(
+                        FluentDropdownButton::new("filter-app", app_sel_label)
+                            .min_w(px(150.0))
+                            .max_w(px(240.0))
+                            .disabled(!app_enabled)
+                            .open(open_kind == Some(ActiveDropdown::App))
+                            .on_click(toggle(ActiveDropdown::App)),
+                    )
+                    .child(self.dropdown_bounds_probe(ActiveDropdown::App)),
             )
             .child(
-                FluentDropdownButton::new("filter-site", site_sel_label)
-                    .min_w(px(150.0))
-                    .max_w(px(240.0))
-                    .disabled(!site_enabled)
-                    .open(open_kind == Some(ActiveDropdown::Site))
-                    .on_click(toggle(ActiveDropdown::Site)),
+                div()
+                    .relative()
+                    .child(
+                        FluentDropdownButton::new("filter-site", site_sel_label)
+                            .min_w(px(150.0))
+                            .max_w(px(240.0))
+                            .disabled(!site_enabled)
+                            .open(open_kind == Some(ActiveDropdown::Site))
+                            .on_click(toggle(ActiveDropdown::Site)),
+                    )
+                    .child(self.dropdown_bounds_probe(ActiveDropdown::Site)),
             )
             .child(
                 body(self.message_text.clone())
@@ -2822,15 +2872,29 @@ impl LauncherView {
             .into_any_element()
     }
 
+    fn dropdown_bounds_probe(&self, which: ActiveDropdown) -> impl IntoElement {
+        let map = self.dropdown_bounds.clone();
+        gpui::canvas(
+            move |bounds, _, _| {
+                map.borrow_mut().insert(which, bounds);
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
     fn render_dropdown_overlay(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (which, hi) = self.active_dropdown?;
         let (items, sel) = self.dropdown_items(which);
         let (x, min_w) = match which {
-            ActiveDropdown::Range => (16.0, 150.0),
+            ActiveDropdown::Range => (16.0, 150.0f32),
             ActiveDropdown::Kind => (174.0, 158.0),
             ActiveDropdown::App => (340.0, 180.0),
             ActiveDropdown::Site => (498.0, 180.0),
         };
+        let anchor = self.dropdown_bounds.borrow().get(&which).copied();
+        let min_w = anchor.map_or(min_w, |b| min_w.max(f32::from(b.size.width)));
         let entity = cx.entity().downgrade();
         let popup = render_dropdown_popup(
             "launcher-filter-popup",
@@ -2858,7 +2922,15 @@ impl LauncherView {
                         cx.notify();
                     }),
                 )
-                .child(div().absolute().left(px(x)).top(px(105.0)).child(popup))
+                .map(|d| match anchor {
+                    Some(b) => d.child(
+                        gpui::anchored()
+                            .position(gpui::point(b.left(), b.bottom() + px(4.0)))
+                            .snap_to_window()
+                            .child(popup),
+                    ),
+                    None => d.child(div().absolute().left(px(x)).top(px(105.0)).child(popup)),
+                })
                 .into_any_element(),
         )
     }
@@ -3291,6 +3363,8 @@ impl Render for LauncherView {
                         tr("Start BetterRecall"),
                         cx.listener(move |this, _, _, cx| {
                             this.start_busy = true;
+                            this.start_gen += 1;
+                            let gen_at_start = this.start_gen;
                             cx.notify();
                             let dir = exe_dir.clone();
                             cx.spawn(async move |weak, cx| {
@@ -3304,6 +3378,20 @@ impl Render for LauncherView {
                                             tr("Could not start BetterRecall.").to_string();
                                     }
                                     cx.notify();
+                                });
+                                if !ok {
+                                    return;
+                                }
+                                cx.background_executor().timer(START_RETRY_AFTER).await;
+                                let _ = weak.update(cx, |this, cx| {
+                                    if this.start_busy
+                                        && this.start_gen == gen_at_start
+                                        && this.agent.connection_state()
+                                            == AgentErrorKind::NotRunning
+                                    {
+                                        this.start_busy = false;
+                                        cx.notify();
+                                    }
                                 });
                             })
                             .detach();

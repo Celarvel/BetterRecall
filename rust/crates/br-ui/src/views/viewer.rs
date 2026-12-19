@@ -256,6 +256,7 @@ pub struct ViewerInput<'a> {
     pub state: &'a ViewerState,
     pub detail: &'a DetailState,
     pub image: Option<CaptureImageSource>,
+    pub image_failed: bool,
     pub pos: (usize, usize),
     pub ai_enabled: bool,
     pub viewport: (f32, f32),
@@ -372,7 +373,8 @@ pub fn render_capture_viewer(v: ViewerInput, t: &FluentTheme, cb: ViewerCallback
         .child(top_left)
         .child(top_right);
 
-    let busy = v.detail.is_busy || (!is_audio && v.image.is_none());
+    let image_failed = !is_audio && v.image.is_none() && v.image_failed;
+    let busy = v.detail.is_busy || (!is_audio && v.image.is_none() && !image_failed);
     let mut image_area = div()
         .id("viewer-image")
         .role(gpui::Role::Image)
@@ -419,6 +421,17 @@ pub fn render_capture_viewer(v: ViewerInput, t: &FluentTheme, cb: ViewerCallback
                     .child(src.into_img_element(ObjectFit::Contain).size_full()),
             ),
         };
+    }
+    if image_failed {
+        image_area = image_area.child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(body(tr("Image unavailable.")).text_color(t.text_secondary)),
+        );
     }
     if busy {
         image_area = image_area.child(

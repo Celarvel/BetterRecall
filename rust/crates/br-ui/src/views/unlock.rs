@@ -85,6 +85,7 @@ fn secret_hint(mode: EffectiveUnlockMode) -> &'static str {
 pub struct UnlockPanelView {
     agent: Arc<dyn AgentApi>,
     pass_input: Entity<InputState>,
+    pass_confirm_input: Entity<InputState>,
     new_input: Entity<InputState>,
     confirm_input: Entity<InputState>,
     code_input: Entity<InputState>,
@@ -119,6 +120,20 @@ impl UnlockPanelView {
                 this.submit_password(window, cx);
             }
         });
+        let pass_confirm_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder(tr("New passphrase again"))
+        });
+        let sub_pass_confirm = cx.subscribe_in(
+            &pass_confirm_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = ev {
+                    this.submit_password(window, cx);
+                }
+            },
+        );
         let new_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
@@ -143,6 +158,7 @@ impl UnlockPanelView {
         let mut view = Self {
             agent,
             pass_input,
+            pass_confirm_input,
             new_input,
             confirm_input,
             code_input,
@@ -156,7 +172,7 @@ impl UnlockPanelView {
             on_unlocked,
             on_wipe_requested,
             focus_handle,
-            _subscriptions: vec![sub, sub_confirm],
+            _subscriptions: vec![sub, sub_pass_confirm, sub_confirm],
         };
         view.refresh(false, window, cx);
         view
@@ -184,7 +200,7 @@ impl UnlockPanelView {
         }
         self.reset_open = false;
         // PRIVACY: Wipe password, new-password, and recovery-code inputs on refresh so secrets never linger in UI state.
-        for inp in [&self.new_input, &self.confirm_input, &self.code_input] {
+        for inp in [&self.pass_confirm_input, &self.new_input, &self.confirm_input, &self.code_input] {
             inp.update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
         }
         let mode = effective_unlock_mode(self.agent.as_ref());
@@ -259,9 +275,26 @@ impl UnlockPanelView {
         if secret.is_empty() && needs_secret {
             return;
         }
+        if effective_unlock_mode(self.agent.as_ref()) == EffectiveUnlockMode::NewPassphrase
+            && !secret.is_empty()
+        {
+            let confirm = self.pass_confirm_input.read(cx).value().to_string();
+            if confirm.is_empty() && new_passphrase_problem(&secret, &secret).is_none() {
+                self.error = None;
+                self.pass_confirm_input.update(cx, |inp, cx| inp.focus(window, cx));
+                cx.notify();
+                return;
+            }
+            if let Some((msg, field)) = new_passphrase_problem(&secret, &confirm) {
+                self.set_error(tr(msg).to_string(), field);
+                cx.notify();
+                return;
+            }
+        }
         // PRIVACY: Clear the password field before spawning unlock so the secret is not left in UI state.
-        self.pass_input
-            .update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
+        for inp in [&self.pass_input, &self.pass_confirm_input] {
+            inp.update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
+        }
         self.busy = true;
         self.error = None;
         cx.notify();
@@ -348,12 +381,23 @@ impl UnlockPanelView {
     }
 }
 
-fn new_password_problem(next: &str, confirm: &str) -> Option<&'static str> {
+pub(crate) fn new_password_problem(next: &str, confirm: &str) -> Option<&'static str> {
     let n = next.chars().count();
     if !(6..=256).contains(&n) {
         Some("The password must be 6 to 256 characters.")
     } else if next != confirm {
         Some("The new passwords do not match.")
+    } else {
+        None
+    }
+}
+
+fn new_passphrase_problem(next: &str, confirm: &str) -> Option<(&'static str, ErrField)> {
+    let n = next.encode_utf16().count();
+    if !(8..=1024).contains(&n) || next.trim().is_empty() {
+        Some(("A new passphrase must be 8 to 1024 characters.", ErrField::Secret))
+    } else if next != confirm {
+        Some(("The passphrases do not match.", ErrField::Confirm))
     } else {
         None
     }
@@ -375,6 +419,7 @@ impl Render for UnlockPanelView {
             if self.last_lang != lang {
                 self.last_lang = lang;
                 for (inp, text) in [
+                    (&self.pass_confirm_input, "New passphrase again"),
                     (&self.new_input, "New password"),
                     (&self.confirm_input, "Confirm new password"),
                     (&self.code_input, "Recovery code"),
@@ -402,6 +447,7 @@ impl Render for UnlockPanelView {
         let reset_possible = pw_status.hello_available || self.recovery_set;
         let new_form = setup_mode || (reset_mode && reset_possible);
         let pass_mode = mode != EffectiveUnlockMode::Hello && !reset_mode;
+        let new_passphrase = mode == EffectiveUnlockMode::NewPassphrase;
         let show_less_secure = mode == EffectiveUnlockMode::Password && !reset_mode;
         let show_forgot = mode == EffectiveUnlockMode::Passphrase && self.on_wipe_requested.is_some();
         let field_err = |f: ErrField| -> Option<String> {
@@ -489,7 +535,7 @@ impl Render for UnlockPanelView {
                                     window,
                                     cx,
                                 ))
-                                .when_some(confirm_err, |p, e| p.child(err_line(e)))
+                                .when_some(confirm_err.clone(), |p, e| p.child(err_line(e)))
                                 .child(caption(tr("6 to 256 characters.")).text_color(t.text_secondary))
                                 .child(
                                     FluentButton::new("unlock-new-btn")
@@ -558,6 +604,22 @@ impl Render for UnlockPanelView {
                                     cx,
                                 ))
                                 .when_some(secret_err, |p, e| p.child(err_line(e)))
+                                .when(new_passphrase, |p| {
+                                    p.child(render_fluent_text_box(
+                                        "unlock-pass-confirm-input",
+                                        &self.pass_confirm_input,
+                                        false,
+                                        true,
+                                        None,
+                                        window,
+                                        cx,
+                                    ))
+                                    .when_some(confirm_err, |p, e| p.child(err_line(e)))
+                                    .child(
+                                        caption(tr("8 to 1024 characters. A forgotten passphrase cannot be recovered."))
+                                            .text_color(t.text_secondary),
+                                    )
+                                })
                                 .child(
                                     FluentButton::new("unlock-pass-btn")
                                         .accent()
@@ -668,6 +730,22 @@ mod tests {
             error_field_in("The password must be 6 to 256 characters.", tr_de)
         );
         assert_eq!(ErrField::Panel, error_field_in(tr_de("The store is locked."), tr_de));
+    }
+
+    #[test]
+    fn new_passphrase_needs_confirm_and_agent_rule_s19_a_01() {
+        let _why = br_testwhy::why!("S19-A-01: NewPassphrase unlock took one unconfirmed box, a typo became the permanent key passphrase; second box must match and 8-1024 rule is checked before unlock");
+        assert_eq!(None, new_passphrase_problem("correct horse", "correct horse"));
+        assert_eq!(
+            Some(("The passphrases do not match.", ErrField::Confirm)),
+            new_passphrase_problem("correct horse", "correct horsf")
+        );
+        assert_eq!(ErrField::Secret, new_passphrase_problem("short", "short").unwrap().1);
+        assert_eq!(ErrField::Secret, new_passphrase_problem("        ", "        ").unwrap().1);
+        let long = "a".repeat(1025);
+        assert_eq!(ErrField::Secret, new_passphrase_problem(&long, &long).unwrap().1);
+        let max = "a".repeat(1024);
+        assert_eq!(None, new_passphrase_problem(&max, &max));
     }
 
     #[test]

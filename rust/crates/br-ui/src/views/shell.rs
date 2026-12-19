@@ -105,6 +105,7 @@ pub struct MainShell {
     home_error: Option<String>,
     home_presence: PresencePrompt,
     start_busy: bool,
+    start_gen: u64,
     reset_confirm_open: bool,
     border_dialog: Option<WarningBanner>,
     border_dialog_checked: bool,
@@ -138,12 +139,14 @@ pub struct MainShell {
     dev_machine_flag: Arc<dyn crate::platform::dev_mode::DevModeMachineFlag>,
     donate_hide: bool,
     donate_focus: DonateFocus,
+    modal_buttons: (FocusHandle, FocusHandle),
     donate_checked: bool,
     donate_deferred: bool,
     donate_after_onboarding: bool,
     bench_was_running: bool,
     bench_offer: bool,
     bench_after_unlock: bool,
+    intro_after_unlock: bool,
     no_shell: bool,
     focus_handle: FocusHandle,
     nav_toggle_focus: FocusHandle,
@@ -317,6 +320,7 @@ impl MainShell {
                         this.explicit_unlock_overlay = false;
                         this.reload_active_data_page(window, cx);
                         this.run_bench_after_unlock(cx);
+                        this.run_intro_after_unlock(window, cx);
                         (this.on_settings_changed)(window, cx);
                         this.maybe_show_deferred_donate(window, cx);
                         cx.notify();
@@ -404,6 +408,11 @@ impl MainShell {
             window,
             |this, _, ev: &HelpEvent, window, cx| match ev {
                 HelpEvent::ShowIntroduction => {
+                    if this.agent.status().locked {
+                        this.intro_after_unlock = true;
+                        this.show_unlock_overlay(window, cx);
+                        return;
+                    }
                     if this.active_page == Page::Player {
                         this.player_view.update(cx, |p, cx| p.on_leave(cx));
                     }
@@ -495,6 +504,7 @@ impl MainShell {
             home_error: None,
             home_presence,
             start_busy: false,
+            start_gen: 0,
             reset_confirm_open: false,
             border_dialog: None,
             border_dialog_checked: false,
@@ -530,12 +540,14 @@ impl MainShell {
             dev_machine_flag,
             donate_hide: false,
             donate_focus: DonateFocus::new(cx),
+            modal_buttons: (cx.focus_handle().tab_stop(true), cx.focus_handle().tab_stop(true)),
             donate_checked: false,
             donate_deferred: false,
             donate_after_onboarding: false,
             bench_was_running: false,
             bench_offer: false,
             bench_after_unlock: false,
+            intro_after_unlock: false,
             no_shell,
             focus_handle,
             nav_toggle_focus,
@@ -577,6 +589,7 @@ impl MainShell {
     }
 
     pub fn on_hidden(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.intro_after_unlock = false;
         match self.active_page {
             Page::Player => {
                 self.player_view.update(cx, |p, cx| {
@@ -656,10 +669,20 @@ impl MainShell {
             self.explicit_unlock_overlay = false;
             self.reload_active_data_page(window, cx);
             self.run_bench_after_unlock(cx);
+            self.run_intro_after_unlock(window, cx);
             self.maybe_show_deferred_donate(window, cx);
             self.check_bench_offer(cx);
         }
         cx.notify();
+    }
+
+    fn run_intro_after_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.intro_after_unlock) && !self.agent.status().locked {
+            if self.active_page == Page::Player {
+                self.player_view.update(cx, |p, cx| p.on_leave(cx));
+            }
+            self.start_onboarding(OnboardingMode::Full, 0, window, cx);
+        }
     }
 
     fn run_bench_after_unlock(&mut self, cx: &mut Context<Self>) {
@@ -686,6 +709,8 @@ impl MainShell {
         });
         self.timeline_full_window = false;
         self.chat_view.update(cx, |c, cx| c.on_lock(window, cx));
+        self.audit_view.update(cx, |v, cx| v.on_lock(cx));
+        self.danger_view.update(cx, |v, cx| v.on_lock(window, cx));
         flush_retired_images_later(cx);
     }
 
@@ -1124,6 +1149,7 @@ impl MainShell {
         if self.show_intro_wizard {
             return;
         }
+        self.intro_after_unlock = false;
         let page = if page == Page::Replays
             && !crate::views::edition::is_on(
                 br_contracts::Feature::InstantReplay,
@@ -1182,6 +1208,7 @@ impl MainShell {
 
         let locked = self.agent.status().locked;
         if locked && is_data_page(page) && !self.danger_wipe_mode {
+            self.bench_after_unlock = page == Page::Bench && param.as_deref() == Some("run");
             self.unlock_view
                 .update(cx, |v, cx| v.refresh(true, window, cx));
             cx.notify();
@@ -1674,6 +1701,8 @@ impl Render for MainShell {
                         tr("Start BetterRecall"),
                         cx.listener(move |this, _, _window, cx| {
                             this.start_busy = true;
+                            this.start_gen += 1;
+                            let gen_at_start = this.start_gen;
                             cx.notify();
                             let dir = exe_dir.clone();
                             cx.spawn(async move |weak, cx| {
@@ -1689,6 +1718,22 @@ impl Render for MainShell {
                                         ));
                                     }
                                     cx.notify();
+                                });
+                                if !ok {
+                                    return;
+                                }
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_secs(20))
+                                    .await;
+                                let _ = weak.update(cx, |this, cx| {
+                                    if this.start_busy
+                                        && this.start_gen == gen_at_start
+                                        && this.agent.connection_state()
+                                            == AgentErrorKind::NotRunning
+                                    {
+                                        this.start_busy = false;
+                                        cx.notify();
+                                    }
                                 });
                             })
                             .detach();
@@ -2125,6 +2170,14 @@ impl Render for MainShell {
             });
         });
 
+        if (self.reset_confirm_open || self.border_dialog.is_some())
+            && !self.recovery_open
+            && !self.modal_buttons.0.is_focused(window)
+            && !self.modal_buttons.1.is_focused(window)
+        {
+            window.focus(&self.modal_buttons.0, cx);
+        }
+
         v_flex()
             .id("shell-root")
             .font(crate::i18n::ui_font())
@@ -2160,8 +2213,16 @@ impl Render for MainShell {
             )
             .when(self.reset_confirm_open, |d| {
                 d.child(crate::motion::fade_in(
-                    div()
-                        .id("shell-reset-backdrop")
+                    self.modal_keys(
+                        div().id("shell-reset-backdrop"),
+                        true,
+                        |this, window, cx| {
+                            this.reset_confirm_open = false;
+                            this.maybe_show_deferred_donate(window, cx);
+                            cx.notify();
+                        },
+                        cx,
+                    )
                         .absolute()
                         .inset_0()
                         .bg(t.smoke_fill_default)
@@ -2192,6 +2253,7 @@ impl Render for MainShell {
                                                 .child(
                                                     FluentButton::new("reset-cancel-btn")
                                                         .label(tr("Cancel"))
+                                                        .focus_handle(self.modal_buttons.0.clone())
                                                         .on_click(cx.listener(|this, _, window, cx| {
                                                             this.reset_confirm_open = false;
                                                             this.maybe_show_deferred_donate(window, cx);
@@ -2202,6 +2264,7 @@ impl Render for MainShell {
                                                     FluentButton::new("reset-confirm-btn")
                                                         .accent()
                                                         .label(tr("Reset"))
+                                                        .focus_handle(self.modal_buttons.1.clone())
                                                         .on_click(cx.listener(|this, _, window, cx| {
                                                             this.reset_confirm_open = false;
                                                             this.maybe_show_deferred_donate(window, cx);
@@ -2240,6 +2303,32 @@ impl Render for MainShell {
 }
 
 impl MainShell {
+    fn modal_keys(
+        &self,
+        el: gpui::Stateful<gpui::Div>,
+        two_buttons: bool,
+        on_escape: fn(&mut Self, &mut Window, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let el = el.on_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, window, cx| {
+            if ev.keystroke.key == "escape" {
+                on_escape(this, window, cx);
+                cx.stop_propagation();
+            }
+        }));
+        let tab = cx.entity().downgrade();
+        crate::fluent::controls::trap_tab(el, cx, move |_back, window, cx| {
+            let _ = tab.update(cx, |this, cx| {
+                let next = if two_buttons && this.modal_buttons.0.is_focused(window) {
+                    this.modal_buttons.1.clone()
+                } else {
+                    this.modal_buttons.0.clone()
+                };
+                window.focus(&next, cx);
+            });
+        })
+    }
+
     fn render_border_dialog(
         &self,
         t: &FluentTheme,
@@ -2251,6 +2340,7 @@ impl MainShell {
         let mut buttons = h_flex().w_full().justify_end().gap(px(8.0)).child(
             FluentButton::new("border-not-now-btn")
                 .label(tr("Not now"))
+                .focus_handle(self.modal_buttons.0.clone())
                 .on_click(cx.listener(|this, _, window, cx| this.close_border_dialog(window, cx))),
         );
         if let Some(uri) = open {
@@ -2258,6 +2348,7 @@ impl MainShell {
                 FluentButton::new("border-open-settings-btn")
                     .accent()
                     .label(tr("Open Windows settings"))
+                    .focus_handle(self.modal_buttons.1.clone())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_windows_settings(uri, cx);
                         this.close_border_dialog(window, cx);
@@ -2265,8 +2356,12 @@ impl MainShell {
             );
         }
         crate::motion::fade_in(
-            div()
-                .id("shell-border-backdrop")
+            self.modal_keys(
+                div().id("shell-border-backdrop"),
+                open.is_some(),
+                |this, window, cx| this.close_border_dialog(window, cx),
+                cx,
+            )
                 .absolute()
                 .inset_0()
                 .bg(t.smoke_fill_default)

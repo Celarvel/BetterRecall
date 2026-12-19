@@ -143,21 +143,24 @@ fn save_display_name(path: &std::path::Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
+fn first_valid_day_start(
+    day: NaiveDate,
+    resolve: impl Fn(chrono::NaiveDateTime) -> Option<DateTime<Utc>>,
+) -> Option<DateTime<Utc>> {
+    let midnight = day.and_hms_opt(0, 0, 0)?;
+    (0..24 * 60).find_map(|m| resolve(midnight + chrono::Duration::minutes(m)))
+}
+
 pub(crate) fn local_day_utc_bounds(day: NaiveDate) -> (DateTime<Utc>, DateTime<Utc>) {
-    let start_naive = day.and_hms_opt(0, 0, 0).expect("valid midnight");
-    let next_naive = (day + chrono::Duration::days(1))
-        .and_hms_opt(0, 0, 0)
-        .expect("valid next midnight");
-    let start = Local
-        .from_local_datetime(&start_naive)
-        .earliest()
-        .unwrap_or_else(Local::now)
-        .with_timezone(&Utc);
-    let end = Local
-        .from_local_datetime(&next_naive)
-        .earliest()
-        .unwrap_or_else(|| start.with_timezone(&Local) + chrono::Duration::days(1))
-        .with_timezone(&Utc);
+    let resolve = |t: chrono::NaiveDateTime| {
+        Local
+            .from_local_datetime(&t)
+            .earliest()
+            .map(|d| d.with_timezone(&Utc))
+    };
+    let start = first_valid_day_start(day, resolve).unwrap_or_else(Utc::now);
+    let end = first_valid_day_start(day + chrono::Duration::days(1), resolve)
+        .unwrap_or_else(|| start + chrono::Duration::days(1));
     (start, end)
 }
 
@@ -564,6 +567,13 @@ impl TimelineView {
                     &i.title,
                 )
             });
+        let image_failed = image.is_none()
+            && is_live
+            && self
+                .detail
+                .item
+                .as_ref()
+                .is_some_and(|i| self.thumbs.keyframe_failed(&i.id));
         let pos = (
             self.selected_index().map(|i| i + 1).unwrap_or(0),
             self.visible.len(),
@@ -623,6 +633,7 @@ impl TimelineView {
             state,
             detail: &self.detail,
             image,
+            image_failed,
             pos,
             ai_enabled: self.agent.settings().ai.enabled,
             viewport: vp,
@@ -1029,23 +1040,25 @@ impl TimelineView {
                 })
                 .await;
             let _ = weak.update(cx, |this, cx| {
+                if this.locked || this.agent.status().locked {
+                    return;
+                }
                 let res = match payload {
                     Payload::Text(text) => clipboard::copy_text_excluded(&text),
                     Payload::Png(Some(png)) => clipboard::copy_png_excluded(&png),
                     Payload::Png(None) => {
-                        this.error_message =
-                            Some(tr("No image available for this capture.").to_string());
                         Err(tr("No image available for this capture.").to_string())
                     }
                 };
+                this.save_result = Some(match res {
+                    Ok(()) => (
+                        InfoBarSeverity::Success,
+                        tr("Copied. It stays out of clipboard history.").to_string(),
+                    ),
+                    Err(e) => (InfoBarSeverity::Error, trf("Copy failed: {0}", &[&e])),
+                });
                 if let Some(v) = this.viewer.as_mut() {
-                    v.result = Some(match res {
-                        Ok(()) => (
-                            InfoBarSeverity::Success,
-                            tr("Copied. It stays out of clipboard history.").to_string(),
-                        ),
-                        Err(e) => (InfoBarSeverity::Error, trf("Copy failed: {0}", &[&e])),
-                    });
+                    v.result = this.save_result.clone();
                 }
                 cx.notify();
             });
@@ -1193,6 +1206,12 @@ impl TimelineView {
                                 rows: more,
                                 round: round + 1,
                             });
+                        } else {
+                            this.save_result = Some((
+                                InfoBarSeverity::Warning,
+                                tr("More captures keep arriving. Pause capture and try again.")
+                                    .to_string(),
+                            ));
                         }
                         cx.notify();
                         return;
@@ -2784,6 +2803,20 @@ fn delete_texts(scope: &PurgeScope, label: &str, count: usize) -> (String, Strin
 mod tests {
     use super::*;
     use crate::mock::{MockAgent, MockOptions};
+
+    #[test]
+    fn skipped_midnight_starts_the_day_at_the_first_valid_local_time() {
+        let _why = br_testwhy::why!("S19-B-06: a DST-skipped local midnight made the day window start at now; first_valid_day_start walks forward to the first valid local minute");
+        let day = NaiveDate::from_ymd_opt(2026, 3, 29).unwrap();
+        let one_am = day.and_hms_opt(1, 0, 0).unwrap();
+        let resolve = |t: chrono::NaiveDateTime| (t >= one_am).then(|| t.and_utc());
+        assert_eq!(first_valid_day_start(day, resolve), Some(one_am.and_utc()));
+        let plain = |t: chrono::NaiveDateTime| Some(t.and_utc());
+        assert_eq!(
+            first_valid_day_start(day, plain),
+            Some(day.and_hms_opt(0, 0, 0).unwrap().and_utc())
+        );
+    }
 
     #[test]
     fn append_page_drops_captures_repeated_at_the_page_boundary() {

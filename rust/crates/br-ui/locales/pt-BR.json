@@ -1,4 +1,10 @@
 {
+ "BetterRecall locked before you saved the recovery code. Create a new one.": "O BetterRecall foi bloqueado antes de você salvar o código de recuperação. Crie um novo.",
+ "More captures keep arriving. Pause capture and try again.": "Novas capturas continuam chegando. Pause a captura e tente novamente.",
+ "The results changed before the copy finished, so nothing was copied.": "Os resultados mudaram antes de a cópia terminar, então nada foi copiado.",
+ "An export is already running.": "Já há uma exportação em andamento.",
+ "Deleting…": "Excluindo…",
+ "Re-indexing did not start: {0}": "A reindexação não foi iniciada: {0}",
  "  ·  No-network guarantee off: cloud describe is on.": "  ·  Garantia sem rede desativada: descrição na nuvem ligada.",
  " Too many wrong tries. Try again in {0} s.": " Muitas tentativas erradas. Tente em {0} s.",
  " Try again after {0}": " Tente após {0}",
@@ -51,6 +57,7 @@
  "72 fps": "72 fps",
  "75 fps": "75 fps",
  "768 (most accurate)": "768 (mais preciso)",
+ "8 to 1024 characters. A forgotten passphrase cannot be recovered.": "De 8 a 1024 caracteres. Uma frase secreta esquecida não pode ser recuperada.",
  "90 fps": "90 fps",
  "A benchmark measures your graphics adapters and AI devices and proposes settings. It takes a few minutes and changes nothing until you apply.": "Um benchmark mede seus adaptadores gráficos e dispositivos de IA e sugere ajustes. Leva alguns minutos e nada muda até você aplicar.",
  "A build that is not installed downloads after Save.": "Uma versão não instalada é baixada depois de Salvar.",

@@ -1,4 +1,10 @@
 [
+"BetterRecall locked before you saved the recovery code. Create a new one.",
+"More captures keep arriving. Pause capture and try again.",
+"The results changed before the copy finished, so nothing was copied.",
+"An export is already running.",
+"Deleting…",
+"Re-indexing did not start: {0}",
 "  ·  No-network guarantee off: cloud describe is on.",
 " Too many wrong tries. Try again in {0} s.",
 " Try again after {0}",
@@ -51,6 +57,7 @@
 "72 fps",
 "75 fps",
 "768 (most accurate)",
+"8 to 1024 characters. A forgotten passphrase cannot be recovered.",
 "90 fps",
 "A benchmark measures your graphics adapters and AI devices and proposes settings. It takes a few minutes and changes nothing until you apply.",
 "A build that is not installed downloads after Save.",

@@ -27,6 +27,7 @@ use crate::fluent::controls::{
 };
 use crate::fluent::breadcrumb::FluentBreadcrumb;
 use crate::fluent::controls::FluentSettingsCard;
+use crate::fluent::controls::{DropdownNav, dropdown_nav};
 use crate::fluent::icons::{BACK, MORE, OPEN_IN_NEW, SEARCH, glyph_icon};
 use crate::fluent::page::{PAGE_PAD_BOTTOM, PAGE_PAD_TOP, PAGE_PAD_X, row_width};
 use crate::fluent::tokens::{FluentTheme, ThemeVariant};
@@ -199,6 +200,21 @@ enum SettingsDialog {
     RecoveryRemove { error: Option<String> },
 }
 
+const RECOVERY_LOST_TEXT: &str = "BetterRecall locked before you saved the recovery code. Create a new one.";
+
+fn dialog_drops_on_lock(d: &SettingsDialog) -> bool {
+    matches!(
+        d,
+        SettingsDialog::PasswordSet { .. }
+            | SettingsDialog::PasswordRemove { .. }
+            | SettingsDialog::PassphrasePrompt { .. }
+            | SettingsDialog::PresencePrompt { .. }
+            | SettingsDialog::PassphraseRescue { .. }
+            | SettingsDialog::RecoveryShow { .. }
+            | SettingsDialog::RecoveryRemove { .. }
+    )
+}
+
 pub struct SettingsShellView {
     agent: Arc<dyn AgentApi>,
     agent_busy: bool,
@@ -235,6 +251,7 @@ pub struct SettingsShellView {
     list_add_inputs: HashMap<&'static str, Entity<InputState>>,
     list_selected: HashMap<&'static str, Option<usize>>,
     open_dropdown: Option<&'static str>,
+    dropdown_hi: Option<usize>,
     combo_bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
     overflow_open: bool,
     save_bar: Option<(InfoBarSeverity, String)>,
@@ -360,6 +377,7 @@ impl SettingsShellView {
             list_add_inputs: HashMap::new(),
             list_selected: HashMap::new(),
             open_dropdown: None,
+            dropdown_hi: None,
             combo_bounds: Rc::new(RefCell::new(HashMap::new())),
             overflow_open: false,
             save_bar: None,
@@ -593,6 +611,21 @@ impl SettingsShellView {
     pub fn on_locked_changed(&mut self, locked: bool, window: &mut Window, cx: &mut Context<Self>) {
         if locked {
             self.gate_view.update(cx, |v, cx| v.on_lock(window, cx));
+            if matches!(self.dialog, Some(SettingsDialog::RecoveryShow { .. })) {
+                self.save_bar = Some((InfoBarSeverity::Warning, tr(RECOVERY_LOST_TEXT).to_string()));
+            }
+            if self.dialog.as_ref().is_some_and(dialog_drops_on_lock) {
+                self.dialog = None;
+            }
+            for input in [
+                &self.pw_current_input,
+                &self.passphrase_input,
+                &self.pw_new_input,
+                &self.pw_again_input,
+            ] {
+                input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+            }
+            cx.notify();
         } else if self.active_group == "gate" {
             self.gate_view.update(cx, |v, cx| v.reload(cx));
         }
@@ -1014,6 +1047,13 @@ impl SettingsShellView {
                                         this.run_agent_call(
                                             |agent| agent.recovery_create(),
                                             |this, res, _window, _cx| match res {
+                                                Ok(_) if this.agent.status().locked => {
+                                                    this.recovery.set = true;
+                                                    this.save_bar = Some((
+                                                        InfoBarSeverity::Warning,
+                                                        tr(RECOVERY_LOST_TEXT).to_string(),
+                                                    ));
+                                                }
                                                 Ok(code) => {
                                                     this.recovery.set = true;
                                                     this.dialog =
@@ -1234,10 +1274,10 @@ impl SettingsShellView {
                                         this.dialog =
                                             Some(SettingsDialog::PresencePrompt { error: None });
                                     }
-                                    HelloPresenceOutcome::Cancelled => {
+                                    HelloPresenceOutcome::Cancelled(detail) => {
                                         this.save_bar = Some((
                                             InfoBarSeverity::Warning,
-                                            tr(PRESENCE_CANCEL_TEXT).to_string(),
+                                            detail.unwrap_or_else(|| tr(PRESENCE_CANCEL_TEXT).to_string()),
                                         ));
                                     }
                                 }
@@ -1523,6 +1563,9 @@ impl SettingsShellView {
                             .fit_choices(fit_choices)
                             .disabled(!enabled)
                             .open(is_open)
+                            .on_open_key(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
+                                this.dropdown_key(key, &ev.keystroke.key, cx);
+                            }))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.open_dropdown =
                                     if this.open_dropdown == Some(key) {
@@ -1530,6 +1573,7 @@ impl SettingsShellView {
                                     } else {
                                         Some(key)
                                     };
+                                this.dropdown_hi = None;
                                 cx.notify();
                             })),
                     )
@@ -1557,12 +1601,16 @@ impl SettingsShellView {
                             )
                             .disabled(!enabled)
                             .open(is_open)
+                            .on_open_key(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
+                                this.dropdown_key(key, &ev.keystroke.key, cx);
+                            }))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.open_dropdown = if this.open_dropdown == Some(key) {
                                     None
                                 } else {
                                     Some(key)
                                 };
+                                this.dropdown_hi = None;
                                 cx.notify();
                             })),
                     )
@@ -1677,9 +1725,10 @@ impl SettingsShellView {
                             .bg(crate::motion::clear_of(hover_bg))
                             .relative()
                             .w_full()
-                            .h(px(38.0))
+                            .min_h(px(38.0))
                             .flex_shrink_0()
                             .px(px(12.0))
+                            .py(px(8.0))
                             .items_center()
                             .rounded(px(4.0))
                             .when(is_sel, |r| r.bg(sel_bg))
@@ -1704,11 +1753,9 @@ impl SettingsShellView {
                                         .bg(t.accent_fill_default),
                                 )
                             })
-                            .child(body(text.clone()).text_color(if enabled {
-                                t.text_primary
-                            } else {
-                                t.text_disabled
-                            }))
+                            .child(div().flex_1().min_w_0().child(body(text.clone()).text_color(
+                                if enabled { t.text_primary } else { t.text_disabled },
+                            )))
                             .into_any_element()
                     })
                     .collect();
@@ -2218,14 +2265,48 @@ impl SettingsShellView {
             .into_any_element()
     }
 
-    fn render_active_dropdown_overlay(
+    fn dropdown_key(&mut self, key: &'static str, pressed: &str, cx: &mut Context<Self>) {
+        if self.open_dropdown != Some(key) {
+            return;
+        }
+        let Some((_, values, selected_idx, _)) = self.dropdown_entries(key) else {
+            return;
+        };
+        match dropdown_nav(pressed, self.dropdown_hi, selected_idx, values.len()) {
+            DropdownNav::Move(i) => self.dropdown_hi = Some(i),
+            DropdownNav::Pick(i) => {
+                if let Some(val) = values.get(i).cloned() {
+                    self.pick_dropdown(key, val);
+                }
+            }
+            DropdownNav::Close => {
+                self.open_dropdown = None;
+                self.dropdown_hi = None;
+            }
+            DropdownNav::Ignore => return,
+        }
+        cx.notify();
+    }
+
+    fn pick_dropdown(&mut self, key: &'static str, val: String) {
+        if key == "ocr.engine" {
+            if let Some(pick) = OcrEngineChoice::from_value(&val) {
+                self.editor.set_ocr_engine(pick.value());
+            }
+        } else {
+            self.editor.set_choice(key, val);
+        }
+        self.open_dropdown = None;
+        self.dropdown_hi = None;
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn dropdown_entries(
         &self,
-        t: &FluentTheme,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let key = self.open_dropdown?;
+        key: &'static str,
+    ) -> Option<(Vec<SharedString>, Vec<String>, usize, f32)> {
         let d = find_descriptor(key)?;
-        let (items, values, selected_idx, min_w): (Vec<SharedString>, Vec<String>, usize, f32) =
+        Some(
             if d.kind == SettingKind::Adapter {
                 let mut vals = vec!["auto".to_string()];
                 let mut labels = vec![SharedString::new_static(tr("Automatic"))];
@@ -2275,8 +2356,17 @@ impl SettingsShellView {
                 let vals: Vec<String> = offered.iter().map(|c| c.value.to_string()).collect();
                 let idx = vals.iter().position(|v| v == &cur).unwrap_or(0);
                 (labels, vals, idx, 180.0)
-            };
+            },
+        )
+    }
 
+    fn render_active_dropdown_overlay(
+        &self,
+        t: &FluentTheme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let key = self.open_dropdown?;
+        let (items, values, selected_idx, min_w) = self.dropdown_entries(key)?;
         let anchor = self.combo_bounds.borrow().get(key).copied();
         let min_w = anchor.map_or(min_w, |b| min_w.max(f32::from(b.size.width)));
         let weak = cx.entity().downgrade();
@@ -2284,20 +2374,13 @@ impl SettingsShellView {
             "settings-combo-popup",
             &items,
             selected_idx,
-            None,
+            self.dropdown_hi,
             min_w,
             t,
             move |idx, _window, cx| {
                 if let Some(val) = values.get(idx).cloned() {
                     let _ = weak.update(cx, |this, cx| {
-                        if key == "ocr.engine" {
-                            if let Some(pick) = OcrEngineChoice::from_value(&val) {
-                                this.editor.set_ocr_engine(pick.value());
-                            }
-                        } else {
-                            this.editor.set_choice(key, val);
-                        }
-                        this.open_dropdown = None;
+                        this.pick_dropdown(key, val);
                         cx.notify();
                     });
                 }
@@ -2508,18 +2591,12 @@ impl SettingsShellView {
                         this.pw_again_input.update(cx, |i, cx| {
                             i.set_value(String::new(), window, cx);
                         });
-                        if next != again {
+                        if let Some(problem) =
+                            crate::views::unlock::new_password_problem(&next, &again)
+                        {
                             this.dialog = Some(SettingsDialog::PasswordSet {
                                 is_change,
-                                error: Some(tr("The new passwords do not match.").to_string()),
-                            });
-                            cx.notify();
-                            return;
-                        }
-                        if next.len() < 6 {
-                            this.dialog = Some(SettingsDialog::PasswordSet {
-                                is_change,
-                                error: Some(tr("The password must be 6 to 256 characters.").to_string()),
+                                error: Some(tr(problem).to_string()),
                             });
                             cx.notify();
                             return;
@@ -5003,5 +5080,20 @@ mod password_text_tests {
         assert!(!saved.security.exclude_own_windows);
         ed.load(saved);
         assert!(ed.changed_keys().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod s19_lock_tests {
+    use super::{SettingsDialog, dialog_drops_on_lock};
+
+    #[test]
+    fn password_dialogs_close_on_lock_s19_a03() {
+        let _why = br_testwhy::why!("S19-A-03: Recovery code and password dialogs stayed open after lock; on_locked_changed drops them and clears password inputs");
+        assert!(dialog_drops_on_lock(&SettingsDialog::RecoveryShow { code: "x".into() }));
+        assert!(dialog_drops_on_lock(&SettingsDialog::PasswordSet { is_change: true, error: None }));
+        assert!(dialog_drops_on_lock(&SettingsDialog::PresencePrompt { error: None }));
+        assert!(dialog_drops_on_lock(&SettingsDialog::PassphrasePrompt { error: None }));
+        assert!(!dialog_drops_on_lock(&SettingsDialog::ConfirmCloudEnable { provider_label: String::new() }));
     }
 }

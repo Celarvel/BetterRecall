@@ -1,4 +1,10 @@
 {
+ "BetterRecall locked before you saved the recovery code. Create a new one.": "BetterRecall đã khóa trước khi bạn lưu mã khôi phục. Hãy tạo mã mới.",
+ "More captures keep arriving. Pause capture and try again.": "Ảnh chụp mới vẫn tiếp tục đến. Hãy tạm dừng chụp rồi thử lại.",
+ "The results changed before the copy finished, so nothing was copied.": "Kết quả đã thay đổi trước khi sao chép xong nên không có gì được sao chép.",
+ "An export is already running.": "Đang có một lượt xuất chạy.",
+ "Deleting…": "Đang xóa…",
+ "Re-indexing did not start: {0}": "Không thể bắt đầu lập chỉ mục lại: {0}",
  "  ·  No-network guarantee off: cloud describe is on.": "  ·  Cam kết không mạng đã tắt: đang bật mô tả đám mây.",
  " Too many wrong tries. Try again in {0} s.": " Thử sai quá nhiều lần. Thử lại sau {0} giây.",
  " Try again after {0}": " Thử lại sau {0}",
@@ -51,6 +57,7 @@
  "72 fps": "72 fps",
  "75 fps": "75 fps",
  "768 (most accurate)": "768 (chính xác nhất)",
+ "8 to 1024 characters. A forgotten passphrase cannot be recovered.": "8 đến 1024 ký tự. Không thể khôi phục cụm mật khẩu đã quên.",
  "90 fps": "90 fps",
  "A benchmark measures your graphics adapters and AI devices and proposes settings. It takes a few minutes and changes nothing until you apply.": "Kiểm chuẩn sẽ đo bộ điều hợp đồ họa và thiết bị AI của bạn rồi đề xuất cài đặt. Quá trình mất vài phút và không thay đổi gì trước khi bạn áp dụng.",
  "A build that is not installed downloads after Save.": "Bản chưa cài sẽ được tải xuống sau khi Lưu.",

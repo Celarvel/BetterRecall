@@ -88,6 +88,7 @@ pub struct ReplaysView {
     in_app_player: Entity<PlayerView>,
     export_cancel: Option<(u64, br_core::CancelSource)>,
     export_seq: u64,
+    away: bool,
     focus_handle: FocusHandle,
 }
 
@@ -128,6 +129,7 @@ impl ReplaysView {
             in_app_player,
             export_cancel: None,
             export_seq: 0,
+            away: false,
             focus_handle,
         };
         view.load(cx);
@@ -140,18 +142,20 @@ impl ReplaysView {
 
     pub fn set_link(&mut self, link: Option<String>, cx: &mut Context<Self>) {
         self.pending_link = link.as_deref().and_then(parse_replay_link);
+        self.away = false;
         self.load(cx);
         cx.notify();
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.away = false;
         self.load(cx);
         cx.notify();
     }
 
     pub fn on_leave(&mut self, cx: &mut Context<Self>) {
         self.in_app_player.update(cx, |p, cx| p.on_leave(cx));
-        self.cancel_export();
+        self.away = true;
     }
 
     // PRIVACY: stop active video playback, cancel exports, and drop replay metadata as soon as history locks.
@@ -353,7 +357,7 @@ impl ReplaysView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.agent.status().locked {
+        if self.agent.status().locked || self.export_already_running(cx) {
             return;
         }
         let start_dir = std::env::var_os("USERPROFILE")
@@ -385,16 +389,14 @@ impl ReplaysView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.agent.status().locked {
+        if self.agent.status().locked || self.export_already_running(cx) {
             return;
         }
         let source = br_core::CancelSource::new();
         let ct = source.token();
         self.export_seq += 1;
         let seq = self.export_seq;
-        if let Some((_, old)) = self.export_cancel.replace((seq, source)) {
-            old.cancel();
-        }
+        self.export_cancel = Some((seq, source));
         self.banner = Some(ReplayBanner {
             severity: InfoBarSeverity::Informational,
             title: String::new(),
@@ -426,6 +428,20 @@ impl ReplaysView {
             });
         })
         .detach();
+    }
+
+    fn export_already_running(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.export_cancel.is_none() {
+            return false;
+        }
+        self.banner = Some(ReplayBanner {
+            severity: InfoBarSeverity::Informational,
+            title: String::new(),
+            message: tr("An export is already running.").to_string(),
+            action: Some(ReplayBannerAction::CancelExport),
+        });
+        cx.notify();
+        true
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -478,7 +494,7 @@ impl ReplaysView {
                 path: path.clone(),
             }),
         });
-        if exists {
+        if exists && !self.away {
             match offset_ms {
                 Some(at) => self.open_in_app_player(clip, at, path, window, cx),
                 None => cx.open_with_system(Path::new(&path)),

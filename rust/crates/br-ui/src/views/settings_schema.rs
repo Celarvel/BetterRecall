@@ -2334,6 +2334,14 @@ fn is_valid_ai_endpoint(v: &str) -> bool {
     false
 }
 
+fn parse_decimal(text: &str) -> Option<f64> {
+    if !text.contains('.') && text.matches(',').count() == 1 {
+        text.replace(',', ".").parse::<f64>().ok()
+    } else {
+        text.parse::<f64>().ok()
+    }
+}
+
 pub fn validate_descriptor(
     d: &SettingDescriptor,
     s: &Settings,
@@ -2344,8 +2352,8 @@ pub fn validate_descriptor(
         SettingKind::Int => {
             let n = if let Some(raw) = raw_override {
                 match raw.trim().parse::<i64>() {
-                    Ok(v) => v as f64,
-                    Err(_) => return Some(d.inline_error()),
+                    Ok(v) if d.key == "ai.dailyTokens" || i32::try_from(v).is_ok() => v as f64,
+                    _ => return Some(d.inline_error()),
                 }
             } else {
                 get_int(s, d.key) as f64
@@ -2360,8 +2368,8 @@ pub fn validate_descriptor(
         }
         SettingKind::Double => {
             let x = if let Some(raw) = raw_override {
-                match raw.trim().parse::<f64>() {
-                    Ok(v) if v.is_finite() => v,
+                match parse_decimal(raw.trim()) {
+                    Some(v) if v.is_finite() => v,
                     _ => return Some(d.inline_error()),
                 }
             } else {
@@ -2572,7 +2580,9 @@ impl SettingsEditor {
         self.pin_mode_key(d.key);
         match d.kind {
             SettingKind::Int => {
-                if let Ok(n) = trimmed.parse::<i64>() {
+                if let Ok(n) = trimmed.parse::<i64>()
+                    && (key == "ai.dailyTokens" || i32::try_from(n).is_ok())
+                {
                     set_int(&mut self.working, key, n);
                     self.raw_inputs.remove(key);
                 } else {
@@ -2580,7 +2590,7 @@ impl SettingsEditor {
                 }
             }
             SettingKind::Double => {
-                if let Ok(x) = trimmed.parse::<f64>()
+                if let Some(x) = parse_decimal(trimmed)
                     && x.is_finite()
                 {
                     let rounded = (x * 10_000.0).round() / 10_000.0;
@@ -2819,12 +2829,19 @@ fn canonical_gpui_key(k: &str) -> Option<String> {
     Some(named.to_string())
 }
 
-pub fn shortcut_used_by(s: &Settings, action: &str, combo: &str) -> Option<&'static ShortcutSpec> {
+pub fn shortcut_used_by(
+    s: &Settings,
+    action: &str,
+    combo: &str,
+    shown: impl Fn(&str) -> bool,
+) -> Option<&'static ShortcutSpec> {
     if combo.is_empty() {
         return None;
     }
     SHORTCUT_SPECS.iter().find(|spec| {
-        spec.action != action && s.hotkeys.get(spec.action).eq_ignore_ascii_case(combo)
+        spec.action != action
+            && shown(spec.action)
+            && s.hotkeys.get(spec.action).eq_ignore_ascii_case(combo)
     })
 }
 
@@ -3239,5 +3256,37 @@ mod tests {
                 .iter()
                 .all(|d| d.key != "inference.fake" && !d.label.contains("Fake inference"))
         );
+    }
+
+    #[test]
+    fn int_overflow_is_refused_not_wrapped_s19_a04() {
+        let _why = br_testwhy::why!("S19-A-04: 4294967297 in Keep history wrapped to 1 via `as i32` and saved; set_raw_text keeps out-of-i32 text raw so the range error shows");
+        let mut ed = SettingsEditor::new(Settings::default());
+        let before = get_int(&ed.working, "retention.days");
+        ed.set_raw_text("retention.days", "4294967297".to_string());
+        assert_eq!(get_int(&ed.working, "retention.days"), before);
+        assert!(!ed.validate_all_changed());
+        assert!(ed.errors.contains_key("retention.days"));
+    }
+
+    #[test]
+    fn comma_decimal_is_accepted_s19_a14() {
+        let _why = br_testwhy::why!("S19-A-14: decimal settings refused \"0,5\" typed with a comma decimal separator; parse_decimal maps a single comma to a dot");
+        let mut ed = SettingsEditor::new(Settings::default());
+        ed.set_raw_text("privacy.nsfwThreshold", "0,7".to_string());
+        assert!((get_double(&ed.working, "privacy.nsfwThreshold") - 0.7).abs() < 1e-9);
+        assert!(!ed.raw_inputs.contains_key("privacy.nsfwThreshold"));
+        assert_eq!(parse_decimal("1,000.5"), None);
+        assert_eq!(parse_decimal("1,2,3"), None);
+    }
+
+    #[test]
+    fn hidden_replay_shortcut_does_not_block_s19_c06() {
+        let _why = br_testwhy::why!("S19-C-06: Lite refused a combo as used by the hidden replay shortcut; shortcut_used_by skips specs the page does not show");
+        let s = Settings::default();
+        let combo = s.hotkeys.get("replay").to_string();
+        assert!(!combo.is_empty());
+        assert!(shortcut_used_by(&s, "search", &combo, |a| a != "replay").is_none());
+        assert_eq!(shortcut_used_by(&s, "search", &combo, |_| true).map(|sp| sp.action), Some("replay"));
     }
 }

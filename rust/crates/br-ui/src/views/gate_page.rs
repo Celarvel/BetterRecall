@@ -202,7 +202,7 @@ impl GateView {
             self.dialog,
             Some(GateDialog::Presence { .. } | GateDialog::Review { .. })
         ) {
-            self.cancel_presence(window, cx);
+            self.cancel_presence(None, window, cx);
             return;
         }
         self.dialog = None;
@@ -216,6 +216,9 @@ impl GateView {
             let _ = weak.update(cx, |this, cx| {
                 match res {
                     Ok(list) => {
+                        if matches!(this.banner, Some((InfoBarSeverity::Error, _))) {
+                            this.banner = None;
+                        }
                         this.list = list;
                         this.maybe_locked_notice();
                     }
@@ -899,8 +902,8 @@ impl GateView {
                         this.open_presence_dialog(None, window, cx);
                         cx.notify();
                     }
-                    HelloPresenceOutcome::Cancelled => {
-                        this.cancel_presence(window, cx);
+                    HelloPresenceOutcome::Cancelled(detail) => {
+                        this.cancel_presence(detail, window, cx);
                     }
                 }
             });
@@ -941,21 +944,22 @@ impl GateView {
         .detach();
     }
 
-    fn cancel_presence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn cancel_presence(&mut self, detail: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.presence_input
             .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        let text = detail.unwrap_or_else(|| tr(PRESENCE_CANCEL_TEXT).to_string());
         let pending = self.pending_presence.take();
         if let Some(PendingGateAction::SetToml { is_add, .. }) = pending {
             self.dialog = Some(GateDialog::Editor {
                 is_add,
-                errors: vec![tr(PRESENCE_CANCEL_TEXT).to_string()],
+                errors: vec![text],
                 saving: false,
             });
         } else {
             self.dialog = None;
             self.banner = Some((
                 InfoBarSeverity::Warning,
-                tr(PRESENCE_CANCEL_TEXT).to_string(),
+                text,
             ));
         }
         cx.notify();
@@ -1106,7 +1110,7 @@ impl GateView {
                         this.dialog = None;
                         this.start_presence(window, cx);
                     }),
-                    cx.listener(|this, _, window, cx| this.cancel_presence(window, cx)),
+                    cx.listener(|this, _, window, cx| this.cancel_presence(None, window, cx)),
                 ))
             }
             GateDialog::Presence { error } => Some(render_presence_password_dialog(
@@ -1116,7 +1120,7 @@ impl GateView {
                 error,
                 t,
                 cx.listener(|this, _, window, cx| this.submit_presence(window, cx)),
-                cx.listener(|this, _, window, cx| this.cancel_presence(window, cx)),
+                cx.listener(|this, _, window, cx| this.cancel_presence(None, window, cx)),
                 window,
                 cx,
             )),

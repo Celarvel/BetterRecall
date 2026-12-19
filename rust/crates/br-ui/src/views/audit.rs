@@ -31,6 +31,7 @@ pub struct AuditView {
     selected_idx: Option<usize>,
     error: Option<String>,
     focus_handle: FocusHandle,
+    lock_gen: u64,
 }
 
 impl AuditView {
@@ -42,6 +43,7 @@ impl AuditView {
             selected_idx: None,
             error: None,
             focus_handle,
+            lock_gen: 0,
         };
         view.reload(cx);
         view
@@ -49,6 +51,14 @@ impl AuditView {
 
     pub fn focus_handle(&self) -> FocusHandle {
         self.focus_handle.clone()
+    }
+
+    pub fn on_lock(&mut self, cx: &mut Context<Self>) {
+        self.lock_gen = self.lock_gen.wrapping_add(1);
+        self.entries.clear();
+        self.selected_idx = None;
+        self.error = None;
+        cx.notify();
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
@@ -67,9 +77,13 @@ impl AuditView {
             return;
         }
         let agent = self.agent.clone();
+        let gen_at_start = self.lock_gen;
         cx.spawn(async move |weak, cx| {
             let res = cx.background_spawn(async move { agent.audit(500) }).await;
             let _ = weak.update(cx, |this, cx| {
+                if this.lock_gen != gen_at_start {
+                    return;
+                }
                 match res {
                     Ok(list) => {
                         this.entries = list;

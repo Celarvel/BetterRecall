@@ -170,14 +170,14 @@ impl ChatView {
         changed
     }
 
-    pub fn send_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn send_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.refresh_ai_status(cx);
         if !self.ai_enabled {
-            return;
+            return false;
         }
         let trimmed = text.trim().to_string();
         if trimmed.is_empty() || !self.m.can_send() {
-            return;
+            return false;
         }
         self.input
             .update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
@@ -204,12 +204,13 @@ impl ChatView {
                 }
             }
             cx.notify();
-            return;
+            return true;
         }
 
         self.m.begin_send(&trimmed);
         let chat_id = self.m.chat_id.clone();
         self.run_stream(StreamRequest::Send { chat_id, text: trimmed }, window, cx);
+        true
     }
 
     fn allow_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {

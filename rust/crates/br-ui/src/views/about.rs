@@ -367,9 +367,9 @@ impl AboutView {
                                                     None, window, cx,
                                                 );
                                             }
-                                            HelloPresenceOutcome::Cancelled => {
+                                            HelloPresenceOutcome::Cancelled(detail) => {
                                                 this.dev_dialog_error =
-                                                    Some(tr(PRESENCE_CANCEL_TEXT).to_string());
+                                                    Some(detail.unwrap_or_else(|| tr(PRESENCE_CANCEL_TEXT).to_string()));
                                             }
                                         }
                                         cx.notify();

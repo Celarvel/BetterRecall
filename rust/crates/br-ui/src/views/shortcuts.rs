@@ -242,7 +242,12 @@ impl ShortcutsView {
         if combo.eq_ignore_ascii_case(&rec.current) {
             rec.message = tr("This is the current shortcut.").to_string();
             rec.can_save = false;
-        } else if let Some(other) = shortcut_used_by(&self.settings, rec.spec.action, &combo) {
+        } else if let Some(other) = shortcut_used_by(&self.settings, rec.spec.action, &combo, |a| {
+            shortcut_shown(
+                a,
+                crate::views::edition::is_on(br_contracts::Feature::InstantReplay, &self.settings),
+            )
+        }) {
             rec.message = trf("Already used by {0}. Remove it there first.", &[&tr(other.label)]);
             rec.can_save = false;
         } else if self.agent.is_live() && !hotkey_probe::hotkey_free(&combo) {

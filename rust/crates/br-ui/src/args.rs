@@ -193,7 +193,7 @@ pub const USAGE: &str = "Usage: br-ui --mock [--page home|timeline|chat|replays|
     [--replays] [--settings] [--hidden] [--mock-capturable] [--mock-locked] [--mock-password] [--mock-passphrase] \
     [--mock-firstrun] [--mock-storage] [--mock-reindex] [--mock-index-queue] [--mock-bench-running] [--mock-gate-rejected] 
 [--mock-key-state at-risk|dpapi|keylost|wrong-account|recovery-set] [--mock-os-integrity on|clean] [--mock-ocr failing|no-models|ner|behind|starting] [--mock-capture-border allowed|off-device|off-user|off-desktop|off-policy]
- [--mock-onboarding 1-8|new] [--mock-page <route>] [--mock-edition lite|full] [--mock-build <n>] [--mock-query <text>] [--mock-menu] [--mock-capture-flip] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
+ [--mock-onboarding 1-9|new] [--mock-page <route>] [--mock-edition lite|full] [--mock-build <n>] [--mock-query <text>] [--mock-menu] [--mock-capture-flip] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
     [--motion system|full|limited] [--assets <abs-path>] [--stats] [--mock-mcp-home <abs-path>] \
     [--mock-no-shell] [--mock-days-used <n>] [--mock-tips] [--mock-theme <ui.theme>] [--mock-accent <name>] [--mock-lang <code>]";
 
@@ -606,5 +606,12 @@ mod tests {
         assert_eq!(ok.mock_mcp_home, Some(PathBuf::from(r"K:\scratch\mcp")));
         assert_eq!(ok.video, Some(PathBuf::from(r"K:\scratch\clip.mp4")));
         assert_eq!(ok.assets_dir, Some(PathBuf::from(r"K:\scratch\assets")));
+    }
+
+    #[test]
+    fn usage_matches_mock_onboarding_range_s19_a16() {
+        let _why = br_testwhy::why!("S19-A-16: --help said --mock-onboarding 1-8 while 9 pages parse; USAGE text now says 1-9");
+        let pages = crate::views::onboarding::MOCK_PAGES.len();
+        assert!(USAGE.contains(&format!("--mock-onboarding 1-{pages}|new")));
     }
 }

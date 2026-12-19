@@ -138,6 +138,12 @@ impl ThumbnailCache {
         self.live_bytes
     }
 
+    pub fn keyframe_failed(&self, id: &str) -> bool {
+        let key = Self::keyframe_key(id);
+        !self.live_pending.contains(&key)
+            && matches!(self.live_entries.get(&key), Some((None, _)))
+    }
+
     #[cfg(test)]
     fn has_live(&self, key: &str) -> bool {
         self.live_entries.contains_key(key)
@@ -1013,6 +1019,20 @@ mod tests {
         assert!(cache.has_live("t:a"));
         assert!(!cache.has_live("k:a"));
         assert_eq!(cache.live_bytes(), 10);
+    }
+
+    #[test]
+    fn failed_keyframe_is_reported_once_fetch_ends() {
+        let _why = br_testwhy::why!("S19-B-05: viewer spun forever when the keyframe fetch failed and was cached as None; keyframe_failed lets the viewer show Image unavailable instead");
+        let mut cache = ThumbnailCache::default();
+        assert!(!cache.keyframe_failed("a"));
+        assert!(cache.claim_keyframe_fetch("a"));
+        assert!(!cache.keyframe_failed("a"), "still pending is not failed");
+        let g = cache.live_generation();
+        cache.finish_live_fetch_bounded(ThumbnailCache::keyframe_key("a"), g, None, 1 << 30);
+        assert!(cache.keyframe_failed("a"));
+        fetch_keyframe(&mut cache, "b", 10);
+        assert!(!cache.keyframe_failed("b"));
     }
 
 }

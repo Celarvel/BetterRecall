@@ -1,4 +1,10 @@
 {
+ "BetterRecall locked before you saved the recovery code. Create a new one.": "복구 코드를 저장하기 전에 BetterRecall이 잠겼습니다. 새 코드를 만드세요.",
+ "More captures keep arriving. Pause capture and try again.": "새 캡처가 계속 추가되고 있습니다. 캡처를 일시 중지한 후 다시 시도하세요.",
+ "The results changed before the copy finished, so nothing was copied.": "복사가 끝나기 전에 결과가 바뀌어 아무것도 복사되지 않았습니다.",
+ "An export is already running.": "내보내기가 이미 실행 중입니다.",
+ "Deleting…": "삭제 중…",
+ "Re-indexing did not start: {0}": "다시 인덱싱을 시작하지 못했습니다: {0}",
  "  ·  No-network guarantee off: cloud describe is on.": "  ·  네트워크 미사용 보장 꺼짐: 클라우드 설명 켜짐.",
  " Too many wrong tries. Try again in {0} s.": " 잘못된 시도가 너무 많습니다. {0}초 후 다시 시도하세요.",
  " Try again after {0}": " {0} 이후에 다시 시도하세요",
@@ -51,6 +57,7 @@
  "72 fps": "72 fps",
  "75 fps": "75 fps",
  "768 (most accurate)": "768 (최고 정확도)",
+ "8 to 1024 characters. A forgotten passphrase cannot be recovered.": "8~1024자. 잊어버린 암호 문구는 복구할 수 없습니다.",
  "90 fps": "90 fps",
  "A benchmark measures your graphics adapters and AI devices and proposes settings. It takes a few minutes and changes nothing until you apply.": "벤치마크가 그래픽 어댑터와 AI 장치를 측정해 설정을 제안합니다. 몇 분 걸리며 적용하기 전에는 아무것도 바뀌지 않습니다.",
  "A build that is not installed downloads after Save.": "설치되지 않은 빌드는 저장 후 다운로드됩니다.",

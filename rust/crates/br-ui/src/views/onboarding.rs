@@ -20,8 +20,9 @@ use gpui_component::{h_flex, v_flex};
 
 use crate::args::Page;
 use crate::fluent::controls::{
-    FluentButton, FluentCheckBox, FluentDropdownButton, FluentHyperlinkButton, FluentToggleSwitch,
+    DropdownNav, FluentButton, FluentCheckBox, FluentDropdownButton, FluentHyperlinkButton, FluentToggleSwitch,
     fluent_card, focus_visual_shadows, render_dropdown_popup, render_fluent_text_box,
+    dropdown_nav,
 };
 use crate::fluent::icons::{CHECKMARK_GLYPH, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
@@ -502,6 +503,19 @@ pub fn needs_presence(current: &Settings, next: &Settings) -> bool {
     }
 }
 
+pub fn needs_password_form(pw: &crate::mock::PasswordStatus, unlock_method: &str) -> bool {
+    !pw.set && (!pw.hello_available || unlock_method == "password")
+}
+
+pub fn refind_page(steps: &[Step], page: usize, cur: Option<Step>) -> usize {
+    match cur {
+        Some(s) if steps.get(page) != Some(&s) => {
+            steps.iter().position(|x| *x == s).unwrap_or(page)
+        }
+        _ => page,
+    }
+}
+
 pub enum OnboardingEvent {
     Done(Page, Option<String>),
     RunBench,
@@ -511,6 +525,7 @@ pub struct OnboardingView {
     agent: Arc<dyn AgentApi>,
     mode: OnboardingMode,
     page: usize,
+    cur_step: Option<Step>,
     last_page: usize,
     page_dir: f32,
     page_gen: u64,
@@ -523,6 +538,7 @@ pub struct OnboardingView {
     pw_busy: bool,
     pw_msg: Option<(bool, String)>,
     open_dropdown: Option<&'static str>,
+    dropdown_hi: Option<usize>,
     dropdown_bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
     finish_busy: bool,
     finish_to: (Page, Option<String>),
@@ -541,6 +557,7 @@ impl OnboardingView {
             agent,
             mode: OnboardingMode::Full,
             page: 0,
+            cur_step: None,
             last_page: 0,
             page_dir: 0.0,
             page_gen: 0,
@@ -553,6 +570,7 @@ impl OnboardingView {
             pw_busy: false,
             pw_msg: None,
             open_dropdown: None,
+            dropdown_hi: None,
             dropdown_bounds: Rc::new(RefCell::new(HashMap::new())),
             finish_busy: false,
             finish_to: (Page::Home, None),
@@ -700,7 +718,9 @@ impl OnboardingView {
         self.mode = mode;
         self.settings = self.agent.settings();
         self.touched.clear();
-        self.page = page.min(self.steps().len().saturating_sub(1));
+        let steps = self.steps();
+        self.page = page.min(steps.len().saturating_sub(1));
+        self.cur_step = steps.get(self.page).copied();
         self.error = None;
         self.open_dropdown = None;
         self.finish_busy = false;
@@ -872,8 +892,8 @@ impl OnboardingView {
                             HelloPresenceOutcome::FallbackToPassword => {
                                 this.open_presence_dialog(None, window, cx)
                             }
-                            HelloPresenceOutcome::Cancelled => {
-                                this.error = Some(tr(PRESENCE_CANCEL_TEXT).to_string());
+                            HelloPresenceOutcome::Cancelled(detail) => {
+                                this.error = Some(detail.unwrap_or_else(|| tr(PRESENCE_CANCEL_TEXT).to_string()));
                                 cx.notify();
                             }
                         }
@@ -980,8 +1000,19 @@ impl OnboardingView {
         }
     }
 
+    fn sync_page(&mut self, steps: &[Step]) {
+        let page = refind_page(steps, self.page, self.cur_step);
+        if page != self.page {
+            self.page = page;
+            self.last_page = page;
+        }
+        self.cur_step = steps.get(self.page.min(steps.len().saturating_sub(1))).copied();
+    }
+
     fn go(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let count = self.steps().len();
+        let steps = self.steps();
+        self.sync_page(&steps);
+        let count = steps.len();
         let last = count.saturating_sub(1);
         let cur = self.page.min(last);
         if delta > 0 && cur == last {
@@ -989,6 +1020,7 @@ impl OnboardingView {
             return;
         }
         self.page = (cur as isize + delta).clamp(0, last as isize) as usize;
+        self.cur_step = steps.get(self.page).copied();
         self.error = None;
         self.open_dropdown = None;
         cx.notify();
@@ -1109,12 +1141,16 @@ impl OnboardingView {
                                 .fit_choices(fit_choices)
                                 .disabled(!enabled)
                                 .open(is_open)
+                                .on_open_key(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
+                                    this.dropdown_key(key, &ev.keystroke.key, cx);
+                                }))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.open_dropdown = if this.open_dropdown == Some(key) {
                                         None
                                     } else {
                                         Some(key)
                                     };
+                                    this.dropdown_hi = None;
                                     cx.notify();
                                 })),
                         )
@@ -1293,6 +1329,35 @@ impl OnboardingView {
             .into_any_element()
     }
 
+    fn dropdown_key(&mut self, key: &'static str, pressed: &str, cx: &mut Context<Self>) {
+        if self.open_dropdown != Some(key) {
+            return;
+        }
+        let Some(desc) = crate::views::settings_schema::find_descriptor(key) else {
+            return;
+        };
+        let cur = crate::views::settings_schema::get_string(&self.settings, key);
+        let selected = desc.choices.iter().position(|c| c.value == cur).unwrap_or(0);
+        match dropdown_nav(pressed, self.dropdown_hi, selected, desc.choices.len()) {
+            DropdownNav::Move(i) => self.dropdown_hi = Some(i),
+            DropdownNav::Pick(i) => {
+                self.open_dropdown = None;
+                self.dropdown_hi = None;
+                if let Some(c) = desc.choices.get(i)
+                    && c.value != cur
+                {
+                    self.write(Write::Str(key, c.value), cx);
+                }
+            }
+            DropdownNav::Close => {
+                self.open_dropdown = None;
+                self.dropdown_hi = None;
+            }
+            DropdownNav::Ignore => return,
+        }
+        cx.notify();
+    }
+
     fn render_open_dropdown(
         &self,
         t: &FluentTheme,
@@ -1318,7 +1383,7 @@ impl OnboardingView {
             "onb-dropdown-popup",
             &labels,
             selected,
-            None,
+            self.dropdown_hi,
             anchor.map_or(160.0, |b| f32::from(b.size.width).max(160.0)),
             t,
             move |idx, _window, cx| {
@@ -1498,6 +1563,7 @@ impl Render for OnboardingView {
         let vh = f32::from(viewport.height);
         let blocked = self.blocked();
         let steps = self.steps();
+        self.sync_page(&steps);
         let count = steps.len().max(1);
         let idx = self.page.min(count - 1);
         let step = steps.get(idx).copied().unwrap_or(Step::Protections);
@@ -1534,7 +1600,7 @@ impl Render for OnboardingView {
             .any(|c| matches!(c.ctl, Ctl::Chips("security.unlockMethod", _)));
         let mut pw_extra: Option<AnyElement> = if !has_unlock_card || blocked.is_some() {
             None
-        } else if !pw_status.set && !pw_status.hello_available {
+        } else if needs_password_form(&pw_status, &self.settings.security.unlock_method) {
             let form = self.render_password_form(window, cx);
             Some(match self.pw_msg.clone() {
                 Some((_, msg)) => v_flex()
@@ -1725,6 +1791,10 @@ impl Render for OnboardingView {
             .size_full()
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 if ev.keystroke.key != "escape" {
+                    return;
+                }
+                if this.finish_busy {
+                    cx.stop_propagation();
                     return;
                 }
                 if this.presence_dialog.is_some() {
@@ -2097,5 +2167,31 @@ mod tests {
         after["ui"]["onboarded"] = before["ui"]["onboarded"].clone();
         assert_eq!(before, after);
         assert_eq!((0, 0), agent.call_counts());
+    }
+
+    #[test]
+    fn password_chip_with_hello_shows_the_password_form_s19_a_07() {
+        let _why = br_testwhy::why!("S19-A-07: Password chip pickable with Hello present but no password form, Finish dead-ended on ERR_NO_PASSWORD; form now shows when unlockMethod is password and no password is set");
+        let pw = |set, hello_available| crate::mock::PasswordStatus { set, hello_available, retry_after_s: 0 };
+        assert!(needs_password_form(&pw(false, true), "password"));
+        assert!(!needs_password_form(&pw(false, true), "hello"));
+        assert!(needs_password_form(&pw(false, false), "hello"));
+        assert!(!needs_password_form(&pw(true, true), "password"));
+        assert!(!needs_password_form(&pw(true, false), "password"));
+    }
+
+    #[test]
+    fn page_stays_put_when_audio_step_appears_s19_a_10() {
+        let _why = br_testwhy::why!("S19-A-10: steps() rebuilt per render shifted the page when the Audio step appeared or vanished; refind_page keeps the current step");
+        let without = steps(OnboardingMode::Full, "", false);
+        let with = steps(OnboardingMode::Full, "", true);
+        let audio = PAGES.iter().position(|p| p.id == "audio").unwrap();
+        let after = with.iter().position(|s| *s == Step::Page(audio)).unwrap() + 1;
+        let cur = with[after];
+        let old = without.iter().position(|s| *s == cur).unwrap();
+        assert_eq!(after, refind_page(&with, old, Some(cur)));
+        assert_eq!(old, refind_page(&without, after, Some(cur)));
+        assert_eq!(0, refind_page(&with, 0, Some(with[0])));
+        assert_eq!(3, refind_page(&with, 3, None));
     }
 }

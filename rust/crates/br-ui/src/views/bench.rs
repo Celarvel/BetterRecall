@@ -27,7 +27,7 @@ use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption};
 use crate::mock::{
-    AgentApi, BenchReport, BenchResult, ModelsList, Recommendation, Settings, format_date_time_g,
+    AgentApi, AgentError, BenchReport, BenchResult, ModelsList, Recommendation, Settings, format_date_time_g,
     format_int_commas,
     friendly_error_text, friendly_server_error,
 };
@@ -193,7 +193,10 @@ impl BenchView {
                     .map_or_else(|| "normal".to_string(), |e| e.active_mode.clone());
                 this.custom_keys = res.2;
                 match res.0 {
-                    Ok(Some(rep)) => this.set_report(rep, false),
+                    Ok(Some(rep)) => {
+                        let clear = matches!(this.result_bar, Some((InfoBarSeverity::Error, _)));
+                        this.set_report(rep, clear);
+                    }
                     Ok(None) => {
                         this.report = None;
                         this.recs.clear();
@@ -676,17 +679,35 @@ impl BenchView {
                             let _ = agent.bench_remember(undo);
                         })
                         .detach();
-                        if applied_keys.iter().any(|k| k == "audio.whisperModel") {
+                        let download = applied_keys.iter().any(|k| k == "audio.whisperModel");
+                        if download || start_reindex {
                             let agent = this.agent.clone();
-                            cx.background_spawn(async move {
-                                let _ = agent.models_download("needed");
-                            })
-                            .detach();
-                        }
-                        if start_reindex {
-                            let agent = this.agent.clone();
-                            cx.background_spawn(async move {
-                                let _ = agent.reindex_start();
+                            cx.spawn(async move |weak, cx| {
+                                let (dl, ri) = cx
+                                    .background_spawn(async move {
+                                        let dl = if download {
+                                            agent.models_download("needed").err()
+                                        } else {
+                                            None
+                                        };
+                                        let ri = if start_reindex {
+                                            agent.reindex_start().err()
+                                        } else {
+                                            None
+                                        };
+                                        (dl, ri)
+                                    })
+                                    .await;
+                                if dl.is_none() && ri.is_none() {
+                                    return;
+                                }
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.result_bar = Some((
+                                        InfoBarSeverity::Warning,
+                                        follow_up_failed_text(applied, dl.as_ref(), ri.as_ref()),
+                                    ));
+                                    cx.notify();
+                                });
                             })
                             .detach();
                         }
@@ -801,15 +822,17 @@ impl BenchView {
             let out = cx
                 .background_spawn(async move {
                     let applied_res = agent.apply_settings(next);
-                    if start_reindex && applied_res.is_ok() {
-                        let _ = agent.reindex_start();
-                    }
+                    let reindex_err = if start_reindex && applied_res.is_ok() {
+                        agent.reindex_start().err()
+                    } else {
+                        None
+                    };
                     let bench_res = if applied_res.is_ok() {
                         Some(agent.bench_run())
                     } else {
                         None
                     };
-                    (applied_res, bench_res)
+                    (applied_res, bench_res, reindex_err)
                 })
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| {
@@ -819,10 +842,16 @@ impl BenchView {
                         if let Some(Ok(rep)) = out.1 {
                             this.set_report(rep, false);
                         }
-                        this.result_bar = Some((
-                            InfoBarSeverity::Success,
-                            trf("Applied {0} settings.", &[&applied]),
-                        ));
+                        this.result_bar = Some(match out.2.as_ref() {
+                            Some(e) => (
+                                InfoBarSeverity::Warning,
+                                follow_up_failed_text(applied, None, Some(e)),
+                            ),
+                            None => (
+                                InfoBarSeverity::Success,
+                                trf("Applied {0} settings.", &[&applied]),
+                            ),
+                        });
                     }
                     Err(e) => {
                         this.result_bar = Some((InfoBarSeverity::Error, e.message));
@@ -964,6 +993,29 @@ fn patch_setting(s: &mut Settings, key: &str, literal: &str) -> bool {
             None => false,
         },
     }
+}
+
+fn follow_up_failed_text(
+    applied: usize,
+    download: Option<&AgentError>,
+    reindex: Option<&AgentError>,
+) -> String {
+    let mut msg = trf("Applied {0} settings.", &[&applied]);
+    if let Some(e) = download {
+        msg.push(' ');
+        msg.push_str(&trf(
+            "Download failed: {0}",
+            &[&friendly_error_text(e.kind, Some(&e.message))],
+        ));
+    }
+    if let Some(e) = reindex {
+        msg.push(' ');
+        msg.push_str(&trf(
+            "Re-indexing did not start: {0}",
+            &[&friendly_error_text(e.kind, Some(&e.message))],
+        ));
+    }
+    msg
 }
 
 fn format_one_dec(v: f64) -> String {
@@ -1917,6 +1969,22 @@ mod hotfix1_tests {
             &["capture.intervalMs".to_string()],
         ));
         assert!(!super::rec_locked_by_mode("inference.device", "fullSteam", &[]));
+    }
+}
+
+#[cfg(test)]
+mod follow_up_tests {
+    #[test]
+    fn apply_reports_a_failed_model_download_or_reindex() {
+        let _why = br_testwhy::why!("S19-C-03: Bench Apply dropped models_download/reindex_start errors and showed plain success; follow_up_failed_text appends both to the result bar");
+        let dl = crate::mock::AgentError::not_running();
+        let ri = crate::mock::AgentError::locked();
+        let msg = super::follow_up_failed_text(2, Some(&dl), Some(&ri));
+        assert!(msg.starts_with("Applied 2 settings."), "{msg}");
+        assert!(msg.contains("Download failed: BetterRecall is not running"), "{msg}");
+        assert!(msg.contains("Re-indexing did not start: The store is locked."), "{msg}");
+        let only = super::follow_up_failed_text(1, None, Some(&ri));
+        assert!(!only.contains("Download failed"), "{only}");
     }
 }
 

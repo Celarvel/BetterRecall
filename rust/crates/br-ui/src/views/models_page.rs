@@ -131,6 +131,18 @@ fn ner_precision_choice(value: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
+fn not_enough_space_text(size: i64, free: i64) -> String {
+    trf(
+        "Not enough free space. Free up at least {0} more to download.",
+        &[&format_decimal_size(missing_space_bytes(size, free))],
+    )
+}
+
+fn edition_space_problem(list: &ModelsList, to: Edition) -> Option<String> {
+    let size = download_size_for(list, to.as_str());
+    (!has_enough_space(size, list.free_bytes)).then(|| not_enough_space_text(size, list.free_bytes))
+}
+
 fn embedding_download_target(lite: bool) -> &'static str {
     if lite { COMPONENT_LITE } else { COMPONENT_FULL }
 }
@@ -305,6 +317,12 @@ impl ModelsView {
     fn switch_edition(&mut self, to: Edition, cx: &mut Context<Self>) {
         self.edition_dialog = None;
         self.edition_error = None;
+        if let Some(problem) = edition_space_problem(&self.list, to) {
+            self.edition_error = Some(problem);
+            self.edition_error_locked = false;
+            cx.notify();
+            return;
+        }
         let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
             let res = cx
@@ -890,6 +908,11 @@ impl ModelsView {
         body_el = body_el.child(
             caption(trf("Download: {0}", &[&format_decimal_size(size)])).text_color(t.text_secondary),
         );
+        let space_problem = edition_space_problem(&self.list, to);
+        let enough = space_problem.is_none();
+        if let Some(problem) = space_problem {
+            body_el = body_el.child(body(problem).text_color(t.system_critical));
+        }
         Some(render_content_dialog(
             "models-edition-confirm",
             match to {
@@ -903,7 +926,7 @@ impl ModelsView {
             },
             tr("Cancel"),
             to == Edition::Lite,
-            false,
+            !enough,
             t,
             cx.listener(move |this, _, _, cx| this.switch_edition(to, cx)),
             cx.listener(|this, _, _, cx| {
@@ -940,6 +963,9 @@ impl ModelsView {
                     Ok(list) => {
                         this.load_failed = false;
                         this.list = list;
+                        if matches!(this.result_banner, Some((InfoBarSeverity::Error, _))) {
+                            this.result_banner = None;
+                        }
                     }
                     Err(e) => {
                         this.load_failed = true;
@@ -1092,7 +1118,6 @@ impl ModelsView {
         let size = download_size_for(&self.list, &confirm.target);
         let free = self.list.free_bytes;
         let enough = has_enough_space(size, free);
-        let missing = missing_space_bytes(size, free);
         let target_key = confirm.target.clone();
 
         let body_el = v_flex()
@@ -1125,13 +1150,7 @@ impl ModelsView {
                     .text_color(t.text_secondary),
             )
             .when(!enough, |d| {
-                d.child(
-                    body(trf(
-                        "Not enough free space. Free up at least {0} more to download.",
-                        &[&format_decimal_size(missing)],
-                    ))
-                    .text_color(t.system_critical),
-                )
+                d.child(body(not_enough_space_text(size, free)).text_color(t.system_critical))
             })
             .into_any_element();
 
@@ -1733,6 +1752,32 @@ mod edition_tests {
         assert!(lite.last().unwrap().contains("history, keys and settings stay"));
         let full = switch_lines(Edition::Full, 26100);
         assert!(full[0].starts_with("Turns on: Instant replay"));
+    }
+
+    #[test]
+    fn edition_switch_refuses_when_the_download_does_not_fit() {
+        let _why = br_testwhy::why!("S19-C-02: edition switch set inference.edition and downloaded with no free-space check; edition_space_problem gates the dialog and switch_edition like the set download dialog");
+        let mut list = crate::mock::ModelsList {
+            models_dir: String::new(),
+            repo: String::new(),
+            revision: String::new(),
+            components: Vec::new(),
+            full_bytes: 2_000_000_000,
+            minimal_bytes: 0,
+            lite_bytes: 100_000_000,
+            variant_bytes: 0,
+            free_bytes: 1_000_000_000,
+            downloading: false,
+            needed: Vec::new(),
+        };
+        let problem = super::edition_space_problem(&list, Edition::Full);
+        assert!(
+            problem.as_deref().is_some_and(|p| p.starts_with("Not enough free space.")),
+            "{problem:?}"
+        );
+        assert_eq!(None, super::edition_space_problem(&list, Edition::Lite));
+        list.free_bytes = 3_000_000_000;
+        assert_eq!(None, super::edition_space_problem(&list, Edition::Full));
     }
 }
 

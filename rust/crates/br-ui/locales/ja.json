@@ -1,4 +1,10 @@
 {
+ "BetterRecall locked before you saved the recovery code. Create a new one.": "回復コードを保存する前に BetterRecall がロックされました。新しいコードを作成してください。",
+ "More captures keep arriving. Pause capture and try again.": "新しいキャプチャが追加され続けています。キャプチャを一時停止してもう一度お試しください。",
+ "The results changed before the copy finished, so nothing was copied.": "コピーが完了する前に結果が変わったため、何もコピーされませんでした。",
+ "An export is already running.": "エクスポートはすでに実行中です。",
+ "Deleting…": "削除中…",
+ "Re-indexing did not start: {0}": "再インデックスを開始できませんでした: {0}",
  "  ·  No-network guarantee off: cloud describe is on.": "  ·  ネットワーク非接続保証オフ: クラウド説明がオンです。",
  " Too many wrong tries. Try again in {0} s.": " 誤った入力が多すぎます。{0} 秒後に再試行してください。",
  " Try again after {0}": " {0} 以降に再試行",
@@ -51,6 +57,7 @@
  "72 fps": "72 fps",
  "75 fps": "75 fps",
  "768 (most accurate)": "768 (最高精度)",
+ "8 to 1024 characters. A forgotten passphrase cannot be recovered.": "8～1024 文字。忘れたパスフレーズは復元できません。",
  "90 fps": "90 fps",
  "A benchmark measures your graphics adapters and AI devices and proposes settings. It takes a few minutes and changes nothing until you apply.": "ベンチマークでグラフィック アダプターと AI デバイスを測定し、推奨設定を提案します。数分かかりますが、適用するまで設定は変更されません。",
  "A build that is not installed downloads after Save.": "インストールされていないビルドは保存後にダウンロードされます。",

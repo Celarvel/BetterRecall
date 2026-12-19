@@ -24,7 +24,7 @@ use crate::fluent::page::{page_column, row_width};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, subtitle};
 use crate::i18n::{tr, trf};
-use crate::mock::AgentApi;
+use crate::mock::{AgentApi, friendly_error_text};
 
 pub type SettingsChangedCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -38,6 +38,7 @@ pub struct OsIntegrityView {
     agent: Arc<dyn AgentApi>,
     state: OsIntegrityState,
     busy: bool,
+    loaded: bool,
     banner: Option<(InfoBarSeverity, String)>,
     on_settings_changed: SettingsChangedCallback,
 }
@@ -48,6 +49,7 @@ impl OsIntegrityView {
         on_settings_changed: SettingsChangedCallback,
         _cx: &mut Context<Self>,
     ) -> Self {
+        let loaded = !agent.is_live();
         let state = if agent.is_live() {
             OsIntegrityState::default()
         } else {
@@ -57,6 +59,7 @@ impl OsIntegrityView {
             agent,
             state,
             busy: false,
+            loaded,
             banner: None,
             on_settings_changed,
         }
@@ -67,8 +70,21 @@ impl OsIntegrityView {
         cx.spawn(async move |weak, cx| {
             let st = cx.background_spawn(async move { agent.os_integrity_state() }).await;
             let _ = weak.update(cx, |this, cx| {
-                if let Ok(st) = st {
-                    this.state = st;
+                match st {
+                    Ok(st) => {
+                        this.state = st;
+                        this.loaded = true;
+                        if matches!(this.banner, Some((InfoBarSeverity::Error, _))) {
+                            this.banner = None;
+                        }
+                    }
+                    Err(e) => {
+                        this.loaded = false;
+                        this.banner = Some((
+                            InfoBarSeverity::Error,
+                            friendly_error_text(e.kind, Some(&e.message)),
+                        ));
+                    }
                 }
                 cx.notify();
             });
@@ -95,7 +111,10 @@ impl OsIntegrityView {
             let _ = weak.update(cx, |this, cx| {
                 this.busy = false;
                 match res {
-                    Ok(st) => this.state = st,
+                    Ok(st) => {
+                        this.state = st;
+                        this.loaded = true;
+                    }
                     Err(e) => this.banner = Some((InfoBarSeverity::Error, e.message)),
                 }
                 cx.notify();
@@ -111,13 +130,15 @@ impl OsIntegrityView {
                 .background_spawn(async move {
                     agent
                         .set_bool_setting("security.osIntegrity", next)
-                        .map(|_| agent.os_integrity_state().unwrap_or_default())
+                        .map(|_| agent.os_integrity_state().ok())
                 })
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| {
                 match res {
                     Ok(st) => {
-                        this.state = st;
+                        if let Some(st) = st {
+                            this.state = st;
+                        }
                         this.state.enabled = next;
                         (this.on_settings_changed)(window, cx);
                         if next {
@@ -247,7 +268,7 @@ impl Render for OsIntegrityView {
                         .child(
                             FluentToggleSwitch::new("osi-toggle", st.enabled)
                                 .on_off_content(tr("On"), tr("Off"))
-                                .disabled(self.busy)
+                                .disabled(self.busy || !self.loaded)
                                 .on_toggle(move |next, window, cx| {
                                     let _ = weak.update(cx, |this, cx| this.toggle(next, window, cx));
                                 }),

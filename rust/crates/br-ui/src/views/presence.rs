@@ -44,7 +44,7 @@ pub fn decide_presence_start(agent: &dyn AgentApi) -> PresenceStart {
 pub enum HelloPresenceOutcome {
     Confirmed,
     FallbackToPassword,
-    Cancelled,
+    Cancelled(Option<String>),
 }
 
 // PRIVACY: Fail closed on Hello errors; only fall back to password when Hello is missing and a password is set.
@@ -57,7 +57,10 @@ pub fn classify_hello_presence(
         Err(e) if error_is_one_of(&e.message, &[AgentErrors::HELLO_MISSING]) && password_set => {
             HelloPresenceOutcome::FallbackToPassword
         }
-        Err(_) => HelloPresenceOutcome::Cancelled,
+        Err(e) if error_is_one_of(&e.message, &[AgentErrors::UNLOCK_CANCELLED]) => {
+            HelloPresenceOutcome::Cancelled(None)
+        }
+        Err(e) => HelloPresenceOutcome::Cancelled(Some(friendly_error_text(e.kind, Some(&e.message)))),
     }
 }
 
@@ -213,9 +216,9 @@ impl PresencePrompt {
                         get(this).open_dialog(None, window, cx);
                         cx.notify();
                     }
-                    HelloPresenceOutcome::Cancelled => {
+                    HelloPresenceOutcome::Cancelled(detail) => {
                         get(this).pending = None;
-                        done(this, Err(tr(PRESENCE_CANCEL_TEXT).to_string()), window, cx);
+                        done(this, Err(detail.unwrap_or_else(|| tr(PRESENCE_CANCEL_TEXT).to_string())), window, cx);
                     }
                 }
             });
@@ -347,5 +350,30 @@ pub fn run_with_presence_retry<T>(
             Err(e) => Err((e, true)),
         },
         Err(err) => Err((err, false)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mock::AgentErrorKind;
+
+    #[test]
+    fn hello_failure_keeps_its_reason_but_a_cancel_does_not_s19_c07() {
+        let _why = br_testwhy::why!("S19-C-07: every Hello error except HELLO_MISSING showed the generic cancel text; Cancelled now carries the friendly error unless the user cancelled");
+        let err = |kind, m: &str| Err(AgentError { kind, message: m.to_string() });
+        assert!(matches!(
+            classify_hello_presence(err(AgentErrorKind::Server, AgentErrors::UNLOCK_CANCELLED), true),
+            HelloPresenceOutcome::Cancelled(None)
+        ));
+        assert!(matches!(
+            classify_hello_presence(err(AgentErrorKind::NotRunning, "x"), false),
+            HelloPresenceOutcome::Cancelled(Some(_))
+        ));
+        assert!(matches!(
+            classify_hello_presence(err(AgentErrorKind::Server, AgentErrors::HELLO_MISSING), true),
+            HelloPresenceOutcome::FallbackToPassword
+        ));
+        assert!(matches!(classify_hello_presence(Ok(()), false), HelloPresenceOutcome::Confirmed));
     }
 }

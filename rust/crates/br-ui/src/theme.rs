@@ -7,7 +7,7 @@ use native_theme::SystemTheme;
 use native_theme::theme::ColorMode;
 
 use crate::fluent::catppuccin::Flavor;
-use crate::fluent::tokens::{FluentTheme, HighContrastColors};
+use crate::fluent::tokens::{FluentTheme, HighContrastColors, luminance};
 use crate::fluent::typography::FONT_TEXT;
 
 #[derive(Debug, Clone)]
@@ -56,6 +56,10 @@ pub fn apply_theme_setting(mode: &str, accent: &str, cx: &mut App) {
 
 fn apply_choice(mode: &str, accent: &str, cx: &mut App) {
     let mono = || SharedString::new_static("Cascadia Mono");
+    if system_high_contrast() {
+        apply_high_contrast(mono(), cx);
+        return;
+    }
     if let Some(flavor) = Flavor::from_setting(mode) {
         let fluent = FluentTheme::catppuccin(flavor, accent);
         install_fluent(fluent, !flavor.is_light(), false, Some(flavor.label()), mono(), cx);
@@ -69,15 +73,23 @@ fn apply_choice(mode: &str, accent: &str, cx: &mut App) {
     }
 }
 
+fn system_high_contrast() -> bool {
+    SystemTheme::from_system().is_ok_and(|sys| sys.accessibility.high_contrast)
+}
+
+fn high_contrast_is_dark(colors: &HighContrastColors) -> bool {
+    luminance(colors.window) < 0.5
+}
+
 fn apply_high_contrast(mono_family: SharedString, cx: &mut App) {
-    let sys_hc = SystemTheme::from_system().is_ok_and(|sys| sys.accessibility.high_contrast);
-    let colors = if sys_hc {
+    let colors = if system_high_contrast() {
         HighContrastColors::from_system()
     } else {
         HighContrastColors::default()
     };
+    let is_dark = high_contrast_is_dark(&colors);
     let fluent = FluentTheme::high_contrast(colors);
-    install_fluent(fluent, true, true, None, mono_family, cx);
+    install_fluent(fluent, is_dark, true, None, mono_family, cx);
 }
 
 pub fn apply_fluent_mode(
@@ -286,4 +298,20 @@ pub fn start_theme_watcher(cx: &mut App) {
         }
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn light_high_contrast_scheme_is_not_dark_s19_a09() {
+        let _why = br_testwhy::why!("S19-A-09: app High contrast with Windows Desert got a dark frame (is_dark hard true); is_dark now follows the HC window colour");
+        assert!(high_contrast_is_dark(&HighContrastColors::default()));
+        let desert = HighContrastColors {
+            window: gpui::hsla(0.0, 0.0, 1.0, 1.0),
+            ..HighContrastColors::default()
+        };
+        assert!(!high_contrast_is_dark(&desert));
+    }
 }
