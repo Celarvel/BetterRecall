@@ -1202,6 +1202,7 @@
  "Saved the last {0}.": "Salvos os últimos {0}.",
  "Saved to {0}. This copy is not encrypted.": "Salvo em {0}. Esta cópia não é criptografada.",
  "Saved {0} ({1} KB, {2} log files).": "{0} salvo ({1} KB, {2} arquivos de log).",
+ "Saved {0} ({1} KB, {2} log files). BetterRecall is not running, so the file was made without its system report.": "{0} salvo ({1} KB, {2} arquivos de log). O BetterRecall não está em execução, então o arquivo foi criado sem o relatório do sistema.",
  "Saved {0}. The file is not encrypted.": "{0} salvo. O arquivo não é criptografado.",
  "Saving cancelled. No file was kept.": "Gravação cancelada. Nenhum arquivo mantido.",
  "Saving the clip…": "Salvando clipe…",

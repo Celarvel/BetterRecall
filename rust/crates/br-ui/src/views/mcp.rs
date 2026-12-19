@@ -881,7 +881,7 @@ impl Render for McpView {
             self.approvals.clear();
         }
         let bypass_on = self.agent.settings().mcp.bypass_permissions;
-        let settings_cards = self.render_settings(&t, cx);
+        let settings_cards = self.render_settings(&t, window, cx);
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
         let dialog = self.bypass.render(
             "mcp-bypass-dialog",
@@ -1182,7 +1182,12 @@ impl McpView {
             .into_any_element()
     }
 
-    fn render_settings(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    fn render_settings(
+        &self,
+        t: &FluentTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
         let s = self.agent.settings();
         let m = &s.mcp;
         let mut out = Vec::new();
@@ -1232,7 +1237,9 @@ impl McpView {
             },
             cx,
         ));
-        if self.tools_open {
+        let tools_reveal =
+            crate::motion::Reveal::track("mcp-tools-reveal", self.tools_open, window, cx);
+        if tools_reveal.is_visible() {
             let mut tools_body = v_flex().w_full();
             for (group, header, desc) in TOOL_GROUPS {
                 tools_body =
@@ -1258,11 +1265,7 @@ impl McpView {
                     ));
                 }
             }
-            tools = tools.child(crate::motion::expand_reveal(
-                tools_body,
-                "mcp-tools-reveal",
-                crate::motion::NORMAL,
-            ));
+            tools = tools.child(tools_reveal.wrap(tools_body));
         }
         out.push(tools.into_any_element());
 
@@ -1279,7 +1282,9 @@ impl McpView {
             },
             cx,
         ));
-        if self.approvals_open {
+        let approvals_reveal =
+            crate::motion::Reveal::track("mcp-approvals-reveal", self.approvals_open, window, cx);
+        if approvals_reveal.is_visible() {
             let mut approvals_body = v_flex().w_full();
             if self.approvals.is_empty() {
                 approvals_body = approvals_body.child(expander_item(
@@ -1308,11 +1313,7 @@ impl McpView {
                     ),
                 ));
             }
-            approvals = approvals.child(crate::motion::expand_reveal(
-                approvals_body,
-                "mcp-approvals-reveal",
-                crate::motion::NORMAL,
-            ));
+            approvals = approvals.child(approvals_reveal.wrap(approvals_body));
         }
         out.push(approvals.into_any_element());
 

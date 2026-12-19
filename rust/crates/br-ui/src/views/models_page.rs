@@ -619,6 +619,7 @@ impl ModelsView {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_choices_expander(
         &self,
         t: &FluentTheme,
@@ -626,17 +627,23 @@ impl ModelsView {
         label: &'static str,
         note: Option<&'static str>,
         body_el: AnyElement,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let open = self.choices_open.contains(&id);
         let summary = self.choices_summary(id);
+        let reveal = crate::motion::Reveal::track(
+            gpui::ElementId::Name(format!("models-choices-reveal-{id}").into()),
+            open,
+            window,
+            cx,
+        );
         v_flex()
             .w_full()
             .mt(px(10.0))
             .pt(px(10.0))
             .border_t_1()
             .border_color(t.card_stroke_default)
-            .gap(px(10.0))
             .child(
                 h_flex()
                     .id(SharedString::new_static(match id {
@@ -672,12 +679,8 @@ impl ModelsView {
                             .text_color(t.text_primary),
                     ),
             )
-            .when(open, |col| {
-                col.child(crate::motion::expand_reveal(
-                    div().w_full().child(body_el),
-                    gpui::ElementId::Name(format!("models-choices-reveal-{id}").into()),
-                    crate::motion::NORMAL,
-                ))
+            .when(reveal.is_visible(), |col| {
+                col.child(reveal.wrap(div().w_full().pt(px(10.0)).child(body_el)))
             })
             .into_any_element()
     }
@@ -1177,7 +1180,7 @@ impl ModelsView {
 }
 
 impl Render for ModelsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
         if self.edition_error_locked && !self.agent.status().locked {
             self.edition_error = None;
@@ -1361,7 +1364,7 @@ impl Render for ModelsView {
                 let choices = choices
                     .map(|(id, label, body_el)| {
                         let n = if id == CHOICES_EMBEDDING { note } else { None };
-                        self.render_choices_expander(&t, id, label, n, body_el, cx)
+                        self.render_choices_expander(&t, id, label, n, body_el, window, cx)
                     });
                 let chosen = chosen_in(&c.id).zip(self.on_open_setting.clone());
                 let loaded = if c.id == br_contracts::nsfw::FILTER_COMPONENT {

@@ -1202,6 +1202,7 @@
  "Saved the last {0}.": "直近 {0} を保存しました。",
  "Saved to {0}. This copy is not encrypted.": "{0} に保存しました。このコピーは暗号化されていません。",
  "Saved {0} ({1} KB, {2} log files).": "{0} を保存しました ({1} KB、ログ ファイル {2} 件)。",
+ "Saved {0} ({1} KB, {2} log files). BetterRecall is not running, so the file was made without its system report.": "{0} を保存しました ({1} KB、ログ ファイル {2} 件)。BetterRecall が実行されていないため、システム レポートは含まれていません。",
  "Saved {0}. The file is not encrypted.": "{0} に保存しました。このファイルは暗号化されていません。",
  "Saving cancelled. No file was kept.": "保存をキャンセルしました。ファイルは保存されていません。",
  "Saving the clip…": "クリップを保存中…",

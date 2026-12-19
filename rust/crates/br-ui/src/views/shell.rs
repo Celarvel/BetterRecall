@@ -147,6 +147,7 @@ pub struct MainShell {
     bench_offer: bool,
     bench_after_unlock: bool,
     intro_after_unlock: bool,
+    finish_after_unlock: bool,
     no_shell: bool,
     focus_handle: FocusHandle,
     nav_toggle_focus: FocusHandle,
@@ -391,6 +392,11 @@ impl MainShell {
                     this.bench_view.update(cx, |v, cx| v.run_benchmark(cx));
                     cx.notify();
                 }
+                OnboardingEvent::NeedsUnlock => {
+                    this.show_intro_wizard = false;
+                    this.finish_after_unlock = true;
+                    this.show_unlock_overlay(window, cx);
+                }
             },
         ));
         subscriptions.push(cx.observe_in(&bench_view, window, |this, _, window, cx| {
@@ -434,6 +440,9 @@ impl MainShell {
                 this.recheck_capture_border(false, cx);
             }
             cx.notify();
+        }));
+        subscriptions.push(cx.on_focus_lost(window, |_, window, cx| {
+            crate::fluent::controls::restore_dialog_focus(window, cx);
         }));
         let home_presence = PresencePrompt::new(window, cx);
         subscriptions.push(home_presence.subscribe_enter(
@@ -548,6 +557,7 @@ impl MainShell {
             bench_offer: false,
             bench_after_unlock: false,
             intro_after_unlock: false,
+            finish_after_unlock: false,
             no_shell,
             focus_handle,
             nav_toggle_focus,
@@ -677,7 +687,18 @@ impl MainShell {
     }
 
     fn run_intro_after_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.intro_after_unlock) && !self.agent.status().locked {
+        if self.agent.status().locked {
+            return;
+        }
+        if std::mem::take(&mut self.finish_after_unlock) {
+            self.show_intro_wizard = true;
+            let h = self.onboarding_view.read(cx).focus_handle();
+            window.focus(&h, cx);
+            self.onboarding_view.update(cx, |v, cx| v.finish_again(window, cx));
+            cx.notify();
+            return;
+        }
+        if std::mem::take(&mut self.intro_after_unlock) {
             if self.active_page == Page::Player {
                 self.player_view.update(cx, |p, cx| p.on_leave(cx));
             }
@@ -1043,6 +1064,8 @@ impl MainShell {
         if !auto {
             self.donate_checked = true;
             self.donate_deferred = false;
+        } else {
+            crate::fluent::controls::take_return_focus();
         }
         self.donate_hide = self.agent.settings().ui.donate_hidden;
         self.donate_open = true;
@@ -1066,7 +1089,8 @@ impl MainShell {
             })
             .detach();
         }
-        window.focus(&self.focus_handle, cx);
+        let back = crate::fluent::controls::take_return_focus().unwrap_or_else(|| self.focus_handle.clone());
+        window.focus(&back, cx);
         cx.notify();
     }
 
@@ -1150,6 +1174,7 @@ impl MainShell {
             return;
         }
         self.intro_after_unlock = false;
+        self.finish_after_unlock = false;
         let page = if page == Page::Replays
             && !crate::views::edition::is_on(
                 br_contracts::Feature::InstantReplay,
@@ -1405,7 +1430,8 @@ impl MainShell {
         let state = self.modal_exit.clone();
         let smoke = t.smoke_fill_default;
         gpui::canvas(
-            move |_, _, _| {
+            move |_, window, cx| {
+                crate::fluent::controls::note_return_focus(window, cx);
                 let now_modal = crate::fluent::controls::modal_shown();
                 let (was_modal, start) = state.get();
                 let faded = !now_modal && was_modal && crate::fluent::controls::take_faded_out();
@@ -1436,9 +1462,13 @@ impl MainShell {
 
 impl Render for MainShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::views::frame_stats::tick(self.active_page, window);
         flush_retired_images(Some(window), cx);
         let had_modal = crate::fluent::controls::modal_shown();
         crate::fluent::controls::begin_modal_frame();
+        if self.recovery_open || self.reset_confirm_open || self.border_dialog.is_some() || self.donate_open {
+            crate::fluent::controls::note_dialog();
+        }
         if had_modal {
             window.rerender_retained_views();
         }
@@ -1762,8 +1792,10 @@ impl Render for MainShell {
                         tr("Use a recovery code"),
                         cx.listener(|this, _, window, cx| {
                             this.recovery_error = None;
-                            this.recovery_input
-                                .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                            this.recovery_input.update(cx, |i, cx| {
+                                i.set_value(String::new(), window, cx);
+                                i.focus(window, cx);
+                            });
                             this.recovery_open = true;
                             cx.notify();
                         }),
@@ -2492,6 +2524,7 @@ impl MainShell {
                 crate::motion::NORMAL,
                 0.0,
             ));
+        let backdrop = crate::fluent::controls::dialog_focus_trap(backdrop, "shell-recovery-backdrop");
         crate::motion::fade_in(backdrop, "shell-recovery-enter", crate::motion::NORMAL).into_any_element()
     }
 }

@@ -1923,9 +1923,44 @@ thread_local! {
     static DIALOG_TRAPS: std::cell::RefCell<std::collections::HashMap<&'static str, FocusHandle>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
     static TAB_ACTIONS: std::cell::RefCell<Option<TabActions>> = const { std::cell::RefCell::new(None) };
+    static DIALOG_SHOWN: Cell<bool> = const { Cell::new(false) };
+    static RETURN_FOCUS: std::cell::RefCell<Option<FocusHandle>> = const { std::cell::RefCell::new(None) };
+    static TOP_TRAP: std::cell::RefCell<std::collections::HashMap<gpui::WindowId, FocusHandle>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
 type TabActions = Rc<Vec<(Box<dyn gpui::Action>, bool)>>;
+
+pub fn note_dialog() {
+    DIALOG_SHOWN.with(|d| d.set(true));
+}
+
+pub fn note_return_focus(window: &Window, cx: &App) {
+    if !DIALOG_SHOWN.with(Cell::get) {
+        let focused = window.focused(cx);
+        RETURN_FOCUS.with(|r| *r.borrow_mut() = focused);
+    }
+}
+
+pub fn take_return_focus() -> Option<FocusHandle> {
+    RETURN_FOCUS.with(|r| r.borrow_mut().take())
+}
+
+pub fn restore_dialog_focus(window: &mut Window, cx: &mut App) {
+    if !may_restore_focus(
+        DIALOG_SHOWN.with(Cell::get),
+        CLOSING.with(|c| !c.borrow().is_empty()),
+    ) {
+        return;
+    }
+    if let Some(f) = take_return_focus() {
+        window.focus(&f, cx);
+    }
+}
+
+fn may_restore_focus(dialog_shown: bool, dialog_closing: bool) -> bool {
+    !dialog_shown || dialog_closing
+}
 
 fn dialog_trap(id_prefix: &'static str) -> Option<(FocusHandle, TabActions)> {
     let focus = DIALOG_TRAPS.with(|m| m.borrow().get(id_prefix).cloned())?;
@@ -1947,9 +1982,16 @@ fn ensure_dialog_trap(id_prefix: &'static str, window: &mut Window, cx: &mut App
         window.request_animation_frame();
         return;
     };
+    let win = window.window_handle().window_id();
+    if TOP_TRAP.with(|t| t.borrow_mut().insert(win, focus)).is_some() {
+        return;
+    }
     window.defer(cx, move |window, cx| {
-        if !focus.contains_focused(window, cx) {
-            window.focus(&focus, cx);
+        let Some(top) = TOP_TRAP.with(|t| t.borrow_mut().remove(&win)) else {
+            return;
+        };
+        if !top.contains_focused(window, cx) {
+            window.focus(&top, cx);
         }
     });
 }
@@ -2020,11 +2062,13 @@ fn closing_frame(id_prefix: &'static str) -> Option<(f32, f32)> {
 
 pub fn begin_modal_frame() {
     MODAL_SHOWN.with(|m| m.set(false));
+    DIALOG_SHOWN.with(|d| d.set(false));
     MODAL_OPACITY.with(|m| m.set(1.0));
 }
 
 pub fn note_modal() {
     MODAL_SHOWN.with(|m| m.set(true));
+    note_dialog();
 }
 
 pub fn modal_shown() -> bool {
@@ -2258,20 +2302,7 @@ fn render_content_dialog_with(
             .into_any_element();
     }
     if focus.is_none() {
-        if let Some((trap, actions)) = dialog_trap(id_prefix) {
-            backdrop = backdrop.track_focus(&trap);
-            for (action, back) in actions.iter() {
-                let trap = trap.clone();
-                let back = *back;
-                backdrop = backdrop
-                    .on_boxed_action(&**action, move |_, window, cx| dialog_tab_step(&trap, back, window, cx));
-            }
-        }
-        backdrop = backdrop.child(
-            canvas(move |_, window, cx| ensure_dialog_trap(id_prefix, window, cx), |_, _, _, _| {})
-                .absolute()
-                .size_0(),
-        );
+        backdrop = dialog_focus_trap(backdrop, id_prefix);
     }
     let backdrop = backdrop.child(motion::rise_in(
         card,
@@ -2281,6 +2312,23 @@ fn render_content_dialog_with(
         0.0,
     ));
     motion::fade_in(backdrop, (id_prefix, 9usize), motion::NORMAL).into_any_element()
+}
+
+pub fn dialog_focus_trap<E: gpui::InteractiveElement + gpui::ParentElement>(el: E, id_prefix: &'static str) -> E {
+    let mut el = el;
+    if let Some((trap, actions)) = dialog_trap(id_prefix) {
+        el = el.track_focus(&trap);
+        for (action, back) in actions.iter() {
+            let trap = trap.clone();
+            let back = *back;
+            el = el.on_boxed_action(&**action, move |_, window, cx| dialog_tab_step(&trap, back, window, cx));
+        }
+    }
+    el.child(
+        canvas(move |_, window, cx| ensure_dialog_trap(id_prefix, window, cx), |_, _, _, _| {})
+            .absolute()
+            .size_0(),
+    )
 }
 
 struct SliderInteractionState {
@@ -3733,6 +3781,14 @@ impl RenderOnce for FluentCheckBox {
 #[cfg(test)]
 mod tests {
     use super::{DropdownNav, combo_width_for, dropdown_nav};
+
+    #[test]
+    fn dialog_close_restores_focus_only_when_gone_s19_focus() {
+        let _why = br_testwhy::why!("S19 focus restore: after a dialog closed the next Tab started at the first control; focus goes back to the opener unless a dialog is still open and not closing");
+        assert!(super::may_restore_focus(false, false));
+        assert!(super::may_restore_focus(true, true));
+        assert!(!super::may_restore_focus(true, false));
+    }
 
     #[test]
     fn combo_width_follows_the_widest_choice_not_the_value_v17() {

@@ -1202,6 +1202,7 @@
  "Saved the last {0}.": "Сохранены последние {0}.",
  "Saved to {0}. This copy is not encrypted.": "Сохранено в {0}. Эта копия не зашифрована.",
  "Saved {0} ({1} KB, {2} log files).": "Сохранено {0} ({1} KB, {2} файлов журналов).",
+ "Saved {0} ({1} KB, {2} log files). BetterRecall is not running, so the file was made without its system report.": "Сохранено {0} ({1} KB, {2} файлов журналов). BetterRecall не запущен, поэтому файл создан без его системного отчёта.",
  "Saved {0}. The file is not encrypted.": "Сохранено: {0}. Файл не зашифрован.",
  "Saving cancelled. No file was kept.": "Сохранение отменено. Файл не сохранён.",
  "Saving the clip…": "Сохранение клипа…",

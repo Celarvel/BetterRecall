@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Animation, AnimationElement, AnimationExt, App, Div, ElementId, Global, Hsla, IntoElement,
-    Motion, ParentElement as _, StyleTransitions, Styled, Window, div, px,
+    Animation, AnimationElement, AnimationExt, App, Div, ElementId, Entity, Global, Hsla,
+    IntoElement, Motion, ParentElement as _, StyleTransitions, Styled, Window, div, px,
 };
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, MSG, RegisterClassW,
+    WINDOW_EX_STYLE, WM_SETTINGCHANGE, WNDCLASSW, WS_POPUP,
+};
+use windows::core::{PCWSTR, w};
 
 use crate::args::MotionArg;
 use crate::platform;
@@ -50,23 +57,114 @@ pub fn init(mode: MotionMode, cx: &mut App) {
     let reduced = compute_reduced(mode);
     cx.set_global(MotionState { mode, reduced });
     cx.set_reduce_motion(reduced);
+    if mode == MotionMode::System {
+        start_setting_watcher(cx);
+    }
 }
 
 pub fn refresh_from_system(cx: &mut App) {
-    let mode = cx
-        .try_global::<MotionState>()
-        .map(|s| s.mode)
-        .unwrap_or(MotionMode::System);
-    if mode == MotionMode::System {
-        let reduced = compute_reduced(mode);
-        if cx.has_global::<MotionState>() {
-            cx.global_mut::<MotionState>().reduced = reduced;
+    let mode = current_mode(cx);
+    if mode != MotionMode::System {
+        return;
+    }
+    let Some(reduced) = refreshed_reduced(
+        mode,
+        is_reduced(cx),
+        platform::client_area_animation_enabled(),
+    ) else {
+        return;
+    };
+    if cx.has_global::<MotionState>() {
+        cx.global_mut::<MotionState>().reduced = reduced;
+    }
+    cx.set_reduce_motion(reduced);
+    for handle in cx.windows() {
+        let _ = handle.update(cx, |_, window, _| apply_window_transitions(window, reduced));
+    }
+    cx.refresh_windows();
+}
+
+fn refreshed_reduced(mode: MotionMode, current: bool, animations_enabled: bool) -> Option<bool> {
+    let reduced = !animations_enabled;
+    (mode == MotionMode::System && reduced != current).then_some(reduced)
+}
+
+static SETTING_TX: OnceLock<async_channel::Sender<()>> = OnceLock::new();
+
+fn start_setting_watcher(cx: &mut App) {
+    let (tx, rx) = async_channel::bounded::<()>(1);
+    if SETTING_TX.set(tx).is_err() {
+        return;
+    }
+    if let Err(err) = std::thread::Builder::new()
+        .name("br-ui-setting-change".into())
+        .spawn(setting_change_pump)
+    {
+        br_core::Log::warn(&format!("motion: setting watcher failed to start | {err}"));
+        return;
+    }
+    cx.spawn(async move |cx| {
+        while rx.recv().await.is_ok() {
+            cx.update(refresh_from_system);
         }
-        cx.set_reduce_motion(reduced);
-        for handle in cx.windows() {
-            let _ = handle.update(cx, |_, window, _| apply_window_transitions(window, reduced));
+    })
+    .detach();
+}
+
+extern "system" fn setting_change_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_SETTINGCHANGE
+        && let Some(tx) = SETTING_TX.get()
+    {
+        let _ = tx.try_send(());
+    }
+    // SAFETY: forwards the message unchanged to the default window procedure for this hwnd.
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+fn setting_change_pump() {
+    let class = w!("BetterRecall.UI.SettingChange");
+    let wc = WNDCLASSW {
+        lpfnWndProc: Some(setting_change_proc),
+        lpszClassName: class,
+        ..Default::default()
+    };
+    // SAFETY: wc and class are valid for the call; the class name is a static wide string.
+    if unsafe { RegisterClassW(&wc) } == 0 {
+        br_core::Log::warn("motion: setting watcher class not registered");
+        return;
+    }
+    // SAFETY: hidden top-level popup of the class registered above, so it gets WM_SETTINGCHANGE broadcasts.
+    let created = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            class,
+            PCWSTR::null(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            None,
+            None,
+        )
+    };
+    if let Err(err) = created {
+        br_core::Log::warn(&format!("motion: setting watcher window not created | {err}"));
+        return;
+    }
+    let mut msg = MSG::default();
+    // SAFETY: msg is a valid stack MSG; this thread owns the window and pumps its queue until WM_QUIT or error.
+    unsafe {
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+            DispatchMessageW(&msg);
         }
-        cx.refresh_windows();
     }
 }
 
@@ -113,7 +211,6 @@ pub const SUBPAGE_ENTER_DY: f32 = 16.0;
 pub const DIALOG_ENTER_DY: f32 = 16.0;
 pub const FLYOUT_ENTER_DY: f32 = -8.0;
 pub const BANNER_ENTER_DY: f32 = -8.0;
-pub const EXPAND_REVEAL_DY: f32 = -12.0;
 pub const LIST_ITEM_DY: f32 = 8.0;
 pub const STEP_SLIDE_DX: f32 = 24.0;
 pub const EXIT_DY: f32 = 8.0;
@@ -310,14 +407,110 @@ pub fn exit_frame(
     exit_progress(elapsed, duration, reduced).map(|p| ((1.0 - p).clamp(0.0, 1.0), dy * p))
 }
 
-pub fn expand_reveal<E>(el: E, id: impl Into<ElementId>, duration: Duration) -> Div
-where
-    E: IntoElement + Styled + 'static,
-{
-    div()
-        .w_full()
-        .overflow_hidden()
-        .child(enter(el, id, EXPAND_REVEAL_DY, duration))
+pub const EXPAND_ENTER: Duration = SLOW;
+pub const EXPAND_EXIT: Duration = EXIT_NORMAL;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RevealFrame {
+    Hidden,
+    Shown,
+    Moving(f32),
+}
+
+impl RevealFrame {
+    fn visible(self) -> f32 {
+        match self {
+            Self::Hidden => 0.0,
+            Self::Shown => 1.0,
+            Self::Moving(v) => v,
+        }
+    }
+}
+
+pub fn reveal_frame(open: bool, from: f32, elapsed: Option<Duration>, reduced: bool) -> RevealFrame {
+    let rest = if open { RevealFrame::Shown } else { RevealFrame::Hidden };
+    let Some(elapsed) = elapsed.filter(|_| !reduced) else {
+        return rest;
+    };
+    let from = from.clamp(0.0, 1.0);
+    if open {
+        if elapsed >= EXPAND_ENTER {
+            return rest;
+        }
+        let t = elapsed.as_secs_f32() / EXPAND_ENTER.as_secs_f32();
+        RevealFrame::Moving(from + (1.0 - from) * decelerate()(t))
+    } else {
+        exit_progress(elapsed, EXPAND_EXIT, false)
+            .map_or(rest, |p| RevealFrame::Moving(from * (1.0 - p)))
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RevealState {
+    open: bool,
+    from: f32,
+    since: Option<Instant>,
+    height: f32,
+}
+
+pub struct Reveal {
+    frame: RevealFrame,
+    height: f32,
+    state: Entity<RevealState>,
+}
+
+impl Reveal {
+    pub fn track(id: impl Into<ElementId>, open: bool, window: &mut Window, cx: &mut App) -> Self {
+        let reduced = is_reduced(cx);
+        let now = Instant::now();
+        let state = window.use_keyed_state(id, cx, |_, _| RevealState {
+            open,
+            from: if open { 1.0 } else { 0.0 },
+            since: None,
+            height: 0.0,
+        });
+        let (frame, height) = state.update(cx, |s, _| {
+            let elapsed = |s: &RevealState| s.since.map(|at| now.saturating_duration_since(at));
+            if s.open != open {
+                s.from = reveal_frame(s.open, s.from, elapsed(s), reduced).visible();
+                s.open = open;
+                s.since = Some(now);
+            }
+            let frame = reveal_frame(s.open, s.from, elapsed(s), reduced);
+            if !matches!(frame, RevealFrame::Moving(_)) {
+                s.since = None;
+            }
+            (frame, s.height)
+        });
+        if matches!(frame, RevealFrame::Moving(_)) {
+            window.request_animation_frame();
+        }
+        Self { frame, height, state }
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.frame != RevealFrame::Hidden
+    }
+
+    pub fn wrap(self, el: impl IntoElement) -> Div {
+        let state = self.state;
+        let outer = div().w_full().on_children_prepainted(move |bounds, _, cx| {
+            if let Some(b) = bounds.first() {
+                let h = f32::from(b.size.height);
+                state.update(cx, |s, _| s.height = h);
+            }
+        });
+        let inner = div().w_full().flex_shrink_0().child(el);
+        match self.frame {
+            RevealFrame::Moving(v) => outer.overflow_hidden().h(px(self.height * v)).child(
+                inner
+                    .relative()
+                    .top(px(-self.height * (1.0 - v)))
+                    .opacity(v),
+            ),
+            _ => outer.child(inner),
+        }
+    }
 }
 
 pub fn fade_in<E>(el: E, id: impl Into<ElementId>, duration: Duration) -> AnimationElement<E>
@@ -371,6 +564,31 @@ mod tests {
         assert_eq!(clear_of(hover).alpha, 0.0);
         assert!(rgba.red > 0.99 && rgba.green > 0.99, "{rgba:?}");
         assert!(mid.alpha < hover.alpha);
+    }
+
+    #[test]
+    fn reduced_motion_follows_windows_setting_live_unless_forced() {
+        let _why = br_testwhy::why!("S19 Optiplex batch 1: turning Windows Animation effects off changed nothing until restart; refresh now re-reads it on WM_SETTINGCHANGE, applies only real changes, --motion full/limited still wins");
+        assert_eq!(refreshed_reduced(MotionMode::System, false, false), Some(true));
+        assert_eq!(refreshed_reduced(MotionMode::System, true, true), Some(false));
+        assert_eq!(refreshed_reduced(MotionMode::System, true, false), None);
+        assert_eq!(refreshed_reduced(MotionMode::Full, false, false), None);
+        assert_eq!(refreshed_reduced(MotionMode::Limited, true, true), None);
+    }
+
+    #[test]
+    fn expander_reveals_and_hides_with_motion_unless_reduced() {
+        let _why = br_testwhy::why!("S19 Optiplex batch 1: Gate rule and Models Precision expanders snapped open/closed; reveal_frame eases in over EXPAND_ENTER, out over shorter EXPAND_EXIT, jumps under reduced motion");
+        assert!(EXPAND_EXIT < EXPAND_ENTER);
+        let mid_in = reveal_frame(true, 0.0, Some(EXPAND_ENTER / 2), false);
+        assert!(matches!(mid_in, RevealFrame::Moving(v) if v > 0.5 && v < 1.0), "{mid_in:?}");
+        let mid_out = reveal_frame(false, 1.0, Some(EXPAND_EXIT / 2), false);
+        assert!(matches!(mid_out, RevealFrame::Moving(v) if v > 0.5 && v < 1.0), "{mid_out:?}");
+        assert_eq!(reveal_frame(true, 0.0, Some(EXPAND_ENTER), false), RevealFrame::Shown);
+        assert_eq!(reveal_frame(false, 1.0, Some(EXPAND_EXIT), false), RevealFrame::Hidden);
+        assert_eq!(reveal_frame(true, 0.0, Some(Duration::ZERO), true), RevealFrame::Shown);
+        assert_eq!(reveal_frame(false, 1.0, Some(Duration::ZERO), true), RevealFrame::Hidden);
+        assert_eq!(reveal_frame(false, 0.0, None, false), RevealFrame::Hidden);
     }
 
     #[test]

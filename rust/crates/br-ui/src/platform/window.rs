@@ -16,6 +16,7 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -171,7 +172,12 @@ pub fn center_launcher_on_cursor_monitor(
         };
 
         let s = if scale > 0.0 { scale } else { 1.0 };
-        let s = moved_scale(s, client_w_before, cr.right - cr.left);
+        let (mut dpi_x, mut dpi_y) = (0u32, 0u32);
+        let s = if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok() && dpi_x > 0 {
+            dpi_x as f32 / 96.0
+        } else {
+            moved_scale(s, client_w_before, cr.right - cr.left)
+        };
         let w = ((client_width_dip * s).round() as i32 + nc_w).min(work_w - 32);
         let h = ((client_height_dip * s).round() as i32 + nc_h).min(work_h - 32);
         let _ = SetWindowPos(

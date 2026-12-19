@@ -1202,6 +1202,7 @@
  "Saved the last {0}.": "Die letzten {0} gespeichert.",
  "Saved to {0}. This copy is not encrypted.": "Unter {0} gespeichert. Diese Kopie ist unverschlüsselt.",
  "Saved {0} ({1} KB, {2} log files).": "{0} gespeichert ({1} KB, {2} Protokolldateien).",
+ "Saved {0} ({1} KB, {2} log files). BetterRecall is not running, so the file was made without its system report.": "{0} gespeichert ({1} KB, {2} Protokolldateien). BetterRecall läuft nicht, daher fehlt in der Datei der Systembericht.",
  "Saved {0}. The file is not encrypted.": "{0} gespeichert. Die Datei ist unverschlüsselt.",
  "Saving cancelled. No file was kept.": "Speichern abgebrochen. Keine Datei behalten.",
  "Saving the clip…": "Clip wird gespeichert…",

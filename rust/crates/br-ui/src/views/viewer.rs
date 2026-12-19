@@ -549,31 +549,33 @@ pub fn render_capture_viewer(v: ViewerInput, t: &FluentTheme, cb: ViewerCallback
         .child(body_row);
 
     if st.full_window {
-        return div()
+        crate::fluent::controls::note_dialog();
+        let host = div()
             .id("viewer-host")
             .absolute()
             .inset_0()
             .bg(t.solid_bg_base)
-            .child(crate::motion::fade_in(card, "viewer-full-enter", crate::motion::FAST))
-            .into_any_element();
+            .child(crate::motion::fade_in(card, "viewer-full-enter", crate::motion::FAST));
+        return crate::fluent::controls::dialog_focus_trap(host, "viewer-host").into_any_element();
     }
     note_modal();
     let close = cb.on_close.clone();
+    let host = div()
+        .id("viewer-host")
+        .absolute()
+        .inset_0()
+        .bg(t.smoke_fill_default)
+        .p(px(layout.margin))
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| close(window, cx))
+        .child(crate::motion::rise_in(
+            card,
+            "viewer-card-enter",
+            crate::motion::DIALOG_ENTER_DY,
+            crate::motion::NORMAL,
+            0.0,
+        ));
     crate::motion::fade_in(
-        div()
-            .id("viewer-host")
-            .absolute()
-            .inset_0()
-            .bg(t.smoke_fill_default)
-            .p(px(layout.margin))
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| close(window, cx))
-            .child(crate::motion::rise_in(
-                card,
-                "viewer-card-enter",
-                crate::motion::DIALOG_ENTER_DY,
-                crate::motion::NORMAL,
-                0.0,
-            )),
+        crate::fluent::controls::dialog_focus_trap(host, "viewer-host"),
         "viewer-backdrop-enter",
         crate::motion::NORMAL,
     )

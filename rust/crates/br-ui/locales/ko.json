@@ -1202,6 +1202,7 @@
  "Saved the last {0}.": "최근 {0} 저장됨.",
  "Saved to {0}. This copy is not encrypted.": "{0}에 저장되었습니다. 이 사본은 암호화되지 않았습니다.",
  "Saved {0} ({1} KB, {2} log files).": "{0}에 저장했습니다 ({1} KB, 로그 파일 {2}개).",
+ "Saved {0} ({1} KB, {2} log files). BetterRecall is not running, so the file was made without its system report.": "{0}에 저장했습니다 ({1} KB, 로그 파일 {2}개). BetterRecall이 실행 중이 아니어서 시스템 보고서 없이 파일을 만들었습니다.",
  "Saved {0}. The file is not encrypted.": "{0}에 저장했습니다. 파일은 암호화되지 않았습니다.",
  "Saving cancelled. No file was kept.": "저장이 취소되었습니다. 파일이 보관되지 않았습니다.",
  "Saving the clip…": "클립 저장 중…",

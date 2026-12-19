@@ -554,7 +554,8 @@ impl ReplaysView {
         self.in_app_player
             .update(cx, |p, cx| p.stop_and_clear(window, cx));
         self.dialog = None;
-        window.focus(&self.focus_handle, cx);
+        let back = crate::fluent::controls::take_return_focus().unwrap_or_else(|| self.focus_handle.clone());
+        window.focus(&back, cx);
         cx.notify();
     }
 
@@ -698,14 +699,18 @@ impl ReplaysView {
             } => {
                 let full_win = self.in_app_player.read(cx).is_full_window();
                 if full_win {
+                    crate::fluent::controls::note_dialog();
                     return Some(
-                        div()
-                            .id("replay-inapp-full")
-                            .absolute()
-                            .inset_0()
-                            .bg(gpui::black())
-                            .child(self.in_app_player.clone())
-                            .into_any_element(),
+                        crate::fluent::controls::dialog_focus_trap(
+                            div()
+                                .id("replay-inapp-full")
+                                .absolute()
+                                .inset_0()
+                                .bg(gpui::black())
+                                .child(self.in_app_player.clone()),
+                            "replay-inapp-full",
+                        )
+                        .into_any_element(),
                     );
                 }
 
@@ -716,7 +721,7 @@ impl ReplaysView {
 
                 crate::fluent::controls::note_modal();
                 Some(
-                    div()
+                    crate::fluent::controls::dialog_focus_trap(div()
                         .id("replay-inapp-backdrop")
                         .absolute()
                         .inset_0()
@@ -798,7 +803,7 @@ impl ReplaysView {
                                                 })),
                                         ),
                                 ),
-                        )
+                        ), "replay-inapp-backdrop")
                         .into_any_element(),
                 )
             }

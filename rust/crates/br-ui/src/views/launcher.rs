@@ -1329,7 +1329,10 @@ impl LauncherView {
     fn site_options(&self) -> Vec<(String, String)> {
         let mut opts = vec![(tr("All websites").to_string(), String::new())];
         let mut found = self.site_filter.is_empty();
-        for f in &self.facets.sites {
+        let app = self.app_filter.trim();
+        let narrowed = (!app.is_empty() && !self.groups.is_empty())
+            .then(|| sites_seen_with_app(self.groups.iter().flat_map(|g| g.all.iter()), app));
+        for f in narrowed.as_ref().unwrap_or(&self.facets.sites) {
             let label = format!("{} ({})", f.name, f.count);
             if f.name.eq_ignore_ascii_case(&self.site_filter) {
                 found = true;
@@ -3546,6 +3549,28 @@ fn toggle_action(shown: bool, active: bool) -> ToggleAction {
     }
 }
 
+fn sites_seen_with_app<'a>(
+    items: impl Iterator<Item = &'a CaptureItem>,
+    app: &str,
+) -> Vec<crate::mock::types::FacetCount> {
+    let mut out: Vec<crate::mock::types::FacetCount> = Vec::new();
+    for item in items {
+        let site = item.site.trim();
+        if site.is_empty() || !item.app.trim().eq_ignore_ascii_case(app) {
+            continue;
+        }
+        match out.iter_mut().find(|f| f.name.eq_ignore_ascii_case(site)) {
+            Some(f) => f.count += 1,
+            None => out.push(crate::mock::types::FacetCount {
+                name: site.to_string(),
+                count: 1,
+            }),
+        }
+    }
+    out.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+    out
+}
+
 #[cfg(test)]
 mod search_key_tests {
     use super::same_search;
@@ -3578,6 +3603,39 @@ mod search_key_tests {
         assert_eq!(ToggleAction::Focus, toggle_action(true, false));
         assert_eq!(ToggleAction::Show, toggle_action(false, false));
         assert_eq!(ToggleAction::Show, toggle_action(false, true));
+    }
+
+    #[test]
+    fn website_list_narrows_to_chosen_app_s19_t07() {
+        let _why = br_testwhy::why!("S19-T-07: Website filter listed every site while an App filter was chosen; sites_seen_with_app keeps only sites of that app from loaded results");
+        use super::sites_seen_with_app;
+        let item = |app: &str, site: &str| crate::mock::CaptureItem {
+            id: String::new(),
+            ts: chrono::Utc::now(),
+            kind: crate::mock::types::CaptureKind::Screen,
+            app: app.to_string(),
+            title: String::new(),
+            snippet: String::new(),
+            has_thumb: false,
+            duration_s: None,
+            is_weak: false,
+            site: site.to_string(),
+            replay_id: None,
+            replay_offset_ms: None,
+            text_match: false,
+            query: String::new(),
+            ago: String::new(),
+        };
+        let items = [
+            item("msedge", "github.com"),
+            item("msedge", "GitHub.com"),
+            item("msedge", "docs.rs"),
+            item("chrome", "news.example"),
+            item("MSEDGE", ""),
+        ];
+        let sites = sites_seen_with_app(items.iter(), "MSEdge");
+        let names: Vec<(&str, usize)> = sites.iter().map(|f| (f.name.as_str(), f.count)).collect();
+        assert_eq!(names, vec![("github.com", 2), ("docs.rs", 1)]);
     }
 
     #[test]

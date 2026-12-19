@@ -88,19 +88,43 @@ impl DiagnosticsView {
                 .unwrap_or_default();
             let path_s = path.to_string_lossy().into_owned();
             let res = cx
-                .background_spawn(async move { agent.export_logs(&path_s, &ui_text) })
+                .background_spawn(async move {
+                    use crate::mock::AgentErrorKind;
+                    let live = agent.is_live();
+                    if !(live && agent.connection_state() == AgentErrorKind::NotRunning) {
+                        let r = agent.export_logs(&path_s, &ui_text);
+                        if !(live && r.as_ref().is_err_and(|e| e.kind == AgentErrorKind::NotRunning)) {
+                            return r.map(|v| (v, false)).map_err(|e| e.message);
+                        }
+                    }
+                    let home = br_contracts::DataPaths::home();
+                    local_logs_bundle(
+                        &br_contracts::DataPaths::logs_dir(&home),
+                        std::path::Path::new(&path_s),
+                        &ui_text,
+                    )
+                    .map(|v| (v, true))
+                    .map_err(|e| e.to_string())
+                })
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 this.exporting_logs = false;
                 this.status_message = Some(match res {
-                    Ok((bytes, files)) => (
+                    Ok(((bytes, files), false)) => (
                         false,
                         trf(
                             "Saved {0} ({1} KB, {2} log files).",
                             &[&shown, &bytes.div_ceil(1024), &files],
                         ),
                     ),
-                    Err(e) => (true, trf("Could not export the logs: {0}", &[&e.message])),
+                    Ok(((bytes, files), true)) => (
+                        false,
+                        trf(
+                            "Saved {0} ({1} KB, {2} log files). BetterRecall is not running, so the file was made without its system report.",
+                            &[&shown, &bytes.div_ceil(1024), &files],
+                        ),
+                    ),
+                    Err(e) => (true, trf("Could not export the logs: {0}", &[&e])),
                 });
                 cx.notify();
             });
@@ -263,6 +287,18 @@ impl Render for DiagnosticsView {
     }
 }
 
+const LOCAL_BUNDLE_NOTE: &str = "The BetterRecall agent was not running. The app window made this file from the logs folder, without the agent's system report.";
+
+fn local_logs_bundle(
+    logs_dir: &std::path::Path,
+    dest: &std::path::Path,
+    ui_text: &str,
+) -> std::io::Result<(u64, usize)> {
+    let ui: String = ui_text.chars().take(64 * 1024).collect();
+    let r = br_core::log_export::write_bundle(logs_dir, dest, LOCAL_BUNDLE_NOTE, &ui, env!("CARGO_PKG_VERSION"))?;
+    Ok((r.bytes, r.log_files))
+}
+
 pub(crate) fn logs_bundle_path(mut p: std::path::PathBuf) -> std::path::PathBuf {
     let name = p
         .file_name()
@@ -298,5 +334,23 @@ mod logs_tests {
         ] {
             assert_eq!(PathBuf::from(want), logs_bundle_path(PathBuf::from(given)));
         }
+    }
+
+    #[test]
+    fn logs_export_without_agent_reads_only_logs_s19_c10() {
+        let _why = br_testwhy::why!("S19-C-10: Export logs wrote nothing while the agent was stopped; local_logs_bundle builds the .tar.gz from *.log files only");
+        let base = std::env::var("BR_TEST_TMP")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| std::env::temp_dir())
+            .join(format!("br-ui-c10-{}", std::process::id()));
+        let logs = base.join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(logs.join("ui-20261219.log"), "ui started\n").unwrap();
+        std::fs::write(logs.join("store.db"), "not a log").unwrap();
+        let dest = base.join("out.tar.gz");
+        let (bytes, files) = super::local_logs_bundle(&logs, &dest, "ui text").unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(files, 1);
+        assert!(bytes > 0);
     }
 }

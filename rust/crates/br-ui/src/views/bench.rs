@@ -1119,7 +1119,7 @@ fn format_reason(reason: &str, args: &[String]) -> String {
 }
 
 impl Render for BenchView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
 
         let hardware_card = self.report.as_ref().map(|rep| {
@@ -1376,12 +1376,14 @@ impl Render for BenchView {
 
         let cur_settings = self.agent.settings();
         let raw_tokens = cur_settings.inference.image_tokens;
+        let raw_reveal =
+            crate::motion::Reveal::track("bench-raw-reveal", self.raw_expanded, window, cx);
         let raw_expander = self.report.as_ref().map(|rep| {
             let set_tokens = crate::mock::resolve_ui_image_tokens(&cur_settings, Some(rep));
             let expanded = self.raw_expanded;
             let hover_bg = t.subtle_fill_secondary;
 
-            let body_content = expanded.then(|| {
+            let body_content = raw_reveal.is_visible().then(|| {
                 let mut inf_rows: Vec<AnyElement> = Vec::new();
                 if let Some(inf) = &rep.inference {
                     inf_rows.push(
@@ -1777,13 +1779,7 @@ impl Render for BenchView {
                                     .text_color(t.text_primary),
                                 ),
                         )
-                        .when_some(body_content, |col, el| {
-                            col.child(crate::motion::expand_reveal(
-                                el,
-                                "bench-raw-reveal",
-                                crate::motion::NORMAL,
-                            ))
-                        }),
+                        .when_some(body_content, |col, el| col.child(raw_reveal.wrap(el))),
                 )
                 .into_any_element()
         });

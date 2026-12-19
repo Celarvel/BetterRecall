@@ -2210,7 +2210,7 @@ pub fn set_int_list(s: &mut Settings, key: &str, v: Vec<i32>) {
 pub fn format_setting_for_input(s: &Settings, d: &SettingDescriptor) -> String {
     match d.kind {
         SettingKind::Int => get_int(s, d.key).to_string(),
-        SettingKind::Double => format!("{:.2}", get_double(s, d.key)),
+        SettingKind::Double => crate::i18n::decimal(get_double(s, d.key), 2),
         SettingKind::Text | SettingKind::Path | SettingKind::Adapter => get_string(s, d.key),
         SettingKind::IntList => get_int_list(s, d.key)
             .into_iter()
@@ -3278,6 +3278,17 @@ mod tests {
         assert!(!ed.raw_inputs.contains_key("privacy.nsfwThreshold"));
         assert_eq!(parse_decimal("1,000.5"), None);
         assert_eq!(parse_decimal("1,2,3"), None);
+    }
+
+    #[test]
+    fn decimal_box_uses_locale_separator_s19_t09() {
+        let _why = br_testwhy::why!("S19-T-09: de-DE decimal boxes showed 12.50 while the UI used a comma; format_setting_for_input uses i18n::decimal and the comma form parses back");
+        let mut s = Settings::default();
+        s.capture.dirty_min_percent = 12.5;
+        let d = find_descriptor("capture.dirtyMinPercent").unwrap();
+        let shown = format_setting_for_input(&s, d);
+        assert_eq!(shown, crate::i18n::decimal(12.5, 2));
+        assert_eq!(parse_decimal(&shown.replace('.', ",")), Some(12.5));
     }
 
     #[test]

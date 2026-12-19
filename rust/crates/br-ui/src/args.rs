@@ -2,6 +2,7 @@
 // Copyright (c) Celarvel
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::{DateTime, Utc};
 
@@ -218,6 +219,12 @@ fn next_abs_path(flag: &str, it: &mut impl Iterator<Item = String>) -> Result<Pa
     Ok(path)
 }
 
+static STATS: AtomicBool = AtomicBool::new(false);
+
+pub fn stats_enabled() -> bool {
+    STATS.load(Ordering::Relaxed)
+}
+
 impl LaunchArgs {
     pub fn parse_from_env() -> Self {
         match Self::try_parse(std::env::args().skip(1)) {
@@ -225,7 +232,10 @@ impl LaunchArgs {
                 println!("{USAGE}");
                 std::process::exit(0);
             }
-            Ok(args) => args,
+            Ok(args) => {
+                STATS.store(args.stats, Ordering::Relaxed);
+                args
+            }
             Err(err) => {
                 eprintln!("error: {err}\n{USAGE}");
                 std::process::exit(2);

@@ -957,7 +957,7 @@ impl SettingsShellView {
                 if let Some(hi) = d.max {
                     next = next.min(hi);
                 }
-                format!("{next:.2}")
+                crate::i18n::decimal(next, 2)
             }
             _ => return,
         };
@@ -1987,7 +1987,7 @@ impl SettingsShellView {
             .into_any_element()
     }
 
-    fn render_protections_card(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_protections_card(&self, t: &FluentTheme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, SHIELD};
         use crate::views::protections::{ProtectionContext, ocr_ready, protection_lines};
         let open = self.protections_open;
@@ -2005,7 +2005,8 @@ impl SettingsShellView {
                 cx.notify();
             });
         });
-        if !open {
+        let reveal = crate::motion::Reveal::track("settings-protections-reveal", open, window, cx);
+        if !reveal.is_visible() {
             return card.into_any_element();
         }
         let s = self.agent.settings();
@@ -2044,13 +2045,11 @@ impl SettingsShellView {
             .w_full()
             .gap(px(2.0))
             .child(card)
-            .child(crate::motion::expand_reveal(
+            .child(reveal.wrap(
                 fluent_card(t)
                     .px(px(16.0))
                     .py(px(12.0))
                     .child(v_flex().w_full().gap(px(8.0)).children(rows)),
-                "settings-protections-reveal",
-                crate::motion::NORMAL,
             ))
             .into_any_element()
     }
@@ -3390,7 +3389,7 @@ impl SettingsShellView {
     fn render_settings_group(
         &self,
         t: &FluentTheme,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let group = self.active_group.as_str();
@@ -3616,7 +3615,7 @@ impl SettingsShellView {
         if group == "security" {
             cards.push(self.render_password_card(t, cx));
             cards.push(self.render_recovery_card(t, cx));
-            cards.push(self.render_protections_card(t, cx));
+            cards.push(self.render_protections_card(t, window, cx));
         }
         if group == "ai" {
             cards.push(self.render_api_key_card(t, window, cx));
@@ -4675,7 +4674,7 @@ fn ocr_download_needed_after_save(
     working.ocr.engine.eq_ignore_ascii_case("onnx") && original.ocr.model != working.ocr.model
 }
 
-fn is_store_locked(err: &crate::mock::AgentError) -> bool {
+pub(crate) fn is_store_locked(err: &crate::mock::AgentError) -> bool {
     err.kind == crate::mock::AgentErrorKind::Locked || err.message == AgentErrors::STORE_LOCKED
 }
 

@@ -519,6 +519,7 @@ pub fn refind_page(steps: &[Step], page: usize, cur: Option<Step>) -> usize {
 pub enum OnboardingEvent {
     Done(Page, Option<String>),
     RunBench,
+    NeedsUnlock,
 }
 
 pub struct OnboardingView {
@@ -856,14 +857,25 @@ impl OnboardingView {
                     Err(e) if crate::mock::AgentErrors::is_presence_required(&e.message) => {
                         this.confirm_presence_then_save(window, cx)
                     }
-                    Err(e) => {
-                        this.error = Some(e.message);
-                        cx.notify();
-                    }
+                    Err(e) => this.save_failed(e, cx),
                 }
             });
         })
         .detach();
+    }
+
+    pub fn finish_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (to, param) = self.finish_to.clone();
+        self.finish(to, param, window, cx);
+    }
+
+    fn save_failed(&mut self, e: crate::mock::AgentError, cx: &mut Context<Self>) {
+        if crate::views::settings::is_store_locked(&e) {
+            cx.emit(OnboardingEvent::NeedsUnlock);
+        } else {
+            self.error = Some(e.message);
+        }
+        cx.notify();
     }
 
     fn finish_saved(&mut self, saved: Settings, cx: &mut Context<Self>) {
@@ -981,10 +993,10 @@ impl OnboardingView {
                         this.settings = saved;
                         this.touched.clear();
                         cx.emit(OnboardingEvent::Done(to, param));
+                        cx.notify();
                     }
-                    Err(e) => this.error = Some(e.message),
+                    Err(e) => this.save_failed(e, cx),
                 }
-                cx.notify();
             });
         })
         .detach();

@@ -1337,6 +1337,7 @@ impl GateView {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_rule_expander(
         &self,
         idx: usize,
@@ -1344,9 +1345,16 @@ impl GateView {
         is_powerful: bool,
         now: DateTime<Utc>,
         t: &FluentTheme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let expanded = self.expanded.contains(&rule.name);
+        let reveal = crate::motion::Reveal::track(
+            gpui::ElementId::Name(format!("gate-rule-reveal-{}", rule.name).into()),
+            expanded,
+            window,
+            cx,
+        );
         let name_toggle = rule.name.clone();
         let name_expand = rule.name.clone();
         let name_run = rule.name.clone();
@@ -1442,8 +1450,8 @@ impl GateView {
                             ),
                     ),
             )
-            .when(expanded, |card| {
-                card.child(
+            .when(reveal.is_visible(), |card| {
+                card.child(reveal.wrap(
                     v_flex()
                         .w_full()
                         .px(px(16.0))
@@ -1528,7 +1536,7 @@ impl GateView {
                                 .text_color(t.text_secondary),
                             )
                         }),
-                )
+                ))
             })
             .into_any_element()
     }
@@ -1554,7 +1562,7 @@ impl Render for GateView {
             .enumerate()
             .map(|(idx, rule)| {
                 let is_powerful = self.list.powerful.iter().any(|p| p == &rule.name);
-                self.render_rule_expander(idx, rule, is_powerful, now, &t, cx)
+                self.render_rule_expander(idx, rule, is_powerful, now, &t, window, cx)
             })
             .collect();
 
