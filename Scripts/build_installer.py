@@ -487,6 +487,9 @@ def default_out_dir(dev: bool) -> Path:
     return ROOT / "artifacts" / ("release-dev" if dev else "release")
 
 
+GENAI_LAYOUT_DLLS = ("openvino_genai_c.dll", "openvino_genai.dll", "openvino_tokenizers.dll")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Build and pack the BetterRecall offline installer.")
     ap.add_argument("--trust", default="", help="trust chain folder holding trust-1.json and trust-1.sig.json (requires --key)")
@@ -506,17 +509,27 @@ def main() -> None:
                          "-dev file names")
     ap.add_argument("--skip-build", action="store_true", help="skip dev_build.py and static-CRT cargo builds")
     ap.add_argument("--self-test", action="store_true", help="run PE parser and version-check self-tests")
+    ap.add_argument("--allow-no-whisper", action="store_true",
+                    help="unsigned builds only: pack without the OpenVINO GenAI runtime (transcription will not work)")
     a = ap.parse_args()
 
     if a.self_test:
         _self_test()
         return
 
+    if a.allow_no_whisper and (a.trust or a.key or a.sign):
+        raise SystemExit("build_installer: --allow-no-whisper is for unsigned builds only")
     if a.dev and (a.trust or a.key or a.sign):
         raise SystemExit("build_installer: --dev builds are unsigned; drop --trust, --key and --sign")
     if bool(a.trust) != bool(a.key):
         raise SystemExit("build_installer: --trust and --key must be provided together")
 
+    genai_src = ROOT / "artifacts" / "native" / "openvino-genai"
+    unstaged = [n for n in GENAI_LAYOUT_DLLS if not (genai_src / n).is_file()]
+    if unstaged and not a.allow_no_whisper and not a.skip_build:
+        raise SystemExit("build_installer: OpenVINO GenAI runtime not staged (" + ", ".join(unstaged) + " missing in "
+                         + str(genai_src) + "); run Scripts/models/stage_genai_runtime.py first, "
+                         "or pass --allow-no-whisper for an unsigned test build without transcription")
     signed = bool(a.trust)
     trust_dir = Path(a.trust).resolve() if signed else None
     key_path = Path(a.key).resolve() if signed else None
@@ -615,11 +628,15 @@ def main() -> None:
     if not layout_dir.is_dir():
         raise SystemExit(f"build_installer: layout folder not found: {layout_dir}")
 
-    # Sweep 12 Ec3: a signed release must carry the Whisper runtime (OpenVINO GenAI); without it
-    # transcription fails on every PC. Stage it with Scripts/models/stage_genai_runtime.py.
-    if signed and not (layout_dir / "worker" / "openvino_genai_c.dll").is_file():
-        raise SystemExit("build_installer: worker/openvino_genai_c.dll missing from the layout; run "
-                         "Scripts/models/stage_genai_runtime.py before a signed build")
+    # Sweep 12 Ec3 + 0.6.0 Optiplex soak: every build must carry the Whisper runtime (OpenVINO GenAI);
+    # without it transcription fails on every PC ("OpenVINO GenAI runtime not found").
+    missing_genai = [n for n in GENAI_LAYOUT_DLLS if not (layout_dir / "worker" / n).is_file()]
+    if missing_genai and not a.allow_no_whisper:
+        raise SystemExit("build_installer: worker/" + ", worker/".join(missing_genai) + " missing from the layout; run "
+                         "Scripts/models/stage_genai_runtime.py (stages artifacts/native/openvino-genai), then rebuild. "
+                         "Unsigned test builds can pass --allow-no-whisper to skip transcription.")
+    if missing_genai:
+        print("build_installer: WARNING: no OpenVINO GenAI runtime in this build; transcription will fail", flush=True)
     layout_mcp = layout_dir / "betterrecall-mcp.exe"
     shutil.copy2(static_mcp_exe, layout_mcp)
 
