@@ -198,6 +198,7 @@ enum SettingsDialog {
     PassphraseRescue { error: Option<String> },
     RecoveryShow { code: String },
     RecoveryRemove { error: Option<String> },
+    RecoveryReplace,
 }
 
 const RECOVERY_LOST_TEXT: &str = "BetterRecall locked before you saved the recovery code. Create a new one.";
@@ -212,6 +213,7 @@ fn dialog_drops_on_lock(d: &SettingsDialog) -> bool {
             | SettingsDialog::PassphraseRescue { .. }
             | SettingsDialog::RecoveryShow { .. }
             | SettingsDialog::RecoveryRemove { .. }
+            | SettingsDialog::RecoveryReplace
     )
 }
 
@@ -1016,6 +1018,33 @@ impl SettingsShellView {
         cx.notify();
     }
 
+    fn create_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_agent_call(
+            |agent| agent.recovery_create(),
+            |this, res, _window, _cx| match res {
+                Ok(_) if this.agent.status().locked => {
+                    this.recovery.set = true;
+                    this.save_bar = Some((
+                        InfoBarSeverity::Warning,
+                        tr(RECOVERY_LOST_TEXT).to_string(),
+                    ));
+                }
+                Ok(code) => {
+                    this.recovery.set = true;
+                    this.dialog = Some(SettingsDialog::RecoveryShow { code });
+                }
+                Err(err) => {
+                    this.save_bar = Some((
+                        InfoBarSeverity::Error,
+                        friendly_error_text(err.kind, Some(&err.message)),
+                    ));
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
     fn render_recovery_card(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
         let set = self.recovery.set;
         let locked = self.agent.status().locked;
@@ -1043,41 +1072,20 @@ impl SettingsShellView {
                                 FluentButton::new("settings-recovery-create")
                                     .label(if set { tr("Replace") } else { tr("Create a recovery code") })
                                     .disabled(self.agent_busy || locked)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.run_agent_call(
-                                            |agent| agent.recovery_create(),
-                                            |this, res, _window, _cx| match res {
-                                                Ok(_) if this.agent.status().locked => {
-                                                    this.recovery.set = true;
-                                                    this.save_bar = Some((
-                                                        InfoBarSeverity::Warning,
-                                                        tr(RECOVERY_LOST_TEXT).to_string(),
-                                                    ));
-                                                }
-                                                Ok(code) => {
-                                                    this.recovery.set = true;
-                                                    this.dialog =
-                                                        Some(SettingsDialog::RecoveryShow { code });
-                                                }
-                                                Err(err) => {
-                                                    this.save_bar = Some((
-                                                        InfoBarSeverity::Error,
-                                                        friendly_error_text(
-                                                            err.kind,
-                                                            Some(&err.message),
-                                                        ),
-                                                    ));
-                                                }
-                                            },
-                                            window,
-                                            cx,
-                                        );
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if set {
+                                            this.dialog = Some(SettingsDialog::RecoveryReplace);
+                                            cx.notify();
+                                        } else {
+                                            this.create_recovery(window, cx);
+                                        }
                                     })),
                             )
                             .when(set, |row| {
                                 row.child(
                                     FluentButton::new("settings-recovery-remove")
                                         .label(tr("Remove"))
+                                        .disabled(self.agent_busy || locked)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.dialog =
                                                 Some(SettingsDialog::RecoveryRemove { error: None });
@@ -2868,6 +2876,34 @@ impl SettingsShellView {
                     cx.listener(|this, _, _, cx| {
                         this.dialog = None;
                         cx.notify();
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
+            SettingsDialog::RecoveryReplace => {
+                let body_el = v_flex()
+                    .min_w(px(320.0))
+                    .gap(px(8.0))
+                    .child(
+                        body(tr("Replace the recovery code? The current code stops working right away."))
+                            .text_color(t.text_primary),
+                    )
+                    .into_any_element();
+                Some(render_content_dialog_async(
+                    "settings-recovery-replace-dlg",
+                    tr("Replace recovery code"),
+                    body_el,
+                    tr("Replace"),
+                    tr("Cancel"),
+                    true,
+                    self.agent_busy,
+                    t,
+                    cx.listener(|this, _, window, cx| {
+                        this.dialog = None;
+                        this.create_recovery(window, cx);
                     }),
                     cx.listener(|this, _, _, cx| {
                         this.dialog = None;

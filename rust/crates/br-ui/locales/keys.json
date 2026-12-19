@@ -1,4 +1,6 @@
 [
+"Replace the recovery code? The current code stops working right away.",
+"Replace recovery code",
 "BetterRecall locked before you saved the recovery code. Create a new one.",
 "More captures keep arriving. Pause capture and try again.",
 "The results changed before the copy finished, so nothing was copied.",

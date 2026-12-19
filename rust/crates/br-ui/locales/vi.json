@@ -1,4 +1,6 @@
 {
+ "Replace the recovery code? The current code stops working right away.": "Thay mã khôi phục? Mã hiện tại sẽ ngừng hoạt động ngay lập tức.",
+ "Replace recovery code": "Thay mã khôi phục",
  "BetterRecall locked before you saved the recovery code. Create a new one.": "BetterRecall đã khóa trước khi bạn lưu mã khôi phục. Hãy tạo mã mới.",
  "More captures keep arriving. Pause capture and try again.": "Ảnh chụp mới vẫn tiếp tục đến. Hãy tạm dừng chụp rồi thử lại.",
  "The results changed before the copy finished, so nothing was copied.": "Kết quả đã thay đổi trước khi sao chép xong nên không có gì được sao chép.",

@@ -1,4 +1,6 @@
 {
+ "Replace the recovery code? The current code stops working right away.": "要替换恢复代码吗？当前代码将立即失效。",
+ "Replace recovery code": "替换恢复代码",
  "BetterRecall locked before you saved the recovery code. Create a new one.": "在你保存恢复代码之前，BetterRecall 已锁定。请创建一个新的恢复代码。",
  "More captures keep arriving. Pause capture and try again.": "仍有新的捕获不断加入。请暂停捕获后重试。",
  "The results changed before the copy finished, so nothing was copied.": "复制完成前结果已更改，因此未复制任何内容。",

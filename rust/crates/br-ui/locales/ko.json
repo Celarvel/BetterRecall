@@ -1,4 +1,6 @@
 {
+ "Replace the recovery code? The current code stops working right away.": "복구 코드를 바꿀까요? 현재 코드는 즉시 작동하지 않습니다.",
+ "Replace recovery code": "복구 코드 바꾸기",
  "BetterRecall locked before you saved the recovery code. Create a new one.": "복구 코드를 저장하기 전에 BetterRecall이 잠겼습니다. 새 코드를 만드세요.",
  "More captures keep arriving. Pause capture and try again.": "새 캡처가 계속 추가되고 있습니다. 캡처를 일시 중지한 후 다시 시도하세요.",
  "The results changed before the copy finished, so nothing was copied.": "복사가 끝나기 전에 결과가 바뀌어 아무것도 복사되지 않았습니다.",

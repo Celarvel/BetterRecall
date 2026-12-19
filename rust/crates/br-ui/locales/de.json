@@ -1,4 +1,6 @@
 {
+ "Replace the recovery code? The current code stops working right away.": "Wiederherstellungscode ersetzen? Der aktuelle Code funktioniert sofort nicht mehr.",
+ "Replace recovery code": "Wiederherstellungscode ersetzen",
  "BetterRecall locked before you saved the recovery code. Create a new one.": "BetterRecall wurde gesperrt, bevor Sie den Wiederherstellungscode gespeichert haben. Erstellen Sie einen neuen.",
  "More captures keep arriving. Pause capture and try again.": "Es kommen weiter neue Aufnahmen hinzu. Pausieren Sie die Aufnahme und versuchen Sie es erneut.",
  "The results changed before the copy finished, so nothing was copied.": "Die Ergebnisse haben sich vor Abschluss des Kopierens geändert, daher wurde nichts kopiert.",
