@@ -1092,6 +1092,29 @@ impl TranscriptSource {
             .map(|s| (s.start_qpc_100ns, s.duration_ms))
     }
 
+    pub fn recv_if_timeout(
+        &self,
+        timeout: Duration,
+        take: impl Fn(i64, i32) -> bool,
+    ) -> RecvIf {
+        let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        if q.items.is_empty() && !q.closed && !timeout.is_zero() {
+            q = self
+                .queue_cv
+                .wait_timeout(q, timeout)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        match q.items.front() {
+            Some(s) if take(s.start_qpc_100ns, s.duration_ms) => {
+                q.items.pop_front().map_or(RecvIf::Empty, RecvIf::Took)
+            }
+            Some(_) => RecvIf::Refused,
+            None if q.closed => RecvIf::Closed,
+            None => RecvIf::Empty,
+        }
+    }
+
     pub fn try_recv_if(&self, take: impl FnOnce(i64, i32) -> bool) -> Option<SpeechSegment> {
         let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         let ok = q
@@ -1324,6 +1347,7 @@ pub struct Transcriber {
     retry_delay: RetryDelayFn,
     guard_wait: Duration,
     hold_for_ms: i64,
+    batch_idle_ms: i64,
     slots: Mutex<HeldSlotMap>,
     retried: AtomicI64,
     gave_up: AtomicI64,
@@ -1355,6 +1379,13 @@ pub const FILLER_OUTPUTS: &[&str] = &[
     "subtitles by the amara org community",
 ];
 
+pub enum RecvIf {
+    Took(SpeechSegment),
+    Refused,
+    Empty,
+    Closed,
+}
+
 impl Transcriber {
     pub const MAX_ATTEMPTS: i32 = 7;
     pub const HOLD_MS: i64 = 4000;
@@ -1366,6 +1397,9 @@ impl Transcriber {
     pub const FILLER_MAX_SPEECH_MS: i64 = 2_000;
     pub const COALESCE_GAP_100NS: i64 = 100_000_000;
     pub const COALESCE_SILENCE_SAMPLES: usize = 4_800;
+    pub const BATCH_IDLE_MS: i64 = 10_000;
+    pub const BATCH_MAX_WAIT_MS: i64 = 90_000;
+    pub const SILENT_DBFS: f64 = -50.0;
 
     pub fn new(
         worker: Arc<dyn TranscribeBackend>,
@@ -1384,6 +1418,7 @@ impl Transcriber {
             }),
             guard_wait: Duration::from_secs(2),
             hold_for_ms: Self::HOLD_MS,
+            batch_idle_ms: Self::BATCH_IDLE_MS,
             slots: Mutex::new(HashMap::new()),
             retried: AtomicI64::new(0),
             gave_up: AtomicI64::new(0),
@@ -1405,6 +1440,11 @@ impl Transcriber {
         self.retry_delay = retry_delay;
         self.guard_wait = guard_wait;
         self.hold_for_ms = hold_for_ms;
+        self
+    }
+
+    pub fn with_batch_idle(mut self, ms: i64) -> Self {
+        self.batch_idle_ms = ms.max(0);
         self
     }
 
@@ -1544,23 +1584,59 @@ impl Transcriber {
         out
     }
 
-    fn take_batch(&self, src: &TranscriptSource, first: SpeechSegment) -> Vec<SpeechSegment> {
+    fn take_batch(
+        &self,
+        src: &TranscriptSource,
+        first: SpeechSegment,
+        ct: &CancelToken,
+    ) -> Vec<SpeechSegment> {
         let max_ms = ((self.settings)().audio.max_segment_s.clamp(5, 30) as i64) * 1000;
         let mut total = first.duration_ms.max(0) as i64;
         let mut prev_end = first.start_qpc_100ns + (first.duration_ms as i64) * 10_000;
         let mut batch = vec![first];
-        loop {
+        let gen0 = src.generation().0;
+        let started = tick_count64();
+        let mut last_at = started;
+        while total < max_ms {
             let (pe, tot) = (prev_end, total);
-            let Some(next) = src.try_recv_if(move |start, dur| {
-                start - pe <= Self::COALESCE_GAP_100NS && tot + dur.max(0) as i64 <= max_ms
-            }) else {
-                break;
+            let wait = if self.batch_idle_ms > 0 {
+                Duration::from_millis(100)
+            } else {
+                Duration::ZERO
             };
-            total += next.duration_ms.max(0) as i64;
-            prev_end = next.start_qpc_100ns + (next.duration_ms as i64) * 10_000;
-            batch.push(next);
+            match src.recv_if_timeout(wait, move |start, dur| {
+                start - pe <= Self::COALESCE_GAP_100NS && tot + dur.max(0) as i64 <= max_ms
+            }) {
+                RecvIf::Took(next) => {
+                    total += next.duration_ms.max(0) as i64;
+                    prev_end = next.start_qpc_100ns + (next.duration_ms as i64) * 10_000;
+                    batch.push(next);
+                    last_at = tick_count64();
+                }
+                RecvIf::Refused | RecvIf::Closed => break,
+                RecvIf::Empty => {
+                    let now = tick_count64();
+                    if self.batch_idle_ms == 0
+                        || ct.is_cancelled()
+                        || src.generation().0 != gen0
+                        || now - started >= Self::BATCH_MAX_WAIT_MS
+                        || (src.open_segment_start().is_none() && now - last_at >= self.batch_idle_ms)
+                    {
+                        break;
+                    }
+                }
+            }
         }
         batch
+    }
+
+    pub fn is_silent(samples: &[f32]) -> bool {
+        if samples.is_empty() {
+            return true;
+        }
+        let sum: f64 = samples.iter().map(|&v| (v as f64) * (v as f64)).sum();
+        let rms = (sum / samples.len() as f64).sqrt();
+        20.0 * rms.max(1e-9).log10() < Self::SILENT_DBFS
     }
 
     pub fn too_short_to_send(duration_ms: i32) -> bool {
@@ -1647,7 +1723,7 @@ impl Transcriber {
 
             match src.recv_timeout(wait) {
                 Ok(Some(seg)) => {
-                    let batch = self.take_batch(&src, seg);
+                    let batch = self.take_batch(&src, seg, ct);
                     self.process_batch(&src, batch, &slot, ct);
                 }
                 Ok(None) => continue,
@@ -1776,6 +1852,12 @@ impl Transcriber {
                     "transcribe {}: segment under {} ms, not sent",
                     src.source(),
                     Self::MIN_TRANSCRIBE_MS
+                ));
+            } else if pieces[i..j].iter().all(|p| Self::is_silent(&p.0.samples)) {
+                self.short.fetch_add(1, Ordering::AcqRel);
+                AgentLog::debug(&format!(
+                    "transcribe {}: no sound in the window, not sent",
+                    src.source()
                 ));
             } else if j - i == 1 {
                 self.send_group(

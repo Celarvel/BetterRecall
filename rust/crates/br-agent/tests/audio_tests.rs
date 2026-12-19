@@ -404,7 +404,8 @@ fn a_h1_transcript_in_flight_during_purge_all_is_not_stored_in_the_new_store() {
             Arc::new(|_| Duration::from_millis(50)),
             Duration::from_millis(300),
             100,
-        ),
+        )
+        .with_batch_idle(0),
     );
     let hub = Arc::new(LoopbackHub::with_opener(Arc::new(|_| Ok(FakeStream::new(None)))));
     let src = TranscriptSource::new(
@@ -829,7 +830,8 @@ fn ah2_speech_while_a_denied_window_is_in_front_never_reaches_the_worker_or_the_
             Arc::new(|_| Duration::from_millis(400)),
             Duration::from_millis(300),
             300,
-        ),
+        )
+        .with_batch_idle(0),
     );
     let cts = CancelSource::new();
     let tr_bg = tr.clone();
@@ -915,7 +917,8 @@ fn am5_segment_survives_a_worker_crash_and_the_restart_backoff() {
             Arc::new(|_| Duration::from_millis(100)),
             Duration::from_millis(300),
             150,
-        ),
+        )
+        .with_batch_idle(0),
     );
     let cts = CancelSource::new();
     let tr_bg = tr.clone();
@@ -967,7 +970,8 @@ fn am5_retries_end_on_panic_and_error_replies_are_not_retried() {
             Arc::new(|_| Duration::from_millis(200)),
             Duration::from_millis(300),
             200,
-        ),
+        )
+        .with_batch_idle(0),
     );
     let cts = CancelSource::new();
     let tr_bg = tr.clone();
@@ -1075,7 +1079,8 @@ fn am7_split_card_number_is_stored_redacted() {
             Arc::new(|_| Duration::from_millis(200)),
             Duration::from_millis(300),
             300,
-        ),
+        )
+        .with_batch_idle(0),
     );
     let cts = CancelSource::new();
     let tr_bg = tr.clone();
@@ -1147,7 +1152,8 @@ fn m3_held_transcript_is_stored_on_cancel_and_on_flush() {
             Arc::new(|_| Duration::from_millis(200)),
             Duration::from_millis(300),
             60_000,
-        ),
+        )
+        .with_batch_idle(0),
     );
     let cts = CancelSource::new();
     let tr_bg = tr.clone();
@@ -1224,7 +1230,8 @@ fn s4_panic_ends_a_retry_wait_at_once() {
             Arc::new(|_| Duration::from_secs(60)),
             Duration::from_millis(300),
             200,
-        ),
+        )
+        .with_batch_idle(0),
     );
     src.enqueue_segment(SpeechSegment {
         samples: vec![0.25f32; 32000],
@@ -1276,7 +1283,8 @@ fn a4_pause_flushes_buffered_speech_through_guard_and_wipes_pcm_before_long_resu
             Arc::new(|_| Duration::from_millis(200)),
             Duration::from_millis(300),
             150,
-        ),
+        )
+        .with_batch_idle(0),
     );
     let paused = Arc::new(AtomicBool::new(false));
     let verdict = Arc::new(Mutex::new(AudioVerdict {
@@ -1370,7 +1378,8 @@ fn a4_on_pcm_while_paused_flushes_active_speech_and_wipes_pcm() {
             Arc::new(|_| Duration::from_millis(200)),
             Duration::from_millis(300),
             100,
-        ),
+        )
+        .with_batch_idle(0),
     );
     let paused = Arc::new(AtomicBool::new(false));
     let verdict = Arc::new(Mutex::new(AudioVerdict {
@@ -1823,7 +1832,8 @@ fn filler_on_short_clip_is_dropped() {
             Arc::new(|_| Duration::from_millis(400)),
             Duration::from_millis(300),
             300,
-        ),
+        )
+        .with_batch_idle(0),
     );
     let cts = CancelSource::new();
     let tr_bg = tr.clone();
@@ -2010,7 +2020,8 @@ fn run_join_case(segs: Vec<SpeechSegment>, rows: usize) -> (Vec<usize>, Vec<br_c
             Arc::new(|_| Duration::from_millis(200)),
             Duration::from_millis(300),
             300,
-        ),
+        )
+        .with_batch_idle(0),
     );
     let mut it = segs.into_iter();
     src.enqueue_segment(it.next().unwrap());
@@ -2057,6 +2068,78 @@ fn transcriber_joins_queued_segments_up_to_max_segment() {
         .expect("joined row spans the pieces");
     let off = (row.ts - Transcriber::qpc_to_wall(base + step)).num_milliseconds();
     assert!(off.abs() < 1_000, "row ts off by {off} ms");
+}
+
+#[test]
+fn transcriber_waits_to_fill_a_window_and_skips_silence() {
+    let _why = br_testwhy::why!("2026-12-19 wrong-language transcript: Whisper guessed the language from a 2 s clip; Transcriber now waits up to the idle gap for more speech so one window carries enough audio, and a window with no sound is never sent");
+    let lens = Arc::new(Mutex::new(Vec::<usize>::new()));
+    let lens_cb = lens.clone();
+    let backend = FakeBackend::new(move |pcm, _, _, _| {
+        lens_cb.lock().unwrap().push(pcm.len());
+        Ok(TranscribeResult {
+            speech: true,
+            text: "words".to_string(),
+            language: "en".to_string(),
+            segments: Vec::new(),
+            ms: 3,
+            speech_ms: 0,
+        })
+    });
+    let hub = Arc::new(LoopbackHub::with_opener(Arc::new(|_| Ok(FakeStream::new(None)))));
+    let src = TranscriptSource::new(
+        "system",
+        Some(hub),
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(AudioVerdict::allowed),
+    )
+    .unwrap();
+    src.note_guard(
+        0,
+        AudioVerdict {
+            gate: AudioGate::Allowed,
+            app: "teams".to_string(),
+            epoch: 0,
+            hwnd: 0,
+        },
+    );
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let tr = Arc::new(
+        Transcriber::new(
+            backend,
+            Arc::new(move || Some(st_cb.clone() as Arc<dyn AudioStore>)),
+            Arc::new(Settings::default),
+            Arc::new(|| {}),
+        )
+        .with_timing(
+            Arc::new(|_| Duration::from_millis(200)),
+            Duration::from_millis(300),
+            100,
+        )
+        .with_batch_idle(600),
+    );
+    let base = OutputCapture::qpc_100ns(qpc()) - 900_000_000;
+    let cts = CancelSource::new();
+    let (tr_bg, src_bg, tok) = (tr.clone(), src.clone(), cts.token());
+    let handle = thread::spawn(move || tr_bg.run(src_bg, &tok));
+    src.enqueue_segment(five_s_segment(base));
+    thread::sleep(Duration::from_millis(250));
+    assert!(lens.lock().unwrap().is_empty(), "sent before the idle gap ended");
+    src.enqueue_segment(five_s_segment(base + 70_000_000));
+    assert!(until(|| lens.lock().unwrap().len() == 1, Duration::from_secs(5)));
+    assert_eq!(
+        vec![2 * 80_000 + Transcriber::COALESCE_SILENCE_SAMPLES],
+        *lens.lock().unwrap()
+    );
+    let mut quiet = five_s_segment(base + 300_000_000);
+    quiet.samples.fill(0.0);
+    src.enqueue_segment(quiet);
+    thread::sleep(Duration::from_millis(1_200));
+    assert_eq!(1, lens.lock().unwrap().len(), "silent window reached the worker");
+    cts.cancel();
+    handle.join().unwrap();
 }
 
 #[test]
@@ -2352,7 +2435,8 @@ fn run_label_case(meter: Option<Arc<br_agent::audio::SessionMeter>>) -> br_contr
             Arc::new(|_| Duration::from_millis(200)),
             Duration::from_millis(300),
             100,
-        ),
+        )
+        .with_batch_idle(0),
     );
     src.enqueue_segment(five_s_segment(base));
     let cts = CancelSource::new();
@@ -2427,7 +2511,8 @@ fn system_audio_is_kept_out_while_a_denied_app_plays_behind_an_allowed_one() {
             Arc::new(|_| Duration::from_millis(200)),
             Duration::from_millis(300),
             100,
-        ),
+        )
+        .with_batch_idle(0),
     );
     src.enqueue_segment(five_s_segment(base));
     let cts = CancelSource::new();
@@ -2516,7 +2601,8 @@ fn fake_transcript_is_not_stored() {
             Arc::new(|_| Duration::from_millis(200)),
             Duration::from_millis(300),
             50,
-        ),
+        )
+        .with_batch_idle(0),
     );
     src.enqueue_segment(five_s_segment(base));
     let cts = CancelSource::new();
