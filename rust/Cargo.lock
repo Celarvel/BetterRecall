@@ -808,7 +808,7 @@ dependencies = [
 
 [[package]]
 name = "br-agent"
-version = "0.5.3-beta"
+version = "0.6.0-beta"
 dependencies = [
  "br-contracts",
  "br-core",
@@ -835,7 +835,7 @@ dependencies = [
 
 [[package]]
 name = "br-cli"
-version = "0.5.3-beta"
+version = "0.6.0-beta"
 dependencies = [
  "br-contracts",
  "br-core",
@@ -850,7 +850,7 @@ dependencies = [
 
 [[package]]
 name = "br-conformance"
-version = "0.5.3-beta"
+version = "0.6.0-beta"
 dependencies = [
  "br-contracts",
  "br-core",
@@ -863,7 +863,7 @@ dependencies = [
 
 [[package]]
 name = "br-contracts"
-version = "0.5.3-beta"
+version = "0.6.0-beta"
 dependencies = [
  "br-testwhy",
  "chrono",
@@ -876,7 +876,7 @@ dependencies = [
 
 [[package]]
 name = "br-core"
-version = "0.5.3-beta"
+version = "0.6.0-beta"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -903,7 +903,7 @@ dependencies = [
 
 [[package]]
 name = "br-fetch"
-version = "0.5.3-beta"
+version = "0.6.0-beta"
 dependencies = [
  "br-testwhy",
  "serde",
@@ -916,7 +916,7 @@ dependencies = [
 
 [[package]]
 name = "br-installer"
-version = "0.5.3-beta"
+version = "0.6.0-beta"
 dependencies = [
  "br-contracts",
  "br-fetch",
@@ -936,7 +936,7 @@ dependencies = [
 
 [[package]]
 name = "br-integrity"
-version = "0.5.3-beta"
+version = "0.6.0-beta"
 dependencies = [
  "br-contracts",
  "br-testwhy",
@@ -952,7 +952,7 @@ dependencies = [
 
 [[package]]
 name = "br-mcp"
-version = "0.5.3-beta"
+version = "0.6.0-beta"
 dependencies = [
  "br-contracts",
  "br-core",
@@ -966,7 +966,7 @@ dependencies = [
 
 [[package]]
 name = "br-mcp-clients"
-version = "0.5.3-beta"
+version = "0.6.0-beta"
 dependencies = [
  "br-contracts",
  "br-testwhy",
@@ -979,7 +979,7 @@ dependencies = [
 
 [[package]]
 name = "br-osintegrity"
-version = "0.5.3-beta"
+version = "0.6.0-beta"
 dependencies = [
  "br-testwhy",
  "serde",
@@ -991,7 +991,7 @@ dependencies = [
 
 [[package]]
 name = "br-sign"
-version = "0.5.3-beta"
+version = "0.6.0-beta"
 dependencies = [
  "br-contracts",
  "br-installer",
@@ -1008,11 +1008,11 @@ dependencies = [
 
 [[package]]
 name = "br-testwhy"
-version = "0.5.3-beta"
+version = "0.6.0-beta"
 
 [[package]]
 name = "br-trust"
-version = "0.5.3-beta"
+version = "0.6.0-beta"
 dependencies = [
  "br-testwhy",
  "ml-dsa",
@@ -1026,7 +1026,7 @@ dependencies = [
 
 [[package]]
 name = "br-ui"
-version = "0.5.3-beta"
+version = "0.6.0-beta"
 dependencies = [
  "async-channel",
  "br-contracts",
@@ -1049,7 +1049,7 @@ dependencies = [
 
 [[package]]
 name = "br-worker"
-version = "0.5.3-beta"
+version = "0.6.0-beta"
 dependencies = [
  "br-contracts",
  "br-integrity",
