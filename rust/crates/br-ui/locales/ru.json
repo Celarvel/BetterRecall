@@ -1,4 +1,5 @@
 {
+ "BetterRecall could not start its window because the graphics driver failed. Update the graphics driver and try again.": "BetterRecall не удалось открыть окно из-за сбоя графического драйвера. Обновите графический драйвер и повторите попытку.",
  "Replace the recovery code? The current code stops working right away.": "Заменить код восстановления? Текущий код сразу перестанет действовать.",
  "Replace recovery code": "Заменить код восстановления",
  "BetterRecall locked before you saved the recovery code. Create a new one.": "BetterRecall заблокировался до того, как вы сохранили код восстановления. Создайте новый.",

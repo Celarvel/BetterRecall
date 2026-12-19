@@ -147,7 +147,7 @@ fn install_fluent(
         c.button_primary_active = fluent.accent_fill_tertiary;
 
         c.accent = fluent.subtle_fill_secondary;
-        c.accent_foreground = fluent.text_primary;
+        c.accent_foreground = fluent.text_on_subtle_selected();
 
         c.secondary = fluent.control_fill_default;
         c.secondary_foreground = fluent.text_primary;
@@ -176,7 +176,7 @@ fn install_fluent(
         c.sidebar_foreground = fluent.text_primary;
         c.sidebar_border = fluent.card_stroke_default;
         c.sidebar_accent = fluent.subtle_fill_secondary;
-        c.sidebar_accent_foreground = fluent.text_primary;
+        c.sidebar_accent_foreground = fluent.text_on_subtle_selected();
         c.sidebar_primary = fluent.accent_fill_default;
         c.sidebar_primary_foreground = fluent.text_on_accent_primary;
 

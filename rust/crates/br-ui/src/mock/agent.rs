@@ -3611,11 +3611,22 @@ pub fn effective_unlock_mode(agent: &dyn AgentApi) -> EffectiveUnlockMode {
         return EffectiveUnlockMode::Hello;
     }
 
+    if st.pause_reason.as_deref() == Some("keylocked") {
+        return EffectiveUnlockMode::Passphrase;
+    }
+
+    if settings
+        .security
+        .unlock_method
+        .eq_ignore_ascii_case("password")
+    {
+        return EffectiveUnlockMode::Password;
+    }
+
     if settings
         .security
         .key_protection
         .eq_ignore_ascii_case("passphrase")
-        || st.pause_reason.as_deref() == Some("keylocked")
     {
         return EffectiveUnlockMode::Passphrase;
     }
@@ -3870,6 +3881,21 @@ mod tests {
         let res = agent.purge_all(Some("valid-pass"), false).unwrap();
         assert!(res.purged > 0);
         assert_eq!(agent.status().store.rows, 0);
+    }
+
+    #[test]
+    fn password_unlock_method_beats_passphrase_setting_when_unlocked_s19_t06() {
+        let _why = br_testwhy::why!("S19-T-06: Delete everything asked for a Passphrase while unlocked with unlockMethod=password and keyProtection=passphrase; agent verifies the unlock password there, so effective_unlock_mode now checks unlockMethod first");
+        let agent = MockAgent::new(MockOptions {
+            password_unlock: true,
+            ..Default::default()
+        });
+        agent.unlock(Some("valid-pass")).unwrap();
+        agent
+            .set_string_setting("security.keyProtection", "passphrase".to_string())
+            .unwrap();
+        assert!(!agent.status().locked);
+        assert_eq!(effective_unlock_mode(&agent), EffectiveUnlockMode::Password);
     }
 
     #[test]

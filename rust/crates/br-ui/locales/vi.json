@@ -1,4 +1,5 @@
 {
+ "BetterRecall could not start its window because the graphics driver failed. Update the graphics driver and try again.": "BetterRecall không mở được cửa sổ vì trình điều khiển đồ họa bị lỗi. Hãy cập nhật trình điều khiển đồ họa rồi thử lại.",
  "Replace the recovery code? The current code stops working right away.": "Thay mã khôi phục? Mã hiện tại sẽ ngừng hoạt động ngay lập tức.",
  "Replace recovery code": "Thay mã khôi phục",
  "BetterRecall locked before you saved the recovery code. Create a new one.": "BetterRecall đã khóa trước khi bạn lưu mã khôi phục. Hãy tạo mã mới.",

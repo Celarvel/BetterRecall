@@ -1,4 +1,5 @@
 {
+ "BetterRecall could not start its window because the graphics driver failed. Update the graphics driver and try again.": "グラフィックス ドライバーでエラーが発生したため、BetterRecall のウィンドウを開けませんでした。グラフィックス ドライバーを更新してから、もう一度お試しください。",
  "Replace the recovery code? The current code stops working right away.": "回復コードを置き換えますか？現在のコードはすぐに使えなくなります。",
  "Replace recovery code": "回復コードの置き換え",
  "BetterRecall locked before you saved the recovery code. Create a new one.": "回復コードを保存する前に BetterRecall がロックされました。新しいコードを作成してください。",

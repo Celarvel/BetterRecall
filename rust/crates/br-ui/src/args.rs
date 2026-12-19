@@ -113,6 +113,7 @@ pub struct LaunchArgs {
     pub mock_theme: Option<String>,
     pub mock_accent: Option<String>,
     pub mock_lang: Option<String>,
+    pub help: bool,
 }
 
 impl Default for LaunchArgs {
@@ -157,6 +158,7 @@ impl Default for LaunchArgs {
             mock_theme: None,
             mock_accent: None,
             mock_lang: None,
+            help: false,
         }
     }
 }
@@ -219,6 +221,10 @@ fn next_abs_path(flag: &str, it: &mut impl Iterator<Item = String>) -> Result<Pa
 impl LaunchArgs {
     pub fn parse_from_env() -> Self {
         match Self::try_parse(std::env::args().skip(1)) {
+            Ok(args) if args.help => {
+                println!("{USAGE}");
+                std::process::exit(0);
+            }
             Ok(args) => args,
             Err(err) => {
                 eprintln!("error: {err}\n{USAGE}");
@@ -392,6 +398,7 @@ impl LaunchArgs {
                     args.page_explicit = true;
                     args.settings_group = None;
                 }
+                "--help" | "-h" | "/?" => args.help = true,
                 "--hidden" => args.hidden = true,
                 "--stats" => args.stats = true,
                 "--mock-no-shell" => args.mock_no_shell = true,
@@ -613,5 +620,14 @@ mod tests {
         let _why = br_testwhy::why!("S19-A-16: --help said --mock-onboarding 1-8 while 9 pages parse; USAGE text now says 1-9");
         let pages = crate::views::onboarding::MOCK_PAGES.len();
         assert!(USAGE.contains(&format!("--mock-onboarding 1-{pages}|new")));
+    }
+
+    #[test]
+    fn help_flags_request_usage_s19_t03() {
+        let _why = br_testwhy::why!("S19-T-03: plain --help started the app; --help, -h and /? now set help so USAGE prints and the app exits 0");
+        for flag in ["--help", "-h", "/?", "--HELP"] {
+            assert!(parse_slice(&[flag]).unwrap().help, "{flag}");
+        }
+        assert!(!parse_slice(&["--mock"]).unwrap().help);
     }
 }

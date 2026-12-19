@@ -2231,6 +2231,7 @@ impl Render for MainShell {
                         .justify_center()
                         .child(crate::motion::rise_in(
                             fluent_card(&t)
+                                .bg(t.solid_bg_tertiary)
                                 .w(px(420.0))
                                 .p(px(20.0))
                                 .child(
@@ -2369,7 +2370,7 @@ impl MainShell {
                 .items_center()
                 .justify_center()
                 .child(crate::motion::rise_in(
-                    fluent_card(t).w(px(480.0)).p(px(20.0)).child(
+                    fluent_card(t).bg(t.solid_bg_tertiary).w(px(480.0)).p(px(20.0)).child(
                         v_flex()
                             .w_full()
                             .gap(px(12.0))
@@ -2403,7 +2404,7 @@ impl MainShell {
             .items_center()
             .justify_center()
             .child(crate::motion::rise_in(
-                fluent_card(t).w(px(460.0)).p(px(20.0)).child(
+                fluent_card(t).bg(t.solid_bg_tertiary).w(px(460.0)).p(px(20.0)).child(
                     v_flex()
                         .w_full()
                         .gap(px(12.0))

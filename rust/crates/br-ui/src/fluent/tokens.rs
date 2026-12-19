@@ -788,6 +788,14 @@ impl FluentTheme {
         self.variant == ThemeVariant::HighContrast
     }
 
+    pub fn text_on_subtle_selected(&self) -> Hsla {
+        if self.is_high_contrast() {
+            self.text_on_accent_selected
+        } else {
+            self.text_primary
+        }
+    }
+
     pub fn paints_window_bg(&self) -> bool {
         self.flat || self.is_high_contrast()
     }
@@ -859,5 +867,15 @@ mod tests {
         assert!(hc.is_high_contrast());
         assert_eq!(hc.window_bg.alpha, 1.0);
         assert_eq!(hc.subtle_button_border, hc.text_primary);
+    }
+
+    #[test]
+    fn high_contrast_selected_rows_use_highlight_text_s19_t04() {
+        let _why = br_testwhy::why!("S19-T-04: in High Contrast the selected Settings category and highlighted dropdown item drew window text on Highlight; text_on_subtle_selected now gives HighlightText there");
+        let hc = FluentTheme::high_contrast(HighContrastColors::default());
+        assert_eq!(hc.subtle_fill_secondary, HighContrastColors::default().highlight);
+        assert_eq!(hc.text_on_subtle_selected(), HighContrastColors::default().highlight_text);
+        let dark = FluentTheme::dark(AccentPalette::default());
+        assert_eq!(dark.text_on_subtle_selected(), dark.text_primary);
     }
 }

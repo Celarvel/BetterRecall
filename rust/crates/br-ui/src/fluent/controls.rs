@@ -1702,6 +1702,7 @@ fn dropdown_popup_div(
                         let cb = on_select.clone();
                         let hover_bg = t.subtle_fill_secondary;
                         let active_bg = t.subtle_fill_tertiary;
+                        let on_fill_fg = t.text_on_subtle_selected();
                         h_flex()
                             .id((id, i))
                             .bg(motion::clear_of(hover_bg))
@@ -1713,12 +1714,13 @@ fn dropdown_popup_div(
                             .items_center()
                             .rounded(px(4.0))
                             .cursor_pointer()
+                            .text_color(t.text_primary)
                             .when(is_selected || is_highlighted, |d| {
-                                d.bg(t.subtle_fill_secondary)
+                                d.bg(t.subtle_fill_secondary).text_color(on_fill_fg)
                             })
                             .transitions(motion::brushes)
-                            .hover(move |s| s.bg(hover_bg))
-                            .active(move |s| s.bg(active_bg))
+                            .hover(move |s| s.bg(hover_bg).text_color(on_fill_fg))
+                            .active(move |s| s.bg(active_bg).text_color(on_fill_fg))
                             .on_click(move |_, window, cx| {
                                 cb(i, window, cx);
                                 cx.stop_propagation();
@@ -1737,7 +1739,6 @@ fn dropdown_popup_div(
                             })
                             .child(
                                 body(label.clone())
-                                    .text_color(t.text_primary)
                                     .overflow_hidden()
                                     .whitespace_nowrap(),
                             )
@@ -1919,6 +1920,52 @@ thread_local! {
     static CLOSING: std::cell::RefCell<ClosingDialogs> = std::cell::RefCell::new(ClosingDialogs::new());
     static MODAL_OPACITY: Cell<f32> = const { Cell::new(1.0) };
     static FADED_OUT: Cell<bool> = const { Cell::new(false) };
+    static DIALOG_TRAPS: std::cell::RefCell<std::collections::HashMap<&'static str, FocusHandle>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    static TAB_ACTIONS: std::cell::RefCell<Option<TabActions>> = const { std::cell::RefCell::new(None) };
+}
+
+type TabActions = Rc<Vec<(Box<dyn gpui::Action>, bool)>>;
+
+fn dialog_trap(id_prefix: &'static str) -> Option<(FocusHandle, TabActions)> {
+    let focus = DIALOG_TRAPS.with(|m| m.borrow().get(id_prefix).cloned())?;
+    let actions = TAB_ACTIONS.with(|a| a.borrow().clone())?;
+    Some((focus, actions))
+}
+
+fn ensure_dialog_trap(id_prefix: &'static str, window: &mut Window, cx: &mut App) {
+    if TAB_ACTIONS.with(|a| a.borrow().is_none()) {
+        let actions: Vec<_> = [("root::Tab", false), ("root::TabPrev", true)]
+            .into_iter()
+            .filter_map(|(name, back)| cx.build_action(name, None).ok().map(|a| (a, back)))
+            .collect();
+        TAB_ACTIONS.with(|a| *a.borrow_mut() = Some(Rc::new(actions)));
+    }
+    let Some(focus) = DIALOG_TRAPS.with(|m| m.borrow().get(id_prefix).cloned()) else {
+        let f = cx.focus_handle();
+        DIALOG_TRAPS.with(|m| m.borrow_mut().insert(id_prefix, f));
+        window.request_animation_frame();
+        return;
+    };
+    window.defer(cx, move |window, cx| {
+        if !focus.contains_focused(window, cx) {
+            window.focus(&focus, cx);
+        }
+    });
+}
+
+fn dialog_tab_step(trap: &FocusHandle, back: bool, window: &mut Window, cx: &mut App) {
+    for _ in 0..256 {
+        if back {
+            window.focus_prev(cx);
+        } else {
+            window.focus_next(cx);
+        }
+        if trap.contains_focused(window, cx) && !trap.is_focused(window) {
+            return;
+        }
+    }
+    window.focus(trap, cx);
 }
 
 pub fn take_faded_out() -> bool {
@@ -2185,7 +2232,7 @@ fn render_content_dialog_with(
                 .child(div().flex_1().min_w_0().child(close_btn)),
         );
 
-    let backdrop = div()
+    let mut backdrop = div()
         .id((id_prefix, 0usize))
         .absolute()
         .inset_0()
@@ -2209,6 +2256,22 @@ fn render_content_dialog_with(
                     .size_0(),
             )
             .into_any_element();
+    }
+    if focus.is_none() {
+        if let Some((trap, actions)) = dialog_trap(id_prefix) {
+            backdrop = backdrop.track_focus(&trap);
+            for (action, back) in actions.iter() {
+                let trap = trap.clone();
+                let back = *back;
+                backdrop = backdrop
+                    .on_boxed_action(&**action, move |_, window, cx| dialog_tab_step(&trap, back, window, cx));
+            }
+        }
+        backdrop = backdrop.child(
+            canvas(move |_, window, cx| ensure_dialog_trap(id_prefix, window, cx), |_, _, _, _| {})
+                .absolute()
+                .size_0(),
+        );
     }
     let backdrop = backdrop.child(motion::rise_in(
         card,

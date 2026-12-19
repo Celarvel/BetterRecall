@@ -685,6 +685,9 @@ impl SettingsShellView {
         self.load_perf_state(window, cx);
         self.pw_status = self.agent.password_status();
         self.ai_status = self.agent.ai_status();
+        if self.active_group == "osIntegrity" {
+            self.os_integrity_view.update(cx, |v, cx| v.reload(cx));
+        }
         if self.agent.is_live() {
             let agent = self.agent.clone();
             cx.spawn_in(window, async move |weak, cx| {
@@ -4030,6 +4033,7 @@ impl SettingsShellView {
         let hover_bg = t.subtle_fill_secondary;
         let active_bg = t.subtle_fill_tertiary;
         let sel_bg = t.subtle_fill_secondary;
+        let on_fill_fg = t.text_on_subtle_selected();
         let sel_cat = self.route.category().id;
         let n = SETTINGS_CATEGORIES.len();
         let sel_idx = SETTINGS_CATEGORIES.iter().position(|c| c.id == sel_cat).unwrap_or(0);
@@ -4056,10 +4060,11 @@ impl SettingsShellView {
                     .items_center()
                     .rounded(px(4.0))
                     .cursor_pointer()
+                    .text_color(if is_sel { on_fill_fg } else { t.text_primary })
                     .when(is_sel, |r| r.bg(sel_bg))
                     .transitions(crate::motion::brushes)
-                    .hover(move |s| s.bg(hover_bg))
-                    .active(move |s| s.bg(active_bg))
+                    .hover(move |s| s.bg(hover_bg).text_color(on_fill_fg))
+                    .active(move |s| s.bg(active_bg).text_color(on_fill_fg))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.go(to, true, window, cx);
                     }))
@@ -4075,10 +4080,9 @@ impl SettingsShellView {
                                 .bg(t.accent_fill_default),
                         )
                     })
-                    .child(glyph_icon(c.glyph, 16.0).text_color(t.text_primary))
+                    .child(glyph_icon(c.glyph, 16.0))
                     .child(
                         body(tr(c.label))
-                            .text_color(t.text_primary)
                             .min_w_0()
                             .overflow_hidden()
                             .whitespace_nowrap()

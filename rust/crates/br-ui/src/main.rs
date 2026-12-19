@@ -417,7 +417,14 @@ fn main() {
                     *main_shell_slot_init.borrow_mut() = Some(shell.clone());
                     cx.new(|cx| Root::new(shell, window, cx))
                 })
+                .inspect_err(|e| br_core::Log::warn(&format!("main window: create failed | {e}")))
                 .ok();
+            if main_window.is_none() {
+                platform::show_error_box(i18n::tr(
+                    "BetterRecall could not start its window because the graphics driver failed. Update the graphics driver and try again.",
+                ));
+                std::process::exit(3);
+            }
             *main_handle_slot.borrow_mut() = main_window;
 
             if args.mock_capture_flip

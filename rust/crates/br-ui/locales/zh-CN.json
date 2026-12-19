@@ -1,4 +1,5 @@
 {
+ "BetterRecall could not start its window because the graphics driver failed. Update the graphics driver and try again.": "由于图形驱动程序出错，BetterRecall 无法打开窗口。请更新图形驱动程序，然后重试。",
  "Replace the recovery code? The current code stops working right away.": "要替换恢复代码吗？当前代码将立即失效。",
  "Replace recovery code": "替换恢复代码",
  "BetterRecall locked before you saved the recovery code. Create a new one.": "在你保存恢复代码之前，BetterRecall 已锁定。请创建一个新的恢复代码。",
