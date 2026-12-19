@@ -454,7 +454,7 @@ fn main() {
                                         if let Some(view) = view_opt {
                                             view.update(cx, |v, cx| {
                                                 v.set_capturable(cap);
-                                                v.show_launcher(None, false, window, cx);
+                                                v.toggle_launcher(window, cx);
                                             });
                                         }
                                     });
@@ -488,8 +488,22 @@ fn main() {
                                         let shell_opt = ms_slot.borrow().clone();
                                         let param =
                                             parsed.settings_group.or(parsed.replay_link);
-                                        mv_sig.set(true);
+                                        let mv_hide = mv_sig.clone();
                                         let _ = cx.update_window(handle.into(), |_, window, cx| {
+                                            let same_page = param.is_none()
+                                                && shell_opt
+                                                    .as_ref()
+                                                    .is_some_and(|s| s.read(cx).page() == parsed.page);
+                                            if same_page && mv_hide.get() && window.is_window_active() {
+                                                let hook = shell_opt
+                                                    .as_ref()
+                                                    .and_then(|s| s.read(cx).hide_main_hook.borrow().clone());
+                                                if let Some(hide) = hook {
+                                                    hide(window, cx);
+                                                    return;
+                                                }
+                                            }
+                                            mv_hide.set(true);
                                             if let Some(hwnd) = platform::hwnd_from_window(window) {
                                                 platform::apply_display_affinity(hwnd, cap);
                                                 platform::show_hwnd(hwnd);

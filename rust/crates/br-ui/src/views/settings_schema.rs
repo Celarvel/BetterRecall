@@ -1615,6 +1615,12 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     },
 
     SettingDescriptor {
+        key: "gate.protectSystem", group: "gate", kind: SettingKind::Bool,
+        label: "Block system changes",
+        description: Some("Rules can't change the registry, Windows or device settings, or BetterRecall settings. PowerShell and programs run with low rights. Rules that try are refused when you save or import them, and blocked with a notification when they run."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
         key: "gate.allowOutsideTrigger", group: "gate", kind: SettingKind::Bool,
         label: "Let other programs run rules",
         description: Some("Lets allowed scripts and the BetterRecall CLI start a rule with gate run."),
@@ -1937,6 +1943,7 @@ pub fn set_bool(s: &mut Settings, key: &str, v: bool) {
         "ipc.allowThumbnails" => s.ipc.allow_thumbnails = v,
         "ipc.workWhileLocked" => s.ipc.work_while_locked = v,
         "gate.allowOutsideTrigger" => s.gate.allow_outside_trigger = v,
+        "gate.protectSystem" => s.gate.protect_system = v,
         "storage.overwrite" => s.storage.overwrite = v,
         "ui.searchAlwaysOnTop" => s.ui.search_always_on_top = v,
         "ui.startMinimized" => s.ui.start_minimized = v,

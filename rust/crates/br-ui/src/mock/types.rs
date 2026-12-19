@@ -1337,7 +1337,7 @@ pub struct HotkeySettings {
 impl Default for HotkeySettings {
     fn default() -> Self {
         Self {
-            search: "Ctrl+Alt+Space".to_string(),
+            search: "Ctrl+Shift+Space".to_string(),
             pause: "Ctrl+Alt+P".to_string(),
             replay: "Ctrl+Alt+R".to_string(),
             panic: "Ctrl+Alt+Shift+X".to_string(),
@@ -1599,6 +1599,7 @@ pub struct GateSettings {
     pub allow_outside_trigger: bool,
     pub write_folders: Vec<String>,
     pub allow_hosts: Vec<String>,
+    pub protect_system: bool,
 }
 
 impl Default for GateSettings {
@@ -1607,6 +1608,7 @@ impl Default for GateSettings {
             allow_outside_trigger: false,
             write_folders: vec![r"%USERPROFILE%\Documents\BetterRecall Gate".to_string()],
             allow_hosts: Vec::new(),
+            protect_system: true,
         }
     }
 }
@@ -1705,6 +1707,7 @@ impl Settings {
             "ipc.allowThumbnails" => self.ipc.allow_thumbnails,
             "ipc.workWhileLocked" => self.ipc.work_while_locked,
             "gate.allowOutsideTrigger" => self.gate.allow_outside_trigger,
+            "gate.protectSystem" => self.gate.protect_system,
             "mcp.enabled" => self.mcp.enabled,
             "mcp.fullImages" => self.mcp.full_images,
             "mcp.bypassPermissions" => self.mcp.bypass_permissions,
@@ -1949,6 +1952,14 @@ pub struct GateRuleInfo {
     pub running: u32,
     #[serde(default)]
     pub locked_run: bool,
+    #[serde(default = "default_true")]
+    pub while_locked: bool,
+    #[serde(default = "default_true")]
+    pub while_locked_default: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]

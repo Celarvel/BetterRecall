@@ -60,7 +60,7 @@ struct Bridge {
 }
 
 impl GateHost for Bridge {
-    fn ipc(&self, rule: &str, line: &str) -> Result<String, String> {
+    fn ipc(&self, rule: &str, line: &str, relock_ok: bool) -> Result<String, String> {
         let verb = line.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
         if !IPC_VERBS.contains(&verb.as_str()) {
             return Err(format!("Recall Gate can't run '{verb}'."));
@@ -76,6 +76,7 @@ impl GateHost for Bridge {
         };
         let mut session =
             ClientSession::new(PipeKind::Public, std::process::id() as i32, format!("Recall Gate: {rule}"));
+        session.set_relock_ok(relock_ok);
         let reply = processor.handle(&mut session, line, &CancelToken::none());
         if reply.stream.is_some() || reply.subscribe != br_core::Subscription::None {
             return Err(format!("Recall Gate can't run '{verb}'."));
@@ -203,7 +204,7 @@ struct Inner {
     watcher: Option<DirWatcher>,
     edits: HashMap<String, PathBuf>,
     idle: bool,
-    lock_state: Option<(bool, bool)>,
+    lock_state: Option<(bool, bool, bool)>,
     told_passphrase: bool,
     wait_reason: WaitReason,
     told_missed: bool,
@@ -260,6 +261,7 @@ impl GateRuntime {
             write_folders,
             allow_hosts: s.gate.allow_hosts.clone(),
             data_home: self.home(),
+            protect_system: s.gate.protect_system,
         }
     }
 
@@ -322,8 +324,8 @@ impl GateRuntime {
         });
         let mut g = self.lock();
         engine.event(GateEvent::Started);
-        if let Some((paused, locked)) = g.lock_state {
-            engine.set_paused(paused, locked);
+        if let Some((paused, locked, default_wl)) = g.lock_state {
+            engine.set_paused(paused, locked, default_wl);
         }
         g.engine = Some(engine);
         g.rules = rules;
@@ -410,16 +412,16 @@ impl GateRuntime {
         (self.notify)("Recall Gate", m);
     }
 
-    pub fn update_lock(&self, paused: bool, locked: bool) {
+    pub fn update_lock(&self, paused: bool, locked: bool, default_while_locked: bool) {
         let mut g = self.lock();
-        let prev = g.lock_state.replace((paused, locked));
-        if prev == Some((paused, locked)) {
+        let prev = g.lock_state.replace((paused, locked, default_while_locked));
+        if prev == Some((paused, locked, default_while_locked)) {
             return;
         }
         if let Some(engine) = &g.engine {
-            engine.set_paused(paused, locked);
+            engine.set_paused(paused, locked, default_while_locked);
             match prev {
-                Some((_, was_locked)) if was_locked != locked => {
+                Some((_, was_locked, _)) if was_locked != locked => {
                     engine.event(if locked { GateEvent::Locked } else { GateEvent::Unlocked });
                 }
                 None if locked => engine.event(GateEvent::Locked),
@@ -537,16 +539,34 @@ impl GateRuntime {
                     .join("\n"),
             )
         })?;
+        if let Some(e) = self.protect_error(&set) {
+            return Err(e);
+        }
         if self.needs_presence(&set) && !presence_ok {
             return Err(self.presence_error(&set, false));
         }
         self.save(set)
     }
 
+    fn protect_error(&self, set: &RuleSet) -> Option<AgentError> {
+        if !self.core.settings().current().gate.protect_system {
+            return None;
+        }
+        let hits = set.protect_violations(&self.home());
+        if hits.is_empty() {
+            return None;
+        }
+        AgentLog::warn(&format!("recall gate protection refused rules: {}", hits.join(" | ")));
+        Some(AgentError::InvalidOperation(hits.join("\n")))
+    }
+
     fn save(&self, set: RuleSet) -> Result<String, AgentError> {
         let Some(store) = self.core.store() else {
             return Err(AgentError::InvalidOperation("Store is not open.".to_string()));
         };
+        if let Some(e) = self.protect_error(&set) {
+            return Err(e);
+        }
         GateGuard::write(&self.home(), self.core.keys(), Some(&store), set.text())
             .map_err(|e| AgentError::InvalidOperation(format!("Couldn't save the rules: {e}")))?;
         let mut g = self.lock();
@@ -640,6 +660,16 @@ impl GateRuntime {
                 }
                 self.save(next)
             }
+            GateCall::WhileLocked { rule, on } => {
+                let cur = self.lock().rules.clone();
+                let Some(cur) = cur else {
+                    return Err(AgentError::InvalidOperation("No such rule.".to_string()));
+                };
+                let next = cur
+                    .set_while_locked(&rule, on)
+                    .map_err(|e| AgentError::InvalidOperation(e.message))?;
+                self.save(next)
+            }
             GateCall::History { rule } => {
                 let g = self.lock();
                 let hist = g.engine.as_ref().map(|e| e.history(&rule)).unwrap_or_default();
@@ -665,7 +695,7 @@ impl GateRuntime {
                     .map_err(|e| AgentError::InvalidOperation(format!("Couldn't read the file: {e}")))?;
                 if !presence_ok {
                     return Err(match RuleSet::parse(&text) {
-                        Ok(set) => self.presence_error(&set, true),
+                        Ok(set) => self.protect_error(&set).unwrap_or_else(|| self.presence_error(&set, true)),
                         Err(_) => AgentError::InvalidOperation(ERR_PRESENCE.to_string()),
                     });
                 }

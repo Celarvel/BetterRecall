@@ -911,6 +911,14 @@ impl LauncherView {
         cx.notify();
     }
 
+    pub fn toggle_launcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_shown && self.closing.is_none() {
+            self.hide_launcher(window, cx);
+        } else {
+            self.show_launcher(None, false, window, cx);
+        }
+    }
+
     pub fn hide_launcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.is_shown || crate::motion::is_reduced(cx) || self.agent.status().locked {
             self.finish_hide_launcher(window, cx);

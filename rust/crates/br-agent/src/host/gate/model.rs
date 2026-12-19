@@ -76,6 +76,7 @@ pub struct RuleSet {
 pub(crate) struct RuleDef {
     pub name: String,
     pub enabled: bool,
+    pub while_locked: Option<bool>,
     pub max_running: u32,
     pub on_busy: OnBusy,
     pub debounce_ms: Option<u64>,
@@ -398,7 +399,30 @@ impl RuleSet {
         out
     }
 
+    pub fn protect_violations(&self, data_home: &std::path::Path) -> Vec<String> {
+        let mut out = Vec::new();
+        for r in &self.rules {
+            let mut hits = Vec::new();
+            collect_protect(&r.steps, data_home, &mut hits);
+            for reason in hits {
+                let line = format!("Rule '{}' is blocked by Recall Gate protection: it {reason}.", one_line(&r.name));
+                if !out.contains(&line) {
+                    out.push(line);
+                }
+            }
+        }
+        out
+    }
+
     pub fn set_enabled(&self, rule: &str, on: bool) -> Result<RuleSet, GateError> {
+        self.set_rule_bool(rule, "enabled", on)
+    }
+
+    pub fn set_while_locked(&self, rule: &str, on: bool) -> Result<RuleSet, GateError> {
+        self.set_rule_bool(rule, "while_locked", on)
+    }
+
+    fn set_rule_bool(&self, rule: &str, key: &str, on: bool) -> Result<RuleSet, GateError> {
         let mut doc: DocumentMut = self.text.parse().map_err(|e: toml_edit::TomlError| {
             let (line, col) = e
                 .span()
@@ -415,10 +439,10 @@ impl RuleSet {
         for tbl in arr.iter_mut() {
             if tbl.get("name").and_then(Item::as_str).map(str::trim) == Some(wanted) {
                 let mut new_val = TomlValue::from(on);
-                if let Some(old_val) = tbl.get("enabled").and_then(Item::as_value) {
+                if let Some(old_val) = tbl.get(key).and_then(Item::as_value) {
                     *new_val.decor_mut() = old_val.decor().clone();
                 }
-                tbl["enabled"] = Item::Value(new_val);
+                tbl[key] = Item::Value(new_val);
                 found = true;
                 break;
             }
@@ -522,6 +546,45 @@ fn collect_powerful(steps: &[StepDef], out: &mut Vec<(&'static str, String)>) {
     }
 }
 
+fn collect_protect(steps: &[StepDef], data_home: &std::path::Path, out: &mut Vec<&'static str>) {
+    use super::protect::ProtectScan;
+    for step in steps {
+        let hit = match &step.action {
+            ActionDef::PowerShell { file, command, args } => {
+                let raw_args: Vec<String> = args.iter().map(|a| a.raw().to_string()).collect();
+                match (file, command) {
+                    (Some(f), _) if !f.has_expr() => ProtectScan::powershell_file(f.raw(), &raw_args),
+                    (Some(f), _) => ProtectScan::powershell_text(f.raw()).or_else(|| ProtectScan::args(&raw_args)),
+                    (None, Some(c)) => ProtectScan::powershell_text(c.raw()).or_else(|| ProtectScan::args(&raw_args)),
+                    (None, None) => None,
+                }
+            }
+            ActionDef::Program { path, args } => {
+                let raw_args: Vec<String> = args.iter().map(|a| a.raw().to_string()).collect();
+                ProtectScan::program(path.raw(), &raw_args)
+            }
+            ActionDef::WriteFile { path, .. } => ProtectScan::write_path(std::path::Path::new(path.raw()), data_home),
+            ActionDef::ForEach { body, .. } => {
+                collect_protect(body, data_home, out);
+                None
+            }
+            ActionDef::Parallel { branches, .. } => {
+                for b in branches {
+                    collect_protect(b, data_home, out);
+                }
+                None
+            }
+            _ => None,
+        };
+        if let Some(r) = hit
+            && !out.contains(&r)
+        {
+            out.push(r);
+        }
+        collect_protect(&step.on_error, data_home, out);
+    }
+}
+
 fn one_line(s: &str) -> String {
     let s: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     if s.chars().count() > 120 {
@@ -589,6 +652,16 @@ impl<'a> DocParser<'a> {
                 }
             },
         };
+        let while_locked = match tbl.get("while_locked") {
+            None => None,
+            Some(item) => match item.as_bool() {
+                Some(b) => Some(b),
+                None => {
+                    self.err_item(item, "'while_locked' must be a boolean");
+                    None
+                }
+            },
+        };
         let max_running = match tbl.get("max_running") {
             None => 1u32,
             Some(item) => match item.as_integer() {
@@ -624,6 +697,7 @@ impl<'a> DocParser<'a> {
                 k,
                 "name"
                     | "enabled"
+                    | "while_locked"
                     | "max_running"
                     | "on_busy"
                     | "debounce"
@@ -684,6 +758,7 @@ impl<'a> DocParser<'a> {
         Some(RuleDef {
             name,
             enabled,
+            while_locked,
             max_running,
             on_busy,
             debounce_ms,

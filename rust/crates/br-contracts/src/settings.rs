@@ -713,7 +713,7 @@ pub struct HotkeySettings {
 impl Default for HotkeySettings {
     fn default() -> Self {
         Self {
-            search: "Ctrl+Alt+Space".to_string(),
+            search: "Ctrl+Shift+Space".to_string(),
             pause: "Ctrl+Alt+P".to_string(),
             replay: "Ctrl+Alt+R".to_string(),
             panic: "Ctrl+Alt+Shift+X".to_string(),
@@ -839,6 +839,7 @@ pub struct GateSettings {
     pub write_folders: Vec<String>,
     #[serde(deserialize_with = "deser_or_default")]
     pub allow_hosts: Vec<String>,
+    pub protect_system: bool,
 }
 
 impl Default for GateSettings {
@@ -847,6 +848,7 @@ impl Default for GateSettings {
             allow_outside_trigger: false,
             write_folders: vec![r"%USERPROFILE%\Documents\BetterRecall Gate".to_string()],
             allow_hosts: Vec::new(),
+            protect_system: true,
         }
     }
 }

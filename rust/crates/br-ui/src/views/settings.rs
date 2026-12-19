@@ -4330,7 +4330,15 @@ impl Render for SettingsShellView {
                     }),
                 )
             })
-            .or_else(|| self.gate_view.update(cx, |v, cx| v.render_dialog(&t, window, cx)));
+            .or_else(|| {
+                let on_gate = self.active_group == "gate";
+                self.gate_view.update(cx, |v, cx| {
+                    if !on_gate && !v.has_dialog() {
+                        return None;
+                    }
+                    v.render_dialog(&t, window, cx)
+                })
+            });
 
         div()
             .id("settings-shell-page")

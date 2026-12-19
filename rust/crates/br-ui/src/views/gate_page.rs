@@ -67,7 +67,10 @@ enum GateDialog {
     Review {
         lines: Vec<(String, String)>,
     },
+    LockedNotice,
 }
+
+const NOTICE_GATE_LOCKED: &str = "gate-locked";
 
 #[derive(Debug, Clone)]
 enum PendingGateAction {
@@ -82,6 +85,8 @@ pub struct GateView {
     agent: Arc<dyn AgentApi>,
     list: GateListReply,
     expanded: HashSet<String>,
+    notice_pending: bool,
+    notice_armed: bool,
     busy: bool,
     banner: Option<(InfoBarSeverity, String)>,
     edit_session: Option<GateEditBeginReply>,
@@ -152,6 +157,8 @@ impl GateView {
             agent,
             list,
             expanded: HashSet::new(),
+            notice_pending: false,
+            notice_armed: false,
             busy: false,
             banner: None,
             edit_session: None,
@@ -183,7 +190,86 @@ impl GateView {
             let res = cx.background_spawn(async move { agent.gate_list() }).await;
             let _ = weak.update(cx, |this, cx| {
                 match res {
-                    Ok(list) => this.list = list,
+                    Ok(list) => {
+                        this.list = list;
+                        this.maybe_locked_notice();
+                    }
+                    Err(e) => {
+                        this.banner = Some((
+                            InfoBarSeverity::Error,
+                            friendly_error_text(e.kind, Some(&e.message)),
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn maybe_locked_notice(&mut self) {
+        if self.dialog.is_some() || !self.list.rules.iter().any(|r| r.enabled) {
+            return;
+        }
+        let s = self.agent.settings();
+        if !s.ipc.work_while_locked
+            || s.ui.notices_hidden.split(',').any(|x| x.trim() == NOTICE_GATE_LOCKED)
+        {
+            return;
+        }
+        self.notice_pending = true;
+    }
+
+    fn close_locked_notice(&mut self, turn_off: bool, cx: &mut Context<Self>) {
+        self.dialog = None;
+        self.notice_pending = false;
+        self.notice_armed = true;
+        cx.notify();
+        let mut hidden = self.agent.settings().ui.notices_hidden.trim().to_string();
+        if !hidden.is_empty() {
+            hidden.push(',');
+        }
+        hidden.push_str(NOTICE_GATE_LOCKED);
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move {
+                    agent.set_string_setting("ui.noticesHidden", hidden)?;
+                    if turn_off {
+                        agent.set_bool_setting("ipc.workWhileLocked", false)?;
+                    }
+                    Ok::<(), AgentError>(())
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                if let Err(e) = res {
+                    this.banner = Some((
+                        InfoBarSeverity::Error,
+                        friendly_error_text(e.kind, Some(&e.message)),
+                    ));
+                }
+                this.reload(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn set_while_locked(&mut self, rule: String, on: bool, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.banner = None;
+        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.gate_while_locked(&rule, on) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.busy = false;
+                match res {
+                    Ok(()) => this.reload(cx),
                     Err(e) => {
                         this.banner = Some((
                             InfoBarSeverity::Error,
@@ -914,8 +1000,46 @@ impl GateView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        if self.notice_pending && !self.notice_armed && self.dialog.is_none() && window.is_window_active() {
+            self.notice_armed = true;
+            cx.spawn(async move |weak, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+                let _ = weak.update(cx, |this, cx| {
+                    this.notice_armed = false;
+                    if this.notice_pending && this.dialog.is_none() {
+                        this.notice_pending = false;
+                        this.dialog = Some(GateDialog::LockedNotice);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
         let dialog = self.dialog.clone()?;
         match dialog {
+            GateDialog::LockedNotice => Some(render_content_dialog_async(
+                "gate-locked-notice",
+                tr("Rules keep running while BetterRecall is locked"),
+                v_flex()
+                    .w(px(480.0))
+                    .gap(px(8.0))
+                    .child(
+                        body(tr("\"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" is on by default. Recall Gate rules keep running after BetterRecall locks itself on a timer, when minimized or in the tray. They always stop when you lock BetterRecall yourself or press the panic key."))
+                            .text_color(t.text_primary),
+                    )
+                    .child(
+                        caption(tr("You can change this in Settings > IPC and MCP, or for each rule with \"Run while BetterRecall is locked\"."))
+                            .text_color(t.text_secondary),
+                    )
+                    .into_any_element(),
+                tr("OK"),
+                tr("Turn off"),
+                false,
+                false,
+                t,
+                cx.listener(|this, _, _, cx| this.close_locked_notice(false, cx)),
+                cx.listener(|this, _, _, cx| this.close_locked_notice(true, cx)),
+            )),
             GateDialog::Review { lines } => {
                 let mut col = v_flex()
                     .w(px(520.0))
@@ -1178,6 +1302,7 @@ impl GateView {
         let name_run = rule.name.clone();
         let name_dry = rule.name.clone();
         let name_hist = rule.name.clone();
+        let name_locked = rule.name.clone();
         let hover_bg = t.control_fill_secondary;
 
         let last_summary = match (rule.last_run, rule.last_result.as_deref()) {
@@ -1277,6 +1402,37 @@ impl GateView {
                         .bg(t.layer_fill_default)
                         .border_t_1()
                         .border_color(t.divider_stroke_default)
+                        .child({
+                            let weak = cx.entity().downgrade();
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap(px(12.0))
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap(px(2.0))
+                                        .child(body(tr("Run while BetterRecall is locked")).text_color(t.text_primary))
+                                        .when(rule.while_locked_default, |col| {
+                                            col.child(
+                                                caption(tr("Follows \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" in Settings."))
+                                                    .text_color(t.text_secondary),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    FluentToggleSwitch::new(("gate-rule-locked", idx), rule.while_locked)
+                                        .accessible_name(tr("Run while BetterRecall is locked"))
+                                        .disabled(self.busy)
+                                        .on_toggle(move |on, _window, cx| {
+                                            let name = name_locked.clone();
+                                            let _ = weak.update(cx, |this, cx| {
+                                                this.set_while_locked(name, on, cx);
+                                            });
+                                        }),
+                                )
+                        })
                         .child(
                             h_flex()
                                 .flex_wrap()

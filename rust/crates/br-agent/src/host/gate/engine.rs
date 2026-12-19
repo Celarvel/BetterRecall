@@ -6,6 +6,7 @@
 use std::cmp::Ordering as CmpOrdering;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
@@ -21,6 +22,7 @@ use super::actions::{
     GateConfig, RateLimiter, run_http, run_powershell, run_program_outbound, run_write_file,
 };
 use super::expr::{EvalContext, Expr, glob_match};
+use super::protect::ProtectScan;
 use super::model::{
     ActionDef, DEFAULT_ACTION_TIMEOUT_MS, GateLimits, HttpMethod, JoinMode, MAX_ACTION_TIMEOUT_MS,
     OnBusy, PayloadTemplate, RuleDef, RuleSet, StepDef, TriggerKind, ValueExpr,
@@ -50,7 +52,7 @@ pub enum GateLogLevel {
 }
 
 pub trait GateHost: Send + Sync + 'static {
-    fn ipc(&self, rule: &str, line: &str) -> Result<String, String>;
+    fn ipc(&self, rule: &str, line: &str, relock_ok: bool) -> Result<String, String>;
     fn notify(&self, title: &str, text: &str);
     fn log(&self, level: GateLogLevel, line: &str);
     fn save_vars(&self, vars_json: &str);
@@ -98,6 +100,8 @@ pub struct RuleStatus {
     pub last_result: Option<String>,
     pub running: u32,
     pub locked_run: bool,
+    pub while_locked: bool,
+    pub while_locked_default: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -310,8 +314,12 @@ impl GateEngine {
             .map_err(|_| "gate engine did not respond".to_string())?
     }
 
-    pub fn set_paused(&self, paused: bool, locked: bool) {
-        self.send(SchedMsg::SetPaused { paused, locked });
+    pub fn set_paused(&self, paused: bool, locked: bool, default_while_locked: bool) {
+        self.send(SchedMsg::SetPaused {
+            paused,
+            locked,
+            default_while_locked,
+        });
     }
 
     pub fn list(&self) -> Vec<RuleStatus> {
@@ -402,6 +410,7 @@ enum SchedMsg {
     SetPaused {
         paused: bool,
         locked: bool,
+        default_while_locked: bool,
     },
     ActionDone {
         run_id: u64,
@@ -425,6 +434,7 @@ struct ActionJob {
 enum ActionJobKind {
     Ipc {
         line: String,
+        relock_ok: bool,
     },
     Notify {
         title: String,
@@ -494,7 +504,7 @@ fn action_worker(
             job.action_cancel.clone()
         };
         let res = catch_unwind(AssertUnwindSafe(|| match job.kind {
-            ActionJobKind::Ipc { line } => match host.ipc(&job.rule_name, &line) {
+            ActionJobKind::Ipc { line, relock_ok } => match host.ipc(&job.rule_name, &line, relock_ok) {
                 Ok(reply) => {
                     if reply.len() > GateLimits::MAX_PAYLOAD_BYTES {
                         Err("reply too large".to_string())
@@ -513,23 +523,60 @@ fn action_worker(
                 command,
                 args,
                 timeout_ms,
-            } => run_powershell(
-                file.as_deref(),
-                command.as_deref(),
-                &args,
-                timeout_ms,
-                &job.cfg.data_home,
-                &combined_cancel,
-                &shutdown,
-            ),
+            } => {
+                let hit = if job.cfg.protect_system {
+                    match (&file, &command) {
+                        (Some(f), _) => ProtectScan::powershell_file(f, &args),
+                        (None, Some(c)) => {
+                            ProtectScan::powershell_text(c).or_else(|| ProtectScan::args(&args))
+                        }
+                        (None, None) => None,
+                    }
+                } else {
+                    None
+                };
+                match hit {
+                    Some(reason) => protect_blocked(&*host, &job.rule_name, reason),
+                    None => run_powershell(
+                        file.as_deref(),
+                        command.as_deref(),
+                        &args,
+                        timeout_ms,
+                        &job.cfg,
+                        &combined_cancel,
+                        &shutdown,
+                    ),
+                }
+            }
             ActionJobKind::Program {
                 path,
                 args,
                 timeout_ms,
-            } => run_program_outbound(&path, &args, timeout_ms, &combined_cancel, &shutdown),
-            ActionJobKind::WriteFile { path, text, append } => {
-                run_write_file(&path, &text, append, &job.cfg)
-            }
+            } => match job
+                .cfg
+                .protect_system
+                .then(|| ProtectScan::program(&path, &args))
+                .flatten()
+            {
+                Some(reason) => protect_blocked(&*host, &job.rule_name, reason),
+                None => run_program_outbound(
+                    &path,
+                    &args,
+                    timeout_ms,
+                    job.cfg.protect_system,
+                    &combined_cancel,
+                    &shutdown,
+                ),
+            },
+            ActionJobKind::WriteFile { path, text, append } => match job
+                .cfg
+                .protect_system
+                .then(|| ProtectScan::write_path(Path::new(&path), &job.cfg.data_home))
+                .flatten()
+            {
+                Some(reason) => protect_blocked(&*host, &job.rule_name, reason),
+                None => run_write_file(&path, &text, append, &job.cfg),
+            },
             ActionJobKind::Http {
                 url,
                 method,
@@ -729,6 +776,7 @@ struct Scheduler {
     rate_limiter: RateLimiter,
     paused: bool,
     locked: bool,
+    default_while_locked: bool,
     current_run: Option<u64>,
     act_tx: mpsc::Sender<ActionJob>,
     sched_tx: mpsc::Sender<SchedMsg>,
@@ -765,6 +813,7 @@ impl Scheduler {
             rate_limiter: RateLimiter::new(60),
             paused: false,
             locked: false,
+            default_while_locked: true,
             current_run: None,
             act_tx,
             sched_tx,
@@ -938,8 +987,12 @@ impl Scheduler {
                 let _ = reply.send(res);
                 false
             }
-            SchedMsg::SetPaused { paused, locked } => {
-                self.handle_set_paused(paused, locked);
+            SchedMsg::SetPaused {
+                paused,
+                locked,
+                default_while_locked,
+            } => {
+                self.handle_set_paused(paused, locked, default_while_locked);
                 false
             }
             SchedMsg::ActionDone { run_id, token, res } => {
@@ -1085,7 +1138,8 @@ impl Scheduler {
             if let Some(h) = old_history.remove(&name) {
                 rt.history = h;
             }
-            if self.paused
+            if (self.paused
+                || (self.locked && !rt.def.while_locked.unwrap_or(self.default_while_locked)))
                 && rt.def.enabled
                 && let Some((old_key, missed)) = old_missed.remove(&name)
                 && old_key == rt.def.trigger.trigger_key
@@ -1136,15 +1190,17 @@ impl Scheduler {
         }
     }
 
-    fn handle_set_paused(&mut self, paused: bool, locked: bool) {
-        let was_paused = self.paused;
+    fn handle_set_paused(&mut self, paused: bool, locked: bool, default_while_locked: bool) {
         self.paused = paused;
         self.locked = locked;
-        if was_paused && !paused {
+        self.default_while_locked = default_while_locked;
+        if !paused {
             let paused_runs: Vec<u64> = self
                 .runs
                 .iter()
-                .filter(|(_, r)| matches!(r.wait, WaitState::PausedAtStep))
+                .filter(|(_, r)| {
+                    matches!(r.wait, WaitState::PausedAtStep) && !self.run_held(&r.rule_name)
+                })
                 .map(|(id, _)| *id)
                 .collect();
             for run_id in paused_runs {
@@ -1155,8 +1211,11 @@ impl Scheduler {
             }
 
             let mut to_run = Vec::new();
+            let locked_now = self.locked;
+            let default_wl = self.default_while_locked;
             for (idx, rt) in self.rules.iter_mut().enumerate() {
                 if rt.def.enabled
+                    && !(locked_now && !rt.def.while_locked.unwrap_or(default_wl))
                     && let Some((payload, trigger_desc, hop)) = rt.missed_while_paused.take()
                 {
                     to_run.push((idx, payload, trigger_desc, hop));
@@ -1174,8 +1233,33 @@ impl Scheduler {
         self.publish_snapshot();
     }
 
+    fn runs_while_locked(&self, idx: usize) -> bool {
+        self.rules[idx]
+            .def
+            .while_locked
+            .unwrap_or(self.default_while_locked)
+    }
+
+    fn held(&self, idx: usize) -> bool {
+        self.paused || (self.locked && !self.runs_while_locked(idx))
+    }
+
+    fn run_held(&self, rule_name: &str) -> bool {
+        match self.rule_index.get(rule_name) {
+            Some(&idx) => self.held(idx),
+            None => self.paused,
+        }
+    }
+
+    fn hold_missed(&mut self, idx: usize, payload: Value, trigger_desc: String, hop: u8) {
+        if self.paused || self.rules[idx].def.while_locked.is_none() {
+            self.host.missed_while_paused(&self.rules[idx].def.name);
+        }
+        self.rules[idx].missed_while_paused = Some((payload, trigger_desc, hop));
+    }
+
     fn drain_rule_queue(&mut self, idx: usize) {
-        if self.paused || !self.rules[idx].def.enabled {
+        if self.held(idx) || !self.rules[idx].def.enabled {
             return;
         }
         loop {
@@ -1219,6 +1303,9 @@ impl Scheduler {
         let Some(&idx) = self.rule_index.get(rule) else {
             return Err(format!("rule not found: {rule}"));
         };
+        if self.held(idx) && !dry {
+            return Err("rule does not run while BetterRecall is locked".to_string());
+        }
         if self.active_top_runs() >= GateLimits::MAX_RUNS {
             return Err("maximum concurrent runs reached".to_string());
         }
@@ -1421,9 +1508,8 @@ impl Scheduler {
             );
             return;
         }
-        if self.paused {
-            self.host.missed_while_paused(&self.rules[idx].def.name);
-            self.rules[idx].missed_while_paused = Some((payload, trigger_desc, hop));
+        if self.held(idx) {
+            self.hold_missed(idx, payload, trigger_desc, hop);
             return;
         }
         self.trigger_rule_after_debounce(idx, payload, trigger_desc, hop, false);
@@ -1437,9 +1523,8 @@ impl Scheduler {
         hop: u8,
         skip_cooldown: bool,
     ) {
-        if self.paused {
-            self.host.missed_while_paused(&self.rules[idx].def.name);
-            self.rules[idx].missed_while_paused = Some((payload, trigger_desc, hop));
+        if self.held(idx) {
+            self.hold_missed(idx, payload, trigger_desc, hop);
             return;
         }
         let now = now_ms();
@@ -1531,10 +1616,8 @@ impl Scheduler {
                     if let Some((payload, trigger_desc, hop)) =
                         self.rules[idx].debounce_pending.take()
                     {
-                        if self.paused {
-                            self.host.missed_while_paused(&self.rules[idx].def.name);
-                            self.rules[idx].missed_while_paused =
-                                Some((payload, trigger_desc, hop));
+                        if self.held(idx) {
+                            self.hold_missed(idx, payload, trigger_desc, hop);
                         } else {
                             self.trigger_rule_after_debounce(
                                 idx,
@@ -1946,7 +2029,11 @@ impl Scheduler {
         }
 
         let dry = self.runs.get(&run_id).is_some_and(|r| r.dry);
-        if self.paused && !dry && is_pause_gated_action(&step.action) {
+        let held = self
+            .runs
+            .get(&run_id)
+            .is_some_and(|r| self.run_held(&r.rule_name));
+        if held && !dry && is_pause_gated_action(&step.action) {
             if let Some(run) = self.runs.get_mut(&run_id) {
                 run.wait = WaitState::PausedAtStep;
             }
@@ -2070,10 +2157,18 @@ impl Scheduler {
                 if !self.rate_limiter.try_take() {
                     return StepControl::Failed("ipc".to_string(), "rate limited".to_string());
                 }
+                let relock_ok = self
+                    .runs
+                    .get(&run_id)
+                    .and_then(|r| self.rule_index.get(&r.rule_name))
+                    .is_some_and(|&idx| self.runs_while_locked(idx));
                 self.dispatch_action(
                     run_id,
                     step.timeout_ms,
-                    ActionJobKind::Ipc { line: rendered },
+                    ActionJobKind::Ipc {
+                        line: rendered,
+                        relock_ok,
+                    },
                 )
             }
             ActionDef::Notify { title, text } => {
@@ -3256,6 +3351,8 @@ impl Scheduler {
                 last_result: rt.last_result.clone(),
                 running,
                 locked_run: rt.locked_run,
+                while_locked: rt.def.while_locked.unwrap_or(self.default_while_locked),
+                while_locked_default: rt.def.while_locked.is_none(),
             });
             history.insert(rt.def.name.clone(), rt.history.iter().cloned().collect());
         }
@@ -3278,6 +3375,18 @@ fn push_step_record(run: &mut RunState, step: String, result: String) {
     } else {
         run.suppressed_records = run.suppressed_records.saturating_add(1);
     }
+}
+
+fn protect_blocked(host: &dyn GateHost, rule: &str, reason: &str) -> Result<Value, String> {
+    host.log(
+        GateLogLevel::Warn,
+        &format!("gate protection blocked rule {rule}: {reason}"),
+    );
+    host.notify(
+        "Recall Gate",
+        &format!("Blocked the rule \"{rule}\" because it {reason}. Recall Gate protection is on in Settings."),
+    );
+    Err(format!("blocked by Recall Gate protection: it {reason}"))
 }
 
 fn is_pause_gated_action(action: &ActionDef) -> bool {

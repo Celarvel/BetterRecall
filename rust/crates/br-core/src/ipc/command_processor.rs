@@ -103,6 +103,7 @@ pub struct ClientSession {
     pub(crate) mcp_client: Option<McpClientInfo>,
     id: u64,
     pub(crate) peer: Option<PipeStream>,
+    relock_ok: bool,
 }
 
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
@@ -118,7 +119,12 @@ impl ClientSession {
             mcp_client: None,
             id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
             peer: None,
+            relock_ok: false,
         }
+    }
+
+    pub fn set_relock_ok(&mut self, on: bool) {
+        self.relock_ok = on;
     }
 
     pub fn pipe_label(&self) -> &'static str {
@@ -1534,6 +1540,21 @@ impl CommandProcessor {
         self.lock_error(kind).is_some()
     }
 
+    fn lock_error_for(&self, s: &ClientSession) -> Option<&'static str> {
+        // LOCK: only an in-process Recall Gate session whose rule runs while locked passes an automatic relock; user Lock still blocks.
+        if s.relock_ok && s.kind == PipeKind::Public {
+            return lock_error_parts_relock(
+                PipeKind::Public,
+                &self.settings(),
+                self.d.agent.as_ref(),
+                &self.d.store,
+                self.d.keys.as_ref(),
+                true,
+            );
+        }
+        self.lock_error(s.kind)
+    }
+
     pub fn lock_error(&self, kind: PipeKind) -> Option<&'static str> {
         lock_error_parts(
             kind,
@@ -1881,7 +1902,7 @@ impl CommandProcessor {
             Ok(r) => r,
             Err(e) => return Reply::err(e),
         };
-        if let Some(locked) = self.lock_error(s.kind) {
+        if let Some(locked) = self.lock_error_for(s) {
             return Reply::err(locked);
         }
         if self.rate_limited(s) {
@@ -1926,7 +1947,7 @@ impl CommandProcessor {
                     );
                 }
             }
-            if let Some(locked) = self.lock_error(s.kind) {
+            if let Some(locked) = self.lock_error_for(s) {
                 return Reply::err(locked);
             }
             let Some(st2) = (self.d.store)() else {
@@ -1963,7 +1984,7 @@ impl CommandProcessor {
             }
         }
         resp.took_ms = sw.elapsed().as_millis() as i64;
-        if let Some(locked) = self.lock_error(s.kind) {
+        if let Some(locked) = self.lock_error_for(s) {
             return Reply::err(locked);
         }
         self.audit(s, "search", resp.count, &self.query_hash(&req.q));
@@ -1979,7 +2000,7 @@ impl CommandProcessor {
             },
             _ => return Reply::err(Self::USAGE_LATEST),
         };
-        if let Some(locked) = self.lock_error(s.kind) {
+        if let Some(locked) = self.lock_error_for(s) {
             return Reply::err(locked);
         }
         if self.rate_limited(s) {
@@ -1995,7 +2016,7 @@ impl CommandProcessor {
                 return Reply::err(Self::ERR_INTERNAL);
             }
         };
-        if let Some(locked) = self.lock_error(s.kind) {
+        if let Some(locked) = self.lock_error_for(s) {
             return Reply::err(locked);
         }
         self.audit(s, "latest", resp.count, "");
@@ -2006,7 +2027,7 @@ impl CommandProcessor {
         if args.len() != 1 {
             return Reply::err(Self::USAGE_GET);
         }
-        if let Some(locked) = self.lock_error(s.kind) {
+        if let Some(locked) = self.lock_error_for(s) {
             return Reply::err(locked);
         }
         let Some(store) = (self.d.store)() else {
@@ -2016,7 +2037,7 @@ impl CommandProcessor {
             Ok(v) => v,
             Err(_) => return Reply::err(Self::ERR_INTERNAL),
         };
-        if let Some(locked) = self.lock_error(s.kind) {
+        if let Some(locked) = self.lock_error_for(s) {
             return Reply::err(locked);
         }
         self.audit(s, "get", i32::from(d.is_some()), "");
@@ -2066,11 +2087,11 @@ impl CommandProcessor {
             }
             width = w;
         }
-        if let Some(locked) = self.lock_error(s.kind) {
+        if let Some(locked) = self.lock_error_for(s) {
             return Reply::err(locked);
         }
         let t = self.d.thumbnailer.get_thumb(args[0], width, ct);
-        if let Some(locked) = self.lock_error(s.kind) {
+        if let Some(locked) = self.lock_error_for(s) {
             return Reply::err(locked);
         }
         if s.kind != PipeKind::Ui {
@@ -2086,7 +2107,7 @@ impl CommandProcessor {
         if args.len() != 1 {
             return Reply::err(Self::USAGE_INFO);
         }
-        if let Some(locked) = self.lock_error(s.kind) {
+        if let Some(locked) = self.lock_error_for(s) {
             return Reply::err(locked);
         }
         let Some(store) = (self.d.store)() else {
@@ -2107,7 +2128,7 @@ impl CommandProcessor {
         if args.len() != 1 {
             return Reply::err(Self::USAGE_KEYFRAME);
         }
-        if let Some(locked) = self.lock_error(s.kind) {
+        if let Some(locked) = self.lock_error_for(s) {
             return Reply::err(locked);
         }
         let Some(store) = (self.d.store)() else {
@@ -2184,7 +2205,7 @@ impl CommandProcessor {
         {
             return Reply::err("Invalid path.");
         }
-        if let Some(locked) = self.lock_error(s.kind) {
+        if let Some(locked) = self.lock_error_for(s) {
             return Reply::err(locked);
         }
         let Some(store) = (self.d.store)() else {
@@ -2269,7 +2290,7 @@ impl CommandProcessor {
         if from >= to {
             return Reply::err("Invalid from.");
         }
-        if let Some(locked) = self.lock_error(s.kind) {
+        if let Some(locked) = self.lock_error_for(s) {
             return Reply::err(locked);
         }
         let Some(store) = (self.d.store)() else {
@@ -2293,7 +2314,7 @@ impl CommandProcessor {
         if from >= to {
             return Reply::err("Invalid from.");
         }
-        if let Some(locked) = self.lock_error(s.kind) {
+        if let Some(locked) = self.lock_error_for(s) {
             return Reply::err(locked);
         }
         let Some(store) = (self.d.store)() else {
@@ -2327,7 +2348,7 @@ impl CommandProcessor {
         if !(1..=10_000).contains(&limit) {
             return Reply::err("Invalid limit.");
         }
-        if let Some(locked) = self.lock_error(s.kind) {
+        if let Some(locked) = self.lock_error_for(s) {
             return Reply::err(locked);
         }
         let Some(store) = (self.d.store)() else {
@@ -2353,7 +2374,7 @@ impl CommandProcessor {
         } else {
             return Reply::err(Self::USAGE_FACETS);
         };
-        if let Some(locked) = self.lock_error(s.kind) {
+        if let Some(locked) = self.lock_error_for(s) {
             return Reply::err(locked);
         }
         let Some(store) = (self.d.store)() else {
@@ -2367,7 +2388,7 @@ impl CommandProcessor {
 
     fn history(&self, s: &ClientSession, rest: &str) -> Reply {
         let (sub, text) = split_verb(rest);
-        if let Some(locked) = self.lock_error(s.kind) {
+        if let Some(locked) = self.lock_error_for(s) {
             return Reply::err(locked);
         }
         let Some(store) = (self.d.store)() else {
@@ -2412,7 +2433,7 @@ impl CommandProcessor {
             };
         }
         if args.len() == 1 && args[0].eq_ignore_ascii_case("captures") {
-            if let Some(locked) = self.lock_error(s.kind) {
+            if let Some(locked) = self.lock_error_for(s) {
                 return Reply::err(locked);
             }
             self.audit(s, "subscribe captures", 0, "");
@@ -2552,7 +2573,7 @@ impl CommandProcessor {
             if !self.settings().ipc.allow_purge {
                 return Reply::err(Self::ERR_PURGE_OFF);
             }
-            if let Some(locked) = self.lock_error(s.kind) {
+            if let Some(locked) = self.lock_error_for(s) {
                 return Reply::err(locked);
             }
         }
@@ -2568,7 +2589,7 @@ impl CommandProcessor {
         if ui
             && sub != "all"
             && sub != "confirm"
-            && let Some(locked) = self.lock_error(s.kind)
+            && let Some(locked) = self.lock_error_for(s)
         {
             return Reply::err(locked);
         }
@@ -2587,7 +2608,7 @@ impl CommandProcessor {
                 }
                 if ui
                     && ticket.scope.is_some()
-                    && let Some(locked) = self.lock_error(s.kind)
+                    && let Some(locked) = self.lock_error_for(s)
                 {
                     return Reply::err(locked);
                 }
@@ -3238,7 +3259,7 @@ impl CommandProcessor {
         if (sub_lc != "verify" && sub_lc != "rescue") || json.is_empty() {
             return Reply::err(Self::USAGE_PASSPHRASE);
         }
-        if let Some(locked) = self.lock_error(s.kind) {
+        if let Some(locked) = self.lock_error_for(s) {
             return Reply::err(locked);
         }
         let Ok(root) = serde_json::from_str::<Value>(json) else {
@@ -3252,7 +3273,7 @@ impl CommandProcessor {
         };
         let keys = &self.d.keys;
         if sub_lc == "rescue" {
-            if let Some(locked) = self.lock_error(s.kind) {
+            if let Some(locked) = self.lock_error_for(s) {
                 return Reply::err(locked);
             }
             if !keys.key_loaded() {
@@ -3312,7 +3333,7 @@ impl CommandProcessor {
                 .unwrap(),
             ),
             "create" if arg.is_empty() => {
-                if let Some(locked) = self.lock_error(s.kind) {
+                if let Some(locked) = self.lock_error_for(s) {
                     return Reply::err(locked);
                 }
                 if !keys.key_loaded() {
@@ -3331,7 +3352,7 @@ impl CommandProcessor {
                 }
             }
             "remove" if arg.is_empty() => {
-                if let Some(locked) = self.lock_error(s.kind) {
+                if let Some(locked) = self.lock_error_for(s) {
                     return Reply::err(locked);
                 }
                 match keys.remove_recovery_code() {
@@ -3394,7 +3415,7 @@ impl CommandProcessor {
             .map(|a| a.to_ascii_lowercase())
             .unwrap_or_default();
         let mutating = matches!(sub.as_str(), "ignore" | "unignore" | "ignore-all");
-        if mutating && let Some(locked) = self.lock_error(s.kind) {
+        if mutating && let Some(locked) = self.lock_error_for(s) {
             return Reply::err(locked);
         }
         let agent = &self.d.agent;
@@ -3537,7 +3558,7 @@ impl CommandProcessor {
                 let Some(ref store) = self.d.ai_key else {
                     return Reply::err(Self::ERR_AI_OFF);
                 };
-                if let Some(locked) = self.lock_error(s.kind) {
+                if let Some(locked) = self.lock_error_for(s) {
                     return Reply::err(locked);
                 }
                 if !ApiKeyStore::valid(Some(tail)) {
@@ -3550,7 +3571,7 @@ impl CommandProcessor {
                 Reply::ok(CoreJson::to_string(&self.ai_state()).unwrap())
             }
             "clearkey" if tail.is_empty() => {
-                if let Some(locked) = self.lock_error(s.kind) {
+                if let Some(locked) = self.lock_error_for(s) {
                     return Reply::err(locked);
                 }
                 if let Some(ref store) = self.d.ai_key
@@ -3595,7 +3616,7 @@ impl CommandProcessor {
                     return Reply::err(Self::ERR_NO_API_KEY);
                 }
                 let epoch = self.describe_epoch.load(Ordering::Acquire);
-                if let Some(locked) = self.lock_error(s.kind) {
+                if let Some(locked) = self.lock_error_for(s) {
                     return Reply::err(locked);
                 }
                 let Some(store) = (self.d.store)() else {
@@ -3635,7 +3656,7 @@ impl CommandProcessor {
                         return Reply::err(&e.to_string());
                     }
                 };
-                if let Some(locked) = self.lock_error(s.kind) {
+                if let Some(locked) = self.lock_error_for(s) {
                     let mut outgoing = outgoing;
                     outgoing.bytes.zeroize();
                     return Reply::err(locked);
@@ -3648,7 +3669,7 @@ impl CommandProcessor {
                     drop(all_tickets);
                     let mut outgoing = outgoing;
                     outgoing.bytes.zeroize();
-                    return Reply::err(self.lock_error(s.kind).unwrap_or(Self::ERR_LOCKED));
+                    return Reply::err(self.lock_error_for(s).unwrap_or(Self::ERR_LOCKED));
                 }
                 let tickets = all_tickets.entry(s.id).or_default();
                 while tickets.len() >= 4 {
@@ -3712,7 +3733,7 @@ impl CommandProcessor {
                 if ticket.expires <= now {
                     return Reply::err(Self::ERR_TOKEN);
                 }
-                if let Some(locked) = self.lock_error(s.kind) {
+                if let Some(locked) = self.lock_error_for(s) {
                     return Reply::err(locked);
                 }
                 if !ticket.matches(&ai) {
@@ -4182,7 +4203,7 @@ impl CommandProcessor {
                     .map(|clip: ReplayClip| Reply::ok(CoreJson::to_string(&clip).unwrap()))
             }
             "list" if args.is_empty() => {
-                if let Some(locked) = self.lock_error(s.kind) {
+                if let Some(locked) = self.lock_error_for(s) {
                     return Reply::err(locked);
                 }
                 let items = self.d.agent.list_replays();
@@ -4197,7 +4218,7 @@ impl CommandProcessor {
                 if !is_abs_path(path) {
                     return Reply::err(Self::USAGE_REPLAY);
                 }
-                if let Some(locked) = self.lock_error(s.kind) {
+                if let Some(locked) = self.lock_error_for(s) {
                     return Reply::err(locked);
                 }
                 let lock_tok = self.lock_token(s.kind);
@@ -4216,7 +4237,7 @@ impl CommandProcessor {
                     })
             }
             "delete" if args.len() == 1 => {
-                if let Some(locked) = self.lock_error(s.kind) {
+                if let Some(locked) = self.lock_error_for(s) {
                     return Reply::err(locked);
                 }
                 self.d
@@ -4480,7 +4501,7 @@ impl CommandProcessor {
         };
         let (sub_raw, tail) = split_verb(rest);
         let sub = sub_raw.to_ascii_lowercase();
-        if let Some(locked) = self.lock_error(s.kind) {
+        if let Some(locked) = self.lock_error_for(s) {
             return Reply::err(locked);
         }
         match sub.as_str() {
@@ -4776,7 +4797,7 @@ impl CommandProcessor {
             if !valid_gate_rule_name(rule) {
                 return Reply::err("Invalid rule name.");
             }
-            if let Some(locked) = self.lock_error(s.kind) {
+            if let Some(locked) = self.lock_error_for(s) {
                 return Reply::err(locked);
             }
             if self.rate_limited(s) {
@@ -4860,6 +4881,16 @@ impl CommandProcessor {
                     rule: rule.to_string(),
                     on: false,
                     presence_ok: self.fresh_presence(),
+                }
+            }
+            "run-locked" | "hold-locked" => {
+                let rule = sub_rest.trim();
+                if !valid_gate_rule_name(rule) {
+                    return Reply::err("Invalid rule name.");
+                }
+                GateCall::WhileLocked {
+                    rule: rule.to_string(),
+                    on: sub == "run-locked",
                 }
             }
             "history" => {
@@ -4969,7 +5000,18 @@ fn lock_error_parts(
     store_fn: &StoreFn,
     keys: &KeyVault,
 ) -> Option<&'static str> {
-    if !unlocked_for(kind, s, agent) {
+    lock_error_parts_relock(kind, s, agent, store_fn, keys, false)
+}
+
+fn lock_error_parts_relock(
+    kind: PipeKind,
+    s: &Settings,
+    agent: &dyn AgentControl,
+    store_fn: &StoreFn,
+    keys: &KeyVault,
+    relock_ok: bool,
+) -> Option<&'static str> {
+    if !(relock_ok && !agent.is_user_locked()) && !unlocked_for(kind, s, agent) {
         return Some(CommandProcessor::ERR_LOCKED);
     }
     if store_fn().is_none() {

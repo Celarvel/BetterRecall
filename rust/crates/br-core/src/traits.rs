@@ -55,6 +55,7 @@ pub enum GateCall {
     Import { toml: String, presence_ok: bool },
     Run { rule: String, dry: bool, source: GateSource },
     Enable { rule: String, on: bool, presence_ok: bool },
+    WhileLocked { rule: String, on: bool },
     History { rule: String },
     Rejected,
     AcceptRejected { name: String, presence_ok: bool },

@@ -1697,6 +1697,13 @@ impl AgentApi for PipeAgent {
         WireAgentApi::new(&*self.main_client).gate_unit(&line, &ct)
     }
 
+    fn gate_while_locked(&self, rule: &str, on: bool) -> Result<(), AgentError> {
+        let ct = self.ct();
+        let sub = if on { "run-locked" } else { "hold-locked" };
+        let line = format!("gate {sub} {}", super::convert::one_line(rule));
+        WireAgentApi::new(&*self.main_client).gate_unit(&line, &ct)
+    }
+
     fn gate_history(&self, rule: &str) -> Result<Vec<ui::GateRunRecord>, AgentError> {
         let ct = self.ct();
         WireAgentApi::new(&*self.main_client).gate_history(rule, &ct)

@@ -7,6 +7,7 @@ pub mod actions;
 pub mod engine;
 pub mod expr;
 pub mod model;
+pub(crate) mod protect;
 pub mod schedule;
 
 pub use actions::GateConfig;

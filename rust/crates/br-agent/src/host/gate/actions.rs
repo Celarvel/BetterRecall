@@ -13,7 +13,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::Security::Authorization::ConvertStringSidToSidW;
+use windows::Win32::Security::{
+    DuplicateTokenEx, GetLengthSid, PSID, SID_AND_ATTRIBUTES, SecurityImpersonation,
+    SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
+    TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel, TokenPrimary,
+};
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
     JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -21,11 +27,11 @@ use windows::Win32::System::JobObjects::{
     JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
 use windows::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
-    GetExitCodeProcess, PROCESS_INFORMATION, ResumeThread, STARTUPINFOW, TerminateProcess,
-    WaitForSingleObject,
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW,
+    CreateProcessW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken, PROCESS_INFORMATION,
+    ResumeThread, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
 };
-use windows::core::{PCWSTR, PWSTR};
+use windows::core::{PCWSTR, PWSTR, w};
 
 use super::model::{
     DEFAULT_ACTION_TIMEOUT_MS, HttpMethod, MAX_ACTION_TIMEOUT_MS, extract_http_host, is_local_host,
@@ -36,12 +42,14 @@ const MAX_HTTP_BODY_BYTES: u64 = 60 * 1024;
 const JOB_MEMORY_LIMIT_BYTES: usize = 1024 * 1024 * 1024;
 const JOB_ACTIVE_PROCESS_LIMIT: u32 = 16;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+const SE_GROUP_INTEGRITY: u32 = 0x0000_0020;
 
 #[derive(Debug, Clone)]
 pub struct GateConfig {
     pub write_folders: Vec<PathBuf>,
     pub allow_hosts: Vec<String>,
     pub data_home: PathBuf,
+    pub protect_system: bool,
 }
 
 pub(crate) struct RateLimiter {
@@ -95,10 +103,12 @@ pub(crate) fn run_powershell(
     command: Option<&str>,
     args: &[String],
     timeout_ms: Option<u64>,
-    data_home: &Path,
+    cfg: &GateConfig,
     cancel: &Arc<AtomicBool>,
     shutdown: &Arc<AtomicBool>,
 ) -> Result<Value, String> {
+    let data_home = cfg.data_home.as_path();
+    let low_integrity = cfg.protect_system;
     let sys_root = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
@@ -139,6 +149,7 @@ pub(crate) fn run_powershell(
         &exe.to_string_lossy(),
         &full_args,
         timeout_ms,
+        low_integrity,
         cancel,
         shutdown,
     );
@@ -152,6 +163,7 @@ pub(crate) fn run_program_outbound(
     exe_path: &str,
     args: &[String],
     timeout_ms: Option<u64>,
+    low_integrity: bool,
     cancel: &Arc<AtomicBool>,
     shutdown: &Arc<AtomicBool>,
 ) -> Result<Value, String> {
@@ -173,9 +185,22 @@ pub(crate) fn run_program_outbound(
         cmdline.push_str(&quote_win_arg(a));
     }
     let mut cmd_w = to_wide_z(&cmdline);
-    let env_w = build_filtered_env_block();
+    let env_w = build_filtered_env_block(low_integrity);
+    let low_token = if low_integrity {
+        Some(low_integrity_token()?)
+    } else {
+        None
+    };
 
-    let job = create_restricted_job()?;
+    let job = match create_restricted_job() {
+        Ok(j) => j,
+        Err(e) => {
+            if let Some(t) = low_token {
+                close_handle(t);
+            }
+            return Err(e);
+        }
+    };
     let si = STARTUPINFOW {
         cb: std::mem::size_of::<STARTUPINFOW>() as u32,
         ..Default::default()
@@ -183,20 +208,40 @@ pub(crate) fn run_program_outbound(
     let mut pi = PROCESS_INFORMATION::default();
     let flags = CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT;
 
-    // SAFETY: app_w, cmd_w, and env_w are NUL-terminated UTF-16 buffers alive across CreateProcessW; bInheritHandles is false and si.cb is initialized.
-    let created = unsafe {
-        CreateProcessW(
-            PCWSTR(app_w.as_ptr()),
-            Some(PWSTR(cmd_w.as_mut_ptr())),
-            None,
-            None,
-            false,
-            flags,
-            Some(env_w.as_ptr().cast::<c_void>()),
-            PCWSTR::null(),
-            &si,
-            &mut pi,
-        )
+    let created = match low_token {
+        // SAFETY: token is a primary Low-integrity copy of this process's own token; app_w, cmd_w and env_w are NUL-terminated UTF-16 buffers alive across the call; bInheritHandles is false and si.cb is initialized.
+        Some(token) => unsafe {
+            let r = CreateProcessAsUserW(
+                Some(token),
+                PCWSTR(app_w.as_ptr()),
+                Some(PWSTR(cmd_w.as_mut_ptr())),
+                None,
+                None,
+                false,
+                flags,
+                Some(env_w.as_ptr().cast::<c_void>()),
+                PCWSTR::null(),
+                &si,
+                &mut pi,
+            );
+            close_handle(token);
+            r
+        },
+        // SAFETY: app_w, cmd_w, and env_w are NUL-terminated UTF-16 buffers alive across CreateProcessW; bInheritHandles is false and si.cb is initialized.
+        None => unsafe {
+            CreateProcessW(
+                PCWSTR(app_w.as_ptr()),
+                Some(PWSTR(cmd_w.as_mut_ptr())),
+                None,
+                None,
+                false,
+                flags,
+                Some(env_w.as_ptr().cast::<c_void>()),
+                PCWSTR::null(),
+                &si,
+                &mut pi,
+            )
+        },
     };
     if let Err(e) = created {
         close_handle(job);
@@ -259,6 +304,65 @@ pub(crate) fn run_program_outbound(
     }
 }
 
+fn low_integrity_token() -> Result<HANDLE, String> {
+    let mut own = HANDLE::default();
+    // SAFETY: GetCurrentProcess returns a pseudo-handle; own receives an owned token handle closed below.
+    unsafe {
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT,
+            &mut own,
+        )
+    }
+    .map_err(|e| format!("OpenProcessToken failed: {e}"))?;
+    let mut dup = HANDLE::default();
+    // SAFETY: own is a valid token handle with TOKEN_DUPLICATE; dup receives an owned primary token.
+    let duped = unsafe {
+        DuplicateTokenEx(
+            own,
+            TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT,
+            None,
+            SecurityImpersonation,
+            TokenPrimary,
+            &mut dup,
+        )
+    };
+    close_handle(own);
+    duped.map_err(|e| format!("DuplicateTokenEx failed: {e}"))?;
+    let mut sid = PSID::default();
+    // SAFETY: the literal is a NUL-terminated SID string; sid receives a LocalAlloc'd SID freed below.
+    if let Err(e) = unsafe { ConvertStringSidToSidW(w!("S-1-16-4096"), &mut sid) } {
+        close_handle(dup);
+        return Err(format!("ConvertStringSidToSidW failed: {e}"));
+    }
+    let label = TOKEN_MANDATORY_LABEL {
+        Label: SID_AND_ATTRIBUTES {
+            Sid: sid,
+            Attributes: SE_GROUP_INTEGRITY,
+        },
+    };
+    // SAFETY: sid is a valid SID from ConvertStringSidToSidW.
+    let size = std::mem::size_of::<TOKEN_MANDATORY_LABEL>() as u32 + unsafe { GetLengthSid(sid) };
+    // SAFETY: dup is a primary token opened with TOKEN_ADJUST_DEFAULT; label points to a TOKEN_MANDATORY_LABEL whose SID stays alive until LocalFree below.
+    let set = unsafe {
+        SetTokenInformation(
+            dup,
+            TokenIntegrityLevel,
+            (&label as *const TOKEN_MANDATORY_LABEL).cast::<c_void>(),
+            size,
+        )
+    };
+    // SAFETY: sid was allocated by ConvertStringSidToSidW with LocalAlloc and is not used after this.
+    unsafe {
+        let _ = LocalFree(Some(HLOCAL(sid.0)));
+    }
+    if let Err(e) = set {
+        close_handle(dup);
+        return Err(format!("SetTokenInformation failed: {e}"));
+    }
+    Ok(dup)
+}
+
 fn create_restricted_job() -> Result<HANDLE, String> {
     // SAFETY: CreateJobObjectW with None security attributes and None name creates an anonymous owned job handle.
     let job = unsafe { CreateJobObjectW(None, None) }
@@ -303,13 +407,30 @@ fn to_wide_z(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
-fn build_filtered_env_block() -> Vec<u16> {
+fn build_filtered_env_block(low_integrity: bool) -> Vec<u16> {
+    let low_temp = if low_integrity {
+        std::env::var_os("USERPROFILE").map(|p| {
+            PathBuf::from(p)
+                .join("AppData")
+                .join("LocalLow")
+                .join("Temp")
+                .to_string_lossy()
+                .into_owned()
+        })
+    } else {
+        None
+    };
     let mut entries: Vec<(String, String)> = std::env::vars_os()
         .filter_map(|(k, v)| {
             let ks = k.to_string_lossy().into_owned();
             let upper = ks.to_ascii_uppercase();
             if upper.starts_with("BETTERRECALL") || upper.starts_with("BR_") {
                 return None;
+            }
+            if let Some(t) = &low_temp
+                && (upper == "TEMP" || upper == "TMP")
+            {
+                return Some((ks, t.clone()));
             }
             Some((ks, v.to_string_lossy().into_owned()))
         })

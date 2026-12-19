@@ -829,6 +829,8 @@ impl MockAgent {
                         last_result: Some("ok".to_string()),
                         running: 0,
                         locked_run: false,
+                        while_locked: true,
+                        while_locked_default: true,
                     },
                     GateRuleInfo {
                         name: "daily-backup".to_string(),
@@ -838,6 +840,8 @@ impl MockAgent {
                         last_result: Some("ok".to_string()),
                         running: 0,
                         locked_run: true,
+                        while_locked: true,
+                        while_locked_default: true,
                     },
                     GateRuleInfo {
                         name: "notify-on-chat".to_string(),
@@ -847,6 +851,8 @@ impl MockAgent {
                         last_result: None,
                         running: 0,
                         locked_run: false,
+                        while_locked: false,
+                        while_locked_default: false,
                     },
                 ],
                 gate_powerful: vec!["daily-backup".to_string()],
@@ -1459,6 +1465,7 @@ impl AgentApi for MockAgent {
             "ipc.allowThumbnails" => s.ipc.allow_thumbnails = value,
             "ipc.workWhileLocked" => s.ipc.work_while_locked = value,
             "gate.allowOutsideTrigger" => s.gate.allow_outside_trigger = value,
+            "gate.protectSystem" => s.gate.protect_system = value,
             "mcp.enabled" => s.mcp.enabled = value,
             "ui.searchAlwaysOnTop" => s.ui.search_always_on_top = value,
             "ui.startMinimized" => s.ui.start_minimized = value,
@@ -2724,6 +2731,16 @@ impl AgentApi for MockAgent {
             return Err(AgentError::server(AgentErrors::NOT_FOUND));
         };
         r.enabled = on;
+        Ok(())
+    }
+
+    fn gate_while_locked(&self, rule: &str, on: bool) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let Some(r) = st.gate_rules.iter_mut().find(|r| r.name == rule) else {
+            return Err(AgentError::server(AgentErrors::NOT_FOUND));
+        };
+        r.while_locked = on;
+        r.while_locked_default = false;
         Ok(())
     }
 

@@ -3178,7 +3178,7 @@ impl AgentHost {
             return;
         };
         let user_locked = self.gate.is_user_locked();
-        // LOCK: rules stop on user Lock, panic and passphrase wait; after an automatic relock only when ipc.workWhileLocked is off.
+        // LOCK: rules stop on user Lock, panic and passphrase wait; after an automatic relock a rule follows its while_locked key, else ipc.workWhileLocked.
         let allowed = !user_locked && (s.ipc.work_while_locked || self.is_unlocked_for_pipes());
         let needs_pass = self.core.keys().needs_passphrase();
         g.wait_check(store_open, needs_pass, allowed, user_locked);
@@ -3198,7 +3198,7 @@ impl AgentHost {
         }
         let keylocked = self.pause.has("keylocked") || self.pause.has("panic");
         let locked = !self.is_unlocked_for_pipes();
-        g.update_lock(!allowed || keylocked, locked);
+        g.update_lock(user_locked || keylocked, locked, s.ipc.work_while_locked);
         let paused = self.pause.has("user") || self.pause.has("ipc") || self.pause.has("mcp");
         {
             let mut f = self.gate_flags.lock().unwrap_or_else(|e| e.into_inner());

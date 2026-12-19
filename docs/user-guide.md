@@ -29,7 +29,7 @@ On a PC without a TPM both editions run, but BetterRecall says there is no secur
 
 | Key | What it does |
 |---|---|
-| `Ctrl+Alt+Space` | Open search |
+| `Ctrl+Shift+Space` | Open search |
 | `Ctrl+Alt+P` | Pause or resume capture |
 | `Ctrl+Alt+R` | Save the instant replay (the last minutes of your screen) as a video |
 | `Ctrl+Alt+Shift+X` | Panic: stop capture, clear memory and lock the history at once. If panic purge minutes is set, press it again within 10 seconds to also delete the last few minutes |

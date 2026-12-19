@@ -1108,6 +1108,10 @@ impl MainShell {
         cx.notify();
     }
 
+    pub fn page(&self) -> Page {
+        self.active_page
+    }
+
     pub fn navigate(
         &mut self,
         page: Page,

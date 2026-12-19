@@ -593,6 +593,9 @@ pub trait AgentApi: Send + Sync {
     fn gate_enable(&self, _rule: &str, _on: bool) -> Result<(), AgentError> {
         Err(AgentError::server("Not supported."))
     }
+    fn gate_while_locked(&self, _rule: &str, _on: bool) -> Result<(), AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
     fn gate_history(&self, _rule: &str) -> Result<Vec<GateRunRecord>, AgentError> {
         Err(AgentError::server("Not supported."))
     }
