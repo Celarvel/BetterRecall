@@ -14,7 +14,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Global,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, WindowBounds,
-    WindowHandle, WindowsWindowBackground, div, prelude::FluentBuilder as _, px, size,
+    WindowHandle, WindowsWindowBackground, anchored, deferred, div, prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::input::{Editor, EditorState, InputEvent, InputState, Position};
 use gpui_component_base::input::{Diagnostic, DiagnosticSeverity};
@@ -22,7 +22,7 @@ use gpui_component::text::TextView;
 use gpui_component::{Root, TitleBar, h_flex, v_flex};
 use toml_edit::DocumentMut;
 
-use crate::fluent::controls::{FluentButton, FluentToggleSwitch, render_content_dialog3, render_fluent_text_box};
+use crate::fluent::controls::{FluentButton, FluentDropdownButton, FluentToggleSwitch, render_content_dialog3, render_fluent_text_box};
 use crate::fluent::icons::{LOCK, WARNING, glyph_icon};
 use crate::fluent::title_bar::FluentTitleBar;
 use crate::fluent::tokens::FluentTheme;
@@ -302,7 +302,8 @@ pub struct GateEditor {
     status: Option<String>,
     close_prompt: bool,
     close_after_save: bool,
-    templates_open: bool,
+    insert_menu: Option<InsertMenu>,
+    insert_menu_closed: Option<(InsertMenu, std::time::Instant)>,
     initial_rule: Option<String>,
     pub(crate) clipboard: Option<StepNode>,
     pub(crate) cv: canvas::CanvasState,
@@ -340,6 +341,12 @@ pub(crate) fn rule_template(kind: &str, name: &str) -> String {
     format!(
         "[[rule]]\nname = \"{name}\"\nenabled = true\n[rule.trigger]\n{trigger}\n[[rule.step]]\nnotify = {{ title = \"Recall Gate\", text = \"Rule ran\" }}\n"
     )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InsertMenu {
+    Rule,
+    Action,
 }
 
 pub(crate) const TEMPLATE_KINDS: &[(&str, &str)] = &[
@@ -450,7 +457,8 @@ impl GateEditor {
             status: None,
             close_prompt: false,
             close_after_save: false,
-            templates_open: false,
+            insert_menu: None,
+            insert_menu_closed: None,
             initial_rule: rule,
             clipboard: None,
             cv: canvas::CanvasState::new(palette_input),
@@ -758,7 +766,7 @@ impl GateEditor {
     }
 
     fn insert_template(&mut self, kind: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.templates_open = false;
+        self.insert_menu = None;
         let name = self
             .doc
             .as_ref()
@@ -772,6 +780,31 @@ impl GateEditor {
         text.push_str(&rule_template(kind, &name));
         self.push_undo();
         self.text = text;
+        self.reparse(cx);
+        self.code_stale = true;
+        self.sync_code(window, cx);
+        cx.notify();
+    }
+
+    fn insert_action(&mut self, kind: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.insert_menu = None;
+        let n = self.rule_count();
+        let Some(idx) = self.selected_rule.filter(|i| *i < n).or_else(|| n.checked_sub(1)) else {
+            return;
+        };
+        let Some(mut doc) = self.doc.clone() else {
+            return;
+        };
+        let Ok(mut g) = graph::read_rule(&doc, idx) else {
+            return;
+        };
+        g.steps.push(StepNode::default_for(kind));
+        if graph::write_rule(&mut doc, idx, &g).is_err() {
+            return;
+        }
+        self.push_undo();
+        self.text = doc.to_string();
+        self.selected_rule = Some(idx);
         self.reparse(cx);
         self.code_stale = true;
         self.sync_code(window, cx);
@@ -882,8 +915,8 @@ impl GateEditor {
         if key == "escape" {
             if self.cv.palette.is_some() {
                 self.cv.palette = None;
-            } else if self.templates_open {
-                self.templates_open = false;
+            } else if self.insert_menu.is_some() {
+                self.insert_menu = None;
             } else if self.docs_open {
                 self.docs_open = false;
             } else {
@@ -1007,16 +1040,12 @@ impl GateEditor {
                     .child(seg("gate-ed-code", "Code", EditorView::Code, cx)),
             )
             .when(self.view == EditorView::Code, |d| {
-                d.child(
-                    FluentButton::new("gate-ed-templates")
-                        .label(tr("Insert rule"))
-                        .subtle()
-                        .disabled(!self.loaded)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.templates_open = !this.templates_open;
-                            cx.notify();
-                        })),
-                )
+                d.child(self.insert_dropdown(InsertMenu::Rule, !self.loaded, t, cx)).child(self.insert_dropdown(
+                    InsertMenu::Action,
+                    !self.loaded || self.rule_count() == 0,
+                    t,
+                    cx,
+                ))
             })
             .child(div().flex_1())
             .when_some(self.status.clone(), |d, s| d.child(caption(s).text_color(t.text_secondary)))
@@ -1143,32 +1172,81 @@ impl GateEditor {
             }))
     }
 
-    fn render_templates_menu(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+    fn insert_dropdown(&self, menu: InsertMenu, disabled: bool, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.insert_menu == Some(menu) && !disabled;
+        let (id, label) = match menu {
+            InsertMenu::Rule => ("gate-ed-insert-rule", "Insert rule"),
+            InsertMenu::Action => ("gate-ed-insert-action", "Insert action"),
+        };
+        div()
+            .relative()
+            .child(
+                FluentDropdownButton::new(id, tr(label))
+                    .open(open)
+                    .disabled(disabled)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let just_closed = this
+                            .insert_menu_closed
+                            .take()
+                            .is_some_and(|(m, at)| m == menu && at.elapsed().as_millis() < 300);
+                        this.insert_menu = if just_closed || this.insert_menu == Some(menu) { None } else { Some(menu) };
+                        cx.notify();
+                    })),
+            )
+            .when(open, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(px(36.0))
+                        .left_0()
+                        .child(deferred(anchored().snap_to_window().child(self.render_insert_menu(menu, t, cx))).priority(5)),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_insert_menu(&self, menu: InsertMenu, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let items: Vec<(&'static str, &'static str)> = match menu {
+            InsertMenu::Rule => TEMPLATE_KINDS.to_vec(),
+            InsertMenu::Action => graph::ACTION_KINDS.iter().map(|k| (*k, canvas::step_label(k))).collect(),
+        };
         let mut col = v_flex()
-            .absolute()
-            .top(px(48.0))
-            .left(px(RULE_LIST_W + 190.0))
+            .id(("gate-ed-insert-menu", menu as usize))
             .w(px(200.0))
+            .max_h(px(400.0))
+            .overflow_y_scroll()
             .p(px(4.0))
             .rounded(px(8.0))
             .border_1()
             .border_color(t.surface_stroke_flyout)
             .bg(t.solid_bg_tertiary)
-            .shadow_lg();
-        for (i, (kind, label)) in TEMPLATE_KINDS.iter().enumerate() {
-            let kind = *kind;
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
+                if this.insert_menu == Some(menu) {
+                    this.insert_menu = None;
+                    this.insert_menu_closed = Some((menu, std::time::Instant::now()));
+                    cx.notify();
+                }
+            }));
+        for (i, (kind, label)) in items.into_iter().enumerate() {
             col = col.child(
                 div()
-                    .id(("gate-ed-tpl", i))
+                    .id(("gate-ed-insert-item", i))
                     .px(px(10.0))
                     .py(px(6.0))
                     .rounded(px(4.0))
+                    .cursor_pointer()
                     .hover(|d| d.bg(t.subtle_fill_secondary))
+                    .active(|d| d.bg(t.subtle_fill_tertiary))
                     .child(body(tr(label)))
-                    .on_click(cx.listener(move |this, _, window, cx| this.insert_template(kind, window, cx))),
+                    .on_click(cx.listener(move |this, _, window, cx| match menu {
+                        InsertMenu::Rule => this.insert_template(kind, window, cx),
+                        InsertMenu::Action => this.insert_action(kind, window, cx),
+                    })),
             );
         }
-        motion::enter(col, "gate-ed-templates-menu", 0.0, motion::FAST).into_any_element()
+        motion::enter(col, "gate-ed-insert-menu-enter", 0.0, motion::FAST).into_any_element()
     }
 
     fn render_code_view(&self, t: &FluentTheme) -> AnyElement {
@@ -1438,9 +1516,6 @@ impl Render for GateEditor {
             .child(self.render_toolbar(&t, cx))
             .child(div().flex_1().min_h_0().child(main))
             .child(self.render_footer(&t, cx))
-            .when(self.templates_open && self.view == EditorView::Code, |d| {
-                d.child(self.render_templates_menu(&t, cx))
-            })
             .when(self.close_prompt, |d| d.child(self.render_close_prompt(&t, cx)))
             .when_some(engine_dialog, |d, el| d.child(el))
     }
