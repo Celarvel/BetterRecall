@@ -864,7 +864,7 @@ pub fn replace_rule(full: &str, one: &str) -> Result<(String, String, bool), Str
     if let Some((k, _)) = incoming.iter().find(|(k, _)| *k != "rule" && *k != "version") {
         return Err(format!("Send one [[rule]] only ('{k}' is not allowed here)."));
     }
-    let table = incoming
+    let mut table = incoming
         .get("rule")
         .and_then(toml_edit::Item::as_array_of_tables)
         .filter(|a| a.len() == 1)
@@ -878,6 +878,7 @@ pub fn replace_rule(full: &str, one: &str) -> Result<(String, String, bool), Str
         .to_string();
     let mut doc = rules_doc(full)?;
     let pos = rule_pos(&doc, &name);
+    let last_position = max_position(doc.as_table());
     if doc.get("rule").is_none() {
         doc.insert("rule", toml_edit::Item::ArrayOfTables(toml_edit::ArrayOfTables::new()));
     }
@@ -886,10 +887,51 @@ pub fn replace_rule(full: &str, one: &str) -> Result<(String, String, bool), Str
         .and_then(toml_edit::Item::as_array_of_tables_mut)
         .ok_or_else(|| "'rule' must be an array of tables.".to_string())?;
     match pos.and_then(|i| rules.get_mut(i)) {
-        Some(slot) => *slot = table,
-        None => rules.push(table),
+        Some(slot) => {
+            *table.decor_mut() = slot.decor().clone();
+            place_tables(&mut table, slot.position().unwrap_or(0));
+            *slot = table;
+        }
+        None => {
+            if !rules.is_empty() {
+                table.decor_mut().set_prefix("\n");
+            }
+            place_tables(&mut table, last_position + 1);
+            rules.push(table);
+        }
     }
     Ok((doc.to_string(), name, pos.is_none()))
+}
+
+fn max_position(t: &toml_edit::Table) -> isize {
+    let mut m = t.position().unwrap_or(0);
+    for (_, item) in t.iter() {
+        match item {
+            toml_edit::Item::Table(sub) => m = m.max(max_position(sub)),
+            toml_edit::Item::ArrayOfTables(arr) => {
+                for sub in arr.iter() {
+                    m = m.max(max_position(sub));
+                }
+            }
+            _ => {}
+        }
+    }
+    m
+}
+
+fn place_tables(t: &mut toml_edit::Table, pos: isize) {
+    t.set_position(pos);
+    for (_, item) in t.iter_mut() {
+        match item {
+            toml_edit::Item::Table(sub) => place_tables(sub, pos),
+            toml_edit::Item::ArrayOfTables(arr) => {
+                for sub in arr.iter_mut() {
+                    place_tables(sub, pos);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 pub fn delete_rule(full: &str, name: &str) -> Result<String, String> {

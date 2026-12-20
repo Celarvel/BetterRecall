@@ -67,6 +67,14 @@ The CLI lives at `%LOCALAPPDATA%\BetterRecall\app\bin\betterrecall.cmd` and is n
 
 `betterrecall mcp snippet <client>` prints the config to paste by hand. Each tool has its own switch in the Tools list on the MCP page; change settings is off by default. An AI tool's request asks you first in a Windows dialog (Allow once, Allow for 15 minutes when BetterRecall can identify the program by its path, signer or file hash, or Deny); script hosts such as PowerShell only get Allow once. Image, pause and settings requests always ask, even with Bypass Permissions on; a settings request lists what it will change and can only make BetterRecall more private. Locking or panic ends every standing approval and cancels an open request.
 
+## Recall Gate
+
+Recall Gate runs your own rules when something happens in BetterRecall: a capture, an app switch, idle, lock, a schedule. Rules live in Settings > Privacy & Security > Recall Gate, or open the Recall Gate item in the menu.
+
+Select **Open editor** to edit rules in their own window. The visual view (the default) shows each rule as a flow of steps you can add, drag, connect and change in the properties panel. The code view shows the same rules as TOML. Switch views with the buttons at the top; each view has a **Docs** button that opens its guide beside the editor. Rules with PowerShell, programs, file writes or web requests, and rules that run while BetterRecall is locked, ask for Windows Hello or your password when you save. Locking BetterRecall closes the editor.
+
+AI tools can read and change rules through the MCP tools in the Recall Gate group (all off by default). Every change asks you first and shows what will change. An AI tool cannot save a rule that would need Windows Hello or your password; save those yourself in the editor.
+
 ## Updates and uninstall
 
 Settings > Diagnostic & Feedback > About checks GitHub Releases and installs a signed update when you click Install. Uninstall from Windows Settings > Apps > BetterRecall; the uninstaller asks whether to keep your history.

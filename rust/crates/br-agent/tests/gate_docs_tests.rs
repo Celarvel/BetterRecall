@@ -35,3 +35,16 @@ fn code_docs_examples_parse() {
         }
     }
 }
+
+#[test]
+fn mcp_docs_examples_parse() {
+    let _why = br_testwhy::why!("v061: compressed agent docs (docs/recall-gate/code.mcp.md, returned by MCP gate_docs) must only show TOML the parser accepts; checked against RuleSet::parse");
+    let md = include_str!("../../../../docs/recall-gate/code.mcp.md");
+    let blocks = toml_blocks(md);
+    assert!(blocks.len() >= 2, "expected toml examples in code.mcp.md");
+    for b in blocks {
+        if let Err(errs) = RuleSet::parse(&b) {
+            panic!("agent docs example does not parse: {errs:?}\n{b}");
+        }
+    }
+}
