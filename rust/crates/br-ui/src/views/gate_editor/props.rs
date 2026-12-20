@@ -106,6 +106,10 @@ fn trigger_fields(source: Option<&str>) -> Vec<FieldSpec> {
             (FieldKey::TriggerSub("app_exit", "path"), "Program path", "Full path, * allowed", Text),
             (FieldKey::TriggerSub("app_exit", "signer"), "Signed by", "Publisher name, such as Microsoft Corporation", Text),
         ],
+        Some("model") => vec![
+            (FieldKey::TriggerSub("model", "kind"), "Model", "ocr, nsfw, ner, whisper, embed, capture or other", Text),
+            (FieldKey::TriggerSub("model", "result"), "Result", "failed or recovered", Text),
+        ],
         Some("power") => vec![
             (FieldKey::TriggerSub("power", "on_battery"), "On battery", "true or false", Raw),
             (FieldKey::TriggerSub("power", "below"), "Battery below (%)", "0 to 100", Raw),

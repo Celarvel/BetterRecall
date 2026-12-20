@@ -3251,6 +3251,7 @@ impl AgentHost {
             crate::host::gate_host::WaitReason::None
         });
         if !store_open {
+            g.reset_watch();
             return;
         }
         g.restart_after_purge();
@@ -3267,6 +3268,7 @@ impl AgentHost {
         }
         g.idle_tick();
         g.process_tick();
+        g.model_tick(self.pause.current().0.is_some());
     }
 
     fn status_tick(self: &Arc<Self>) {

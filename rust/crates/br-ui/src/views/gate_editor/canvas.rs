@@ -131,6 +131,7 @@ pub fn trigger_label(source: Option<&str>) -> &'static str {
         Some("app_switch") => "App switch",
         Some("app_open") => "App opened",
         Some("app_exit") => "App closed",
+        Some("model") => "Model health",
         Some("idle") => "Idle",
         Some("active") => "Active",
         Some("locked") => "Locked",

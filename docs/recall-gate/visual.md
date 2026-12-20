@@ -28,7 +28,7 @@ Node positions are kept while the window is open and do not change what the rule
 
 ## Nodes
 
-Trigger node: what starts the rule (schedule, capture, app switch, idle, active, locked, unlocked, paused, resumed, power, started, message, manual, app open, app exit). Its properties hold the trigger fields, the `when` condition, cancel-on, and the rule settings: name, enabled, run while locked, max running, when busy, debounce, throttle, cooldown and clock window.
+Trigger node: what starts the rule (schedule, capture, app switch, idle, active, locked, unlocked, paused, resumed, power, started, message, manual, app open, app exit, model health). Its properties hold the trigger fields, the `when` condition, cancel-on, and the rule settings: name, enabled, run while locked, max running, when busy, debounce, throttle, cooldown and clock window.
 
 Step nodes, one per step kind:
 

@@ -358,6 +358,7 @@ pub(crate) fn rule_template(kind: &str, name: &str) -> String {
         "idle" => "idle = true",
         "locked" => "locked = true",
         "power" => "power = { on_battery = true, below = 20 }",
+        "model" => "model = { kind = \"ocr\", result = \"failed\" }",
         "message" => "message = \"my-message\"",
         "manual" => "manual = true",
         _ => "schedule = { every = \"5m\" }",
@@ -382,6 +383,7 @@ pub(crate) const TEMPLATE_KINDS: &[(&str, &str)] = &[
     ("idle", "Idle"),
     ("locked", "Lock"),
     ("power", "Power"),
+    ("model", "Model health"),
     ("message", "Message"),
     ("manual", "Manual"),
 ];

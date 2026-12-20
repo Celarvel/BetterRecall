@@ -215,6 +215,7 @@ struct Inner {
     loaded: bool,
     enabled: bool,
     procs: crate::host::gate::proc_watch::ProcWatch,
+    models_seen: Option<(u64, std::collections::BTreeMap<String, (String, i64)>)>,
 }
 
 pub struct GateRuntime {
@@ -300,6 +301,7 @@ impl GateRuntime {
             (g.loaded, g.engine.is_some())
         };
         if !on {
+            self.reset_watch();
             let engine = self.lock().engine.take();
             if let Some(e) = engine {
                 e.shutdown();
@@ -589,6 +591,65 @@ impl GateRuntime {
         if let Some(engine) = &g.engine {
             for c in changes {
                 engine.event(GateEvent::AppProcess { exit: c.exit, path: c.path, pid: c.pid });
+            }
+        }
+    }
+
+    pub fn reset_watch(&self) {
+        let mut g = self.lock();
+        g.models_seen = None;
+        g.procs.reset();
+    }
+
+    pub fn model_tick(&self, capture_paused: bool) {
+        let mut g = self.lock();
+        let wanted = g.engine.is_some() && g.rules.as_ref().is_some_and(|r| r.has_model_rules());
+        if !wanted {
+            g.models_seen = None;
+            return;
+        }
+        let gen_now = crate::host::fallbacks::generation();
+        if g.models_seen.as_ref().is_some_and(|(seen_gen, _)| *seen_gen == gen_now) {
+            return;
+        }
+        let mut now: std::collections::BTreeMap<String, (String, i64)> = crate::host::fallbacks::snapshot()
+            .into_iter()
+            .map(|f| (f.component, (f.fallback, f.since_unix_ms)))
+            .collect();
+        if capture_paused {
+            now.remove("capture-wgc");
+            if let Some((_, before)) = &g.models_seen
+                && let Some(v) = before.get("capture-wgc")
+            {
+                now.insert("capture-wgc".to_string(), v.clone());
+            }
+        }
+        let before = g.models_seen.replace((gen_now, now.clone()));
+        let Some((_, before)) = before else { return };
+        let Some(engine) = &g.engine else { return };
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        for (component, (fallback, since)) in &now {
+            if !before.contains_key(component) {
+                engine.event(GateEvent::Model {
+                    kind: crate::host::gate::model::model_kind_of(component).to_string(),
+                    result: "failed",
+                    component: component.clone(),
+                    fallback: fallback.clone(),
+                    ts: *since,
+                    delay_ms: (now_ms - since).max(0),
+                });
+            }
+        }
+        for (component, (fallback, _)) in &before {
+            if !now.contains_key(component) {
+                engine.event(GateEvent::Model {
+                    kind: crate::host::gate::model::model_kind_of(component).to_string(),
+                    result: "recovered",
+                    component: component.clone(),
+                    fallback: fallback.clone(),
+                    ts: now_ms,
+                    delay_ms: 0,
+                });
             }
         }
     }

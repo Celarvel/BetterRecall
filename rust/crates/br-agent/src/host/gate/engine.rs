@@ -90,6 +90,14 @@ pub enum GateEvent {
         path: String,
         pid: u32,
     },
+    Model {
+        kind: String,
+        result: &'static str,
+        component: String,
+        fallback: String,
+        ts: i64,
+        delay_ms: i64,
+    },
     Message {
         name: String,
         payload: Value,
@@ -3709,6 +3717,9 @@ fn event_matches(ev: &GateEvent, kind: &TriggerKind) -> bool {
             }
             true
         }
+        (GateEvent::Model { kind, result, .. }, TriggerKind::Model { kind: want_kind, result: want_result }) => {
+            want_kind.as_ref().is_none_or(|k| k == kind) && want_result.as_ref().is_none_or(|r| r == result)
+        }
         (GateEvent::Message { name, .. }, TriggerKind::Message(want)) => name == want,
         _ => false,
     }
@@ -3746,6 +3757,21 @@ fn event_to_payload(ev: &GateEvent) -> Value {
             "path": path,
             "pid": pid,
         }),
+        GateEvent::Model {
+            kind,
+            result,
+            component,
+            fallback,
+            ts,
+            delay_ms,
+        } => json!({
+            "ts": ts,
+            "delay_ms": delay_ms,
+            "kind": kind,
+            "result": result,
+            "component": component,
+            "fallback": fallback,
+        }),
         GateEvent::Message { payload, .. } => payload.clone(),
         _ => Value::Null,
     }
@@ -3765,6 +3791,7 @@ fn event_trigger_desc(ev: &GateEvent) -> String {
         GateEvent::Started => "started".to_string(),
         GateEvent::AppProcess { exit: false, .. } => "app_open".to_string(),
         GateEvent::AppProcess { exit: true, .. } => "app_exit".to_string(),
+        GateEvent::Model { .. } => "model".to_string(),
         GateEvent::Message { .. } => "message".to_string(),
     }
 }

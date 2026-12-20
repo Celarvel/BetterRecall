@@ -94,6 +94,20 @@ pub(crate) enum OnBusy {
     Replace,
 }
 
+pub(crate) const MODEL_KINDS: &[&str] = &["ocr", "nsfw", "ner", "whisper", "embed", "capture", "other"];
+
+pub(crate) fn model_kind_of(component: &str) -> &'static str {
+    match component {
+        "ocr-windows" | "device-ocr" => "ocr",
+        "whisper-off" | "device-whisper" => "whisper",
+        "capture-wgc" => "capture",
+        "device-nsfw" => "nsfw",
+        "device-ner" => "ner",
+        "device-embedder" => "embed",
+        _ => "other",
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct TriggerDef {
     pub kind: TriggerKind,
@@ -136,6 +150,10 @@ pub(crate) enum TriggerKind {
         exit: bool,
         path: Option<String>,
         signer: Option<String>,
+    },
+    Model {
+        kind: Option<String>,
+        result: Option<String>,
     },
     Message(String),
     Schedule(ScheduleSpec),
@@ -463,6 +481,12 @@ impl RuleSet {
         self.rules
             .iter()
             .any(|r| r.enabled && matches!(r.trigger.kind, TriggerKind::AppProcess { .. }))
+    }
+
+    pub fn has_model_rules(&self) -> bool {
+        self.rules
+            .iter()
+            .any(|r| r.enabled && matches!(r.trigger.kind, TriggerKind::Model { .. }))
     }
 
     pub fn has_capture_rules(&self) -> bool {
@@ -1187,6 +1211,44 @@ impl<'a> DocParser<'a> {
                         kind = Some(TriggerKind::AppProcess { exit, path, signer });
                     } else {
                         self.err_item(v, format!("trigger.{k} must be a table or true"));
+                    }
+                }
+                "model" => {
+                    if kind.is_some() {
+                        self.err_item(v, "trigger may only have one event source");
+                        continue;
+                    }
+                    if v.as_bool() == Some(true) {
+                        kind = Some(TriggerKind::Model { kind: None, result: None });
+                    } else if let Some(mt) = v.as_table_like() {
+                        let mut mkind = None;
+                        let mut result = None;
+                        for (mk, mv) in mt.iter() {
+                            match mk {
+                                "kind" => {
+                                    if let Some(s) = self.req_str_item(mv, "model.kind") {
+                                        if MODEL_KINDS.contains(&s.as_str()) {
+                                            mkind = Some(s);
+                                        } else {
+                                            self.err_item(mv, format!("model.kind must be one of {}", MODEL_KINDS.join(", ")));
+                                        }
+                                    }
+                                }
+                                "result" => {
+                                    if let Some(s) = self.req_str_item(mv, "model.result") {
+                                        match s.as_str() {
+                                            "failed" | "recovered" => result = Some(s),
+                                            "flagged" => self.err_item(mv, "model.result \"flagged\" is not available yet; use \"failed\" or \"recovered\""),
+                                            _ => self.err_item(mv, "model.result must be \"failed\" or \"recovered\""),
+                                        }
+                                    }
+                                }
+                                _ => self.err_item(mv, format!("unknown model key '{mk}'")),
+                            }
+                        }
+                        kind = Some(TriggerKind::Model { kind: mkind, result });
+                    } else {
+                        self.err_item(v, "trigger.model must be a table or true");
                     }
                 }
                 "power" => {
@@ -2269,6 +2331,16 @@ fn trigger_summary(kind: &TriggerKind) -> String {
                 Some(p) => format!("{src} path={p}"),
                 None => src.to_string(),
             }
+        }
+        TriggerKind::Model { kind, result } => {
+            let mut s = "model".to_string();
+            if let Some(k) = kind {
+                s.push_str(&format!(" kind={k}"));
+            }
+            if let Some(r) = result {
+                s.push_str(&format!(" result={r}"));
+            }
+            s
         }
         TriggerKind::Message(m) => format!("message {m}"),
         TriggerKind::Schedule(spec) => spec.summary(),

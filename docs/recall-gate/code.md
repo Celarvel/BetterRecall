@@ -58,6 +58,7 @@ A trigger has exactly one event source plus optional filters.
 | `app_switch` | `true` or table | Another app comes to the front. Table keys: `app`, `title_contains`. |
 | `app_open` | `true` or table | A program started. Keys: `path` (full path, `*` allowed, case ignored), `signer` (publisher name from the program's signature). Payload: `path`, `pid`. Checked every 2 seconds, so very short-lived programs can be missed. |
 | `app_exit` | `true` or table | A program exited. Same keys and payload as `app_open`. |
+| `model` | `true` or table | A part of BetterRecall started running on a fallback (`failed`) or works again (`recovered`). Keys: `kind` (`ocr`, `nsfw`, `ner`, `whisper`, `embed`, `capture` or `other`), `result` (`failed` or `recovered`). Payload: `ts` (when the fallback started, or when it ended), `delay_ms`, `kind`, `result`, `component`, `fallback`. Fires when the fallback alert starts or ends, so it can be minutes after the first failure; not real-time. Fallbacks already running when Recall Gate starts are not reported as `failed`. A pause does not count as `recovered`. |
 | `idle` | `true` | You stop using the PC. |
 | `active` | `true` | You come back. |
 | `locked` | `true` | BetterRecall locks. |
@@ -84,7 +85,7 @@ Filters:
 | `when` | Expression; the rule starts only when it is true. The event is in `payload`. |
 | `cancel_on` | Message name, or `{ message = "name", where = "expression" }`. A running run stops when that message arrives. |
 
-Event payloads: capture `{ id, ts, kind, app, title, text }` (text is the redacted on-screen text); app_switch `{ app, title }`; power `{ on_battery, percent }`; message: the payload the sender emitted. Other sources have no payload.
+Event payloads: capture `{ id, ts, kind, app, title, text }` (text is the redacted on-screen text); app_switch `{ app, title }`; power `{ on_battery, percent }`; app_open and app_exit `{ path, pid }`; model `{ ts, delay_ms, kind, result, component, fallback }`; message: the payload the sender emitted. Other sources have no payload.
 
 ## Steps
 
@@ -211,4 +212,11 @@ name = "meeting-started"
 app_open = { path = "C:\\Program Files\\Meetings\\*.exe", signer = "Meetings Inc" }
 [[rule.step]]
 ipc = "pause"
+
+[[rule]]
+name = "ocr-fell-back"
+[rule.trigger]
+model = { kind = "ocr", result = "failed" }
+[[rule.step]]
+notify = { title = "BetterRecall", text = "Text recognition now uses {{ payload.fallback }}" }
 ```

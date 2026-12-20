@@ -26,6 +26,7 @@ One TOML file. Rule = trigger + steps (in order). gate_set takes ONE `[[rule]]` 
 - `idle` `active` `locked` `unlocked` `paused` `resumed` `started` `manual` = `true`. No payload.
 - `power = { on_battery = bool, below = 0..100 }`. payload `{ on_battery, percent }`.
 - `app_open` / `app_exit` = `true` | `{ path (glob, ci), signer }`. payload `{ path, pid }`. 2 s poll.
+- `model` = `true` | `{ kind: ocr|nsfw|ner|whisper|embed|capture|other, result: failed|recovered }`. from fallback alerts. payload `{ ts, delay_ms, kind, result, component, fallback }`. start-of-gate fallbacks = baseline, pause ≠ recovered. `flagged` refused (not built).
 - `message = "name"`. payload = sender's.
 - Filters: `when = "expr"` (event in `payload`); `cancel_on = "msg"` | `{ message, where }`.
 
