@@ -143,6 +143,20 @@ fn forget_slot(cx: &mut App) {
     }
 }
 
+fn keep_layout(entry: Option<RuleGraph>, now: Option<&RuleGraph>) -> Option<RuleGraph> {
+    let mut e = entry?;
+    let Some(n) = now else {
+        return Some(e);
+    };
+    let shape = |g: &RuleGraph| -> Vec<(String, String)> {
+        g.walk().into_iter().map(|(p, s)| (graph::path_key(&p), s.kind.clone())).collect()
+    };
+    if e.name() == n.name() && shape(&e) == shape(n) {
+        e.copy_positions_from(n);
+    }
+    Some(e)
+}
+
 #[derive(Clone)]
 pub struct RuleRow {
     pub name: String,
@@ -434,7 +448,8 @@ impl GateEditor {
 
     pub(crate) fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(prev) = self.undo.pop() {
-            let graph = std::mem::replace(&mut self.graph, prev.graph);
+            let kept = keep_layout(prev.graph, self.graph.as_ref());
+            let graph = std::mem::replace(&mut self.graph, kept);
             self.redo.push(UndoEntry { text: std::mem::replace(&mut self.text, prev.text), graph });
             self.after_text_replaced(window, cx);
         }
@@ -442,7 +457,8 @@ impl GateEditor {
 
     pub(crate) fn redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(next) = self.redo.pop() {
-            let graph = std::mem::replace(&mut self.graph, next.graph);
+            let kept = keep_layout(next.graph, self.graph.as_ref());
+            let graph = std::mem::replace(&mut self.graph, kept);
             self.undo.push(UndoEntry { text: std::mem::replace(&mut self.text, next.text), graph });
             self.after_text_replaced(window, cx);
         }

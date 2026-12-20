@@ -161,7 +161,7 @@ fn common_fields() -> Vec<FieldSpec> {
     use FieldKind::*;
     vec![
         (FieldKey::Common("id"), "Id", "So later steps can read the result", Text),
-        (FieldKey::Common("if"), "Run only if", "Condition", Text),
+        (FieldKey::Common("if"), "Run only if", "Condition, such as result.ok == true", Text),
         (FieldKey::Common("between"), "Clock window", "Such as [\"08:00\", \"18:00\"]", Raw),
         (FieldKey::Common("timeout"), "Timeout", "Duration, such as 30s", Text),
         (FieldKey::Common("retry"), "Retry", "Such as { times = 2, backoff = \"5s\" }", Raw),
