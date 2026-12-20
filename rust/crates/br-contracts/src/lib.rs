@@ -20,6 +20,7 @@ pub mod model_files;
 pub mod model_pick;
 pub mod models;
 pub mod ner_models;
+pub mod notifications;
 pub mod nsfw;
 pub mod panic_report;
 pub mod ocr_models;

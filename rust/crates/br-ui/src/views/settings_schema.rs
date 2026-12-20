@@ -12,7 +12,7 @@ use gpui::Keystroke;
 
 use crate::fluent::icons::{
     CLOUD, CODE_PROMPT, COLOR_PALETTE, DIAGNOSTIC, DOCUMENT, DOWNLOAD, FEEDBACK, FILTER, FONT_SIZE,
-    HELP, HIDE, INFO, KEYBOARD, LIGHTNING, LINK, LOCK, MONITOR, PHOTO, ROBOT, SEARCH, SHIELD,
+    HELP, HIDE, INFO, KEYBOARD, LIGHTNING, LINK, LOCK, MONITOR, PHOTO, RINGER, ROBOT, SEARCH, SHIELD,
     SPEED_HIGH, STOPWATCH, STORAGE, VIDEO, VOLUME,
 };
 use crate::i18n::{tr, trf};
@@ -30,6 +30,7 @@ pub struct SettingsNavGroup {
 pub const SETTINGS_NAV_GROUPS: &[SettingsNavGroup] = &[
     SettingsNavGroup { id: "appearance", label: "Appearance", glyph: COLOR_PALETTE },
     SettingsNavGroup { id: "shortcuts", label: "Keyboard shortcuts", glyph: KEYBOARD },
+    SettingsNavGroup { id: "notifications", label: "Notifications", glyph: RINGER },
     SettingsNavGroup { id: "privacy", label: "Privacy", glyph: SHIELD },
     SettingsNavGroup { id: "redaction", label: "Redaction", glyph: HIDE },
     SettingsNavGroup { id: "nsfw", label: "Explicit images", glyph: FILTER },
@@ -71,7 +72,7 @@ pub const SETTINGS_CATEGORIES: &[SettingsCategory] = &[
         id: "appearanceBehavior",
         label: "Appearance & Behavior",
         glyph: COLOR_PALETTE,
-        subs: &["appearance", "shortcuts"],
+        subs: &["appearance", "shortcuts", "notifications"],
     },
     SettingsCategory {
         id: "privacySecurity",
@@ -126,6 +127,7 @@ pub const SUB_CATEGORIES: &[SubCategory] = &[
         "Search, pause, replay and panic shortcuts",
         SubTarget::ShellPage(crate::args::Page::Shortcuts),
     ),
+    sub("notifications", "A switch for each notification, quiet in full screen", SubTarget::Schema),
     sub("privacy", "Excluded apps and windows, search history", SubTarget::Schema),
     sub("redaction", "Passwords, card numbers and other text blacked out", SubTarget::Schema),
     SubCategory {
@@ -247,6 +249,7 @@ pub const PAGE_KEYS: &[(&str, &str)] = &[
     ("mcp.tools", "mcpTools"),
     ("mcp.fullImages", "mcpTools"),
     ("mcp.bypassPermissions", "mcpTools"),
+    ("notifications.muted", "notifications"),
 ];
 
 #[cfg(test)]
@@ -1650,6 +1653,96 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
+        key: "notifications.quietFullscreen", group: "notifications", kind: SettingKind::Bool,
+        label: "Quiet during full screen",
+        description: Some("No Windows notifications while a full-screen app, game or presentation is in front, or Windows Do not disturb is on. Afterwards one notification says how many were held."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "notifications.show.capturePaused", group: "notifications", kind: SettingKind::Bool,
+        label: "Capture paused",
+        description: Some("Capture paused because the disk is almost full or the storage limit was reached."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "notifications.show.captureStalled", group: "notifications", kind: SettingKind::Bool,
+        label: "Screen capture stopped",
+        description: Some("Windows stopped giving BetterRecall screen images."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "notifications.show.replaySaved", group: "notifications", kind: SettingKind::Bool,
+        label: "Replay saved",
+        description: Some("An instant replay was saved. Instant replay > Notify when saved must also be on."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: Some(("replay.notify", "true")),
+    },
+    SettingDescriptor {
+        key: "notifications.show.replayFailed", group: "notifications", kind: SettingKind::Bool,
+        label: "Replay not saved",
+        description: Some("An instant replay could not be saved."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "notifications.show.privacy", group: "notifications", kind: SettingKind::Bool,
+        label: "Privacy restored or changed",
+        description: Some("Privacy settings were changed outside BetterRecall and restored, or privacy protection was lowered."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "notifications.show.ocrDropped", group: "notifications", kind: SettingKind::Bool,
+        label: "New screens dropped",
+        description: Some("Text recognition keeps failing, so new screens are not saved."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "notifications.show.fallbackCapture", group: "notifications", kind: SettingKind::Bool,
+        label: "Fallback: screen capture",
+        description: Some("Windows screen capture stands in for desktop duplication."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "notifications.show.fallbackOcr", group: "notifications", kind: SettingKind::Bool,
+        label: "Fallback: text recognition",
+        description: Some("Windows OCR stands in for BetterRecall OCR."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "notifications.show.fallbackWhisper", group: "notifications", kind: SettingKind::Bool,
+        label: "Fallback: speech to text",
+        description: Some("The speech model won't load, so audio is not turned into text."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "notifications.show.fallbackDevice", group: "notifications", kind: SettingKind::Bool,
+        label: "Fallback: graphics device",
+        description: Some("An AI model kept failing on a device and now runs on another one."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "notifications.show.fallbackOther", group: "notifications", kind: SettingKind::Bool,
+        label: "Fallback: other",
+        description: Some("Another part of BetterRecall keeps failing and runs on a fallback."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "notifications.show.recallGate", group: "notifications", kind: SettingKind::Bool,
+        label: "Recall Gate",
+        description: Some("Rule notify steps, rules restored or set aside, blocked steps and rules waiting for unlock."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "notifications.show.panic", group: "notifications", kind: SettingKind::Bool,
+        label: "Panic shortcut",
+        description: Some("What the panic shortcut did."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "notifications.show.developerMode", group: "notifications", kind: SettingKind::Bool,
+        label: "Developer Mode",
+        description: Some("Developer Mode was turned on or off."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
         key: "integrations.http", group: "integrations", kind: SettingKind::Bool,
         label: "HTTP to other hosts",
         description: Some("Lets http steps reach the hosts in Recall Gate's allowed hosts list: your home network or the internet. Steps to this PC (localhost) work without it. Internet hosts need https."),
@@ -1981,6 +2074,10 @@ pub fn set_bool(s: &mut Settings, key: &str, v: bool) {
         "gate.allowOutsideTrigger" => s.gate.allow_outside_trigger = v,
         "gate.protectSystem" => s.gate.protect_system = v,
         "integrations.http" => s.integrations.http = v,
+        "notifications.quietFullscreen" => s.notifications.quiet_fullscreen = v,
+        k if k.starts_with("notifications.show.") => {
+            s.notifications.set_on(&k["notifications.show.".len()..], v);
+        }
         "storage.overwrite" => s.storage.overwrite = v,
         "ui.searchAlwaysOnTop" => s.ui.search_always_on_top = v,
         "ui.startMinimized" => s.ui.start_minimized = v,
@@ -3338,5 +3435,26 @@ mod tests {
         assert!(!combo.is_empty());
         assert!(shortcut_used_by(&s, "search", &combo, |a| a != "replay").is_none());
         assert_eq!(shortcut_used_by(&s, "search", &combo, |_| true).map(|sp| sp.action), Some("replay"));
+    }
+
+    #[test]
+    fn every_notification_has_a_switch_on_the_notifications_page() {
+        let _why = br_testwhy::why!("s23 verified 2026-12-21: each catalog notification has a notifications.show.<id> switch on the Notifications page; turning it off adds the id to notifications.muted");
+        for n in br_contracts::notifications::NOTIFICATIONS {
+            let key = format!("notifications.show.{}", n.id);
+            let d = find_descriptor(&key).unwrap_or_else(|| panic!("{} has no switch", n.id));
+            assert_eq!("notifications", d.group);
+            assert_eq!(n.label, d.label);
+            let mut s = Settings::default();
+            assert!(get_bool(&s, d.key));
+            set_bool(&mut s, d.key, false);
+            assert_eq!(vec![n.id.to_string()], s.notifications.muted);
+            assert!(!get_bool(&s, d.key));
+            set_bool(&mut s, d.key, true);
+            assert!(s.notifications.muted.is_empty());
+        }
+        let shown = descriptors_in_group("notifications").filter(|d| d.key.starts_with("notifications.show.")).count();
+        assert_eq!(br_contracts::notifications::NOTIFICATIONS.len(), shown);
+        assert!(get_bool(&Settings::default(), "notifications.quietFullscreen"));
     }
 }

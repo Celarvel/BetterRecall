@@ -16,6 +16,7 @@ use br_contracts::{
     PipeNames, PrivacySettings, PurgeNotice, PurgeScope, QueueState, ReplayClip,
     ReplayTextStatus, Settings, StorageSettings, StoreStats, UpdateProgress, UpdateStatus,
 };
+use br_contracts::notifications::{Notification, NotifyDecision};
 use br_core::{
     AgentControl, AgentError, CancelSource, CancelToken, CoreHost, EncryptedStore,
     HelloVerifyResult, KeyVault, ListenerGuard, SettingsStore, StoreError, Thumbnailer,
@@ -415,6 +416,7 @@ pub struct AgentHost {
     fallback_gen_seen: AtomicU64,
     capture_stall_balloon: Mutex<(bool, Option<Instant>)>,
     balloon_click_home: AtomicBool,
+    notify_held: AtomicU32,
     ocr_auto_fetch_tried: Mutex<HashSet<Vec<String>>>,
     update_downloading: Arc<AtomicBool>,
     updater: Arc<UpdateManager>,
@@ -450,35 +452,28 @@ impl AgentHost {
             && s.ocr.enabled
             && ocr_failure_drops_keyframes(&s)
             && self.keyframes().is_some_and(|k| k.ocr_failing());
-        let quiet = is_balloon_quiet_state(SystemProbe::notification());
         let show = {
             let mut st = self
                 .ocr_drop_balloon
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let d = ocr_drop_balloon_step(Instant::now(), st.1, currently_failing, st.0, quiet);
+            let d = ocr_drop_balloon_step(Instant::now(), st.1, currently_failing, st.0, false);
             *st = (d.next_was_failing, d.next_last_shown);
             d.show
         };
         if show
-            && let Some(win) = self
-                .window
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
+            && self.notify(
+                Notification::OcrDropped,
+                "BetterRecall is not saving new screens",
+                "Text recognition keeps failing, so new screens are dropped to protect your privacy. Open BetterRecall to retry.",
+                Some(true),
+            )
         {
-            self.balloon_click_home.store(true, Ordering::Release);
             AgentLog::info("ocr-failing-dropping tray balloon shown");
-            let win2 = win.clone();
-            win.invoke(move || {
-                win2.notify(
-                    "BetterRecall is not saving new screens",
-                    "Text recognition keeps failing, so new screens are dropped to protect your privacy. Open BetterRecall to retry.",
-                );
-            });
         }
         self.check_capture_stall_balloon();
         self.check_fallbacks();
+        self.flush_held_notifications();
     }
 
     fn check_fallbacks(&self) {
@@ -498,19 +493,20 @@ impl AgentHost {
             self.raise_status(true);
         }
         let due = super::fallbacks::due_notifications(Instant::now());
-        if due.is_empty() || is_balloon_quiet_state(SystemProbe::notification()) {
+        if due.is_empty() {
             return;
         }
-        let Some(win) = self
-            .window
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-        else {
+        let ns = self.settings().notifications;
+        let due: Vec<_> = due
+            .into_iter()
+            .filter(|f| ns.is_on(Notification::for_fallback(&f.component)))
+            .collect();
+        let Some(first) = due.first() else {
             return;
         };
+        let kind = Notification::for_fallback(&first.component);
         let (title, body) = if due.len() == 1 {
-            let (t, b) = super::fallbacks::balloon_text(&due[0]);
+            let (t, b) = super::fallbacks::balloon_text(first);
             (t.to_string(), b)
         } else {
             (
@@ -518,13 +514,10 @@ impl AgentHost {
                 format!("{} parts of BetterRecall keep failing and run on a fallback. Open BetterRecall for details.", due.len()),
             )
         };
-        self.balloon_click_home.store(true, Ordering::Release);
         let ids: Vec<&str> = due.iter().map(|f| f.id.as_str()).collect();
-        AgentLog::info(&format!("fallback tray balloon shown: {}", ids.join(",")));
-        let win2 = win.clone();
-        win.invoke(move || {
-            win2.notify(&title, &body);
-        });
+        if self.notify(kind, &title, &body, Some(true)) {
+            AgentLog::info(&format!("fallback tray balloon shown: {}", ids.join(",")));
+        }
     }
 
     fn check_capture_stall_balloon(&self) {
@@ -537,32 +530,79 @@ impl AgentHost {
             self.capture().is_some_and(|c| c.capture_stalled()),
         )
         .1;
-        let quiet = is_balloon_quiet_state(SystemProbe::notification());
         let show = {
             let mut st = self
                 .capture_stall_balloon
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let d = capture_stall_balloon_step(Instant::now(), st.1, st.0, stalled_now, quiet);
+            let d = capture_stall_balloon_step(Instant::now(), st.1, st.0, stalled_now, false);
             *st = (d.next_was_shown, d.next_stalled_since);
             d.show
         };
         if show
-            && let Some(win) = self
-                .window
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
+            && self.notify(
+                Notification::CaptureStalled,
+                "Screen capture stopped",
+                "Screen capture stopped: Windows gives BetterRecall no images. Open BetterRecall for details.",
+                Some(true),
+            )
         {
-            self.balloon_click_home.store(true, Ordering::Release);
             AgentLog::info("capture-stalled tray balloon shown");
-            let win2 = win.clone();
-            win.invoke(move || {
-                win2.notify(
-                    "Screen capture stopped",
-                    "Screen capture stopped: Windows gives BetterRecall no images. Open BetterRecall for details.",
-                );
-            });
+        }
+    }
+
+    fn fullscreen_now() -> bool {
+        is_balloon_quiet_state(SystemProbe::notification())
+            || crate::scheduling::fullscreen::foreground_fullscreen_pid().is_some()
+    }
+
+    fn notify(&self, kind: Notification, title: &str, body: &str, click_home: Option<bool>) -> bool {
+        let ns = self.settings().notifications;
+        let fullscreen = ns.quiet_fullscreen && ns.is_on(kind) && Self::fullscreen_now();
+        match br_contracts::notifications::decide(&ns, kind, fullscreen) {
+            NotifyDecision::Muted => {
+                AgentLog::info(&format!("notification muted: {}", kind.id()));
+                false
+            }
+            NotifyDecision::Held => {
+                let n = self.notify_held.fetch_add(1, Ordering::AcqRel).saturating_add(1);
+                AgentLog::info(&format!("notification held while full screen: {} ({n} held)", kind.id()));
+                false
+            }
+            NotifyDecision::Show => self.show_balloon(title, body, click_home),
+        }
+    }
+
+    fn show_balloon(&self, title: &str, body: &str, click_home: Option<bool>) -> bool {
+        let Some(win) = self
+            .window
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        else {
+            return false;
+        };
+        if let Some(home) = click_home {
+            self.balloon_click_home.store(home, Ordering::Release);
+        }
+        let (title, body) = (title.to_string(), body.to_string());
+        let win2 = win.clone();
+        win.invoke(move || win2.notify_raw(&title, &body));
+        true
+    }
+
+    fn flush_held_notifications(&self) {
+        if self.notify_held.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let ns = self.settings().notifications;
+        if ns.quiet_fullscreen && Self::fullscreen_now() {
+            return;
+        }
+        let held = self.notify_held.swap(0, Ordering::AcqRel);
+        if let Some((title, body)) = br_contracts::notifications::held_summary(held) {
+            AgentLog::info(&format!("held notifications summary: {held}"));
+            self.show_balloon(title, &body, Some(true));
         }
     }
 
@@ -744,6 +784,7 @@ impl AgentHost {
             fallback_gen_seen: AtomicU64::new(0),
             capture_stall_balloon: Mutex::new((false, None)),
             balloon_click_home: AtomicBool::new(false),
+            notify_held: AtomicU32::new(0),
             ocr_auto_fetch_tried: Mutex::new(HashSet::new()),
             update_downloading,
             updater,
@@ -2643,13 +2684,7 @@ impl AgentHost {
             self.pause.clear("storage");
             AgentLog::info("capture resumed: storage back within limits");
         }
-        if d.notify
-            && let Some(win) = self
-                .window
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-        {
+        if d.notify {
             let st = self.settings().storage;
             let body = if d.why == "disk" {
                 format!(
@@ -2662,7 +2697,7 @@ impl AgentHost {
                     st.max_gb
                 )
             };
-            win.notify("BetterRecall paused", &body);
+            self.notify(Notification::CapturePaused, "BetterRecall paused", &body, None);
         }
         self.raise_status(false);
     }
@@ -2710,9 +2745,7 @@ impl AgentHost {
             .spawn(move || {
                 if let Err(e) = me.save_replay(&CancelToken::none()) {
                     AgentLog::warn_err("replay save", &e.to_string());
-                    if let Some(win) = me.window.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-                        win.notify("BetterRecall", "Replay could not be saved.");
-                    }
+                    me.notify(Notification::ReplayFailed, "BetterRecall", "Replay could not be saved.", None);
                 }
             });
     }
@@ -2789,14 +2822,7 @@ impl AgentHost {
     }
 
     fn panic_notify(&self, text: &str) {
-        if let Some(win) = self
-            .window
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-        {
-            win.notify("BetterRecall", text);
-        }
+        self.notify(Notification::Panic, "BetterRecall", text, None);
     }
 
     fn panic_tip(&self, tip: &str) {
@@ -3193,15 +3219,17 @@ impl AgentHost {
         let me = Arc::downgrade(self);
         let notify: crate::host::gate_host::NotifyFn = Arc::new(move |title: &str, text: &str| {
             if let Some(h) = me.upgrade() {
-                h.notify_privacy(title, text);
+                h.notify(Notification::RecallGate, title, text, None);
             }
         });
         let rt = crate::host::gate_host::GateRuntime::new(self.core.clone(), notify);
         *self.gate_rt.lock().unwrap_or_else(|e| e.into_inner()) = Some(rt.clone());
         if SettingsStore::gate_auto_enabled() {
-            self.notify_privacy(
+            self.notify(
+                Notification::RecallGate,
                 "Recall Gate stays on",
                 "Recall Gate is now off by default, but it stays on because you have saved rules. Rules can run programs and reach the internet. Turn it off in Settings > Recall Gate.",
+                None,
             );
         }
         let mut guards = Vec::new();
@@ -3659,22 +3687,12 @@ impl AgentHost {
             }
             self.reconcile_settings_guard();
         }
-        if let Some(win) = self
-            .window
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-        {
-            let toast = if now_active {
-                "Developer Mode is on. Security, privacy and integrity are not guaranteed."
-            } else {
-                "Developer Mode is off."
-            };
-            let win2 = win.clone();
-            win.invoke(move || {
-                win2.notify("BetterRecall", toast);
-            });
-        }
+        let toast = if now_active {
+            "Developer Mode is on. Security, privacy and integrity are not guaranteed."
+        } else {
+            "Developer Mode is off."
+        };
+        self.notify(Notification::DeveloperMode, "BetterRecall", toast, None);
         self.raise_status(true);
     }
 
@@ -5580,14 +5598,7 @@ impl AgentControl for AgentHost {
     }
 
     fn notify_privacy(&self, title: &str, body: &str) {
-        if let Some(win) = self
-            .window
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-        {
-            win.notify(title, body);
-        }
+        self.notify(Notification::Privacy, title, body, None);
     }
 
     fn dismiss_privacy_restored_notice(&self) {
@@ -5876,20 +5887,15 @@ impl AgentControl for AgentHost {
             bytes / 1024,
             sw.elapsed().as_millis()
         ));
-        if self.settings().replay.notify
-            && let Some(win) = self
-                .window
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-        {
-            self.balloon_click_home.store(false, Ordering::Release);
-            win.notify(
+        if self.settings().replay.notify {
+            self.notify(
+                Notification::ReplaySaved,
                 "Replay saved",
                 &format!(
                     "Last {} s saved. Click to open the replay list.",
                     duration_ms / 1000
                 ),
+                Some(false),
             );
         }
         self.index_replay_frames(&id, ts, duration_ms);
@@ -6723,5 +6729,31 @@ mod ocr_alert_tests {
         assert!(!is_balloon_quiet_state(UserNotificationState::NotPresent));
         assert!(!is_balloon_quiet_state(UserNotificationState::Unknown));
         assert!(!is_balloon_quiet_state(UserNotificationState::App));
+    }
+}
+
+#[cfg(test)]
+mod notify_gate_tests {
+    #[test]
+    fn every_windows_notification_goes_through_the_gate() {
+        let _why = br_testwhy::why!("s23 verified 2026-12-21: MessageWindow::notify_raw is called only from AgentHost::show_balloon, so every sender passes notifications.muted and quietFullscreen with a Notification id");
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut stack = vec![src];
+        let mut calls = Vec::new();
+        while let Some(dir) = stack.pop() {
+            for e in std::fs::read_dir(&dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    let text = std::fs::read_to_string(&p).unwrap();
+                    let n = text.matches(".notify_raw(").count();
+                    if n > 0 {
+                        calls.push((p.file_name().unwrap().to_string_lossy().to_string(), n));
+                    }
+                }
+            }
+        }
+        assert_eq!(vec![("agent_host.rs".to_string(), 2)], calls, "notify_raw must only be called from show_balloon");
     }
 }

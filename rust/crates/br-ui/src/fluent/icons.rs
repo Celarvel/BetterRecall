@@ -38,6 +38,7 @@ pub const MICROPHONE: &str = "\u{E720}";
 pub const SHIELD: &str = "\u{EA18}";
 pub const HIDE: &str = "\u{ED1A}";
 pub const FILTER: &str = "\u{E71C}";
+pub const RINGER: &str = "\u{EA8F}";
 pub const CODE_PROMPT: &str = "\u{E943}";
 pub const ROBOT: &str = "\u{E99A}";
 pub const CHEVRON_LEFT: &str = "\u{E76B}";

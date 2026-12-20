@@ -1472,6 +1472,10 @@ impl AgentApi for MockAgent {
             "gate.allowOutsideTrigger" => s.gate.allow_outside_trigger = value,
             "gate.protectSystem" => s.gate.protect_system = value,
             "integrations.http" => s.integrations.http = value,
+            "notifications.quietFullscreen" => s.notifications.quiet_fullscreen = value,
+            k if k.starts_with("notifications.show.") => {
+                s.notifications.set_on(&k["notifications.show.".len()..], value);
+            }
             "mcp.enabled" => s.mcp.enabled = value,
             "ui.searchAlwaysOnTop" => s.ui.search_always_on_top = value,
             "ui.startMinimized" => s.ui.start_minimized = value,

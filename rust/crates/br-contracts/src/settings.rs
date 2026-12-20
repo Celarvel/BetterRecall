@@ -72,6 +72,8 @@ pub struct Settings {
     pub gate: GateSettings,
     #[serde(deserialize_with = "deser_or_default")]
     pub integrations: IntegrationsSettings,
+    #[serde(deserialize_with = "deser_or_default")]
+    pub notifications: crate::notifications::NotificationsSettings,
     #[serde(skip)]
     pub budget: crate::performance::PerfBudget,
 }
@@ -1505,6 +1507,11 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
             "gate.allowHosts",
             s.gate.allow_hosts.len() <= 20
                 && s.gate.allow_hosts.iter().all(|h| valid_gate_host(h)),
+        ),
+        (
+            "notifications.muted",
+            s.notifications.muted.len() <= crate::notifications::MUTED_MAX
+                && s.notifications.muted.iter().all(|m| crate::notifications::valid_muted_id(m)),
         ),
     ];
     for (key, ok) in rules {
