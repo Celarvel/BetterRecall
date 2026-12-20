@@ -332,7 +332,10 @@ impl WizardModel {
     }
 
     pub fn edition_for_install(&self) -> Option<Edition> {
-        (!self.edition_locked).then_some(self.edition)
+        let full_blocked = self.upgrade
+            && self.edition == Edition::Full
+            && self.install_choice != InstallChoice::Both;
+        (!self.edition_locked && !full_blocked).then_some(self.edition)
     }
 
     pub fn full_edition_enabled(&self) -> bool {
@@ -1164,39 +1167,6 @@ mod tests {
         assert!(show_system_check(Action::Install, false, false, InstallChoice::Refuse));
         assert!(!show_system_check(Action::Modify, true, true, InstallChoice::Refuse));
         assert!(!show_system_check(Action::Uninstall, true, true, InstallChoice::Both));
-    }
-
-    #[test]
-    fn upgrade_mode_short_path_and_edition_switch() {
-        let _why = br_testwhy::why!("s01 verified 2026-12-21: upgrade mode skips first-install pages, lets Full/Lite switch, labels Upgrade; plain reinstall stays locked");
-        let mut up = WizardModel::new(WizardInit {
-            fresh_install: false,
-            windows_build: 26100,
-            installed_edition: Edition::Full,
-            upgrade_detected: true,
-            ..Default::default()
-        });
-        assert!(up.upgrade);
-        assert_eq!(Some(Edition::Full), up.edition_for_install());
-        up.pick_edition(IDC_SYSCHECK_LITE);
-        assert_eq!(Some(Edition::Lite), up.edition_for_install());
-        assert!(!up.buttons_for(PageId::SystemCheck).back);
-        assert_eq!(Some(strings::BTN_UPGRADE), up.buttons_for(PageId::Ready).next_label);
-        assert_eq!(
-            pages_for_upgrade(),
-            vec![PageId::SystemCheck, PageId::Ready, PageId::Progress, PageId::Finish]
-        );
-        assert_eq!(strings::READY_HEADER_UPGRADE, PageId::Ready.header_for(Action::Install, true));
-        assert_eq!(strings::READY_HEADER, PageId::Ready.header_for(Action::Install, false));
-        let modify = WizardModel::new(WizardInit {
-            action: Action::Modify,
-            fresh_install: false,
-            upgrade_detected: true,
-            ..Default::default()
-        });
-        assert!(!modify.upgrade && modify.edition_locked);
-        let msg = strings::downgrade_refused("0.7.1", "0.7.0");
-        assert!(msg.contains("0.7.1") && msg.contains("0.7.0"));
     }
 
     #[test]

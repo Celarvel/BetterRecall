@@ -247,7 +247,7 @@ pub fn resolve_models_dir(home: &Path) -> PathBuf {
         .unwrap_or_else(|| DataPaths::models_dir(home, &Settings::default()))
 }
 
-fn remaining_model_bytes(
+pub(crate) fn remaining_model_bytes(
     models_dir: &Path,
     cat: &Catalog,
     set: ModelSet,

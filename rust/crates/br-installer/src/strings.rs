@@ -85,6 +85,14 @@ pub fn upgrade_versions(installed: &str, incoming: &str) -> String {
     format!("Installed version: {installed}\r\nNew version: {incoming}")
 }
 
+pub fn upgrade_download_summary(remaining: u64) -> String {
+    if remaining == 0 {
+        "Models to download: Nothing to download".to_string()
+    } else {
+        format!("Models to download: {}", format_approx_size(remaining))
+    }
+}
+
 pub fn downgrade_refused(installed: &str, incoming: &str) -> String {
     format!(
         "BetterRecall {installed} is installed, which is newer than this Setup ({incoming}).\r\n\r\n\

@@ -288,7 +288,13 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         hardware_warns,
         installed_edition: installed_edition(&ctx),
         cli_edition: args.edition,
-        upgrade_detected: installed_version.is_some() && incoming_version.is_some(),
+        upgrade_detected: match (&installed_version, &incoming_version) {
+            (Some(installed), Some(incoming)) => {
+                crate::install::compare_versions(incoming, installed)
+                    == std::cmp::Ordering::Greater
+            }
+            _ => false,
+        },
     });
     let upgrade = model.upgrade;
     let page_ids = if upgrade {
@@ -1100,6 +1106,7 @@ fn spawn_worker(hwnd: HWND, state: &mut WizardState) {
     let allow_downgrade = state.allow_downgrade;
     let model_mode = state.model.model_mode;
     let edition = state.model.edition_for_install();
+    let skip_model_download = upgrade_remaining_bytes(state) == Some(0);
     let delete_data = state.model.delete_data;
     let keep_models = delete_data && state.model.keep_models;
     let hwnd_raw = hwnd.0 as isize;
@@ -1125,7 +1132,7 @@ fn spawn_worker(hwnd: HWND, state: &mut WizardState) {
                 &InstallOpts {
                     allow_downgrade,
                     model_mode,
-                    skip_model_download: false,
+                    skip_model_download,
                     edition,
                     catalog: dev_catalog,
                     trust_root: None,
@@ -1538,7 +1545,28 @@ fn label_models_page(hwnd: HWND, state: &WizardState) {
     update_models_note(hwnd, state);
 }
 
+fn upgrade_remaining_bytes(state: &WizardState) -> Option<u64> {
+    if !state.model.upgrade {
+        return None;
+    }
+    let set = crate::edition::model_set_for(state.model.model_mode, state.model.edition)?;
+    let cat = state.catalog.as_ref()?;
+    let models_dir = resolve_models_dir(&state.ctx.home);
+    let loaded;
+    let planned = match state.planned_for() {
+        Some(p) => p,
+        None => {
+            loaded = br_fetch::Selection::load(&models_dir);
+            &loaded
+        }
+    };
+    Some(crate::install::remaining_model_bytes(&models_dir, cat, set, planned))
+}
+
 fn ready_summary(state: &WizardState) -> String {
+    if let Some(remaining) = upgrade_remaining_bytes(state) {
+        return strings::upgrade_download_summary(remaining);
+    }
     let cat = state.catalog.as_ref();
     let planned = state.planned_for();
     match state.model.edition {
