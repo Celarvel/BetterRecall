@@ -27,6 +27,16 @@ Output in `artifacts\release\`: `BetterRecall-Setup-<version>.exe`, its notices 
 2. With `--sign`: `Scripts\sandbox_sign_test.py` in the sandbox. It signs a copy of the unsigned installer with a throwaway certificate and checks the trailer and stub; it does not cover the layout signing of `build_installer.py --sign` or the agent's integrity check on signed binaries, so also run the installer sandbox test on the signed build.
 3. Start the installed app in the sandbox, run a search, save a replay, open every settings page.
 
+### Hand test on the dev machine (required from 0.6.1)
+
+Many 0.6.0-beta bugs and regressions reached users because the release was checked by automated tests and the sandbox only. From 0.6.1 on, no release is published until this has been done:
+
+1. Install the release build on the dev machine with the installer (upgrade over the installed version, the way users get it), not from the build folder and not as a `--dev` build.
+2. Test every new feature and every fix in the release plan and changelog by hand on the installed app. Follow the steps a user would take, not only the code path the fix touched.
+3. Inspect every changed screen visually: light and dark theme, at least one Catppuccin flavor and accent, reduced motion on and off, 100 % and 150 % display scaling, window resized narrow and wide, keyboard-only use.
+4. Write the result for each item into the release plan (checked by hand, date, build). An item that could not be checked by hand goes into the release notes under "Not checked by hand"; a failed item blocks the release until it is fixed and checked again.
+5. The automated suite (`python Scripts/run_tests.py`), the sandbox install test and the Optiplex checks still run; they do not replace this step.
+
 ## 4. VirusTotal
 
 Every release is checked before it is published:
