@@ -2244,6 +2244,11 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
         .is_some_and(|o| o.engine == br_contracts::ocr_models::FAKE_OCR_ENGINE)
     {
         Some(br_contracts::ocr_models::FAKE_OCR_REV.to_string())
+    } else if ocr
+        .as_ref()
+        .is_some_and(|o| o.engine == br_contracts::ocr_models::WINDOWS_OCR_ENGINE)
+    {
+        Some(br_contracts::ocr_models::WINDOWS_OCR_REV.to_string())
     } else if ocr.is_none() && s.ocr.enabled {
         Some(br_contracts::ocr_models::UNREAD_OCR_REV.to_string())
     } else {

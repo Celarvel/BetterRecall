@@ -9,6 +9,9 @@ pub const FAKE_OCR_REV: &str = "fake";
 
 pub const UNREAD_OCR_REV: &str = "unread";
 
+pub const WINDOWS_OCR_ENGINE: &str = "windows";
+pub const WINDOWS_OCR_REV: &str = "windows";
+
 pub const OCR_MODELS: [&str; 3] = ["auto", "medium", "lite"];
 pub const OCR_PRECISIONS: [&str; 4] = ["auto", "fp32", "fp16", "int8"];
 
