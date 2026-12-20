@@ -4,6 +4,8 @@
 //! Headless UI-pipe driver staged as `<install>\ui\BetterRecall.UI.exe` by the agent conformance
 //! harness (port of tests/BetterRecall.Agent.Conformance/UiDriver).
 
+#![windows_subsystem = "windows"]
+
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
