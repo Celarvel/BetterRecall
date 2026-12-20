@@ -2661,7 +2661,7 @@ fn c1_refused_install_never_acquires_setup_mutex() {
 
 #[test]
 fn c1_install_downloads_models_after_start_with_mutex_released() {
-    let _why = br_testwhy::why!("a120a1a (C1): model downloads ran under SetupMutex blocking MCP; start agent and release mutex before DownloadingModels (LOCK install.rs:578)");
+    let _why = br_testwhy::why!("a120a1a (C1): model downloads ran under SetupMutex blocking MCP; release mutex before DownloadingModels (LOCK install.rs:578). 2026-12-20 user decision: start the agent once, after the download");
     use br_installer::{TestHookEvent, TestHookGuard};
 
     let env = TestEnv::new("c1-order");
@@ -2752,16 +2752,16 @@ fn c1_install_downloads_models_after_start_with_mutex_released() {
         .position(|e| *e == TestHookEvent::DownloadModels)
         .expect("DownloadModels");
     assert!(
-        first_start < first_release && first_release < dl_pos,
-        "expected StartAgent < ReleaseSetupMutex < DownloadModels, got: {events:?}"
+        first_release < dl_pos && dl_pos < first_start,
+        "expected ReleaseSetupMutex < DownloadModels < StartAgent, got: {events:?}"
     );
     let start_count = events
         .iter()
         .filter(|e| **e == TestHookEvent::StartAgent)
         .count();
     assert_eq!(
-        start_count, 2,
-        "expected initial start + post-download restart, got: {events:?}"
+        start_count, 1,
+        "expected one start after the download, got: {events:?}"
     );
     drop(guard);
 
@@ -3477,7 +3477,7 @@ fn cp5_cancel_after_commit_is_ignored() {
 
 #[test]
 fn cp5b_stop_after_a_component_finished_restarts_agent() {
-    let _why = br_testwhy::why!("06b1e02 (C4): components downloaded before Stop were not loaded by the running agent; restart agent if any component completed");
+    let _why = br_testwhy::why!("06b1e02 (C4): components downloaded before Stop were not loaded by the running agent; the agent must start after the download stops (one start since 2026-12-20)");
     use br_installer::{TestHookEvent, TestHookGuard};
     let env = TestEnv::new("cp5b-c4");
     let exe = env.build_installer(
@@ -3535,7 +3535,7 @@ fn cp5b_stop_after_a_component_finished_restarts_agent() {
         .iter()
         .filter(|e| **e == TestHookEvent::StartAgent)
         .count();
-    assert_eq!(starts, 2, "start after install + restart for the finished component: {:?}", guard.events());
+    assert_eq!(starts, 1, "one start after the stopped download: {:?}", guard.events());
 }
 
 #[test]
@@ -3720,7 +3720,7 @@ fn delete_home_data_removes_capture_monitors_txt_s7_9() {
 
 #[test]
 fn offline_after_completed_component_restarts_agent_s7_10() {
-    let _why = br_testwhy::why!("bddd1bf (S7-10): going offline mid-download skipped agent restart even though earlier components finished; restart agent");
+    let _why = br_testwhy::why!("bddd1bf (S7-10): going offline mid-download skipped agent restart even though earlier components finished; the agent must still start (one start after the download since 2026-12-20)");
     use br_installer::{TestHookEvent, TestHookGuard};
 
     let env = TestEnv::new("s7-10-offline");
@@ -3813,8 +3813,8 @@ fn offline_after_completed_component_restarts_agent_s7_10() {
         .count();
     assert_eq!(
         starts,
-        2,
-        "start after install + restart for completed comp-min: {:?}",
+        1,
+        "one start after the offline download for completed comp-min: {:?}",
         guard.events()
     );
 }

@@ -622,7 +622,7 @@ where
         write_model_selection(&ctx.home, edition == Edition::Lite, sel_cat);
 
         restart_on_exit.armed = false;
-        if ctx.start_after {
+        if ctx.start_after && model_plan.is_none() {
             start_agent(ctx)?;
             true
         } else {
@@ -651,8 +651,13 @@ where
             if closed.ui_visible || early.get() == Some(true) {
                 start_ui(ctx);
             }
-        } else if measure {
-            check_speed(ctx, set, progress);
+        } else {
+            if measure {
+                check_speed(ctx, set, progress);
+            }
+            if ctx.start_after {
+                start_agent(ctx)?;
+            }
         }
         result
     } else {
