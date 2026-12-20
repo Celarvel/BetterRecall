@@ -4,6 +4,9 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 
+use windows::Win32::System::Com::{
+    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+};
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::UI::Shell::ShellExecuteW;
@@ -15,7 +18,35 @@ unsafe extern "system" {
     fn RtlGetVersion(lp_version_information: *mut OSVERSIONINFOW) -> i32;
 }
 
+fn run_off_ui_thread(what: &'static str, job: impl FnOnce() -> Result<(), String> + Send + 'static) -> Result<(), String> {
+    std::thread::Builder::new()
+        .name(format!("shell-{what}"))
+        .spawn(move || {
+            // SAFETY: called once on this fresh thread before any COM use; balanced by CoUninitialize below.
+            let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+            if let Err(e) = job() {
+                eprintln!("br-ui: {what} failed: {e}");
+            }
+            if com.is_ok() {
+                // SAFETY: pairs with the successful CoInitializeEx on this thread.
+                unsafe { CoUninitialize() };
+            }
+        })
+        .map(|_| ())
+        .map_err(|e| format!("could not start {what} thread: {e}"))
+}
+
 pub fn open_url(url: &str) -> Result<(), String> {
+    let url = url.to_owned();
+    run_off_ui_thread("open-url", move || open_url_blocking(&url))
+}
+
+pub fn open_in_editor(path: &str) -> Result<(), String> {
+    let path = path.to_owned();
+    run_off_ui_thread("open-editor", move || open_in_editor_blocking(&path))
+}
+
+fn open_url_blocking(url: &str) -> Result<(), String> {
     let wide: Vec<u16> = url.encode_utf16().chain(Some(0)).collect();
     // SAFETY: wide is NUL-terminated UTF-16 alive across the call and verb is a static UTF-16 literal.
     let h = unsafe {
@@ -36,7 +67,7 @@ pub fn open_url(url: &str) -> Result<(), String> {
     }
 }
 
-pub fn open_in_editor(path: &str) -> Result<(), String> {
+fn open_in_editor_blocking(path: &str) -> Result<(), String> {
     let wide_path: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
     // SAFETY: wide_path is NUL-terminated UTF-16 alive across the call and verb is a static UTF-16 literal.
     let h = unsafe {

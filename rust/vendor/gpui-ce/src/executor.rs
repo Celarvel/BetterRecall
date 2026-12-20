@@ -462,6 +462,23 @@ impl BackgroundExecutor {
     }
 }
 
+/// BetterRecall patch 2: a foreground future polled while the app is borrowed (a nested
+/// message pump inside an update) waits until the outermost borrow ends instead of
+/// panicking with "RefCell already borrowed".
+struct DeferWhileAppBorrowed<R>(std::pin::Pin<Box<dyn Future<Output = R>>>);
+
+impl<R> Future for DeferWhileAppBorrowed<R> {
+    type Output = R;
+
+    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<R> {
+        if crate::app::app_borrowed() {
+            crate::app::wake_after_app_borrow(cx.waker());
+            return std::task::Poll::Pending;
+        }
+        self.0.as_mut().poll(cx)
+    }
+}
+
 impl ForegroundExecutor {
     /// Creates an executor that runs futures on the main thread through `dispatcher`.
     ///
@@ -551,7 +568,7 @@ impl ForegroundExecutor {
     where
         R: 'static,
     {
-        self.inner.spawn(future.boxed_local())
+        self.inner.spawn(DeferWhileAppBorrowed(future.boxed_local()))
     }
 
     /// Like [`ForegroundExecutor::spawn`]. The priority is ignored: foreground futures run
@@ -566,7 +583,7 @@ impl ForegroundExecutor {
         R: 'static,
     {
         // Priority is ignored for foreground tasks - they run in order on the main thread
-        self.inner.spawn(future)
+        self.inner.spawn(DeferWhileAppBorrowed(future.boxed_local()))
     }
 
     /// Runs `future` on the main thread when the platform is idle.

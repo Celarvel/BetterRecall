@@ -11,3 +11,14 @@ Symptom: a card description on the MCP page ran past the card on one line after 
 Cause: the text element keeps only the layout from its last measure call and paints that. Taffy keeps a cache per measured node across frames, so it can answer the final size (wrapped at the box width) from the cache, while a later max-content probe of the same node calls measure again and replaces the stored layout with an unwrapped one. Paint then draws the probe's single line inside the wrapped box.
 
 Fix: when a probe (no definite width) replaces a layout measured at a definite width, that layout is kept in `wrapped`. In prepaint, if the stored layout is a probe wider than the box and `wrapped` was measured at the box's width (within 1 px), the two are swapped and the wrapped one is painted.
+
+## 2. "RefCell already borrowed" crash on re-entrant messages (0.6.1)
+
+Files: `src/app.rs` (`AppCell` borrow counter, `app_borrowed`, `wake_after_app_borrow`), `src/executor.rs` (`DeferWhileAppBorrowed` around `ForegroundExecutor::spawn` and `spawn_with_priority`), `src/window.rs` (`on_display_changed`, `on_close`).
+
+Symptom: the UI aborted with "RefCell already borrowed" (`async_context.rs` `update` / `update_entity`) when a Win32 call made inside an app update pumped messages: `ShellExecuteW` opening a link, or Windhawk mods (Win32 Modernizer, Slick Window Arrangement) sending window messages back synchronously.
+
+Cause: the nested message pump dispatched `WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD` and window callbacks while the outer update still held the `App` borrow. Foreground tasks and the display-changed and close callbacks then called `AsyncApp::update`, which panics when the app is borrowed, inside a no-unwind window procedure.
+
+Fix: `AppCell` counts live borrows per thread. A foreground future polled while the count is above zero registers its waker and returns `Pending`; the outermost borrow's drop wakes it. The display-changed and close callbacks spawn their update as a task when the app is borrowed.
+

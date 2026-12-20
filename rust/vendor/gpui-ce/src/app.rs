@@ -85,6 +85,42 @@ pub struct AppCell {
     app: RefCell<App>,
 }
 
+thread_local! {
+    static APP_BORROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static DEFERRED_WAKERS: RefCell<Vec<std::task::Waker>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn app_borrowed() -> bool {
+    APP_BORROWS.with(|b| b.get() > 0)
+}
+
+pub(crate) fn wake_after_app_borrow(waker: &std::task::Waker) {
+    DEFERRED_WAKERS.with(|w| {
+        let mut w = w.borrow_mut();
+        if !w.iter().any(|x| x.will_wake(waker)) {
+            w.push(waker.clone());
+        }
+    });
+}
+
+fn app_borrow_entered() {
+    APP_BORROWS.with(|b| b.set(b.get() + 1));
+}
+
+fn app_borrow_left() {
+    let outermost = APP_BORROWS.with(|b| {
+        let n = b.get().saturating_sub(1);
+        b.set(n);
+        n == 0
+    });
+    if outermost {
+        let wakers = DEFERRED_WAKERS.with(|w| std::mem::take(&mut *w.borrow_mut()));
+        for waker in wakers {
+            waker.wake();
+        }
+    }
+}
+
 impl AppCell {
     #[doc(hidden)]
     #[track_caller]
@@ -93,7 +129,9 @@ impl AppCell {
             let thread_id = std::thread::current().id();
             eprintln!("borrowed {thread_id:?}");
         }
-        AppRef(self.app.borrow())
+        let r = self.app.borrow();
+        app_borrow_entered();
+        AppRef(r)
     }
 
     #[doc(hidden)]
@@ -103,7 +141,9 @@ impl AppCell {
             let thread_id = std::thread::current().id();
             eprintln!("borrowed {thread_id:?}");
         }
-        AppRefMut(self.app.borrow_mut())
+        let r = self.app.borrow_mut();
+        app_borrow_entered();
+        AppRefMut(r)
     }
 
     #[doc(hidden)]
@@ -113,7 +153,9 @@ impl AppCell {
             let thread_id = std::thread::current().id();
             eprintln!("borrowed {thread_id:?}");
         }
-        Ok(AppRefMut(self.app.try_borrow_mut()?))
+        let r = self.app.try_borrow_mut()?;
+        app_borrow_entered();
+        Ok(AppRefMut(r))
     }
 }
 
@@ -123,6 +165,7 @@ pub struct AppRef<'a>(Ref<'a, App>);
 
 impl Drop for AppRef<'_> {
     fn drop(&mut self) {
+        app_borrow_left();
         if option_env!("TRACK_THREAD_BORROWS").is_some() {
             let thread_id = std::thread::current().id();
             eprintln!("dropped borrow from {thread_id:?}");
@@ -136,6 +179,7 @@ pub struct AppRefMut<'a>(RefMut<'a, App>);
 
 impl Drop for AppRefMut<'_> {
     fn drop(&mut self) {
+        app_borrow_left();
         if option_env!("TRACK_THREAD_BORROWS").is_some() {
             let thread_id = std::thread::current().id();
             eprintln!("dropped {thread_id:?}");

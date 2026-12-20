@@ -2253,9 +2253,18 @@ impl Window {
                 ))]
                 hot_patch_sender.close();
                 let _ = handle.update(&mut cx, |_, window, _| window.remove_window());
-                let _ = cx.update(|cx| {
-                    SystemWindowTabController::remove_tab(cx, window_id);
-                });
+                if crate::app::app_borrowed() {
+                    let deferred = cx.clone();
+                    cx.foreground_executor()
+                        .spawn(async move {
+                            deferred.update(|cx| SystemWindowTabController::remove_tab(cx, window_id))
+                        })
+                        .detach();
+                } else {
+                    cx.update(|cx| {
+                        SystemWindowTabController::remove_tab(cx, window_id);
+                    });
+                }
             }
         }));
         #[cfg(all(
@@ -2497,7 +2506,16 @@ impl Window {
         }));
         platform_window.on_display_changed(Box::new({
             let cx = cx.to_async();
-            move || cx.update(|cx| Window::display_changed(handle, cx))
+            move || {
+                if crate::app::app_borrowed() {
+                    let deferred = cx.clone();
+                    cx.foreground_executor()
+                        .spawn(async move { deferred.update(|cx| Window::display_changed(handle, cx)) })
+                        .detach();
+                } else {
+                    cx.update(|cx| Window::display_changed(handle, cx))
+                }
+            }
         }));
         platform_window.on_appearance_changed(Box::new({
             let cx = cx.to_async();
