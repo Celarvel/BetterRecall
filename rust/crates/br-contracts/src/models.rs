@@ -1388,6 +1388,8 @@ pub struct OcrResult {
     pub ms: f64,
     #[serde(default)]
     pub entities_missing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

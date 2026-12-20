@@ -228,6 +228,7 @@ impl KeyframeReader for FakeReader {
             engine: "onnx".to_string(),
             ms: 5.0,
             entities_missing: false,
+            model: None,
         })
     }
 }
@@ -476,6 +477,7 @@ fn reindex_ocr_backs_off_on_windows_ocr_stand_in() {
                 engine: "windows".to_string(),
                 ms: 3.0,
                 entities_missing: false,
+                model: None,
             })
         }
     }
@@ -550,6 +552,7 @@ fn reindex_ocr_backs_off_when_ner_detector_missing_and_names_wanted() {
                 engine: "onnx".to_string(),
                 ms: 3.0,
                 entities_missing: true,
+                model: None,
             })
         }
     }

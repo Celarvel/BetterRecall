@@ -252,6 +252,7 @@ impl IWorkerEngine for FakeEngine {
             engine: "fake".to_string(),
             ms: 0.0,
             entities_missing: false,
+            model: None,
         })
     }
 }

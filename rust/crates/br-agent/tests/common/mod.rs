@@ -989,6 +989,7 @@ impl WorkerLauncher for SlowWorkerLauncher {
                                 engine: "fake".to_string(),
                                 ms: 1.0,
                                 entities_missing: false,
+                                model: None,
                             });
                         }
                     }
@@ -1259,6 +1260,7 @@ impl SwitchReader {
                     engine: "fake".to_string(),
                     ms: 1.0,
                     entities_missing: false,
+                    model: None,
                 })
             })),
             ready_fn: Mutex::new(None),

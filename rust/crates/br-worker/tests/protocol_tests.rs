@@ -810,6 +810,7 @@ impl IWorkerEngine for OcrStubEngine {
             engine: "onnx".into(),
             ms: 1.0,
             entities_missing: false,
+            model: None,
         })
     }
 }
@@ -1086,6 +1087,7 @@ impl IWorkerEngine for OverlapEngine {
             engine: "onnx".into(),
             ms: 1.0,
             entities_missing: false,
+            model: None,
         })
     }
 }
@@ -1631,6 +1633,7 @@ impl IWorkerEngine for LaneEngine {
             engine: "stub".into(),
             ms: 0.0,
             entities_missing: false,
+            model: None,
         })
     }
 }

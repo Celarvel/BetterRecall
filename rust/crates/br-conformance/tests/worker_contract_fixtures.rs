@@ -269,6 +269,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                 engine: "onnx".into(),
                 ms: 18.25,
                 entities_missing: false,
+                model: None,
             }),
         ),
         ("Settings", ser(&Settings::default())),

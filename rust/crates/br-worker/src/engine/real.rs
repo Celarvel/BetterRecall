@@ -162,6 +162,7 @@ struct RealState {
     paddle_npu_failed: bool,
     residency: Residency,
     ocr_loaded_model: Option<OcrModel>,
+    ocr_id_cache: Option<(OcrModel, Option<String>)>,
     ocr_fallback_logged: Option<(OcrModel, OcrModel)>,
     last_ocr_err: Option<String>,
     out: Vec<Slot>,
@@ -739,6 +740,7 @@ impl RealState {
             paddle_npu_failed: false,
             residency: Residency::for_edition(lite_edition),
             ocr_loaded_model: None,
+            ocr_id_cache: None,
             ocr_fallback_logged: None,
             last_ocr_err: None,
             out: Vec::new(),
@@ -5255,6 +5257,7 @@ impl IWorkerEngine for RealEngine {
     ) -> Result<OcrResult, WorkerError> {
         let _req = self.idle.begin_request();
         let started = Instant::now();
+        let mut paddle_id = None;
         let (lines, engine) = {
             let mut st = self.state.lock().expect("real engine lock");
             let guard = crate::ZeroOnDrop::new(ImagePipeline::decode(image)?);
@@ -5316,7 +5319,10 @@ impl IWorkerEngine for RealEngine {
                         let (guard, read) = self.paddle_read(st, rgb, retry_boxes, max_explore);
                         st = guard;
                         match read {
-                            Ok(l) => break Ok((l, "onnx")),
+                            Ok(l) => {
+                                paddle_id = st.paddle_model_id();
+                                break Ok((l, "onnx"));
+                            }
                             Err(e) if !prefer_windows && st.ocr_prefers_windows() => {
                                 Log::info(&format!(
                                     "ocr: PaddleOCR unavailable on NPU ({}): falling back to Windows OCR",
@@ -5359,6 +5365,7 @@ impl IWorkerEngine for RealEngine {
             engine: engine.to_string(),
             ms: round_dp(started.elapsed().as_secs_f64() * 1000.0, 2),
             entities_missing,
+            model: paddle_id,
         })
     }
 
@@ -5656,6 +5663,21 @@ fn log_nsfw_drop(scores: &NsfwScores, level: &str, tokens: i32, precision: &str)
 }
 
 impl RealState {
+    fn paddle_model_id(&mut self) -> Option<String> {
+        let model = self
+            .ocr_loaded_model
+            .unwrap_or_else(|| OcrModel::resolve(&self.s.ocr_model, self.s.lite_edition));
+        if let Some((m, id)) = &self.ocr_id_cache
+            && *m == model
+        {
+            return id.clone();
+        }
+        let id = ModelCatalog::load(&self.s.model_dir, ModelCatalog::OCR)
+            .and_then(|c| c.ocr_model_id(model.manifest_model()));
+        self.ocr_id_cache = Some((model, id.clone()));
+        id
+    }
+
     fn models_line(&self) -> String {
         let embedder = match (&self.choice, &self.embedder) {
             (Some(c), Some(e)) => format!(

@@ -2237,8 +2237,10 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
         .redacted_spans
         .fetch_add(r.spans as i64, Ordering::AcqRel);
     let text = if ocr.is_some() { Some(r.text) } else { None };
-    let ocr_rev = if ocr.as_ref().is_some_and(|o| o.engine == "onnx") {
-        inner.reader.as_ref().and_then(|rd| rd.ocr_model())
+    let ocr_rev = if let Some(o) = ocr.as_ref().filter(|o| o.engine == "onnx") {
+        o.model
+            .clone()
+            .or_else(|| inner.reader.as_ref().and_then(|rd| rd.ocr_model()))
     } else if ocr
         .as_ref()
         .is_some_and(|o| o.engine == br_contracts::ocr_models::FAKE_OCR_ENGINE)

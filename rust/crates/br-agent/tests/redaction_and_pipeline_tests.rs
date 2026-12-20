@@ -134,6 +134,7 @@ fn card_ocr_result(x: i32, y: i32, entities_missing: bool) -> OcrResult {
         engine: "fake".to_string(),
         ms: 1.0,
         entities_missing,
+        model: None,
     }
 }
 
@@ -843,6 +844,7 @@ fn stored_keyframe_has_black_boxes_and_redacted_text() {
             engine: "onnx".to_string(),
             ms: 5.0,
             entities_missing: false,
+            model: None,
         })
     });
     let masks = Arc::new(RedactionMasks::new());
@@ -886,6 +888,7 @@ fn avif_keyframe_is_encoded_after_redaction() {
             engine: "onnx".to_string(),
             ms: 5.0,
             entities_missing: false,
+            model: None,
         })
     });
     let store = FakeStore::new();
@@ -923,6 +926,7 @@ fn replay_sample_is_redacted_and_titled_like_a_keyframe() {
             engine: "onnx".to_string(),
             ms: 5.0,
             entities_missing: false,
+            model: None,
         })
     });
     let store = FakeStore::new();
@@ -1072,6 +1076,7 @@ fn clean_text_goes_out_unchanged_but_checked() {
             engine: "fake".to_string(),
             ms: 1.0,
             entities_missing: false,
+            model: None,
         })
     });
     let r = AgentDescribeRedactor::new(reader, Arc::new(Settings::default), None, None);
@@ -1292,6 +1297,7 @@ fn p3_card_reader() -> Arc<SwitchReader> {
             engine: "fake".to_string(),
             ms: 1.0,
             entities_missing: false,
+            model: None,
         })
     })
 }
@@ -1525,6 +1531,7 @@ fn broken_name_detector_keeps_storing_with_pattern_redaction() {
             engine: "onnx".to_string(),
             ms: 5.0,
             entities_missing: true,
+            model: None,
         })
     });
     let pipe = KeyframePipeline::new(
@@ -1939,6 +1946,7 @@ impl KeyframeReader for BlockedReader {
             engine: "fake".to_string(),
             ms: 1.0,
             entities_missing: false,
+            model: None,
         })
     }
 }
@@ -2113,6 +2121,7 @@ fn a_h1_keyframe_in_ocr_during_purge_all_is_not_stored_in_the_new_store() {
             engine: "fake".to_string(),
             ms: 1.0,
             entities_missing: false,
+            model: None,
         });
         Some((resp, Vec::new()))
     });
@@ -2206,6 +2215,7 @@ fn c2_th1_masks_are_unchecked_until_ocr_reads_and_again_while_it_fails() {
             engine: "fake".to_string(),
             ms: 1.0,
             entities_missing: false,
+            model: None,
         })
     });
     let calls = reader.calls.load(Ordering::Acquire);
@@ -2251,6 +2261,7 @@ fn c2_sample_grab_with_searchable_off_refreshes_the_masks_only() {
             engine: "fake".to_string(),
             ms: 1.0,
             entities_missing: false,
+            model: None,
         })
     });
     let sink = FakeSampleSink::new();
@@ -2544,6 +2555,7 @@ fn cas1_downscaled_image_is_checked_against_the_full_size_keyframe() {
                 engine: "fake".to_string(),
                 ms: 1.0,
                 entities_missing: false,
+                model: None,
             })
         });
         let st_cb = store.clone();
@@ -3059,6 +3071,7 @@ fn a2_describe_redactor_preserves_bytes_when_thumbnail_cache_clears() {
             engine: "fake".to_string(),
             ms: 1.0,
             entities_missing: false,
+            model: None,
         })
     });
     let st1 = store.clone();
@@ -3200,6 +3213,7 @@ fn a2_seam_unrelated_purge_through_agent_keeps_describe_redactor_bytes_intact() 
             engine: "fake".to_string(),
             ms: 1.0,
             entities_missing: false,
+            model: None,
         });
         Some((resp, Vec::new()))
     });
@@ -3635,6 +3649,7 @@ fn failed_read_of_a_removed_monitor_does_not_keep_masks_unchecked_n20() {
             engine: "fake".to_string(),
             ms: 1.0,
             entities_missing: false,
+            model: None,
         })
     });
     pipe.post(white_grab(0, 64, 32, None, 0, None));
@@ -3927,6 +3942,7 @@ fn warning_clock_follows_each_screen_not_any_screen() {
                 engine: "fake".to_string(),
                 ms: 1.0,
                 entities_missing: false,
+                model: None,
             })
         }
     });
@@ -3980,6 +3996,7 @@ fn held_screen_is_left_out_of_the_warning_clock() {
                 engine: "fake".to_string(),
                 ms: 1.0,
                 entities_missing: false,
+                model: None,
             })
         }
     });
@@ -4090,6 +4107,7 @@ fn timed_out_keyframe_is_held_and_stored_after_a_later_read() {
                 engine: "onnx".to_string(),
                 ms: 4.0,
                 entities_missing: false,
+                model: None,
             })
         }
     });
@@ -4306,6 +4324,7 @@ fn late_retry_of_an_older_frame_keeps_newer_masks() {
             engine: "onnx".to_string(),
             ms: 2.0,
             entities_missing: false,
+            model: None,
         })
     });
     reader.set_worker_free(true);
@@ -4344,6 +4363,7 @@ fn retry_waits_for_worker_free() {
             engine: "onnx".to_string(),
             ms: 2.0,
             entities_missing: false,
+            model: None,
         })
     });
     reader.set_worker_free(true);
@@ -4414,6 +4434,7 @@ fn permanent_missing_ocr_sets_ocr_not_installed() {
             engine: "onnx".to_string(),
             ms: 1.0,
             entities_missing: false,
+            model: None,
         })
     });
     pipe.post(white_grab(0, 64, 32, None, 2, Some(10)));
