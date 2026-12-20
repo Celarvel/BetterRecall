@@ -1008,6 +1008,7 @@ fn read_loop(inner: Arc<ConnInner>) {
                 };
                 inner.touch();
                 crate::host::fallbacks::note_worker(header.fallbacks.as_ref());
+                crate::host::gate_signals::note_worker(header.gate_events.as_ref());
                 let at = (inner.now)();
                 inner.last_reply_ticks.store(at, Ordering::Release);
                 inner.note_reply(header.id, at);

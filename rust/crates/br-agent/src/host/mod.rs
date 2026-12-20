@@ -10,6 +10,7 @@ pub mod dev_self_test;
 pub mod diag_log;
 pub mod diagnostics;
 pub mod fallbacks;
+pub mod gate_signals;
 pub mod gate;
 pub mod gate_host;
 pub mod gpu_yield;

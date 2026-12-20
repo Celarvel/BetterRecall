@@ -151,6 +151,18 @@ pub(crate) enum TriggerKind {
         text_contains: Option<String>,
         text_matches: Option<regex::Regex>,
         kind: Option<String>,
+        entity: Vec<String>,
+    },
+    Transcript {
+        text_contains: Option<String>,
+        source: Option<String>,
+    },
+    Blocked {
+        reasons: Vec<String>,
+        app: Option<String>,
+    },
+    Dropped {
+        reasons: Vec<String>,
     },
     AppSwitch {
         app: Option<String>,
@@ -508,6 +520,22 @@ impl RuleSet {
         self.rules
             .iter()
             .any(|r| r.enabled && matches!(r.trigger.kind, TriggerKind::Model { .. }))
+    }
+
+    pub fn wanted_signals(&self) -> u32 {
+        use crate::host::gate_signals as gs;
+        let mut mask = 0;
+        for r in self.rules.iter().filter(|r| r.enabled) {
+            mask |= match &r.trigger.kind {
+                TriggerKind::Transcript { .. } => gs::WANT_TRANSCRIPT,
+                TriggerKind::Blocked { .. } => gs::WANT_BLOCKED,
+                TriggerKind::Dropped { .. } => gs::WANT_DROPPED,
+                TriggerKind::Model { .. } => gs::WANT_MODEL,
+                TriggerKind::Capture { entity, .. } if !entity.is_empty() => gs::WANT_ENTITY,
+                _ => 0,
+            };
+        }
+        mask
     }
 
     pub fn has_capture_rules(&self) -> bool {
@@ -1131,6 +1159,7 @@ impl<'a> DocParser<'a> {
                             text_contains: None,
                             text_matches: None,
                             kind: None,
+                            entity: Vec::new(),
                         });
                     } else if let Some(ct) = v.as_table_like() {
                         let mut app = None;
@@ -1138,6 +1167,7 @@ impl<'a> DocParser<'a> {
                         let mut text_contains = None;
                         let mut text_matches = None;
                         let mut cap_kind = None;
+                        let mut entity = Vec::new();
                         for (ck, cv) in ct.iter() {
                             match ck {
                                 "app" => app = self.req_str_item(cv, "capture.app"),
@@ -1156,6 +1186,7 @@ impl<'a> DocParser<'a> {
                                     }
                                 }
                                 "kind" => cap_kind = self.req_str_item(cv, "capture.kind"),
+                                "entity" => entity = self.str_list_item(cv, "capture.entity", None),
                                 _ => self.err_item(cv, format!("unknown capture key '{ck}'")),
                             }
                         }
@@ -1165,6 +1196,7 @@ impl<'a> DocParser<'a> {
                             text_contains,
                             text_matches,
                             kind: cap_kind,
+                            entity,
                         });
                     } else {
                         self.err_item(v, "trigger.capture must be a table or true");
@@ -1245,6 +1277,71 @@ impl<'a> DocParser<'a> {
                         self.err_item(v, format!("trigger.{k} must be a table or true"));
                     }
                 }
+                "transcript" => {
+                    if kind.is_some() {
+                        self.err_item(v, "trigger may only have one event source");
+                        continue;
+                    }
+                    if v.as_bool() == Some(true) {
+                        kind = Some(TriggerKind::Transcript { text_contains: None, source: None });
+                    } else if let Some(tt) = v.as_table_like() {
+                        let mut text_contains = None;
+                        let mut source = None;
+                        for (tk, tv) in tt.iter() {
+                            match tk {
+                                "text_contains" => {
+                                    text_contains = self.req_str_item(tv, "transcript.text_contains")
+                                }
+                                "source" => {
+                                    if let Some(s) = self.req_str_item(tv, "transcript.source") {
+                                        if crate::host::gate_signals::TRANSCRIPT_SOURCES.contains(&s.as_str()) {
+                                            source = Some(s);
+                                        } else {
+                                            self.err_item(tv, "transcript.source must be \"mic\", \"system\" or \"any\"");
+                                        }
+                                    }
+                                }
+                                _ => self.err_item(tv, format!("unknown transcript key '{tk}'")),
+                            }
+                        }
+                        kind = Some(TriggerKind::Transcript { text_contains, source });
+                    } else {
+                        self.err_item(v, "trigger.transcript must be a table or true");
+                    }
+                }
+                "blocked" | "dropped" => {
+                    if kind.is_some() {
+                        self.err_item(v, "trigger may only have one event source");
+                        continue;
+                    }
+                    let allowed = if k == "blocked" {
+                        crate::host::gate_signals::BLOCKED_REASONS
+                    } else {
+                        crate::host::gate_signals::DROPPED_REASONS
+                    };
+                    let mut reasons = Vec::new();
+                    let mut app = None;
+                    if v.as_bool() == Some(true) {
+                    } else if let Some(bt) = v.as_table_like() {
+                        for (bk, bv) in bt.iter() {
+                            match bk {
+                                "reason" => {
+                                    reasons = self.str_list_item(bv, &format!("{k}.reason"), Some(allowed))
+                                }
+                                "app" if k == "blocked" => app = self.req_str_item(bv, "blocked.app"),
+                                _ => self.err_item(bv, format!("unknown {k} key '{bk}'")),
+                            }
+                        }
+                    } else {
+                        self.err_item(v, format!("trigger.{k} must be a table or true"));
+                        continue;
+                    }
+                    kind = Some(if k == "blocked" {
+                        TriggerKind::Blocked { reasons, app }
+                    } else {
+                        TriggerKind::Dropped { reasons }
+                    });
+                }
                 "model" => {
                     if kind.is_some() {
                         self.err_item(v, "trigger may only have one event source");
@@ -1269,9 +1366,8 @@ impl<'a> DocParser<'a> {
                                 "result" => {
                                     if let Some(s) = self.req_str_item(mv, "model.result") {
                                         match s.as_str() {
-                                            "failed" | "recovered" => result = Some(s),
-                                            "flagged" => self.err_item(mv, "model.result \"flagged\" is not available yet; use \"failed\" or \"recovered\""),
-                                            _ => self.err_item(mv, "model.result must be \"failed\" or \"recovered\""),
+                                            "failed" | "recovered" | "flagged" => result = Some(s),
+                                            _ => self.err_item(mv, "model.result must be \"failed\", \"flagged\" or \"recovered\""),
                                         }
                                     }
                                 }
@@ -2093,6 +2189,38 @@ impl<'a> DocParser<'a> {
         }
     }
 
+    fn str_list_item(&mut self, item: &Item, field: &str, allowed: Option<&[&str]>) -> Vec<String> {
+        let raw: Vec<Option<String>> = if let Some(s) = item.as_str() {
+            vec![Some(s.to_string())]
+        } else if let Some(arr) = item.as_array() {
+            arr.iter().map(|v| v.as_str().map(str::to_string)).collect()
+        } else {
+            self.err_item(item, format!("'{field}' must be a string or a list of strings"));
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for v in raw {
+            let Some(v) = v else {
+                self.err_item(item, format!("'{field}' must be a list of strings"));
+                return Vec::new();
+            };
+            let v = v.trim().to_ascii_lowercase();
+            if v.is_empty() {
+                continue;
+            }
+            if let Some(ok) = allowed
+                && !ok.contains(&v.as_str())
+            {
+                self.err_item(item, format!("'{field}' must be one of {}", ok.join(", ")));
+                return Vec::new();
+            }
+            if !out.contains(&v) {
+                out.push(v);
+            }
+        }
+        out
+    }
+
     fn parse_template_item(&mut self, item: &Item, raw: &str) -> Option<Template> {
         match Template::parse(raw) {
             Ok(t) => Some(t),
@@ -2313,8 +2441,12 @@ fn trigger_summary(kind: &TriggerKind) -> String {
             text_contains,
             text_matches,
             kind,
+            entity,
         } => {
             let mut parts = Vec::new();
+            if !entity.is_empty() {
+                parts.push(format!("entity={}", entity.join(",")));
+            }
             if let Some(a) = app {
                 parts.push(format!("app={a}"));
             }
@@ -2365,6 +2497,24 @@ fn trigger_summary(kind: &TriggerKind) -> String {
                 None => src.to_string(),
             }
         }
+        TriggerKind::Transcript { source, .. } => match source {
+            Some(src) => format!("transcript source={src}"),
+            None => "transcript".to_string(),
+        },
+        TriggerKind::Blocked { reasons, .. } => {
+            if reasons.is_empty() {
+                "blocked".to_string()
+            } else {
+                format!("blocked reason={}", reasons.join(","))
+            }
+        }
+        TriggerKind::Dropped { reasons } => {
+            if reasons.is_empty() {
+                "dropped".to_string()
+            } else {
+                format!("dropped reason={}", reasons.join(","))
+            }
+        }
         TriggerKind::Model { kind, result } => {
             let mut s = "model".to_string();
             if let Some(k) = kind {
@@ -2387,7 +2537,7 @@ mod tests {
 
     #[test]
     fn text_matches_and_model_trigger_limits() {
-        let _why = br_testwhy::why!("verified 2026-12-21 (0.7.0 s19): capture.text_matches compiles case-insensitive with 256-char and size caps; model trigger refuses flagged and unknown kinds");
+        let _why = br_testwhy::why!("verified 2026-12-21 (0.7.0 s19): capture.text_matches compiles case-insensitive with 256-char and size caps; model trigger refuses unknown kinds (flagged allowed since s19 worker verdict events)");
         let p = |trig: &str| {
             RuleSet::parse(&format!("version = 1\n\n[[rule]]\nname = \"r\"\n[rule.trigger]\n{trig}\n[[rule.step]]\nnotify = {{ text = \"x\" }}\n"))
                 .map(|_| ())
@@ -2400,10 +2550,29 @@ mod tests {
         assert!(compile_text_regex("INVOICE").unwrap().is_match("my invoice"));
         assert!(p("model = { kind = \"ocr\", result = \"failed\" }").is_ok());
         assert!(p("model = true").is_ok());
-        assert!(p("model = { result = \"flagged\" }").unwrap_err().contains("not available yet"));
+        assert!(p("model = { result = \"flagged\" }").is_ok());
         assert!(p("model = { kind = \"gpu\" }").unwrap_err().contains("must be one of"));
         assert_eq!(model_kind_of("device-embedder"), "embed");
         assert_eq!(model_kind_of("ocr-windows"), "ocr");
+    }
+
+    #[test]
+    fn processed_data_triggers_parse_and_ask_for_signals() {
+        let _why = br_testwhy::why!("s19 verified 2026-12-21: transcript, blocked, dropped and capture.entity triggers parse, refuse unknown reasons/sources, and set only the gate_signals bits a rule needs");
+        use crate::host::gate_signals as gs;
+        let p = |trig: &str| {
+            RuleSet::parse(&format!("version = 1\n\n[[rule]]\nname = \"r\"\n[rule.trigger]\n{trig}\n[[rule.step]]\nnotify = {{ text = \"x\" }}\n"))
+                .map_err(|e| format!("{e:?}"))
+        };
+        assert_eq!(p("transcript = { text_contains = \"hi\", source = \"mic\" }").unwrap().wanted_signals(), gs::WANT_TRANSCRIPT);
+        assert!(p("transcript = { source = \"speaker\" }").unwrap_err().contains("transcript.source"));
+        assert_eq!(p("blocked = { reason = [\"no_ocr\", \"nsfw\"], app = \"chrome.exe\" }").unwrap().wanted_signals(), gs::WANT_BLOCKED);
+        assert!(p("blocked = { reason = \"virus\" }").unwrap_err().contains("must be one of"));
+        assert!(p("dropped = { app = \"x\" }").unwrap_err().contains("unknown dropped key"));
+        assert_eq!(p("dropped = { reason = \"behind_queue\" }").unwrap().wanted_signals(), gs::WANT_DROPPED);
+        assert_eq!(p("capture = { entity = [\"email\", \"Phone\"] }").unwrap().wanted_signals(), gs::WANT_ENTITY);
+        assert_eq!(p("capture = { app = \"x\" }").unwrap().wanted_signals(), 0);
+        assert_eq!(p("model = { kind = \"nsfw\", result = \"flagged\" }").unwrap().wanted_signals(), gs::WANT_MODEL);
     }
 
     fn rules(command: &str, while_locked: Option<bool>) -> RuleSet {

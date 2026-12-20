@@ -94,6 +94,18 @@ fn trigger_fields(source: Option<&str>) -> Vec<FieldSpec> {
             (FieldKey::TriggerSub("capture", "text_contains"), "Text contains", "", Text),
             (FieldKey::TriggerSub("capture", "text_matches"), "Text matches", "Regular expression, case ignored, up to 256 characters", Text),
             (FieldKey::TriggerSub("capture", "kind"), "Kind", "", Text),
+            (FieldKey::TriggerSub("capture", "entity"), "Entity kinds", "Such as [\"email\", \"phone\"]; needs the name and address detector", Raw),
+        ],
+        Some("transcript") => vec![
+            (FieldKey::TriggerSub("transcript", "text_contains"), "Text contains", "Redacted transcript text, case ignored", Text),
+            (FieldKey::TriggerSub("transcript", "source"), "Source", "mic, system or any", Text),
+        ],
+        Some("blocked") => vec![
+            (FieldKey::TriggerSub("blocked", "reason"), "Reasons", "Such as [\"no_ocr\", \"nsfw\", \"deny_list\", \"private_browser\"]", Raw),
+            (FieldKey::TriggerSub("blocked", "app"), "App", "Such as chrome.exe", Text),
+        ],
+        Some("dropped") => vec![
+            (FieldKey::TriggerSub("dropped", "reason"), "Reasons", "Such as [\"duplicate\", \"behind_queue\", \"encode_budget\"]", Raw),
         ],
         Some("app_switch") => vec![
             (FieldKey::TriggerSub("app_switch", "app"), "App", "Such as code.exe", Text),
@@ -109,7 +121,7 @@ fn trigger_fields(source: Option<&str>) -> Vec<FieldSpec> {
         ],
         Some("model") => vec![
             (FieldKey::TriggerSub("model", "kind"), "Model", "ocr, nsfw, ner, whisper, embed, capture or other", Text),
-            (FieldKey::TriggerSub("model", "result"), "Result", "failed or recovered", Text),
+            (FieldKey::TriggerSub("model", "result"), "Result", "failed, flagged or recovered", Text),
         ],
         Some("power") => vec![
             (FieldKey::TriggerSub("power", "on_battery"), "On battery", "true or false", Raw),

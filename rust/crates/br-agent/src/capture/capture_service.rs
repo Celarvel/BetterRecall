@@ -1433,6 +1433,16 @@ impl CaptureService {
         // PRIVACY: refuse keyframe capture when the guardrail snapshot denies capture, or on any monitor missing a guard entry or showing a denied window.
         if !snap.decision.allow {
             self.skipped_by_guard.fetch_add(1, Ordering::Relaxed);
+            let gate_reason = match snap.decision.reason {
+                GuardReason::DenyProcess | GuardReason::DenyPath | GuardReason::DenyTitle => Some("deny_list"),
+                GuardReason::DisplayAffinity => Some("capture_excluded"),
+                GuardReason::PrivateBadge => Some("private_browser"),
+                _ => None,
+            };
+            if let Some(reason) = gate_reason {
+                let app = snap.foreground.as_ref().map(|w| w.process_name()).unwrap_or("");
+                crate::host::gate_signals::blocked(app, reason);
+            }
             self.guard_skips[snap.decision.reason.index()].fetch_add(1, Ordering::Relaxed);
             *self
                 .last_guard_reason
@@ -1458,6 +1468,7 @@ impl CaptureService {
             };
             if mt.denied_visible {
                 self.skipped_by_guard.fetch_add(1, Ordering::Relaxed);
+                crate::host::gate_signals::blocked("", "deny_list");
                 self.skip_denied_visible.fetch_add(1, Ordering::Relaxed);
                 continue;
             }

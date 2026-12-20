@@ -21,12 +21,16 @@ One TOML file. Rule = trigger + steps (in order). gate_set takes ONE `[[rule]]` 
 
 ## Trigger: exactly 1 source + filters
 - `schedule = { every = "5m" }` (1s..366d) | `{ at = "09:00", days = ["mon","fri"] }` | `{ cron = "*/15 9-17 * * 1-5" }` (5 fields, 0/7=Sun, `*` `N` `A-B` `*/S` `A-B/S` commas). Exactly one of every/at/cron.
-- `capture = true` | `{ app, title_contains, text_contains, text_matches (regex, ci, ≤256, linear-time: no look-around/backrefs), kind }`. payload `{ id, ts, kind, app, title, text }` (text redacted).
+- `capture = true` | `{ app, title_contains, text_contains, text_matches (regex, ci, ≤256, linear-time: no look-around/backrefs), kind, entity (str|[str], NER kinds: email, phone, person, address, card, iban, ...) }`. payload `{ id, ts, delay_ms, kind, app, title, text, entities }` (text redacted; entities only when a rule asks).
 - `app_switch = true` | `{ app, title_contains }`. payload `{ app, title }`.
 - `idle` `active` `locked` `unlocked` `paused` `resumed` `started` `manual` = `true`. No payload.
 - `power = { on_battery = bool, below = 0..100 }`. payload `{ on_battery, percent }`.
 - `app_open` / `app_exit` = `true` | `{ path (glob, ci), signer }`. payload `{ path, pid }`. 2 s poll.
-- `model` = `true` | `{ kind: ocr|nsfw|ner|whisper|embed|capture|other, result: failed|recovered }`. from fallback alerts. payload `{ ts, delay_ms, kind, result, component, fallback }`. start-of-gate fallbacks = baseline, pause ≠ recovered. `flagged` refused (not built).
+- `model` = `true` | `{ kind: ocr|nsfw|ner|whisper|embed|capture|other, result: failed|recovered }`. from fallback alerts. payload `{ ts, delay_ms, kind, result, component, fallback }`. start-of-gate fallbacks = baseline, pause ≠ recovered. `flagged` = model verdict (now: nsfw filter rejected frame; component/fallback empty).
+- `transcript` = `true` | `{ text_contains, source: mic|system|any }`. payload `{ ts, delay_ms, source, text }` (redacted). after transcription.
+- `blocked` = `true` | `{ reason: str|[no_ocr|nsfw|deny_list|capture_excluded|private_browser|secret|unscanned_hold], app }`. payload `{ ts, delay_ms, app, reason }`, no image/text/title. app "" if unknown. same reason+app ≤1/5s.
+- `dropped` = `true` | `{ reason: str|[duplicate|static|behind_queue|encode_budget] }`. payload `{ ts, reason }`. same reason ≤1/5s.
+- Delayed (not real-time, seconds..minutes): transcript, capture text/entity, blocked no_ocr/nsfw, model. Editor shows "Delayed" badge.
 - `message = "name"`. payload = sender's.
 - Filters: `when = "expr"` (event in `payload`); `cancel_on = "msg"` | `{ message, where }`.
 

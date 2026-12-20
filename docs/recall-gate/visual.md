@@ -28,7 +28,7 @@ Node positions are kept while the window is open and do not change what the rule
 
 ## Nodes
 
-Trigger node: what starts the rule (schedule, capture, app switch, idle, active, locked, unlocked, paused, resumed, power, started, message, manual, app open, app exit, model health). Its properties hold the trigger fields, the `when` condition, cancel-on, and the rule settings: name, enabled, run while locked, max running, when busy, debounce, throttle, cooldown and clock window.
+Trigger node: what starts the rule (schedule, capture, app switch, idle, active, locked, unlocked, paused, resumed, power, started, message, manual, app open, app exit, model health, transcript, frame blocked, frame dropped). Triggers that fire only after BetterRecall has processed the frame or audio (transcript, model health, frame blocked, and capture with text or entity filters) show a "Delayed" badge: they fire seconds later, or minutes when BetterRecall is behind, on battery, or after a pause or lock. BetterRecall triggers are not real-time; for instant reactions to keys, windows or sound, use a tool built for that, such as AutoHotkey or Python. Its properties hold the trigger fields, the `when` condition, cancel-on, and the rule settings: name, enabled, run while locked, max running, when busy, debounce, throttle, cooldown and clock window.
 
 Step nodes, one per step kind:
 

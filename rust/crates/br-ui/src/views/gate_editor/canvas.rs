@@ -124,6 +124,14 @@ pub fn step_label(kind: &str) -> &'static str {
     }
 }
 
+pub fn trigger_delayed(source: Option<&str>, summary: &str) -> bool {
+    match source {
+        Some("transcript" | "model" | "blocked") => true,
+        Some("capture") => ["text_contains", "text_matches", "entity"].iter().any(|k| summary.contains(k)),
+        _ => false,
+    }
+}
+
 pub fn trigger_label(source: Option<&str>) -> &'static str {
     match source {
         Some("schedule") => "Schedule",
@@ -132,6 +140,9 @@ pub fn trigger_label(source: Option<&str>) -> &'static str {
         Some("app_open") => "App opened",
         Some("app_exit") => "App closed",
         Some("model") => "Model health",
+        Some("transcript") => "Transcript",
+        Some("blocked") => "Frame blocked",
+        Some("dropped") => "Frame dropped",
         Some("idle") => "Idle",
         Some("active") => "Active",
         Some("locked") => "Locked",
@@ -188,6 +199,7 @@ struct NodeSpec {
     title: String,
     summary: String,
     powerful: bool,
+    delayed: bool,
     pos: NodePos,
     ports: Vec<(Port, String)>,
     next_port: Port,
@@ -645,7 +657,7 @@ impl GateEditor {
     }
 
     fn render_node(&self, t: &FluentTheme, spec: NodeSpec, cx: &mut Context<Self>) -> AnyElement {
-        let NodeSpec { sel, title, summary, powerful, pos, ports, next_port, has_input } = spec;
+        let NodeSpec { sel, title, summary, powerful, delayed, pos, ports, next_port, has_input } = spec;
         let z = self.cv.zoom;
         let lp = self.cv.local(pos);
         let selected = self.selection.as_ref() == Some(&sel);
@@ -736,7 +748,19 @@ impl GateEditor {
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .truncate()
                                     .child(title),
-                            ),
+                            )
+                            .when(delayed, |d| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .px(px(4.0 * z))
+                                        .rounded(px(3.0 * z))
+                                        .bg(t.subtle_fill_secondary)
+                                        .text_size(px((10.0 * z).max(6.0)))
+                                        .text_color(t.text_secondary)
+                                        .child(tr("Delayed")),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -885,6 +909,7 @@ impl GateEditor {
                 .and_then(|s| g.trigger.iter().find(|(k, _)| k == s))
                 .map(|(_, v)| graph::value_text(v))
                 .unwrap_or_default();
+            let delayed = trigger_delayed(source.as_deref(), &summary);
             let title = format!("{} · {}", tr(trigger_label(source.as_deref())), g.name());
             nodes.push(self.render_node(
                 t,
@@ -893,6 +918,7 @@ impl GateEditor {
                     title,
                     summary,
                     powerful: false,
+                    delayed,
                     pos: tp,
                     ports: Vec::new(),
                     next_port: Port::Next(None),
@@ -916,6 +942,7 @@ impl GateEditor {
                     title,
                     summary: s.summary(),
                     powerful,
+                    delayed: false,
                     pos,
                     ports,
                     next_port: Port::Next(Some(path)),

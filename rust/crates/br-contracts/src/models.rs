@@ -556,6 +556,16 @@ pub struct WorkerFallbacks {
     pub active: Vec<ActiveFallback>,
 }
 
+pub const WORKER_GATE_MODEL_FLAGGED: &str = "model_flagged";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerGateEvent {
+    pub event: String,
+    pub kind: String,
+    pub ts_unix_ms: i64,
+}
+
 pub const AMD_EP_DOWNLOADING: &str = "downloading";
 pub const AMD_EP_DOWNLOADED: &str = "downloaded";
 pub const AMD_EP_READY: &str = "ready";
@@ -1710,6 +1720,8 @@ pub struct WorkerResponse {
     pub nsfw_scores: Option<NsfwScores>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallbacks: Option<WorkerFallbacks>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_events: Option<Vec<WorkerGateEvent>>,
 }
 
 impl WorkerResponse {
@@ -1731,6 +1743,7 @@ impl WorkerResponse {
             cpu_threads: None,
             nsfw_scores: None,
             fallbacks: None,
+            gate_events: None,
         }
     }
 
@@ -1752,6 +1765,7 @@ impl WorkerResponse {
             cpu_threads: None,
             nsfw_scores: None,
             fallbacks: None,
+            gate_events: None,
         }
     }
 }

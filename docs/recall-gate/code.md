@@ -54,11 +54,14 @@ A trigger has exactly one event source plus optional filters.
 | Source | Value | Fires when |
 |---|---|---|
 | `schedule` | table | A time comes round (below). |
-| `capture` | `true` or table | A screen or audio capture is stored. Table keys: `app`, `title_contains`, `text_contains`, `text_matches` (a regular expression on the redacted on-screen text, case ignored, up to 256 characters; no look-around or back-references), `kind`. Text triggers fire after BetterRecall has read the frame, which takes seconds, or minutes when it is behind. |
+| `capture` | `true` or table | A screen or audio capture is stored. Table keys: `app`, `title_contains`, `text_contains`, `text_matches` (a regular expression on the redacted on-screen text, case ignored, up to 256 characters; no look-around or back-references), `kind`, `entity` (a kind name or a list, such as `["email", "phone"]`: fires when the name and address detector found that kind of text on screen; needs the detector installed and name or address redaction on). Text and entity triggers fire after BetterRecall has read the frame, which takes seconds, or minutes when it is behind. |
 | `app_switch` | `true` or table | Another app comes to the front. Table keys: `app`, `title_contains`. |
 | `app_open` | `true` or table | A program started. Keys: `path` (full path, `*` allowed, case ignored), `signer` (publisher name from the program's signature). Payload: `path`, `pid`. Checked every 2 seconds, so very short-lived programs can be missed. |
 | `app_exit` | `true` or table | A program exited. Same keys and payload as `app_open`. |
-| `model` | `true` or table | A part of BetterRecall started running on a fallback (`failed`) or works again (`recovered`). Keys: `kind` (`ocr`, `nsfw`, `ner`, `whisper`, `embed`, `capture` or `other`), `result` (`failed` or `recovered`). Payload: `ts` (when the fallback started, or when it ended), `delay_ms`, `kind`, `result`, `component`, `fallback`. Fires when the fallback alert starts or ends, so it can be minutes after the first failure; not real-time. Fallbacks already running when Recall Gate starts are not reported as `failed`. A pause does not count as `recovered`. |
+| `model` | `true` or table | A part of BetterRecall started running on a fallback (`failed`) or works again (`recovered`). Keys: `kind` (`ocr`, `nsfw`, `ner`, `whisper`, `embed`, `capture` or `other`), `result` (`failed` or `recovered`). Payload: `ts` (when the fallback started, or when it ended), `delay_ms`, `kind`, `result`, `component`, `fallback`. Fires when the fallback alert starts or ends, so it can be minutes after the first failure; not real-time. Fallbacks already running when Recall Gate starts are not reported as `failed`. A pause does not count as `recovered`. `flagged`: a model gave a verdict, today the nudity filter (`kind = "nsfw"`) rejecting a frame; payload `component` and `fallback` are empty then. |
+| `transcript` | `true` or table | Whisper turned speech into text and it was stored. Keys: `text_contains` (case ignored, matched on the redacted text), `source` (`mic`, `system` or `any`). Payload: `ts` (when the speech started), `delay_ms`, `source`, `text` (redacted). Fires after transcription, seconds to minutes later; not real-time. |
+| `blocked` | `true` or table | A frame was not stored for privacy. Keys: `reason` (one or a list of `no_ocr`, `nsfw`, `deny_list`, `capture_excluded`, `private_browser`, `secret`, `unscanned_hold`), `app`. Payload: `ts`, `delay_ms`, `app`, `reason`; never an image, text or title. `app` is empty when it is not known (`nsfw`, and a denied window on another screen). The same reason and app fire at most once every 5 seconds. `no_ocr` and `nsfw` come after processing, so they are late. |
+| `dropped` | `true` or table | A frame was skipped to save work. Keys: `reason` (one or a list of `duplicate`, `static`, `behind_queue`, `encode_budget`). Payload: `ts`, `reason`. The same reason fires at most once every 5 seconds. |
 | `idle` | `true` | You stop using the PC. |
 | `active` | `true` | You come back. |
 | `locked` | `true` | BetterRecall locks. |
@@ -85,7 +88,7 @@ Filters:
 | `when` | Expression; the rule starts only when it is true. The event is in `payload`. |
 | `cancel_on` | Message name, or `{ message = "name", where = "expression" }`. A running run stops when that message arrives. |
 
-Event payloads: capture `{ id, ts, kind, app, title, text }` (text is the redacted on-screen text); app_switch `{ app, title }`; power `{ on_battery, percent }`; app_open and app_exit `{ path, pid }`; model `{ ts, delay_ms, kind, result, component, fallback }`; message: the payload the sender emitted. Other sources have no payload.
+Event payloads: capture `{ id, ts, kind, app, title, text }` (text is the redacted on-screen text); app_switch `{ app, title }`; power `{ on_battery, percent }`; app_open and app_exit `{ path, pid }`; model `{ ts, delay_ms, kind, result, component, fallback }`; transcript `{ ts, delay_ms, source, text }`; blocked `{ ts, delay_ms, app, reason }`; dropped `{ ts, reason }`; capture also carries `delay_ms` and `entities` (the entity kinds found, empty unless a rule asks for `entity`); message: the payload the sender emitted. Other sources have no payload.
 
 ## Steps
 
@@ -219,4 +222,41 @@ name = "ocr-fell-back"
 model = { kind = "ocr", result = "failed" }
 [[rule.step]]
 notify = { title = "BetterRecall", text = "Text recognition now uses {{ payload.fallback }}" }
+
+[[rule]]
+name = "nudity-filter-hit"
+[rule.trigger]
+model = { kind = "nsfw", result = "flagged" }
+[[rule.step]]
+notify = { title = "BetterRecall", text = "A frame was rejected by the nudity filter" }
+
+[[rule]]
+name = "heard-budget"
+[rule.trigger]
+transcript = { text_contains = "budget", source = "mic" }
+[[rule.step]]
+notify = { text = "Budget came up {{ payload.delay_ms }} ms ago" }
+
+[[rule]]
+name = "email-on-screen"
+[rule.trigger]
+capture = { entity = ["email", "phone"] }
+throttle = "10m"
+[[rule.step]]
+notify = { text = "Contact details on screen in {{ payload.app }}" }
+
+[[rule]]
+name = "frame-blocked"
+[rule.trigger]
+blocked = { reason = ["no_ocr", "private_browser"] }
+[[rule.step]]
+notify = { text = "A frame was not stored: {{ payload.reason }}" }
+
+[[rule]]
+name = "falling-behind"
+[rule.trigger]
+dropped = { reason = "behind_queue" }
+cooldown = "30m"
+[[rule.step]]
+notify = { text = "BetterRecall is behind and skips frames" }
 ```
