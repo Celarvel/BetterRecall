@@ -213,6 +213,12 @@ pub trait AgentControl: Send + Sync {
         crate::ipc::mcp_gate::McpClientInfo::unknown()
     }
 
+    fn gate_caller(&self, _client_pid: i32) -> crate::ipc::mcp_gate::McpClientInfo {
+        crate::ipc::mcp_gate::McpClientInfo::unknown()
+    }
+
+    fn gate_caller_prompt(&self, _id: &str, _display: &str, _script_host: bool) {}
+
     fn mcp_capture_app(&self, _app: &str, _ct: &CancelToken) -> Result<ThumbData, AgentError> {
         Err(AgentError::NotSupported)
     }

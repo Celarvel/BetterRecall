@@ -5723,6 +5723,23 @@ impl AgentControl for AgentHost {
         self.mcp_identity.resolve(server_pid)
     }
 
+    fn gate_caller(&self, client_pid: i32) -> br_core::ipc::mcp_gate::McpClientInfo {
+        crate::host::mcp_approval::describe_caller(client_pid)
+    }
+
+    fn gate_caller_prompt(&self, _id: &str, display: &str, script_host: bool) {
+        let extra = if script_host {
+            " Allowing a script host pins only this script."
+        } else {
+            ""
+        };
+        self.notify_privacy(
+            "A program wants to use Recall Gate",
+            &format!("{display} was refused. Open BetterRecall to allow it or not.{extra}"),
+        );
+        self.on_warnings_changed();
+    }
+
     fn mcp_capture_app(
         &self,
         app: &str,

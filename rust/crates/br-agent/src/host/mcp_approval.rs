@@ -216,6 +216,43 @@ impl McpIdentity {
     }
 }
 
+pub fn describe_caller(pid: i32) -> McpClientInfo {
+    let Ok(pid) = u32::try_from(pid) else {
+        return McpClientInfo::unknown();
+    };
+    let Some((image, _)) = get_process_image_path_and_creation(pid) else {
+        return McpClientInfo::unknown();
+    };
+    let path = Path::new(&image);
+    let cmd = process_command_line(pid);
+    let mut info = describe(path, cmd.as_deref());
+    if info.check == McpClientCheck::RelayCopy {
+        return info;
+    }
+    // PRIVACY: a pinned script is re-hashed on every call, so a changed script asks again.
+    if info.check == McpClientCheck::ScriptHost {
+        let file = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let script = cmd
+            .as_deref()
+            .map(split_command_line)
+            .and_then(|args| script_of(&file, &args));
+        info.key = match script {
+            Some(script) if info.key.is_some() => {
+                let sp = Path::new(script.trim_matches('"'));
+                match sp.is_file().then(|| file_sha256(sp)).flatten() {
+                    Some(sha) => Some(script_host_key(path, &format!("{script}\n{sha}"))),
+                    None => None,
+                }
+            }
+            _ => None,
+        };
+    }
+    info
+}
+
 const SCRIPT_HOSTS: &[&str] = &[
     "node.exe", "bun.exe", "deno.exe", "python.exe", "pythonw.exe", "py.exe", "pyw.exe",
     "uv.exe", "uvx.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "wsl.exe", "bash.exe",
