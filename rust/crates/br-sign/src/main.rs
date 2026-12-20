@@ -1127,6 +1127,48 @@ fn cmd_verify(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+type PartResult = Result<Vec<u8>, String>;
+
+fn compress_parts(files: &[(String, PathBuf, u64)], opts: SimpleFileOptions) -> Result<Vec<Vec<u8>>, String> {
+    let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 16);
+    let chunk = files.len().div_ceil(workers * 4).max(1);
+    let chunks: Vec<&[(String, PathBuf, u64)]> = files.chunks(chunk).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results: Vec<std::sync::Mutex<Option<PartResult>>> =
+        (0..chunks.len()).map(|_| std::sync::Mutex::new(None)).collect();
+    std::thread::scope(|s| {
+        for _ in 0..workers.min(chunks.len()) {
+            s.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(part) = chunks.get(i) else { break };
+                let r = compress_part(part, opts);
+                *results[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+            });
+        }
+    });
+    results
+        .into_iter()
+        .map(|m| {
+            m.into_inner()
+                .unwrap_or_else(|e| e.into_inner())
+                .unwrap_or_else(|| Err("compression worker stopped".to_string()))
+        })
+        .collect()
+}
+
+fn compress_part(files: &[(String, PathBuf, u64)], opts: SimpleFileOptions) -> Result<Vec<u8>, String> {
+    let mut w = ZipWriter::new(io::Cursor::new(Vec::new()));
+    for (entry_name, full_path, _) in files {
+        w.start_file(entry_name, opts)
+            .map_err(|e| format!("starting zip entry '{entry_name}': {e}"))?;
+        let mut src = File::open(full_path).map_err(|e| format!("opening '{}': {e}", full_path.display()))?;
+        io::copy(&mut src, &mut w).map_err(|e| format!("writing zip entry '{entry_name}': {e}"))?;
+    }
+    w.finish()
+        .map(|c| c.into_inner())
+        .map_err(|e| format!("finishing compressed part: {e}"))
+}
+
 fn cmd_pack(args: &[String]) -> Result<(), String> {
     let mut stub_path: Option<PathBuf> = None;
     let mut layout_dir: Option<PathBuf> = None;
@@ -1220,14 +1262,17 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
             .write_all(manifest_json.as_bytes())
             .map_err(|e| format!("writing {SETUP_JSON}: {e}"))?;
 
-        for (entry_name, full_path, _) in &rel_files {
-            writer
-                .start_file(entry_name, opts)
-                .map_err(|e| format!("starting zip entry '{entry_name}': {e}"))?;
-            let mut src = File::open(full_path)
-                .map_err(|e| format!("opening '{}': {e}", full_path.display()))?;
-            io::copy(&mut src, &mut writer)
-                .map_err(|e| format!("writing zip entry '{entry_name}': {e}"))?;
+        for part in compress_parts(&rel_files, opts)? {
+            let mut archive = zip::ZipArchive::new(io::Cursor::new(part))
+                .map_err(|e| format!("reading compressed part: {e}"))?;
+            for i in 0..archive.len() {
+                let entry = archive
+                    .by_index_raw(i)
+                    .map_err(|e| format!("reading compressed entry {i}: {e}"))?;
+                writer
+                    .raw_copy_file(entry)
+                    .map_err(|e| format!("copying compressed entry {i}: {e}"))?;
+            }
         }
         writer
             .finish()

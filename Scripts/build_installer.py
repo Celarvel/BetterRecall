@@ -614,7 +614,7 @@ def main() -> None:
                 "-p",
                 "br-mcp",
                 "-j",
-                "4",
+                dev_build.build_jobs(),
                 "--target-dir",
                 str(static_target),
             ],

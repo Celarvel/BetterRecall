@@ -16,6 +16,7 @@ licence notices in LICENSES/third-party, no .pdb, .lib or createdump.exe (Script
 --trust-root DIR embeds trust-1.json and trust-1.sig.json (sets BR_TRUST_ROOT for Rust builds).
 """
 import argparse
+import concurrent.futures
 import os
 import shutil
 import subprocess
@@ -141,9 +142,17 @@ def build_ui(dest: Path, config: str, env: dict[str, str], trust_root: Path | No
     ui_env["RUSTFLAGS"] = (ui_env.get("RUSTFLAGS", "").strip() + " -C target-feature=+crt-static").strip()
     target = crt_static_target_dir(env)
     release = config.lower() == "release"
-    run(["cargo", "build", "-p", "br-ui", "-j", "4", "--target-dir", str(target), *(["--release"] if release else [])],
+    run(["cargo", "build", "-p", "br-ui", "-j", build_jobs(), "--target-dir", str(target), *(["--release"] if release else [])],
         ui_env, cwd=ROOT / "rust")
     shutil.copy2(target / ("release" if release else "debug") / "br-ui.exe", dest / UI_EXE)
+
+
+def build_jobs() -> str:
+    """Cargo jobs per build: BR_BUILD_JOBS, else every core but two (the PC stays usable)."""
+    v = os.environ.get("BR_BUILD_JOBS", "").strip()
+    if v.isdigit() and int(v) > 0:
+        return v
+    return str(max(4, (os.cpu_count() or 6) - 2))
 
 
 def cargo_target_dir(env: dict[str, str]) -> Path:
@@ -160,7 +169,7 @@ def build_rust(projects: list[str], dest_root: Path, config: str, env: dict[str,
     release = config.lower() == "release"
     target = cargo_target_dir(env)
     pkgs = [arg for p in selected for arg in ("-p", RUST_EXES[p][0])]
-    run(["cargo", "build", *pkgs, "-j", "4", "--target-dir", str(target), *(["--release"] if release else [])],
+    run(["cargo", "build", *pkgs, "-j", build_jobs(), "--target-dir", str(target), *(["--release"] if release else [])],
         env, cwd=ROOT / "rust")
     built = target / ("release" if release else "debug")
     for p in selected:
@@ -220,7 +229,7 @@ def main() -> None:
         rust_env = strip_trust_root_env(env)
         if not rust_env.get("CARGO_TARGET_DIR"):
             rust_env["CARGO_TARGET_DIR"] = str(ROOT / "artifacts" / "cargo")
-        run(["cargo", "test", "--workspace", "-j", "4"], rust_env, cwd=ROOT / "rust")
+        run(["cargo", "test", "--workspace", "-j", build_jobs()], rust_env, cwd=ROOT / "rust")
 
     publish_env = strip_trust_root_env(env)
     trust_root: Path | None = None
@@ -237,9 +246,13 @@ def main() -> None:
         if LAYOUT[p] and dest.exists():
             shutil.rmtree(dest)  # subfolder belongs to one project only
         dest.mkdir(parents=True, exist_ok=True)
-    build_rust(only, out, a.config, publish_env)
-    if "UI" in only:
-        build_ui(out / LAYOUT["UI"], a.config, env, trust_root)
+    # The UI builds into its own static-CRT target folder, so both cargo runs can go at once.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = [pool.submit(build_rust, only, out, a.config, publish_env)]
+        if "UI" in only:
+            jobs.append(pool.submit(build_ui, out / LAYOUT["UI"], a.config, env, trust_root))
+        for job in jobs:
+            job.result()
 
     if a.release or (ROOT / "artifacts" / "release") in out.parents:
         if a.run:
