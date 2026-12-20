@@ -103,7 +103,7 @@ impl PowerPlan {
             "no iGPU"
         }];
         if self.image_models_npu_only {
-            parts.push("image models and PaddleOCR NPU only");
+            parts.push("image models and BetterRecall OCR NPU only");
         }
         format!(
             "power: {}, laptop mode {}: {}",

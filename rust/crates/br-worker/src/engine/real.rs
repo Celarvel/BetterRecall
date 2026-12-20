@@ -1022,7 +1022,7 @@ impl RealState {
         let lacks = RealEngine::windows_lacks_language(&codes, &paddle, WindowsOcr::supports);
         if let Some(code) = lacks.as_ref() {
             Log::info(&format!(
-                "ocr: Windows OCR has no {code} pack here; PaddleOCR keeps reading in laptop mode"
+                "ocr: Windows OCR has no {code} pack here; BetterRecall OCR keeps reading in laptop mode"
             ));
         }
         self.win_ocr_lacks = Some(lacks.is_some());
@@ -4633,7 +4633,7 @@ impl IWorkerEngine for RealEngine {
                     Err(e) => {
                         st.win_ocr_missing = true;
                         Log::info(&format!(
-                            "ocr: Windows OCR cannot read for power ({}): PaddleOCR reads",
+                            "ocr: Windows OCR cannot read for power ({}): BetterRecall OCR reads",
                             e.wire_message()
                         ));
                         false
@@ -5280,7 +5280,7 @@ impl IWorkerEngine for RealEngine {
                         if let Err(e) = st.ensure_windows_ocr() {
                             st.win_ocr_missing = true;
                             Log::info(&format!(
-                                "ocr: Windows OCR cannot read for power ({}): PaddleOCR reads",
+                                "ocr: Windows OCR cannot read for power ({}): BetterRecall OCR reads",
                                 e.wire_message()
                             ));
                             continue;
@@ -5294,7 +5294,7 @@ impl IWorkerEngine for RealEngine {
                     {
                         st.paddle_deferred = false;
                         st.preload.set(PreloadStep::Ocr, true);
-                        Log::info("ocr: PaddleOCR wanted again: loading it in the background");
+                        Log::info("ocr: BetterRecall OCR wanted again: loading it in the background");
                         // LOCK: release self.state before spawning background preload to avoid holding the engine lock across thread setup.
                         drop(st);
                         self.spawn_preload(vec![PreloadStep::Ocr]);
@@ -5305,14 +5305,14 @@ impl IWorkerEngine for RealEngine {
                         if let Err(e) = st.ensure_windows_ocr() {
                             st.win_ocr_missing = true;
                             Log::info(&format!(
-                                "ocr: Windows OCR cannot stand in while PaddleOCR loads ({}): reads wait for PaddleOCR",
+                                "ocr: Windows OCR cannot stand in while BetterRecall OCR loads ({}): reads wait for BetterRecall OCR",
                                 e.wire_message()
                             ));
                             continue;
                         }
                         if !st.stand_in_logged {
                             st.stand_in_logged = true;
-                            Log::info("ocr: Windows OCR reads while PaddleOCR loads");
+                            Log::info("ocr: Windows OCR reads while BetterRecall OCR loads");
                         }
                     }
                     OcrRoute::Paddle => {
@@ -5325,7 +5325,7 @@ impl IWorkerEngine for RealEngine {
                             }
                             Err(e) if !prefer_windows && st.ocr_prefers_windows() => {
                                 Log::info(&format!(
-                                    "ocr: PaddleOCR unavailable on NPU ({}): falling back to Windows OCR",
+                                    "ocr: BetterRecall OCR unavailable on NPU ({}): falling back to Windows OCR",
                                     e.wire_message()
                                 ));
                                 continue;
