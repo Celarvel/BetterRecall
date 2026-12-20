@@ -75,6 +75,22 @@ pub const MODELS_HEADER: &str = "Choose Models";
 pub const MODELS_NOTE: &str = "Models are downloaded from Hugging Face after the app is installed.";
 
 pub const READY_HEADER: &str = "Ready to Install";
+pub const READY_HEADER_UPGRADE: &str = "Ready to Upgrade";
+
+pub const UPGRADE_HEADER: &str = "Upgrade BetterRecall";
+pub const UPGRADE_EDITION_NOTE: &str =
+    "You can switch between the full edition and Lite. Your data and settings are kept.";
+
+pub fn upgrade_versions(installed: &str, incoming: &str) -> String {
+    format!("Installed version: {installed}\r\nNew version: {incoming}")
+}
+
+pub fn downgrade_refused(installed: &str, incoming: &str) -> String {
+    format!(
+        "BetterRecall {installed} is installed, which is newer than this Setup ({incoming}).\r\n\r\n\
+         Use the newer installer, or uninstall BetterRecall first. Uninstalling keeps your data."
+    )
+}
 pub const READY_INSTALL_LABEL: &str = "Install folder:";
 pub const READY_DATA_LABEL: &str = "Data folder:";
 pub const READY_MODELS_LABEL: &str = "Models folder:";
@@ -88,18 +104,21 @@ pub const UNINSTALL_WARNING_KEEP_MODELS: &str = "This permanently deletes your s
 pub const UNINSTALL_UNDERSTAND: &str = "I understand";
 
 pub const PROGRESS_HEADER_INSTALL: &str = "Installing BetterRecall";
+pub const PROGRESS_HEADER_UPGRADE: &str = "Upgrading BetterRecall";
 pub const PROGRESS_HEADER_MODIFY: &str = "Modifying BetterRecall";
 pub const PROGRESS_HEADER_UNINSTALL: &str = "Uninstalling BetterRecall";
 pub const PROGRESS_CANCELLING: &str = "Cancelling...";
 pub const PROGRESS_STOPPING_DOWNLOAD: &str = "Stopping the download...";
 
 pub const FINISH_HEADER_INSTALL: &str = "Installation Complete";
+pub const FINISH_HEADER_UPGRADE: &str = "Upgrade Complete";
 pub const FINISH_HEADER_MODIFY: &str = "Modify Complete";
 pub const FINISH_HEADER_UNINSTALL: &str = "Uninstall Complete";
 pub const FINISH_HEADER_CANCELLED: &str = "Setup Cancelled";
 pub const FINISH_HEADER_ERROR: &str = "Setup Failed";
 
 pub const BTN_INSTALL: &str = "Install";
+pub const BTN_UPGRADE: &str = "Upgrade";
 pub const BTN_UNINSTALL: &str = "Uninstall";
 pub const BTN_NEXT: &str = "Next";
 pub const BTN_FINISH: &str = "Finish";
@@ -341,7 +360,8 @@ pub fn hint_not_enough_space(needed: u64, available: u64) -> String {
 
 pub fn hint_downgrade(installed: &str, incoming: &str) -> String {
     format!(
-        "BetterRecall {installed} is already installed, which is newer than this installer ({incoming})."
+        "BetterRecall {installed} is already installed, which is newer than this installer ({incoming}). \
+         Use the newer installer, or uninstall BetterRecall first (your data is kept)."
     )
 }
 
