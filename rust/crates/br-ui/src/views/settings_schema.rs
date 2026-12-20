@@ -135,14 +135,15 @@ pub const SUB_CATEGORIES: &[SubCategory] = &[
     sub("security", "Unlock, relock times, key protection", SubTarget::Schema),
     sub("osIntegrity", "Check Windows startup locations for changes", SubTarget::View),
     SubCategory {
-        related: &[("mcpTools", "MCP tools and approvals")],
+        related: &[("mcpTools", "MCP tools and approvals"), ("mcpClients", "MCP clients")],
         ..sub("ipc", "Local scripts and AI assistants", SubTarget::Schema)
     },
     sub(
         "mcpTools",
         "Tools and approvals for AI assistants",
-        SubTarget::MainPage(crate::args::Page::Mcp),
+        SubTarget::View,
     ),
+    sub("mcpClients", "Let AI tools such as Claude and Cursor search your history.", SubTarget::MainPage(crate::args::Page::Mcp)),
     SubCategory {
         related: &[("gateRules", "Recall Gate rules"), ("ipc", "IPC and MCP")],
         ..sub("gate", "Options for Recall Gate rules", SubTarget::Schema)
@@ -3187,6 +3188,17 @@ mod tests {
         let all = ["ai.model", "ai.endpoint"];
         assert_eq!(all.to_vec(), keys_to_sync(&all, &[], None));
         assert!(keys_to_sync(&[], &["ai.model"], Some("ai.model")).is_empty());
+    }
+
+    #[test]
+    fn mcp_options_open_in_settings_and_clients_on_the_mcp_page() {
+        let _why = br_testwhy::why!("s03 verified 2026-12-21: MCP tools, approvals, full images and bypass live in Settings > MCP tools and approvals; the MCP page keeps clients and links there");
+        use crate::args::Page;
+        assert_eq!(resolve_route(Some("mcpTools")), SettingsRoute::Sub("mcpTools"));
+        assert_eq!(page_of_route(SettingsRoute::Sub("mcpTools")), None);
+        assert_eq!(page_of_route(resolve_route(Some("mcp.fullImages"))), None);
+        assert_eq!(page_of_route(resolve_route(Some("mcpClients"))), Some(Page::Mcp));
+        assert_eq!(parse_page_route("settings/privacySecurity/mcpTools"), Some((Page::Settings, Some("mcpTools".to_string()))));
     }
 
     #[test]

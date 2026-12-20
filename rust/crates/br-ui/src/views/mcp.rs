@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use br_contracts::DataPaths;
@@ -19,7 +20,7 @@ use gpui::{
 use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::controls::{FluentButton, FluentToggleSwitch, fluent_card};
-use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, ROBOT, glyph_icon};
+use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_RIGHT, CHEVRON_UP, SETTINGS, glyph_icon};
 use crate::mock::{AgentApi, McpStandingApproval};
 use crate::views::bypass::{self, BypassFlow};
 use crate::views::presence::PresencePrompt;
@@ -488,8 +489,12 @@ enum BusyAction {
     Remove,
 }
 
+pub type McpOpenSettingsFn = Rc<dyn Fn(&'static str, &mut Window, &mut gpui::App)>;
+
 pub struct McpView {
     agent: Arc<dyn AgentApi>,
+    settings_only: bool,
+    on_open_settings: Option<McpOpenSettingsFn>,
     bypass: BypassFlow,
     tools_open: bool,
     approvals_open: bool,
@@ -545,6 +550,8 @@ impl McpView {
         Self {
             bypass: BypassFlow::new(window, cx),
             agent,
+            settings_only: false,
+            on_open_settings: None,
             tools_open: false,
             approvals_open: false,
             approvals,
@@ -561,6 +568,53 @@ impl McpView {
             presence,
             _presence_enter: presence_enter,
         }
+    }
+
+    pub fn settings_panel(agent: Arc<dyn AgentApi>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut view = Self::with_mode(agent, McpMode::Fake, false, window, cx);
+        view.settings_only = true;
+        view
+    }
+
+    pub fn set_on_open_settings(&mut self, f: McpOpenSettingsFn) {
+        self.on_open_settings = Some(f);
+    }
+
+    fn settings_link(
+        &self,
+        t: &FluentTheme,
+        id: &'static str,
+        group: &'static str,
+        header: &'static str,
+        desc: &'static str,
+    ) -> gpui::AnyElement {
+        let nav = self.on_open_settings.clone();
+        fluent_card(t)
+            .id(id)
+            .px(px(16.0))
+            .py(px(12.0))
+            .cursor_pointer()
+            .hover(|d| d.bg(t.subtle_fill_secondary))
+            .on_click(move |_, window, cx| {
+                if let Some(nav) = nav.as_ref() {
+                    nav(group, window, cx);
+                }
+            })
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(12.0))
+                    .items_center()
+                    .child(glyph_icon(SETTINGS, 16.0))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .child(body(tr(header)))
+                            .child(caption(tr(desc)).text_color(t.text_secondary)),
+                    )
+                    .child(glyph_icon(CHEVRON_RIGHT, 12.0)),
+            )
+            .into_any_element()
     }
 
     fn presence_done(
@@ -882,7 +936,6 @@ impl Render for McpView {
             self.approvals.clear();
         }
         let bypass_on = self.agent.settings().mcp.bypass_permissions;
-        let settings_cards = self.render_settings(&t, window, cx);
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
         let dialog = self.bypass.render(
             "mcp-bypass-dialog",
@@ -904,6 +957,39 @@ impl Render for McpView {
             &t,
             window,
             cx,
+        );
+
+        if self.settings_only {
+            let cards = self.render_settings(&t, window, cx);
+            return div()
+                .id("mcp-settings-page")
+                .relative()
+                .size_full()
+                .child(
+                    div()
+                        .id("mcp-settings-scroll")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .child(page_column().gap(px(4.0)).children(cards)),
+                )
+                .children(dialog)
+                .children(presence_dialog)
+                .into_any_element();
+        }
+
+        let server_link = self.settings_link(
+            &t,
+            "mcp-server-settings-link",
+            "ipc",
+            "MCP server",
+            "Turn the MCP server on or off",
+        );
+        let tools_link = self.settings_link(
+            &t,
+            "mcp-tools-settings-link",
+            "mcpTools",
+            "MCP tools and approvals",
+            "Tools and approvals for AI assistants",
         );
 
         let server_row = |label: &'static str, value: String| {
@@ -1092,7 +1178,6 @@ impl Render for McpView {
                             },
                         )
                     }))
-                    .children(settings_cards)
                     .child(
                         fluent_card(&t).p(px(16.0)).child(
                             v_flex()
@@ -1118,7 +1203,10 @@ impl Render for McpView {
                         ),
                     )
                     .child(body_strong(tr("Clients")).text_color(t.text_primary))
-                    .children(client_cards),
+                    .children(client_cards)
+                    .child(body_strong(tr("Related settings")).text_color(t.text_primary))
+                    .child(server_link)
+                    .child(tools_link),
             );
         div()
             .relative()
@@ -1126,6 +1214,7 @@ impl Render for McpView {
             .child(bypass::page_frame(&t, bypass_on, page))
             .children(dialog)
             .children(presence_dialog)
+            .into_any_element()
     }
 }
 
@@ -1193,14 +1282,6 @@ impl McpView {
         let m = &s.mcp;
         let mut out = Vec::new();
 
-        out.push(settings_card(
-            t,
-            fluent_card(t).px(px(16.0)).py(px(12.0)),
-            ROBOT,
-            "MCP server",
-            tr("Let AI tools such as Claude and Cursor search your history.").to_string(),
-            self.switch("mcp-set-enabled", "mcp.enabled".into(), m.enabled, "MCP server", cx),
-        ));
         out.push(settings_card(
             t,
             bypass::red_card(t, m.bypass_permissions),
@@ -1279,6 +1360,9 @@ impl McpView {
             self.approvals_open,
             |this, cx| {
                 this.approvals_open = !this.approvals_open;
+                if this.approvals_open {
+                    this.refresh(cx);
+                }
                 cx.notify();
             },
             cx,
