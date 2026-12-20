@@ -22,9 +22,9 @@ The visual editor shows each rule as a flow: a trigger node on the left, then th
 | Connect | Drag from an output to a node's input |
 | Remove | Select and press Delete |
 | Copy / paste / duplicate | Ctrl+C, Ctrl+V, Ctrl+D |
-| Undo / redo | Ctrl+Z, Ctrl+Y (shared with the code view) |
+| Undo / redo | Ctrl+Z, Ctrl+Y (the code view's text editor keeps its own undo) |
 
-Node positions are saved for the editor only; they do not change what the rule does.
+Node positions are kept while the window is open and do not change what the rule does. Reopening the editor lays each flow out again.
 
 ## Nodes
 
@@ -56,11 +56,11 @@ Wires only set the order. Values such as conditions and text with `{{ }}` parts 
 
 ## Properties
 
-Every step has: Id (so later steps can read its result), Run only if (condition), Clock window, Timeout and Retry (times and wait between tries), plus the fields of its kind. Fields that take a condition are checked as you type; a red line names the problem.
+Every step has: Id (so later steps can read its result), Run only if (condition), Clock window, Timeout and Retry (times and wait between tries), plus the fields of its kind. A field is applied when you press Enter or leave it; a value that is not valid shows a red line under the field. Save checks conditions and the whole file.
 
 ## Switching views
 
-The graph and the code are the same rules. Rules you did not change in the visual view keep their text exactly as written. A changed rule is written back in a standard layout; the switch tells you before it rewrites hand-formatted text.
+The graph and the code are the same rules. Rules you did not change in the visual view keep their text exactly as written. A rule you change in the visual view is written back in a standard layout. While the code has a syntax error the editor stays in the code view.
 
 ## Keyboard
 

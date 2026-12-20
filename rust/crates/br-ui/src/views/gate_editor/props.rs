@@ -1,0 +1,512 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Celarvel
+
+//! Recall Gate Editor properties panel: rule settings and trigger fields on the trigger node, common and action fields on step nodes.
+
+use gpui::{
+    AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
+};
+use gpui_component::input::{InputEvent, InputState};
+use gpui_component::{h_flex, v_flex};
+use toml_edit::{InlineTable, Value};
+
+use super::canvas::{step_label, trigger_label};
+use super::graph::{self, POWERFUL_KINDS, TRIGGER_SOURCES};
+use super::{GateEditor, Selection};
+use crate::fluent::controls::{FluentButton, FluentToggleSwitch, render_fluent_text_box};
+use crate::fluent::icons::{WARNING, glyph_icon};
+use crate::fluent::tokens::FluentTheme;
+use crate::fluent::typography::{body, body_strong, caption};
+use crate::i18n::tr;
+
+const PROPS_W: f32 = 300.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FieldKind {
+    Text,
+    Raw,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum FieldKey {
+    Rule(&'static str),
+    Trigger(&'static str),
+    TriggerSub(&'static str, &'static str),
+    Action(&'static str),
+    Common(&'static str),
+}
+
+pub struct PropField {
+    key: FieldKey,
+    label: &'static str,
+    kind: FieldKind,
+    input: Entity<InputState>,
+    error: Option<String>,
+    _sub: Subscription,
+}
+
+#[derive(Default)]
+pub struct PropsState {
+    fields: Vec<PropField>,
+    built_for: Option<(Option<usize>, Option<Selection>)>,
+    dirty: bool,
+}
+
+impl PropsState {
+    pub fn invalidate(&mut self) {
+        self.dirty = true;
+    }
+
+    pub fn needs_sync(&self) -> bool {
+        self.dirty
+    }
+
+    pub fn focus_first(&self, window: &mut Window, cx: &mut gpui::App) {
+        if let Some(f) = self.fields.first() {
+            f.input.update(cx, |st, cx| st.focus(window, cx));
+        }
+    }
+}
+
+type FieldSpec = (FieldKey, &'static str, &'static str, FieldKind);
+
+fn rule_fields() -> Vec<FieldSpec> {
+    use FieldKind::*;
+    vec![
+        (FieldKey::Rule("name"), "Name", "Unique rule name", Text),
+        (FieldKey::Rule("max_running"), "Max running", "Number, default 1", Raw),
+        (FieldKey::Rule("on_busy"), "When busy", "skip, queue or restart", Text),
+        (FieldKey::Rule("debounce"), "Debounce", "Duration, such as 10s", Text),
+        (FieldKey::Rule("throttle"), "Throttle", "Duration, such as 1m", Text),
+        (FieldKey::Rule("cooldown"), "Cooldown", "Duration, such as 5m", Text),
+        (FieldKey::Rule("between"), "Clock window", "Such as \"08:00-18:00\"", Text),
+    ]
+}
+
+fn trigger_fields(source: Option<&str>) -> Vec<FieldSpec> {
+    use FieldKind::*;
+    let mut v: Vec<FieldSpec> = match source {
+        Some("schedule") => vec![(FieldKey::Trigger("schedule"), "Schedule", "{ every = \"5m\" }, { at = \"09:00\" } or { cron = \"...\" }", Raw)],
+        Some("capture") => vec![
+            (FieldKey::TriggerSub("capture", "app"), "App", "Such as notepad.exe", Text),
+            (FieldKey::TriggerSub("capture", "title_contains"), "Title contains", "", Text),
+            (FieldKey::TriggerSub("capture", "text_contains"), "Text contains", "", Text),
+            (FieldKey::TriggerSub("capture", "kind"), "Kind", "", Text),
+        ],
+        Some("app_switch") => vec![
+            (FieldKey::TriggerSub("app_switch", "app"), "App", "Such as code.exe", Text),
+            (FieldKey::TriggerSub("app_switch", "title_contains"), "Title contains", "", Text),
+        ],
+        Some("power") => vec![
+            (FieldKey::TriggerSub("power", "on_battery"), "On battery", "true or false", Raw),
+            (FieldKey::TriggerSub("power", "below"), "Battery below (%)", "0 to 100", Raw),
+        ],
+        Some("message") => vec![(FieldKey::Trigger("message"), "Message name", "", Text)],
+        _ => Vec::new(),
+    };
+    v.push((FieldKey::Trigger("when"), "Run only if", "Condition, such as payload.app == \"code.exe\"", Text));
+    v.push((FieldKey::Trigger("cancel_on"), "Cancel on", "Raw TOML value", Raw));
+    v
+}
+
+fn action_fields(kind: &str) -> Vec<FieldSpec> {
+    use FieldKind::*;
+    match kind {
+        "notify" => vec![
+            (FieldKey::Action("title"), "Title", "Text, {{ }} allowed", Text),
+            (FieldKey::Action("text"), "Text", "Text, {{ }} allowed", Text),
+        ],
+        "ipc" => vec![(FieldKey::Action(""), "Command", "Such as pause 10m", Text)],
+        "sleep" => vec![(FieldKey::Action(""), "Duration", "Such as 30s", Text)],
+        "wait_for" => vec![
+            (FieldKey::Action("message"), "Message name", "", Text),
+            (FieldKey::Action("where"), "Where", "Condition on the message", Text),
+            (FieldKey::Action("timeout"), "Timeout", "Duration", Text),
+        ],
+        "emit" => vec![(FieldKey::Action(""), "Message name", "", Text)],
+        "call" | "stop" | "reset" => vec![(FieldKey::Action(""), "Rule name", "", Text)],
+        "set" | "let" => vec![(FieldKey::Action(""), "Values", "{ name = \"expression\" }", Raw)],
+        "for_each" => vec![
+            (FieldKey::Action(""), "Items", "Expression that gives a list", Text),
+            (FieldKey::Common("as"), "Item name", "Default item", Text),
+            (FieldKey::Common("max"), "Max items", "Number", Raw),
+        ],
+        "parallel" => vec![(FieldKey::Common("join"), "Join", "all or first", Text)],
+        "powershell" => vec![
+            (FieldKey::Action("command"), "Command", "PowerShell command", Text),
+            (FieldKey::Action("file"), "Script file", "Path to a .ps1 file", Text),
+            (FieldKey::Action("args"), "Arguments", "[\"a\", \"b\"]", Raw),
+        ],
+        "program" => vec![
+            (FieldKey::Action("path"), "Program", "Path to the program", Text),
+            (FieldKey::Action("args"), "Arguments", "[\"a\", \"b\"]", Raw),
+        ],
+        "write" | "append" => vec![
+            (FieldKey::Action("path"), "File", "Path", Text),
+            (FieldKey::Action("text"), "Text", "Text, {{ }} allowed", Text),
+        ],
+        "http" => vec![
+            (FieldKey::Action("url"), "URL", "http://localhost/...", Text),
+            (FieldKey::Action("method"), "Method", "GET, POST, PUT or DELETE", Text),
+            (FieldKey::Action("body"), "Body", "Text, {{ }} allowed", Text),
+            (FieldKey::Action("timeout"), "Timeout", "Duration", Text),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+fn common_fields() -> Vec<FieldSpec> {
+    use FieldKind::*;
+    vec![
+        (FieldKey::Common("id"), "Id", "So later steps can read the result", Text),
+        (FieldKey::Common("if"), "Run only if", "Condition", Text),
+        (FieldKey::Common("between"), "Clock window", "Such as \"08:00-18:00\"", Text),
+        (FieldKey::Common("timeout"), "Timeout", "Duration", Text),
+        (FieldKey::Common("retry"), "Retry", "{ times = 2, backoff = \"5s\" }", Raw),
+    ]
+}
+
+fn field_text(v: Option<&Value>, kind: FieldKind) -> String {
+    match (v, kind) {
+        (None, _) => String::new(),
+        (Some(Value::String(s)), FieldKind::Text) => s.value().clone(),
+        (Some(v), _) => v.to_string().trim().to_string(),
+    }
+}
+
+fn parse_field(text: &str, kind: FieldKind) -> Result<Option<Value>, String> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    match kind {
+        FieldKind::Text => Ok(Some(Value::from(text))),
+        FieldKind::Raw => graph::parse_value(text).map(Some),
+    }
+}
+
+impl GateEditor {
+    fn field_value(&self, key: &FieldKey) -> Option<Value> {
+        let g = self.graph.as_ref()?;
+        match key {
+            FieldKey::Rule(k) => g.get(k).cloned(),
+            FieldKey::Trigger(k) => g.trigger.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()),
+            FieldKey::TriggerSub(src, k) => match g.trigger.iter().find(|(n, _)| n == src).map(|(_, v)| v) {
+                Some(Value::InlineTable(t)) => t.get(k).cloned(),
+                _ => None,
+            },
+            FieldKey::Action(k) | FieldKey::Common(k) => {
+                let Some(Selection::Step(p)) = &self.selection else { return None };
+                let n = g.node(p)?;
+                match key {
+                    FieldKey::Action(_) => n.action_field(k).cloned(),
+                    _ => n.get_common(k).cloned(),
+                }
+            }
+        }
+    }
+
+    fn apply_field(&mut self, key: &FieldKey, v: Option<Value>) {
+        let sel = self.selection.clone();
+        let Some(g) = self.graph.as_mut() else { return };
+        match key {
+            FieldKey::Rule(k) => g.set(k, v),
+            FieldKey::Trigger(k) => g.set_trigger(k, v),
+            FieldKey::TriggerSub(src, k) => {
+                let mut t = match g.trigger.iter().find(|(n, _)| n == src).map(|(_, v)| v.clone()) {
+                    Some(Value::InlineTable(t)) => t,
+                    _ => InlineTable::new(),
+                };
+                match v {
+                    Some(v) => {
+                        t.insert(*k, v);
+                    }
+                    None => {
+                        t.remove(k);
+                    }
+                }
+                t.fmt();
+                g.set_trigger(src, Some(Value::InlineTable(t)));
+            }
+            FieldKey::Action(k) => {
+                if let Some(Selection::Step(p)) = sel
+                    && let Some(n) = g.node_mut(&p)
+                {
+                    n.set_action_field(k, v);
+                }
+            }
+            FieldKey::Common(k) => {
+                if let Some(Selection::Step(p)) = sel
+                    && let Some(n) = g.node_mut(&p)
+                {
+                    n.set_common(k, v);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn commit_props(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for i in 0..self.props.fields.len() {
+            self.commit_field(i, window, cx);
+        }
+    }
+
+    fn commit_field(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(f) = self.props.fields.get(idx) else { return };
+        let key = f.key.clone();
+        let kind = f.kind;
+        let text = f.input.read(cx).value().to_string();
+        if text == field_text(self.field_value(&key).as_ref(), kind) {
+            if let Some(f) = self.props.fields.get_mut(idx) {
+                f.error = None;
+            }
+            return;
+        }
+        if key == FieldKey::Rule("name") && text.trim().is_empty() {
+            if let Some(f) = self.props.fields.get_mut(idx) {
+                f.error = Some(tr("A rule needs a name.").to_string());
+            }
+            cx.notify();
+            return;
+        }
+        match parse_field(&text, kind) {
+            Ok(v) => {
+                if let Some(f) = self.props.fields.get_mut(idx) {
+                    f.error = None;
+                }
+                self.apply_field(&key, v);
+                self.commit_graph(window, cx);
+            }
+            Err(e) => {
+                if let Some(f) = self.props.fields.get_mut(idx) {
+                    f.error = Some(e);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn sync_props(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = (self.selected_rule, self.selection.clone());
+        if !self.props.dirty && self.props.built_for.as_ref() == Some(&target) {
+            return;
+        }
+        self.props.dirty = false;
+        self.props.built_for = Some(target);
+        let specs: Vec<FieldSpec> = match (&self.selection, self.graph.as_ref()) {
+            (Some(Selection::Trigger), Some(g)) => {
+                let mut v = trigger_fields(g.trigger_source());
+                v.extend(rule_fields());
+                v
+            }
+            (Some(Selection::Step(p)), Some(g)) => match g.node(p) {
+                Some(n) => {
+                    let mut v = action_fields(&n.kind);
+                    let extra: Vec<FieldSpec> = common_fields().into_iter().filter(|(k, ..)| !v.iter().any(|(e, ..)| e == k)).collect();
+                    v.extend(extra);
+                    v
+                }
+                None => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        let mut fields = Vec::with_capacity(specs.len());
+        for (i, (key, label, hint, kind)) in specs.into_iter().enumerate() {
+            let text = field_text(self.field_value(&key).as_ref(), kind);
+            let input = cx.new(|cx| {
+                let mut st = InputState::new(window, cx).placeholder(tr(hint).to_string());
+                st.set_value(text, window, cx);
+                st
+            });
+            let sub = cx.subscribe_in(&input, window, move |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                    this.commit_field(i, window, cx);
+                }
+            });
+            fields.push(PropField { key, label, kind, input, error: None, _sub: sub });
+        }
+        self.props.fields = fields;
+    }
+
+    fn set_trigger_source(&mut self, source: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(g) = self.graph.as_mut() else { return };
+        if g.trigger_source() == Some(source) {
+            return;
+        }
+        if let Some(old) = g.trigger_source().map(str::to_string) {
+            g.set_trigger(&old, None);
+        }
+        let v: Value = match source {
+            "schedule" => {
+                let mut t = InlineTable::new();
+                t.insert("every", "5m".into());
+                Value::InlineTable(t)
+            }
+            "capture" | "app_switch" => Value::InlineTable(InlineTable::new()),
+            "power" => {
+                let mut t = InlineTable::new();
+                t.insert("on_battery", true.into());
+                Value::InlineTable(t)
+            }
+            "message" => "my-message".into(),
+            _ => true.into(),
+        };
+        g.trigger.insert(0, (source.to_string(), v));
+        self.commit_graph(window, cx);
+        self.props.invalidate();
+        self.sync_props(window, cx);
+    }
+
+    fn set_rule_flag(&mut self, key: &'static str, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(g) = self.graph.as_mut() {
+            g.set(key, if key == "while_locked" && !on { None } else { Some(on.into()) });
+        }
+        self.commit_graph(window, cx);
+    }
+
+    fn change_branches(&mut self, add: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Selection::Step(p)) = self.selection.clone() else { return };
+        let Some(n) = self.graph.as_mut().and_then(|g| g.node_mut(&p)) else { return };
+        if add {
+            n.branches.push(Vec::new());
+        } else if n.branches.len() > 1 {
+            n.branches.pop();
+        } else {
+            return;
+        }
+        self.commit_graph(window, cx);
+    }
+
+    fn render_field(&self, i: usize, f: &PropField, t: &FluentTheme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        v_flex()
+            .gap(px(4.0))
+            .child(caption(tr(f.label)).text_color(t.text_secondary))
+            .child(render_fluent_text_box(("gate-prop", i), &f.input, false, false, None, window, cx))
+            .when_some(f.error.clone(), |d, e| d.child(caption(e).text_color(t.system_critical)))
+            .into_any_element()
+    }
+
+    pub(crate) fn render_props(&self, t: &FluentTheme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let mut col = v_flex().gap(px(12.0)).p(px(12.0));
+        let entity = cx.entity();
+        match (&self.selection, self.graph.as_ref()) {
+            (Some(Selection::Trigger), Some(g)) => {
+                col = col.child(body_strong(tr("Trigger")));
+                let current = g.trigger_source();
+                let mut chips = h_flex().flex_wrap().gap(px(4.0));
+                for (i, src) in TRIGGER_SOURCES.iter().enumerate() {
+                    let src: &'static str = src;
+                    let mut b = FluentButton::new(("gate-trig-src", i)).label(tr(trigger_label(Some(src))));
+                    if current == Some(src) {
+                        b = b.accent();
+                    }
+                    chips = chips.child(b.on_click(cx.listener(move |this, _, window, cx| this.set_trigger_source(src, window, cx))));
+                }
+                col = col.child(chips);
+                let enabled = g.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+                let locked = g.get("while_locked").and_then(|v| v.as_bool()).unwrap_or(false);
+                let mut rule_header_done = false;
+                for (i, f) in self.props.fields.iter().enumerate() {
+                    if matches!(f.key, FieldKey::Rule(_)) && !rule_header_done {
+                        rule_header_done = true;
+                        let e1 = entity.clone();
+                        let e2 = entity.clone();
+                        col = col
+                            .child(div().h(px(1.0)).bg(t.divider_stroke_default))
+                            .child(body_strong(tr("Rule")))
+                            .child(
+                                FluentToggleSwitch::new("gate-prop-enabled", enabled)
+                                    .header(tr("Enabled"))
+                                    .on_toggle(move |on, window, cx| {
+                                        e1.update(cx, |this, cx| this.set_rule_flag("enabled", on, window, cx));
+                                    }),
+                            )
+                            .child(
+                                FluentToggleSwitch::new("gate-prop-locked", locked)
+                                    .header(tr("Run while BetterRecall is locked"))
+                                    .on_toggle(move |on, window, cx| {
+                                        e2.update(cx, |this, cx| this.set_rule_flag("while_locked", on, window, cx));
+                                    }),
+                            );
+                    }
+                    col = col.child(self.render_field(i, f, t, window, cx));
+                }
+                col = col.child(
+                    FluentButton::new("gate-prop-del-rule")
+                        .label(tr("Delete rule"))
+                        .danger()
+                        .on_click(cx.listener(|this, _, window, cx| this.delete_rule(window, cx))),
+                );
+            }
+            (Some(Selection::Step(p)), Some(g)) => {
+                if let Some(n) = g.node(p) {
+                    let powerful = POWERFUL_KINDS.contains(&n.kind.as_str());
+                    col = col.child(
+                        h_flex()
+                            .gap(px(6.0))
+                            .when(powerful, |d| d.child(glyph_icon(WARNING, 14.0).text_color(t.system_caution)))
+                            .child(body_strong(tr(step_label(&n.kind)))),
+                    );
+                    if powerful {
+                        col = col.child(
+                            caption(tr("Powerful step: saving asks for Windows Hello or your password."))
+                                .text_color(t.system_caution),
+                        );
+                    }
+                    for (i, f) in self.props.fields.iter().enumerate() {
+                        col = col.child(self.render_field(i, f, t, window, cx));
+                    }
+                    if n.kind == "parallel" {
+                        col = col.child(
+                            h_flex()
+                                .gap(px(6.0))
+                                .child(
+                                    FluentButton::new("gate-prop-add-branch")
+                                        .label(tr("Add branch"))
+                                        .on_click(cx.listener(|this, _, window, cx| this.change_branches(true, window, cx))),
+                                )
+                                .child(
+                                    FluentButton::new("gate-prop-del-branch")
+                                        .label(tr("Remove last branch"))
+                                        .disabled(n.branches.len() <= 1)
+                                        .on_click(cx.listener(|this, _, window, cx| this.change_branches(false, window, cx))),
+                                ),
+                        );
+                    }
+                    col = col.child(
+                        h_flex()
+                            .gap(px(6.0))
+                            .child(
+                                FluentButton::new("gate-prop-dup")
+                                    .label(tr("Duplicate"))
+                                    .on_click(cx.listener(|this, _, window, cx| this.duplicate_selected(window, cx))),
+                            )
+                            .child(
+                                FluentButton::new("gate-prop-del")
+                                    .label(tr("Delete"))
+                                    .danger()
+                                    .on_click(cx.listener(|this, _, window, cx| this.delete_selected(window, cx))),
+                            ),
+                    );
+                }
+            }
+            _ => {
+                col = col.child(
+                    body(tr("Select a node to see its properties. Right-click the canvas to add a step."))
+                        .text_color(t.text_secondary),
+                );
+            }
+        }
+        div()
+            .id("gate-props")
+            .w(px(PROPS_W))
+            .h_full()
+            .flex_none()
+            .border_l_1()
+            .border_color(t.divider_stroke_default)
+            .overflow_y_scroll()
+            .child(col)
+            .into_any_element()
+    }
+}

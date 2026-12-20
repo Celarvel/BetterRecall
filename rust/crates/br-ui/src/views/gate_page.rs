@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    AnyElement, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
@@ -91,6 +91,13 @@ enum PendingGateAction {
     EditApply(String),
 }
 
+#[derive(Debug, Clone)]
+pub enum ExternalSave {
+    Saved,
+    Failed(Vec<String>),
+    Cancelled(String),
+}
+
 pub struct GateView {
     agent: Arc<dyn AgentApi>,
     list: GateListReply,
@@ -106,8 +113,11 @@ pub struct GateView {
     presence_input: Entity<InputState>,
     presence_busy: bool,
     pending_presence: Option<PendingGateAction>,
+    external_save: bool,
     _presence_sub: Subscription,
 }
+
+impl EventEmitter<ExternalSave> for GateView {}
 
 fn check_toml_size(toml: &str) -> Result<(), String> {
     let encoded = serde_json::to_string(toml).map_err(|_| tr("Invalid TOML string.").to_string())?;
@@ -179,12 +189,18 @@ impl GateView {
             presence_input,
             presence_busy: false,
             pending_presence: None,
+            external_save: false,
             _presence_sub: presence_sub,
         }
     }
 
     pub fn has_dialog(&self) -> bool {
         self.dialog.is_some()
+    }
+
+    pub fn as_save_engine(&mut self) {
+        self.on_page = false;
+        self.notice_armed = true;
     }
 
     pub fn set_on_page(&mut self, on: bool) {
@@ -194,6 +210,7 @@ impl GateView {
     pub fn on_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dialog = None;
         self.pending_presence = None;
+        self.external_save = false;
         self.presence_busy = false;
         self.presence_input
             .update(cx, |i, cx| i.set_value(String::new(), window, cx));
@@ -534,6 +551,46 @@ impl GateView {
                             errors: split_error_lines(&friendly_error_text(e.kind, Some(&e.message))),
                             saving: false,
                         });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn save_external(&mut self, toml: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.external_save {
+            return;
+        }
+        if let Err(err) = check_toml_size(&toml) {
+            cx.emit(ExternalSave::Failed(vec![err]));
+            return;
+        }
+        self.external_save = true;
+        let agent = self.agent.clone();
+        let toml_call = toml.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.gate_set(&toml_call) })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                match res {
+                    Ok(()) => {
+                        this.external_save = false;
+                        this.reload(cx);
+                        cx.emit(ExternalSave::Saved);
+                    }
+                    Err(e) if AgentErrors::is_presence_required(&e.message) => {
+                        this.pending_presence = Some(PendingGateAction::SetToml { toml, is_add: false });
+                        this.review_then_presence(&e.message, window, cx);
+                    }
+                    Err(e) => {
+                        this.external_save = false;
+                        cx.emit(ExternalSave::Failed(split_error_lines(&friendly_error_text(
+                            e.kind,
+                            Some(&e.message),
+                        ))));
                     }
                 }
                 cx.notify();
@@ -959,6 +1016,13 @@ impl GateView {
             .update(cx, |i, cx| i.set_value(String::new(), window, cx));
         let text = detail.unwrap_or_else(|| tr(PRESENCE_CANCEL_TEXT).to_string());
         let pending = self.pending_presence.take();
+        if self.external_save && matches!(pending, Some(PendingGateAction::SetToml { .. })) {
+            self.external_save = false;
+            self.dialog = None;
+            cx.emit(ExternalSave::Cancelled(text));
+            cx.notify();
+            return;
+        }
         if let Some(PendingGateAction::SetToml { is_add, .. }) = pending {
             self.dialog = Some(GateDialog::Editor {
                 is_add,
@@ -998,6 +1062,22 @@ impl GateView {
                 .await;
             let _ = weak.update_in(cx, |this, _window, cx| {
                 this.busy = false;
+                if this.external_save && matches!(action, PendingGateAction::SetToml { .. }) {
+                    this.external_save = false;
+                    this.dialog = None;
+                    match res {
+                        Ok(()) => {
+                            this.reload(cx);
+                            cx.emit(ExternalSave::Saved);
+                        }
+                        Err(e) => cx.emit(ExternalSave::Failed(split_error_lines(&friendly_error_text(
+                            e.kind,
+                            Some(&e.message),
+                        )))),
+                    }
+                    cx.notify();
+                    return;
+                }
                 match res {
                     Ok(()) => {
                         this.dialog = None;
@@ -1668,9 +1748,18 @@ impl Render for GateView {
                     .flex_wrap()
                     .gap(px(8.0))
                     .child(
+                        FluentButton::new("gate-open-editor")
+                            .label(tr("Open editor"))
+                            .accent()
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let agent = this.agent.clone();
+                                cx.defer(move |cx| crate::views::gate_editor::open(agent, None, cx));
+                            })),
+                    )
+                    .child(
                         FluentButton::new("gate-add-rule")
                             .label(tr("Add rule"))
-                            .accent()
                             .disabled(self.busy)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_editor(true, window, cx);

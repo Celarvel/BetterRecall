@@ -305,6 +305,7 @@ fn main() {
                     if let Some(hwnd) = platform::hwnd_from_window(window) {
                         platform::apply_display_affinity(hwnd, cap);
                     }
+                    crate::views::gate_editor::apply_capturable(cap, cx);
                     if !is_mock {
                         let settings = agent_s.settings();
                         br_core::Log::set_level(br_core::Log::parse_level(Some(
@@ -428,6 +429,9 @@ fn main() {
                 std::process::exit(3);
             }
             *main_handle_slot.borrow_mut() = main_window;
+            if args.mock_gate_editor {
+                crate::views::gate_editor::open(agent.clone(), None, cx);
+            }
 
             if args.mock_capture_flip
                 && let Some(handle) = main_window

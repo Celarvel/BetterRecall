@@ -1,0 +1,1149 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Celarvel
+
+//! Recall Gate Editor window: rule list, visual flow and code views of the rules file, docs side panel; saves through GateView's guarded save path.
+
+pub mod canvas;
+pub mod graph;
+pub mod props;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use gpui::{
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Global,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, WindowBounds,
+    WindowHandle, WindowsWindowBackground, div, prelude::FluentBuilder as _, px, size,
+};
+use gpui_component::input::{Editor, EditorState, InputEvent, InputState, Position};
+use gpui_component_base::input::{Diagnostic, DiagnosticSeverity};
+use gpui_component::text::TextView;
+use gpui_component::{Root, TitleBar, h_flex, v_flex};
+use toml_edit::DocumentMut;
+
+use crate::fluent::controls::{FluentButton, FluentToggleSwitch, render_content_dialog, render_fluent_text_box};
+use crate::fluent::icons::{LOCK, WARNING, glyph_icon};
+use crate::fluent::title_bar::FluentTitleBar;
+use crate::fluent::tokens::FluentTheme;
+use crate::fluent::typography::{body, body_strong, caption};
+use crate::i18n::{tr, trf};
+use crate::mock::{AgentApi, friendly_error_text};
+use crate::views::gate_page::{ExternalSave, GateView};
+use crate::{motion, platform, theme};
+
+use graph::{RuleGraph, StepNode};
+
+pub const CODE_DOCS: &str = include_str!("../../../../../../docs/recall-gate/code.md");
+pub const VISUAL_DOCS: &str = include_str!("../../../../../../docs/recall-gate/visual.md");
+
+const RULE_LIST_W: f32 = 240.0;
+const DOCS_W: f32 = 420.0;
+const UNDO_MAX: usize = 100;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EditorView {
+    Visual,
+    Code,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Selection {
+    Trigger,
+    Step(graph::NodePath),
+}
+
+struct EditorSlot {
+    handle: WindowHandle<Root>,
+    editor: Entity<GateEditor>,
+}
+
+#[derive(Default)]
+struct EditorGlobal(Option<EditorSlot>);
+
+impl Global for EditorGlobal {}
+
+pub fn open(agent: Arc<dyn AgentApi>, rule: Option<String>, cx: &mut App) {
+    if let Some((handle, editor)) = cx
+        .try_global::<EditorGlobal>()
+        .and_then(|g| g.0.as_ref())
+        .map(|s| (s.handle, s.editor.clone()))
+    {
+        let ok = handle
+            .update(cx, |_, window, cx| {
+                window.activate();
+                if let Some(name) = rule.clone() {
+                    editor.update(cx, |e, cx| e.select_rule_by_name(&name, window, cx));
+                }
+            })
+            .is_ok();
+        if ok {
+            return;
+        }
+        cx.set_global(EditorGlobal(None));
+    }
+    let capturable = !agent.settings().security.exclude_own_windows;
+    let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);
+    let mut opts = TitleBar::window_options();
+    opts.window_bounds = Some(WindowBounds::Windowed(bounds));
+    opts.window_min_size = Some(size(px(860.0), px(520.0)));
+    opts.windows_window_background = WindowsWindowBackground::MicaBackdrop;
+    if let Some(ref mut tb) = opts.titlebar {
+        tb.title = Some(tr("Recall Gate Editor").to_string().into());
+    }
+    let mut created: Option<Entity<GateEditor>> = None;
+    let res = cx.open_window(opts, |window, cx| {
+        if let Some(hwnd) = platform::hwnd_from_window(window) {
+            platform::apply_display_affinity(hwnd, capturable);
+        }
+        motion::apply_to_window(window, cx);
+        theme::follow_app_theme(window, cx);
+        let editor = cx.new(|cx| GateEditor::new(agent.clone(), rule.clone(), window, cx));
+        let close_ref = editor.clone();
+        window.on_window_should_close(cx, move |window, cx| {
+            close_ref.update(cx, |e, cx| e.request_close(window, cx))
+        });
+        created = Some(editor.clone());
+        cx.new(|cx| Root::new(editor, window, cx))
+    });
+    match (res, created) {
+        (Ok(handle), Some(editor)) => cx.set_global(EditorGlobal(Some(EditorSlot { handle, editor }))),
+        (Err(e), _) => br_core::Log::warn(&format!("gate editor: window create failed | {e}")),
+        _ => {}
+    }
+}
+
+pub fn close_now(cx: &mut App) {
+    let Some(handle) = cx.try_global::<EditorGlobal>().and_then(|g| g.0.as_ref()).map(|s| s.handle) else {
+        return;
+    };
+    cx.set_global(EditorGlobal(None));
+    let _ = handle.update(cx, |_, window, _| window.remove_window());
+}
+
+pub fn apply_capturable(capturable: bool, cx: &mut App) {
+    let Some(handle) = cx.try_global::<EditorGlobal>().and_then(|g| g.0.as_ref()).map(|s| s.handle) else {
+        return;
+    };
+    let _ = handle.update(cx, |_, window, _| {
+        if let Some(hwnd) = platform::hwnd_from_window(window) {
+            platform::apply_display_affinity(hwnd, capturable);
+        }
+    });
+}
+
+fn forget_slot(cx: &mut App) {
+    if cx.has_global::<EditorGlobal>() {
+        cx.set_global(EditorGlobal(None));
+    }
+}
+
+pub struct RuleRow {
+    pub name: String,
+    pub enabled: bool,
+    pub while_locked: bool,
+    pub powerful: bool,
+}
+
+pub struct GateEditor {
+    pub(crate) agent: Arc<dyn AgentApi>,
+    engine: Entity<GateView>,
+    pub(crate) focus: FocusHandle,
+    pub(crate) canvas_focus: FocusHandle,
+    pub(crate) view: EditorView,
+    docs_open: bool,
+    docs_query: Entity<InputState>,
+    loaded: bool,
+    load_error: Option<String>,
+    pub(crate) text: String,
+    saved_text: String,
+    pub(crate) doc: Option<DocumentMut>,
+    parse_error: Option<(String, Option<std::ops::Range<usize>>)>,
+    pub(crate) selected_rule: Option<usize>,
+    pub(crate) graph: Option<RuleGraph>,
+    pub(crate) graph_error: Option<String>,
+    pub(crate) selection: Option<Selection>,
+    layouts: HashMap<String, RuleGraph>,
+    code: Entity<EditorState>,
+    suppress_code_event: bool,
+    code_stale: bool,
+    undo: Vec<String>,
+    redo: Vec<String>,
+    errors: Vec<String>,
+    saving: bool,
+    status: Option<String>,
+    close_prompt: bool,
+    close_after_save: bool,
+    templates_open: bool,
+    initial_rule: Option<String>,
+    pub(crate) clipboard: Option<StepNode>,
+    pub(crate) cv: canvas::CanvasState,
+    pub(crate) props: props::PropsState,
+    _subs: Vec<Subscription>,
+}
+
+fn offset_to_position(text: &str, offset: usize) -> Position {
+    let offset = offset.min(text.len());
+    let before = &text[..text.floor_char_boundary(offset)];
+    let line = before.matches('\n').count() as u32;
+    let col = before.rsplit('\n').next().map(|l| l.encode_utf16().count()).unwrap_or(0) as u32;
+    Position::new(line, col)
+}
+
+fn unique_rule_name(doc: &DocumentMut) -> String {
+    let names = graph::rule_names(doc);
+    (1..)
+        .map(|i| if i == 1 { "new-rule".to_string() } else { format!("new-rule-{i}") })
+        .find(|n| !names.contains(n))
+        .unwrap_or_else(|| "new-rule".to_string())
+}
+
+pub(crate) fn rule_template(kind: &str, name: &str) -> String {
+    let trigger = match kind {
+        "capture" => "capture = { app = \"notepad.exe\" }",
+        "app_switch" => "app_switch = { app = \"code.exe\" }",
+        "idle" => "idle = true",
+        "locked" => "locked = true",
+        "power" => "power = { on_battery = true, below = 20 }",
+        "message" => "message = \"my-message\"",
+        "manual" => "manual = true",
+        _ => "schedule = { every = \"5m\" }",
+    };
+    format!(
+        "[[rule]]\nname = \"{name}\"\nenabled = true\n[rule.trigger]\n{trigger}\n[[rule.step]]\nnotify = {{ title = \"Recall Gate\", text = \"Rule ran\" }}\n"
+    )
+}
+
+pub(crate) const TEMPLATE_KINDS: &[(&str, &str)] = &[
+    ("schedule", "Schedule"),
+    ("capture", "Capture"),
+    ("app_switch", "App switch"),
+    ("idle", "Idle"),
+    ("locked", "Lock"),
+    ("power", "Power"),
+    ("message", "Message"),
+    ("manual", "Manual"),
+];
+
+fn docs_sections(text: &str, query: &str) -> String {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    let mut current = String::new();
+    let flush = |current: &mut String, out: &mut String| {
+        if current.to_lowercase().contains(&q) {
+            out.push_str(current);
+            out.push('\n');
+        }
+        current.clear();
+    };
+    for line in text.lines() {
+        if line.starts_with("## ") || line.starts_with("### ") {
+            flush(&mut current, &mut out);
+        }
+        current.push_str(line);
+        current.push('\n');
+    }
+    flush(&mut current, &mut out);
+    out
+}
+
+impl GateEditor {
+    fn new(agent: Arc<dyn AgentApi>, rule: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let engine = cx.new(|cx| {
+            let mut v = GateView::new(agent.clone(), window, cx);
+            v.as_save_engine();
+            v
+        });
+        let code = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language("toml")
+                .line_number(true)
+                .folding(false)
+                .auto_close(true)
+        });
+        let docs_query = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search the docs")));
+        let palette_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search steps")));
+        let mut subs = Vec::new();
+        subs.push(cx.subscribe_in(&engine, window, |this, _, ev: &ExternalSave, window, cx| {
+            this.on_save_result(ev.clone(), window, cx);
+        }));
+        subs.push(cx.subscribe_in(&code, window, |this, _, ev: &InputEvent, _window, cx| {
+            if matches!(ev, InputEvent::Change) && !this.suppress_code_event {
+                let value = this.code.read(cx).value().to_string();
+                if value != this.text {
+                    this.push_undo();
+                    this.text = value;
+                    this.reparse(cx);
+                    this.graph = None;
+                    cx.notify();
+                }
+            }
+        }));
+        subs.push(cx.observe(&docs_query, |_, _, cx| cx.notify()));
+        subs.push(cx.subscribe_in(&palette_input, window, |this, _, ev: &InputEvent, window, cx| {
+            match ev {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => this.palette_pick_first(window, cx),
+                _ => {}
+            }
+        }));
+        let mut this = Self {
+            agent,
+            engine,
+            focus: cx.focus_handle(),
+            canvas_focus: cx.focus_handle(),
+            view: EditorView::Visual,
+            docs_open: false,
+            docs_query,
+            loaded: false,
+            load_error: None,
+            text: String::new(),
+            saved_text: String::new(),
+            doc: None,
+            parse_error: None,
+            selected_rule: None,
+            graph: None,
+            graph_error: None,
+            selection: None,
+            layouts: HashMap::new(),
+            code,
+            suppress_code_event: false,
+            code_stale: true,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            errors: Vec::new(),
+            saving: false,
+            status: None,
+            close_prompt: false,
+            close_after_save: false,
+            templates_open: false,
+            initial_rule: rule,
+            clipboard: None,
+            cv: canvas::CanvasState::new(palette_input),
+            props: props::PropsState::default(),
+            _subs: subs,
+        };
+        this.load(window, cx);
+        this
+    }
+
+    fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx.background_spawn(async move { agent.gate_get() }).await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                match res {
+                    Ok(toml) => {
+                        let toml = if toml.trim().is_empty() { "version = 1\n".to_string() } else { toml };
+                        this.loaded = true;
+                        this.load_error = None;
+                        this.saved_text = toml.clone();
+                        this.text = toml;
+                        this.undo.clear();
+                        this.redo.clear();
+                        this.reparse(cx);
+                        this.code_stale = true;
+                        let name = this.initial_rule.take();
+                        let idx = name
+                            .and_then(|n| this.doc.as_ref().and_then(|d| graph::rule_index(d, &n)))
+                            .or_else(|| this.rule_count().gt(&0).then_some(0));
+                        this.select_rule(idx, window, cx);
+                        let h = this.canvas_focus.clone();
+                        window.focus(&h, cx);
+                    }
+                    Err(e) => {
+                        this.load_error = Some(friendly_error_text(e.kind, Some(&e.message)));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn rule_count(&self) -> usize {
+        self.doc.as_ref().map(|d| graph::rule_names(d).len()).unwrap_or(0)
+    }
+
+    fn reparse(&mut self, cx: &mut Context<Self>) {
+        match self.text.parse::<DocumentMut>() {
+            Ok(doc) => {
+                self.doc = Some(doc);
+                self.parse_error = None;
+            }
+            Err(e) => {
+                self.doc = None;
+                self.parse_error = Some((e.message().to_string(), e.span()));
+            }
+        }
+        if let Some(idx) = self.selected_rule
+            && idx >= self.rule_count()
+        {
+            self.selected_rule = self.rule_count().checked_sub(1);
+        }
+        self.update_diagnostics(cx);
+    }
+
+    fn update_diagnostics(&mut self, cx: &mut Context<Self>) {
+        let text = self.text.clone();
+        let err = self.parse_error.clone();
+        self.code.update(cx, |st, cx| {
+            if let Some(set) = st.diagnostics_mut() {
+                set.clear();
+                if let Some((msg, span)) = err {
+                    let span = span.unwrap_or(0..0);
+                    let start = offset_to_position(&text, span.start);
+                    let end = offset_to_position(&text, span.end.max(span.start + 1));
+                    set.push(Diagnostic::new(start..end, msg).with_severity(DiagnosticSeverity::Error));
+                }
+            }
+            cx.notify();
+        });
+    }
+
+    pub(crate) fn is_dirty(&self) -> bool {
+        self.text != self.saved_text
+    }
+
+    pub(crate) fn push_undo(&mut self) {
+        self.undo.push(self.text.clone());
+        if self.undo.len() > UNDO_MAX {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    pub(crate) fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(prev) = self.undo.pop() {
+            self.redo.push(std::mem::replace(&mut self.text, prev));
+            self.after_text_replaced(window, cx);
+        }
+    }
+
+    pub(crate) fn redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(next) = self.redo.pop() {
+            self.undo.push(std::mem::replace(&mut self.text, next));
+            self.after_text_replaced(window, cx);
+        }
+    }
+
+    fn after_text_replaced(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reparse(cx);
+        self.code_stale = true;
+        if self.view == EditorView::Code {
+            self.sync_code(window, cx);
+        }
+        let idx = self.selected_rule;
+        self.load_graph(idx, window, cx);
+        cx.notify();
+    }
+
+    fn sync_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.code_stale {
+            return;
+        }
+        self.code_stale = false;
+        self.suppress_code_event = true;
+        let text = self.text.clone();
+        self.code.update(cx, |st, cx| st.set_value(text, window, cx));
+        self.suppress_code_event = false;
+        self.update_diagnostics(cx);
+    }
+
+    pub(crate) fn select_rule(&mut self, idx: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        self.stash_layout();
+        self.selected_rule = idx;
+        self.selection = None;
+        self.load_graph(idx, window, cx);
+        self.cv.fit_pending = true;
+        cx.notify();
+    }
+
+    pub fn select_rule_by_name(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let idx = self.doc.as_ref().and_then(|d| graph::rule_index(d, name));
+        if idx.is_some() {
+            self.select_rule(idx, window, cx);
+        }
+    }
+
+    fn stash_layout(&mut self) {
+        if let Some(g) = &self.graph {
+            self.layouts.insert(g.name(), g.clone());
+        }
+    }
+
+    pub(crate) fn load_graph(&mut self, idx: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let old = self.graph.take();
+        self.graph_error = None;
+        if let (Some(doc), Some(idx)) = (self.doc.as_ref(), idx) {
+            match graph::read_rule(doc, idx) {
+                Ok(mut g) => {
+                    let name = g.name();
+                    if let Some(prev) = old.as_ref().filter(|o| o.name() == name).or_else(|| self.layouts.get(&name)) {
+                        g.copy_positions_from(prev);
+                    }
+                    g.fill_positions();
+                    self.graph = Some(g);
+                }
+                Err(e) => self.graph_error = Some(e),
+            }
+        }
+        if let (Some(g), Some(Selection::Step(p))) = (&self.graph, &self.selection)
+            && g.node(p).is_none()
+        {
+            self.selection = None;
+        }
+        self.props.invalidate();
+        self.sync_props(window, cx);
+    }
+
+    pub(crate) fn commit_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(doc), Some(idx), Some(g)) = (self.doc.as_mut(), self.selected_rule, self.graph.as_ref()) else {
+            return;
+        };
+        if graph::write_rule(doc, idx, g).is_err() {
+            return;
+        }
+        let new_text = doc.to_string();
+        if new_text != self.text {
+            self.push_undo();
+            self.text = new_text;
+            self.code_stale = true;
+        }
+        let _ = window;
+        cx.notify();
+    }
+
+    pub(crate) fn rule_rows(&self) -> Vec<RuleRow> {
+        let Some(doc) = self.doc.as_ref() else {
+            return Vec::new();
+        };
+        let n = graph::rule_names(doc).len();
+        (0..n)
+            .map(|i| match graph::read_rule(doc, i) {
+                Ok(g) => RuleRow {
+                    name: g.name(),
+                    enabled: g.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true),
+                    while_locked: g.get("while_locked").and_then(|v| v.as_bool()).unwrap_or(false),
+                    powerful: g.is_powerful(),
+                },
+                Err(_) => RuleRow {
+                    name: graph::rule_names(doc).get(i).cloned().unwrap_or_default(),
+                    enabled: false,
+                    while_locked: false,
+                    powerful: false,
+                },
+            })
+            .collect()
+    }
+
+    fn set_rule_enabled(&mut self, idx: usize, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc.as_mut() else {
+            return;
+        };
+        let Some(tbl) = doc
+            .get_mut("rule")
+            .and_then(toml_edit::Item::as_array_of_tables_mut)
+            .and_then(|a| a.get_mut(idx))
+        else {
+            return;
+        };
+        tbl["enabled"] = toml_edit::value(on);
+        let new_text = doc.to_string();
+        self.push_undo();
+        self.text = new_text;
+        self.code_stale = true;
+        if self.selected_rule == Some(idx)
+            && let Some(g) = self.graph.as_mut()
+        {
+            g.set("enabled", Some(on.into()));
+            self.props.invalidate();
+            self.sync_props(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn add_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(doc) = self.doc.as_mut() else {
+            return;
+        };
+        let name = unique_rule_name(doc);
+        let g = RuleGraph::new_named(&name);
+        let idx = graph::append_rule(doc, &g);
+        let new_text = doc.to_string();
+        self.push_undo();
+        self.text = new_text;
+        self.code_stale = true;
+        self.select_rule(Some(idx), window, cx);
+        self.selection = Some(Selection::Trigger);
+        self.props.invalidate();
+        self.sync_props(window, cx);
+    }
+
+    pub(crate) fn delete_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(doc), Some(idx)) = (self.doc.as_mut(), self.selected_rule) else {
+            return;
+        };
+        graph::remove_rule(doc, idx);
+        let new_text = doc.to_string();
+        self.push_undo();
+        self.text = new_text;
+        self.code_stale = true;
+        self.graph = None;
+        let n = self.rule_count();
+        let next = if n == 0 { None } else { Some(idx.min(n - 1)) };
+        self.select_rule(next, window, cx);
+    }
+
+    fn insert_template(&mut self, kind: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.templates_open = false;
+        let name = self
+            .doc
+            .as_ref()
+            .map(unique_rule_name)
+            .unwrap_or_else(|| "new-rule".to_string());
+        let mut text = self.text.clone();
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push('\n');
+        text.push_str(&rule_template(kind, &name));
+        self.push_undo();
+        self.text = text;
+        self.reparse(cx);
+        self.code_stale = true;
+        self.sync_code(window, cx);
+        cx.notify();
+    }
+
+    fn switch_view(&mut self, view: EditorView, window: &mut Window, cx: &mut Context<Self>) {
+        if self.view == view {
+            return;
+        }
+        match view {
+            EditorView::Code => {
+                self.view = EditorView::Code;
+                self.sync_code(window, cx);
+                self.code.update(cx, |st, cx| st.focus(window, cx));
+            }
+            EditorView::Visual => {
+                if self.parse_error.is_some() {
+                    self.status = Some(tr("Fix the errors in the code before switching to the visual view.").to_string());
+                    cx.notify();
+                    return;
+                }
+                self.view = EditorView::Visual;
+                let idx = self.selected_rule.filter(|i| *i < self.rule_count()).or_else(|| (self.rule_count() > 0).then_some(0));
+                self.selected_rule = idx;
+                self.load_graph(idx, window, cx);
+                window.focus(&self.canvas_focus.clone(), cx);
+            }
+        }
+        self.status = None;
+        cx.notify();
+    }
+
+    pub(crate) fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving || !self.loaded {
+            return;
+        }
+        self.commit_props(window, cx);
+        if let Some((msg, _)) = &self.parse_error {
+            self.errors = vec![msg.clone()];
+            cx.notify();
+            return;
+        }
+        self.saving = true;
+        self.errors.clear();
+        self.status = None;
+        let text = self.text.clone();
+        self.engine.update(cx, |v, cx| v.save_external(text, window, cx));
+        cx.notify();
+    }
+
+    fn on_save_result(&mut self, ev: ExternalSave, window: &mut Window, cx: &mut Context<Self>) {
+        self.saving = false;
+        match ev {
+            ExternalSave::Saved => {
+                self.saved_text = self.text.clone();
+                self.errors.clear();
+                self.status = Some(tr("Rules saved.").to_string());
+                if self.close_after_save {
+                    self.close_after_save = false;
+                    self.close_prompt = false;
+                    forget_slot(cx);
+                    window.remove_window();
+                    return;
+                }
+            }
+            ExternalSave::Failed(lines) => {
+                self.errors = lines;
+                self.close_after_save = false;
+            }
+            ExternalSave::Cancelled(text) => {
+                self.errors = vec![text];
+                self.close_after_save = false;
+            }
+        }
+        cx.notify();
+    }
+
+    fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_dirty() {
+            return;
+        }
+        self.push_undo();
+        self.text = self.saved_text.clone();
+        self.errors.clear();
+        self.status = None;
+        self.after_text_replaced(window, cx);
+    }
+
+    fn request_close(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.is_dirty() && self.loaded {
+            self.close_prompt = true;
+            cx.notify();
+            return false;
+        }
+        forget_slot(cx);
+        true
+    }
+
+    fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let m = &ev.keystroke.modifiers;
+        let key = ev.keystroke.key.as_str();
+        if m.control && !m.alt && key == "s" {
+            self.save(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if key == "escape" {
+            if self.cv.palette.is_some() {
+                self.cv.palette = None;
+            } else if self.templates_open {
+                self.templates_open = false;
+            } else if self.docs_open {
+                self.docs_open = false;
+            } else {
+                return;
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        if self.view == EditorView::Visual && self.canvas_focus.is_focused(window) {
+            self.canvas_key(ev, window, cx);
+        }
+    }
+
+    fn render_rule_list(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let rows = self.rule_rows();
+        let entity = cx.entity();
+        let mut list = v_flex().gap(px(2.0)).p(px(8.0));
+        for (i, row) in rows.into_iter().enumerate() {
+            let selected = self.selected_rule == Some(i);
+            let ent = entity.clone();
+            list = list.child(
+                h_flex()
+                    .id(("gate-ed-rule", i))
+                    .w_full()
+                    .gap(px(8.0))
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(4.0))
+                    .when(selected, |d| d.bg(t.subtle_fill_secondary))
+                    .hover(|d| d.bg(t.subtle_fill_secondary))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.view == EditorView::Visual || this.parse_error.is_none() {
+                            this.select_rule(Some(i), window, cx);
+                        }
+                    }))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(body(row.name.clone()).truncate())
+                            .child(
+                                h_flex()
+                                    .gap(px(6.0))
+                                    .when(row.while_locked, |d| {
+                                        d.child(
+                                            h_flex()
+                                                .gap(px(3.0))
+                                                .text_color(t.text_secondary)
+                                                .child(glyph_icon(LOCK, 11.0))
+                                                .child(caption(tr("While locked"))),
+                                        )
+                                    })
+                                    .when(row.powerful, |d| {
+                                        d.child(
+                                            h_flex()
+                                                .gap(px(3.0))
+                                                .text_color(t.system_caution)
+                                                .child(glyph_icon(WARNING, 11.0))
+                                                .child(caption(tr("Powerful"))),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .child(
+                        FluentToggleSwitch::new(("gate-ed-rule-on", i), row.enabled)
+                            .accessible_name(row.name)
+                            .on_toggle(move |on, window, cx| {
+                                ent.update(cx, |this, cx| this.set_rule_enabled(i, on, window, cx));
+                            }),
+                    ),
+            );
+        }
+        v_flex()
+            .w(px(RULE_LIST_W))
+            .h_full()
+            .flex_none()
+            .border_r_1()
+            .border_color(t.divider_stroke_default)
+            .child(
+                div()
+                    .id("gate-ed-rules-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .child(list),
+            )
+            .child(
+                div().p(px(8.0)).child(
+                    FluentButton::new("gate-ed-add-rule")
+                        .label(tr("Add rule"))
+                        .disabled(self.doc.is_none())
+                        .on_click(cx.listener(|this, _, window, cx| this.add_rule(window, cx))),
+                ),
+            )
+            .into_any_element()
+    }
+
+    fn render_toolbar(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let seg = |id: &'static str, label: &'static str, view: EditorView, cx: &mut Context<Self>| {
+            let on = self.view == view;
+            let mut b = FluentButton::new(id).label(tr(label)).min_w(px(80.0));
+            if on {
+                b = b.accent();
+            }
+            b.on_click(cx.listener(move |this, _, window, cx| this.switch_view(view, window, cx)))
+        };
+        h_flex()
+            .w_full()
+            .px(px(12.0))
+            .py(px(8.0))
+            .gap(px(8.0))
+            .border_b_1()
+            .border_color(t.divider_stroke_default)
+            .child(
+                h_flex()
+                    .gap(px(4.0))
+                    .child(seg("gate-ed-visual", "Visual", EditorView::Visual, cx))
+                    .child(seg("gate-ed-code", "Code", EditorView::Code, cx)),
+            )
+            .when(self.view == EditorView::Code, |d| {
+                d.child(
+                    FluentButton::new("gate-ed-templates")
+                        .label(tr("Insert rule"))
+                        .subtle()
+                        .disabled(!self.loaded)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.templates_open = !this.templates_open;
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(div().flex_1())
+            .when_some(self.status.clone(), |d, s| d.child(caption(s).text_color(t.text_secondary)))
+            .child(
+                FluentButton::new("gate-ed-docs")
+                    .label(tr("Docs"))
+                    .subtle()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.docs_open = !this.docs_open;
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn render_templates_menu(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let mut col = v_flex()
+            .absolute()
+            .top(px(48.0))
+            .left(px(RULE_LIST_W + 190.0))
+            .w(px(200.0))
+            .p(px(4.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(t.surface_stroke_flyout)
+            .bg(t.solid_bg_tertiary)
+            .shadow_lg();
+        for (i, (kind, label)) in TEMPLATE_KINDS.iter().enumerate() {
+            let kind = *kind;
+            col = col.child(
+                div()
+                    .id(("gate-ed-tpl", i))
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(4.0))
+                    .hover(|d| d.bg(t.subtle_fill_secondary))
+                    .child(body(tr(label)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.insert_template(kind, window, cx))),
+            );
+        }
+        col.into_any_element()
+    }
+
+    fn render_code_view(&self, t: &FluentTheme) -> AnyElement {
+        v_flex()
+            .size_full()
+            .p(px(8.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        Editor::new(&self.code)
+                            .h(gpui::relative(1.0))
+                            .font_family("Cascadia Mono")
+                            .text_size(px(13.0)),
+                    ),
+            )
+            .when_some(self.parse_error.clone(), |d, (msg, span)| {
+                let pos = span.map(|s| offset_to_position(&self.text, s.start));
+                let line = match pos {
+                    Some(p) => trf("Line {0}, column {1}: {2}", &[&(p.line + 1), &(p.character + 1), &msg]),
+                    None => msg,
+                };
+                d.child(caption(line).text_color(t.system_critical).pt(px(6.0)))
+            })
+            .into_any_element()
+    }
+
+    fn render_docs(&self, t: &FluentTheme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let src = match self.view {
+            EditorView::Visual => VISUAL_DOCS,
+            EditorView::Code => CODE_DOCS,
+        };
+        let query = self.docs_query.read(cx).value().to_string();
+        let text = docs_sections(src, &query);
+        let shown: SharedString = if text.trim().is_empty() {
+            tr("Nothing in the docs matches that search.").to_string().into()
+        } else {
+            text.into()
+        };
+        v_flex()
+            .w(px(DOCS_W))
+            .h_full()
+            .flex_none()
+            .border_l_1()
+            .border_color(t.divider_stroke_default)
+            .child(
+                h_flex()
+                    .px(px(12.0))
+                    .pt(px(10.0))
+                    .gap(px(8.0))
+                    .child(body_strong(match self.view {
+                        EditorView::Visual => tr("Visual editor docs"),
+                        EditorView::Code => tr("Rules file docs"),
+                    }))
+                    .child(div().flex_1())
+                    .child(
+                        FluentButton::new("gate-ed-docs-close")
+                            .label(tr("Close"))
+                            .subtle()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.docs_open = false;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .child(render_fluent_text_box("gate-ed-docs-q", &self.docs_query, false, false, None, window, cx)),
+            )
+            .child(
+                div().flex_1().min_h_0().px(px(12.0)).child(
+                    TextView::markdown(
+                        match self.view {
+                            EditorView::Visual => "gate-ed-docs-visual",
+                            EditorView::Code => "gate-ed-docs-code",
+                        },
+                        shown,
+                    )
+                    .selectable(true)
+                    .scrollable(true),
+                ),
+            )
+            .into_any_element()
+    }
+
+    fn render_footer(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        v_flex()
+            .w_full()
+            .border_t_1()
+            .border_color(t.divider_stroke_default)
+            .when(!self.errors.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id("gate-ed-errors")
+                        .max_h(px(120.0))
+                        .overflow_y_scroll()
+                        .px(px(12.0))
+                        .pt(px(8.0))
+                        .children(
+                            self.errors
+                                .iter()
+                                .map(|e| caption(e.clone()).text_color(t.system_critical)),
+                        ),
+                )
+            })
+            .child(
+                h_flex()
+                    .w_full()
+                    .px(px(12.0))
+                    .py(px(10.0))
+                    .gap(px(8.0))
+                    .child(
+                        caption(if self.is_dirty() {
+                            tr("Unsaved changes")
+                        } else {
+                            tr("No unsaved changes")
+                        })
+                        .text_color(t.text_secondary),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        FluentButton::new("gate-ed-discard")
+                            .label(tr("Discard"))
+                            .disabled(!self.is_dirty() || self.saving)
+                            .on_click(cx.listener(|this, _, window, cx| this.discard(window, cx))),
+                    )
+                    .child(
+                        FluentButton::new("gate-ed-save")
+                            .label(if self.saving { tr("Saving…") } else { tr("Save") })
+                            .accent()
+                            .disabled(!self.is_dirty() || self.saving || self.parse_error.is_some())
+                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_close_prompt(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let ent_save = cx.entity();
+        let ent_cancel = cx.entity();
+        let body_el = v_flex()
+            .gap(px(12.0))
+            .child(body(tr("Save your changes to the rules before closing?")))
+            .child(
+                h_flex().child(
+                    FluentButton::new("gate-ed-close-nosave")
+                        .label(tr("Don't save"))
+                        .subtle()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.close_prompt = false;
+                            this.saved_text = this.text.clone();
+                            forget_slot(cx);
+                            window.remove_window();
+                        })),
+                ),
+            )
+            .into_any_element();
+        render_content_dialog(
+            "gate-ed-close",
+            tr("Unsaved changes"),
+            body_el,
+            tr("Save"),
+            tr("Cancel"),
+            false,
+            self.parse_error.is_some(),
+            t,
+            move |_, window, cx| {
+                ent_save.update(cx, |this, cx| {
+                    this.close_after_save = true;
+                    this.close_prompt = false;
+                    this.save(window, cx);
+                });
+            },
+            move |_, _, cx| {
+                ent_cancel.update(cx, |this, cx| {
+                    this.close_prompt = false;
+                    cx.notify();
+                });
+            },
+        )
+    }
+}
+
+impl Render for GateEditor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        if self.props.needs_sync() {
+            self.sync_props(window, cx);
+        }
+        let main: AnyElement = if let Some(err) = self.load_error.clone() {
+            v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap(px(12.0))
+                .child(body(err).text_color(t.system_critical))
+                .child(
+                    FluentButton::new("gate-ed-retry")
+                        .label(tr("Try again"))
+                        .on_click(cx.listener(|this, _, window, cx| this.load(window, cx))),
+                )
+                .into_any_element()
+        } else if !self.loaded {
+            v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .child(body(tr("Loading rules…")).text_color(t.text_secondary))
+                .into_any_element()
+        } else {
+            let center = match self.view {
+                EditorView::Visual => self.render_visual(&t, window, cx),
+                EditorView::Code => self.render_code_view(&t),
+            };
+            h_flex()
+                .size_full()
+                .min_h_0()
+                .child(self.render_rule_list(&t, cx))
+                .child(div().flex_1().min_w_0().h_full().child(center))
+                .when(self.view == EditorView::Visual, |d| d.child(self.render_props(&t, window, cx)))
+                .when(self.docs_open, |d| d.child(self.render_docs(&t, window, cx)))
+                .into_any_element()
+        };
+        let engine_dialog = self.engine.update(cx, |v, cx| v.render_dialog(&t, window, cx));
+        v_flex()
+            .id("gate-editor-root")
+            .font(crate::i18n::ui_font())
+            .relative()
+            .size_full()
+            .track_focus(&self.focus)
+            .on_mouse_move(|_, _, cx| crate::presence::input(cx))
+            .on_scroll_wheel(|_, _, cx| crate::presence::input(cx))
+            .capture_any_mouse_down(|_, _, cx| crate::presence::input(cx))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| this.on_key(ev, window, cx)))
+            .when(t.paints_window_bg(), |d| d.bg(t.window_bg))
+            .text_color(t.text_primary)
+            .child(FluentTitleBar::new(tr("Recall Gate Editor").to_string()))
+            .child(self.render_toolbar(&t, cx))
+            .child(div().flex_1().min_h_0().child(main))
+            .child(self.render_footer(&t, cx))
+            .when(self.templates_open && self.view == EditorView::Code, |d| {
+                d.child(self.render_templates_menu(&t, cx))
+            })
+            .when(self.close_prompt, |d| d.child(self.render_close_prompt(&t, cx)))
+            .when_some(engine_dialog, |d, el| d.child(el))
+    }
+}
+

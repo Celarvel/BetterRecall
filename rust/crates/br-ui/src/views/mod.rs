@@ -16,6 +16,7 @@ pub mod donate;
 pub mod edition;
 pub mod engine_choice;
 pub mod frame_stats;
+pub mod gate_editor;
 pub mod gate_page;
 pub mod help;
 pub mod home;
