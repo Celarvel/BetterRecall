@@ -478,6 +478,18 @@ enum ActionJobKind {
         headers: Vec<(String, String)>,
         timeout_ms: Option<u64>,
     },
+    Webhook {
+        url: String,
+        secret: Option<String>,
+        event: String,
+        data: String,
+        timeout_ms: Option<u64>,
+    },
+    HomeAssistant {
+        service: String,
+        data: Value,
+        timeout_ms: Option<u64>,
+    },
     Pipe {
         name: String,
         send: String,
@@ -613,6 +625,32 @@ fn action_worker(
                 method,
                 body.as_deref(),
                 &headers,
+                timeout_ms,
+                &job.cfg,
+                job.deadline,
+                &combined_cancel,
+                &shutdown,
+            ),
+            ActionJobKind::Webhook {
+                url,
+                secret,
+                event,
+                data,
+                timeout_ms,
+            } => super::integrations::run_webhook(
+                &url,
+                secret.as_deref(),
+                &event,
+                &data,
+                timeout_ms,
+                &job.cfg,
+                job.deadline,
+                &combined_cancel,
+                &shutdown,
+            ),
+            ActionJobKind::HomeAssistant { service, data, timeout_ms } => super::integrations::run_home_assistant(
+                &service,
+                &data,
                 timeout_ms,
                 &job.cfg,
                 job.deadline,
@@ -2414,6 +2452,55 @@ impl Scheduler {
                     },
                 )
             }
+            ActionDef::Webhook { url, secret, event, data } => {
+                let u = match self.render_tpl(run_id, url, &now_str) {
+                    Ok(s) => s,
+                    Err(e) => return StepControl::Failed("webhook".to_string(), e),
+                };
+                let d = match data {
+                    Some(t) => match self.render_tpl(run_id, t, &now_str) {
+                        Ok(s) => s,
+                        Err(e) => return StepControl::Failed("webhook".to_string(), e),
+                    },
+                    None => String::new(),
+                };
+                if dry {
+                    self.record_and_advance(run_id, "webhook".to_string(), "dry: would send webhook");
+                    return StepControl::Continue;
+                }
+                if !self.rate_limiter.try_take() {
+                    return StepControl::Failed("webhook".to_string(), "rate limited".to_string());
+                }
+                self.dispatch_action(
+                    run_id,
+                    step.timeout_ms,
+                    ActionJobKind::Webhook {
+                        url: u,
+                        secret: secret.clone(),
+                        event: event.clone(),
+                        data: d,
+                        timeout_ms: step.timeout_ms,
+                    },
+                )
+            }
+            ActionDef::HomeAssistant { service, data } => {
+                if dry {
+                    self.record_and_advance(run_id, "home_assistant".to_string(), "dry: would call Home Assistant");
+                    return StepControl::Continue;
+                }
+                if !self.rate_limiter.try_take() {
+                    return StepControl::Failed("home_assistant".to_string(), "rate limited".to_string());
+                }
+                self.dispatch_action(
+                    run_id,
+                    step.timeout_ms,
+                    ActionJobKind::HomeAssistant {
+                        service: service.clone(),
+                        data: data.clone(),
+                        timeout_ms: step.timeout_ms,
+                    },
+                )
+            }
             ActionDef::Pipe { name, send, read, server } => {
                 let body = match self.render_tpl(run_id, send, &now_str) {
                     Ok(s) => s,
@@ -3491,6 +3578,8 @@ fn is_pause_gated_action(action: &ActionDef) -> bool {
             | ActionDef::Pipe { .. }
             | ActionDef::WriteFile { .. }
             | ActionDef::Http { .. }
+            | ActionDef::Webhook { .. }
+            | ActionDef::HomeAssistant { .. }
             | ActionDef::Emit { .. }
             | ActionDef::Call { .. }
     )
@@ -3597,6 +3686,8 @@ fn step_label(action: &ActionDef) -> String {
         ActionDef::WriteFile { append: true, .. } => "append".to_string(),
         ActionDef::WriteFile { append: false, .. } => "write".to_string(),
         ActionDef::Http { .. } => "http".to_string(),
+        ActionDef::Webhook { .. } => "webhook".to_string(),
+        ActionDef::HomeAssistant { .. } => "home_assistant".to_string(),
         ActionDef::Pipe { .. } => "pipe".to_string(),
         ActionDef::WaitFor { .. } => "wait_for".to_string(),
         ActionDef::Call { rule, .. } => format!("call {rule}"),

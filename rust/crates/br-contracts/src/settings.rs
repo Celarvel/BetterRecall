@@ -889,6 +889,10 @@ impl Default for GateSettings {
 #[serde(rename_all = "camelCase", default)]
 pub struct IntegrationsSettings {
     pub http: bool,
+    pub webhooks: bool,
+    pub home_assistant: bool,
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub home_assistant_url: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

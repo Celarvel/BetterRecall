@@ -56,6 +56,9 @@ pub const GUARDED_PRIVACY_KEYS: &[&str] = &[
     "ipc.allowClients",
     "gate.enabled",
     "integrations.http",
+    "integrations.webhooks",
+    "integrations.homeAssistant",
+    "integrations.homeAssistantUrl",
     "gate.allowOutsideTrigger",
     "gate.writeFolders",
     "gate.allowHosts",
@@ -272,6 +275,17 @@ pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
     if !old.integrations.http && new.integrations.http {
         out.push("integrations.http");
     }
+    if !old.integrations.webhooks && new.integrations.webhooks {
+        out.push("integrations.webhooks");
+    }
+    if !old.integrations.home_assistant && new.integrations.home_assistant {
+        out.push("integrations.homeAssistant");
+    }
+    if old.integrations.home_assistant_url.trim() != new.integrations.home_assistant_url.trim()
+        && !new.integrations.home_assistant_url.trim().is_empty()
+    {
+        out.push("integrations.homeAssistantUrl");
+    }
 
     if !old.mcp.enabled && new.mcp.enabled {
         out.push("mcp.enabled");
@@ -349,6 +363,9 @@ pub fn extract_guarded_values(s: &Settings) -> BTreeMap<String, Value> {
 
     map.insert("gate.enabled".to_string(), json!(s.gate.enabled));
     map.insert("integrations.http".to_string(), json!(s.integrations.http));
+    map.insert("integrations.webhooks".to_string(), json!(s.integrations.webhooks));
+    map.insert("integrations.homeAssistant".to_string(), json!(s.integrations.home_assistant));
+    map.insert("integrations.homeAssistantUrl".to_string(), json!(s.integrations.home_assistant_url));
     map.insert("gate.allowOutsideTrigger".to_string(), json!(s.gate.allow_outside_trigger));
     map.insert("gate.writeFolders".to_string(), json!(s.gate.write_folders));
     map.insert("gate.allowHosts".to_string(), json!(s.gate.allow_hosts));
@@ -571,6 +588,18 @@ pub fn apply_guarded_key(target: &mut Settings, key: &str, value: &Value) -> boo
         "integrations.http" => {
             let Some(v) = value.as_bool() else { return false };
             target.integrations.http = v;
+        }
+        "integrations.webhooks" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.integrations.webhooks = v;
+        }
+        "integrations.homeAssistant" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.integrations.home_assistant = v;
+        }
+        "integrations.homeAssistantUrl" => {
+            let Some(v) = value.as_str() else { return false };
+            target.integrations.home_assistant_url = v.to_string();
         }
         "gate.allowOutsideTrigger" => {
             let Some(v) = value.as_bool() else { return false };

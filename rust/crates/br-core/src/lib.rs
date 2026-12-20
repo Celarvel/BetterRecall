@@ -13,6 +13,7 @@ pub mod core_json;
 pub mod crypto;
 pub mod gate_guard;
 pub mod install_integrity;
+pub mod integration_secrets;
 pub mod ipc;
 pub mod log;
 pub mod log_export;

@@ -459,6 +459,8 @@ impl CommandProcessor {
     pub const ERR_SETUP_NOT_NEEDED: &'static str =
         "Windows Hello works on this PC. Unlock with it, then set a password in Settings.";
     pub const USAGE_AI: &'static str = "Usage: ai | ai setkey <key> | ai clearkey";
+    pub const USAGE_INTEGRATIONS: &'static str = "Usage: integrations secrets | integrations setsecret <name> <value> | integrations clearsecret <name>";
+    pub const ERR_SECRET_RULE: &'static str = "Secret names use a-z, 0-9, _ and - (up to 32). Secrets are 1 to 4096 printable characters with no spaces.";
     pub const USAGE_DESCRIBE: &'static str = "Usage: describe preview <id> | describe send <token>";
     pub const USAGE_CHAT: &'static str = "Usage: chat list | chat get <id> | chat send <json> | chat approve <json> | chat deny <token> | chat rename <json> | chat delete <id> | chat clear";
     pub const USAGE_MODELS: &'static str =
@@ -549,7 +551,7 @@ impl CommandProcessor {
     ];
     pub const USAGE_PRESENCE: &'static str = "Usage: presence foreground|background|activity";
     pub const USAGE_HELLO_OWNER: &'static str = "Usage: hello-owner <window handle>";
-    const UI_ONLY_VERBS: [&'static str; 32] = [
+    const UI_ONLY_VERBS: [&'static str; 33] = [
         "unlock",
         "confirm-presence",
         "hello-owner",
@@ -582,6 +584,7 @@ impl CommandProcessor {
         "update",
         "os-integrity",
         "mcp-approvals",
+        "integrations",
     ];
     const GUARDED_SETTING_GROUPS: [&'static str; 12] = [
         "security",
@@ -1484,6 +1487,7 @@ impl CommandProcessor {
                 self.embedding_switch_estimate_verb(&args)
             }
             "ai" => self.ai_verb(s, raw_rest(line)),
+            "integrations" => self.integrations_verb(s, raw_rest(line)),
             "describe" => self.describe(s, &args, ct),
             "export" => self.export(s, rest, ct),
             "logs-export" => self.logs_export(rest),
@@ -3547,6 +3551,48 @@ impl CommandProcessor {
             endpoint,
             usage,
             local,
+        }
+    }
+
+    fn integrations_verb(&self, s: &ClientSession, rest: &str) -> Reply {
+        let Some(home) = self.d.home.as_ref() else {
+            return Reply::err(Self::ERR_INTERNAL);
+        };
+        if let Some(locked) = self.lock_error_for(s) {
+            return Reply::err(locked);
+        }
+        let store = crate::integration_secrets::IntegrationSecrets::new(home);
+        let (sub, tail) = split_verb(rest);
+        match sub.to_ascii_lowercase().as_str() {
+            "secrets" if tail.is_empty() => {
+                Reply::ok(serde_json::json!({ "names": store.names() }).to_string())
+            }
+            "setsecret" => {
+                let (name, value) = split_verb(tail);
+                if !crate::integration_secrets::IntegrationSecrets::valid_name(name)
+                    || !crate::integration_secrets::IntegrationSecrets::valid_value(value)
+                {
+                    return Reply::err(Self::ERR_SECRET_RULE);
+                }
+                if store.set(name, value).is_err() {
+                    return Reply::err(Self::ERR_INTERNAL);
+                }
+                self.audit(s, "integrations setsecret", 1, "");
+                Reply::ok(serde_json::json!({ "names": store.names() }).to_string())
+            }
+            "clearsecret" if !tail.is_empty() => {
+                if !crate::integration_secrets::IntegrationSecrets::valid_name(tail) {
+                    return Reply::err(Self::ERR_SECRET_RULE);
+                }
+                if let Err(e) = store.clear(tail) {
+                    Log::warn_err("integrations clearsecret failed", &format!("{:?}", e.kind()));
+                    self.audit(s, "integrations clearsecret", 0, "");
+                    return Reply::err(Self::ERR_INTERNAL);
+                }
+                self.audit(s, "integrations clearsecret", 1, "");
+                Reply::ok(serde_json::json!({ "names": store.names() }).to_string())
+            }
+            _ => Reply::err(Self::USAGE_INTEGRATIONS),
         }
     }
 

@@ -257,6 +257,9 @@ impl GateRuntime {
             write_folders,
             allow_hosts: s.gate.allow_hosts.clone(),
             http_out: s.integrations.http,
+            webhooks_out: s.integrations.webhooks,
+            home_assistant: s.integrations.home_assistant,
+            home_assistant_url: s.integrations.home_assistant_url.clone(),
             data_home: self.home(),
             protect_system: s.gate.protect_system,
         }
