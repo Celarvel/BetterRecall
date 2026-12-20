@@ -1521,7 +1521,7 @@ impl CommandProcessor {
         for v in ["gpu", "lock", "replay", "pauses"] {
             list.push(v.to_string());
         }
-        if ui || self.settings().gate.allow_outside_trigger {
+        if ui || (self.settings().gate.enabled && self.settings().gate.allow_outside_trigger) {
             list.push("gate".to_string());
         }
         if ui {
@@ -3600,7 +3600,7 @@ impl CommandProcessor {
         if !ai.enabled {
             return Reply::err(Self::ERR_AI_OFF);
         }
-        let key_needed = ai.provider != AiDefaults::OPEN_AI;
+        let key_needed = !AiDefaults::key_optional(&ai.provider);
         let now = self.now();
         let mut all_tickets = self
             .describe_tickets
@@ -4552,7 +4552,7 @@ impl CommandProcessor {
                 if !ai.enabled {
                     return Reply::err(Self::ERR_AI_OFF);
                 }
-                if ai.provider != AiDefaults::OPEN_AI
+                if !AiDefaults::key_optional(&ai.provider)
                     && self.d.ai_key.as_ref().and_then(|k| k.read(&ai)).is_none()
                 {
                     return Reply::err(Self::ERR_NO_API_KEY);
@@ -4786,7 +4786,10 @@ impl CommandProcessor {
         let sub = sub_raw.to_ascii_lowercase();
 
         if s.kind == PipeKind::Public {
-            // PRIVACY: public pipe only allows 'gate run <rule>' when gate.allowOutsideTrigger is enabled.
+            // PRIVACY: public pipe only allows 'gate run <rule>' when gate.enabled and gate.allowOutsideTrigger are on.
+            if !self.settings().gate.enabled {
+                return Reply::err("Recall Gate is off.");
+            }
             if !self.settings().gate.allow_outside_trigger {
                 return Reply::err("Outside triggers are off.");
             }

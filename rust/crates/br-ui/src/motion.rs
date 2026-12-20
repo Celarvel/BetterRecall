@@ -273,6 +273,17 @@ pub fn decelerate() -> impl Fn(f32) -> f32 + Clone {
     cubic_bezier(0.0, 0.0, 0.0, 1.0)
 }
 
+pub fn pill_stretch(from_top: f32, to_top: f32, height: f32, delta: f32) -> (f32, f32) {
+    let d = delta.clamp(0.0, 1.0);
+    let lead = 1.0 - (1.0 - d) * (1.0 - d);
+    let trail = d * d;
+    let dist = to_top - from_top;
+    let (top_t, bottom_t) = if dist >= 0.0 { (trail, lead) } else { (lead, trail) };
+    let top = from_top + dist * top_t;
+    let bottom = from_top + height + dist * bottom_t;
+    (top, bottom - top)
+}
+
 pub fn accelerate() -> impl Fn(f32) -> f32 + Clone {
     cubic_bezier(0.7, 0.0, 1.0, 0.5)
 }

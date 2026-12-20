@@ -25,7 +25,7 @@ impl ChatProviders {
     pub fn for_provider(provider: &str) -> Result<Arc<dyn ChatProvider>, String> {
         match provider {
             AiDefaults::GEMINI => Ok(Arc::new(GeminiChat)),
-            AiDefaults::OPEN_AI => Ok(Arc::new(OpenAiChat)),
+            AiDefaults::OPEN_AI | AiDefaults::LOCAL => Ok(Arc::new(OpenAiChat)),
             AiDefaults::CLAUDE => Ok(Arc::new(ClaudeChat)),
             _ => Err(format!("Unknown provider: {provider}")),
         }

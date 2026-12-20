@@ -402,6 +402,7 @@ impl Default for CachedState {
                 index_queue: None,
                 nsfw_engine: None,
                 amd_ep: None,
+                fallbacks: Vec::new(),
             },
 
             has_status: false,

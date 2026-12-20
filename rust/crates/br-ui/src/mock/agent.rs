@@ -1217,6 +1217,7 @@ impl AgentApi for MockAgent {
                 .inference
                 .amd_experimental
                 .then(|| br_contracts::AmdEpStatus::new(br_contracts::AMD_EP_DOWNLOADING, None)),
+            fallbacks: Vec::new(),
         }
     }
 
@@ -1467,6 +1468,7 @@ impl AgentApi for MockAgent {
             "ipc.allowPurge" => s.ipc.allow_purge = value,
             "ipc.allowThumbnails" => s.ipc.allow_thumbnails = value,
             "ipc.workWhileLocked" => s.ipc.work_while_locked = value,
+            "gate.enabled" => s.gate.enabled = value,
             "gate.allowOutsideTrigger" => s.gate.allow_outside_trigger = value,
             "gate.protectSystem" => s.gate.protect_system = value,
             "mcp.enabled" => s.mcp.enabled = value,
@@ -1517,6 +1519,7 @@ impl AgentApi for MockAgent {
             "ui.donateShown" => s.ui.donate_shown = value,
             "ui.settingsCollapsed" => s.ui.settings_collapsed = value,
             "ui.noticesHidden" => s.ui.notices_hidden = value,
+            "ui.noticesSnoozed" => s.ui.notices_snoozed = value,
             "inference.edition" if br_contracts::edition::EDITIONS.contains(&value.as_str()) => {
                 s.inference.edition = value
             }
@@ -2154,7 +2157,7 @@ impl AgentApi for MockAgent {
                 "Cloud describe is off. Turn it on in Settings > Cloud describe.",
             ));
         }
-        if !st.ai_key_set && st.settings.ai.provider != "openai-compatible" {
+        if !st.ai_key_set && !matches!(st.settings.ai.provider.as_str(), "openai-compatible" | "local") {
             return Err(AgentError::server(
                 "No API key is set for this provider. Add one in Settings > Cloud describe.",
             ));

@@ -133,8 +133,16 @@ pub fn render_home_page(
         tr("Connecting to BetterRecall…").to_string()
     } else {
         let mut s = status_state_parts(&st, now).join("  ·  ");
-        if settings.ai.enabled {
+        let guarantee_shown = crate::views::notices::guarantee_notice_id(&settings)
+            .is_some_and(|id| !crate::views::notices::is_snoozed(&settings.ui.notices_snoozed, &id, now));
+        if settings.gate.enabled {
+            s.push_str(tr("  ·  Recall Gate is on"));
+        }
+        if guarantee_shown && crate::mock::ai_ends_guarantee(&settings.ai) {
             s.push_str(tr("  ·  No-network guarantee off: cloud describe is on."));
+        }
+        if guarantee_shown && crate::views::notices::gate_reaches_internet(&settings) {
+            s.push_str(tr("  ·  No-network guarantee off: Recall Gate can reach the internet."));
         }
         s
     };

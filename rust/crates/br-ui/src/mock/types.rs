@@ -579,6 +579,7 @@ pub struct AgentStatus {
     pub index_queue: Option<br_contracts::IndexQueueStatus>,
     pub nsfw_engine: Option<br_contracts::NsfwEngineStatus>,
     pub amd_ep: Option<br_contracts::AmdEpStatus>,
+    pub fallbacks: Vec<br_contracts::ActiveFallback>,
 }
 
 pub fn unchecked_drops_line(st: &AgentStatus) -> Option<String> {
@@ -1453,6 +1454,7 @@ pub struct UiSettings {
     pub donate_hidden: bool,
     pub settings_collapsed: String,
     pub notices_hidden: String,
+    pub notices_snoozed: String,
 }
 
 impl Default for UiSettings {
@@ -1469,6 +1471,7 @@ impl Default for UiSettings {
             donate_hidden: false,
             settings_collapsed: String::new(),
             notices_hidden: String::new(),
+            notices_snoozed: String::new(),
         }
     }
 }
@@ -1541,6 +1544,7 @@ impl AiSettings {
         }
         match self.provider.as_str() {
             "openai-compatible" => "https://api.openai.com/v1".to_string(),
+            "local" => "http://127.0.0.1:11434/v1".to_string(),
             "claude" => "https://api.anthropic.com".to_string(),
             _ => "https://generativelanguage.googleapis.com".to_string(),
         }
@@ -1553,6 +1557,7 @@ impl AiSettings {
         }
         match self.provider.as_str() {
             "openai-compatible" => "gpt-6-luna".to_string(),
+            "local" => String::new(),
             "claude" => "claude-opus-5-5".to_string(),
             _ => "gemini-3.8-flash".to_string(),
         }
@@ -1598,6 +1603,7 @@ impl Default for PerformanceSettings {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GateSettings {
+    pub enabled: bool,
     pub allow_outside_trigger: bool,
     pub write_folders: Vec<String>,
     pub allow_hosts: Vec<String>,
@@ -1607,6 +1613,7 @@ pub struct GateSettings {
 impl Default for GateSettings {
     fn default() -> Self {
         Self {
+            enabled: false,
             allow_outside_trigger: false,
             write_folders: vec![r"%USERPROFILE%\Documents\BetterRecall Gate".to_string()],
             allow_hosts: Vec::new(),
@@ -1708,6 +1715,7 @@ impl Settings {
             "ipc.allowPurge" => self.ipc.allow_purge,
             "ipc.allowThumbnails" => self.ipc.allow_thumbnails,
             "ipc.workWhileLocked" => self.ipc.work_while_locked,
+            "gate.enabled" => self.gate.enabled,
             "gate.allowOutsideTrigger" => self.gate.allow_outside_trigger,
             "gate.protectSystem" => self.gate.protect_system,
             "mcp.enabled" => self.mcp.enabled,
@@ -2059,11 +2067,21 @@ pub fn format_relative_time(ts: DateTime<Utc>, now: DateTime<Utc>) -> String {
     }
 }
 
+pub fn ai_ends_guarantee(a: &AiSettings) -> bool {
+    a.enabled && a.provider != "local"
+}
+
+pub fn model_leaves_pc(model: &str) -> bool {
+    let m = model.trim().to_ascii_lowercase();
+    m.ends_with("-cloud") || m.ends_with(":cloud") || m.contains("-cloud:") || m.starts_with("openrouter/")
+}
+
 pub fn provider_display_name(provider: &str) -> &str {
     match provider {
         "gemini" => "Google Gemini",
         "openai-compatible" => "OpenAI-compatible",
         "claude" => "Anthropic Claude",
+        "local" => "Local AI",
         other => other,
     }
 }

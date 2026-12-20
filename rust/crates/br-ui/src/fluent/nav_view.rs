@@ -369,8 +369,11 @@ impl RenderOnce for FluentNavigationView {
                         .bg(pill_color)
                         .with_animation(
                             ("fluent-nav-pill", pill_gen),
-                            Animation::new(motion::FAST).with_easing(motion::decelerate()),
-                            move |el, delta| el.top(px(from_y + (to_y - from_y) * delta)),
+                            Animation::new(motion::FAST),
+                            move |el, delta| {
+                                let (top, h) = motion::pill_stretch(from_y, to_y, 16.0, delta);
+                                el.top(px(top)).h(px(h))
+                            },
                         )
                         .into_any_element(),
                 )

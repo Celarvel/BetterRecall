@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
@@ -98,7 +98,10 @@ pub enum ExternalSave {
     Cancelled(String),
 }
 
+pub type GateTurnOnFn = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
+
 pub struct GateView {
+    on_turn_on: Option<GateTurnOnFn>,
     agent: Arc<dyn AgentApi>,
     list: GateListReply,
     expanded: HashSet<String>,
@@ -154,6 +157,10 @@ fn format_unix_datetime(ts: i64) -> String {
 }
 
 impl GateView {
+    pub fn set_on_turn_on(&mut self, f: GateTurnOnFn) {
+        self.on_turn_on = Some(f);
+    }
+
     pub fn new(agent: Arc<dyn AgentApi>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let list = if agent.is_live() {
             GateListReply::default()
@@ -175,6 +182,7 @@ impl GateView {
             },
         );
         Self {
+            on_turn_on: None,
             agent,
             list,
             expanded: HashSet::new(),
@@ -1627,6 +1635,7 @@ impl Render for GateView {
         let t = FluentTheme::of(cx);
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
         let bar_w = row_width(settings_page_width(viewport_w));
+        let gate_off = !self.agent.settings().gate.enabled;
         let now = self.agent.now();
 
         let rejected_first = self.list.rejected.first().map(|f| f.name.clone());
@@ -1650,6 +1659,22 @@ impl Render for GateView {
             .w_full()
             .gap(px(10.0))
             .mb(px(8.0))
+            .when(gate_off, |col| {
+                let nav = self.on_turn_on.clone();
+                col.child(
+                    FluentInfoBar::new(
+                        "gate-off-bar",
+                        InfoBarSeverity::Informational,
+                        tr("Recall Gate is off"),
+                        tr("No rule runs and no trigger fires. You can still open, edit and save rules."),
+                    )
+                    .closable(false)
+                    .available_width(bar_w)
+                    .when_some(nav, |bar, nav| {
+                        bar.action(tr("Turn on Recall Gate"), move |_, window, cx| nav(window, cx))
+                    }),
+                )
+            })
             .when_some(rejected_first, |col, name| {
                 let name_accept = name.clone();
                 let name_discard = name;

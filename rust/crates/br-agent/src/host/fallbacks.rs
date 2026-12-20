@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Celarvel
+
+//! 0.7.0 fallback alerts: one registry of the fallbacks running right now (agent sources plus the
+//! worker's list from its replies), sent to the UI in `AgentStatus.fallbacks`; a tray balloon once
+//! when one starts; log lines at start and end.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use br_contracts::{ActiveFallback, WorkerFallbacks};
+
+use crate::util::AgentLog;
+
+pub const RENOTIFY_AFTER: Duration = Duration::from_secs(30 * 60);
+
+#[derive(Default)]
+struct State {
+    agent: BTreeMap<String, ActiveFallback>,
+    worker: Vec<ActiveFallback>,
+    worker_gen: Option<u64>,
+    notified: HashMap<String, Instant>,
+}
+
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
+    let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    f(g.get_or_insert_with(State::default))
+}
+
+fn bump() {
+    GENERATION.fetch_add(1, Ordering::AcqRel);
+}
+
+pub fn generation() -> u64 {
+    GENERATION.load(Ordering::Acquire)
+}
+
+pub fn set(id: &str, fallback: &str, device: Option<String>, failures: u32) {
+    with(|s| {
+        if let Some(f) = s.agent.get_mut(id) {
+            if f.fallback != fallback || f.device != device {
+                f.fallback = fallback.to_string();
+                f.device = device;
+                f.failures = failures;
+                bump();
+            }
+            return;
+        }
+        AgentLog::warn(&format!(
+            "fallback start: {id} | {fallback} | device {} | {failures} failures",
+            device.as_deref().unwrap_or("-")
+        ));
+        s.agent.insert(
+            id.to_string(),
+            ActiveFallback {
+                id: id.to_string(),
+                component: id.to_string(),
+                fallback: fallback.to_string(),
+                device,
+                failures,
+                since_unix_ms: chrono::Utc::now().timestamp_millis(),
+            },
+        );
+        bump();
+    });
+}
+
+pub fn clear(id: &str) {
+    with(|s| {
+        if let Some(f) = s.agent.remove(id) {
+            let secs = (chrono::Utc::now().timestamp_millis() - f.since_unix_ms).max(0) / 1000;
+            AgentLog::info(&format!("fallback end: {id} after {secs} s"));
+            bump();
+        }
+    });
+}
+
+pub fn note_worker(f: Option<&WorkerFallbacks>) {
+    let Some(f) = f else { return };
+    with(|s| {
+        if s.worker_gen == Some(f.generation) && s.worker == f.active {
+            return;
+        }
+        for old in &s.worker {
+            if !f.active.iter().any(|n| n.id == old.id) {
+                AgentLog::info(&format!("fallback end: worker {}", old.id));
+            }
+        }
+        for new in &f.active {
+            if !s.worker.iter().any(|o| o.id == new.id) {
+                AgentLog::warn(&format!(
+                    "fallback start: worker {} | {} | device {} | {} failures",
+                    new.id,
+                    new.fallback,
+                    new.device.as_deref().unwrap_or("-"),
+                    new.failures
+                ));
+            }
+        }
+        s.worker_gen = Some(f.generation);
+        s.worker = f.active.clone();
+        bump();
+    });
+}
+
+pub fn snapshot() -> Vec<ActiveFallback> {
+    with(|s| {
+        let mut all: Vec<ActiveFallback> = s.agent.values().cloned().collect();
+        all.extend(s.worker.iter().cloned());
+        all.sort_by(|a, b| a.since_unix_ms.cmp(&b.since_unix_ms).then_with(|| a.id.cmp(&b.id)));
+        all
+    })
+}
+
+pub fn due_notifications(now: Instant) -> Vec<ActiveFallback> {
+    let active = snapshot();
+    with(|s| {
+        s.notified.retain(|id, at| {
+            active.iter().any(|f| &f.id == id) || now.duration_since(*at) < RENOTIFY_AFTER
+        });
+        let mut due = Vec::new();
+        for f in active {
+            if !s.notified.contains_key(&f.id) {
+                s.notified.insert(f.id.clone(), now);
+                due.push(f);
+            }
+        }
+        due
+    })
+}
+
+pub fn balloon_text(f: &ActiveFallback) -> (&'static str, String) {
+    let body = match f.component.as_str() {
+        "capture-wgc" => "Desktop duplication keeps failing, so Windows screen capture is used instead.".to_string(),
+        "ocr-windows" => "BetterRecall OCR keeps failing on the NPU, so Windows OCR reads the screen instead.".to_string(),
+        "whisper-off" => "The speech model keeps failing to load, so audio is not turned into text.".to_string(),
+        c if c.starts_with("device-") => {
+            let what = match &c["device-".len()..] {
+                "embedder" => "Search",
+                "ocr" => "Text recognition",
+                "nsfw" => "The NSFW filter",
+                "ner" => "Name and address detection",
+                "whisper" => "Speech to text",
+                _ => "An AI model",
+            };
+            format!("{what} kept failing on a graphics device and now runs on another device.")
+        }
+        _ => "Part of BetterRecall keeps failing and runs on a fallback.".to_string(),
+    };
+    ("BetterRecall is running on a fallback", format!("{body} Open BetterRecall for details."))
+}

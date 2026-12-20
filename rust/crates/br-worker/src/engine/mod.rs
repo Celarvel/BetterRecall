@@ -96,6 +96,10 @@ pub trait IWorkerEngine: Sync {
         Ok(None)
     }
 
+    fn fallbacks(&self) -> Option<br_contracts::WorkerFallbacks> {
+        None
+    }
+
     fn ocr(&self, image: &ImageInput<'_>, entities: bool) -> Result<OcrResult, WorkerError>;
 
     fn ocr_with_limits(

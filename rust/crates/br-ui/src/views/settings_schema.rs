@@ -50,7 +50,7 @@ pub const SETTINGS_NAV_GROUPS: &[SettingsNavGroup] = &[
     SettingsNavGroup { id: "inference", label: "Processor and graphics", glyph: LIGHTNING },
     SettingsNavGroup { id: "governance", label: "Power and load", glyph: STOPWATCH },
     SettingsNavGroup { id: "models", label: "Models", glyph: DOWNLOAD },
-    SettingsNavGroup { id: "ai", label: "Cloud describe", glyph: CLOUD },
+    SettingsNavGroup { id: "ai", label: "AI Features", glyph: CLOUD },
     SettingsNavGroup { id: "bench", label: "Benchmark", glyph: SPEED_HIGH },
     SettingsNavGroup { id: "log", label: "Logs and diagnostics", glyph: DOCUMENT },
     SettingsNavGroup { id: "help", label: "Help", glyph: HELP },
@@ -178,7 +178,7 @@ pub const SUB_CATEGORIES: &[SubCategory] = &[
     },
     sub("governance", "Battery, background priority, giving the GPU to other programs", SubTarget::Schema),
     sub("models", "Download and remove models, Full or Lite", SubTarget::View),
-    sub("ai", "Describe captures with a cloud model", SubTarget::Schema),
+    sub("ai", "AI provider, AI Ask and image descriptions", SubTarget::Schema),
     sub(
         "bench",
         "Measure this PC and get recommended settings",
@@ -250,6 +250,7 @@ pub const HIDDEN_KEYS: &[&str] = &[
     "ui.donateShown",
     "ui.donateHidden",
     "ui.noticesHidden",
+    "ui.noticesSnoozed",
     "ui.settingsCollapsed",
     "inference.residencyEnabled",
 ];
@@ -929,6 +930,7 @@ const CHOICES_AI_PROVIDER: &[SettingChoice] = &[
     SettingChoice { value: "gemini", label: "Google Gemini" },
     SettingChoice { value: "openai-compatible", label: "OpenAI-compatible" },
     SettingChoice { value: "claude", label: "Anthropic Claude" },
+    SettingChoice { value: "local", label: "Local AI (on this PC)" },
 ];
 const CHOICES_AI_SHARE: &[SettingChoice] = &[
     SettingChoice { value: "textImages", label: "Text and redacted images" },
@@ -1631,6 +1633,12 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     },
 
     SettingDescriptor {
+        key: "gate.enabled", group: "gate", kind: SettingKind::Bool,
+        label: "Recall Gate",
+        description: Some("Runs your rules. When off, no rule runs and no trigger fires; you can still open, edit and save rules."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
         key: "gate.protectSystem", group: "gate", kind: SettingKind::Bool,
         label: "Block system changes",
         description: Some("Rules can't change the registry, Windows or device settings, or BetterRecall settings. PowerShell and programs run with low rights. Rules that try are refused when you save or import them, and blocked with a notification when they run."),
@@ -1704,10 +1712,10 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
 
     SettingDescriptor {
         key: "ai.enabled", group: "ai", kind: SettingKind::Bool,
-        label: "Cloud describe",
-        description: Some("Show a Describe button for captures with an image."),
+        label: "AI Features",
+        description: Some("Turns on AI Ask and the Describe button for captures with an image."),
         min: None, max: None, choices: &[],
-        warning: Some("BetterRecall's no-network guarantee holds only while this is off. Turning it on ends it: BetterRecall can then send a capture image to the AI provider when you press Send."),
+        warning: Some("With a cloud provider, turning this on ends BetterRecall's no-network guarantee: BetterRecall can then send a capture image to the AI provider when you press Send. Local AI keeps the guarantee."),
         enabled_when: None,
     },
     SettingDescriptor {
@@ -1720,14 +1728,14 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "ai.model", group: "ai", kind: SettingKind::Text,
         label: "Model",
-        description: Some("Model id. Empty uses the provider default (gemini-3.8-flash, gpt-6-luna, claude-opus-5-5)."),
+        description: Some("Model id. Empty uses the provider default (gemini-3.8-flash, gpt-6-luna, claude-opus-5-5). Local AI needs the name of a model your server has loaded."),
         min: None, max: None, choices: &[], warning: None,
         enabled_when: Some(("ai.enabled", "true")),
     },
     SettingDescriptor {
         key: "ai.endpoint", group: "ai", kind: SettingKind::Text,
         label: "Endpoint",
-        description: Some("Empty uses the official endpoint. Must start with https://, or http:// on localhost for a local server."),
+        description: Some("Empty uses the official endpoint. Must start with https://, or http:// on localhost for a local server. Local AI only accepts this PC (127.0.0.1, ::1 or localhost); empty uses Ollama on port 11434. Other common ports: LM Studio 1234, llama.cpp 8080."),
         min: None, max: None, choices: &[], warning: None,
         enabled_when: Some(("ai.enabled", "true")),
     },
@@ -1958,6 +1966,7 @@ pub fn set_bool(s: &mut Settings, key: &str, v: bool) {
         "ipc.allowPurge" => s.ipc.allow_purge = v,
         "ipc.allowThumbnails" => s.ipc.allow_thumbnails = v,
         "ipc.workWhileLocked" => s.ipc.work_while_locked = v,
+        "gate.enabled" => s.gate.enabled = v,
         "gate.allowOutsideTrigger" => s.gate.allow_outside_trigger = v,
         "gate.protectSystem" => s.gate.protect_system = v,
         "storage.overwrite" => s.storage.overwrite = v,

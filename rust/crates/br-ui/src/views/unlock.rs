@@ -729,7 +729,7 @@ mod tests {
             ErrField::New,
             error_field_in("The password must be 6 to 256 characters.", tr_de)
         );
-        assert_eq!(ErrField::Panel, error_field_in(tr_de("The store is locked."), tr_de));
+        assert_eq!(ErrField::Panel, error_field_in(tr_de("BetterRecall is currently locked."), tr_de));
     }
 
     #[test]

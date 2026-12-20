@@ -206,11 +206,30 @@ impl AiDefaults {
     pub const GEMINI: &'static str = "gemini";
     pub const OPEN_AI: &'static str = "openai-compatible";
     pub const CLAUDE: &'static str = "claude";
-    pub const PROVIDERS: [&'static str; 3] = [Self::GEMINI, Self::OPEN_AI, Self::CLAUDE];
+    pub const LOCAL: &'static str = "local";
+    pub const PROVIDERS: [&'static str; 4] = [Self::GEMINI, Self::OPEN_AI, Self::CLAUDE, Self::LOCAL];
+    pub const LOCAL_PORTS: [(u16, &'static str); 3] = [(11434, "Ollama"), (1234, "LM Studio"), (8080, "llama.cpp")];
+
+    pub fn wire(provider: &str) -> &str {
+        if provider == Self::LOCAL { Self::OPEN_AI } else { provider }
+    }
+
+    pub fn key_optional(provider: &str) -> bool {
+        provider == Self::OPEN_AI || provider == Self::LOCAL
+    }
+
+    pub fn is_local(a: &AiSettings) -> bool {
+        a.provider == Self::LOCAL
+    }
+
+    pub fn ends_guarantee(a: &AiSettings) -> bool {
+        a.enabled && !Self::is_local(a)
+    }
 
     pub fn endpoint(provider: &str) -> &'static str {
         match provider {
             Self::OPEN_AI => "https://api.openai.com/v1",
+            Self::LOCAL => "http://127.0.0.1:11434/v1",
             Self::CLAUDE => "https://api.anthropic.com",
             _ => "https://generativelanguage.googleapis.com",
         }
@@ -220,6 +239,7 @@ impl AiDefaults {
         match provider {
             Self::OPEN_AI => "gpt-6-luna",
             Self::CLAUDE => "claude-opus-5-5",
+            Self::LOCAL => "",
             _ => "gemini-3.8-flash",
         }
     }
@@ -265,6 +285,8 @@ pub struct UiSettings {
     pub settings_collapsed: String,
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub notices_hidden: String,
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub notices_snoozed: String,
 }
 
 impl Default for UiSettings {
@@ -281,6 +303,7 @@ impl Default for UiSettings {
             donate_hidden: false,
             settings_collapsed: String::new(),
             notices_hidden: String::new(),
+            notices_snoozed: String::new(),
         }
     }
 }
@@ -839,6 +862,7 @@ impl Default for IpcSettings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GateSettings {
+    pub enabled: bool,
     pub allow_outside_trigger: bool,
     #[serde(deserialize_with = "deser_or_default")]
     pub write_folders: Vec<String>,
@@ -850,6 +874,7 @@ pub struct GateSettings {
 impl Default for GateSettings {
     fn default() -> Self {
         Self {
+            enabled: false,
             allow_outside_trigger: false,
             write_folders: vec![r"%USERPROFILE%\Documents\BetterRecall Gate".to_string()],
             allow_hosts: Vec::new(),
@@ -1110,6 +1135,25 @@ pub fn valid_ai_endpoint(url: &str) -> bool {
         return ip6.is_loopback();
     }
     false
+}
+
+pub fn is_loopback_endpoint(url: &str) -> bool {
+    let Some((_, after)) = url.trim().split_once("://") else {
+        return false;
+    };
+    let authority = after.split('/').next().unwrap_or("");
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        rest.split_once(']').map(|(h, _)| h).unwrap_or("")
+    } else {
+        authority.rsplit_once(':').map(|(h, _)| h).unwrap_or(authority)
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    if let Ok(ip4) = host.parse::<Ipv4Addr>() {
+        return ip4.is_loopback();
+    }
+    host.parse::<Ipv6Addr>().is_ok_and(|ip6| ip6.is_loopback())
 }
 
 pub fn is_abs_path(p: &str) -> bool {
@@ -1384,6 +1428,11 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
             s.ui.notices_hidden.len() <= 256
                 && s.ui.notices_hidden.bytes().all(|b| b.is_ascii_alphanumeric() || b == b','),
         ),
+        (
+            "ui.noticesSnoozed",
+            s.ui.notices_snoozed.len() <= 256
+                && s.ui.notices_snoozed.bytes().all(|b| b.is_ascii_alphanumeric() || b == b',' || b == b':'),
+        ),
         ("ocr.engine", ["onnx", "windows"].contains(&s.ocr.engine.as_str())),
         ("ocr.languages", valid_ocr_languages(&s.ocr.languages)),
         ("ocr.model", crate::ocr_models::OCR_MODELS.contains(&s.ocr.model.as_str())),
@@ -1403,7 +1452,8 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
         ("ai.provider", AiDefaults::PROVIDERS.contains(&s.ai.provider.as_str())),
         (
             "ai.endpoint",
-            s.ai.endpoint.is_empty() || valid_ai_endpoint(&s.ai.endpoint),
+            (s.ai.endpoint.is_empty() || valid_ai_endpoint(&s.ai.endpoint))
+                && (s.ai.provider != AiDefaults::LOCAL || is_loopback_endpoint(&AiDefaults::effective_endpoint(&s.ai))),
         ),
         (
             "ai.model",

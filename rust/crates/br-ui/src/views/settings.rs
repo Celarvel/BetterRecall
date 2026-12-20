@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, AnyView, App, AppContext as _, Bounds, Context, Div, ElementId, Entity,
+    AnimationExt as _, AnyElement, AnyView, App, AppContext as _, Bounds, Context, Div, ElementId, Entity,
     FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
     ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window, anchored, div, point, prelude::FluentBuilder as _, px,
@@ -67,8 +67,24 @@ const HIGHLIGHT_FOR: std::time::Duration = std::time::Duration::from_millis(1200
 const SETTINGS_RAIL_W: f32 = 49.0;
 const SETTINGS_SUBNAV_W: f32 = 241.0;
 
+thread_local! {
+    static NAV_INSET: std::cell::Cell<f32> = const { std::cell::Cell::new(SETTINGS_RAIL_W) };
+}
+
+pub fn set_nav_inset(open_pane_w: Option<f32>) {
+    NAV_INSET.with(|c| c.set(open_pane_w.map_or(SETTINGS_RAIL_W, |w| w + 1.0)));
+}
+
+fn nav_inset() -> f32 {
+    NAV_INSET.with(|c| c.get())
+}
+
+pub fn settings_fits_open_nav(viewport_w: f32) -> bool {
+    viewport_w - crate::fluent::nav_view::OPEN_PANE_LENGTH - 1.0 >= SHELL_TOP_BREAKPOINT
+}
+
 pub fn settings_page_width(viewport_w: f32) -> f32 {
-    let shell_w = (viewport_w - SETTINGS_RAIL_W).max(320.0);
+    let shell_w = (viewport_w - nav_inset()).max(320.0);
     if shell_w < SHELL_TOP_BREAKPOINT {
         shell_w
     } else {
@@ -190,6 +206,8 @@ fn key_id(prefix: &'static str, key: &'static str) -> ElementId {
 #[derive(Debug, Clone)]
 enum SettingsDialog {
     ConfirmCloudEnable { provider_label: String },
+    ConfirmGateEnable,
+    ConfirmLocalEnable,
     ConfirmReembed { family: String, captures: Option<i64>, eta_s: Option<i64> },
     PasswordSet { is_change: bool, error: Option<String> },
     PasswordRemove { error: Option<String> },
@@ -202,6 +220,16 @@ enum SettingsDialog {
 }
 
 const RECOVERY_LOST_TEXT: &str = "BetterRecall locked before you saved the recovery code. Create a new one.";
+
+pub const LOCAL_AI_ENABLE_TEXT: &str = "Local AI sends your questions and, if you allow it, redacted capture images to an AI server on this PC. BetterRecall itself sends nothing off this PC, so its no-network guarantee stays on.\n\n\
+     - The server is a separate program. Its own network use is outside BetterRecall's promise.\n\
+     - A server on localhost is not always local: Ollama's cloud models and proxies such as LiteLLM listen on localhost and forward what you send to the internet. Ollama on port 11434 is the default here.\n\
+     - The same redaction, previews, approvals and audit entries apply as for cloud providers.";
+
+pub const GATE_ENABLE_TEXT: &str = "Recall Gate runs your rules on their own: it can run PowerShell scripts and programs, write files, call web addresses and, if you allow it, send redacted screenshots out.\n\n\
+     - BetterRecall's no-network guarantee ends as soon as a rule can reach the internet (an allowed host, an integration, a webhook, screenshots sent out).\n\
+     - BetterRecall can no longer guarantee your security once rules run programs or scripts, or other programs can trigger rules. Protection is on by default but cannot catch everything.\n\
+     - Only add rules you understand. Turn Recall Gate off to stop all rules at once.";
 
 fn dialog_drops_on_lock(d: &SettingsDialog) -> bool {
     matches!(
@@ -236,6 +264,8 @@ pub struct SettingsShellView {
     protections_open: bool,
     nav_scroll: gpui::ScrollHandle,
     nav_scrolled_to: String,
+    nav_pill: (usize, usize, Option<std::time::Instant>, u64),
+    notice_snoozed_now: Option<String>,
     nav_scrolled_h: f32,
     group_scroll: gpui::ScrollHandle,
     footer_shown: std::cell::Cell<bool>,
@@ -364,6 +394,8 @@ impl SettingsShellView {
             protections_open: false,
             nav_scroll: gpui::ScrollHandle::new(),
             nav_scrolled_to: String::new(),
+            nav_pill: (usize::MAX, usize::MAX, None, 0),
+            notice_snoozed_now: None,
             nav_scrolled_h: 0.0,
             group_scroll: gpui::ScrollHandle::new(),
             footer_shown: std::cell::Cell::new(false),
@@ -608,6 +640,49 @@ impl SettingsShellView {
             }
         }
         cx.notify();
+    }
+
+    fn guarantee_banner(
+        &self,
+        id: &'static str,
+        title: &'static str,
+        bar_w: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let live = self.agent.settings();
+        let notice = crate::views::notices::guarantee_notice_id(&live)?;
+        if self.notice_snoozed_now.as_deref() == Some(notice.as_str())
+            || crate::views::notices::is_snoozed(&live.ui.notices_snoozed, &notice, self.agent.now())
+        {
+            return None;
+        }
+        let agent = self.agent.clone();
+        let weak = cx.entity().downgrade();
+        Some(
+            FluentInfoBar::new(id, InfoBarSeverity::Warning, title, "")
+                .on_close(move |_, _, cx| {
+                    let value =
+                        crate::views::notices::snooze(&agent.settings().ui.notices_snoozed, &notice, agent.now());
+                    let _ = weak.update(cx, |this, cx| {
+                        this.notice_snoozed_now = Some(notice.clone());
+                        cx.notify();
+                    });
+                    let agent = agent.clone();
+                    cx.background_spawn(async move {
+                        let _ = agent.set_string_setting("ui.noticesSnoozed", value);
+                    })
+                    .detach();
+                })
+                .available_width(bar_w)
+                .into_any_element(),
+        )
+    }
+
+    pub fn ask_gate_turn_on(&mut self, cx: &mut Context<Self>) {
+        if !self.editor.working.gate.enabled {
+            self.dialog = Some(SettingsDialog::ConfirmGateEnable);
+            cx.notify();
+        }
     }
 
     pub fn gate_view(&self) -> Entity<GateView> {
@@ -1494,6 +1569,20 @@ impl SettingsShellView {
                                     window,
                                     cx,
                                 );
+                                cx.notify();
+                                return;
+                            }
+                            if key == "gate.enabled" && next && !this.editor.original.gate.enabled {
+                                this.dialog = Some(SettingsDialog::ConfirmGateEnable);
+                                cx.notify();
+                                return;
+                            }
+                            if key == "ai.enabled"
+                                && next
+                                && !this.editor.original.ai.enabled
+                                && this.editor.working.ai.provider == "local"
+                            {
+                                this.dialog = Some(SettingsDialog::ConfirmLocalEnable);
                                 cx.notify();
                                 return;
                             }
@@ -2512,6 +2601,50 @@ impl SettingsShellView {
                     }),
                 ))
             }
+            SettingsDialog::ConfirmLocalEnable => {
+                let msg = tr(LOCAL_AI_ENABLE_TEXT);
+                Some(render_content_dialog(
+                    "settings-local-ai-confirm",
+                    tr("Turn on Local AI?"),
+                    body(msg).text_color(t.text_primary).into_any_element(),
+                    tr("Turn on"),
+                    tr("Cancel"),
+                    true,
+                    false,
+                    t,
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        this.editor.set_bool("ai.enabled", true);
+                        cx.notify();
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
+            SettingsDialog::ConfirmGateEnable => {
+                let msg = tr(GATE_ENABLE_TEXT);
+                Some(render_content_dialog(
+                    "settings-gate-confirm",
+                    tr("Turn on Recall Gate?"),
+                    body(msg).text_color(t.text_primary).into_any_element(),
+                    tr("Turn on Recall Gate"),
+                    tr("Cancel"),
+                    true,
+                    false,
+                    t,
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        this.editor.set_bool("gate.enabled", true);
+                        cx.notify();
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
             SettingsDialog::ConfirmReembed { family, captures, eta_s } => {
                 let msg = crate::views::engine_choice::reembed_confirm_text(family, *captures, *eta_s);
                 Some(render_content_dialog(
@@ -3463,14 +3596,35 @@ impl SettingsShellView {
             }
         }
 
+        if group == "gate" && crate::views::notices::gate_reaches_internet(&self.editor.original) {
+            if let Some(bar) = self.guarantee_banner(
+                "settings-gate-guarantee-off",
+                tr("No-network guarantee off: Recall Gate can reach the internet."),
+                settings_bar_w,
+                cx,
+            ) {
+                cards.push(bar);
+            }
+        }
         if group == "ai" {
-            if self.editor.original.ai.enabled {
+            if crate::mock::ai_ends_guarantee(&self.editor.original.ai)
+                && let Some(bar) = self.guarantee_banner(
+                    "settings-ai-guarantee-off",
+                    tr("No-network guarantee off: cloud describe is on."),
+                    settings_bar_w,
+                    cx,
+                )
+            {
+                cards.push(bar);
+            }
+            let local = self.editor.working.ai.provider == "local";
+            if local && crate::mock::model_leaves_pc(&self.editor.working.ai.model) {
                 cards.push(
                     FluentInfoBar::new(
-                        "settings-ai-guarantee-off",
+                        "settings-local-ai-cloud-model",
                         InfoBarSeverity::Warning,
-                        tr("No-network guarantee off: cloud describe is on."),
-                        "",
+                        tr("This model is not on this PC"),
+                        tr("The model name points to a cloud model. Your local server forwards what you send to it over the internet."),
                     )
                     .closable(false)
                     .available_width(settings_bar_w)
@@ -3478,12 +3632,21 @@ impl SettingsShellView {
                 );
             }
             cards.push(
-                FluentInfoBar::new(
-                    "settings-ai-note",
-                    InfoBarSeverity::Informational,
-                    tr("Sends a screenshot off this PC"),
-                    tr("This is the only BetterRecall feature that connects to the internet. Nothing is sent unless you press Describe on a capture and then Send in the preview. Each send is listed in the audit log. The provider's own terms and data handling apply."),
-                )
+                if local {
+                    FluentInfoBar::new(
+                        "settings-ai-note",
+                        InfoBarSeverity::Informational,
+                        tr("Talks to an AI server on this PC"),
+                        tr("Local AI only connects to 127.0.0.1, ::1 or localhost. The server is a separate program; a server on localhost can still forward requests to the internet. Each send is listed in the audit log."),
+                    )
+                } else {
+                    FluentInfoBar::new(
+                        "settings-ai-note",
+                        InfoBarSeverity::Informational,
+                        tr("Sends a screenshot off this PC"),
+                        tr("This is the only BetterRecall feature that connects to the internet. Nothing is sent unless you press Describe on a capture and then Send in the preview. Each send is listed in the audit log. The provider's own terms and data handling apply."),
+                    )
+                }
                 .closable(false)
                 .available_width(settings_bar_w)
                 .into_any_element(),
@@ -4037,6 +4200,38 @@ impl SettingsShellView {
         let sel_cat = self.route.category().id;
         let n = SETTINGS_CATEGORIES.len();
         let sel_idx = SETTINGS_CATEGORIES.iter().position(|c| c.id == sel_cat).unwrap_or(0);
+        if self.nav_pill.1 != sel_idx {
+            let first = self.nav_pill.1 == usize::MAX;
+            self.nav_pill.0 = self.nav_pill.1;
+            self.nav_pill.1 = sel_idx;
+            self.nav_pill.2 = if first { None } else { Some(std::time::Instant::now()) };
+            self.nav_pill.3 = self.nav_pill.3.wrapping_add(1);
+        }
+        let (pill_from, _, pill_started, pill_gen) = self.nav_pill;
+        let sliding_pill = !crate::motion::is_reduced(cx)
+            && pill_from != usize::MAX
+            && pill_from != sel_idx
+            && pill_started.is_some_and(|s| s.elapsed() < crate::motion::FAST);
+        let animated_pill = sliding_pill.then(|| {
+            let from_y = pill_from as f32 * 40.0 + 10.0;
+            let to_y = sel_idx as f32 * 40.0 + 10.0;
+            div()
+                .absolute()
+                .left(px(4.0))
+                .w(px(3.0))
+                .h(px(16.0))
+                .rounded(px(1.5))
+                .bg(t.accent_fill_default)
+                .with_animation(
+                    ("settings-nav-pill", pill_gen),
+                    gpui::Animation::new(crate::motion::FAST),
+                    move |el, delta| {
+                        let (top, h) = crate::motion::pill_stretch(from_y, to_y, 16.0, delta);
+                        el.top(px(top)).h(px(h))
+                    },
+                )
+                .into_any_element()
+        });
         let items: Vec<AnyElement> = SETTINGS_CATEGORIES
             .iter()
             .enumerate()
@@ -4068,7 +4263,7 @@ impl SettingsShellView {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.go(to, true, window, cx);
                     }))
-                    .when(is_sel, |r| {
+                    .when(is_sel && !sliding_pill, |r| {
                         r.child(
                             div()
                                 .absolute()
@@ -4128,7 +4323,9 @@ impl SettingsShellView {
             .px(px(4.0))
             .pb(px(8.0))
             .rounded(px(4.0))
+            .relative()
             .children(items)
+            .when_some(animated_pill, |d, p| d.child(p))
             .into_any_element()
     }
 }
@@ -4151,7 +4348,7 @@ impl Render for SettingsShellView {
         self.refresh_placeholders(window, cx);
         let t = FluentTheme::of(cx);
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
-        let shell_w = (viewport_w - SETTINGS_RAIL_W).max(320.0);
+        let shell_w = (viewport_w - nav_inset()).max(320.0);
         let top_mode = shell_w < SHELL_TOP_BREAKPOINT;
 
         let page_body: AnyElement = match self.route {

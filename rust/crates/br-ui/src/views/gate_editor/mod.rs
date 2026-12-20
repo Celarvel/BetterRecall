@@ -18,11 +18,11 @@ use gpui::{
 };
 use gpui_component::input::{Editor, EditorState, InputEvent, InputState, Position};
 use gpui_component_base::input::{Diagnostic, DiagnosticSeverity};
-use gpui_component::text::TextView;
+use gpui_component::text::{TextView, TextViewStyle};
 use gpui_component::{Root, TitleBar, h_flex, v_flex};
 use toml_edit::DocumentMut;
 
-use crate::fluent::controls::{FluentButton, FluentDropdownButton, FluentToggleSwitch, render_content_dialog3, render_fluent_text_box};
+use crate::fluent::controls::{FluentButton, FluentDropdownButton, FluentToggleSwitch, render_content_dialog, render_content_dialog3, render_fluent_text_box};
 use crate::fluent::icons::{LOCK, WARNING, glyph_icon};
 use crate::fluent::title_bar::FluentTitleBar;
 use crate::fluent::tokens::FluentTheme;
@@ -43,7 +43,6 @@ const PROPS_W: f32 = 300.0;
 const RULES_MIN: f32 = 180.0;
 const PROPS_MIN: f32 = 240.0;
 const DOCS_MIN: f32 = 300.0;
-const PANE_MAX: f32 = 640.0;
 const CENTER_MIN: f32 = 320.0;
 const SPLIT_W: f32 = 5.0;
 
@@ -88,6 +87,7 @@ pub(crate) struct Panes {
     props_hidden: bool,
     drag: Option<PaneDrag>,
     last_shown: Option<Pane>,
+    avail: std::cell::Cell<f32>,
 }
 
 impl Default for Panes {
@@ -100,6 +100,7 @@ impl Default for Panes {
             props_hidden: false,
             drag: None,
             last_shown: None,
+            avail: std::cell::Cell::new(0.0),
         }
     }
 }
@@ -119,6 +120,14 @@ impl Panes {
             Pane::Props => self.props_w = w,
             Pane::Docs => self.docs_w = w,
         }
+    }
+
+    pub(crate) fn max_width(pane: Pane, shown: [bool; 3], widths: [f32; 3], avail: f32) -> f32 {
+        let others: f32 = (0..3)
+            .filter(|&i| i != pane.idx() && shown[i])
+            .map(|i| widths[i] + SPLIT_W)
+            .sum();
+        (avail - CENTER_MIN - SPLIT_W - others).max(pane.min())
     }
 
     pub(crate) fn fit(wanted: [bool; 3], widths: [f32; 3], avail: f32, keep: Option<Pane>) -> [bool; 3] {
@@ -313,6 +322,7 @@ pub struct GateEditor {
     saving: bool,
     status: Option<String>,
     close_prompt: bool,
+    discard_prompt: bool,
     close_after_save: bool,
     insert_menu: Option<InsertMenu>,
     insert_menu_closed: Option<(InsertMenu, std::time::Instant)>,
@@ -468,6 +478,7 @@ impl GateEditor {
             saving: false,
             status: None,
             close_prompt: false,
+            discard_prompt: false,
             close_after_save: false,
             insert_menu: None,
             insert_menu_closed: None,
@@ -1079,6 +1090,7 @@ impl GateEditor {
 
     fn panes_shown(&self, window: &Window) -> [bool; 3] {
         let avail = f32::from(window.viewport_size().width);
+        self.panes.avail.set(avail);
         let widths = [self.panes.rules_w, self.panes.props_w, self.panes.docs_w];
         Panes::fit(self.pane_wanted(), widths, avail, self.panes.last_shown)
     }
@@ -1157,7 +1169,11 @@ impl GateEditor {
         };
         let hide = raw < d.pane.min() * 0.5;
         if !hide {
-            self.panes.set_width(d.pane, raw.clamp(d.pane.min(), PANE_MAX));
+            let widths = [self.panes.rules_w, self.panes.props_w, self.panes.docs_w];
+            let mut shown = self.pane_wanted();
+            shown[d.pane.idx()] = true;
+            let max = Panes::max_width(d.pane, shown, widths, self.panes.avail.get());
+            self.panes.set_width(d.pane, raw.clamp(d.pane.min(), max));
             self.panes.last_shown = Some(d.pane);
         }
         self.set_pane_visible(d.pane, !hide);
@@ -1340,6 +1356,7 @@ impl GateEditor {
                         },
                         shown,
                     )
+                    .style(docs_text_style())
                     .selectable(true)
                     .scrollable(true),
                 ),
@@ -1386,7 +1403,12 @@ impl GateEditor {
                         FluentButton::new("gate-ed-discard")
                             .label(tr("Discard"))
                             .disabled(!self.is_dirty() || self.saving)
-                            .on_click(cx.listener(|this, _, window, cx| this.discard(window, cx))),
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                if this.is_dirty() {
+                                    this.discard_prompt = true;
+                                    cx.notify();
+                                }
+                            })),
                     )
                     .child(
                         FluentButton::new("gate-ed-save")
@@ -1397,6 +1419,34 @@ impl GateEditor {
                     ),
             )
             .into_any_element()
+    }
+
+    fn render_discard_prompt(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let ent_discard = cx.entity();
+        let ent_cancel = cx.entity();
+        render_content_dialog(
+            "gate-ed-discard-confirm",
+            tr("Discard your changes to the rules?"),
+            body(tr("Your unsaved changes are removed from the editor. Undo can still bring them back.")).into_any_element(),
+            tr("Discard"),
+            tr("Cancel"),
+            true,
+            false,
+            t,
+            move |_, window, cx| {
+                ent_discard.update(cx, |this, cx| {
+                    this.discard_prompt = false;
+                    this.discard(window, cx);
+                    cx.notify();
+                });
+            },
+            move |_, _, cx| {
+                ent_cancel.update(cx, |this, cx| {
+                    this.discard_prompt = false;
+                    cx.notify();
+                });
+            },
+        )
     }
 
     fn render_close_prompt(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
@@ -1529,7 +1579,13 @@ impl Render for GateEditor {
             .child(div().flex_1().min_h_0().child(main))
             .child(self.render_footer(&t, cx))
             .when(self.close_prompt, |d| d.child(self.render_close_prompt(&t, cx)))
+            .when(self.discard_prompt && !self.close_prompt, |d| d.child(self.render_discard_prompt(&t, cx)))
             .when_some(engine_dialog, |d, el| d.child(el))
     }
 }
 
+fn docs_text_style() -> TextViewStyle {
+    let mut table = gpui::StyleRefinement::default();
+    table.overflow.x = Some(gpui::Overflow::Scroll);
+    TextViewStyle { table, ..TextViewStyle::default() }
+}

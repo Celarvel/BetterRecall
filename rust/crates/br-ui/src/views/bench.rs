@@ -1978,7 +1978,7 @@ mod follow_up_tests {
         let msg = super::follow_up_failed_text(2, Some(&dl), Some(&ri));
         assert!(msg.starts_with("Applied 2 settings."), "{msg}");
         assert!(msg.contains("Download failed: BetterRecall is not running"), "{msg}");
-        assert!(msg.contains("Re-indexing did not start: The store is locked."), "{msg}");
+        assert!(msg.contains("Re-indexing did not start: BetterRecall is currently locked."), "{msg}");
         let only = super::follow_up_failed_text(1, None, Some(&ri));
         assert!(!only.contains("Download failed"), "{only}");
     }

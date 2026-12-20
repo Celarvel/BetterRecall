@@ -264,7 +264,7 @@ pub const PAGES: &[OnboardingPage] = &[
     OnboardingPage {
         id: "connections",
         title: "AI and connections",
-        intro: "Search and Ask run on this PC. Cloud describe and the MCP server stay off unless you turn them on.",
+        intro: "Search and AI Ask run on this PC. Cloud describe and the MCP server stay off unless you turn them on.",
         art: Art::Connections,
         cards: &[
             card(

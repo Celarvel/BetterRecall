@@ -3,7 +3,7 @@
 
 //! WinUI 3 `ChatPage.xaml(.cs)` port:
 //! 3-column Ask page with saved chats sidebar (260px, 200px below 900px),
-//! `"Ask"` title + shared `ChatView`, and collapsible right-hand `DetailPane` (380px).
+//! `"AI Ask"` title + shared `ChatView`, and collapsible right-hand `DetailPane` (380px).
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -792,7 +792,7 @@ impl Render for ChatPageView {
             .min_w_0()
             .h_full()
             .child(
-                title(tr("Ask"))
+                title(tr("AI Ask"))
                     .text_color(t.text_primary)
                     .mt(px(8.0))
                     .mx(px(24.0))

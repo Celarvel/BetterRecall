@@ -254,6 +254,9 @@ impl CommandProcessor {
         } else {
             0
         };
+        if def.name.starts_with("gate_") && def.name != "gate_docs" && !self.settings().gate.enabled {
+            return Reply::err("Recall Gate is off. Turn it on in Settings > Recall Gate first.");
+        }
         let gate_prep = match def.name {
             "gate_set" | "gate_delete" => match self.mcp_gate_prepare(def.name, &args) {
                 Ok(p) => Some(p),
@@ -432,14 +435,19 @@ impl CommandProcessor {
         let name = v.get("rule").and_then(Value::as_str).unwrap_or(&rule).to_string();
         let old = v.get("old").and_then(Value::as_str);
         let new = v.get("new").and_then(Value::as_str);
+        let same_meaning = v.get("sameMeaning").and_then(Value::as_bool).unwrap_or(false);
+        if tool == "gate_set" && old.is_some() && old.map(str::trim) == new.map(str::trim) {
+            return Err(Self::ERR_GATE_NOTHING.to_string());
+        }
         let head = match (tool, old.is_some()) {
             ("gate_delete", _) => format!("It will delete the rule \"{name}\":"),
             (_, true) => format!("It will change the rule \"{name}\":"),
             _ => format!("It will add the rule \"{name}\":"),
         };
-        Ok(GatePrep { rule: name, toml, detail: format!("{head}\n{}", gate_diff(old, new)) })
+        Ok(GatePrep { rule: name, toml, detail: format!("{head}\n{}", gate_diff(old, new, same_meaning)) })
     }
 
+    pub const ERR_GATE_NOTHING: &'static str = "Nothing to change: the rule is already exactly like this.";
     pub const ERR_IMAGES_UNCHECKED: &'static str = "Images are sent only after on-screen text reading has checked them, and it is off, not installed or failed.";
     pub const ERR_CLIENT_GONE: &'static str = "The client disconnected before the images were sent.";
     pub const ERR_IMAGE_RATE: &'static str =
@@ -1022,7 +1030,6 @@ fn dominant_app(rows: &[br_contracts::CaptureMeta]) -> String {
 
 const GATE_DOCS: &str = include_str!("../../../../../../docs/recall-gate/code.mcp.md");
 const GATE_RULE_MAX_BYTES: usize = 60 * 1024;
-const GATE_DIFF_MAX_LINES: usize = 80;
 
 #[derive(Default)]
 struct GatePrep {
@@ -1031,27 +1038,128 @@ struct GatePrep {
     detail: String,
 }
 
-pub(crate) fn gate_diff(old: Option<&str>, new: Option<&str>) -> String {
-    let old_lines: Vec<&str> = old.unwrap_or("").lines().filter(|l| !l.trim().is_empty()).collect();
-    let new_lines: Vec<&str> = new.unwrap_or("").lines().filter(|l| !l.trim().is_empty()).collect();
-    let mut out: Vec<String> = Vec::new();
-    for l in &old_lines {
-        if !new_lines.contains(l) {
-            out.push(format!("- {l}"));
+const GATE_DIFF_CONTEXT: usize = 2;
+const GATE_STEP_COMMON_KEYS: [&str; 6] = ["id", "if", "between", "timeout", "retry", "on_error"];
+
+fn gate_line_labels(lines: &[&str]) -> Vec<String> {
+    let mut out = Vec::with_capacity(lines.len());
+    let mut table = String::from("[[rule]]");
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut step_kind: Option<String> = None;
+    let mut in_step = false;
+    for l in lines {
+        let t = l.trim();
+        if t.starts_with('[') {
+            let array = t.starts_with("[[");
+            let name = t.trim_start_matches('[').trim_end_matches(']').trim().to_string();
+            if array {
+                let n = {
+                    let c = counts.entry(name.clone()).or_insert(0);
+                    *c += 1;
+                    *c
+                };
+                if name == "rule" {
+                    counts.retain(|k, _| k == "rule");
+                }
+                table = format!("[[{name}]] {}", n);
+            } else {
+                table = format!("[{name}]");
+            }
+            in_step = array && name == "rule.step";
+            step_kind = None;
+        } else if in_step && step_kind.is_none()
+            && let Some((k, _)) = t.split_once('=')
+        {
+            let k = k.trim();
+            if !GATE_STEP_COMMON_KEYS.contains(&k) && !k.is_empty() && !k.starts_with('#') {
+                step_kind = Some(k.to_string());
+            }
+        }
+        out.push(match (&step_kind, in_step) {
+            (Some(k), true) => format!("{table} ({k})"),
+            _ => table.clone(),
+        });
+    }
+    out
+}
+
+fn gate_ordered_ops<'a>(a: &[&'a str], b: &[&'a str]) -> Vec<(char, usize, usize)> {
+    let (n, m) = (a.len(), b.len());
+    let mut lcs = vec![vec![0u32; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            lcs[i][j] = if a[i] == b[j] { lcs[i + 1][j + 1] + 1 } else { lcs[i + 1][j].max(lcs[i][j + 1]) };
         }
     }
-    for l in &new_lines {
-        if !old_lines.contains(l) {
-            out.push(format!("+ {l}"));
+    let (mut i, mut j) = (0, 0);
+    let mut ops = Vec::new();
+    while i < n || j < m {
+        if i < n && j < m && a[i] == b[j] {
+            ops.push((' ', i, j));
+            i += 1;
+            j += 1;
+        } else if j < m && (i == n || lcs[i][j + 1] >= lcs[i + 1][j]) {
+            ops.push(('+', i, j));
+            j += 1;
+        } else {
+            ops.push(('-', i, j));
+            i += 1;
         }
+    }
+    ops
+}
+
+pub(crate) fn gate_diff(old: Option<&str>, new: Option<&str>, same_meaning: bool) -> String {
+    let a: Vec<&str> = old.unwrap_or("").lines().filter(|l| !l.trim().is_empty()).collect();
+    let b: Vec<&str> = new.unwrap_or("").lines().filter(|l| !l.trim().is_empty()).collect();
+    let la = gate_line_labels(&a);
+    let lb = gate_line_labels(&b);
+    let ops = gate_ordered_ops(&a, &b);
+    let changed: Vec<bool> = ops.iter().map(|o| o.0 != ' ').collect();
+    let near = |k: usize| {
+        let lo = k.saturating_sub(GATE_DIFF_CONTEXT);
+        let hi = (k + GATE_DIFF_CONTEXT).min(ops.len().saturating_sub(1));
+        (lo..=hi).any(|x| changed[x])
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut last_label: Option<String> = None;
+    let mut last_shown: Option<usize> = None;
+    for (k, &(op, i, j)) in ops.iter().enumerate() {
+        if !near(k) {
+            continue;
+        }
+        let label = match op {
+            '-' => la.get(i).cloned().unwrap_or_default(),
+            _ => lb.get(j).cloned().unwrap_or_default(),
+        };
+        let gap = last_shown.is_some_and(|p| k > p + 1);
+        if gap || last_label.as_deref() != Some(label.as_str()) {
+            if gap {
+                out.push("...".to_string());
+            }
+            out.push(format!("@@ {label}"));
+            last_label = Some(label);
+        }
+        let text = match op {
+            '-' => a[i],
+            _ => b[j],
+        };
+        out.push(format!("{op} {text}"));
+        last_shown = Some(k);
+    }
+    let mut head = String::new();
+    if out.is_empty() && !same_meaning {
+        head.push_str("Warning: the text looks the same, but the rule changed (for example steps moved or keys were reordered). Check the full rule below.\n");
+    } else if !out.is_empty() && same_meaning && old.is_some() {
+        head.push_str("Only the formatting changes; the rule works the same.\n");
     }
     if out.is_empty() {
-        out.push("(no visible change)".to_string());
+        out.push("(no line changes)".to_string());
     }
-    let total = out.len();
-    if total > GATE_DIFF_MAX_LINES {
-        out.truncate(GATE_DIFF_MAX_LINES);
-        out.push(format!("... {} more lines", total - GATE_DIFF_MAX_LINES));
+    let mut s = head + &out.join("\n");
+    if let Some(n) = new.filter(|_| old.is_some()) {
+        s.push_str("\n\nFull rule after the change:\n");
+        s.push_str(n.trim_end());
     }
-    out.join("\n")
+    s
 }

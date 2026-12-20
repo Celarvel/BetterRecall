@@ -412,6 +412,7 @@ pub struct AgentHost {
     models_downloading: Arc<AtomicBool>,
     ocr_choice_gate: Mutex<()>,
     ocr_drop_balloon: Mutex<(bool, Option<Instant>)>,
+    fallback_gen_seen: AtomicU64,
     capture_stall_balloon: Mutex<(bool, Option<Instant>)>,
     balloon_click_home: AtomicBool,
     ocr_auto_fetch_tried: Mutex<HashSet<Vec<String>>>,
@@ -477,6 +478,53 @@ impl AgentHost {
             });
         }
         self.check_capture_stall_balloon();
+        self.check_fallbacks();
+    }
+
+    fn check_fallbacks(&self) {
+        let paused = self.pause.current().0.is_some();
+        if !paused && self.capture().is_some_and(|c| c.any_wgc_active()) {
+            super::fallbacks::set(
+                "capture-wgc",
+                "Windows screen capture stands in for desktop duplication",
+                None,
+                3,
+            );
+        } else {
+            super::fallbacks::clear("capture-wgc");
+        }
+        let fb_gen = super::fallbacks::generation();
+        if self.fallback_gen_seen.swap(fb_gen, Ordering::AcqRel) != fb_gen {
+            self.raise_status(true);
+        }
+        let due = super::fallbacks::due_notifications(Instant::now());
+        if due.is_empty() || is_balloon_quiet_state(SystemProbe::notification()) {
+            return;
+        }
+        let Some(win) = self
+            .window
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        else {
+            return;
+        };
+        let (title, body) = if due.len() == 1 {
+            let (t, b) = super::fallbacks::balloon_text(&due[0]);
+            (t.to_string(), b)
+        } else {
+            (
+                "BetterRecall is running on fallbacks".to_string(),
+                format!("{} parts of BetterRecall keep failing and run on a fallback. Open BetterRecall for details.", due.len()),
+            )
+        };
+        self.balloon_click_home.store(true, Ordering::Release);
+        let ids: Vec<&str> = due.iter().map(|f| f.id.as_str()).collect();
+        AgentLog::info(&format!("fallback tray balloon shown: {}", ids.join(",")));
+        let win2 = win.clone();
+        win.invoke(move || {
+            win2.notify(&title, &body);
+        });
     }
 
     fn check_capture_stall_balloon(&self) {
@@ -693,6 +741,7 @@ impl AgentHost {
             models_downloading,
             ocr_choice_gate: Mutex::new(()),
             ocr_drop_balloon: Mutex::new((false, None)),
+            fallback_gen_seen: AtomicU64::new(0),
             capture_stall_balloon: Mutex::new((false, None)),
             balloon_click_home: AtomicBool::new(false),
             ocr_auto_fetch_tried: Mutex::new(HashSet::new()),
@@ -2398,6 +2447,7 @@ impl AgentHost {
 
     fn on_settings_changed(self: &Arc<Self>, s: Settings) {
         if let Some(g) = self.gate_rt() {
+            g.set_enabled(s.gate.enabled);
             g.settings_changed(&s);
         }
         let stored = s;
@@ -3148,6 +3198,12 @@ impl AgentHost {
         });
         let rt = crate::host::gate_host::GateRuntime::new(self.core.clone(), notify);
         *self.gate_rt.lock().unwrap_or_else(|e| e.into_inner()) = Some(rt.clone());
+        if SettingsStore::gate_auto_enabled() {
+            self.notify_privacy(
+                "Recall Gate stays on",
+                "Recall Gate is now off by default, but it stays on because you have saved rules. Rules can run programs and reach the internet. Turn it off in Settings > Recall Gate.",
+            );
+        }
         let mut guards = Vec::new();
         {
             let rt = Arc::downgrade(&rt);
@@ -3165,6 +3221,7 @@ impl AgentHost {
 
     fn gate_start(&self) {
         if let Some(g) = self.gate_rt() {
+            g.set_enabled(self.core.settings().current().gate.enabled);
             g.start();
         }
     }
@@ -3173,6 +3230,10 @@ impl AgentHost {
         let Some(g) = self.gate_rt() else {
             return;
         };
+        g.set_enabled(s.gate.enabled);
+        if !s.gate.enabled {
+            return;
+        }
         let user_locked = self.gate.is_user_locked();
         // LOCK: rules stop on user Lock, panic and passphrase wait; after an automatic relock a rule follows its while_locked key, else ipc.workWhileLocked.
         let allowed = !user_locked && (s.ipc.work_while_locked || self.is_unlocked_for_pipes());
@@ -3405,7 +3466,7 @@ impl AgentHost {
             })
             .unwrap_or_default();
         let key = format!(
-            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}|{reindex_key}|{gpu_key}|{:?}|{:?}",
+            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}|{reindex_key}|{gpu_key}|{:?}|{:?}|{}",
             st.capturing,
             st.paused,
             st.pause_reason,
@@ -3416,7 +3477,8 @@ impl AgentHost {
             st.audio,
             st.user_paused,
             st.wgc_border,
-            st.amd_ep
+            st.amd_ep,
+            super::fallbacks::generation()
         );
         {
             let mut last = self
@@ -5279,6 +5341,7 @@ impl AgentControl for AgentHost {
             } else {
                 None
             },
+            fallbacks: Some(super::fallbacks::snapshot()).filter(|f| !f.is_empty()),
         }
     }
 

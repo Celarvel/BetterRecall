@@ -40,6 +40,7 @@ const IPC_VERBS: [&str; 14] = [
 const ERR_PRESENCE: &str = "Confirm presence first.";
 const ERR_LOCKED: &str = "Store is locked.";
 const ERR_NOT_RUNNING: &str = "Recall Gate is not running.";
+pub const ERR_GATE_OFF: &str = "Recall Gate is off.";
 
 pub type NotifyFn = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
@@ -211,6 +212,8 @@ struct Inner {
     told_unlock: bool,
     ever_allowed: bool,
     purged: bool,
+    loaded: bool,
+    enabled: bool,
 }
 
 pub struct GateRuntime {
@@ -256,8 +259,76 @@ impl GateRuntime {
         }
     }
 
+    fn spawn_engine(&self, store: &Arc<br_core::EncryptedStore>, rules: Option<&RuleSet>) -> GateEngine {
+        let vars = store.get_meta(VARS_META_KEY).ok().flatten();
+        let me_missed = self.me.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let bridge = Arc::new(Bridge {
+            core: self.core.clone(),
+            notify: self.notify.clone(),
+            missed: Arc::new(move |_rule: &str| {
+                if let Some(rt) = me_missed.upgrade() {
+                    rt.on_missed();
+                }
+            }),
+        });
+        let settings = self.core.settings().current();
+        let engine = GateEngine::start(bridge, self.config(&settings), vars.as_deref());
+        if let Some(set) = rules {
+            engine.load(set.clone());
+        }
+        engine
+    }
+
+    fn attach_engine(&self, g: &mut Inner, engine: GateEngine) {
+        // LOCK: lock state is unknown until the first gate tick, so started rules see a locked store until then.
+        let default_wl = self.core.settings().current().ipc.work_while_locked;
+        let (paused, locked, default_wl) = g.lock_state.unwrap_or((false, true, default_wl));
+        engine.set_paused(paused, locked, default_wl);
+        engine.event(GateEvent::Started);
+        g.engine = Some(engine);
+    }
+
+    pub fn set_enabled(&self, on: bool) {
+        let (loaded, has_engine) = {
+            let mut g = self.lock();
+            if g.enabled == on {
+                return;
+            }
+            g.enabled = on;
+            (g.loaded, g.engine.is_some())
+        };
+        if !on {
+            let engine = self.lock().engine.take();
+            if let Some(e) = engine {
+                e.shutdown();
+                AgentLog::info("recall gate turned off, rules stopped");
+            }
+            return;
+        }
+        if !loaded || has_engine {
+            return;
+        }
+        let Some(store) = self.core.store() else {
+            return;
+        };
+        let rules = self.lock().rules.clone();
+        let engine = self.spawn_engine(&store, rules.as_ref());
+        let mut g = self.lock();
+        if g.engine.is_some() || !g.enabled || !g.loaded {
+            drop(g);
+            engine.shutdown();
+            return;
+        }
+        self.attach_engine(&mut g, engine);
+        AgentLog::info("recall gate turned on");
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.lock().enabled
+    }
+
     pub fn start(&self) {
-        if self.lock().engine.is_some() {
+        if self.lock().loaded {
             return;
         }
         let Some(store) = self.core.store() else {
@@ -291,22 +362,7 @@ impl GateRuntime {
             }
             None => None,
         };
-        let vars = store.get_meta(VARS_META_KEY).ok().flatten();
-        let me_missed = self.me.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let bridge = Arc::new(Bridge {
-            core: self.core.clone(),
-            notify: self.notify.clone(),
-            missed: Arc::new(move |_rule: &str| {
-                if let Some(rt) = me_missed.upgrade() {
-                    rt.on_missed();
-                }
-            }),
-        });
-        let settings = self.core.settings().current();
-        let engine = GateEngine::start(bridge, self.config(&settings), vars.as_deref());
-        if let Some(set) = &rules {
-            engine.load(set.clone());
-        }
+        let engine = self.lock().enabled.then(|| self.spawn_engine(&store, rules.as_ref()));
         let me = self.me.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let watcher = DirWatcher::start(&DataPaths::gate_dir(&home), move || {
             if let Some(rt) = me.upgrade() {
@@ -314,25 +370,26 @@ impl GateRuntime {
             }
         });
         let mut g = self.lock();
-        if g.engine.is_some() {
+        if g.loaded {
             drop(g);
             if let Some(w) = watcher {
                 w.stop();
             }
-            engine.shutdown();
+            if let Some(e) = engine {
+                e.shutdown();
+            }
             return;
         }
-        // LOCK: lock state is unknown until the first gate tick, so started rules see a locked store until then.
-        let (paused, locked, default_wl) = g
-            .lock_state
-            .unwrap_or((false, true, settings.ipc.work_while_locked));
-        engine.set_paused(paused, locked, default_wl);
-        engine.event(GateEvent::Started);
-        g.engine = Some(engine);
+        let running = engine.is_some();
+        if let Some(engine) = engine {
+            self.attach_engine(&mut g, engine);
+        }
+        g.loaded = true;
         g.rules = rules;
         g.watcher = watcher;
         AgentLog::info(&format!(
-            "recall gate started, {} rules",
+            "recall gate {}, {} rules",
+            if running { "started" } else { "loaded while off" },
             g.rules.as_ref().map(|r| r.rule_names().len()).unwrap_or(0)
         ));
     }
@@ -340,6 +397,7 @@ impl GateRuntime {
     pub fn stop(&self) {
         let (engine, watcher, edits) = {
             let mut g = self.lock();
+            g.loaded = false;
             (g.engine.take(), g.watcher.take(), std::mem::take(&mut g.edits))
         };
         if let Some(w) = watcher {
@@ -368,7 +426,7 @@ impl GateRuntime {
         }
         self.start();
         let mut g = self.lock();
-        if g.engine.is_some() {
+        if g.loaded {
             g.purged = false;
         }
     }
@@ -627,9 +685,10 @@ impl GateRuntime {
 
     fn list_json(&self) -> Value {
         let g = self.lock();
+        let default_wl = self.core.settings().current().ipc.work_while_locked;
         let (rules, status) = match &g.engine {
             Some(e) => (json!(e.list()), json!(e.status())),
-            None => (json!([]), Value::Null),
+            None => (json!(rule_statuses_off(g.rules.as_ref(), default_wl)), Value::Null),
         };
         let powerful = g.rules.as_ref().map(|r| r.powerful_rules()).unwrap_or_default();
         drop(g);
@@ -684,7 +743,8 @@ impl GateRuntime {
             GateCall::Run { rule, dry, source } => {
                 let g = self.lock();
                 let Some(engine) = &g.engine else {
-                    return Err(AgentError::InvalidOperation(ERR_NOT_RUNNING.to_string()));
+                    let msg = if g.enabled { ERR_NOT_RUNNING } else { ERR_GATE_OFF };
+                    return Err(AgentError::InvalidOperation(msg.to_string()));
                 };
                 let src = match source {
                     GateSource::Ui => "ui",
@@ -805,11 +865,18 @@ impl GateRuntime {
                 let (text, name, added) = replace_rule(&cur, &toml).map_err(AgentError::InvalidOperation)?;
                 if dry {
                     let set = self.checked(&text)?;
+                    let old = rule_text(&cur, &name);
+                    let new = rule_text(&text, &name);
+                    let same_meaning = match (&old, &new) {
+                        (Some(o), Some(n)) => rule_canon(o).is_some() && rule_canon(o) == rule_canon(n),
+                        _ => false,
+                    };
                     return ser(json!({
                         "rule": name,
                         "added": added,
-                        "old": rule_text(&cur, &name),
-                        "new": rule_text(&text, &name),
+                        "old": old,
+                        "new": new,
+                        "sameMeaning": same_meaning,
                         "needsPresence": self.needs_presence(&set),
                     }));
                 }
@@ -846,6 +913,87 @@ fn rule_pos(doc: &toml_edit::DocumentMut, name: &str) -> Option<usize> {
         .as_array_of_tables()?
         .iter()
         .position(|t| t.get("name").and_then(toml_edit::Item::as_str) == Some(name))
+}
+
+fn rule_statuses_off(rules: Option<&RuleSet>, default_wl: bool) -> Vec<super::gate::RuleStatus> {
+    rules
+        .map(|set| {
+            set.rules
+                .iter()
+                .map(|d| super::gate::RuleStatus {
+                    name: d.name.clone(),
+                    enabled: d.enabled,
+                    trigger: d.trigger.summary.clone(),
+                    last_run: None,
+                    last_result: None,
+                    running: 0,
+                    locked_run: false,
+                    while_locked: d.while_locked.unwrap_or(default_wl),
+                    while_locked_default: d.while_locked.is_none(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn rule_canon(text: &str) -> Option<String> {
+    fn value(v: &toml_edit::Value, out: &mut String) {
+        match v {
+            toml_edit::Value::String(s) => out.push_str(&format!("{:?}", s.value())),
+            toml_edit::Value::Integer(i) => out.push_str(&i.value().to_string()),
+            toml_edit::Value::Float(f) => out.push_str(&f.value().to_string()),
+            toml_edit::Value::Boolean(b) => out.push_str(&b.value().to_string()),
+            toml_edit::Value::Datetime(d) => out.push_str(&d.value().to_string()),
+            toml_edit::Value::Array(a) => {
+                out.push('[');
+                for x in a.iter() {
+                    value(x, out);
+                    out.push(',');
+                }
+                out.push(']');
+            }
+            toml_edit::Value::InlineTable(t) => {
+                let mut keys: Vec<(&str, &toml_edit::Value)> = t.iter().collect();
+                keys.sort_by(|a, b| a.0.cmp(b.0));
+                out.push('{');
+                for (k, x) in keys {
+                    out.push_str(&format!("{k:?}="));
+                    value(x, out);
+                    out.push(',');
+                }
+                out.push('}');
+            }
+        }
+    }
+    fn item(i: &toml_edit::Item, out: &mut String) {
+        match i {
+            toml_edit::Item::None => {}
+            toml_edit::Item::Value(v) => value(v, out),
+            toml_edit::Item::Table(t) => {
+                let mut keys: Vec<(&str, &toml_edit::Item)> = t.iter().collect();
+                keys.sort_by(|a, b| a.0.cmp(b.0));
+                out.push('{');
+                for (k, x) in keys {
+                    out.push_str(&format!("{k:?}="));
+                    item(x, out);
+                    out.push(',');
+                }
+                out.push('}');
+            }
+            toml_edit::Item::ArrayOfTables(a) => {
+                out.push('[');
+                for t in a.iter() {
+                    item(&toml_edit::Item::Table(t.clone()), out);
+                    out.push(',');
+                }
+                out.push(']');
+            }
+        }
+    }
+    let doc = text.parse::<toml_edit::DocumentMut>().ok()?;
+    let mut out = String::new();
+    item(doc.as_item(), &mut out);
+    Some(out)
 }
 
 pub fn rule_text(full: &str, name: &str) -> Option<String> {

@@ -179,7 +179,7 @@ impl CloudDescriber {
     ) -> HttpRequest {
         let b64 = dotnet_base64::encode(&image.bytes);
         let ep = endpoint.trim_end_matches('/');
-        match provider {
+        match AiDefaults::wire(provider) {
             AiDefaults::OPEN_AI => {
                 let body = json!({
                     "model": model,
@@ -265,7 +265,7 @@ impl CloudDescriber {
     pub fn parse_text(provider: &str, body: &str) -> Option<String> {
         let root: Value = serde_json::from_str(body).ok()?;
         let mut out = String::new();
-        match provider {
+        match AiDefaults::wire(provider) {
             AiDefaults::OPEN_AI => {
                 let choices = root.get("choices")?.as_array()?;
                 let content = choices.first()?.get("message")?.get("content")?;

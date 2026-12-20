@@ -533,6 +533,27 @@ pub struct AgentStatus {
     pub nsfw_engine: Option<NsfwEngineStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amd_ep: Option<AmdEpStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallbacks: Option<Vec<ActiveFallback>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveFallback {
+    pub id: String,
+    pub component: String,
+    pub fallback: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    pub failures: u32,
+    pub since_unix_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerFallbacks {
+    pub generation: u64,
+    pub active: Vec<ActiveFallback>,
 }
 
 pub const AMD_EP_DOWNLOADING: &str = "downloading";
@@ -1687,6 +1708,8 @@ pub struct WorkerResponse {
     pub cpu_threads: Option<crate::cpu_threads::CpuThreadsBench>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nsfw_scores: Option<NsfwScores>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallbacks: Option<WorkerFallbacks>,
 }
 
 impl WorkerResponse {
@@ -1707,6 +1730,7 @@ impl WorkerResponse {
             device: None,
             cpu_threads: None,
             nsfw_scores: None,
+            fallbacks: None,
         }
     }
 
@@ -1727,6 +1751,7 @@ impl WorkerResponse {
             device: None,
             cpu_threads: None,
             nsfw_scores: None,
+            fallbacks: None,
         }
     }
 }

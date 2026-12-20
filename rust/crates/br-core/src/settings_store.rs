@@ -5,7 +5,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -24,6 +24,7 @@ use crate::win32;
 
 type ChangedHandler = Arc<dyn Fn(&Settings) + Send + Sync>;
 static NEXT_LISTENER_ID: AtomicU64 = AtomicU64::new(1);
+static GATE_AUTO_ENABLED: AtomicBool = AtomicBool::new(false);
 
 pub struct SettingsStore {
     path: PathBuf,
@@ -69,9 +70,11 @@ impl SettingsStore {
             match read_shared(&path) {
                 Ok(json) => match parse_jsonc_object(&json) {
                     Ok(mut obj) => {
+                        let gate_changed =
+                            Self::migrate_gate_enabled_070(&mut obj, DataPaths::gate_rules_file(home).exists());
                         let (loaded, changed) = load_lenient(&mut obj);
                         settings = loaded;
-                        write = changed;
+                        write = changed || gate_changed;
                     }
                     Err(why) => {
                         Log::warn_err(
@@ -420,6 +423,30 @@ impl SettingsStore {
         }
         Log::info("settings: ipc.requireUnlocked migrated to ipc.workWhileLocked");
         true
+    }
+
+    pub fn migrate_gate_enabled_070(obj: &mut Map<String, Value>, rules_exist: bool) -> bool {
+        if !matches!(obj.get("gate"), Some(Value::Object(_))) {
+            obj.insert("gate".to_string(), Value::Object(Map::new()));
+        }
+        let Some(Value::Object(gate)) = obj.get_mut("gate") else {
+            return false;
+        };
+        if gate.contains_key("enabled") {
+            return false;
+        }
+        gate.insert("enabled".to_string(), Value::Bool(rules_exist));
+        Log::info(if rules_exist {
+            "settings: gate.enabled added, on because saved rules exist (0.7.0)"
+        } else {
+            "settings: gate.enabled added, off (0.7.0)"
+        });
+        GATE_AUTO_ENABLED.store(rules_exist, Ordering::SeqCst);
+        true
+    }
+
+    pub fn gate_auto_enabled() -> bool {
+        GATE_AUTO_ENABLED.swap(false, Ordering::SeqCst)
     }
 
     fn raise_changed(&self, seq: u64, s: &Settings) {

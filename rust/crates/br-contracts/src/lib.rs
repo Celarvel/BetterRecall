@@ -52,7 +52,7 @@ pub use layout::{DataPaths, InstallLayout, PipeNames, full_path};
 pub use model_files::ModelFileList;
 pub use models::{
     AMD_EP_DOWNLOADED, AMD_EP_DOWNLOADING, AMD_EP_FAILED, AMD_EP_READY, AMD_EP_UNAVAILABLE,
-    AMD_EP_UNSUPPORTED, AgentStatus, AiStatus, AmdEpStatus, AiUsage, AudioState, AuditEntry, BenchDevice, BenchReport, BenchResult,
+    AMD_EP_UNSUPPORTED, ActiveFallback, WorkerFallbacks, AgentStatus, AiStatus, AmdEpStatus, AiUsage, AudioState, AuditEntry, BenchDevice, BenchReport, BenchResult,
     CaptureBench, CaptureDetail, CaptureDrops, CaptureInfo, INDEX_QUEUE_CLEAR_SECS, INDEX_QUEUE_LONG_COUNT, INDEX_QUEUE_LONG_SECS, IndexQueueStatus, index_queue_long, CaptureKind, CaptureMeta, CaptureRecheck, ChatApprovalItem, ChatDetail, ChatEvent,
     ChatMessage, ChatRecord, ChatSource, ChatSummary, CoreHostOptions, DescribePreview,
     DescribeResult, EmbeddingInfo, EmbeddingSwitchEstimate, EncoderBench, ExportRequest, ExportResult, FacetCount,
@@ -84,7 +84,7 @@ pub use settings::{
     IpcSettings, KeyframeSettings, LogSettings, McpSettings, OcrSettings, PerformanceSettings,
     PrivacySettings,
     ReplaySettings, RetentionSettings, SecuritySettings, Settings, StorageSettings, UiSettings,
-    UpdateSettings, all_hotkeys, format_image_tokens, hotkey_ok, is_abs_path, valid_ai_endpoint,
+    UpdateSettings, all_hotkeys, format_image_tokens, hotkey_ok, is_abs_path, is_loopback_endpoint, valid_ai_endpoint,
     valid_hotkey, valid_ocr_languages, validate_settings,
 };
 pub use text::strip_suffix_ci;

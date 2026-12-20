@@ -64,7 +64,7 @@ const BANNER_STACK_MAX_FRACTION: f32 = 0.25;
 const NAV_MENU: [(Page, &str, &str, &str); 7] = [
     (Page::Home, "home", "Home", HOME),
     (Page::Timeline, "timeline", "Timeline", HISTORY),
-    (Page::Chat, "chat", "Ask", CHAT),
+    (Page::Chat, "chat", "AI Ask", CHAT),
     (Page::Replays, "replays", "Replays", VIDEO),
     (Page::Danger, "danger", "Danger zone", WARNING),
     (Page::Mcp, "mcp", "MCP", ROBOT),
@@ -92,8 +92,10 @@ pub struct MainShell {
     danger_wipe_mode: bool,
     show_intro_wizard: bool,
     explicit_unlock_overlay: bool,
+    hello_in_flight: bool,
     pane_open: bool,
     last_display_mode: Option<NavDisplayMode>,
+    last_settings_fit: Option<bool>,
     storage_bar_closed: bool,
     offline_bar_closed: bool,
     store_bar_closed: bool,
@@ -295,6 +297,15 @@ impl MainShell {
 
         let nav_gate = make_nav_cb(cx);
         let gate_shared = settings_view.read(cx).gate_view();
+        let weak_gate_on = cx.entity().downgrade();
+        gate_shared.update(cx, |v, _| {
+            v.set_on_turn_on(Rc::new(move |window, cx| {
+                let _ = weak_gate_on.update(cx, |this, cx| {
+                    this.navigate(Page::Settings, Some("gate".to_string()), window, cx);
+                    this.settings_view.update(cx, |v, cx| v.ask_gate_turn_on(cx));
+                });
+            }));
+        });
         let gate_main = cx.new(|cx| crate::views::gate_main::GateMainView::new(gate_shared, nav_gate, cx));
 
         let shortcuts_view =
@@ -324,15 +335,7 @@ impl MainShell {
             UnlockPanelView::new(
                 agent.clone(),
                 Rc::new(move |window, cx| {
-                    let _ = weak_for_unlock.update(cx, |this, cx| {
-                        this.explicit_unlock_overlay = false;
-                        this.reload_active_data_page(window, cx);
-                        this.run_bench_after_unlock(cx);
-                        this.run_intro_after_unlock(window, cx);
-                        (this.on_settings_changed)(window, cx);
-                        this.maybe_show_deferred_donate(window, cx);
-                        cx.notify();
-                    });
+                    let _ = weak_for_unlock.update(cx, |this, cx| this.after_unlock(window, cx));
                 }),
                 Some(Rc::new(move |window, cx| {
                     let _ = weak_for_wipe.update(cx, |this, cx| {
@@ -510,8 +513,10 @@ impl MainShell {
             danger_wipe_mode: false,
             show_intro_wizard: false,
             explicit_unlock_overlay: false,
+            hello_in_flight: false,
             pane_open: initial_pane_open,
             last_display_mode: None,
+            last_settings_fit: None,
             storage_bar_closed: false,
             offline_bar_closed: false,
             store_bar_closed: false,
@@ -604,8 +609,45 @@ impl MainShell {
         }
     }
 
+    fn after_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.explicit_unlock_overlay = false;
+        self.reload_active_data_page(window, cx);
+        self.run_bench_after_unlock(cx);
+        self.run_intro_after_unlock(window, cx);
+        (self.on_settings_changed)(window, cx);
+        self.maybe_show_deferred_donate(window, cx);
+        cx.notify();
+    }
+
     pub fn show_unlock_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.danger_wipe_mode = false;
+        if self.agent.is_live()
+            && crate::mock::effective_unlock_mode(self.agent.as_ref()) == crate::mock::EffectiveUnlockMode::Hello
+        {
+            if self.hello_in_flight {
+                return;
+            }
+            self.hello_in_flight = true;
+            let agent = self.agent.clone();
+            cx.spawn_in(window, async move |weak, cx| {
+                let res = cx.background_spawn(async move { agent.unlock(None) }).await;
+                let _ = weak.update_in(cx, |this, window, cx| {
+                    this.hello_in_flight = false;
+                    match res {
+                        Ok(_) => this.after_unlock(window, cx),
+                        Err(e) => {
+                            this.action_bar = Some((
+                                InfoBarSeverity::Warning,
+                                friendly_error_text(e.kind, Some(&e.message)),
+                            ));
+                            cx.notify();
+                        }
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
         self.explicit_unlock_overlay = true;
         self.unlock_view
             .update(cx, |v, cx| v.refresh(true, window, cx));
@@ -1248,12 +1290,10 @@ impl MainShell {
         self.danger_wipe_mode =
             page == Page::Danger && param.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("wipe"));
 
-        if in_settings(page) {
-            self.pane_open = false;
-        } else {
-            let mode = NavDisplayMode::from_width(f32::from(window.viewport_size().width));
-            self.pane_open = mode == NavDisplayMode::Expanded;
-        }
+        let viewport_now = f32::from(window.viewport_size().width);
+        let mode = NavDisplayMode::from_width(viewport_now);
+        self.pane_open = mode == NavDisplayMode::Expanded
+            && (!in_settings(page) || crate::views::settings::settings_fits_open_nav(viewport_now));
         self.action_bar = None;
 
         let locked = self.agent.status().locked;
@@ -1509,12 +1549,19 @@ impl Render for MainShell {
         let viewport_w = f32::from(window.viewport_size().width).max(1.0);
         let display_mode = NavDisplayMode::from_width(viewport_w);
 
+        let settings_fit = crate::views::settings::settings_fits_open_nav(viewport_w);
         if self.last_display_mode != Some(display_mode) {
             self.last_display_mode = Some(display_mode);
+            self.last_settings_fit = Some(settings_fit);
             self.pane_open = match display_mode {
-                NavDisplayMode::Expanded => !in_settings(self.active_page),
+                NavDisplayMode::Expanded => !in_settings(self.active_page) || settings_fit,
                 NavDisplayMode::Compact | NavDisplayMode::Minimal => false,
             };
+        } else if self.last_settings_fit != Some(settings_fit) {
+            self.last_settings_fit = Some(settings_fit);
+            if in_settings(self.active_page) && display_mode == NavDisplayMode::Expanded {
+                self.pane_open = settings_fit;
+            }
         }
 
         let full_window = (self.active_page == Page::Player && self.player_full_window)
@@ -1542,6 +1589,9 @@ impl Render for MainShell {
             }
         };
         let content_width = (viewport_w - inline_pane_w - 1.0).max(0.0);
+        crate::views::settings::set_nav_inset(
+            (display_mode == NavDisplayMode::Expanded && self.pane_open && pane_visible).then_some(inline_pane_w),
+        );
 
         let replays_on = crate::views::edition::is_on(
             br_contracts::Feature::InstantReplay,
@@ -1615,6 +1665,7 @@ impl Render for MainShell {
             warning_banners(&st.warnings, win_build)
                 .into_iter()
                 .filter(|w| !self.closed_warnings.iter().any(|(c, _)| *c == w.code))
+                .chain(fallback_banners(&st.fallbacks))
                 .collect()
         } else {
             Vec::new()
@@ -1933,6 +1984,14 @@ impl Render for MainShell {
                                 this.navigate(Page::Settings, Some("security".to_string()), window, cx);
                                 this.settings_view
                                     .update(cx, |v, cx| v.open_passphrase_rescue(window, cx));
+                            }),
+                        );
+                    }
+                    if w.code.starts_with("fallback:device-") {
+                        bar = bar.action(
+                            tr("Open Benchmark"),
+                            cx.listener(|this, _, window, cx| {
+                                this.navigate(Page::Settings, Some("bench".to_string()), window, cx);
                             }),
                         );
                     }
@@ -2738,6 +2797,42 @@ pub fn fake_inference_banner_visible(
     s.developer.mode = dev_mode_active;
     s.inference.fake = inference_fake;
     br_contracts::developer::effective_fake_inference_with(&s, release_build, dev_mode_active)
+}
+
+pub fn fallback_banners(active: &[br_contracts::ActiveFallback]) -> Vec<WarningBanner> {
+    active
+        .iter()
+        .map(|f| {
+            let message = match f.component.as_str() {
+                "capture-wgc" => tr("Desktop duplication keeps failing, so Windows screen capture is used instead. This goes away by itself when desktop duplication works again.").to_string(),
+                "ocr-windows" => tr("BetterRecall OCR keeps failing on the NPU, so Windows OCR reads the screen instead. Text search may be less accurate until BetterRecall OCR works again.").to_string(),
+                "whisper-off" => tr("The speech model keeps failing to load, so audio is not turned into text. BetterRecall keeps trying.").to_string(),
+                c if c.starts_with("device-") => {
+                    let what = match &c["device-".len()..] {
+                        "embedder" => tr("Search"),
+                        "ocr" => tr("Text recognition"),
+                        "nsfw" => tr("The NSFW filter"),
+                        "ner" => tr("Name and address detection"),
+                        "whisper" => tr("Speech to text"),
+                        _ => tr("An AI model"),
+                    };
+                    trf(
+                        "{0} kept failing on a graphics device and now runs on another device, which can be slower. Run the benchmark in Settings to try the first device again.",
+                        &[&what],
+                    )
+                }
+                _ => tr("Part of BetterRecall keeps failing and runs on a fallback. The log has details.").to_string(),
+            };
+            WarningBanner {
+                code: format!("fallback:{}", f.id),
+                title: tr("Running on a fallback").to_string(),
+                message,
+                severity: InfoBarSeverity::Warning,
+                can_reset: false,
+                closable: false,
+            }
+        })
+        .collect()
 }
 
 pub fn warning_banners(codes: &[String], build: u32) -> Vec<WarningBanner> {

@@ -35,7 +35,7 @@ notify = { title = "Recall Gate", text = "Time for a break" }
 |---|---|---|---|
 | `name` | string | required | Unique, not empty. |
 | `enabled` | bool | true | Off rules keep their text but never run. |
-| `while_locked` | bool | follows Settings | Run while the store is locked. Absent: follows "Work while locked" (`ipc.workWhileLocked`). Turning it on asks for Windows Hello or your password. |
+| `while_locked` | bool | follows Settings | Run while BetterRecall is locked. Absent: follows "Work while locked" (`ipc.workWhileLocked`). Turning it on asks for Windows Hello or your password. |
 | `max_running` | integer | 1 | Runs of this rule at once, 1 to 32. |
 | `on_busy` | string | `"drop"` | When a run is already going and `max_running` is reached: `drop`, `queue` or `replace`. |
 | `debounce` | duration | none | Wait until the trigger has been quiet this long, then run once. |

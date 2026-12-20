@@ -173,6 +173,9 @@ pub(crate) fn run_program_outbound(
     if !Path::new(exe_path).is_absolute() {
         return Err("program path must be absolute".to_string());
     }
+    if super::model::is_batch_file(exe_path) {
+        return Err(super::model::ERR_BATCH_PROGRAM.to_string());
+    }
     let timeout = Duration::from_millis(
         timeout_ms
             .unwrap_or(DEFAULT_ACTION_TIMEOUT_MS)

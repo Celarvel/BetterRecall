@@ -46,6 +46,7 @@ use crate::vectors::VectorMath;
 pub const RUN_FAILURES_BEFORE_REPLAN: usize = 2;
 pub const OCR_LOAD_WAIT: Duration = Duration::from_secs(20);
 const WHISPER_RETRY_AFTER: Duration = Duration::from_secs(60);
+const WHISPER_FAILS_BEFORE_ALERT: u32 = 3;
 pub const MODELS_LOG_EVERY: Duration = Duration::from_secs(3600);
 const EMBEDDER_LOADING: &str = "embedder";
 const NSFW_LOADING: &str = "nsfw gate";
@@ -160,6 +161,9 @@ struct RealState {
     power: Arc<PowerWatch>,
     paddle_deferred: bool,
     paddle_npu_failed: bool,
+    fallbacks: std::collections::BTreeMap<String, br_contracts::ActiveFallback>,
+    fallback_gen: u64,
+    whisper_fail_streak: u32,
     residency: Residency,
     ocr_loaded_model: Option<OcrModel>,
     ocr_id_cache: Option<(OcrModel, Option<String>)>,
@@ -738,6 +742,9 @@ impl RealState {
             power: Arc::new(PowerWatch::fixed(LaptopMode::default(), PowerState::default())),
             paddle_deferred: false,
             paddle_npu_failed: false,
+            fallbacks: std::collections::BTreeMap::new(),
+            fallback_gen: 0,
+            whisper_fail_streak: 0,
             residency: Residency::for_edition(lite_edition),
             ocr_loaded_model: None,
             ocr_id_cache: None,
@@ -1007,7 +1014,18 @@ impl RealState {
         }
         let plan = self.power.plan();
         let wants = plan.paddle_npu_only && (self.paddle_npu_failed || !self.has_npu());
-        wants && !self.windows_ocr_lacks_language()
+        let windows = wants && !self.windows_ocr_lacks_language();
+        if windows && self.paddle_npu_failed {
+            self.fallback_on(
+                "ocr-windows",
+                "Windows OCR stands in for BetterRecall OCR after NPU failures".to_string(),
+                None,
+                RUN_FAILURES_BEFORE_REPLAN as u32,
+            );
+        } else {
+            self.fallback_off("ocr-windows");
+        }
+        windows
     }
 
     fn windows_ocr_lacks_language(&mut self) -> bool {
@@ -2218,6 +2236,7 @@ impl RealState {
             if let Some(ref tid) = new_choice.text_device_id {
                 self.failed_devices.remove(tid);
             }
+            self.sync_device_fallbacks();
         }
         let model_switched = !force
             && self
@@ -4473,6 +4492,61 @@ impl RealState {
         }))
     }
 
+    fn fallback_on(&mut self, id: &str, fallback: String, device: Option<String>, failures: u32) {
+        if let Some(f) = self.fallbacks.get_mut(id) {
+            if f.fallback != fallback || f.device != device {
+                f.fallback = fallback;
+                f.device = device;
+                f.failures = failures;
+                self.fallback_gen += 1;
+            }
+            return;
+        }
+        Log::warn(&format!(
+            "fallback start: {id} | {fallback} | device {} | {failures} failures",
+            device.as_deref().unwrap_or("-")
+        ));
+        self.fallbacks.insert(
+            id.to_string(),
+            br_contracts::ActiveFallback {
+                id: id.to_string(),
+                component: id.to_string(),
+                fallback,
+                device,
+                failures,
+                since_unix_ms: chrono::Utc::now().timestamp_millis(),
+            },
+        );
+        self.fallback_gen += 1;
+    }
+
+    fn fallback_off(&mut self, id: &str) {
+        if let Some(f) = self.fallbacks.remove(id) {
+            let secs = (chrono::Utc::now().timestamp_millis() - f.since_unix_ms).max(0) / 1000;
+            Log::info(&format!("fallback end: {id} after {secs} s"));
+            self.fallback_gen += 1;
+        }
+    }
+
+    fn sync_device_fallbacks(&mut self) {
+        let stale: Vec<String> = self
+            .fallbacks
+            .values()
+            .filter(|f| f.id.starts_with("device-"))
+            .filter(|f| {
+                !f.device
+                    .as_deref()
+                    .unwrap_or("")
+                    .split('+')
+                    .any(|d| self.failed_devices.contains(d))
+            })
+            .map(|f| f.id.clone())
+            .collect();
+        for id in stale {
+            self.fallback_off(&id);
+        }
+    }
+
     fn record_failure(&mut self, component: &str, err: WorkerError, devices: &[DeviceInfo]) -> WorkerError {
         if let WorkerError::DeviceFailed(ref detail) = err {
             let n = self.run_failures.get(component).copied().unwrap_or(0) + 1;
@@ -4495,6 +4569,19 @@ impl RealState {
                 ids.join("+"),
                 WorkerErrors::clean(detail)
             ));
+            let moved: Vec<String> = devices
+                .iter()
+                .filter(|d| d.kind != DeviceKind::Cpu)
+                .map(|d| d.id.clone())
+                .collect();
+            if !moved.is_empty() {
+                self.fallback_on(
+                    &format!("device-{component}"),
+                    format!("{component} moved off {}", moved.join("+")),
+                    Some(moved.join("+")),
+                    n as u32,
+                );
+            }
             match component {
                 "embedder" => self.drop_embedder(),
                 "nsfw" => self.unload(Slot::Nsfw),
@@ -4615,6 +4702,14 @@ impl RealEngine {
 }
 
 impl IWorkerEngine for RealEngine {
+    fn fallbacks(&self) -> Option<br_contracts::WorkerFallbacks> {
+        let st = self.state.lock().expect("real engine lock");
+        Some(br_contracts::WorkerFallbacks {
+            generation: st.fallback_gen,
+            active: st.fallbacks.values().cloned().collect(),
+        })
+    }
+
     fn hello(&self, dim: i32) -> Result<WorkerHello, WorkerError> {
         let mut st = self.state.lock().expect("real engine lock");
         let missing = st.missing();
@@ -5426,6 +5521,17 @@ fn preload_step(state: &Mutex<RealState>, loaded: &Condvar, step: PreloadStep) {
             Ok(Err(e)) => Some((Instant::now(), e.wire_message())),
             Err(_) => Some((Instant::now(), "whisper load panicked".to_string())),
         };
+        let not_installed = matches!(&res, Ok(Err(WorkerError::ModelNotInstalled(_))));
+        if st.whisper_failed.is_some() && !not_installed {
+            st.whisper_fail_streak += 1;
+            if st.whisper_fail_streak >= WHISPER_FAILS_BEFORE_ALERT {
+                let n = st.whisper_fail_streak;
+                st.fallback_on("whisper-off", "speech model does not load; audio is not transcribed".to_string(), None, n);
+            }
+        } else {
+            st.whisper_fail_streak = 0;
+            st.fallback_off("whisper-off");
+        }
     }
     let name = step.name();
     match res {

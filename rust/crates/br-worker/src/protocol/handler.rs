@@ -23,6 +23,7 @@ pub struct RequestHandler<'a> {
     engine: &'a dyn IWorkerEngine,
     settings: Box<dyn Fn() -> WorkerSettings + Send + Sync + 'a>,
     missing_logged: Mutex<HashSet<String>>,
+    fallbacks_sent: std::sync::atomic::AtomicU64,
 }
 
 impl<'a> RequestHandler<'a> {
@@ -37,6 +38,7 @@ impl<'a> RequestHandler<'a> {
             engine,
             settings: Box::new(settings),
             missing_logged: Mutex::new(HashSet::new()),
+            fallbacks_sent: std::sync::atomic::AtomicU64::new(u64::MAX),
         }
     }
 
@@ -45,6 +47,19 @@ impl<'a> RequestHandler<'a> {
     }
 
     pub fn handle(&self, header_bytes: &[u8], payload: &[u8]) -> WorkerReply {
+        let mut reply = self.handle_inner(header_bytes, payload);
+        if let Some(f) = self.engine.fallbacks() {
+            let prev = self
+                .fallbacks_sent
+                .swap(f.generation, std::sync::atomic::Ordering::Relaxed);
+            if prev != f.generation {
+                reply.header.fallbacks = Some(f);
+            }
+        }
+        reply
+    }
+
+    fn handle_inner(&self, header_bytes: &[u8], payload: &[u8]) -> WorkerReply {
         let req: WorkerRequest = match serde_json::from_slice(header_bytes) {
             Ok(r) => r,
             Err(_) => {

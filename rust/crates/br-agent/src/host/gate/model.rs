@@ -631,6 +631,15 @@ fn collect_protect(steps: &[StepDef], data_home: &std::path::Path, out: &mut Vec
 pub const SUMMARY_MAX_CHARS: usize = 8_000;
 const SUMMARY_KEEP_CHARS: usize = 3_000;
 
+pub const ERR_BATCH_PROGRAM: &str =
+    "program can't run .bat or .cmd files (cmd.exe reads their arguments its own way); use a powershell step instead";
+
+pub fn is_batch_file(path: &str) -> bool {
+    let lower = path.trim().to_ascii_lowercase();
+    let name = lower.rsplit(['\\', '/']).next().unwrap_or(&lower).trim_end_matches(['.', ' ', '"']);
+    name.ends_with(".bat") || name.ends_with(".cmd")
+}
+
 pub fn is_hidden_char(c: char) -> bool {
     matches!(
         c,
@@ -1474,6 +1483,10 @@ impl<'a> DocParser<'a> {
                             continue;
                         };
                         if let Some(path) = self.req_template_item(path_item, "program.path") {
+                            if is_batch_file(path.raw()) {
+                                self.err_item(path_item, ERR_BATCH_PROGRAM);
+                                continue;
+                            }
                             let args =
                                 self.parse_opt_template_array(pt.get("args"), "program.args");
                             set_action(self, v, ActionDef::Program { path, args });
