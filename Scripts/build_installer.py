@@ -28,6 +28,7 @@ import tomllib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import dev_build  # noqa: E402
 import release_layout  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
