@@ -22,7 +22,7 @@ use gpui_component::text::TextView;
 use gpui_component::{Root, TitleBar, h_flex, v_flex};
 use toml_edit::DocumentMut;
 
-use crate::fluent::controls::{FluentButton, FluentToggleSwitch, render_content_dialog, render_fluent_text_box};
+use crate::fluent::controls::{FluentButton, FluentToggleSwitch, render_content_dialog3, render_fluent_text_box};
 use crate::fluent::icons::{LOCK, WARNING, glyph_icon};
 use crate::fluent::title_bar::FluentTitleBar;
 use crate::fluent::tokens::FluentTheme;
@@ -51,6 +51,11 @@ pub enum EditorView {
 pub enum Selection {
     Trigger,
     Step(graph::NodePath),
+}
+
+struct UndoEntry {
+    text: String,
+    graph: Option<RuleGraph>,
 }
 
 struct EditorSlot {
@@ -138,6 +143,7 @@ fn forget_slot(cx: &mut App) {
     }
 }
 
+#[derive(Clone)]
 pub struct RuleRow {
     pub name: String,
     pub enabled: bool,
@@ -167,8 +173,10 @@ pub struct GateEditor {
     code: Entity<EditorState>,
     suppress_code_event: bool,
     code_stale: bool,
-    undo: Vec<String>,
-    redo: Vec<String>,
+    undo: Vec<UndoEntry>,
+    redo: Vec<UndoEntry>,
+    committed: Option<RuleGraph>,
+    last_rows: Vec<RuleRow>,
     errors: Vec<String>,
     saving: bool,
     status: Option<String>,
@@ -314,6 +322,8 @@ impl GateEditor {
             code_stale: true,
             undo: Vec::new(),
             redo: Vec::new(),
+            committed: None,
+            last_rows: Vec::new(),
             errors: Vec::new(),
             saving: false,
             status: None,
@@ -373,8 +383,12 @@ impl GateEditor {
             Ok(doc) => {
                 self.doc = Some(doc);
                 self.parse_error = None;
+                self.last_rows.clear();
             }
             Err(e) => {
+                if self.doc.is_some() {
+                    self.last_rows = self.rule_rows();
+                }
                 self.doc = None;
                 self.parse_error = Some((e.message().to_string(), e.span()));
             }
@@ -409,7 +423,9 @@ impl GateEditor {
     }
 
     pub(crate) fn push_undo(&mut self) {
-        self.undo.push(self.text.clone());
+        self.status = None;
+        let graph = self.committed.clone().or_else(|| self.graph.clone());
+        self.undo.push(UndoEntry { text: self.text.clone(), graph });
         if self.undo.len() > UNDO_MAX {
             self.undo.remove(0);
         }
@@ -418,14 +434,16 @@ impl GateEditor {
 
     pub(crate) fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(prev) = self.undo.pop() {
-            self.redo.push(std::mem::replace(&mut self.text, prev));
+            let graph = std::mem::replace(&mut self.graph, prev.graph);
+            self.redo.push(UndoEntry { text: std::mem::replace(&mut self.text, prev.text), graph });
             self.after_text_replaced(window, cx);
         }
     }
 
     pub(crate) fn redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(next) = self.redo.pop() {
-            self.undo.push(std::mem::replace(&mut self.text, next));
+            let graph = std::mem::replace(&mut self.graph, next.graph);
+            self.undo.push(UndoEntry { text: std::mem::replace(&mut self.text, next.text), graph });
             self.after_text_replaced(window, cx);
         }
     }
@@ -439,6 +457,20 @@ impl GateEditor {
         let idx = self.selected_rule;
         self.load_graph(idx, window, cx);
         cx.notify();
+    }
+
+    fn text_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.view == EditorView::Code {
+            self.sync_code(window, cx);
+        }
+    }
+
+    pub(crate) fn mark_positions(&mut self) {
+        if let (Some(c), Some(g)) = (self.committed.as_mut(), self.graph.as_ref())
+            && c.name() == g.name()
+        {
+            c.copy_positions_from(g);
+        }
     }
 
     fn sync_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -486,6 +518,7 @@ impl GateEditor {
                         g.copy_positions_from(prev);
                     }
                     g.fill_positions();
+                    self.committed = Some(g.clone());
                     self.graph = Some(g);
                 }
                 Err(e) => self.graph_error = Some(e),
@@ -513,7 +546,8 @@ impl GateEditor {
             self.text = new_text;
             self.code_stale = true;
         }
-        let _ = window;
+        self.committed = self.graph.clone();
+        self.text_changed(window, cx);
         cx.notify();
     }
 
@@ -556,6 +590,8 @@ impl GateEditor {
         self.push_undo();
         self.text = new_text;
         self.code_stale = true;
+        self.status = None;
+        self.text_changed(window, cx);
         if self.selected_rule == Some(idx)
             && let Some(g) = self.graph.as_mut()
         {
@@ -740,7 +776,8 @@ impl GateEditor {
     }
 
     fn render_rule_list(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
-        let rows = self.rule_rows();
+        let stale = self.doc.is_none();
+        let rows = if stale { self.last_rows.clone() } else { self.rule_rows() };
         let entity = cx.entity();
         let mut list = v_flex().gap(px(2.0)).p(px(8.0));
         for (i, row) in rows.into_iter().enumerate() {
@@ -755,7 +792,8 @@ impl GateEditor {
                     .py(px(6.0))
                     .rounded(px(4.0))
                     .when(selected, |d| d.bg(t.subtle_fill_secondary))
-                    .hover(|d| d.bg(t.subtle_fill_secondary))
+                    .when(stale, |d| d.opacity(0.5))
+                    .when(!stale, |d| d.hover(|d| d.bg(t.subtle_fill_secondary)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if this.view == EditorView::Visual || this.parse_error.is_none() {
                             this.select_rule(Some(i), window, cx);
@@ -791,6 +829,7 @@ impl GateEditor {
                     )
                     .child(
                         FluentToggleSwitch::new(("gate-ed-rule-on", i), row.enabled)
+                            .disabled(stale)
                             .accessible_name(row.name)
                             .on_toggle(move |on, window, cx| {
                                 ent.update(cx, |this, cx| this.set_rule_enabled(i, on, window, cx));
@@ -1038,31 +1077,15 @@ impl GateEditor {
 
     fn render_close_prompt(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
         let ent_save = cx.entity();
+        let ent_nosave = cx.entity();
         let ent_cancel = cx.entity();
-        let body_el = v_flex()
-            .gap(px(12.0))
-            .child(body(tr("Save your changes to the rules before closing?")))
-            .child(
-                h_flex().child(
-                    FluentButton::new("gate-ed-close-nosave")
-                        .label(tr("Don't save"))
-                        .subtle()
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.close_prompt = false;
-                            this.saved_text = this.text.clone();
-                            forget_slot(cx);
-                            window.remove_window();
-                        })),
-                ),
-            )
-            .into_any_element();
-        render_content_dialog(
+        render_content_dialog3(
             "gate-ed-close",
             tr("Unsaved changes"),
-            body_el,
+            body(tr("Save your changes to the rules before closing?")).into_any_element(),
             tr("Save"),
+            tr("Don't save"),
             tr("Cancel"),
-            false,
             self.parse_error.is_some(),
             t,
             move |_, window, cx| {
@@ -1071,6 +1094,14 @@ impl GateEditor {
                     this.close_prompt = false;
                     this.save(window, cx);
                 });
+            },
+            move |_, window, cx| {
+                ent_nosave.update(cx, |this, cx| {
+                    this.close_prompt = false;
+                    this.saved_text = this.text.clone();
+                    forget_slot(cx);
+                });
+                window.remove_window();
             },
             move |_, _, cx| {
                 ent_cancel.update(cx, |this, cx| {

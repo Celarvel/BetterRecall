@@ -81,14 +81,14 @@ fn rule_fields() -> Vec<FieldSpec> {
         (FieldKey::Rule("debounce"), "Debounce", "Duration, such as 10s", Text),
         (FieldKey::Rule("throttle"), "Throttle", "Duration, such as 1m", Text),
         (FieldKey::Rule("cooldown"), "Cooldown", "Duration, such as 5m", Text),
-        (FieldKey::Rule("between"), "Clock window", "[\"08:00\", \"18:00\"]", Raw),
+        (FieldKey::Rule("between"), "Clock window", "Such as [\"08:00\", \"18:00\"]", Raw),
     ]
 }
 
 fn trigger_fields(source: Option<&str>) -> Vec<FieldSpec> {
     use FieldKind::*;
     let mut v: Vec<FieldSpec> = match source {
-        Some("schedule") => vec![(FieldKey::Trigger("schedule"), "Schedule", "{ every = \"5m\" }, { at = \"09:00\" } or { cron = \"...\" }", Raw)],
+        Some("schedule") => vec![(FieldKey::Trigger("schedule"), "Schedule", "Such as { every = \"5m\" } or { at = \"09:00\" }", Raw)],
         Some("capture") => vec![
             (FieldKey::TriggerSub("capture", "app"), "App", "Such as notepad.exe", Text),
             (FieldKey::TriggerSub("capture", "title_contains"), "Title contains", "", Text),
@@ -106,8 +106,8 @@ fn trigger_fields(source: Option<&str>) -> Vec<FieldSpec> {
         Some("message") => vec![(FieldKey::Trigger("message"), "Message name", "", Text)],
         _ => Vec::new(),
     };
-    v.push((FieldKey::Trigger("when"), "Run only if", "Condition, such as payload.app == \"code.exe\"", Text));
-    v.push((FieldKey::Trigger("cancel_on"), "Cancel on", "Raw TOML value", Raw));
+    v.push((FieldKey::Trigger("when"), "Run only if", "Condition, such as payload.app == …", Text));
+    v.push((FieldKey::Trigger("cancel_on"), "Cancel on", "Message name in quotes, such as \"stop-backup\"", Raw));
     v
 }
 
@@ -119,15 +119,15 @@ fn action_fields(kind: &str) -> Vec<FieldSpec> {
             (FieldKey::Action("text"), "Text", "Text, {{ }} allowed", Text),
         ],
         "ipc" => vec![(FieldKey::Action(""), "Command", "Such as pause 10m", Text)],
-        "sleep" => vec![(FieldKey::Action(""), "Duration", "Such as 30s", Text)],
+        "sleep" => vec![(FieldKey::Action(""), "Duration, such as 30s", "Such as 30s", Text)],
         "wait_for" => vec![
             (FieldKey::Action("message"), "Message name", "", Text),
             (FieldKey::Action("where"), "Where", "Condition on the message", Text),
-            (FieldKey::Action("timeout"), "Timeout", "Duration", Text),
+            (FieldKey::Action("timeout"), "Timeout", "Duration, such as 30s", Text),
         ],
         "emit" => vec![(FieldKey::Action(""), "Message name", "", Text)],
         "call" | "stop" | "reset" => vec![(FieldKey::Action(""), "Rule name", "", Text)],
-        "set" | "let" => vec![(FieldKey::Action(""), "Values", "{ name = \"expression\" }", Raw)],
+        "set" | "let" => vec![(FieldKey::Action(""), "Values", "Such as { name = \"expression\" }", Raw)],
         "for_each" => vec![
             (FieldKey::Action(""), "Items", "Expression that gives a list", Text),
             (FieldKey::Common("as"), "Item name", "Default item", Text),
@@ -137,21 +137,21 @@ fn action_fields(kind: &str) -> Vec<FieldSpec> {
         "powershell" => vec![
             (FieldKey::Action("command"), "Command", "PowerShell command", Text),
             (FieldKey::Action("file"), "Script file", "Path to a .ps1 file", Text),
-            (FieldKey::Action("args"), "Arguments", "[\"a\", \"b\"]", Raw),
+            (FieldKey::Action("args"), "Arguments", "Such as [\"a\", \"b\"]", Raw),
         ],
         "program" => vec![
             (FieldKey::Action("path"), "Program", "Path to the program", Text),
-            (FieldKey::Action("args"), "Arguments", "[\"a\", \"b\"]", Raw),
+            (FieldKey::Action("args"), "Arguments", "Such as [\"a\", \"b\"]", Raw),
         ],
         "write" | "append" => vec![
             (FieldKey::Action("path"), "File", "Path", Text),
             (FieldKey::Action("text"), "Text", "Text, {{ }} allowed", Text),
         ],
         "http" => vec![
-            (FieldKey::Action("url"), "URL", "http://localhost/...", Text),
+            (FieldKey::Action("url"), "URL", "Such as http://localhost/…", Text),
             (FieldKey::Action("method"), "Method", "GET or POST", Text),
             (FieldKey::Action("body"), "Body", "Text, {{ }} allowed", Text),
-            (FieldKey::Action("timeout"), "Timeout", "Duration", Text),
+            (FieldKey::Action("timeout"), "Timeout", "Duration, such as 30s", Text),
         ],
         _ => Vec::new(),
     }
@@ -162,9 +162,9 @@ fn common_fields() -> Vec<FieldSpec> {
     vec![
         (FieldKey::Common("id"), "Id", "So later steps can read the result", Text),
         (FieldKey::Common("if"), "Run only if", "Condition", Text),
-        (FieldKey::Common("between"), "Clock window", "[\"08:00\", \"18:00\"]", Raw),
-        (FieldKey::Common("timeout"), "Timeout", "Duration", Text),
-        (FieldKey::Common("retry"), "Retry", "{ times = 2, backoff = \"5s\" }", Raw),
+        (FieldKey::Common("between"), "Clock window", "Such as [\"08:00\", \"18:00\"]", Raw),
+        (FieldKey::Common("timeout"), "Timeout", "Duration, such as 30s", Text),
+        (FieldKey::Common("retry"), "Retry", "Such as { times = 2, backoff = \"5s\" }", Raw),
     ]
 }
 

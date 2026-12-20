@@ -27,6 +27,8 @@ const ZOOM_MIN: f32 = 0.25;
 const ZOOM_MAX: f32 = 2.0;
 const GRID: f32 = 10.0;
 const PORT: f32 = 12.0;
+const PALETTE_W: f32 = 220.0;
+const PALETTE_MAX_H: f32 = 360.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Port {
@@ -523,6 +525,9 @@ impl GateEditor {
         let Some(drag) = self.cv.drag.take() else {
             return;
         };
+        if matches!(drag, Drag::Node { .. }) {
+            self.mark_positions();
+        }
         if let Drag::Wire { from, .. } = drag {
             let at = self.cv.to_canvas(ev.position);
             match self.hit_node(at) {
@@ -758,7 +763,12 @@ impl GateEditor {
 
     fn render_palette(&self, t: &FluentTheme, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.cv.palette.as_ref()?;
-        let lp = self.cv.local(p.at);
+        let mut lp = self.cv.local(p.at);
+        if let Some(b) = self.cv.bounds.get() {
+            let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+            lp.x = lp.x.min(w - PALETTE_W - 8.0).max(8.0);
+            lp.y = lp.y.min(h - PALETTE_MAX_H - 8.0).max(8.0);
+        }
         let mut list = v_flex().gap(px(1.0));
         for (i, kind) in self.palette_kinds(cx).into_iter().enumerate() {
             let powerful = POWERFUL_KINDS.contains(&kind);
@@ -781,8 +791,8 @@ impl GateEditor {
                 .absolute()
                 .left(px(lp.x))
                 .top(px(lp.y))
-                .w(px(220.0))
-                .max_h(px(360.0))
+                .w(px(PALETTE_W))
+                .max_h(px(PALETTE_MAX_H))
                 .p(px(6.0))
                 .gap(px(6.0))
                 .rounded(px(8.0))
@@ -929,7 +939,6 @@ impl GateEditor {
             .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| this.on_canvas_wheel(ev, cx)))
             .child(wire_canvas)
             .children(nodes)
-            .children(palette)
             .child(
                 h_flex()
                     .absolute()
@@ -991,6 +1000,7 @@ impl GateEditor {
                             })),
                     ),
             )
+            .children(palette)
             .into_any_element()
     }
 }

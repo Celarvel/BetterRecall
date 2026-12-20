@@ -2119,6 +2119,7 @@ pub fn render_content_dialog(
         on_close,
         true,
         None,
+        None,
     )
 }
 
@@ -2149,6 +2150,7 @@ pub fn render_content_dialog_focused(
         on_close,
         true,
         Some(focus),
+        None,
     )
 }
 
@@ -2178,6 +2180,38 @@ pub fn render_content_dialog_async(
         on_close,
         false,
         None,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_content_dialog3(
+    id_prefix: &'static str,
+    title_text: impl Into<SharedString>,
+    body_el: AnyElement,
+    primary_label: impl Into<SharedString>,
+    secondary_label: impl Into<SharedString>,
+    close_label: impl Into<SharedString>,
+    primary_disabled: bool,
+    t: &FluentTheme,
+    on_primary: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_secondary: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    render_content_dialog_with(
+        id_prefix,
+        title_text,
+        body_el,
+        primary_label,
+        close_label,
+        false,
+        primary_disabled,
+        t,
+        on_primary,
+        on_close,
+        false,
+        None,
+        Some((secondary_label.into(), Rc::new(on_secondary))),
     )
 }
 
@@ -2211,7 +2245,13 @@ fn render_content_dialog_with(
     on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     fade_primary: bool,
     focus: Option<&(FocusHandle, FocusHandle)>,
+    secondary: Option<(SharedString, DialogHandler)>,
 ) -> AnyElement {
+    let secondary_btn = secondary.map(|(label, f)| {
+        FluentButton::new((id_prefix, 3usize))
+            .label(label)
+            .on_click(fade_then(id_prefix, f))
+    });
     let on_primary: DialogHandler = Rc::new(on_primary);
     let mut primary_btn = FluentButton::new((id_prefix, 1usize))
         .label(primary_label)
@@ -2273,6 +2313,7 @@ fn render_content_dialog_with(
                 .p(px(24.0))
                 .gap(px(8.0))
                 .child(div().flex_1().min_w_0().child(primary_btn))
+                .children(secondary_btn.map(|b| div().flex_1().min_w_0().child(b)))
                 .child(div().flex_1().min_w_0().child(close_btn)),
         );
 
