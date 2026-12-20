@@ -182,4 +182,33 @@ power = { on_battery = true, below = 20 }
 [[rule.step]]
 ipc = "pause"
 on_error = [{ notify = { text = "Could not pause capture" } }]
+
+[[rule]]
+name = "read-tool-output"
+[rule.trigger]
+schedule = { every = "30m" }
+[[rule.step]]
+id = "disk"
+program = { path = "C:\\Tools\\diskcheck.exe", args = ["--json"], capture = true }
+[[rule.step]]
+if = "steps.disk.result.json.freeGb < 10"
+notify = { text = "Only {{ steps.disk.result.json.freeGb }} GB free" }
+
+[[rule]]
+name = "tell-my-app"
+[rule.trigger]
+locked = true
+[[rule.step]]
+id = "reply"
+pipe = { name = "\\\\.\\pipe\\my-app", send = "locked", read = true, server = { signer = "My Company" } }
+timeout = "5s"
+[[rule.step]]
+notify = { text = "My app answered: {{ steps.reply.result.reply }}" }
+
+[[rule]]
+name = "meeting-started"
+[rule.trigger]
+app_open = { path = "C:\\Program Files\\Meetings\\*.exe", signer = "Meetings Inc" }
+[[rule.step]]
+ipc = "pause"
 ```

@@ -28,7 +28,7 @@ Node positions are kept while the window is open and do not change what the rule
 
 ## Nodes
 
-Trigger node: what starts the rule (schedule, capture, app switch, idle, active, locked, unlocked, paused, resumed, power, started, message, manual). Its properties hold the trigger fields, the `when` condition, cancel-on, and the rule settings: name, enabled, run while locked, max running, when busy, debounce, throttle, cooldown and clock window.
+Trigger node: what starts the rule (schedule, capture, app switch, idle, active, locked, unlocked, paused, resumed, power, started, message, manual, app open, app exit). Its properties hold the trigger fields, the `when` condition, cancel-on, and the rule settings: name, enabled, run while locked, max running, when busy, debounce, throttle, cooldown and clock window.
 
 Step nodes, one per step kind:
 
@@ -43,7 +43,7 @@ Step nodes, one per step kind:
 | Set saved variable / Set run variable | Changes variables (`set` / `let`) |
 | For each | Repeats its Body branch once per item |
 | Parallel | Runs its branches at the same time; Join decides whether to wait for all or the first |
-| PowerShell, Program, Write file, HTTP | Powerful steps, marked with the warning colour |
+| PowerShell, Program, Write file, HTTP, Pipe | Powerful steps, marked with the warning colour. Program can send text to the program and read its output; Pipe sends a message to another app's named pipe |
 
 Outputs and wires:
 

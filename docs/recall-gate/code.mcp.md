@@ -25,6 +25,7 @@ One TOML file. Rule = trigger + steps (in order). gate_set takes ONE `[[rule]]` 
 - `app_switch = true` | `{ app, title_contains }`. payload `{ app, title }`.
 - `idle` `active` `locked` `unlocked` `paused` `resumed` `started` `manual` = `true`. No payload.
 - `power = { on_battery = bool, below = 0..100 }`. payload `{ on_battery, percent }`.
+- `app_open` / `app_exit` = `true` | `{ path (glob, ci), signer }`. payload `{ path, pid }`. 2 s poll.
 - `message = "name"`. payload = sender's.
 - Filters: `when = "expr"` (event in `payload`); `cancel_on = "msg"` | `{ message, where }`.
 
@@ -44,7 +45,8 @@ One TOML file. Rule = trigger + steps (in order). gate_set takes ONE `[[rule]]` 
 - `set = { k = "expr" }` saved vars; strings = expr, others literal. `let = { k = "expr" }` run-only.
 - `for_each = "expr"`, `as = "item"`, `max` 1..100 def 100, `do = [..]`.
 - `parallel = [[..],[..]]`, `join = "all"|"first"`.
-- POWERFUL (agent write refused, user must save in editor): `powershell = { command, args }` | `{ file }`; `program = { path (absolute), args }`; `write`/`append = { path, text }` only in gate.writeFolders; `http = { url, method GET|POST, body <=60KB, timeout }` local hosts or gate.allowHosts.
+- POWERFUL (agent write refused, user must save in editor): `powershell = { command, args }` | `{ file }`; `program = { path (absolute, no .bat/.cmd), args, capture, stdin, wait }` (capture -> result `{ exitCode, stdout, stderr, json }` 60KB each; wait=false -> `{ pid }`, capture needs wait); `write`/`append = { path, text }` only in gate.writeFolders; `http = { url, method GET|POST|PUT|PATCH|DELETE, headers {<=16}, body <=60KB, timeout }` local hosts, or gate.allowHosts + integrations.http (internet https only) -> result `{ status, headers, body, json }`; `pipe = { name "\\\\.\\pipe\\x", send, read, server = { signer } | { sha256 } }` -> `{ sent, reply, json }`, BetterRecall pipes refused.
+- Output from program/http/pipe = untrusted (60 KB caps, json depth 16).
 - gate.protectSystem (def on) refuses registry/device/BetterRecall-file/hidden/encoded/other-shell scripts.
 
 ## Expr / templates
