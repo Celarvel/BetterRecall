@@ -1710,6 +1710,10 @@ impl Transcriber {
         20.0 * rms.max(1e-9).log10() < Self::SILENT_DBFS
     }
 
+    pub const LOOP_MAX_NGRAM: usize = 6;
+    pub const LOOP_MIN_REPEATS: usize = 4;
+    pub const LOOP_DROP_MAX_WORDS: usize = 3;
+
     pub fn too_short_to_send(duration_ms: i32) -> bool {
         duration_ms < Self::MIN_TRANSCRIBE_MS
     }
@@ -1734,6 +1738,40 @@ impl Transcriber {
         }
         let norm = Self::normalize_transcript(text);
         norm.is_empty() || FILLER_OUTPUTS.contains(&norm.as_str())
+    }
+
+    pub fn collapse_loops(text: &str) -> (String, bool) {
+        let toks: Vec<&str> = text.split_whitespace().collect();
+        let keys: Vec<String> = toks.iter().map(|t| Self::normalize_transcript(t)).collect();
+        let mut out: Vec<&str> = Vec::with_capacity(toks.len());
+        let mut looped = false;
+        let mut i = 0;
+        while i < toks.len() {
+            let mut skipped = false;
+            for n in 1..=Self::LOOP_MAX_NGRAM {
+                if i + n * Self::LOOP_MIN_REPEATS > toks.len() {
+                    break;
+                }
+                let mut reps = 1;
+                while i + (reps + 1) * n <= toks.len()
+                    && keys[i + reps * n..i + (reps + 1) * n] == keys[i..i + n]
+                {
+                    reps += 1;
+                }
+                if reps >= Self::LOOP_MIN_REPEATS {
+                    out.extend_from_slice(&toks[i..i + n]);
+                    i += reps * n;
+                    looped = true;
+                    skipped = true;
+                    break;
+                }
+            }
+            if !skipped {
+                out.push(toks[i]);
+                i += 1;
+            }
+        }
+        (out.join(" "), looped)
     }
 
     pub fn flush_held(&self) {
@@ -2035,12 +2073,21 @@ impl Transcriber {
             ));
             return;
         }
+        let (text, looped) = Self::collapse_loops(res.text.trim());
+        if looped && text.split_whitespace().count() <= Self::LOOP_DROP_MAX_WORDS {
+            self.filler.fetch_add(1, Ordering::AcqRel);
+            AgentLog::debug(&format!(
+                "transcribe {}: repetition loop output, dropped",
+                src.source()
+            ));
+            return;
+        }
         let end = start_qpc + (duration_ms as i64) * 10_000;
         let now_ms = tick_count64();
         let mut cur = HeldTranscript {
             ts: Self::qpc_to_wall(start_qpc),
             duration_ms,
-            raw: res.text.trim().to_string(),
+            raw: text,
             language: res.language,
             app: src
                 .sound_label(start_qpc, end)

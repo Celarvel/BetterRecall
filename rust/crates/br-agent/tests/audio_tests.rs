@@ -2743,3 +2743,17 @@ fn fake_transcript_is_not_stored() {
     handle.join().unwrap();
     assert!(store.inner.lock().unwrap().audio.is_empty());
 }
+
+#[test]
+fn whisper_repetition_loop_is_collapsed_or_dropped() {
+    let _why = br_testwhy::why!("v061: Whisper looped one token (\"VNH VNH ...\") over a 33 s Brave clip and it was stored; collapse_loops folds 4+ repeats of a 1-6 word n-gram, loops left with <= 3 words are dropped");
+    let looped = vec!["VNH"; 120].join(" ");
+    assert_eq!(("VNH".to_string(), true), Transcriber::collapse_loops(&looped));
+    let (t, l) = Transcriber::collapse_loops("we should ship it. ship it. ship it. ship it. ship it. tomorrow");
+    assert!(l);
+    assert_eq!("we should ship it. tomorrow", t);
+    assert_eq!(
+        ("no no no, that is wrong".to_string(), false),
+        Transcriber::collapse_loops("no no no, that is wrong")
+    );
+}
