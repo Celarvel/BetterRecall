@@ -1229,6 +1229,7 @@
  "RegisterClipboardFormatW(CanUploadToCloudClipboard) failed": "RegisterClipboardFormatW(CanUploadToCloudClipboard) failed",
  "RegisterClipboardFormatW(ExcludeClipboardContentFromMonitorProcessing) failed": "RegisterClipboardFormatW(ExcludeClipboardContentFromMonitorProcessing) failed",
  "RegisterClipboardFormatW(PNG) failed": "RegisterClipboardFormatW(PNG) failed",
+ "Regular expression, case ignored, up to 256 characters": "정규식, 대소문자 무시, 최대 256자",
  "Related settings": "관련 설정",
  "Relay": "릴레이",
  "Release notes are not included in this install.": "이 설치에는 릴리스 정보가 포함되어 있지 않습니다.",

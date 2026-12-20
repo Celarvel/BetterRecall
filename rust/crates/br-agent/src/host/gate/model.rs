@@ -94,6 +94,26 @@ pub(crate) enum OnBusy {
     Replace,
 }
 
+pub(crate) const MAX_TEXT_REGEX_LEN: usize = 256;
+
+pub(crate) fn compile_text_regex(pattern: &str) -> Result<regex::Regex, String> {
+    if pattern.is_empty() {
+        return Err("capture.text_matches must not be empty".to_string());
+    }
+    if pattern.chars().count() > MAX_TEXT_REGEX_LEN {
+        return Err(format!("capture.text_matches is longer than {MAX_TEXT_REGEX_LEN} characters"));
+    }
+    regex::RegexBuilder::new(pattern)
+        .case_insensitive(true)
+        .size_limit(1 << 20)
+        .dfa_size_limit(1 << 20)
+        .build()
+        .map_err(|e| match e {
+            regex::Error::CompiledTooBig(_) => "capture.text_matches is too complex".to_string(),
+            _ => "capture.text_matches is not a valid regular expression".to_string(),
+        })
+}
+
 pub(crate) const MODEL_KINDS: &[&str] = &["ocr", "nsfw", "ner", "whisper", "embed", "capture", "other"];
 
 pub(crate) fn model_kind_of(component: &str) -> &'static str {
@@ -129,6 +149,7 @@ pub(crate) enum TriggerKind {
         app: Option<String>,
         title_contains: Option<String>,
         text_contains: Option<String>,
+        text_matches: Option<regex::Regex>,
         kind: Option<String>,
     },
     AppSwitch {
@@ -1108,12 +1129,14 @@ impl<'a> DocParser<'a> {
                             app: None,
                             title_contains: None,
                             text_contains: None,
+                            text_matches: None,
                             kind: None,
                         });
                     } else if let Some(ct) = v.as_table_like() {
                         let mut app = None;
                         let mut title_contains = None;
                         let mut text_contains = None;
+                        let mut text_matches = None;
                         let mut cap_kind = None;
                         for (ck, cv) in ct.iter() {
                             match ck {
@@ -1124,6 +1147,14 @@ impl<'a> DocParser<'a> {
                                 "text_contains" => {
                                     text_contains = self.req_str_item(cv, "capture.text_contains")
                                 }
+                                "text_matches" => {
+                                    if let Some(p) = self.req_str_item(cv, "capture.text_matches") {
+                                        match compile_text_regex(&p) {
+                                            Ok(re) => text_matches = Some(re),
+                                            Err(e) => self.err_item(cv, e),
+                                        }
+                                    }
+                                }
                                 "kind" => cap_kind = self.req_str_item(cv, "capture.kind"),
                                 _ => self.err_item(cv, format!("unknown capture key '{ck}'")),
                             }
@@ -1132,6 +1163,7 @@ impl<'a> DocParser<'a> {
                             app,
                             title_contains,
                             text_contains,
+                            text_matches,
                             kind: cap_kind,
                         });
                     } else {
@@ -2279,6 +2311,7 @@ fn trigger_summary(kind: &TriggerKind) -> String {
             app,
             title_contains,
             text_contains,
+            text_matches,
             kind,
         } => {
             let mut parts = Vec::new();
@@ -2291,7 +2324,7 @@ fn trigger_summary(kind: &TriggerKind) -> String {
             if title_contains.is_some() {
                 parts.push("title".to_string());
             }
-            if text_contains.is_some() {
+            if text_contains.is_some() || text_matches.is_some() {
                 parts.push("text".to_string());
             }
             if parts.is_empty() {
@@ -2351,6 +2384,27 @@ fn trigger_summary(kind: &TriggerKind) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_matches_and_model_trigger_limits() {
+        let _why = br_testwhy::why!("verified 2026-12-21 (0.7.0 s19): capture.text_matches compiles case-insensitive with 256-char and size caps; model trigger refuses flagged and unknown kinds");
+        let p = |trig: &str| {
+            RuleSet::parse(&format!("version = 1\n\n[[rule]]\nname = \"r\"\n[rule.trigger]\n{trig}\n[[rule.step]]\nnotify = {{ text = \"x\" }}\n"))
+                .map(|_| ())
+                .map_err(|e| format!("{e:?}"))
+        };
+        assert!(p("capture = { text_matches = \"inv(oice)?\\\\s+#\\\\d+\" }").is_ok());
+        assert!(p("capture = { text_matches = \"(\" }").unwrap_err().contains("not a valid"));
+        assert!(p(&format!("capture = {{ text_matches = \"{}\" }}", "a".repeat(300))).unwrap_err().contains("longer than 256"));
+        assert!(p("capture = { text_matches = \"\\\\w{500}\\\\w{500}\" }").unwrap_err().contains("too complex"));
+        assert!(compile_text_regex("INVOICE").unwrap().is_match("my invoice"));
+        assert!(p("model = { kind = \"ocr\", result = \"failed\" }").is_ok());
+        assert!(p("model = true").is_ok());
+        assert!(p("model = { result = \"flagged\" }").unwrap_err().contains("not available yet"));
+        assert!(p("model = { kind = \"gpu\" }").unwrap_err().contains("must be one of"));
+        assert_eq!(model_kind_of("device-embedder"), "embed");
+        assert_eq!(model_kind_of("ocr-windows"), "ocr");
+    }
 
     fn rules(command: &str, while_locked: Option<bool>) -> RuleSet {
         let wl = while_locked.map(|b| format!("while_locked = {b}\n")).unwrap_or_default();

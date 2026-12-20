@@ -21,7 +21,7 @@ One TOML file. Rule = trigger + steps (in order). gate_set takes ONE `[[rule]]` 
 
 ## Trigger: exactly 1 source + filters
 - `schedule = { every = "5m" }` (1s..366d) | `{ at = "09:00", days = ["mon","fri"] }` | `{ cron = "*/15 9-17 * * 1-5" }` (5 fields, 0/7=Sun, `*` `N` `A-B` `*/S` `A-B/S` commas). Exactly one of every/at/cron.
-- `capture = true` | `{ app, title_contains, text_contains, kind }`. payload `{ id, ts, kind, app, title, text }` (text redacted).
+- `capture = true` | `{ app, title_contains, text_contains, text_matches (regex, ci, ≤256, linear-time: no look-around/backrefs), kind }`. payload `{ id, ts, kind, app, title, text }` (text redacted).
 - `app_switch = true` | `{ app, title_contains }`. payload `{ app, title }`.
 - `idle` `active` `locked` `unlocked` `paused` `resumed` `started` `manual` = `true`. No payload.
 - `power = { on_battery = bool, below = 0..100 }`. payload `{ on_battery, percent }`.

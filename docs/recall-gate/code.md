@@ -54,7 +54,7 @@ A trigger has exactly one event source plus optional filters.
 | Source | Value | Fires when |
 |---|---|---|
 | `schedule` | table | A time comes round (below). |
-| `capture` | `true` or table | A screen or audio capture is stored. Table keys: `app`, `title_contains`, `text_contains`, `kind`. |
+| `capture` | `true` or table | A screen or audio capture is stored. Table keys: `app`, `title_contains`, `text_contains`, `text_matches` (a regular expression on the redacted on-screen text, case ignored, up to 256 characters; no look-around or back-references), `kind`. Text triggers fire after BetterRecall has read the frame, which takes seconds, or minutes when it is behind. |
 | `app_switch` | `true` or table | Another app comes to the front. Table keys: `app`, `title_contains`. |
 | `app_open` | `true` or table | A program started. Keys: `path` (full path, `*` allowed, case ignored), `signer` (publisher name from the program's signature). Payload: `path`, `pid`. Checked every 2 seconds, so very short-lived programs can be missed. |
 | `app_exit` | `true` or table | A program exited. Same keys and payload as `app_open`. |

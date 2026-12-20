@@ -92,6 +92,7 @@ fn trigger_fields(source: Option<&str>) -> Vec<FieldSpec> {
             (FieldKey::TriggerSub("capture", "app"), "App", "Such as notepad.exe", Text),
             (FieldKey::TriggerSub("capture", "title_contains"), "Title contains", "", Text),
             (FieldKey::TriggerSub("capture", "text_contains"), "Text contains", "", Text),
+            (FieldKey::TriggerSub("capture", "text_matches"), "Text matches", "Regular expression, case ignored, up to 256 characters", Text),
             (FieldKey::TriggerSub("capture", "kind"), "Kind", "", Text),
         ],
         Some("app_switch") => vec![

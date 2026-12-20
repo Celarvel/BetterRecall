@@ -1229,6 +1229,7 @@
  "RegisterClipboardFormatW(CanUploadToCloudClipboard) failed": "RegisterClipboardFormatW(CanUploadToCloudClipboard) failed",
  "RegisterClipboardFormatW(ExcludeClipboardContentFromMonitorProcessing) failed": "RegisterClipboardFormatW(ExcludeClipboardContentFromMonitorProcessing) failed",
  "RegisterClipboardFormatW(PNG) failed": "RegisterClipboardFormatW(PNG) failed",
+ "Regular expression, case ignored, up to 256 characters": "Biểu thức chính quy, không phân biệt hoa thường, tối đa 256 ký tự",
  "Related settings": "Cài đặt liên quan",
  "Relay": "Chuyển tiếp",
  "Release notes are not included in this install.": "Bản cài đặt này không kèm ghi chú phát hành.",

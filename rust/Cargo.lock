@@ -822,6 +822,7 @@ dependencies = [
  "libloading 0.9.1",
  "p256",
  "rand_core 0.6.4",
+ "regex",
  "semver",
  "serde",
  "serde_json",

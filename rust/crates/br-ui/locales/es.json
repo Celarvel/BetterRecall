@@ -1229,6 +1229,7 @@
  "RegisterClipboardFormatW(CanUploadToCloudClipboard) failed": "RegisterClipboardFormatW(CanUploadToCloudClipboard) failed",
  "RegisterClipboardFormatW(ExcludeClipboardContentFromMonitorProcessing) failed": "RegisterClipboardFormatW(ExcludeClipboardContentFromMonitorProcessing) failed",
  "RegisterClipboardFormatW(PNG) failed": "RegisterClipboardFormatW(PNG) failed",
+ "Regular expression, case ignored, up to 256 characters": "Expresión regular, sin distinguir mayúsculas, hasta 256 caracteres",
  "Related settings": "Configuración relacionada",
  "Relay": "Retransmisión",
  "Release notes are not included in this install.": "Las notas de versión no se incluyen en esta instalación.",

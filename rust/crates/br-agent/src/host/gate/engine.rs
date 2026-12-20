@@ -3621,6 +3621,7 @@ fn event_matches(ev: &GateEvent, kind: &TriggerKind) -> bool {
                 app: want_app,
                 title_contains,
                 text_contains,
+                text_matches,
                 kind: want_kind,
             },
         ) => {
@@ -3645,6 +3646,11 @@ fn event_matches(ev: &GateEvent, kind: &TriggerKind) -> bool {
                 && !text
                     .as_deref()
                     .is_some_and(|t| t.to_lowercase().contains(&xc.to_lowercase()))
+            {
+                return false;
+            }
+            if let Some(re) = text_matches
+                && !text.as_deref().is_some_and(|t| re.is_match(t))
             {
                 return false;
             }
