@@ -36,8 +36,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
     RegisterWindowMessageW, SM_CXSMICON, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD,
     TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP,
-    WM_CLOSE, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP,
-    WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_WTSSESSION_CHANGE,
+    WM_CLOSE, WM_CONTEXTMENU, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY,
+    WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_WTSSESSION_CHANGE,
     WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WNDCLASSEXW,
 };
 use windows::core::PCWSTR;
@@ -884,9 +884,9 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_TRAY => {
             let ev = (lparam.0 as u32) & 0xFFFF;
-            if ev == WM_CONTEXTMENU || ev == WM_RBUTTONUP {
+            if ev == WM_CONTEXTMENU {
                 show_menu(&w);
-            } else if ev == NIN_SELECT || ev == NIN_KEYSELECT || ev == WM_LBUTTONUP {
+            } else if ev == NIN_SELECT || ev == NIN_KEYSELECT {
                 let cb = w
                     .callbacks
                     .lock()
