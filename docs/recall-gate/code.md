@@ -56,6 +56,8 @@ A trigger has exactly one event source plus optional filters.
 | `schedule` | table | A time comes round (below). |
 | `capture` | `true` or table | A screen or audio capture is stored. Table keys: `app`, `title_contains`, `text_contains`, `kind`. |
 | `app_switch` | `true` or table | Another app comes to the front. Table keys: `app`, `title_contains`. |
+| `app_open` | `true` or table | A program started. Keys: `path` (full path, `*` allowed, case ignored), `signer` (publisher name from the program's signature). Payload: `path`, `pid`. Checked every 2 seconds, so very short-lived programs can be missed. |
+| `app_exit` | `true` or table | A program exited. Same keys and payload as `app_open`. |
 | `idle` | `true` | You stop using the PC. |
 | `active` | `true` | You come back. |
 | `locked` | `true` | BetterRecall locks. |
@@ -116,9 +118,10 @@ Nested steps (`on_error`, `for_each`, `parallel`) go at most 4 levels deep and a
 | `for_each` | `for_each = "payload.items"`, `as = "item"`, `max = 20`, `do = [ ... ]` | Run `do` once per item. `max` 1 to 100 (default 100). |
 | `parallel` | `parallel = [[ ...steps ], [ ...steps ]]`, `join = "all"` | Run branches at once. `join`: `all` waits for every branch, `first` for the first one. |
 | `powershell` | `{ command = "...", args = [ ... ] }` or `{ file = "C:\\path\\script.ps1" }` | Powerful. Runs outbound only, in a job with 1 GB and 16 processes, 60 s default timeout. |
-| `program` | `{ path = "C:\\full\\path.exe", args = [ ... ] }` | Powerful. Absolute path only. |
+| `program` | `{ path = "C:\\full\\path.exe", args = [ ... ], capture = false, stdin = "text", wait = true }` | Powerful. Absolute path only. Never runs `.bat` or `.cmd` files (use `powershell`). `capture = true` puts `{ exitCode, stdout, stderr, json }` in the step result (60 KB each, `json` is stdout parsed when it is valid JSON, at most 16 levels deep). `stdin` is sent to the program (template, 60 KB). `wait = false` starts the program and moves on; the result only has `pid`, and the program is still stopped at the step timeout. `capture` needs `wait = true`. Output from a program is untrusted. |
 | `write` / `append` | `write = { path = "...", text = "..." }` | Powerful. Only inside `gate.writeFolders` (default Documents\BetterRecall Gate). |
-| `http` | `{ url = "...", method = "POST", body = "...", timeout = "10s" }` | Powerful. GET or POST; local hosts, or hosts listed in `gate.allowHosts`. Body up to 60 KB. |
+| `http` | `{ url = "...", method = "POST", body = "...", headers = { Name = "value" }, timeout = "10s" }` | Powerful. GET, POST, PUT, PATCH or DELETE; local hosts, or hosts listed in `gate.allowHosts`. PUT, PATCH and DELETE are powerful even to local hosts. Up to 16 headers; Host, Content-Length, Connection, Transfer-Encoding and Proxy-* can't be set. Result: `{ status, headers, body, json }` with content-type, content-length, location, etag, last-modified and retry-after headers, body up to 60 KB, and `json` when the body is valid JSON. |
+| `pipe` | `{ name = "\\\\.\\pipe\\name", send = "text", read = false, server = { signer = "Publisher" } }` | Powerful. Sends one message to another program's named pipe in your Windows session. BetterRecall's own pipes are refused (use `ipc`). `read = true` waits for one reply (60 KB) until the step timeout; the result is `{ sent, reply, json }`. `server` pins the program that owns the pipe by `signer` or `sha256`; without it the message goes to whoever owns the pipe name, and the rule list says so. The pipe server can't act as you. |
 
 Powerful actions (PowerShell, program, write, append, HTTP) ask for Windows Hello or your password when a rule that has them is added or changed. With "Protect system" on (`gate.protectSystem`, default on), BetterRecall refuses scripts that touch the registry, device settings or BetterRecall's own files, hidden or encoded commands, and other shells, and runs PowerShell and programs at low integrity.
 

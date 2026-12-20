@@ -1850,6 +1850,8 @@ fn review_lines(message: &str) -> Vec<(String, String)> {
                 "powershell" if detail.is_empty() => tr("Runs a PowerShell command").to_string(),
                 "powershell" => trf("Runs the PowerShell command {0}", &[&detail]),
                 "program" => trf("Runs the program {0}", &[&detail]),
+                "pipe" => trf("Sends a message to the pipe {0}", &[&detail]),
+                "pipe-unpinned" => trf("Sends a message to the pipe {0}, owned by any program", &[&detail]),
                 "write" => trf("Writes to the file {0}", &[&detail]),
                 "http" => trf("Sends data to {0}", &[&detail]),
                 "http-dynamic" => trf("Sends data to an address built when it runs: {0}", &[&detail]),

@@ -70,6 +70,8 @@ pub struct Settings {
     pub performance: PerformanceSettings,
     #[serde(deserialize_with = "deser_or_default")]
     pub gate: GateSettings,
+    #[serde(deserialize_with = "deser_or_default")]
+    pub integrations: IntegrationsSettings,
     #[serde(skip)]
     pub budget: crate::performance::PerfBudget,
 }
@@ -881,6 +883,12 @@ impl Default for GateSettings {
             protect_system: true,
         }
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct IntegrationsSettings {
+    pub http: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

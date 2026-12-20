@@ -132,6 +132,11 @@ pub(crate) enum TriggerKind {
         below: Option<u8>,
     },
     Started,
+    AppProcess {
+        exit: bool,
+        path: Option<String>,
+        signer: Option<String>,
+    },
     Message(String),
     Schedule(ScheduleSpec),
     Manual,
@@ -205,6 +210,9 @@ pub(crate) enum ActionDef {
     Program {
         path: Template,
         args: Vec<Template>,
+        capture: bool,
+        stdin: Option<Template>,
+        wait: bool,
     },
     WriteFile {
         path: Template,
@@ -215,7 +223,14 @@ pub(crate) enum ActionDef {
         url: Template,
         method: HttpMethod,
         body: Option<Template>,
+        headers: Vec<(String, Template)>,
         timeout_ms: Option<u64>,
+    },
+    Pipe {
+        name: String,
+        send: Template,
+        read: bool,
+        server: Option<super::pipe_action::PipePin>,
     },
     WaitFor {
         message: String,
@@ -248,6 +263,9 @@ pub(crate) enum ActionDef {
 pub(crate) enum HttpMethod {
     Get,
     Post,
+    Put,
+    Patch,
+    Delete,
 }
 
 impl HttpMethod {
@@ -255,8 +273,50 @@ impl HttpMethod {
         match self {
             HttpMethod::Get => "GET",
             HttpMethod::Post => "POST",
+            HttpMethod::Put => "PUT",
+            HttpMethod::Patch => "PATCH",
+            HttpMethod::Delete => "DELETE",
         }
     }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        [Self::Get, Self::Post, Self::Put, Self::Patch, Self::Delete]
+            .into_iter()
+            .find(|m| m.as_str().eq_ignore_ascii_case(s))
+    }
+
+    pub fn changes_state(self) -> bool {
+        matches!(self, Self::Put | Self::Patch | Self::Delete)
+    }
+}
+
+pub const MAX_HTTP_HEADERS: usize = 16;
+
+pub fn is_private_network_host(host: &str) -> bool {
+    let h = host.trim().trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+    if h.ends_with(".local") || h == "local" {
+        return true;
+    }
+    match h.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) => v4.is_private() || v4.is_link_local() || v4.is_loopback(),
+        Ok(std::net::IpAddr::V6(v6)) => {
+            let first = v6.segments()[0];
+            v6.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+        }
+        Err(_) => false,
+    }
+}
+
+pub fn http_header_name_ok(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    !name.is_empty()
+        && name.len() <= 64
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && !matches!(
+            lower.as_str(),
+            "host" | "content-length" | "transfer-encoding" | "connection" | "upgrade" | "te" | "trailer" | "expect"
+        )
+        && !lower.starts_with("proxy-")
 }
 
 impl RuleSet {
@@ -399,6 +459,12 @@ impl RuleSet {
         out
     }
 
+    pub fn has_process_rules(&self) -> bool {
+        self.rules
+            .iter()
+            .any(|r| r.enabled && matches!(r.trigger.kind, TriggerKind::AppProcess { .. }))
+    }
+
     pub fn has_capture_rules(&self) -> bool {
         self.rules
             .iter()
@@ -534,9 +600,10 @@ fn steps_are_powerful(steps: &[StepDef]) -> bool {
         let action_powerful = match &step.action {
             ActionDef::PowerShell { .. }
             | ActionDef::Program { .. }
+            | ActionDef::Pipe { .. }
             | ActionDef::WriteFile { .. } => true,
-            ActionDef::Http { url, .. } => {
-                if url.has_expr() {
+            ActionDef::Http { url, method, .. } => {
+                if url.has_expr() || method.changes_state() {
                     true
                 } else {
                     !extract_http_host(url.raw()).is_some_and(|h| is_local_host(&h))
@@ -565,6 +632,10 @@ fn collect_powerful(steps: &[StepDef], out: &mut Vec<(&'static str, String)>) {
                 out.push(("powershell", command.as_ref().map(|c| one_line(c.raw())).unwrap_or_default()));
             }
             ActionDef::Program { path, .. } => out.push(("program", one_line(path.raw()))),
+            ActionDef::Pipe { name, server, .. } => out.push((
+                if server.is_some() { "pipe" } else { "pipe-unpinned" },
+                one_line(name),
+            )),
             ActionDef::WriteFile { path, .. } => out.push(("write", one_line(path.raw()))),
             ActionDef::Http { url, .. } => {
                 if url.has_expr() {
@@ -602,8 +673,11 @@ fn collect_protect(steps: &[StepDef], data_home: &std::path::Path, out: &mut Vec
                     (None, None) => None,
                 }
             }
-            ActionDef::Program { path, args } => {
-                let raw_args: Vec<String> = args.iter().map(|a| a.raw().to_string()).collect();
+            ActionDef::Program { path, args, stdin, .. } => {
+                let mut raw_args: Vec<String> = args.iter().map(|a| a.raw().to_string()).collect();
+                if let Some(s) = stdin {
+                    raw_args.push(s.raw().to_string());
+                }
                 ProtectScan::program(path.raw(), &raw_args)
             }
             ActionDef::WriteFile { path, .. } => ProtectScan::write_path(std::path::Path::new(path.raw()), data_home),
@@ -630,6 +704,9 @@ fn collect_protect(steps: &[StepDef], data_home: &std::path::Path, out: &mut Vec
 
 pub const SUMMARY_MAX_CHARS: usize = 8_000;
 const SUMMARY_KEEP_CHARS: usize = 3_000;
+
+pub const MAX_PROGRAM_STDIN: usize = 60 * 1024;
+pub const MAX_PROGRAM_OUTPUT: usize = 60 * 1024;
 
 pub const ERR_BATCH_PROGRAM: &str =
     "program can't run .bat or .cmd files (cmd.exe reads their arguments its own way); use a powershell step instead";
@@ -1089,6 +1166,29 @@ impl<'a> DocParser<'a> {
                         _ => TriggerKind::Manual,
                     });
                 }
+                "app_open" | "app_exit" => {
+                    if kind.is_some() {
+                        self.err_item(v, "trigger may only have one event source");
+                        continue;
+                    }
+                    let exit = k == "app_exit";
+                    if v.as_bool() == Some(true) {
+                        kind = Some(TriggerKind::AppProcess { exit, path: None, signer: None });
+                    } else if let Some(at) = v.as_table_like() {
+                        let mut path = None;
+                        let mut signer = None;
+                        for (ak, av) in at.iter() {
+                            match ak {
+                                "path" => path = self.req_str_item(av, &format!("{k}.path")),
+                                "signer" => signer = self.req_str_item(av, &format!("{k}.signer")),
+                                _ => self.err_item(av, format!("unknown {k} key '{ak}'")),
+                            }
+                        }
+                        kind = Some(TriggerKind::AppProcess { exit, path, signer });
+                    } else {
+                        self.err_item(v, format!("trigger.{k} must be a table or true"));
+                    }
+                }
                 "power" => {
                     if kind.is_some() {
                         self.err_item(v, "trigger may only have one event source");
@@ -1489,11 +1589,72 @@ impl<'a> DocParser<'a> {
                             }
                             let args =
                                 self.parse_opt_template_array(pt.get("args"), "program.args");
-                            set_action(self, v, ActionDef::Program { path, args });
+                            let capture = self.opt_bool_key(pt.get("capture"), "program.capture", false);
+                            let wait = self.opt_bool_key(pt.get("wait"), "program.wait", true);
+                            let stdin = match pt.get("stdin") {
+                                Some(si) => self.req_template_item(si, "program.stdin"),
+                                None => None,
+                            };
+                            if capture && !wait {
+                                self.err_item(v, "program: capture needs wait = true");
+                                continue;
+                            }
+                            if stdin.as_ref().is_some_and(|s| s.raw().len() > MAX_PROGRAM_STDIN) {
+                                self.err_item(v, "program.stdin is longer than 60 KB");
+                                continue;
+                            }
+                            set_action(self, v, ActionDef::Program { path, args, capture, stdin, wait });
                         }
                     } else {
                         self.err_item(v, "program must be a table");
                     }
+                }
+                "pipe" => {
+                    let Some(pt) = v.as_table_like() else {
+                        self.err_item(v, "pipe must be a table");
+                        continue;
+                    };
+                    let (Some(ni), Some(si)) = (pt.get("name"), pt.get("send")) else {
+                        self.err_item(v, "pipe requires 'name' and 'send'");
+                        continue;
+                    };
+                    let Some(name) = ni.as_str().map(str::to_string) else {
+                        self.err_item(ni, "pipe.name must be text");
+                        continue;
+                    };
+                    if let Some(e) = super::pipe_action::pipe_name_error(&name) {
+                        self.err_item(ni, e);
+                        continue;
+                    }
+                    let Some(send) = self.req_template_item(si, "pipe.send") else {
+                        continue;
+                    };
+                    if send.raw().len() > super::pipe_action::MAX_PIPE_SEND {
+                        self.err_item(si, "pipe.send is longer than 60 KB");
+                        continue;
+                    }
+                    let read = self.opt_bool_key(pt.get("read"), "pipe.read", false);
+                    let server = match pt.get("server") {
+                        None => None,
+                        Some(svi) => {
+                            let tab = svi.as_table_like();
+                            let signer = tab.and_then(|t| t.get("signer")).and_then(Item::as_str);
+                            let sha = tab.and_then(|t| t.get("sha256")).and_then(Item::as_str);
+                            match (signer, sha) {
+                                (Some(s), None) if !s.trim().is_empty() => {
+                                    Some(super::pipe_action::PipePin::Signer(s.trim().to_string()))
+                                }
+                                (None, Some(h)) if h.trim().len() == 64 && h.trim().bytes().all(|b| b.is_ascii_hexdigit()) => {
+                                    Some(super::pipe_action::PipePin::Sha256(h.trim().to_ascii_lowercase()))
+                                }
+                                _ => {
+                                    self.err_item(svi, "pipe.server must be { signer = \"...\" } or { sha256 = \"64 hex\" }");
+                                    continue;
+                                }
+                            }
+                        }
+                    };
+                    set_action(self, v, ActionDef::Pipe { name, send, read, server });
                 }
                 "write" | "append" => {
                     let append = k == "append";
@@ -1527,15 +1688,34 @@ impl<'a> DocParser<'a> {
                         };
                         let method = match ht.get("method") {
                             None => HttpMethod::Get,
-                            Some(mi) => match mi.as_str() {
-                                Some(m) if m.eq_ignore_ascii_case("GET") => HttpMethod::Get,
-                                Some(m) if m.eq_ignore_ascii_case("POST") => HttpMethod::Post,
-                                _ => {
-                                    self.err_item(mi, "http.method must be 'GET' or 'POST'");
+                            Some(mi) => match mi.as_str().and_then(HttpMethod::parse) {
+                                Some(m) => m,
+                                None => {
+                                    self.err_item(mi, "http.method must be GET, POST, PUT, PATCH or DELETE");
                                     HttpMethod::Get
                                 }
                             },
                         };
+                        let mut headers = Vec::new();
+                        if let Some(hi) = ht.get("headers") {
+                            match hi.as_table_like() {
+                                Some(htab) => {
+                                    for (hk, hv) in htab.iter() {
+                                        if !http_header_name_ok(hk) {
+                                            self.err_item(hv, format!("http.headers: '{hk}' can't be set"));
+                                            continue;
+                                        }
+                                        if let Some(t) = self.req_template_item(hv, "http.headers") {
+                                            headers.push((hk.to_string(), t));
+                                        }
+                                    }
+                                    if headers.len() > MAX_HTTP_HEADERS {
+                                        self.err_item(hi, "http.headers: at most 16");
+                                    }
+                                }
+                                None => self.err_item(hi, "http.headers must be a table"),
+                            }
+                        }
                         let body = ht
                             .get("body")
                             .and_then(|bi| self.req_template_item(bi, "http.body"));
@@ -1560,6 +1740,7 @@ impl<'a> DocParser<'a> {
                                 url,
                                 method,
                                 body,
+                                headers,
                                 timeout_ms: http_timeout,
                             },
                         );
@@ -1828,6 +2009,19 @@ impl<'a> DocParser<'a> {
         }
     }
 
+    fn opt_bool_key(&mut self, item: Option<&Item>, field: &str, default: bool) -> bool {
+        match item {
+            None => default,
+            Some(it) => match it.as_bool() {
+                Some(b) => b,
+                None => {
+                    self.err_item(it, format!("{field} must be true or false"));
+                    default
+                }
+            },
+        }
+    }
+
     fn req_template_item(&mut self, item: &Item, field: &str) -> Option<Template> {
         let s = self.req_str_item(item, field)?;
         self.parse_template_item(item, &s)
@@ -2069,6 +2263,13 @@ fn trigger_summary(kind: &TriggerKind) -> String {
             }
         }
         TriggerKind::Started => "started".to_string(),
+        TriggerKind::AppProcess { exit, path, .. } => {
+            let src = if *exit { "app_exit" } else { "app_open" };
+            match path {
+                Some(p) => format!("{src} path={p}"),
+                None => src.to_string(),
+            }
+        }
         TriggerKind::Message(m) => format!("message {m}"),
         TriggerKind::Schedule(spec) => spec.summary(),
         TriggerKind::Manual => "manual".to_string(),
@@ -2122,5 +2323,23 @@ mod tests {
         assert!(next.presence_changes(Some(&next), false).is_empty());
         assert!(old.presence_changes(Some(&next), false).is_empty());
         assert!(next.presence_summary(&["backup".to_string()], false).iter().any(|l| l.contains("\twhile-locked\t")));
+    }
+}
+
+#[cfg(test)]
+mod net_tests {
+    use super::*;
+
+    #[test]
+    fn private_network_hosts_may_use_plain_http() {
+        let _why = br_testwhy::why!("0.7.0 s20: integrations.http https rule verified 2026-12-21; home-network hosts may use http, internet hosts need https");
+        for h in ["192.168.1.5", "10.0.0.2", "172.20.1.1", "169.254.3.3", "homeassistant.local", "[fd00::1]", "fe80::1"] {
+            assert!(is_private_network_host(h), "{h}");
+        }
+        for h in ["8.8.8.8", "example.com", "172.32.0.1", "[2001:db8::1]"] {
+            assert!(!is_private_network_host(h), "{h}");
+        }
+        assert!(HttpMethod::Delete.changes_state() && !HttpMethod::Post.changes_state());
+        assert!(!http_header_name_ok("Host") && !http_header_name_ok("Proxy-Authorization") && http_header_name_ok("X-Token"));
     }
 }

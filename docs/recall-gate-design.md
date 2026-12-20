@@ -110,6 +110,18 @@ Hard limits (checked at load): 200 rules, 100 steps per rule, for-each 100 items
 
 Outbound only (user decision): processes start with `bInheritHandles = FALSE`, stdin/stdout/stderr on NUL, no pipe handle, no token, no environment variable naming the pipes, inside a Job object (kill on close, CPU and memory caps, killed at `timeout`). Their output is never read into the rule; only the exit code is (for `on_error`). A started program that opens the public pipe is an outside client like any other: it needs `ipc.allowClients`, and it can't trigger rules (no inbound trigger exists).
 
+### 4.1 Threat model change in 0.7.0: output comes back
+
+User decision 2026-12-20 (v0.7.0 plan section 17): rules may read output from other programs. This replaces the outbound-only rule above for steps that ask for it; steps that don't ask keep it.
+
+- **What comes back.** `program` with `capture = true` (stdout and stderr), `program` with `stdin` (input goes out through a pipe), `http` responses (status, a fixed set of headers, body, `json`), `pipe` replies, and, once built, outside payloads from `gate run` / `gate emit` and MCP.
+- **Untrusted input.** Everything that comes back is untrusted. Size caps: 60 KB per stream, body or reply, cut with a marker. JSON is only parsed when the text is complete and at most 16 levels deep, else `json` is null. Bytes are read as UTF-8 with replacement.
+- **Handles.** `program` with `capture` or `stdin` inherits only its own three pipe ends (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`), never other handles. The Job object, low integrity under `gate.protectSystem` and the filtered environment stay. `wait = false` keeps the Job object open in a watcher thread so the timeout still kills the program.
+- **Pipes.** `pipe` opens only `\\.\pipe\` names in the user's session, refuses `BetterRecall*` names and BetterRecall's own process, and opens with `SECURITY_IDENTIFICATION` so the server can't impersonate the user. An optional `server` pin (signer or SHA-256) is checked against the pipe server's image before writing.
+- **Batch files.** `program` refuses `.bat` / `.cmd` targets at save and at run (cmd.exe argument parsing).
+- **Taint (planned).** Values from outside are to be marked tainted; a `write` / `append` path or an `http` URL host built from tainted data is refused. Until then the run-time checks hold: `run_http` checks the final host against local hosts and `gate.allowHosts`, `run_write_file` canonicalises the path inside `gate.writeFolders`, and outside text never reaches PowerShell command text (only `$args`).
+- **Powerful.** `pipe`, and `http` with PUT, PATCH or DELETE, are powerful steps (presence on save), like `program`.
+
 ## 5. Storage and tamper protection
 
 Reuses the `settings_guard.rs` pattern.

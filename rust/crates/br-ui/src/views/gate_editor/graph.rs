@@ -7,11 +7,11 @@ use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Val
 
 pub const ACTION_KINDS: &[&str] = &[
     "notify", "ipc", "sleep", "wait_for", "emit", "call", "stop", "reset", "set", "let", "for_each", "parallel",
-    "powershell", "program", "write", "append", "http",
+    "powershell", "program", "write", "append", "http", "pipe",
 ];
-pub const POWERFUL_KINDS: &[&str] = &["powershell", "program", "write", "append", "http"];
+pub const POWERFUL_KINDS: &[&str] = &["powershell", "program", "write", "append", "http", "pipe"];
 pub const TRIGGER_SOURCES: &[&str] = &[
-    "schedule", "capture", "app_switch", "idle", "active", "locked", "unlocked", "paused", "resumed", "power",
+    "schedule", "capture", "app_switch", "app_open", "app_exit", "idle", "active", "locked", "unlocked", "paused", "resumed", "power",
     "started", "message", "manual",
 ];
 pub const RULE_KEYS: &[&str] = &[
@@ -546,6 +546,7 @@ impl StepNode {
             "program" => tbl(&[("path", "")]),
             "write" | "append" => tbl(&[("path", ""), ("text", "")]),
             "http" => tbl(&[("url", "http://localhost/"), ("method", "GET")]),
+            "pipe" => tbl(&[("name", r"\\.\pipe\"), ("send", "")]),
             _ => None,
         };
         StepNode::new(kind, action)
@@ -614,6 +615,7 @@ impl StepNode {
             }
             "program" | "write" | "append" => s(self.action_field("path")),
             "http" => format!("{} {}", s(self.action_field("method")), s(self.action_field("url"))),
+            "pipe" => s(self.action_field("name")),
             "set" | "let" => match &self.action {
                 Some(Value::InlineTable(t)) => t.iter().map(|(k, _)| k.to_string()).collect::<Vec<_>>().join(", "),
                 _ => String::new(),

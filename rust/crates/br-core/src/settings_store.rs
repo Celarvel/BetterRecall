@@ -72,9 +72,10 @@ impl SettingsStore {
                     Ok(mut obj) => {
                         let gate_changed =
                             Self::migrate_gate_enabled_070(&mut obj, DataPaths::gate_rules_file(home).exists());
+                        let http_changed = Self::migrate_integrations_http_070(&mut obj);
                         let (loaded, changed) = load_lenient(&mut obj);
                         settings = loaded;
-                        write = changed || gate_changed;
+                        write = changed || gate_changed || http_changed;
                     }
                     Err(why) => {
                         Log::warn_err(
@@ -442,6 +443,30 @@ impl SettingsStore {
             "settings: gate.enabled added, off (0.7.0)"
         });
         GATE_AUTO_ENABLED.store(rules_exist, Ordering::SeqCst);
+        true
+    }
+
+    pub fn migrate_integrations_http_070(obj: &mut Map<String, Value>) -> bool {
+        let had_hosts = obj
+            .get("gate")
+            .and_then(|g| g.get("allowHosts"))
+            .and_then(Value::as_array)
+            .is_some_and(|a| a.iter().any(|h| h.as_str().is_some_and(|s| !s.trim().is_empty())));
+        if !matches!(obj.get("integrations"), Some(Value::Object(_))) {
+            obj.insert("integrations".to_string(), Value::Object(Map::new()));
+        }
+        let Some(Value::Object(integ)) = obj.get_mut("integrations") else {
+            return false;
+        };
+        if integ.contains_key("http") {
+            return false;
+        }
+        integ.insert("http".to_string(), Value::Bool(had_hosts));
+        Log::info(if had_hosts {
+            "settings: integrations.http added, on because gate.allowHosts has hosts (0.7.0)"
+        } else {
+            "settings: integrations.http added, off (0.7.0)"
+        });
         true
     }
 

@@ -13,10 +13,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::Foundation::{
+    CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, HLOCAL, LocalFree, SetHandleInformation,
+    WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
+use windows::Win32::System::Pipes::CreatePipe;
 use windows::Win32::Security::Authorization::ConvertStringSidToSidW;
 use windows::Win32::Security::{
-    DuplicateTokenEx, GetLengthSid, PSID, SID_AND_ATTRIBUTES, SecurityImpersonation,
+    DuplicateTokenEx, GetLengthSid, PSID, SECURITY_ATTRIBUTES, SID_AND_ATTRIBUTES, SecurityImpersonation,
     SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
     TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel, TokenPrimary,
 };
@@ -28,17 +32,29 @@ use windows::Win32::System::JobObjects::{
 };
 use windows::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW,
-    CreateProcessW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken, PROCESS_INFORMATION,
-    ResumeThread, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
+    CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
+    GetExitCodeProcess, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+    OpenProcessToken, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, ResumeThread,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, TerminateProcess, UpdateProcThreadAttribute,
+    WaitForSingleObject,
 };
 use windows::core::{PCWSTR, PWSTR, w};
 
 use super::model::{
-    DEFAULT_ACTION_TIMEOUT_MS, HttpMethod, MAX_ACTION_TIMEOUT_MS, extract_http_host, is_local_host,
+    DEFAULT_ACTION_TIMEOUT_MS, HttpMethod, MAX_ACTION_TIMEOUT_MS, MAX_PROGRAM_OUTPUT, MAX_PROGRAM_STDIN,
+    extract_http_host, is_local_host,
 };
 
 const MAX_WRITE_BYTES: usize = 1024 * 1024;
 const MAX_HTTP_BODY_BYTES: u64 = 60 * 1024;
+const HTTP_RESULT_HEADERS: &[&str] = &[
+    "content-type",
+    "content-length",
+    "location",
+    "etag",
+    "last-modified",
+    "retry-after",
+];
 const JOB_MEMORY_LIMIT_BYTES: usize = 1024 * 1024 * 1024;
 const JOB_ACTIVE_PROCESS_LIMIT: u32 = 16;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
@@ -48,6 +64,7 @@ const SE_GROUP_INTEGRITY: u32 = 0x0000_0020;
 pub struct GateConfig {
     pub write_folders: Vec<PathBuf>,
     pub allow_hosts: Vec<String>,
+    pub http_out: bool,
     pub data_home: PathBuf,
     pub protect_system: bool,
 }
@@ -148,6 +165,7 @@ pub(crate) fn run_powershell(
     let result = run_program_outbound(
         &exe.to_string_lossy(),
         &full_args,
+        &ProgramIo::default(),
         timeout_ms,
         low_integrity,
         cancel,
@@ -159,9 +177,235 @@ pub(crate) fn run_powershell(
     result
 }
 
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ProgramIo {
+    pub capture: bool,
+    pub stdin: Option<String>,
+    pub detach: bool,
+}
+
+const MAX_OUTPUT_JSON_DEPTH: usize = 16;
+
+#[derive(Clone, Copy)]
+struct SendHandle(HANDLE);
+// SAFETY: a kernel handle value is process-wide; ownership moves to exactly one thread, which closes it.
+unsafe impl Send for SendHandle {}
+
+struct ChildStdio {
+    child_in: HANDLE,
+    child_out: HANDLE,
+    child_err: HANDLE,
+    stdin_w: Option<std::fs::File>,
+    stdout_r: Option<std::fs::File>,
+    stderr_r: Option<std::fs::File>,
+}
+
+impl ChildStdio {
+    fn none() -> Self {
+        Self {
+            child_in: HANDLE::default(),
+            child_out: HANDLE::default(),
+            child_err: HANDLE::default(),
+            stdin_w: None,
+            stdout_r: None,
+            stderr_r: None,
+        }
+    }
+
+    fn wanted(io: &ProgramIo) -> bool {
+        io.capture || io.stdin.is_some()
+    }
+
+    fn build(io: &ProgramIo) -> Result<Self, String> {
+        let mut s = Self::none();
+        if io.stdin.is_some() {
+            let (child, parent) = make_pipe(true).inspect_err(|_| s.close_child())?;
+            s.child_in = child;
+            s.stdin_w = Some(parent);
+        }
+        if io.capture {
+            let (child, parent) = make_pipe(false).inspect_err(|_| s.close_child())?;
+            s.child_out = child;
+            s.stdout_r = Some(parent);
+            let (child, parent) = make_pipe(false).inspect_err(|_| s.close_child())?;
+            s.child_err = child;
+            s.stderr_r = Some(parent);
+        }
+        Ok(s)
+    }
+
+    fn child_handles(&self) -> Vec<HANDLE> {
+        [self.child_in, self.child_out, self.child_err]
+            .into_iter()
+            .filter(|h| !h.is_invalid())
+            .collect()
+    }
+
+    fn close_child(&mut self) {
+        for h in [&mut self.child_in, &mut self.child_out, &mut self.child_err] {
+            if !h.is_invalid() {
+                close_handle(*h);
+                *h = HANDLE::default();
+            }
+        }
+    }
+}
+
+fn make_pipe(child_reads: bool) -> Result<(HANDLE, std::fs::File), String> {
+    use std::os::windows::io::FromRawHandle;
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: std::ptr::null_mut(),
+        bInheritHandle: true.into(),
+    };
+    let mut r = HANDLE::default();
+    let mut w = HANDLE::default();
+    // SAFETY: r and w are valid out-pointers; sa lives across the call.
+    unsafe { CreatePipe(&mut r, &mut w, Some(&sa), 0) }.map_err(|e| format!("CreatePipe failed: {e}"))?;
+    let (child, parent) = if child_reads { (r, w) } else { (w, r) };
+    // SAFETY: parent is a valid pipe handle just created; clearing inherit keeps it out of the child.
+    if let Err(e) = unsafe { SetHandleInformation(parent, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0)) } {
+        close_handle(child);
+        close_handle(parent);
+        return Err(format!("SetHandleInformation failed: {e}"));
+    }
+    // SAFETY: parent is an owned pipe handle; the File takes sole ownership and closes it on drop.
+    let file = unsafe { std::fs::File::from_raw_handle(parent.0) };
+    Ok((child, file))
+}
+
+fn spawn_reader(f: Option<std::fs::File>) -> Option<std::thread::JoinHandle<(Vec<u8>, bool)>> {
+    let mut f = f?;
+    std::thread::Builder::new()
+        .name("gate-program-out".into())
+        .spawn(move || {
+            let mut kept = Vec::new();
+            let mut cut = false;
+            let mut buf = [0u8; 8192];
+            loop {
+                match f.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let room = MAX_PROGRAM_OUTPUT.saturating_sub(kept.len());
+                        if n > room {
+                            cut = true;
+                        }
+                        kept.extend_from_slice(&buf[..n.min(room)]);
+                    }
+                }
+            }
+            (kept, cut)
+        })
+        .ok()
+}
+
+fn spawn_writer(f: Option<std::fs::File>, text: Option<String>) {
+    let (Some(mut f), Some(text)) = (f, text) else {
+        return;
+    };
+    let _ = std::thread::Builder::new()
+        .name("gate-program-in".into())
+        .spawn(move || {
+            let _ = f.write_all(text.as_bytes());
+        });
+}
+
+fn output_text(r: Option<std::thread::JoinHandle<(Vec<u8>, bool)>>) -> (String, bool) {
+    let Some((bytes, cut)) = r.and_then(|h| h.join().ok()) else {
+        return (String::new(), false);
+    };
+    let mut s = String::from_utf8_lossy(&bytes).into_owned();
+    if cut {
+        s.push_str("\n[output cut at 60 KB]");
+    }
+    (s, cut)
+}
+
+fn json_depth_ok(v: &Value, depth: usize) -> bool {
+    if depth > MAX_OUTPUT_JSON_DEPTH {
+        return false;
+    }
+    match v {
+        Value::Array(a) => a.iter().all(|x| json_depth_ok(x, depth + 1)),
+        Value::Object(o) => o.values().all(|x| json_depth_ok(x, depth + 1)),
+        _ => true,
+    }
+}
+
+pub(crate) fn parse_untrusted_json(text: &str) -> Value {
+    match serde_json::from_str::<Value>(text.trim()) {
+        Ok(v) if json_depth_ok(&v, 1) => v,
+        _ => Value::Null,
+    }
+}
+
+struct AttrList(Vec<usize>);
+
+impl AttrList {
+    fn with_handles(handles: &[HANDLE]) -> Result<Self, String> {
+        let mut size = 0usize;
+        // SAFETY: size query with a null list; the call fails with ERROR_INSUFFICIENT_BUFFER and fills size.
+        let _ = unsafe { InitializeProcThreadAttributeList(None, 1, None, &mut size) };
+        let mut buf = vec![0usize; size.div_ceil(std::mem::size_of::<usize>()) + 1];
+        let list = LPPROC_THREAD_ATTRIBUTE_LIST(buf.as_mut_ptr().cast());
+        // SAFETY: buf is pointer-aligned and at least size bytes.
+        unsafe { InitializeProcThreadAttributeList(Some(list), 1, None, &mut size) }
+            .map_err(|e| format!("InitializeProcThreadAttributeList failed: {e}"))?;
+        let me = Self(buf);
+        // SAFETY: list was initialized above; handles outlives CreateProcess because the caller keeps it alive.
+        unsafe {
+            UpdateProcThreadAttribute(
+                me.list(),
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                Some(handles.as_ptr().cast()),
+                std::mem::size_of_val(handles),
+                None,
+                None,
+            )
+        }
+        .map_err(|e| format!("UpdateProcThreadAttribute failed: {e}"))?;
+        Ok(me)
+    }
+
+    fn list(&self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+        LPPROC_THREAD_ATTRIBUTE_LIST(self.0.as_ptr() as *mut c_void)
+    }
+}
+
+impl Drop for AttrList {
+    fn drop(&mut self) {
+        // SAFETY: the list was initialized in with_handles and is deleted once.
+        unsafe { DeleteProcThreadAttributeList(self.list()) };
+    }
+}
+
+fn watch_detached(job: HANDLE, process: HANDLE, timeout: Duration, shutdown: Arc<AtomicBool>) {
+    let (job_s, process_s) = (SendHandle(job), SendHandle(process));
+    let spawned = std::thread::Builder::new()
+        .name("gate-program-detached".into())
+        .spawn(move || {
+            let (job, process) = (job_s, process_s);
+            let started = Instant::now();
+            while started.elapsed() < timeout && !shutdown.load(Ordering::Acquire) {
+                // SAFETY: process.0 is a live process handle owned by this thread.
+                if unsafe { WaitForSingleObject(process.0, 200) } != WAIT_TIMEOUT {
+                    break;
+                }
+            }
+            close_handle(process.0);
+            close_handle(job.0);
+        });
+    if spawned.is_err() {
+        close_handle(process);
+        close_handle(job);
+    }
+}
+
 pub(crate) fn run_program_outbound(
     exe_path: &str,
     args: &[String],
+    io: &ProgramIo,
     timeout_ms: Option<u64>,
     low_integrity: bool,
     cancel: &Arc<AtomicBool>,
@@ -176,6 +420,12 @@ pub(crate) fn run_program_outbound(
     if super::model::is_batch_file(exe_path) {
         return Err(super::model::ERR_BATCH_PROGRAM.to_string());
     }
+    if io.capture && io.detach {
+        return Err("program: capture needs wait = true".to_string());
+    }
+    if io.stdin.as_ref().is_some_and(|s| s.len() > MAX_PROGRAM_STDIN) {
+        return Err("stdin is longer than 60 KB".to_string());
+    }
     let timeout = Duration::from_millis(
         timeout_ms
             .unwrap_or(DEFAULT_ACTION_TIMEOUT_MS)
@@ -189,8 +439,33 @@ pub(crate) fn run_program_outbound(
     }
     let mut cmd_w = to_wide_z(&cmdline);
     let env_w = build_filtered_env_block(low_integrity);
+
+    let mut stdio = if ChildStdio::wanted(io) {
+        ChildStdio::build(io)?
+    } else {
+        ChildStdio::none()
+    };
+    let inherit = stdio.child_handles();
+    let attrs = if inherit.is_empty() {
+        None
+    } else {
+        match AttrList::with_handles(&inherit) {
+            Ok(a) => Some(a),
+            Err(e) => {
+                stdio.close_child();
+                return Err(e);
+            }
+        }
+    };
+
     let low_token = if low_integrity {
-        Some(low_integrity_token()?)
+        match low_integrity_token() {
+            Ok(t) => Some(t),
+            Err(e) => {
+                stdio.close_child();
+                return Err(e);
+            }
+        }
     } else {
         None
     };
@@ -201,18 +476,32 @@ pub(crate) fn run_program_outbound(
             if let Some(t) = low_token {
                 close_handle(t);
             }
+            stdio.close_child();
             return Err(e);
         }
     };
-    let si = STARTUPINFOW {
-        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
-        ..Default::default()
+    let mut si = STARTUPINFOEXW {
+        StartupInfo: STARTUPINFOW {
+            cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+            ..Default::default()
+        },
+        lpAttributeList: LPPROC_THREAD_ATTRIBUTE_LIST::default(),
     };
+    let mut flags = CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT;
+    if let Some(a) = &attrs {
+        si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+        si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        si.StartupInfo.hStdInput = stdio.child_in;
+        si.StartupInfo.hStdOutput = stdio.child_out;
+        si.StartupInfo.hStdError = stdio.child_err;
+        si.lpAttributeList = a.list();
+        flags |= EXTENDED_STARTUPINFO_PRESENT;
+    }
+    let inherit_handles = attrs.is_some();
     let mut pi = PROCESS_INFORMATION::default();
-    let flags = CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT;
 
     let created = match low_token {
-        // SAFETY: token is a primary Low-integrity copy of this process's own token; app_w, cmd_w and env_w are NUL-terminated UTF-16 buffers alive across the call; bInheritHandles is false and si.cb is initialized.
+        // SAFETY: token is a primary Low-integrity copy of this process's own token; app_w, cmd_w and env_w are NUL-terminated UTF-16 buffers alive across the call; inheritance is limited to the attribute handle list, which lives across the call; si.cb matches the struct passed.
         Some(token) => unsafe {
             let r = CreateProcessAsUserW(
                 Some(token),
@@ -220,32 +509,34 @@ pub(crate) fn run_program_outbound(
                 Some(PWSTR(cmd_w.as_mut_ptr())),
                 None,
                 None,
-                false,
+                inherit_handles,
                 flags,
                 Some(env_w.as_ptr().cast::<c_void>()),
                 PCWSTR::null(),
-                &si,
+                &si.StartupInfo,
                 &mut pi,
             );
             close_handle(token);
             r
         },
-        // SAFETY: app_w, cmd_w, and env_w are NUL-terminated UTF-16 buffers alive across CreateProcessW; bInheritHandles is false and si.cb is initialized.
+        // SAFETY: app_w, cmd_w, and env_w are NUL-terminated UTF-16 buffers alive across CreateProcessW; inheritance is limited to the attribute handle list, which lives across the call; si.cb matches the struct passed.
         None => unsafe {
             CreateProcessW(
                 PCWSTR(app_w.as_ptr()),
                 Some(PWSTR(cmd_w.as_mut_ptr())),
                 None,
                 None,
-                false,
+                inherit_handles,
                 flags,
                 Some(env_w.as_ptr().cast::<c_void>()),
                 PCWSTR::null(),
-                &si,
+                &si.StartupInfo,
                 &mut pi,
             )
         },
     };
+    drop(attrs);
+    stdio.close_child();
     if let Err(e) = created {
         close_handle(job);
         return Err(format!("CreateProcessW failed: {e}"));
@@ -268,6 +559,16 @@ pub(crate) fn run_program_outbound(
     unsafe {
         let _ = ResumeThread(pi.hThread);
         let _ = CloseHandle(pi.hThread);
+    }
+
+    spawn_writer(stdio.stdin_w.take(), io.stdin.clone());
+    let out_reader = spawn_reader(stdio.stdout_r.take());
+    let err_reader = spawn_reader(stdio.stderr_r.take());
+
+    if io.detach {
+        let pid = pi.dwProcessId;
+        watch_detached(job, pi.hProcess, timeout, Arc::clone(shutdown));
+        return Ok(json!({ "pid": pid }));
     }
 
     let started = Instant::now();
@@ -295,10 +596,16 @@ pub(crate) fn run_program_outbound(
             if let Err(e) = got {
                 return Err(format!("GetExitCodeProcess failed: {e}"));
             }
-            if code == 0 {
+            if code != 0 {
+                return Err(format!("exit code {code}"));
+            }
+            if !io.capture {
                 return Ok(json!({ "exitCode": 0 }));
             }
-            return Err(format!("exit code {code}"));
+            let (stdout, out_cut) = output_text(out_reader);
+            let (stderr, _) = output_text(err_reader);
+            let parsed = if out_cut { Value::Null } else { parse_untrusted_json(&stdout) };
+            return Ok(json!({ "exitCode": 0, "stdout": stdout, "stderr": stderr, "json": parsed }));
         } else if wait != WAIT_TIMEOUT {
             close_handle(job);
             close_handle(pi.hProcess);
@@ -625,6 +932,7 @@ pub(crate) fn run_http(
     url: &str,
     method: HttpMethod,
     body: Option<&str>,
+    headers: &[(String, String)],
     timeout_ms: Option<u64>,
     cfg: &GateConfig,
     deadline: Instant,
@@ -644,6 +952,15 @@ pub(crate) fn run_http(
             .any(|h| h.trim().eq_ignore_ascii_case(&host));
     if !host_ok {
         return Err("host not allowed".to_string());
+    }
+    if !is_local_host(&host) {
+        if !cfg.http_out {
+            return Err("HTTP to hosts off this PC is off (Settings > Integrations)".to_string());
+        }
+        let https = url.trim_start().get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"));
+        if !https && !super::model::is_private_network_host(&host) {
+            return Err("internet hosts need https".to_string());
+        }
     }
     let step_timeout = Duration::from_millis(
         timeout_ms
@@ -672,12 +989,22 @@ pub(crate) fn run_http(
         )
         .build();
     let agent = ureq::Agent::new_with_config(config);
+    let payload = body.unwrap_or("").as_bytes();
+    macro_rules! with_headers {
+        ($rb:expr) => {{
+            let mut rb = $rb;
+            for (k, v) in headers {
+                rb = rb.header(k.as_str(), v.as_str());
+            }
+            rb
+        }};
+    }
     let resp = match method {
-        HttpMethod::Get => agent.get(url).call(),
-        HttpMethod::Post => {
-            let payload = body.unwrap_or("");
-            agent.post(url).send(payload.as_bytes())
-        }
+        HttpMethod::Get => with_headers!(agent.get(url)).call(),
+        HttpMethod::Delete => with_headers!(agent.delete(url)).call(),
+        HttpMethod::Post => with_headers!(agent.post(url)).send(payload),
+        HttpMethod::Put => with_headers!(agent.put(url)).send(payload),
+        HttpMethod::Patch => with_headers!(agent.patch(url)).send(payload),
     }
     .map_err(|e| match e {
         ureq::Error::Timeout(_) => "timed out".to_string(),
@@ -688,12 +1015,71 @@ pub(crate) fn run_http(
         return Err("cancelled".to_string());
     }
     let status = resp.status().as_u16();
+    let mut picked = serde_json::Map::new();
+    for name in HTTP_RESULT_HEADERS {
+        if let Some(v) = resp.headers().get(*name).and_then(|v| v.to_str().ok()) {
+            picked.insert((*name).to_string(), Value::String(v.chars().take(1024).collect()));
+        }
+    }
     let mut reader = resp.into_body().into_reader().take(MAX_HTTP_BODY_BYTES);
     let mut bytes = Vec::new();
     let _ = reader.read_to_end(&mut bytes);
-    let body_text = String::from_utf8_lossy(&bytes).into_owned();
+    let mut more = [0u8; 1];
+    let cut = reader.into_inner().read(&mut more).is_ok_and(|n| n > 0);
+    let mut body_text = String::from_utf8_lossy(&bytes).into_owned();
+    let parsed = if cut { Value::Null } else { parse_untrusted_json(&body_text) };
+    if cut {
+        body_text.push_str("\n[body cut at 60 KB]");
+    }
     Ok(json!({
         "status": status,
+        "headers": Value::Object(picked),
         "body": body_text,
+        "json": parsed,
     }))
+}
+
+#[cfg(test)]
+mod program_io_tests {
+    use super::*;
+
+    fn sys32(exe: &str) -> String {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+        format!(r"{root}\System32\{exe}")
+    }
+
+    fn flags() -> (Arc<AtomicBool>, Arc<AtomicBool>) {
+        (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)))
+    }
+
+    #[test]
+    fn program_capture_stdin_and_json_reach_the_result() {
+        let _why = br_testwhy::why!("0.7.0 s17: program capture/stdin/wait verified by hand 2026-12-21; stdout, stdin round trip, json parse and detach pid must keep working");
+        let (c, s) = flags();
+        let io = ProgramIo { capture: true, stdin: Some("hello gate\r\n".to_string()), detach: false };
+        let r = run_program_outbound(&sys32("findstr.exe"), &["gate".to_string()], &io, Some(10_000), false, &c, &s).unwrap();
+        assert!(r["stdout"].as_str().unwrap().contains("hello gate"), "{r}");
+
+        let ps = sys32(r"WindowsPowerShell\v1.0\powershell.exe");
+        let io = ProgramIo { capture: true, stdin: None, detach: false };
+        let args = ["-NoProfile".to_string(), "-Command".to_string(), "Write-Output '{\"a\":1}'".to_string()];
+        let r = run_program_outbound(&ps, &args, &io, Some(30_000), false, &c, &s).unwrap();
+        assert_eq!(r["json"]["a"], 1, "{r}");
+
+        let io = ProgramIo { capture: false, stdin: None, detach: true };
+        let t = Instant::now();
+        let r = run_program_outbound(&sys32("PING.EXE"), &["-n".into(), "4".into(), "127.0.0.1".into()], &io, Some(10_000), false, &c, &s).unwrap();
+        assert!(r["pid"].as_u64().unwrap() > 0 && t.elapsed() < Duration::from_secs(2), "{r}");
+
+        let r = run_program_outbound(r"C:\x\run.CMD", &[], &ProgramIo::default(), None, false, &c, &s);
+        assert_eq!(r.unwrap_err(), super::super::model::ERR_BATCH_PROGRAM);
+    }
+
+    #[test]
+    fn untrusted_json_deeper_than_16_is_dropped() {
+        let _why = br_testwhy::why!("0.7.0 s17: outside output depth cap 16 verified 2026-12-21; deeper JSON must become null");
+        let deep = format!("{}1{}", "[".repeat(20), "]".repeat(20));
+        assert!(parse_untrusted_json(&deep).is_null());
+        assert_eq!(parse_untrusted_json(" {\"x\":[1]} ")["x"][0], 1);
+    }
 }

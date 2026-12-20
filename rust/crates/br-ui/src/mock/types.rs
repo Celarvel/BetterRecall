@@ -1600,6 +1600,12 @@ impl Default for PerformanceSettings {
     }
 }
 
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct IntegrationsSettings {
+    pub http: bool,
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GateSettings {
@@ -1657,6 +1663,7 @@ pub struct Settings {
     pub governance: GovernanceSettings,
     pub performance: PerformanceSettings,
     pub gate: GateSettings,
+    pub integrations: IntegrationsSettings,
     pub security: SecuritySettings,
     pub hotkeys: HotkeySettings,
     pub ipc: IpcSettings,
@@ -1718,6 +1725,7 @@ impl Settings {
             "gate.enabled" => self.gate.enabled,
             "gate.allowOutsideTrigger" => self.gate.allow_outside_trigger,
             "gate.protectSystem" => self.gate.protect_system,
+            "integrations.http" => self.integrations.http,
             "mcp.enabled" => self.mcp.enabled,
             "mcp.fullImages" => self.mcp.full_images,
             "mcp.bypassPermissions" => self.mcp.bypass_permissions,

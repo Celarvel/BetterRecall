@@ -38,6 +38,7 @@ pub const SETTINGS_NAV_GROUPS: &[SettingsNavGroup] = &[
     SettingsNavGroup { id: "ipc", label: "IPC and MCP", glyph: LINK },
     SettingsNavGroup { id: "mcpTools", label: "MCP tools and approvals", glyph: ROBOT },
     SettingsNavGroup { id: "gate", label: "Recall Gate", glyph: CODE_PROMPT },
+    SettingsNavGroup { id: "integrations", label: "Integrations", glyph: LINK },
     SettingsNavGroup { id: "audit", label: "Audit log", glyph: DIAGNOSTIC },
     SettingsNavGroup { id: "capture", label: "Screen capture", glyph: MONITOR },
     SettingsNavGroup { id: "keyframes", label: "Keyframes", glyph: PHOTO },
@@ -76,7 +77,7 @@ pub const SETTINGS_CATEGORIES: &[SettingsCategory] = &[
         id: "privacySecurity",
         label: "Privacy & Security",
         glyph: SHIELD,
-        subs: &["privacy", "redaction", "nsfw", "security", "osIntegrity", "ipc", "mcpTools", "gate", "audit"],
+        subs: &["privacy", "redaction", "nsfw", "security", "osIntegrity", "ipc", "mcpTools", "gate", "integrations", "audit"],
     },
     SettingsCategory {
         id: "captureSearch",
@@ -147,6 +148,10 @@ pub const SUB_CATEGORIES: &[SubCategory] = &[
         ..sub("gate", "Options for Recall Gate rules", SubTarget::Schema)
     },
     sub("gateRules", "Rules, editor, import and export", SubTarget::MainPage(crate::args::Page::Gate)),
+    SubCategory {
+        related: &[("gate", "Recall Gate")],
+        ..sub("integrations", "HTTP to other hosts from Recall Gate rules", SubTarget::Schema)
+    },
     sub(
         "audit",
         "What left this PC and what assistants did",
@@ -1645,6 +1650,12 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
+        key: "integrations.http", group: "integrations", kind: SettingKind::Bool,
+        label: "HTTP to other hosts",
+        description: Some("Lets http steps reach the hosts in Recall Gate's allowed hosts list: your home network or the internet. Steps to this PC (localhost) work without it. Internet hosts need https."),
+        min: None, max: None, choices: &[], warning: Some("Turning this on ends BetterRecall's no-network guarantee once a rule sends data to another host."), enabled_when: None,
+    },
+    SettingDescriptor {
         key: "gate.allowOutsideTrigger", group: "gate", kind: SettingKind::Bool,
         label: "Let other programs run rules",
         description: Some("Lets allowed scripts and the BetterRecall CLI start a rule with gate run."),
@@ -1969,6 +1980,7 @@ pub fn set_bool(s: &mut Settings, key: &str, v: bool) {
         "gate.enabled" => s.gate.enabled = v,
         "gate.allowOutsideTrigger" => s.gate.allow_outside_trigger = v,
         "gate.protectSystem" => s.gate.protect_system = v,
+        "integrations.http" => s.integrations.http = v,
         "storage.overwrite" => s.storage.overwrite = v,
         "ui.searchAlwaysOnTop" => s.ui.search_always_on_top = v,
         "ui.startMinimized" => s.ui.start_minimized = v,

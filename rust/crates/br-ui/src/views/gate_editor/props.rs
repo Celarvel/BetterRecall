@@ -98,6 +98,14 @@ fn trigger_fields(source: Option<&str>) -> Vec<FieldSpec> {
             (FieldKey::TriggerSub("app_switch", "app"), "App", "Such as code.exe", Text),
             (FieldKey::TriggerSub("app_switch", "title_contains"), "Title contains", "", Text),
         ],
+        Some("app_open") => vec![
+            (FieldKey::TriggerSub("app_open", "path"), "Program path", "Full path, * allowed", Text),
+            (FieldKey::TriggerSub("app_open", "signer"), "Signed by", "Publisher name, such as Microsoft Corporation", Text),
+        ],
+        Some("app_exit") => vec![
+            (FieldKey::TriggerSub("app_exit", "path"), "Program path", "Full path, * allowed", Text),
+            (FieldKey::TriggerSub("app_exit", "signer"), "Signed by", "Publisher name, such as Microsoft Corporation", Text),
+        ],
         Some("power") => vec![
             (FieldKey::TriggerSub("power", "on_battery"), "On battery", "true or false", Raw),
             (FieldKey::TriggerSub("power", "below"), "Battery below (%)", "0 to 100", Raw),
@@ -141,6 +149,15 @@ fn action_fields(kind: &str) -> Vec<FieldSpec> {
         "program" => vec![
             (FieldKey::Action("path"), "Program", "Path to the program", Text),
             (FieldKey::Action("args"), "Arguments", "Such as [\"a\", \"b\"]", Raw),
+            (FieldKey::Action("capture"), "Capture output", "true puts stdout, stderr and json in the result", Raw),
+            (FieldKey::Action("stdin"), "Input", "Text sent to the program, {{ }} allowed", Text),
+            (FieldKey::Action("wait"), "Wait", "false starts it and moves on", Raw),
+        ],
+        "pipe" => vec![
+            (FieldKey::Action("name"), "Pipe", "Such as \\\\.\\pipe\\name", Text),
+            (FieldKey::Action("send"), "Send", "Text, {{ }} allowed", Text),
+            (FieldKey::Action("read"), "Read reply", "true waits for one reply", Raw),
+            (FieldKey::Action("server"), "Server", "Such as { signer = \"Publisher\" }", Raw),
         ],
         "write" | "append" => vec![
             (FieldKey::Action("path"), "File", "Path", Text),
@@ -148,8 +165,9 @@ fn action_fields(kind: &str) -> Vec<FieldSpec> {
         ],
         "http" => vec![
             (FieldKey::Action("url"), "URL", "Such as http://localhost/…", Text),
-            (FieldKey::Action("method"), "Method", "GET or POST", Text),
+            (FieldKey::Action("method"), "Method", "GET, POST, PUT, PATCH or DELETE", Text),
             (FieldKey::Action("body"), "Body", "Text, {{ }} allowed", Text),
+            (FieldKey::Action("headers"), "Headers", "Such as { Authorization = \"Bearer {{ token }}\" }", Raw),
             (FieldKey::Action("timeout"), "Timeout", "Duration, such as 30s", Text),
         ],
         _ => Vec::new(),

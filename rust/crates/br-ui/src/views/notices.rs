@@ -20,7 +20,7 @@ pub fn guarantee_notice_id(s: &Settings) -> Option<String> {
 }
 
 pub fn gate_reaches_internet(s: &Settings) -> bool {
-    s.gate.enabled && s.gate.allow_hosts.iter().any(|h| !h.trim().is_empty())
+    s.gate.enabled && s.integrations.http && s.gate.allow_hosts.iter().any(|h| !h.trim().is_empty())
 }
 
 fn day(now: DateTime<Utc>) -> u32 {

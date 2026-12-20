@@ -7,6 +7,8 @@ pub mod actions;
 pub mod engine;
 pub mod expr;
 pub mod model;
+pub mod pipe_action;
+pub(crate) mod proc_watch;
 pub(crate) mod protect;
 pub mod schedule;
 

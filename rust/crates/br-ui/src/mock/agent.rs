@@ -1471,6 +1471,7 @@ impl AgentApi for MockAgent {
             "gate.enabled" => s.gate.enabled = value,
             "gate.allowOutsideTrigger" => s.gate.allow_outside_trigger = value,
             "gate.protectSystem" => s.gate.protect_system = value,
+            "integrations.http" => s.integrations.http = value,
             "mcp.enabled" => s.mcp.enabled = value,
             "ui.searchAlwaysOnTop" => s.ui.search_always_on_top = value,
             "ui.startMinimized" => s.ui.start_minimized = value,

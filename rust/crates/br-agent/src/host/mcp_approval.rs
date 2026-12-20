@@ -124,7 +124,7 @@ fn same_file(a: &str, b: &Path) -> bool {
     a.eq_ignore_ascii_case(&b.to_string_lossy())
 }
 
-fn file_sha256(path: &Path) -> Option<String> {
+pub(crate) fn file_sha256(path: &Path) -> Option<String> {
     let mut file = std::fs::File::open(path).ok()?;
     if file.metadata().ok()?.len() > MAX_HASH_BYTES {
         return None;
@@ -484,6 +484,14 @@ fn process_command_line(pid: u32) -> Option<String> {
         }
         let _ = CloseHandle(h);
         out
+    }
+}
+
+pub(crate) fn signer_of(path: &Path) -> Option<String> {
+    match WindowsProvider.is_microsoft_signed(path) {
+        Ok(SigState::MicrosoftSigned) => Some("Microsoft Corporation".to_string()),
+        Ok(SigState::OtherSigned(signer)) => Some(signer),
+        _ => None,
     }
 }
 

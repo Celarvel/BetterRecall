@@ -353,6 +353,8 @@ pub(crate) fn rule_template(kind: &str, name: &str) -> String {
     let trigger = match kind {
         "capture" => "capture = { app = \"notepad.exe\" }",
         "app_switch" => "app_switch = { app = \"code.exe\" }",
+        "app_open" => "app_open = { path = \"C:\\\\Program Files\\\\*\\\\*.exe\" }",
+        "app_exit" => "app_exit = { path = \"C:\\\\Program Files\\\\*\\\\*.exe\" }",
         "idle" => "idle = true",
         "locked" => "locked = true",
         "power" => "power = { on_battery = true, below = 20 }",
@@ -375,6 +377,8 @@ pub(crate) const TEMPLATE_KINDS: &[(&str, &str)] = &[
     ("schedule", "Schedule"),
     ("capture", "Capture"),
     ("app_switch", "App switch"),
+    ("app_open", "App opened"),
+    ("app_exit", "App closed"),
     ("idle", "Idle"),
     ("locked", "Lock"),
     ("power", "Power"),

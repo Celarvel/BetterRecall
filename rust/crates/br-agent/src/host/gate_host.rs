@@ -214,6 +214,7 @@ struct Inner {
     purged: bool,
     loaded: bool,
     enabled: bool,
+    procs: crate::host::gate::proc_watch::ProcWatch,
 }
 
 pub struct GateRuntime {
@@ -254,6 +255,7 @@ impl GateRuntime {
         GateConfig {
             write_folders,
             allow_hosts: s.gate.allow_hosts.clone(),
+            http_out: s.integrations.http,
             data_home: self.home(),
             protect_system: s.gate.protect_system,
         }
@@ -574,6 +576,21 @@ impl GateRuntime {
 
     pub fn pause_changed(&self, paused: bool) {
         self.event(if paused { GateEvent::Paused } else { GateEvent::Resumed });
+    }
+
+    pub fn process_tick(&self) {
+        let mut g = self.lock();
+        let wanted = g.engine.is_some() && g.rules.as_ref().is_some_and(|r| r.has_process_rules());
+        if !wanted {
+            g.procs.reset();
+            return;
+        }
+        let changes = g.procs.tick();
+        if let Some(engine) = &g.engine {
+            for c in changes {
+                engine.event(GateEvent::AppProcess { exit: c.exit, path: c.path, pid: c.pid });
+            }
+        }
     }
 
     pub fn idle_tick(&self) {

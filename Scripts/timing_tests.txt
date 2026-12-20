@@ -1,0 +1,25 @@
+# Tests that need exact timing. run_tests.py skips them in the parallel pass and runs them
+# afterwards one at a time. One name filter per line (cargo test substring match); # starts a comment.
+# Added 2026-12-21: failed in a full workspace run, passed when run alone (br-worker).
+head_receives_768d_vector_when_index_dim_is_256
+nsfw_filter_drops_red_and_passes_blue_without_head
+real_engine_on_cpu_end_to_end_over_the_pipe
+long_request_sends_keepalives_before_its_reply
+keepalives_stay_spaced_when_an_older_request_ends
+transcription_runs_beside_embedding
+screen_reads_run_beside_embedding
+# Added 2026-12-21: failed in a full workspace run, passed one at a time (br-agent, br-core).
+signal_burst_does_not_bypass_model_missing
+models_download_refuses_while_update
+models_download_rejects_concurrent
+c2_th1_masks
+a1_static_second_monitor
+c2_sample_grab_with_searchable
+c2_replay_masks
+a1_cold_or_restarted
+broken_name_detector
+cancel_mid_download
+apply_watcher_detects_exit_code_3
+c3_watcher_marks
+caller_timeout_does_not_cancel
+cold_worker_gives_text

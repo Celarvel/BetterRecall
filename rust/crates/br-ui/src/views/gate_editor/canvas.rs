@@ -119,6 +119,7 @@ pub fn step_label(kind: &str) -> &'static str {
         "write" => "Write file",
         "append" => "Append to file",
         "http" => "HTTP",
+        "pipe" => "Named pipe",
         _ => "Step",
     }
 }
@@ -128,6 +129,8 @@ pub fn trigger_label(source: Option<&str>) -> &'static str {
         Some("schedule") => "Schedule",
         Some("capture") => "Capture",
         Some("app_switch") => "App switch",
+        Some("app_open") => "App opened",
+        Some("app_exit") => "App closed",
         Some("idle") => "Idle",
         Some("active") => "Active",
         Some("locked") => "Locked",

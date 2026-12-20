@@ -3266,6 +3266,7 @@ impl AgentHost {
             }
         }
         g.idle_tick();
+        g.process_tick();
     }
 
     fn status_tick(self: &Arc<Self>) {

@@ -19,12 +19,13 @@ use serde_json::{Map, Value, json};
 use crate::scheduling::Governance;
 
 use super::actions::{
-    GateConfig, RateLimiter, run_http, run_powershell, run_program_outbound, run_write_file,
+    GateConfig, ProgramIo, RateLimiter, run_http, run_powershell, run_program_outbound, run_write_file,
 };
 use super::expr::{EvalContext, Expr, glob_match};
 use super::protect::ProtectScan;
 use super::model::{
     ActionDef, DEFAULT_ACTION_TIMEOUT_MS, GateLimits, HttpMethod, JoinMode, MAX_ACTION_TIMEOUT_MS,
+    MAX_PROGRAM_STDIN,
     OnBusy, PayloadTemplate, RuleDef, RuleSet, StepDef, TriggerKind, ValueExpr,
     check_json_payload_size, clamp_json_payload,
 };
@@ -84,6 +85,11 @@ pub enum GateEvent {
         percent: Option<u8>,
     },
     Started,
+    AppProcess {
+        exit: bool,
+        path: String,
+        pid: u32,
+    },
     Message {
         name: String,
         payload: Value,
@@ -450,6 +456,7 @@ enum ActionJobKind {
         path: String,
         args: Vec<String>,
         timeout_ms: Option<u64>,
+        io: ProgramIo,
     },
     WriteFile {
         path: String,
@@ -460,6 +467,14 @@ enum ActionJobKind {
         url: String,
         method: HttpMethod,
         body: Option<String>,
+        headers: Vec<(String, String)>,
+        timeout_ms: Option<u64>,
+    },
+    Pipe {
+        name: String,
+        send: String,
+        read: bool,
+        server: Option<super::pipe_action::PipePin>,
         timeout_ms: Option<u64>,
     },
 }
@@ -552,6 +567,7 @@ fn action_worker(
                 path,
                 args,
                 timeout_ms,
+                io,
             } => match job
                 .cfg
                 .protect_system
@@ -562,6 +578,7 @@ fn action_worker(
                 None => run_program_outbound(
                     &path,
                     &args,
+                    &io,
                     timeout_ms,
                     job.cfg.protect_system,
                     &combined_cancel,
@@ -581,14 +598,31 @@ fn action_worker(
                 url,
                 method,
                 body,
+                headers,
                 timeout_ms,
             } => run_http(
                 &url,
                 method,
                 body.as_deref(),
+                &headers,
                 timeout_ms,
                 &job.cfg,
                 job.deadline,
+                &combined_cancel,
+                &shutdown,
+            ),
+            ActionJobKind::Pipe {
+                name,
+                send,
+                read,
+                server,
+                timeout_ms,
+            } => super::pipe_action::run_pipe(
+                &name,
+                &send,
+                read,
+                server.as_ref(),
+                timeout_ms,
                 &combined_cancel,
                 &shutdown,
             ),
@@ -2246,7 +2280,17 @@ impl Scheduler {
                     },
                 )
             }
-            ActionDef::Program { path, args } => {
+            ActionDef::Program { path, args, capture, stdin, wait } => {
+                let stdin_text = match stdin {
+                    Some(t) => match self.render_tpl(run_id, t, &now_str) {
+                        Ok(s) if s.len() > MAX_PROGRAM_STDIN => {
+                            return StepControl::Failed("program".to_string(), "stdin is longer than 60 KB".to_string());
+                        }
+                        Ok(s) => Some(s),
+                        Err(e) => return StepControl::Failed("program".to_string(), e),
+                    },
+                    None => None,
+                };
                 let p = match self.render_tpl(run_id, path, &now_str) {
                     Ok(s) => s,
                     Err(e) => return StepControl::Failed("program".to_string(), e),
@@ -2276,6 +2320,7 @@ impl Scheduler {
                         path: p,
                         args: r_args,
                         timeout_ms: step.timeout_ms,
+                        io: ProgramIo { capture: *capture, stdin: stdin_text, detach: !*wait },
                     },
                 )
             }
@@ -2313,8 +2358,19 @@ impl Scheduler {
                 url,
                 method,
                 body,
+                headers,
                 timeout_ms,
             } => {
+                let mut r_headers = Vec::with_capacity(headers.len());
+                for (hk, hv) in headers {
+                    match self.render_tpl(run_id, hv, &now_str) {
+                        Ok(s) if s.contains(['\r', '\n']) => {
+                            return StepControl::Failed("http".to_string(), "header value has a line break".to_string());
+                        }
+                        Ok(s) => r_headers.push((hk.clone(), s)),
+                        Err(e) => return StepControl::Failed("http".to_string(), e),
+                    }
+                }
                 let u = match self.render_tpl(run_id, url, &now_str) {
                     Ok(s) => s,
                     Err(e) => return StepControl::Failed("http".to_string(), e),
@@ -2345,7 +2401,32 @@ impl Scheduler {
                         url: u,
                         method: *method,
                         body: b,
+                        headers: r_headers,
                         timeout_ms: eff_timeout,
+                    },
+                )
+            }
+            ActionDef::Pipe { name, send, read, server } => {
+                let body = match self.render_tpl(run_id, send, &now_str) {
+                    Ok(s) => s,
+                    Err(e) => return StepControl::Failed("pipe".to_string(), e),
+                };
+                if dry {
+                    self.record_and_advance(run_id, "pipe".to_string(), "dry: would send to pipe");
+                    return StepControl::Continue;
+                }
+                if !self.rate_limiter.try_take() {
+                    return StepControl::Failed("pipe".to_string(), "rate limited".to_string());
+                }
+                self.dispatch_action(
+                    run_id,
+                    step.timeout_ms,
+                    ActionJobKind::Pipe {
+                        name: name.clone(),
+                        send: body,
+                        read: *read,
+                        server: server.clone(),
+                        timeout_ms: step.timeout_ms,
                     },
                 )
             }
@@ -3399,6 +3480,7 @@ fn is_pause_gated_action(action: &ActionDef) -> bool {
             | ActionDef::Notify { .. }
             | ActionDef::PowerShell { .. }
             | ActionDef::Program { .. }
+            | ActionDef::Pipe { .. }
             | ActionDef::WriteFile { .. }
             | ActionDef::Http { .. }
             | ActionDef::Emit { .. }
@@ -3507,6 +3589,7 @@ fn step_label(action: &ActionDef) -> String {
         ActionDef::WriteFile { append: true, .. } => "append".to_string(),
         ActionDef::WriteFile { append: false, .. } => "write".to_string(),
         ActionDef::Http { .. } => "http".to_string(),
+        ActionDef::Pipe { .. } => "pipe".to_string(),
         ActionDef::WaitFor { .. } => "wait_for".to_string(),
         ActionDef::Call { rule, .. } => format!("call {rule}"),
         ActionDef::Stop { rule } => format!("stop {rule}"),
@@ -3607,6 +3690,25 @@ fn event_matches(ev: &GateEvent, kind: &TriggerKind) -> bool {
             true
         }
         (GateEvent::Started, TriggerKind::Started) => true,
+        (
+            GateEvent::AppProcess { exit, path, .. },
+            TriggerKind::AppProcess { exit: want_exit, path: want_path, signer },
+        ) => {
+            if exit != want_exit {
+                return false;
+            }
+            if let Some(pat) = want_path
+                && !glob_match(pat, path, true)
+            {
+                return false;
+            }
+            if let Some(want) = signer
+                && !super::proc_watch::signer_cached(path).is_some_and(|s| s.eq_ignore_ascii_case(want.trim()))
+            {
+                return false;
+            }
+            true
+        }
         (GateEvent::Message { name, .. }, TriggerKind::Message(want)) => name == want,
         _ => false,
     }
@@ -3640,6 +3742,10 @@ fn event_to_payload(ev: &GateEvent) -> Value {
             "on_battery": on_battery,
             "percent": percent,
         }),
+        GateEvent::AppProcess { path, pid, .. } => json!({
+            "path": path,
+            "pid": pid,
+        }),
         GateEvent::Message { payload, .. } => payload.clone(),
         _ => Value::Null,
     }
@@ -3657,6 +3763,8 @@ fn event_trigger_desc(ev: &GateEvent) -> String {
         GateEvent::Resumed => "resumed".to_string(),
         GateEvent::Power { .. } => "power".to_string(),
         GateEvent::Started => "started".to_string(),
+        GateEvent::AppProcess { exit: false, .. } => "app_open".to_string(),
+        GateEvent::AppProcess { exit: true, .. } => "app_exit".to_string(),
         GateEvent::Message { .. } => "message".to_string(),
     }
 }
