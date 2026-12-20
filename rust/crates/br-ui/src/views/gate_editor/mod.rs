@@ -195,7 +195,11 @@ pub fn open(agent: Arc<dyn AgentApi>, rule: Option<String>, cx: &mut App) {
     let capturable = !agent.settings().security.exclude_own_windows;
     let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);
     let mut opts = TitleBar::window_options();
-    opts.window_bounds = Some(WindowBounds::Windowed(bounds));
+    opts.window_bounds = Some(if platform::editor_maximized_saved() {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    });
     opts.window_min_size = Some(size(px(560.0), px(400.0)));
     opts.windows_window_background = WindowsWindowBackground::MicaBackdrop;
     if let Some(ref mut tb) = opts.titlebar {
@@ -212,6 +216,14 @@ pub fn open(agent: Arc<dyn AgentApi>, rule: Option<String>, cx: &mut App) {
         let close_ref = editor.clone();
         window.on_window_should_close(cx, move |window, cx| {
             close_ref.update(cx, |e, cx| e.request_close(window, cx))
+        });
+        editor.update(cx, |_, cx| {
+            cx.observe_window_bounds(window, |_, window, _| {
+                if let Some(hwnd) = platform::hwnd_from_window(window) {
+                    platform::note_editor_maximized(hwnd);
+                }
+            })
+            .detach();
         });
         created = Some(editor.clone());
         cx.new(|cx| Root::new(editor, window, cx))

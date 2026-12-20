@@ -342,8 +342,11 @@ pub fn resolve_route(param: Option<&str>) -> SettingsRoute {
         return SettingsRoute::Category(c.id);
     }
     let p = renamed_group(p).unwrap_or(p);
-    match SETTINGS_NAV_GROUPS.iter().find(|g| g.id.eq_ignore_ascii_case(p)) {
-        Some(g) => SettingsRoute::Sub(g.id),
+    if let Some(g) = SETTINGS_NAV_GROUPS.iter().find(|g| g.id.eq_ignore_ascii_case(p)) {
+        return SettingsRoute::Sub(g.id);
+    }
+    match SUB_CATEGORIES.iter().find(|s| s.id.eq_ignore_ascii_case(p)) {
+        Some(s) => SettingsRoute::Sub(s.id),
         None => first,
     }
 }

@@ -359,9 +359,19 @@ fn show_hwnd_as(hwnd: HWND, maximize: bool) {
 
 const UI_KEY: windows::core::PCWSTR = windows::core::w!("Software\\BetterRecall\\UI");
 const MAIN_MAXIMIZED: windows::core::PCWSTR = windows::core::w!("MainMaximized");
+const EDITOR_MAXIMIZED: windows::core::PCWSTR = windows::core::w!("EditorMaximized");
 static MAIN_MAXIMIZED_LAST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+static EDITOR_MAXIMIZED_LAST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
 
 fn main_maximized_saved() -> bool {
+    maximized_saved(MAIN_MAXIMIZED, &MAIN_MAXIMIZED_LAST)
+}
+
+pub fn editor_maximized_saved() -> bool {
+    maximized_saved(EDITOR_MAXIMIZED, &EDITOR_MAXIMIZED_LAST)
+}
+
+fn maximized_saved(name: windows::core::PCWSTR, last: &std::sync::atomic::AtomicU8) -> bool {
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
     let mut v: u32 = 0;
     let mut n = size_of::<u32>() as u32;
@@ -370,7 +380,7 @@ fn main_maximized_saved() -> bool {
         RegGetValueW(
             HKEY_CURRENT_USER,
             UI_KEY,
-            MAIN_MAXIMIZED,
+            name,
             RRF_RT_REG_DWORD,
             None,
             Some(&mut v as *mut u32 as *mut c_void),
@@ -378,11 +388,19 @@ fn main_maximized_saved() -> bool {
         )
     };
     let on = r.is_ok() && v != 0;
-    MAIN_MAXIMIZED_LAST.store(on as u8, std::sync::atomic::Ordering::Relaxed);
+    last.store(on as u8, std::sync::atomic::Ordering::Relaxed);
     on
 }
 
 pub fn note_main_maximized(hwnd: HWND) {
+    note_maximized(hwnd, MAIN_MAXIMIZED, &MAIN_MAXIMIZED_LAST);
+}
+
+pub fn note_editor_maximized(hwnd: HWND) {
+    note_maximized(hwnd, EDITOR_MAXIMIZED, &EDITOR_MAXIMIZED_LAST);
+}
+
+fn note_maximized(hwnd: HWND, name: windows::core::PCWSTR, last: &std::sync::atomic::AtomicU8) {
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_DWORD, RegSetKeyValueW};
     use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
     // SAFETY: hwnd is a live window handle owned by this UI thread.
@@ -393,7 +411,7 @@ pub fn note_main_maximized(hwnd: HWND) {
         return;
     }
     let v = zoomed as u8;
-    if MAIN_MAXIMIZED_LAST.swap(v, std::sync::atomic::Ordering::Relaxed) == v {
+    if last.swap(v, std::sync::atomic::Ordering::Relaxed) == v {
         return;
     }
     let data = (v as u32).to_le_bytes();
@@ -402,7 +420,7 @@ pub fn note_main_maximized(hwnd: HWND) {
         RegSetKeyValueW(
             HKEY_CURRENT_USER,
             UI_KEY,
-            MAIN_MAXIMIZED,
+            name,
             REG_DWORD.0,
             Some(data.as_ptr() as *const c_void),
             data.len() as u32,

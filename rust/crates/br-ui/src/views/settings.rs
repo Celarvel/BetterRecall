@@ -4982,6 +4982,21 @@ mod password_text_tests {
     }
 
     #[test]
+    fn related_links_resolve_to_their_sub() {
+        let _why = br_testwhy::why!("0.7.0 s13: Related settings > Recall Gate rules opened Appearance & Behavior; resolve_route must find subs outside nav groups (gateRules -> MainPage Gate)");
+        use crate::views::settings_schema::{SUB_CATEGORIES, SettingsRoute, resolve_route};
+        for s in SUB_CATEGORIES {
+            for &(param, label) in s.related {
+                assert_eq!(resolve_route(Some(param)), SettingsRoute::Sub(param), "related link {label} ({param}) in {} goes elsewhere", s.id);
+            }
+        }
+        assert_eq!(
+            crate::views::settings_schema::page_of_route(resolve_route(Some("gateRules"))),
+            Some(crate::args::Page::Gate)
+        );
+    }
+
+    #[test]
     fn no_hello_way_out_without_hello() {
         let _why = br_testwhy::why!("86e9aac: password dialog told users without Windows Hello to switch back to Hello if forgotten; password_dialog_text must omit Hello when unavailable");
         assert!(password_dialog_text(true).contains("Windows Hello"));
