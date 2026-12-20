@@ -1,0 +1,182 @@
+# Recall Gate rules: code reference
+
+Recall Gate rules live in one TOML file. Each rule has a trigger (what starts it) and steps (what it does, in order). The editor checks the file when you save; errors show the line and column.
+
+## File layout
+
+```toml
+version = 1
+
+[limits]
+actions_per_minute = 60
+
+[vars]
+count = 0
+
+[[rule]]
+name = "focus-reminder"
+enabled = true
+[rule.trigger]
+schedule = { every = "30m" }
+[[rule.step]]
+notify = { title = "Recall Gate", text = "Time for a break" }
+```
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `version` | integer | required | Must be `1`. |
+| `[limits] actions_per_minute` | integer | 60 | Steps that do something (IPC, notify, PowerShell, program, write, HTTP) allowed per minute across all rules. |
+| `[vars]` | table | empty | Saved variables with their starting values. Read with `state.name`, change with `set`. Values survive restarts. 64 KB total. |
+| `[[rule]]` | array of tables | | Up to 200 rules, names unique. |
+
+## Rule keys
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `name` | string | required | Unique, not empty. |
+| `enabled` | bool | true | Off rules keep their text but never run. |
+| `while_locked` | bool | follows Settings | Run while the store is locked. Absent: follows "Work while locked" (`ipc.workWhileLocked`). Turning it on asks for Windows Hello or your password. |
+| `max_running` | integer | 1 | Runs of this rule at once, 1 to 32. |
+| `on_busy` | string | `"drop"` | When a run is already going and `max_running` is reached: `drop`, `queue` or `replace`. |
+| `debounce` | duration | none | Wait until the trigger has been quiet this long, then run once. |
+| `throttle` | duration | none | Run at most once per this long. |
+| `cooldown` | duration | none | After a run ends, ignore the trigger this long. |
+| `between` | `["HH:MM", "HH:MM"]` | none | Only start inside this clock window (may cross midnight). |
+| `[rule.trigger]` | table | required | See Triggers. |
+| `[[rule.step]]` | array of tables | none | See Steps. Up to 100 steps per rule, counting nested ones. |
+
+`debounce`, `throttle`, `cooldown` and `between` can also be written inside `[rule.trigger]`.
+
+## Triggers
+
+A trigger has exactly one event source plus optional filters.
+
+| Source | Value | Fires when |
+|---|---|---|
+| `schedule` | table | A time comes round (below). |
+| `capture` | `true` or table | A screen or audio capture is stored. Table keys: `app`, `title_contains`, `text_contains`, `kind`. |
+| `app_switch` | `true` or table | Another app comes to the front. Table keys: `app`, `title_contains`. |
+| `idle` | `true` | You stop using the PC. |
+| `active` | `true` | You come back. |
+| `locked` | `true` | BetterRecall locks. |
+| `unlocked` | `true` | BetterRecall unlocks. |
+| `paused` | `true` | Capture pauses. |
+| `resumed` | `true` | Capture resumes. |
+| `power` | table | Power changes. Keys: `on_battery` (bool), `below` (battery percent 0 to 100). |
+| `started` | `true` | Recall Gate starts (app start, rules reloaded). |
+| `message` | string | Another rule emits this message name. |
+| `manual` | `true` | Only when you press Run (or `gate run`). |
+
+Schedule (exactly one of `every`, `at`, `cron`):
+
+| Key | Example | Notes |
+|---|---|---|
+| `every` | `{ every = "5m" }` | 1 s to 366 days. |
+| `at` | `{ at = "09:00", days = ["mon", "fri"] }` | Clock time; `days` optional (mon..sun, full names too). |
+| `cron` | `{ cron = "*/15 9-17 * * 1-5" }` | 5 fields: minute hour day month weekday (0 or 7 = Sunday). `*`, `N`, `A-B`, `*/S`, `A-B/S`, lists with commas. |
+
+Filters:
+
+| Key | Notes |
+|---|---|
+| `when` | Expression; the rule starts only when it is true. The event is in `payload`. |
+| `cancel_on` | Message name, or `{ message = "name", where = "expression" }`. A running run stops when that message arrives. |
+
+Event payloads: capture `{ id, ts, kind, app, title, text }` (text is the redacted on-screen text); app_switch `{ app, title }`; power `{ on_battery, percent }`; message: the payload the sender emitted. Other sources have no payload.
+
+## Steps
+
+Each `[[rule.step]]` has exactly one action key and any of these common keys:
+
+| Key | Type | Notes |
+|---|---|---|
+| `id` | string | Name the step so later steps can read `steps.<id>.result`. |
+| `if` | expression | Skip the step when false. |
+| `between` | `["HH:MM", "HH:MM"]` | Skip outside this clock window. |
+| `timeout` | duration | 1 s to 1 h. Default 60 s for actions. |
+| `retry` | `{ times = 3, backoff = "5s" }` | `times` 1 to 20, `backoff` 1 s to 24 h (default 1 s). |
+| `on_error` | array of inline steps | Run these when the step fails after its retries. |
+
+Nested steps (`on_error`, `for_each`, `parallel`) go at most 4 levels deep and are written as inline tables: `[{ notify = { text = "a" } }, { sleep = "2s" }]`.
+
+### Actions
+
+| Action | Form | Notes |
+|---|---|---|
+| `sleep` | `sleep = "30s"` | 1 s to 24 h. Does not block other rules. |
+| `notify` | `notify = { title = "...", text = "..." }` | Windows notification. `title` defaults to "Recall Gate". |
+| `ipc` | `ipc = "pause 10m"` or `{ line = "..." }` | One BetterRecall command line, with the same checks as other clients. Verbs: ping, version, status, search, latest, get, thumb, timeline, pauses, pause, resume, lock, replay save, gpu. |
+| `emit` | `emit = "name"` or `{ message = "name", payload = { ... } }` | Send a message to rules with a `message` trigger. |
+| `call` | `call = "rule"` plus optional step key `payload` | Run another rule and wait for it. Call chains go 4 deep, no cycles. |
+| `stop` | `stop = "rule"` | Stop the runs of another rule. |
+| `reset` | `reset = "rule"` | Clear another rule's debounce, throttle and cooldown. |
+| `wait_for` | `{ message = "name", where = "expr", timeout = "10m" }` | Pause the run until the message arrives. Timeout 1 s to 24 h, default 60 s. |
+| `set` | `set = { count = "state.count + 1" }` | Change saved variables. String values are expressions; other values are stored as written. |
+| `let` | `let = { name = "payload.app" }` | Variables for this run only. |
+| `for_each` | `for_each = "payload.items"`, `as = "item"`, `max = 20`, `do = [ ... ]` | Run `do` once per item. `max` 1 to 100 (default 100). |
+| `parallel` | `parallel = [[ ...steps ], [ ...steps ]]`, `join = "all"` | Run branches at once. `join`: `all` waits for every branch, `first` for the first one. |
+| `powershell` | `{ command = "...", args = [ ... ] }` or `{ file = "C:\\path\\script.ps1" }` | Powerful. Runs outbound only, in a job with 1 GB and 16 processes, 60 s default timeout. |
+| `program` | `{ path = "C:\\full\\path.exe", args = [ ... ] }` | Powerful. Absolute path only. |
+| `write` / `append` | `write = { path = "...", text = "..." }` | Powerful. Only inside `gate.writeFolders` (default Documents\BetterRecall Gate). |
+| `http` | `{ url = "...", method = "POST", body = "...", timeout = "10s" }` | Powerful. GET or POST; local hosts, or hosts listed in `gate.allowHosts`. Body up to 60 KB. |
+
+Powerful actions (PowerShell, program, write, append, HTTP) ask for Windows Hello or your password when a rule that has them is added or changed. With "Protect system" on (`gate.protectSystem`, default on), BetterRecall refuses scripts that touch the registry, device settings or BetterRecall's own files, hidden or encoded commands, and other shells, and runs PowerShell and programs at low integrity.
+
+## Expressions and templates
+
+Expressions are used in `when`, `if`, `where`, `for_each` and as `set` / `let` values. Templates are text with `{{ expression }}` parts, used in notify, ipc, emit, PowerShell, program, write and HTTP text fields.
+
+| Item | Syntax |
+|---|---|
+| Values | `12`, `1.5`, `"text"`, `true`, `false`, `null` |
+| Read | `payload.app`, `state.count`, `steps.check.result`, `run.id`, `run.rule`, `run.start`, `now`, `item`, `items[0]` |
+| Compare | `==`, `!=`, `<`, `<=`, `>`, `>=` |
+| Text tests | `a contains b`, `a starts_with b`, `a ends_with b`, `a glob "*.pdf"` |
+| Logic | `and`, `or`, `not` (also `&&`, `||`, `!`) |
+| Maths | `+`, `-`, `*`, `/` (`+` joins text) |
+| Functions | `len(x)`, `contains(a, b)`, `starts_with(a, b)`, `ends_with(a, b)`, `glob(a, pattern)` |
+
+Example: `when = "payload.app == \"chrome.exe\" and payload.title contains \"Invoice\""`.
+
+## Durations and times
+
+Durations: number plus unit, joined: `ms`, `s`, `m`, `h`, `d`, e.g. `"90s"`, `"1h30m"`. Timers (`debounce`, `throttle`, `cooldown`, `sleep`) are 1 s to 24 h. Clock times are `"HH:MM"` in 24-hour local time.
+
+## Limits
+
+200 rules; 100 steps per rule; nesting 4 levels; 32 runs per rule; 100 items per `for_each`; payloads and `[vars]` 64 KB; actions per minute from `[limits]`; rules file 1 MB.
+
+## Examples
+
+```toml
+[[rule]]
+name = "pause-in-bank"
+[rule.trigger]
+app_switch = { app = "bank.exe" }
+[[rule.step]]
+ipc = "pause 15m"
+[[rule.step]]
+notify = { text = "Capture paused for 15 minutes" }
+
+[vars]
+invoices = 0
+
+[[rule]]
+name = "count-invoices"
+[rule.trigger]
+capture = { text_contains = "Invoice" }
+debounce = "1m"
+[[rule.step]]
+set = { invoices = "state.invoices + 1" }
+[[rule.step]]
+if = "state.invoices == 10"
+notify = { text = "{{ state.invoices }} invoices seen" }
+
+[[rule]]
+name = "battery-low"
+[rule.trigger]
+power = { on_battery = true, below = 20 }
+[[rule.step]]
+ipc = "pause"
+on_error = [{ notify = { text = "Could not pause capture" } }]
+```

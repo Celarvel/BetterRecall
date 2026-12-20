@@ -1,0 +1,77 @@
+# Recall Gate rules: visual editor
+
+The visual editor shows each rule as a flow: a trigger node on the left, then the steps in the order they run. It edits the same rules file as the code view; switch views at any time with Visual / Code at the top of the window.
+
+## The window
+
+- Rules list (left): every rule with its on/off switch. Badges show rules that run while locked and rules with powerful steps. Add rule creates a new rule with a schedule trigger.
+- Canvas (middle): the selected rule's flow.
+- Properties (right): every setting of the selected node.
+- Save checks the whole file and applies it. Powerful rules and rules that run while locked ask for Windows Hello or your password. Discard goes back to the saved rules.
+
+## Canvas
+
+| Do | How |
+|---|---|
+| Move around | Drag empty space, or the middle mouse button |
+| Zoom | Ctrl + mouse wheel, or the zoom buttons (25 % to 200 %) |
+| Fit the rule | Fit button, or F |
+| Select a node | Click it; Tab and Shift+Tab move between nodes |
+| Move a node | Drag its header (it snaps to the grid) |
+| Add a step | Drag from a node's output to empty space, or right-click the canvas, then pick from the list (type to search) |
+| Connect | Drag from an output to a node's input |
+| Remove | Select and press Delete |
+| Copy / paste / duplicate | Ctrl+C, Ctrl+V, Ctrl+D |
+| Undo / redo | Ctrl+Z, Ctrl+Y (shared with the code view) |
+
+Node positions are saved for the editor only; they do not change what the rule does.
+
+## Nodes
+
+Trigger node: what starts the rule (schedule, capture, app switch, idle, active, locked, unlocked, paused, resumed, power, started, message, manual). Its properties hold the trigger fields, the `when` condition, cancel-on, and the rule settings: name, enabled, run while locked, max running, when busy, debounce, throttle, cooldown and clock window.
+
+Step nodes, one per step kind:
+
+| Node | Does |
+|---|---|
+| Notify | Shows a Windows notification |
+| Command (ipc) | Runs one BetterRecall command, such as `pause 10m` |
+| Sleep | Waits, without blocking other rules |
+| Wait for message | Pauses until a message arrives |
+| Emit message | Sends a message to rules with a message trigger |
+| Call rule / Stop rule / Reset rule | Works with another rule |
+| Set saved variable / Set run variable | Changes variables (`set` / `let`) |
+| For each | Repeats its Body branch once per item |
+| Parallel | Runs its branches at the same time; Join decides whether to wait for all or the first |
+| PowerShell, Program, Write file, HTTP | Powerful steps, marked with the warning colour |
+
+Outputs and wires:
+
+- Next: the step that runs after this one. A step has one Next.
+- Body (For each): the steps repeated for each item.
+- Branch 1, Branch 2, ... (Parallel): one output per branch; add a branch from the properties.
+- On error: steps that run when this step fails after its retries.
+
+Wires only set the order. Values such as conditions and text with `{{ }}` parts are typed in the properties as text, with the same syntax as the code view (Docs in the code view lists it).
+
+## Properties
+
+Every step has: Id (so later steps can read its result), Run only if (condition), Clock window, Timeout and Retry (times and wait between tries), plus the fields of its kind. Fields that take a condition are checked as you type; a red line names the problem.
+
+## Switching views
+
+The graph and the code are the same rules. Rules you did not change in the visual view keep their text exactly as written. A changed rule is written back in a standard layout; the switch tells you before it rewrites hand-formatted text.
+
+## Keyboard
+
+| Key | Does |
+|---|---|
+| Ctrl+S | Save |
+| Ctrl+Z / Ctrl+Y | Undo / redo |
+| Ctrl+C / Ctrl+V / Ctrl+D | Copy / paste / duplicate |
+| Delete | Remove the selected node |
+| F | Fit the rule on screen |
+| Ctrl+= / Ctrl+- | Zoom in / out |
+| Tab / Shift+Tab | Next / previous node |
+| Enter | Edit the selected node's first field |
+| Esc | Close the add-step list or the docs |
