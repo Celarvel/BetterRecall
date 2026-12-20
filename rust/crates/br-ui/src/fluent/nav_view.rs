@@ -448,29 +448,45 @@ impl RenderOnce for FluentNavigationView {
             }
         };
 
+        let target_width = inline_width;
+        let width_tween = window.use_keyed_state("fluent-nav-pane-width", cx, |_, _| {
+            motion::Tween::new(target_width, motion::NORMAL)
+        });
+        let (inline_width, width_animating) = width_tween.update(cx, |tw, _| {
+            if target_width <= 0.0 {
+                *tw = motion::Tween::new(0.0, motion::NORMAL);
+                return (0.0, false);
+            }
+            tw.step(target_width, std::time::Instant::now(), reduced)
+        });
+        if width_animating {
+            window.request_animation_frame();
+        }
+
         let show_overlay = pane_visible
             && pane_open
             && matches!(mode, NavDisplayMode::Compact | NavDisplayMode::Minimal);
         let is_minimal = mode == NavDisplayMode::Minimal && pane_visible;
 
         let inline_pane = if inline_width > 0.0 {
-            let expanded = inline_width >= OPEN_PANE_LENGTH;
+            let expanded = target_width >= OPEN_PANE_LENGTH;
             Some(
                 div()
                     .id("fluent-nav-pane")
                     .relative()
                     .w(px(inline_width))
+                    .when(width_animating, |d| d.overflow_hidden())
                     .h_full()
                     .flex_shrink_0()
                     .when(t.paints_window_bg(), |d| d.bg(t.window_bg))
-                    .child(build_pane_contents(
+                    .child(div().w(px(target_width)).h_full().child(build_pane_contents(
                         expanded,
                         "nav-toggle-inline",
                         &self.items,
                         &self.footer_item,
                         window,
                         cx,
-                    ))
+                    )))
                     .child(modal_smoke_layer(&t)),
             )
         } else {
@@ -508,16 +524,32 @@ impl RenderOnce for FluentNavigationView {
                 motion::PAGE_ENTER_FROM_OPACITY,
             ));
 
-        let overlay_layer = if show_overlay {
-            let on_dismiss = self.on_toggle_pane.clone();
+        let overlay_target = if show_overlay { 0.0 } else { -OPEN_PANE_LENGTH };
+        let overlay_tween = window.use_keyed_state("fluent-nav-overlay-x", cx, |_, _| {
+            motion::Tween::new(-OPEN_PANE_LENGTH, motion::NORMAL)
+        });
+        let (overlay_x, overlay_animating) = overlay_tween.update(cx, |tw, _| {
+            if !pane_visible {
+                *tw = motion::Tween::new(-OPEN_PANE_LENGTH, motion::NORMAL);
+                return (-OPEN_PANE_LENGTH, false);
+            }
+            tw.step(overlay_target, std::time::Instant::now(), reduced)
+        });
+        if overlay_animating {
+            window.request_animation_frame();
+        }
+        let overlay_layer = if show_overlay || overlay_animating {
+            let on_dismiss = if show_overlay { self.on_toggle_pane.clone() } else { None };
             Some(
                 h_flex()
                     .id("fluent-nav-overlay-root")
                     .absolute()
                     .inset_0()
-                    .child(motion::slide_in_solid(
+                    .child(
                         div()
                             .id("fluent-nav-overlay-pane")
+                            .relative()
+                            .left(px(overlay_x))
                             .w(px(OPEN_PANE_LENGTH))
                             .h_full()
                             .flex_shrink_0()
@@ -542,10 +574,7 @@ impl RenderOnce for FluentNavigationView {
                                 window,
                                 cx,
                             )),
-                        "fluent-nav-overlay-enter",
-                        -OPEN_PANE_LENGTH,
-                        motion::NORMAL,
-                    ))
+                    )
                     .child(
                         div()
                             .id("fluent-nav-overlay-scrim")

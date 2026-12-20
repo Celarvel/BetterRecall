@@ -157,6 +157,7 @@ pub struct LauncherView {
     dropdown_bounds: DropdownBounds,
     card_menu: Option<CardMenuState>,
     modal_dialog: Option<ModalDialog>,
+    dialog_return_focus: Option<(Option<gpui::FocusHandle>, bool)>,
     describe_seq: u64,
     focus_region: FocusRegion,
 
@@ -376,6 +377,7 @@ impl LauncherView {
             dropdown_bounds: Rc::default(),
             card_menu: None,
             modal_dialog: None,
+            dialog_return_focus: None,
             describe_seq: 0,
             focus_region: FocusRegion::Search,
             last_viewport_w: 1204.0,
@@ -3166,6 +3168,22 @@ impl LauncherView {
 impl Render for LauncherView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         flush_retired_images(Some(window), cx);
+        match (self.modal_dialog.is_some(), self.dialog_return_focus.is_some()) {
+            (true, false) => {
+                let deletes = matches!(self.modal_dialog, Some(ModalDialog::Delete { .. }));
+                self.dialog_return_focus = Some((window.focused(cx), deletes));
+            }
+            (false, true) => {
+                let saved = self.dialog_return_focus.take();
+                if self.is_shown && self.viewer.is_none() {
+                    match saved {
+                        Some((Some(f), false)) => window.focus(&f, cx),
+                        _ => self.focus_search(window, cx),
+                    }
+                }
+            }
+            _ => {}
+        }
         let lang = crate::i18n::current();
         if self.last_lang != lang {
             self.last_lang = lang;

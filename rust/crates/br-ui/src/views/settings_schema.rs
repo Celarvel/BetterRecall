@@ -708,6 +708,12 @@ const CHOICES_LANGUAGE: &[SettingChoice] = &[
     SettingChoice { value: "ru", label: "\u{420}\u{443}\u{441}\u{441}\u{43a}\u{438}\u{439}" },
 ];
 
+const CHOICES_MOTION: &[SettingChoice] = &[
+    SettingChoice { value: "system", label: "Follow Windows" },
+    SettingChoice { value: "full", label: "Full" },
+    SettingChoice { value: "reduced", label: "Reduced" },
+];
+
 const CHOICES_CATPPUCCIN_ACCENT: &[SettingChoice] = &[
     SettingChoice { value: "rosewater", label: "Rosewater" },
     SettingChoice { value: "flamingo", label: "Flamingo" },
@@ -945,6 +951,12 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         description: Some("Accent color for the Catppuccin themes. The Windows themes use the system accent."),
         min: None, max: None, choices: CHOICES_CATPPUCCIN_ACCENT, warning: None,
         enabled_when: Some(("ui.theme", "catppuccin-*")),
+    },
+    SettingDescriptor {
+        key: "ui.motion", group: "appearance", kind: SettingKind::Choice,
+        label: "Animations",
+        description: Some("Reduced keeps changes instant. Follow Windows uses Settings > Accessibility > Visual effects > Animation effects."),
+        min: None, max: None, choices: CHOICES_MOTION, warning: None, enabled_when: None,
     },
     SettingDescriptor {
         key: "ui.searchAlwaysOnTop", group: "appearance", kind: SettingKind::Bool,
@@ -2068,6 +2080,7 @@ pub fn set_double(s: &mut Settings, key: &str, v: f64) {
 pub fn get_string(s: &Settings, key: &str) -> String {
     match key {
         "ui.theme" => s.ui.theme.clone(),
+        "ui.motion" => s.ui.motion.clone(),
         "ui.catppuccinAccent" => s.ui.catppuccin_accent.clone(),
         "ui.language" => s.ui.language.clone(),
         "keyframes.format" => s.keyframes.format.clone(),
@@ -2113,6 +2126,7 @@ pub fn get_string(s: &Settings, key: &str) -> String {
 pub fn set_string(s: &mut Settings, key: &str, v: String) {
     match key {
         "ui.theme" => s.ui.theme = v,
+        "ui.motion" => s.ui.motion = v,
         "ui.catppuccinAccent" => s.ui.catppuccin_accent = v,
         "ui.language" => s.ui.language = v,
         "keyframes.format" => s.keyframes.format = v,

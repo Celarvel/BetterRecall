@@ -255,6 +255,8 @@ pub struct UiSettings {
     pub search_always_on_top: bool,
     pub start_minimized: bool,
     #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub motion: String,
+    #[serde(deserialize_with = "deser_string_default_on_null")]
     pub onboarded: String,
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub donate_shown: String,
@@ -273,6 +275,7 @@ impl Default for UiSettings {
             language: "auto".to_string(),
             search_always_on_top: true,
             start_minimized: true,
+            motion: "system".to_string(),
             onboarded: String::new(),
             donate_shown: String::new(),
             donate_hidden: false,
@@ -294,6 +297,8 @@ pub const UI_THEMES: &[&str] = &[
 ];
 
 pub const UI_LANGUAGES: &[&str] = &["auto", "en", "ja", "ko", "de", "zh-CN", "es", "fr", "pt-BR", "vi", "ru"];
+
+pub const UI_MOTIONS: &[&str] = &["system", "full", "reduced"];
 
 pub const CATPPUCCIN_ACCENTS: &[&str] = &[
     "rosewater", "flamingo", "pink", "mauve", "red", "maroon", "peach", "yellow", "green", "teal", "sky",
@@ -1358,6 +1363,7 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
         ("ui.theme", UI_THEMES.contains(&s.ui.theme.as_str())),
         ("ui.catppuccinAccent", CATPPUCCIN_ACCENTS.contains(&s.ui.catppuccin_accent.as_str())),
         ("ui.language", UI_LANGUAGES.contains(&s.ui.language.as_str())),
+        ("ui.motion", UI_MOTIONS.contains(&s.ui.motion.as_str())),
         (
             "ui.onboarded",
             s.ui.onboarded.len() <= 32

@@ -102,6 +102,7 @@ fn main() {
                         Ok(saved) => {
                             theme::apply_theme_setting(&saved.ui.theme, &saved.ui.catppuccin_accent, cx);
                             crate::i18n::apply_language_setting(&saved.ui.language, cx);
+                            motion::apply_setting(&saved.ui.motion, cx);
                         }
                         Err(e) => eprintln!("br-ui: --mock-theme rejected: {}", e.message),
                     }
@@ -312,6 +313,7 @@ fn main() {
                         let ui = settings.ui;
                         theme::apply_theme_setting(&ui.theme, &ui.catppuccin_accent, cx);
                         crate::i18n::apply_language_setting(&ui.language, cx);
+                        motion::apply_setting(&ui.motion, cx);
                     }
                     if let Some(handle) = *handle_slot.borrow() {
                         let view_opt = view_slot.borrow().clone();
@@ -652,6 +654,7 @@ fn main() {
                                 cx.update(|cx| {
                                     theme::apply_theme_setting(&theme_ui.theme, &theme_ui.catppuccin_accent, cx);
                                     crate::i18n::apply_language_setting(&theme_ui.language, cx);
+                                    crate::motion::apply_setting(&theme_ui.motion, cx);
                                 });
                                 if let Some(handle) = launcher_window {
                                     let v_opt = lv_slot.borrow().clone();

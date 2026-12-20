@@ -1248,6 +1248,7 @@ impl SettingsShellView {
                     theme::apply_theme_setting(&new_theme.theme, &new_theme.catppuccin_accent, cx);
                 }
                 crate::i18n::apply_language_setting(&new_theme.language, cx);
+                crate::motion::apply_setting(&new_theme.motion, cx);
                 if let Some(target) = ocr_download_needed {
                     self.models_view
                         .update(cx, |v, cx| v.execute_download(target, cx));

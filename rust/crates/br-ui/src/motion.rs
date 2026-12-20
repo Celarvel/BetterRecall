@@ -49,17 +49,46 @@ impl MotionMode {
 pub struct MotionState {
     pub mode: MotionMode,
     pub reduced: bool,
+    pub forced: bool,
 }
 
 impl Global for MotionState {}
 
 pub fn init(mode: MotionMode, cx: &mut App) {
     let reduced = compute_reduced(mode);
-    cx.set_global(MotionState { mode, reduced });
+    cx.set_global(MotionState { mode, reduced, forced: mode != MotionMode::System });
     cx.set_reduce_motion(reduced);
     if mode == MotionMode::System {
         start_setting_watcher(cx);
     }
+}
+
+pub fn mode_from_setting(value: &str) -> MotionMode {
+    match value {
+        "full" => MotionMode::Full,
+        "reduced" => MotionMode::Limited,
+        _ => MotionMode::System,
+    }
+}
+
+pub fn apply_setting(value: &str, cx: &mut App) {
+    if cx.try_global::<MotionState>().is_some_and(|s| s.forced) {
+        return;
+    }
+    let mode = mode_from_setting(value);
+    let reduced = compute_reduced(mode);
+    if cx.try_global::<MotionState>().is_some_and(|s| s.mode == mode && s.reduced == reduced) {
+        return;
+    }
+    cx.set_global(MotionState { mode, reduced, forced: false });
+    cx.set_reduce_motion(reduced);
+    if mode == MotionMode::System {
+        start_setting_watcher(cx);
+    }
+    for handle in cx.windows() {
+        let _ = handle.update(cx, |_, window, _| apply_window_transitions(window, reduced));
+    }
+    cx.refresh_windows();
 }
 
 pub fn refresh_from_system(cx: &mut App) {
@@ -367,22 +396,6 @@ pub fn rise_in_frame(p: f32, dy: f32, from_opacity: f32, ease: &impl Fn(f32) -> 
     (
         dy * (1.0 - ease(p)),
         from_opacity + (1.0 - from_opacity) * fade,
-    )
-}
-
-pub fn slide_in_solid<E>(
-    el: E,
-    id: impl Into<ElementId>,
-    dx: f32,
-    duration: Duration,
-) -> AnimationElement<E>
-where
-    E: IntoElement + Styled + 'static,
-{
-    el.with_animation(
-        id,
-        Animation::new(duration).with_easing(decelerate()),
-        move |el, d| el.left(px(dx * (1.0 - d))),
     )
 }
 

@@ -22,7 +22,7 @@ use crate::args::{LaunchArgs, Page};
 use crate::fluent::controls::{
     FluentButton, FluentInfoBar, InfoBarSeverity, fluent_card, render_fluent_text_box,
 };
-use crate::fluent::icons::{CHAT, HISTORY, HOME, ROBOT, SETTINGS, VIDEO, WARNING};
+use crate::fluent::icons::{CHAT, CODE_PROMPT, HISTORY, HOME, ROBOT, SETTINGS, VIDEO, WARNING};
 use crate::fluent::nav_view::{
     COMPACT_PANE_LENGTH, FluentNavigationView, MINIMAL_CONTENT_INDENT, NavDisplayMode, NavItemSpec,
     OPEN_PANE_LENGTH,
@@ -146,6 +146,7 @@ pub struct MainShell {
     bench_was_running: bool,
     bench_offer: bool,
     bench_after_unlock: bool,
+    wizard_bench_after_unlock: bool,
     intro_after_unlock: bool,
     finish_after_unlock: bool,
     no_shell: bool,
@@ -389,7 +390,11 @@ impl MainShell {
                     cx.notify();
                 }
                 OnboardingEvent::RunBench => {
-                    this.bench_view.update(cx, |v, cx| v.run_benchmark(cx));
+                    if this.agent.status().locked {
+                        this.wizard_bench_after_unlock = true;
+                    } else {
+                        this.bench_view.update(cx, |v, cx| v.run_benchmark(cx));
+                    }
                     cx.notify();
                 }
                 OnboardingEvent::NeedsUnlock => {
@@ -556,6 +561,7 @@ impl MainShell {
             bench_was_running: false,
             bench_offer: false,
             bench_after_unlock: false,
+            wizard_bench_after_unlock: false,
             intro_after_unlock: false,
             finish_after_unlock: false,
             no_shell,
@@ -707,6 +713,12 @@ impl MainShell {
     }
 
     fn run_bench_after_unlock(&mut self, cx: &mut Context<Self>) {
+        if self.wizard_bench_after_unlock && !self.agent.status().locked {
+            self.wizard_bench_after_unlock = false;
+            self.bench_after_unlock = false;
+            self.bench_view.update(cx, |v, cx| v.run_benchmark(cx));
+            return;
+        }
         if std::mem::take(&mut self.bench_after_unlock)
             && self.active_page == Page::Bench
             && !self.agent.status().locked
@@ -1517,7 +1529,9 @@ impl Render for MainShell {
             br_contracts::Feature::InstantReplay,
             &self.agent.settings(),
         );
-        let nav_items: Vec<NavItemSpec> = NAV_MENU
+        let on_gate = in_settings(self.active_page)
+            && self.settings_view.read(cx).route().sub() == Some("gate");
+        let mut nav_items: Vec<NavItemSpec> = NAV_MENU
             .iter()
             .filter(|(page, ..)| *page != Page::Replays || replays_on)
             .map(|(page, id, label, glyph)| NavItemSpec {
@@ -1527,6 +1541,12 @@ impl Render for MainShell {
                 selected: !self.show_intro_wizard && self.active_page == *page,
             })
             .collect();
+        nav_items.push(NavItemSpec {
+            id: "gate",
+            label: tr("Recall Gate"),
+            glyph: CODE_PROMPT,
+            selected: !self.show_intro_wizard && on_gate,
+        });
         let footer_item = Some(NavItemSpec {
             id: "settings",
             label: tr("Settings"),
@@ -2189,7 +2209,11 @@ impl Render for MainShell {
         )
         .toggle_focus(self.nav_toggle_focus.clone(), false)
         .on_select(move |id, window, cx| {
-            if let Some(page) = Page::from_nav_id(id) {
+            if id == "gate" {
+                let _ = entity_select.update(cx, |this, cx| {
+                    this.navigate(Page::Settings, Some("gate".to_string()), window, cx);
+                });
+            } else if let Some(page) = Page::from_nav_id(id) {
                 let _ = entity_select.update(cx, |this, cx| {
                     this.navigate(page, None, window, cx);
                 });
