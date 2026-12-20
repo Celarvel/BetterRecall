@@ -4956,7 +4956,7 @@ impl CommandProcessor {
     }
 }
 
-fn valid_gate_rule_name(name: &str) -> bool {
+pub(super) fn valid_gate_rule_name(name: &str) -> bool {
     let b = name.as_bytes();
     (1..=64).contains(&b.len())
         && b.iter()

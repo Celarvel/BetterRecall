@@ -70,6 +70,11 @@ pub const MCP_TOOLS: &[McpToolDef] = &[
     t("resume_capture", "actions", "Resume capture", false, McpApproval::None, "resume capture"),
     t("lock", "actions", "Lock history", true, McpApproval::None, "lock your history"),
     t("change_settings", "settings", "Change settings", false, McpApproval::AskEveryCall, "change BetterRecall settings"),
+    t("gate_docs", "gate", "Recall Gate rules reference", false, McpApproval::None, "read the Recall Gate rules reference"),
+    t("gate_list", "gate", "List Recall Gate rules", false, McpApproval::None, "list your Recall Gate rules"),
+    t("gate_get", "gate", "Read a Recall Gate rule", false, McpApproval::None, "read a Recall Gate rule"),
+    t("gate_set", "gate", "Add or change a Recall Gate rule", false, McpApproval::AskEveryCall, "add or change a Recall Gate rule"),
+    t("gate_delete", "gate", "Delete a Recall Gate rule", false, McpApproval::AskEveryCall, "delete a Recall Gate rule"),
 ];
 
 pub fn mcp_tool(name: &str) -> Option<&'static McpToolDef> {

@@ -777,11 +777,12 @@ const GLYPH_PERMISSIONS: &str = "\u{E8D7}";
 const GLYPH_PHOTO: &str = "\u{EB9F}";
 const GLYPH_WARNING: &str = "\u{E7BA}";
 
-const TOOL_GROUPS: [(&str, &str, &str); 4] = [
+const TOOL_GROUPS: [(&str, &str, &str); 5] = [
     ("read", "Read", "Search and read text. Never asks."),
     ("images", "Images", "Send redacted screenshots. Always asks, even with Bypass on."),
     ("actions", "Actions", "Change what BetterRecall is doing."),
     ("settings", "Settings", "Change allowed settings. Asks every time."),
+    ("gate", "Recall Gate", "Read and edit Recall Gate rules. Every change asks; rules with powerful steps or that run while locked stay yours to save."),
 ];
 
 pub(crate) fn tool_caption(d: &br_contracts::mcp_tools::McpToolDef) -> String {
@@ -1439,12 +1440,12 @@ mod tests {
 
     #[test]
     fn tools_summary_counts_defaults_and_captions_name_the_rule() {
-        let _why = br_testwhy::why!("documented: MCP page counts 9 default-on of 17 tools and displays each tool's approval tier rule (None/Ask/AskImages/AskEveryCall) (agents.md 3.8, 3.12)");
+        let _why = br_testwhy::why!("documented: MCP page counts 9 default-on of 22 tools (v061 gate_* tools) and displays each tool's approval tier rule (None/Ask/AskImages/AskEveryCall) (agents.md 3.8, 3.12)");
         let mut m = crate::mock::McpSettings::default();
-        assert_eq!("Choose which tools AI clients can use. 9 of 17 on.", tools_summary(&m));
+        assert_eq!("Choose which tools AI clients can use. 9 of 22 on.", tools_summary(&m));
         m.tools.insert("get_images".into(), true);
         m.tools.insert("lock".into(), false);
-        assert_eq!("Choose which tools AI clients can use. 9 of 17 on.", tools_summary(&m));
+        assert_eq!("Choose which tools AI clients can use. 9 of 22 on.", tools_summary(&m));
         let cap = |n| tool_caption(br_contracts::mcp_tools::mcp_tool(n).unwrap());
         assert_eq!("search_history", cap("search_history"));
         assert_eq!("save_replay: asks until you choose Always", cap("save_replay"));

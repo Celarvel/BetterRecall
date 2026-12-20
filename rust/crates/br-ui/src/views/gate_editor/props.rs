@@ -77,11 +77,11 @@ fn rule_fields() -> Vec<FieldSpec> {
     vec![
         (FieldKey::Rule("name"), "Name", "Unique rule name", Text),
         (FieldKey::Rule("max_running"), "Max running", "Number, default 1", Raw),
-        (FieldKey::Rule("on_busy"), "When busy", "skip, queue or restart", Text),
+        (FieldKey::Rule("on_busy"), "When busy", "drop, queue or replace", Text),
         (FieldKey::Rule("debounce"), "Debounce", "Duration, such as 10s", Text),
         (FieldKey::Rule("throttle"), "Throttle", "Duration, such as 1m", Text),
         (FieldKey::Rule("cooldown"), "Cooldown", "Duration, such as 5m", Text),
-        (FieldKey::Rule("between"), "Clock window", "Such as \"08:00-18:00\"", Text),
+        (FieldKey::Rule("between"), "Clock window", "[\"08:00\", \"18:00\"]", Raw),
     ]
 }
 
@@ -149,7 +149,7 @@ fn action_fields(kind: &str) -> Vec<FieldSpec> {
         ],
         "http" => vec![
             (FieldKey::Action("url"), "URL", "http://localhost/...", Text),
-            (FieldKey::Action("method"), "Method", "GET, POST, PUT or DELETE", Text),
+            (FieldKey::Action("method"), "Method", "GET or POST", Text),
             (FieldKey::Action("body"), "Body", "Text, {{ }} allowed", Text),
             (FieldKey::Action("timeout"), "Timeout", "Duration", Text),
         ],
@@ -162,7 +162,7 @@ fn common_fields() -> Vec<FieldSpec> {
     vec![
         (FieldKey::Common("id"), "Id", "So later steps can read the result", Text),
         (FieldKey::Common("if"), "Run only if", "Condition", Text),
-        (FieldKey::Common("between"), "Clock window", "Such as \"08:00-18:00\"", Text),
+        (FieldKey::Common("between"), "Clock window", "[\"08:00\", \"18:00\"]", Raw),
         (FieldKey::Common("timeout"), "Timeout", "Duration", Text),
         (FieldKey::Common("retry"), "Retry", "{ times = 2, backoff = \"5s\" }", Raw),
     ]
@@ -227,7 +227,8 @@ impl GateEditor {
                     }
                 }
                 t.fmt();
-                g.set_trigger(src, Some(Value::InlineTable(t)));
+                let v = if t.is_empty() && *src != "power" { Value::from(true) } else { Value::InlineTable(t) };
+                g.set_trigger(src, Some(v));
             }
             FieldKey::Action(k) => {
                 if let Some(Selection::Step(p)) = sel
@@ -343,7 +344,6 @@ impl GateEditor {
                 t.insert("every", "5m".into());
                 Value::InlineTable(t)
             }
-            "capture" | "app_switch" => Value::InlineTable(InlineTable::new()),
             "power" => {
                 let mut t = InlineTable::new();
                 t.insert("on_battery", true.into());

@@ -63,6 +63,9 @@ pub enum GateCall {
     EditBegin,
     EditApply { nonce: String, presence_ok: bool },
     EditCancel { nonce: String },
+    GetRule { rule: String },
+    SetRule { toml: String, presence_ok: bool, dry: bool },
+    DeleteRule { rule: String, presence_ok: bool, dry: bool },
 }
 
 pub trait AgentControl: Send + Sync {

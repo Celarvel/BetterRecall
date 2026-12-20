@@ -566,6 +566,14 @@ impl GateRuntime {
     }
 
     fn apply(&self, text: &str, presence_ok: bool) -> Result<String, AgentError> {
+        let set = self.checked(text)?;
+        if self.needs_presence(&set) && !presence_ok {
+            return Err(self.presence_error(&set, false));
+        }
+        self.save(set)
+    }
+
+    fn checked(&self, text: &str) -> Result<RuleSet, AgentError> {
         if text.len() > MAX_RULES_BYTES {
             return Err(AgentError::InvalidOperation("This rules file is too large.".to_string()));
         }
@@ -585,10 +593,7 @@ impl GateRuntime {
         if let Some(e) = self.protect_error(&set) {
             return Err(e);
         }
-        if self.needs_presence(&set) && !presence_ok {
-            return Err(self.presence_error(&set, false));
-        }
-        self.save(set)
+        Ok(set)
     }
 
     fn protect_error(&self, set: &RuleSet) -> Option<AgentError> {
@@ -788,8 +793,112 @@ impl GateRuntime {
                 }
                 Ok("null".to_string())
             }
+            GateCall::GetRule { rule } => match rule_text(&self.current_text(), &rule) {
+                Some(text) => ser(json!({ "rule": rule, "toml": text })),
+                None => Err(AgentError::InvalidOperation(ERR_NO_RULE.to_string())),
+            },
+            GateCall::SetRule { toml, presence_ok, dry } => {
+                if toml.len() > MAX_RULES_BYTES {
+                    return Err(AgentError::InvalidOperation("This rule is too large.".to_string()));
+                }
+                let cur = self.current_text();
+                let (text, name, added) = replace_rule(&cur, &toml).map_err(AgentError::InvalidOperation)?;
+                if dry {
+                    let set = self.checked(&text)?;
+                    return ser(json!({
+                        "rule": name,
+                        "added": added,
+                        "old": rule_text(&cur, &name),
+                        "new": rule_text(&text, &name),
+                        "needsPresence": self.needs_presence(&set),
+                    }));
+                }
+                self.apply(&text, presence_ok)?;
+                ser(json!({ "rule": name, "added": added }))
+            }
+            GateCall::DeleteRule { rule, presence_ok, dry } => {
+                let cur = self.current_text();
+                let text = delete_rule(&cur, &rule).map_err(AgentError::InvalidOperation)?;
+                if dry {
+                    let set = self.checked(&text)?;
+                    return ser(json!({
+                        "rule": rule,
+                        "old": rule_text(&cur, &rule),
+                        "needsPresence": self.needs_presence(&set),
+                    }));
+                }
+                self.apply(&text, presence_ok)?;
+                ser(json!({ "deleted": rule }))
+            }
         }
     }
+}
+
+const ERR_NO_RULE: &str = "No such rule.";
+
+fn rules_doc(text: &str) -> Result<toml_edit::DocumentMut, String> {
+    let text = if text.trim().is_empty() { "version = 1\n" } else { text };
+    text.parse::<toml_edit::DocumentMut>().map_err(|e| e.message().to_string())
+}
+
+fn rule_pos(doc: &toml_edit::DocumentMut, name: &str) -> Option<usize> {
+    doc.get("rule")?
+        .as_array_of_tables()?
+        .iter()
+        .position(|t| t.get("name").and_then(toml_edit::Item::as_str) == Some(name))
+}
+
+pub fn rule_text(full: &str, name: &str) -> Option<String> {
+    let doc = rules_doc(full).ok()?;
+    let i = rule_pos(&doc, name)?;
+    let table = doc.get("rule")?.as_array_of_tables()?.get(i)?.clone();
+    let mut arr = toml_edit::ArrayOfTables::new();
+    arr.push(table);
+    let mut out = toml_edit::DocumentMut::new();
+    out.insert("rule", toml_edit::Item::ArrayOfTables(arr));
+    Some(out.to_string().trim_start().to_string())
+}
+
+pub fn replace_rule(full: &str, one: &str) -> Result<(String, String, bool), String> {
+    let incoming = one.parse::<toml_edit::DocumentMut>().map_err(|e| e.message().to_string())?;
+    if let Some((k, _)) = incoming.iter().find(|(k, _)| *k != "rule" && *k != "version") {
+        return Err(format!("Send one [[rule]] only ('{k}' is not allowed here)."));
+    }
+    let table = incoming
+        .get("rule")
+        .and_then(toml_edit::Item::as_array_of_tables)
+        .filter(|a| a.len() == 1)
+        .and_then(|a| a.get(0).cloned())
+        .ok_or_else(|| "Send exactly one [[rule]].".to_string())?;
+    let name = table
+        .get("name")
+        .and_then(toml_edit::Item::as_str)
+        .filter(|n| !n.trim().is_empty())
+        .ok_or_else(|| "The rule needs a name.".to_string())?
+        .to_string();
+    let mut doc = rules_doc(full)?;
+    let pos = rule_pos(&doc, &name);
+    if doc.get("rule").is_none() {
+        doc.insert("rule", toml_edit::Item::ArrayOfTables(toml_edit::ArrayOfTables::new()));
+    }
+    let rules = doc
+        .get_mut("rule")
+        .and_then(toml_edit::Item::as_array_of_tables_mut)
+        .ok_or_else(|| "'rule' must be an array of tables.".to_string())?;
+    match pos.and_then(|i| rules.get_mut(i)) {
+        Some(slot) => *slot = table,
+        None => rules.push(table),
+    }
+    Ok((doc.to_string(), name, pos.is_none()))
+}
+
+pub fn delete_rule(full: &str, name: &str) -> Result<String, String> {
+    let mut doc = rules_doc(full)?;
+    let i = rule_pos(&doc, name).ok_or_else(|| ERR_NO_RULE.to_string())?;
+    if let Some(rules) = doc.get_mut("rule").and_then(toml_edit::Item::as_array_of_tables_mut) {
+        rules.remove(i);
+    }
+    Ok(doc.to_string())
 }
 
 pub fn expand_write_folder(f: &str, profile: &str) -> Option<PathBuf> {

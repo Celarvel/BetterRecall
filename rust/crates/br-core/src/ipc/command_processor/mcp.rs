@@ -21,6 +21,7 @@ use crate::core_json::CoreJson;
 use crate::ipc::mcp_gate::{McpApprovalRequest, McpClientInfo};
 use crate::ipc::pipe_stream::PipeStream;
 use crate::log::Log;
+use crate::{AgentError, GateCall};
 
 const MAX_PERIOD: ChronoDuration = ChronoDuration::hours(24);
 const SPAN_GAP_MS: i64 = 5 * 60 * 1000;
@@ -253,9 +254,26 @@ impl CommandProcessor {
         } else {
             0
         };
-        let detail = settings_patch.as_ref().map(|p| self.mcp_settings_detail(p));
+        let gate_prep = match def.name {
+            "gate_set" | "gate_delete" => match self.mcp_gate_prepare(def.name, &args) {
+                Ok(p) => Some(p),
+                Err(msg) => return Reply::err(&msg),
+            },
+            _ => None,
+        };
+        let detail = settings_patch
+            .as_ref()
+            .map(|p| self.mcp_settings_detail(p))
+            .or_else(|| gate_prep.as_ref().map(|p| p.detail.clone()));
         if let Err(r) = self.mcp_authorize(s, def, detail.clone(), ct) {
             return r;
+        }
+        if let Some(ref prep) = gate_prep {
+            match self.mcp_gate_prepare(def.name, &args) {
+                Ok(again) if again.detail == prep.detail => {}
+                Ok(_) => return Reply::err("The rules changed while waiting for approval. Try again."),
+                Err(msg) => return Reply::err(&msg),
+            }
         }
         if let Some(ref patch) = settings_patch {
             let Value::Object(map) = patch else {
@@ -328,6 +346,28 @@ impl CommandProcessor {
                     }
                 }
             }
+            "gate_docs" => Ok(json!({ "docs": GATE_DOCS })),
+            "gate_list" => self.mcp_gate_call(GateCall::List).map(|v| {
+                json!({ "rules": v.get("rules").cloned().unwrap_or(Value::Null), "powerful": v.get("powerful").cloned().unwrap_or(Value::Null) })
+            }),
+            "gate_get" => match args.get("rule").and_then(Value::as_str) {
+                Some(rule) if super::valid_gate_rule_name(rule) => {
+                    self.mcp_gate_call(GateCall::GetRule { rule: rule.to_string() })
+                }
+                _ => Err(Self::ERR_GATE_RULE_NAME.to_string()),
+            },
+            "gate_set" | "gate_delete" => {
+                let prep = gate_prep.unwrap_or_default();
+                let call = match def.name {
+                    "gate_set" => GateCall::SetRule { toml: prep.toml, presence_ok: false, dry: false },
+                    _ => GateCall::DeleteRule { rule: prep.rule, presence_ok: false, dry: false },
+                };
+                let res = self.mcp_gate_call(call);
+                if res.is_ok() {
+                    self.audit(s, &format!("mcp {} ({label})", def.name), 1, "");
+                }
+                res
+            }
             "save_replay" => match self.d.agent.save_replay(ct) {
                 Ok(clip) => {
                     self.audit(s, &format!("mcp save_replay ({label})"), 1, "");
@@ -346,6 +386,58 @@ impl CommandProcessor {
             Ok(v) => Reply::ok(CoreJson::to_string(&v).unwrap()),
             Err(msg) => Reply::err(&msg),
         }
+    }
+
+    pub const ERR_GATE_RULE_NAME: &'static str = "Give the rule name (letters, digits, space, _ . -, up to 64).";
+    pub const ERR_GATE_PRESENCE: &'static str = "This change adds or changes powerful steps (PowerShell, program, write file, HTTP) or running while locked. Only the user can save it, in the Recall Gate Editor on this PC.";
+
+    fn mcp_gate_call(&self, call: GateCall) -> Result<Value, String> {
+        match self.d.agent.gate(call) {
+            Ok(text) => serde_json::from_str(&text).map_err(|_| Self::ERR_INTERNAL.to_string()),
+            Err(AgentError::InvalidOperation(msg)) if msg.starts_with("Confirm presence first.") => {
+                Err(Self::ERR_GATE_PRESENCE.to_string())
+            }
+            Err(AgentError::InvalidOperation(msg)) => Err(msg),
+            Err(AgentError::NotSupported) => Err("Recall Gate is not available.".to_string()),
+            Err(e) => {
+                Log::error_err("mcp gate failed", &e.to_string());
+                Err(Self::ERR_INTERNAL.to_string())
+            }
+        }
+    }
+
+    fn mcp_gate_prepare(&self, tool: &str, args: &Map<String, Value>) -> Result<GatePrep, String> {
+        let (call, rule, toml) = if tool == "gate_set" {
+            let toml = args
+                .get("toml")
+                .and_then(Value::as_str)
+                .filter(|t| !t.trim().is_empty())
+                .ok_or("Give the rule as TOML in \"toml\" (one [[rule]]).")?;
+            if toml.len() > GATE_RULE_MAX_BYTES {
+                return Err("This rule is too large (limit 60 KB).".to_string());
+            }
+            (GateCall::SetRule { toml: toml.to_string(), presence_ok: false, dry: true }, String::new(), toml.to_string())
+        } else {
+            let rule = args
+                .get("rule")
+                .and_then(Value::as_str)
+                .filter(|r| super::valid_gate_rule_name(r))
+                .ok_or(Self::ERR_GATE_RULE_NAME)?;
+            (GateCall::DeleteRule { rule: rule.to_string(), presence_ok: false, dry: true }, rule.to_string(), String::new())
+        };
+        let v = self.mcp_gate_call(call)?;
+        if v.get("needsPresence").and_then(Value::as_bool).unwrap_or(false) {
+            return Err(Self::ERR_GATE_PRESENCE.to_string());
+        }
+        let name = v.get("rule").and_then(Value::as_str).unwrap_or(&rule).to_string();
+        let old = v.get("old").and_then(Value::as_str);
+        let new = v.get("new").and_then(Value::as_str);
+        let head = match (tool, old.is_some()) {
+            ("gate_delete", _) => format!("It will delete the rule \"{name}\":"),
+            (_, true) => format!("It will change the rule \"{name}\":"),
+            _ => format!("It will add the rule \"{name}\":"),
+        };
+        Ok(GatePrep { rule: name, toml, detail: format!("{head}\n{}", gate_diff(old, new)) })
     }
 
     pub const ERR_IMAGES_UNCHECKED: &'static str = "Images are sent only after on-screen text reading has checked them, and it is off, not installed or failed.";
@@ -926,4 +1018,40 @@ fn dominant_app(rows: &[br_contracts::CaptureMeta]) -> String {
         .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(a.0)))
         .map(|(app, _)| app.to_string())
         .unwrap_or_default()
+}
+
+const GATE_DOCS: &str = include_str!("../../../../../../docs/recall-gate/code.mcp.md");
+const GATE_RULE_MAX_BYTES: usize = 60 * 1024;
+const GATE_DIFF_MAX_LINES: usize = 80;
+
+#[derive(Default)]
+struct GatePrep {
+    rule: String,
+    toml: String,
+    detail: String,
+}
+
+pub(crate) fn gate_diff(old: Option<&str>, new: Option<&str>) -> String {
+    let old_lines: Vec<&str> = old.unwrap_or("").lines().filter(|l| !l.trim().is_empty()).collect();
+    let new_lines: Vec<&str> = new.unwrap_or("").lines().filter(|l| !l.trim().is_empty()).collect();
+    let mut out: Vec<String> = Vec::new();
+    for l in &old_lines {
+        if !new_lines.contains(l) {
+            out.push(format!("- {l}"));
+        }
+    }
+    for l in &new_lines {
+        if !old_lines.contains(l) {
+            out.push(format!("+ {l}"));
+        }
+    }
+    if out.is_empty() {
+        out.push("(no visible change)".to_string());
+    }
+    let total = out.len();
+    if total > GATE_DIFF_MAX_LINES {
+        out.truncate(GATE_DIFF_MAX_LINES);
+        out.push(format!("... {} more lines", total - GATE_DIFF_MAX_LINES));
+    }
+    out.join("\n")
 }

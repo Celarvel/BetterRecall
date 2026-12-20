@@ -1,0 +1,82 @@
+# Recall Gate rules: agent ref (compressed from code.md)
+
+One TOML file. Rule = trigger + steps (in order). gate_set takes ONE `[[rule]]` (replaces same name, else adds). Save checks parse, protection, presence; errors give line/col.
+
+## Top keys
+- `version = 1` required.
+- `[limits] actions_per_minute` int, def 60; counts ipc/notify/powershell/program/write/http across rules.
+- `[vars]` saved vars + start values; read `state.x`, change via `set`; survive restarts; 64 KB.
+- `[[rule]]` max 200, names unique.
+
+## Rule keys
+- `name` str required unique.
+- `enabled` bool def true.
+- `while_locked` bool def = setting ipc.workWhileLocked. On = needs user Hello/password -> agent write refused.
+- `max_running` int 1..32 def 1.
+- `on_busy` `drop`(def)|`queue`|`replace`.
+- `debounce` / `throttle` / `cooldown` duration.
+- `between = ["HH:MM","HH:MM"]` start window, may cross midnight.
+- `[rule.trigger]` required. `[[rule.step]]` max 100 per rule incl nested.
+- debounce/throttle/cooldown/between also allowed inside trigger.
+
+## Trigger: exactly 1 source + filters
+- `schedule = { every = "5m" }` (1s..366d) | `{ at = "09:00", days = ["mon","fri"] }` | `{ cron = "*/15 9-17 * * 1-5" }` (5 fields, 0/7=Sun, `*` `N` `A-B` `*/S` `A-B/S` commas). Exactly one of every/at/cron.
+- `capture = true` | `{ app, title_contains, text_contains, kind }`. payload `{ id, ts, kind, app, title, text }` (text redacted).
+- `app_switch = true` | `{ app, title_contains }`. payload `{ app, title }`.
+- `idle` `active` `locked` `unlocked` `paused` `resumed` `started` `manual` = `true`. No payload.
+- `power = { on_battery = bool, below = 0..100 }`. payload `{ on_battery, percent }`.
+- `message = "name"`. payload = sender's.
+- Filters: `when = "expr"` (event in `payload`); `cancel_on = "msg"` | `{ message, where }`.
+
+## Step common keys (+ exactly 1 action)
+- `id` -> later `steps.<id>.result`. `if` expr skip when false. `between` window.
+- `timeout` 1s..1h def 60s. `retry = { times = 1..20, backoff = "5s" }` (1s..24h, def 1s).
+- `on_error = [ {inline step}, ... ]` runs after retries fail.
+- Nested (on_error, for_each do, parallel) = inline tables, max 4 deep.
+
+## Actions
+- `sleep = "30s"` 1s..24h, non-blocking.
+- `notify = { title, text }` title def "Recall Gate".
+- `ipc = "pause 10m"` | `{ line }`. verbs: ping version status search latest get thumb timeline pauses pause resume lock replay save gpu.
+- `emit = "name"` | `{ message, payload = {..} }`.
+- `call = "rule"` (+ step key `payload`), waits; depth 4, no cycles. `stop = "rule"`. `reset = "rule"` clears debounce/throttle/cooldown.
+- `wait_for = { message, where, timeout }` timeout 1s..24h def 60s.
+- `set = { k = "expr" }` saved vars; strings = expr, others literal. `let = { k = "expr" }` run-only.
+- `for_each = "expr"`, `as = "item"`, `max` 1..100 def 100, `do = [..]`.
+- `parallel = [[..],[..]]`, `join = "all"|"first"`.
+- POWERFUL (agent write refused, user must save in editor): `powershell = { command, args }` | `{ file }`; `program = { path (absolute), args }`; `write`/`append = { path, text }` only in gate.writeFolders; `http = { url, method GET|POST, body <=60KB, timeout }` local hosts or gate.allowHosts.
+- gate.protectSystem (def on) refuses registry/device/BetterRecall-file/hidden/encoded/other-shell scripts.
+
+## Expr / templates
+- Expr in when, if, where, for_each, set/let values. Template = text with `{{ expr }}` in notify ipc emit powershell program write http.
+- Values `12 1.5 "t" true false null`. Read `payload.app state.x steps.id.result run.id run.rule run.start now item items[0]`.
+- `== != < <= > >=`; `contains starts_with ends_with glob` (op or fn); `and or not` / `&& || !`; `+ - * /` (`+` joins text; no `%`); `len(x)`.
+
+## Durations
+- `ms s m h d`, joinable `"1h30m"`. Timers 1s..24h. Clock `"HH:MM"` 24h local.
+
+## Limits
+- 200 rules, 100 steps/rule, nest 4, 32 runs/rule, 100 items/for_each, payload+vars 64 KB, file 1 MB.
+
+## Examples
+
+```toml
+[[rule]]
+name = "pause-in-bank"
+[rule.trigger]
+app_switch = { app = "bank.exe" }
+[[rule.step]]
+ipc = "pause 15m"
+[[rule.step]]
+notify = { text = "Capture paused for 15 minutes" }
+```
+
+```toml
+[[rule]]
+name = "battery-low"
+[rule.trigger]
+power = { on_battery = true, below = 20 }
+[[rule.step]]
+ipc = "pause"
+on_error = [{ notify = { text = "Could not pause capture" } }]
+```
