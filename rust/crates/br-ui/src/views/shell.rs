@@ -61,13 +61,14 @@ pub type ShowLauncherCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
 const BANNER_STACK_MAX_FRACTION: f32 = 0.25;
 
-const NAV_MENU: [(Page, &str, &str, &str); 6] = [
+const NAV_MENU: [(Page, &str, &str, &str); 7] = [
     (Page::Home, "home", "Home", HOME),
     (Page::Timeline, "timeline", "Timeline", HISTORY),
     (Page::Chat, "chat", "Ask", CHAT),
     (Page::Replays, "replays", "Replays", VIDEO),
     (Page::Danger, "danger", "Danger zone", WARNING),
     (Page::Mcp, "mcp", "MCP", ROBOT),
+    (Page::Gate, "gate", "Recall Gate", CODE_PROMPT),
 ];
 
 fn in_settings(page: Page) -> bool {
@@ -133,6 +134,7 @@ pub struct MainShell {
     about_view: Entity<AboutView>,
     player_view: Entity<PlayerView>,
     mcp_view: Entity<McpView>,
+    gate_main: Entity<crate::views::gate_main::GateMainView>,
     onboarding_view: Entity<OnboardingView>,
     whats_new_checked: bool,
     donate_open: bool,
@@ -290,6 +292,10 @@ impl MainShell {
                     .update(cx, |this, cx| this.show_unlock_overlay(window, cx));
             }));
         });
+
+        let nav_gate = make_nav_cb(cx);
+        let gate_shared = settings_view.read(cx).gate_view();
+        let gate_main = cx.new(|cx| crate::views::gate_main::GateMainView::new(gate_shared, nav_gate, cx));
 
         let shortcuts_view =
             cx.new(|cx| ShortcutsView::new(agent.clone(), on_settings_changed_shell.clone(), cx));
@@ -548,6 +554,7 @@ impl MainShell {
             about_view,
             player_view,
             mcp_view,
+            gate_main,
             onboarding_view,
             whats_new_checked: false,
             donate_open: false,
@@ -592,6 +599,7 @@ impl MainShell {
                 .update(cx, |v, cx| v.reload(self.danger_wipe_mode, window, cx)),
             Page::Audit => self.audit_view.update(cx, |v, cx| v.reload(cx)),
             Page::Mcp => self.mcp_view.update(cx, |v, cx| v.refresh(cx)),
+            Page::Gate => self.gate_main.update(cx, |v, cx| v.reload(cx)),
             _ => {}
         }
     }
@@ -1229,6 +1237,9 @@ impl MainShell {
         }
 
         self.active_page = page;
+        if prev == Page::Gate && page != Page::Gate {
+            self.gate_main.update(cx, |v, cx| v.set_active(false, cx));
+        }
         if let Some(g) = crate::views::settings_schema::group_of_page(page) {
             self.settings_view
                 .update(cx, |v, cx| v.show_page_group(g, settings_from_outside, cx));
@@ -1331,6 +1342,11 @@ impl MainShell {
             Page::Mcp => {
                 self.mcp_view.update(cx, |v, cx| v.refresh(cx));
                 let h = self.mcp_view.read(cx).focus_handle();
+                window.focus(&h, cx);
+            }
+            Page::Gate => {
+                self.gate_main.update(cx, |v, cx| v.reload(cx));
+                let h = self.gate_main.read(cx).focus_handle();
                 window.focus(&h, cx);
             }
             _ => {}
@@ -1531,9 +1547,7 @@ impl Render for MainShell {
             br_contracts::Feature::InstantReplay,
             &self.agent.settings(),
         );
-        let on_gate = in_settings(self.active_page)
-            && self.settings_view.read(cx).route().sub() == Some("gate");
-        let mut nav_items: Vec<NavItemSpec> = NAV_MENU
+        let nav_items: Vec<NavItemSpec> = NAV_MENU
             .iter()
             .filter(|(page, ..)| *page != Page::Replays || replays_on)
             .map(|(page, id, label, glyph)| NavItemSpec {
@@ -1543,12 +1557,6 @@ impl Render for MainShell {
                 selected: !self.show_intro_wizard && self.active_page == *page,
             })
             .collect();
-        nav_items.push(NavItemSpec {
-            id: "gate",
-            label: tr("Recall Gate"),
-            glyph: CODE_PROMPT,
-            selected: !self.show_intro_wizard && on_gate,
-        });
         let footer_item = Some(NavItemSpec {
             id: "settings",
             label: tr("Settings"),
@@ -1699,6 +1707,7 @@ impl Render for MainShell {
                 Page::Consent => self.consent_view.clone().into_any_element(),
                 Page::Player => self.player_view.clone().into_any_element(),
                 Page::Mcp => self.mcp_view.clone().into_any_element(),
+                Page::Gate => self.gate_main.clone().into_any_element(),
             }
         };
 
@@ -2211,11 +2220,7 @@ impl Render for MainShell {
         )
         .toggle_focus(self.nav_toggle_focus.clone(), false)
         .on_select(move |id, window, cx| {
-            if id == "gate" {
-                let _ = entity_select.update(cx, |this, cx| {
-                    this.navigate(Page::Settings, Some("gate".to_string()), window, cx);
-                });
-            } else if let Some(page) = Page::from_nav_id(id) {
+            if let Some(page) = Page::from_nav_id(id) {
                 let _ = entity_select.update(cx, |this, cx| {
                     this.navigate(page, None, window, cx);
                 });

@@ -22,6 +22,7 @@ pub enum Page {
     Settings,
     Player,
     Mcp,
+    Gate,
     About,
     Help,
 }
@@ -41,6 +42,7 @@ impl Page {
             "settings" => Self::Settings,
             "player" => Self::Player,
             "mcp" => Self::Mcp,
+            "gate" => Self::Gate,
             "about" => Self::About,
             "help" => Self::Help,
             _ => return None,

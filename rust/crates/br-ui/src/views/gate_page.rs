@@ -1783,7 +1783,7 @@ impl Render for GateView {
                     )
                     .child(
                         FluentButton::new("gate-direct-edit")
-                            .label(tr("Edit in editor"))
+                            .label(tr(crate::platform::shell::edit_in_label()))
                             .disabled(self.busy)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.begin_direct_edit(cx);

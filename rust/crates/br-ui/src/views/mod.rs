@@ -22,6 +22,7 @@ pub mod help;
 pub mod home;
 pub mod launcher;
 pub mod mcp;
+pub mod gate_main;
 pub mod models_page;
 pub mod onboarding;
 pub mod onboarding_art;

@@ -785,7 +785,7 @@ impl GateEditor {
                     .on_click(cx.listener(move |this, _, window, cx| this.palette_pick(kind, window, cx))),
             );
         }
-        Some(
+        Some(crate::motion::enter(
             v_flex()
                 .id("gate-palette")
                 .absolute()
@@ -804,9 +804,12 @@ impl GateEditor {
                 .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
                 .child(caption(tr("Add step")).text_color(t.text_secondary))
                 .child(render_fluent_text_box("gate-pal-q", &self.cv.palette_input, false, false, None, window, cx))
-                .child(div().id("gate-pal-list").flex_1().overflow_y_scroll().child(list))
-                .into_any_element(),
+                .child(div().id("gate-pal-list").flex_1().overflow_y_scroll().child(list)),
+            "gate-palette-enter",
+            0.0,
+            crate::motion::FAST,
         )
+        .into_any_element())
     }
 
     pub(crate) fn render_visual(&mut self, t: &FluentTheme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

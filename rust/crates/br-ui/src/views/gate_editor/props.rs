@@ -21,7 +21,6 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption};
 use crate::i18n::tr;
 
-const PROPS_W: f32 = 300.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FieldKind {
@@ -500,7 +499,7 @@ impl GateEditor {
         }
         div()
             .id("gate-props")
-            .w(px(PROPS_W))
+            .w(px(self.panes.props_w))
             .h_full()
             .flex_none()
             .border_l_1()

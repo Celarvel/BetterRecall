@@ -67,7 +67,85 @@ fn open_url_blocking(url: &str) -> Result<(), String> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExternalEditor {
+    VsCode(std::path::PathBuf),
+    Default,
+    Notepad,
+}
+
+pub fn external_editor() -> &'static ExternalEditor {
+    static EDITOR: std::sync::OnceLock<ExternalEditor> = std::sync::OnceLock::new();
+    EDITOR.get_or_init(detect_external_editor)
+}
+
+pub fn edit_in_label() -> &'static str {
+    match external_editor() {
+        ExternalEditor::VsCode(_) => "Edit in VS Code",
+        ExternalEditor::Default => "Edit in your default editor",
+        ExternalEditor::Notepad => "Edit in Notepad",
+    }
+}
+
+fn detect_external_editor() -> ExternalEditor {
+    let mut candidates = Vec::new();
+    if let Some(d) = std::env::var_os("LOCALAPPDATA") {
+        candidates.push(std::path::PathBuf::from(d).join("Programs").join("Microsoft VS Code").join("Code.exe"));
+    }
+    for var in ["ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(d) = std::env::var_os(var) {
+            candidates.push(std::path::PathBuf::from(d).join("Microsoft VS Code").join("Code.exe"));
+        }
+    }
+    if let Some(p) = candidates.into_iter().find(|p| p.is_file()) {
+        return ExternalEditor::VsCode(p);
+    }
+    match toml_handler() {
+        Some(exe) if !exe.to_ascii_lowercase().ends_with("notepad.exe") => ExternalEditor::Default,
+        _ => ExternalEditor::Notepad,
+    }
+}
+
+fn toml_handler() -> Option<String> {
+    use windows::Win32::UI::Shell::{ASSOCF_NONE, ASSOCSTR_EXECUTABLE, AssocQueryStringW};
+    for verb in [w!("edit"), w!("open")] {
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        // SAFETY: ".toml" and verb are static UTF-16 literals; buf holds len writable UTF-16 units.
+        let hr = unsafe {
+            AssocQueryStringW(
+                ASSOCF_NONE,
+                ASSOCSTR_EXECUTABLE,
+                w!(".toml"),
+                verb,
+                Some(windows::core::PWSTR(buf.as_mut_ptr())),
+                &mut len,
+            )
+        };
+        if hr.is_ok() {
+            let end = buf.iter().position(|&c| c == 0).unwrap_or(0);
+            if end > 0 {
+                return Some(String::from_utf16_lossy(&buf[..end]));
+            }
+        }
+    }
+    None
+}
+
+fn shell_open(file: PCWSTR, args: PCWSTR, verb: PCWSTR) -> bool {
+    // SAFETY: file, args and verb are NUL-terminated UTF-16 strings alive across the call (or null).
+    let h = unsafe { ShellExecuteW(None, verb, file, args, PCWSTR::null(), SW_SHOWNORMAL) };
+    (h.0 as isize) > 32
+}
+
 fn open_in_editor_blocking(path: &str) -> Result<(), String> {
+    if let ExternalEditor::VsCode(code) = external_editor() {
+        let exe: Vec<u16> = code.as_os_str().to_string_lossy().encode_utf16().chain(Some(0)).collect();
+        let args: Vec<u16> = format!("\"{path}\"").encode_utf16().chain(Some(0)).collect();
+        if shell_open(PCWSTR(exe.as_ptr()), PCWSTR(args.as_ptr()), w!("open")) {
+            return Ok(());
+        }
+    }
     let wide_path: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
     // SAFETY: wide_path is NUL-terminated UTF-16 alive across the call and verb is a static UTF-16 literal.
     let h = unsafe {

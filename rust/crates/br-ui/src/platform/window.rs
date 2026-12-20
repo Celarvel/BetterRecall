@@ -23,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumThreadWindows, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect,
     HWND_NOTOPMOST, HWND_TOPMOST, MB_ICONERROR, MB_OK, MessageBoxW, SPI_GETCLIENTAREAANIMATION, SW_SHOWNORMAL, SWP_FRAMECHANGED,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    IsZoomed, SW_SHOW, SW_SHOWMAXIMIZED, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     SystemParametersInfoW, WDA_EXCLUDEFROMCAPTURE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
     WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU,
 };
@@ -331,15 +331,83 @@ pub fn show_error_box(body: &str) {
 }
 
 pub fn show_hwnd(hwnd: HWND) {
+    show_hwnd_as(hwnd, false);
+}
+
+pub fn show_main_hwnd(hwnd: HWND) {
+    show_hwnd_as(hwnd, main_maximized_saved());
+}
+
+fn show_hwnd_as(hwnd: HWND, maximize: bool) {
     bump_show_generation(hwnd.0 as isize);
     if wanted(hwnd) {
         set_affinity(hwnd, true, "show");
     }
     // SAFETY: hwnd is a live window handle owned by this UI thread.
     unsafe {
-        let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+        let cmd = if maximize {
+            SW_SHOWMAXIMIZED
+        } else if IsZoomed(hwnd).as_bool() {
+            SW_SHOW
+        } else {
+            SW_SHOWNORMAL
+        };
+        let _ = ShowWindow(hwnd, cmd);
         let _ = SetForegroundWindow(hwnd);
     }
+}
+
+const UI_KEY: windows::core::PCWSTR = windows::core::w!("Software\\BetterRecall\\UI");
+const MAIN_MAXIMIZED: windows::core::PCWSTR = windows::core::w!("MainMaximized");
+static MAIN_MAXIMIZED_LAST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+
+fn main_maximized_saved() -> bool {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    let mut v: u32 = 0;
+    let mut n = size_of::<u32>() as u32;
+    // SAFETY: key and value names are static UTF-16 literals and v holds n writable bytes for a DWORD.
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            UI_KEY,
+            MAIN_MAXIMIZED,
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut v as *mut u32 as *mut c_void),
+            Some(&mut n),
+        )
+    };
+    let on = r.is_ok() && v != 0;
+    MAIN_MAXIMIZED_LAST.store(on as u8, std::sync::atomic::Ordering::Relaxed);
+    on
+}
+
+pub fn note_main_maximized(hwnd: HWND) {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_DWORD, RegSetKeyValueW};
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+    // SAFETY: hwnd is a live window handle owned by this UI thread.
+    let (iconic, visible, zoomed) = unsafe {
+        (IsIconic(hwnd).as_bool(), IsWindowVisible(hwnd).as_bool(), IsZoomed(hwnd).as_bool())
+    };
+    if iconic || !visible {
+        return;
+    }
+    let v = zoomed as u8;
+    if MAIN_MAXIMIZED_LAST.swap(v, std::sync::atomic::Ordering::Relaxed) == v {
+        return;
+    }
+    let data = (v as u32).to_le_bytes();
+    // SAFETY: key and value names are static UTF-16 literals and data holds 4 readable bytes for the DWORD.
+    let _ = unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            UI_KEY,
+            MAIN_MAXIMIZED,
+            REG_DWORD.0,
+            Some(data.as_ptr() as *const c_void),
+            data.len() as u32,
+        )
+    };
 }
 
 fn known_folder(id: &windows::core::GUID) -> Option<PathBuf> {

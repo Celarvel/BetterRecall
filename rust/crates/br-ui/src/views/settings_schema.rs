@@ -143,9 +143,10 @@ pub const SUB_CATEGORIES: &[SubCategory] = &[
         SubTarget::MainPage(crate::args::Page::Mcp),
     ),
     SubCategory {
-        related: &[("ipc", "IPC and MCP")],
-        ..sub("gate", "Rules and automation", SubTarget::Schema)
+        related: &[("gateRules", "Recall Gate rules"), ("ipc", "IPC and MCP")],
+        ..sub("gate", "Options for Recall Gate rules", SubTarget::Schema)
     },
+    sub("gateRules", "Rules, editor, import and export", SubTarget::MainPage(crate::args::Page::Gate)),
     sub(
         "audit",
         "What left this PC and what assistants did",

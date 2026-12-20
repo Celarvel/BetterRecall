@@ -610,6 +610,10 @@ impl SettingsShellView {
         cx.notify();
     }
 
+    pub fn gate_view(&self) -> Entity<GateView> {
+        self.gate_view.clone()
+    }
+
     pub fn on_locked_changed(&mut self, locked: bool, window: &mut Window, cx: &mut Context<Self>) {
         if locked {
             self.gate_view.update(cx, |v, cx| v.on_lock(window, cx));
@@ -3427,10 +3431,6 @@ impl SettingsShellView {
                     .available_width(settings_bar_w)
                     .into_any_element(),
             );
-        }
-
-        if group == "gate" {
-            cards.push(self.gate_view.clone().into_any_element());
         }
 
         if group == "audio" {

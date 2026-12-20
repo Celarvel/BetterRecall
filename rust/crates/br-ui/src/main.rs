@@ -158,7 +158,7 @@ fn main() {
                         let _ = cx.update_window(handle.into(), |_, window, cx| {
                             if let Some(hwnd) = platform::hwnd_from_window(window) {
                                 platform::apply_display_affinity(hwnd, cap);
-                                platform::show_hwnd(hwnd);
+                                platform::show_main_hwnd(hwnd);
                             }
                             window.activate();
                             if let Some(shell) = shell_opt {
@@ -409,10 +409,20 @@ fn main() {
                         hide_main(window, cx);
                         is_mock
                     });
+                    if !is_mock {
+                        shell.update(cx, |_, cx| {
+                            cx.observe_window_bounds(window, |_, window, _| {
+                                if let Some(hwnd) = platform::hwnd_from_window(window) {
+                                    platform::note_main_maximized(hwnd);
+                                }
+                            })
+                            .detach();
+                        });
+                    }
                     if show_main {
                         main_vis_init.set(true);
                         if let Some(hwnd) = platform::hwnd_from_window(window) {
-                            platform::show_hwnd(hwnd);
+                            platform::show_main_hwnd(hwnd);
                         }
                         window.activate();
                         shell.update(cx, |s, cx| s.focus_initial(window, cx));
@@ -519,7 +529,7 @@ fn main() {
                                             mv_hide.set(true);
                                             if let Some(hwnd) = platform::hwnd_from_window(window) {
                                                 platform::apply_display_affinity(hwnd, cap);
-                                                platform::show_hwnd(hwnd);
+                                                platform::show_main_hwnd(hwnd);
                                             }
                                             window.activate();
                                             if let Some(shell) = shell_opt {
@@ -694,7 +704,7 @@ fn main() {
                                     let _ = cx.update_window(handle.into(), |_, window, cx| {
                                         if let Some(hwnd) = platform::hwnd_from_window(window) {
                                             platform::apply_display_affinity(hwnd, cap);
-                                            platform::show_hwnd(hwnd);
+                                            platform::show_main_hwnd(hwnd);
                                         }
                                         window.activate();
                                         if let Some(s) = s_opt {

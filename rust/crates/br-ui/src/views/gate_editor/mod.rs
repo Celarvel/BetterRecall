@@ -39,6 +39,111 @@ pub const VISUAL_DOCS: &str = include_str!("../../../../../../docs/recall-gate/v
 
 const RULE_LIST_W: f32 = 240.0;
 const DOCS_W: f32 = 420.0;
+const PROPS_W: f32 = 300.0;
+const RULES_MIN: f32 = 180.0;
+const PROPS_MIN: f32 = 240.0;
+const DOCS_MIN: f32 = 300.0;
+const PANE_MAX: f32 = 640.0;
+const CENTER_MIN: f32 = 320.0;
+const SPLIT_W: f32 = 5.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Pane {
+    Rules,
+    Props,
+    Docs,
+}
+
+impl Pane {
+    fn min(self) -> f32 {
+        match self {
+            Pane::Rules => RULES_MIN,
+            Pane::Props => PROPS_MIN,
+            Pane::Docs => DOCS_MIN,
+        }
+    }
+
+    fn idx(self) -> usize {
+        match self {
+            Pane::Rules => 0,
+            Pane::Props => 1,
+            Pane::Docs => 2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PaneDrag {
+    pane: Pane,
+    start_x: f32,
+    start_w: f32,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Panes {
+    pub(crate) rules_w: f32,
+    pub(crate) props_w: f32,
+    pub(crate) docs_w: f32,
+    rules_hidden: bool,
+    props_hidden: bool,
+    drag: Option<PaneDrag>,
+    last_shown: Option<Pane>,
+}
+
+impl Default for Panes {
+    fn default() -> Self {
+        Self {
+            rules_w: RULE_LIST_W,
+            props_w: PROPS_W,
+            docs_w: DOCS_W,
+            rules_hidden: false,
+            props_hidden: false,
+            drag: None,
+            last_shown: None,
+        }
+    }
+}
+
+impl Panes {
+    fn width(&self, pane: Pane) -> f32 {
+        match pane {
+            Pane::Rules => self.rules_w,
+            Pane::Props => self.props_w,
+            Pane::Docs => self.docs_w,
+        }
+    }
+
+    fn set_width(&mut self, pane: Pane, w: f32) {
+        match pane {
+            Pane::Rules => self.rules_w = w,
+            Pane::Props => self.props_w = w,
+            Pane::Docs => self.docs_w = w,
+        }
+    }
+
+    pub(crate) fn fit(wanted: [bool; 3], widths: [f32; 3], avail: f32, keep: Option<Pane>) -> [bool; 3] {
+        let mut shown = wanted;
+        let mut order = vec![Pane::Docs, Pane::Props, Pane::Rules];
+        if let Some(k) = keep {
+            order.retain(|p| *p != k);
+            order.push(k);
+        }
+        let need = |shown: &[bool; 3]| {
+            CENTER_MIN
+                + (0..3)
+                    .filter(|&i| shown[i])
+                    .map(|i| widths[i] + SPLIT_W)
+                    .sum::<f32>()
+        };
+        for p in order {
+            if need(&shown) <= avail {
+                break;
+            }
+            shown[p.idx()] = false;
+        }
+        shown
+    }
+}
 const UNDO_MAX: usize = 100;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -91,7 +196,7 @@ pub fn open(agent: Arc<dyn AgentApi>, rule: Option<String>, cx: &mut App) {
     let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);
     let mut opts = TitleBar::window_options();
     opts.window_bounds = Some(WindowBounds::Windowed(bounds));
-    opts.window_min_size = Some(size(px(860.0), px(520.0)));
+    opts.window_min_size = Some(size(px(560.0), px(400.0)));
     opts.windows_window_background = WindowsWindowBackground::MicaBackdrop;
     if let Some(ref mut tb) = opts.titlebar {
         tb.title = Some(tr("Recall Gate Editor").to_string().into());
@@ -172,6 +277,7 @@ pub struct GateEditor {
     pub(crate) canvas_focus: FocusHandle,
     pub(crate) view: EditorView,
     docs_open: bool,
+    pub(crate) panes: Panes,
     docs_query: Entity<InputState>,
     loaded: bool,
     load_error: Option<String>,
@@ -319,6 +425,7 @@ impl GateEditor {
             canvas_focus: cx.focus_handle(),
             view: EditorView::Visual,
             docs_open: false,
+            panes: Panes::default(),
             docs_query,
             loaded: false,
             load_error: None,
@@ -854,7 +961,7 @@ impl GateEditor {
             );
         }
         v_flex()
-            .w(px(RULE_LIST_W))
+            .w(px(self.panes.rules_w))
             .h_full()
             .flex_none()
             .border_r_1()
@@ -913,16 +1020,127 @@ impl GateEditor {
             })
             .child(div().flex_1())
             .when_some(self.status.clone(), |d, s| d.child(caption(s).text_color(t.text_secondary)))
-            .child(
-                FluentButton::new("gate-ed-docs")
-                    .label(tr("Docs"))
-                    .subtle()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.docs_open = !this.docs_open;
-                        cx.notify();
-                    })),
+            .child(self.pane_toggle("gate-ed-show-rules", "Rules", Pane::Rules, cx))
+            .when(self.view == EditorView::Visual, |d| {
+                d.child(self.pane_toggle("gate-ed-show-props", "Properties", Pane::Props, cx))
+            })
+            .child(self.pane_toggle("gate-ed-docs", "Docs", Pane::Docs, cx))
+            .into_any_element()
+    }
+
+    fn pane_wanted(&self) -> [bool; 3] {
+        [
+            !self.panes.rules_hidden,
+            self.view == EditorView::Visual && !self.panes.props_hidden,
+            self.docs_open,
+        ]
+    }
+
+    fn panes_shown(&self, window: &Window) -> [bool; 3] {
+        let avail = f32::from(window.viewport_size().width);
+        let widths = [self.panes.rules_w, self.panes.props_w, self.panes.docs_w];
+        Panes::fit(self.pane_wanted(), widths, avail, self.panes.last_shown)
+    }
+
+    fn pane_anim(&mut self, pane: Pane, shown: bool, window: &mut Window, cx: &mut Context<Self>) -> f32 {
+        let w = self.panes.width(pane);
+        let target = if shown { w } else { 0.0 };
+        let dragging = self.panes.drag.is_some_and(|d| d.pane == pane);
+        let reduced = motion::is_reduced(cx);
+        let tween = window.use_keyed_state(("gate-ed-pane", pane.idx()), cx, |_, _| {
+            motion::Tween::new(target, motion::NORMAL)
+        });
+        let (v, running) = tween.update(cx, |tw, _| {
+            if dragging {
+                *tw = motion::Tween::new(target, motion::NORMAL);
+                return (target, false);
+            }
+            tw.step(target, std::time::Instant::now(), reduced)
+        });
+        if running {
+            window.request_animation_frame();
+        }
+        v
+    }
+
+    fn pane_slot(width: f32, content: AnyElement) -> AnyElement {
+        div()
+            .w(px(width))
+            .h_full()
+            .flex_none()
+            .overflow_hidden()
+            .child(content)
+            .into_any_element()
+    }
+
+    fn splitter(&self, pane: Pane, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let active = self.panes.drag.is_some_and(|d| d.pane == pane);
+        let hover = t.subtle_fill_secondary;
+        div()
+            .id(("gate-ed-split", pane.idx()))
+            .w(px(SPLIT_W))
+            .h_full()
+            .flex_none()
+            .cursor(gpui::CursorStyle::ResizeLeftRight)
+            .when(active, |d| d.bg(t.accent_fill_default))
+            .when(!active, |d| d.hover(move |d| d.bg(hover)))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                    let shown = this.panes_shown(window)[pane.idx()];
+                    this.panes.drag = Some(PaneDrag {
+                        pane,
+                        start_x: f32::from(ev.position.x),
+                        start_w: if shown { this.panes.width(pane) } else { 0.0 },
+                    });
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
             )
             .into_any_element()
+    }
+
+    fn drag_pane(&mut self, ev: &gpui::MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(d) = self.panes.drag else {
+            return;
+        };
+        if ev.pressed_button != Some(gpui::MouseButton::Left) {
+            self.panes.drag = None;
+            cx.notify();
+            return;
+        }
+        let dx = f32::from(ev.position.x) - d.start_x;
+        let raw = match d.pane {
+            Pane::Rules => d.start_w + dx,
+            Pane::Props | Pane::Docs => d.start_w - dx,
+        };
+        let hide = raw < d.pane.min() * 0.5;
+        if !hide {
+            self.panes.set_width(d.pane, raw.clamp(d.pane.min(), PANE_MAX));
+            self.panes.last_shown = Some(d.pane);
+        }
+        self.set_pane_visible(d.pane, !hide);
+        cx.notify();
+    }
+
+    fn set_pane_visible(&mut self, pane: Pane, on: bool) {
+        match pane {
+            Pane::Rules => self.panes.rules_hidden = !on,
+            Pane::Props => self.panes.props_hidden = !on,
+            Pane::Docs => self.docs_open = on,
+        }
+    }
+
+    fn pane_toggle(&self, id: &'static str, label: &'static str, pane: Pane, cx: &mut Context<Self>) -> FluentButton {
+        FluentButton::new(id)
+            .label(tr(label))
+            .subtle()
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let on = !this.panes_shown(window)[pane.idx()];
+                this.set_pane_visible(pane, on);
+                this.panes.last_shown = on.then_some(pane);
+                cx.notify();
+            }))
     }
 
     fn render_templates_menu(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
@@ -950,7 +1168,7 @@ impl GateEditor {
                     .on_click(cx.listener(move |this, _, window, cx| this.insert_template(kind, window, cx))),
             );
         }
-        col.into_any_element()
+        motion::enter(col, "gate-ed-templates-menu", 0.0, motion::FAST).into_any_element()
     }
 
     fn render_code_view(&self, t: &FluentTheme) -> AnyElement {
@@ -992,7 +1210,7 @@ impl GateEditor {
             text.into()
         };
         v_flex()
-            .w(px(DOCS_W))
+            .w(px(self.panes.docs_w))
             .h_full()
             .flex_none()
             .border_l_1()
@@ -1160,14 +1378,33 @@ impl Render for GateEditor {
                 EditorView::Visual => self.render_visual(&t, window, cx),
                 EditorView::Code => self.render_code_view(&t),
             };
-            h_flex()
-                .size_full()
-                .min_h_0()
-                .child(self.render_rule_list(&t, cx))
-                .child(div().flex_1().min_w_0().h_full().child(center))
-                .when(self.view == EditorView::Visual, |d| d.child(self.render_props(&t, window, cx)))
-                .when(self.docs_open, |d| d.child(self.render_docs(&t, window, cx)))
-                .into_any_element()
+            let shown = self.panes_shown(window);
+            let rules_w = self.pane_anim(Pane::Rules, shown[0], window, cx);
+            let props_w = self.pane_anim(Pane::Props, shown[1], window, cx);
+            let docs_w = self.pane_anim(Pane::Docs, shown[2], window, cx);
+            let center = div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(motion::enter(div().size_full().child(center), ("gate-ed-view", self.view as usize), 0.0, motion::FAST));
+            let mut row = h_flex().size_full().min_h_0();
+            if rules_w > 0.5 {
+                row = row.child(Self::pane_slot(rules_w, self.render_rule_list(&t, cx)));
+            }
+            row = row.child(self.splitter(Pane::Rules, &t, cx)).child(center);
+            if self.view == EditorView::Visual {
+                row = row.child(self.splitter(Pane::Props, &t, cx));
+                if props_w > 0.5 {
+                    row = row.child(Self::pane_slot(props_w, self.render_props(&t, window, cx)));
+                }
+            }
+            if self.docs_open || docs_w > 0.5 {
+                row = row.child(self.splitter(Pane::Docs, &t, cx));
+                if docs_w > 0.5 {
+                    row = row.child(Self::pane_slot(docs_w, self.render_docs(&t, window, cx)));
+                }
+            }
+            row.into_any_element()
         };
         let engine_dialog = self.engine.update(cx, |v, cx| v.render_dialog(&t, window, cx));
         v_flex()
@@ -1180,6 +1417,21 @@ impl Render for GateEditor {
             .on_scroll_wheel(|_, _, cx| crate::presence::input(cx))
             .capture_any_mouse_down(|_, _, cx| crate::presence::input(cx))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| this.on_key(ev, window, cx)))
+            .on_mouse_move_all({
+                let ent = cx.entity().downgrade();
+                move |ev, phase, _, _, cx| {
+                    if phase != gpui::DispatchPhase::Capture {
+                        return;
+                    }
+                    let _ = ent.update(cx, |this, cx| this.drag_pane(ev, cx));
+                }
+            })
+            .capture_any_mouse_up(cx.listener(|this, _, _, cx| {
+                if this.panes.drag.take().is_some() {
+                    cx.notify();
+                }
+            }))
+            .when(self.panes.drag.is_some(), |d| d.cursor(gpui::CursorStyle::ResizeLeftRight))
             .when(t.paints_window_bg(), |d| d.bg(t.window_bg))
             .text_color(t.text_primary)
             .child(FluentTitleBar::new(tr("Recall Gate Editor").to_string()))
