@@ -1515,6 +1515,10 @@ pub struct AiSettings {
     pub chat_history: bool,
     pub full_images: bool,
     pub bypass_permissions: bool,
+    pub ask_enabled: bool,
+    pub rule_assist: bool,
+    pub local_vision: bool,
+    pub rule_placeholders: bool,
 }
 
 impl Default for AiSettings {
@@ -1532,6 +1536,10 @@ impl Default for AiSettings {
             chat_history: true,
             full_images: false,
             bypass_permissions: false,
+            ask_enabled: true,
+            rule_assist: true,
+            local_vision: false,
+            rule_placeholders: true,
         }
     }
 }
@@ -1738,6 +1746,10 @@ impl Settings {
             "ocr.enabled" => self.ocr.enabled,
             "ai.enabled" => self.ai.enabled,
             "ai.chatHistory" => self.ai.chat_history,
+            "ai.askEnabled" => self.ai.ask_enabled,
+            "ai.ruleAssist" => self.ai.rule_assist,
+            "ai.localVision" => self.ai.local_vision,
+            "ai.rulePlaceholders" => self.ai.rule_placeholders,
             "update.auto" => self.update.auto,
             _ => return None,
         })

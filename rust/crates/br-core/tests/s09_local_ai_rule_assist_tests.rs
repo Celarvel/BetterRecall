@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Celarvel
+
+//! Local AI probe parsing and AI Rule Assist placeholders (0.7.0 s9, s14).
+
+use br_core::ai::local_ai::{base_of, leaves_pc, parse_ollama_tags, parse_openai_models};
+use br_core::ai::rule_assist::{redact_rule, restore, strip_fences};
+
+#[test]
+fn openai_and_ollama_model_lists_parse_with_vision_and_cloud_flags() {
+    let _why = br_testwhy::why!("s09 verified 2026-12-21: /v1/models and /api/tags lists parse; vision from capabilities/type/name, -cloud models flagged as leaving the PC");
+    let m = parse_openai_models(r#"{"data":[{"id":"qwen3:8b","owned_by":"library"},{"id":"llava:7b"},{"id":"gpt-oss:120b-cloud"},{"id":"x","type":"vlm"}]}"#).unwrap();
+    assert_eq!(m.len(), 4);
+    assert!(!m[0].vision && !m[0].leaves_pc);
+    assert!(m[1].vision);
+    assert!(m[2].leaves_pc);
+    assert!(m[3].vision);
+    let t = parse_ollama_tags(r#"{"models":[{"name":"gemma3:4b","details":{"families":["gemma3"]}},{"name":"mistral:7b","details":{"families":["llama","clip"]}}]}"#).unwrap();
+    assert!(t[0].vision && t[1].vision);
+    assert!(parse_openai_models("not json").is_none());
+    assert!(leaves_pc("openrouter/auto", ""));
+    assert_eq!(base_of("http://127.0.0.1:11434/v1/"), "http://127.0.0.1:11434");
+}
+
+#[test]
+fn rule_secrets_become_placeholders_and_come_back() {
+    let _why = br_testwhy::why!("s09 verified 2026-12-21: header values, URL userinfo/query, token-shaped strings, match patterns and the user folder are hidden; restore puts values back and flags dropped/invented placeholders");
+    let rule = "[[rule.step]]\nkind = \"http\"\nurl = \"http://me:pw@127.0.0.1:8123/api?token=abc&x=\"\nheaders = { \"Authorization\" = \"Bearer zz\" }\nkey = \"sk1234567890abcdefghij\"\npath = \"C:\\\\Users\\\\Alice\\\\Documents\\\\a.txt\"\n[rule.trigger]\ntext_contains = \"MyBank\"\nname = \"plain\"\n";
+    let r = redact_rule(rule, Some(r"C:\Users\Alice"), None);
+    for secret in ["me:pw", "abc", "Bearer zz", "sk1234567890abcdefghij", "Alice", "MyBank"] {
+        assert!(!r.text.contains(secret), "{secret} leaked: {}", r.text);
+    }
+    assert!(r.text.contains("\"Authorization\""));
+    assert!(r.text.contains("name = \"plain\""));
+    assert!(r.text.contains("%USERPROFILE%"));
+    assert_eq!(r.count, 5);
+    let back = restore(&r.text, &r.secrets);
+    assert!(back.dropped.is_empty() && back.invented.is_empty());
+    assert!(back.text.contains("Bearer zz") && back.text.contains("MyBank") && back.text.contains("me:pw@"));
+    let bad = restore("a = \"<secret-1>\"\nb = \"<secret-9>\"", &r.secrets);
+    assert_eq!(bad.invented, vec![9]);
+    assert_eq!(bad.dropped, vec![2, 3, 4, 5]);
+    assert!(bad.text.contains("b = \"\""));
+    assert_eq!(strip_fences("```toml\na = 1\n```"), "a = 1");
+}

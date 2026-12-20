@@ -253,7 +253,7 @@ impl ChatService {
     pub fn get(&self, id: &str) -> Option<ChatDetail> {
         let rec = self.load(id)?;
         let s = self.settings();
-        let rank = AiShare::rank(Some(&s.ai.share));
+        let rank = AiDefaults::share_rank(&s.ai);
         let ep = AiDefaults::effective_endpoint(&s.ai);
         let approved = {
             let st = self.gate.lock().unwrap_or_else(|e| e.into_inner());
@@ -722,7 +722,7 @@ impl ChatService {
 
         loop {
             if halt.is_cancelled()
-                || !self.settings().ai.enabled
+                || !AiDefaults::ask_on(&self.settings().ai)
                 || (self.d.store)().is_none()
                 || self.stopped_since_start(run_id)
             {
@@ -932,7 +932,7 @@ impl ChatService {
 
             let calls = result.calls;
             let mut plans: Vec<Option<SharePlan>> = Vec::with_capacity(calls.len());
-            let rank = AiShare::rank(Some(&ai.share)).max(0);
+            let rank = AiDefaults::share_rank(&ai).max(0);
             let purge_gen = self
                 .gate
                 .lock()
@@ -977,7 +977,7 @@ impl ChatService {
 
             if halt.is_cancelled()
                 || outer_ct.is_cancelled()
-                || !self.settings().ai.enabled
+                || !AiDefaults::ask_on(&self.settings().ai)
                 || (self.d.store)().is_none()
                 || self.stopped_since_start(run_id)
             {
@@ -1149,7 +1149,7 @@ impl ChatService {
     }
 
     pub fn extra_tool_specs(&self, ai: &br_contracts::AiSettings) -> Vec<ToolSpec> {
-        let rank = AiShare::rank(Some(&ai.share)).max(0);
+        let rank = AiDefaults::share_rank(ai).max(0);
         let mut out = vec![ToolSpec {
             name: "app_timeline".to_string(),
             description: "Which app and window the user had in front, from when to when, in a period of at most 24 hours. Returns spans as [S1], [S2].".to_string(),
@@ -1227,7 +1227,7 @@ impl ChatService {
         if from >= to || to - from > ChronoDuration::hours(Self::PERIOD_MAX_HOURS) {
             return empty("A period may be at most 24 hours, and from must be before to.");
         }
-        let rank = AiShare::rank(Some(&ai.share)).max(0);
+        let rank = AiDefaults::share_rank(ai).max(0);
         let app_filter = arg_str(&call.args, "app").to_lowercase();
         let mut span_ends: HashMap<String, (DateTime<Utc>, DateTime<Utc>)> = HashMap::new();
         let (hits, max_images): (Vec<SearchHit>, i32) = match call.name.as_str() {
