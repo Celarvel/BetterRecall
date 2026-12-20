@@ -704,6 +704,100 @@ impl ChatService {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub fn ask_question_tool() -> ToolSpec {
+        let mut parameters = Map::new();
+        parameters.insert("type".to_string(), json!("object"));
+        parameters.insert(
+            "properties".to_string(),
+            json!({ "question": { "type": "string", "description": "One short question for the user." } }),
+        );
+        parameters.insert("required".to_string(), json!(["question"]));
+        ToolSpec {
+            name: "ask_question".to_string(),
+            description: "Ask the user one question when the request is unclear.".to_string(),
+            parameters,
+        }
+    }
+
+    pub fn complete_once(&self, system: &str, message: &str, ct: &CancelToken) -> Result<String, ChatFailure> {
+        let ai = self.settings().ai;
+        let Some(store) = (self.d.store)() else {
+            return Err(ChatFailure::new("locked", "Store is locked.", None));
+        };
+        let usage = AiBudget::usage(&store, &ai, self.now());
+        if let Some(stop) = AiBudget::check(&usage) {
+            return Err(stop);
+        }
+        let provider = (self.d.providers)(&ai.provider).map_err(|e| ChatFailure::new("bad_request", &e, None))?;
+        let key = (self.d.api_key)();
+        let endpoint = AiDefaults::effective_endpoint(&ai);
+        let model = AiDefaults::effective_model(&ai);
+        let mut transcript = Vec::new();
+        provider.append_user(&mut transcript, message);
+        let request = ChatRequest {
+            endpoint: endpoint.clone(),
+            model: model.clone(),
+            api_key: key.clone(),
+            system: system.to_string(),
+            transcript,
+            tool: Self::ask_question_tool(),
+            extra_tools: Vec::new(),
+            max_tokens: Self::MAX_ANSWER_TOKENS,
+        };
+        let resp = self
+            .d
+            .http
+            .send(|| provider.build_request(&request), &endpoint, &model, key.as_deref(), None, ct)
+            .map_err(|e| e.0)?;
+        let stream_to = CancelSource::with_timeout(ct, Self::STREAM_TIMEOUT);
+        let stream_ct = stream_to.token();
+        let mut reader = SseReader::channel_reader(resp.body, stream_ct.clone(), self.idle_timeout());
+        let mut text = String::new();
+        let mut on_text = |t: &str| text.push_str(t);
+        let result = provider.read_stream(&mut reader, &mut on_text, &stream_ct);
+        let turn = match result {
+            Ok(r) => r,
+            Err(SseReadError::Cancelled) => {
+                let _ = store.add_ai_usage(&AiBudget::today(self.now()), 1, 0);
+                return Err(if ct.is_cancelled() {
+                    ChatFailure::new("cancelled", "Cancelled", None)
+                } else {
+                    ProviderErrors::timeout(Self::STREAM_TIMEOUT)
+                });
+            }
+            Err(SseReadError::IdleTimeout) => {
+                return Err(ChatFailure::new("timeout", "The AI provider stopped responding.", None));
+            }
+            Err(SseReadError::Stream(ex)) => {
+                return Err(ProviderErrors::from_stream(&ex, &model, self.now(), key.as_deref()));
+            }
+            Err(SseReadError::Io(_)) => return Err(ProviderErrors::offline(&endpoint)),
+            Err(SseReadError::InvalidData(_)) => {
+                return Err(ChatFailure::new(
+                    "bad_request",
+                    "The provider sent a reply BetterRecall could not read.",
+                    None,
+                ));
+            }
+        };
+        let _ = store.add_ai_usage(&AiBudget::today(self.now()), 1, turn.input_tokens + turn.output_tokens);
+        let mut out = if text.trim().is_empty() { turn.text.clone() } else { text };
+        if out.trim().is_empty()
+            && let Some(q) = turn
+                .calls
+                .iter()
+                .find(|c| c.name == "ask_question")
+                .and_then(|c| c.args.get("question"))
+                .and_then(Value::as_str)
+        {
+            out = format!("QUESTION: {q}");
+        }
+        if out.trim().is_empty() {
+            return Err(ChatFailure::new("empty", "The AI did not return a rule. Try again.", None));
+        }
+        Ok(out)
+    }
+
     fn run_loop(
         &self,
         mut turn: Turn,

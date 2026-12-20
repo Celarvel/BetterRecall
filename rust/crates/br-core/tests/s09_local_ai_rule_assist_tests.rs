@@ -43,3 +43,18 @@ fn rule_secrets_become_placeholders_and_come_back() {
     assert!(bad.text.contains("b = \"\""));
     assert_eq!(strip_fences("```toml\na = 1\n```"), "a = 1");
 }
+
+#[test]
+fn inline_table_and_multiline_values_are_hidden() {
+    let _why = br_testwhy::why!("s09 verified 2026-12-21: review fix, inline-table pattern keys (capture = { title_contains }), nested http headers and multi-line array/triple-quoted pattern values become placeholders; keys and plain values stay");
+    let rule = "[gate.rules.bank]\ncapture = { app = \"bank.exe\", title_contains = \"MyBank\", text_contains = \"password\" }\nhttp = { url = \"http://127.0.0.1:9/x\", headers = { Authorization = \"Bearer abcdef\" } }\ntext_contains = [\n  \"OtherBank\",\n  \"pin code\"\n]\ntitle_matches = \"\"\"\nSecret Title\n\"\"\"\nlabel = \"keep me\"\n";
+    let r = redact_rule(rule, None, None);
+    for secret in ["MyBank", "password", "Bearer abcdef", "OtherBank", "pin code", "Secret Title"] {
+        assert!(!r.text.contains(secret), "{secret} leaked: {}", r.text);
+    }
+    for kept in ["app = \"bank.exe\"", "Authorization = ", "label = \"keep me\"", "http://127.0.0.1:9/x", "[gate.rules.bank]"] {
+        assert!(r.text.contains(kept), "{kept} missing: {}", r.text);
+    }
+    let back = restore(&r.text, &r.secrets);
+    assert_eq!(back.text, rule);
+}

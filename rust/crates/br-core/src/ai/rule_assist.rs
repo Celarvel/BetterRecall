@@ -148,94 +148,192 @@ impl Ctx {
     }
 }
 
-fn line_key(line: &str) -> String {
-    let t = line.trim_start();
-    let Some(eq) = t.find('=') else {
-        return String::new();
-    };
-    t[..eq].trim().trim_matches('"').trim_matches('\'').to_ascii_lowercase()
+enum Frame {
+    Table(String),
+    Array(String),
 }
 
-fn redact_line(line: &str, table: &str, ctx: &mut Ctx) -> String {
-    let trimmed = line.trim_start();
-    if trimmed.starts_with('#') || trimmed.starts_with('[') {
-        return line.to_string();
+struct Scan {
+    chars: Vec<char>,
+    out: String,
+    table: String,
+    stack: Vec<Frame>,
+    pending: String,
+    value_key: Option<String>,
+}
+
+impl Scan {
+    fn expecting_key(&self) -> bool {
+        self.value_key.is_none() && matches!(self.stack.last(), None | Some(Frame::Table(_)))
     }
-    let key = line_key(line);
-    let last = key.rsplit('.').next().unwrap_or("").to_string();
-    let in_headers = table.ends_with("headers") || last == "headers";
-    let pattern = PATTERN_KEYS.contains(&last.as_str());
-    let bytes: Vec<char> = line.chars().collect();
-    let mut out = String::with_capacity(line.len());
-    let mut i = 0;
-    let mut seen_eq = false;
-    while i < bytes.len() {
-        let c = bytes[i];
-        if c == '#' {
-            out.extend(&bytes[i..]);
-            break;
+
+    fn in_headers(&self, key: &str) -> bool {
+        let seg_is = |k: &str| k.split('.').any(|p| p.trim() == "headers");
+        self.table.rsplit('.').next().is_some_and(|t| t.trim().ends_with("headers"))
+            || self.stack.iter().any(|f| match f {
+                Frame::Table(k) | Frame::Array(k) => seg_is(k),
+            })
+            || seg_is(key)
+    }
+
+    fn reset_after_value(&mut self) {
+        self.value_key = match self.stack.last() {
+            Some(Frame::Array(k)) => Some(k.clone()),
+            _ => None,
+        };
+    }
+
+    fn value(&self, raw: &str, ctx: &mut Ctx) -> String {
+        let key = self.value_key.clone().unwrap_or_default();
+        let last = key.rsplit('.').next().unwrap_or("").trim().to_string();
+        if raw.trim().is_empty() || raw.starts_with("<secret-") {
+            raw.to_string()
+        } else if self.in_headers(&key) || PATTERN_KEYS.contains(&last.as_str()) {
+            ctx.hold(raw)
+        } else if raw.contains("://") {
+            ctx.url(raw)
+        } else if token_shaped(raw) {
+            ctx.hold(raw)
+        } else {
+            raw.to_string()
         }
-        if c == '=' {
-            seen_eq = true;
-        }
-        if c != '"' && c != '\'' {
-            out.push(c);
-            i += 1;
-            continue;
-        }
-        let quote = c;
-        let mut j = i + 1;
+    }
+
+    fn string(&mut self, i: usize, ctx: &mut Ctx) -> usize {
+        let c = self.chars[i];
+        let triple = i + 2 < self.chars.len() && self.chars[i + 1] == c && self.chars[i + 2] == c;
+        let open = if triple { 3 } else { 1 };
+        let mut j = i + open;
         let mut raw = String::new();
-        while j < bytes.len() && bytes[j] != quote {
-            if quote == '"' && bytes[j] == '\\' && j + 1 < bytes.len() {
-                raw.push(bytes[j]);
-                j += 1;
+        let mut closed = false;
+        while j < self.chars.len() {
+            let d = self.chars[j];
+            if c == '"' && d == '\\' && j + 1 < self.chars.len() {
+                raw.push(d);
+                raw.push(self.chars[j + 1]);
+                j += 2;
+                continue;
             }
-            raw.push(bytes[j]);
+            if d == c && (!triple || (j + 2 < self.chars.len() && self.chars[j + 1] == c && self.chars[j + 2] == c)) {
+                closed = true;
+                break;
+            }
+            if d == '\n' && !triple {
+                break;
+            }
+            raw.push(d);
             j += 1;
         }
-        let closed = j < bytes.len();
-        let mut k = j + 1;
-        while k < bytes.len() && bytes[k] == ' ' {
-            k += 1;
-        }
-        let is_key = !seen_eq || (k < bytes.len() && bytes[k] == '=');
-        let value = if is_key || raw.is_empty() || raw.starts_with("<secret-") {
-            raw
-        } else if in_headers || pattern {
-            ctx.hold(&raw)
-        } else if raw.contains("://") {
-            ctx.url(&raw)
-        } else if token_shaped(&raw) {
-            ctx.hold(&raw)
+        let quote: String = std::iter::repeat_n(c, open).collect();
+        if self.expecting_key() {
+            self.pending.push_str(&raw);
+            self.out.push_str(&quote);
+            self.out.push_str(&raw);
         } else {
-            raw
-        };
-        out.push(quote);
-        out.push_str(&value);
-        if closed {
-            out.push(quote);
+            let v = self.value(&raw, ctx);
+            self.out.push_str(&quote);
+            self.out.push_str(&v);
         }
-        i = j + 1;
+        if closed {
+            self.out.push_str(&quote);
+            j + open
+        } else {
+            j
+        }
     }
-    out
+
+    fn run(&mut self, ctx: &mut Ctx) {
+        let mut i = 0;
+        while i < self.chars.len() {
+            let c = self.chars[i];
+            match c {
+                '#' => {
+                    while i < self.chars.len() && self.chars[i] != '\n' {
+                        self.out.push(self.chars[i]);
+                        i += 1;
+                    }
+                    continue;
+                }
+                '"' | '\'' => {
+                    i = self.string(i, ctx);
+                    continue;
+                }
+                '[' if self.stack.is_empty() && self.value_key.is_none() && self.pending.trim().is_empty() => {
+                    let mut name = String::new();
+                    while i < self.chars.len() && self.chars[i] != '\n' {
+                        let d = self.chars[i];
+                        self.out.push(d);
+                        if d == '#' {
+                            i += 1;
+                            while i < self.chars.len() && self.chars[i] != '\n' {
+                                self.out.push(self.chars[i]);
+                                i += 1;
+                            }
+                            break;
+                        }
+                        name.push(d);
+                        i += 1;
+                    }
+                    self.table = name.trim().trim_matches(|c| c == '[' || c == ']').trim().replace('"', "").to_ascii_lowercase();
+                    continue;
+                }
+                '=' if self.expecting_key() => {
+                    self.value_key = Some(self.pending.trim().to_ascii_lowercase());
+                    self.pending.clear();
+                }
+                '{' if !self.expecting_key() => {
+                    let k = self.value_key.take().unwrap_or_default();
+                    self.stack.push(Frame::Table(k));
+                }
+                '[' if !self.expecting_key() => {
+                    let k = self.value_key.clone().unwrap_or_default();
+                    self.stack.push(Frame::Array(k));
+                }
+                '}' if matches!(self.stack.last(), Some(Frame::Table(_))) => {
+                    self.stack.pop();
+                    self.pending.clear();
+                    self.reset_after_value();
+                }
+                ']' if matches!(self.stack.last(), Some(Frame::Array(_))) => {
+                    self.stack.pop();
+                    self.reset_after_value();
+                }
+                ',' => {
+                    if matches!(self.stack.last(), Some(Frame::Table(_))) {
+                        self.value_key = None;
+                        self.pending.clear();
+                    }
+                }
+                '\n' if self.stack.is_empty() => {
+                    self.value_key = None;
+                    self.pending.clear();
+                }
+                _ => {
+                    if self.expecting_key() && (c.is_ascii_alphanumeric() || "_-.".contains(c)) {
+                        self.pending.push(c);
+                    }
+                }
+            }
+            self.out.push(c);
+            i += 1;
+        }
+    }
 }
 
 pub fn redact_rule(rule: &str, folder: Option<&str>, text: Option<&dyn TextRedactor>) -> Redacted {
     let mut ctx = Ctx {
         secrets: BTreeMap::new(),
     };
-    let mut table = String::new();
-    let mut lines = Vec::new();
-    for line in rule.split('\n') {
-        let t = line.trim();
-        if t.starts_with('[') {
-            table = t.trim_matches(|c| c == '[' || c == ']').trim().to_ascii_lowercase();
-        }
-        lines.push(redact_line(line, &table, &mut ctx));
-    }
-    let joined = lines.join("\n");
-    let joined = hide_user_folder(&joined, folder);
+    let mut scan = Scan {
+        chars: rule.chars().collect(),
+        out: String::with_capacity(rule.len()),
+        table: String::new(),
+        stack: Vec::new(),
+        pending: String::new(),
+        value_key: None,
+    };
+    scan.run(&mut ctx);
+    let joined = hide_user_folder(&scan.out, folder);
     let joined = match text {
         Some(r) => r.redact(&joined),
         None => joined,
@@ -250,7 +348,7 @@ pub fn redact_rule(rule: &str, folder: Option<&str>, text: Option<&dyn TextRedac
 pub fn redact_for_send(rule: &str, placeholders: bool, text: &dyn TextRedactor) -> Redacted {
     if !placeholders {
         return Redacted {
-            text: rule.to_string(),
+            text: text.redact(rule),
             ..Default::default()
         };
     }

@@ -41,6 +41,7 @@ pub enum ProbeError {
     Timeout,
     Cancelled,
     NoApi,
+    NeedsKey,
 }
 
 impl ProbeError {
@@ -51,6 +52,7 @@ impl ProbeError {
             Self::Timeout => "The local server did not answer in time. Check that it has finished starting.",
             Self::Cancelled => "Cancelled",
             Self::NoApi => "Something answered on that port, but not an OpenAI-compatible or Ollama API. Check the port.",
+            Self::NeedsKey => "The local server wants an API key. Enter it under AI Features, then try again.",
         }
     }
 }
@@ -219,6 +221,7 @@ pub fn probe(
         server = "Ollama".to_string();
         version = ver.chars().take(32).collect();
     }
+    let needs_key = matches!(openai, Some((401 | 403, _, _)));
     if let Some((status, headers, body)) = openai
         && (200..300).contains(&status)
         && let Some(models) = parse_openai_models(&body)
@@ -248,8 +251,10 @@ pub fn probe(
                     models,
                 })
             }
+            None if needs_key => Err(ProbeError::NeedsKey),
             None => Err(ProbeError::NoApi),
         },
+        _ if needs_key => Err(ProbeError::NeedsKey),
         _ => Err(ProbeError::NoApi),
     }
 }
