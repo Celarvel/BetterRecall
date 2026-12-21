@@ -54,15 +54,19 @@ jobs:
           run_id=$(grep '^run_id=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2)
           kind=$(grep '^trust_kind=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2)
           gh api "repos/$REPO/actions/runs/$run_id" > run.json
-          python3 - "$parent" "$kind" run.json <<'PY'
+          gh api "repos/$REPO/actions/runs/$run_id/jobs" > jobs.json
+          python3 - "$parent" "$kind" run.json jobs.json <<'PY'
           import json, sys
-          parent, kind, path = sys.argv[1:]
+          parent, kind, path, jobs_path = sys.argv[1:]
           r = json.load(open(path, encoding="utf-8"))
+          jobs = {j.get("name"): j.get("conclusion") for j in json.load(open(jobs_path, encoding="utf-8")).get("jobs", [])}
           problems = []
           if r.get("path", "").split("@")[0] != ".github/workflows/release-build.yml":
               problems.append(f"run is {r.get('path')}")
-          if r.get("status") != "completed" or r.get("conclusion") != "success":
-              problems.append(f"run is {r.get('status')}/{r.get('conclusion')}")
+          if r.get("status") != "completed":
+              problems.append(f"run is {r.get('status')}")
+          elif r.get("conclusion") != "success" and not (kind == "test" and jobs.get("seal") == "success"):
+              problems.append(f"run is {r.get('conclusion')}; only a test run may pass with failed checks")
           if r.get("head_sha") != parent:
               problems.append(f"run built {r.get('head_sha')}, the signature sits on {parent}")
           if r.get("head_repository", {}).get("full_name") != r.get("repository", {}).get("full_name"):

@@ -2,7 +2,8 @@
 # integrity.json. No private key is ever here; the maintainer signs integrity.json on his PC with
 # Scripts/ci_sign.py seal, which pushes release-sigs/<version>-<run> and so starts release-pack.yml.
 # Started by hand only (Actions > release-build > Run workflow). A push to ci/dry-run runs it with the
-# throwaway test trust chain (ci/test-trust) so pipeline changes can be tried before they reach main.
+# throwaway test trust chain (ci/test-trust) and without the checks job (CI minutes: 2000 a month), so
+# pipeline changes can be tried before they reach main.
 # With trust "release" the seal job runs in the environment release-signing (required reviewer) and,
 # once the SIGNPATH_* variables exist there, has SignPath Foundation Authenticode-sign the layout first.
 name: release-build
@@ -66,6 +67,7 @@ jobs:
 
   checks:
     needs: setup
+    if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 300
     permissions:

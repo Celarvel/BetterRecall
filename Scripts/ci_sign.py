@@ -66,14 +66,23 @@ def sha256_file(p: Path) -> str:
     return h.hexdigest()
 
 
+def job_ok(run_id: str, job: str) -> bool:
+    jobs = json.loads(sh(["gh", "api", f"repos/{REPO}/actions/runs/{run_id}/jobs"])).get("jobs", [])
+    return any(j.get("name") == job and j.get("conclusion") == "success" for j in jobs)
+
+
 def run_info(run_id: str, workflow: str) -> dict:
     if not run_id.isdigit():
         raise SystemExit("ci_sign: --run must be a run id (digits)")
     info = json.loads(sh(["gh", "api", f"repos/{REPO}/actions/runs/{run_id}"]))
     if info.get("path", "").split("@")[0] != workflow:
         raise SystemExit(f"ci_sign: run {run_id} is {info.get('path')}, not {workflow}")
-    if info.get("status") != "completed" or info.get("conclusion") != "success":
-        raise SystemExit(f"ci_sign: run {run_id} is {info.get('status')}/{info.get('conclusion')}, not a success")
+    if info.get("status") != "completed":
+        raise SystemExit(f"ci_sign: run {run_id} is still {info.get('status')}")
+    if info.get("conclusion") != "success":
+        if workflow != BUILD_WORKFLOW or not job_ok(run_id, "seal"):
+            raise SystemExit(f"ci_sign: run {run_id} is {info.get('conclusion')}, not a success")
+        info["checksFailed"] = True
     if info.get("repository", {}).get("full_name") != REPO or info.get("head_repository", {}).get("full_name") != REPO:
         raise SystemExit(f"ci_sign: run {run_id} did not build {REPO} itself")
     return info
@@ -146,6 +155,10 @@ def cmd_seal(a: argparse.Namespace) -> None:
     if sha256_file(integrity) != info.get("integritySha256") or manifest.get("version") != info.get("version"):
         raise SystemExit("ci_sign: integrity.json does not match build-info.json")
     version, kind = info["version"], info["trustKind"]
+    if run.get("checksFailed"):
+        if kind != "test":
+            raise SystemExit(f"ci_sign: run {a.run} failed its checks; release builds need a fully green run")
+        print("note: checks failed in this TEST run; signing anyway to exercise the pipeline")
     if kind == "release" and (run.get("event") != "workflow_dispatch" or run.get("head_branch") != "main"):
         raise SystemExit("ci_sign: release builds must come from a workflow_dispatch run on main")
     print(f"run {a.run}: {run.get('event')} on {run.get('head_branch')} at {head}")
