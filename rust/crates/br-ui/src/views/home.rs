@@ -1,72 +1,81 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! WinUI 3 `HomePage` pixel-level port (`src/BetterRecall.UI/Views/HomePage.xaml(.cs)`).
+//! Home page in the Windows 11 Settings / PowerToys Home layout: app header with status items, then Quick access, Shortcuts and the Features switches.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, InteractiveElement as _, IntoElement, StatefulInteractiveElement as _, ParentElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, Div, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, Window, anchored, deferred, div, point,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
 
 use crate::args::Page;
 use crate::fluent::controls::{
-    FluentButton, FluentHyperlinkButton, FluentInfoBar, InfoBarSeverity, fluent_card,
-    fluent_keycap,
+    FluentButton, FluentHyperlinkButton, FluentInfoBar, FluentToggleSwitch, InfoBarSeverity,
+    fluent_card, fluent_keycap,
 };
 use crate::fluent::icons::{
-    CHEVRON_RIGHT, CODE_PROMPT, DIAGNOSTIC, HISTORY, MICROPHONE, MONITOR, PHOTO, ROBOT, SEARCH,
-    SETTINGS, SHIELD, SPEED_HIGH, VIDEO, VOLUME, WARNING, glyph_icon,
+    CHAT, CHEVRON_RIGHT, CLOUD, CODE_PROMPT, DIAGNOSTIC, FONT_SIZE, GLOBE, HISTORY, HOME, LINK,
+    MICROPHONE, MONITOR, PHOTO, RINGER, ROBOT, SEARCH, SEND, SETTINGS, SHIELD, SPEED_HIGH, SYNC,
+    VIDEO, VOLUME, WARNING, glyph_icon,
 };
-use crate::fluent::page::page_column;
+use crate::fluent::page::{page_column, row_width};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
 use crate::i18n::{tr, trf, trn};
 use crate::mock::{
-    AgentApi, AgentErrorKind, device_display_text, format_bytes, format_int_commas,
-    format_short_date, friendly_error_text, is_user_paused, pause_button_label,
-    status_state_parts,
+    AgentApi, AgentErrorKind, Settings, UpdateStatus, device_display_text, format_bytes,
+    format_date_time_g, format_int_commas, format_short_date, friendly_error_text,
+    is_user_paused, pause_button_label, provider_display_name, status_state_parts,
 };
+use crate::views::settings::{TurnOnWarning, render_turn_on_dialog};
 
-const TILES: [(&str, &str, Option<Page>); 7] = [
+thread_local! {
+    static PENDING_WARNING: RefCell<Option<TurnOnWarning>> = const { RefCell::new(None) };
+}
+
+const TILES: [(&str, &str, Option<Page>); 10] = [
     (SEARCH, "Search", None),
     (HISTORY, "Timeline", Some(Page::Timeline)),
     (VIDEO, "Replays", Some(Page::Replays)),
+    (CODE_PROMPT, "Recall Gate", Some(Page::Gate)),
+    (ROBOT, "MCP", Some(Page::Mcp)),
+    (CHAT, "AI Ask", Some(Page::Chat)),
     (SPEED_HIGH, "Benchmark", Some(Page::Bench)),
     (DIAGNOSTIC, "Audit log", Some(Page::Audit)),
     (WARNING, "Danger zone", Some(Page::Danger)),
     (SETTINGS, "Settings", Some(Page::Settings)),
 ];
 
-const FEATURES: [(&str, &str, &str, &str); 8] = [
+const FEATURES: [(&str, &str, &str, &str); 15] = [
     ("capture.enabled", MONITOR, "Capture keyframes", "capture"),
     ("keyframes.enabled", PHOTO, "Keep keyframe images", "keyframes"),
+    ("ocr.enabled", FONT_SIZE, "Text recognition", "ocr"),
     ("replay.enabled", VIDEO, "Instant replay", "replay"),
     ("audio.system", VOLUME, "Transcribe system audio", "audio"),
     ("audio.mic", MICROPHONE, "Transcribe microphone", "audio"),
     ("privacy.nsfwFilter", SHIELD, "Filter explicit images", "nsfw"),
-    ("ipc.enabled", CODE_PROMPT, "Allow scripts (IPC)", "ipc"),
-    ("mcp.enabled", ROBOT, "Allow AI assistants (MCP)", MCP_TARGET),
+    ("ai.enabled", CLOUD, "AI Features", "ai"),
+    ("gate.enabled", CODE_PROMPT, "Recall Gate", "gate"),
+    ("integrations.http", GLOBE, "HTTP to other hosts", "integrations"),
+    ("integrations.webhooks", SEND, "Webhooks", "integrations"),
+    ("integrations.homeAssistant", HOME, "Home Assistant", "integrations"),
+    ("ipc.enabled", LINK, "Allow scripts (IPC)", "ipc"),
+    ("mcp.enabled", ROBOT, "Allow AI assistants (MCP)", "mcpTools"),
+    ("notifications.quietFullscreen", RINGER, "Quiet notifications in full screen", "notifications"),
 ];
 
-const MCP_TARGET: &str = "mcp";
-
 fn feature_target(group: &str) -> (Page, Option<String>) {
-    if group == MCP_TARGET {
-        (Page::Mcp, None)
-    } else {
-        (Page::Settings, Some(group.to_string()))
-    }
+    (Page::Settings, Some(group.to_string()))
 }
 
 fn feature_target_name(group: &str) -> String {
-    if group == MCP_TARGET {
-        tr("Open MCP").to_string()
-    } else {
-        trf("Open {0} settings", &[&tr(crate::views::settings_schema::group_label(group))])
-    }
+    trf("Open {0} settings", &[&tr(crate::views::settings_schema::group_label(group))])
 }
 
 const SHORTCUT_ACTIONS: [(&str, &str, bool); 7] = [
@@ -87,6 +96,7 @@ pub enum HomeAgentCall {
     Pause,
     Resume,
     Lock,
+    SetBool(&'static str, bool),
     ReindexStop,
 }
 
@@ -98,6 +108,140 @@ pub struct HomeCallbacks {
     pub on_show_unlock: WindowFn,
     pub on_agent_call: AgentCallFn,
     pub on_show_donate: WindowFn,
+    pub on_whats_new: WindowFn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tone {
+    Neutral,
+    Good,
+    Caution,
+}
+
+struct StatusItem {
+    glyph: &'static str,
+    title: String,
+    detail: String,
+    tone: Tone,
+    target: (Page, Option<&'static str>),
+}
+
+fn tone_color(tone: Tone, t: &FluentTheme) -> Hsla {
+    match tone {
+        Tone::Neutral => t.accent_text_primary,
+        Tone::Good => t.system_success,
+        Tone::Caution => t.system_caution,
+    }
+}
+
+fn update_item(u: &UpdateStatus) -> StatusItem {
+    let (title, detail, tone) = if u.state == "applying" {
+        (tr("Installing update").to_string(), tr("BetterRecall will restart").to_string(), Tone::Caution)
+    } else if u.available {
+        (
+            tr("Update available").to_string(),
+            trf("Version {0}", &[&u.latest_version.as_deref().unwrap_or("")]),
+            Tone::Caution,
+        )
+    } else if let Some(ts) = u.last_check {
+        (
+            tr("Up to date").to_string(),
+            trf("Last checked: {0}", &[&format_date_time_g(ts)]),
+            Tone::Good,
+        )
+    } else {
+        (tr("Updates").to_string(), tr("Not checked yet").to_string(), Tone::Neutral)
+    };
+    StatusItem { glyph: SYNC, title, detail, tone, target: (Page::Settings, Some("about")) }
+}
+
+fn guarantee_item(s: &Settings) -> StatusItem {
+    let (detail, tone, group) = if crate::mock::ai_ends_guarantee(&s.ai) {
+        (tr("Off: cloud AI is on").to_string(), Tone::Caution, "ai")
+    } else if crate::views::notices::gate_reaches_internet(s) {
+        (tr("Off: Recall Gate can reach the internet").to_string(), Tone::Caution, "integrations")
+    } else if crate::views::notices::integrations_reach_network(s) {
+        (tr("Off: integrations can reach the network").to_string(), Tone::Caution, "integrations")
+    } else {
+        (tr("On").to_string(), Tone::Good, "privacy")
+    };
+    StatusItem {
+        glyph: SHIELD,
+        title: tr("No-network guarantee").to_string(),
+        detail,
+        tone,
+        target: (Page::Settings, Some(group)),
+    }
+}
+
+fn gate_item(s: &Settings) -> StatusItem {
+    StatusItem {
+        glyph: CODE_PROMPT,
+        title: tr("Recall Gate").to_string(),
+        detail: tr(if s.gate.enabled { "On" } else { "Off" }).to_string(),
+        tone: Tone::Neutral,
+        target: (Page::Gate, None),
+    }
+}
+
+fn fallback_item(active: usize) -> StatusItem {
+    let (detail, tone) = if active == 0 {
+        (tr("None active").to_string(), Tone::Good)
+    } else {
+        (
+            trn(active as i64, "1 part runs on a fallback", "{0} parts run on a fallback"),
+            Tone::Caution,
+        )
+    };
+    StatusItem {
+        glyph: WARNING,
+        title: tr("Fallback alerts").to_string(),
+        detail,
+        tone,
+        target: (Page::Settings, Some("log")),
+    }
+}
+
+fn home_card(
+    t: &FluentTheme,
+    heading: &str,
+    description: Option<String>,
+    trailing: Option<AnyElement>,
+) -> Div {
+    fluent_card(t)
+        .p(px(0.0))
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .child(
+            h_flex()
+                .w_full()
+                .min_h(px(48.0))
+                .px(px(16.0))
+                .py(px(12.0))
+                .gap(px(8.0))
+                .items_center()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.0))
+                        .child(body_strong(heading.to_string()).text_color(t.text_primary))
+                        .when_some(description, |d, text| {
+                            d.child(caption(text).text_color(t.text_secondary))
+                        }),
+                )
+                .when_some(trailing, |d, el| d.child(el)),
+        )
+}
+
+fn card_row(t: &FluentTheme) -> Div {
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .border_t_1()
+        .border_color(t.divider_stroke_default)
 }
 
 pub fn render_home_page(
@@ -105,7 +249,7 @@ pub fn render_home_page(
     content_width: f32,
     call_busy: bool,
     callbacks: HomeCallbacks,
-    _window: &mut Window,
+    window: &mut Window,
     cx: &App,
 ) -> impl IntoElement {
     let t = FluentTheme::of(cx);
@@ -119,42 +263,148 @@ pub fn render_home_page(
     let conn = agent.connection_state();
     let is_offline = matches!(conn, AgentErrorKind::NotRunning | AgentErrorKind::NotTrusted);
     let is_connecting = !is_offline && !agent.has_status();
-
-    let state_line = if is_offline {
-        friendly_error_text(conn, None)
-    } else if is_connecting {
-        tr("Connecting to BetterRecall…").to_string()
+    let col_w = if narrow {
+        row_width(content_width)
     } else {
-        let mut s = status_state_parts(&st, now).join("  ·  ");
-        let guarantee_shown = crate::views::notices::guarantee_notice_id(&settings)
-            .is_some_and(|id| !crate::views::notices::is_snoozed(&settings.ui.notices_snoozed, &id, now));
-        if settings.gate.enabled {
-            s.push_str(tr("  ·  Recall Gate is on"));
-        }
-        if guarantee_shown && crate::mock::ai_ends_guarantee(&settings.ai) {
-            s.push_str(tr("  ·  No-network guarantee off: cloud describe is on."));
-        }
-        if guarantee_shown && crate::views::notices::gate_reaches_internet(&settings) {
-            s.push_str(tr("  ·  No-network guarantee off: Recall Gate can reach the internet."));
-        }
-        if guarantee_shown && crate::views::notices::integrations_reach_network(&settings) {
-            s.push_str(tr("  ·  No-network guarantee off: Recall Gate integrations can reach the network."));
-        }
-        s
+        (row_width(content_width) - 16.0) / 2.0
     };
-    let dot_color = if is_offline || is_connecting {
-        t.system_neutral
-    } else if st.paused {
-        t.system_caution
-    } else if st.capturing {
-        t.system_success
+
+    let capture_item = {
+        let (detail, tone) = if is_offline {
+            (friendly_error_text(conn, None), Tone::Neutral)
+        } else if is_connecting {
+            (tr("Connecting to BetterRecall…").to_string(), Tone::Neutral)
+        } else {
+            let tone = if st.paused {
+                Tone::Caution
+            } else if st.capturing {
+                Tone::Good
+            } else {
+                Tone::Neutral
+            };
+            (status_state_parts(&st, now).join("  ·  "), tone)
+        };
+        StatusItem {
+            glyph: MONITOR,
+            title: tr("Capture").to_string(),
+            detail,
+            tone,
+            target: (Page::Settings, Some("capture")),
+        }
+    };
+    let mut status_items = vec![capture_item, update_item(&agent.update_status())];
+    if !is_offline && !is_connecting {
+        status_items.push(guarantee_item(&settings));
+        status_items.push(gate_item(&settings));
+        status_items.push(fallback_item(st.fallbacks.len()));
+    }
+
+    let app_block = h_flex()
+        .gap(px(16.0))
+        .items_center()
+        .flex_shrink_0()
+        .child({
+            let show_donate = callbacks.on_show_donate.clone();
+            div()
+                .id("home-app-icon")
+                .w(px(52.0))
+                .h(px(52.0))
+                .flex_shrink_0()
+                .rounded(px(10.0))
+                .bg(t.accent_fill_default)
+                .hover(|s| s.bg(t.accent_fill_secondary))
+                .active(|s| s.bg(t.accent_fill_tertiary))
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_click(move |_, window, cx| show_donate(window, cx))
+                .child(glyph_icon(HISTORY, 26.0).text_color(t.text_on_accent_primary))
+        })
+        .child({
+            let whats_new = callbacks.on_whats_new.clone();
+            v_flex()
+                .min_w_0()
+                .items_start()
+                .child(subtitle("BetterRecall").text_color(t.text_primary))
+                .child(
+                    caption(trf("Version {0}", &[&env!("CARGO_PKG_VERSION")]))
+                        .text_color(t.text_secondary),
+                )
+                .child(
+                    div().ml(px(-4.0)).child(
+                        FluentHyperlinkButton::new("home-whats-new", tr("What's new"))
+                            .padding(px(2.0), px(4.0), px(2.0), px(4.0))
+                            .on_click(move |_, window, cx| whats_new(window, cx)),
+                    ),
+                )
+        });
+
+    let status_row = h_flex()
+        .min_w_0()
+        .flex_wrap()
+        .gap(px(4.0))
+        .items_center()
+        .when(!narrow, |d| d.flex_1().justify_end())
+        .children(status_items.into_iter().enumerate().map(|(idx, item)| {
+            let nav = callbacks.on_navigate.clone();
+            let (page, group) = item.target;
+            FluentButton::new(("home-status", idx))
+                .subtle()
+                .accessible_name(format!("{}: {}", item.title, item.detail))
+                .padding(px(6.0), px(10.0), px(6.0), px(10.0))
+                .content(
+                    h_flex()
+                        .gap(px(12.0))
+                        .items_center()
+                        .child(
+                            glyph_icon(item.glyph, 20.0)
+                                .flex_shrink_0()
+                                .text_color(tone_color(item.tone, &t)),
+                        )
+                        .child(
+                            v_flex()
+                                .items_start()
+                                .min_w_0()
+                                .child(
+                                    body_strong(item.title)
+                                        .text_color(t.text_primary)
+                                        .whitespace_nowrap(),
+                                )
+                                .child(
+                                    caption(item.detail)
+                                        .text_color(t.text_secondary)
+                                        .max_w(px(260.0))
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis(),
+                                ),
+                        ),
+                )
+                .on_click(move |_, window, cx| {
+                    nav(page, group.map(str::to_string), window, cx);
+                })
+        }));
+
+    let header = if narrow {
+        v_flex()
+            .w_full()
+            .gap(px(12.0))
+            .child(app_block)
+            .child(status_row)
+            .into_any_element()
     } else {
-        t.system_neutral
+        h_flex()
+            .w_full()
+            .gap(px(24.0))
+            .items_center()
+            .child(app_block)
+            .child(status_row)
+            .into_any_element()
     };
 
     let call_pause = callbacks.on_agent_call.clone();
     let user_paused = is_user_paused(&st);
-
     let call_lock = callbacks.on_agent_call.clone();
     let show_unlock = callbacks.on_show_unlock.clone();
     let is_locked = st.locked;
@@ -181,193 +431,119 @@ pub fn render_home_page(
         trn(i64::from(st.retention_days), "1 day", "{0} days"),
     ));
 
-    let status_card = fluent_card(&t)
-        .px(px(20.0))
-        .py(px(16.0))
+    let history_buttons = h_flex()
+        .flex_shrink_0()
+        .gap(px(8.0))
+        .items_center()
         .child(
-            v_flex()
-                .w_full()
-                .gap(px(16.0))
-                .child(
-                    h_flex()
-                        .w_full()
-                        .gap(px(16.0))
-                        .items_center()
-                        .child({
-                            let show_donate = callbacks.on_show_donate.clone();
-                            div()
-                                .id("home-app-icon")
-                                .w(px(52.0))
-                                .h(px(52.0))
-                                .flex_shrink_0()
-                                .rounded(px(10.0))
-                                .bg(t.accent_fill_default)
-                                .hover(|s| s.bg(t.accent_fill_secondary))
-                                .active(|s| s.bg(t.accent_fill_tertiary))
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .on_click(move |_, window, cx| show_donate(window, cx))
-                                .child(glyph_icon(HISTORY, 26.0).text_color(t.text_on_accent_primary))
-                        })
+            FluentButton::new("home-pause-btn")
+                .accent()
+                .min_w(px(96.0))
+                .disabled(
+                    is_offline
+                        || is_connecting
+                        || call_busy
+                        || crate::mock::types::is_panic_paused(&st),
+                )
+                .label(pause_button_label(&st))
+                .on_click(move |_, window, cx| {
+                    let call = if user_paused {
+                        HomeAgentCall::Resume
+                    } else {
+                        HomeAgentCall::Pause
+                    };
+                    call_pause(call, window, cx);
+                }),
+        )
+        .child(
+            FluentButton::new("home-lock-btn")
+                .min_w(px(96.0))
+                .disabled(is_offline || is_connecting || (call_busy && !is_locked))
+                .label(if is_locked { tr("Unlock") } else { tr("Lock") })
+                .on_click(move |_, window, cx| {
+                    if is_locked {
+                        show_unlock(window, cx);
+                        return;
+                    }
+                    call_lock(HomeAgentCall::Lock, window, cx);
+                }),
+        )
+        .into_any_element();
+
+    let history_card = home_card(&t, tr("History"), None, Some(history_buttons)).child({
+        let cols = stat_columns(stats.len(), stats_width(col_w), STAT_W);
+        let mut rows = v_flex().w_full();
+        let mut stats = stats.into_iter().peekable();
+        while stats.peek().is_some() {
+            let row: Vec<_> = stats.by_ref().take(cols).collect();
+            rows = rows.child(h_flex().w_full().items_start().children(row.into_iter().map(
+                |(label, value)| {
+                    v_flex()
+                        .w(px(STAT_W))
+                        .pr(px(STAT_GAP))
+                        .min_h(px(48.0))
+                        .gap(px(2.0))
                         .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(px(4.0))
-                                .child(subtitle("BetterRecall").text_color(t.text_primary))
-                                .child(
-                                    h_flex()
-                                        .w_full()
-                                        .min_w_0()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .child(
-                                            div()
-                                                .w(px(10.0))
-                                                .h(px(10.0))
-                                                .flex_shrink_0()
-                                                .rounded_full()
-                                                .bg(dot_color),
-                                        )
-                                        .child(
-                                            body(state_line)
-                                                .text_color(t.text_primary)
-                                                .flex_1()
-                                                .min_w_0()
-                                                .overflow_hidden()
-                                                .when(!narrow, |d| d.whitespace_nowrap().text_ellipsis()),
-                                        ),
-                                ),
+                            caption(tr(label))
+                                .text_color(t.text_secondary)
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis(),
                         )
                         .child(
-                            h_flex()
-                                .flex_shrink_0()
-                                .gap(px(8.0))
-                                .items_center()
-                                .child(
-                                    FluentButton::new("home-pause-btn")
-                                        .accent()
-                                        .min_w(px(96.0))
-                                        .disabled(
-                                            is_offline
-                                                || is_connecting
-                                                || call_busy
-                                                || crate::mock::types::is_panic_paused(&st),
-                                        )
-                                        .label(pause_button_label(&st))
-                                        .on_click(move |_, window, cx| {
-                                            let call = if user_paused {
-                                                HomeAgentCall::Resume
-                                            } else {
-                                                HomeAgentCall::Pause
-                                            };
-                                            call_pause(call, window, cx);
-                                        }),
-                                )
-                                .child(
-                                    FluentButton::new("home-lock-btn")
-                                        .min_w(px(96.0))
-                                        .disabled(
-                                            is_offline || is_connecting || (call_busy && !is_locked),
-                                        )
-                                        .label(if is_locked { tr("Unlock") } else { tr("Lock") })
-                                        .on_click(move |_, window, cx| {
-                                            if is_locked {
-                                                show_unlock(window, cx);
-                                                return;
-                                            }
-                                            call_lock(HomeAgentCall::Lock, window, cx);
-                                        }),
-                                ),
-                        ),
-                )
-                .child({
-                    let cols = stat_columns(stats.len(), stats_width(content_width), STAT_W);
-                    let mut rows = v_flex().w_full();
-                    let mut stats = stats.into_iter().peekable();
-                    while stats.peek().is_some() {
-                        let row: Vec<_> = stats.by_ref().take(cols).collect();
-                        rows = rows.child(h_flex().w_full().items_start().children(row.into_iter().map(
-                            |(label, value)| {
+                            body_strong(value)
+                                .text_color(t.text_primary)
+                                .w_full()
+                                .overflow_hidden(),
+                        )
+                },
+            )));
+        }
+        card_row(&t).px(px(16.0)).pt(px(12.0)).pb(px(4.0)).child(rows)
+    });
+
+    let quick_access_card = home_card(&t, tr("Quick access"), None, None).child(
+        card_row(&t)
+            .flex_wrap()
+            .gap(px(8.0))
+            .px(px(12.0))
+            .py(px(12.0))
+            .children(
+                TILES
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (_, _, target))| *target != Some(Page::Replays) || replays_on)
+                    .map(|(idx, (glyph, label, target))| {
+                        let nav = callbacks.on_navigate.clone();
+                        let launch = callbacks.on_show_launcher.clone();
+                        let target = *target;
+                        FluentButton::new(("home-tile", idx))
+                            .accessible_name(tr(label))
+                            .subtle()
+                            .size(px(116.0), px(84.0))
+                            .padding(px(4.0), px(4.0), px(4.0), px(4.0))
+                            .content(
                                 v_flex()
-                                    .w(px(STAT_W))
-                                    .pr(px(STAT_GAP))
-                                    .min_h(px(48.0))
-                                    .gap(px(2.0))
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(px(8.0))
+                                    .child(glyph_icon(glyph, 24.0).text_color(t.accent_text_primary))
                                     .child(
-                                        caption(tr(label))
-                                            .text_color(t.text_secondary)
+                                        body(tr(label))
+                                            .text_color(t.text_primary)
+                                            .max_w(px(108.0))
                                             .overflow_hidden()
                                             .whitespace_nowrap()
                                             .text_ellipsis(),
-                                    )
-                                    .child(
-                                        body_strong(value)
-                                            .text_color(t.text_primary)
-                                            .w_full()
-                                            .overflow_hidden(),
-                                    )
-                            },
-                        )));
-                    }
-                    rows
-                }),
-        );
-
-    let quick_access_card = fluent_card(&t)
-        .pt(px(12.0))
-        .pr(px(16.0))
-        .pb(px(16.0))
-        .pl(px(16.0))
-        .child(
-            v_flex()
-                .w_full()
-                .gap(px(8.0))
-                .child(body_strong(tr("Quick access")).text_color(t.text_primary))
-                .child(
-                    h_flex()
-                        .w_full()
-                        .flex_wrap()
-                        .gap(px(8.0))
-                        .pb(px(9.0))
-                        .children(TILES.iter().enumerate().filter(|(_, (_, _, target))| {
-                            *target != Some(Page::Replays) || replays_on
-                        }).map(|(idx, (glyph, label, target))| {
-                            let nav = callbacks.on_navigate.clone();
-                            let launch = callbacks.on_show_launcher.clone();
-                            let target = *target;
-                            FluentButton::new(("home-tile", idx))
-                                .accessible_name(tr(label))
-                                .subtle()
-                                .size(px(116.0), px(84.0))
-                                .padding(px(4.0), px(4.0), px(4.0), px(4.0))
-                                .content(
-                                    v_flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .gap(px(8.0))
-                                        .child(
-                                            glyph_icon(glyph, 24.0)
-                                                .text_color(t.accent_text_primary),
-                                        )
-                                        .child(
-                                            body(tr(label))
-                                                .text_color(t.text_primary)
-                                                .max_w(px(108.0))
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
-                                                .text_ellipsis(),
-                                        ),
-                                )
-                                .on_click(move |_, window, cx| match target {
-                                    Some(page) => nav(page, None, window, cx),
-                                    None => launch(window, cx),
-                                })
-                        })),
-                ),
-        );
+                                    ),
+                            )
+                            .on_click(move |_, window, cx| match target {
+                                Some(page) => nav(page, None, window, cx),
+                                None => launch(window, cx),
+                            })
+                    }),
+            ),
+    );
 
     let nav_shortcuts = callbacks.on_navigate.clone();
     let shortcut_rows: Vec<(&'static str, String)> = SHORTCUT_ACTIONS
@@ -382,142 +558,129 @@ pub fn render_home_page(
         })
         .collect();
 
-    let shortcuts_card = fluent_card(&t)
-        .pt(px(12.0))
-        .pr(px(16.0))
-        .pb(px(16.0))
-        .pl(px(16.0))
-        .child(
-            v_flex()
-                .w_full()
+    let shortcuts_card = home_card(
+        &t,
+        tr("Shortcuts"),
+        None,
+        Some(
+            FluentHyperlinkButton::new("home-edit-shortcuts", tr("Change"))
+                .padding(px(2.0), px(8.0), px(2.0), px(8.0))
+                .on_click(move |_, window, cx| {
+                    nav_shortcuts(Page::Shortcuts, None, window, cx);
+                })
+                .into_any_element(),
+        ),
+    )
+    .children(shortcut_rows.into_iter().map(|(label, keys)| {
+        let chips = if keys.is_empty() {
+            h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .child(body(tr("Not set")).text_color(t.text_secondary))
+        } else {
+            h_flex()
+                .flex_shrink_0()
+                .items_center()
                 .gap(px(4.0))
+                .children(keys.split('+').map(|part| fluent_keycap(part.to_string(), &t)))
+        };
+        card_row(&t)
+            .min_h(px(40.0))
+            .px(px(16.0))
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                body(tr(label))
+                    .text_color(t.text_primary)
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis(),
+            )
+            .child(chips)
+    }));
+
+    let features_card = home_card(&t, tr("Features"), None, None).children(
+        FEATURES.iter().enumerate().map(|(idx, (key, glyph, label, group))| {
+            let gated = crate::views::edition::key_reason(key, &settings).or_else(|| {
+                crate::views::edition::audio_models_reason(key, &settings, audio_models_missing)
+            });
+            let checked = gated.is_none() && settings.get_bool(key).unwrap_or(false);
+            let detail = gated.clone().or_else(|| {
+                (*key == "ai.enabled" && !settings.ai.provider.is_empty())
+                    .then(|| provider_display_name(&settings.ai.provider).to_string())
+            });
+            let call_toggle = callbacks.on_agent_call.clone();
+            let ai_provider = settings.ai.provider.clone();
+            let key_owned = *key;
+            let nav_group = callbacks.on_navigate.clone();
+            let group_owned = (*group).to_string();
+
+            card_row(&t)
+                .min_h(px(48.0))
+                .pl(px(16.0))
+                .pr(px(8.0))
+                .gap(px(12.0))
+                .child(glyph_icon(glyph, 16.0).flex_shrink_0().text_color(t.text_primary))
                 .child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .child(body_strong(tr("Shortcuts")).text_color(t.text_primary))
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
                         .child(
-                            FluentHyperlinkButton::new("home-edit-shortcuts", tr("Change"))
-                                .padding(px(2.0), px(8.0), px(2.0), px(8.0))
-                                .on_click(move |_, window, cx| {
-                                    nav_shortcuts(Page::Shortcuts, None, window, cx);
-                                }),
-                        ),
+                            body(tr(label))
+                                .text_color(t.text_primary)
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis(),
+                        )
+                        .children(detail.map(|r| {
+                            caption(r)
+                                .text_color(t.text_secondary)
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                        })),
                 )
-                .child(v_flex().w_full().mt(px(1.0)).gap(px(2.0)).children(
-                    shortcut_rows.into_iter().map(|(label, keys)| {
-                        let chips = if keys.is_empty() {
-                            h_flex()
-                                .items_center()
-                                .child(body(tr("Not set")).text_color(t.text_secondary))
-                        } else {
-                            h_flex().items_center().gap(px(4.0)).children(
-                                keys.split('+').map(|part| fluent_keycap(part.to_string(), &t)),
-                            )
-                        };
-                        h_flex()
-                            .w_full()
-                            .min_h(px(36.0))
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .child(
-                                body(tr(label))
-                                    .text_color(t.text_primary)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis(),
-                            )
-                            .child(chips)
-                    }),
-                )),
-        );
-
-    let features_card = fluent_card(&t)
-        .pt(px(12.0))
-        .pr(px(8.0))
-        .pb(px(12.0))
-        .pl(px(16.0))
-        .child(
-            v_flex()
-                .w_full()
-                .gap(px(4.0))
                 .child(
-                    body_strong(tr("Features"))
-                        .text_color(t.text_primary)
-                        .mb(px(4.0)),
+                    FluentToggleSwitch::new(("home-feat-sw", idx), checked)
+                        .disabled(gated.is_some() || is_offline || is_connecting)
+                        .accessible_name(tr(label))
+                        .on_toggle(move |next, window, cx| {
+                            if next
+                                && let Some(w) = TurnOnWarning::for_key(key_owned, &ai_provider)
+                            {
+                                PENDING_WARNING.with(|p| *p.borrow_mut() = Some(w));
+                                window.refresh();
+                                return;
+                            }
+                            call_toggle(HomeAgentCall::SetBool(key_owned, next), window, cx);
+                        }),
                 )
-                .child(v_flex().w_full().children(FEATURES.iter().enumerate().map(
-                    |(idx, (key, glyph, label, group))| {
-                        let gated = crate::views::edition::key_reason(key, &settings).or_else(|| {
-                            crate::views::edition::audio_models_reason(
-                                key,
-                                &settings,
-                                audio_models_missing,
-                            )
-                        });
-                        let checked = gated.is_none() && settings.get_bool(key).unwrap_or(false);
-                        let nav_group = callbacks.on_navigate.clone();
-                        let group_owned = (*group).to_string();
-
-                        h_flex()
-                            .w_full()
-                            .min_h(px(44.0))
-                            .gap(px(12.0))
-                            .items_center()
-                            .child(glyph_icon(glyph, 16.0).text_color(t.text_primary))
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        body(tr(label))
-                                            .text_color(t.text_primary)
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_ellipsis(),
-                                    )
-                                    .children(gated.clone().map(|r| {
-                                        caption(r)
-                                            .text_color(t.text_secondary)
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                    })),
-                            )
-                            .when(gated.is_none() && !is_offline && !is_connecting, |row| {
-                                row.child(
-                                    caption(tr(if checked { "On" } else { "Off" }))
-                                        .text_color(t.text_secondary)
-                                        .flex_shrink_0(),
-                                )
-                            })
-                            .child(
-                                FluentButton::new(("home-feat-open", idx))
-                                    .accessible_name(feature_target_name(group))
-                                    .subtle()
-                                    .size(px(34.0), px(30.0))
-                                    .padding(px(8.0), px(10.0), px(8.0), px(10.0))
-                                    .content(
-                                        glyph_icon(CHEVRON_RIGHT, 12.0).text_color(t.text_primary),
-                                    )
-                                    .on_click(move |_, window, cx| {
-                                        let (page, param) = feature_target(&group_owned);
-                                        nav_group(page, param, window, cx);
-                                    }),
-                            )
-                    },
-                ))),
-        );
+                .child(
+                    FluentButton::new(("home-feat-open", idx))
+                        .accessible_name(feature_target_name(group))
+                        .subtle()
+                        .size(px(34.0), px(30.0))
+                        .padding(px(8.0), px(10.0), px(8.0), px(10.0))
+                        .content(glyph_icon(CHEVRON_RIGHT, 12.0).text_color(t.text_primary))
+                        .on_click(move |_, window, cx| {
+                            let (page, param) = feature_target(&group_owned);
+                            nav_group(page, param, window, cx);
+                        }),
+                )
+        }),
+    );
 
     let left_col = v_flex()
+        .w_full()
+        .min_w_0()
         .gap(px(16.0))
+        .child(history_card)
         .child(quick_access_card)
         .child(shortcuts_card);
 
-    let lower_section = if narrow {
+    let grid = if narrow {
         v_flex()
             .w_full()
             .gap(px(16.0))
@@ -534,6 +697,29 @@ pub fn render_home_page(
             .into_any_element()
     };
 
+    let warning_dialog = PENDING_WARNING.with(|p| p.borrow().clone()).map(|w| {
+        let key = w.key();
+        let call_on = callbacks.on_agent_call.clone();
+        let vp = window.viewport_size();
+        let dialog = render_turn_on_dialog(
+            &w,
+            &t,
+            move |_, window, cx| {
+                PENDING_WARNING.with(|p| *p.borrow_mut() = None);
+                call_on(HomeAgentCall::SetBool(key, true), window, cx);
+            },
+            |_, window, _cx| {
+                PENDING_WARNING.with(|p| *p.borrow_mut() = None);
+                window.refresh();
+            },
+        );
+        deferred(
+            anchored()
+                .position(point(px(0.0), px(0.0)))
+                .child(div().relative().w(vp.width).h(vp.height).occlude().child(dialog)),
+        )
+        .priority(10)
+    });
 
     let reindex_card = st.reindex.as_ref().filter(|r| r.active).map(|rx| {
         let call_stop = callbacks.on_agent_call.clone();
@@ -560,12 +746,13 @@ pub fn render_home_page(
                     title(tr("Home"))
                         .text_color(t.text_primary)
                         .min_h(px(38.0))
-                        .mb(px(12.0)),
+                        .mb(px(4.0)),
                 )
-                .child(status_card)
+                .child(header)
                 .when_some(reindex_card, |d, card| d.child(card))
-                .child(lower_section),
+                .child(grid),
         )
+        .when_some(warning_dialog, |d, dlg| d.child(dlg))
 }
 
 pub const NEEDED_MODELS_TITLE: &str = "Model files needed on this PC";
@@ -653,8 +840,8 @@ fn gpu_yield_text(g: &br_contracts::GpuYieldStatus) -> String {
     }
 }
 
-fn stats_width(content_width: f32) -> f32 {
-    content_width - 2.0 * crate::fluent::page::PAGE_PAD_X - 40.0 - 2.0
+fn stats_width(col_w: f32) -> f32 {
+    col_w - 32.0 - 2.0
 }
 
 fn stat_columns(n: usize, avail_w: f32, item_w: f32) -> usize {
@@ -696,10 +883,9 @@ mod tests {
 
     #[test]
     fn mcp_feature_chevron_opens_the_mcp_page() {
-        let _why = br_testwhy::why!("U2 (86e9aac): Home MCP feature chevron opened Settings > IPC instead of the MCP page (agents.md 5)");
+        let _why = br_testwhy::why!("U2 (86e9aac): Home MCP feature chevron opened Settings > IPC instead of the MCP section; since 0.7.0 s3 MCP options live in Settings > MCP tools and approvals, so the chevron opens that section (plan 0.7.0 s3)");
         let (_, _, _, group) = FEATURES.iter().find(|f| f.0 == "mcp.enabled").unwrap();
-        assert_eq!(feature_target(group), (Page::Mcp, None));
+        assert_eq!(feature_target(group), (Page::Settings, Some("mcpTools".to_string())));
         assert_eq!(feature_target("ipc"), (Page::Settings, Some("ipc".to_string())));
-        assert_eq!(feature_target_name(group), "Open MCP");
     }
 }

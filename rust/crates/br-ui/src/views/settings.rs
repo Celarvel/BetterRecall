@@ -253,6 +253,110 @@ pub const GATE_ENABLE_TEXT: &str = "Recall Gate runs your rules on their own: it
      - BetterRecall can no longer guarantee your security once rules run programs or scripts, or other programs can trigger rules. Protection is on by default but cannot catch everything.\n\
      - Only add rules you understand. Turn Recall Gate off to stop all rules at once.";
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnOnWarning {
+    Cloud { provider_label: String },
+    Local,
+    Gate,
+    Http,
+    Webhooks,
+    HomeAssistant,
+}
+
+impl TurnOnWarning {
+    pub fn for_key(key: &str, ai_provider: &str) -> Option<Self> {
+        Some(match key {
+            "gate.enabled" => Self::Gate,
+            "integrations.http" => Self::Http,
+            "integrations.webhooks" => Self::Webhooks,
+            "integrations.homeAssistant" => Self::HomeAssistant,
+            "ai.enabled" if ai_provider == "local" => Self::Local,
+            "ai.enabled" => Self::Cloud {
+                provider_label: provider_display_name(ai_provider).to_string(),
+            },
+            _ => return None,
+        })
+    }
+
+    pub fn key(&self) -> &'static str {
+        match self {
+            Self::Cloud { .. } | Self::Local => "ai.enabled",
+            Self::Gate => "gate.enabled",
+            Self::Http => "integrations.http",
+            Self::Webhooks => "integrations.webhooks",
+            Self::HomeAssistant => "integrations.homeAssistant",
+        }
+    }
+
+    fn id(&self) -> &'static str {
+        match self {
+            Self::Cloud { .. } => "settings-ai-confirm",
+            Self::Local => "settings-local-ai-confirm",
+            Self::Gate => "settings-gate-confirm",
+            Self::Http => "settings-http-confirm",
+            Self::Webhooks => "settings-webhooks-confirm",
+            Self::HomeAssistant => "settings-home-assistant-confirm",
+        }
+    }
+
+    fn title(&self) -> &'static str {
+        match self {
+            Self::Cloud { .. } => tr("End the no-network guarantee?"),
+            Self::Local => tr("Turn on Local AI?"),
+            Self::Gate => tr("Turn on Recall Gate?"),
+            Self::Http => tr("Turn on HTTP to other hosts?"),
+            Self::Webhooks => tr("Turn on webhooks?"),
+            Self::HomeAssistant => tr("Turn on Home Assistant?"),
+        }
+    }
+
+    fn primary(&self) -> &'static str {
+        match self {
+            Self::Cloud { .. } => tr("Turn on and end guarantee"),
+            Self::Gate => tr("Turn on Recall Gate"),
+            Self::Local | Self::Http | Self::Webhooks | Self::HomeAssistant => tr("Turn on"),
+        }
+    }
+
+    fn message(&self) -> String {
+        match self {
+            Self::Cloud { provider_label } => trf(
+                "Turning this on ends the no-network guarantee: BetterRecall will be able to send images to {0} over the internet.\n\n\
+                 - Nothing is sent until you press Describe on a capture and then Send.\n\
+                 - Only the image shown in the preview is sent; when redaction is on, that is the redacted copy.\n\
+                 - {1}'s own privacy terms apply to what you send.\n\
+                 - Turn cloud describe off to restore the guarantee.",
+                &[provider_label, provider_label],
+            ),
+            Self::Local => tr(LOCAL_AI_ENABLE_TEXT).to_string(),
+            Self::Gate => tr(GATE_ENABLE_TEXT).to_string(),
+            Self::Http => tr(HTTP_ENABLE_TEXT).to_string(),
+            Self::Webhooks => tr(WEBHOOKS_ENABLE_TEXT).to_string(),
+            Self::HomeAssistant => tr(HOME_ASSISTANT_ENABLE_TEXT).to_string(),
+        }
+    }
+}
+
+pub fn render_turn_on_dialog(
+    w: &TurnOnWarning,
+    t: &FluentTheme,
+    on_ok: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    on_cancel: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    render_content_dialog(
+        w.id(),
+        w.title(),
+        body(w.message()).text_color(t.text_primary).into_any_element(),
+        w.primary(),
+        tr("Cancel"),
+        true,
+        false,
+        t,
+        on_ok,
+        on_cancel,
+    )
+}
+
 fn dialog_drops_on_lock(d: &SettingsDialog) -> bool {
     matches!(
         d,
@@ -2842,6 +2946,23 @@ impl SettingsShellView {
         .detach();
     }
 
+    fn turn_on_dialog(&self, w: TurnOnWarning, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let key = w.key();
+        render_turn_on_dialog(
+            &w,
+            t,
+            cx.listener(move |this, _, _, cx| {
+                this.dialog = None;
+                this.editor.set_bool(key, true);
+                cx.notify();
+            }),
+            cx.listener(|this, _, _, cx| {
+                this.dialog = None;
+                cx.notify();
+            }),
+        )
+    }
+
     fn render_dialog(
         &self,
         t: &FluentTheme,
@@ -2849,144 +2970,19 @@ impl SettingsShellView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         match self.dialog.as_ref()? {
-            SettingsDialog::ConfirmCloudEnable { provider_label } => {
-                let msg = trf(
-                    "Turning this on ends the no-network guarantee: BetterRecall will be able to send images to {0} over the internet.\n\n\
-                     - Nothing is sent until you press Describe on a capture and then Send.\n\
-                     - Only the image shown in the preview is sent; when redaction is on, that is the redacted copy.\n\
-                     - {1}'s own privacy terms apply to what you send.\n\
-                     - Turn cloud describe off to restore the guarantee.",
-                    &[&provider_label, &provider_label],
-                );
-                Some(render_content_dialog(
-                    "settings-ai-confirm",
-                    tr("End the no-network guarantee?"),
-                    body(msg).text_color(t.text_primary).into_any_element(),
-                    tr("Turn on and end guarantee"),
-                    tr("Cancel"),
-                    true,
-                    false,
-                    t,
-                    cx.listener(|this, _, _, cx| {
-                        this.dialog = None;
-                        this.editor.set_bool("ai.enabled", true);
-                        cx.notify();
-                    }),
-                    cx.listener(|this, _, _, cx| {
-                        this.dialog = None;
-                        cx.notify();
-                    }),
-                ))
-            }
-            SettingsDialog::ConfirmLocalEnable => {
-                let msg = tr(LOCAL_AI_ENABLE_TEXT);
-                Some(render_content_dialog(
-                    "settings-local-ai-confirm",
-                    tr("Turn on Local AI?"),
-                    body(msg).text_color(t.text_primary).into_any_element(),
-                    tr("Turn on"),
-                    tr("Cancel"),
-                    true,
-                    false,
-                    t,
-                    cx.listener(|this, _, _, cx| {
-                        this.dialog = None;
-                        this.editor.set_bool("ai.enabled", true);
-                        cx.notify();
-                    }),
-                    cx.listener(|this, _, _, cx| {
-                        this.dialog = None;
-                        cx.notify();
-                    }),
-                ))
-            }
-            SettingsDialog::ConfirmGateEnable => {
-                let msg = tr(GATE_ENABLE_TEXT);
-                Some(render_content_dialog(
-                    "settings-gate-confirm",
-                    tr("Turn on Recall Gate?"),
-                    body(msg).text_color(t.text_primary).into_any_element(),
-                    tr("Turn on Recall Gate"),
-                    tr("Cancel"),
-                    true,
-                    false,
-                    t,
-                    cx.listener(|this, _, _, cx| {
-                        this.dialog = None;
-                        this.editor.set_bool("gate.enabled", true);
-                        cx.notify();
-                    }),
-                    cx.listener(|this, _, _, cx| {
-                        this.dialog = None;
-                        cx.notify();
-                    }),
-                ))
-            }
-            SettingsDialog::ConfirmHttpEnable => {
-                let msg = tr(HTTP_ENABLE_TEXT);
-                Some(render_content_dialog(
-                    "settings-http-confirm",
-                    tr("Turn on HTTP to other hosts?"),
-                    body(msg).text_color(t.text_primary).into_any_element(),
-                    tr("Turn on"),
-                    tr("Cancel"),
-                    true,
-                    false,
-                    t,
-                    cx.listener(|this, _, _, cx| {
-                        this.dialog = None;
-                        this.editor.set_bool("integrations.http", true);
-                        cx.notify();
-                    }),
-                    cx.listener(|this, _, _, cx| {
-                        this.dialog = None;
-                        cx.notify();
-                    }),
-                ))
-            }
+            SettingsDialog::ConfirmCloudEnable { provider_label } => Some(self.turn_on_dialog(
+                TurnOnWarning::Cloud { provider_label: provider_label.clone() },
+                t,
+                cx,
+            )),
+            SettingsDialog::ConfirmLocalEnable => Some(self.turn_on_dialog(TurnOnWarning::Local, t, cx)),
+            SettingsDialog::ConfirmGateEnable => Some(self.turn_on_dialog(TurnOnWarning::Gate, t, cx)),
+            SettingsDialog::ConfirmHttpEnable => Some(self.turn_on_dialog(TurnOnWarning::Http, t, cx)),
             SettingsDialog::ConfirmWebhooksEnable => {
-                let msg = tr(WEBHOOKS_ENABLE_TEXT);
-                Some(render_content_dialog(
-                    "settings-webhooks-confirm",
-                    tr("Turn on webhooks?"),
-                    body(msg).text_color(t.text_primary).into_any_element(),
-                    tr("Turn on"),
-                    tr("Cancel"),
-                    true,
-                    false,
-                    t,
-                    cx.listener(|this, _, _, cx| {
-                        this.dialog = None;
-                        this.editor.set_bool("integrations.webhooks", true);
-                        cx.notify();
-                    }),
-                    cx.listener(|this, _, _, cx| {
-                        this.dialog = None;
-                        cx.notify();
-                    }),
-                ))
+                Some(self.turn_on_dialog(TurnOnWarning::Webhooks, t, cx))
             }
             SettingsDialog::ConfirmHomeAssistantEnable => {
-                let msg = tr(HOME_ASSISTANT_ENABLE_TEXT);
-                Some(render_content_dialog(
-                    "settings-home-assistant-confirm",
-                    tr("Turn on Home Assistant?"),
-                    body(msg).text_color(t.text_primary).into_any_element(),
-                    tr("Turn on"),
-                    tr("Cancel"),
-                    true,
-                    false,
-                    t,
-                    cx.listener(|this, _, _, cx| {
-                        this.dialog = None;
-                        this.editor.set_bool("integrations.homeAssistant", true);
-                        cx.notify();
-                    }),
-                    cx.listener(|this, _, _, cx| {
-                        this.dialog = None;
-                        cx.notify();
-                    }),
-                ))
+                Some(self.turn_on_dialog(TurnOnWarning::HomeAssistant, t, cx))
             }
             SettingsDialog::ConfirmReembed { family, captures, eta_s } => {
                 let msg = crate::views::engine_choice::reembed_confirm_text(family, *captures, *eta_s);

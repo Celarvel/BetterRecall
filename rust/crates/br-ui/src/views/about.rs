@@ -215,6 +215,10 @@ impl AboutView {
         self.update_view.update(cx, |v, cx| v.reload(cx));
     }
 
+    pub fn show_whats_new(&mut self, cx: &mut Context<Self>) {
+        self.update_view.update(cx, |v, cx| v.open_changelog(cx));
+    }
+
     fn open_link(&mut self, url: &str, cx: &mut Context<Self>) {
         match links::open_url(url, self.no_shell) {
             Ok(()) => {

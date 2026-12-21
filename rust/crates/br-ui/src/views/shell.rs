@@ -36,6 +36,7 @@ use crate::mock::{
     status_detail_parts, status_state_parts,
 };
 use crate::views::about::{AboutEvent, AboutView};
+use crate::views::presence::PresencePrompt;
 use crate::views::donate::DonateFocus;
 use crate::views::audit::AuditView;
 use crate::views::bench::BenchView;
@@ -105,6 +106,7 @@ pub struct MainShell {
     last_warning_codes: Vec<String>,
     action_bar: Option<(InfoBarSeverity, String)>,
     home_error: Option<String>,
+    home_presence: PresencePrompt,
     start_busy: bool,
     start_gen: u64,
     reset_confirm_open: bool,
@@ -472,6 +474,14 @@ impl MainShell {
         subscriptions.push(cx.on_focus_lost(window, |_, window, cx| {
             crate::fluent::controls::restore_dialog_focus(window, cx);
         }));
+        let home_presence = PresencePrompt::new(window, cx);
+        subscriptions.push(home_presence.subscribe_enter(
+            |v: &mut Self| &mut v.home_presence,
+            agent.clone(),
+            Self::home_presence_done,
+            window,
+            cx,
+        ));
 
         let initial_page = if args.mock_firstrun && !args.page_explicit {
             Page::Consent
@@ -533,6 +543,7 @@ impl MainShell {
             last_warning_codes: Vec::new(),
             action_bar: None,
             home_error: None,
+            home_presence,
             start_busy: false,
             start_gen: 0,
             reset_confirm_open: false,
@@ -939,12 +950,42 @@ impl MainShell {
         );
     }
 
+    fn home_presence_done(
+        &mut self,
+        res: Result<(), String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.home_error = res.err();
+        (self.on_settings_changed)(window, cx);
+        cx.notify();
+    }
+
+    fn open_whats_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(Page::Settings, Some("about".to_string()), window, cx);
+        self.about_view.update(cx, |v, cx| v.show_whats_new(cx));
+    }
+
     fn run_home_call(&mut self, call: HomeAgentCall, window: &mut Window, cx: &mut Context<Self>) {
+        if let HomeAgentCall::SetBool(key, value) = call {
+            self.home_error = None;
+            PresencePrompt::set_bool_with_presence(
+                |v: &mut Self| &mut v.home_presence,
+                self.agent.clone(),
+                key.to_string(),
+                value,
+                Self::home_presence_done,
+                window,
+                cx,
+            );
+            return;
+        }
         self.run_agent_call(
             move |agent| match call {
                 HomeAgentCall::Pause => agent.pause(None),
                 HomeAgentCall::Resume => agent.resume(),
                 HomeAgentCall::Lock => agent.lock(),
+                HomeAgentCall::SetBool(..) => Ok(()),
                 HomeAgentCall::ReindexStop => agent.reindex_stop().map(|_| ()),
             },
             |this, res, window, cx| {
@@ -1701,6 +1742,7 @@ impl Render for MainShell {
                     let entity_unlock = cx.entity().downgrade();
                     let entity_call = cx.entity().downgrade();
                     let entity_donate = cx.entity().downgrade();
+                    let entity_news = cx.entity().downgrade();
                     let show_launcher = self.on_show_launcher.clone();
                     let callbacks = HomeCallbacks {
                         on_navigate: Rc::new(move |page, group, window, cx| {
@@ -1722,6 +1764,11 @@ impl Render for MainShell {
                         on_show_donate: Rc::new(move |window, cx| {
                             let _ = entity_donate.update(cx, |this, cx| {
                                 this.open_donate(false, window, cx);
+                            });
+                        }),
+                        on_whats_new: Rc::new(move |window, cx| {
+                            let _ = entity_news.update(cx, |this, cx| {
+                                this.open_whats_new(window, cx);
                             });
                         }),
                     };
@@ -2310,6 +2357,19 @@ impl Render for MainShell {
             .when_some(self.border_dialog.clone(), |d, b| {
                 d.child(self.render_border_dialog(&t, b, win_build, cx))
             })
+            .when_some(
+                self.home_presence.render(
+                    "home-presence-dlg",
+                    "home-presence-box",
+                    |v: &mut Self| &mut v.home_presence,
+                    self.agent.clone(),
+                    Self::home_presence_done,
+                    &t,
+                    window,
+                    cx,
+                ),
+                |d, dlg| d.child(dlg),
+            )
             .when(self.reset_confirm_open, |d| {
                 d.child(crate::motion::fade_in(
                     self.modal_keys(

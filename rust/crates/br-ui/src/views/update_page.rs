@@ -105,7 +105,7 @@ impl UpdateView {
         }
     }
 
-    fn open_changelog(&mut self, cx: &mut Context<Self>) {
+    pub fn open_changelog(&mut self, cx: &mut Context<Self>) {
         let dir = self.agent.ui_exe_dir();
         self.notes_dialog = Some(notes_lines(
             dir.as_deref(),
