@@ -17,7 +17,7 @@ use gpui_component::{h_flex, v_flex};
 
 use super::graph::{self, NODE_H, NODE_W, NodePath, NodePos, POWERFUL_KINDS, Slot, StepNode};
 use super::{EditorView, GateEditor, Selection};
-use crate::fluent::controls::{FluentButton, render_fluent_text_box};
+use crate::fluent::controls::{FluentButton, flyout_shadows, render_fluent_text_box};
 use crate::fluent::icons::{WARNING, glyph_icon};
 use crate::fluent::tokens::{FluentTheme, with_opacity};
 use crate::fluent::typography::{body, caption};
@@ -28,7 +28,8 @@ const ZOOM_MAX: f32 = 2.0;
 const GRID: f32 = 10.0;
 const PORT: f32 = 12.0;
 const PALETTE_W: f32 = 220.0;
-const PALETTE_MAX_H: f32 = 360.0;
+const PALETTE_LIST_MAX_H: f32 = 320.0;
+const PALETTE_CHROME_H: f32 = 78.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Port {
@@ -57,6 +58,8 @@ pub struct CanvasState {
     pub bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub palette: Option<Palette>,
     pub palette_input: Entity<InputState>,
+    pub palette_sel: usize,
+    pub palette_scroll: gpui::ScrollHandle,
     pub fit_pending: bool,
 }
 
@@ -69,6 +72,8 @@ impl CanvasState {
             bounds: Rc::new(Cell::new(None)),
             palette: None,
             palette_input,
+            palette_sel: 0,
+            palette_scroll: gpui::ScrollHandle::new(),
             fit_pending: true,
         }
     }
@@ -292,6 +297,8 @@ impl GateEditor {
 
     pub(crate) fn open_palette(&mut self, target: (NodePath, usize), at: NodePos, window: &mut Window, cx: &mut Context<Self>) {
         self.cv.palette = Some(Palette { target, at });
+        self.cv.palette_sel = 0;
+        self.cv.palette_scroll.scroll_to_item(0);
         self.cv.palette_input.update(cx, |st, cx| {
             st.set_value(String::new(), window, cx);
             st.focus(window, cx);
@@ -315,8 +322,25 @@ impl GateEditor {
             .collect()
     }
 
-    pub(crate) fn palette_pick_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(k) = self.palette_kinds(cx).first().copied() {
+    pub(crate) fn palette_move(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let len = self.palette_kinds(cx).len();
+        if len == 0 {
+            self.cv.palette_sel = 0;
+            return;
+        }
+        let max = (len - 1) as isize;
+        let next = (self.cv.palette_sel as isize + delta).clamp(0, max) as usize;
+        self.cv.palette_sel = next;
+        self.cv.palette_scroll.scroll_to_item(next);
+    }
+
+    pub(crate) fn palette_pick_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let kinds = self.palette_kinds(cx);
+        let picked = kinds
+            .get(self.cv.palette_sel)
+            .or_else(|| kinds.first())
+            .copied();
+        if let Some(k) = picked {
             self.palette_pick(k, window, cx);
         }
     }
@@ -794,27 +818,49 @@ impl GateEditor {
     fn render_palette(&self, t: &FluentTheme, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.cv.palette.as_ref()?;
         let mut lp = self.cv.local(p.at);
-        if let Some(b) = self.cv.bounds.get() {
-            let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-            lp.x = lp.x.min(w - PALETTE_W - 8.0).max(8.0);
-            lp.y = lp.y.min(h - PALETTE_MAX_H - 8.0).max(8.0);
-        }
-        let mut list = v_flex().gap(px(1.0));
-        for (i, kind) in self.palette_kinds(cx).into_iter().enumerate() {
-            let powerful = POWERFUL_KINDS.contains(&kind);
-            list = list.child(
+        let (avail_w, avail_h) = match self.cv.bounds.get() {
+            Some(b) => (f32::from(b.size.width), f32::from(b.size.height)),
+            None => (
+                f32::from(window.viewport_size().width),
+                f32::from(window.viewport_size().height),
+            ),
+        };
+        let popup_max_h = (PALETTE_LIST_MAX_H + PALETTE_CHROME_H).min((avail_h - 16.0).max(120.0));
+        let list_max_h = (popup_max_h - PALETTE_CHROME_H).max(64.0);
+        lp.x = lp.x.min(avail_w - PALETTE_W - 8.0).max(8.0);
+        lp.y = lp.y.min(avail_h - popup_max_h - 8.0).max(8.0);
+        let kinds = self.palette_kinds(cx);
+        let sel = self.cv.palette_sel.min(kinds.len().saturating_sub(1));
+        let hover_bg = t.subtle_fill_secondary;
+        let active_bg = t.subtle_fill_tertiary;
+        let on_fill_fg = t.text_on_subtle_selected();
+        let items: Vec<AnyElement> = kinds
+            .into_iter()
+            .enumerate()
+            .map(|(i, kind)| {
+                let powerful = POWERFUL_KINDS.contains(&kind);
+                let is_sel = i == sel;
                 h_flex()
                     .id(("gate-pal", i))
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .gap(px(6.0))
+                    .w_full()
+                    .h(px(32.0))
+                    .px(px(11.0))
+                    .gap(px(8.0))
+                    .flex_shrink_0()
+                    .items_center()
                     .rounded(px(4.0))
-                    .hover(|d| d.bg(t.subtle_fill_secondary))
+                    .cursor_pointer()
+                    .bg(crate::motion::clear_of(hover_bg))
+                    .text_color(t.text_primary)
+                    .when(is_sel, |d| d.bg(t.subtle_fill_secondary).text_color(on_fill_fg))
+                    .hover(move |d| d.bg(hover_bg).text_color(on_fill_fg))
+                    .active(move |d| d.bg(active_bg).text_color(on_fill_fg))
                     .when(powerful, |d| d.child(glyph_icon(WARNING, 12.0).text_color(t.system_caution)))
-                    .child(body(tr(step_label(kind))))
-                    .on_click(cx.listener(move |this, _, window, cx| this.palette_pick(kind, window, cx))),
-            );
-        }
+                    .child(body(tr(step_label(kind))).overflow_hidden().whitespace_nowrap())
+                    .on_click(cx.listener(move |this, _, window, cx| this.palette_pick(kind, window, cx)))
+                    .into_any_element()
+            })
+            .collect();
         Some(crate::motion::enter(
             v_flex()
                 .id("gate-palette")
@@ -822,19 +868,30 @@ impl GateEditor {
                 .left(px(lp.x))
                 .top(px(lp.y))
                 .w(px(PALETTE_W))
-                .max_h(px(PALETTE_MAX_H))
+                .max_h(px(popup_max_h))
                 .p(px(6.0))
                 .gap(px(6.0))
                 .rounded(px(8.0))
                 .border_1()
                 .border_color(t.surface_stroke_flyout)
                 .bg(t.solid_bg_tertiary)
-                .shadow_lg()
+                .shadow(flyout_shadows(t))
+                .overflow_hidden()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
                 .child(caption(tr("Add step")).text_color(t.text_secondary))
                 .child(render_fluent_text_box("gate-pal-q", &self.cv.palette_input, false, false, None, window, cx))
-                .child(div().id("gate-pal-list").flex_1().overflow_y_scroll().child(list)),
+                .child(
+                    div()
+                        .id("gate-pal-list")
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .max_h(px(list_max_h))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.cv.palette_scroll)
+                        .children(items),
+                ),
             "gate-palette-enter",
             0.0,
             crate::motion::FAST,

@@ -2678,12 +2678,12 @@ impl AgentApi for MockAgent {
         let running = st.gate_rules.iter().map(|r| r.running).sum();
         Ok(GateListReply {
             rules: st.gate_rules.clone(),
-            status: GateStatusInfo {
+            status: Some(GateStatusInfo {
                 rules: st.gate_rules.len() as u32,
                 enabled,
                 running,
                 paused: st.locked && !st.settings.ipc.work_while_locked,
-            },
+            }),
             rejected: st.gate_rejected.clone(),
             powerful: st.gate_powerful.clone(),
         })

@@ -1639,10 +1639,15 @@ impl Render for GateView {
         let now = self.agent.now();
 
         let rejected_first = self.list.rejected.first().map(|f| f.name.clone());
-        let status_line = trf(
-            "{0} rules, {1} on",
-            &[&self.list.status.rules, &self.list.status.enabled],
-        );
+        let (rule_count, enabled_count, paused) = match self.list.status.as_ref() {
+            Some(s) => (s.rules as usize, s.enabled as usize, s.paused),
+            None => (
+                self.list.rules.len(),
+                self.list.rules.iter().filter(|r| r.enabled).count(),
+                false,
+            ),
+        };
+        let status_line = trf("{0} rules, {1} on", &[&rule_count, &enabled_count]);
 
         let rules_els: Vec<AnyElement> = self
             .list
@@ -1760,7 +1765,7 @@ impl Render for GateView {
                     .flex_wrap()
                     .gap(px(10.0))
                     .child(body(status_line).text_color(t.text_primary))
-                    .when(self.list.status.paused, |row| {
+                    .when(paused, |row| {
                         row.child(
                             caption(tr("Paused while BetterRecall is locked"))
                                 .text_color(t.system_caution),

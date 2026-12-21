@@ -2033,7 +2033,7 @@ pub struct GateListReply {
     #[serde(default)]
     pub rules: Vec<GateRuleInfo>,
     #[serde(default)]
-    pub status: GateStatusInfo,
+    pub status: Option<GateStatusInfo>,
     #[serde(default)]
     pub rejected: Vec<GateRejectedFile>,
     #[serde(default)]

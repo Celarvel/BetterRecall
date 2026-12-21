@@ -1980,6 +1980,7 @@ fn ensure_dialog_trap(id_prefix: &'static str, window: &mut Window, cx: &mut App
         let f = cx.focus_handle();
         DIALOG_TRAPS.with(|m| m.borrow_mut().insert(id_prefix, f));
         window.request_animation_frame();
+        window.defer(cx, |window, _| window.refresh());
         return;
     };
     let win = window.window_handle().window_id();
@@ -2120,6 +2121,7 @@ pub fn render_content_dialog(
         true,
         None,
         None,
+        true,
     )
 }
 
@@ -2151,6 +2153,7 @@ pub fn render_content_dialog_focused(
         true,
         Some(focus),
         None,
+        false,
     )
 }
 
@@ -2181,6 +2184,7 @@ pub fn render_content_dialog_async(
         false,
         None,
         None,
+        false,
     )
 }
 
@@ -2212,6 +2216,7 @@ pub fn render_content_dialog3(
         false,
         None,
         Some((secondary_label.into(), Rc::new(on_secondary))),
+        true,
     )
 }
 
@@ -2246,6 +2251,7 @@ fn render_content_dialog_with(
     fade_primary: bool,
     focus: Option<&(FocusHandle, FocusHandle)>,
     secondary: Option<(SharedString, DialogHandler)>,
+    handle_keys: bool,
 ) -> AnyElement {
     let secondary_btn = secondary.map(|(label, f)| {
         FluentButton::new((id_prefix, 3usize))
@@ -2253,21 +2259,26 @@ fn render_content_dialog_with(
             .on_click(fade_then(id_prefix, f))
     });
     let on_primary: DialogHandler = Rc::new(on_primary);
+    let primary_click: DialogHandler = if fade_primary {
+        Rc::new(fade_then(id_prefix, on_primary))
+    } else {
+        Rc::new(move |ev, window, cx| {
+            if !CLOSING.with(|c| c.borrow().contains_key(id_prefix)) {
+                on_primary(ev, window, cx);
+            }
+        })
+    };
+    let close_click: DialogHandler = Rc::new(fade_then(id_prefix, Rc::new(on_close)));
     let mut primary_btn = FluentButton::new((id_prefix, 1usize))
         .label(primary_label)
         .disabled(primary_disabled);
     if let Some((p, _)) = focus {
         primary_btn = primary_btn.focus_handle(p.clone());
     }
-    primary_btn = if fade_primary {
-        primary_btn.on_click(fade_then(id_prefix, on_primary))
-    } else {
-        primary_btn.on_click(move |ev, window, cx| {
-            if !CLOSING.with(|c| c.borrow().contains_key(id_prefix)) {
-                on_primary(ev, window, cx);
-            }
-        })
-    };
+    primary_btn = primary_btn.on_click({
+        let cb = primary_click.clone();
+        move |ev, window, cx| cb(ev, window, cx)
+    });
     primary_btn = if danger {
         primary_btn.danger()
     } else {
@@ -2276,7 +2287,10 @@ fn render_content_dialog_with(
 
     let mut close_btn = FluentButton::new((id_prefix, 2usize))
         .label(close_label)
-        .on_click(fade_then(id_prefix, Rc::new(on_close)));
+        .on_click({
+            let cb = close_click.clone();
+            move |ev, window, cx| cb(ev, window, cx)
+        });
     if let Some((_, c)) = focus {
         close_btn = close_btn.focus_handle(c.clone());
     }
@@ -2343,6 +2357,33 @@ fn render_content_dialog_with(
             .into_any_element();
     }
     if focus.is_none() {
+        if handle_keys {
+            let esc_cb = close_click;
+            let enter_cb = primary_click;
+            let trap_for_key = dialog_trap(id_prefix).map(|(f, _)| f);
+            backdrop = backdrop.on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                let m = &ev.keystroke.modifiers;
+                match ev.keystroke.key.as_str() {
+                    "escape" if !m.control && !m.alt && !m.platform => {
+                        esc_cb(&ClickEvent::default(), window, cx);
+                        cx.stop_propagation();
+                    }
+                    "enter"
+                        if !primary_disabled
+                            && !m.control
+                            && !m.alt
+                            && !m.platform
+                            && trap_for_key
+                                .as_ref()
+                                .is_some_and(|f| f.is_focused(window)) =>
+                    {
+                        enter_cb(&ClickEvent::default(), window, cx);
+                        cx.stop_propagation();
+                    }
+                    _ => {}
+                }
+            });
+        }
         backdrop = dialog_focus_trap(backdrop, id_prefix);
     }
     let backdrop = backdrop.child(motion::rise_in(

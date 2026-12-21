@@ -456,8 +456,12 @@ impl GateEditor {
         subs.push(cx.observe(&docs_query, |_, _, cx| cx.notify()));
         subs.push(cx.subscribe_in(&palette_input, window, |this, _, ev: &InputEvent, window, cx| {
             match ev {
-                InputEvent::Change => cx.notify(),
-                InputEvent::PressEnter { .. } => this.palette_pick_first(window, cx),
+                InputEvent::Change => {
+                    this.cv.palette_sel = 0;
+                    this.cv.palette_scroll.scroll_to_item(0);
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => this.palette_pick_selected(window, cx),
                 _ => {}
             }
         }));
@@ -948,6 +952,23 @@ impl GateEditor {
             self.save(window, cx);
             cx.stop_propagation();
             return;
+        }
+        if self.cv.palette.is_some() && !m.control && !m.alt && !m.platform {
+            match key {
+                "down" => {
+                    self.palette_move(1, cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+                "up" => {
+                    self.palette_move(-1, cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
         }
         if key == "escape" {
             if self.cv.palette.is_some() {
