@@ -1,6 +1,6 @@
 # CI release pipeline (GitHub Actions)
 
-Written 2026-12-21. Status: plan, plus a first implementation on branch `ci/pipeline` built and dry-run with throwaway test keys only. The real release key, the real trust files' private halves and SignPath are wired in by the maintainer (steps in section 8). Gate: `docs\v0.8.0-plan.md` section 0 (pipeline moved into CI before 0.8.0 work starts).
+Written 2026-12-21. Status: implemented on branch `ci/pipeline`, dry-run with throwaway test keys only (report: `docs\ci-dry-run-report.md`). The real release key, the real trust files' private halves and SignPath are wired in by the maintainer (steps in section 8). Gate: `docs\v0.8.0-plan.md` section 0 (pipeline moved into CI before 0.8.0 work starts).
 
 ## 1. Goals and rules
 
@@ -59,31 +59,41 @@ The existing `manifest` and `update` keep their behaviour; they call the same ha
 
 | Script | Where it runs | What |
 |---|---|---|
-| `Scripts\ci_release.py layout` | CI run A | stage GenAI runtime (pinned zip), `dev_build.py --release` with the trust root, static-CRT build of `br-installer`, `br-sign`, `br-mcp`, the same checks as `build_installer.py` (trust embedded, no vcruntime import in stub/MCP, stub CheckSum 0), tour, build stamp; puts `br-sign.exe` and the stub under `tools\` |
-| `Scripts\ci_release.py seal` | CI run A | copies the stub to `BetterRecall-Setup.exe`, `br-sign manifest --unsigned` |
-| `Scripts\ci_release.py pack` | CI run B | copies the signature in, `verify-file` + `br-sign verify`, `br-sign pack --trust`, notices |
-| `Scripts\ci_release.py update` | CI run B | `br-sign update --unsigned` |
-| `Scripts\ci_stage_test_dlls.py` | CI tests job | unpacks the pinned NuGet packages and the GenAI DLLs into one folder for `BR_NATIVE_DIR`, so the test binaries find `sqlite3mc`, `onnxruntime`, `openvino` |
-| `Scripts\ci_sign.py seal --run <id>` | PC | download + attestation check + sign `integrity.json` + commit/push `release-sigs/<v>-<run>` |
-| `Scripts\ci_sign.py update --run <id>` | PC | download + attestation check + sign `update.json`; writes the release files to `artifacts\release-ci\<v>\` |
+| `Scripts\build_installer.py --trust <chain> --ci-stage layout` | CI run A, job `build` | the normal build (GenAI runtime, `dev_build.py --release` with the trust root, static-CRT `br-installer`, `br-sign`, `br-mcp`, trust-embedded check, no vcruntime import, stub CheckSum 0, tour, build stamp), stops before any signing; copies `br-sign.exe` and the stub to `tools\` |
+| `Scripts\ci_release.py trust --kind test\|release` | CI | lays out `trust\` + `trust-pq\`: the test chain from `ci\test-trust\`, or the release chain from the GitHub release `trust`, checked against `ci\trust-pins.json` |
+| `Scripts\ci_release.py test-dlls` | CI job `checks` | stages the pinned native DLLs (GenAI included) flat into one folder for `BR_NATIVE_DIR` |
+| `Scripts\ci_release.py seal` | CI run A, job `seal` | stub as `BetterRecall-Setup.exe`, `br-sign manifest --unsigned`, `build-info.json` (version, run id, commit, trust kind, integrity.json SHA-256) |
+| `Scripts\ci_release.py check-request` | CI run B, job `request` | validates `ci\release-request\ci-request.json` (exact keys, formats, parent commit = built commit) |
+| `Scripts\ci_release.py pack` | CI run B, job `pack` | checks the seal is the signed request, copies the signature in, `verify-file` + `br-sign verify`, `br-sign pack --trust`, notices |
+| `Scripts\ci_release.py update` | CI run B, job `pack` | `br-sign update --unsigned`, hashes into `build-info.json` |
+| `Scripts\ci_sign.py seal --run <id>` | PC | checks the run (workflow file, success, same repository; release: `workflow_dispatch` on `main`), downloads `seal-request`, `gh attestation verify`, checks the vault matches the run's trust kind, signs `integrity.json`, commits `ci\release-request\{integrity.sig.json, ci-request.json}` on top of the built commit (temporary git worktree) and pushes `release-sigs/<v>-<run>`; `--no-push` stops before the push |
+| `Scripts\ci_sign.py update --run <id>` | PC | checks the run (release-pack on a `release-sigs/` branch), downloads `release`, attestation check for installer and `update.json`, checks `update.json` names the installer's size and SHA-256, signs `update.json` (`update.pq.sig.json` + `update.sig.json`); copies everything to `artifacts\release-ci\<v>\` (test chain: `artifacts\release-ci-test\<v>\`) |
+| `Scripts\ci_sign.py pins [--check]` | PC | writes `ci\trust-pins.json` from the vault's public trust files; `--check` compares them with the GitHub `trust` release |
+| `Scripts\run_tests.py` | CI job `checks`, PC | unchanged; `BR_TEST_LOG_DIR` moves the log folder off `K:` |
 
-`ci_sign.py` uses the vault and passphrase handling of `release_keys.py` (passphrase asked in the terminal, handed to br-sign through `BR_SIGN_PASSPHRASE`). It also runs `br-sign key-check` before signing.
+`ci_sign.py` uses the vault and passphrase handling of `release_keys.py` (passphrase asked in the terminal, handed to br-sign through `BR_SIGN_PASSPHRASE`, `br-sign key-check` first). It runs the br-sign built on the PC, never `tools\br-sign.exe` from a CI artifact. A run with the test chain is signed only with a vault whose chains are byte-identical to `ci\test-trust\`; a release run refuses that vault and checks the vault against `ci\trust-pins.json`.
 
-Trust files on CI: the public `trust-N.json` / `trust-pq-N.json` chains are downloaded from the GitHub release tagged `trust` and checked against SHA-256 pins committed in `ci\trust-pins.json`. A dry run uses `ci\test-trust\` instead: a throwaway chain whose private keys exist only on the machine that made it, never in the repository.
+What the PC trusts when it signs `integrity.json`: it cannot re-hash the layout itself (the layout stays on CI), so it relies on the run checks plus the GitHub build provenance attestation (Sigstore, tied to `release-build.yml` in this repository at the built commit). That is the same trust SignPath places in the run.
+
+Trust files on CI: the release chain comes from the GitHub release tagged `trust` (`trust-1.json`, `trust-1.sig.json`, `trust-pq-1.json`, `trust-pq-1.sig.json`, plus later versions) and must match the SHA-256 pins in `ci\trust-pins.json`, committed by the maintainer. A dry run uses `ci\test-trust\`: a throwaway chain (owner "CI dry run (throwaway)") whose private keys exist only in a scratch folder on the PC that made them, never in the repository. A build with that chain embedded trusts only throwaway keys and is never published.
 
 ## 5. Workflows
 
 `.github/workflows/release-build.yml` (run A)
 - Triggers: `workflow_dispatch` (input `trust: release | test`), and a push to the branch `ci/dry-run` (always `test`). A workflow has to be on the default branch before `workflow_dispatch` can start it, so the push trigger lets the pipeline be tried from a branch before it is merged.
-- Jobs: `checks` (tests, clippy, i18n) and `build` (layout) in parallel; `seal` needs both and runs in `release-signing` (for `trust: release`).
-- Outputs: artifact `seal-<v>` (layout + `integrity.json` + `tools\`), provenance attestation for `integrity.json`.
+- `setup` (ubuntu): picks the trust kind; `release` only from `main`, and only when the environment `release-signing` exists with a required reviewer (so a missing environment is never created unprotected by a job that names it).
+- `checks` (windows): i18n check, clippy `-D warnings`, `run_tests.py`; test log uploaded as `test-log`.
+- `build` (windows): GenAI runtime, trust chain, `build_installer.py --ci-stage layout`; uploads `layout-unsigned` (SignPath input) and `tools` (br-sign, stub, build stamp).
+- `seal` (windows, needs all three; `checks` may fail only on a test run): environment `release-signing` for release; SignPath signs `layout-unsigned` when configured, else the unsigned layout is used with a warning; `ci_release.py seal`; attestation for `integrity.json`; uploads `seal-layout` (input of run B) and `seal-request` (`integrity.json` + `build-info.json`, for the PC).
 
 `.github/workflows/release-pack.yml` (run B)
-- Trigger: a push to a branch `release-sigs/**` (the maintainer's signing push). Reads `ci-request.json` from that commit: build run id, version, trust kind.
-- Job `pack` in `release-signing` (for `trust: release`): checks that the run A head commit is the parent commit, downloads the seal artifact from run A, verifies, packs, SignPath, `update.json`.
-- Outputs: artifact `release-<v>` (installer, notices, `update.json`, build stamp), provenance attestation for the installer and `update.json`.
+- Trigger: a push to a branch `release-sigs/**`.
+- `request` (ubuntu): the pushed commit has one parent and changes exactly `ci/release-request/ci-request.json` and `ci/release-request/integrity.sig.json`; `check-request`; the build run is `release-build.yml`, succeeded, built the parent commit, not from a fork; release: `workflow_dispatch` on `main`.
+- `pack` (windows): environment `release-signing` for release; downloads `seal-layout` from run A (`actions: read`); trust chain; `ci_release.py pack`; SignPath on the installer when configured; `ci_release.py update`; attestation for the installer and `update.json`; uploads `release`.
 
-Permissions: `contents: read` everywhere; `actions: read` where another run's artifact is downloaded; `id-token: write` + `attestations: write` only in the job that attests.
+Permissions: `permissions: {}` at the top; `contents: read` per job; `actions: read` where run A's data is read; `id-token: write` + `attestations: write` only in `seal` and `pack`. Checkout with `persist-credentials: false`. All actions pinned to a commit: `actions/checkout` v7.0.1, `actions/upload-artifact` v7.0.2, `actions/download-artifact` v8.0.2, `actions/attest-build-provenance` v4.2.2, `signpath/github-action-submit-signing-request` v2. No cargo cache (a poisoned cache would flow into release builds); every run builds clean.
+
+Artifacts expire after 3 days (`layout-unsigned`, `tools`, `installer-unsigned`) or 7 days (`seal-layout`, `seal-request`, `release`, `test-log`): run B and `ci_sign.py update` must happen within a week of run A.
 
 ## 6. Tests on CI
 
@@ -116,4 +126,3 @@ Nothing from the dry run is published or kept as a release asset. The test branc
 - SignPath origin verification of run B: its input is run A's artifact plus a signature commit. Ask SignPath to confirm this counts as one verified build, or whether they want the installer signed in the same run as the build (then the release key signature would have to arrive while run A waits, which GitHub cannot do without polling).
 - Runner disk: a clean release build plus a debug test build may not fit on one runner; the jobs are split for that reason. The dry run measures it.
 - The installed `BetterRecall-Setup.exe` stays unsigned (`docs\release-signing.md`, 1.0 follow-up), also with SignPath.
-- `docs/recall-gate/*.md` is compiled in but is not in `BUILD_INPUTS` of the build stamp; fixed in the same branch.

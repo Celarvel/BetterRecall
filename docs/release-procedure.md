@@ -21,6 +21,8 @@ Dev builds are unsigned and need no passphrase: `python Scripts/build_installer.
 
 Output in `artifacts\release\`: `BetterRecall-Setup-<version>.exe`, its notices file, `update.json` and `update.sig.json`.
 
+CI build (once `docs\ci-release-pipeline.md` is merged and set up): start Actions > release-build (`trust: release`) on `main`, approve the `release-signing` review, run `python Scripts/ci_sign.py seal --run <id>`, approve release-pack, then `python Scripts/ci_sign.py update --run <id>`. The files land in `artifacts\release-ci\<version>\` and go through sections 3 to 6 like a PC build. The PC build above stays the fallback.
+
 ## 3. Test
 
 1. Windows Sandbox install test: `python Scripts/sandbox_installer_test.py` (fresh install, upgrade from the previous release, Modify, uninstall with and without data).
