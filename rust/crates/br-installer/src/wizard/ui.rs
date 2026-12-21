@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Win32 Aero Wizard (`PropertySheetW` with `PSH_WIZARD | PSH_AEROWIZARD`).
+//! Owner-drawn Fluent Setup wizard window (plan 0.7.0 section 1).
 
 use std::ffi::{OsString, c_void};
 use std::os::windows::ffi::OsStrExt;
@@ -14,27 +14,35 @@ use std::time::Instant;
 use br_contracts::Edition;
 use br_contracts::edition::{InstallChoice, install_choice};
 use br_fetch::Catalog;
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK,
+    EndPaint, GetMonitorInfoW, HBRUSH, HMONITOR, InvalidateRect, MONITOR_DEFAULTTOPRIMARY,
+    MONITORINFO, MonitorFromPoint, PAINTSTRUCT, UpdateWindow,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::{
-    BST_CHECKED, BST_UNCHECKED, ICC_PROGRESS_CLASS, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX,
-    InitCommonControlsEx, NMHDR, PBM_SETMARQUEE, PBM_SETPOS, PBM_SETRANGE32, PBS_MARQUEE,
-    PROPSHEETHEADERW_V2, PROPSHEETHEADERW_V2_0, PROPSHEETHEADERW_V2_2, PROPSHEETPAGEW,
-    PROPSHEETPAGEW_0, PSH_AEROWIZARD, PSH_NOAPPLYNOW, PSH_PROPSHEETPAGE, PSH_USEICONID,
-    PSH_WIZARD, PSM_SETBUTTONTEXTW, PSM_SETCURSELID, PSM_SETHEADERTITLEW, PSM_SETWIZBUTTONS,
-    PSN_KILLACTIVE, PSN_QUERYCANCEL, PSN_SETACTIVE, PSP_DEFAULT, PSP_USEHEADERTITLE, PSWIZB_BACK, PSWIZB_FINISH,
-    PSWIZB_NEXT, PropertySheetW,
+use windows::Win32::UI::HiDpi::{
+    AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_DOWN,
+    VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT,
+    VK_SPACE, VK_TAB, VK_UP,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BM_GETCHECK, MB_ICONERROR, MB_OK, BM_SETCHECK, BN_CLICKED, DWLP_MSGRESULT, GWL_STYLE, GetDlgItem, GetParent,
-    GetWindowLongPtrW, GetWindowLongW, PostMessageW, SW_HIDE, SW_SHOW, SendMessageW,
-    SetDlgItemTextW, SetWindowLongPtrW, SetWindowLongW, ShowWindow, WINDOW_LONG_PTR_INDEX, WM_APP,
-    WM_COMMAND, WM_DRAWITEM, WM_INITDIALOG, WM_NOTIFY, WM_TIMER, SetTimer, KillTimer, GA_ROOT,
-    GetAncestor,
+    CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
+    DispatchMessageW, GWLP_USERDATA, GetClientRect, GetCursorPos, GetMessageW, GetWindowLongPtrW,
+    HCURSOR, HICON, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, IMAGE_ICON, KillTimer,
+    LR_DEFAULTCOLOR, LR_SHARED, LoadCursorW, LoadImageW, MB_ICONERROR, MB_OK, MINMAXINFO, MSG, PostMessageW,
+    PostQuitMessage, RegisterClassExW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
+    SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetCursor, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WHEEL_DELTA, WINDOW_EX_STYLE,
+    WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
+    WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCCREATE, WM_PAINT, WM_SETCURSOR, WM_SETICON, WM_SETTINGCHANGE, WM_SIZE, WM_THEMECHANGED,
+    WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_OVERLAPPEDWINDOW,
 };
-use windows::Win32::UI::Controls::DRAWITEMSTRUCT;
-use windows::core::PCWSTR;
+use windows::core::{PCWSTR, w};
 
 use crate::cli::{Action, CliArgs, load_dev_catalog};
 use crate::ctx::Ctx;
@@ -44,77 +52,115 @@ use crate::edition::{
 use crate::error::{InstallError, exit_code};
 use crate::extract::{available_disk_space, read_install_marker};
 use crate::hwcheck;
-use crate::log::log_line;
 use crate::install::{
     InstallOpts, ModelMode, ModelsResult, ModifyOpts, Outcome, UninstallOpts,
-    effective_model_mode, install_with_progress, modify_with_progress, preselected_model_mode,
-    full_only_to_remove_on_modify, resolve_models_dir, uninstall_with_progress,
+    effective_model_mode, full_only_to_remove_on_modify, install_with_progress,
+    modify_with_progress, preselected_model_mode, resolve_models_dir, uninstall_with_progress,
 };
+use crate::log::log_line;
 use crate::payload::read_license_text;
 use crate::progress::{CancelGate, Press, Progress, Step};
 use crate::strings;
+use crate::wizard::fluent::{
+    self, Canvas, Fonts, ImageOp, Palette, Painter, RectF, Rgb, TextOp, ThemeKind, measure_height,
+    wide,
+};
 use crate::wizard::ids::{
-    IDC_FINISH_DETAIL, IDC_FINISH_SUMMARY, IDC_LICENCE_ACCEPT, IDC_LICENCE_EDIT,
-    IDC_LICENCE_THIRD_PARTY, IDC_LICENCE_WELCOME, IDC_MODELS_FULL, IDC_MODELS_FULL_DESC,
-    IDC_MODELS_LATER, IDC_MODELS_LATER_DESC, IDC_MODELS_MINIMAL, IDC_MODELS_MINIMAL_DESC,
-    IDC_MODELS_NOTE, IDC_PROGRESS_BAR, IDC_PROGRESS_DETAIL, IDC_PROGRESS_STATUS,
-    IDC_READY_DATA_LABEL, IDC_READY_DATA_PATH, IDC_READY_DOWNLOAD_INFO, IDC_READY_INSTALL_LABEL,
-    IDC_READY_INSTALL_PATH, IDC_READY_MODELS_LABEL, IDC_READY_MODELS_PATH, IDC_READY_START_CHECK,
-    IDC_SYSCHECK_EDITION_NOTE, IDC_SYSCHECK_FULL, IDC_SYSCHECK_FULL_DESC, IDC_SYSCHECK_INTRO,
-    IDC_SYSCHECK_LIST, IDC_SYSCHECK_LITE, IDC_SYSCHECK_LITE_DESC, IDC_SYSCHECK_NOTE,
-    IDC_UNINSTALL_DELETE, IDC_UNINSTALL_KEEP, IDC_UNINSTALL_KEEP_MODELS,
-    IDC_UNINSTALL_UNDERSTAND, IDC_UNINSTALL_WARNING,
-    IDC_TOUR_IMAGE, IDD_FINISH, IDI_APP_ICON,
+    IDC_MODELS_FULL, IDC_MODELS_LATER, IDC_MODELS_MINIMAL, IDC_SYSCHECK_FULL, IDC_SYSCHECK_LITE,
+    IDI_APP_ICON,
 };
 use crate::wizard::model::{
-    FinishMessage, PageId, PlannedSelections, WizardButtons, WizardInit, WizardModel,
-    edition_from_radio,
-    format_finish_error, format_finish_outcome, lite_model_mode_from_radio, model_mode_from_radio,
-    models_radio_for, pages_for, pages_for_upgrade, radio_from_edition, scale_progress, show_system_check,
+    FinishMessage, PageId, PlannedSelections, WizardInit, WizardModel, format_finish_error,
+    format_finish_outcome, lite_model_mode_from_radio, model_mode_from_radio, models_radio_for,
+    pages_for, pages_for_upgrade, scale_progress, show_system_check,
 };
+use crate::wizard::tour_player::TourPlayer;
 
 const WM_APP_STEP: u32 = WM_APP + 1;
 const WM_APP_BYTES: u32 = WM_APP + 2;
 const WM_APP_DONE: u32 = WM_APP + 3;
-const WM_APP_FINISH_BUTTON: u32 = WM_APP + 4;
-
-const DWLP_MSGRESULT_IDX: WINDOW_LONG_PTR_INDEX = WINDOW_LONG_PTR_INDEX(DWLP_MSGRESULT as i32);
-const DWLP_USER_IDX: WINDOW_LONG_PTR_INDEX =
-    WINDOW_LONG_PTR_INDEX((std::mem::size_of::<isize>() * 2) as i32);
-
-struct WizardState {
-    ctx: Ctx,
-    exe: PathBuf,
-    allow_downgrade: bool,
-    licence_text: String,
-    catalog: Option<Catalog>,
-    dev_catalog: Option<Catalog>,
-    planned: PlannedSelections,
-    model: WizardModel,
-    gate: Arc<CancelGate>,
-    bytes_done: Arc<AtomicU64>,
-    bytes_total: Arc<AtomicU64>,
-    download_start: Option<Instant>,
-    worker_started: bool,
-    worker_handle: Option<JoinHandle<()>>,
-    finish_message: Option<FinishMessage>,
-    exit_code: i32,
-    hw_lines: String,
-    windows_build: u32,
-    page_count: usize,
-    installed_version: Option<String>,
-    incoming_version: Option<String>,
-    speed: Arc<std::sync::Mutex<Option<hwcheck::SpeedCheck>>>,
-    tour: Option<crate::wizard::tour_player::TourPlayer>,
-}
-
-impl WizardState {
-    fn planned_for(&self) -> Option<&br_fetch::Selection> {
-        self.planned.for_edition(self.model.edition)
-    }
-}
+const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 
 const TOUR_TIMER: usize = 0x7001;
+const MARQUEE_TIMER: usize = 0x7002;
+const MARQUEE_MS: u32 = 33;
+
+const BASE_W_DIP: f32 = 680.0;
+const BASE_H_DIP: f32 = 500.0;
+const MIN_W_DIP: f32 = 580.0;
+const MIN_H_DIP: f32 = 440.0;
+const PAD_DIP: f32 = 24.0;
+const HEADER_H_DIP: f32 = 72.0;
+const FOOTER_H_DIP: f32 = 64.0;
+const BTN_H_DIP: f32 = 34.0;
+const BTN_MIN_W_DIP: f32 = 96.0;
+const BTN_GAP_DIP: f32 = 8.0;
+const CARD_RADIUS_DIP: f32 = 8.0;
+const BTN_RADIUS_DIP: f32 = 4.0;
+const SCROLL_W_DIP: f32 = 12.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ControlId {
+    Back,
+    Next,
+    Finish,
+    Cancel,
+    LicenceScroll,
+    LicenceAccept,
+    EditionFull,
+    EditionLite,
+    SyscheckScroll,
+    ModelsFull,
+    ModelsMinimal,
+    ModelsLater,
+    ReadyStart,
+    UninstallKeep,
+    UninstallKeepModels,
+    UninstallDelete,
+    UninstallUnderstand,
+    FinishScroll,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ControlKind {
+    Button,
+    Radio,
+    Checkbox,
+    Scroll,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ControlBox {
+    id: ControlId,
+    rect: RectF,
+    enabled: bool,
+    kind: ControlKind,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ScrollLayout {
+    id: ControlId,
+    viewport: RectF,
+    track: RectF,
+    thumb: RectF,
+    max_scroll: i32,
+}
+
+#[derive(Default)]
+struct Scene {
+    controls: Vec<ControlBox>,
+    scroll: Option<ScrollLayout>,
+    tour_image: Option<RectF>,
+}
+
+struct WrappedCache {
+    page: PageId,
+    width: i32,
+    dpi: u32,
+    key: u64,
+    lines: Vec<Vec<u16>>,
+    line_h: i32,
+}
 
 struct WizardProgress {
     hwnd: isize,
@@ -135,7 +181,7 @@ impl Progress for WizardProgress {
     fn step(&self, step: Step) {
         self.gate.on_step(step);
         let hwnd = HWND(self.hwnd as *mut c_void);
-        // SAFETY: PostMessageW is thread-safe and ignores an already-destroyed HWND; step is passed as a plain integer.
+        // SAFETY: PostMessageW is thread-safe and ignores an already-destroyed HWND; step is passed as an integer.
         unsafe {
             let _ = PostMessageW(Some(hwnd), WM_APP_STEP, WPARAM(step as usize), LPARAM(0));
         }
@@ -149,7 +195,7 @@ impl Progress for WizardProgress {
             return;
         }
         let hwnd = HWND(self.hwnd as *mut c_void);
-        // SAFETY: PostMessageW is thread-safe and ignores an already-destroyed HWND; pos is passed as a plain integer.
+        // SAFETY: PostMessageW is thread-safe and ignores an already-destroyed HWND; pos is passed as an integer.
         unsafe {
             let _ = PostMessageW(Some(hwnd), WM_APP_BYTES, WPARAM(pos as usize), LPARAM(0));
         }
@@ -168,16 +214,2322 @@ impl Progress for WizardProgress {
     }
 }
 
-pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
-    let icc = INITCOMMONCONTROLSEX {
-        dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
-        dwICC: ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES,
-    };
-    // SAFETY: icc.dwSize matches sizeof(INITCOMMONCONTROLSEX) and registers common controls before creating the wizard.
-    unsafe {
-        let _ = InitCommonControlsEx(&icc);
+struct FluentApp {
+    hwnd: HWND,
+    ctx: Ctx,
+    exe: PathBuf,
+    allow_downgrade: bool,
+    licence_text: String,
+    catalog: Option<Catalog>,
+    dev_catalog: Option<Catalog>,
+    planned: PlannedSelections,
+    model: WizardModel,
+    page_ids: Vec<PageId>,
+    page_index: usize,
+    gate: Arc<CancelGate>,
+    bytes_done: Arc<AtomicU64>,
+    bytes_total: Arc<AtomicU64>,
+    download_start: Option<Instant>,
+    worker_started: bool,
+    worker_handle: Option<JoinHandle<()>>,
+    finish_message: Option<FinishMessage>,
+    exit_code: i32,
+    hw_lines: String,
+    windows_build: u32,
+    installed_version: Option<String>,
+    incoming_version: Option<String>,
+    speed: Arc<std::sync::Mutex<Option<hwcheck::SpeedCheck>>>,
+    tour: Option<TourPlayer>,
+
+    progress_status: String,
+    progress_detail: String,
+    progress_pos: u32,
+    progress_marquee: bool,
+    marquee_phase: f32,
+    marquee_timer_on: bool,
+    tour_timer_on: bool,
+    cancel_pending: bool,
+
+    dpi: u32,
+    palette: Palette,
+    reduced_motion: bool,
+    fonts: Option<Fonts>,
+    canvas: Option<Canvas>,
+    scene: Scene,
+    wrapped: Option<WrappedCache>,
+    scroll_y: i32,
+    drag_thumb: Option<(i32, i32)>,
+
+    hover: Option<ControlId>,
+    pressed: Option<ControlId>,
+    focus: Option<ControlId>,
+    show_focus: bool,
+    tracking_mouse: bool,
+}
+
+impl FluentApp {
+    fn page(&self) -> PageId {
+        self.page_ids[self.page_index]
     }
 
+    fn scale(&self) -> f32 {
+        self.dpi as f32 / 96.0
+    }
+
+    fn px(&self, dip: f32) -> f32 {
+        dip * self.scale()
+    }
+
+    fn planned_for(&self) -> Option<&br_fetch::Selection> {
+        self.planned.for_edition(self.model.edition)
+    }
+
+    fn refresh_theme(&mut self) {
+        let (palette, reduced_motion) = fluent::current(&self.ctx.home, self.windows_build);
+        self.palette = palette;
+        self.reduced_motion = reduced_motion;
+        if !self.hwnd.0.is_null() {
+            fluent::apply_window(self.hwnd, &self.palette, self.windows_build);
+        }
+        if self.reduced_motion {
+            self.stop_marquee_timer();
+        } else if self.page() == PageId::Progress && self.progress_marquee {
+            self.start_marquee_timer();
+        }
+        if let Some(tour) = self.tour.as_mut() {
+            tour.state.still = self.reduced_motion;
+        }
+        self.wrapped = None;
+    }
+
+    fn rebuild_fonts(&mut self) {
+        self.fonts = Some(Fonts::new(self.scale(), self.windows_build));
+        self.wrapped = None;
+    }
+
+    fn invalidate(&self) {
+        if !self.hwnd.0.is_null() {
+            // SAFETY: self.hwnd is the live Setup window owned by this UI thread.
+            unsafe {
+                let _ = InvalidateRect(Some(self.hwnd), None, false);
+            }
+        }
+    }
+
+    fn start_marquee_timer(&mut self) {
+        if self.marquee_timer_on || self.reduced_motion || self.hwnd.0.is_null() {
+            return;
+        }
+        // SAFETY: self.hwnd is the live Setup window on the UI thread and MARQUEE_TIMER is a unique timer ID.
+        unsafe {
+            if SetTimer(Some(self.hwnd), MARQUEE_TIMER, MARQUEE_MS, None) != 0 {
+                self.marquee_timer_on = true;
+            }
+        }
+    }
+
+    fn stop_marquee_timer(&mut self) {
+        if !self.marquee_timer_on || self.hwnd.0.is_null() {
+            return;
+        }
+        // SAFETY: self.hwnd is the live Setup window and MARQUEE_TIMER was started on this window.
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), MARQUEE_TIMER);
+        }
+        self.marquee_timer_on = false;
+    }
+
+    fn start_tour_timer(&mut self) {
+        if self.tour_timer_on || self.hwnd.0.is_null() {
+            return;
+        }
+        // SAFETY: self.hwnd is the live Setup window on the UI thread and TOUR_TIMER is a unique timer ID.
+        unsafe {
+            if SetTimer(
+                Some(self.hwnd),
+                TOUR_TIMER,
+                crate::wizard::tour::FRAME_MS,
+                None,
+            ) != 0
+            {
+                self.tour_timer_on = true;
+            }
+        }
+    }
+
+    fn stop_tour_timer(&mut self) {
+        if !self.tour_timer_on || self.hwnd.0.is_null() {
+            return;
+        }
+        // SAFETY: self.hwnd is the live Setup window and TOUR_TIMER was started on this window.
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TOUR_TIMER);
+        }
+        self.tour_timer_on = false;
+    }
+
+    fn go_to_page(&mut self, index: usize) {
+        if index >= self.page_ids.len() {
+            return;
+        }
+        self.page_index = index;
+        self.scroll_y = 0;
+        self.wrapped = None;
+        self.drag_thumb = None;
+        self.hover = None;
+        self.pressed = None;
+        self.focus = self.default_focus();
+        if self.page() == PageId::Progress && !self.worker_started {
+            self.worker_started = true;
+            self.progress_marquee = true;
+            self.progress_status = strings::step_label(Step::Verifying).to_string();
+            self.progress_detail.clear();
+            self.start_marquee_timer();
+            self.spawn_worker();
+        }
+        self.invalidate();
+    }
+
+    fn default_focus(&self) -> Option<ControlId> {
+        let buttons = self.model.buttons_for(self.page());
+        match self.page() {
+            PageId::Licence => {
+                if self.model.licence_found {
+                    Some(ControlId::LicenceAccept)
+                } else {
+                    Some(ControlId::Cancel)
+                }
+            }
+            PageId::SystemCheck => {
+                if self.model.full_edition_enabled() && self.model.edition == Edition::Full {
+                    Some(ControlId::EditionFull)
+                } else if self.model.lite_edition_enabled() {
+                    Some(ControlId::EditionLite)
+                } else {
+                    Some(ControlId::Cancel)
+                }
+            }
+            PageId::Models => Some(match (self.model.edition, self.model.model_mode) {
+                (Edition::Lite, ModelMode::Later) => ControlId::ModelsLater,
+                (Edition::Lite, _) => ControlId::ModelsFull,
+                (Edition::Full, ModelMode::Full) => ControlId::ModelsFull,
+                (Edition::Full, ModelMode::Minimal) => ControlId::ModelsMinimal,
+                (Edition::Full, ModelMode::Later) => ControlId::ModelsLater,
+            }),
+            PageId::Ready => Some(ControlId::Next),
+            PageId::UninstallConfirm => Some(if !self.model.delete_data {
+                ControlId::UninstallKeep
+            } else if self.model.keep_models {
+                ControlId::UninstallKeepModels
+            } else {
+                ControlId::UninstallDelete
+            }),
+            PageId::Progress => buttons.cancel.then_some(ControlId::Cancel),
+            PageId::Finish => Some(ControlId::Finish),
+        }
+    }
+
+    fn spawn_worker(&mut self) {
+        let mut ctx = self.ctx.clone();
+        ctx.start_after = self.ctx.start_after && self.model.start_after;
+        let exe = self.exe.clone();
+        let action = self.model.action;
+        let allow_downgrade = self.allow_downgrade;
+        let model_mode = self.model.model_mode;
+        let edition = self.model.edition_for_install();
+        let skip_model_download = self.upgrade_remaining_bytes() == Some(0);
+        let delete_data = self.model.delete_data;
+        let keep_models = delete_data && self.model.keep_models;
+        let hwnd_raw = self.hwnd.0 as isize;
+        let gate = Arc::clone(&self.gate);
+        let bytes_done = Arc::clone(&self.bytes_done);
+        let bytes_total = Arc::clone(&self.bytes_total);
+        let speed = Arc::clone(&self.speed);
+        let dev_catalog = self.dev_catalog.clone();
+
+        let handle = thread::spawn(move || {
+            let progress = WizardProgress {
+                hwnd: hwnd_raw,
+                gate,
+                bytes_done,
+                bytes_total,
+                speed,
+                last_pos: AtomicU64::new(u64::MAX),
+            };
+            let result = match action {
+                Action::Install => install_with_progress(
+                    &ctx,
+                    &exe,
+                    &InstallOpts {
+                        allow_downgrade,
+                        model_mode,
+                        skip_model_download,
+                        edition,
+                        catalog: dev_catalog,
+                        trust_root: None,
+                    },
+                    available_disk_space,
+                    &progress,
+                ),
+                Action::Modify => modify_with_progress(
+                    &ctx,
+                    &ModifyOpts {
+                        model_mode,
+                        catalog: dev_catalog,
+                        trust_root: None,
+                    },
+                    &progress,
+                ),
+                Action::Uninstall => uninstall_with_progress(
+                    &ctx,
+                    &UninstallOpts {
+                        delete_data,
+                        keep_models,
+                        trust_root: None,
+                    },
+                    &progress,
+                ),
+            };
+            let ptr = Box::into_raw(Box::new(result));
+            let target = HWND(hwnd_raw as *mut c_void);
+            // SAFETY: PostMessageW is thread-safe and transfers ownership of the boxed Result to WM_APP_DONE on the UI thread.
+            unsafe {
+                let _ = PostMessageW(Some(target), WM_APP_DONE, WPARAM(0), LPARAM(ptr as isize));
+            }
+        });
+        self.worker_handle = Some(handle);
+    }
+
+    fn upgrade_remaining_bytes(&self) -> Option<u64> {
+        if !self.model.upgrade {
+            return None;
+        }
+        let set = crate::edition::model_set_for(self.model.model_mode, self.model.edition)?;
+        let cat = self.catalog.as_ref()?;
+        let models_dir = resolve_models_dir(&self.ctx.home);
+        let loaded;
+        let planned = match self.planned_for() {
+            Some(p) => p,
+            None => {
+                loaded = br_fetch::Selection::load(&models_dir);
+                &loaded
+            }
+        };
+        Some(crate::install::remaining_model_bytes(&models_dir, cat, set, planned))
+    }
+
+    fn ready_summary(&self) -> String {
+        if let Some(remaining) = self.upgrade_remaining_bytes() {
+            return strings::upgrade_download_summary(remaining);
+        }
+        let cat = self.catalog.as_ref();
+        let planned = self.planned_for();
+        match self.model.edition {
+            Edition::Lite => {
+                strings::ready_lite_models_summary(self.model.model_mode, cat, planned)
+            }
+            Edition::Full => strings::ready_models_summary(self.model.model_mode, cat, planned),
+        }
+    }
+
+    fn models_note(&self) -> String {
+        if self.model.action == Action::Modify
+            && self.model.model_mode == ModelMode::Minimal
+            && let Some(ref cat) = self.catalog
+        {
+            let models_dir = resolve_models_dir(&self.ctx.home);
+            let prev = crate::registry::read_model_mode(&self.ctx);
+            let to_remove = full_only_to_remove_on_modify(prev, &models_dir, cat);
+            if !to_remove.is_empty() {
+                let names: Vec<&str> = to_remove.iter().map(|c| c.id.as_str()).collect();
+                let total_bytes: u64 = to_remove
+                    .iter()
+                    .fold(0u64, |acc, c| acc.saturating_add(c.bytes));
+                return strings::modify_removal_notice(&names, total_bytes);
+            }
+        }
+        strings::MODELS_NOTE.to_string()
+    }
+
+    fn press_cancel(&mut self) {
+        if self.page() == PageId::Progress {
+            if self.model.can_cancel() && !self.cancel_pending {
+                // LOCK: CancelGate atomically coordinates UI cancel clicks against the worker's point-of-no-return commit.
+                let label = match self.gate.press() {
+                    Press::StopDownload
+                        if self.model.current_step == Some(Step::CheckingSpeed) =>
+                    {
+                        Some(strings::PROGRESS_SKIPPING_CHECK)
+                    }
+                    Press::StopDownload => Some(strings::PROGRESS_STOPPING_DOWNLOAD),
+                    Press::Cancel => Some(strings::PROGRESS_CANCELLING),
+                    Press::Ignored => None,
+                };
+                if let Some(label) = label {
+                    self.progress_status = label.to_string();
+                    self.cancel_pending = true;
+                    self.invalidate();
+                }
+            }
+            return;
+        }
+        // SAFETY: self.hwnd is the live Setup window owned by this UI thread.
+        unsafe {
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+
+    fn activate(&mut self, id: ControlId) {
+        match id {
+            ControlId::Back => {
+                if self.page_index > 0 {
+                    self.go_to_page(self.page_index - 1);
+                }
+            }
+            ControlId::Next => {
+                let buttons = self.model.buttons_for(self.page());
+                if buttons.next && self.page_index + 1 < self.page_ids.len() {
+                    self.go_to_page(self.page_index + 1);
+                }
+            }
+            ControlId::Finish => {
+                // SAFETY: self.hwnd is the live Setup window owned by this UI thread.
+                unsafe {
+                    let _ = DestroyWindow(self.hwnd);
+                }
+            }
+            ControlId::Cancel => self.press_cancel(),
+            ControlId::LicenceAccept => {
+                if self.model.licence_found {
+                    self.model.licence_accepted = !self.model.licence_accepted;
+                    self.invalidate();
+                }
+            }
+            ControlId::EditionFull => {
+                self.model.pick_edition(IDC_SYSCHECK_FULL);
+                self.invalidate();
+            }
+            ControlId::EditionLite => {
+                self.model.pick_edition(IDC_SYSCHECK_LITE);
+                self.invalidate();
+            }
+            ControlId::ModelsFull | ControlId::ModelsMinimal | ControlId::ModelsLater => {
+                let raw = match id {
+                    ControlId::ModelsFull => IDC_MODELS_FULL,
+                    ControlId::ModelsMinimal => IDC_MODELS_MINIMAL,
+                    ControlId::ModelsLater => IDC_MODELS_LATER,
+                    _ => unreachable!(),
+                };
+                let mode = match self.model.edition {
+                    Edition::Lite => lite_model_mode_from_radio(raw, self.model.model_mode),
+                    Edition::Full => model_mode_from_radio(raw),
+                };
+                if let Some(m) = mode {
+                    self.model.model_mode = m;
+                    self.invalidate();
+                }
+            }
+            ControlId::ReadyStart => {
+                self.model.start_after = !self.model.start_after;
+                self.invalidate();
+            }
+            ControlId::UninstallKeep => {
+                self.model.delete_data = false;
+                self.model.keep_models = false;
+                self.invalidate();
+            }
+            ControlId::UninstallKeepModels => {
+                self.model.delete_data = true;
+                self.model.keep_models = true;
+                self.invalidate();
+            }
+            ControlId::UninstallDelete => {
+                self.model.delete_data = true;
+                self.model.keep_models = false;
+                self.invalidate();
+            }
+            ControlId::UninstallUnderstand => {
+                self.model.delete_understood = !self.model.delete_understood;
+                self.invalidate();
+            }
+            ControlId::LicenceScroll | ControlId::SyscheckScroll | ControlId::FinishScroll => {}
+        }
+    }
+
+    fn on_step(&mut self, step: Step) {
+        self.model.on_step(step);
+        if step == Step::DownloadingModels {
+            if self.tour.is_none() {
+                self.tour = TourPlayer::load(&self.exe, self.reduced_motion);
+            }
+            let box_size = self.estimate_tour_box();
+            if let Some(tour) = self.tour.as_mut() {
+                tour.state.still = self.reduced_motion;
+                tour.start(box_size);
+                self.start_tour_timer();
+            }
+            self.download_start = Some(Instant::now());
+            self.progress_marquee = false;
+            self.stop_marquee_timer();
+        } else {
+            self.stop_tour_timer();
+            if let Some(tour) = self.tour.as_mut() {
+                tour.stop();
+            }
+            if step == Step::Extracting {
+                self.download_start = None;
+                self.progress_detail.clear();
+                self.progress_marquee = false;
+                self.stop_marquee_timer();
+            } else if step != Step::Done {
+                self.download_start = None;
+                self.progress_detail.clear();
+                self.progress_marquee = true;
+                self.start_marquee_timer();
+            } else {
+                self.progress_detail.clear();
+                self.progress_marquee = false;
+                self.stop_marquee_timer();
+            }
+        }
+        self.progress_status = if self.gate.cancelled() && step != Step::Done {
+            self.cancel_pending = true;
+            strings::PROGRESS_CANCELLING.to_string()
+        } else {
+            strings::step_label(step).to_string()
+        };
+        self.invalidate();
+    }
+
+    fn on_bytes(&mut self, pos: u32) {
+        self.progress_marquee = false;
+        self.stop_marquee_timer();
+        self.progress_pos = pos.min(1000);
+        if self.model.current_step == Some(Step::DownloadingModels) {
+            let done = self.bytes_done.load(Ordering::Relaxed);
+            let total = self.bytes_total.load(Ordering::Relaxed);
+            let elapsed = self
+                .download_start
+                .map_or_else(std::time::Duration::default, |t| t.elapsed());
+            self.progress_detail = strings::format_download_progress(done, total, elapsed);
+        }
+        self.invalidate();
+    }
+
+    fn on_done(&mut self, result: Result<Outcome, InstallError>) {
+        self.model.work_done = true;
+        self.stop_marquee_timer();
+        self.stop_tour_timer();
+        if let Some(tour) = self.tour.as_mut() {
+            tour.stop();
+        }
+        match result {
+            Ok(ref outcome) => {
+                self.exit_code = match outcome {
+                    Outcome::Installed {
+                        models: ModelsResult::Failed(_),
+                        ..
+                    }
+                    | Outcome::Modified {
+                        models: ModelsResult::Failed(_),
+                        ..
+                    } => exit_code::MODELS,
+                    _ => exit_code::OK,
+                };
+                let mut msg = format_finish_outcome(self.model.action, outcome);
+                if let Outcome::Installed { version, .. } = outcome
+                    && self.model.edition == Edition::Lite
+                {
+                    msg.summary =
+                        strings::finish_installed_as(Edition::Lite.product_name(), version);
+                }
+                if let Some(check) = self.speed.lock().ok().and_then(|s| s.clone())
+                    && check.weak
+                {
+                    let note = strings::speed_weak_note(&check);
+                    msg.detail = if msg.detail.is_empty() {
+                        note
+                    } else {
+                        format!("{}\r\n\r\n{note}", msg.detail)
+                    };
+                }
+                self.finish_message = Some(msg);
+            }
+            Err(ref err) => {
+                self.exit_code = err.exit_code();
+                self.finish_message = Some(format_finish_error(err));
+            }
+        }
+        if let Some(finish_idx) = self.page_ids.iter().position(|&p| p == PageId::Finish) {
+            self.go_to_page(finish_idx);
+        } else {
+            self.invalidate();
+        }
+    }
+
+    fn estimate_tour_box(&self) -> (u32, u32) {
+        if let Some(r) = self.scene.tour_image {
+            return (r.w.round().max(1.0) as u32, r.h.round().max(1.0) as u32);
+        }
+        let w = (self.px(380.0)).round().max(1.0) as u32;
+        let h = ((w as u64 * 9) / 16).max(1) as u32;
+        (w, h)
+    }
+
+    fn scroll_by(&mut self, delta_px: i32) {
+        let Some(scroll) = self.scene.scroll else {
+            return;
+        };
+        if scroll.max_scroll <= 0 {
+            return;
+        }
+        let next = (self.scroll_y + delta_px).clamp(0, scroll.max_scroll);
+        if next != self.scroll_y {
+            self.scroll_y = next;
+            self.invalidate();
+        }
+    }
+
+    fn cycle_focus(&mut self, back: bool) {
+        let list: Vec<ControlId> = self
+            .scene
+            .controls
+            .iter()
+            .filter(|c| c.enabled)
+            .map(|c| c.id)
+            .collect();
+        if list.is_empty() {
+            self.focus = None;
+            return;
+        }
+        let next = match self.focus.and_then(|f| list.iter().position(|&x| x == f)) {
+            Some(i) if back => list[(i + list.len() - 1) % list.len()],
+            Some(i) => list[(i + 1) % list.len()],
+            None if back => *list.last().unwrap(),
+            None => list[0],
+        };
+        self.focus = Some(next);
+        self.show_focus = true;
+        self.invalidate();
+    }
+
+    fn handle_arrow(&mut self, dir: i32, horizontal: bool) {
+        self.show_focus = true;
+        if let Some(focused) = self.focus {
+            if let Some(group) = self.radio_group_for(focused) {
+                let enabled: Vec<ControlId> = group
+                    .into_iter()
+                    .filter(|id| {
+                        self.scene
+                            .controls
+                            .iter()
+                            .any(|c| c.id == *id && c.enabled)
+                    })
+                    .collect();
+                if let Some(pos) = enabled.iter().position(|&id| id == focused) {
+                    let next_pos =
+                        (pos as i32 + dir).rem_euclid(enabled.len() as i32) as usize;
+                    let target = enabled[next_pos];
+                    self.focus = Some(target);
+                    self.activate(target);
+                    return;
+                }
+            }
+            if matches!(
+                focused,
+                ControlId::LicenceScroll | ControlId::SyscheckScroll | ControlId::FinishScroll
+            ) && !horizontal
+            {
+                let step = (self.px(28.0)).round() as i32;
+                self.scroll_by(dir * step);
+                return;
+            }
+            if horizontal
+                && matches!(
+                    focused,
+                    ControlId::Back | ControlId::Next | ControlId::Finish | ControlId::Cancel
+                )
+            {
+                self.cycle_focus(dir < 0);
+                return;
+            }
+        }
+        if !horizontal && self.scene.scroll.is_some() {
+            let step = (self.px(28.0)).round() as i32;
+            self.scroll_by(dir * step);
+        } else {
+            self.cycle_focus(dir < 0);
+        }
+    }
+
+    fn radio_group_for(&self, id: ControlId) -> Option<Vec<ControlId>> {
+        match id {
+            ControlId::EditionFull | ControlId::EditionLite => {
+                Some(vec![ControlId::EditionFull, ControlId::EditionLite])
+            }
+            ControlId::ModelsFull | ControlId::ModelsMinimal | ControlId::ModelsLater => {
+                if self.model.edition == Edition::Lite {
+                    Some(vec![ControlId::ModelsFull, ControlId::ModelsLater])
+                } else {
+                    Some(vec![
+                        ControlId::ModelsFull,
+                        ControlId::ModelsMinimal,
+                        ControlId::ModelsLater,
+                    ])
+                }
+            }
+            ControlId::UninstallKeep
+            | ControlId::UninstallKeepModels
+            | ControlId::UninstallDelete => Some(vec![
+                ControlId::UninstallKeep,
+                ControlId::UninstallKeepModels,
+                ControlId::UninstallDelete,
+            ]),
+            _ => None,
+        }
+    }
+
+    fn on_key(&mut self, vk: u16) {
+        if vk == VK_TAB.0 {
+            // SAFETY: GetKeyState reads the calling thread's keyboard state for Shift.
+            let shift = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0;
+            self.cycle_focus(shift);
+            return;
+        }
+        if vk == VK_ESCAPE.0 {
+            self.press_cancel();
+            return;
+        }
+        if vk == VK_UP.0 {
+            self.handle_arrow(-1, false);
+            return;
+        }
+        if vk == VK_DOWN.0 {
+            self.handle_arrow(1, false);
+            return;
+        }
+        if vk == VK_LEFT.0 {
+            self.handle_arrow(-1, true);
+            return;
+        }
+        if vk == VK_RIGHT.0 {
+            self.handle_arrow(1, true);
+            return;
+        }
+        if vk == VK_PRIOR.0 || vk == VK_NEXT.0 || vk == VK_HOME.0 || vk == VK_END.0 {
+            if let Some(scroll) = self.scene.scroll {
+                let page = (scroll.viewport.h * 0.85).round().max(40.0) as i32;
+                if vk == VK_PRIOR.0 {
+                    self.scroll_by(-page);
+                } else if vk == VK_NEXT.0 {
+                    self.scroll_by(page);
+                } else if vk == VK_HOME.0 {
+                    self.scroll_by(-scroll.max_scroll);
+                } else {
+                    self.scroll_by(scroll.max_scroll);
+                }
+            }
+            return;
+        }
+        if vk == VK_SPACE.0 {
+            if let Some(id) = self.focus
+                && self.is_enabled(id)
+            {
+                self.show_focus = true;
+                self.activate(id);
+            }
+            return;
+        }
+        if vk == VK_RETURN.0 {
+            if let Some(id) = self.focus
+                && matches!(
+                    id,
+                    ControlId::Back | ControlId::Next | ControlId::Finish | ControlId::Cancel
+                )
+                && self.is_enabled(id)
+            {
+                self.activate(id);
+                return;
+            }
+            let buttons = self.model.buttons_for(self.page());
+            if buttons.finish {
+                self.activate(ControlId::Finish);
+            } else if buttons.next {
+                self.activate(ControlId::Next);
+            }
+        }
+    }
+
+    fn is_enabled(&self, id: ControlId) -> bool {
+        self.scene
+            .controls
+            .iter()
+            .any(|c| c.id == id && c.enabled)
+    }
+
+    fn hit_test(&self, x: f32, y: f32) -> Option<ControlId> {
+        self.scene
+            .controls
+            .iter()
+            .rev()
+            .find(|c| c.enabled && c.rect.contains(x, y))
+            .map(|c| c.id)
+    }
+
+    fn on_mouse_move(&mut self, x: i32, y: i32) {
+        if !self.tracking_mouse && !self.hwnd.0.is_null() {
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: self.hwnd,
+                dwHoverTime: 0,
+            };
+            // SAFETY: tme.cbSize matches sizeof(TRACKMOUSEEVENT) and self.hwnd is live on the UI thread.
+            unsafe {
+                let _ = TrackMouseEvent(&mut tme);
+            }
+            self.tracking_mouse = true;
+        }
+        if let Some((start_y, start_scroll)) = self.drag_thumb
+            && let Some(scroll) = self.scene.scroll
+        {
+            let usable = (scroll.track.h - scroll.thumb.h).max(1.0);
+            let delta_px = (y - start_y) as f32;
+            let next = (start_scroll as f32 + delta_px * (scroll.max_scroll as f32 / usable))
+                .round() as i32;
+            let clamped = next.clamp(0, scroll.max_scroll);
+            if clamped != self.scroll_y {
+                self.scroll_y = clamped;
+                self.invalidate();
+            }
+            return;
+        }
+        let next_hover = self.hit_test(x as f32, y as f32);
+        if next_hover != self.hover {
+            self.hover = next_hover;
+            self.invalidate();
+        }
+    }
+
+    fn on_mouse_down(&mut self, x: i32, y: i32) {
+        self.show_focus = false;
+        let (fx, fy) = (x as f32, y as f32);
+        if let Some(scroll) = self.scene.scroll
+            && scroll.max_scroll > 0
+            && scroll.track.contains(fx, fy)
+        {
+            if scroll.thumb.contains(fx, fy) {
+                self.drag_thumb = Some((y, self.scroll_y));
+                // SAFETY: self.hwnd is live on the UI thread during thumb dragging.
+                unsafe {
+                    let _ = SetCapture(self.hwnd);
+                }
+            } else {
+                let page = (scroll.viewport.h * 0.85).round().max(40.0) as i32;
+                let dir = if fy < scroll.thumb.y { -1 } else { 1 };
+                self.scroll_by(dir * page);
+            }
+            self.focus = Some(scroll.id);
+            return;
+        }
+        let hit = self.hit_test(fx, fy);
+        self.pressed = hit;
+        if let Some(id) = hit {
+            self.focus = Some(id);
+            // SAFETY: self.hwnd is live on the UI thread during button press capture.
+            unsafe {
+                let _ = SetCapture(self.hwnd);
+            }
+        }
+        self.invalidate();
+    }
+
+    fn on_mouse_up(&mut self, x: i32, y: i32) {
+        if self.drag_thumb.take().is_some() {
+            // SAFETY: ReleaseCapture balances SetCapture called when thumb dragging began.
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            return;
+        }
+        let was_pressed = self.pressed.take();
+        if was_pressed.is_some() {
+            // SAFETY: ReleaseCapture balances SetCapture called on mouse down.
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+        }
+        let hit = self.hit_test(x as f32, y as f32);
+        self.hover = hit;
+        if let Some(id) = was_pressed
+            && hit == Some(id)
+        {
+            self.activate(id);
+        }
+        self.invalidate();
+    }
+
+    fn header_text(&self) -> &'static str {
+        if self.page() == PageId::Finish
+            && let Some(ref msg) = self.finish_message
+        {
+            if self.model.upgrade && msg.header == strings::FINISH_HEADER_INSTALL {
+                return strings::FINISH_HEADER_UPGRADE;
+            }
+            return msg.header;
+        }
+        self.page().header_for(self.model.action, self.model.upgrade)
+    }
+
+    fn paint(&mut self, hdc: windows::Win32::Graphics::Gdi::HDC) {
+        let mut rc = RECT::default();
+        // SAFETY: self.hwnd is the live Setup window and &mut rc is a valid stack out-pointer.
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut rc);
+        }
+        let w = (rc.right - rc.left).max(1);
+        let h = (rc.bottom - rc.top).max(1);
+        let need_new = self
+            .canvas
+            .as_ref()
+            .is_none_or(|c| c.w != w || c.h != h);
+        if need_new {
+            self.canvas = Canvas::new(w, h);
+        }
+        if self.fonts.is_none() {
+            self.fonts = Some(Fonts::new(self.scale(), self.windows_build));
+        }
+
+        let mut painter = Painter::default();
+        let scene = self.build_scene(w, h, &mut painter);
+        if let Some(tour_rect) = scene.tour_image {
+            let want = (
+                tour_rect.w.round().max(1.0) as u32,
+                tour_rect.h.round().max(1.0) as u32,
+            );
+            if let Some(tour) = self.tour.as_mut()
+                && tour.visible
+            {
+                tour.resize(want);
+                if let Some((bmp, fw, fh)) = tour.frame() {
+                    let ix = tour_rect.x.round() as i32 + ((tour_rect.w.round() as i32 - fw) / 2);
+                    let iy = tour_rect.y.round() as i32 + ((tour_rect.h.round() as i32 - fh) / 2);
+                    painter.image(ImageOp {
+                        bmp,
+                        x: ix,
+                        y: iy,
+                        w: fw,
+                        h: fh,
+                    });
+                }
+            }
+        }
+        self.scene = scene;
+        let bg = self.palette.bg;
+        let key_out = self.palette.mica;
+        if let Some(canvas) = self.canvas.as_mut() {
+            canvas.render(bg, &painter, key_out);
+            canvas.present(hdc);
+        }
+    }
+
+    fn ensure_wrapped(&mut self, page: PageId, text: &str, width: i32, font: windows::Win32::Graphics::Gdi::HFONT) {
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for b in text.bytes() {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        let valid = self.wrapped.as_ref().is_some_and(|c| {
+            c.page == page && c.width == width && c.dpi == self.dpi && c.key == hash
+        });
+        if valid {
+            return;
+        }
+        let dc = fluent::measure_dc();
+        let line_h = fluent::line_height(dc, font);
+        let lines = fluent::wrap_lines(dc, font, text, width);
+        fluent::free_dc(dc);
+        self.wrapped = Some(WrappedCache {
+            page,
+            width,
+            dpi: self.dpi,
+            key: hash,
+            lines,
+            line_h,
+        });
+    }
+
+    fn build_scene(&mut self, w: i32, h: i32, painter: &mut Painter) -> Scene {
+        let mut scene = Scene::default();
+        let s = self.scale();
+        let p = self.palette.clone();
+        let fonts = self.fonts.as_ref().expect("fonts initialized");
+        let (f_body, f_strong, f_caption, f_subtitle, f_icons) = (
+            fonts.body,
+            fonts.body_strong,
+            fonts.caption,
+            fonts.subtitle,
+            fonts.icons,
+        );
+        let pad = PAD_DIP * s;
+        let header_h = HEADER_H_DIP * s;
+        let footer_h = FOOTER_H_DIP * s;
+        let fw = w as f32;
+        let fh = h as f32;
+
+        let step_label = format!("Step {} of {}", self.page_index + 1, self.page_ids.len());
+        let dc = fluent::measure_dc();
+        let step_w = (fluent::measure_width(dc, f_caption, &step_label) as f32 + 4.0).min(fw * 0.35);
+        let title_w = (fw - pad * 2.0 - step_w - self.px(12.0)).max(1.0);
+        let title_rc = RectF::new(pad, self.px(18.0), title_w, self.px(34.0)).to_rect();
+        painter.text(TextOp {
+            font: f_subtitle,
+            text: wide(self.header_text()),
+            rect: title_rc,
+            color: p.text,
+            flags: DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            clip: None,
+            single: false,
+        });
+        let step_rc = RectF::new(fw - pad - step_w, self.px(24.0), step_w, self.px(22.0)).to_rect();
+        painter.text(TextOp {
+            font: f_caption,
+            text: wide(&step_label),
+            rect: step_rc,
+            color: p.text2,
+            flags: DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+            clip: None,
+            single: false,
+        });
+
+        let content_top = header_h;
+        let content_bottom = (fh - footer_h).max(content_top + 1.0);
+        let content_w = (fw - pad * 2.0).max(1.0);
+
+        match self.page() {
+            PageId::Licence => self.build_licence(
+                dc,
+                pad,
+                content_top,
+                content_bottom,
+                content_w,
+                &mut scene,
+                painter,
+                &p,
+                f_body,
+                f_caption,
+                f_icons,
+            ),
+            PageId::SystemCheck => self.build_syscheck(
+                dc,
+                pad,
+                content_top,
+                content_bottom,
+                content_w,
+                &mut scene,
+                painter,
+                &p,
+                f_body,
+                f_strong,
+                f_caption,
+            ),
+            PageId::Models => self.build_models(
+                dc,
+                pad,
+                content_top,
+                content_bottom,
+                content_w,
+                &mut scene,
+                painter,
+                &p,
+                f_body,
+                f_strong,
+                f_caption,
+            ),
+            PageId::Ready => self.build_ready(
+                dc,
+                pad,
+                content_top,
+                content_bottom,
+                content_w,
+                &mut scene,
+                painter,
+                &p,
+                f_body,
+                f_strong,
+                f_caption,
+                f_icons,
+            ),
+            PageId::UninstallConfirm => self.build_uninstall(
+                dc,
+                pad,
+                content_top,
+                content_bottom,
+                content_w,
+                &mut scene,
+                painter,
+                &p,
+                f_body,
+                f_strong,
+                f_caption,
+                f_icons,
+            ),
+            PageId::Progress => self.build_progress(
+                dc,
+                pad,
+                content_top,
+                content_bottom,
+                content_w,
+                &mut scene,
+                painter,
+                &p,
+                f_body,
+                f_strong,
+                f_caption,
+            ),
+            PageId::Finish => self.build_finish(
+                dc,
+                pad,
+                content_top,
+                content_bottom,
+                content_w,
+                &mut scene,
+                painter,
+                &p,
+                f_body,
+                f_strong,
+                f_caption,
+                f_icons,
+            ),
+        }
+
+        let footer_y = fh - footer_h;
+        painter.fill(RectF::new(0.0, footer_y, fw, footer_h), 0.0, p.footer);
+        painter.fill(RectF::new(0.0, footer_y, fw, self.px(1.0).max(1.0)), 0.0, p.divider);
+        self.build_footer(dc, fw, footer_y, footer_h, pad, &mut scene, painter, &p, f_body);
+
+        fluent::free_dc(dc);
+        scene
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_licence(
+        &mut self,
+        dc: windows::Win32::Graphics::Gdi::HDC,
+        x: f32,
+        top: f32,
+        bottom: f32,
+        w: f32,
+        scene: &mut Scene,
+        painter: &mut Painter,
+        p: &Palette,
+        f_body: windows::Win32::Graphics::Gdi::HFONT,
+        f_caption: windows::Win32::Graphics::Gdi::HFONT,
+        f_icons: windows::Win32::Graphics::Gdi::HFONT,
+    ) {
+        let mut y = top;
+        let welcome_h = measure_height(dc, f_body, strings::LICENCE_WELCOME, w.round() as i32) as f32;
+        painter.text(TextOp {
+            font: f_body,
+            text: wide(strings::LICENCE_WELCOME),
+            rect: RectF::new(x, y, w, welcome_h).to_rect(),
+            color: p.text,
+            flags: DT_LEFT | DT_WORDBREAK,
+            clip: None,
+            single: false,
+        });
+        y += welcome_h + self.px(12.0);
+
+        let third_h =
+            measure_height(dc, f_caption, strings::LICENCE_THIRD_PARTY, w.round() as i32) as f32;
+        let check_h = self.px(24.0);
+        let box_bottom = (bottom - self.px(16.0) - check_h - self.px(8.0) - third_h - self.px(10.0))
+            .max(y + self.px(60.0));
+        let card = RectF::new(x, y, w, box_bottom - y);
+        let text = self.licence_text.clone();
+        self.build_scroll_card(
+            PageId::Licence,
+            ControlId::LicenceScroll,
+            card,
+            &text,
+            scene,
+            painter,
+            p,
+            f_caption,
+        );
+
+        let third_y = box_bottom + self.px(8.0);
+        painter.text(TextOp {
+            font: f_caption,
+            text: wide(strings::LICENCE_THIRD_PARTY),
+            rect: RectF::new(x, third_y, w, third_h).to_rect(),
+            color: p.text2,
+            flags: DT_LEFT | DT_WORDBREAK,
+            clip: None,
+            single: false,
+        });
+
+        let check_y = third_y + third_h + self.px(10.0);
+        self.draw_checkbox(
+            dc,
+            ControlId::LicenceAccept,
+            RectF::new(x, check_y, w, check_h),
+            strings::LICENCE_ACCEPT,
+            self.model.licence_accepted,
+            self.model.licence_found,
+            scene,
+            painter,
+            p,
+            f_body,
+            f_icons,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_syscheck(
+        &mut self,
+        dc: windows::Win32::Graphics::Gdi::HDC,
+        x: f32,
+        top: f32,
+        bottom: f32,
+        w: f32,
+        scene: &mut Scene,
+        painter: &mut Painter,
+        p: &Palette,
+        f_body: windows::Win32::Graphics::Gdi::HFONT,
+        f_strong: windows::Win32::Graphics::Gdi::HFONT,
+        f_caption: windows::Win32::Graphics::Gdi::HFONT,
+    ) {
+        let mut y = top;
+        if self.model.upgrade
+            && let (Some(installed), Some(incoming)) =
+                (&self.installed_version, &self.incoming_version)
+        {
+            let text = strings::upgrade_versions(installed, incoming);
+            let inner_w = (w - self.px(28.0)).max(1.0);
+            let th = measure_height(dc, f_body, &text, inner_w.round() as i32) as f32;
+            let card = RectF::new(x, y, w, th + self.px(20.0));
+            painter.fill(card, self.px(CARD_RADIUS_DIP), p.card);
+            painter.stroke(card, self.px(CARD_RADIUS_DIP), 1.0, p.card_stroke);
+            painter.text(TextOp {
+                font: f_body,
+                text: wide(&text),
+                rect: RectF::new(x + self.px(14.0), y + self.px(10.0), inner_w, th).to_rect(),
+                color: p.text,
+                flags: DT_LEFT | DT_WORDBREAK,
+                clip: None,
+                single: false,
+            });
+            y += card.h + self.px(12.0);
+        }
+
+        y = self.draw_radio_card(
+            dc,
+            ControlId::EditionFull,
+            x,
+            y,
+            w,
+            strings::SYSCHECK_EDITION_FULL,
+            strings::SYSCHECK_EDITION_FULL_DESC,
+            self.model.edition == Edition::Full,
+            self.model.full_edition_enabled(),
+            scene,
+            painter,
+            p,
+            f_strong,
+            f_caption,
+        );
+        y += self.px(8.0);
+        y = self.draw_radio_card(
+            dc,
+            ControlId::EditionLite,
+            x,
+            y,
+            w,
+            strings::SYSCHECK_EDITION_LITE,
+            strings::SYSCHECK_EDITION_LITE_DESC,
+            self.model.edition == Edition::Lite,
+            self.model.lite_edition_enabled(),
+            scene,
+            painter,
+            p,
+            f_strong,
+            f_caption,
+        );
+
+        let note = if self.model.install_choice == InstallChoice::Refuse {
+            unsupported_windows_message(self.windows_build)
+        } else if self.model.edition_locked {
+            strings::SYSCHECK_EDITION_KEPT.to_string()
+        } else if self.model.install_choice == InstallChoice::LiteOnly {
+            strings::SYSCHECK_FULL_NEEDS_WIN11.to_string()
+        } else if self.model.upgrade {
+            strings::UPGRADE_EDITION_NOTE.to_string()
+        } else {
+            String::new()
+        };
+        if !note.is_empty() {
+            y += self.px(10.0);
+            let nh = measure_height(dc, f_caption, &note, w.round() as i32) as f32;
+            painter.text(TextOp {
+                font: f_caption,
+                text: wide(&note),
+                rect: RectF::new(x, y, w, nh).to_rect(),
+                color: p.text2,
+                flags: DT_LEFT | DT_WORDBREAK,
+                clip: None,
+                single: false,
+            });
+            y += nh;
+        }
+
+        if !self.hw_lines.is_empty() {
+            y += self.px(14.0);
+            let avail_h = (bottom - self.px(12.0) - y).max(self.px(56.0));
+            let warn_text = format!(
+                "{}\r\n{}\r\n\r\n{}",
+                strings::SYSCHECK_INTRO,
+                self.hw_lines,
+                strings::SYSCHECK_NOTE
+            );
+            let card = RectF::new(x, y, w, avail_h);
+            self.build_caution_scroll_card(
+                PageId::SystemCheck,
+                ControlId::SyscheckScroll,
+                card,
+                &warn_text,
+                scene,
+                painter,
+                p,
+                f_caption,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_models(
+        &mut self,
+        dc: windows::Win32::Graphics::Gdi::HDC,
+        x: f32,
+        top: f32,
+        _bottom: f32,
+        w: f32,
+        scene: &mut Scene,
+        painter: &mut Painter,
+        p: &Palette,
+        _f_body: windows::Win32::Graphics::Gdi::HFONT,
+        f_strong: windows::Win32::Graphics::Gdi::HFONT,
+        f_caption: windows::Win32::Graphics::Gdi::HFONT,
+    ) {
+        let mut y = top;
+        let cat = self.catalog.as_ref();
+        let planned = self.planned_for();
+        let lite = self.model.edition == Edition::Lite;
+        let selected_id = models_radio_for(self.model.model_mode, self.model.edition);
+
+        let full_title = if lite {
+            strings::lite_models_radio_label(cat, planned)
+        } else {
+            strings::model_mode_radio_label(ModelMode::Full, cat, planned)
+        };
+        let full_desc = if lite {
+            strings::LITE_MODELS_DESC
+        } else {
+            strings::model_mode_description(ModelMode::Full)
+        };
+        y = self.draw_radio_card(
+            dc,
+            ControlId::ModelsFull,
+            x,
+            y,
+            w,
+            &full_title,
+            full_desc,
+            selected_id == IDC_MODELS_FULL,
+            true,
+            scene,
+            painter,
+            p,
+            f_strong,
+            f_caption,
+        );
+        y += self.px(8.0);
+
+        if !lite {
+            let min_title = strings::model_mode_radio_label(ModelMode::Minimal, cat, planned);
+            y = self.draw_radio_card(
+                dc,
+                ControlId::ModelsMinimal,
+                x,
+                y,
+                w,
+                &min_title,
+                strings::model_mode_description(ModelMode::Minimal),
+                selected_id == IDC_MODELS_MINIMAL,
+                true,
+                scene,
+                painter,
+                p,
+                f_strong,
+                f_caption,
+            );
+            y += self.px(8.0);
+        }
+
+        let later_title = strings::model_mode_radio_label(ModelMode::Later, cat, planned);
+        y = self.draw_radio_card(
+            dc,
+            ControlId::ModelsLater,
+            x,
+            y,
+            w,
+            &later_title,
+            strings::model_mode_description(ModelMode::Later),
+            selected_id == IDC_MODELS_LATER,
+            true,
+            scene,
+            painter,
+            p,
+            f_strong,
+            f_caption,
+        );
+        y += self.px(12.0);
+
+        let note = self.models_note();
+        let nh = measure_height(dc, f_caption, &note, w.round() as i32) as f32;
+        painter.text(TextOp {
+            font: f_caption,
+            text: wide(&note),
+            rect: RectF::new(x, y, w, nh).to_rect(),
+            color: p.text2,
+            flags: DT_LEFT | DT_WORDBREAK,
+            clip: None,
+            single: false,
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_ready(
+        &mut self,
+        dc: windows::Win32::Graphics::Gdi::HDC,
+        x: f32,
+        top: f32,
+        _bottom: f32,
+        w: f32,
+        scene: &mut Scene,
+        painter: &mut Painter,
+        p: &Palette,
+        f_body: windows::Win32::Graphics::Gdi::HFONT,
+        f_strong: windows::Win32::Graphics::Gdi::HFONT,
+        f_caption: windows::Win32::Graphics::Gdi::HFONT,
+        f_icons: windows::Win32::Graphics::Gdi::HFONT,
+    ) {
+        let mut y = top;
+        let models_dir = resolve_models_dir(&self.ctx.home);
+        let rows = [
+            (
+                strings::READY_INSTALL_LABEL,
+                self.ctx.install_dir.to_string_lossy().into_owned(),
+            ),
+            (
+                strings::READY_DATA_LABEL,
+                self.ctx.home.to_string_lossy().into_owned(),
+            ),
+            (
+                strings::READY_MODELS_LABEL,
+                models_dir.to_string_lossy().into_owned(),
+            ),
+        ];
+
+        let inner_x = x + self.px(16.0);
+        let inner_w = (w - self.px(32.0)).max(1.0);
+        let mut heights = Vec::with_capacity(rows.len());
+        let mut total_h = 0.0f32;
+        for (label, value) in &rows {
+            let lh = measure_height(dc, f_strong, label, inner_w.round() as i32) as f32;
+            let vh = measure_height(dc, f_caption, value, inner_w.round() as i32) as f32;
+            let rh = self.px(12.0) + lh + self.px(2.0) + vh + self.px(12.0);
+            heights.push((lh, vh, rh));
+            total_h += rh;
+        }
+        let card = RectF::new(x, y, w, total_h);
+        painter.fill(card, self.px(CARD_RADIUS_DIP), p.card);
+        painter.stroke(card, self.px(CARD_RADIUS_DIP), 1.0, p.card_stroke);
+
+        let mut ry = y;
+        for (i, ((label, value), (lh, vh, rh))) in rows.iter().zip(heights.iter()).enumerate() {
+            if i > 0 {
+                painter.fill(
+                    RectF::new(x + self.px(12.0), ry, w - self.px(24.0), 1.0),
+                    0.0,
+                    p.divider,
+                );
+            }
+            painter.text(TextOp {
+                font: f_strong,
+                text: wide(label),
+                rect: RectF::new(inner_x, ry + self.px(12.0), inner_w, *lh).to_rect(),
+                color: p.text,
+                flags: DT_LEFT | DT_WORDBREAK,
+                clip: None,
+                single: false,
+            });
+            painter.text(TextOp {
+                font: f_caption,
+                text: wide(value),
+                rect: RectF::new(
+                    inner_x,
+                    ry + self.px(12.0) + *lh + self.px(2.0),
+                    inner_w,
+                    *vh,
+                )
+                .to_rect(),
+                color: p.text2,
+                flags: DT_LEFT | DT_WORDBREAK,
+                clip: None,
+                single: false,
+            });
+            ry += *rh;
+        }
+        y += card.h + self.px(14.0);
+
+        let summary = self.ready_summary();
+        let sh = measure_height(dc, f_body, &summary, w.round() as i32) as f32;
+        painter.text(TextOp {
+            font: f_body,
+            text: wide(&summary),
+            rect: RectF::new(x, y, w, sh).to_rect(),
+            color: p.text,
+            flags: DT_LEFT | DT_WORDBREAK,
+            clip: None,
+            single: false,
+        });
+        y += sh + self.px(14.0);
+
+        self.draw_checkbox(
+            dc,
+            ControlId::ReadyStart,
+            RectF::new(x, y, w, self.px(24.0)),
+            strings::READY_START_CHECK,
+            self.model.start_after,
+            true,
+            scene,
+            painter,
+            p,
+            f_body,
+            f_icons,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_uninstall(
+        &mut self,
+        dc: windows::Win32::Graphics::Gdi::HDC,
+        x: f32,
+        top: f32,
+        _bottom: f32,
+        w: f32,
+        scene: &mut Scene,
+        painter: &mut Painter,
+        p: &Palette,
+        f_body: windows::Win32::Graphics::Gdi::HFONT,
+        f_strong: windows::Win32::Graphics::Gdi::HFONT,
+        f_caption: windows::Win32::Graphics::Gdi::HFONT,
+        f_icons: windows::Win32::Graphics::Gdi::HFONT,
+    ) {
+        let mut y = top;
+        let keep_label = strings::uninstall_keep_label(&self.ctx.home);
+        y = self.draw_radio_card(
+            dc,
+            ControlId::UninstallKeep,
+            x,
+            y,
+            w,
+            &keep_label,
+            "",
+            !self.model.delete_data,
+            true,
+            scene,
+            painter,
+            p,
+            f_strong,
+            f_caption,
+        );
+        y += self.px(8.0);
+        y = self.draw_radio_card(
+            dc,
+            ControlId::UninstallKeepModels,
+            x,
+            y,
+            w,
+            strings::UNINSTALL_KEEP_MODELS,
+            "",
+            self.model.delete_data && self.model.keep_models,
+            true,
+            scene,
+            painter,
+            p,
+            f_strong,
+            f_caption,
+        );
+        y += self.px(8.0);
+        y = self.draw_radio_card(
+            dc,
+            ControlId::UninstallDelete,
+            x,
+            y,
+            w,
+            strings::UNINSTALL_DELETE,
+            "",
+            self.model.delete_data && !self.model.keep_models,
+            true,
+            scene,
+            painter,
+            p,
+            f_strong,
+            f_caption,
+        );
+
+        if self.model.show_delete_warning() {
+            y += self.px(14.0);
+            let warn = if self.model.keep_models {
+                strings::UNINSTALL_WARNING_KEEP_MODELS
+            } else {
+                strings::UNINSTALL_WARNING
+            };
+            let inner_w = (w - self.px(28.0)).max(1.0);
+            let wh = measure_height(dc, f_body, warn, inner_w.round() as i32) as f32;
+            let card = RectF::new(x, y, w, wh + self.px(20.0));
+            painter.fill(card, self.px(CARD_RADIUS_DIP), p.caution_bg);
+            painter.stroke(card, self.px(CARD_RADIUS_DIP), 1.0, p.card_stroke);
+            painter.text(TextOp {
+                font: f_body,
+                text: wide(warn),
+                rect: RectF::new(x + self.px(14.0), y + self.px(10.0), inner_w, wh).to_rect(),
+                color: p.text,
+                flags: DT_LEFT | DT_WORDBREAK,
+                clip: None,
+                single: false,
+            });
+            y += card.h + self.px(12.0);
+            self.draw_checkbox(
+                dc,
+                ControlId::UninstallUnderstand,
+                RectF::new(x, y, w, self.px(24.0)),
+                strings::UNINSTALL_UNDERSTAND,
+                self.model.delete_understood,
+                true,
+                scene,
+                painter,
+                p,
+                f_body,
+                f_icons,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_progress(
+        &mut self,
+        dc: windows::Win32::Graphics::Gdi::HDC,
+        x: f32,
+        top: f32,
+        bottom: f32,
+        w: f32,
+        scene: &mut Scene,
+        painter: &mut Painter,
+        p: &Palette,
+        f_body: windows::Win32::Graphics::Gdi::HFONT,
+        f_strong: windows::Win32::Graphics::Gdi::HFONT,
+        f_caption: windows::Win32::Graphics::Gdi::HFONT,
+    ) {
+        let mut y = top;
+        let status = if self.progress_status.is_empty() {
+            strings::step_label(Step::Verifying)
+        } else {
+            &self.progress_status
+        };
+        let sh = measure_height(dc, f_body, status, w.round() as i32) as f32;
+        painter.text(TextOp {
+            font: f_body,
+            text: wide(status),
+            rect: RectF::new(x, y, w, sh).to_rect(),
+            color: p.text,
+            flags: DT_LEFT | DT_WORDBREAK,
+            clip: None,
+            single: false,
+        });
+        y += sh + self.px(12.0);
+
+        let bar_h = self.px(6.0).max(4.0);
+        let track = RectF::new(x, y, w, bar_h);
+        let radius = bar_h / 2.0;
+        painter.fill(track, radius, p.control_stroke_bottom);
+        if self.progress_marquee {
+            let seg_w = w * 0.28;
+            let phase = if self.reduced_motion {
+                0.36
+            } else {
+                self.marquee_phase
+            };
+            let raw_x = x - seg_w + (w + seg_w) * phase;
+            let clipped_x = raw_x.max(x);
+            let clipped_r = (raw_x + seg_w).min(x + w);
+            if clipped_r > clipped_x {
+                painter.fill(
+                    RectF::new(clipped_x, y, clipped_r - clipped_x, bar_h),
+                    radius,
+                    p.accent,
+                );
+            }
+        } else {
+            let frac = (self.progress_pos.min(1000) as f32) / 1000.0;
+            if frac > 0.0 {
+                painter.fill(
+                    RectF::new(x, y, (w * frac).max(bar_h), bar_h),
+                    radius,
+                    p.accent,
+                );
+            }
+        }
+        y += bar_h + self.px(8.0);
+
+        let detail_h = self.px(18.0);
+        if !self.progress_detail.is_empty() {
+            painter.text(TextOp {
+                font: f_caption,
+                text: wide(&self.progress_detail),
+                rect: RectF::new(x, y, w, detail_h).to_rect(),
+                color: p.text2,
+                flags: DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS,
+                clip: None,
+                single: false,
+            });
+        }
+        y += detail_h + self.px(12.0);
+
+        if let Some(tour) = self.tour.as_ref()
+            && tour.visible
+        {
+            let avail_h = (bottom - self.px(14.0) - y).max(self.px(120.0));
+            let card = RectF::new(x, y, w, avail_h);
+            painter.fill(card, self.px(CARD_RADIUS_DIP), p.card);
+            painter.stroke(card, self.px(CARD_RADIUS_DIP), 1.0, p.card_stroke);
+
+            let pad_in = self.px(14.0);
+            let max_img_w = ((w - pad_in * 3.0) * 0.64).max(self.px(120.0));
+            let max_img_h = (avail_h - pad_in * 2.0).max(self.px(80.0));
+            let img_h = max_img_h.min(max_img_w * 9.0 / 16.0);
+            let img_w = (img_h * 16.0 / 9.0).min(max_img_w);
+            let img_y = y + (avail_h - img_h) / 2.0;
+            let img_rect = RectF::new(x + pad_in, img_y, img_w, img_h);
+            painter.fill(img_rect.inflate(1.0), self.px(4.0), p.card_stroke);
+            scene.tour_image = Some(img_rect);
+
+            let tx = x + pad_in * 2.0 + img_w;
+            let tw = (x + w - pad_in - tx).max(1.0);
+            let slide = tour.slide();
+            let th = measure_height(dc, f_strong, &slide.title, tw.round() as i32) as f32;
+            painter.text(TextOp {
+                font: f_strong,
+                text: wide(&slide.title),
+                rect: RectF::new(tx, y + pad_in, tw, th).to_rect(),
+                color: p.text,
+                flags: DT_LEFT | DT_WORDBREAK,
+                clip: None,
+                single: false,
+            });
+            let counter = tour.counter();
+            let ch = self.px(18.0);
+            let cy = y + avail_h - pad_in - ch;
+            let body_y = y + pad_in + th + self.px(8.0);
+            let body_h = (cy - self.px(6.0) - body_y).max(1.0);
+            painter.text(TextOp {
+                font: f_caption,
+                text: wide(&slide.text),
+                rect: RectF::new(tx, body_y, tw, body_h).to_rect(),
+                color: p.text2,
+                flags: DT_LEFT | DT_WORDBREAK,
+                clip: Some(RectF::new(tx, body_y, tw, body_h).to_rect()),
+                single: false,
+            });
+            painter.text(TextOp {
+                font: f_caption,
+                text: wide(&counter),
+                rect: RectF::new(tx, cy, tw, ch).to_rect(),
+                color: p.text2,
+                flags: DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                clip: None,
+                single: false,
+            });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_finish(
+        &mut self,
+        dc: windows::Win32::Graphics::Gdi::HDC,
+        x: f32,
+        top: f32,
+        bottom: f32,
+        w: f32,
+        scene: &mut Scene,
+        painter: &mut Painter,
+        p: &Palette,
+        f_body: windows::Win32::Graphics::Gdi::HFONT,
+        f_strong: windows::Win32::Graphics::Gdi::HFONT,
+        f_caption: windows::Win32::Graphics::Gdi::HFONT,
+        f_icons: windows::Win32::Graphics::Gdi::HFONT,
+    ) {
+        let Some(msg) = self.finish_message.clone() else {
+            return;
+        };
+        let (glyph, circle_bg, glyph_fg) = if msg.header == strings::FINISH_HEADER_ERROR {
+            ("\u{E711}", Rgb::hex(0xc42b1c), Rgb::hex(0xffffff))
+        } else if msg.header == strings::FINISH_HEADER_CANCELLED {
+            ("\u{E7BA}", p.caution_bg, p.text)
+        } else {
+            ("\u{E73E}", p.accent, p.on_accent)
+        };
+        let icon_d = self.px(36.0);
+        let text_x = x + self.px(16.0) + icon_d + self.px(14.0);
+        let text_w = (x + w - self.px(16.0) - text_x).max(1.0);
+        let sh = measure_height(dc, f_strong, &msg.summary, text_w.round() as i32) as f32;
+        let card_h = (sh + self.px(32.0)).max(icon_d + self.px(28.0));
+        let card = RectF::new(x, top, w, card_h);
+        painter.fill(card, self.px(CARD_RADIUS_DIP), p.card);
+        painter.stroke(card, self.px(CARD_RADIUS_DIP), 1.0, p.card_stroke);
+
+        let icon_rect = RectF::new(
+            x + self.px(16.0),
+            top + (card_h - icon_d) / 2.0,
+            icon_d,
+            icon_d,
+        );
+        painter.fill(icon_rect, icon_d / 2.0, circle_bg);
+        painter.text(TextOp {
+            font: f_icons,
+            text: wide(glyph),
+            rect: icon_rect.to_rect(),
+            color: glyph_fg,
+            flags: DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            clip: None,
+            single: false,
+        });
+        painter.text(TextOp {
+            font: f_strong,
+            text: wide(&msg.summary),
+            rect: RectF::new(text_x, top + (card_h - sh) / 2.0, text_w, sh).to_rect(),
+            color: p.text,
+            flags: DT_LEFT | DT_WORDBREAK,
+            clip: None,
+            single: false,
+        });
+
+        let mut y = top + card_h + self.px(14.0);
+        if !msg.detail.is_empty() {
+            let avail_h = (bottom - self.px(14.0) - y).max(self.px(48.0));
+            let needed = measure_height(dc, f_body, &msg.detail, w.round() as i32) as f32;
+            if needed > avail_h {
+                self.build_scroll_card(
+                    PageId::Finish,
+                    ControlId::FinishScroll,
+                    RectF::new(x, y, w, avail_h),
+                    &msg.detail,
+                    scene,
+                    painter,
+                    p,
+                    f_caption,
+                );
+            } else {
+                painter.text(TextOp {
+                    font: f_body,
+                    text: wide(&msg.detail),
+                    rect: RectF::new(x, y, w, needed).to_rect(),
+                    color: p.text2,
+                    flags: DT_LEFT | DT_WORDBREAK,
+                    clip: None,
+                    single: false,
+                });
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_footer(
+        &self,
+        dc: windows::Win32::Graphics::Gdi::HDC,
+        fw: f32,
+        footer_y: f32,
+        footer_h: f32,
+        pad: f32,
+        scene: &mut Scene,
+        painter: &mut Painter,
+        p: &Palette,
+        f_body: windows::Win32::Graphics::Gdi::HFONT,
+    ) {
+        let buttons = self.model.buttons_for(self.page());
+        let btn_h = self.px(BTN_H_DIP);
+        let btn_y = footer_y + (footer_h - btn_h) / 2.0;
+        let gap = self.px(BTN_GAP_DIP);
+
+        let mut specs: Vec<(ControlId, &str, bool, bool)> = Vec::new();
+        if buttons.back {
+            specs.push((ControlId::Back, strings::BTN_BACK, true, false));
+        }
+        if buttons.finish {
+            specs.push((ControlId::Finish, strings::BTN_FINISH, true, true));
+        } else if self.page() != PageId::Progress {
+            let label = buttons.next_label.unwrap_or(strings::BTN_NEXT);
+            specs.push((ControlId::Next, label, buttons.next, true));
+        }
+        if !buttons.finish {
+            let label = buttons.cancel_label.unwrap_or(strings::BTN_CANCEL);
+            let enabled = buttons.cancel && !self.cancel_pending;
+            specs.push((ControlId::Cancel, label, enabled, false));
+        }
+
+        let widths: Vec<f32> = specs
+            .iter()
+            .map(|(_, label, _, _)| {
+                let tw = fluent::measure_width(dc, f_body, label) as f32;
+                (tw + self.px(36.0)).max(self.px(BTN_MIN_W_DIP))
+            })
+            .collect();
+        let total_w: f32 = widths.iter().sum::<f32>() + gap * specs.len().saturating_sub(1) as f32;
+        let mut bx = (fw - pad - total_w).max(pad);
+        for ((id, label, enabled, primary), bw) in specs.into_iter().zip(widths.into_iter()) {
+            let rect = RectF::new(bx, btn_y, bw, btn_h);
+            self.draw_button(id, rect, label, enabled, primary, scene, painter, p, f_body);
+            bx += bw + gap;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_button(
+        &self,
+        id: ControlId,
+        rect: RectF,
+        label: &str,
+        enabled: bool,
+        primary: bool,
+        scene: &mut Scene,
+        painter: &mut Painter,
+        p: &Palette,
+        f_body: windows::Win32::Graphics::Gdi::HFONT,
+    ) {
+        let hot = enabled && self.hover == Some(id);
+        let down = enabled && self.pressed == Some(id);
+        let r = self.px(BTN_RADIUS_DIP);
+        let (fill, fg, stroke) = if primary {
+            let bg = if !enabled {
+                p.accent_disabled
+            } else if down {
+                p.accent_pressed
+            } else if hot {
+                p.accent_hover
+            } else {
+                p.accent
+            };
+            let text = if enabled {
+                p.on_accent
+            } else {
+                p.on_accent_disabled
+            };
+            (bg, text, bg)
+        } else {
+            let bg = if !enabled {
+                p.control
+            } else if down {
+                p.control_pressed
+            } else if hot {
+                p.control_hover
+            } else {
+                p.control
+            };
+            let text = if enabled { p.text } else { p.text_disabled };
+            (bg, text, p.control_stroke_bottom)
+        };
+        painter.fill(rect, r, fill);
+        if !primary {
+            painter.stroke(rect, r, 1.0, stroke);
+        } else if p.kind == ThemeKind::HighContrast {
+            painter.stroke(rect, r, 1.0, p.strong_stroke);
+        }
+        if self.show_focus && self.focus == Some(id) && enabled {
+            self.draw_focus_ring(rect, r, painter, p);
+        }
+        painter.text(TextOp {
+            font: f_body,
+            text: wide(label),
+            rect: rect.to_rect(),
+            color: fg,
+            flags: DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            clip: None,
+            single: false,
+        });
+        scene.controls.push(ControlBox {
+            id,
+            rect,
+            enabled,
+            kind: ControlKind::Button,
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_radio_card(
+        &self,
+        dc: windows::Win32::Graphics::Gdi::HDC,
+        id: ControlId,
+        x: f32,
+        y: f32,
+        w: f32,
+        title: &str,
+        desc: &str,
+        checked: bool,
+        enabled: bool,
+        scene: &mut Scene,
+        painter: &mut Painter,
+        p: &Palette,
+        f_strong: windows::Win32::Graphics::Gdi::HFONT,
+        f_caption: windows::Win32::Graphics::Gdi::HFONT,
+    ) -> f32 {
+        let radio_d = self.px(18.0);
+        let pad_x = self.px(14.0);
+        let pad_y = self.px(11.0);
+        let text_x = x + pad_x + radio_d + self.px(12.0);
+        let text_w = (x + w - pad_x - text_x).max(1.0);
+        let th = measure_height(dc, f_strong, title, text_w.round() as i32) as f32;
+        let dh = if desc.is_empty() {
+            0.0
+        } else {
+            measure_height(dc, f_caption, desc, text_w.round() as i32) as f32
+        };
+        let gap = if dh > 0.0 { self.px(2.0) } else { 0.0 };
+        let h = (pad_y * 2.0 + th + gap + dh).max(self.px(42.0));
+        let card = RectF::new(x, y, w, h);
+
+        let hot = enabled && self.hover == Some(id);
+        let down = enabled && self.pressed == Some(id);
+        let bg = if down {
+            p.card_pressed
+        } else if hot {
+            p.card_hover
+        } else {
+            p.card
+        };
+        let r = self.px(CARD_RADIUS_DIP);
+        painter.fill(card, r, bg);
+        let border = if checked && enabled {
+            p.accent
+        } else {
+            p.card_stroke
+        };
+        painter.stroke(card, r, if checked && enabled { 1.5 } else { 1.0 }, border);
+        if self.show_focus && self.focus == Some(id) && enabled {
+            self.draw_focus_ring(card, r, painter, p);
+        }
+
+        let cy = y + h / 2.0;
+        let circle = RectF::new(x + pad_x, cy - radio_d / 2.0, radio_d, radio_d);
+        if checked {
+            let outer = if enabled { p.accent } else { p.accent_disabled };
+            painter.fill(circle, radio_d / 2.0, outer);
+            let dot_d = self.px(8.0);
+            let dot = RectF::new(
+                circle.x + (radio_d - dot_d) / 2.0,
+                circle.y + (radio_d - dot_d) / 2.0,
+                dot_d,
+                dot_d,
+            );
+            let inner = if enabled {
+                p.on_accent
+            } else {
+                p.on_accent_disabled
+            };
+            painter.fill(dot, dot_d / 2.0, inner);
+        } else {
+            painter.fill(circle, radio_d / 2.0, p.control_alt);
+            painter.stroke(
+                circle,
+                radio_d / 2.0,
+                1.25,
+                if enabled {
+                    p.strong_stroke
+                } else {
+                    p.strong_stroke_disabled
+                },
+            );
+        }
+
+        let block_y = y + (h - (th + gap + dh)) / 2.0;
+        painter.text(TextOp {
+            font: f_strong,
+            text: wide(title),
+            rect: RectF::new(text_x, block_y, text_w, th).to_rect(),
+            color: if enabled { p.text } else { p.text_disabled },
+            flags: DT_LEFT | DT_WORDBREAK,
+            clip: None,
+            single: false,
+        });
+        if dh > 0.0 {
+            painter.text(TextOp {
+                font: f_caption,
+                text: wide(desc),
+                rect: RectF::new(text_x, block_y + th + gap, text_w, dh).to_rect(),
+                color: if enabled { p.text2 } else { p.text_disabled },
+                flags: DT_LEFT | DT_WORDBREAK,
+                clip: None,
+                single: false,
+            });
+        }
+        scene.controls.push(ControlBox {
+            id,
+            rect: card,
+            enabled,
+            kind: ControlKind::Radio,
+        });
+        y + h
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_checkbox(
+        &self,
+        dc: windows::Win32::Graphics::Gdi::HDC,
+        id: ControlId,
+        rect: RectF,
+        label: &str,
+        checked: bool,
+        enabled: bool,
+        scene: &mut Scene,
+        painter: &mut Painter,
+        p: &Palette,
+        f_body: windows::Win32::Graphics::Gdi::HFONT,
+        f_icons: windows::Win32::Graphics::Gdi::HFONT,
+    ) {
+        let box_s = self.px(18.0);
+        let box_rect = RectF::new(rect.x, rect.y + (rect.h - box_s) / 2.0, box_s, box_s);
+        let br = self.px(3.5);
+        let hot = enabled && self.hover == Some(id);
+        let down = enabled && self.pressed == Some(id);
+
+        if checked {
+            let fill = if !enabled {
+                p.accent_disabled
+            } else if down {
+                p.accent_pressed
+            } else if hot {
+                p.accent_hover
+            } else {
+                p.accent
+            };
+            painter.fill(box_rect, br, fill);
+            painter.text(TextOp {
+                font: f_icons,
+                text: wide("\u{E73E}"),
+                rect: box_rect.to_rect(),
+                color: if enabled {
+                    p.on_accent
+                } else {
+                    p.on_accent_disabled
+                },
+                flags: DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                clip: None,
+                single: false,
+            });
+        } else {
+            let fill = if down {
+                p.control_pressed
+            } else if hot {
+                p.control_hover
+            } else {
+                p.control_alt
+            };
+            painter.fill(box_rect, br, fill);
+            painter.stroke(
+                box_rect,
+                br,
+                1.25,
+                if enabled {
+                    p.strong_stroke
+                } else {
+                    p.strong_stroke_disabled
+                },
+            );
+        }
+        if self.show_focus && self.focus == Some(id) && enabled {
+            self.draw_focus_ring(rect.inflate(self.px(2.0)), br, painter, p);
+        }
+        let tx = rect.x + box_s + self.px(10.0);
+        let tw = (rect.x + rect.w - tx).max(1.0);
+        let th = measure_height(dc, f_body, label, tw.round() as i32) as f32;
+        painter.text(TextOp {
+            font: f_body,
+            text: wide(label),
+            rect: RectF::new(tx, rect.y + (rect.h - th) / 2.0, tw, th).to_rect(),
+            color: if enabled { p.text } else { p.text_disabled },
+            flags: DT_LEFT | DT_WORDBREAK,
+            clip: None,
+            single: false,
+        });
+        scene.controls.push(ControlBox {
+            id,
+            rect,
+            enabled,
+            kind: ControlKind::Checkbox,
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_scroll_card(
+        &mut self,
+        page: PageId,
+        id: ControlId,
+        card: RectF,
+        text: &str,
+        scene: &mut Scene,
+        painter: &mut Painter,
+        p: &Palette,
+        font: windows::Win32::Graphics::Gdi::HFONT,
+    ) {
+        self.build_scroll_card_bg(page, id, card, text, p.card, scene, painter, p, font);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_caution_scroll_card(
+        &mut self,
+        page: PageId,
+        id: ControlId,
+        card: RectF,
+        text: &str,
+        scene: &mut Scene,
+        painter: &mut Painter,
+        p: &Palette,
+        font: windows::Win32::Graphics::Gdi::HFONT,
+    ) {
+        self.build_scroll_card_bg(page, id, card, text, p.caution_bg, scene, painter, p, font);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_scroll_card_bg(
+        &mut self,
+        page: PageId,
+        id: ControlId,
+        card: RectF,
+        text: &str,
+        bg: Rgb,
+        scene: &mut Scene,
+        painter: &mut Painter,
+        p: &Palette,
+        font: windows::Win32::Graphics::Gdi::HFONT,
+    ) {
+        let r = self.px(CARD_RADIUS_DIP);
+        painter.fill(card, r, bg);
+        painter.stroke(card, r, 1.0, p.card_stroke);
+        if self.show_focus && self.focus == Some(id) {
+            self.draw_focus_ring(card, r, painter, p);
+        }
+
+        let pad_in = self.px(12.0);
+        let scroll_w = self.px(SCROLL_W_DIP);
+        let view_x = card.x + pad_in;
+        let view_y = card.y + pad_in;
+        let view_h = (card.h - pad_in * 2.0).max(1.0);
+        let view_w = (card.w - pad_in * 2.0 - scroll_w).max(1.0);
+        self.ensure_wrapped(page, text, view_w.round() as i32, font);
+
+        let (line_h, total_lines) = match self.wrapped.as_ref() {
+            Some(c) => (c.line_h.max(1), c.lines.len()),
+            None => (16, 0),
+        };
+        let total_h = (total_lines as i32).saturating_mul(line_h);
+        let max_scroll = (total_h - view_h.round() as i32).max(0);
+        if self.scroll_y > max_scroll {
+            self.scroll_y = max_scroll;
+        }
+        let first = (self.scroll_y / line_h).max(0) as usize;
+        let visible_count = (view_h.ceil() as i32 / line_h) as usize + 2;
+        let clip_rc = RectF::new(view_x, view_y, view_w, view_h).to_rect();
+
+        if let Some(cache) = self.wrapped.as_ref() {
+            for (idx, line) in cache
+                .lines
+                .iter()
+                .enumerate()
+                .skip(first)
+                .take(visible_count)
+            {
+                if line.is_empty() {
+                    continue;
+                }
+                let ly = view_y.round() as i32 + (idx as i32 * line_h - self.scroll_y);
+                painter.text(TextOp {
+                    font,
+                    text: line.clone(),
+                    rect: RECT {
+                        left: view_x.round() as i32,
+                        top: ly,
+                        right: (view_x + view_w).round() as i32,
+                        bottom: ly + line_h,
+                    },
+                    color: p.text,
+                    flags: DT_LEFT | DT_SINGLELINE,
+                    clip: Some(clip_rc),
+                    single: true,
+                });
+            }
+        }
+
+        let track = RectF::new(
+            card.x + card.w - scroll_w - self.px(4.0),
+            view_y,
+            scroll_w,
+            view_h,
+        );
+        let thumb_h = if max_scroll > 0 {
+            (view_h * (view_h / total_h.max(1) as f32))
+                .max(self.px(24.0))
+                .min(view_h)
+        } else {
+            view_h
+        };
+        let thumb_y = if max_scroll > 0 {
+            view_y + (view_h - thumb_h) * (self.scroll_y as f32 / max_scroll as f32)
+        } else {
+            view_y
+        };
+        let thumb_w = self.px(5.0).max(3.0);
+        let thumb = RectF::new(
+            track.x + (track.w - thumb_w) / 2.0,
+            thumb_y,
+            thumb_w,
+            thumb_h,
+        );
+        if max_scroll > 0 {
+            painter.fill(thumb, thumb_w / 2.0, p.scroll_thumb);
+        }
+        scene.scroll = Some(ScrollLayout {
+            id,
+            viewport: RectF::new(view_x, view_y, view_w, view_h),
+            track,
+            thumb,
+            max_scroll,
+        });
+        scene.controls.push(ControlBox {
+            id,
+            rect: card,
+            enabled: true,
+            kind: ControlKind::Scroll,
+        });
+    }
+
+    fn draw_focus_ring(&self, rect: RectF, radius: f32, painter: &mut Painter, p: &Palette) {
+        painter.stroke(rect.inflate(1.5), radius + 1.5, 2.0, p.focus_outer);
+        painter.stroke(rect.inflate(0.5), radius + 0.5, 1.0, p.focus_inner);
+    }
+}
+
+pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
     let exe = match std::env::current_exe() {
         Ok(p) => p,
         Err(_) => return exit_code::OTHER,
@@ -212,7 +2564,7 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
     let planned = probed
         .as_ref()
         .map(|hw| {
-            let models_dir = crate::install::resolve_models_dir(&ctx.home);
+            let models_dir = resolve_models_dir(&ctx.home);
             let profile = hwcheck::hardware_profile(hw, hwcheck::intel_cpu());
             PlannedSelections::build(|lite| {
                 crate::install::planned_selection(
@@ -228,8 +2580,8 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
 
     let windows_build = effective_build(args.dev_windows_build);
     let installed_version = read_install_marker(&ctx.install_dir).map(|m| m.version);
-    let fresh_install = installed_version.is_none()
-        && crate::edition::kept_data_edition(&ctx).is_none();
+    let fresh_install =
+        installed_version.is_none() && crate::edition::kept_data_edition(&ctx).is_none();
     let incoming_version = (args.action == Action::Install)
         .then(|| {
             crate::payload::read_trailer(&exe)
@@ -296,8 +2648,7 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
             _ => false,
         },
     });
-    let upgrade = model.upgrade;
-    let page_ids = if upgrade {
+    let page_ids = if model.upgrade {
         pages_for_upgrade()
     } else {
         pages_for(
@@ -306,7 +2657,9 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         )
     };
 
-    let mut state = Box::new(WizardState {
+    let (palette, reduced_motion) = fluent::current(&ctx.home, windows_build);
+    let mut app = Box::new(FluentApp {
+        hwnd: HWND::default(),
         ctx,
         exe,
         allow_downgrade: args.allow_downgrade,
@@ -315,6 +2668,8 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         dev_catalog,
         planned,
         model,
+        page_ids,
+        page_index: 0,
         gate: Arc::new(CancelGate::new()),
         bytes_done: Arc::new(AtomicU64::new(0)),
         bytes_total: Arc::new(AtomicU64::new(0)),
@@ -325,1368 +2680,433 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         exit_code: exit_code::CANCELLED,
         hw_lines,
         windows_build,
-        page_count: page_ids.len(),
         installed_version,
         incoming_version,
         speed: Arc::new(std::sync::Mutex::new(None)),
         tour: None,
+        progress_status: String::new(),
+        progress_detail: String::new(),
+        progress_pos: 0,
+        progress_marquee: false,
+        marquee_phase: 0.0,
+        marquee_timer_on: false,
+        tour_timer_on: false,
+        cancel_pending: false,
+        dpi: 96,
+        palette,
+        reduced_motion,
+        fonts: None,
+        canvas: None,
+        scene: Scene::default(),
+        wrapped: None,
+        scroll_y: 0,
+        drag_thumb: None,
+        hover: None,
+        pressed: None,
+        focus: None,
+        show_focus: false,
+        tracking_mouse: false,
     });
+    app.focus = app.default_focus();
 
-    // SAFETY: passing None to GetModuleHandleW returns the current process HMODULE.
+    // SAFETY: passing None returns the current module handle.
     let hinstance = match unsafe { GetModuleHandleW(None) } {
         Ok(m) => HINSTANCE::from(m),
         Err(_) => return exit_code::OTHER,
     };
 
-    let header_wides: Vec<Vec<u16>> = page_ids
-        .iter()
-        .map(|p| to_wide_nul(p.header_for(args.action, upgrade)))
-        .collect();
-    let state_ptr = (&mut *state as *mut WizardState) as isize;
-
-    let mut pages: Vec<PROPSHEETPAGEW> = page_ids
-        .iter()
-        .zip(header_wides.iter())
-        .map(|(page_id, title_w)| PROPSHEETPAGEW {
-            dwSize: std::mem::size_of::<PROPSHEETPAGEW>() as u32,
-            dwFlags: PSP_DEFAULT | PSP_USEHEADERTITLE,
-            hInstance: hinstance,
-            Anonymous1: PROPSHEETPAGEW_0 {
-                pszTemplate: make_int_resource(page_id.dialog_id()),
-            },
-            pfnDlgProc: Some(page_proc_for(*page_id)),
-            lParam: LPARAM(state_ptr),
-            pszHeaderTitle: PCWSTR(title_w.as_ptr()),
-            ..Default::default()
-        })
-        .collect();
-
-    let caption_w = to_wide_nul(strings::WINDOW_TITLE);
-    let mut psh = PROPSHEETHEADERW_V2 {
-        dwSize: std::mem::size_of::<PROPSHEETHEADERW_V2>() as u32,
-        dwFlags: PSH_WIZARD
-            | PSH_AEROWIZARD
-            | PSH_PROPSHEETPAGE
-            | PSH_USEICONID
-            | PSH_NOAPPLYNOW,
-        hwndParent: HWND::default(),
+    let class_name = w!("BetterRecallSetupFluent");
+    // SAFETY: static system cursor identifier; failure falls back to default cursor handle.
+    let cursor: HCURSOR = unsafe { LoadCursorW(None, IDC_ARROW) }.unwrap_or_default();
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        style: CS_HREDRAW | CS_VREDRAW,
+        lpfnWndProc: Some(wnd_proc),
         hInstance: hinstance,
-        Anonymous1: PROPSHEETHEADERW_V2_0 {
-            pszIcon: make_int_resource(IDI_APP_ICON),
-        },
-        pszCaption: PCWSTR(caption_w.as_ptr()),
-        nPages: pages.len() as u32,
-        Anonymous3: PROPSHEETHEADERW_V2_2 {
-            ppsp: pages.as_mut_ptr(),
-        },
+        hCursor: cursor,
+        hbrBackground: HBRUSH::default(),
+        lpszClassName: class_name,
         ..Default::default()
     };
-
-    crate::wizard::dark::init(windows_build);
-    // SAFETY: psh, pages, header_wides, caption_w, and boxed state stay alive for the entire modal PropertySheetW call.
+    // SAFETY: wc is initialized with valid size, static class name, and live wnd_proc.
     unsafe {
-        let _ = PropertySheetW(&mut psh);
+        let _ = RegisterClassExW(&wc);
     }
 
-    if let Some(handle) = state.worker_handle.take() {
+    // SAFETY: GetDpiForSystem queries the primary system DPI without preconditions.
+    let sys_dpi = unsafe { GetDpiForSystem() }.max(96);
+    let style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
+    let title_w = to_wide_nul(strings::WINDOW_TITLE);
+    let scale = sys_dpi as f32 / 96.0;
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: (BASE_W_DIP * scale).round() as i32,
+        bottom: (BASE_H_DIP * scale).round() as i32,
+    };
+    // SAFETY: rc is a live stack RECT matching the window style passed to AdjustWindowRectExForDpi.
+    let _ = unsafe { AdjustWindowRectExForDpi(&mut rc, style, false, WINDOW_EX_STYLE(0), sys_dpi) };
+    let (win_w, win_h) = (rc.right - rc.left, rc.bottom - rc.top);
+    let (x, y) = centered_origin(win_w, win_h);
+
+    let app_ptr = (&mut *app as *mut FluentApp) as *const c_void;
+    // SAFETY: class_name, title_w, hinstance, and boxed app stay alive for the entire window lifetime and message loop.
+    let Ok(hwnd) = (unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            class_name,
+            PCWSTR(title_w.as_ptr()),
+            style,
+            x,
+            y,
+            win_w,
+            win_h,
+            None,
+            None,
+            Some(hinstance),
+            Some(app_ptr),
+        )
+    }) else {
+        return exit_code::OTHER;
+    };
+    app.hwnd = hwnd;
+
+    // SAFETY: GetDpiForWindow returns the monitor DPI of the newly created window.
+    let actual_dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+    app.dpi = actual_dpi;
+    app.rebuild_fonts();
+    set_window_icons(hwnd, hinstance, actual_dpi);
+    fluent::apply_window(hwnd, &app.palette, app.windows_build);
+
+    if actual_dpi != sys_dpi {
+        let s2 = actual_dpi as f32 / 96.0;
+        let mut r2 = RECT {
+            left: 0,
+            top: 0,
+            right: (BASE_W_DIP * s2).round() as i32,
+            bottom: (BASE_H_DIP * s2).round() as i32,
+        };
+        // SAFETY: r2 is a valid stack RECT adjusted for actual_dpi.
+        let _ = unsafe {
+            AdjustWindowRectExForDpi(&mut r2, style, false, WINDOW_EX_STYLE(0), actual_dpi)
+        };
+        let (nw, nh) = (r2.right - r2.left, r2.bottom - r2.top);
+        let (nx, ny) = centered_origin(nw, nh);
+        // SAFETY: hwnd is live and repositioned on the UI thread.
+        unsafe {
+            let _ = SetWindowPos(hwnd, None, nx, ny, nw, nh, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+
+    // SAFETY: hwnd is the newly created Setup window on the UI thread.
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+        let _ = UpdateWindow(hwnd);
+    }
+
+    let mut msg = MSG::default();
+    loop {
+        // SAFETY: msg is a valid stack MSG struct drained on the UI thread.
+        let ret = unsafe { GetMessageW(&mut msg, None, 0, 0) };
+        if ret.0 <= 0 {
+            break;
+        }
+        // SAFETY: msg came from GetMessageW above and is dispatched synchronously on this UI thread.
+        unsafe {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    if let Some(handle) = app.worker_handle.take() {
         let _ = handle.join();
     }
-
-    state.exit_code
+    app.exit_code
 }
 
-type DlgProcFn = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> isize;
-
-fn page_proc_for(page: PageId) -> DlgProcFn {
-    match page {
-        PageId::Licence => licence_proc,
-        PageId::SystemCheck => syscheck_proc,
-        PageId::Models => models_proc,
-        PageId::Ready => ready_proc,
-        PageId::UninstallConfirm => uninstall_confirm_proc,
-        PageId::Progress => progress_proc,
-        PageId::Finish => finish_proc,
-    }
-}
-
-unsafe extern "system" fn licence_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> isize {
-    if let Some(r) = crate::wizard::dark::page_message(hwnd, msg, wparam, lparam) {
-        return r;
-    }
-    if msg == WM_INITDIALOG {
-        crate::wizard::dark::page_init(hwnd);
-    }
-    match msg {
-        WM_INITDIALOG => {
-            // SAFETY: Win32 passes the PROPSHEETPAGEW pointer in lparam on WM_INITDIALOG, pointing to the live WizardState.
-            let Some(state) = (unsafe { init_page_state(hwnd, lparam) }) else {
-                return 0;
-            };
-            set_item_text(hwnd, IDC_LICENCE_WELCOME, strings::LICENCE_WELCOME);
-            set_item_text(hwnd, IDC_LICENCE_EDIT, &state.licence_text);
-            set_item_text(hwnd, IDC_LICENCE_THIRD_PARTY, strings::LICENCE_THIRD_PARTY);
-            set_item_text(hwnd, IDC_LICENCE_ACCEPT, strings::LICENCE_ACCEPT);
-            set_checked(hwnd, IDC_LICENCE_ACCEPT, state.model.licence_accepted);
-            if !state.model.licence_found {
-                enable_item(hwnd, IDC_LICENCE_ACCEPT, false);
-            }
-            1
-        }
-        WM_COMMAND => {
-            let id = loword(wparam.0);
-            let code = hiword(wparam.0);
-            if id == IDC_LICENCE_ACCEPT && code == BN_CLICKED as u16 {
-                // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
-                if let Some(state) = unsafe { page_state(hwnd) } {
-                    state.model.licence_accepted = is_checked(hwnd, IDC_LICENCE_ACCEPT);
-                    apply_buttons(hwnd, state.model.buttons_for(PageId::Licence));
-                }
-                return 1;
-            }
-            0
-        }
-        WM_NOTIFY => {
-            if notify_code(lparam) == PSN_SETACTIVE {
-                // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
-                if let Some(state) = unsafe { page_state(hwnd) } {
-                    apply_buttons(hwnd, state.model.buttons_for(PageId::Licence));
-                }
-                clear_selection_later(hwnd, &[IDC_LICENCE_EDIT]);
-                return 1;
-            }
-            0
-        }
-        _ => 0,
-    }
-}
-
-unsafe extern "system" fn syscheck_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> isize {
-    if let Some(r) = crate::wizard::dark::page_message(hwnd, msg, wparam, lparam) {
-        return r;
-    }
-    if msg == WM_INITDIALOG {
-        crate::wizard::dark::page_init(hwnd);
-    }
-    match msg {
-        WM_INITDIALOG => {
-            // SAFETY: Win32 passes the PROPSHEETPAGEW pointer in lparam on WM_INITDIALOG, pointing to the live WizardState.
-            let Some(state) = (unsafe { init_page_state(hwnd, lparam) }) else {
-                return 0;
-            };
-            set_item_text(hwnd, IDC_SYSCHECK_FULL, strings::SYSCHECK_EDITION_FULL);
-            set_item_text(
-                hwnd,
-                IDC_SYSCHECK_FULL_DESC,
-                strings::SYSCHECK_EDITION_FULL_DESC,
-            );
-            set_item_text(hwnd, IDC_SYSCHECK_LITE, strings::SYSCHECK_EDITION_LITE);
-            set_item_text(
-                hwnd,
-                IDC_SYSCHECK_LITE_DESC,
-                strings::SYSCHECK_EDITION_LITE_DESC,
-            );
-            enable_item(hwnd, IDC_SYSCHECK_FULL, state.model.full_edition_enabled());
-            enable_item(hwnd, IDC_SYSCHECK_LITE, state.model.lite_edition_enabled());
-            let note = if state.model.install_choice == InstallChoice::Refuse {
-                unsupported_windows_message(state.windows_build)
-            } else if state.model.edition_locked {
-                strings::SYSCHECK_EDITION_KEPT.to_string()
-            } else if state.model.install_choice == InstallChoice::LiteOnly {
-                strings::SYSCHECK_FULL_NEEDS_WIN11.to_string()
-            } else if state.model.upgrade {
-                strings::UPGRADE_EDITION_NOTE.to_string()
-            } else {
-                String::new()
-            };
-            set_item_text(hwnd, IDC_SYSCHECK_EDITION_NOTE, &note);
-            check_only_edition_radio(hwnd, state.model.edition);
-            let warned = !state.hw_lines.is_empty();
-            set_item_text(hwnd, IDC_SYSCHECK_LIST, &state.hw_lines);
-            set_item_text(hwnd, IDC_SYSCHECK_NOTE, strings::SYSCHECK_NOTE);
-            match (
-                state.model.upgrade,
-                &state.installed_version,
-                &state.incoming_version,
-            ) {
-                (true, Some(installed), Some(incoming)) => {
-                    let mut intro = strings::upgrade_versions(installed, incoming);
-                    if warned {
-                        intro.push_str("\r\n\r\n");
-                        intro.push_str(strings::SYSCHECK_INTRO);
-                    }
-                    set_item_text(hwnd, IDC_SYSCHECK_INTRO, &intro);
-                    show_item(hwnd, IDC_SYSCHECK_INTRO, true);
-                }
-                _ => {
-                    set_item_text(hwnd, IDC_SYSCHECK_INTRO, strings::SYSCHECK_INTRO);
-                    show_item(hwnd, IDC_SYSCHECK_INTRO, warned);
-                }
-            }
-            for id in [IDC_SYSCHECK_LIST, IDC_SYSCHECK_NOTE] {
-                show_item(hwnd, id, warned);
-            }
-            1
-        }
-        WM_COMMAND => {
-            let id = loword(wparam.0);
-            if hiword(wparam.0) == BN_CLICKED as u16
-                && edition_from_radio(id).is_some()
-                // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
-                && let Some(state) = (unsafe { page_state(hwnd) })
-            {
-                state.model.pick_edition(id);
-                check_only_edition_radio(hwnd, state.model.edition);
-                return 1;
-            }
-            0
-        }
-        WM_NOTIFY => {
-            let code = notify_code(lparam);
-            if code == PSN_SETACTIVE {
-                // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
-                if let Some(state) = unsafe { page_state(hwnd) } {
-                    apply_buttons(hwnd, state.model.buttons_for(PageId::SystemCheck));
-                }
-                return 1;
-            }
-            if code == PSN_KILLACTIVE
-                // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
-                && let Some(state) = unsafe { page_state(hwnd) }
-            {
-                if let Some(id) = [IDC_SYSCHECK_FULL, IDC_SYSCHECK_LITE]
-                    .into_iter()
-                    .find(|&id| is_checked(hwnd, id))
-                {
-                    state.model.pick_edition(id);
-                }
-                return 0;
-            }
-            0
-        }
-        _ => 0,
-    }
-}
-
-unsafe extern "system" fn models_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> isize {
-    if let Some(r) = crate::wizard::dark::page_message(hwnd, msg, wparam, lparam) {
-        return r;
-    }
-    if msg == WM_INITDIALOG {
-        crate::wizard::dark::page_init(hwnd);
-    }
-    match msg {
-        WM_INITDIALOG => {
-            // SAFETY: Win32 passes the PROPSHEETPAGEW pointer in lparam on WM_INITDIALOG, pointing to the live WizardState.
-            let Some(state) = (unsafe { init_page_state(hwnd, lparam) }) else {
-                return 0;
-            };
-            label_models_page(hwnd, state);
-            1
-        }
-        WM_COMMAND => {
-            let id = loword(wparam.0);
-            let code = hiword(wparam.0);
-            if code == BN_CLICKED as u16
-                // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
-                && let Some(state) = (unsafe { page_state(hwnd) })
-                && let Some(mode) = models_radio_mode(id, state)
-            {
-                state.model.model_mode = mode;
-                check_only_model_radio(hwnd, mode, state.model.edition);
-                update_models_note(hwnd, state);
-                return 1;
-            }
-            0
-        }
-        WM_NOTIFY => {
-            let code = notify_code(lparam);
-            if code == PSN_SETACTIVE {
-                // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
-                if let Some(state) = unsafe { page_state(hwnd) } {
-                    label_models_page(hwnd, state);
-                    apply_buttons(hwnd, state.model.buttons_for(PageId::Models));
-                }
-                return 1;
-            }
-            if code == PSN_KILLACTIVE
-                // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
-                && let Some(state) = unsafe { page_state(hwnd) }
-            {
-                if let Some(mode) = [IDC_MODELS_FULL, IDC_MODELS_MINIMAL, IDC_MODELS_LATER]
-                    .into_iter()
-                    .filter(|&id| is_checked(hwnd, id))
-                    .find_map(|id| models_radio_mode(id, state))
-                {
-                    state.model.model_mode = mode;
-                }
-                return 0;
-            }
-            0
-        }
-        _ => 0,
-    }
-}
-
-unsafe extern "system" fn ready_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> isize {
-    if let Some(r) = crate::wizard::dark::page_message(hwnd, msg, wparam, lparam) {
-        return r;
-    }
-    if msg == WM_INITDIALOG {
-        crate::wizard::dark::page_init(hwnd);
-    }
-    match msg {
-        WM_INITDIALOG => {
-            // SAFETY: Win32 passes the PROPSHEETPAGEW pointer in lparam on WM_INITDIALOG, pointing to the live WizardState.
-            let Some(state) = (unsafe { init_page_state(hwnd, lparam) }) else {
-                return 0;
-            };
-            set_item_text(hwnd, IDC_READY_INSTALL_LABEL, strings::READY_INSTALL_LABEL);
-            set_item_text(
-                hwnd,
-                IDC_READY_INSTALL_PATH,
-                &state.ctx.install_dir.to_string_lossy(),
-            );
-            set_item_text(hwnd, IDC_READY_DATA_LABEL, strings::READY_DATA_LABEL);
-            set_item_text(hwnd, IDC_READY_DATA_PATH, &state.ctx.home.to_string_lossy());
-            set_item_text(hwnd, IDC_READY_MODELS_LABEL, strings::READY_MODELS_LABEL);
-            let models_dir = resolve_models_dir(&state.ctx.home);
-            set_item_text(hwnd, IDC_READY_MODELS_PATH, &models_dir.to_string_lossy());
-            set_item_text(hwnd, IDC_READY_DOWNLOAD_INFO, &ready_summary(state));
-            set_item_text(hwnd, IDC_READY_START_CHECK, strings::READY_START_CHECK);
-            set_checked(hwnd, IDC_READY_START_CHECK, state.model.start_after);
-            1
-        }
-        WM_COMMAND => {
-            let id = loword(wparam.0);
-            let code = hiword(wparam.0);
-            if id == IDC_READY_START_CHECK && code == BN_CLICKED as u16 {
-                // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
-                if let Some(state) = unsafe { page_state(hwnd) } {
-                    state.model.start_after = is_checked(hwnd, IDC_READY_START_CHECK);
-                }
-                return 1;
-            }
-            0
-        }
-        WM_NOTIFY => {
-            if notify_code(lparam) == PSN_SETACTIVE {
-                // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
-                if let Some(state) = unsafe { page_state(hwnd) } {
-                    set_item_text(hwnd, IDC_READY_DOWNLOAD_INFO, &ready_summary(state));
-                    apply_buttons(hwnd, state.model.buttons_for(PageId::Ready));
-                }
-                clear_selection_later(
-                    hwnd,
-                    &[IDC_READY_INSTALL_PATH, IDC_READY_DATA_PATH, IDC_READY_MODELS_PATH],
-                );
-                return 1;
-            }
-            0
-        }
-        _ => 0,
-    }
-}
-
-unsafe extern "system" fn uninstall_confirm_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> isize {
-    if let Some(r) = crate::wizard::dark::page_message(hwnd, msg, wparam, lparam) {
-        return r;
-    }
-    if msg == WM_INITDIALOG {
-        crate::wizard::dark::page_init(hwnd);
-    }
-    match msg {
-        WM_INITDIALOG => {
-            // SAFETY: Win32 passes the PROPSHEETPAGEW pointer in lparam on WM_INITDIALOG, pointing to the live WizardState.
-            let Some(state) = (unsafe { init_page_state(hwnd, lparam) }) else {
-                return 0;
-            };
-            let keep_label = strings::uninstall_keep_label(&state.ctx.home);
-            set_item_text(hwnd, IDC_UNINSTALL_KEEP, &keep_label);
-            set_item_text(
-                hwnd,
-                IDC_UNINSTALL_KEEP_MODELS,
-                strings::UNINSTALL_KEEP_MODELS,
-            );
-            set_item_text(hwnd, IDC_UNINSTALL_DELETE, strings::UNINSTALL_DELETE);
-            set_delete_warning_text(hwnd, state.model.keep_models);
-            set_item_text(
-                hwnd,
-                IDC_UNINSTALL_UNDERSTAND,
-                strings::UNINSTALL_UNDERSTAND,
-            );
-
-            let m = &state.model;
-            set_checked(hwnd, IDC_UNINSTALL_KEEP, !m.delete_data);
-            set_checked(
-                hwnd,
-                IDC_UNINSTALL_KEEP_MODELS,
-                m.delete_data && m.keep_models,
-            );
-            set_checked(hwnd, IDC_UNINSTALL_DELETE, m.delete_data && !m.keep_models);
-            set_checked(hwnd, IDC_UNINSTALL_UNDERSTAND, state.model.delete_understood);
-            sync_delete_warning_visibility(hwnd, state.model.show_delete_warning());
-            1
-        }
-        WM_COMMAND => {
-            let id = loword(wparam.0);
-            let code = hiword(wparam.0);
-            if code == BN_CLICKED as u16
-                // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
-                && let Some(state) = (unsafe { page_state(hwnd) })
-            {
-                match id {
-                    IDC_UNINSTALL_KEEP => {
-                        state.model.delete_data = false;
-                        state.model.keep_models = false;
-                        sync_delete_warning_visibility(hwnd, false);
-                        apply_buttons(hwnd, state.model.buttons_for(PageId::UninstallConfirm));
-                        return 1;
-                    }
-                    IDC_UNINSTALL_KEEP_MODELS | IDC_UNINSTALL_DELETE => {
-                        let keep_models = id == IDC_UNINSTALL_KEEP_MODELS;
-                        state.model.delete_data = true;
-                        state.model.keep_models = keep_models;
-                        set_delete_warning_text(hwnd, keep_models);
-                        sync_delete_warning_visibility(hwnd, true);
-                        apply_buttons(hwnd, state.model.buttons_for(PageId::UninstallConfirm));
-                        return 1;
-                    }
-                    IDC_UNINSTALL_UNDERSTAND => {
-                        state.model.delete_understood = is_checked(hwnd, IDC_UNINSTALL_UNDERSTAND);
-                        apply_buttons(hwnd, state.model.buttons_for(PageId::UninstallConfirm));
-                        return 1;
-                    }
-                    _ => {}
-                }
-            }
-            0
-        }
-        WM_NOTIFY => {
-            if notify_code(lparam) == PSN_SETACTIVE {
-                // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
-                if let Some(state) = unsafe { page_state(hwnd) } {
-                    apply_buttons(hwnd, state.model.buttons_for(PageId::UninstallConfirm));
-                }
-                return 1;
-            }
-            0
-        }
-        _ => 0,
-    }
-}
-
-unsafe extern "system" fn progress_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> isize {
-    if let Some(r) = crate::wizard::dark::page_message(hwnd, msg, wparam, lparam) {
-        return r;
-    }
-    if msg == WM_INITDIALOG {
-        crate::wizard::dark::page_init(hwnd);
-    }
-    match msg {
-        WM_INITDIALOG => {
-            // SAFETY: Win32 passes the PROPSHEETPAGEW pointer in lparam on WM_INITDIALOG, pointing to the live WizardState.
-            let Some(_) = (unsafe { init_page_state(hwnd, lparam) }) else {
-                return 0;
-            };
-            // SAFETY: hwnd is the live Progress dialog HWND on the UI thread.
-            if let Ok(bar) = unsafe { GetDlgItem(Some(hwnd), i32::from(IDC_PROGRESS_BAR)) } {
-                // SAFETY: bar is a valid progress-bar control HWND returned by GetDlgItem above.
-                unsafe {
-                    SendMessageW(
-                        bar,
-                        PBM_SETRANGE32,
-                        Some(WPARAM(0)),
-                        Some(LPARAM(1000)),
-                    );
-                }
-            }
-            1
-        }
-        WM_NOTIFY => {
-            let code = notify_code(lparam);
-            if code == PSN_SETACTIVE {
-                // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
-                if let Some(state) = unsafe { page_state(hwnd) } {
-                    apply_buttons(hwnd, state.model.buttons_for(PageId::Progress));
-                    if !state.worker_started {
-                        state.worker_started = true;
-                        set_progress_marquee(hwnd, true);
-                        spawn_worker(hwnd, state);
-                    }
-                }
-                return 1;
-            }
-            if code == PSN_QUERYCANCEL {
-                // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
-                if let Some(state) = unsafe { page_state(hwnd) } {
-                    if state.model.can_cancel() {
-                        // LOCK: CancelGate atomically coordinates UI cancel clicks against the worker's point-of-no-return commit.
-                        let label = match state.gate.press() {
-                            Press::StopDownload
-                                if state.model.current_step == Some(Step::CheckingSpeed) =>
-                            {
-                                Some(strings::PROGRESS_SKIPPING_CHECK)
-                            }
-                            Press::StopDownload => Some(strings::PROGRESS_STOPPING_DOWNLOAD),
-                            Press::Cancel => Some(strings::PROGRESS_CANCELLING),
-                            Press::Ignored => None,
-                        };
-                        if let Some(label) = label {
-                            set_item_text(hwnd, IDC_PROGRESS_STATUS, label);
-                            set_sheet_cancel(hwnd, false, true);
-                        }
-                    }
-                    // SAFETY: hwnd is the live dialog page; DWLP_MSGRESULT = 1 keeps the sheet open while cancellation completes.
-                    unsafe {
-                        SetWindowLongPtrW(hwnd, DWLP_MSGRESULT_IDX, 1);
-                    }
-                    return 1;
-                }
-                return 0;
-            }
-            0
-        }
-        WM_TIMER if wparam.0 == TOUR_TIMER => {
-            // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
-            if let Some(state) = unsafe { page_state(hwnd) }
-                && let Some(tour) = state.tour.as_mut()
-            {
-                tour.on_timer(hwnd);
-            }
-            1
-        }
-        WM_DRAWITEM if wparam.0 == usize::from(IDC_TOUR_IMAGE) => {
-            // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
-            if let Some(state) = unsafe { page_state(hwnd) }
-                && let Some(tour) = state.tour.as_ref()
-            {
-                // SAFETY: Win32 passes a valid pointer to DRAWITEMSTRUCT in lparam for WM_DRAWITEM.
-                tour.draw(unsafe { &*(lparam.0 as *const DRAWITEMSTRUCT) });
-            }
-            1
-        }
-        WM_APP_STEP => {
-            if let Some(step) = Step::from_u32(wparam.0 as u32)
-                // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
-                && let Some(state) = (unsafe { page_state(hwnd) })
-            {
-                state.model.on_step(step);
-                if step == Step::DownloadingModels {
-                    if state.tour.is_none() {
-                        state.tour = crate::wizard::tour_player::TourPlayer::load(&state.exe);
-                    }
-                    if let Some(tour) = state.tour.as_mut() {
-                        tour.show(hwnd, true);
-                        // SAFETY: hwnd is the live Progress dialog HWND on the UI thread and TOUR_TIMER is a unique timer ID.
-                        unsafe {
-                            SetTimer(
-                                Some(hwnd),
-                                TOUR_TIMER,
-                                crate::wizard::tour::FRAME_MS,
-                                None,
-                            );
-                        }
-                    }
-                } else if let Some(tour) = state.tour.as_mut() {
-                    // SAFETY: hwnd is the live Progress dialog HWND and TOUR_TIMER was started on this window.
-                    let _ = unsafe { KillTimer(Some(hwnd), TOUR_TIMER) };
-                    tour.show(hwnd, false);
-                }
-                set_item_text(hwnd, IDC_PROGRESS_STATUS, strings::step_label(step));
-                if step == Step::DownloadingModels {
-                    state.download_start = Some(Instant::now());
-                    set_progress_marquee(hwnd, false);
-                } else if step == Step::Extracting {
-                    state.download_start = None;
-                    set_item_text(hwnd, IDC_PROGRESS_DETAIL, "");
-                    set_progress_marquee(hwnd, false);
-                } else if step != Step::Done {
-                    state.download_start = None;
-                    set_item_text(hwnd, IDC_PROGRESS_DETAIL, "");
-                    set_progress_marquee(hwnd, true);
-                } else {
-                    set_item_text(hwnd, IDC_PROGRESS_DETAIL, "");
-                }
-                apply_buttons(hwnd, state.model.buttons_for(PageId::Progress));
-                if state.gate.cancelled() && step != Step::Done {
-                    set_item_text(hwnd, IDC_PROGRESS_STATUS, strings::PROGRESS_CANCELLING);
-                    set_sheet_cancel(hwnd, false, true);
-                }
-            }
-            1
-        }
-        WM_APP_BYTES => {
-            set_progress_marquee(hwnd, false);
-            // SAFETY: hwnd is the live Progress dialog HWND on the UI thread.
-            if let Ok(bar) = unsafe { GetDlgItem(Some(hwnd), i32::from(IDC_PROGRESS_BAR)) } {
-                // SAFETY: bar is a valid progress-bar control HWND returned by GetDlgItem above.
-                unsafe {
-                    SendMessageW(bar, PBM_SETPOS, Some(WPARAM(wparam.0)), Some(LPARAM(0)));
-                }
-            }
-            // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
-            if let Some(state) = unsafe { page_state(hwnd) }
-                && state.model.current_step == Some(Step::DownloadingModels)
-            {
-                let done = state.bytes_done.load(Ordering::Relaxed);
-                let total = state.bytes_total.load(Ordering::Relaxed);
-                let elapsed = state
-                    .download_start
-                    .map_or_else(std::time::Duration::default, |t| t.elapsed());
-                let detail = strings::format_download_progress(done, total, elapsed);
-                set_item_text(hwnd, IDC_PROGRESS_DETAIL, &detail);
-            }
-            1
-        }
-        WM_APP_DONE => {
-            // SAFETY: lparam carries the raw pointer allocated via Box::into_raw in spawn_worker and posted exactly once to WM_APP_DONE.
-            let boxed = unsafe { Box::from_raw(lparam.0 as *mut Result<Outcome, InstallError>) };
-            // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
-            if let Some(state) = unsafe { page_state(hwnd) } {
-                state.model.work_done = true;
-                match *boxed {
-                    Ok(ref outcome) => {
-                        state.exit_code = match outcome {
-                            Outcome::Installed {
-                                models: ModelsResult::Failed(_),
-                                ..
-                            }
-                            | Outcome::Modified {
-                                models: ModelsResult::Failed(_),
-                                ..
-                            } => exit_code::MODELS,
-                            _ => exit_code::OK,
-                        };
-                        let mut msg = format_finish_outcome(state.model.action, outcome);
-                        if let Outcome::Installed { version, .. } = outcome
-                            && state.model.edition == Edition::Lite
-                        {
-                            msg.summary = strings::finish_installed_as(
-                                Edition::Lite.product_name(),
-                                version,
-                            );
-                        }
-                        if let Some(check) = state.speed.lock().ok().and_then(|s| s.clone())
-                            && check.weak
-                        {
-                            let note = strings::speed_weak_note(&check);
-                            msg.detail = if msg.detail.is_empty() {
-                                note
-                            } else {
-                                format!("{}\r\n\r\n{note}", msg.detail)
-                            };
-                        }
-                        state.finish_message = Some(msg);
-                    }
-                    Err(ref err) => {
-                        state.exit_code = err.exit_code();
-                        state.finish_message = Some(format_finish_error(err));
-                    }
-                }
-                // SAFETY: hwnd is the live Progress dialog HWND on the UI thread.
-                if let Ok(sheet) = unsafe { GetParent(hwnd) } {
-                    // SAFETY: sheet is the parent property-sheet HWND returned by GetParent above.
-                    unsafe {
-                        let _ = PostMessageW(
-                            Some(sheet),
-                            PSM_SETCURSELID,
-                            WPARAM(0),
-                            LPARAM(IDD_FINISH as isize),
-                        );
-                    }
-                }
-            }
-            1
-        }
-        _ => 0,
-    }
-}
-
-unsafe extern "system" fn finish_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> isize {
-    if let Some(r) = crate::wizard::dark::page_message(hwnd, msg, wparam, lparam) {
-        return r;
-    }
-    if msg == WM_INITDIALOG {
-        crate::wizard::dark::page_init(hwnd);
-    }
-    match msg {
-        WM_INITDIALOG => {
-            // SAFETY: Win32 passes the PROPSHEETPAGEW pointer in lparam on WM_INITDIALOG, pointing to the live WizardState.
-            let _ = unsafe { init_page_state(hwnd, lparam) };
-            1
-        }
-        WM_NOTIFY => {
-            let code = notify_code(lparam);
-            if code == PSN_SETACTIVE {
-                // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
-                if let Some(state) = unsafe { page_state(hwnd) } {
-                    if let Some(ref msg) = state.finish_message {
-                        set_item_text(hwnd, IDC_FINISH_SUMMARY, &msg.summary);
-                        set_item_text(hwnd, IDC_FINISH_DETAIL, &msg.detail);
-                        let header = if state.model.upgrade
-                            && msg.header == strings::FINISH_HEADER_INSTALL
-                        {
-                            strings::FINISH_HEADER_UPGRADE
-                        } else {
-                            msg.header
-                        };
-                        set_finish_header(hwnd, state.page_count, header);
-                    }
-                    apply_buttons(hwnd, state.model.buttons_for(PageId::Finish));
-                }
-                return 1;
-            }
-            0
-        }
-        WM_APP_FINISH_BUTTON => {
-            let found = expose_finish_button(hwnd);
-            // SAFETY: WizardState was stored in DWLP_USER during WM_INITDIALOG and lives on the UI thread for PropertySheetW.
-            if let Some(state) = unsafe { page_state(hwnd) } {
-                log_line(
-                    &state.ctx.home,
-                    &format!("wizard: Finish button found={found}"),
-                );
-                static LISTED: std::sync::atomic::AtomicBool =
-                    std::sync::atomic::AtomicBool::new(false);
-                if !found && !LISTED.swap(true, Ordering::Relaxed) {
-                    // SAFETY: hwnd is the live Finish dialog HWND on the UI thread.
-                    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
-                    log_line(
-                        &state.ctx.home,
-                        &format!("wizard: buttons seen: {}", list_buttons(root).join(", ")),
-                    );
-                }
-            }
-            1
-        }
-        _ => 0,
-    }
-}
-
-fn spawn_worker(hwnd: HWND, state: &mut WizardState) {
-    let mut ctx = state.ctx.clone();
-    ctx.start_after = state.ctx.start_after && state.model.start_after;
-    let exe = state.exe.clone();
-    let action = state.model.action;
-    let allow_downgrade = state.allow_downgrade;
-    let model_mode = state.model.model_mode;
-    let edition = state.model.edition_for_install();
-    let skip_model_download = upgrade_remaining_bytes(state) == Some(0);
-    let delete_data = state.model.delete_data;
-    let keep_models = delete_data && state.model.keep_models;
-    let hwnd_raw = hwnd.0 as isize;
-    let gate = Arc::clone(&state.gate);
-    let bytes_done = Arc::clone(&state.bytes_done);
-    let bytes_total = Arc::clone(&state.bytes_total);
-    let speed = Arc::clone(&state.speed);
-    let dev_catalog = state.dev_catalog.clone();
-
-    let handle = thread::spawn(move || {
-        let progress = WizardProgress {
-            hwnd: hwnd_raw,
-            gate,
-            bytes_done,
-            bytes_total,
-            speed,
-            last_pos: AtomicU64::new(u64::MAX),
-        };
-        let result = match action {
-            Action::Install => install_with_progress(
-                &ctx,
-                &exe,
-                &InstallOpts {
-                    allow_downgrade,
-                    model_mode,
-                    skip_model_download,
-                    edition,
-                    catalog: dev_catalog,
-                    trust_root: None,
-                },
-                available_disk_space,
-                &progress,
-            ),
-            Action::Modify => modify_with_progress(
-                &ctx,
-                &ModifyOpts {
-                    model_mode,
-                    catalog: dev_catalog,
-                    trust_root: None,
-                },
-                &progress,
-            ),
-            Action::Uninstall => uninstall_with_progress(
-                &ctx,
-                &UninstallOpts {
-                    delete_data,
-                    keep_models,
-                    trust_root: None,
-                },
-                &progress,
-            ),
-        };
-        let ptr = Box::into_raw(Box::new(result));
-        let target = HWND(hwnd_raw as *mut c_void);
-        // SAFETY: PostMessageW is thread-safe and transfers ownership of the boxed Result to WM_APP_DONE on the UI thread.
-        unsafe {
-            let _ = PostMessageW(Some(target), WM_APP_DONE, WPARAM(0), LPARAM(ptr as isize));
-        }
-    });
-    state.worker_handle = Some(handle);
-}
-
-fn set_finish_header(hwnd: HWND, page_count: usize, header: &str) {
-    // SAFETY: hwnd is a live dialog page HWND on the UI thread.
-    let Ok(sheet) = (unsafe { GetParent(hwnd) }) else {
-        return;
+fn centered_origin(w: i32, h: i32) -> (i32, i32) {
+    let mut pt = POINT::default();
+    // SAFETY: pt is a valid stack POINT populated with the cursor position.
+    let _ = unsafe { GetCursorPos(&mut pt) };
+    // SAFETY: MonitorFromPoint always returns a valid HMONITOR with MONITOR_DEFAULTTOPRIMARY.
+    let mon: HMONITOR = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY) };
+    let mut mi = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
     };
-    let page_index = page_count.saturating_sub(1);
-    let wide = to_wide_nul(header);
-    // SAFETY: sheet is the parent property-sheet HWND and wide is NUL-terminated UTF-16 alive across the synchronous SendMessageW call.
-    unsafe {
-        SendMessageW(
-            sheet,
-            PSM_SETHEADERTITLEW,
-            Some(WPARAM(page_index)),
-            Some(LPARAM(wide.as_ptr() as isize)),
-        );
+    // SAFETY: mi.cbSize matches sizeof(MONITORINFO) and mon is valid.
+    if unsafe { GetMonitorInfoW(mon, &mut mi) }.as_bool() {
+        let wa = mi.rcWork;
+        let x = wa.left + ((wa.right - wa.left) - w) / 2;
+        let y = wa.top + ((wa.bottom - wa.top) - h) / 2;
+        return (x.max(wa.left), y.max(wa.top));
     }
-    crate::wizard::dark::repaint_frame(hwnd);
+    (100, 100)
 }
 
-fn apply_buttons(hwnd: HWND, buttons: WizardButtons) {
-    // SAFETY: hwnd is a live dialog page HWND on the UI thread.
-    let Ok(sheet) = (unsafe { GetParent(hwnd) }) else {
-        return;
-    };
-    let mut flags = 0u32;
-    if buttons.back {
-        flags |= PSWIZB_BACK;
-    }
-    if buttons.next {
-        flags |= PSWIZB_NEXT;
-    }
-    if buttons.finish {
-        flags |= PSWIZB_FINISH;
-    }
-    let next_label = buttons.next_label.unwrap_or(strings::BTN_NEXT);
-    let next_wide = to_wide_nul(next_label);
-    // SAFETY: sheet and hwnd are live wizard HWNDs and next_wide stays alive across the synchronous SendMessageW call.
+fn set_window_icons(hwnd: HWND, hinstance: HINSTANCE, dpi: u32) {
+    // SAFETY: queries standard icon dimensions for the window's DPI and assigns resource IDI_APP_ICON.
     unsafe {
-        SendMessageW(
-            sheet,
-            PSM_SETBUTTONTEXTW,
-            Some(WPARAM(PSWIZB_NEXT as usize)),
-            Some(LPARAM(next_wide.as_ptr() as isize)),
-        );
-        let _ = PostMessageW(
-            Some(sheet),
-            PSM_SETWIZBUTTONS,
-            WPARAM(0),
-            LPARAM(flags as isize),
-        );
-        let (show, mask) = WizardModel::show_flags(&buttons);
-        let _ = PostMessageW(
-            Some(sheet),
-            PSM_SHOWWIZBUTTONS,
-            WPARAM(show as usize),
-            LPARAM(mask as isize),
-        );
-        if buttons.finish {
-            let _ = PostMessageW(Some(hwnd), WM_APP_FINISH_BUTTON, WPARAM(0), LPARAM(0));
-        }
-    }
-    if buttons.finish {
-        let finish_wide = to_wide_nul(strings::BTN_FINISH);
-        // SAFETY: sheet is the live property-sheet HWND and finish_wide is NUL-terminated UTF-16 alive across SendMessageW.
-        unsafe {
+        let big_w = GetSystemMetricsForDpi(SM_CXICON, dpi);
+        let big_h = GetSystemMetricsForDpi(SM_CYICON, dpi);
+        let sm_w = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
+        let sm_h = GetSystemMetricsForDpi(SM_CYSMICON, dpi);
+        if let Ok(h) = LoadImageW(
+            Some(hinstance),
+            make_int_resource(IDI_APP_ICON),
+            IMAGE_ICON,
+            big_w,
+            big_h,
+            LR_DEFAULTCOLOR | LR_SHARED,
+        ) {
             SendMessageW(
-                sheet,
-                PSM_SETBUTTONTEXTW,
-                Some(WPARAM(PSWIZB_FINISH as usize)),
-                Some(LPARAM(finish_wide.as_ptr() as isize)),
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(ICON_BIG as usize)),
+                Some(LPARAM(HICON(h.0).0 as isize)),
             );
         }
-    }
-    let cancel_wide = to_wide_nul(buttons.cancel_label.unwrap_or(strings::BTN_CANCEL));
-    // SAFETY: sheet is the live property-sheet HWND and cancel_wide is NUL-terminated UTF-16 alive across SendMessageW.
-    unsafe {
-        SendMessageW(
-            sheet,
-            PSM_SETBUTTONTEXTW,
-            Some(WPARAM(PSWIZB_CANCEL_BTN)),
-            Some(LPARAM(cancel_wide.as_ptr() as isize)),
-        );
-    }
-    set_sheet_cancel(hwnd, buttons.cancel, !buttons.finish);
-    crate::wizard::dark::repaint_frame(hwnd);
-}
-
-const PSWIZB_CANCEL_BTN: usize = 0x10;
-const PSM_SHOWWIZBUTTONS: u32 = 0x0400 + 138;
-
-fn find_finish_button(root: HWND) -> Option<HWND> {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        EnumChildWindows, GetClassNameW, GetWindowTextW,
-    };
-    unsafe extern "system" fn visit(child: HWND, lparam: LPARAM) -> windows::core::BOOL {
-        let mut class = [0u16; 32];
-        // SAFETY: child is a live child HWND from EnumChildWindows and class is a writable UTF-16 buffer.
-        let n = unsafe { GetClassNameW(child, &mut class) }.max(0) as usize;
-        let mut text = [0u16; 32];
-        // SAFETY: child is a live child HWND from EnumChildWindows and text is a writable UTF-16 buffer.
-        let t = unsafe { GetWindowTextW(child, &mut text) }.max(0) as usize;
-        let label: String = String::from_utf16_lossy(&text[..t]).replace('&', "");
-        if String::from_utf16_lossy(&class[..n]).eq_ignore_ascii_case("Button")
-            && label == strings::BTN_FINISH
-        {
-            // SAFETY: lparam points to the live stack-allocated `found` isize in find_finish_button for this synchronous call.
-            unsafe { *(lparam.0 as *mut isize) = child.0 as isize };
-            return false.into();
-        }
-        true.into()
-    }
-    let mut found: isize = 0;
-    // SAFETY: EnumChildWindows invokes visit synchronously on this thread while found remains alive on the stack.
-    unsafe {
-        let _ = EnumChildWindows(
-            Some(root),
-            Some(visit),
-            LPARAM(&mut found as *mut isize as isize),
-        );
-    }
-    (found != 0).then_some(HWND(found as *mut c_void))
-}
-
-fn list_buttons(root: HWND) -> Vec<String> {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        EnumChildWindows, GetClassNameW, GetWindowTextW,
-    };
-    unsafe extern "system" fn visit(child: HWND, lparam: LPARAM) -> windows::core::BOOL {
-        let mut class = [0u16; 64];
-        // SAFETY: child is a live child HWND from EnumChildWindows and class is a writable UTF-16 buffer.
-        let n = unsafe { GetClassNameW(child, &mut class) }.max(0) as usize;
-        let class = String::from_utf16_lossy(&class[..n]);
-        if class.to_ascii_lowercase().contains("button") {
-            let mut text = [0u16; 64];
-            // SAFETY: child is a live child HWND from EnumChildWindows and text is a writable UTF-16 buffer.
-            let t = unsafe { GetWindowTextW(child, &mut text) }.max(0) as usize;
-            let label = String::from_utf16_lossy(&text[..t]);
-            // SAFETY: lparam points to the live stack-allocated Vec<String> in list_buttons for this synchronous call.
-            let out = unsafe { &mut *(lparam.0 as *mut Vec<String>) };
-            out.push(format!("{class} {label:?}"));
-        }
-        true.into()
-    }
-    let mut out: Vec<String> = Vec::new();
-    // SAFETY: EnumChildWindows invokes visit synchronously on this thread while out remains alive on the stack.
-    unsafe {
-        let _ = EnumChildWindows(
-            Some(root),
-            Some(visit),
-            LPARAM(&mut out as *mut Vec<String> as isize),
-        );
-    }
-    out
-}
-
-fn expose_finish_button(page: HWND) -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        DM_SETDEFID, GetDlgCtrlID, WM_NEXTDLGCTL, WS_TABSTOP,
-    };
-    // SAFETY: page is a live dialog page HWND on the UI thread.
-    let Ok(sheet) = (unsafe { GetParent(page) }) else {
-        return false;
-    };
-    // SAFETY: page is a live dialog page HWND on the UI thread.
-    let root = unsafe { GetAncestor(page, GA_ROOT) };
-    let Some(button) = find_finish_button(if root.0.is_null() { sheet } else { root }) else {
-        return false;
-    };
-    // SAFETY: button and sheet are live HWNDs on the UI thread returned by find_finish_button and GetParent.
-    unsafe {
-        let _ = ShowWindow(button, SW_SHOW);
-        let _ = EnableWindow(button, true);
-        let style = GetWindowLongW(button, GWL_STYLE);
-        let _ = SetWindowLongW(button, GWL_STYLE, style | WS_TABSTOP.0 as i32);
-        let id = GetDlgCtrlID(button);
-        if id != 0 {
+        if let Ok(h) = LoadImageW(
+            Some(hinstance),
+            make_int_resource(IDI_APP_ICON),
+            IMAGE_ICON,
+            sm_w,
+            sm_h,
+            LR_DEFAULTCOLOR | LR_SHARED,
+        ) {
             SendMessageW(
-                sheet,
-                DM_SETDEFID,
-                Some(WPARAM(id as usize)),
-                Some(LPARAM(0)),
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(ICON_SMALL as usize)),
+                Some(LPARAM(HICON(h.0).0 as isize)),
             );
         }
-        SendMessageW(
-            sheet,
-            WM_NEXTDLGCTL,
-            Some(WPARAM(button.0 as usize)),
-            Some(LPARAM(1)),
-        );
-    }
-    true
-}
-
-fn set_sheet_cancel(hwnd: HWND, enabled: bool, visible: bool) {
-    const PSM_ENABLEWIZBUTTONS: u32 = 0x0400 + 139;
-    const PSWIZB_CANCEL: usize = 0x10;
-    // SAFETY: hwnd is a live dialog page HWND on the UI thread.
-    let Ok(sheet) = (unsafe { GetParent(hwnd) }) else {
-        return;
-    };
-    // SAFETY: sheet is the live parent property-sheet HWND returned by GetParent above.
-    unsafe {
-        SendMessageW(
-            sheet,
-            PSM_SHOWWIZBUTTONS,
-            Some(WPARAM(if visible { PSWIZB_CANCEL } else { 0 })),
-            Some(LPARAM(PSWIZB_CANCEL as isize)),
-        );
-        SendMessageW(
-            sheet,
-            PSM_ENABLEWIZBUTTONS,
-            Some(WPARAM(if enabled { PSWIZB_CANCEL } else { 0 })),
-            Some(LPARAM(PSWIZB_CANCEL as isize)),
-        );
     }
 }
 
-fn clear_selection_later(hwnd: HWND, ids: &[u16]) {
-    const EM_SETSEL: u32 = 0x00B1;
-    for &id in ids {
-        // SAFETY: hwnd is a live dialog page HWND on the UI thread.
-        if let Ok(edit) = unsafe { GetDlgItem(Some(hwnd), i32::from(id)) } {
-            // SAFETY: edit is a valid child Edit control HWND returned by GetDlgItem above.
-            unsafe {
-                let _ = PostMessageW(Some(edit), EM_SETSEL, WPARAM(0), LPARAM(0));
-            }
-        }
-    }
-}
-
-fn set_progress_marquee(hwnd: HWND, enabled: bool) {
-    // SAFETY: hwnd is a live dialog page HWND on the UI thread.
-    let Ok(bar) = (unsafe { GetDlgItem(Some(hwnd), i32::from(IDC_PROGRESS_BAR)) }) else {
-        return;
-    };
-    // SAFETY: bar is a valid progress-bar control HWND returned by GetDlgItem above.
-    unsafe {
-        let style = GetWindowLongW(bar, GWL_STYLE) as u32;
-        let new_style = if enabled {
-            style | PBS_MARQUEE
-        } else {
-            style & !PBS_MARQUEE
-        };
-        if new_style != style {
-            SetWindowLongW(bar, GWL_STYLE, new_style as i32);
-        }
-        SendMessageW(
-            bar,
-            PBM_SETMARQUEE,
-            Some(WPARAM(usize::from(enabled))),
-            Some(LPARAM(if enabled { 30 } else { 0 })),
-        );
-    }
-}
-
-fn set_delete_warning_text(hwnd: HWND, keep_models: bool) {
-    let text = if keep_models {
-        strings::UNINSTALL_WARNING_KEEP_MODELS
-    } else {
-        strings::UNINSTALL_WARNING
-    };
-    set_item_text(hwnd, IDC_UNINSTALL_WARNING, text);
-}
-
-fn sync_delete_warning_visibility(hwnd: HWND, visible: bool) {
-    let cmd = if visible { SW_SHOW } else { SW_HIDE };
-    for id in [IDC_UNINSTALL_WARNING, IDC_UNINSTALL_UNDERSTAND] {
-        // SAFETY: hwnd is a live dialog page HWND on the UI thread.
-        if let Ok(ctrl) = unsafe { GetDlgItem(Some(hwnd), i32::from(id)) } {
-            // SAFETY: ctrl is a valid child control HWND returned by GetDlgItem above.
-            unsafe {
-                let _ = ShowWindow(ctrl, cmd);
-            }
-        }
-    }
-}
-
-unsafe fn init_page_state<'a>(hwnd: HWND, lparam: LPARAM) -> Option<&'a mut WizardState> {
-    let psp = lparam.0 as *const PROPSHEETPAGEW;
-    if psp.is_null() {
-        return None;
-    }
-    // SAFETY: caller guarantees lparam points to a valid PROPSHEETPAGEW from WM_INITDIALOG.
-    let ptr = unsafe { (*psp).lParam.0 };
-    // SAFETY: hwnd is the live dialog page HWND and DWLP_USER_IDX stores the WizardState pointer.
-    unsafe {
-        SetWindowLongPtrW(hwnd, DWLP_USER_IDX, ptr);
-    }
-    // SAFETY: ptr came from the boxed WizardState alive for PropertySheetW and accessed exclusively on the UI thread.
-    unsafe { (ptr as *mut WizardState).as_mut() }
-}
-
-unsafe fn page_state<'a>(hwnd: HWND) -> Option<&'a mut WizardState> {
-    // SAFETY: hwnd is a live wizard dialog page whose DWLP_USER_IDX was set by init_page_state.
-    let ptr = unsafe { GetWindowLongPtrW(hwnd, DWLP_USER_IDX) } as *mut WizardState;
-    // SAFETY: ptr points to the boxed WizardState alive for PropertySheetW and accessed exclusively on the UI thread.
+unsafe fn app_from(hwnd: HWND) -> Option<&'static mut FluentApp> {
+    // SAFETY: GWLP_USERDATA holds the boxed FluentApp pointer set during WM_NCCREATE for the message loop lifetime.
+    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut FluentApp;
+    // SAFETY: ptr is accessed exclusively on the UI thread while run_wizard keeps the Box alive.
     unsafe { ptr.as_mut() }
 }
 
-fn notify_code(lparam: LPARAM) -> u32 {
-    let hdr = lparam.0 as *const NMHDR;
-    if hdr.is_null() {
-        0
-    } else {
-        // SAFETY: Win32 passes a valid non-null NMHDR pointer in lparam for WM_NOTIFY.
-        unsafe { (*hdr).code }
-    }
-}
-
-fn set_item_text(hwnd: HWND, id: u16, text: &str) {
-    let wide = to_wide_nul(text);
-    // SAFETY: hwnd is a live dialog HWND and wide is NUL-terminated UTF-16 alive across the call.
-    unsafe {
-        let _ = SetDlgItemTextW(hwnd, i32::from(id), PCWSTR(wide.as_ptr()));
-    }
-}
-
-fn check_only_model_radio(hwnd: HWND, mode: ModelMode, edition: Edition) {
-    let on = models_radio_for(mode, edition);
-    for id in [IDC_MODELS_FULL, IDC_MODELS_MINIMAL, IDC_MODELS_LATER] {
-        set_checked(hwnd, id, id == on);
-    }
-}
-
-fn check_only_edition_radio(hwnd: HWND, edition: Edition) {
-    let on = radio_from_edition(edition);
-    for id in [IDC_SYSCHECK_FULL, IDC_SYSCHECK_LITE] {
-        set_checked(hwnd, id, id == on);
-    }
-}
-
-fn models_radio_mode(id: u16, state: &WizardState) -> Option<ModelMode> {
-    match state.model.edition {
-        Edition::Lite => lite_model_mode_from_radio(id, state.model.model_mode),
-        Edition::Full => model_mode_from_radio(id),
-    }
-}
-
-fn label_models_page(hwnd: HWND, state: &WizardState) {
-    let cat = state.catalog.as_ref();
-    let planned = state.planned_for();
-    let lite = state.model.edition == Edition::Lite;
-    if lite {
-        set_item_text(hwnd, IDC_MODELS_FULL, &strings::lite_models_radio_label(cat, planned));
-        set_item_text(hwnd, IDC_MODELS_FULL_DESC, strings::LITE_MODELS_DESC);
-    } else {
-        let full_label = strings::model_mode_radio_label(ModelMode::Full, cat, planned);
-        set_item_text(hwnd, IDC_MODELS_FULL, &full_label);
-        set_item_text(
-            hwnd,
-            IDC_MODELS_FULL_DESC,
-            strings::model_mode_description(ModelMode::Full),
-        );
-    }
-    let minimal_label = strings::model_mode_radio_label(ModelMode::Minimal, cat, planned);
-    set_item_text(hwnd, IDC_MODELS_MINIMAL, &minimal_label);
-    set_item_text(
-        hwnd,
-        IDC_MODELS_MINIMAL_DESC,
-        strings::model_mode_description(ModelMode::Minimal),
-    );
-    for id in [IDC_MODELS_MINIMAL, IDC_MODELS_MINIMAL_DESC] {
-        show_item(hwnd, id, !lite);
-    }
-    restack_later_radio(hwnd, lite);
-    let later_label = strings::model_mode_radio_label(ModelMode::Later, cat, planned);
-    set_item_text(hwnd, IDC_MODELS_LATER, &later_label);
-    set_item_text(
-        hwnd,
-        IDC_MODELS_LATER_DESC,
-        strings::model_mode_description(ModelMode::Later),
-    );
-    check_only_model_radio(hwnd, state.model.model_mode, state.model.edition);
-    update_models_note(hwnd, state);
-}
-
-fn upgrade_remaining_bytes(state: &WizardState) -> Option<u64> {
-    if !state.model.upgrade {
-        return None;
-    }
-    let set = crate::edition::model_set_for(state.model.model_mode, state.model.edition)?;
-    let cat = state.catalog.as_ref()?;
-    let models_dir = resolve_models_dir(&state.ctx.home);
-    let loaded;
-    let planned = match state.planned_for() {
-        Some(p) => p,
-        None => {
-            loaded = br_fetch::Selection::load(&models_dir);
-            &loaded
-        }
-    };
-    Some(crate::install::remaining_model_bytes(&models_dir, cat, set, planned))
-}
-
-fn ready_summary(state: &WizardState) -> String {
-    if let Some(remaining) = upgrade_remaining_bytes(state) {
-        return strings::upgrade_download_summary(remaining);
-    }
-    let cat = state.catalog.as_ref();
-    let planned = state.planned_for();
-    match state.model.edition {
-        Edition::Lite => strings::ready_lite_models_summary(state.model.model_mode, cat, planned),
-        Edition::Full => strings::ready_models_summary(state.model.model_mode, cat, planned),
-    }
-}
-
-fn item_top(hwnd: HWND, id: u16) -> Option<(HWND, i32, i32)> {
-    use windows::Win32::Foundation::{POINT, RECT};
-    use windows::Win32::Graphics::Gdi::ScreenToClient;
-    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
-    // SAFETY: hwnd is a live dialog page HWND on the UI thread.
-    let ctrl = unsafe { GetDlgItem(Some(hwnd), i32::from(id)) }.ok()?;
-    let mut r = RECT::default();
-    // SAFETY: ctrl is a valid child control HWND returned by GetDlgItem and r is a valid stack out-pointer.
-    unsafe { GetWindowRect(ctrl, &mut r) }.ok()?;
-    let mut p = POINT {
-        x: r.left,
-        y: r.top,
-    };
-    // SAFETY: hwnd is a live dialog HWND and p is a valid stack in/out POINT.
-    let _ = unsafe { ScreenToClient(hwnd, &mut p) };
-    Some((ctrl, p.x, p.y))
-}
-
-fn restack_later_radio(hwnd: HWND, lite: bool) {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
-    };
-    let (Some((_, _, full_y)), Some((_, _, min_y)), Some((_, _, min_desc_y))) = (
-        item_top(hwnd, IDC_MODELS_FULL),
-        item_top(hwnd, IDC_MODELS_MINIMAL),
-        item_top(hwnd, IDC_MODELS_MINIMAL_DESC),
-    ) else {
-        return;
-    };
-    let later_y = if lite {
-        min_y
-    } else {
-        min_y + (min_y - full_y)
-    };
-    let desc_y = later_y + (min_desc_y - min_y);
-    for (id, y) in [(IDC_MODELS_LATER, later_y), (IDC_MODELS_LATER_DESC, desc_y)] {
-        if let Some((ctrl, x, _)) = item_top(hwnd, id) {
-            // SAFETY: ctrl is a valid child control HWND returned by item_top on the UI thread.
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_NCCREATE {
+        let cs = lparam.0 as *const CREATESTRUCTW;
+        if !cs.is_null() {
+            // SAFETY: Win32 passes a valid CREATESTRUCTW pointer on WM_NCCREATE; lpCreateParams is the FluentApp pointer.
+            let ptr = unsafe { (*cs).lpCreateParams as isize };
+            // SAFETY: hwnd is being created on the UI thread and stores the FluentApp pointer in GWLP_USERDATA.
             unsafe {
-                let _ = SetWindowPos(
-                    ctrl,
-                    None,
-                    x,
-                    y,
-                    0,
-                    0,
-                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                );
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr);
             }
         }
     }
-}
-
-fn show_item(hwnd: HWND, id: u16, visible: bool) {
-    // SAFETY: hwnd is a live dialog HWND on the UI thread.
-    if let Ok(ctrl) = unsafe { GetDlgItem(Some(hwnd), i32::from(id)) } {
-        // SAFETY: ctrl is a valid child control HWND returned by GetDlgItem above.
-        unsafe {
-            let _ = ShowWindow(ctrl, if visible { SW_SHOW } else { SW_HIDE });
-        }
-    }
-}
-
-fn update_models_note(hwnd: HWND, state: &WizardState) {
-    if state.model.action == Action::Modify
-        && state.model.model_mode == ModelMode::Minimal
-        && let Some(ref cat) = state.catalog
-    {
-        let models_dir = resolve_models_dir(&state.ctx.home);
-        let prev = crate::registry::read_model_mode(&state.ctx);
-        let to_remove = full_only_to_remove_on_modify(prev, &models_dir, cat);
-        if !to_remove.is_empty() {
-            let names: Vec<&str> = to_remove.iter().map(|c| c.id.as_str()).collect();
-            let total_bytes: u64 = to_remove
-                .iter()
-                .fold(0u64, |acc, c| acc.saturating_add(c.bytes));
-            let notice = strings::modify_removal_notice(&names, total_bytes);
-            set_item_text(hwnd, IDC_MODELS_NOTE, &notice);
-            return;
-        }
-    }
-    set_item_text(hwnd, IDC_MODELS_NOTE, strings::MODELS_NOTE);
-}
-
-fn set_checked(hwnd: HWND, id: u16, checked: bool) {
-    // SAFETY: hwnd is a live dialog HWND on the UI thread.
-    if let Ok(ctrl) = unsafe { GetDlgItem(Some(hwnd), i32::from(id)) } {
-        let state = if checked { BST_CHECKED } else { BST_UNCHECKED };
-        // SAFETY: ctrl is a valid button control HWND returned by GetDlgItem above.
-        unsafe {
-            SendMessageW(ctrl, BM_SETCHECK, Some(WPARAM(state.0 as usize)), Some(LPARAM(0)));
-        }
-    }
-}
-
-fn is_checked(hwnd: HWND, id: u16) -> bool {
-    // SAFETY: hwnd is a live dialog HWND on the UI thread.
-    let Ok(ctrl) = (unsafe { GetDlgItem(Some(hwnd), i32::from(id)) }) else {
-        return false;
+    // SAFETY: app_from returns None before WM_NCCREATE and a valid mutable reference while the window lives.
+    let Some(app) = (unsafe { app_from(hwnd) }) else {
+        // SAFETY: forwards messages arriving before GWLP_USERDATA is initialized.
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     };
-    // SAFETY: ctrl is a valid button control HWND returned by GetDlgItem above.
-    let res = unsafe { SendMessageW(ctrl, BM_GETCHECK, Some(WPARAM(0)), Some(LPARAM(0))) };
-    res.0 as u32 == BST_CHECKED.0
-}
 
-fn enable_item(hwnd: HWND, id: u16, enabled: bool) {
-    // SAFETY: hwnd is a live dialog HWND on the UI thread.
-    if let Ok(ctrl) = unsafe { GetDlgItem(Some(hwnd), i32::from(id)) } {
-        // SAFETY: ctrl is a valid child control HWND returned by GetDlgItem above.
-        unsafe {
-            let _ = EnableWindow(ctrl, enabled);
+    match msg {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            // SAFETY: hwnd is the live Setup window; BeginPaint and EndPaint are paired on WM_PAINT.
+            let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+            app.paint(hdc);
+            // SAFETY: balances BeginPaint above.
+            unsafe {
+                let _ = EndPaint(hwnd, &ps);
+            }
+            LRESULT(0)
         }
+        WM_SIZE => {
+            app.invalidate();
+            LRESULT(0)
+        }
+        WM_GETMINMAXINFO => {
+            let mmi = lparam.0 as *mut MINMAXINFO;
+            if !mmi.is_null() {
+                let s = app.scale();
+                let mut rc = RECT {
+                    left: 0,
+                    top: 0,
+                    right: (MIN_W_DIP * s).round() as i32,
+                    bottom: (MIN_H_DIP * s).round() as i32,
+                };
+                let style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
+                // SAFETY: rc is a live stack RECT adjusted for app.dpi.
+                let _ = unsafe {
+                    AdjustWindowRectExForDpi(&mut rc, style, false, WINDOW_EX_STYLE(0), app.dpi)
+                };
+                // SAFETY: mmi points to a valid MINMAXINFO struct provided by Win32 for WM_GETMINMAXINFO.
+                unsafe {
+                    (*mmi).ptMinTrackSize.x = rc.right - rc.left;
+                    (*mmi).ptMinTrackSize.y = rc.bottom - rc.top;
+                }
+            }
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            let new_dpi = u32::from(loword(wparam.0)).max(96);
+            app.dpi = new_dpi;
+            app.rebuild_fonts();
+            app.canvas = None;
+            let suggested = lparam.0 as *const RECT;
+            if !suggested.is_null() {
+                // SAFETY: Win32 passes a valid suggested window RECT in lparam for WM_DPICHANGED.
+                let r = unsafe { *suggested };
+                // SAFETY: hwnd is live and resized per WM_DPICHANGED suggestion.
+                unsafe {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        r.left,
+                        r.top,
+                        r.right - r.left,
+                        r.bottom - r.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+            }
+            app.invalidate();
+            LRESULT(0)
+        }
+        WM_SETTINGCHANGE | WM_THEMECHANGED => {
+            app.refresh_theme();
+            app.invalidate();
+            LRESULT(0)
+        }
+        WM_SETCURSOR => {
+            if loword(lparam.0 as usize) == 1 {
+                let id = if app.hover.is_some_and(|h| {
+                    !matches!(
+                        h,
+                        ControlId::LicenceScroll
+                            | ControlId::SyscheckScroll
+                            | ControlId::FinishScroll
+                    )
+                }) {
+                    IDC_HAND
+                } else {
+                    IDC_ARROW
+                };
+                // SAFETY: loads a static system cursor and applies it for the client area.
+                if let Ok(cur) = unsafe { LoadCursorW(None, id) } {
+                    // SAFETY: cur is a valid shared system cursor handle.
+                    unsafe {
+                        SetCursor(Some(cur));
+                    }
+                    return LRESULT(1);
+                }
+            }
+            // SAFETY: forwards non-client cursor hits to DefWindowProcW.
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_MOUSEMOVE => {
+            let x = (lparam.0 & 0xffff) as u16 as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xffff) as u16 as i16 as i32;
+            app.on_mouse_move(x, y);
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE_MSG => {
+            app.tracking_mouse = false;
+            if app.hover.take().is_some() {
+                app.invalidate();
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let x = (lparam.0 & 0xffff) as u16 as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xffff) as u16 as i16 as i32;
+            app.on_mouse_down(x, y);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let x = (lparam.0 & 0xffff) as u16 as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xffff) as u16 as i16 as i32;
+            app.on_mouse_up(x, y);
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            app.drag_thumb = None;
+            if app.pressed.take().is_some() {
+                app.invalidate();
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) as u16) as i16 as i32;
+            let lines = -delta * 3 / WHEEL_DELTA as i32;
+            let step = (app.px(20.0)).round().max(12.0) as i32;
+            app.scroll_by(lines * step);
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            app.on_key(loword(wparam.0));
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == MARQUEE_TIMER => {
+            if app.progress_marquee && !app.reduced_motion {
+                app.marquee_phase = (app.marquee_phase + 0.022) % 1.0;
+                app.invalidate();
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TOUR_TIMER => {
+            if let Some(tour) = app.tour.as_mut()
+                && tour.on_timer()
+            {
+                app.invalidate();
+            }
+            LRESULT(0)
+        }
+        WM_APP_STEP => {
+            if let Some(step) = Step::from_u32(wparam.0 as u32) {
+                app.on_step(step);
+            }
+            LRESULT(0)
+        }
+        WM_APP_BYTES => {
+            app.on_bytes(wparam.0 as u32);
+            LRESULT(0)
+        }
+        WM_APP_DONE => {
+            // SAFETY: lparam carries the raw pointer allocated via Box::into_raw in spawn_worker and posted exactly once.
+            let boxed = unsafe { Box::from_raw(lparam.0 as *mut Result<Outcome, InstallError>) };
+            app.on_done(*boxed);
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            if app.page() == PageId::Progress {
+                app.press_cancel();
+                return LRESULT(0);
+            }
+            // SAFETY: hwnd is the live Setup window owned by this UI thread.
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            app.stop_marquee_timer();
+            app.stop_tour_timer();
+            // SAFETY: clears GWLP_USERDATA before quitting so late messages never dereference a dropped FluentApp.
+            unsafe {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                PostQuitMessage(0);
+            }
+            LRESULT(0)
+        }
+        // SAFETY: forwards all unhandled messages to DefWindowProcW with original arguments.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
 }
 
@@ -1696,10 +3116,6 @@ fn make_int_resource(id: u16) -> PCWSTR {
 
 fn loword(v: usize) -> u16 {
     (v & 0xFFFF) as u16
-}
-
-fn hiword(v: usize) -> u16 {
-    ((v >> 16) & 0xFFFF) as u16
 }
 
 fn to_wide_nul(s: &str) -> Vec<u16> {

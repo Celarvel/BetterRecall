@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Windows Aero Wizard (`PropertySheetW` with `PSH_WIZARD | PSH_AEROWIZARD`).
+//! Owner-drawn Fluent Setup wizard (plan 0.7.0 section 1).
 
 pub mod dark;
+pub mod fluent;
 pub mod ids;
 pub mod model;
 pub mod tour;
