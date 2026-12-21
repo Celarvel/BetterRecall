@@ -724,7 +724,25 @@ pub fn restore_weakened_keys(
     guard_values: &BTreeMap<String, Value>,
     file: &mut Settings,
 ) -> Vec<&'static str> {
+    restore_weakened_keys_trusting(guard_values, &[], file)
+}
+
+pub fn restore_weakened_keys_trusting(
+    guard_values: &BTreeMap<String, Value>,
+    trust_missing: &[&str],
+    file: &mut Settings,
+) -> Vec<&'static str> {
     let mut baseline = extract_guarded_values(&Settings::default());
+    if !trust_missing.is_empty() {
+        let file_values = extract_guarded_values(file);
+        for &k in trust_missing {
+            if !guard_values.contains_key(k)
+                && let Some(v) = file_values.get(k)
+            {
+                baseline.insert(k.to_string(), v.clone());
+            }
+        }
+    }
     baseline.extend(guard_values.iter().map(|(k, v)| (k.clone(), v.clone())));
     let mut guard_settings = file.clone();
     for (k, v) in &baseline {

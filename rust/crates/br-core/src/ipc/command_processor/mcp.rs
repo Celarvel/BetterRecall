@@ -1116,6 +1116,8 @@ struct GateOutPrep {
 }
 
 const GATE_DIFF_CONTEXT: usize = 2;
+const GATE_DIFF_MAX_LINES: usize = 4000;
+const GATE_DIFF_MAX_CELLS: usize = 1_000_000;
 const GATE_STEP_COMMON_KEYS: [&str; 6] = ["id", "if", "between", "timeout", "retry", "on_error"];
 
 fn gate_line_labels(lines: &[&str]) -> Vec<String> {
@@ -1160,38 +1162,72 @@ fn gate_line_labels(lines: &[&str]) -> Vec<String> {
     out
 }
 
-fn gate_ordered_ops<'a>(a: &[&'a str], b: &[&'a str]) -> Vec<(char, usize, usize)> {
-    let (n, m) = (a.len(), b.len());
-    let mut lcs = vec![vec![0u32; m + 1]; n + 1];
+fn gate_ordered_ops<'a>(a: &[&'a str], b: &[&'a str]) -> Option<Vec<(char, usize, usize)>> {
+    let mut prefix = 0;
+    while prefix < a.len() && prefix < b.len() && a[prefix] == b[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    while suffix < a.len() - prefix
+        && suffix < b.len() - prefix
+        && a[a.len() - 1 - suffix] == b[b.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    let n = a.len() - prefix - suffix;
+    let m = b.len() - prefix - suffix;
+    let cells = n.checked_add(1)?.checked_mul(m.checked_add(1)?)?;
+    if cells > GATE_DIFF_MAX_CELLS {
+        return None;
+    }
+    let width = m + 1;
+    let mut lcs = vec![0u32; cells];
+    let ma = &a[prefix..prefix + n];
+    let mb = &b[prefix..prefix + m];
     for i in (0..n).rev() {
         for j in (0..m).rev() {
-            lcs[i][j] = if a[i] == b[j] { lcs[i + 1][j + 1] + 1 } else { lcs[i + 1][j].max(lcs[i][j + 1]) };
+            lcs[i * width + j] = if ma[i] == mb[j] {
+                lcs[(i + 1) * width + j + 1] + 1
+            } else {
+                lcs[(i + 1) * width + j].max(lcs[i * width + j + 1])
+            };
         }
+    }
+    let mut ops = Vec::with_capacity(prefix + n + m + suffix);
+    for k in 0..prefix {
+        ops.push((' ', k, k));
     }
     let (mut i, mut j) = (0, 0);
-    let mut ops = Vec::new();
     while i < n || j < m {
-        if i < n && j < m && a[i] == b[j] {
-            ops.push((' ', i, j));
+        if i < n && j < m && ma[i] == mb[j] {
+            ops.push((' ', prefix + i, prefix + j));
             i += 1;
             j += 1;
-        } else if j < m && (i == n || lcs[i][j + 1] >= lcs[i + 1][j]) {
-            ops.push(('+', i, j));
+        } else if j < m && (i == n || lcs[i * width + j + 1] >= lcs[(i + 1) * width + j]) {
+            ops.push(('+', prefix + i, prefix + j));
             j += 1;
         } else {
-            ops.push(('-', i, j));
+            ops.push(('-', prefix + i, prefix + j));
             i += 1;
         }
     }
-    ops
+    for k in 0..suffix {
+        ops.push((' ', a.len() - suffix + k, b.len() - suffix + k));
+    }
+    Some(ops)
 }
 
 pub fn gate_diff(old: Option<&str>, new: Option<&str>, same_meaning: bool) -> String {
     let a: Vec<&str> = old.unwrap_or("").lines().filter(|l| !l.trim().is_empty()).collect();
     let b: Vec<&str> = new.unwrap_or("").lines().filter(|l| !l.trim().is_empty()).collect();
+    if a.len() > GATE_DIFF_MAX_LINES || b.len() > GATE_DIFF_MAX_LINES {
+        return "Too many changes to show.".to_string();
+    }
+    let Some(ops) = gate_ordered_ops(&a, &b) else {
+        return "Too many changes to show.".to_string();
+    };
     let la = gate_line_labels(&a);
     let lb = gate_line_labels(&b);
-    let ops = gate_ordered_ops(&a, &b);
     let changed: Vec<bool> = ops.iter().map(|o| o.0 != ' ').collect();
     let near = |k: usize| {
         let lo = k.saturating_sub(GATE_DIFF_CONTEXT);

@@ -110,6 +110,7 @@ pub struct ClientSession {
     pub(crate) peer: Option<PipeStream>,
     relock_ok: bool,
     pub(crate) http: bool,
+    gate_sub_caller: Option<(Option<String>, bool)>,
 }
 
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
@@ -128,6 +129,7 @@ impl ClientSession {
             peer: None,
             relock_ok: false,
             http: false,
+            gate_sub_caller: None,
         }
     }
 
@@ -384,7 +386,7 @@ type EpochStamp = Mutex<(DateTime<Utc>, u64)>;
 pub struct CommandProcessor {
     d: CommandDeps,
     mcp_gate: Arc<McpGate>,
-    gate_callers: GateCallers,
+    gate_callers: Arc<GateCallers>,
     local_api: Arc<LocalApiShared>,
     connect_audit: AuditThrottle,
     last_unlock: EpochStamp,
@@ -660,6 +662,9 @@ impl CommandProcessor {
         let mcp_gate = Arc::new(McpGate::new(deps.home.as_deref()));
         let gate_status = mcp_gate.clone();
         let gate_panic = mcp_gate.clone();
+        let gate_callers = Arc::new(GateCallers::new());
+        let gate_callers_status = gate_callers.clone();
+        let gate_callers_panic = gate_callers.clone();
         let gate_sub_epoch = Arc::new(AtomicU64::new(0));
         let gate_sub_panic = gate_sub_epoch.clone();
 
@@ -722,6 +727,7 @@ impl CommandProcessor {
                 pipe_epoch_status.fetch_add(1, Ordering::AcqRel);
                 cancel_lock_cts(&lock_cts_status);
                 gate_status.clear_temporary();
+                gate_callers_status.clear();
             } else if pipes_open {
                 pipes_were_open.store(true, Ordering::Release);
             }
@@ -735,6 +741,7 @@ impl CommandProcessor {
             cancel_lock_cts(&lock_cts_panic);
             clear_describe_tickets(&tickets_panic, &epoch_panic);
             gate_panic.clear_temporary();
+            gate_callers_panic.clear();
             if let Some(ref c) = chat_for_panic {
                 c.clear();
             }
@@ -758,7 +765,7 @@ impl CommandProcessor {
         Self {
             d: deps,
             mcp_gate,
-            gate_callers: GateCallers::new(),
+            gate_callers,
             local_api,
             connect_audit: AuditThrottle::new(Duration::from_secs(60), 30, 512),
             last_unlock: Mutex::new((DateTime::<Utc>::MIN_UTC, 0)),
@@ -1066,7 +1073,15 @@ impl CommandProcessor {
             };
 
             if reply.subscribe != Subscription::None {
-                self.stream_subscription(&stream, reply.subscribe, &reply.line, ct, conn.kind);
+                let gate_caller = session.gate_sub_caller.take();
+                self.stream_subscription_inner(
+                    &stream,
+                    reply.subscribe,
+                    &reply.line,
+                    ct,
+                    conn.kind,
+                    gate_caller,
+                );
                 return;
             }
             let mut reply = reply;
@@ -1180,6 +1195,18 @@ impl CommandProcessor {
         ct: &CancelToken,
         kind: PipeKind,
     ) {
+        self.stream_subscription_inner(stream, sub, ack, ct, kind, None);
+    }
+
+    fn stream_subscription_inner(
+        &self,
+        stream: &PipeStream,
+        sub: Subscription,
+        ack: &str,
+        ct: &CancelToken,
+        kind: PipeKind,
+        gate_caller: Option<(Option<String>, bool)>,
+    ) {
         let _ui_stream = (kind == PipeKind::Ui && sub == Subscription::Status)
             .then(|| UiStreamGuard::new(&self.ui_status_streams, self.d.agent.as_ref()));
         let (tx, rx) = mpsc::sync_channel::<String>(64);
@@ -1198,13 +1225,29 @@ impl CommandProcessor {
         let mut guards = Vec::new();
         let last_sent = Arc::new(Mutex::new(Option::<String>::None));
         let gate_epoch = self.gate_sub_epoch.load(Ordering::Acquire);
+        let (gate_key, gate_was_pinned) = gate_caller.unwrap_or((None, false));
 
         if sub == Subscription::Gate {
             let push_g = push.clone();
+            let d_settings = self.d.settings.clone();
+            let key_ev = gate_key.clone();
+            let cts_ev = cts.clone();
             // PRIVACY: the gate stream carries only engine event lines (no payloads of private emits, no capture text).
             guards.push(self.d.agent.on_gate_event(Arc::new(move |line: &str| {
+                if !gate_sub_allowed(&d_settings.current(), key_ev.as_deref(), gate_was_pinned) {
+                    cts_ev.cancel();
+                    return;
+                }
                 push_g(Envelope::ok_raw(line));
             })));
+            let key_st = gate_key.clone();
+            let cts_st = cts.clone();
+            // PRIVACY: blocking or unpinning the caller closes its live gate subscription at once.
+            guards.push(self.d.settings.on_changed_guarded(move |st| {
+                if !gate_sub_allowed(st, key_st.as_deref(), gate_was_pinned) {
+                    cts_st.cancel();
+                }
+            }));
         } else if sub == Subscription::Status {
             let push_s = push.clone();
             let last_s = last_sent.clone();
@@ -1349,10 +1392,9 @@ impl CommandProcessor {
 
             if sub == Subscription::Gate {
                 let st = self.settings();
-                // PRIVACY: panic, purge and turning Recall Gate or outside access off drop gate subscriptions.
+                // PRIVACY: panic, purge, gate off, outside off, or blocking/unpinning the caller drop gate subscriptions.
                 if self.gate_sub_epoch.load(Ordering::Acquire) != gate_epoch
-                    || !st.gate.enabled
-                    || !st.gate.allow_outside_trigger
+                    || !gate_sub_allowed(&st, gate_key.as_deref(), gate_was_pinned)
                 {
                     break;
                 }
@@ -1441,6 +1483,9 @@ impl CommandProcessor {
                 if let Some(off) = self.mcp_switch_error(s, "recall_status") {
                     return off;
                 }
+                if s.http {
+                    self.audit(s, "status", 1, "");
+                }
                 Reply::ok(
                     CoreJson::to_string(&self.status_for(s.kind, self.d.agent.get_status()))
                         .unwrap(),
@@ -1518,6 +1563,7 @@ impl CommandProcessor {
                 self.pipe_lock_epoch.fetch_add(1, Ordering::AcqRel);
                 self.gate_sub_epoch.fetch_add(1, Ordering::AcqRel);
                 self.mcp_gate.clear_temporary();
+                self.gate_callers.clear();
                 Reply::ok("null".to_string())
             }
             "bench" => self.bench(s, &args, rest, ct),
@@ -1678,7 +1724,7 @@ impl CommandProcessor {
         }
     }
 
-    // PRIVACY: locking cancels in-flight pipe reads, invalidates all cloud describe tickets, and clears temporary MCP image grants.
+    // PRIVACY: locking cancels in-flight pipe reads, invalidates all cloud describe tickets, and clears temporary MCP and outside-caller grants.
     // LOCK: bump pipe_lock_epoch and describe_epoch so any concurrent check-then-use across unlock/approval fails closed.
     fn lock_now(&self) {
         self.d.agent.lock();
@@ -1688,6 +1734,7 @@ impl CommandProcessor {
         cancel_lock_cts(&self.lock_cts);
         clear_describe_tickets(&self.describe_tickets, &self.describe_epoch);
         self.mcp_gate.clear_temporary();
+        self.gate_callers.clear();
     }
 
     pub const USAGE_GATE_PUBLIC: &'static str =
@@ -1702,7 +1749,11 @@ impl CommandProcessor {
         });
     }
 
-    fn check_outside_caller(&self, s: &ClientSession, verb: &str) -> Result<(String, String), Reply> {
+    fn check_outside_caller_info(
+        &self,
+        s: &ClientSession,
+        verb: &str,
+    ) -> Result<(String, McpClientInfo), Reply> {
         // PRIVACY: outside Recall Gate callers must be pinned in gate.outsideClients (SHA-256 or signer); empty list means nobody.
         // PRIVACY: identity is bound to the process that connected; a reused PID or another image is refused.
         let info = self.d.agent.gate_caller(s.pid, s.created, &s.image);
@@ -1719,7 +1770,7 @@ impl CommandProcessor {
         let verb_with_signer = format!("{verb} [{signer}]");
         let verb_ref = verb_with_signer.as_str();
         match verdict {
-            CallerVerdict::Allowed => Ok((verb_with_signer, info.display.clone())),
+            CallerVerdict::Allowed => Ok((verb_with_signer, info)),
             CallerVerdict::Blocked => {
                 self.audit(s, &format!("{verb_ref} refused blocked"), 0, "");
                 self.note_outside_call(s, verb_ref, "blocked");
@@ -2122,9 +2173,15 @@ impl CommandProcessor {
             Err(e) => return Reply::err(e),
         };
         if let Some(locked) = self.lock_error_for(s) {
+            if s.http {
+                self.audit(s, "search refused locked", 0, "");
+            }
             return Reply::err(locked);
         }
         if self.rate_limited(s) {
+            if s.http {
+                self.audit(s, "search refused rate", 0, "");
+            }
             return Reply::err(Self::ERR_RATE);
         }
         let Some(mut store) = (self.d.store)() else {
@@ -2167,6 +2224,9 @@ impl CommandProcessor {
                 }
             }
             if let Some(locked) = self.lock_error_for(s) {
+                if s.http {
+                    self.audit(s, "search refused locked", 0, "");
+                }
                 return Reply::err(locked);
             }
             let Some(st2) = (self.d.store)() else {
@@ -2204,6 +2264,9 @@ impl CommandProcessor {
         }
         resp.took_ms = sw.elapsed().as_millis() as i64;
         if let Some(locked) = self.lock_error_for(s) {
+            if s.http {
+                self.audit(s, "search refused locked", 0, "");
+            }
             return Reply::err(locked);
         }
         self.audit(s, "search", resp.count, &self.query_hash(&req.q));
@@ -3857,6 +3920,14 @@ impl CommandProcessor {
         self.audit(s, verb, 0, "");
     }
 
+    pub(crate) fn audit_http_throttled(&self, s: &ClientSession, verb: &str) {
+        let key = format!("{}|{}|{}", s.pipe_label(), verb, s.image);
+        let merged = self.connect_audit.admit(&key, self.monotonic_now());
+        if merged > 0 {
+            self.audit(s, verb, merged, "");
+        }
+    }
+
     pub(crate) fn audit_http_connect(&self, s: &ClientSession) {
         let key = format!("{}|{}", s.pipe_label(), s.image);
         let merged = self.connect_audit.admit(&key, self.monotonic_now());
@@ -5202,12 +5273,86 @@ impl CommandProcessor {
         }
     }
 
+    fn gate_subscribe_stream(
+        &self,
+        caller_key: Option<String>,
+        was_pinned: bool,
+        ct: &CancelToken,
+    ) -> StreamProducer {
+        let (tx, rx) = mpsc::sync_channel::<String>(64);
+        let cts = Arc::new(CancelSource::linked(ct));
+        let sub_ct = cts.token();
+        let tx_push = tx.clone();
+        let cts_push = cts.clone();
+        let push = Arc::new(move |line: String| {
+            if tx_push.try_send(line).is_err() && !cts_push.is_cancelled() {
+                cts_push.cancel();
+            }
+        });
+        let gate_epoch = self.gate_sub_epoch.load(Ordering::Acquire);
+        let gate_sub_epoch = self.gate_sub_epoch.clone();
+        let d_settings_ev = self.d.settings.clone();
+        let d_settings_loop = self.d.settings.clone();
+        let key_ev = caller_key.clone();
+        let cts_ev = cts.clone();
+        // PRIVACY: the gate stream carries only engine event lines (no payloads of private emits, no capture text).
+        let event_guard = self.d.agent.on_gate_event(Arc::new(move |line: &str| {
+            if !gate_sub_allowed(&d_settings_ev.current(), key_ev.as_deref(), was_pinned) {
+                cts_ev.cancel();
+                return;
+            }
+            push(Envelope::ok_raw(line));
+        }));
+        let key_st = caller_key.clone();
+        let cts_st = cts.clone();
+        // PRIVACY: blocking or unpinning the caller closes its live gate subscription at once.
+        let settings_guard = self.d.settings.on_changed_guarded(move |st| {
+            if !gate_sub_allowed(st, key_st.as_deref(), was_pinned) {
+                cts_st.cancel();
+            }
+        });
+        Box::new(move |emit| {
+            let _guards = (event_guard, settings_guard);
+            if gate_sub_epoch.load(Ordering::Acquire) != gate_epoch
+                || !gate_sub_allowed(&d_settings_loop.current(), caller_key.as_deref(), was_pinned)
+            {
+                cts.cancel();
+                return;
+            }
+            emit(Envelope::ok_raw(r#"{"subscribed":"gate"}"#));
+            while !sub_ct.is_cancelled() {
+                if gate_sub_epoch.load(Ordering::Acquire) != gate_epoch
+                    || !gate_sub_allowed(&d_settings_loop.current(), caller_key.as_deref(), was_pinned)
+                {
+                    break;
+                }
+                match rx.recv_timeout(Duration::from_millis(100)) {
+                    Ok(line) => {
+                        if gate_sub_epoch.load(Ordering::Acquire) != gate_epoch
+                            || !gate_sub_allowed(
+                                &d_settings_loop.current(),
+                                caller_key.as_deref(),
+                                was_pinned,
+                            )
+                        {
+                            break;
+                        }
+                        emit(line);
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            cts.cancel();
+        })
+    }
+
     fn gate_verb(
         &self,
-        s: &ClientSession,
+        s: &mut ClientSession,
         rest: &str,
         raw_rest_str: &str,
-        _ct: &CancelToken,
+        ct: &CancelToken,
     ) -> Reply {
         let (sub_raw, sub_rest) = split_verb(rest);
         let sub = sub_raw.to_ascii_lowercase();
@@ -5215,33 +5360,54 @@ impl CommandProcessor {
         if s.kind == PipeKind::Public {
             // PRIVACY: public pipe allows only gate run/emit/subscribe/status/list/history, when gate.enabled and gate.allowOutsideTrigger are on, for pinned callers.
             if !self.settings().gate.enabled {
+                if s.http {
+                    self.audit(s, "gate refused off", 0, "");
+                }
                 return Reply::err("Recall Gate is off.");
             }
             if !self.settings().gate.allow_outside_trigger {
+                if s.http {
+                    self.audit(s, "gate refused outside off", 0, "");
+                }
                 return Reply::err("Outside triggers are off.");
             }
             if !matches!(sub.as_str(), "run" | "emit" | "subscribe" | "status" | "list" | "history") {
+                if s.http {
+                    self.audit(s, "gate refused invalid", 0, "");
+                }
                 return Reply::err(Self::USAGE_GATE_PUBLIC);
             }
             if self.rate_limited(s) {
+                if s.http {
+                    self.audit(s, &format!("gate {sub} refused rate"), 0, "");
+                }
                 return Reply::err(Self::ERR_RATE);
             }
             let verb_label = format!("gate {sub}");
-            let (verb_audit, caller) = match self.check_outside_caller(s, &verb_label) {
+            let (verb_audit, caller_info) = match self.check_outside_caller_info(s, &verb_label) {
                 Ok(v) => v,
                 Err(reply) => return reply,
             };
+            let caller = caller_info.display.clone();
             // LOCK: pinned callers get the public projection while locked; runs follow the rule's while_locked in the engine.
             let res = match sub.as_str() {
                 "run" => {
                     let (rule, _) = split_verb(sub_rest);
                     if !valid_gate_rule_name(rule) {
+                        if s.http {
+                            self.audit(s, &format!("{verb_audit} refused invalid"), 0, "");
+                        }
                         return Reply::err("Invalid rule name.");
                     }
                     let payload =
                         match validate_outside_payload(raw_rest(raw_rest(raw_rest_str)).trim()) {
                             Ok(p) => p,
-                            Err(e) => return Reply::err(e),
+                            Err(e) => {
+                                if s.http {
+                                    self.audit(s, &format!("{verb_audit} refused invalid"), 0, "");
+                                }
+                                return Reply::err(e);
+                            }
                         };
                     self.d.agent.gate(GateCall::Run {
                         rule: rule.to_string(),
@@ -5254,12 +5420,20 @@ impl CommandProcessor {
                 "emit" => {
                     let (message, _) = split_verb(sub_rest);
                     if !valid_gate_message_name(message) {
+                        if s.http {
+                            self.audit(s, &format!("{verb_audit} refused invalid"), 0, "");
+                        }
                         return Reply::err("Invalid message name.");
                     }
                     let payload =
                         match validate_outside_payload(raw_rest(raw_rest(raw_rest_str)).trim()) {
                             Ok(p) => p,
-                            Err(e) => return Reply::err(e),
+                            Err(e) => {
+                                if s.http {
+                                    self.audit(s, &format!("{verb_audit} refused invalid"), 0, "");
+                                }
+                                return Reply::err(e);
+                            }
                         };
                     self.d.agent.gate(GateCall::Emit {
                         message: message.to_string(),
@@ -5268,8 +5442,24 @@ impl CommandProcessor {
                     })
                 }
                 "subscribe" if sub_rest.trim().is_empty() => {
+                    let was_pinned = caller_info.key.as_deref().is_some_and(|k| {
+                        self.settings().gate.outside_clients.iter().any(|c| c == k)
+                    });
                     self.audit(s, &verb_audit, 1, "");
                     self.note_outside_call(s, &verb_audit, "ok");
+                    if s.http {
+                        return Reply {
+                            line: Envelope::ok_raw(r#"{"subscribed":"gate"}"#),
+                            subscribe: Subscription::None,
+                            close: false,
+                            stream: Some(self.gate_subscribe_stream(
+                                caller_info.key,
+                                was_pinned,
+                                ct,
+                            )),
+                        };
+                    }
+                    s.gate_sub_caller = Some((caller_info.key, was_pinned));
                     return Reply {
                         line: Envelope::ok_raw(r#"{"subscribed":"gate"}"#),
                         subscribe: Subscription::Gate,
@@ -5285,6 +5475,9 @@ impl CommandProcessor {
                 "history" => {
                     let rule = sub_rest.trim();
                     if !valid_gate_rule_name(rule) {
+                        if s.http {
+                            self.audit(s, &format!("{verb_audit} refused invalid"), 0, "");
+                        }
                         return Reply::err("Invalid rule name.");
                     }
                     self.d
@@ -5292,7 +5485,12 @@ impl CommandProcessor {
                         .gate(GateCall::OutsideHistory { rule: rule.to_string() })
                         .map(|json| public_history(&json))
                 }
-                _ => return Reply::err(Self::USAGE_GATE_PUBLIC),
+                _ => {
+                    if s.http {
+                        self.audit(s, &format!("{verb_audit} refused invalid"), 0, "");
+                    }
+                    return Reply::err(Self::USAGE_GATE_PUBLIC);
+                }
             };
             self.audit(s, &verb_audit, if res.is_ok() { 1 } else { 0 }, "");
             self.note_outside_call(s, &verb_audit, if res.is_ok() { "ok" } else { "failed" });
@@ -5593,6 +5791,21 @@ fn cancel_lock_cts(lock_cts: &Mutex<CancelSource>) {
         std::mem::take(&mut *g)
     };
     old.cancel();
+}
+
+fn gate_sub_allowed(st: &Settings, caller_key: Option<&str>, was_pinned: bool) -> bool {
+    if !st.gate.enabled || !st.gate.allow_outside_trigger {
+        return false;
+    }
+    if let Some(key) = caller_key {
+        if st.gate.outside_blocked.iter().any(|b| b == key) {
+            return false;
+        }
+        if was_pinned && !st.gate.outside_clients.iter().any(|c| c == key) {
+            return false;
+        }
+    }
+    true
 }
 
 fn unlocked_for(kind: PipeKind, s: &Settings, agent: &dyn AgentControl) -> bool {

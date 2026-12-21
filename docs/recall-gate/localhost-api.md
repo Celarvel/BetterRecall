@@ -21,9 +21,10 @@ The localhost API listens on `127.0.0.1` only. BetterRecall cannot see what a lo
 - **No browser or DNS-rebinding access:** any request with an `Origin` header is refused (`403 Forbidden`), and no CORS headers are sent. The `Host` header must be `127.0.0.1` or `localhost` (matching the listening port when a port is given).
 - **Same peer checks as the public pipe:** BetterRecall resolves the connecting TCP socket's owning process and enforces the same user SID, session, medium integrity, no AppContainer, and `ipc.allowClients` checks as the public pipe.
 - **Recall Gate allow-list:** every `/gate/*` and `/hook/*` call also checks `gate.enabled`, `gate.allowOutsideTrigger`, and the pinned `gate.outsideClients` allow-list. Unknown callers are refused and trigger the same Allow prompt as the public pipe.
-- **Lock rules:** locked-store rules match the public pipe. Runs follow each rule's `while_locked` setting; `status`, `list`, and `history` answer pinned callers while locked.
-- **Limits:** 120 requests per minute; 10 refused requests in 60 seconds temporarily block all calls for 60 seconds (`429`). At most 16 concurrent connections and 4 concurrent SSE streams. Request body cap is 64 KB (Recall Gate JSON payloads are capped at 60 KB and depth 16).
-- **Audit:** connects, refusals, and calls are logged in the audit log with `pipe = "http"`. Request bodies and tokens are never logged.
+- **Independent of the public pipe switch:** the localhost API is controlled by its own switch (`integrations.localApi`) and token auth; it does **not** depend on `ipc.enabled` ("Allow other programs").
+- **Lock rules:** locked-store rules match the public pipe. `GET /status` and `GET`/`POST /search` follow `ipc.workWhileLocked` while auto-locked and are blocked after user Lock. Recall Gate runs follow each rule's `while_locked` setting; `/gate/status`, `/gate/list`, and `/gate/history` answer pinned callers while locked.
+- **Limits:** 120 requests per minute; 10 bad-token attempts in 60 seconds return `429` for bad or missing tokens for 60 seconds (valid tokens and Origin/Host refusals are not affected by the lockout). At most 16 concurrent connections and 4 concurrent SSE streams. Request body cap is 64 KB (Recall Gate JSON payloads are capped at 60 KB and depth 16).
+- **Audit:** connects, refusals, and calls (including `/status`, locked/error refusals, and stream refusals) are logged in the audit log with `pipe = "http"`. Request bodies, tokens, and search query text are never logged. Origin/Host/rate refusals are throttled to avoid log floods.
 - **Screenshots:** images can only leave through Recall Gate rules using the screenshot step with its confirmation dialog (when enabled).
 
 ## Endpoints
@@ -39,7 +40,7 @@ The localhost API listens on `127.0.0.1` only. BetterRecall cannot see what a lo
 | `POST` | `/gate/run/<rule>` | `gate run <rule> [json]` | Optional JSON body passed as `payload`. Rule needs `outside = true`. |
 | `POST` | `/gate/emit/<name>` | `gate emit <name> [json]` | Sends an outside message with optional JSON body. Shared with the public pipe `gate emit` verb. |
 | `POST` | `/hook/<name>` | `gate emit <name> [json]` | Incoming webhook; accepts JSON or plain UTF-8 text (empty body allowed). Fires `message` triggers with `from = "outside"`. |
-| `GET` | `/gate/subscribe` | `gate subscribe` | Server-Sent Events (`text/event-stream`). Sends `data: <json>\n\n` lines and `: keepalive\n\n` every 15 s. Shared with the public pipe `gate subscribe` verb. |
+| `GET` | `/gate/subscribe` | `gate subscribe` | Server-Sent Events (`text/event-stream`). Sends `data: {"ok":true,"data":{"subscribed":"gate"}}\n\n` first, then `data: <json>\n\n` event lines and `: keepalive\n\n` every 15 s. Closes on client disconnect, Recall Gate or outside triggers turning off, caller being blocked or unpinned, API turning off, or token replacement. |
 
 Names in `<rule>` and `<name>` use ASCII letters, digits, `_`, `.`, and `-` (up to 64 characters; `..` is refused).
 

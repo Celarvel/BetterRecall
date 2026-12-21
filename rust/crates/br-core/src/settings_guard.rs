@@ -10,7 +10,9 @@ use std::io::Write;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use br_contracts::{DataPaths, Settings, extract_guarded_values, restore_weakened_keys};
+use br_contracts::{
+    DataPaths, Settings, extract_guarded_values, restore_weakened_keys_trusting,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -198,8 +200,27 @@ impl SettingsGuard {
             Log::warn_err("settings-guard meta promote failed", &e.to_string());
         }
 
+        let mut trust_missing: Vec<&'static str> = Vec::new();
+        if !auth.values.contains_key("gate.enabled")
+            && current.gate.enabled
+            && DataPaths::gate_rules_file(home).exists()
+        {
+            trust_missing.push("gate.enabled");
+        }
+        if !auth.values.contains_key("integrations.http") && current.integrations.http {
+            // PRIVACY: check guarded allowHosts from auth.values when present so tampering cannot forge migration eligibility.
+            let had_hosts = match auth.values.get("gate.allowHosts") {
+                Some(v) => v
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|h| h.as_str().is_some_and(|s| !s.trim().is_empty()))),
+                None => current.gate.allow_hosts.iter().any(|h| !h.trim().is_empty()),
+            };
+            if had_hosts {
+                trust_missing.push("integrations.http");
+            }
+        }
         let mut reconciled = current;
-        let restored = restore_weakened_keys(&auth.values, &mut reconciled);
+        let restored = restore_weakened_keys_trusting(&auth.values, &trust_missing, &mut reconciled);
         if !restored.is_empty() {
             match settings_store.replace(reconciled.clone()) {
                 Ok(None) => {}

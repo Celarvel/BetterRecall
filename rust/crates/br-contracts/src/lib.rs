@@ -76,7 +76,7 @@ pub use performance::{
 };
 pub use privacy_guard::{
     GUARDED_PRIVACY_KEYS, apply_guarded_key, extract_guarded_values, restore_weakened_keys,
-    weakened_keys,
+    restore_weakened_keys_trusting, weakened_keys,
 };
 pub use settings::{
     AiDefaults, AiSettings, AiShare, AudioSettings, CaptureSettings, DeveloperSettings,
