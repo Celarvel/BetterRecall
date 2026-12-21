@@ -7,9 +7,10 @@ use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Val
 
 pub const ACTION_KINDS: &[&str] = &[
     "notify", "ipc", "sleep", "wait_for", "emit", "call", "stop", "reset", "set", "let", "for_each", "parallel",
-    "powershell", "program", "write", "append", "http", "pipe",
+    "powershell", "program", "write", "append", "http", "pipe", "webhook", "home_assistant",
 ];
-pub const POWERFUL_KINDS: &[&str] = &["powershell", "program", "write", "append", "http", "pipe"];
+pub const POWERFUL_KINDS: &[&str] =
+    &["powershell", "program", "write", "append", "http", "pipe", "webhook", "home_assistant"];
 pub const TRIGGER_SOURCES: &[&str] = &[
     "schedule", "capture", "app_switch", "app_open", "app_exit", "idle", "active", "locked", "unlocked", "paused", "resumed", "power",
     "started", "model", "message", "manual",
@@ -547,6 +548,8 @@ impl StepNode {
             "write" | "append" => tbl(&[("path", ""), ("text", "")]),
             "http" => tbl(&[("url", "http://localhost/"), ("method", "GET")]),
             "pipe" => tbl(&[("name", r"\\.\pipe\"), ("send", "")]),
+            "webhook" => tbl(&[("url", "https://"), ("event", "rule_finished")]),
+            "home_assistant" => tbl(&[("service", "light.turn_on")]),
             _ => None,
         };
         StepNode::new(kind, action)
@@ -616,6 +619,8 @@ impl StepNode {
             "program" | "write" | "append" => s(self.action_field("path")),
             "http" => format!("{} {}", s(self.action_field("method")), s(self.action_field("url"))),
             "pipe" => s(self.action_field("name")),
+            "webhook" => format!("{} {}", s(self.action_field("event")), s(self.action_field("url"))),
+            "home_assistant" => s(self.action_field("service")),
             "set" | "let" => match &self.action {
                 Some(Value::InlineTable(t)) => t.iter().map(|(k, _)| k.to_string()).collect::<Vec<_>>().join(", "),
                 _ => String::new(),

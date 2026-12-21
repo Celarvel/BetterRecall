@@ -1604,6 +1604,9 @@ impl Default for PerformanceSettings {
 #[serde(rename_all = "camelCase", default)]
 pub struct IntegrationsSettings {
     pub http: bool,
+    pub webhooks: bool,
+    pub home_assistant: bool,
+    pub home_assistant_url: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -1726,6 +1729,8 @@ impl Settings {
             "gate.allowOutsideTrigger" => self.gate.allow_outside_trigger,
             "gate.protectSystem" => self.gate.protect_system,
             "integrations.http" => self.integrations.http,
+            "integrations.webhooks" => self.integrations.webhooks,
+            "integrations.homeAssistant" => self.integrations.home_assistant,
             "mcp.enabled" => self.mcp.enabled,
             "mcp.fullImages" => self.mcp.full_images,
             "mcp.bypassPermissions" => self.mcp.bypass_permissions,

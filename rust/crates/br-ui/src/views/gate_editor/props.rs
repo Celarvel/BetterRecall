@@ -164,6 +164,16 @@ fn action_fields(kind: &str) -> Vec<FieldSpec> {
             (FieldKey::Action("read"), "Read reply", "true waits for one reply", Raw),
             (FieldKey::Action("server"), "Server", "Such as { signer = \"Publisher\" }", Raw),
         ],
+        "webhook" => vec![
+            (FieldKey::Action("url"), "URL", "Such as https://example.com/hook", Text),
+            (FieldKey::Action("event"), "Event", "Event name sent in the body", Text),
+            (FieldKey::Action("secret"), "Secret", "Name of a secret saved in Settings > Integrations", Text),
+            (FieldKey::Action("data"), "Data", "JSON or text, {{ }} allowed", Text),
+        ],
+        "home_assistant" => vec![
+            (FieldKey::Action("service"), "Service", "Such as light.turn_on", Text),
+            (FieldKey::Action("data"), "Data", "Such as { entity_id = \"light.desk\" }", Raw),
+        ],
         "write" | "append" => vec![
             (FieldKey::Action("path"), "File", "Path", Text),
             (FieldKey::Action("text"), "Text", "Text, {{ }} allowed", Text),

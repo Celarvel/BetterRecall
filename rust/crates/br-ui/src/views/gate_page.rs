@@ -1855,6 +1855,9 @@ fn review_lines(message: &str) -> Vec<(String, String)> {
                 "write" => trf("Writes to the file {0}", &[&detail]),
                 "http" => trf("Sends data to {0}", &[&detail]),
                 "http-dynamic" => trf("Sends data to an address built when it runs: {0}", &[&detail]),
+                "webhook" => trf("Sends a webhook to {0}", &[&detail]),
+                "webhook-dynamic" => trf("Sends a webhook to an address built when it runs: {0}", &[&detail]),
+                "home-assistant" => trf("Calls the Home Assistant service {0}", &[&detail]),
                 "while-locked" => tr("Runs while BetterRecall is locked").to_string(),
                 _ => detail.to_string(),
             };

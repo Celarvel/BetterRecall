@@ -1472,6 +1472,8 @@ impl AgentApi for MockAgent {
             "gate.allowOutsideTrigger" => s.gate.allow_outside_trigger = value,
             "gate.protectSystem" => s.gate.protect_system = value,
             "integrations.http" => s.integrations.http = value,
+            "integrations.webhooks" => s.integrations.webhooks = value,
+            "integrations.homeAssistant" => s.integrations.home_assistant = value,
             "mcp.enabled" => s.mcp.enabled = value,
             "ui.searchAlwaysOnTop" => s.ui.search_always_on_top = value,
             "ui.startMinimized" => s.ui.start_minimized = value,
@@ -1553,6 +1555,7 @@ impl AgentApi for MockAgent {
             "ai.provider" => s.ai.provider = value,
             "ai.model" => s.ai.model = value,
             "ai.endpoint" => s.ai.endpoint = value,
+            "integrations.homeAssistantUrl" => s.integrations.home_assistant_url = value,
             "security.unlockMethod" => {
                 if value == "password" && !password_set {
                     return Err(AgentError::server("No password is set."));

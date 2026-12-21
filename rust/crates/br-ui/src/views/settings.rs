@@ -208,6 +208,8 @@ enum SettingsDialog {
     ConfirmCloudEnable { provider_label: String },
     ConfirmGateEnable,
     ConfirmHttpEnable,
+    ConfirmWebhooksEnable,
+    ConfirmHomeAssistantEnable,
     ConfirmLocalEnable,
     ConfirmReembed { family: String, captures: Option<i64>, eta_s: Option<i64> },
     PasswordSet { is_change: bool, error: Option<String> },
@@ -231,6 +233,18 @@ pub const HTTP_ENABLE_TEXT: &str = "Recall Gate rules will be able to send data 
      - BetterRecall's no-network guarantee ends once a rule sends data to another host.\n\
      - Whatever a rule puts in a request leaves this PC. Internet hosts need https; plain http is only allowed on your home network.\n\
      - Turn this off to stop all such requests at once.";
+
+pub const WEBHOOKS_ENABLE_TEXT: &str = "Recall Gate rules will be able to send webhooks: signed JSON messages to this PC or to the hosts in the allowed hosts list.\n\n\
+     - BetterRecall's no-network guarantee ends once a rule sends a webhook to another host.\n\
+     - A webhook carries the event name, the time and what the rule puts in it. Screen text, transcripts and images only leave if a rule sends them on purpose.\n\
+     - Webhook secrets are kept encrypted by Windows for your account, never in rules or exports.\n\
+     - Turn this off to stop all webhooks at once.";
+
+pub const HOME_ASSISTANT_ENABLE_TEXT: &str = "Recall Gate rules will be able to call services on your Home Assistant, such as turning lights or devices on and off.\n\n\
+     - BetterRecall's no-network guarantee ends once a rule calls Home Assistant.\n\
+     - The long-lived access token gives full control of your Home Assistant. It is kept encrypted by Windows for your account, never in rules or exports.\n\
+     - Internet addresses need https; plain http is only allowed on your home network.\n\
+     - Turn this off to stop all Home Assistant calls at once.";
 
 pub const GATE_ENABLE_TEXT: &str = "Recall Gate runs your rules on their own: it can run PowerShell scripts and programs, write files, call web addresses and, if you allow it, send redacted screenshots out.\n\n\
      - BetterRecall's no-network guarantee ends as soon as a rule can reach the internet (an allowed host, an integration, a webhook, screenshots sent out).\n\
@@ -1588,6 +1602,19 @@ impl SettingsShellView {
                                 cx.notify();
                                 return;
                             }
+                            if key == "integrations.webhooks" && next && !this.editor.original.integrations.webhooks {
+                                this.dialog = Some(SettingsDialog::ConfirmWebhooksEnable);
+                                cx.notify();
+                                return;
+                            }
+                            if key == "integrations.homeAssistant"
+                                && next
+                                && !this.editor.original.integrations.home_assistant
+                            {
+                                this.dialog = Some(SettingsDialog::ConfirmHomeAssistantEnable);
+                                cx.notify();
+                                return;
+                            }
                             if key == "ai.enabled"
                                 && next
                                 && !this.editor.original.ai.enabled
@@ -2670,6 +2697,50 @@ impl SettingsShellView {
                     cx.listener(|this, _, _, cx| {
                         this.dialog = None;
                         this.editor.set_bool("integrations.http", true);
+                        cx.notify();
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
+            SettingsDialog::ConfirmWebhooksEnable => {
+                let msg = tr(WEBHOOKS_ENABLE_TEXT);
+                Some(render_content_dialog(
+                    "settings-webhooks-confirm",
+                    tr("Turn on webhooks?"),
+                    body(msg).text_color(t.text_primary).into_any_element(),
+                    tr("Turn on"),
+                    tr("Cancel"),
+                    true,
+                    false,
+                    t,
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        this.editor.set_bool("integrations.webhooks", true);
+                        cx.notify();
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
+            SettingsDialog::ConfirmHomeAssistantEnable => {
+                let msg = tr(HOME_ASSISTANT_ENABLE_TEXT);
+                Some(render_content_dialog(
+                    "settings-home-assistant-confirm",
+                    tr("Turn on Home Assistant?"),
+                    body(msg).text_color(t.text_primary).into_any_element(),
+                    tr("Turn on"),
+                    tr("Cancel"),
+                    true,
+                    false,
+                    t,
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        this.editor.set_bool("integrations.homeAssistant", true);
                         cx.notify();
                     }),
                     cx.listener(|this, _, _, cx| {

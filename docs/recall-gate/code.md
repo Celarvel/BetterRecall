@@ -123,8 +123,10 @@ Nested steps (`on_error`, `for_each`, `parallel`) go at most 4 levels deep and a
 | `write` / `append` | `write = { path = "...", text = "..." }` | Powerful. Only inside `gate.writeFolders` (default Documents\BetterRecall Gate). |
 | `http` | `{ url = "...", method = "POST", body = "...", headers = { Name = "value" }, timeout = "10s" }` | Powerful. GET, POST, PUT, PATCH or DELETE; local hosts, or hosts listed in `gate.allowHosts`. PUT, PATCH and DELETE are powerful even to local hosts. Up to 16 headers; Host, Content-Length, Connection, Transfer-Encoding and Proxy-* can't be set. Result: `{ status, headers, body, json }` with content-type, content-length, location, etag, last-modified and retry-after headers, body up to 60 KB, and `json` when the body is valid JSON. |
 | `pipe` | `{ name = "\\\\.\\pipe\\name", send = "text", read = false, server = { signer = "Publisher" } }` | Powerful. Sends one message to another program's named pipe in your Windows session. BetterRecall's own pipes are refused (use `ipc`). `read = true` waits for one reply (60 KB) until the step timeout; the result is `{ sent, reply, json }`. `server` pins the program that owns the pipe by `signer` or `sha256`; without it the message goes to whoever owns the pipe name, and the rule list says so. The pipe server can't act as you. |
+| `webhook` | `{ url = "https://...", event = "meeting", secret = "phone", data = "{\"room\": \"{{ payload.room }}\"}" }` | Powerful. Needs Settings > Integrations > Webhooks (`integrations.webhooks`). POSTs JSON `{ event, time, source, data }` to this PC or a host in `gate.allowHosts`; `data` is parsed as JSON when valid, else sent as text (60 KB). Internet hosts need https; plain http only on your home network. `secret` names a secret saved in Settings > Integrations: the body is signed with HMAC-SHA256 in `X-BetterRecall-Signature: sha256=<hex>`. The secret never appears in rules. Result: `{ status, headers, body, json }`. |
+| `home_assistant` | `{ service = "light.turn_on", data = { entity_id = "light.desk" } }` | Powerful. Needs Settings > Integrations > Home Assistant (`integrations.homeAssistant`) with its URL and access token. Calls `<url>/api/services/<domain>/<service>` with `data` as the JSON body (16 KB). The token is kept encrypted by Windows, never in rules or exports. Result: `{ status, headers, body, json }`. |
 
-Powerful actions (PowerShell, program, write, append, HTTP) ask for Windows Hello or your password when a rule that has them is added or changed. With "Protect system" on (`gate.protectSystem`, default on), BetterRecall refuses scripts that touch the registry, device settings or BetterRecall's own files, hidden or encoded commands, and other shells, and runs PowerShell and programs at low integrity.
+Powerful actions (PowerShell, program, write, append, HTTP, pipe, webhook, Home Assistant) ask for Windows Hello or your password when a rule that has them is added or changed. With "Protect system" on (`gate.protectSystem`, default on), BetterRecall refuses scripts that touch the registry, device settings or BetterRecall's own files, hidden or encoded commands, and other shells, and runs PowerShell and programs at low integrity.
 
 ## Expressions and templates
 
@@ -205,6 +207,20 @@ pipe = { name = "\\\\.\\pipe\\my-app", send = "locked", read = true, server = { 
 timeout = "5s"
 [[rule.step]]
 notify = { text = "My app answered: {{ steps.reply.result.reply }}" }
+
+[[rule]]
+name = "phone-on-lock"
+[rule.trigger]
+locked = true
+[[rule.step]]
+webhook = { url = "https://ntfy.example.com/my-topic", event = "locked", secret = "phone" }
+
+[[rule]]
+name = "meeting-light"
+[rule.trigger]
+app_open = { path = "C:\\Program Files\\Meetings\\*.exe", signer = "Meetings Inc" }
+[[rule.step]]
+home_assistant = { service = "light.turn_on", data = { entity_id = "light.office_door", color_name = "red" } }
 
 [[rule]]
 name = "meeting-started"
