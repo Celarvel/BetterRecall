@@ -17,6 +17,8 @@ update  downloads the "release" artifact of a release-pack run into artifacts\re
 release the whole round with one passphrase prompt: starts release-build on main (or continues --run),
         waits for it (approve its seal job on GitHub), does seal, waits for release-pack, does update. The
         passphrase stays in this process's memory until the end and is never written anywhere.
+Every run writes artifacts\ci-sign\ci-sign-<command>-<time>.log (all checks, results and the error that
+stopped it; never the passphrase).
 pins    writes ci\trust-pins.json (SHA-256 of the public trust files in the vault); --check also compares
         them with the GitHub release tagged "trust".
 
@@ -308,6 +310,45 @@ def cmd_pins(a: argparse.Namespace) -> None:
     print(f"wrote {PINS}; commit it")
 
 
+class _Tee:
+    def __init__(self, stream, log):
+        self.stream, self.log = stream, log
+
+    def write(self, text):
+        self.stream.write(text)
+        self.log.write(text)
+        self.log.flush()
+        return len(text)
+
+    def flush(self):
+        self.stream.flush()
+        self.log.flush()
+
+
+def logged(fn, a: argparse.Namespace) -> None:
+    TMP.mkdir(parents=True, exist_ok=True)
+    path = TMP / f"ci-sign-{a.cmd}-{dt.datetime.now():%Y%m%d-%H%M%S}.log"
+    with open(path, "w", encoding="utf-8") as log:
+        out, err = sys.stdout, sys.stderr
+        sys.stdout, sys.stderr = _Tee(out, log), _Tee(err, log)
+        try:
+            print(f"ci_sign {a.cmd} started {dt.datetime.now():%Y-%m-%d %H:%M:%S}")
+            fn(a)
+            print("ci_sign: done")
+        except SystemExit as e:
+            if e.code not in (None, 0):
+                print(f"ERROR: {e.code}", file=sys.stderr)
+                print("nothing after the failed check was signed or pushed", file=sys.stderr)
+            raise
+        except BaseException:
+            import traceback
+            traceback.print_exc()
+            raise
+        finally:
+            sys.stdout, sys.stderr = out, err
+            print(f"log: {path}")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -329,7 +370,7 @@ def main() -> None:
     a = ap.parse_args()
     if getattr(a, "br_sign", None) == "":
         a.br_sign = None
-    {"seal": cmd_seal, "update": cmd_update, "release": cmd_release, "pins": cmd_pins}[a.cmd](a)
+    logged({"seal": cmd_seal, "update": cmd_update, "release": cmd_release, "pins": cmd_pins}[a.cmd], a)
 
 
 if __name__ == "__main__":

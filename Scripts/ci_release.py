@@ -317,7 +317,18 @@ def main() -> None:
                 "update": cmd_update, "check-request": cmd_check_request}
     if a.cmd not in handlers:
         ap.error("missing command")
-    handlers[a.cmd](a)
+    try:
+        handlers[a.cmd](a)
+    except (SystemExit, Exception) as e:
+        detail = e.code if isinstance(e, SystemExit) else f"{type(e).__name__}: {e}"
+        if detail not in (None, 0) and os.environ.get("GITHUB_ACTIONS") == "true":
+            msg = str(detail).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+            print(f"::error title=ci_release {a.cmd}::{msg}", flush=True)
+            summary = os.environ.get("GITHUB_STEP_SUMMARY")
+            if summary:
+                with open(summary, "a", encoding="utf-8") as f:
+                    f.write(f"### ci_release {a.cmd} failed\n\n```\n{detail}\n```\n")
+        raise
 
 
 if __name__ == "__main__":
