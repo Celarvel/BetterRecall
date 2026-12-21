@@ -4,12 +4,14 @@ const STATUSES = [
   ["works", "Tested, works as intended"],
   ["fix", "Tested, need fixing"],
   ["deferred", "Deferred"],
+  ["next", "Deferred to next round"],
   ["cant", "Can't test"],
   ["changing", "Changing behavior"],
+  ["ai", "AI assisted testing"],
 ];
 
 const page = location.pathname.match(/hand-testing-checklist-(.+)-(\d+)\.html$/);
-const state = { data: null, filter: "all", timer: null, dataUrl: "" };
+const state = { data: null, filter: "all", timer: null, dataUrl: "", imgUrl: "" };
 
 function el(tag, attrs, ...kids) {
   const e = document.createElement(tag);
@@ -40,12 +42,13 @@ function scheduleSave() {
 
 async function save() {
   const results = {};
-  for (const it of allItems()) results[it.id] = { status: it.status || null, note: it.note || "" };
+  for (const it of allItems()) results[it.id] = { status: it.status || null, note: it.note || "", images: it.images || [] };
+  const extra = { note: state.data.extra.note || "", images: state.data.extra.images || [] };
   try {
     const r = await fetch(state.dataUrl, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ results }),
+      body: JSON.stringify({ results, extra }),
     });
     if (!r.ok) throw new Error(await r.text());
     showSave("Saved " + new Date().toLocaleTimeString());
@@ -75,6 +78,90 @@ function renderSummary() {
   );
 }
 
+function autosize(t) {
+  t.style.height = "auto";
+  t.style.height = t.scrollHeight + 2 + "px";
+}
+
+async function upload(file) {
+  const r = await fetch(state.imgUrl, { method: "POST", headers: { "Content-Type": file.type }, body: file });
+  if (!r.ok) throw new Error(await r.text());
+  return (await r.json()).name;
+}
+
+function composer(target, label, placeholder, big) {
+  target.images = target.images || [];
+  const thumbs = el("div", { class: "thumbs" });
+  const drawThumbs = () => {
+    thumbs.replaceChildren(
+      ...target.images.map((name) =>
+        el("div", { class: "thumb" },
+          el("a", { href: `${state.imgUrl.replace(/\/\d+$/, "")}/${name}`, target: "_blank", rel: "noopener", title: "Open full size" },
+            el("img", { src: `${state.imgUrl.replace(/\/\d+$/, "")}/${name}`, alt: "Attached image" })),
+          el("button", {
+            class: "thumb-x",
+            "aria-label": "Remove image",
+            title: "Remove image",
+            onclick: () => {
+              target.images = target.images.filter((n) => n !== name);
+              drawThumbs();
+              scheduleSave();
+            },
+          }, "\u00d7"),
+        ),
+      ),
+    );
+    thumbs.hidden = !target.images.length;
+  };
+  const addFiles = async (files) => {
+    for (const f of files) {
+      if (!f.type.startsWith("image/")) continue;
+      showSave("Uploading image…");
+      try {
+        target.images.push(await upload(f));
+        drawThumbs();
+        scheduleSave();
+      } catch (e) {
+        showSave("Image not saved: " + e.message, true);
+      }
+    }
+  };
+  const note = el("textarea", { class: "note", rows: big ? "8" : "1", placeholder, "aria-label": label });
+  note.value = target.note || "";
+  note.addEventListener("input", () => {
+    target.note = note.value;
+    autosize(note);
+    scheduleSave();
+  });
+  note.addEventListener("paste", (e) => {
+    const files = [...(e.clipboardData?.items || [])].filter((i) => i.kind === "file" && i.type.startsWith("image/")).map((i) => i.getAsFile());
+    if (files.length) {
+      e.preventDefault();
+      addFiles(files);
+    }
+  });
+  const picker = el("input", { type: "file", accept: "image/png,image/jpeg,image/webp,image/gif", multiple: "", hidden: "" });
+  picker.addEventListener("change", () => {
+    addFiles([...picker.files]);
+    picker.value = "";
+  });
+  const box = el("div", { class: big ? "composer big" : "composer" },
+    thumbs,
+    note,
+    el("div", { class: "composer-foot" },
+      el("button", { class: "add-img", "aria-label": "Add image", title: "Add image (or paste one into the note)", onclick: () => picker.click() }, "+"),
+      picker,
+    ),
+  );
+  box.addEventListener("dragover", (e) => e.preventDefault());
+  box.addEventListener("drop", (e) => {
+    e.preventDefault();
+    addFiles([...e.dataTransfer.files]);
+  });
+  drawThumbs();
+  return box;
+}
+
 function visible(it) {
   if (state.filter === "all") return true;
   if (state.filter === "open") return !it.status;
@@ -98,12 +185,7 @@ function renderItem(it) {
       }, label),
     );
   }
-  const note = el("textarea", { rows: "1", placeholder: "Notes (what you saw, build, steps)", "aria-label": "Notes for " + it.title });
-  note.value = it.note || "";
-  note.addEventListener("input", () => {
-    it.note = note.value;
-    scheduleSave();
-  });
+  const note = composer(it, "Notes for " + it.title, "Notes (what you saw, build, steps)", false);
   const dl = el("dl");
   if (it.steps) dl.append(el("dt", {}, "Steps"), el("dd", {}, it.steps));
   if (it.expect) dl.append(el("dt", {}, "Expected"), el("dd", {}, it.expect));
@@ -128,6 +210,14 @@ function render() {
     if (!items.length) return;
     host.append(el("h2", { id: "sec-" + i }, s.title), el("div", { class: "items" }, ...items.map(renderItem)));
   });
+  if (state.filter === "all") {
+    host.append(
+      el("h2", { id: "sec-extra" }, "Additional note"),
+      el("div", { class: "card item extra" },
+        composer(state.data.extra, "Additional note", "Other bugs found during testing, other behaviors to change, ...", true)),
+    );
+  }
+  requestAnimationFrame(() => document.querySelectorAll("textarea.note").forEach(autosize));
 }
 
 async function load() {
@@ -138,6 +228,7 @@ async function load() {
   }
   const [, version, round] = page;
   state.dataUrl = `/data/${encodeURIComponent(version)}/checklist-${round}.json`;
+  state.imgUrl = `/data/${encodeURIComponent(version)}/images/${round}`;
   document.title = `Hand-testing checklist ${version} round ${round}`;
   document.getElementById("title").textContent = `BetterRecall ${version}: hand test, round ${round}`;
   try {
@@ -150,6 +241,7 @@ async function load() {
     return;
   }
   const d = state.data;
+  d.extra = d.extra || { note: "", images: [] };
   document.getElementById("subtitle").textContent = [d.build && `Build ${d.build}`, d.created && `Created ${d.created}`, d.note].filter(Boolean).join(" · ");
   for (const b of document.querySelectorAll(".chip")) {
     b.addEventListener("click", () => {

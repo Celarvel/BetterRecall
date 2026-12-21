@@ -28,4 +28,5 @@ rust/target/
 
 # Hand-test round checklists stay local (summary md is committed)
 HandTestChecklist/**/checklist-*.json
+HandTestChecklist/*/images/
 HandTestChecklist/**/*.json.tmp
