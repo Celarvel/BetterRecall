@@ -203,7 +203,8 @@ pub fn open(agent: Arc<dyn AgentApi>, rule: Option<String>, cx: &mut App) {
         cx.set_global(EditorGlobal(None));
     }
     let capturable = !agent.settings().security.exclude_own_windows;
-    let bounds = Bounds::centered(None, size(px(1280.0), px(820.0)), cx);
+    let (init_w, init_h) = platform::clamp_initial_size_on_cursor_monitor(1280.0, 820.0, 560.0, 400.0);
+    let bounds = Bounds::centered(None, size(px(init_w), px(init_h)), cx);
     let mut opts = TitleBar::window_options();
     opts.window_bounds = Some(if platform::editor_maximized_saved() {
         WindowBounds::Maximized(bounds)
@@ -219,6 +220,7 @@ pub fn open(agent: Arc<dyn AgentApi>, rule: Option<String>, cx: &mut App) {
     let res = cx.open_window(opts, |window, cx| {
         if let Some(hwnd) = platform::hwnd_from_window(window) {
             platform::apply_display_affinity(hwnd, capturable);
+            platform::clamp_hwnd_to_work_area(hwnd);
         }
         motion::apply_to_window(window, cx);
         theme::follow_app_theme(window, cx);
@@ -1400,6 +1402,7 @@ impl GateEditor {
         let has_assist_reason = assist_reason.is_some();
         h_flex()
             .w_full()
+            .flex_wrap()
             .px(px(12.0))
             .py(px(8.0))
             .gap(px(8.0))
@@ -1439,8 +1442,7 @@ impl GateEditor {
                     caption(reason)
                         .text_color(t.text_secondary)
                         .flex_1()
-                        .min_w_0()
-                        .line_clamp(2),
+                        .min_w(px(220.0)),
                 )
             })
             .when(!has_assist_reason, |d| d.child(div().flex_1()))

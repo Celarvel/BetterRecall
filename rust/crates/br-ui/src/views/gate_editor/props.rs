@@ -19,7 +19,7 @@ use crate::fluent::controls::{FluentButton, FluentToggleSwitch, render_fluent_te
 use crate::fluent::icons::{WARNING, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption};
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
 
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -51,6 +51,10 @@ pub struct PropsState {
     fields: Vec<PropField>,
     built_for: Option<(Option<usize>, Option<Selection>)>,
     dirty: bool,
+    secret_names: Option<Vec<String>>,
+    secret_loading: bool,
+    secret_input: Option<Entity<InputState>>,
+    secret_error: Option<String>,
 }
 
 impl PropsState {
@@ -417,6 +421,105 @@ impl GateEditor {
             fields.push(PropField { key, label, kind, input, error: None, _sub: sub });
         }
         self.props.fields = fields;
+        let webhook = matches!((&self.selection, self.graph.as_ref()), (Some(Selection::Step(p)), Some(g)) if g.node(p).is_some_and(|n| n.kind == "webhook"));
+        if webhook {
+            if self.props.secret_input.is_none() {
+                self.props.secret_input =
+                    Some(cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("Secret value"))));
+            }
+            if self.props.secret_names.is_none() && !self.props.secret_loading {
+                self.load_secret_names(cx);
+            }
+        }
+    }
+
+    fn load_secret_names(&mut self, cx: &mut Context<Self>) {
+        self.props.secret_loading = true;
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let names = cx.background_spawn(async move { agent.integration_secrets() }).await;
+            let _ = weak.update(cx, |this, cx| {
+                this.props.secret_loading = false;
+                match names {
+                    Ok(n) => {
+                        this.props.secret_names = Some(n);
+                        this.props.secret_error = None;
+                    }
+                    Err(e) => this.props.secret_error = Some(e.message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn save_step_secret(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.props.secret_input.clone() else { return };
+        let value = input.read(cx).value().to_string();
+        if value.is_empty() || self.props.secret_loading {
+            return;
+        }
+        if name == "home_assistant" {
+            self.props.secret_error = Some(tr("That name is kept for the Home Assistant token.").to_string());
+            cx.notify();
+            return;
+        }
+        input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        self.props.secret_loading = true;
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx.background_spawn(async move { agent.set_integration_secret(&name, &value) }).await;
+            let _ = weak.update(cx, |this, cx| {
+                this.props.secret_loading = false;
+                match res {
+                    Ok(n) => {
+                        this.props.secret_names = Some(n);
+                        this.props.secret_error = None;
+                    }
+                    Err(e) => this.props.secret_error = Some(e.message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_secret_prompt(&self, n: &graph::StepNode, t: &FluentTheme, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let name = n.action_field("secret").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let names = self.props.secret_names.as_ref();
+        let missing = !name.is_empty() && names.is_some_and(|ns| !ns.iter().any(|x| *x == name));
+        if !missing && self.props.secret_error.is_none() {
+            return None;
+        }
+        let mut col = v_flex().gap(px(6.0));
+        if missing && let Some(input) = self.props.secret_input.as_ref() {
+            let save_name = name.clone();
+            col = col
+                .child(
+                    caption(trf(
+                        "No value is saved for the secret \"{0}\". Enter it here. It is stored encrypted and never shown again.",
+                        &[&name],
+                    ))
+                    .text_color(t.system_caution),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap(px(6.0))
+                        .items_center()
+                        .child(div().flex_1().min_w(px(80.0)).child(render_fluent_text_box("gate-prop-secret-value", input, false, true, None, window, cx)))
+                        .child(
+                            FluentButton::new("gate-prop-secret-save")
+                                .label(tr("Save secret"))
+                                .disabled(self.props.secret_loading)
+                                .on_click(cx.listener(move |this, _, window, cx| this.save_step_secret(save_name.clone(), window, cx))),
+                        ),
+                );
+        }
+        if let Some(e) = self.props.secret_error.clone() {
+            col = col.child(caption(e).text_color(t.system_critical));
+        }
+        Some(col.into_any_element())
     }
 
     fn set_trigger_source(&mut self, source: &'static str, window: &mut Window, cx: &mut Context<Self>) {
@@ -603,6 +706,11 @@ impl GateEditor {
                     }
                     for (i, f) in self.props.fields.iter().enumerate() {
                         col = col.child(self.render_field(i, f, t, window, cx));
+                    }
+                    if n.kind == "webhook"
+                        && let Some(el) = self.render_secret_prompt(n, t, window, cx)
+                    {
+                        col = col.child(el);
                     }
                     if n.kind == "emit" {
                         let public = n
