@@ -584,6 +584,7 @@ impl PipelineInner {
             if let Some(ref mut m) = old.p.map {
                 m.clear();
             }
+            crate::host::gate_signals::blocked(&old.p.grab.request.app, "unscanned_hold");
             drop(old);
             self.hold_dropped_full.fetch_add(1, Ordering::AcqRel);
             self.redact_dropped.fetch_add(1, Ordering::AcqRel);
@@ -656,6 +657,7 @@ impl PipelineInner {
             if let Some(ref mut m) = old.p.map {
                 m.clear();
             }
+            crate::host::gate_signals::blocked(&old.p.grab.request.app, "unscanned_hold");
             drop(old);
             self.hold_dropped_full.fetch_add(1, Ordering::AcqRel);
             self.redact_dropped.fetch_add(1, Ordering::AcqRel);
@@ -1129,6 +1131,7 @@ impl KeyframePipeline {
         };
         if let Some(lost_monitor) = queued {
             self.inner.dropped.fetch_add(1, Ordering::AcqRel);
+            crate::host::gate_signals::dropped("behind_queue");
             if let Some(cb) = self
                 .inner
                 .ocr_dropped
@@ -1804,8 +1807,10 @@ fn prepare_grab(
                 s.capture.dirty_min_percent.clamp(0.0, 100.0),
             )
         };
-        reason = if CapturePolicy::drop_while_behind(r, c, crate::scheduling::embedding_scheduler::index_behind()) {
+        let behind = CapturePolicy::drop_while_behind(r, c, crate::scheduling::embedding_scheduler::index_behind());
+        reason = if behind {
             inner.skipped_behind.fetch_add(1, Ordering::AcqRel);
+            crate::host::gate_signals::dropped("behind_queue");
             KeepReason::Skip
         } else {
             r
@@ -1815,6 +1820,9 @@ fn prepare_grab(
         if reason == KeepReason::Skip {
             cm.clear();
             inner.skipped_similar.fetch_add(1, Ordering::AcqRel);
+            if !behind {
+                crate::host::gate_signals::dropped("duplicate");
+            }
             keep = false;
         } else {
             if let Some(i) = KeepReasonCounts::slot(reason) {
@@ -2021,6 +2029,7 @@ fn process_grab(
                     m.clear();
                 }
                 inner.redact_dropped.fetch_add(1, Ordering::AcqRel);
+                crate::host::gate_signals::blocked(&p.grab.request.app, "no_ocr");
                 AgentLog::debug(&format!("keyframe dropped: ocr failed ({})", outcome.why));
                 inner.notify_ocr_dropped(p.grab.monitor);
                 return;
@@ -2206,6 +2215,16 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
     };
     let lines = ocr.as_ref().map(|o| o.lines.as_slice()).unwrap_or(&[]);
     let r = Redactor::apply(lines, secrets, eff_red, &title);
+    // PRIVACY: Recall Gate gets only the entity kind labels found on screen, never the text.
+    if let Some(o) = ocr.as_ref()
+        && crate::host::gate_signals::wants(crate::host::gate_signals::WANT_ENTITY)
+    {
+        crate::host::gate_signals::note_entities(
+            req.ts.timestamp_millis(),
+            grab.monitor,
+            o.lines.iter().filter_map(|l| l.entities.as_ref()).flatten().map(|e| e.label.clone()),
+        );
+    }
     // PRIVACY: paint all redacted text and password regions black in the pixel buffer before any replay sample or keyframe is encoded.
     if !r.boxes.is_empty() {
         let w = grab.width;
@@ -2271,6 +2290,9 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
     } else {
         true
     };
+    if sample && !sample_fits {
+        crate::host::gate_signals::dropped("encode_budget");
+    }
     if sample
         && sample_fits
         && let Some(ref sink) = sampler

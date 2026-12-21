@@ -399,6 +399,8 @@ impl GateRuntime {
     }
 
     pub fn stop(&self) {
+        crate::host::gate_signals::set_wanted(0);
+        crate::host::gate_signals::clear();
         let (engine, watcher, edits) = {
             let mut g = self.lock();
             g.loaded = false;
@@ -488,6 +490,7 @@ impl GateRuntime {
         } else {
             None
         };
+        let entities = crate::host::gate_signals::take_entities(m.ts.timestamp_millis(), m.monitor);
         self.event(GateEvent::Capture {
             id: m.id.clone(),
             ts: m.ts.timestamp_millis(),
@@ -495,6 +498,7 @@ impl GateRuntime {
             app: m.app.clone(),
             title: Some(m.title.clone()),
             text,
+            entities,
         });
     }
 
@@ -596,6 +600,8 @@ impl GateRuntime {
     }
 
     pub fn reset_watch(&self) {
+        crate::host::gate_signals::set_wanted(0);
+        crate::host::gate_signals::clear();
         let mut g = self.lock();
         g.models_seen = None;
         g.procs.reset();
@@ -651,6 +657,43 @@ impl GateRuntime {
                     delay_ms: 0,
                 });
             }
+        }
+    }
+
+    pub fn signal_tick(&self) {
+        use crate::host::gate_signals::{self as gs, Signal};
+        let g = self.lock();
+        let mask = match (&g.engine, &g.rules) {
+            (Some(_), Some(r)) => r.wanted_signals(),
+            _ => 0,
+        };
+        gs::set_wanted(mask);
+        let Some(engine) = &g.engine else { return };
+        let now_ms = gs::now_ms();
+        for sig in gs::drain() {
+            engine.event(match sig {
+                Signal::Transcript { ts, source, text } => GateEvent::Transcript {
+                    ts,
+                    delay_ms: (now_ms - ts).max(0),
+                    source: source.to_string(),
+                    text,
+                },
+                Signal::Blocked { ts, app, reason } => GateEvent::Blocked {
+                    ts,
+                    delay_ms: (now_ms - ts).max(0),
+                    app,
+                    reason: reason.to_string(),
+                },
+                Signal::Dropped { ts, reason } => GateEvent::Dropped { ts, reason: reason.to_string() },
+                Signal::ModelFlagged { ts, kind } => GateEvent::Model {
+                    kind,
+                    result: "flagged",
+                    component: String::new(),
+                    fallback: String::new(),
+                    ts,
+                    delay_ms: (now_ms - ts).max(0),
+                },
+            });
         }
     }
 

@@ -2216,7 +2216,10 @@ impl Transcriber {
             fg_app: h.fg_app,
         };
         match store.add_audio_capture(&cap) {
-            Ok(_) => (self.stored)(),
+            Ok(_) => {
+                crate::host::gate_signals::transcript(cap.ts.timestamp_millis(), src.source(), &cap.text);
+                (self.stored)()
+            }
             // PRIVACY: honor the store purge fence by dropping segments whose timestamp falls inside a purged window.
             Err(AudioStoreError::PurgedWindow) => {
                 AgentLog::debug(&format!(

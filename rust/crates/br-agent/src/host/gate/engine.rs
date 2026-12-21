@@ -69,6 +69,23 @@ pub enum GateEvent {
         app: String,
         title: Option<String>,
         text: Option<String>,
+        entities: Vec<String>,
+    },
+    Transcript {
+        ts: i64,
+        delay_ms: i64,
+        source: String,
+        text: String,
+    },
+    Blocked {
+        ts: i64,
+        delay_ms: i64,
+        app: String,
+        reason: String,
+    },
+    Dropped {
+        ts: i64,
+        reason: String,
     },
     AppSwitch {
         app: String,
@@ -3615,6 +3632,7 @@ fn event_matches(ev: &GateEvent, kind: &TriggerKind) -> bool {
                 app,
                 title,
                 text,
+                entities,
                 ..
             },
             TriggerKind::Capture {
@@ -3623,8 +3641,12 @@ fn event_matches(ev: &GateEvent, kind: &TriggerKind) -> bool {
                 text_contains,
                 text_matches,
                 kind: want_kind,
+                entity: want_entity,
             },
         ) => {
+            if !want_entity.is_empty() && !want_entity.iter().any(|w| entities.contains(w)) {
+                return false;
+            }
             if let Some(pat) = want_app
                 && !glob_match(pat, app, true)
             {
@@ -3726,6 +3748,26 @@ fn event_matches(ev: &GateEvent, kind: &TriggerKind) -> bool {
         (GateEvent::Model { kind, result, .. }, TriggerKind::Model { kind: want_kind, result: want_result }) => {
             want_kind.as_ref().is_none_or(|k| k == kind) && want_result.as_ref().is_none_or(|r| r == result)
         }
+        (GateEvent::Transcript { source, text, .. }, TriggerKind::Transcript { text_contains, source: want_source }) => {
+            if let Some(ws) = want_source
+                && ws != "any"
+                && ws != source
+            {
+                return false;
+            }
+            text_contains
+                .as_ref()
+                .is_none_or(|tc| text.to_lowercase().contains(&tc.to_lowercase()))
+        }
+        (GateEvent::Blocked { app, reason, .. }, TriggerKind::Blocked { reasons, app: want_app }) => {
+            if !reasons.is_empty() && !reasons.contains(reason) {
+                return false;
+            }
+            want_app.as_ref().is_none_or(|pat| glob_match(pat, app, true))
+        }
+        (GateEvent::Dropped { reason, .. }, TriggerKind::Dropped { reasons }) => {
+            reasons.is_empty() || reasons.contains(reason)
+        }
         (GateEvent::Message { name, .. }, TriggerKind::Message(want)) => name == want,
         _ => false,
     }
@@ -3740,13 +3782,32 @@ fn event_to_payload(ev: &GateEvent) -> Value {
             app,
             title,
             text,
+            entities,
         } => json!({
             "id": id,
             "ts": ts,
+            "delay_ms": (now_ms() - ts).max(0),
             "kind": kind,
             "app": app,
             "title": title,
             "text": text,
+            "entities": entities,
+        }),
+        GateEvent::Transcript { ts, delay_ms, source, text } => json!({
+            "ts": ts,
+            "delay_ms": delay_ms,
+            "source": source,
+            "text": text,
+        }),
+        GateEvent::Blocked { ts, delay_ms, app, reason } => json!({
+            "ts": ts,
+            "delay_ms": delay_ms,
+            "app": app,
+            "reason": reason,
+        }),
+        GateEvent::Dropped { ts, reason } => json!({
+            "ts": ts,
+            "reason": reason,
         }),
         GateEvent::AppSwitch { app, title } => json!({
             "app": app,
@@ -3786,6 +3847,9 @@ fn event_to_payload(ev: &GateEvent) -> Value {
 fn event_trigger_desc(ev: &GateEvent) -> String {
     match ev {
         GateEvent::Capture { app, .. } => format!("capture:{app}"),
+        GateEvent::Transcript { source, .. } => format!("transcript:{source}"),
+        GateEvent::Blocked { app, .. } => format!("blocked:{app}"),
+        GateEvent::Dropped { reason, .. } => format!("dropped {reason}"),
         GateEvent::AppSwitch { app, .. } => format!("app_switch:{app}"),
         GateEvent::Idle => "idle".to_string(),
         GateEvent::Active => "active".to_string(),
@@ -3804,7 +3868,7 @@ fn event_trigger_desc(ev: &GateEvent) -> String {
 
 fn trigger_log_desc(desc: &str) -> &str {
     match desc.split_once(':') {
-        Some((kind @ ("capture" | "app_switch"), _)) => kind,
+        Some((kind @ ("capture" | "app_switch" | "transcript" | "blocked"), _)) => kind,
         _ => desc,
     }
 }
@@ -3834,10 +3898,45 @@ mod tests {
             app: "secret.exe".to_string(),
             title: None,
             text: None,
+            entities: Vec::new(),
         };
         assert_eq!(trigger_log_desc(&event_trigger_desc(&ev)), "capture");
         let sw = GateEvent::AppSwitch { app: "secret.exe".to_string(), title: String::new() };
         assert_eq!(trigger_log_desc(&event_trigger_desc(&sw)), "app_switch");
         assert_eq!(trigger_log_desc("manual:ui"), "manual:ui");
+    }
+
+    #[test]
+    fn processed_data_events_match_their_filters() {
+        let _why = br_testwhy::why!("s19 verified 2026-12-21: transcript source/text, blocked reason/app, dropped reason and capture entity filters match only the right events; blocked logs keep only the trigger kind");
+        let trig = |t: &str| {
+            let rs = RuleSet::parse(&format!("version = 1\n\n[[rule]]\nname = \"r\"\n[rule.trigger]\n{t}\n[[rule.step]]\nnotify = {{ text = \"x\" }}\n")).unwrap();
+            rs.rules[0].trigger.kind.clone()
+        };
+        let tr = GateEvent::Transcript { ts: 1, delay_ms: 0, source: "mic".to_string(), text: "Budget talk".to_string() };
+        assert!(event_matches(&tr, &trig("transcript = { text_contains = \"budget\", source = \"any\" }")));
+        assert!(!event_matches(&tr, &trig("transcript = { source = \"system\" }")));
+        let bl = GateEvent::Blocked { ts: 1, delay_ms: 0, app: "chrome.exe".to_string(), reason: "private_browser".to_string() };
+        assert!(event_matches(&bl, &trig("blocked = { reason = [\"no_ocr\", \"private_browser\"], app = \"chrome*\" }")));
+        assert!(!event_matches(&bl, &trig("blocked = { reason = \"nsfw\" }")));
+        assert_eq!(trigger_log_desc(&event_trigger_desc(&bl)), "blocked");
+        let dr = GateEvent::Dropped { ts: 1, reason: "duplicate".to_string() };
+        assert!(event_matches(&dr, &trig("dropped = true")));
+        assert!(!event_matches(&dr, &trig("dropped = { reason = \"encode_budget\" }")));
+        let cap = |entities: Vec<String>| GateEvent::Capture {
+            id: "1".to_string(),
+            ts: 0,
+            kind: "screen".to_string(),
+            app: "a.exe".to_string(),
+            title: None,
+            text: None,
+            entities,
+        };
+        let want = trig("capture = { entity = [\"email\"] }");
+        assert!(event_matches(&cap(vec!["email".to_string(), "person".to_string()]), &want));
+        assert!(!event_matches(&cap(vec!["person".to_string()]), &want));
+        let fl = GateEvent::Model { kind: "nsfw".to_string(), result: "flagged", component: String::new(), fallback: String::new(), ts: 0, delay_ms: 0 };
+        assert!(event_matches(&fl, &trig("model = { kind = \"nsfw\", result = \"flagged\" }")));
+        assert!(!event_matches(&fl, &trig("model = { result = \"failed\" }")));
     }
 }
