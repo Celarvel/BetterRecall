@@ -261,6 +261,8 @@ def main() -> None:
         print(f"\nrelease layout: {out}")
         return
 
+    release_layout.copy_vc_runtime(out, release_layout.vc_runtime_dir())
+
     # The agent refuses the default data folder when it finds this marker next to it (InstallLayout.RefusesHome).
     (out / DEV_MARKER).write_text("dev build: needs its own BETTERRECALL_HOME\n", encoding="utf-8")
 
