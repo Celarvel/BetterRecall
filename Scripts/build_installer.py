@@ -5,6 +5,8 @@ r"""Build and pack the BetterRecall per-user offline installer (R6/R8/R9).
 Usage:
   python Scripts/build_installer.py [--trust DIR --key private.pem [--classic-trust DIR]] [--sign] [--sign-no-timestamp] [--payload-version V] [--out DIR] [--skip-build]
   python Scripts/build_installer.py --self-test
+  python Scripts/build_installer.py --trust DIR --ci-stage layout          (CI: build, no key)
+  python Scripts/build_installer.py --trust DIR --skip-build --ci-stage seal (CI: unsigned integrity.json)
 
 Without --trust and --key, builds an unsigned dev installer (no integrity.json, no update.json).
 With --trust and --key, embeds trust-1.json + trust-1.sig.json via BR_TRUST_ROOT, signs the layout
@@ -37,7 +39,7 @@ VCRUNTIME_DLLS = {"vcruntime140.dll", "vcruntime140_1.dll"}
 # Everything a build reads (0.4.3 re-sign only): a change here means the layout must be rebuilt.
 BUILD_INPUTS = ["rust", "native", "assets", "Scripts/build_installer.py", "Scripts/dev_build.py",
                 "Scripts/release_layout.py", "Scripts/native_deps.py", "LICENSE", "LICENSING.md", "LICENSES",
-                "docs/releases"]
+                "docs/releases", "docs/recall-gate"]
 BUILD_STAMP = "build-stamp.json"
 DEV_ENV = "BR_DEV_BUILD"
 MODELS_CATALOG = ROOT / "rust" / "crates" / "br-fetch" / "models-catalog.json"
@@ -510,6 +512,10 @@ def main() -> None:
                          "-dev file names")
     ap.add_argument("--skip-build", action="store_true", help="skip dev_build.py and static-CRT cargo builds")
     ap.add_argument("--self-test", action="store_true", help="run PE parser and version-check self-tests")
+    ap.add_argument("--ci-stage", choices=("layout", "seal"), default="",
+                    help="CI release build without the release key (docs/ci-release-pipeline.md): layout builds and "
+                         "checks the layout with --trust embedded; seal (with --skip-build) adds the stub and writes "
+                         "an unsigned integrity.json plus tools/ for the pack run")
     ap.add_argument("--allow-no-whisper", action="store_true",
                     help="unsigned builds only: pack without the OpenVINO GenAI runtime (transcription will not work)")
     a = ap.parse_args()
@@ -522,7 +528,13 @@ def main() -> None:
         raise SystemExit("build_installer: --allow-no-whisper is for unsigned builds only")
     if a.dev and (a.trust or a.key or a.sign):
         raise SystemExit("build_installer: --dev builds are unsigned; drop --trust, --key and --sign")
-    if bool(a.trust) != bool(a.key):
+    if a.ci_stage:
+        if a.key or a.dev or a.sign or not a.trust:
+            raise SystemExit("build_installer: --ci-stage needs --trust and takes no --key, --dev or --sign")
+        if a.ci_stage == "seal" and not a.skip_build:
+            raise SystemExit("build_installer: --ci-stage seal runs on the layout built by --ci-stage layout; "
+                             "pass --skip-build")
+    elif bool(a.trust) != bool(a.key):
         raise SystemExit("build_installer: --trust and --key must be provided together")
 
     genai_src = ROOT / "artifacts" / "native" / "openvino-genai"
@@ -533,19 +545,19 @@ def main() -> None:
                          "or pass --allow-no-whisper for an unsigned test build without transcription")
     signed = bool(a.trust)
     trust_dir = Path(a.trust).resolve() if signed else None
-    key_path = Path(a.key).resolve() if signed else None
+    key_path = Path(a.key).resolve() if a.key else None
     if signed:
-        assert trust_dir is not None and key_path is not None
+        assert trust_dir is not None
         if not (trust_dir / "trust-1.json").is_file() or not (trust_dir / "trust-1.sig.json").is_file():
             raise SystemExit(
                 f"build_installer: --trust must contain trust-1.json and trust-1.sig.json: {trust_dir}"
             )
-        if not key_path.is_file():
+        if key_path is not None and not key_path.is_file():
             raise SystemExit(f"build_installer: --key not found: {key_path}")
     classic_dir = Path(a.classic_trust).resolve() if a.classic_trust else None
     if signed and trust_dir is not None:
         hybrid = trust_format(trust_dir) >= 2
-        if hybrid and classic_dir is None:
+        if hybrid and classic_dir is None and not a.ci_stage:
             raise SystemExit("build_installer: --trust is a hybrid chain; pass --classic-trust (the "
                              "classical chain) so 0.4.4 and older still get a signature they read")
         if not hybrid and classic_dir is not None:
@@ -682,6 +694,10 @@ def main() -> None:
                  "dev": a.dev}
         (out_dir / BUILD_STAMP).write_text(json.dumps(stamp, indent=1) + "\n", encoding="utf-8")
 
+    if a.ci_stage == "layout":
+        print(f"build_installer: CI layout ready (trust embedded, unsigned): {layout_dir}", flush=True)
+        return
+
     signed_layout_files: list[Path] = []
     if a.sign and signtool is not None:
         signed_layout_files = sign_layout_binaries(signtool, sign_args, layout_dir, env)
@@ -690,6 +706,16 @@ def main() -> None:
             print(f"  signed: {rel.as_posix()}", flush=True)
 
     layout_setup = layout_dir / SETUP_EXE
+    if a.ci_stage == "seal":
+        shutil.copy2(installer_stub, layout_setup)
+        run([str(sign_exe), "manifest", str(layout_dir), "--version", app_version, "--unsigned"], env)
+        tools = out_dir / "tools"
+        tools.mkdir(exist_ok=True)
+        shutil.copy2(sign_exe, tools / "br-sign.exe")
+        shutil.copy2(installer_stub, tools / "br-installer.exe")
+        print(f"build_installer: CI seal ready: {layout_dir / 'integrity.json'} (unsigned), tools in {tools}",
+              flush=True)
+        return
     if signed and trust_dir is not None and key_path is not None:
         # Include BetterRecall-Setup.exe in the layout before signing so integrity.json hashes it;
         # br-sign pack skips it when zipping because br-installer copies it from its own stub bytes.
