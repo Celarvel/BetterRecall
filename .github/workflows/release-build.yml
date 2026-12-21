@@ -3,7 +3,8 @@
 # Scripts/ci_sign.py seal, which pushes release-sigs/<version>-<run> and so starts release-pack.yml.
 # Started by hand only (Actions > release-build > Run workflow). A push to ci/dry-run runs it with the
 # throwaway test trust chain (ci/test-trust) and without the checks job (CI minutes: 2000 a month), so
-# pipeline changes can be tried before they reach main.
+# pipeline changes can be tried before they reach main. A push whose commit message holds "[ci checks]"
+# also runs checks; "[ci checks-only]" runs checks and nothing else.
 # With trust "release" the seal job runs in the environment release-signing (required reviewer) and,
 # once the SIGNPATH_* variables exist there, has SignPath Foundation Authenticode-sign the layout first.
 name: release-build
@@ -67,7 +68,7 @@ jobs:
 
   checks:
     needs: setup
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ci checks')
     runs-on: windows-latest
     timeout-minutes: 300
     permissions:
@@ -78,13 +79,19 @@ jobs:
           persist-credentials: false
       - name: Paths
         run: |
-          "CARGO_TARGET_DIR=$env:RUNNER_TEMP\target-checks" >> $env:GITHUB_ENV
+          "CARGO_TARGET_DIR=$env:GITHUB_WORKSPACE\rust\target" >> $env:GITHUB_ENV
           "BR_TEST_TMP=$env:RUNNER_TEMP\br-test-tmp" >> $env:GITHUB_ENV
           "BR_TEST_LOG_DIR=$env:RUNNER_TEMP\br-test-logs" >> $env:GITHUB_ENV
           "BR_NATIVE_DIR=$env:RUNNER_TEMP\native" >> $env:GITHUB_ENV
       - name: Toolchain
         working-directory: rust
         run: rustup show active-toolchain; rustup component add clippy
+      - name: Cargo cache (checks only; release builds never use a cache)
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/dry-run' }}
       - name: Native DLLs for the test binaries
         run: |
           python Scripts/models/stage_genai_runtime.py --cache "${{ runner.temp }}\genai-cache"
@@ -107,6 +114,7 @@ jobs:
 
   build:
     needs: setup
+    if: ${{ !contains(github.event.head_commit.message, '[ci checks-only]') }}
     runs-on: windows-latest
     timeout-minutes: 240
     permissions:
