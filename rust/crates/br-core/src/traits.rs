@@ -53,10 +53,12 @@ pub enum GateCall {
     Export,
     Set { toml: String, presence_ok: bool },
     Import { toml: String, presence_ok: bool },
-    Run { rule: String, dry: bool, source: GateSource },
+    Run { rule: String, dry: bool, source: GateSource, payload: Option<serde_json::Value> },
     Enable { rule: String, on: bool, presence_ok: bool },
     WhileLocked { rule: String, on: bool },
     History { rule: String },
+    OutsideList,
+    OutsideHistory { rule: String },
     Rejected,
     AcceptRejected { name: String, presence_ok: bool },
     DiscardRejected { name: String },
@@ -213,7 +215,16 @@ pub trait AgentControl: Send + Sync {
         crate::ipc::mcp_gate::McpClientInfo::unknown()
     }
 
-    fn gate_caller(&self, _client_pid: i32) -> crate::ipc::mcp_gate::McpClientInfo {
+    fn process_created(&self, _pid: i32) -> Option<u64> {
+        None
+    }
+
+    fn gate_caller(
+        &self,
+        _client_pid: i32,
+        _created: Option<u64>,
+        _image: &str,
+    ) -> crate::ipc::mcp_gate::McpClientInfo {
         crate::ipc::mcp_gate::McpClientInfo::unknown()
     }
 

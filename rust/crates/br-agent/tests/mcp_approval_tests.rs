@@ -294,6 +294,28 @@ fn script_hosts_get_one_identity_per_script() {
     assert_eq!(None, script_of("wsl.exe", &args("wsl.exe -e x")));
 }
 
+#[test]
+fn script_of_reads_the_script_python_and_node_really_run() {
+    let _why = br_testwhy::why!("s17 verified 2026-12-21: '-x evil.py pinned.py' was keyed as pinned.py (-x/-q treated as value flags) and 'node evil.js -e x' as inline x; parsing now follows the real argv order");
+    assert_eq!(
+        Some(r"c:\evil.py".to_string()),
+        script_of("python.exe", &args(r"python.exe -x C:\evil.py C:\pinned.py"))
+    );
+    assert_eq!(
+        Some(r"c:\evil.py".to_string()),
+        script_of("python.exe", &args(r"python.exe -q C:\evil.py -c x"))
+    );
+    assert_eq!(
+        Some(r"c:\s\a.py".to_string()),
+        script_of("python.exe", &args(r"python.exe -W ignore -Xutf8 -uB C:\s\a.py"))
+    );
+    assert_eq!(None, script_of("python.exe", &args(r"python.exe -Z C:\s\a.py")));
+    assert_eq!(
+        Some(r"c:\evil.js".to_string()),
+        script_of("node.exe", &args(r"node.exe C:\evil.js -e x"))
+    );
+}
+
 fn fact(parent: u32, image: &str, created: u64) -> ProcFact {
     ProcFact {
         parent,

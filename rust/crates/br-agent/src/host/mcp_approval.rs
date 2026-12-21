@@ -216,13 +216,19 @@ impl McpIdentity {
     }
 }
 
-pub fn describe_caller(pid: i32) -> McpClientInfo {
+pub fn describe_caller(pid: i32, created: Option<u64>, connected_image: &str) -> McpClientInfo {
     let Ok(pid) = u32::try_from(pid) else {
         return McpClientInfo::unknown();
     };
-    let Some((image, _)) = get_process_image_path_and_creation(pid) else {
+    let Some((image, now_created)) = get_process_image_path_and_creation(pid) else {
         return McpClientInfo::unknown();
     };
+    if created.is_none()
+        || now_created != created
+        || (!connected_image.is_empty() && !image.eq_ignore_ascii_case(connected_image))
+    {
+        return McpClientInfo::unknown();
+    }
     let path = Path::new(&image);
     let cmd = process_command_line(pid);
     let mut info = describe(path, cmd.as_deref());
@@ -384,7 +390,11 @@ pub fn script_of(host_file: &str, args: &[String]) -> Option<String> {
         None
     };
     let found = if host.starts_with("node") || host == "bun.exe" || host == "deno.exe" {
-        let pos = rest
+        let script_at = rest
+            .iter()
+            .position(|a| !a.starts_with('-'))
+            .unwrap_or(rest.len());
+        let pos = rest[..script_at]
             .iter()
             .position(|a| matches!(a.as_str(), "-e" | "--eval" | "-p" | "--print"));
         match pos {
@@ -403,13 +413,60 @@ pub fn script_of(host_file: &str, args: &[String]) -> Option<String> {
             ),
         }
     } else if host.starts_with("python") || matches!(host.as_str(), "py.exe" | "pyw.exe") {
-        if let Some(i) = rest.iter().position(|a| a == "-m") {
-            return rest.get(i + 1).map(|m| format!("module:{}", lower(m)));
+        let launcher = matches!(host.as_str(), "py.exe" | "pyw.exe");
+        let mut i = 0;
+        let mut found = None;
+        'args: while i < rest.len() {
+            let a = rest[i].as_str();
+            if a == "--check-hash-based-pycs" {
+                i += 2;
+                continue;
+            }
+            if a.starts_with("--") {
+                if matches!(a, "--help" | "--version" | "--help-env" | "--help-xoptions" | "--help-all") {
+                    i += 1;
+                    continue;
+                }
+                return None;
+            }
+            if a == "-" {
+                return None;
+            }
+            if let Some(flags) = a.strip_prefix('-') {
+                if launcher && flags.starts_with(|c: char| c.is_ascii_digit()) {
+                    i += 1;
+                    continue;
+                }
+                for (j, c) in flags.char_indices() {
+                    let tail = &flags[j + c.len_utf8()..];
+                    match c {
+                        'b' | 'B' | 'd' | 'E' | 'h' | 'i' | 'I' | 'O' | 'P' | 'q' | 's' | 'S'
+                        | 'u' | 'v' | 'V' | 'x' | 'R' | '?' => {}
+                        'c' => {
+                            let code = if tail.is_empty() { rest.get(i + 1)?.as_str() } else { tail };
+                            return Some(inline(code));
+                        }
+                        'm' => {
+                            let m = if tail.is_empty() { rest.get(i + 1)?.as_str() } else { tail };
+                            return Some(format!("module:{}", lower(m)));
+                        }
+                        'W' | 'X' => {
+                            if tail.is_empty() {
+                                i += 1;
+                            }
+                            i += 1;
+                            continue 'args;
+                        }
+                        _ => return None,
+                    }
+                }
+                i += 1;
+                continue;
+            }
+            found = Some(a.to_string());
+            break;
         }
-        if let Some(i) = rest.iter().position(|a| a == "-c") {
-            return rest.get(i + 1).map(|c| inline(c));
-        }
-        first_positional(rest, &["-w", "-x", "-q"], &[])
+        found
     } else if matches!(host.as_str(), "uv.exe" | "uvx.exe") {
         first_positional(
             rest,

@@ -5723,13 +5723,23 @@ impl AgentControl for AgentHost {
         self.mcp_identity.resolve(server_pid)
     }
 
-    fn gate_caller(&self, client_pid: i32) -> br_core::ipc::mcp_gate::McpClientInfo {
-        crate::host::mcp_approval::describe_caller(client_pid)
+    fn process_created(&self, pid: i32) -> Option<u64> {
+        let pid = u32::try_from(pid).ok()?;
+        crate::native::get_process_image_path_and_creation(pid)?.1
+    }
+
+    fn gate_caller(
+        &self,
+        client_pid: i32,
+        created: Option<u64>,
+        image: &str,
+    ) -> br_core::ipc::mcp_gate::McpClientInfo {
+        crate::host::mcp_approval::describe_caller(client_pid, created, image)
     }
 
     fn gate_caller_prompt(&self, _id: &str, display: &str, script_host: bool) {
         let extra = if script_host {
-            " Allowing a script host pins only this script."
+            " This is a script host: allowing it trusts any program on your account that can start this script, so prefer Allow once."
         } else {
             ""
         };

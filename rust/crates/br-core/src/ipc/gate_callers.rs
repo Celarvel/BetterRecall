@@ -16,6 +16,8 @@ pub const ONCE_TTL: Duration = Duration::from_secs(120);
 pub const PROMPT_TTL: Duration = Duration::from_secs(600);
 pub const RECENT_MAX: usize = 20;
 pub const PENDING_MAX: usize = 16;
+pub const PENDING_PER_IMAGE: usize = 3;
+pub const TOAST_GAP: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallerVerdict {
@@ -56,6 +58,8 @@ pub struct PendingCaller {
     pub key: Option<String>,
     #[serde(skip)]
     pub since: Option<Instant>,
+    #[serde(skip)]
+    pub image: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -80,6 +84,7 @@ pub struct GateCallers {
     once: Mutex<HashMap<String, Instant>>,
     recent: Mutex<VecDeque<OutsideCall>>,
     next_id: Mutex<u64>,
+    toast: Mutex<(Option<Instant>, u32)>,
 }
 
 impl GateCallers {
@@ -90,6 +95,7 @@ impl GateCallers {
     pub fn check(
         &self,
         info: &McpClientInfo,
+        image: &str,
         pinned: &[String],
         blocked: &[String],
     ) -> (CallerVerdict, Option<PendingCaller>) {
@@ -121,8 +127,13 @@ impl GateCallers {
         {
             return (CallerVerdict::Prompted, None);
         }
-        if pending.len() >= PENDING_MAX {
-            pending.remove(0);
+        // PRIVACY: a flood of new callers never pushes out a prompt the user may be answering.
+        let same_image = pending
+            .iter()
+            .filter(|p| p.image.eq_ignore_ascii_case(image))
+            .count();
+        if pending.len() >= PENDING_MAX || same_image >= PENDING_PER_IMAGE {
+            return (CallerVerdict::Prompted, None);
         }
         let mut n = self.next_id.lock().unwrap_or_else(|e| e.into_inner());
         *n += 1;
@@ -133,9 +144,22 @@ impl GateCallers {
             can_pin: info.key.is_some(),
             key: info.key.clone(),
             since: Some(now),
+            image: image.to_string(),
         };
         pending.push(p.clone());
         (CallerVerdict::Prompted, Some(p))
+    }
+
+    pub fn toast_allowed(&self) -> Option<u32> {
+        let now = Instant::now();
+        let mut t = self.toast.lock().unwrap_or_else(|e| e.into_inner());
+        if t.0.is_some_and(|last| now.duration_since(last) < TOAST_GAP) {
+            t.1 = t.1.saturating_add(1);
+            return None;
+        }
+        let skipped = t.1;
+        *t = (Some(now), 0);
+        Some(skipped)
     }
 
     pub fn pending(&self) -> Vec<PendingCaller> {
@@ -189,5 +213,35 @@ impl GateCallers {
     pub fn clear(&self) {
         self.pending.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.once.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn caller(key: &str) -> McpClientInfo {
+        McpClientInfo {
+            key: Some(key.to_string()),
+            display: key.to_string(),
+            claim: None,
+            check: McpClientCheck::ScriptHost,
+        }
+    }
+
+    #[test]
+    fn caller_flood_keeps_first_prompt() {
+        let _why = br_testwhy::why!("s17 verified 2026-12-21: a flood of new callers from one host no longer evicts an earlier Allow prompt, and toasts are spaced 30 s apart");
+        let g = GateCallers::new();
+        let (_, first) = g.check(&caller("real"), r"C:\real.exe", &[], &[]);
+        let first = first.expect("first caller gets a prompt");
+        for i in 0..40 {
+            let _ = g.check(&caller(&format!("flood{i}")), r"C:\py\python.exe", &[], &[]);
+        }
+        let pending = g.pending();
+        assert!(pending.iter().any(|p| p.id == first.id));
+        assert_eq!(1 + PENDING_PER_IMAGE, pending.len());
+        assert_eq!(Some(0), g.toast_allowed());
+        assert_eq!(None, g.toast_allowed());
     }
 }
