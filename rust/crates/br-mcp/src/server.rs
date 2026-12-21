@@ -210,14 +210,14 @@ where
       {"name":"gate_run","title":"Run a Recall Gate rule","description":"Runs one Recall Gate rule with an optional JSON payload (up to 60 KB, depth 16). The user is asked every call unless the rule has mcp = true.",
        "inputSchema":{"type":"object","properties":{
          "rule":{"type":"string"},
-         "payload":{}},
+         "payload":{"type":"object"}},
          "required":["rule"],"additionalProperties":false},
        "outputSchema":{"type":"object"},
        "annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}},
       {"name":"gate_emit","title":"Send a message to Recall Gate","description":"Sends a message and optional JSON payload to Recall Gate rules whose message trigger listens for outside, mcp or any.",
        "inputSchema":{"type":"object","properties":{
          "message":{"type":"string"},
-         "payload":{}},
+         "payload":{"type":"object"}},
          "required":["message"],"additionalProperties":false},
        "outputSchema":{"type":"object"},
        "annotations":{"readOnlyHint":false,"destructiveHint":false,"openWorldHint":false}},
