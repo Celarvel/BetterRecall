@@ -556,6 +556,7 @@ impl CommandProcessor {
         if hung_up() {
             return Err(Self::ERR_CLIENT_GONE.to_string());
         }
+        crate::ipc::image_budget::ImageBudget::note(bytes);
         self.audit(
             s,
             &format!("mcp images ({})", client.label()),
@@ -661,6 +662,7 @@ impl CommandProcessor {
         if lock_ct.is_cancelled() || self.is_locked(s.kind) {
             return Err(Self::ERR_TOOL_LOCKED.to_string());
         }
+        crate::ipc::image_budget::ImageBudget::note(img.bytes.len());
         self.audit(
             s,
             &format!("mcp capture_app_now ({})", client.label()),

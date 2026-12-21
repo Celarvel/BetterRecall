@@ -208,6 +208,13 @@ impl CoreHost {
             .unwrap_or_else(|e| e.into_inner()) = redactor;
     }
 
+    pub fn describe_redactor(&self) -> Option<Arc<dyn DescribeRedactor>> {
+        self.describe_redactor
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     pub fn set_pipe_name_override(&self, name_for: Option<PipeNameFn>) {
         *self
             .pipe_name_override

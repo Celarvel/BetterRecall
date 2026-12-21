@@ -8,9 +8,12 @@ use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Val
 pub const ACTION_KINDS: &[&str] = &[
     "notify", "ipc", "sleep", "wait_for", "emit", "call", "stop", "reset", "set", "let", "for_each", "parallel",
     "powershell", "program", "write", "append", "http", "pipe", "webhook", "home_assistant",
+    "screenshot", "reply",
 ];
-pub const POWERFUL_KINDS: &[&str] =
-    &["powershell", "program", "write", "append", "http", "pipe", "webhook", "home_assistant"];
+pub const POWERFUL_KINDS: &[&str] = &[
+    "powershell", "program", "write", "append", "http", "pipe", "webhook", "home_assistant",
+    "screenshot", "reply",
+];
 pub const TRIGGER_SOURCES: &[&str] = &[
     "schedule", "capture", "app_switch", "app_open", "app_exit", "idle", "active", "locked", "unlocked", "paused", "resumed", "power",
     "started", "model", "transcript", "blocked", "dropped", "message", "manual",
@@ -550,9 +553,23 @@ impl StepNode {
             "pipe" => tbl(&[("name", r"\\.\pipe\"), ("send", "")]),
             "webhook" => tbl(&[("url", "https://"), ("event", "rule_finished")]),
             "home_assistant" => tbl(&[("service", "light.turn_on")]),
+            "screenshot" => {
+                let mut t = InlineTable::new();
+                t.insert("source", "now".into());
+                t.insert("app", "".into());
+                t.insert("format", "png".into());
+                t.insert("max_px", 1920i64.into());
+                t.fmt();
+                Some(Value::InlineTable(t))
+            }
+            "reply" => tbl(&[("image", "shot")]),
             _ => None,
         };
-        StepNode::new(kind, action)
+        let mut node = StepNode::new(kind, action);
+        if kind == "screenshot" {
+            node.set_common("id", Some("shot".into()));
+        }
+        node
     }
 
     pub fn get_common(&self, key: &str) -> Option<&Value> {
@@ -621,6 +638,16 @@ impl StepNode {
             "pipe" => s(self.action_field("name")),
             "webhook" => format!("{} {}", s(self.action_field("event")), s(self.action_field("url"))),
             "home_assistant" => s(self.action_field("service")),
+            "screenshot" => {
+                let src = s(self.action_field("source"));
+                if src == "capture" {
+                    format!("capture {}", s(self.action_field("id")))
+                } else {
+                    let app = s(self.action_field("app"));
+                    if !app.is_empty() { app } else { format!("monitor {}", s(self.action_field("monitor"))) }
+                }
+            }
+            "reply" => s(self.action_field("image")),
             "set" | "let" => match &self.action {
                 Some(Value::InlineTable(t)) => t.iter().map(|(k, _)| k.to_string()).collect::<Vec<_>>().join(", "),
                 _ => String::new(),

@@ -1806,6 +1806,19 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         description: Some("localhost always works."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
+    SettingDescriptor {
+        key: "gate.screenshotsOut", group: "gate", kind: SettingKind::Bool,
+        label: "Let rules send screenshots",
+        description: Some("Lets screenshot steps take a redacted screenshot and send it to a file, a local or allowed host, a pipe, or the program that ran the rule. Excluded apps, private windows and explicit images are never sent."),
+        min: None, max: None, choices: &[], warning: Some("Turning this on ends BetterRecall's no-network guarantee once a rule sends a screenshot to another host."), enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "gate.screenshotsOutConfirm", group: "gate", kind: SettingKind::Bool,
+        label: "Ask before each screenshot is sent",
+        description: Some("Shows the exact image and where it goes, with Send and Block. No answer in 60 seconds blocks it. Turning this off needs Windows Hello or your password."),
+        min: None, max: None, choices: &[], warning: None,
+        enabled_when: Some(("gate.screenshotsOut", "true")),
+    },
 
     SettingDescriptor {
         key: "storage.minFreeGb", group: "storage", kind: SettingKind::Int,
@@ -2141,6 +2154,8 @@ pub fn set_bool(s: &mut Settings, key: &str, v: bool) {
         "gate.enabled" => s.gate.enabled = v,
         "gate.allowOutsideTrigger" => s.gate.allow_outside_trigger = v,
         "gate.protectSystem" => s.gate.protect_system = v,
+        "gate.screenshotsOut" => s.gate.screenshots_out = v,
+        "gate.screenshotsOutConfirm" => s.gate.screenshots_out_confirm = v,
         "integrations.http" => s.integrations.http = v,
         "notifications.quietFullscreen" => s.notifications.quiet_fullscreen = v,
         k if k.starts_with("notifications.show.") => {

@@ -1660,7 +1660,7 @@ impl CommandProcessor {
         });
     }
 
-    fn check_outside_caller(&self, s: &ClientSession, verb: &str) -> Result<(), Reply> {
+    fn check_outside_caller(&self, s: &ClientSession, verb: &str) -> Result<String, Reply> {
         // PRIVACY: outside Recall Gate callers must be pinned in gate.outsideClients (SHA-256 or signer); empty list means nobody.
         // PRIVACY: identity is bound to the process that connected; a reused PID or another image is refused.
         let info = self.d.agent.gate_caller(s.pid, s.created, &s.image);
@@ -1669,7 +1669,7 @@ impl CommandProcessor {
             self.gate_callers
                 .check(&info, &s.image, &st.gate.outside_clients, &st.gate.outside_blocked);
         match verdict {
-            CallerVerdict::Allowed => Ok(()),
+            CallerVerdict::Allowed => Ok(info.display.clone()),
             CallerVerdict::Blocked => {
                 self.audit(s, &format!("{verb} refused blocked"), 0, "");
                 self.note_outside_call(s, verb, "blocked");
@@ -5112,9 +5112,10 @@ impl CommandProcessor {
                 return Reply::err(Self::ERR_RATE);
             }
             let verb_label = format!("gate {sub}");
-            if let Err(reply) = self.check_outside_caller(s, &verb_label) {
-                return reply;
-            }
+            let caller = match self.check_outside_caller(s, &verb_label) {
+                Ok(c) => c,
+                Err(reply) => return reply,
+            };
             // LOCK: pinned callers get the public projection while locked; runs follow the rule's while_locked in the engine.
             let res = match sub.as_str() {
                 "run" => {
@@ -5132,6 +5133,7 @@ impl CommandProcessor {
                         dry: false,
                         source: GateSource::Outside,
                         payload,
+                        caller: Some(caller),
                     })
                 }
                 "status" | "list" if sub_rest.trim().is_empty() => self
@@ -5210,6 +5212,7 @@ impl CommandProcessor {
                     dry: false,
                     source: GateSource::Ui,
                     payload: None,
+                    caller: None,
                 }
             }
             "dry-run" => {
@@ -5222,6 +5225,7 @@ impl CommandProcessor {
                     dry: true,
                     source: GateSource::Ui,
                     payload: None,
+                    caller: None,
                 }
             }
             "enable" => {

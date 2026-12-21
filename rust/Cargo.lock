@@ -821,6 +821,7 @@ dependencies = [
  "fancy-regex",
  "libloading 0.9.1",
  "p256",
+ "png",
  "rand_core 0.6.4",
  "regex",
  "semver",

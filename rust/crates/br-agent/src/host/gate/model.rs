@@ -270,6 +270,7 @@ pub(crate) enum ActionDef {
         path: Template,
         text: Template,
         append: bool,
+        image: Option<String>,
     },
     Http {
         url: Template,
@@ -277,12 +278,26 @@ pub(crate) enum ActionDef {
         body: Option<Template>,
         headers: Vec<(String, Template)>,
         timeout_ms: Option<u64>,
+        image: Option<String>,
+        multipart: Option<String>,
     },
     Pipe {
         name: String,
         send: Template,
         read: bool,
         server: Option<super::pipe_action::PipePin>,
+        image: Option<String>,
+    },
+    Screenshot {
+        source: super::shots::ShotSource,
+        app: Option<Template>,
+        monitor: Option<u32>,
+        id: Option<Template>,
+        format: super::shots::ShotFormat,
+        max_px: u32,
+    },
+    Reply {
+        image: String,
     },
     Webhook {
         url: Template,
@@ -498,6 +513,13 @@ impl RuleSet {
         self.rules.iter().map(|r| r.name.clone()).collect()
     }
 
+    pub fn rule_has_reply(&self, name: &str) -> bool {
+        self.rules
+            .iter()
+            .find(|r| r.name == name)
+            .is_some_and(|r| steps_have_reply(&r.steps))
+    }
+
     pub fn powerful_rules(&self) -> Vec<String> {
         self.rules
             .iter()
@@ -694,9 +716,11 @@ fn steps_are_powerful(steps: &[StepDef]) -> bool {
             | ActionDef::Pipe { .. }
             | ActionDef::Webhook { .. }
             | ActionDef::HomeAssistant { .. }
+            | ActionDef::Screenshot { .. }
+            | ActionDef::Reply { .. }
             | ActionDef::WriteFile { .. } => true,
-            ActionDef::Http { url, method, .. } => {
-                if url.has_expr() || method.changes_state() {
+            ActionDef::Http { url, method, image, .. } => {
+                if url.has_expr() || method.changes_state() || image.is_some() {
                     true
                 } else {
                     !extract_http_host(url.raw()).is_some_and(|h| is_local_host(&h))
@@ -715,6 +739,45 @@ fn steps_are_powerful(steps: &[StepDef]) -> bool {
     false
 }
 
+fn steps_have_reply(steps: &[StepDef]) -> bool {
+    for step in steps {
+        match &step.action {
+            ActionDef::Reply { .. } => return true,
+            ActionDef::ForEach { body, .. } if steps_have_reply(body) => return true,
+            ActionDef::Parallel { branches, .. } if branches.iter().any(|b| steps_have_reply(b)) => return true,
+            _ => {}
+        }
+        if steps_have_reply(&step.on_error) {
+            return true;
+        }
+    }
+    false
+}
+
+fn collect_image_refs(steps: &[StepDef], ids: &mut HashSet<String>, refs: &mut Vec<String>) {
+    for step in steps {
+        match &step.action {
+            ActionDef::Screenshot { .. } => {
+                if let Some(id) = &step.id {
+                    ids.insert(id.clone());
+                }
+            }
+            ActionDef::Http { image: Some(i), .. }
+            | ActionDef::WriteFile { image: Some(i), .. }
+            | ActionDef::Pipe { image: Some(i), .. }
+            | ActionDef::Reply { image: i } => refs.push(i.clone()),
+            ActionDef::ForEach { body, .. } => collect_image_refs(body, ids, refs),
+            ActionDef::Parallel { branches, .. } => {
+                for b in branches {
+                    collect_image_refs(b, ids, refs);
+                }
+            }
+            _ => {}
+        }
+        collect_image_refs(&step.on_error, ids, refs);
+    }
+}
+
 fn collect_powerful(steps: &[StepDef], out: &mut Vec<(&'static str, String)>) {
     for step in steps {
         match &step.action {
@@ -730,14 +793,26 @@ fn collect_powerful(steps: &[StepDef], out: &mut Vec<(&'static str, String)>) {
                 one_line(name),
             )),
             ActionDef::WriteFile { path, .. } => out.push(("write", one_line(path.raw()))),
+            ActionDef::Screenshot { source, app, monitor, id, .. } => {
+                let what = match (source, app, monitor, id) {
+                    (super::shots::ShotSource::Capture, _, _, Some(i)) => format!("capture {}", i.raw()),
+                    (_, Some(a), _, _) => format!("app {}", a.raw()),
+                    (_, _, Some(m), _) => format!("monitor {m}"),
+                    _ => String::new(),
+                };
+                out.push(("screenshot", one_line(&what)));
+            }
+            ActionDef::Reply { image } => out.push(("reply", one_line(image))),
             ActionDef::Webhook { url, .. } => match extract_http_host(url.raw()) {
                 Some(h) if !url.has_expr() => out.push(("webhook", one_line(&h))),
                 _ => out.push(("webhook-dynamic", one_line(url.raw()))),
             },
             ActionDef::HomeAssistant { service, .. } => out.push(("home-assistant", one_line(service))),
-            ActionDef::Http { url, .. } => {
+            ActionDef::Http { url, image, .. } => {
                 if url.has_expr() {
                     out.push(("http-dynamic", one_line(url.raw())));
+                } else if image.is_some() {
+                    out.push(("http", one_line(&extract_http_host(url.raw()).unwrap_or_else(|| url.raw().to_string()))));
                 } else {
                     match extract_http_host(url.raw()) {
                         Some(h) if is_local_host(&h) => {}
@@ -1030,6 +1105,16 @@ impl<'a> DocParser<'a> {
                     GateLimits::MAX_STEPS
                 ),
             );
+        }
+        let (mut shot_ids, mut image_refs) = (HashSet::new(), Vec::new());
+        collect_image_refs(&steps, &mut shot_ids, &mut image_refs);
+        for r in image_refs {
+            if !shot_ids.contains(r.as_str()) {
+                self.err_span(
+                    tbl.span(),
+                    format!("rule '{name}': image = \"{r}\" does not name a screenshot step id in this rule"),
+                );
+            }
         }
 
         Some(RuleDef {
@@ -1857,7 +1942,17 @@ impl<'a> DocParser<'a> {
                         self.err_item(v, "pipe must be a table");
                         continue;
                     };
-                    let (Some(ni), Some(si)) = (pt.get("name"), pt.get("send")) else {
+                    let empty_send = Item::Value(TomlValue::from(""));
+                    let si = match (pt.get("send"), pt.get("image")) {
+                        (Some(s), None) => Some(s),
+                        (None, Some(_)) => Some(&empty_send),
+                        (Some(_), Some(_)) => {
+                            self.err_item(v, "pipe: use 'send' or 'image', not both");
+                            continue;
+                        }
+                        (None, None) => None,
+                    };
+                    let (Some(ni), Some(si)) = (pt.get("name"), si) else {
                         self.err_item(v, "pipe requires 'name' and 'send'");
                         continue;
                     };
@@ -1897,7 +1992,17 @@ impl<'a> DocParser<'a> {
                             }
                         }
                     };
-                    set_action(self, v, ActionDef::Pipe { name, send, read, server });
+                    let image = match pt.get("image") {
+                        None => None,
+                        Some(ii) => match ii.as_str().map(str::trim) {
+                            Some(s) if !s.is_empty() => Some(s.to_string()),
+                            _ => {
+                                self.err_item(ii, "pipe.image must name a screenshot step id");
+                                continue;
+                            }
+                        },
+                    };
+                    set_action(self, v, ActionDef::Pipe { name, send, read, server, image });
                 }
                 "webhook" => {
                     let Some(wt) = v.as_table_like() else {
@@ -1975,7 +2080,19 @@ impl<'a> DocParser<'a> {
                 "write" | "append" => {
                     let append = k == "append";
                     if let Some(wt) = v.as_table_like() {
-                        let (Some(pi), Some(ti)) = (wt.get("path"), wt.get("text")) else {
+                        let empty_text = Item::Value(TomlValue::from(""));
+                        let image = match wt.get("image") {
+                            None => None,
+                            Some(ii) => match ii.as_str().map(str::trim) {
+                                Some(s) if !s.is_empty() && !append && wt.get("text").is_none() => Some(s.to_string()),
+                                _ => {
+                                    self.err_item(ii, "write.image must name a screenshot step id, without 'text' (append can't take an image)");
+                                    continue;
+                                }
+                            },
+                        };
+                        let ti = if image.is_some() { Some(&empty_text) } else { wt.get("text") };
+                        let (Some(pi), Some(ti)) = (wt.get("path"), ti) else {
                             self.err_item(v, format!("{k} requires 'path' and 'text'"));
                             continue;
                         };
@@ -1986,7 +2103,7 @@ impl<'a> DocParser<'a> {
                             set_action(
                                 self,
                                 v,
-                                ActionDef::WriteFile { path, text, append },
+                                ActionDef::WriteFile { path, text, append, image },
                             );
                         }
                     } else {
@@ -2049,6 +2166,30 @@ impl<'a> DocParser<'a> {
                                 }
                             },
                         };
+                        let image = match ht.get("image") {
+                            None => None,
+                            Some(ii) => match ii.as_str().map(str::trim) {
+                                Some(s) if !s.is_empty() && body.is_none() && matches!(method, HttpMethod::Post | HttpMethod::Put | HttpMethod::Patch) => {
+                                    Some(s.to_string())
+                                }
+                                _ => {
+                                    self.err_item(ii, "http.image must name a screenshot step id, with method POST, PUT or PATCH and no body");
+                                    continue;
+                                }
+                            },
+                        };
+                        let multipart = match ht.get("multipart") {
+                            None => None,
+                            Some(mi) => match (mi.as_bool(), mi.as_str()) {
+                                (Some(false), _) => None,
+                                (Some(true), _) if image.is_some() => Some("file".to_string()),
+                                (_, Some(field)) if image.is_some() && super::shots::multipart_field_ok(field) => Some(field.to_string()),
+                                _ => {
+                                    self.err_item(mi, "http.multipart must be true or a form field name (a-z, 0-9, _ - .), and needs image");
+                                    continue;
+                                }
+                            },
+                        };
                         set_action(
                             self,
                             v,
@@ -2058,11 +2199,83 @@ impl<'a> DocParser<'a> {
                                 body,
                                 headers,
                                 timeout_ms: http_timeout,
+                                image,
+                                multipart,
                             },
                         );
                     } else {
                         self.err_item(v, "http must be a table");
                     }
+                }
+                "screenshot" => {
+                    let Some(st) = v.as_table_like() else {
+                        self.err_item(v, "screenshot must be a table");
+                        continue;
+                    };
+                    use super::shots::{DEFAULT_MAX_PX, MAX_MAX_PX, MIN_MAX_PX, ShotFormat, ShotSource};
+                    let source = match st.get("source").map(|i| (i, i.as_str())) {
+                        None | Some((_, Some("now"))) => ShotSource::Now,
+                        Some((_, Some("capture"))) => ShotSource::Capture,
+                        Some((i, _)) => {
+                            self.err_item(i, "screenshot.source must be 'now' or 'capture'");
+                            continue;
+                        }
+                    };
+                    let app = st.get("app").and_then(|i| self.req_template_item(i, "screenshot.app"));
+                    let shot_id = st.get("id").and_then(|i| self.req_template_item(i, "screenshot.id"));
+                    let monitor = match st.get("monitor") {
+                        None => None,
+                        Some(mi) => match mi.as_integer() {
+                            Some(n) if (1..=16).contains(&n) => Some(n as u32),
+                            _ => {
+                                self.err_item(mi, "screenshot.monitor must be a number from 1 to 16");
+                                continue;
+                            }
+                        },
+                    };
+                    let format = match st.get("format") {
+                        None => ShotFormat::Png,
+                        Some(fi) => match fi.as_str().and_then(ShotFormat::parse) {
+                            Some(f) => f,
+                            None => {
+                                self.err_item(fi, "screenshot.format must be 'png' or 'jpg'");
+                                continue;
+                            }
+                        },
+                    };
+                    let max_px = match st.get("max_px") {
+                        None => DEFAULT_MAX_PX,
+                        Some(pi) => match pi.as_integer() {
+                            Some(n) if (i64::from(MIN_MAX_PX)..=i64::from(MAX_MAX_PX)).contains(&n) => n as u32,
+                            _ => {
+                                self.err_item(pi, format!("screenshot.max_px must be from {MIN_MAX_PX} to {MAX_MAX_PX}"));
+                                continue;
+                            }
+                        },
+                    };
+                    let ok = match source {
+                        ShotSource::Now => shot_id.is_none() && (app.is_some() != monitor.is_some()),
+                        ShotSource::Capture => shot_id.is_some() && app.is_none() && monitor.is_none(),
+                    };
+                    if !ok {
+                        self.err_item(v, "screenshot: source = \"now\" needs app or monitor (one of them); source = \"capture\" needs id");
+                        continue;
+                    }
+                    if id.is_none() {
+                        self.err_item(v, "screenshot step needs an id so a later step can send the image");
+                        continue;
+                    }
+                    set_action(self, v, ActionDef::Screenshot { source, app, monitor, id: shot_id, format, max_px });
+                }
+                "reply" => {
+                    let image = match v.as_table_like().and_then(|t| t.get("image")).and_then(Item::as_str) {
+                        Some(s) if !s.trim().is_empty() => s.trim().to_string(),
+                        _ => {
+                            self.err_item(v, "reply must be a table with image = \"<screenshot step id>\"");
+                            continue;
+                        }
+                    };
+                    set_action(self, v, ActionDef::Reply { image });
                 }
                 "wait_for" => {
                     if let Some(wt) = v.as_table_like() {

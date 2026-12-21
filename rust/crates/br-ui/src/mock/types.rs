@@ -1629,6 +1629,8 @@ pub struct GateSettings {
     pub protect_system: bool,
     pub outside_clients: Vec<String>,
     pub outside_blocked: Vec<String>,
+    pub screenshots_out: bool,
+    pub screenshots_out_confirm: bool,
 }
 
 impl Default for GateSettings {
@@ -1641,6 +1643,8 @@ impl Default for GateSettings {
             protect_system: true,
             outside_clients: Vec::new(),
             outside_blocked: Vec::new(),
+            screenshots_out: false,
+            screenshots_out_confirm: true,
         }
     }
 }
@@ -1743,6 +1747,8 @@ impl Settings {
             "gate.enabled" => self.gate.enabled,
             "gate.allowOutsideTrigger" => self.gate.allow_outside_trigger,
             "gate.protectSystem" => self.gate.protect_system,
+            "gate.screenshotsOut" => self.gate.screenshots_out,
+            "gate.screenshotsOutConfirm" => self.gate.screenshots_out_confirm,
             "integrations.http" => self.integrations.http,
             "notifications.quietFullscreen" => self.notifications.quiet_fullscreen,
             k if k.starts_with("notifications.show.") => self.notifications.id_on(&k["notifications.show.".len()..]),

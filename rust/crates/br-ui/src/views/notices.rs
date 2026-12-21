@@ -19,11 +19,18 @@ pub fn guarantee_notice_id(s: &Settings) -> Option<String> {
     if integrations_reach_network(s) {
         reasons.push('i');
     }
+    if screenshots_reach_network(s) {
+        reasons.push('s');
+    }
     (!reasons.is_empty()).then(|| format!("nonet{reasons}"))
 }
 
 pub fn gate_reaches_internet(s: &Settings) -> bool {
     s.gate.enabled && s.integrations.http && s.gate.allow_hosts.iter().any(|h| !h.trim().is_empty())
+}
+
+pub fn screenshots_reach_network(s: &Settings) -> bool {
+    gate_reaches_internet(s) && s.gate.screenshots_out
 }
 
 pub fn integrations_reach_network(s: &Settings) -> bool {

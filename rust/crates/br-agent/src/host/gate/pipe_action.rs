@@ -166,11 +166,28 @@ pub(crate) fn run_pipe(
     cancel: &Arc<AtomicBool>,
     shutdown: &Arc<AtomicBool>,
 ) -> Result<Value, String> {
+    if send.len() > MAX_PIPE_SEND {
+        return Err("pipe.send is longer than 60 KB".to_string());
+    }
+    run_pipe_bytes(name, send.as_bytes(), MAX_PIPE_SEND, read, pin, timeout_ms, cancel, shutdown)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_pipe_bytes(
+    name: &str,
+    send: &[u8],
+    max_send: usize,
+    read: bool,
+    pin: Option<&PipePin>,
+    timeout_ms: Option<u64>,
+    cancel: &Arc<AtomicBool>,
+    shutdown: &Arc<AtomicBool>,
+) -> Result<Value, String> {
     if let Some(e) = pipe_name_error(name) {
         return Err(e.to_string());
     }
-    if send.len() > MAX_PIPE_SEND {
-        return Err("pipe.send is longer than 60 KB".to_string());
+    if send.len() > max_send {
+        return Err("pipe message is too large".to_string());
     }
     if cancel.load(Ordering::Acquire) || shutdown.load(Ordering::Acquire) {
         return Err("cancelled".to_string());
@@ -201,7 +218,7 @@ pub(crate) fn run_pipe(
     {
         return Err("pipe server does not match the pinned program".to_string());
     }
-    f.write_all(send.as_bytes()).map_err(|_| "pipe write failed".to_string())?;
+    f.write_all(send).map_err(|_| "pipe write failed".to_string())?;
     let _ = f.flush();
     if !read {
         return Ok(json!({ "sent": send.len() }));

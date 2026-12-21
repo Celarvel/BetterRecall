@@ -146,6 +146,8 @@ impl ImageCodec {
             // SAFETY: caller upholds `bgra` is valid for `height * stride` readable bytes.
             "jpeg" => unsafe { Skia::encode_jpeg(bgra, width, height, stride, quality) },
             // SAFETY: caller upholds `bgra` is valid for `height * stride` readable bytes.
+            "png" => unsafe { encode_png_bgra(bgra, width, height, stride) },
+            // SAFETY: caller upholds `bgra` is valid for `height * stride` readable bytes.
             _ => unsafe { Skia::encode_webp(bgra, width, height, stride, quality) },
         }
     }
@@ -205,6 +207,72 @@ impl ImageCodec {
         px.zeroize();
         enc.map(|bytes| (bytes, Self::mime(to_format), w, h))
     }
+
+    pub fn scale_and_encode(
+        encoded: &[u8],
+        mime: &str,
+        to_format: &str,
+        max_px: i32,
+        quality: i32,
+    ) -> Result<(Vec<u8>, &'static str, i32, i32), String> {
+        let (mut px, w0, h0) = Self::decode_bgra(encoded, mime)?;
+        let longest = w0.max(h0);
+        let (w, h, mut out_px) = if max_px > 0 && longest > max_px {
+            let scale = max_px as f64 / longest as f64;
+            let nw = ((w0 as f64) * scale).round().max(1.0) as i32;
+            let nh = ((h0 as f64) * scale).round().max(1.0) as i32;
+            // SAFETY: `px` was decoded to `w0 * h0 * 4` tightly packed BGRA bytes.
+            let scaled = unsafe { Skia::scale_bgra(px.as_ptr(), w0, h0, w0 * 4, nw, nh, true) };
+            // PRIVACY: zeroize decoded screen pixels as soon as scaling finishes.
+            px.zeroize();
+            (nw, nh, scaled?)
+        } else {
+            (w0, h0, px)
+        };
+        // SAFETY: `out_px` holds `w * h * 4` tightly packed BGRA bytes.
+        let enc = unsafe { Self::encode_bgra(out_px.as_ptr(), w, h, w * 4, to_format, quality) };
+        // PRIVACY: zeroize scaled screen pixels before returning.
+        out_px.zeroize();
+        enc.map(|bytes| (bytes, Self::mime(to_format), w, h))
+    }
+}
+
+unsafe fn encode_png_bgra(
+    bgra: *const u8,
+    width: i32,
+    height: i32,
+    stride: i32,
+) -> Result<Vec<u8>, String> {
+    if bgra.is_null() || width <= 0 || height <= 0 || stride < width * 4 {
+        return Err("Invalid PNG input dimensions.".to_string());
+    }
+    let w = width as usize;
+    let h = height as usize;
+    let s = stride as usize;
+    let mut rgba = Vec::with_capacity(w * h * 4);
+    // SAFETY: caller upholds `bgra` is valid for `height * stride` readable bytes.
+    let src = unsafe { std::slice::from_raw_parts(bgra, h * s) };
+    for y in 0..h {
+        let row = &src[y * s..y * s + w * 4];
+        for px in row.chunks_exact(4) {
+            rgba.push(px[2]);
+            rgba.push(px[1]);
+            rgba.push(px[0]);
+            rgba.push(255);
+        }
+    }
+    let mut out = Vec::new();
+    let res = (|| {
+        let mut enc = png::Encoder::new(&mut out, width as u32, height as u32);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header().map_err(|e| format!("PNG header failed: {e}"))?;
+        writer.write_image_data(&rgba).map_err(|e| format!("PNG encode failed: {e}"))?;
+        Ok(())
+    })();
+    // PRIVACY: zeroize temporary RGBA pixel buffer immediately after encoding.
+    rgba.zeroize();
+    res.map(|()| out)
 }
 
 pub struct ImageCodecDecoder;

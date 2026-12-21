@@ -207,6 +207,8 @@ fn key_id(prefix: &'static str, key: &'static str) -> ElementId {
 enum SettingsDialog {
     ConfirmCloudEnable { provider_label: String },
     ConfirmGateEnable,
+    ConfirmShotsEnable,
+    ConfirmShotsNoConfirm,
     ConfirmHttpEnable,
     ConfirmWebhooksEnable,
     ConfirmHomeAssistantEnable,
@@ -253,11 +255,23 @@ pub const GATE_ENABLE_TEXT: &str = "Recall Gate runs your rules on their own: it
      - BetterRecall can no longer guarantee your security once rules run programs or scripts, or other programs can trigger rules. Protection is on by default but cannot catch everything.\n\
      - Only add rules you understand. Turn Recall Gate off to stop all rules at once.";
 
+pub const SHOTS_OUT_ENABLE_TEXT: &str = "Recall Gate rules will be able to take redacted screenshots and send them to a file, a local or allowed host, a pipe, or the program that ran the rule.\n\n\
+     - Excluded apps, private windows and explicit images are never sent; every frame is checked and redacted first, or refused.\n\
+     - By default BetterRecall shows the exact redacted image and asks Send or Block before every send. No answer in 60 seconds blocks it.\n\
+     - BetterRecall's no-network guarantee ends once a rule can send screenshots to another host.\n\
+     - Turn this off at any time to stop screenshot sends at once.";
+
+pub const SHOTS_NO_CONFIRM_TEXT: &str = "Rules will be able to send redacted screenshots out of BetterRecall without showing you the image or asking first.\n\n\
+     - Only turn this off if you trust every rule and every program allowed to run rules.\n\
+     - Saving this change needs Windows Hello or your password.\n\
+     - You can turn confirmation back on at any time without a prompt.";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnOnWarning {
     Cloud { provider_label: String },
     Local,
     Gate,
+    ScreenshotsOut,
     Http,
     Webhooks,
     HomeAssistant,
@@ -267,6 +281,7 @@ impl TurnOnWarning {
     pub fn for_key(key: &str, ai_provider: &str) -> Option<Self> {
         Some(match key {
             "gate.enabled" => Self::Gate,
+            "gate.screenshotsOut" => Self::ScreenshotsOut,
             "integrations.http" => Self::Http,
             "integrations.webhooks" => Self::Webhooks,
             "integrations.homeAssistant" => Self::HomeAssistant,
@@ -282,6 +297,7 @@ impl TurnOnWarning {
         match self {
             Self::Cloud { .. } | Self::Local => "ai.enabled",
             Self::Gate => "gate.enabled",
+            Self::ScreenshotsOut => "gate.screenshotsOut",
             Self::Http => "integrations.http",
             Self::Webhooks => "integrations.webhooks",
             Self::HomeAssistant => "integrations.homeAssistant",
@@ -293,6 +309,7 @@ impl TurnOnWarning {
             Self::Cloud { .. } => "settings-ai-confirm",
             Self::Local => "settings-local-ai-confirm",
             Self::Gate => "settings-gate-confirm",
+            Self::ScreenshotsOut => "settings-shots-confirm",
             Self::Http => "settings-http-confirm",
             Self::Webhooks => "settings-webhooks-confirm",
             Self::HomeAssistant => "settings-home-assistant-confirm",
@@ -304,6 +321,7 @@ impl TurnOnWarning {
             Self::Cloud { .. } => tr("End the no-network guarantee?"),
             Self::Local => tr("Turn on Local AI?"),
             Self::Gate => tr("Turn on Recall Gate?"),
+            Self::ScreenshotsOut => tr("Let Recall Gate send screenshots?"),
             Self::Http => tr("Turn on HTTP to other hosts?"),
             Self::Webhooks => tr("Turn on webhooks?"),
             Self::HomeAssistant => tr("Turn on Home Assistant?"),
@@ -314,7 +332,7 @@ impl TurnOnWarning {
         match self {
             Self::Cloud { .. } => tr("Turn on and end guarantee"),
             Self::Gate => tr("Turn on Recall Gate"),
-            Self::Local | Self::Http | Self::Webhooks | Self::HomeAssistant => tr("Turn on"),
+            Self::ScreenshotsOut | Self::Local | Self::Http | Self::Webhooks | Self::HomeAssistant => tr("Turn on"),
         }
     }
 
@@ -330,6 +348,7 @@ impl TurnOnWarning {
             ),
             Self::Local => tr(LOCAL_AI_ENABLE_TEXT).to_string(),
             Self::Gate => tr(GATE_ENABLE_TEXT).to_string(),
+            Self::ScreenshotsOut => tr(SHOTS_OUT_ENABLE_TEXT).to_string(),
             Self::Http => tr(HTTP_ENABLE_TEXT).to_string(),
             Self::Webhooks => tr(WEBHOOKS_ENABLE_TEXT).to_string(),
             Self::HomeAssistant => tr(HOME_ASSISTANT_ENABLE_TEXT).to_string(),
@@ -1735,6 +1754,16 @@ impl SettingsShellView {
                                 cx.notify();
                                 return;
                             }
+                            if key == "gate.screenshotsOut" && next && !this.editor.original.gate.screenshots_out {
+                                this.dialog = Some(SettingsDialog::ConfirmShotsEnable);
+                                cx.notify();
+                                return;
+                            }
+                            if key == "gate.screenshotsOutConfirm" && !next && this.editor.original.gate.screenshots_out_confirm {
+                                this.dialog = Some(SettingsDialog::ConfirmShotsNoConfirm);
+                                cx.notify();
+                                return;
+                            }
                             if key == "integrations.http" && next && !this.editor.original.integrations.http {
                                 this.dialog = Some(SettingsDialog::ConfirmHttpEnable);
                                 cx.notify();
@@ -2977,6 +3006,42 @@ impl SettingsShellView {
             )),
             SettingsDialog::ConfirmLocalEnable => Some(self.turn_on_dialog(TurnOnWarning::Local, t, cx)),
             SettingsDialog::ConfirmGateEnable => Some(self.turn_on_dialog(TurnOnWarning::Gate, t, cx)),
+            SettingsDialog::ConfirmShotsEnable => Some(self.turn_on_dialog(TurnOnWarning::ScreenshotsOut, t, cx)),
+            SettingsDialog::ConfirmShotsNoConfirm => {
+                let body_el = v_flex()
+                    .gap(px(10.0))
+                    .child(
+                        FluentInfoBar::new(
+                            "settings-shots-no-confirm-bar",
+                            InfoBarSeverity::Error,
+                            "Warning: screenshots will be sent without asking",
+                            "You will not see the image before it leaves BetterRecall.",
+                        )
+                        .closable(false)
+                        .into_any_element(),
+                    )
+                    .child(body(SHOTS_NO_CONFIRM_TEXT).text_color(t.text_primary))
+                    .into_any_element();
+                Some(render_content_dialog(
+                    "settings-shots-no-confirm",
+                    "Send screenshots without asking?",
+                    body_el,
+                    "Turn off confirmation",
+                    tr("Cancel"),
+                    true,
+                    false,
+                    t,
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        this.editor.set_bool("gate.screenshotsOutConfirm", false);
+                        cx.notify();
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
             SettingsDialog::ConfirmHttpEnable => Some(self.turn_on_dialog(TurnOnWarning::Http, t, cx)),
             SettingsDialog::ConfirmWebhooksEnable => {
                 Some(self.turn_on_dialog(TurnOnWarning::Webhooks, t, cx))
@@ -3936,9 +4001,14 @@ impl SettingsShellView {
         }
 
         if group == "gate" && crate::views::notices::gate_reaches_internet(&self.editor.original) {
+            let title = if crate::views::notices::screenshots_reach_network(&self.editor.original) {
+                tr("No-network guarantee off: Recall Gate can send screenshots to the internet.")
+            } else {
+                tr("No-network guarantee off: Recall Gate can reach the internet.")
+            };
             if let Some(bar) = self.guarantee_banner(
                 "settings-gate-guarantee-off",
-                tr("No-network guarantee off: Recall Gate can reach the internet."),
+                title,
                 settings_bar_w,
                 cx,
             ) {
@@ -4065,6 +4135,23 @@ impl SettingsShellView {
                     InfoBarSeverity::Informational,
                     tr("Only Windows notifications"),
                     tr("Turning a notification off stops only the Windows notification. Banners in BetterRecall, the Home status line and the log still show the event."),
+                )
+                .closable(false)
+                .available_width(settings_bar_w)
+                .into_any_element(),
+            );
+        }
+
+        if group == "gate"
+            && get_bool(&self.editor.working, "gate.screenshotsOut")
+            && !get_bool(&self.editor.working, "gate.screenshotsOutConfirm")
+        {
+            cards.push(
+                FluentInfoBar::new(
+                    "settings-gate-shots-unconfirmed",
+                    InfoBarSeverity::Error,
+                    tr("Screenshots are sent without asking"),
+                    tr("Rules can send redacted screenshots out of BetterRecall without showing you the image first. Turn Ask before each screenshot is sent back on to see every one."),
                 )
                 .closable(false)
                 .available_width(settings_bar_w)

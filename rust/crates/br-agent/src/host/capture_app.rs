@@ -7,15 +7,17 @@
 use std::ffi::c_void;
 
 use br_contracts::{PrivacySettings, ThumbData};
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
-    DeleteDC, DeleteObject, GetDC, HGDIOBJ, ReleaseDC, SelectObject,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, EnumDisplayMonitors, GetDC, GetMonitorInfoW, HDC,
+    HGDIOBJ, HMONITOR, MONITORINFO, ReleaseDC, SRCCOPY, SelectObject,
 };
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowDisplayAffinity, GetWindowRect, IsIconic, IsWindowVisible,
 };
+use windows::core::BOOL;
 use zeroize::Zeroize;
 
 use crate::capture::image_codec::ImageCodec;
@@ -100,6 +102,10 @@ fn find_window(app: &str) -> Option<crate::guardrails::WindowInfo> {
 }
 
 pub fn capture_app(app: &str, privacy: &PrivacySettings) -> Result<ThumbData, String> {
+    capture_app_max(app, privacy, MAX_WIDTH)
+}
+
+pub fn capture_app_max(app: &str, privacy: &PrivacySettings, max_width: i32) -> Result<ThumbData, String> {
     let w = find_window(app).ok_or("No visible window of that app.")?;
     let hwnd = HWND(w.hwnd as *mut c_void);
     let mut affinity = 0u32;
@@ -113,15 +119,61 @@ pub fn capture_app(app: &str, privacy: &PrivacySettings) -> Result<ThumbData, St
     if let Some(why) = refusal(&w.exe_path, &w.title, w.pid, affinity, privacy, badge) {
         return Err(why.to_string());
     }
-    let (mut px, width, height) = grab(hwnd)?;
-    let enc = if width > MAX_WIDTH {
+    let (px, width, height) = grab(hwnd)?;
+    encode_captured(px, width, height, max_width)
+}
+
+pub fn capture_monitor(monitor: u32, privacy: &PrivacySettings, max_width: i32) -> Result<ThumbData, String> {
+    let monitors = list_monitors();
+    let idx = monitor.checked_sub(1).ok_or("Monitor must be 1 or greater.")? as usize;
+    let rect = *monitors
+        .get(idx)
+        .ok_or_else(|| format!("Monitor {monitor} was not found."))?;
+    // PRIVACY: refuse monitor capture if any visible non-cloaked window on that monitor is excluded, private or blocks capture.
+    for h in WindowInspector::top_level_windows() {
+        let hw = HWND(h as *mut c_void);
+        // SAFETY: Win32 window queries tolerate any HWND value and return false if the window has closed.
+        let visible = unsafe { IsWindowVisible(hw).as_bool() && !IsIconic(hw).as_bool() };
+        if !visible || crate::native::is_cloaked(h) {
+            continue;
+        }
+        let mut wr = RECT::default();
+        // SAFETY: wr is a valid writable stack RECT and GetWindowRect validates hw.
+        if unsafe { GetWindowRect(hw, &mut wr) }.is_err() || !rects_overlap(wr, rect) {
+            continue;
+        }
+        let Some(w) = WindowInspector::describe(h) else {
+            continue;
+        };
+        if w.title.is_empty() {
+            continue;
+        }
+        let mut affinity = 0u32;
+        // SAFETY: affinity is a valid writable stack u32 and GetWindowDisplayAffinity validates hw.
+        let _ = unsafe { GetWindowDisplayAffinity(hw, &mut affinity) };
+        let badge = || {
+            BrowserBadgeDetector::new()
+                .map(|mut d| d.check(w.hwnd))
+                .unwrap_or(BadgeResult::CheckFailed)
+        };
+        if let Some(why) = refusal(&w.exe_path, &w.title, w.pid, affinity, privacy, badge) {
+            return Err(why.to_string());
+        }
+    }
+    let (px, width, height) = grab_rect(rect)?;
+    encode_captured(px, width, height, max_width)
+}
+
+fn encode_captured(mut px: Vec<u8>, width: i32, height: i32, max_width: i32) -> Result<ThumbData, String> {
+    let cap = max_width.max(64);
+    let enc = if width > cap {
         let webp =
             // SAFETY: grab() returned width * height * 4 initialized BGRA bytes and encode_bgra does not retain the pointer.
             unsafe { ImageCodec::encode_bgra(px.as_ptr(), width, height, width * 4, "webp", 90) };
         // PRIVACY: Zeroize raw captured window pixels immediately after encoding.
         px.zeroize();
         let mut webp = webp?;
-        let out = ImageCodec::resize_to_webp(&webp, "image/webp", MAX_WIDTH, 85);
+        let out = ImageCodec::resize_to_webp(&webp, "image/webp", cap, 85);
         webp.zeroize();
         out?
     } else {
@@ -139,6 +191,80 @@ pub fn capture_app(app: &str, privacy: &PrivacySettings) -> Result<ThumbData, St
         height: enc.2,
         bytes: enc.0,
     })
+}
+
+fn rects_overlap(a: RECT, b: RECT) -> bool {
+    a.right > a.left && a.bottom > a.top && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+}
+
+fn list_monitors() -> Vec<RECT> {
+    unsafe extern "system" fn collect(hm: HMONITOR, _hdc: HDC, _rc: *mut RECT, data: LPARAM) -> BOOL {
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: info.cbSize is initialized and GetMonitorInfoW writes only to info.
+        if unsafe { GetMonitorInfoW(hm, &mut info) }.as_bool() {
+            // SAFETY: data points to the Vec<(bool, RECT)> stack local for the duration of EnumDisplayMonitors.
+            let out = unsafe { &mut *(data.0 as *mut Vec<(bool, RECT)>) };
+            let primary = (info.dwFlags & 1) != 0;
+            out.push((primary, info.rcMonitor));
+        }
+        BOOL(1)
+    }
+    let mut found: Vec<(bool, RECT)> = Vec::new();
+    // SAFETY: &mut found outlives the synchronous EnumDisplayMonitors call.
+    let _ = unsafe { EnumDisplayMonitors(None, None, Some(collect), LPARAM(&raw mut found as isize)) };
+    found.sort_by_key(|(primary, r)| (!*primary, r.left, r.top));
+    found.into_iter().map(|(_, r)| r).collect()
+}
+
+fn grab_rect(r: RECT) -> Result<(Vec<u8>, i32, i32), String> {
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    if w <= 0 || h <= 0 || w > 16_384 || h > 16_384 {
+        return Err("The monitor has no usable size.".to_string());
+    }
+    // SAFETY: w and h are positive and <= 16384 so CreateDIBSection allocates w*h*4 readable bytes at non-null bits; every GDI handle is restored and freed before return.
+    unsafe {
+        let screen = GetDC(None);
+        let mem = CreateCompatibleDC(Some(screen));
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut c_void = std::ptr::null_mut();
+        let result = match CreateDIBSection(Some(mem), &info, DIB_RGB_COLORS, &mut bits, None, 0) {
+            Ok(bmp) if !bits.is_null() => {
+                let old = SelectObject(mem, HGDIOBJ(bmp.0));
+                let ok = BitBlt(mem, 0, 0, w, h, Some(screen), r.left, r.top, SRCCOPY).is_ok();
+                let px = if ok {
+                    let len = (w as usize) * (h as usize) * 4;
+                    let mut v = std::slice::from_raw_parts(bits as *const u8, len).to_vec();
+                    for a in v.iter_mut().skip(3).step_by(4) {
+                        *a = 255;
+                    }
+                    Ok((v, w, h))
+                } else {
+                    Err("The monitor could not be captured.".to_string())
+                };
+                SelectObject(mem, old);
+                let _ = DeleteObject(HGDIOBJ(bmp.0));
+                px
+            }
+            _ => Err("No memory for the capture.".to_string()),
+        };
+        let _ = DeleteDC(mem);
+        ReleaseDC(None, screen);
+        result
+    }
 }
 
 fn grab(hwnd: HWND) -> Result<(Vec<u8>, i32, i32), String> {

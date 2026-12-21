@@ -914,6 +914,8 @@ pub struct GateSettings {
     pub outside_clients: Vec<String>,
     #[serde(deserialize_with = "deser_or_default")]
     pub outside_blocked: Vec<String>,
+    pub screenshots_out: bool,
+    pub screenshots_out_confirm: bool,
 }
 
 impl Default for GateSettings {
@@ -926,6 +928,8 @@ impl Default for GateSettings {
             protect_system: true,
             outside_clients: Vec::new(),
             outside_blocked: Vec::new(),
+            screenshots_out: false,
+            screenshots_out_confirm: true,
         }
     }
 }

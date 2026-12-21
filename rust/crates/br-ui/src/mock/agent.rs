@@ -1473,6 +1473,8 @@ impl AgentApi for MockAgent {
             "gate.enabled" => s.gate.enabled = value,
             "gate.allowOutsideTrigger" => s.gate.allow_outside_trigger = value,
             "gate.protectSystem" => s.gate.protect_system = value,
+            "gate.screenshotsOut" => s.gate.screenshots_out = value,
+            "gate.screenshotsOutConfirm" => s.gate.screenshots_out_confirm = value,
             "integrations.http" => s.integrations.http = value,
             "notifications.quietFullscreen" => s.notifications.quiet_fullscreen = value,
             k if k.starts_with("notifications.show.") => {

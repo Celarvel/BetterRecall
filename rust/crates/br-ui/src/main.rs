@@ -14,6 +14,7 @@ mod mock;
 mod motion;
 mod platform;
 mod presence;
+mod shot_prompt;
 mod theme;
 mod views;
 
@@ -43,6 +44,9 @@ fn main() {
     }
     if std::env::args().nth(1).as_deref() == Some(approval_prompt::FLAG) {
         approval_prompt::run();
+    }
+    if std::env::args().nth(1).as_deref() == Some(shot_prompt::FLAG) {
+        shot_prompt::run();
     }
     let args = LaunchArgs::parse_from_env();
     if let Some(build) = args.mock_build {

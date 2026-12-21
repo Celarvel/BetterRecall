@@ -12,6 +12,7 @@ pub mod pipe_action;
 pub(crate) mod proc_watch;
 pub(crate) mod protect;
 pub mod schedule;
+pub mod shots;
 
 pub use actions::GateConfig;
 pub use engine::{

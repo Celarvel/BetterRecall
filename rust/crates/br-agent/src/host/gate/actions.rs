@@ -70,6 +70,7 @@ pub struct GateConfig {
     pub home_assistant_url: String,
     pub data_home: PathBuf,
     pub protect_system: bool,
+    pub screenshots_out: bool,
 }
 
 pub(crate) struct RateLimiter {
@@ -800,8 +801,18 @@ pub(crate) fn run_write_file(
     append: bool,
     cfg: &GateConfig,
 ) -> Result<Value, String> {
-    if text.len() > MAX_WRITE_BYTES {
-        return Err(format!("write exceeds {} byte limit", MAX_WRITE_BYTES));
+    run_write_bytes(path_str, text.as_bytes(), append, cfg, MAX_WRITE_BYTES)
+}
+
+pub(crate) fn run_write_bytes(
+    path_str: &str,
+    data: &[u8],
+    append: bool,
+    cfg: &GateConfig,
+    max_bytes: usize,
+) -> Result<Value, String> {
+    if data.len() > max_bytes {
+        return Err(format!("write exceeds {max_bytes} byte limit"));
     }
     if cfg.write_folders.is_empty() {
         return Err("no write folders configured".to_string());
@@ -878,9 +889,9 @@ pub(crate) fn run_write_file(
     let mut file = opts
         .open(&final_path)
         .map_err(|e| format!("failed to open file: {e}"))?;
-    file.write_all(text.as_bytes())
+    file.write_all(data)
         .map_err(|e| format!("failed to write file: {e}"))?;
-    Ok(json!({ "bytes": text.len() }))
+    Ok(json!({ "bytes": data.len() }))
 }
 
 fn check_no_reparse_in_existing_ancestors(path: &Path) -> Result<(), String> {
@@ -942,6 +953,21 @@ pub(crate) fn run_http(
     cancel: &Arc<AtomicBool>,
     shutdown: &Arc<AtomicBool>,
 ) -> Result<Value, String> {
+    run_http_bytes(url, method, body.map(str::as_bytes), headers, timeout_ms, cfg, deadline, cancel, shutdown)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_http_bytes(
+    url: &str,
+    method: HttpMethod,
+    body: Option<&[u8]>,
+    headers: &[(String, String)],
+    timeout_ms: Option<u64>,
+    cfg: &GateConfig,
+    deadline: Instant,
+    cancel: &Arc<AtomicBool>,
+    shutdown: &Arc<AtomicBool>,
+) -> Result<Value, String> {
     if cancel.load(Ordering::Acquire) || shutdown.load(Ordering::Acquire) {
         return Err("cancelled".to_string());
     }
@@ -962,7 +988,7 @@ pub(crate) fn run_http(
         }
         check_https_rule(url, &host)?;
     }
-    http_send(url, &host, method, body, headers, timeout_ms, deadline, cancel, shutdown)
+    http_send_bytes(url, &host, method, body, headers, timeout_ms, deadline, cancel, shutdown)
 }
 
 pub(crate) fn check_https_rule(url: &str, host: &str) -> Result<(), String> {
@@ -979,6 +1005,21 @@ pub(crate) fn http_send(
     host: &str,
     method: HttpMethod,
     body: Option<&str>,
+    headers: &[(String, String)],
+    timeout_ms: Option<u64>,
+    deadline: Instant,
+    cancel: &Arc<AtomicBool>,
+    shutdown: &Arc<AtomicBool>,
+) -> Result<Value, String> {
+    http_send_bytes(url, host, method, body.map(str::as_bytes), headers, timeout_ms, deadline, cancel, shutdown)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn http_send_bytes(
+    url: &str,
+    host: &str,
+    method: HttpMethod,
+    body: Option<&[u8]>,
     headers: &[(String, String)],
     timeout_ms: Option<u64>,
     deadline: Instant,
@@ -1015,7 +1056,7 @@ pub(crate) fn http_send(
         )
         .build();
     let agent = ureq::Agent::new_with_config(config);
-    let payload = body.unwrap_or("").as_bytes();
+    let payload: &[u8] = body.unwrap_or(&[]);
     macro_rules! with_headers {
         ($rb:expr) => {{
             let mut rb = $rb;
