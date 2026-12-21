@@ -23,7 +23,7 @@ use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, glyph_icon};
 use crate::fluent::page::row_width;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption};
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, trf, trn};
 use crate::mock::{
     AgentApi, AgentError, AgentErrors, GATE_MAX_ENCODED_BYTES, GateEditBeginReply, GateListReply,
     GateRuleInfo, GateRunRecord, format_date_time_g, format_relative_time, friendly_error_text,
@@ -118,6 +118,7 @@ pub struct GateView {
     pending_presence: Option<PendingGateAction>,
     external_save: bool,
     _presence_sub: Subscription,
+    _activation_sub: Subscription,
 }
 
 impl EventEmitter<ExternalSave> for GateView {}
@@ -181,6 +182,11 @@ impl GateView {
                 }
             },
         );
+        let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() && this.on_page && this.dialog.is_none() && !this.busy {
+                this.reload(cx);
+            }
+        });
         Self {
             on_turn_on: None,
             agent,
@@ -199,6 +205,7 @@ impl GateView {
             pending_presence: None,
             external_save: false,
             _presence_sub: presence_sub,
+            _activation_sub: activation_sub,
         }
     }
 
@@ -269,6 +276,15 @@ impl GateView {
         .detach();
     }
 
+    fn reload_after_change(&mut self, cx: &mut Context<Self>) {
+        self.reload(cx);
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+            let _ = weak.update(cx, |this, cx| this.reload(cx));
+        })
+        .detach();
+    }
+
     fn maybe_locked_notice(&mut self) {
         if self.dialog.is_some() || !self.list.rules.iter().any(|r| r.enabled) {
             return;
@@ -312,7 +328,7 @@ impl GateView {
                         friendly_error_text(e.kind, Some(&e.message)),
                     ));
                 }
-                this.reload(cx);
+                this.reload_after_change(cx);
             });
         })
         .detach();
@@ -409,7 +425,7 @@ impl GateView {
                             trf("Started {0}.", &[&rule])
                         };
                         this.banner = Some((InfoBarSeverity::Success, msg));
-                        this.reload(cx);
+                        this.reload_after_change(cx);
                     }
                     Err(e) => {
                         this.banner = Some((
@@ -547,7 +563,7 @@ impl GateView {
                             InfoBarSeverity::Success,
                             tr("Rules saved.").to_string(),
                         ));
-                        this.reload(cx);
+                        this.reload_after_change(cx);
                     }
                     Err(e) if AgentErrors::is_presence_required(&e.message) => {
                         this.pending_presence = Some(PendingGateAction::SetToml { toml, is_add });
@@ -586,7 +602,7 @@ impl GateView {
                 match res {
                     Ok(()) => {
                         this.external_save = false;
-                        this.reload(cx);
+                        this.reload_after_change(cx);
                         cx.emit(ExternalSave::Saved);
                     }
                     Err(e) if AgentErrors::is_presence_required(&e.message) => {
@@ -672,7 +688,7 @@ impl GateView {
                             InfoBarSeverity::Success,
                             tr("Rules imported.").to_string(),
                         ));
-                        this.reload(cx);
+                        this.reload_after_change(cx);
                     }
                     Err(e) if AgentErrors::is_presence_required(&e.message) => {
                         this.pending_presence = Some(PendingGateAction::ImportToml(toml));
@@ -797,7 +813,7 @@ impl GateView {
                             InfoBarSeverity::Success,
                             tr("Rules saved.").to_string(),
                         ));
-                        this.reload(cx);
+                        this.reload_after_change(cx);
                     }
                     Err(e) if AgentErrors::is_presence_required(&e.message) => {
                         this.pending_presence = Some(PendingGateAction::EditApply(nonce));
@@ -887,7 +903,7 @@ impl GateView {
                             InfoBarSeverity::Success,
                             tr("Changed rules file accepted.").to_string(),
                         ));
-                        this.reload(cx);
+                        this.reload_after_change(cx);
                     }
                     Err(e) if AgentErrors::is_presence_required(&e.message) => {
                         this.pending_presence = Some(PendingGateAction::AcceptRejected(name));
@@ -923,7 +939,7 @@ impl GateView {
                 match res {
                     Ok(()) => {
                         this.dialog = None;
-                        this.reload(cx);
+                        this.reload_after_change(cx);
                     }
                     Err(e) => {
                         this.banner = Some((
@@ -1075,7 +1091,7 @@ impl GateView {
                     this.dialog = None;
                     match res {
                         Ok(()) => {
-                            this.reload(cx);
+                            this.reload_after_change(cx);
                             cx.emit(ExternalSave::Saved);
                         }
                         Err(e) => cx.emit(ExternalSave::Failed(split_error_lines(&friendly_error_text(
@@ -1108,7 +1124,7 @@ impl GateView {
                         if let Some(m) = msg {
                             this.banner = Some((InfoBarSeverity::Success, m));
                         }
-                        this.reload(cx);
+                        this.reload_after_change(cx);
                     }
                     Err(e) => {
                         let text = friendly_error_text(e.kind, Some(&e.message));
@@ -1647,7 +1663,7 @@ impl Render for GateView {
                 false,
             ),
         };
-        let status_line = trf("{0} rules, {1} on", &[&rule_count, &enabled_count]);
+        let status_line = trf("{0}, {1} on", &[&trn(rule_count as i64, "1 rule", "{0} rules"), &enabled_count]);
 
         let rules_els: Vec<AnyElement> = self
             .list

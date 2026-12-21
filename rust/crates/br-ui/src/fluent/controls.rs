@@ -2341,7 +2341,7 @@ fn render_content_dialog_with(
         .label(primary_label)
         .disabled(primary_disabled);
     if let Some((p, _)) = focus {
-        primary_btn = primary_btn.focus_handle(p.clone());
+        primary_btn = primary_btn.focus_handle(p.clone()).force_focus_ring(!default_is_close);
     } else if !default_is_close && let Some(def) = managed_default.clone() {
         primary_btn = primary_btn.focus_handle(def).force_focus_ring(true);
     }
@@ -2362,7 +2362,7 @@ fn render_content_dialog_with(
             move |ev, window, cx| cb(ev, window, cx)
         });
     if let Some((_, c)) = focus {
-        close_btn = close_btn.focus_handle(c.clone());
+        close_btn = close_btn.focus_handle(c.clone()).force_focus_ring(default_is_close);
     } else if default_is_close && let Some(def) = managed_default {
         close_btn = close_btn.focus_handle(def).force_focus_ring(true);
     }

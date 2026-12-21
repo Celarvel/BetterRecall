@@ -4819,7 +4819,7 @@ impl SettingsShellView {
             cards.push(bar);
         }
         if group == "ai" {
-            if crate::mock::ai_ends_guarantee(&self.editor.original.ai)
+            if crate::mock::ai_ends_guarantee(&self.editor.working.ai)
                 && let Some(bar) = self.guarantee_banner(
                     "settings-ai-guarantee-off",
                     tr("No-network guarantee off: cloud describe is on."),
