@@ -958,7 +958,7 @@ pub(crate) fn run_http(
     }
     if !is_local_host(&host) {
         if !cfg.http_out {
-            return Err("HTTP to hosts off this PC is off (Settings > Integrations)".to_string());
+            return Err(super::integrations::HTTP_OFF.to_string());
         }
         check_https_rule(url, &host)?;
     }

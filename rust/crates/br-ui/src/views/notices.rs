@@ -28,7 +28,7 @@ pub fn gate_reaches_internet(s: &Settings) -> bool {
 
 pub fn integrations_reach_network(s: &Settings) -> bool {
     s.gate.enabled
-        && (s.integrations.webhooks
+        && ((s.integrations.webhooks && s.gate.allow_hosts.iter().any(|h| !h.trim().is_empty()))
             || (s.integrations.home_assistant && !s.integrations.home_assistant_url.trim().is_empty()))
 }
 

@@ -1222,6 +1222,27 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
         })
     }
 
+    fn integration_names(&self, line: &str, ct: &CancelToken) -> Result<Vec<String>, AgentError> {
+        self.client.send(line, ct).into_typed(|d| {
+            let names = d.get("names").and_then(|n| n.as_array()).ok_or(())?;
+            Ok(names.iter().filter_map(|n| n.as_str().map(str::to_string)).collect())
+        })
+    }
+
+    pub fn integration_secrets(&self, ct: &CancelToken) -> Result<Vec<String>, AgentError> {
+        self.integration_names("integrations secrets", ct)
+    }
+
+    pub fn set_integration_secret(&self, name: &str, value: &str, ct: &CancelToken) -> Result<Vec<String>, AgentError> {
+        let line = format!("integrations setsecret {} {}", convert::one_line(name), convert::one_line(value));
+        self.integration_names(&line, ct)
+    }
+
+    pub fn clear_integration_secret(&self, name: &str, ct: &CancelToken) -> Result<Vec<String>, AgentError> {
+        let line = format!("integrations clearsecret {}", convert::one_line(name));
+        self.integration_names(&line, ct)
+    }
+
     pub fn ai_clear_key(&self, ct: &CancelToken) -> Result<ui::AiStatus, AgentError> {
         self.client.send("ai clearkey", ct).into_typed(|d| {
             let ai: c::AiStatus = serde_json::from_value(d.clone()).map_err(|_| ())?;

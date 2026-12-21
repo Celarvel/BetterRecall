@@ -2175,9 +2175,7 @@ pub fn is_valid_home_assistant_url(v: &str) -> bool {
     if v.is_empty() {
         return true;
     }
-    let lower = v.to_ascii_lowercase();
-    let rest = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://"));
-    rest.is_some_and(|r| !r.is_empty() && r.len() <= 256 && !r.contains(char::is_whitespace))
+    br_contracts::settings::valid_home_assistant_url(v)
 }
 
 pub fn set_string(s: &mut Settings, key: &str, v: String) {

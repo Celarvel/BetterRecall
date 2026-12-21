@@ -221,6 +221,7 @@ struct MockState {
     password_failures: i32,
     password_blocked_until: Option<DateTime<Utc>>,
     ai_key_set: bool,
+    integration_secrets: Vec<String>,
     last_unlock: Option<DateTime<Utc>>,
     last_presence: Option<DateTime<Utc>>,
     #[cfg(test)]
@@ -775,6 +776,7 @@ impl MockAgent {
                 password_failures: 0,
                 password_blocked_until: None,
                 ai_key_set: true,
+                integration_secrets: Vec::new(),
                 last_unlock: None,
             last_presence: None,
             #[cfg(test)]
@@ -2945,6 +2947,33 @@ impl AgentApi for MockAgent {
         let mut st = self.state.lock().unwrap();
         st.ai_key_set = true;
         Ok(build_ai_status(&st))
+    }
+
+    fn integration_secrets(&self) -> Result<Vec<String>, AgentError> {
+        Ok(self.state.lock().unwrap().integration_secrets.clone())
+    }
+
+    fn set_integration_secret(&self, name: &str, value: &str) -> Result<Vec<String>, AgentError> {
+        let name_ok = (1..=32).contains(&name.len())
+            && name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-');
+        let value_ok = (1..=4096).contains(&value.len()) && value.chars().all(|c| c > ' ' && (c as u32) < 127);
+        if !name_ok || !value_ok {
+            return Err(AgentError::server(
+                "That secret is not valid: name a-z, 0-9, _ and -, value without spaces.",
+            ));
+        }
+        let mut st = self.state.lock().unwrap();
+        if !st.integration_secrets.iter().any(|n| n == name) {
+            st.integration_secrets.push(name.to_string());
+            st.integration_secrets.sort();
+        }
+        Ok(st.integration_secrets.clone())
+    }
+
+    fn clear_integration_secret(&self, name: &str) -> Result<Vec<String>, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        st.integration_secrets.retain(|n| n != name);
+        Ok(st.integration_secrets.clone())
     }
 
     fn ai_clear_key(&self) -> Result<AiStatus, AgentError> {

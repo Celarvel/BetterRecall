@@ -144,6 +144,9 @@ pub fn render_home_page(
         if guarantee_shown && crate::views::notices::gate_reaches_internet(&settings) {
             s.push_str(tr("  ·  No-network guarantee off: Recall Gate can reach the internet."));
         }
+        if guarantee_shown && crate::views::notices::integrations_reach_network(&settings) {
+            s.push_str(tr("  ·  No-network guarantee off: Recall Gate integrations can reach the network."));
+        }
         s
     };
     let dot_color = if is_offline || is_connecting {

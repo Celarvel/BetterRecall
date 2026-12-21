@@ -22,12 +22,13 @@ use super::actions::{
     GateConfig, ProgramIo, RateLimiter, run_http, run_powershell, run_program_outbound, run_write_file,
 };
 use super::expr::{EvalContext, Expr, glob_match};
+use super::integrations::IntegrationSwitches;
 use super::protect::ProtectScan;
 use super::model::{
     ActionDef, DEFAULT_ACTION_TIMEOUT_MS, GateLimits, HttpMethod, JoinMode, MAX_ACTION_TIMEOUT_MS,
     MAX_PROGRAM_STDIN,
     OnBusy, PayloadTemplate, RuleDef, RuleSet, StepDef, TriggerKind, ValueExpr,
-    check_json_payload_size, clamp_json_payload,
+    check_json_payload_size, clamp_json_payload, extract_http_host,
 };
 
 const SAVE_VARS_DEBOUNCE_MS: i64 = 5_000;
@@ -211,6 +212,7 @@ struct EngineInner {
     shutdown: Arc<AtomicBool>,
     live: Arc<LiveThreads>,
     threads: Mutex<Vec<thread::JoinHandle<()>>>,
+    switches: Arc<IntegrationSwitches>,
 }
 
 #[derive(Clone)]
@@ -230,6 +232,7 @@ impl GateEngine {
         let snapshot = Arc::new(Mutex::new(SharedSnapshot::default()));
         let shutdown = Arc::new(AtomicBool::new(false));
         let live = LiveThreads::new();
+        let switches = Arc::new(IntegrationSwitches::from_cfg(&cfg));
         let mut threads = Vec::with_capacity(1 + ACTION_POOL_THREADS);
 
         for _ in 0..ACTION_POOL_THREADS {
@@ -237,13 +240,14 @@ impl GateEngine {
             let tx_back = sched_tx.clone();
             let host_c = host.clone();
             let shutdown_c = shutdown.clone();
+            let switches_c = switches.clone();
             let live_c = live.clone();
             live_c.inc();
             match thread::Builder::new()
                 .name("BetterRecall.GateAction".to_string())
                 .spawn(move || {
                     let _guard = ThreadGuard(live_c);
-                    action_worker(rx, tx_back, host_c, shutdown_c);
+                    action_worker(rx, tx_back, host_c, shutdown_c, switches_c);
                 }) {
                 Ok(h) => threads.push(h),
                 Err(_) => live.dec(),
@@ -296,6 +300,7 @@ impl GateEngine {
                 shutdown,
                 live,
                 threads: Mutex::new(threads),
+                switches,
             }),
         }
     }
@@ -305,6 +310,7 @@ impl GateEngine {
     }
 
     pub fn set_config(&self, cfg: GateConfig) {
+        self.inner.switches.store(&cfg);
         self.send(SchedMsg::SetConfig(cfg));
     }
 
@@ -504,6 +510,7 @@ fn action_worker(
     tx_back: mpsc::Sender<SchedMsg>,
     host: Arc<dyn GateHost>,
     shutdown: Arc<AtomicBool>,
+    switches: Arc<IntegrationSwitches>,
 ) {
     Governance::apply_eco_qos_to_current_thread();
     loop {
@@ -537,6 +544,21 @@ fn action_worker(
             job.run_cancel.clone()
         } else {
             job.action_cancel.clone()
+        };
+        let mut live_cfg = job.cfg.clone();
+        switches.apply(&mut live_cfg);
+        let integration: Option<(&'static str, &'static str, String)> = match &job.kind {
+            ActionJobKind::Webhook { url, .. } => Some((
+                "webhook",
+                super::integrations::WEBHOOK_FALLBACK_ID,
+                extract_http_host(url).unwrap_or_default(),
+            )),
+            ActionJobKind::HomeAssistant { .. } => Some((
+                "home_assistant",
+                super::integrations::HOME_ASSISTANT_FALLBACK_ID,
+                extract_http_host(&live_cfg.home_assistant_url).unwrap_or_default(),
+            )),
+            _ => None,
         };
         let res = catch_unwind(AssertUnwindSafe(|| match job.kind {
             ActionJobKind::Ipc { line, relock_ok } => match host.ipc(&job.rule_name, &line, relock_ok) {
@@ -626,7 +648,7 @@ fn action_worker(
                 body.as_deref(),
                 &headers,
                 timeout_ms,
-                &job.cfg,
+                &live_cfg,
                 job.deadline,
                 &combined_cancel,
                 &shutdown,
@@ -643,7 +665,8 @@ fn action_worker(
                 &event,
                 &data,
                 timeout_ms,
-                &job.cfg,
+                &live_cfg,
+                &switches,
                 job.deadline,
                 &combined_cancel,
                 &shutdown,
@@ -652,7 +675,8 @@ fn action_worker(
                 &service,
                 &data,
                 timeout_ms,
-                &job.cfg,
+                &live_cfg,
+                &switches,
                 job.deadline,
                 &combined_cancel,
                 &shutdown,
@@ -674,6 +698,13 @@ fn action_worker(
             ),
         }))
         .unwrap_or_else(|_| Err("action panicked".to_string()));
+
+        if let Some((kind, fallback_id, dest)) = integration {
+            super::integrations::note_delivery(fallback_id, &res);
+            let outcome = super::integrations::result_summary(&res, classify_error);
+            let dest = if dest.is_empty() { "-".to_string() } else { dest };
+            host.log(GateLogLevel::Info, &format!("integration {kind} -> {dest}: {outcome}"));
+        }
 
         let _ = tx_back.send(SchedMsg::ActionDone {
             run_id: job.run_id,
@@ -1039,7 +1070,12 @@ impl Scheduler {
                 false
             }
             SchedMsg::SetConfig(cfg) => {
+                let webhooks_off = self.cfg.webhooks_out && !cfg.webhooks_out;
+                let home_assistant_off = self.cfg.home_assistant && !cfg.home_assistant;
                 self.cfg = cfg;
+                if webhooks_off || home_assistant_off {
+                    self.drop_integration_sends(webhooks_off, home_assistant_off);
+                }
                 false
             }
             SchedMsg::Event(ev) => {
@@ -2872,6 +2908,28 @@ impl Scheduler {
         StepControl::Parked
     }
 
+    fn drop_integration_sends(&mut self, webhooks_off: bool, home_assistant_off: bool) {
+        let mut hits: Vec<(u64, u64, &'static str)> = Vec::new();
+        for (id, run) in &self.runs {
+            let WaitState::WaitingForAction { token, action_cancel } = &run.wait else {
+                continue;
+            };
+            let Some(step) = run.stack.last().and_then(|f| f.steps.get(f.idx)) else {
+                continue;
+            };
+            let reason = match step.action {
+                ActionDef::Webhook { .. } if webhooks_off => super::integrations::WEBHOOKS_OFF,
+                ActionDef::HomeAssistant { .. } if home_assistant_off => super::integrations::HOME_ASSISTANT_OFF,
+                _ => continue,
+            };
+            action_cancel.store(true, Ordering::Release);
+            hits.push((*id, *token, reason));
+        }
+        for (run_id, token, reason) in hits {
+            self.handle_action_done(run_id, token, Err(reason.to_string()));
+        }
+    }
+
     fn handle_action_done(&mut self, run_id: u64, token: u64, res: Result<Value, String>) {
         let valid = self.runs.get(&run_id).is_some_and(|r| {
             matches!(r.wait, WaitState::WaitingForAction { token: t, .. } if t == token)
@@ -3612,6 +3670,14 @@ fn classify_error(err: &str) -> String {
         "host not allowed".to_string()
     } else if lower.contains("invalid http url") {
         "invalid http url".to_string()
+    } else if lower.contains("off (settings > integrations)") {
+        "integration off".to_string()
+    } else if lower.contains("token not set") || lower.contains("secret not found") {
+        "secret missing".to_string()
+    } else if lower.contains("url is not set") {
+        "integration not set up".to_string()
+    } else if lower.contains("larger than") {
+        "payload too large".to_string()
     } else if lower.contains("http") {
         "http error".to_string()
     } else if lower.contains("call cycle") {
@@ -3914,6 +3980,19 @@ fn now_iso() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn integration_errors_keep_their_reason_in_history() {
+        let _why = br_testwhy::why!("s20 verified 2026-12-21: integration errors were all 'step error' in history; classify_error keeps off / secret missing / not set up / too large");
+        assert_eq!(classify_error(super::super::integrations::WEBHOOKS_OFF), "integration off");
+        assert_eq!(classify_error(super::super::integrations::HOME_ASSISTANT_OFF), "integration off");
+        assert_eq!(classify_error(super::super::integrations::HTTP_OFF), "integration off");
+        assert_eq!(classify_error("Home Assistant token not set (Settings > Integrations)"), "secret missing");
+        assert_eq!(classify_error("webhook secret not found (Settings > Integrations)"), "secret missing");
+        assert_eq!(classify_error("Home Assistant URL is not set (Settings > Integrations)"), "integration not set up");
+        assert_eq!(classify_error("webhook body is larger than 60 KB"), "payload too large");
+        assert_eq!(classify_error("http error"), "http error");
+    }
 
     #[test]
     fn run_log_drops_app_names() {

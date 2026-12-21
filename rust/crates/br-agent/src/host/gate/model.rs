@@ -1794,7 +1794,10 @@ impl<'a> DocParser<'a> {
                         }
                     };
                     let secret = match wt.get("secret") {
-                        None => None,
+                        None => {
+                            self.err_item(v, "webhook requires secret");
+                            continue;
+                        }
                         Some(si) => match si.as_str() {
                             Some(s) if br_core::integration_secrets::IntegrationSecrets::valid_name(s) => Some(s.to_string()),
                             _ => {
@@ -2561,5 +2564,17 @@ mod net_tests {
         }
         assert!(HttpMethod::Delete.changes_state() && !HttpMethod::Post.changes_state());
         assert!(!http_header_name_ok("Host") && !http_header_name_ok("Proxy-Authorization") && http_header_name_ok("X-Token"));
+    }
+
+    #[test]
+    fn webhook_step_requires_a_secret() {
+        let _why = br_testwhy::why!("s20 verified 2026-12-21: every webhook is signed, so a webhook step without secret is refused at parse");
+        let p = |step: &str| {
+            RuleSet::parse(&format!("version = 1\n\n[[rule]]\nname = \"r\"\n[rule.trigger]\nmanual = true\n[[rule.step]]\n{step}\n"))
+                .map(|_| ())
+                .map_err(|e| format!("{e:?}"))
+        };
+        assert!(p("webhook = { url = \"http://localhost:9/h\", event = \"x\" }").unwrap_err().contains("webhook requires secret"));
+        assert!(p("webhook = { url = \"http://localhost:9/h\", event = \"x\", secret = \"phone\" }").is_ok());
     }
 }

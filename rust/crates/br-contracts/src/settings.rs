@@ -1216,6 +1216,49 @@ fn valid_gate_host(h: &str) -> bool {
     })
 }
 
+pub fn valid_home_assistant_url(v: &str) -> bool {
+    if v.is_empty() || v.len() > 256 || v.contains(char::is_whitespace) || v.contains(['@', '?', '#', '\\']) {
+        return false;
+    }
+    let lower = v.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://")) else {
+        return false;
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    let (host, port) = if let Some(r) = authority.strip_prefix('[') {
+        let Some((h, tail)) = r.split_once(']') else {
+            return false;
+        };
+        if h.is_empty() || !h.chars().all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.') {
+            return false;
+        }
+        match tail {
+            "" => (h, None),
+            t => match t.strip_prefix(':') {
+                Some(p) => (h, Some(p)),
+                None => return false,
+            },
+        }
+    } else {
+        match authority.split_once(':') {
+            Some((h, p)) => {
+                if h.is_empty() || !h.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.') {
+                    return false;
+                }
+                (h, Some(p))
+            }
+            None => {
+                if authority.is_empty() || !authority.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.') {
+                    return false;
+                }
+                (authority, None)
+            }
+        }
+    };
+    !host.is_empty()
+        && port.is_none_or(|p| !p.is_empty() && p.len() <= 5 && p.parse::<u16>().is_ok_and(|n| n > 0))
+}
+
 fn non_empty_trimmed_len_128(s: &str) -> bool {
     let n = s.encode_utf16().count();
     (1..=128).contains(&n) && !s.trim().is_empty()
@@ -1510,6 +1553,11 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
             s.gate.allow_hosts.len() <= 20
                 && s.gate.allow_hosts.iter().all(|h| valid_gate_host(h)),
         ),
+        (
+            "integrations.homeAssistantUrl",
+            s.integrations.home_assistant_url.is_empty()
+                || valid_home_assistant_url(&s.integrations.home_assistant_url),
+        ),
     ];
     for (key, ok) in rules {
         if !ok {
@@ -1528,6 +1576,23 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn home_assistant_url_is_validated_in_core() {
+        let _why = br_testwhy::why!("s20 verified 2026-12-21: integrations.homeAssistantUrl had UI-only checks; core refuses userinfo, query, fragment, bad host/port, over 256");
+        for ok in ["http://homeassistant.local:8123", "https://ha.example.com/", "http://192.168.1.5:8123", "http://[fd00::1]:8123", "https://example.com/ha"] {
+            assert!(valid_home_assistant_url(ok), "{ok}");
+        }
+        for bad in ["", "ftp://x", "http://", "http://user:pw@host", "http://h/?a=1", "http://h/#x", "http://h:0", "http://h:99999", "http://h :1", "http://h_x", "http://[zz]"] {
+            assert!(!valid_home_assistant_url(bad), "{bad}");
+        }
+        assert!(!valid_home_assistant_url(&format!("https://{}.com", "a".repeat(260))));
+        let mut s = Settings::default();
+        s.integrations.home_assistant_url = "http://u:p@h".to_string();
+        assert_eq!(validate_settings(&s), Some("integrations.homeAssistantUrl"));
+        s.integrations.home_assistant_url.clear();
+        assert_eq!(validate_settings(&s), None);
+    }
 
     #[test]
     fn gpu_yield_null_deserializes_to_empty_string() {
