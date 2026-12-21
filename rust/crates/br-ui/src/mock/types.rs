@@ -1519,6 +1519,7 @@ pub struct AiSettings {
     pub rule_assist: bool,
     pub local_vision: bool,
     pub rule_placeholders: bool,
+    pub local_api: String,
 }
 
 impl Default for AiSettings {
@@ -1540,6 +1541,7 @@ impl Default for AiSettings {
             rule_assist: true,
             local_vision: false,
             rule_placeholders: true,
+            local_api: "openai".to_string(),
         }
     }
 }
@@ -1625,6 +1627,8 @@ pub struct GateSettings {
     pub write_folders: Vec<String>,
     pub allow_hosts: Vec<String>,
     pub protect_system: bool,
+    pub outside_clients: Vec<String>,
+    pub outside_blocked: Vec<String>,
 }
 
 impl Default for GateSettings {
@@ -1635,6 +1639,8 @@ impl Default for GateSettings {
             write_folders: vec![r"%USERPROFILE%\Documents\BetterRecall Gate".to_string()],
             allow_hosts: Vec::new(),
             protect_system: true,
+            outside_clients: Vec::new(),
+            outside_blocked: Vec::new(),
         }
     }
 }

@@ -272,6 +272,9 @@ pub const HIDDEN_KEYS: &[&str] = &[
     "ui.noticesSnoozed",
     "ui.settingsCollapsed",
     "inference.residencyEnabled",
+    "ai.localApi",
+    "gate.outsideClients",
+    "gate.outsideBlocked",
 ];
 
 pub fn sub_of_key(key: &str) -> Option<&'static str> {
