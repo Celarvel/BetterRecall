@@ -129,6 +129,7 @@ pub const BTN_INSTALL: &str = "Install";
 pub const BTN_UPGRADE: &str = "Upgrade";
 pub const BTN_UNINSTALL: &str = "Uninstall";
 pub const BTN_NEXT: &str = "Next";
+pub const BTN_BACK: &str = "Back";
 pub const BTN_FINISH: &str = "Finish";
 pub const BTN_CANCEL: &str = "Cancel";
 pub const BTN_STOP_DOWNLOAD: &str = "Stop download";

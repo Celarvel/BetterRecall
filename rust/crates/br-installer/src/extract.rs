@@ -4,7 +4,7 @@
 //! Verified payload extraction into a per-PID staging folder with cleanup on failure.
 
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
@@ -282,7 +282,15 @@ where
 
     progress.step(Step::Extracting);
     let sha256_hex = trailer.sha256_hex();
-    let extracted_files = extract_entries(exe, trailer, &staging_dir, progress)?;
+    let installed = ctx.install_dir.is_dir().then_some(ctx.install_dir.as_path());
+    let (extracted_files, kept_files) =
+        extract_entries(exe, trailer, &staging_dir, installed, progress)?;
+    if installed.is_some() {
+        log_line(
+            &ctx.home,
+            &format!("extract: {kept_files} of {extracted_files} app files unchanged, kept"),
+        );
+    }
 
     let marker_content = format!("{}\n{}\n{}\n", manifest.version, sha256_hex, extracted_files);
     fs::write(staging_dir.join(INSTALL_MARKER), marker_content).map_err(|e| {
@@ -305,8 +313,9 @@ fn extract_entries(
     exe: &Path,
     trailer: &Trailer,
     staging_dir: &Path,
+    installed: Option<&Path>,
     progress: &dyn Progress,
-) -> Result<u64, InstallError> {
+) -> Result<(u64, u64), InstallError> {
     let reader = open_payload_reader(exe, trailer)?;
     let mut archive = ZipArchive::new(reader)
         .map_err(|e| InstallError::Payload(format!("invalid payload zip: {e}")))?;
@@ -327,6 +336,7 @@ fn extract_entries(
     }
 
     let mut file_count = 0u64;
+    let mut kept_count = 0u64;
     let mut done_bytes = 0u64;
     for i in 0..archive.len() {
         if progress.cancelled() {
@@ -364,6 +374,24 @@ fn extract_entries(
             fs::create_dir_all(p)
                 .map_err(|e| InstallError::io(format!("creating directory {}", p.display()), e))?;
         }
+        if let Some(old) = installed.map(|dir| dir.join(&rel))
+            && fs::symlink_metadata(&old).is_ok_and(|m| m.is_file() && m.len() == entry_size)
+        {
+            let same = same_content(&mut entry, &old).unwrap_or(false);
+            if same && fs::hard_link(&old, &dest).is_ok() {
+                file_count += 1;
+                kept_count += 1;
+                done_bytes = done_bytes.saturating_add(entry_size);
+                if entry_size > 0 && done_bytes < total_bytes {
+                    progress.bytes(done_bytes, total_bytes);
+                }
+                continue;
+            }
+            drop(entry);
+            entry = archive
+                .by_index(i)
+                .map_err(|e| InstallError::Payload(format!("reading zip entry {i}: {e}")))?;
+        }
         let mut out = File::create(&dest)
             .map_err(|e| InstallError::io(format!("creating {}", dest.display()), e))?;
         io::copy(&mut entry, &mut out)
@@ -379,7 +407,36 @@ fn extract_entries(
         return Err(InstallError::Cancelled);
     }
     progress.bytes(total_bytes, total_bytes);
-    Ok(file_count)
+    Ok((file_count, kept_count))
+}
+
+fn same_content(incoming: &mut impl Read, installed: &Path) -> io::Result<bool> {
+    let mut old = File::open(installed)?;
+    let mut a = vec![0u8; 64 * 1024];
+    let mut b = vec![0u8; 64 * 1024];
+    loop {
+        let n = read_full(incoming, &mut a)?;
+        let m = read_full(&mut old, &mut b)?;
+        if n != m || a[..n] != b[..m] {
+            return Ok(false);
+        }
+        if n == 0 {
+            return Ok(true);
+        }
+    }
+}
+
+fn read_full(r: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match r.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(filled)
 }
 
 fn safe_relative_path(raw: &str, enclosed: Option<PathBuf>) -> Result<PathBuf, InstallError> {
