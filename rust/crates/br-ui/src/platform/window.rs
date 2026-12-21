@@ -686,49 +686,181 @@ pub fn own_window_shown() -> bool {
     found
 }
 
-pub struct TopmostLowered(Vec<isize>);
+#[derive(Clone, Copy)]
+struct HelloSaved {
+    hwnd: isize,
+    topmost: bool,
+    rect: RECT,
+}
+
+pub struct TopmostLowered {
+    saved: Vec<HelloSaved>,
+    foreground: Option<isize>,
+}
+
+#[derive(Default)]
+struct HelloScan {
+    pid: u32,
+    covered: bool,
+    saved: Vec<HelloSaved>,
+}
+
+fn window_cloaked(hwnd: HWND) -> bool {
+    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+    let mut cloaked = 0u32;
+    // SAFETY: hwnd is a window handle from EnumWindows and cloaked is a valid u32 stack out-pointer.
+    unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            (&mut cloaked as *mut u32).cast(),
+            size_of::<u32>() as u32,
+        )
+        .is_ok()
+            && cloaked != 0
+    }
+}
+
+fn own_live_window(hwnd: HWND, pid: u32) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsWindow};
+    let mut owner = 0u32;
+    // SAFETY: IsWindow and GetWindowThreadProcessId accept any HWND value; owner is a valid stack out-pointer.
+    unsafe {
+        IsWindow(Some(hwnd)).as_bool() && {
+            GetWindowThreadProcessId(hwnd, Some(&mut owner));
+            owner == pid
+        }
+    }
+}
 
 pub fn lower_own_topmost() -> TopmostLowered {
     use windows::Win32::System::Threading::GetCurrentProcessId;
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowThreadProcessId, IsWindowVisible, WS_EX_TOPMOST,
+        EnumWindows, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_TOPMOST,
     };
     use windows::core::BOOL;
 
     unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        // SAFETY: lparam points to the stack-allocated acc tuple in lower_own_topmost, live for this synchronous EnumWindows call.
-        let out = unsafe { &mut *(lparam.0 as *mut (u32, Vec<isize>)) };
+        // SAFETY: lparam points to the stack-allocated HelloScan in lower_own_topmost, live for this synchronous EnumWindows call.
+        let out = unsafe { &mut *(lparam.0 as *mut HelloScan) };
+        // SAFETY: hwnd is a window handle from EnumWindows; IsWindowVisible and IsIconic accept any HWND.
+        let shown = unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() };
+        if !shown || window_cloaked(hwnd) {
+            return BOOL(1);
+        }
         let mut pid = 0u32;
         // SAFETY: hwnd is a window handle from EnumWindows and pid is a valid stack out-pointer.
         unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-        // SAFETY: hwnd is a window handle from EnumWindows.
-        if pid == out.0 && unsafe { IsWindowVisible(hwnd) }.as_bool() {
-            // SAFETY: hwnd is a visible window owned by this process; GWL_EXSTYLE reads its extended style bits.
-            let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
-            if ex & WS_EX_TOPMOST.0 != 0 {
-                out.1.push(hwnd.0 as isize);
+        // SAFETY: hwnd is a visible window from EnumWindows; GWL_EXSTYLE reads its extended style bits.
+        let topmost = (unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0) != 0;
+        if pid != out.pid {
+            if !topmost {
+                out.covered = true;
+            }
+            return BOOL(1);
+        }
+        if topmost || !out.covered {
+            let mut rect = RECT::default();
+            // SAFETY: hwnd is a visible window owned by this process and rect is a valid stack out-pointer.
+            if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {
+                out.saved.push(HelloSaved {
+                    hwnd: hwnd.0 as isize,
+                    topmost,
+                    rect,
+                });
             }
         }
         BOOL(1)
     }
 
-    // SAFETY: GetCurrentProcessId takes no arguments and returns this process's ID.
-    let mut acc: (u32, Vec<isize>) = (unsafe { GetCurrentProcessId() }, Vec::new());
-    // SAFETY: EnumWindows invokes collect synchronously on this thread while acc remains alive on the stack.
+    let mut scan = HelloScan {
+        // SAFETY: GetCurrentProcessId takes no arguments and returns this process's ID.
+        pid: unsafe { GetCurrentProcessId() },
+        ..Default::default()
+    };
+    // SAFETY: EnumWindows invokes collect synchronously on this thread while scan remains alive on the stack.
     unsafe {
-        let _ = EnumWindows(Some(collect), LPARAM(&mut acc as *mut _ as isize));
+        let _ = EnumWindows(Some(collect), LPARAM(&mut scan as *mut HelloScan as isize));
     }
-    for &h in &acc.1 {
-        set_launcher_topmost(HWND(h as *mut c_void), false);
+    for s in scan.saved.iter().filter(|s| s.topmost) {
+        set_launcher_topmost(HWND(s.hwnd as *mut c_void), false);
     }
-    TopmostLowered(acc.1)
+    TopmostLowered {
+        saved: scan.saved,
+        foreground: own_foreground_window(),
+    }
+}
+
+fn restore_after_hello(saved: &[HelloSaved], foreground: Option<isize>) {
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsIconic, IsWindowVisible, SW_SHOWNOACTIVATE,
+    };
+    use windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONULL;
+    // SAFETY: GetCurrentProcessId takes no arguments and returns this process's ID.
+    let pid = unsafe { GetCurrentProcessId() };
+    for s in saved.iter().rev() {
+        let hwnd = HWND(s.hwnd as *mut c_void);
+        // SAFETY: own_live_window confirmed hwnd is a live window of this process; the calls below only read or move it.
+        unsafe {
+            if !own_live_window(hwnd, pid) || !IsWindowVisible(hwnd).as_bool() {
+                continue;
+            }
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
+            if !IsZoomed(hwnd).as_bool()
+                && MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL).is_invalid()
+            {
+                let r = s.rect;
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+                clamp_hwnd_to_work_area(hwnd);
+            }
+            set_launcher_topmost(hwnd, true);
+            if !s.topmost {
+                set_launcher_topmost(hwnd, false);
+            }
+        }
+    }
+    if let Some(fg) = foreground {
+        let hwnd = HWND(fg as *mut c_void);
+        // SAFETY: own_live_window confirmed hwnd is a live window of this process; SetForegroundWindow takes it by value.
+        unsafe {
+            if own_live_window(hwnd, pid) && IsWindowVisible(hwnd).as_bool() {
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
+    }
 }
 
 impl Drop for TopmostLowered {
     fn drop(&mut self) {
-        for &h in &self.0 {
-            set_launcher_topmost(HWND(h as *mut c_void), true);
+        let saved = std::mem::take(&mut self.saved);
+        let foreground = self.foreground;
+        restore_after_hello(&saved, foreground);
+        if saved.is_empty() && foreground.is_none() {
+            return;
         }
+        let _ = std::thread::Builder::new()
+            .name("br-ui-hello-restore".into())
+            .spawn(move || {
+                let mut restores = 0;
+                for _ in 0..10 {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    if restores < 3 && !foreground_is_own_process() {
+                        restore_after_hello(&saved, foreground);
+                        restores += 1;
+                    }
+                }
+            });
     }
 }
 
