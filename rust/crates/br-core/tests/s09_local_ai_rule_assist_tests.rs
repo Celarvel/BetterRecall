@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Celarvel
+
+//! Local AI probe parsing and AI Rule Assist placeholders (0.7.0 s9, s14).
+
+use br_core::ai::local_ai::{base_of, leaves_pc, parse_ollama_tags, parse_openai_models};
+use br_core::ai::rule_assist::{redact_rule, restore, strip_fences};
+
+#[test]
+fn openai_and_ollama_model_lists_parse_with_vision_and_cloud_flags() {
+    let _why = br_testwhy::why!("s09 verified 2026-12-21: /v1/models and /api/tags lists parse; vision from capabilities/type/name, -cloud models flagged as leaving the PC");
+    let m = parse_openai_models(r#"{"data":[{"id":"qwen3:8b","owned_by":"library"},{"id":"llava:7b"},{"id":"gpt-oss:120b-cloud"},{"id":"x","type":"vlm"}]}"#).unwrap();
+    assert_eq!(m.len(), 4);
+    assert!(!m[0].vision && !m[0].leaves_pc);
+    assert!(m[1].vision);
+    assert!(m[2].leaves_pc);
+    assert!(m[3].vision);
+    let t = parse_ollama_tags(r#"{"models":[{"name":"gemma3:4b","details":{"families":["gemma3"]}},{"name":"mistral:7b","details":{"families":["llama","clip"]}}]}"#).unwrap();
+    assert!(t[0].vision && t[1].vision);
+    assert!(parse_openai_models("not json").is_none());
+    assert!(leaves_pc("openrouter/auto", ""));
+    assert_eq!(base_of("http://127.0.0.1:11434/v1/"), "http://127.0.0.1:11434");
+}
+
+#[test]
+fn rule_secrets_become_placeholders_and_come_back() {
+    let _why = br_testwhy::why!("s09 verified 2026-12-21: header values, URL userinfo/query, token-shaped strings, match patterns and the user folder are hidden; restore puts values back and flags dropped/invented placeholders");
+    let rule = "[[rule.step]]\nkind = \"http\"\nurl = \"http://me:pw@127.0.0.1:8123/api?token=abc&x=\"\nheaders = { \"Authorization\" = \"Bearer zz\" }\nkey = \"sk1234567890abcdefghij\"\npath = \"C:\\\\Users\\\\Alice\\\\Documents\\\\a.txt\"\n[rule.trigger]\ntext_contains = \"MyBank\"\nname = \"plain\"\n";
+    let r = redact_rule(rule, Some(r"C:\Users\Alice"), None);
+    for secret in ["me:pw", "abc", "Bearer zz", "sk1234567890abcdefghij", "Alice", "MyBank"] {
+        assert!(!r.text.contains(secret), "{secret} leaked: {}", r.text);
+    }
+    assert!(r.text.contains("\"Authorization\""));
+    assert!(r.text.contains("name = \"plain\""));
+    assert!(r.text.contains("%USERPROFILE%"));
+    assert_eq!(r.count, 5);
+    let back = restore(&r.text, &r.secrets);
+    assert!(back.dropped.is_empty() && back.invented.is_empty());
+    assert!(back.text.contains("Bearer zz") && back.text.contains("MyBank") && back.text.contains("me:pw@"));
+    let bad = restore("a = \"<secret-1>\"\nb = \"<secret-9>\"", &r.secrets);
+    assert_eq!(bad.invented, vec![9]);
+    assert_eq!(bad.dropped, vec![2, 3, 4, 5]);
+    assert!(bad.text.contains("b = \"\""));
+    assert_eq!(strip_fences("```toml\na = 1\n```"), "a = 1");
+}
+
+#[test]
+fn inline_table_and_multiline_values_are_hidden() {
+    let _why = br_testwhy::why!("s09 verified 2026-12-21: review fix, inline-table pattern keys (capture = { title_contains }), nested http headers and multi-line array/triple-quoted pattern values become placeholders; keys and plain values stay");
+    let rule = "[gate.rules.bank]\ncapture = { app = \"bank.exe\", title_contains = \"MyBank\", text_contains = \"password\" }\nhttp = { url = \"http://127.0.0.1:9/x\", headers = { Authorization = \"Bearer abcdef\" } }\ntext_contains = [\n  \"OtherBank\",\n  \"pin code\"\n]\ntitle_matches = \"\"\"\nSecret Title\n\"\"\"\nlabel = \"keep me\"\n";
+    let r = redact_rule(rule, None, None);
+    for secret in ["MyBank", "password", "Bearer abcdef", "OtherBank", "pin code", "Secret Title"] {
+        assert!(!r.text.contains(secret), "{secret} leaked: {}", r.text);
+    }
+    for kept in ["app = \"bank.exe\"", "Authorization = ", "label = \"keep me\"", "http://127.0.0.1:9/x", "[gate.rules.bank]"] {
+        assert!(r.text.contains(kept), "{kept} missing: {}", r.text);
+    }
+    let back = restore(&r.text, &r.secrets);
+    assert_eq!(back.text, rule);
+}
+
+#[test]
+fn ollama_ndjson_stream_yields_text_tool_calls_and_usage() {
+    let _why = br_testwhy::why!("s09 verified 2026-12-21: review fix, native Ollama /api/chat NDJSON stream gives text, tool calls with object args, token counts; request goes to {base}/api/chat");
+    use br_core::ai::chat_provider::ChatProvider;
+    use br_core::ai::providers::OllamaChat;
+    let body = "{\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}\n{\"message\":{\"role\":\"assistant\",\"content\":\"lo\",\"tool_calls\":[{\"function\":{\"name\":\"search_history\",\"arguments\":{\"query\":\"x\"}}}]},\"done\":false}\n{\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":7,\"eval_count\":3}\n";
+    let mut r = body.as_bytes();
+    let mut seen = String::new();
+    let turn = OllamaChat.read_stream(&mut r, &mut |t| seen.push_str(t), &br_core::cancel::CancelToken::none()).unwrap();
+    assert_eq!(seen, "Hello");
+    assert_eq!(turn.calls.len(), 1);
+    assert_eq!(turn.calls[0].args.get("query").and_then(|v| v.as_str()), Some("x"));
+    assert_eq!((turn.input_tokens, turn.output_tokens), (7, 3));
+    assert_eq!(turn.stop_reason, "tool_calls");
+}

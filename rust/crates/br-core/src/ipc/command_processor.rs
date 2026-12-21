@@ -462,7 +462,7 @@ impl CommandProcessor {
         "An unlock password is already set. Use Forgot password to reset it.";
     pub const ERR_SETUP_NOT_NEEDED: &'static str =
         "Windows Hello works on this PC. Unlock with it, then set a password in Settings.";
-    pub const USAGE_AI: &'static str = "Usage: ai | ai setkey <key> | ai clearkey";
+    pub const USAGE_AI: &'static str = "Usage: ai | ai setkey <key> | ai clearkey | ai probe [port|endpoint] | ai detect | ai ruleassist-preview <json> | ai ruleassist-send <json>";
     pub const USAGE_INTEGRATIONS: &'static str = "Usage: integrations secrets | integrations setsecret <name> <value> | integrations clearsecret <name>";
     pub const ERR_SECRET_RULE: &'static str = "Secret names use a-z, 0-9, _ and - (up to 32). Secrets are 1 to 4096 printable characters with no spaces.";
     pub const USAGE_DESCRIBE: &'static str = "Usage: describe preview <id> | describe send <token>";
@@ -515,6 +515,11 @@ impl CommandProcessor {
     pub const ERR_TOO_MANY_PREFIX: &'static str = "Too many attempts. Try again in ";
     pub const ERR_AI_OFF: &'static str = "Cloud describe is off (config ai.enabled).";
     pub const ERR_NO_API_KEY: &'static str = "API key not set.";
+    pub const ERR_LOCAL_NO_VISION: &'static str = "The Local AI model is not marked as a vision model (config ai.localVision).";
+    pub const ERR_RULE_ASSIST_OFF: &'static str = "AI Rule Assist is off (config ai.enabled, ai.ruleAssist).";
+    pub const ERR_AI_ASK_OFF: &'static str = "AI Ask is off (config ai.enabled, ai.askEnabled).";
+    pub const ERR_RULE_ASSIST_GATE_OFF: &'static str = "Recall Gate is off.";
+    pub const ERR_RULE_ASSIST_SIZE: &'static str = "Request is empty or the rule or request is too long.";
     pub const ERR_API_KEY_RULE: &'static str = "Invalid API key.";
     pub const ERR_API_KEY_REMOVE: &'static str = "Could not remove the API key.";
     pub const ERR_NO_IMAGE: &'static str = "No image to describe.";
@@ -723,7 +728,7 @@ impl CommandProcessor {
         if let Some(ref c) = chat {
             let chat_for_settings = c.clone();
             guards.push(deps.settings.on_changed_guarded(move |s| {
-                if !s.ai.enabled {
+                if !AiDefaults::ask_on(&s.ai) {
                     chat_for_settings.stop_all();
                 }
             }));
@@ -1494,7 +1499,7 @@ impl CommandProcessor {
             "embedding-switch-estimate" => {
                 self.embedding_switch_estimate_verb(&args)
             }
-            "ai" => self.ai_verb(s, raw_rest(line)),
+            "ai" => self.ai_verb(s, raw_rest(line), ct),
             "integrations" => self.integrations_verb(s, raw_rest(line)),
             "describe" => self.describe(s, &args, ct),
             "export" => self.export(s, rest, ct),
@@ -3754,7 +3759,7 @@ impl CommandProcessor {
         }
     }
 
-    fn ai_verb(&self, s: &ClientSession, rest: &str) -> Reply {
+    fn ai_verb(&self, s: &ClientSession, rest: &str, ct: &CancelToken) -> Reply {
         let (sub, tail) = split_verb(rest);
         match sub.to_ascii_lowercase().as_str() {
             "" if tail.is_empty() => Reply::ok(CoreJson::to_string(&self.ai_state()).unwrap()),
@@ -3788,8 +3793,150 @@ impl CommandProcessor {
                 self.audit(s, "ai clearkey", 1, "");
                 Reply::ok(CoreJson::to_string(&self.ai_state()).unwrap())
             }
+            "probe" => {
+                let ai = self.live().ai;
+                let endpoint = if tail.is_empty() {
+                    AiDefaults::effective_endpoint(&ai)
+                } else if let Ok(port) = tail.parse::<u16>() {
+                    crate::ai::local_ai::endpoint_for_port(port)
+                } else {
+                    tail.to_string()
+                };
+                let configured = crate::ai::local_ai::base_of(&AiDefaults::effective_endpoint(&ai));
+                let key = if ai.provider == AiDefaults::LOCAL
+                    && crate::ai::local_ai::base_of(&endpoint).eq_ignore_ascii_case(&configured)
+                {
+                    self.d.ai_key.as_ref().and_then(|k| k.read(&ai))
+                } else {
+                    None
+                };
+                match crate::ai::local_ai::probe(&crate::ai::UreqTransport, &endpoint, key.as_deref(), ct) {
+                    Ok(p) => Reply::ok(serde_json::to_string(&p).unwrap_or_default()),
+                    Err(e) => Reply::err(e.message()),
+                }
+            }
+            "detect" if tail.is_empty() => {
+                let found: Vec<Value> = crate::ai::local_ai::detect(&crate::ai::UreqTransport, ct)
+                    .into_iter()
+                    .map(|(port, name, r)| match r {
+                        Ok(p) => serde_json::json!({ "port": port, "preset": name, "found": true, "probe": p }),
+                        Err(e) => serde_json::json!({ "port": port, "preset": name, "found": false, "error": e.message() }),
+                    })
+                    .collect();
+                Reply::ok(Value::Array(found).to_string())
+            }
+            "ruleassist-preview" if !tail.is_empty() => {
+                let ai = self.live().ai;
+                let (name, red, request) = match self.rule_assist_prep(&ai, tail) {
+                    Ok(x) => x,
+                    Err(e) => return Reply::err(e),
+                };
+                let name = name.as_str();
+                Reply::ok(
+                    serde_json::json!({
+                        "provider": ai.provider,
+                        "system": crate::ai::rule_assist::SYSTEM_PROMPT_SUMMARY,
+                        "docsVersion": crate::ai::rule_assist::docs_version(),
+                        "rule": red.text,
+                        "redacted": red.count,
+                        "message": crate::ai::rule_assist::user_message(name, &red.text, &request),
+                    })
+                    .to_string(),
+                )
+            }
+            "ruleassist-send" if !tail.is_empty() => {
+                let ai = self.live().ai;
+                let (name, red, request) = match self.rule_assist_prep(&ai, tail) {
+                    Ok(x) => x,
+                    Err(e) => return Reply::err(e),
+                };
+                if let Some(locked) = self.lock_error_for(s) {
+                    return Reply::err(locked);
+                }
+                if !AiDefaults::key_optional(&ai.provider)
+                    && self.d.ai_key.as_ref().and_then(|k| k.read(&ai)).is_none()
+                {
+                    return Reply::err(Self::ERR_NO_API_KEY);
+                }
+                let Some(ref chat) = self.chat else {
+                    return Reply::err(Self::ERR_AI_OFF);
+                };
+                let message = crate::ai::rule_assist::user_message(&name, &red.text, &request);
+                let answer = chat.complete_once(&crate::ai::rule_assist::system_text(), &message, ct);
+                let provider = ai.provider.clone();
+                match answer {
+                    Ok(text) => {
+                        let text = crate::ai::rule_assist::strip_fences(&text);
+                        let back = crate::ai::rule_assist::restore(&text, &red.secrets);
+                        self.audit(s, &format!("ai ruleassist {provider} {}", Self::audit_rule_name(&name)), 1, "");
+                        Reply::ok(
+                            serde_json::json!({
+                                "text": back.text,
+                                "dropped": back.dropped,
+                                "invented": back.invented,
+                                "question": text.trim_start().starts_with("QUESTION:"),
+                            })
+                            .to_string(),
+                        )
+                    }
+                    Err(f) => {
+                        self.audit(s, &format!("ai ruleassist {provider} {}", Self::audit_rule_name(&name)), 0, "");
+                        Reply::err(&f.message)
+                    }
+                }
+            }
+            "ruleassist-result" if !tail.is_empty() => {
+                let Ok(v) = serde_json::from_str::<Value>(tail) else {
+                    return Reply::err(Self::USAGE_AI);
+                };
+                let name = v.get("name").and_then(Value::as_str).unwrap_or("");
+                let accepted = v.get("accepted").and_then(Value::as_bool).unwrap_or(false);
+                let provider = self.live().ai.provider;
+                let verb = if accepted { "accepted" } else { "discarded" };
+                self.audit(s, &format!("ai ruleassist {verb} {provider} {}", Self::audit_rule_name(name)), i32::from(accepted), "");
+                Reply::ok("null".to_string())
+            }
             _ => Reply::err(Self::USAGE_AI),
         }
+    }
+
+    fn audit_rule_name(name: &str) -> String {
+        name.chars()
+            .filter(|c| c.is_ascii_alphanumeric() || "-_.".contains(*c))
+            .take(64)
+            .collect()
+    }
+
+    fn rule_assist_prep(
+        &self,
+        ai: &br_contracts::AiSettings,
+        tail: &str,
+    ) -> Result<(String, crate::ai::rule_assist::Redacted, String), &'static str> {
+        if !AiDefaults::rule_assist_on(ai) {
+            return Err(Self::ERR_RULE_ASSIST_OFF);
+        }
+        if !self.settings().gate.enabled {
+            return Err(Self::ERR_RULE_ASSIST_GATE_OFF);
+        }
+        let Ok(v) = serde_json::from_str::<Value>(tail) else {
+            return Err(Self::USAGE_AI);
+        };
+        let rule = v.get("rule").and_then(Value::as_str).unwrap_or("");
+        let name = v.get("name").and_then(Value::as_str).unwrap_or("");
+        let request = v.get("request").and_then(Value::as_str).unwrap_or("").trim();
+        if request.is_empty()
+            || rule.len() > crate::ai::rule_assist::MAX_RULE_CHARS
+            || request.len() > crate::ai::rule_assist::MAX_REQUEST_CHARS
+        {
+            return Err(Self::ERR_RULE_ASSIST_SIZE);
+        }
+        let red = crate::ai::rule_assist::redact_for_send(
+            rule,
+            AiDefaults::rule_placeholders(ai),
+            &crate::ai::BasicTextRedactor,
+        );
+        let request = crate::ai::TextRedactor::redact(&crate::ai::BasicTextRedactor, request);
+        Ok((name.to_string(), red, request))
     }
 
     fn describe(&self, s: &mut ClientSession, args: &[&str], ct: &CancelToken) -> Reply {
@@ -3803,6 +3950,9 @@ impl CommandProcessor {
         };
         if !ai.enabled {
             return Reply::err(Self::ERR_AI_OFF);
+        }
+        if !AiDefaults::sends_images(&ai) {
+            return Reply::err(Self::ERR_LOCAL_NO_VISION);
         }
         let key_needed = !AiDefaults::key_optional(&ai.provider);
         let now = self.now();
@@ -4710,6 +4860,9 @@ impl CommandProcessor {
                 let ai = self.settings().ai;
                 if !ai.enabled {
                     return Reply::err(Self::ERR_AI_OFF);
+                }
+                if !AiDefaults::ask_on(&ai) {
+                    return Reply::err(Self::ERR_AI_ASK_OFF);
                 }
                 if !AiDefaults::key_optional(&ai.provider)
                     && self.d.ai_key.as_ref().and_then(|k| k.read(&ai)).is_none()

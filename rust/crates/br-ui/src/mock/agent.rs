@@ -1487,6 +1487,10 @@ impl AgentApi for MockAgent {
             "ocr.enabled" => s.ocr.enabled = value,
             "ai.enabled" => s.ai.enabled = value,
             "ai.chatHistory" => s.ai.chat_history = value,
+            "ai.askEnabled" => s.ai.ask_enabled = value,
+            "ai.ruleAssist" => s.ai.rule_assist = value,
+            "ai.localVision" => s.ai.local_vision = value,
+            "ai.rulePlaceholders" => s.ai.rule_placeholders = value,
             "ai.fullImages" => s.ai.full_images = value,
             "mcp.fullImages" => s.mcp.full_images = value,
             k if k.starts_with("mcp.tools.") => {

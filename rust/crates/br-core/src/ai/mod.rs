@@ -8,8 +8,10 @@ pub mod chat_provider;
 pub mod chat_service;
 pub mod chat_share;
 pub mod cloud_describer;
+pub mod local_ai;
 pub mod provider_http;
 pub mod providers;
+pub mod rule_assist;
 
 pub use api_key_store::ApiKeyStore;
 pub use chat_provider::{ChatProvider, ChatRequest, ProviderTurn, ToolCall, ToolOutput, ToolSpec};

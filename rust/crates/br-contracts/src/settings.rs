@@ -165,6 +165,12 @@ pub struct AiSettings {
     pub chat_history: bool,
     pub full_images: bool,
     pub bypass_permissions: bool,
+    pub ask_enabled: bool,
+    pub rule_assist: bool,
+    pub local_vision: bool,
+    pub rule_placeholders: bool,
+    #[serde(deserialize_with = "deser_string_default_on_null")]
+    pub local_api: String,
 }
 
 impl Default for AiSettings {
@@ -182,6 +188,11 @@ impl Default for AiSettings {
             chat_history: true,
             full_images: false,
             bypass_permissions: false,
+            ask_enabled: true,
+            rule_assist: true,
+            local_vision: false,
+            rule_placeholders: true,
+            local_api: "openai".to_string(),
         }
     }
 }
@@ -212,6 +223,7 @@ impl AiDefaults {
     pub const CLAUDE: &'static str = "claude";
     pub const LOCAL: &'static str = "local";
     pub const PROVIDERS: [&'static str; 4] = [Self::GEMINI, Self::OPEN_AI, Self::CLAUDE, Self::LOCAL];
+    pub const LOCAL_OLLAMA: &'static str = "local-ollama";
     pub const LOCAL_PORTS: [(u16, &'static str); 3] = [(11434, "Ollama"), (1234, "LM Studio"), (8080, "llama.cpp")];
 
     pub fn wire(provider: &str) -> &str {
@@ -222,12 +234,37 @@ impl AiDefaults {
         provider == Self::OPEN_AI || provider == Self::LOCAL
     }
 
+    pub fn chat_provider(a: &AiSettings) -> &str {
+        if Self::is_local(a) && a.local_api.eq_ignore_ascii_case("ollama") { Self::LOCAL_OLLAMA } else { &a.provider }
+    }
+
     pub fn is_local(a: &AiSettings) -> bool {
         a.provider == Self::LOCAL
     }
 
     pub fn ends_guarantee(a: &AiSettings) -> bool {
         a.enabled && !Self::is_local(a)
+    }
+
+    pub fn sends_images(a: &AiSettings) -> bool {
+        !Self::is_local(a) || a.local_vision
+    }
+
+    pub fn share_rank(a: &AiSettings) -> i32 {
+        let rank = AiShare::rank(Some(&a.share));
+        if Self::sends_images(a) { rank } else { rank.min(AiShare::rank(Some(AiShare::TEXT))) }
+    }
+
+    pub fn ask_on(a: &AiSettings) -> bool {
+        a.enabled && a.ask_enabled
+    }
+
+    pub fn rule_assist_on(a: &AiSettings) -> bool {
+        a.enabled && a.rule_assist
+    }
+
+    pub fn rule_placeholders(a: &AiSettings) -> bool {
+        a.rule_placeholders || !Self::is_local(a)
     }
 
     pub fn endpoint(provider: &str) -> &'static str {
