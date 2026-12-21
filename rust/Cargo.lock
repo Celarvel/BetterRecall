@@ -820,6 +820,7 @@ dependencies = [
  "chrono",
  "fancy-regex",
  "libloading 0.9.1",
+ "native-tls",
  "p256",
  "png",
  "rand_core 0.6.4",

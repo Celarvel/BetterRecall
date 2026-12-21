@@ -367,6 +367,7 @@ pub(crate) fn rule_template(kind: &str, name: &str) -> String {
         "blocked" => "blocked = { reason = [\"no_ocr\", \"nsfw\"] }",
         "dropped" => "dropped = { reason = [\"behind_queue\"] }",
         "file" => "file = { folder = \"%USERPROFILE%\\\\Documents\\\\BetterRecall Gate\", pattern = \"*\", on = \"created\" }",
+        "home_assistant" => "home_assistant = { entity = \"binary_sensor.front_door\", to = \"on\" }",
         "message" => "message = \"my-message\"",
         "manual" => "manual = true",
         _ => "schedule = { every = \"5m\" }",
@@ -397,6 +398,7 @@ pub(crate) const TEMPLATE_KINDS: &[(&str, &str)] = &[
     ("blocked", "Frame blocked"),
     ("dropped", "Frame dropped"),
     ("file", "File changed"),
+    ("home_assistant", "Home Assistant"),
     ("message", "Message"),
     ("manual", "Manual"),
 ];

@@ -57,7 +57,7 @@ A trigger has exactly one event source plus optional filters.
 | Source | Value | Fires when |
 |---|---|---|
 | `schedule` | table | A time comes round (below). |
-| `capture` | `true` or table | A screen or audio capture is stored. Table keys: `app`, `title_contains`, `text_contains`, `text_matches` (a regular expression on the redacted on-screen text, case ignored, up to 256 characters; no look-around or back-references), `kind`, `entity` (a kind name or a list, such as `["email", "phone"]`: fires when the name and address detector found that kind of text on screen; needs the detector installed and name or address redaction on). Text and entity triggers fire after BetterRecall has read the frame, which takes seconds, or minutes when it is behind. |
+| `capture` | `true` or table | A screen or audio capture is stored. Table keys: `app`, `title_contains`, `text_contains`, `text_matches` (a regular expression on the redacted on-screen text, case ignored, up to 256 characters; no look-around or back-references), `kind`, `entity` (a kind name or a list, such as `["email", "phone"]`: fires when that kind of text was found on screen; `email`, `phone` and `card` are found by BetterRecall's own patterns and always work, other kinds such as `person`, `address` and `iban` come from the name and address detector and need it installed and name or address redaction on). Text and entity triggers fire after BetterRecall has read the frame, which takes seconds, or minutes when it is behind. |
 | `app_switch` | `true` or table | Another app comes to the front. Table keys: `app`, `title_contains`. |
 | `app_open` | `true` or table | A program started. Keys: `path` (full path, `*` allowed, case ignored), `signer` (publisher name from the program's signature). Payload: `path`, `pid`. Checked every 2 seconds, so very short-lived programs can be missed. |
 | `app_exit` | `true` or table | A program exited. Same keys and payload as `app_open`. |
@@ -65,6 +65,7 @@ A trigger has exactly one event source plus optional filters.
 | `transcript` | `true` or table | Whisper turned speech into text and it was stored. Keys: `text_contains` (case ignored, matched on the redacted text), `source` (`mic`, `system` or `any`). Payload: `ts` (when the speech started), `delay_ms`, `source`, `text` (redacted). Fires after transcription, seconds to minutes later; not real-time. |
 | `blocked` | `true` or table | A frame was not stored for privacy. Keys: `reason` (one or a list of `no_ocr`, `nsfw`, `deny_list`, `capture_excluded`, `private_browser`, `unscanned_hold`), `app`. Payload: `ts`, `delay_ms`, `app`, `reason`; never an image, text or title. `app` is empty when it is not known (`nsfw`, and a denied window on another screen). The same reason and app fire at most once every 5 seconds. `no_ocr` and `nsfw` come after processing, so they are late. |
 | `dropped` | `true` or table | A frame was skipped to save work. Keys: `reason` (one or a list of `duplicate`, `behind_queue`, `encode_budget`). Payload: `ts`, `reason`. The same reason fires at most once every 5 seconds. |
+| `home_assistant` | table | A Home Assistant entity changed state. Keys: `entity` (required, such as `light.desk` or `binary_sensor.front_door`), `from` and `to` (state text such as `on`, `off`, `home`; case ignored; leave out for any). Needs Settings > Integrations > Home Assistant (`integrations.homeAssistant`) with its URL and access token. Payload: `ts`, `entity`, `from`, `to` (state text only, no attributes). Changes of attributes alone do not fire. BetterRecall keeps one connection to Home Assistant open while a rule uses this trigger and reconnects on its own; turning Home Assistant off closes it at once. |
 | `idle` | `true` | You stop using the PC. |
 | `active` | `true` | You come back. |
 | `locked` | `true` | BetterRecall locks. |
@@ -92,7 +93,7 @@ Filters:
 | `when` | Expression; the rule starts only when it is true. The event is in `payload`. |
 | `cancel_on` | Message name, or `{ message = "name", where = "expression" }`. A running run stops when that message arrives. |
 
-Event payloads: capture `{ id, ts, kind, app, title, text }` (text is the redacted on-screen text); app_switch `{ app, title }`; power `{ on_battery, percent }`; app_open and app_exit `{ path, pid }`; model `{ ts, delay_ms, kind, result, component, fallback }`; transcript `{ ts, delay_ms, source, text }`; blocked `{ ts, delay_ms, app, reason }`; dropped `{ ts, reason }`; file `{ folder, path, name, event }`; capture also carries `delay_ms` and `entities` (the entity kinds found, empty unless a rule asks for `entity`); message: the payload the sender emitted (`{ source, payload }` for outside or MCP messages). Other sources have no payload.
+Event payloads: capture `{ id, ts, kind, app, title, text }` (text is the redacted on-screen text); app_switch `{ app, title }`; power `{ on_battery, percent }`; app_open and app_exit `{ path, pid }`; model `{ ts, delay_ms, kind, result, component, fallback }`; transcript `{ ts, delay_ms, source, text }`; blocked `{ ts, delay_ms, app, reason }`; dropped `{ ts, reason }`; file `{ folder, path, name, event }`; home_assistant `{ ts, entity, from, to }`; capture also carries `delay_ms` and `entities` (the entity kinds found, empty unless a rule asks for `entity`); message: the payload the sender emitted (`{ source, payload }` for outside or MCP messages). Other sources have no payload.
 
 ## Steps
 
@@ -133,7 +134,7 @@ Nested steps (`on_error`, `for_each`, `parallel`) go at most 4 levels deep and a
 | `screenshot` | `{ source = "now", app = "notepad.exe", format = "png", max_px = 1920 }` or `{ source = "capture", id = "{{ payload.id }}" }` | Powerful. Needs a step `id`, `gate.enabled` and `gate.screenshotsOut` (default off). `source = "now"` captures one visible window (`app`) or screen (`monitor` 1 to 16); `source = "capture"` loads a stored capture by `id`. `format`: `png` (default) or `jpg`. `max_px`: 64 to 7680 (default 1920). Every frame goes through deny lists, capture exclusion, private-browser check, fresh OCR redaction and the explicit-image filter, all fail closed. The image handle works only in `http`, `write`, `pipe` and `reply`; step result holds metadata `{ image, mime, width, height, bytes }` only. With `gate.screenshotsOutConfirm` on (default), every send asks Send / Block for 60 s. Refused while locked; lock, panic and purge cancel pending sends. |
 | `reply` | `reply = { image = "shot" }` | Powerful. Sends a screenshot step's redacted image (up to 8 MB) back to the outside program that started the rule with `gate run`. Requires an outside caller and `gate.screenshotsOut` on. |
 | `webhook` | `{ url = "https://...", event = "meeting", secret = "phone", data = "{\"room\": \"{{ payload.room }}\"}" }` | Powerful. Needs Settings > Integrations > Webhooks (`integrations.webhooks`). POSTs JSON `{ event, time, source, data }` to this PC or a host in `gate.allowHosts`; `data` is parsed as JSON when valid, else sent as text (60 KB). Internet hosts need https; plain http only on your home network. `secret` names a secret saved in Settings > Integrations: the body is signed with HMAC-SHA256 in `X-BetterRecall-Signature: sha256=<hex>`. The secret never appears in rules. Result: `{ status, headers, body, json }`. |
-| `home_assistant` | `{ service = "light.turn_on", data = { entity_id = "light.desk" } }` | Powerful. Needs Settings > Integrations > Home Assistant (`integrations.homeAssistant`) with its URL and access token. Calls `<url>/api/services/<domain>/<service>` with `data` as the JSON body (16 KB). The token is kept encrypted by Windows, never in rules or exports. Result: `{ status, headers, body, json }`. |
+| `home_assistant` | `{ service = "light.turn_on", data = { entity_id = "light.desk" } }` | Powerful. Needs Settings > Integrations > Home Assistant (`integrations.homeAssistant`) with its URL and access token. Calls `<url>/api/services/<domain>/<service>` with `data` as the JSON body (16 KB). Text values in `data` can use `{{ }}`, such as `message = "{{ payload.app }} opened"`. The token is kept encrypted by Windows, never in rules or exports. Result: `{ status, headers, body, json }`. |
 
 Powerful actions (PowerShell, program, write, append, HTTP, pipe, screenshot, reply, webhook, Home Assistant) ask for Windows Hello or your password when a rule that has them is added or changed. With "Protect system" on (`gate.protectSystem`, default on), BetterRecall refuses scripts that touch the registry, device settings or BetterRecall's own files, hidden or encoded commands, and other shells, and runs PowerShell and programs at low integrity.
 
@@ -253,6 +254,15 @@ name = "meeting-light"
 app_open = { path = "C:\\Program Files\\Meetings\\*.exe", signer = "Meetings Inc" }
 [[rule.step]]
 home_assistant = { service = "light.turn_on", data = { entity_id = "light.office_door", color_name = "red" } }
+
+[[rule]]
+name = "door-opened"
+[rule.trigger]
+home_assistant = { entity = "binary_sensor.front_door", to = "on" }
+[[rule.step]]
+ipc = "pause"
+[[rule.step]]
+home_assistant = { service = "notify.mobile_app_phone", data = { message = "Front door opened, capture paused at {{ now }}" } }
 
 [[rule]]
 name = "meeting-started"

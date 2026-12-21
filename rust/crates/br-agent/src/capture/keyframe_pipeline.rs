@@ -2222,7 +2222,12 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
         crate::host::gate_signals::note_entities(
             req.ts.timestamp_millis(),
             grab.monitor,
-            o.lines.iter().filter_map(|l| l.entities.as_ref()).flatten().map(|e| e.label.clone()),
+            o.lines
+                .iter()
+                .filter_map(|l| l.entities.as_ref())
+                .flatten()
+                .map(|e| e.label.clone())
+                .chain(Redactor::regex_entity_kinds(&o.lines).into_iter().map(str::to_string)),
         );
     }
     // PRIVACY: paint all redacted text and password regions black in the pixel buffer before any replay sample or keyframe is encoded.

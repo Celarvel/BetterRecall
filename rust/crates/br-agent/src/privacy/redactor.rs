@@ -382,6 +382,19 @@ impl Redactor {
         out
     }
 
+    pub fn regex_entity_kinds(lines: &[OcrLine]) -> Vec<&'static str> {
+        const KINDS: [(&str, RedactionOptions); 3] = [
+            ("email", RedactionOptions { emails: true, ..RedactionOptions::NONE }),
+            ("phone", RedactionOptions { phones: true, ..RedactionOptions::NONE }),
+            ("card", RedactionOptions { cards: true, ..RedactionOptions::NONE }),
+        ];
+        KINDS
+            .iter()
+            .filter(|(_, o)| lines.iter().any(|l| !Self::string_spans(&l.text, *o).is_empty()))
+            .map(|(k, _)| *k)
+            .collect()
+    }
+
     pub fn transcript_spans(t: &str, o: RedactionOptions) -> Vec<(usize, usize)> {
         let mut spans = Self::string_spans(t, o);
         if t.is_empty() {

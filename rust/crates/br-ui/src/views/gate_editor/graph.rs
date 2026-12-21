@@ -16,7 +16,7 @@ pub const POWERFUL_KINDS: &[&str] = &[
 ];
 pub const TRIGGER_SOURCES: &[&str] = &[
     "schedule", "capture", "app_switch", "app_open", "app_exit", "idle", "active", "locked", "unlocked", "paused", "resumed", "power",
-    "started", "model", "transcript", "blocked", "dropped", "file", "message", "manual",
+    "started", "model", "transcript", "blocked", "dropped", "file", "home_assistant", "message", "manual",
 ];
 pub const RULE_KEYS: &[&str] = &[
     "name", "enabled", "while_locked", "outside", "mcp", "public_name", "max_running", "on_busy", "debounce", "throttle", "cooldown", "between",

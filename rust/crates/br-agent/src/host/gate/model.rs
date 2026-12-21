@@ -200,6 +200,11 @@ pub(crate) enum TriggerKind {
         pattern: Option<String>,
         on: Vec<String>,
     },
+    HomeAssistant {
+        entity: String,
+        from: Option<String>,
+        to: Option<String>,
+    },
     Schedule(ScheduleSpec),
     Manual,
 }
@@ -339,7 +344,7 @@ pub(crate) enum ActionDef {
     },
     HomeAssistant {
         service: String,
-        data: Value,
+        data: PayloadTemplate,
     },
     WaitFor {
         message: String,
@@ -587,6 +592,21 @@ impl RuleSet {
             .any(|r| r.enabled && matches!(r.trigger.kind, TriggerKind::Model { .. }))
     }
 
+    pub fn home_assistant_entities(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .rules
+            .iter()
+            .filter(|r| r.enabled)
+            .filter_map(|r| match &r.trigger.kind {
+                TriggerKind::HomeAssistant { entity, .. } => Some(entity.clone()),
+                _ => None,
+            })
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
     pub fn wanted_signals(&self) -> u32 {
         use crate::host::gate_signals as gs;
         let mut mask = 0;
@@ -750,6 +770,13 @@ pub fn extract_http_host(url: &str) -> Option<String> {
         .trim_end_matches(']')
         .to_ascii_lowercase();
     if host.is_empty() { None } else { Some(host) }
+}
+
+pub fn home_assistant_entity_ok(s: &str) -> bool {
+    let part_ok = |p: &str| {
+        (1..=128).contains(&p.len()) && p.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+    };
+    matches!(s.split_once('.'), Some((d, n)) if part_ok(d) && part_ok(n))
 }
 
 pub fn home_assistant_service_ok(s: &str) -> bool {
@@ -1630,6 +1657,46 @@ impl<'a> DocParser<'a> {
                         self.err_item(v, "trigger.power must be a table");
                     }
                 }
+                "home_assistant" => {
+                    if kind.is_some() {
+                        self.err_item(v, "trigger may only have one event source");
+                        continue;
+                    }
+                    let Some(ht) = v.as_table_like() else {
+                        self.err_item(v, "trigger.home_assistant must be a table with 'entity'");
+                        continue;
+                    };
+                    let mut entity = None;
+                    let mut from = None;
+                    let mut to = None;
+                    for (hk, hv) in ht.iter() {
+                        match hk {
+                            "entity" => match hv.as_str().map(str::trim) {
+                                Some(e) if home_assistant_entity_ok(e) => entity = Some(e.to_string()),
+                                _ => self.err_item(hv, "home_assistant.entity must look like domain.name (a-z, 0-9, _), such as light.desk"),
+                            },
+                            "from" | "to" => match hv.as_str() {
+                                Some(st) if !st.is_empty() && st.len() <= 255 && !st.contains(['\r', '\n']) => {
+                                    if hk == "from" {
+                                        from = Some(st.to_string());
+                                    } else {
+                                        to = Some(st.to_string());
+                                    }
+                                }
+                                _ => self.err_item(hv, format!("home_assistant.{hk} must be a state text up to 255 characters")),
+                            },
+                            _ => self.err_item(hv, format!("unknown home_assistant key '{hk}'")),
+                        }
+                    }
+                    match entity {
+                        Some(entity) => kind = Some(TriggerKind::HomeAssistant { entity, from, to }),
+                        None => {
+                            if ht.get("entity").is_none() {
+                                self.err_item(v, "home_assistant requires 'entity'");
+                            }
+                        }
+                    }
+                }
                 "message" => {
                     if kind.is_some() {
                         self.err_item(v, "trigger may only have one event source");
@@ -2216,19 +2283,22 @@ impl<'a> DocParser<'a> {
                         }
                     };
                     let data = match ht.get("data") {
-                        None => Value::Object(serde_json::Map::new()),
-                        Some(di) => match item_to_json(di) {
-                            Ok(j @ Value::Object(_)) => j,
-                            _ => {
-                                self.err_item(di, "home_assistant.data must be a table");
+                        None => PayloadTemplate::Object(Vec::new()),
+                        Some(di) => {
+                            if di.to_string().len() > super::integrations::MAX_HA_DATA {
+                                self.err_item(v, "home_assistant.data is larger than 16 KB");
                                 continue;
                             }
-                        },
+                            match self.parse_payload_template_item(di) {
+                                Some(pt @ PayloadTemplate::Object(_)) => pt,
+                                Some(_) => {
+                                    self.err_item(di, "home_assistant.data must be a table");
+                                    continue;
+                                }
+                                None => continue,
+                            }
+                        }
                     };
-                    if data.to_string().len() > super::integrations::MAX_HA_DATA {
-                        self.err_item(v, "home_assistant.data is larger than 16 KB");
-                        continue;
-                    }
                     set_action(self, v, ActionDef::HomeAssistant { service, data });
                 }
                 "write" | "append" => {
@@ -3027,6 +3097,16 @@ fn trigger_summary(kind: &TriggerKind) -> String {
             }
             if !on.is_empty() {
                 s.push_str(&format!(" on={}", on.join(",")));
+            }
+            s
+        }
+        TriggerKind::HomeAssistant { entity, from, to } => {
+            let mut s = format!("home_assistant {entity}");
+            if let Some(f) = from {
+                s.push_str(&format!(" from={f}"));
+            }
+            if let Some(t) = to {
+                s.push_str(&format!(" to={t}"));
             }
             s
         }

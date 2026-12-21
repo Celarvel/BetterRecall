@@ -6,6 +6,7 @@
 pub mod actions;
 pub mod engine;
 pub mod expr;
+pub(crate) mod ha_watch;
 pub mod integrations;
 pub mod model;
 pub mod pipe_action;
