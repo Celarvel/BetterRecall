@@ -60,6 +60,7 @@ pub const GUARDED_PRIVACY_KEYS: &[&str] = &[
     "gate.writeFolders",
     "gate.allowHosts",
     "gate.protectSystem",
+    "gate.outsideClients",
     "mcp.enabled",
     "mcp.fullImages",
     "mcp.bypassPermissions",
@@ -278,6 +279,9 @@ pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
     if old.gate.protect_system && !new.gate.protect_system {
         out.push("gate.protectSystem");
     }
+    if any_added(&old.gate.outside_clients, &new.gate.outside_clients) {
+        out.push("gate.outsideClients");
+    }
     if !old.integrations.http && new.integrations.http {
         out.push("integrations.http");
     }
@@ -369,6 +373,7 @@ pub fn extract_guarded_values(s: &Settings) -> BTreeMap<String, Value> {
     map.insert("gate.writeFolders".to_string(), json!(s.gate.write_folders));
     map.insert("gate.allowHosts".to_string(), json!(s.gate.allow_hosts));
     map.insert("gate.protectSystem".to_string(), json!(s.gate.protect_system));
+    map.insert("gate.outsideClients".to_string(), json!(s.gate.outside_clients));
 
     map.insert("mcp.enabled".to_string(), json!(s.mcp.enabled));
     map.insert("mcp.fullImages".to_string(), json!(s.mcp.full_images));
@@ -608,6 +613,10 @@ pub fn apply_guarded_key(target: &mut Settings, key: &str, value: &Value) -> boo
         "gate.protectSystem" => {
             let Some(v) = value.as_bool() else { return false };
             target.gate.protect_system = v;
+        }
+        "gate.outsideClients" => {
+            let Some(v) = parse_string_vec(value) else { return false };
+            target.gate.outside_clients = v;
         }
         "mcp.enabled" => {
             let Some(v) = value.as_bool() else { return false };

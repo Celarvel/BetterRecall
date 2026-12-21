@@ -873,6 +873,10 @@ pub struct GateSettings {
     #[serde(deserialize_with = "deser_or_default")]
     pub allow_hosts: Vec<String>,
     pub protect_system: bool,
+    #[serde(deserialize_with = "deser_or_default")]
+    pub outside_clients: Vec<String>,
+    #[serde(deserialize_with = "deser_or_default")]
+    pub outside_blocked: Vec<String>,
 }
 
 impl Default for GateSettings {
@@ -883,6 +887,8 @@ impl Default for GateSettings {
             write_folders: vec![r"%USERPROFILE%\Documents\BetterRecall Gate".to_string()],
             allow_hosts: Vec::new(),
             protect_system: true,
+            outside_clients: Vec::new(),
+            outside_blocked: Vec::new(),
         }
     }
 }

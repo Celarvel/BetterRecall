@@ -36,6 +36,7 @@ use crate::core_json::{
 };
 use crate::crypto::{BlobCipher, HelloVerifyResult, KeyVault, PasswordCheck, UnlockPassword};
 use crate::ipc::audit_throttle::AuditThrottle;
+use crate::ipc::gate_callers::{AnswerEffect, CallerAnswer, CallerVerdict, GateCallers, OutsideCall};
 use crate::ipc::mcp_gate::{McpClientInfo, McpGate};
 use crate::ipc::pipe_server::{PipeConnection, PipeKind};
 use crate::ipc::pipe_stream::{PipeLineReader, PipeStream};
@@ -101,6 +102,7 @@ pub struct ClientSession {
     purge_tokens: HashMap<String, PurgeTicket>,
     pub(crate) mcp_claim: Option<String>,
     pub(crate) mcp_client: Option<McpClientInfo>,
+    pub(crate) created: Option<u64>,
     id: u64,
     pub(crate) peer: Option<PipeStream>,
     relock_ok: bool,
@@ -117,6 +119,7 @@ impl ClientSession {
             purge_tokens: HashMap::new(),
             mcp_claim: None,
             mcp_client: None,
+            created: None,
             id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
             peer: None,
             relock_ok: false,
@@ -372,6 +375,7 @@ type EpochStamp = Mutex<(DateTime<Utc>, u64)>;
 pub struct CommandProcessor {
     d: CommandDeps,
     mcp_gate: Arc<McpGate>,
+    gate_callers: GateCallers,
     connect_audit: AuditThrottle,
     last_unlock: EpochStamp,
     last_presence: EpochStamp,
@@ -725,6 +729,7 @@ impl CommandProcessor {
         Self {
             d: deps,
             mcp_gate,
+            gate_callers: GateCallers::new(),
             connect_audit: AuditThrottle::new(Duration::from_secs(60), 30, 512),
             last_unlock: Mutex::new((DateTime::<Utc>::MIN_UTC, 0)),
             last_presence: Mutex::new((DateTime::<Utc>::MIN_UTC, 0)),
@@ -910,6 +915,9 @@ impl CommandProcessor {
             conn.peer.image.unwrap_or_default(),
         );
         session.peer = Some(conn.stream.clone());
+        if session.kind == PipeKind::Public {
+            session.created = self.d.agent.process_created(session.pid);
+        }
         let _tickets_guard = SessionTicketsGuard {
             tickets: &self.describe_tickets,
             id: session.id,
@@ -1629,6 +1637,156 @@ impl CommandProcessor {
         cancel_lock_cts(&self.lock_cts);
         clear_describe_tickets(&self.describe_tickets, &self.describe_epoch);
         self.mcp_gate.clear_temporary();
+    }
+
+    pub const USAGE_GATE_PUBLIC: &'static str =
+        "Usage: gate run <rule> [json] | gate status | gate list | gate history <rule>";
+
+    fn note_outside_call(&self, s: &ClientSession, verb: &str, result: &str) {
+        self.gate_callers.record(OutsideCall {
+            ts: self.now().to_rfc3339(),
+            caller: s.image.clone(),
+            verb: verb.to_string(),
+            result: result.to_string(),
+        });
+    }
+
+    fn check_outside_caller(&self, s: &ClientSession, verb: &str) -> Result<(), Reply> {
+        // PRIVACY: outside Recall Gate callers must be pinned in gate.outsideClients (SHA-256 or signer); empty list means nobody.
+        // PRIVACY: identity is bound to the process that connected; a reused PID or another image is refused.
+        let info = self.d.agent.gate_caller(s.pid, s.created, &s.image);
+        let st = self.settings();
+        let (verdict, prompt) =
+            self.gate_callers
+                .check(&info, &s.image, &st.gate.outside_clients, &st.gate.outside_blocked);
+        match verdict {
+            CallerVerdict::Allowed => Ok(()),
+            CallerVerdict::Blocked => {
+                self.audit(s, &format!("{verb} refused blocked"), 0, "");
+                self.note_outside_call(s, verb, "blocked");
+                Err(Reply::err("This program is not allowed to use Recall Gate."))
+            }
+            CallerVerdict::Unidentified => {
+                self.audit(s, &format!("{verb} refused unidentified"), 0, "");
+                self.note_outside_call(s, verb, "unidentified");
+                Err(Reply::err("BetterRecall could not identify this program."))
+            }
+            CallerVerdict::Prompted => {
+                self.audit(s, &format!("{verb} refused not allowed"), 0, "");
+                self.note_outside_call(s, verb, "asked");
+                if let Some(p) = prompt
+                    && let Some(skipped) = self.gate_callers.toast_allowed()
+                {
+                    let display = if skipped > 0 {
+                        format!("{} (and {skipped} other requests)", p.display)
+                    } else {
+                        p.display.clone()
+                    };
+                    self.d.agent.gate_caller_prompt(&p.id, &display, p.script_host);
+                }
+                Err(Reply::err(
+                    "This program is not on the Recall Gate allow-list. BetterRecall asked you to allow it.",
+                ))
+            }
+        }
+    }
+
+    fn after_settings_change(
+        &self,
+        session: &ClientSession,
+        current: &Settings,
+        s: &Settings,
+        weakened: &[&'static str],
+    ) {
+        if !weakened.is_empty() {
+            let keys_str = weakened.join(", ");
+            self.audit(
+                session,
+                &format!("settings privacy {keys_str}"),
+                weakened.len() as i32,
+                "",
+            );
+            if !current.ai.bypass_permissions && s.ai.bypass_permissions {
+                self.audit(session, "ai bypassPermissions on", 1, "");
+            }
+            if !current.mcp.bypass_permissions && s.mcp.bypass_permissions {
+                self.audit(session, "mcp bypassPermissions on", 1, "");
+            }
+            if let Some(ref home) = self.d.home {
+                let db = (self.d.store)();
+                if let Err(e) =
+                    crate::privacy_log::append(home, self.now(), "settings_weakened", weakened)
+                {
+                    Log::warn_err("privacy.log append failed", &e.to_string());
+                }
+                if let Err(e) = crate::settings_guard::SettingsGuard::write(
+                    home,
+                    &self.d.keys,
+                    db.as_deref(),
+                    s,
+                ) {
+                    Log::warn_err("settings-guard write failed", &e);
+                }
+            }
+            self.d.agent.notify_privacy(
+                "BetterRecall privacy changed",
+                &format!("Privacy protection was lowered: {keys_str}"),
+            );
+        } else if let Some(ref home) = self.d.home {
+            let db = (self.d.store)();
+            crate::settings_guard::SettingsGuard::update_if_valid(
+                home,
+                &self.d.keys,
+                db.as_deref(),
+                s,
+            );
+        }
+    }
+
+    fn gate_caller_answer(&self, s: &ClientSession, rest: &str) -> Reply {
+        let (id, ans) = split_verb(rest);
+        let Some(answer) = CallerAnswer::parse(ans.trim()) else {
+            return Reply::err("Usage: gate caller <id> allow|once|deny|never");
+        };
+        if matches!(answer, CallerAnswer::Allow) && !self.fresh_presence() {
+            return Reply::err(&Self::err_presence_required(&["gate.outsideClients"]));
+        }
+        let Some(effect) = self.gate_callers.answer(id, answer) else {
+            return Reply::err("That request is gone or cannot be pinned.");
+        };
+        let st = self.settings();
+        let root = match effect {
+            AnswerEffect::None => {
+                self.audit(s, &format!("gate caller {}", ans.trim()), 1, "");
+                return Reply::ok("{}".to_string());
+            }
+            AnswerEffect::Pin(key) => {
+                let mut list = st.gate.outside_clients.clone();
+                if !list.contains(&key) {
+                    list.push(key);
+                }
+                serde_json::json!({ "gate": { "outsideClients": list } })
+            }
+            AnswerEffect::Block(key) => {
+                let mut list = st.gate.outside_blocked.clone();
+                if !list.contains(&key) {
+                    list.push(key);
+                }
+                serde_json::json!({ "gate": { "outsideBlocked": list } })
+            }
+        };
+        let (current, merged) = match self.d.settings.preview_update(&root) {
+            Ok(pair) => pair,
+            Err(err) => return Reply::err(&err),
+        };
+        let weakened = br_contracts::weakened_keys(&current, &merged);
+        if let Some(err) = self.d.settings.try_update(&root) {
+            return Reply::err(&err);
+        }
+        self.audit(s, &format!("gate caller {}", ans.trim()), 1, "");
+        let now = self.settings();
+        self.after_settings_change(s, &current, &now, &weakened);
+        Reply::ok("{}".to_string())
     }
 
     fn audit(&self, s: &ClientSession, verb: &str, count: i32, sha: &str) {
@@ -4099,52 +4257,7 @@ impl CommandProcessor {
                     return Reply::err(&err);
                 }
                 let s = self.settings();
-                if !weakened.is_empty() {
-                    let keys_str = weakened.join(", ");
-                    self.audit(
-                        session,
-                        &format!("settings privacy {keys_str}"),
-                        weakened.len() as i32,
-                        "",
-                    );
-                    if !current.ai.bypass_permissions && s.ai.bypass_permissions {
-                        self.audit(session, "ai bypassPermissions on", 1, "");
-                    }
-                    if !current.mcp.bypass_permissions && s.mcp.bypass_permissions {
-                        self.audit(session, "mcp bypassPermissions on", 1, "");
-                    }
-                    if let Some(ref home) = self.d.home {
-                        let db = (self.d.store)();
-                        if let Err(e) = crate::privacy_log::append(
-                            home,
-                            self.now(),
-                            "settings_weakened",
-                            &weakened,
-                        ) {
-                            Log::warn_err("privacy.log append failed", &e.to_string());
-                        }
-                        if let Err(e) = crate::settings_guard::SettingsGuard::write(
-                            home,
-                            &self.d.keys,
-                            db.as_deref(),
-                            &s,
-                        ) {
-                            Log::warn_err("settings-guard write failed", &e);
-                        }
-                    }
-                    self.d.agent.notify_privacy(
-                        "BetterRecall privacy changed",
-                        &format!("Privacy protection was lowered: {keys_str}"),
-                    );
-                } else if let Some(ref home) = self.d.home {
-                    let db = (self.d.store)();
-                    crate::settings_guard::SettingsGuard::update_if_valid(
-                        home,
-                        &self.d.keys,
-                        db.as_deref(),
-                        &s,
-                    );
-                }
+                self.after_settings_change(session, &current, &s, &weakened);
                 let new_dev_active = br_contracts::developer::active(&s);
                 if new_dev_active != old_dev_active {
                     let event = if new_dev_active {
@@ -4793,30 +4906,76 @@ impl CommandProcessor {
             if !self.settings().gate.allow_outside_trigger {
                 return Reply::err("Outside triggers are off.");
             }
-            if sub != "run" {
-                return Reply::err("Usage: gate run <rule>");
-            }
-            let rule = sub_rest.trim();
-            if !valid_gate_rule_name(rule) {
-                return Reply::err("Invalid rule name.");
-            }
-            if let Some(locked) = self.lock_error_for(s) {
-                return Reply::err(locked);
+            if !matches!(sub.as_str(), "run" | "status" | "list" | "history") {
+                return Reply::err(Self::USAGE_GATE_PUBLIC);
             }
             if self.rate_limited(s) {
                 return Reply::err(Self::ERR_RATE);
             }
-            let res = self.d.agent.gate(GateCall::Run {
-                rule: rule.to_string(),
-                dry: false,
-                source: GateSource::Outside,
-            });
-            self.audit(s, "gate run", if res.is_ok() { 1 } else { 0 }, "");
+            let verb_label = format!("gate {sub}");
+            if let Err(reply) = self.check_outside_caller(s, &verb_label) {
+                return reply;
+            }
+            // LOCK: pinned callers get the public projection while locked; runs follow the rule's while_locked in the engine.
+            let res = match sub.as_str() {
+                "run" => {
+                    let (rule, _) = split_verb(sub_rest);
+                    if !valid_gate_rule_name(rule) {
+                        return Reply::err("Invalid rule name.");
+                    }
+                    let payload =
+                        match validate_outside_payload(raw_rest(raw_rest(raw_rest_str)).trim()) {
+                            Ok(p) => p,
+                            Err(e) => return Reply::err(e),
+                        };
+                    self.d.agent.gate(GateCall::Run {
+                        rule: rule.to_string(),
+                        dry: false,
+                        source: GateSource::Outside,
+                        payload,
+                    })
+                }
+                "status" | "list" if sub_rest.trim().is_empty() => self
+                    .d
+                    .agent
+                    .gate(GateCall::OutsideList)
+                    .map(|json| public_rule_list(&json, sub == "status")),
+                "history" => {
+                    let rule = sub_rest.trim();
+                    if !valid_gate_rule_name(rule) {
+                        return Reply::err("Invalid rule name.");
+                    }
+                    self.d
+                        .agent
+                        .gate(GateCall::OutsideHistory { rule: rule.to_string() })
+                        .map(|json| public_history(&json))
+                }
+                _ => return Reply::err(Self::USAGE_GATE_PUBLIC),
+            };
+            self.audit(s, &verb_label, if res.is_ok() { 1 } else { 0 }, "");
+            self.note_outside_call(s, &verb_label, if res.is_ok() { "ok" } else { "failed" });
             return map_gate_reply(res);
         }
 
         if s.kind != PipeKind::Ui {
             return Reply::err("Unknown command 'gate'.");
+        }
+
+        match sub.as_str() {
+            "callers" if sub_rest.is_empty() => {
+                let s = self.settings();
+                return Reply::ok(
+                    serde_json::json!({
+                        "pending": self.gate_callers.pending(),
+                        "recent": self.gate_callers.recent(),
+                        "pinned": s.gate.outside_clients,
+                        "blocked": s.gate.outside_blocked,
+                    })
+                    .to_string(),
+                );
+            }
+            "caller" => return self.gate_caller_answer(s, sub_rest),
+            _ => {}
         }
 
         let raw_payload = raw_rest(raw_rest_str).trim();
@@ -4851,6 +5010,7 @@ impl CommandProcessor {
                     rule: rule.to_string(),
                     dry: false,
                     source: GateSource::Ui,
+                    payload: None,
                 }
             }
             "dry-run" => {
@@ -4862,6 +5022,7 @@ impl CommandProcessor {
                     rule: rule.to_string(),
                     dry: true,
                     source: GateSource::Ui,
+                    payload: None,
                 }
             }
             "enable" => {
@@ -4972,6 +5133,95 @@ fn valid_gate_token(token: &str, max_len: usize) -> bool {
         && !token.contains("..")
         && b.iter()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
+}
+
+pub const OUTSIDE_PAYLOAD_MAX: usize = 60 * 1024;
+pub const OUTSIDE_PAYLOAD_DEPTH: usize = 16;
+
+fn json_depth(v: &Value) -> usize {
+    match v {
+        Value::Array(a) => 1 + a.iter().map(json_depth).max().unwrap_or(0),
+        Value::Object(o) => 1 + o.values().map(json_depth).max().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+pub fn validate_outside_payload(raw: &str) -> Result<Option<Value>, &'static str> {
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    if raw.len() > OUTSIDE_PAYLOAD_MAX {
+        return Err("Payload is larger than 60 KB.");
+    }
+    let v: Value = serde_json::from_str(raw).map_err(|_| "Payload is not valid JSON.")?;
+    if json_depth(&v) > OUTSIDE_PAYLOAD_DEPTH {
+        return Err("Payload is nested deeper than 16 levels.");
+    }
+    Ok(Some(v))
+}
+
+pub fn public_result_class(v: Option<&Value>) -> Value {
+    let Some(r) = v.and_then(Value::as_str) else {
+        return Value::Null;
+    };
+    let class = match r {
+        "ok" => "ok",
+        "dry" => "dry",
+        _ if r.starts_with("cancelled") => "cancelled",
+        _ if r.starts_with("skipped") => "skipped",
+        _ if r.starts_with("held") => "held",
+        _ => "error",
+    };
+    Value::String(class.to_string())
+}
+
+pub fn public_rule_list(json: &str, status_only: bool) -> String {
+    let v: Value = serde_json::from_str(json).unwrap_or(Value::Null);
+    let rules: Vec<Value> = v
+        .get("rules")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .map(|r| {
+                    let mut o = serde_json::Map::new();
+                    for k in ["name", "enabled", "whileLocked", "lastRun"] {
+                        o.insert(k.to_string(), r.get(k).cloned().unwrap_or(Value::Null));
+                    }
+                    o.insert("lastResult".to_string(), public_result_class(r.get("lastResult")));
+                    Value::Object(o)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if status_only {
+        let running = v
+            .get("rules")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(|r| r.get("running").and_then(Value::as_u64)).sum::<u64>())
+            .unwrap_or(0);
+        serde_json::json!({ "running": running, "rules": rules }).to_string()
+    } else {
+        serde_json::json!({ "rules": rules }).to_string()
+    }
+}
+
+pub fn public_history(json: &str) -> String {
+    let v: Value = serde_json::from_str(json).unwrap_or(Value::Null);
+    let runs: Vec<Value> = v
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|r| {
+                    serde_json::json!({
+                        "start": r.get("start").cloned().unwrap_or(Value::Null),
+                        "end": r.get("end").cloned().unwrap_or(Value::Null),
+                        "result": public_result_class(r.get("result")),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    serde_json::json!({ "runs": runs }).to_string()
 }
 
 fn map_gate_reply(res: Result<String, AgentError>) -> Reply {

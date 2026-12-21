@@ -329,12 +329,19 @@ impl GateEngine {
         self.send(SchedMsg::Event(e));
     }
 
-    pub fn run(&self, rule: &str, dry: bool, source: &str) -> Result<u64, String> {
+    pub fn run(
+        &self,
+        rule: &str,
+        dry: bool,
+        source: &str,
+        payload: Option<Value>,
+    ) -> Result<u64, String> {
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         let msg = SchedMsg::ManualRun {
             rule: rule.to_string(),
             dry,
             source: source.to_string(),
+            payload,
             reply: reply_tx,
         };
         if !self.send(msg) {
@@ -436,6 +443,7 @@ enum SchedMsg {
         rule: String,
         dry: bool,
         source: String,
+        payload: Option<Value>,
         reply: mpsc::SyncSender<Result<u64, String>>,
     },
     SetPaused {
@@ -1040,9 +1048,10 @@ impl Scheduler {
                 rule,
                 dry,
                 source,
+                payload,
                 reply,
             } => {
-                let res = self.handle_manual_run(&rule, dry, &source);
+                let res = self.handle_manual_run(&rule, dry, &source, payload);
                 let _ = reply.send(res);
                 false
             }
@@ -1355,20 +1364,34 @@ impl Scheduler {
         }
     }
 
-    fn handle_manual_run(&mut self, rule: &str, dry: bool, source: &str) -> Result<u64, String> {
+    fn handle_manual_run(
+        &mut self,
+        rule: &str,
+        dry: bool,
+        source: &str,
+        outside_payload: Option<Value>,
+    ) -> Result<u64, String> {
         if self.paused && !dry {
             return Err("gate is paused".to_string());
         }
         let Some(&idx) = self.rule_index.get(rule) else {
             return Err(format!("rule not found: {rule}"));
         };
+        // PRIVACY: outside callers only reach rules that opt in with outside = true.
+        if source == "outside" && !self.rules[idx].def.outside {
+            return Err("rule does not accept outside runs (set outside = true)".to_string());
+        }
         if self.held(idx) && !dry {
             return Err("rule does not run while BetterRecall is locked".to_string());
         }
         if self.active_top_runs() >= GateLimits::MAX_RUNS {
             return Err("maximum concurrent runs reached".to_string());
         }
-        let payload = clamp_json_payload(json!({ "source": source }));
+        let mut payload = json!({ "source": source });
+        if let Some(p) = outside_payload {
+            payload["payload"] = p;
+        }
+        let payload = clamp_json_payload(payload);
         let trigger_desc = format!("manual:{source}");
         let run_id = self.start_run(idx, payload, trigger_desc, dry, 0, None, None);
         self.drain_ready();

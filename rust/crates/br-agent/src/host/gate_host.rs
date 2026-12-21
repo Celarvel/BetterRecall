@@ -847,7 +847,10 @@ impl GateRuntime {
     }
 
     pub fn call(&self, call: GateCall, unlocked: bool) -> Result<String, AgentError> {
-        let needs_unlock = !matches!(call, GateCall::Run { source: GateSource::Outside, .. });
+        let needs_unlock = !matches!(
+            call,
+            GateCall::Run { source: GateSource::Outside, .. } | GateCall::OutsideList | GateCall::OutsideHistory { .. }
+        );
         if needs_unlock && !unlocked {
             return Err(AgentError::InvalidOperation(ERR_LOCKED.to_string()));
         }
@@ -856,12 +859,12 @@ impl GateRuntime {
         }
         let ser = |v: Value| Ok(v.to_string());
         match call {
-            GateCall::List => ser(self.list_json()),
+            GateCall::List | GateCall::OutsideList => ser(self.list_json()),
             GateCall::Get | GateCall::Export => ser(json!({ "toml": self.current_text() })),
             GateCall::Set { toml, presence_ok } | GateCall::Import { toml, presence_ok } => {
                 self.apply(&toml, presence_ok)
             }
-            GateCall::Run { rule, dry, source } => {
+            GateCall::Run { rule, dry, source, payload } => {
                 let g = self.lock();
                 let Some(engine) = &g.engine else {
                     let msg = if g.enabled { ERR_NOT_RUNNING } else { ERR_GATE_OFF };
@@ -872,7 +875,7 @@ impl GateRuntime {
                     GateSource::Outside => "outside",
                 };
                 engine
-                    .run(&rule, dry, src)
+                    .run(&rule, dry, src, payload)
                     .map(|id| json!({ "runId": id }).to_string())
                     .map_err(AgentError::InvalidOperation)
             }
@@ -899,7 +902,7 @@ impl GateRuntime {
                     .map_err(|e| AgentError::InvalidOperation(e.message))?;
                 self.save(next)
             }
-            GateCall::History { rule } => {
+            GateCall::History { rule } | GateCall::OutsideHistory { rule } => {
                 let g = self.lock();
                 let hist = g.engine.as_ref().map(|e| e.history(&rule)).unwrap_or_default();
                 ser(json!(hist))

@@ -77,6 +77,7 @@ pub(crate) struct RuleDef {
     pub name: String,
     pub enabled: bool,
     pub while_locked: Option<bool>,
+    pub outside: bool,
     pub max_running: u32,
     pub on_busy: OnBusy,
     pub debounce_ms: Option<u64>,
@@ -903,6 +904,16 @@ impl<'a> DocParser<'a> {
                 }
             },
         };
+        let outside = match tbl.get("outside") {
+            None => false,
+            Some(item) => match item.as_bool() {
+                Some(b) => b,
+                None => {
+                    self.err_item(item, "'outside' must be a boolean");
+                    false
+                }
+            },
+        };
         let max_running = match tbl.get("max_running") {
             None => 1u32,
             Some(item) => match item.as_integer() {
@@ -939,6 +950,7 @@ impl<'a> DocParser<'a> {
                 "name"
                     | "enabled"
                     | "while_locked"
+                    | "outside"
                     | "max_running"
                     | "on_busy"
                     | "debounce"
@@ -1000,6 +1012,7 @@ impl<'a> DocParser<'a> {
             name,
             enabled,
             while_locked,
+            outside,
             max_running,
             on_busy,
             debounce_ms,
