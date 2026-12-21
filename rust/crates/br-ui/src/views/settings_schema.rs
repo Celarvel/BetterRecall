@@ -211,6 +211,16 @@ pub fn category_of_sub(sub: &str) -> Option<&'static SettingsCategory> {
     SETTINGS_CATEGORIES.iter().find(|c| c.subs.contains(&sub))
 }
 
+pub fn related_parent(sub: &str) -> Option<(&'static SubCategory, &'static str)> {
+    SUB_CATEGORIES.iter().find_map(|p| {
+        p.related
+            .iter()
+            .find(|(id, _)| *id == sub)
+            .filter(|_| category_of_sub(p.id).is_some())
+            .map(|(_, label)| (p, *label))
+    })
+}
+
 pub fn subs_for(cat: &str) -> Vec<&'static SubCategory> {
     category(cat)
         .map(|c| c.subs.iter().filter_map(|s| sub_category(s)).collect())
@@ -311,7 +321,8 @@ impl SettingsRoute {
     pub fn category(&self) -> &'static SettingsCategory {
         let found = match *self {
             Self::Category(c) => category(c),
-            Self::Sub(s) | Self::Setting { sub: s, .. } => category_of_sub(s),
+            Self::Sub(s) | Self::Setting { sub: s, .. } => category_of_sub(s)
+                .or_else(|| related_parent(s).and_then(|(p, _)| category_of_sub(p.id))),
         };
         found.unwrap_or(&SETTINGS_CATEGORIES[0])
     }
@@ -500,7 +511,13 @@ fn search_settings_in(
     }
     for s in SUB_CATEGORIES {
         let g = SETTINGS_NAV_GROUPS.iter().find(|g| g.id == s.id);
-        let label = g.map(|g| g.label).unwrap_or(s.id);
+        let label = match g {
+            Some(g) => g.label,
+            None => match related_parent(s.id) {
+                Some((_, l)) => l,
+                None => continue,
+            },
+        };
         let words = PAGE_SEARCH.iter().find(|(id, _)| *id == s.id).map(|(_, w)| *w).unwrap_or("");
         let score = search_score(&q, &[tr(label), label], &[tr(s.description), s.description, words]);
         if score > 0 {
@@ -3350,5 +3367,20 @@ mod tests {
         assert!(!combo.is_empty());
         assert!(shortcut_used_by(&s, "search", &combo, |a| a != "replay").is_none());
         assert_eq!(shortcut_used_by(&s, "search", &combo, |_| true).map(|sp| sp.action), Some("replay"));
+    }
+
+    #[test]
+    fn search_hits_for_related_only_pages_use_parent_category() {
+        let _why = br_testwhy::why!("s03 verified 2026-12-21: mcpClients and gateRules have no nav group; search showed raw id under Appearance & Behavior, now related label under parent category");
+        let id = |e: &'static str| e;
+        for (q, sub, label, parent) in [("Cursor", "mcpClients", "MCP clients", "ipc"), ("import and export", "gateRules", "Recall Gate rules", "gate")] {
+            let hit = search_settings_in(q, 50, &id)
+                .into_iter()
+                .find(|h| h.route == SettingsRoute::Sub(sub))
+                .unwrap_or_else(|| panic!("{q}: no hit for {sub}"));
+            assert_eq!(hit.label, label);
+            assert_eq!(hit.path, category_of_sub(parent).unwrap().label);
+            assert_eq!(SettingsRoute::Sub(sub).category().id, category_of_sub(parent).unwrap().id);
+        }
     }
 }

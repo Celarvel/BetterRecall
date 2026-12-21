@@ -134,6 +134,7 @@ pub struct MainShell {
     about_view: Entity<AboutView>,
     player_view: Entity<PlayerView>,
     mcp_view: Entity<McpView>,
+    mcp_settings_view: Entity<McpView>,
     gate_main: Entity<crate::views::gate_main::GateMainView>,
     onboarding_view: Entity<OnboardingView>,
     whats_new_checked: bool,
@@ -389,6 +390,11 @@ impl MainShell {
             v.set_page_view("help", help_view.clone().into());
             v.set_page_view("about", about_view.clone().into());
             v.set_page_view("mcpTools", mcp_settings_view.clone().into());
+            let arrive_mcp = mcp_settings_view.clone();
+            v.set_page_arrive(
+                "mcpTools",
+                Rc::new(move |cx| arrive_mcp.update(cx, |m, cx| m.refresh(cx))),
+            );
             v.set_group_extra("log", diagnostics_view.clone().into());
         });
         let _ = assets_dir;
@@ -558,6 +564,7 @@ impl MainShell {
             about_view,
             player_view,
             mcp_view,
+            mcp_settings_view,
             gate_main,
             onboarding_view,
             whats_new_checked: false,
@@ -604,6 +611,7 @@ impl MainShell {
             Page::Audit => self.audit_view.update(cx, |v, cx| v.reload(cx)),
             Page::Mcp => self.mcp_view.update(cx, |v, cx| v.refresh(cx)),
             Page::Gate => self.gate_main.update(cx, |v, cx| v.reload(cx)),
+            Page::Settings => self.refresh_mcp_settings_if_shown(cx),
             _ => {}
         }
     }
@@ -1174,11 +1182,18 @@ impl MainShell {
         .into_any_element()
     }
 
+    fn refresh_mcp_settings_if_shown(&mut self, cx: &mut Context<Self>) {
+        if self.settings_view.read(cx).route().sub() == Some("mcpTools") {
+            self.mcp_settings_view.update(cx, |v, cx| v.refresh(cx));
+        }
+    }
+
     pub fn on_settings_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.maybe_show_whats_new(window, cx);
         if self.active_page == Page::Settings {
             self.settings_view
                 .update(cx, |v, cx| v.on_settings_loaded(window, cx));
+            self.refresh_mcp_settings_if_shown(cx);
         } else if self.active_page == Page::Shortcuts {
             self.shortcuts_view.update(cx, |v, cx| v.on_settings_loaded(cx));
         } else if self.active_page == Page::Mcp {
@@ -1186,6 +1201,7 @@ impl MainShell {
         }
         self.chat_view.update(cx, |_, cx| cx.notify());
         self.mcp_view.update(cx, |_, cx| cx.notify());
+        self.mcp_settings_view.update(cx, |_, cx| cx.notify());
         cx.notify();
     }
 

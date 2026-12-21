@@ -283,6 +283,7 @@ pub struct SettingsShellView {
     os_integrity_view: Entity<OsIntegrityView>,
     gate_view: Entity<GateView>,
     page_views: Vec<(&'static str, AnyView)>,
+    page_arrive: Vec<(&'static str, Rc<dyn Fn(&mut App)>)>,
     group_extras: Vec<(&'static str, AnyView)>,
 
     inputs: HashMap<&'static str, Entity<InputState>>,
@@ -412,6 +413,7 @@ impl SettingsShellView {
             os_integrity_view,
             gate_view,
             page_views: Vec::new(),
+            page_arrive: Vec::new(),
             group_extras: Vec::new(),
             inputs: HashMap::new(),
             list_add_inputs: HashMap::new(),
@@ -580,6 +582,11 @@ impl SettingsShellView {
         self.page_views.push((group, view));
     }
 
+    pub fn set_page_arrive(&mut self, group: &'static str, f: Rc<dyn Fn(&mut App)>) {
+        self.page_arrive.retain(|(g, _)| *g != group);
+        self.page_arrive.push((group, f));
+    }
+
     pub fn set_group_extra(&mut self, group: &'static str, view: AnyView) {
         self.group_extras.retain(|(g, _)| *g != group);
         self.group_extras.push((group, view));
@@ -606,6 +613,9 @@ impl SettingsShellView {
         if to.sub().is_none() {
             cx.notify();
             return;
+        }
+        if let Some((_, f)) = self.page_arrive.iter().find(|(g, _)| Some(*g) == to.sub()) {
+            f(cx);
         }
         self.pw_status = self.agent.password_status();
         self.ai_status = self.agent.ai_status();

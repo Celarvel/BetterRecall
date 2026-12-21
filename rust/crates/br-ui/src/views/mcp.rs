@@ -643,11 +643,13 @@ impl McpView {
         let epoch = self.refresh_gen;
         let backend = self.backend.clone();
         let agent = self.agent.clone();
+        let want_approvals = self.settings_only;
         cx.spawn(async move |weak, cx| {
             let (clients, hints, server, approvals) = cx
                 .background_spawn(async move {
                     let (c, h, s) = collect_clients_and_hints(backend.as_ref());
-                    (c, h, s, agent.mcp_approvals().ok())
+                    let a = if want_approvals { agent.mcp_approvals().ok() } else { None };
+                    (c, h, s, a)
                 })
                 .await;
             let _ = weak.update(cx, |this, cx| {
