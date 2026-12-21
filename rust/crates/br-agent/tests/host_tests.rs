@@ -1963,21 +1963,21 @@ fn capture_stall_balloon_once_per_episode() {
     use br_agent::host::agent_host::capture_stall_balloon_step;
 
     let t0 = Instant::now();
-    let s1 = capture_stall_balloon_step(t0, None, false, true, false);
+    let s1 = capture_stall_balloon_step(t0, None, false, true);
     assert!(!s1.show);
     assert_eq!(Some(t0), s1.next_stalled_since);
 
-    let s2 = capture_stall_balloon_step(t0 + Duration::from_secs(59), s1.next_stalled_since, s1.next_was_shown, true, false);
+    let s2 = capture_stall_balloon_step(t0 + Duration::from_secs(59), s1.next_stalled_since, s1.next_was_shown, true);
     assert!(!s2.show);
 
-    let s3 = capture_stall_balloon_step(t0 + Duration::from_secs(60), s2.next_stalled_since, s2.next_was_shown, true, false);
+    let s3 = capture_stall_balloon_step(t0 + Duration::from_secs(60), s2.next_stalled_since, s2.next_was_shown, true);
     assert!(s3.show);
     assert!(s3.next_was_shown);
 
-    let s4 = capture_stall_balloon_step(t0 + Duration::from_secs(120), s3.next_stalled_since, s3.next_was_shown, true, false);
+    let s4 = capture_stall_balloon_step(t0 + Duration::from_secs(120), s3.next_stalled_since, s3.next_was_shown, true);
     assert!(!s4.show);
 
-    let s5 = capture_stall_balloon_step(t0 + Duration::from_secs(130), s4.next_stalled_since, s4.next_was_shown, false, false);
+    let s5 = capture_stall_balloon_step(t0 + Duration::from_secs(130), s4.next_stalled_since, s4.next_was_shown, false);
     assert!(!s5.show);
     assert!(!s5.next_was_shown);
     assert_eq!(None, s5.next_stalled_since);

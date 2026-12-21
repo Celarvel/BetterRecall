@@ -457,7 +457,7 @@ impl AgentHost {
                 .ocr_drop_balloon
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let d = ocr_drop_balloon_step(Instant::now(), st.1, currently_failing, st.0, false);
+            let d = ocr_drop_balloon_step(Instant::now(), st.1, currently_failing, st.0);
             *st = (d.next_was_failing, d.next_last_shown);
             d.show
         };
@@ -535,7 +535,7 @@ impl AgentHost {
                 .capture_stall_balloon
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let d = capture_stall_balloon_step(Instant::now(), st.1, st.0, stalled_now, false);
+            let d = capture_stall_balloon_step(Instant::now(), st.1, st.0, stalled_now);
             *st = (d.next_was_shown, d.next_stalled_since);
             d.show
         };
@@ -553,13 +553,12 @@ impl AgentHost {
 
     fn fullscreen_now() -> bool {
         is_balloon_quiet_state(SystemProbe::notification())
-            || crate::scheduling::fullscreen::foreground_fullscreen_pid().is_some()
     }
 
     fn notify(&self, kind: Notification, title: &str, body: &str, click_home: Option<bool>) -> bool {
         let ns = self.settings().notifications;
         let fullscreen = ns.quiet_fullscreen && ns.is_on(kind) && Self::fullscreen_now();
-        match br_contracts::notifications::decide(&ns, kind, fullscreen) {
+        match br_contracts::notifications::decide_for(&ns, kind, fullscreen) {
             NotifyDecision::Muted => {
                 AgentLog::info(&format!("notification muted: {}", kind.id()));
                 false
@@ -582,6 +581,9 @@ impl AgentHost {
         else {
             return false;
         };
+        if !win.can_notify() {
+            return false;
+        }
         if let Some(home) = click_home {
             self.balloon_click_home.store(home, Ordering::Release);
         }
@@ -601,8 +603,11 @@ impl AgentHost {
         }
         let held = self.notify_held.swap(0, Ordering::AcqRel);
         if let Some((title, body)) = br_contracts::notifications::held_summary(held) {
-            AgentLog::info(&format!("held notifications summary: {held}"));
-            self.show_balloon(title, &body, Some(true));
+            if self.show_balloon(title, &body, Some(true)) {
+                AgentLog::info(&format!("held notifications summary: {held}"));
+            } else {
+                self.notify_held.fetch_add(held, Ordering::AcqRel);
+            }
         }
     }
 
@@ -6565,7 +6570,6 @@ pub fn ocr_drop_balloon_step(
     last_shown: Option<Instant>,
     currently_failing: bool,
     was_failing: bool,
-    quiet: bool,
 ) -> OcrDropBalloonDecision {
     if !currently_failing {
         return OcrDropBalloonDecision {
@@ -6576,7 +6580,7 @@ pub fn ocr_drop_balloon_step(
     }
     let due = !was_failing
         || last_shown.is_none_or(|t| now.saturating_duration_since(t) >= OCR_DROP_BALLOON_REPEAT);
-    if due && !quiet {
+    if due {
         OcrDropBalloonDecision {
             show: true,
             next_was_failing: true,
@@ -6603,7 +6607,6 @@ pub fn capture_stall_balloon_step(
     stalled_since: Option<Instant>,
     was_shown: bool,
     currently_stalled: bool,
-    quiet: bool,
 ) -> CaptureStallBalloonDecision {
     if !currently_stalled {
         return CaptureStallBalloonDecision {
@@ -6614,7 +6617,7 @@ pub fn capture_stall_balloon_step(
     }
     let since = stalled_since.unwrap_or(now);
     let due = now.saturating_duration_since(since) >= Duration::from_secs(60);
-    if due && !was_shown && !quiet {
+    if due && !was_shown {
         CaptureStallBalloonDecision {
             show: true,
             next_was_shown: true,
@@ -6672,47 +6675,36 @@ mod ocr_alert_tests {
     }
 
     #[test]
-    fn ocr_drop_balloon_edge_six_hour_repeat_reset_and_quiet() {
-        let _why = br_testwhy::why!("documented: OCR drop tray balloon fires on edge, repeats every 6 hours, resets on recovery, and pauses while quiet (6b6e002, agents.md 3.2)");
+    fn ocr_drop_balloon_edge_six_hour_repeat_and_reset() {
+        let _why = br_testwhy::why!("documented: OCR drop tray balloon fires on edge, repeats every 6 hours, resets on recovery (6b6e002, agents.md 3.2); s23 2026-12-21: quiet moved to AgentHost::notify");
         let t0 = Instant::now();
 
-        let d0 = ocr_drop_balloon_step(t0, None, true, false, true);
-        assert!(!d0.show);
-        assert!(!d0.next_was_failing);
-        assert_eq!(d0.next_last_shown, None);
-
         let t1 = t0 + Duration::from_secs(15);
-        let d1 = ocr_drop_balloon_step(t1, d0.next_last_shown, true, d0.next_was_failing, false);
+        let d1 = ocr_drop_balloon_step(t1, None, true, false);
         assert!(d1.show);
         assert!(d1.next_was_failing);
         assert_eq!(d1.next_last_shown, Some(t1));
 
         let t2 = t1 + OCR_DROP_BALLOON_REPEAT - Duration::from_secs(1);
-        let d2 = ocr_drop_balloon_step(t2, d1.next_last_shown, true, d1.next_was_failing, false);
+        let d2 = ocr_drop_balloon_step(t2, d1.next_last_shown, true, d1.next_was_failing);
         assert!(!d2.show);
         assert!(d2.next_was_failing);
         assert_eq!(d2.next_last_shown, Some(t1));
 
-        let t3 = t1 + OCR_DROP_BALLOON_REPEAT;
-        let d3 = ocr_drop_balloon_step(t3, d2.next_last_shown, true, d2.next_was_failing, true);
-        assert!(!d3.show);
-        assert!(d3.next_was_failing);
-        assert_eq!(d3.next_last_shown, Some(t1));
-
-        let t4 = t3 + Duration::from_secs(60);
-        let d4 = ocr_drop_balloon_step(t4, d3.next_last_shown, true, d3.next_was_failing, false);
+        let t4 = t1 + OCR_DROP_BALLOON_REPEAT;
+        let d4 = ocr_drop_balloon_step(t4, d2.next_last_shown, true, d2.next_was_failing);
         assert!(d4.show);
         assert!(d4.next_was_failing);
         assert_eq!(d4.next_last_shown, Some(t4));
 
         let t5 = t4 + Duration::from_secs(30);
-        let d5 = ocr_drop_balloon_step(t5, d4.next_last_shown, false, d4.next_was_failing, false);
+        let d5 = ocr_drop_balloon_step(t5, d4.next_last_shown, false, d4.next_was_failing);
         assert!(!d5.show);
         assert!(!d5.next_was_failing);
         assert_eq!(d5.next_last_shown, None);
 
         let t6 = t5 + Duration::from_secs(30);
-        let d6 = ocr_drop_balloon_step(t6, d5.next_last_shown, true, d5.next_was_failing, false);
+        let d6 = ocr_drop_balloon_step(t6, d5.next_last_shown, true, d5.next_was_failing);
         assert!(d6.show);
         assert!(d6.next_was_failing);
         assert_eq!(d6.next_last_shown, Some(t6));

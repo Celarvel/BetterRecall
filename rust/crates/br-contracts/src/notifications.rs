@@ -87,6 +87,12 @@ pub fn notification_def(id: &str) -> Option<&'static NotificationDef> {
 
 pub const MUTED_MAX: usize = 64;
 
+pub const GUARDED_IDS: &[&str] = &["privacy", "developerMode", "recallGate"];
+
+pub fn decide_for(s: &NotificationsSettings, n: Notification, fullscreen_now: bool) -> NotifyDecision {
+    decide(s, n, fullscreen_now && n != Notification::Panic)
+}
+
 pub fn valid_muted_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
 }
@@ -199,5 +205,16 @@ mod tests {
         assert!(held_summary(3).unwrap().1.starts_with("3 notifications while you were in full screen"));
         assert_eq!(Notification::FallbackDevice, Notification::for_fallback("device-ocr"));
         assert_eq!(Notification::FallbackOther, Notification::for_fallback("something-new"));
+    }
+
+    #[test]
+    fn panic_feedback_is_never_held() {
+        let _why = br_testwhy::why!("s23 verified 2026-12-21: panic shortcut feedback shows during full screen (time-limited instruction) but still honours its mute switch");
+        let s = NotificationsSettings::default();
+        assert_eq!(NotifyDecision::Show, decide_for(&s, Notification::Panic, true));
+        assert_eq!(NotifyDecision::Held, decide_for(&s, Notification::Privacy, true));
+        let mut m = NotificationsSettings::default();
+        m.set_on("panic", false);
+        assert_eq!(NotifyDecision::Muted, decide_for(&m, Notification::Panic, true));
     }
 }
