@@ -170,6 +170,8 @@ fn update_item(u: &UpdateStatus) -> StatusItem {
 fn guarantee_item(s: &Settings) -> StatusItem {
     let (detail, tone, group) = if crate::mock::ai_ends_guarantee(&s.ai) {
         (tr("Off: cloud AI is on").to_string(), Tone::Caution, "ai")
+    } else if crate::views::notices::screenshots_reach_network(s) {
+        (tr("Off: Recall Gate can send screenshots to the internet").to_string(), Tone::Caution, "gate")
     } else if crate::views::notices::gate_reaches_internet(s) {
         (tr("Off: Recall Gate can reach the internet").to_string(), Tone::Caution, "integrations")
     } else if crate::views::notices::integrations_reach_network(s) {

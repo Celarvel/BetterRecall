@@ -127,13 +127,15 @@ Nested steps (`on_error`, `for_each`, `parallel`) go at most 4 levels deep and a
 | `parallel` | `parallel = [[ ...steps ], [ ...steps ]]`, `join = "all"` | Run branches at once. `join`: `all` waits for every branch, `first` for the first one. |
 | `powershell` | `{ command = "...", args = [ ... ] }` or `{ file = "C:\\path\\script.ps1" }` | Powerful. Runs outbound only, in a job with 1 GB and 16 processes, 60 s default timeout. |
 | `program` | `{ path = "C:\\full\\path.exe", args = [ ... ], capture = false, stdin = "text", wait = true }` | Powerful. Absolute path only. Never runs `.bat` or `.cmd` files (use `powershell`). `capture = true` puts `{ exitCode, stdout, stderr, json }` in the step result (60 KB each, `json` is stdout parsed when it is valid JSON, at most 16 levels deep). `stdin` is sent to the program (template, 60 KB). `wait = false` starts the program and moves on; the result only has `pid`, and the program is still stopped at the step timeout. `capture` needs `wait = true`. Output from a program is untrusted. |
-| `write` / `append` | `write = { path = "...", text = "..." }` | Powerful. Only inside `gate.writeFolders` (default Documents\BetterRecall Gate). |
-| `http` | `{ url = "...", method = "POST", body = "...", headers = { Name = "value" }, timeout = "10s" }` | Powerful. GET, POST, PUT, PATCH or DELETE; local hosts, or hosts listed in `gate.allowHosts`. PUT, PATCH and DELETE are powerful even to local hosts. Up to 16 headers; Host, Content-Length, Connection, Transfer-Encoding and Proxy-* can't be set. Result: `{ status, headers, body, json }` with content-type, content-length, location, etag, last-modified and retry-after headers, body up to 60 KB, and `json` when the body is valid JSON. |
-| `pipe` | `{ name = "\\\\.\\pipe\\name", send = "text", read = false, server = { signer = "Publisher" } }` | Powerful. Sends one message to another program's named pipe in your Windows session. BetterRecall's own pipes are refused (use `ipc`). `read = true` waits for one reply (60 KB) until the step timeout; the result is `{ sent, reply, json }`. `server` pins the program that owns the pipe by `signer` or `sha256`; without it the message goes to whoever owns the pipe name, and the rule list says so. The pipe server can't act as you. |
+| `write` / `append` | `write = { path = "...", text = "..." }` or `write = { path = "...", image = "shot" }` | Powerful. Only inside `gate.writeFolders` (default Documents\BetterRecall Gate). `write` can save a screenshot step's redacted image (no `text`, up to 12 MB); `append` takes text only. |
+| `http` | `{ url = "...", method = "POST", body = "...", headers = { Name = "value" }, timeout = "10s", image = "shot", multipart = true }` | Powerful. GET, POST, PUT, PATCH or DELETE; local hosts, or hosts listed in `gate.allowHosts`. PUT, PATCH and DELETE (and `image`) are powerful even to local hosts. With `image` (POST, PUT or PATCH, no `body`), sends the redacted screenshot bytes, or a `multipart/form-data` upload when `multipart = true` (field `file`) or a field name. Up to 16 headers; Host, Content-Length, Connection, Transfer-Encoding and Proxy-* can't be set. Result: `{ status, headers, body, json }` with content-type, content-length, location, etag, last-modified and retry-after headers, body up to 60 KB, and `json` when the body is valid JSON. |
+| `pipe` | `{ name = "\\\\.\\pipe\\name", send = "text", read = false, server = { signer = "Publisher" } }` or `{ ..., image = "shot" }` | Powerful. Sends one message (or a screenshot step's redacted image, up to 12 MB) to another program's named pipe in your Windows session. BetterRecall's own pipes are refused (use `ipc`). `read = true` waits for one reply (60 KB) until the step timeout; the result is `{ sent, reply, json }`. `server` pins the program that owns the pipe by `signer` or `sha256`; without it the message goes to whoever owns the pipe name, and the rule list says so. The pipe server can't act as you. |
+| `screenshot` | `{ source = "now", app = "notepad.exe", format = "png", max_px = 1920 }` or `{ source = "capture", id = "{{ payload.id }}" }` | Powerful. Needs a step `id`, `gate.enabled` and `gate.screenshotsOut` (default off). `source = "now"` captures one visible window (`app`) or screen (`monitor` 1 to 16); `source = "capture"` loads a stored capture by `id`. `format`: `png` (default) or `jpg`. `max_px`: 64 to 7680 (default 1920). Every frame goes through deny lists, capture exclusion, private-browser check, fresh OCR redaction and the explicit-image filter, all fail closed. The image handle works only in `http`, `write`, `pipe` and `reply`; step result holds metadata `{ image, mime, width, height, bytes }` only. With `gate.screenshotsOutConfirm` on (default), every send asks Send / Block for 60 s. Refused while locked; lock, panic and purge cancel pending sends. |
+| `reply` | `reply = { image = "shot" }` | Powerful. Sends a screenshot step's redacted image (up to 8 MB) back to the outside program that started the rule with `gate run`. Requires an outside caller and `gate.screenshotsOut` on. |
 | `webhook` | `{ url = "https://...", event = "meeting", secret = "phone", data = "{\"room\": \"{{ payload.room }}\"}" }` | Powerful. Needs Settings > Integrations > Webhooks (`integrations.webhooks`). POSTs JSON `{ event, time, source, data }` to this PC or a host in `gate.allowHosts`; `data` is parsed as JSON when valid, else sent as text (60 KB). Internet hosts need https; plain http only on your home network. `secret` names a secret saved in Settings > Integrations: the body is signed with HMAC-SHA256 in `X-BetterRecall-Signature: sha256=<hex>`. The secret never appears in rules. Result: `{ status, headers, body, json }`. |
 | `home_assistant` | `{ service = "light.turn_on", data = { entity_id = "light.desk" } }` | Powerful. Needs Settings > Integrations > Home Assistant (`integrations.homeAssistant`) with its URL and access token. Calls `<url>/api/services/<domain>/<service>` with `data` as the JSON body (16 KB). The token is kept encrypted by Windows, never in rules or exports. Result: `{ status, headers, body, json }`. |
 
-Powerful actions (PowerShell, program, write, append, HTTP, pipe, webhook, Home Assistant) ask for Windows Hello or your password when a rule that has them is added or changed. With "Protect system" on (`gate.protectSystem`, default on), BetterRecall refuses scripts that touch the registry, device settings or BetterRecall's own files, hidden or encoded commands, and other shells, and runs PowerShell and programs at low integrity.
+Powerful actions (PowerShell, program, write, append, HTTP, pipe, screenshot, reply, webhook, Home Assistant) ask for Windows Hello or your password when a rule that has them is added or changed. With "Protect system" on (`gate.protectSystem`, default on), BetterRecall refuses scripts that touch the registry, device settings or BetterRecall's own files, hidden or encoded commands, and other shells, and runs PowerShell and programs at low integrity.
 
 ## Expressions and templates
 
@@ -157,7 +159,7 @@ Durations: number plus unit, joined: `ms`, `s`, `m`, `h`, `d`, e.g. `"90s"`, `"1
 
 ## Limits
 
-200 rules; 100 steps per rule; nesting 4 levels; 32 runs per rule; 100 items per `for_each`; payloads and `[vars]` 64 KB; actions per minute from `[limits]`; rules file 1 MB.
+200 rules; 100 steps per rule; nesting 4 levels; 32 runs per rule; 100 items per `for_each`; payloads and `[vars]` 64 KB; actions per minute from `[limits]`; screenshots 12 MB per image (8 MB for `reply`) and 12 MB per minute shared with MCP; rules file 1 MB.
 
 ## Talking to other programs
 
@@ -233,6 +235,17 @@ name = "phone-on-lock"
 locked = true
 [[rule.step]]
 webhook = { url = "https://ntfy.example.com/my-topic", event = "locked", secret = "phone" }
+
+[[rule]]
+name = "send-redacted-window"
+outside = true
+[rule.trigger]
+manual = true
+[[rule.step]]
+id = "shot"
+screenshot = { source = "now", app = "notepad.exe", format = "png", max_px = 1280 }
+[[rule.step]]
+reply = { image = "shot" }
 
 [[rule]]
 name = "meeting-light"

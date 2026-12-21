@@ -2855,6 +2855,9 @@ impl AgentHost {
     // PRIVACY: Pause capture, wipe in-RAM rings/samples/thumbs/scheduler/audio, lock the read gate, and disable AI/MCP bypass permissions on panic.
     fn panic_lock(&self) {
         let sw = Instant::now();
+        if let Some(g) = self.gate_rt() {
+            g.cancel_shots();
+        }
         self.pause.set("panic", None);
         if let Some(c) = self.capture() {
             c.panic();
@@ -2898,6 +2901,9 @@ impl AgentHost {
     fn panic_purge(&self, minutes: i32) -> usize {
         if minutes <= 0 {
             return 0;
+        }
+        if let Some(g) = self.gate_rt() {
+            g.cancel_shots();
         }
         let Some(st) = self.store() else {
             return 0;
@@ -2956,6 +2962,9 @@ impl AgentHost {
                 self.flush_audio();
                 self.session_locked.store(true, Ordering::Release);
                 if s.security.lock_on_session_lock {
+                    if let Some(g) = self.gate_rt() {
+                        g.cancel_shots();
+                    }
                     self.gate.close();
                     self.thumbs.clear_cache();
                 }
@@ -3012,6 +3021,9 @@ impl AgentHost {
 
     // PRIVACY: Clear thumbnails, pending embeddings, and (when the purge reaches the replay window) replay rings, samples, audio, and in-flight saves so purged data leaves RAM.
     pub fn on_purged(&self, n: &PurgeNotice) {
+        if let Some(g) = self.gate_rt() {
+            g.cancel_shots();
+        }
         self.thumbs.clear_cache();
         crate::host::gate_signals::clear();
         if n.reason == "all" {
@@ -3226,6 +3238,204 @@ impl AgentHost {
         self.gate_rt.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    // PRIVACY: Recall Gate screenshots run the same deny-list, affinity, private-browser, OCR redaction and NSFW checks as MCP live capture, fail closed.
+    fn take_gate_shot(
+        &self,
+        req: &crate::host::gate::shots::ShotRequest,
+        cancel: &AtomicBool,
+    ) -> Result<crate::host::gate::shots::ShotImage, String> {
+        use crate::host::gate::shots::{
+            ERR_SHOT_CANCELLED, ERR_SHOT_LOCKED, ERR_SHOT_TOO_BIG, ERR_SHOTS_OFF, MAX_SHOT_BYTES,
+            ShotFormat, ShotImage, ShotSource, epoch, locked,
+        };
+        let s = self.settings();
+        if !s.gate.screenshots_out {
+            return Err(ERR_SHOTS_OFF.to_string());
+        }
+        let start_epoch = epoch();
+        if locked() || !self.is_unlocked() {
+            return Err(ERR_SHOT_LOCKED.to_string());
+        }
+        if cancel.load(Ordering::Acquire) {
+            return Err(ERR_SHOT_CANCELLED.to_string());
+        }
+        let (raw, redact_id) = match req.source {
+            ShotSource::Now => {
+                if !s.capture.consented || !s.capture.enabled {
+                    return Err("Capture is off.".to_string());
+                }
+                if self.get_status().paused {
+                    return Err("Capture is paused.".to_string());
+                }
+                let thumb = if let Some(app) = req.app.as_deref() {
+                    crate::host::capture_app::capture_app_max(app, &s.privacy, req.max_px as i32)?
+                } else if let Some(mon) = req.monitor {
+                    crate::host::capture_app::capture_monitor(mon, &s.privacy, req.max_px as i32)?
+                } else {
+                    return Err("screenshot needs app or monitor.".to_string());
+                };
+                (thumb, "now".to_string())
+            }
+            ShotSource::Capture => {
+                let id = req.id.as_deref().ok_or("screenshot needs id.")?;
+                let st = self.store().ok_or("Store is not open.")?;
+                let detail = st
+                    .get(id)
+                    .map_err(|_| "Could not read that capture.".to_string())?
+                    .ok_or("No capture with that id.")?;
+                if detail.kind != br_contracts::CaptureKind::Screen {
+                    return Err("That capture is not a screenshot.".to_string());
+                }
+                let info = crate::guardrails::WindowInfo {
+                    hwnd: 0,
+                    pid: 0,
+                    exe_path: detail.app,
+                    title: detail.title,
+                    class_name: String::new(),
+                };
+                if crate::guardrails::GuardrailPolicy::match_deny_lists(&info, &s.privacy)
+                    != crate::guardrails::GuardReason::None
+                {
+                    return Err("That app or window is excluded from capture in BetterRecall.".to_string());
+                }
+                let kf = st
+                    .get_keyframe(id)
+                    .map_err(|_| "Could not read that screenshot.".to_string())?
+                    .ok_or("No stored image for that capture.")?;
+                if kf.bytes.is_empty() {
+                    return Err("No stored image for that capture.".to_string());
+                }
+                (kf, id.to_string())
+            }
+        };
+        let redactor = match self.core.describe_redactor() {
+            Some(r) => r,
+            None => {
+                let mut b = raw.bytes;
+                b.zeroize();
+                return Err("Text recognition is not available, so the screenshot was not sent.".to_string());
+            }
+        };
+        let cs = Arc::new(CancelSource::new());
+        let ct = cs.token();
+        struct JoinWatch {
+            done: Arc<AtomicBool>,
+            handle: Option<std::thread::JoinHandle<()>>,
+        }
+        impl Drop for JoinWatch {
+            fn drop(&mut self) {
+                self.done.store(true, Ordering::Release);
+                if let Some(w) = self.handle.take() {
+                    let _ = w.join();
+                }
+            }
+        }
+        let watch_done = Arc::new(AtomicBool::new(false));
+        let watch_done_bg = watch_done.clone();
+        let cs_bg = cs.clone();
+        let cancel_ptr = cancel as *const AtomicBool as usize;
+        // SAFETY: `_watch` joins the watcher thread on drop (including early return or unwind) before `cancel` can be invalidated.
+        let watcher = std::thread::Builder::new()
+            .name("BetterRecall.GateShotCancel".to_string())
+            .spawn(move || {
+                while !watch_done_bg.load(Ordering::Acquire) {
+                    // SAFETY: `cancel_ptr` points to the caller's live `AtomicBool` until `JoinWatch::drop` sets `watch_done` and joins this thread.
+                    let c = unsafe { &*(cancel_ptr as *const AtomicBool) };
+                    if c.load(Ordering::Acquire) || locked() || epoch() != start_epoch {
+                        cs_bg.cancel();
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            })
+            .ok();
+        let _watch = JoinWatch { done: watch_done, handle: watcher };
+        let redacted = redactor.redact(
+            &redact_id,
+            br_core::OutgoingImage {
+                bytes: raw.bytes,
+                mime: raw.mime,
+                width: raw.width,
+                height: raw.height,
+                redacted: false,
+            },
+            &ct,
+        );
+        let mut out = match redacted {
+            Ok(img) if img.redacted => img,
+            Ok(mut img) => {
+                img.bytes.zeroize();
+                return Err("Text recognition could not check the screenshot, so it was not sent.".to_string());
+            }
+            Err(e) => {
+                return Err(e.to_string());
+            }
+        };
+        let gate = crate::host::capture_app::nsfw_gate(s.privacy.nsfw_filter, || {
+            self.worker
+                .nsfw_check(&out.bytes, &out.mime, s.privacy.nsfw_threshold, &ct)
+                .map(|r| r.dropped)
+                .map_err(|e| e.to_string())
+        });
+        drop(_watch);
+        if let Err(why) = gate {
+            out.bytes.zeroize();
+            return Err(why.to_string());
+        }
+        if cancel.load(Ordering::Acquire) || locked() || epoch() != start_epoch {
+            out.bytes.zeroize();
+            return Err(ERR_SHOT_CANCELLED.to_string());
+        }
+        let target_fmt = match req.format {
+            ShotFormat::Png => "png",
+            ShotFormat::Jpg => "jpeg",
+        };
+        let encoded = ImageCodec::scale_and_encode(
+            &out.bytes,
+            &out.mime,
+            target_fmt,
+            req.max_px as i32,
+            85,
+        );
+        out.bytes.zeroize();
+        let (mut bytes, _mime, w, h) = encoded?;
+        if bytes.len() > MAX_SHOT_BYTES {
+            bytes.zeroize();
+            return Err(ERR_SHOT_TOO_BIG.to_string());
+        }
+        if cancel.load(Ordering::Acquire) || locked() || epoch() != start_epoch {
+            bytes.zeroize();
+            return Err(ERR_SHOT_CANCELLED.to_string());
+        }
+        let img = ShotImage::new(bytes, req.format, w, h);
+        if img.epoch != start_epoch {
+            return Err(ERR_SHOT_CANCELLED.to_string());
+        }
+        Ok(img)
+    }
+
+    fn confirm_gate_shot(
+        &self,
+        rule: &str,
+        dest: &crate::host::gate::shots::ShotDest,
+        img: &crate::host::gate::shots::ShotImage,
+        cancel: &AtomicBool,
+    ) -> Result<bool, String> {
+        let s = self.settings();
+        if !s.gate.screenshots_out_confirm {
+            return Ok(false);
+        }
+        crate::host::gate_host::ask_shot_prompt(
+            &self.opt.install_dir,
+            rule,
+            dest,
+            img,
+            &s.ui.theme,
+            &s.ui.catppuccin_accent,
+            cancel,
+        )
+    }
+
     fn gate_init(self: &Arc<Self>) {
         let me = Arc::downgrade(self);
         let notify: crate::host::gate_host::NotifyFn = Arc::new(move |title: &str, text: &str| {
@@ -3233,7 +3443,23 @@ impl AgentHost {
                 h.notify(Notification::RecallGate, title, text, None);
             }
         });
-        let rt = crate::host::gate_host::GateRuntime::new(self.core.clone(), notify);
+        let me_shot = Arc::downgrade(self);
+        let me_confirm = Arc::downgrade(self);
+        let shots = crate::host::gate_host::ShotHooks {
+            take: Arc::new(move |_rule, req, cancel| {
+                let Some(h) = me_shot.upgrade() else {
+                    return Err("BetterRecall is stopping.".to_string());
+                };
+                h.take_gate_shot(req, cancel)
+            }),
+            confirm: Arc::new(move |rule, dest, img, cancel| {
+                let Some(h) = me_confirm.upgrade() else {
+                    return Err(crate::host::gate::shots::ERR_SHOT_CANCELLED.to_string());
+                };
+                h.confirm_gate_shot(rule, dest, img, cancel)
+            }),
+        };
+        let rt = crate::host::gate_host::GateRuntime::new(self.core.clone(), notify, shots);
         let listeners = self.gate_event_listeners.clone();
         rt.set_public_sink(Some(Arc::new(move |line: &str| {
             let list: Vec<GateEventListener> = listeners
@@ -5904,6 +6130,9 @@ impl AgentControl for AgentHost {
 
     // PRIVACY: Lock the read gate and flush thumbnails, replay samples, and held keyframes from RAM.
     fn lock(&self) {
+        if let Some(g) = self.gate_rt() {
+            g.cancel_shots();
+        }
         self.gate.lock_by_user();
         self.thumbs.clear_cache();
         self.sampler.clear();

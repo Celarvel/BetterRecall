@@ -916,6 +916,8 @@ pub struct GateSettings {
     pub outside_blocked: Vec<String>,
     #[serde(deserialize_with = "deser_or_default")]
     pub watch_folders: Vec<String>,
+    pub screenshots_out: bool,
+    pub screenshots_out_confirm: bool,
 }
 
 impl Default for GateSettings {
@@ -929,6 +931,8 @@ impl Default for GateSettings {
             outside_clients: Vec::new(),
             outside_blocked: Vec::new(),
             watch_folders: Vec::new(),
+            screenshots_out: false,
+            screenshots_out_confirm: true,
         }
     }
 }

@@ -1702,7 +1702,7 @@ impl CommandProcessor {
         });
     }
 
-    fn check_outside_caller(&self, s: &ClientSession, verb: &str) -> Result<String, Reply> {
+    fn check_outside_caller(&self, s: &ClientSession, verb: &str) -> Result<(String, String), Reply> {
         // PRIVACY: outside Recall Gate callers must be pinned in gate.outsideClients (SHA-256 or signer); empty list means nobody.
         // PRIVACY: identity is bound to the process that connected; a reused PID or another image is refused.
         let info = self.d.agent.gate_caller(s.pid, s.created, &s.image);
@@ -1719,7 +1719,7 @@ impl CommandProcessor {
         let verb_with_signer = format!("{verb} [{signer}]");
         let verb_ref = verb_with_signer.as_str();
         match verdict {
-            CallerVerdict::Allowed => Ok(verb_with_signer),
+            CallerVerdict::Allowed => Ok((verb_with_signer, info.display.clone())),
             CallerVerdict::Blocked => {
                 self.audit(s, &format!("{verb_ref} refused blocked"), 0, "");
                 self.note_outside_call(s, verb_ref, "blocked");
@@ -5227,7 +5227,7 @@ impl CommandProcessor {
                 return Reply::err(Self::ERR_RATE);
             }
             let verb_label = format!("gate {sub}");
-            let verb_audit = match self.check_outside_caller(s, &verb_label) {
+            let (verb_audit, caller) = match self.check_outside_caller(s, &verb_label) {
                 Ok(v) => v,
                 Err(reply) => return reply,
             };
@@ -5248,6 +5248,7 @@ impl CommandProcessor {
                         dry: false,
                         source: GateSource::Outside,
                         payload,
+                        caller: Some(caller),
                     })
                 }
                 "emit" => {
@@ -5352,6 +5353,7 @@ impl CommandProcessor {
                     dry: false,
                     source: GateSource::Ui,
                     payload: None,
+                    caller: None,
                 }
             }
             "dry-run" => {
@@ -5364,6 +5366,7 @@ impl CommandProcessor {
                     dry: true,
                     source: GateSource::Ui,
                     payload: None,
+                    caller: None,
                 }
             }
             "enable" => {

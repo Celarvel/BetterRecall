@@ -181,6 +181,7 @@ fn action_fields(kind: &str) -> Vec<FieldSpec> {
         "pipe" => vec![
             (FieldKey::Action("name"), "Pipe", "Such as \\\\.\\pipe\\name", Text),
             (FieldKey::Action("send"), "Send", "Text, {{ }} allowed", Text),
+            (FieldKey::Action("image"), "Image", "Screenshot step id instead of send", Text),
             (FieldKey::Action("read"), "Read reply", "true waits for one reply", Raw),
             (FieldKey::Action("server"), "Server", "Such as { signer = \"Publisher\" }", Raw),
         ],
@@ -197,13 +198,27 @@ fn action_fields(kind: &str) -> Vec<FieldSpec> {
         "write" | "append" => vec![
             (FieldKey::Action("path"), "File", "Path", Text),
             (FieldKey::Action("text"), "Text", "Text, {{ }} allowed", Text),
+            (FieldKey::Action("image"), "Image", "Screenshot step id (write only, no text)", Text),
         ],
         "http" => vec![
             (FieldKey::Action("url"), "URL", "Such as http://localhost/…", Text),
             (FieldKey::Action("method"), "Method", "GET, POST, PUT, PATCH or DELETE", Text),
             (FieldKey::Action("body"), "Body", "Text, {{ }} allowed", Text),
+            (FieldKey::Action("image"), "Image", "Screenshot step id (POST, PUT or PATCH, no body)", Text),
+            (FieldKey::Action("multipart"), "Multipart", "true or form field name for image upload", Raw),
             (FieldKey::Action("headers"), "Headers", "Such as { Authorization = \"Bearer {{ token }}\" }", Raw),
             (FieldKey::Action("timeout"), "Timeout", "Duration, such as 30s", Text),
+        ],
+        "screenshot" => vec![
+            (FieldKey::Action("source"), "Source", "now or capture", Text),
+            (FieldKey::Action("app"), "App", "Process name for source = now", Text),
+            (FieldKey::Action("monitor"), "Monitor", "1 to 16 for source = now", Raw),
+            (FieldKey::Action("id"), "Capture id", "Such as {{ payload.id }} for source = capture", Text),
+            (FieldKey::Action("format"), "Format", "png or jpg", Text),
+            (FieldKey::Action("max_px"), "Max size (px)", "64 to 7680, default 1920", Raw),
+        ],
+        "reply" => vec![
+            (FieldKey::Action("image"), "Image", "Screenshot step id to return to caller", Text),
         ],
         _ => Vec::new(),
     }

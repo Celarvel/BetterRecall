@@ -24,6 +24,7 @@ use super::actions::{
 use super::expr::{EvalContext, Expr, ExprRoot, Template, glob_match};
 use super::integrations::IntegrationSwitches;
 use super::protect::ProtectScan;
+use super::shots::{ReplyBox, ShotDest, ShotImage, ShotRequest};
 use super::model::{
     ActionDef, DEFAULT_ACTION_TIMEOUT_MS, GateLimits, HttpMethod, JoinMode, MAX_ACTION_TIMEOUT_MS,
     MAX_PROGRAM_STDIN,
@@ -59,6 +60,13 @@ pub trait GateHost: Send + Sync + 'static {
     fn log(&self, level: GateLogLevel, line: &str);
     fn save_vars(&self, vars_json: &str);
     fn missed_while_paused(&self, _rule: &str) {}
+    fn screenshot(&self, _rule: &str, _req: &ShotRequest, _cancel: &AtomicBool) -> Result<ShotImage, String> {
+        Err("Screenshots are not available.".to_string())
+    }
+    fn confirm_shot(&self, _rule: &str, _dest: &ShotDest, _img: &ShotImage, _cancel: &AtomicBool) -> Result<bool, String> {
+        Err(super::shots::ERR_SHOT_BLOCKED.to_string())
+    }
+    fn shot_audit(&self, _rule: &str, _dest: &ShotDest, _bytes: usize, _outcome: &str) {}
     fn public_event(&self, _line: &str) {}
 }
 
@@ -264,6 +272,7 @@ struct EngineInner {
     live: Arc<LiveThreads>,
     threads: Mutex<Vec<thread::JoinHandle<()>>>,
     switches: Arc<IntegrationSwitches>,
+    replies: Arc<ReplyBox>,
 }
 
 #[derive(Clone)]
@@ -284,6 +293,7 @@ impl GateEngine {
         let shutdown = Arc::new(AtomicBool::new(false));
         let live = LiveThreads::new();
         let switches = Arc::new(IntegrationSwitches::from_cfg(&cfg));
+        let replies = Arc::new(ReplyBox::default());
         let mut threads = Vec::with_capacity(1 + ACTION_POOL_THREADS);
 
         for _ in 0..ACTION_POOL_THREADS {
@@ -322,6 +332,7 @@ impl GateEngine {
         let sched_tx_c = sched_tx.clone();
         let host_c = host.clone();
         let live_c = live.clone();
+        let replies_c = replies.clone();
         live_c.inc();
         match thread::Builder::new()
             .name("BetterRecall.RecallGate".to_string())
@@ -337,6 +348,7 @@ impl GateEngine {
                     snap_c,
                     shutdown_c,
                 );
+                sched.replies = replies_c;
                 sched.run_loop(sched_rx);
             }) {
             Ok(h) => threads.push(h),
@@ -352,6 +364,7 @@ impl GateEngine {
                 live,
                 threads: Mutex::new(threads),
                 switches,
+                replies,
             }),
         }
     }
@@ -376,12 +389,24 @@ impl GateEngine {
         source: &str,
         payload: Option<Value>,
     ) -> Result<u64, String> {
+        self.run_from(rule, dry, source, payload, None)
+    }
+
+    pub fn run_from(
+        &self,
+        rule: &str,
+        dry: bool,
+        source: &str,
+        payload: Option<Value>,
+        caller: Option<String>,
+    ) -> Result<u64, String> {
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         let msg = SchedMsg::ManualRun {
             rule: rule.to_string(),
             dry,
             source: source.to_string(),
             payload,
+            caller,
             reply: reply_tx,
         };
         if !self.send(msg) {
@@ -420,6 +445,16 @@ impl GateEngine {
         });
     }
 
+    pub fn wait_reply(&self, run_id: u64, timeout: Duration) -> Option<Arc<ShotImage>> {
+        self.inner.replies.wait(run_id, timeout)
+    }
+
+    pub fn cancel_shots(&self) {
+        super::shots::cancel_all();
+        self.inner.replies.clear();
+        self.send(SchedMsg::CancelShots);
+    }
+
     pub fn list(&self) -> Vec<RuleStatus> {
         self.inner
             .snapshot
@@ -450,6 +485,8 @@ impl GateEngine {
     }
 
     pub fn shutdown(&self) {
+        super::shots::cancel_all();
+        self.inner.replies.clear();
         self.inner.shutdown.store(true, Ordering::Release);
         if let Some(tx) = self
             .inner
@@ -512,8 +549,10 @@ enum SchedMsg {
         dry: bool,
         source: String,
         payload: Option<Value>,
+        caller: Option<String>,
         reply: mpsc::SyncSender<Result<u64, String>>,
     },
+    CancelShots,
     SetPaused {
         paused: bool,
         locked: bool,
@@ -571,6 +610,14 @@ enum ActionJobKind {
         headers: Vec<(String, String)>,
         timeout_ms: Option<u64>,
     },
+    Screenshot {
+        req: ShotRequest,
+        slots: Arc<Mutex<HashMap<u64, Arc<ShotImage>>>>,
+    },
+    ShotOut {
+        image: Arc<ShotImage>,
+        to: ShotOut,
+    },
     Webhook {
         url: String,
         secret: Option<String>,
@@ -590,6 +637,125 @@ enum ActionJobKind {
         server: Option<super::pipe_action::PipePin>,
         timeout_ms: Option<u64>,
     },
+}
+
+enum ShotOut {
+    Http {
+        url: String,
+        method: HttpMethod,
+        headers: Vec<(String, String)>,
+        multipart: Option<String>,
+        timeout_ms: Option<u64>,
+    },
+    File {
+        path: String,
+    },
+    Pipe {
+        name: String,
+        read: bool,
+        server: Option<super::pipe_action::PipePin>,
+        timeout_ms: Option<u64>,
+    },
+    Reply {
+        run_id: u64,
+        caller: String,
+        replies: Arc<ReplyBox>,
+    },
+}
+
+impl ShotOut {
+    fn dest(&self) -> ShotDest {
+        match self {
+            ShotOut::Http { url, .. } => ShotDest::Http { host: extract_http_host(url).unwrap_or_default() },
+            ShotOut::File { path } => ShotDest::File { path: path.clone() },
+            ShotOut::Pipe { name, .. } => ShotDest::Pipe { name: name.clone() },
+            ShotOut::Reply { caller, .. } => ShotDest::Caller { display: caller.clone() },
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn deliver_shot(
+    host: &dyn GateHost,
+    rule: &str,
+    image: &Arc<ShotImage>,
+    to: ShotOut,
+    cfg: &GateConfig,
+    deadline: Instant,
+    cancel: &Arc<AtomicBool>,
+    shutdown: &Arc<AtomicBool>,
+) -> Result<Value, String> {
+    use super::shots::{ERR_SHOT_CANCELLED, ERR_SHOT_RATE, ERR_SHOTS_OFF, still_valid};
+    let dest = to.dest();
+    let n = image.bytes.len();
+    let refuse = |outcome: &str, err: &str| -> Result<Value, String> {
+        host.shot_audit(rule, &dest, n, outcome);
+        host.log(GateLogLevel::Info, &format!("gate screenshot {}: {outcome}, {n} bytes", dest.kind()));
+        Err(err.to_string())
+    };
+    // PRIVACY: a screenshot leaves only when screenshots out is on, the store is unlocked and the image predates no lock, panic or purge.
+    if !cfg.screenshots_out {
+        return refuse("refused, screenshots out off", ERR_SHOTS_OFF);
+    }
+    if !still_valid(image) || cancel.load(Ordering::Acquire) || shutdown.load(Ordering::Acquire) {
+        return refuse("cancelled", ERR_SHOT_CANCELLED);
+    }
+    if !br_core::ipc::image_budget::ImageBudget::try_take(n) {
+        return refuse("refused, image rate limit", ERR_SHOT_RATE);
+    }
+    let confirmed = match host.confirm_shot(rule, &dest, image, cancel) {
+        Ok(c) => c,
+        Err(e) => return refuse("blocked", &e),
+    };
+    if !still_valid(image) || cancel.load(Ordering::Acquire) || shutdown.load(Ordering::Acquire) {
+        return refuse("cancelled after confirm", ERR_SHOT_CANCELLED);
+    }
+    let asked = if confirmed { "confirmed" } else { "not asked (confirmation off)" };
+    let res = match to {
+        ShotOut::Http { url, method, mut headers, multipart, timeout_ms } => {
+            let (ctype, mut body) = match &multipart {
+                Some(field) => super::shots::multipart_body(field, image),
+                None => (image.mime.to_string(), image.bytes.clone()),
+            };
+            if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type")) {
+                headers.push(("Content-Type".to_string(), ctype));
+            }
+            let r = super::actions::run_http_bytes(
+                &url, method, Some(&body), &headers, timeout_ms, cfg, deadline, cancel, shutdown,
+            );
+            zeroize::Zeroize::zeroize(&mut body);
+            r
+        }
+        ShotOut::File { path } => match cfg
+            .protect_system
+            .then(|| ProtectScan::write_path(Path::new(&path), &cfg.data_home))
+            .flatten()
+        {
+            Some(reason) => Err(format!("blocked by Recall Gate protection: it {reason}")),
+            None => super::actions::run_write_bytes(&path, &image.bytes, false, cfg, super::shots::MAX_SHOT_BYTES),
+        },
+        ShotOut::Pipe { name, read, server, timeout_ms } => super::pipe_action::run_pipe_bytes(
+            &name,
+            &image.bytes,
+            super::shots::MAX_SHOT_BYTES,
+            read,
+            server.as_ref(),
+            timeout_ms,
+            cancel,
+            shutdown,
+        ),
+        ShotOut::Reply { run_id, replies, .. } => {
+            if n > super::shots::MAX_REPLY_BYTES {
+                Err("reply image is larger than 8 MB; set a smaller max_px or use jpg".to_string())
+            } else {
+                replies.put(run_id, image.clone()).map(|_| json!({ "bytes": n }))
+            }
+        }
+    };
+    let outcome = if res.is_ok() { format!("sent, {asked}") } else { format!("failed, {asked}") };
+    host.shot_audit(rule, &dest, n, &outcome);
+    host.log(GateLogLevel::Info, &format!("gate screenshot {}: {outcome}, {n} bytes", dest.kind()));
+    res
 }
 
 fn action_worker(
@@ -764,6 +930,34 @@ fn action_worker(
                 timeout_ms,
                 &live_cfg,
                 &switches,
+                job.deadline,
+                &combined_cancel,
+                &shutdown,
+            ),
+            ActionJobKind::Screenshot { req, slots } => {
+                let cancel = combined_cancel.clone();
+                match host.screenshot(&job.rule_name, &req, &cancel) {
+                    Ok(img) if img.bytes.len() > super::shots::MAX_SHOT_BYTES => {
+                        drop(img);
+                        Err(super::shots::ERR_SHOT_TOO_BIG.to_string())
+                    }
+                    Ok(img) => {
+                        let meta = img.meta_json();
+                        slots
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(job.token, Arc::new(img));
+                        Ok(meta)
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            ActionJobKind::ShotOut { image, to } => deliver_shot(
+                &*host,
+                &job.rule_name,
+                &image,
+                to,
+                &live_cfg,
                 job.deadline,
                 &combined_cancel,
                 &shutdown,
@@ -954,6 +1148,8 @@ struct RunState {
     parent_parallel: Option<(u64, u64, usize)>,
     last_value: Value,
     tainted: bool,
+    images: HashMap<String, Arc<ShotImage>>,
+    reply_run: Option<(u64, String)>,
 }
 
 struct Scheduler {
@@ -982,6 +1178,8 @@ struct Scheduler {
     snapshot: Arc<Mutex<SharedSnapshot>>,
     shutdown: Arc<AtomicBool>,
     tainted_vars: HashSet<String>,
+    replies: Arc<ReplyBox>,
+    shot_slots: Arc<Mutex<HashMap<u64, Arc<ShotImage>>>>,
 }
 
 impl Scheduler {
@@ -1020,6 +1218,8 @@ impl Scheduler {
             snapshot,
             shutdown,
             tainted_vars: HashSet::new(),
+            replies: Arc::new(ReplyBox::default()),
+            shot_slots: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -1209,10 +1409,15 @@ impl Scheduler {
                 dry,
                 source,
                 payload,
+                caller,
                 reply,
             } => {
-                let res = self.handle_manual_run(&rule, dry, &source, payload);
+                let res = self.handle_manual_run(&rule, dry, &source, payload, caller);
                 let _ = reply.send(res);
+                false
+            }
+            SchedMsg::CancelShots => {
+                self.cancel_shot_sends();
                 false
             }
             SchedMsg::SetPaused {
@@ -1419,6 +1624,9 @@ impl Scheduler {
     }
 
     fn handle_set_paused(&mut self, paused: bool, locked: bool, default_while_locked: bool) {
+        if locked && !self.locked {
+            self.cancel_shot_sends();
+        }
         self.paused = paused;
         self.locked = locked;
         self.default_while_locked = default_while_locked;
@@ -1530,6 +1738,7 @@ impl Scheduler {
         dry: bool,
         source: &str,
         outside_payload: Option<Value>,
+        caller: Option<String>,
     ) -> Result<u64, String> {
         let Some(&idx) = self.rule_index.get(rule) else {
             return Err(format!("rule not found: {rule}"));
@@ -1571,6 +1780,13 @@ impl Scheduler {
             return Err("maximum concurrent runs reached".to_string());
         }
         let run_id = self.start_run(idx, payload, trigger_desc, dry, 0, None, None);
+        if source == "outside"
+            && let Some(c) = caller
+            && let Some(run) = self.runs.get_mut(&run_id)
+        {
+            run.reply_run = Some((run_id, c));
+            self.replies.register(run_id);
+        }
         self.drain_ready();
         self.publish_snapshot();
         Ok(run_id)
@@ -2125,6 +2341,8 @@ impl Scheduler {
             parent_parallel: None,
             last_value: Value::Null,
             tainted,
+            images: HashMap::new(),
+            reply_run: None,
         };
         if !dry {
             self.public_event(rule_idx, json!({ "event": "started", "runId": run_id, "ts": start_ms }));
@@ -2163,6 +2381,8 @@ impl Scheduler {
             steps_executed,
             call_chain,
             tainted,
+            images,
+            reply_run,
         ) = {
             let parent = self.runs.get(&parent_id)?;
             (
@@ -2178,6 +2398,8 @@ impl Scheduler {
                 parent.steps_executed.clone(),
                 parent.call_chain.clone(),
                 parent.tainted,
+                parent.images.clone(),
+                parent.reply_run.clone(),
             )
         };
         let branch_id = self.next_run_id;
@@ -2213,6 +2435,8 @@ impl Scheduler {
             parent_parallel: Some((parent_id, parent_token, branch_idx)),
             last_value: Value::Null,
             tainted,
+            images,
+            reply_run,
         };
         self.runs.insert(branch_id, run);
         self.enqueue_ready(branch_id);
@@ -2631,7 +2855,14 @@ impl Scheduler {
                     },
                 )
             }
-            ActionDef::WriteFile { path, text, append } => {
+            ActionDef::WriteFile { path, image: Some(img_id), .. } => {
+                let p = match self.render_tpl(run_id, path, &now_str) {
+                    Ok(s) => s,
+                    Err(e) => return StepControl::Failed("write".to_string(), e),
+                };
+                self.dispatch_shot(run_id, step, img_id, "write", dry, ShotOut::File { path: p })
+            }
+            ActionDef::WriteFile { path, text, append, .. } => {
                 let label = if *append { "append" } else { "write" };
                 let (p, body) = match (
                     self.render_tpl(run_id, path, &now_str),
@@ -2667,6 +2898,8 @@ impl Scheduler {
                 body,
                 headers,
                 timeout_ms,
+                image,
+                multipart,
             } => {
                 let mut r_headers = Vec::with_capacity(headers.len());
                 for (hk, hv) in headers {
@@ -2689,6 +2922,17 @@ impl Scheduler {
                     },
                     None => None,
                 };
+                if let Some(img_id) = image {
+                    let eff_timeout = timeout_ms.or(step.timeout_ms);
+                    let to = ShotOut::Http {
+                        url: u,
+                        method: *method,
+                        headers: r_headers,
+                        multipart: multipart.clone(),
+                        timeout_ms: eff_timeout,
+                    };
+                    return self.dispatch_shot(run_id, step, img_id, "http", dry, to);
+                }
                 if dry {
                     self.record_and_advance(
                         run_id,
@@ -2765,7 +3009,68 @@ impl Scheduler {
                     },
                 )
             }
-            ActionDef::Pipe { name, send, read, server } => {
+            ActionDef::Pipe { name, read, server, image: Some(img_id), .. } => {
+                let to = ShotOut::Pipe {
+                    name: name.clone(),
+                    read: *read,
+                    server: server.clone(),
+                    timeout_ms: step.timeout_ms,
+                };
+                self.dispatch_shot(run_id, step, img_id, "pipe", dry, to)
+            }
+            ActionDef::Screenshot { source, app, monitor, id, format, max_px } => {
+                let app_s = match app {
+                    Some(t) => match self.render_tpl(run_id, t, &now_str) {
+                        Ok(s) if !s.trim().is_empty() => Some(s),
+                        Ok(_) => return StepControl::Failed("screenshot".to_string(), "screenshot.app is empty".to_string()),
+                        Err(e) => return StepControl::Failed("screenshot".to_string(), e),
+                    },
+                    None => None,
+                };
+                let id_s = match id {
+                    Some(t) => match self.render_tpl(run_id, t, &now_str) {
+                        Ok(s) if !s.trim().is_empty() && s.len() <= 128 => Some(s.trim().to_string()),
+                        Ok(_) => return StepControl::Failed("screenshot".to_string(), "screenshot.id is empty or too long".to_string()),
+                        Err(e) => return StepControl::Failed("screenshot".to_string(), e),
+                    },
+                    None => None,
+                };
+                if dry {
+                    self.record_and_advance(run_id, "screenshot".to_string(), "dry: would take a screenshot");
+                    return StepControl::Continue;
+                }
+                // PRIVACY: screenshot steps refuse while screenshots out is off or the store is locked; held runs never capture.
+                if !self.cfg.screenshots_out {
+                    return StepControl::Failed("screenshot".to_string(), super::shots::ERR_SHOTS_OFF.to_string());
+                }
+                if self.locked || super::shots::locked() {
+                    return StepControl::Failed("screenshot".to_string(), super::shots::ERR_SHOT_LOCKED.to_string());
+                }
+                if !self.rate_limiter.try_take() {
+                    return StepControl::Failed("screenshot".to_string(), "rate limited".to_string());
+                }
+                let req = ShotRequest {
+                    source: *source,
+                    app: app_s,
+                    monitor: *monitor,
+                    id: id_s,
+                    format: *format,
+                    max_px: *max_px,
+                };
+                let slots = self.shot_slots.clone();
+                self.dispatch_action(run_id, Some(step.timeout_ms.unwrap_or(120_000)), ActionJobKind::Screenshot { req, slots })
+            }
+            ActionDef::Reply { image } => {
+                let Some((root, caller)) = self.runs.get(&run_id).and_then(|r| r.reply_run.clone()) else {
+                    return StepControl::Failed(
+                        "reply".to_string(),
+                        "reply needs a caller: start the rule with gate run from another program".to_string(),
+                    );
+                };
+                let to = ShotOut::Reply { run_id: root, caller, replies: self.replies.clone() };
+                self.dispatch_shot(run_id, step, image, "reply", dry, to)
+            }
+            ActionDef::Pipe { name, send, read, server, .. } => {
                 let body = match self.render_tpl(run_id, send, &now_str) {
                     Ok(s) => s,
                     Err(e) => return StepControl::Failed("pipe".to_string(), e),
@@ -3120,6 +3425,41 @@ impl Scheduler {
         }
     }
 
+    fn dispatch_shot(
+        &mut self,
+        run_id: u64,
+        step: &StepDef,
+        img_id: &str,
+        label: &str,
+        dry: bool,
+        to: ShotOut,
+    ) -> StepControl {
+        if dry {
+            self.record_and_advance(run_id, label.to_string(), &format!("dry: would send screenshot {img_id}"));
+            return StepControl::Continue;
+        }
+        if self.locked || super::shots::locked() {
+            return StepControl::Failed(label.to_string(), super::shots::ERR_SHOT_LOCKED.to_string());
+        }
+        let image = match self.runs.get(&run_id).and_then(|r| r.images.get(img_id).cloned()) {
+            Some(i) if super::shots::still_valid(&i) => i,
+            _ => {
+                return StepControl::Failed(
+                    label.to_string(),
+                    format!("no screenshot '{img_id}' in this run (it failed, was skipped, or BetterRecall was locked)"),
+                );
+            }
+        };
+        if !self.rate_limiter.try_take() {
+            return StepControl::Failed(label.to_string(), "rate limited".to_string());
+        }
+        let timeout = step
+            .timeout_ms
+            .unwrap_or(DEFAULT_ACTION_TIMEOUT_MS)
+            .max(super::shots::CONFIRM_TIMEOUT_MS + DEFAULT_ACTION_TIMEOUT_MS);
+        self.dispatch_action(run_id, Some(timeout), ActionJobKind::ShotOut { image, to })
+    }
+
     fn dispatch_action(
         &mut self,
         run_id: u64,
@@ -3160,6 +3500,29 @@ impl Scheduler {
         StepControl::Parked
     }
 
+    // LOCK: lock, panic and purge drop every held screenshot and cancel screenshot steps and sends in flight.
+    fn cancel_shot_sends(&mut self) {
+        self.shot_slots.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let mut hits: Vec<(u64, u64)> = Vec::new();
+        for (id, run) in self.runs.iter_mut() {
+            run.images.clear();
+            let WaitState::WaitingForAction { token, action_cancel } = &run.wait else {
+                continue;
+            };
+            let Some(step) = run.stack.last().and_then(|f| f.steps.get(f.idx)) else {
+                continue;
+            };
+            if !is_shot_action(&step.action) {
+                continue;
+            }
+            action_cancel.store(true, Ordering::Release);
+            hits.push((*id, *token));
+        }
+        for (run_id, token) in hits {
+            self.handle_action_done(run_id, token, Err(super::shots::ERR_SHOT_CANCELLED.to_string()));
+        }
+    }
+
     fn drop_integration_sends(&mut self, webhooks_off: bool, home_assistant_off: bool) {
         let mut hits: Vec<(u64, u64, &'static str)> = Vec::new();
         for (id, run) in &self.runs {
@@ -3183,6 +3546,11 @@ impl Scheduler {
     }
 
     fn handle_action_done(&mut self, run_id: u64, token: u64, res: Result<Value, String>) {
+        let shot = self
+            .shot_slots
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&token);
         let valid = self.runs.get(&run_id).is_some_and(|r| {
             matches!(r.wait, WaitState::WaitingForAction { token: t, .. } if t == token)
         });
@@ -3206,6 +3574,11 @@ impl Scheduler {
                 };
                 if let Some(run) = self.runs.get_mut(&run_id) {
                     run.wait = WaitState::Ready;
+                    if let (Some(img), Some(sid)) = (shot, step_id.as_ref()) {
+                        if super::shots::still_valid(&img) {
+                            run.images.insert(sid.clone(), img);
+                        }
+                    }
                     if let Some(sid) = step_id {
                         run.steps_results.insert(sid.clone(), val.clone());
                         run.steps_written.insert(sid, val.clone());
@@ -3318,6 +3691,12 @@ impl Scheduler {
         let Some(mut run) = self.runs.remove(&run_id) else {
             return;
         };
+        if run.parent_parallel.is_none()
+            && let Some((root, _)) = run.reply_run
+        {
+            self.replies.finish(root);
+        }
+        run.images.clear();
         run.cancel.store(true, Ordering::Release);
         self.cleanup_run_children(&run);
         if run.tainted {
@@ -3895,6 +4274,17 @@ fn protect_blocked(host: &dyn GateHost, rule: &str, reason: &str) -> Result<Valu
     Err(format!("blocked by Recall Gate protection: it {reason}"))
 }
 
+fn is_shot_action(action: &ActionDef) -> bool {
+    matches!(
+        action,
+        ActionDef::Screenshot { .. }
+            | ActionDef::Reply { .. }
+            | ActionDef::Http { image: Some(_), .. }
+            | ActionDef::WriteFile { image: Some(_), .. }
+            | ActionDef::Pipe { image: Some(_), .. }
+    )
+}
+
 fn is_pause_gated_action(action: &ActionDef) -> bool {
     matches!(
         action,
@@ -3907,6 +4297,8 @@ fn is_pause_gated_action(action: &ActionDef) -> bool {
             | ActionDef::Http { .. }
             | ActionDef::Webhook { .. }
             | ActionDef::HomeAssistant { .. }
+            | ActionDef::Screenshot { .. }
+            | ActionDef::Reply { .. }
             | ActionDef::Emit { .. }
             | ActionDef::Call { .. }
     )
@@ -4024,6 +4416,8 @@ fn step_label(action: &ActionDef) -> String {
         ActionDef::Webhook { .. } => "webhook".to_string(),
         ActionDef::HomeAssistant { .. } => "home_assistant".to_string(),
         ActionDef::Pipe { .. } => "pipe".to_string(),
+        ActionDef::Screenshot { .. } => "screenshot".to_string(),
+        ActionDef::Reply { .. } => "reply".to_string(),
         ActionDef::WaitFor { .. } => "wait_for".to_string(),
         ActionDef::Call { rule, .. } => format!("call {rule}"),
         ActionDef::Stop { rule } => format!("stop {rule}"),

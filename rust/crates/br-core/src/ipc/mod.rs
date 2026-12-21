@@ -8,6 +8,7 @@ pub mod audit_throttle;
 pub mod cli_purge;
 pub mod command_processor;
 pub mod gate_callers;
+pub mod image_budget;
 pub mod local_api;
 pub mod local_api_token;
 pub mod mcp_gate;

@@ -4,6 +4,7 @@
 //! Recall Gate runtime in the agent: engine start/stop, guarded rules file, watcher, events, `gate` verb.
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
@@ -25,6 +26,7 @@ use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleO
 use windows::core::PCWSTR;
 
 use super::gate::engine::MessageOrigin;
+use super::gate::shots::{self, ShotDest, ShotImage, ShotRequest};
 use super::gate::{
     GateConfig, GateEngine, GateEvent, GateHost, GateLogLevel, RuleSet,
 };
@@ -50,6 +52,15 @@ type PublicSink = Arc<Mutex<Option<PublicFn>>>;
 const FILE_POLL: Duration = Duration::from_secs(2);
 const FILE_MAX_ENTRIES: usize = 2000;
 
+pub type ShotTakeFn = Arc<dyn Fn(&str, &ShotRequest, &std::sync::atomic::AtomicBool) -> Result<ShotImage, String> + Send + Sync>;
+pub type ShotConfirmFn = Arc<dyn Fn(&str, &ShotDest, &ShotImage, &std::sync::atomic::AtomicBool) -> Result<bool, String> + Send + Sync>;
+
+#[derive(Clone)]
+pub struct ShotHooks {
+    pub take: ShotTakeFn,
+    pub confirm: ShotConfirmFn,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WaitReason {
     #[default]
@@ -65,6 +76,7 @@ struct Bridge {
     notify: NotifyFn,
     missed: Arc<dyn Fn(&str) + Send + Sync>,
     public: PublicSink,
+    shots: ShotHooks,
 }
 
 impl GateHost for Bridge {
@@ -125,6 +137,36 @@ impl GateHost for Bridge {
         {
             AgentLog::warn_err("recall gate vars save failed", &e.to_string());
         }
+    }
+
+    fn screenshot(&self, rule: &str, req: &ShotRequest, cancel: &std::sync::atomic::AtomicBool) -> Result<ShotImage, String> {
+        (self.shots.take)(rule, req, cancel)
+    }
+
+    fn confirm_shot(&self, rule: &str, dest: &ShotDest, img: &ShotImage, cancel: &std::sync::atomic::AtomicBool) -> Result<bool, String> {
+        (self.shots.confirm)(rule, dest, img, cancel)
+    }
+
+    fn shot_audit(&self, rule: &str, dest: &ShotDest, bytes: usize, outcome: &str) {
+        let Some(st) = self.core.store() else {
+            return;
+        };
+        let target: String = dest
+            .target()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(160)
+            .collect();
+        let verb = format!("gate screenshot {} {target} ({outcome})", dest.kind());
+        let _ = st.append_audit(&br_contracts::AuditEntry {
+            ts: chrono::Utc::now(),
+            pipe: "gate".to_string(),
+            client_pid: std::process::id() as i32,
+            client_image: format!("rule:{rule}"),
+            verb,
+            result_count: bytes.min(i32::MAX as usize) as i32,
+            query_sha256: String::new(),
+        });
     }
 }
 
@@ -244,16 +286,18 @@ pub struct GateRuntime {
     core: Arc<CoreHost>,
     notify: NotifyFn,
     public: PublicSink,
+    shots: ShotHooks,
     inner: Mutex<Inner>,
     me: Mutex<Weak<GateRuntime>>,
 }
 
 impl GateRuntime {
-    pub fn new(core: Arc<CoreHost>, notify: NotifyFn) -> Arc<Self> {
+    pub fn new(core: Arc<CoreHost>, notify: NotifyFn, shots: ShotHooks) -> Arc<Self> {
         let rt = Arc::new(Self {
             core,
             notify,
             public: Arc::new(Mutex::new(None)),
+            shots,
             inner: Mutex::new(Inner::default()),
             me: Mutex::new(Weak::new()),
         });
@@ -296,6 +340,7 @@ impl GateRuntime {
             home_assistant_url: s.integrations.home_assistant_url.clone(),
             data_home: self.home(),
             protect_system: s.gate.protect_system,
+            screenshots_out: s.gate.screenshots_out,
         }
     }
 
@@ -311,6 +356,7 @@ impl GateRuntime {
                 }
             }),
             public: self.public.clone(),
+            shots: self.shots.clone(),
         });
         let settings = self.core.settings().current();
         let engine = GateEngine::start(bridge, self.config(&settings), vars.as_deref());
@@ -436,7 +482,15 @@ impl GateRuntime {
         ));
     }
 
+    pub fn cancel_shots(&self) {
+        shots::cancel_all();
+        if let Some(engine) = self.lock().engine.clone() {
+            engine.cancel_shots();
+        }
+    }
+
     pub fn stop(&self) {
+        shots::cancel_all();
         crate::host::gate_signals::set_wanted(0);
         crate::host::gate_signals::clear();
         let (engine, watcher, edits) = {
@@ -572,6 +626,7 @@ impl GateRuntime {
     }
 
     pub fn update_lock(&self, paused: bool, locked: bool, default_while_locked: bool) {
+        shots::set_locked(locked);
         let mut g = self.lock();
         let prev = g.lock_state.replace((paused, locked, default_while_locked));
         if prev == Some((paused, locked, default_while_locked)) {
@@ -850,7 +905,13 @@ impl GateRuntime {
 
     pub fn settings_changed(&self, s: &Settings) {
         let cfg = self.config(s);
-        if let Some(engine) = &self.lock().engine {
+        if !cfg.screenshots_out {
+            shots::cancel_all();
+        }
+        if let Some(engine) = self.lock().engine.clone() {
+            if !cfg.screenshots_out {
+                engine.cancel_shots();
+            }
             engine.set_config(cfg);
         }
     }
@@ -1007,22 +1068,42 @@ impl GateRuntime {
             GateCall::Set { toml, presence_ok } | GateCall::Import { toml, presence_ok } => {
                 self.apply(&toml, presence_ok)
             }
-            GateCall::Run { rule, dry, source, payload } => {
-                let g = self.lock();
-                let Some(engine) = &g.engine else {
-                    let msg = if g.enabled { ERR_NOT_RUNNING } else { ERR_GATE_OFF };
-                    return Err(AgentError::InvalidOperation(msg.to_string()));
+            GateCall::Run { rule, dry, source, payload, caller } => {
+                let (engine, wants_reply) = {
+                    let g = self.lock();
+                    let Some(engine) = g.engine.clone() else {
+                        let msg = if g.enabled { ERR_NOT_RUNNING } else { ERR_GATE_OFF };
+                        return Err(AgentError::InvalidOperation(msg.to_string()));
+                    };
+                    let wants_reply = !dry
+                        && source == GateSource::Outside
+                        && g.rules.as_ref().is_some_and(|r| r.rule_has_reply(&rule));
+                    (engine, wants_reply)
                 };
-                engine
-                    .run(&rule, dry, source.as_str(), payload)
-                    .map(|id| {
-                        if id == 0 {
-                            json!({ "held": true }).to_string()
-                        } else {
-                            json!({ "runId": id }).to_string()
-                        }
-                    })
-                    .map_err(AgentError::InvalidOperation)
+                let id = engine
+                    .run_from(&rule, dry, source.as_str(), payload, caller)
+                    .map_err(AgentError::InvalidOperation)?;
+                if id == 0 {
+                    return ser(json!({ "held": true }));
+                }
+                if wants_reply {
+                    let reply_img = engine.wait_reply(id, Duration::from_millis(shots::REPLY_WAIT_MS));
+                    let mut out = json!({ "runId": id });
+                    if let Some(img) = reply_img {
+                        let mut data = br_contracts::dotnet_base64::encode(&img.bytes);
+                        out["image"] = json!({
+                            "mime": img.mime,
+                            "width": img.width,
+                            "height": img.height,
+                            "bytes": img.bytes.len(),
+                            "data": data,
+                        });
+                        zeroize::Zeroize::zeroize(&mut data);
+                        drop(img);
+                    }
+                    return ser(out);
+                }
+                ser(json!({ "runId": id }))
             }
             GateCall::Emit { message, source, payload } => {
                 let Some(origin) = MessageOrigin::parse(source.as_str()) else {
@@ -1394,6 +1475,142 @@ fn new_nonce() -> String {
     let mut b = [0u8; 12];
     br_core::win32::fill_random(&mut b);
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+// LOCK: serialize screenshot confirmation dialogs so concurrent rules cannot overlap prompts or steal focus.
+static SHOT_PROMPT_LOCK: Mutex<()> = Mutex::new(());
+
+pub fn ask_shot_prompt(
+    install_dir: &Path,
+    rule: &str,
+    dest: &ShotDest,
+    img: &ShotImage,
+    theme: &str,
+    accent: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<bool, String> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::Ordering;
+    use std::sync::mpsc;
+    use std::time::Instant;
+    use zeroize::Zeroize;
+
+    let _guard = SHOT_PROMPT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let start_epoch = shots::epoch();
+    if cancel.load(Ordering::Acquire) || shots::locked() || img.epoch != start_epoch {
+        return Err(shots::ERR_SHOT_CANCELLED.to_string());
+    }
+    let exe = br_contracts::InstallLayout::full(install_dir, br_contracts::InstallLayout::UI_EXE);
+    if !exe.is_file()
+        || !br_core::install_integrity::verify_install_file(
+            install_dir,
+            br_contracts::InstallLayout::UI_EXE,
+        )
+    {
+        AgentLog::warn("gate screenshot: UI exe missing or failed integrity check; blocking send");
+        return Err(shots::ERR_SHOT_BLOCKED.to_string());
+    }
+    let mut b64 = br_contracts::dotnet_base64::encode(&img.bytes);
+    let mut payload = json!({
+        "rule": rule,
+        "destKind": dest.kind(),
+        "destTarget": dest.target(),
+        "destText": dest.describe(),
+        "imageBase64": b64,
+        "mime": img.mime,
+        "width": img.width,
+        "height": img.height,
+        "bytes": img.bytes.len(),
+        "timeoutMs": shots::CONFIRM_TIMEOUT_MS,
+        "theme": theme,
+        "accent": accent,
+    })
+    .to_string();
+    b64.zeroize();
+
+    let mut cmd = Command::new(&exe);
+    cmd.arg("--shot-prompt")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .current_dir(DataPaths::ensure_run_dir(&DataPaths::home()));
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            payload.zeroize();
+            AgentLog::warn_err("gate screenshot prompt start", &e.to_string());
+            return Err(shots::ERR_SHOT_BLOCKED.to_string());
+        }
+    };
+    // SAFETY: AllowSetForegroundWindow takes only a PID value with no pointer preconditions.
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(child.id());
+    }
+    let sent = child
+        .stdin
+        .take()
+        .is_some_and(|mut stdin| stdin.write_all(payload.as_bytes()).is_ok());
+    payload.zeroize();
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(shots::ERR_SHOT_BLOCKED.to_string());
+    };
+    if !sent {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(shots::ERR_SHOT_BLOCKED.to_string());
+    }
+    let (tx, rx) = mpsc::channel::<String>();
+    if thread::Builder::new()
+        .name("BetterRecall.ShotPrompt".to_string())
+        .spawn(move || {
+            let mut line = String::new();
+            if BufReader::new(stdout.take(64)).read_line(&mut line).is_ok() && !line.is_empty() {
+                let _ = tx.send(line);
+            }
+        })
+        .is_err()
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(shots::ERR_SHOT_BLOCKED.to_string());
+    }
+    let started = Instant::now();
+    let limit = Duration::from_millis(shots::CONFIRM_TIMEOUT_MS);
+    loop {
+        if cancel.load(Ordering::Acquire) || shots::locked() || shots::epoch() != start_epoch {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(shots::ERR_SHOT_CANCELLED.to_string());
+        }
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(line) => {
+                let _ = child.wait();
+                if cancel.load(Ordering::Acquire) || shots::locked() || shots::epoch() != start_epoch {
+                    return Err(shots::ERR_SHOT_CANCELLED.to_string());
+                }
+                return if line.trim() == "send" {
+                    Ok(true)
+                } else {
+                    Err(shots::ERR_SHOT_BLOCKED.to_string())
+                };
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // PRIVACY: fail closed to Block when the 60-second confirmation timeout expires.
+                if started.elapsed() >= limit {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(shots::ERR_SHOT_BLOCKED.to_string());
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let _ = child.wait();
+                return Err(shots::ERR_SHOT_BLOCKED.to_string());
+            }
+        }
+    }
 }
 
 #[cfg(test)]
