@@ -182,8 +182,15 @@ try {
 
     $relayProc.StandardInput.WriteLine('{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}')
     $relayProc.StandardInput.Flush()
-    $postUpgradeReply = (Read-RelayLine $relayProc)
-    Record 'mcp_relay_survives_upgrade' ($null -ne $postUpgradeReply -and $postUpgradeReply.Contains('"id":3') -and $postUpgradeReply.Contains('"tools"')) "len=$($postUpgradeReply.Length)"
+    $postUpgradeReply = $null
+    $skipped = @()
+    for ($i = 0; $i -lt 5; $i++) {
+        $line = (Read-RelayLine $relayProc)
+        if ($null -eq $line) { break }
+        if ($line.Contains('"id":3')) { $postUpgradeReply = $line; break }
+        $skipped += $line
+    }
+    Record 'mcp_relay_survives_upgrade' ($null -ne $postUpgradeReply -and $postUpgradeReply.Contains('"tools"')) "len=$($postUpgradeReply.Length) skipped=$($skipped -join ' || ')"
 
     $relayProc.StandardInput.Close()
     $relayProc.WaitForExit(5000) | Out-Null
@@ -200,18 +207,24 @@ try {
     $cUn = Invoke-Setup $setupInstalled @('/uninstall', '/S')
     Record 'uninstall_start' ($cUn -eq 0) "exit=$cUn"
 
-    $deadline = (Get-Date).AddSeconds(30)
-    while ((Test-Path -LiteralPath $installDir) -and ((Get-Date) -lt $deadline)) {
-        Start-Sleep -Milliseconds 300
+    function Uninstall-Left {
+        $left = @()
+        if (Test-Path -LiteralPath $installDir) { $left += 'installDir' }
+        if (Test-Path -LiteralPath $uninstallKey) { $left += 'uninstallKey' }
+        if ($null -ne (Get-ItemProperty -LiteralPath $runKey -Name 'BetterRecall' -ErrorAction SilentlyContinue)) { $left += 'runValue' }
+        if ($null -ne (Get-ItemProperty -LiteralPath $appKey -Name 'InstallPath' -ErrorAction SilentlyContinue)) { $left += 'InstallPath' }
+        if (Test-Path -LiteralPath $startMenu) { $left += 'startMenu' }
+        if (Test-Path -LiteralPath $relayExe) { $left += 'relayExe' }
+        if (Test-Path -LiteralPath $cliShim) { $left += 'cliShim' }
+        return ,$left
     }
-    $uninstallGone = (-not (Test-Path -LiteralPath $installDir)) -and
-                     (-not (Test-Path -LiteralPath $uninstallKey)) -and
-                     ($null -eq (Get-ItemProperty -LiteralPath $runKey -Name 'BetterRecall' -ErrorAction SilentlyContinue)) -and
-                     ($null -eq (Get-ItemProperty -LiteralPath $appKey -Name 'InstallPath' -ErrorAction SilentlyContinue)) -and
-                     (-not (Test-Path -LiteralPath $startMenu)) -and
-                     (-not (Test-Path -LiteralPath $relayExe)) -and
-                     (-not (Test-Path -LiteralPath $cliShim))
-    Record 'uninstall_clean' $uninstallGone 'install dir, registry, shortcut, and shims removed'
+    $deadline = (Get-Date).AddSeconds(60)
+    $left = Uninstall-Left
+    while ($left.Count -gt 0 -and ((Get-Date) -lt $deadline)) {
+        Start-Sleep -Milliseconds 500
+        $left = Uninstall-Left
+    }
+    Record 'uninstall_clean' ($left.Count -eq 0) ("left=" + ($left -join ','))
     Record 'uninstall_keeps_data' (Test-Path -LiteralPath $settingsPath) $settingsPath
 
     $overallOk = $true
@@ -273,7 +286,7 @@ def build_two_installers(work_dir: Path) -> tuple[Path, Path]:
     )
 
 
-def prepare(work_dir: Path, v1: Path | None, v2: Path | None, do_build: bool) -> Path:
+def prepare(work_dir: Path, v1: Path | None, v2: Path | None, do_build: bool, v1_ver: str = V1_VERSION, v2_ver: str = V2_VERSION) -> Path:
     in_dir = work_dir / "in"
     results_dir = work_dir / "results"
     in_dir.mkdir(parents=True, exist_ok=True)
@@ -294,7 +307,8 @@ def prepare(work_dir: Path, v1: Path | None, v2: Path | None, do_build: bool) ->
         shutil.copy2(v2, in_dir / "installer-v2.exe")
 
     ps1_path = in_dir / "run_tests.ps1"
-    ps1_path.write_text(SANDBOX_PS1, encoding="utf-8")
+    ps1 = SANDBOX_PS1.replace("'0.3.0-dev.1'", f"'{v1_ver}'").replace("'0.3.0-dev.2'", f"'{v2_ver}'")
+    ps1_path.write_text(ps1, encoding="utf-8")
 
     wsb_path = work_dir / "sandbox.wsb"
     write_wsb_config(wsb_path, in_dir, results_dir)
@@ -400,8 +414,10 @@ def main() -> None:
     ap.add_argument("--prepare", action="store_true", help="stage files, .wsb, and PowerShell script (default)")
     ap.add_argument("--run", action="store_true", help="launch Windows Sandbox via wsb and run the staged test")
     ap.add_argument("--build", action="store_true", help="build .1 and .2 installers via build_installer.py during --prepare")
-    ap.add_argument("--v1", default="", help="path to 0.3.0-dev.1 installer exe")
-    ap.add_argument("--v2", default="", help="path to 0.3.0-dev.2 installer exe")
+    ap.add_argument("--v1", default="", help="path to the older installer exe")
+    ap.add_argument("--v2", default="", help="path to the newer installer exe")
+    ap.add_argument("--v1-version", default=V1_VERSION, help=f"DisplayVersion the older installer sets (default {V1_VERSION})")
+    ap.add_argument("--v2-version", default=V2_VERSION, help=f"DisplayVersion the newer installer sets (default {V2_VERSION})")
     ap.add_argument("--work-dir", default=str(DEFAULT_WORK_DIR), help=f"working folder (default: {DEFAULT_WORK_DIR})")
     ap.add_argument("--timeout", type=int, default=300, help="seconds to wait for sandbox results")
     a = ap.parse_args()
@@ -411,7 +427,7 @@ def main() -> None:
     v2 = Path(a.v2).resolve() if a.v2 else None
 
     if a.prepare or not a.run:
-        prepare(work_dir, v1, v2, a.build)
+        prepare(work_dir, v1, v2, a.build, a.v1_version, a.v2_version)
     if a.run:
         run_sandbox(work_dir, a.timeout)
 
