@@ -248,10 +248,10 @@ pub fn describe_caller(pid: i32, created: Option<u64>, connected_image: &str) ->
         info.key = match script {
             Some(script) if info.key.is_some() => {
                 let sp = Path::new(script.trim_matches('"'));
-                match sp.is_file().then(|| file_sha256(sp)).flatten() {
-                    Some(sha) => Some(script_host_key(path, &format!("{script}\n{sha}"))),
-                    None => None,
-                }
+                sp.is_file()
+                    .then(|| file_sha256(sp))
+                    .flatten()
+                    .map(|sha| script_host_key(path, &format!("{script}\n{sha}")))
             }
             _ => None,
         };

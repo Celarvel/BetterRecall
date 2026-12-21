@@ -366,6 +366,7 @@ pub fn clamp_initial_size_on_cursor_monitor(
     min_w: f32,
     min_h: f32,
 ) -> (f32, f32) {
+    // SAFETY: pt and mi are valid stack out-structs; hmon comes from MonitorFromPoint and is checked before use.
     unsafe {
         let mut pt = POINT::default();
         if GetCursorPos(&mut pt).is_err() {
@@ -400,6 +401,7 @@ pub fn clamp_initial_size_on_cursor_monitor(
 
 pub fn clamp_hwnd_to_work_area(hwnd: HWND) {
     use windows::Win32::UI::WindowsAndMessaging::IsIconic;
+    // SAFETY: hwnd is a live window handle owned by this UI thread; mi, wp and wr are valid stack structs.
     unsafe {
         let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         if hmon.is_invalid() {

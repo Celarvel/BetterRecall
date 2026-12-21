@@ -127,7 +127,7 @@ pub const SUB_CATEGORIES: &[SubCategory] = &[
         "Search, pause, replay and panic shortcuts",
         SubTarget::ShellPage(crate::args::Page::Shortcuts),
     ),
-    sub("notifications", "A switch for each notification, quiet in full screen, Do not disturb and Focus", SubTarget::Schema),
+    sub("notifications", "A switch for each notification, quiet in full screen", SubTarget::Schema),
     sub("privacy", "Excluded apps and windows, search history", SubTarget::Schema),
     sub("redaction", "Passwords, card numbers and other text blacked out", SubTarget::Schema),
     SubCategory {
@@ -1679,7 +1679,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "notifications.quietFullscreen", group: "notifications", kind: SettingKind::Bool,
         label: "Quiet during full screen",
-        description: Some("No Windows notifications while a full-screen app, game or presentation is in front, or Windows Do not disturb or Focus is on. Afterwards one notification says how many were held."),
+        description: Some("No Windows notifications while a full-screen app, game or presentation is in front. Afterwards one notification says how many were held. Windows Do not disturb and Focus silence notifications on their own."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {

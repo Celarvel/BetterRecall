@@ -408,6 +408,8 @@ fn dialog_drops_on_lock(d: &SettingsDialog) -> bool {
     )
 }
 
+type PageArrive = Rc<dyn Fn(&mut App)>;
+
 pub struct SettingsShellView {
     agent: Arc<dyn AgentApi>,
     agent_busy: bool,
@@ -440,7 +442,7 @@ pub struct SettingsShellView {
     os_integrity_view: Entity<OsIntegrityView>,
     gate_view: Entity<GateView>,
     page_views: Vec<(&'static str, AnyView)>,
-    page_arrive: Vec<(&'static str, Rc<dyn Fn(&mut App)>)>,
+    page_arrive: Vec<(&'static str, PageArrive)>,
     group_extras: Vec<(&'static str, AnyView)>,
 
     inputs: HashMap<&'static str, Entity<InputState>>,

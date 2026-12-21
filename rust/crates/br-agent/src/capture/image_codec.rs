@@ -254,7 +254,7 @@ unsafe fn encode_png_bgra(
     let src = unsafe { std::slice::from_raw_parts(bgra, h * s) };
     for y in 0..h {
         let row = &src[y * s..y * s + w * 4];
-        for px in row.chunks_exact(4) {
+        for px in row.as_chunks::<4>().0 {
             rgba.push(px[2]);
             rgba.push(px[1]);
             rgba.push(px[0]);

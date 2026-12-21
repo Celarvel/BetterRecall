@@ -155,11 +155,13 @@ fn server_from_headers(headers: &[(String, String)]) -> String {
         .unwrap_or_default()
 }
 
+type ProbeResponse = (u16, Vec<(String, String)>, String);
+
 fn get(
     transport: &dyn HttpTransport,
     url: &str,
     ct: &CancelToken,
-) -> Result<(u16, Vec<(String, String)>, String), ProbeError> {
+) -> Result<ProbeResponse, ProbeError> {
     let req = HttpRequest {
         method: "GET".to_string(),
         url: url.to_string(),

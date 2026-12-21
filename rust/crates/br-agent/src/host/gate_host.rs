@@ -292,8 +292,10 @@ struct Inner {
     procs: crate::host::gate::proc_watch::ProcWatch,
     files: FileWatch,
     ha: Option<crate::host::gate::ha_watch::HaWatch>,
-    models_seen: Option<(u64, std::collections::BTreeMap<String, (String, i64)>)>,
+    models_seen: Option<ModelsSeen>,
 }
+
+type ModelsSeen = (u64, std::collections::BTreeMap<String, (String, i64)>);
 
 #[derive(Default)]
 struct FileWatch {

@@ -352,6 +352,7 @@ fn caution_box(id: &'static str, text: String, t: &FluentTheme) -> Stateful<Div>
         .child(caption(text).text_color(t.text_primary).flex_1().min_w_0())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn wide_dialog_frame(
     id_prefix: &'static str,
     title_text: impl Into<SharedString>,
@@ -470,14 +471,17 @@ fn code_box(id: &'static str, content: AnyElement, max_h_px: f32, t: &FluentThem
         .child(content)
 }
 
+pub type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+pub type ToggleHandler = Box<dyn Fn(bool, &mut Window, &mut App) + 'static>;
+
 pub struct DialogHandlers {
-    pub on_continue: Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
-    pub on_send: Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
-    pub on_accept: Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
-    pub on_discard: Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
-    pub on_close: Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
-    pub on_ask_again: Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
-    pub on_toggle_warn: Box<dyn Fn(bool, &mut Window, &mut App) + 'static>,
+    pub on_continue: ClickHandler,
+    pub on_send: ClickHandler,
+    pub on_accept: ClickHandler,
+    pub on_discard: ClickHandler,
+    pub on_close: ClickHandler,
+    pub on_ask_again: ClickHandler,
+    pub on_toggle_warn: ToggleHandler,
 }
 
 pub fn render_dialog(

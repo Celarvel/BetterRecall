@@ -844,6 +844,7 @@ impl ChatService {
         Ok(out)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_loop(
         &self,
         mut turn: Turn,

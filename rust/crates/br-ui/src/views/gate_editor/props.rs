@@ -487,7 +487,7 @@ impl GateEditor {
     fn render_secret_prompt(&self, n: &graph::StepNode, t: &FluentTheme, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let name = n.action_field("secret").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
         let names = self.props.secret_names.as_ref();
-        let missing = !name.is_empty() && names.is_some_and(|ns| !ns.iter().any(|x| *x == name));
+        let missing = !name.is_empty() && names.is_some_and(|ns| !ns.contains(&name));
         if !missing && self.props.secret_error.is_none() {
             return None;
         }

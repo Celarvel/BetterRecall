@@ -310,7 +310,7 @@ impl Link {
                     0x9 => write_frame(&mut conn, 0xA, &payload)?,
                     0xA => {}
                     0x8 => return Err("closed by Home Assistant".to_string()),
-                    0x1 | 0x2 | 0x0 => {
+                    0x0..=0x2 => {
                         if msg.len() + payload.len() > MAX_MESSAGE {
                             return Err("message too large".to_string());
                         }

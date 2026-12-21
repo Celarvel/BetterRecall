@@ -121,20 +121,11 @@ enum ControlId {
     FinishScroll,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ControlKind {
-    Button,
-    Radio,
-    Checkbox,
-    Scroll,
-}
-
 #[derive(Debug, Clone, Copy)]
 struct ControlBox {
     id: ControlId,
     rect: RectF,
     enabled: bool,
-    kind: ControlKind,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2026,7 +2017,7 @@ impl FluentApp {
             single: false,
         });
 
-        let mut y = top + card_h + self.px(14.0);
+        let y = top + card_h + self.px(14.0);
         if !msg.detail.is_empty() {
             let avail_h = (bottom - self.px(14.0) - y).max(self.px(48.0));
             let needed = measure_height(dc, f_body, &msg.detail, w.round() as i32) as f32;
@@ -2098,7 +2089,7 @@ impl FluentApp {
             .collect();
         let total_w: f32 = widths.iter().sum::<f32>() + gap * specs.len().saturating_sub(1) as f32;
         let mut bx = (fw - pad - total_w).max(pad);
-        for ((id, label, enabled, primary), bw) in specs.into_iter().zip(widths.into_iter()) {
+        for ((id, label, enabled, primary), bw) in specs.into_iter().zip(widths) {
             let rect = RectF::new(bx, btn_y, bw, btn_h);
             self.draw_button(id, rect, label, enabled, primary, scene, painter, p, f_body);
             bx += bw + gap;
@@ -2172,7 +2163,6 @@ impl FluentApp {
             id,
             rect,
             enabled,
-            kind: ControlKind::Button,
         });
     }
 
@@ -2287,7 +2277,6 @@ impl FluentApp {
             id,
             rect: card,
             enabled,
-            kind: ControlKind::Radio,
         });
         y + h
     }
@@ -2376,7 +2365,6 @@ impl FluentApp {
             id,
             rect,
             enabled,
-            kind: ControlKind::Checkbox,
         });
     }
 
@@ -2519,7 +2507,6 @@ impl FluentApp {
             id,
             rect: card,
             enabled: true,
-            kind: ControlKind::Scroll,
         });
     }
 

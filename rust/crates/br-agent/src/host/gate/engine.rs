@@ -3742,10 +3742,10 @@ impl Scheduler {
                 };
                 if let Some(run) = self.runs.get_mut(&run_id) {
                     run.wait = WaitState::Ready;
-                    if let (Some(img), Some(sid)) = (shot, step_id.as_ref()) {
-                        if super::shots::still_valid(&img) {
-                            run.images.insert(sid.clone(), img);
-                        }
+                    if let (Some(img), Some(sid)) = (shot, step_id.as_ref())
+                        && super::shots::still_valid(&img)
+                    {
+                        run.images.insert(sid.clone(), img);
                     }
                     if let Some(sid) = step_id {
                         run.steps_results.insert(sid.clone(), val.clone());

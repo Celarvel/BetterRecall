@@ -195,7 +195,7 @@ fn caller_timeout_does_not_cancel_a_slow_worker_start() {
     let launcher = FakeWorker::new();
     launcher.set_handler(|req, _| {
         if req.op == "hello" {
-            thread::sleep(Duration::from_millis(1000));
+            thread::sleep(Duration::from_millis(3000));
         }
         None
     });

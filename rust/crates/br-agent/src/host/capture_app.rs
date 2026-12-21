@@ -206,7 +206,7 @@ fn mask_rect(px: &mut [u8], width: i32, height: i32, mon: RECT, win: RECT) {
     for y in y0..y1 {
         let start = y * row_bytes + x0 * 4;
         let end = y * row_bytes + x1 * 4;
-        for p in px[start..end].chunks_exact_mut(4) {
+        for p in px[start..end].as_chunks_mut::<4>().0 {
             p[0] = 0;
             p[1] = 0;
             p[2] = 0;
