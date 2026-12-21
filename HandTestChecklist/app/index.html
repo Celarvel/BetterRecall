@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hand-testing checklist</title>
+<link rel="stylesheet" href="/app/style.css">
+</head>
+<body>
+<header class="titlebar">
+  <div class="titlebar-inner">
+    <div>
+      <h1 id="title">Hand-testing checklist</h1>
+      <p id="subtitle" class="caption"></p>
+    </div>
+    <div class="save-state" id="save-state" aria-live="polite"></div>
+  </div>
+</header>
+<main>
+  <section class="card summary" aria-label="Progress">
+    <div class="progress-row">
+      <span id="progress-text" class="body-strong"></span>
+      <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="progress"><div id="progress-fill"></div></div>
+    </div>
+    <div class="counts" id="counts"></div>
+    <div class="filters" role="group" aria-label="Show">
+      <button class="chip selected" data-filter="all">All</button>
+      <button class="chip" data-filter="open">Not tested</button>
+      <button class="chip" data-filter="fix">Need fixing</button>
+      <button class="chip" data-filter="changing">Changing behavior</button>
+    </div>
+  </section>
+  <div id="sections"></div>
+  <p id="error" class="error" hidden></p>
+</main>
+<script src="/app/app.js"></script>
+</body>
+</html>

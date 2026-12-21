@@ -34,8 +34,19 @@ Many 0.6.0-beta bugs and regressions reached users because the release was check
 1. Install the release build on the dev machine with the installer (upgrade over the installed version, the way users get it), not from the build folder and not as a `--dev` build.
 2. Test every new feature and every fix in the release plan and changelog by hand on the installed app. Follow the steps a user would take, not only the code path the fix touched.
 3. Inspect every changed screen visually: light and dark theme, at least one Catppuccin flavor and accent, reduced motion on and off, 100 % and 150 % display scaling, window resized narrow and wide, keyboard-only use.
-4. Write the result for each item into the release plan (checked by hand, date, build). An item that could not be checked by hand goes into the release notes under "Not checked by hand"; a failed item blocks the release until it is fixed and checked again.
+4. Record the result for each item in the hand-test checklist (below). An item that could not be checked by hand goes into the release notes under "Not checked by hand"; a failed item blocks the release until it is fixed and checked again.
 5. The automated suite (`python Scripts/run_tests.py`), the sandbox install test and the Optiplex checks still run; they do not replace this step.
+
+### Hand-test checklist (from 0.7.0)
+
+The hand test is recorded in a local checklist page instead of the release plan.
+
+- **Before release and before each round:** write `HandTestChecklist\<version>\checklist-<round>.json` listing every new feature and every fix to test since the last release (sections of items with `id`, `title`, `steps`, `expect`, `source`, `status: null`, `note: ""`). Round 2 and later repeat the items that were not "works as intended" plus anything changed since the last round.
+- **Run it locally:** `python Scripts/hand_test_checklist.py serve --version <version> [--round <n>]` serves the page on 127.0.0.1 only and opens `hand-testing-checklist-<version>-<round>.html`. The HTML, CSS and JS in `HandTestChecklist\app\` are shared by every version and round; only the JSON changes. Each item gets one of: Tested, works as intended; Tested, need fixing; Deferred; Can't test; Changing behavior. Results and notes save into the round JSON as you go.
+- **During the rounds:** no new feature can be added. Existing features can be changed (mark them "Changing behavior"); a change goes into the next round's checklist.
+- **Release gate:** an item marked "need fixing" blocks the release until a later round marks it works. "Can't test" and "Deferred" items go into the release notes under "Not checked by hand".
+- **After release:** `python Scripts/hand_test_checklist.py summarize --version <version> --remove-json` writes `HandTestChecklist\<version>\hand-test-summary-<version>.md` with every round and the final state, then deletes the round JSON files.
+- The round JSON files are never committed or pushed (`.gitignore`). The page code and the summary Markdown are committed.
 
 ## 4. VirusTotal
 

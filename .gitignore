@@ -25,3 +25,7 @@ graphify-out/
 rust/target/
 .vercel
 .env*
+
+# Hand-test round checklists stay local (summary md is committed)
+HandTestChecklist/**/checklist-*.json
+HandTestChecklist/**/*.json.tmp
