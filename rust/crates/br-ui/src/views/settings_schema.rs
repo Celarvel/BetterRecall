@@ -3385,7 +3385,7 @@ mod tests {
     #[test]
     fn every_category_and_sub_label_translated() {
         let _why = br_testwhy::why!("documented: all 9 non-English UI locale catalogs must translate every Settings category, subcategory and description (agents.md 3.12)");
-        let same_word = ["Audio", "Benchmark", "Keyframes", "Recall Gate"];
+        let same_word = ["Audio", "Benchmark", "Keyframes", "Notifications", "Recall Gate"];
         let catalogs = [
             ("ja", include_str!("../../locales/ja.json")),
             ("ko", include_str!("../../locales/ko.json")),
