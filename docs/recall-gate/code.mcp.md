@@ -12,6 +12,9 @@ One TOML file. Rule = trigger + steps (in order). gate_set takes ONE `[[rule]]` 
 - `name` str required unique.
 - `enabled` bool def true.
 - `while_locked` bool def = setting ipc.workWhileLocked. On = needs user Hello/password -> agent write refused.
+- `outside` bool def false. Lets pinned outside callers run via `gate run`. Turning on = needs presence -> agent write refused.
+- `mcp` bool def false. Lets MCP `gate_run` skip AskEveryCall. Turning on = needs presence -> agent write refused.
+- `public_name` bool def false. Include rule name in `gate subscribe` lines.
 - `max_running` int 1..32 def 1.
 - `on_busy` `drop`(def)|`queue`|`replace`.
 - `debounce` / `throttle` / `cooldown` duration.
@@ -31,7 +34,8 @@ One TOML file. Rule = trigger + steps (in order). gate_set takes ONE `[[rule]]` 
 - `blocked` = `true` | `{ reason: str|[no_ocr|nsfw|deny_list|capture_excluded|private_browser|unscanned_hold], app }`. payload `{ ts, delay_ms, app, reason }`, no image/text/title. app "" if unknown. same reason+app ≤1/5s.
 - `dropped` = `true` | `{ reason: str|[duplicate|behind_queue|encode_budget] }`. payload `{ ts, reason }`. same reason ≤1/5s.
 - Delayed (not real-time, seconds..minutes): transcript, capture text/entity, blocked no_ocr/nsfw, model. Editor shows "Delayed" badge.
-- `message = "name"`. payload = sender's.
+- `message = "name"` | `{ name, from: rules|outside|mcp|any }` (def `rules`). payload = sender's (`{ source, payload }` for outside/mcp; never hits `wait_for`/`cancel_on`).
+- `file = { folder, pattern, on: created|changed|deleted|[...] }`. folder in `gate.writeFolders` or `gate.watchFolders`, plain path. payload `{ folder, path, name, event }`. 2 s poll, top-level files only.
 - Filters: `when = "expr"` (event in `payload`); `cancel_on = "msg"` | `{ message, where }`.
 
 ## Step common keys (+ exactly 1 action)
@@ -44,14 +48,15 @@ One TOML file. Rule = trigger + steps (in order). gate_set takes ONE `[[rule]]` 
 - `sleep = "30s"` 1s..24h, non-blocking.
 - `notify = { title, text }` title def "Recall Gate".
 - `ipc = "pause 10m"` | `{ line }`. verbs: ping version status search latest get thumb timeline pauses pause resume lock replay save gpu.
-- `emit = "name"` | `{ message, payload = {..} }`.
+- `emit = "name"` | `{ message, payload = {..}, public = bool }` (`public = true` also streams to pinned `gate subscribe`).
 - `call = "rule"` (+ step key `payload`), waits; depth 4, no cycles. `stop = "rule"`. `reset = "rule"` clears debounce/throttle/cooldown.
 - `wait_for = { message, where, timeout }` timeout 1s..24h def 60s.
 - `set = { k = "expr" }` saved vars; strings = expr, others literal. `let = { k = "expr" }` run-only.
 - `for_each = "expr"`, `as = "item"`, `max` 1..100 def 100, `do = [..]`.
 - `parallel = [[..],[..]]`, `join = "all"|"first"`.
 - POWERFUL (agent write refused, user must save in editor): `powershell = { command, args }` | `{ file }`; `program = { path (absolute, no .bat/.cmd), args, capture, stdin, wait }` (capture -> result `{ exitCode, stdout, stderr, json }` 60KB each; wait=false -> `{ pid }`, capture needs wait); `write`/`append = { path, text }` only in gate.writeFolders; `http = { url, method GET|POST|PUT|PATCH|DELETE, headers {<=16}, body <=60KB, timeout }` local hosts, or gate.allowHosts + integrations.http (internet https only) -> result `{ status, headers, body, json }`; `pipe = { name "\\\\.\\pipe\\x", send, read, server = { signer } | { sha256 } }` -> `{ sent, reply, json }`, BetterRecall pipes refused; `webhook = { url, event (<=64), secret (name), data (template, JSON or text, <=60KB) }` needs integrations.webhooks, same host rule as http, signed `X-BetterRecall-Signature: sha256=<hmac hex>`; `home_assistant = { service "domain.service", data {table <=16KB} }` needs integrations.homeAssistant + URL + token. Secrets by name only, never in rules.
-- Output from program/http/pipe = untrusted (60 KB caps, json depth 16).
+- Output from program/http/pipe, outside/mcp payloads, and file triggers = tainted (60 KB caps, depth 16). Write/append paths, http/webhook hosts, program paths and PowerShell command text built from tainted values are refused.
+- Public pipe (pinned callers in `gate.outsideClients`, `gate.enabled` + `gate.allowOutsideTrigger`): `gate run <rule> [json]`, `gate emit <msg> [json]`, `gate subscribe`, `gate status`, `gate list`, `gate history <rule>` (class only, no error text). MCP tools: `gate_run`, `gate_emit`, `gate_status`, `gate_history`.
 - gate.protectSystem (def on) refuses registry/device/BetterRecall-file/hidden/encoded/other-shell scripts.
 
 ## Expr / templates
@@ -86,4 +91,24 @@ power = { on_battery = true, below = 20 }
 [[rule.step]]
 ipc = "pause"
 on_error = [{ notify = { text = "Could not pause capture" } }]
+```
+
+```toml
+[[rule]]
+name = "from-my-script"
+outside = true
+public_name = true
+[rule.trigger]
+message = { name = "deploy-done", from = "outside" }
+[[rule.step]]
+notify = { text = "Deploy finished: {{ payload.payload.version }}" }
+```
+
+```toml
+[[rule]]
+name = "watch-drops"
+[rule.trigger]
+file = { folder = "%USERPROFILE%\\Documents\\BetterRecall Gate", pattern = "*.json", on = "created" }
+[[rule.step]]
+notify = { text = "New file: {{ payload.name }}" }
 ```

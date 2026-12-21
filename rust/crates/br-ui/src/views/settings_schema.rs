@@ -1804,6 +1804,12 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
+        key: "gate.watchFolders", group: "gate", kind: SettingKind::StringList,
+        label: "Folders rules can watch",
+        description: Some("File triggers can also watch folders rules can write to."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
         key: "gate.allowHosts", group: "gate", kind: SettingKind::StringList,
         label: "Websites rules can call",
         description: Some("localhost always works."),
@@ -2409,6 +2415,7 @@ pub fn get_string_list(s: &Settings, key: &str) -> Vec<String> {
         "privacy.denyTitlePatterns" => s.privacy.deny_title_patterns.clone(),
         "ipc.allowClients" => s.ipc.allow_clients.clone(),
         "gate.writeFolders" => s.gate.write_folders.clone(),
+        "gate.watchFolders" => s.gate.watch_folders.clone(),
         "gate.allowHosts" => s.gate.allow_hosts.clone(),
         _ => Vec::new(),
     }
@@ -2421,6 +2428,7 @@ pub fn set_string_list(s: &mut Settings, key: &str, v: Vec<String>) {
         "privacy.denyTitlePatterns" => s.privacy.deny_title_patterns = v,
         "ipc.allowClients" => s.ipc.allow_clients = v,
         "gate.writeFolders" => s.gate.write_folders = v,
+        "gate.watchFolders" => s.gate.watch_folders = v,
         "gate.allowHosts" => s.gate.allow_hosts = v,
         _ => {}
     }

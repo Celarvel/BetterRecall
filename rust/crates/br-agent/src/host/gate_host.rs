@@ -24,6 +24,7 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects};
 use windows::core::PCWSTR;
 
+use super::gate::engine::MessageOrigin;
 use super::gate::{
     GateConfig, GateEngine, GateEvent, GateHost, GateLogLevel, RuleSet,
 };
@@ -43,6 +44,11 @@ const ERR_NOT_RUNNING: &str = "Recall Gate is not running.";
 pub const ERR_GATE_OFF: &str = "Recall Gate is off.";
 
 pub type NotifyFn = Arc<dyn Fn(&str, &str) + Send + Sync>;
+pub type PublicFn = Arc<dyn Fn(&str) + Send + Sync>;
+type PublicSink = Arc<Mutex<Option<PublicFn>>>;
+
+const FILE_POLL: Duration = Duration::from_secs(2);
+const FILE_MAX_ENTRIES: usize = 2000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WaitReason {
@@ -58,6 +64,7 @@ struct Bridge {
     core: Arc<CoreHost>,
     notify: NotifyFn,
     missed: Arc<dyn Fn(&str) + Send + Sync>,
+    public: PublicSink,
 }
 
 impl GateHost for Bridge {
@@ -103,6 +110,13 @@ impl GateHost for Bridge {
 
     fn missed_while_paused(&self, rule: &str) {
         (self.missed)(rule);
+    }
+
+    fn public_event(&self, line: &str) {
+        let sink = self.public.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(f) = sink {
+            f(line);
+        }
     }
 
     fn save_vars(&self, vars_json: &str) {
@@ -215,12 +229,21 @@ struct Inner {
     loaded: bool,
     enabled: bool,
     procs: crate::host::gate::proc_watch::ProcWatch,
+    files: FileWatch,
     models_seen: Option<(u64, std::collections::BTreeMap<String, (String, i64)>)>,
+}
+
+#[derive(Default)]
+struct FileWatch {
+    last: Option<std::time::Instant>,
+    seen: HashMap<String, HashMap<String, (u64, u64)>>,
+    refused: Vec<String>,
 }
 
 pub struct GateRuntime {
     core: Arc<CoreHost>,
     notify: NotifyFn,
+    public: PublicSink,
     inner: Mutex<Inner>,
     me: Mutex<Weak<GateRuntime>>,
 }
@@ -230,6 +253,7 @@ impl GateRuntime {
         let rt = Arc::new(Self {
             core,
             notify,
+            public: Arc::new(Mutex::new(None)),
             inner: Mutex::new(Inner::default()),
             me: Mutex::new(Weak::new()),
         });
@@ -239,6 +263,16 @@ impl GateRuntime {
 
     fn home(&self) -> PathBuf {
         self.core.home().to_path_buf()
+    }
+
+    pub fn set_public_sink(&self, f: Option<PublicFn>) {
+        *self.public.lock().unwrap_or_else(|e| e.into_inner()) = f;
+    }
+
+    pub fn on_panic(&self) {
+        if let Some(engine) = &self.lock().engine {
+            engine.drop_held();
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -276,6 +310,7 @@ impl GateRuntime {
                     rt.on_missed();
                 }
             }),
+            public: self.public.clone(),
         });
         let settings = self.core.settings().current();
         let engine = GateEngine::start(bridge, self.config(&settings), vars.as_deref());
@@ -608,6 +643,108 @@ impl GateRuntime {
         let mut g = self.lock();
         g.models_seen = None;
         g.procs.reset();
+        g.files = FileWatch::default();
+    }
+
+    pub fn file_tick(&self, s: &Settings) {
+        let folders = {
+            let mut g = self.lock();
+            let folders = match (&g.engine, &g.rules) {
+                (Some(_), Some(r)) => r.file_folders(),
+                _ => Vec::new(),
+            };
+            if folders.is_empty() {
+                g.files = FileWatch::default();
+                return;
+            }
+            if g.files.last.is_some_and(|t| t.elapsed() < FILE_POLL) {
+                return;
+            }
+            g.files.last = Some(std::time::Instant::now());
+            folders
+        };
+        let profile = std::env::var("USERPROFILE").unwrap_or_default();
+        let allowed: Vec<PathBuf> = s
+            .gate
+            .write_folders
+            .iter()
+            .chain(s.gate.watch_folders.iter())
+            .filter_map(|f| expand_write_folder(f, &profile))
+            .filter_map(|p| std::fs::canonicalize(p).ok())
+            .collect();
+        let mut events = Vec::new();
+        let mut scanned: HashMap<String, HashMap<String, (u64, u64)>> = HashMap::new();
+        let mut refused = Vec::new();
+        for folder in folders {
+            let Some(dir) = expand_write_folder(&folder, &profile).and_then(|p| std::fs::canonicalize(p).ok()) else {
+                refused.push(folder);
+                continue;
+            };
+            // PRIVACY: file triggers only watch folders listed in gate.writeFolders or gate.watchFolders.
+            if !allowed.iter().any(|a| dir.starts_with(a)) {
+                refused.push(folder);
+                continue;
+            }
+            let Ok(rd) = std::fs::read_dir(&dir) else {
+                refused.push(folder);
+                continue;
+            };
+            let mut now: HashMap<String, (u64, u64)> = HashMap::new();
+            for entry in rd.flatten().take(FILE_MAX_ENTRIES) {
+                let Ok(meta) = entry.metadata() else { continue };
+                if !meta.is_file() {
+                    continue;
+                }
+                let mtime = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                now.insert(entry.file_name().to_string_lossy().into_owned(), (mtime, meta.len()));
+            }
+            scanned.insert(folder, now);
+        }
+        let mut g = self.lock();
+        for f in &refused {
+            if !g.files.refused.contains(f) {
+                AgentLog::warn("recall gate: a file trigger folder is not in gate.writeFolders or gate.watchFolders, or cannot be read");
+                g.files.refused.push(f.clone());
+            }
+        }
+        g.files.refused.retain(|f| refused.contains(f));
+        for (folder, now) in scanned {
+            if let Some(before) = g.files.seen.get(&folder) {
+                let dir = expand_write_folder(&folder, &profile).unwrap_or_default();
+                for (name, meta) in &now {
+                    let event = match before.get(name) {
+                        None => "created",
+                        Some(old) if old != meta => "changed",
+                        _ => continue,
+                    };
+                    events.push(GateEvent::File {
+                        folder: folder.clone(),
+                        path: dir.join(name).to_string_lossy().into_owned(),
+                        name: name.clone(),
+                        event,
+                    });
+                }
+                for name in before.keys().filter(|n| !now.contains_key(*n)) {
+                    events.push(GateEvent::File {
+                        folder: folder.clone(),
+                        path: dir.join(name).to_string_lossy().into_owned(),
+                        name: name.clone(),
+                        event: "deleted",
+                    });
+                }
+            }
+            g.files.seen.insert(folder, now);
+        }
+        if let Some(engine) = &g.engine {
+            for e in events {
+                engine.event(e);
+            }
+        }
     }
 
     pub fn model_tick(&self, capture_paused: bool) {
@@ -852,7 +989,10 @@ impl GateRuntime {
     pub fn call(&self, call: GateCall, unlocked: bool) -> Result<String, AgentError> {
         let needs_unlock = !matches!(
             call,
-            GateCall::Run { source: GateSource::Outside, .. } | GateCall::OutsideList | GateCall::OutsideHistory { .. }
+            GateCall::Run { source: GateSource::Outside, .. }
+                | GateCall::Emit { source: GateSource::Outside, .. }
+                | GateCall::OutsideList
+                | GateCall::OutsideHistory { .. }
         );
         if needs_unlock && !unlocked {
             return Err(AgentError::InvalidOperation(ERR_LOCKED.to_string()));
@@ -873,14 +1013,34 @@ impl GateRuntime {
                     let msg = if g.enabled { ERR_NOT_RUNNING } else { ERR_GATE_OFF };
                     return Err(AgentError::InvalidOperation(msg.to_string()));
                 };
-                let src = match source {
-                    GateSource::Ui => "ui",
-                    GateSource::Outside => "outside",
+                engine
+                    .run(&rule, dry, source.as_str(), payload)
+                    .map(|id| {
+                        if id == 0 {
+                            json!({ "held": true }).to_string()
+                        } else {
+                            json!({ "runId": id }).to_string()
+                        }
+                    })
+                    .map_err(AgentError::InvalidOperation)
+            }
+            GateCall::Emit { message, source, payload } => {
+                let Some(origin) = MessageOrigin::parse(source.as_str()) else {
+                    return Err(AgentError::InvalidOperation("Only other programs and MCP can send messages here.".to_string()));
+                };
+                let g = self.lock();
+                let Some(engine) = &g.engine else {
+                    let msg = if g.enabled { ERR_NOT_RUNNING } else { ERR_GATE_OFF };
+                    return Err(AgentError::InvalidOperation(msg.to_string()));
                 };
                 engine
-                    .run(&rule, dry, src, payload)
-                    .map(|id| json!({ "runId": id }).to_string())
+                    .emit_outside(&message, origin, payload)
+                    .map(|heard| json!({ "heard": heard }).to_string())
                     .map_err(AgentError::InvalidOperation)
+            }
+            GateCall::RuleMcp { rule } => {
+                let mcp = self.lock().rules.as_ref().and_then(|r| r.rule_mcp(&rule));
+                ser(json!({ "exists": mcp.is_some(), "mcp": mcp.unwrap_or(false) }))
             }
             GateCall::Enable { rule, on, presence_ok } => {
                 let cur = self.lock().rules.clone();

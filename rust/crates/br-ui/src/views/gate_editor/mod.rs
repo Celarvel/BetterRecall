@@ -366,6 +366,7 @@ pub(crate) fn rule_template(kind: &str, name: &str) -> String {
         "entity" => "capture = { entity = [\"email\", \"phone\"] }",
         "blocked" => "blocked = { reason = [\"no_ocr\", \"nsfw\"] }",
         "dropped" => "dropped = { reason = [\"behind_queue\"] }",
+        "file" => "file = { folder = \"%USERPROFILE%\\\\Documents\\\\BetterRecall Gate\", pattern = \"*\", on = \"created\" }",
         "message" => "message = \"my-message\"",
         "manual" => "manual = true",
         _ => "schedule = { every = \"5m\" }",
@@ -395,6 +396,7 @@ pub(crate) const TEMPLATE_KINDS: &[(&str, &str)] = &[
     ("entity", "On-screen entity"),
     ("blocked", "Frame blocked"),
     ("dropped", "Frame dropped"),
+    ("file", "File changed"),
     ("message", "Message"),
     ("manual", "Manual"),
 ];

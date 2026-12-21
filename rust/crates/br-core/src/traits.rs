@@ -44,6 +44,17 @@ pub enum EmbedError {
 pub enum GateSource {
     Ui,
     Outside,
+    Mcp,
+}
+
+impl GateSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GateSource::Ui => "ui",
+            GateSource::Outside => "outside",
+            GateSource::Mcp => "mcp",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +70,8 @@ pub enum GateCall {
     History { rule: String },
     OutsideList,
     OutsideHistory { rule: String },
+    Emit { message: String, source: GateSource, payload: Option<serde_json::Value> },
+    RuleMcp { rule: String },
     Rejected,
     AcceptRejected { name: String, presence_ok: bool },
     DiscardRejected { name: String },
@@ -230,6 +243,10 @@ pub trait AgentControl: Send + Sync {
     }
 
     fn gate_caller_prompt(&self, _id: &str, _display: &str, _script_host: bool) {}
+
+    fn on_gate_event(&self, _cb: Arc<dyn Fn(&str) + Send + Sync>) -> ListenerGuard {
+        ListenerGuard::noop()
+    }
 
     fn mcp_capture_app(&self, _app: &str, _ct: &CancelToken) -> Result<ThumbData, AgentError> {
         Err(AgentError::NotSupported)

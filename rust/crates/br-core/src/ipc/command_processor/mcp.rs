@@ -21,7 +21,7 @@ use crate::core_json::CoreJson;
 use crate::ipc::mcp_gate::{McpApprovalRequest, McpClientInfo};
 use crate::ipc::pipe_stream::PipeStream;
 use crate::log::Log;
-use crate::{AgentError, GateCall};
+use crate::{AgentError, GateCall, GateSource};
 
 const MAX_PERIOD: ChronoDuration = ChronoDuration::hours(24);
 const SPAN_GAP_MS: i64 = 5 * 60 * 1000;
@@ -264,11 +264,23 @@ impl CommandProcessor {
             },
             _ => None,
         };
+        let gate_out = match def.name {
+            "gate_run" | "gate_emit" => match self.mcp_gate_outside_prepare(def.name, &args) {
+                Ok(p) => Some(p),
+                Err(msg) => return Reply::err(&msg),
+            },
+            _ => None,
+        };
         let detail = settings_patch
             .as_ref()
             .map(|p| self.mcp_settings_detail(p))
-            .or_else(|| gate_prep.as_ref().map(|p| p.detail.clone()));
-        if let Err(r) = self.mcp_authorize(s, def, detail.clone(), ct) {
+            .or_else(|| gate_prep.as_ref().map(|p| p.detail.clone()))
+            .or_else(|| gate_out.as_ref().map(|p| p.detail.clone()));
+        // PRIVACY: gate_run asks every call unless the rule opted in with mcp = true (which needed presence to save).
+        let skip_ask = gate_out.as_ref().is_some_and(|p| p.no_ask);
+        if !skip_ask
+            && let Err(r) = self.mcp_authorize(s, def, detail.clone(), ct)
+        {
             return r;
         }
         if let Some(ref prep) = gate_prep {
@@ -359,6 +371,26 @@ impl CommandProcessor {
                 }
                 _ => Err(Self::ERR_GATE_RULE_NAME.to_string()),
             },
+            "gate_run" | "gate_emit" => {
+                let prep = gate_out.unwrap_or_default();
+                let call = if def.name == "gate_run" {
+                    GateCall::Run { rule: prep.name, dry: false, source: GateSource::Mcp, payload: prep.payload }
+                } else {
+                    GateCall::Emit { message: prep.name, source: GateSource::Mcp, payload: prep.payload }
+                };
+                let res = self.mcp_gate_call(call);
+                self.audit(s, &format!("mcp {} ({label})", def.name), i32::from(res.is_ok()), "");
+                res
+            }
+            "gate_status" => self
+                .mcp_gate_call(GateCall::OutsideList)
+                .and_then(|v| serde_json::from_str(&super::public_rule_list(&v.to_string(), true)).map_err(|_| Self::ERR_INTERNAL.to_string())),
+            "gate_history" => match args.get("rule").and_then(Value::as_str) {
+                Some(rule) if super::valid_gate_rule_name(rule) => self
+                    .mcp_gate_call(GateCall::OutsideHistory { rule: rule.to_string() })
+                    .and_then(|v| serde_json::from_str(&super::public_history(&v.to_string())).map_err(|_| Self::ERR_INTERNAL.to_string())),
+                _ => Err(Self::ERR_GATE_RULE_NAME.to_string()),
+            },
             "gate_set" | "gate_delete" => {
                 let prep = gate_prep.unwrap_or_default();
                 let call = match def.name {
@@ -392,7 +424,7 @@ impl CommandProcessor {
     }
 
     pub const ERR_GATE_RULE_NAME: &'static str = "Give the rule name (letters, digits, space, _ . -, up to 64).";
-    pub const ERR_GATE_PRESENCE: &'static str = "This change adds or changes powerful steps (PowerShell, program, write file, HTTP) or running while locked. Only the user can save it, in the Recall Gate Editor on this PC.";
+    pub const ERR_GATE_PRESENCE: &'static str = "This change adds or changes powerful steps (PowerShell, program, write file, HTTP, pipe, webhook, Home Assistant), running while locked, outside = true, or mcp = true. Only the user can save it, in the Recall Gate Editor on this PC.";
 
     fn mcp_gate_call(&self, call: GateCall) -> Result<Value, String> {
         match self.d.agent.gate(call) {
@@ -407,6 +439,41 @@ impl CommandProcessor {
                 Err(Self::ERR_INTERNAL.to_string())
             }
         }
+    }
+
+    fn mcp_gate_outside_prepare(&self, tool: &str, args: &Map<String, Value>) -> Result<GateOutPrep, String> {
+        let payload = match args.get("payload") {
+            None | Some(Value::Null) => None,
+            Some(v) => super::validate_outside_payload(&v.to_string()).map_err(str::to_string)?,
+        };
+        if tool == "gate_emit" {
+            let name = args
+                .get("message")
+                .and_then(Value::as_str)
+                .filter(|m| super::valid_gate_message_name(m))
+                .ok_or("Give the message name (letters, digits, _ . - :, up to 64).")?;
+            return Ok(GateOutPrep {
+                detail: format!("It will send the message \"{name}\" to Recall Gate rules that listen for outside or MCP messages."),
+                name: name.to_string(),
+                payload,
+                no_ask: false,
+            });
+        }
+        let rule = args
+            .get("rule")
+            .and_then(Value::as_str)
+            .filter(|r| super::valid_gate_rule_name(r))
+            .ok_or(Self::ERR_GATE_RULE_NAME)?;
+        let v = self.mcp_gate_call(GateCall::RuleMcp { rule: rule.to_string() })?;
+        if !v.get("exists").and_then(Value::as_bool).unwrap_or(false) {
+            return Err("No such rule.".to_string());
+        }
+        Ok(GateOutPrep {
+            detail: format!("It will run the Recall Gate rule \"{rule}\"."),
+            name: rule.to_string(),
+            payload,
+            no_ask: v.get("mcp").and_then(Value::as_bool).unwrap_or(false),
+        })
     }
 
     fn mcp_gate_prepare(&self, tool: &str, args: &Map<String, Value>) -> Result<GatePrep, String> {
@@ -1036,6 +1103,14 @@ struct GatePrep {
     rule: String,
     toml: String,
     detail: String,
+}
+
+#[derive(Default)]
+struct GateOutPrep {
+    name: String,
+    payload: Option<Value>,
+    detail: String,
+    no_ask: bool,
 }
 
 const GATE_DIFF_CONTEXT: usize = 2;

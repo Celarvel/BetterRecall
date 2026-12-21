@@ -61,6 +61,7 @@ pub const GUARDED_PRIVACY_KEYS: &[&str] = &[
     "integrations.homeAssistantUrl",
     "gate.allowOutsideTrigger",
     "gate.writeFolders",
+    "gate.watchFolders",
     "gate.allowHosts",
     "gate.protectSystem",
     "gate.outsideClients",
@@ -276,6 +277,9 @@ pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
     if any_added(&old.gate.write_folders, &new.gate.write_folders) {
         out.push("gate.writeFolders");
     }
+    if any_added(&old.gate.watch_folders, &new.gate.watch_folders) {
+        out.push("gate.watchFolders");
+    }
     if any_added(&old.gate.allow_hosts, &new.gate.allow_hosts) {
         out.push("gate.allowHosts");
     }
@@ -388,6 +392,7 @@ pub fn extract_guarded_values(s: &Settings) -> BTreeMap<String, Value> {
     map.insert("integrations.homeAssistantUrl".to_string(), json!(s.integrations.home_assistant_url));
     map.insert("gate.allowOutsideTrigger".to_string(), json!(s.gate.allow_outside_trigger));
     map.insert("gate.writeFolders".to_string(), json!(s.gate.write_folders));
+    map.insert("gate.watchFolders".to_string(), json!(s.gate.watch_folders));
     map.insert("gate.allowHosts".to_string(), json!(s.gate.allow_hosts));
     map.insert("gate.protectSystem".to_string(), json!(s.gate.protect_system));
     map.insert("gate.outsideClients".to_string(), json!(s.gate.outside_clients));
@@ -634,6 +639,10 @@ pub fn apply_guarded_key(target: &mut Settings, key: &str, value: &Value) -> boo
         "gate.writeFolders" => {
             let Some(v) = parse_string_vec(value) else { return false };
             target.gate.write_folders = v;
+        }
+        "gate.watchFolders" => {
+            let Some(v) = parse_string_vec(value) else { return false };
+            target.gate.watch_folders = v;
         }
         "gate.allowHosts" => {
             let Some(v) = parse_string_vec(value) else { return false };

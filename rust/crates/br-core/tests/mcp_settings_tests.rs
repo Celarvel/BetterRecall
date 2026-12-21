@@ -15,7 +15,7 @@ use common::ports::PortFixture;
 
 #[test]
 fn tool_switches_default_from_the_catalog() {
-    let _why = br_testwhy::why!("documented: mcp.tools defaults follow the 22-tool catalog (9 default-on; v061 added 5 default-off gate_* tools) and only Ask tools such as save_replay are bypassable (agents.md 3.4, 3.10)");
+    let _why = br_testwhy::why!("documented: mcp.tools defaults follow the 26-tool catalog (9 default-on; v061 added 5 and v070 added 4 default-off gate_* tools) and only Ask tools such as save_replay are bypassable (agents.md 3.4, 3.10)");
     let mut m = McpSettings::default();
     assert!(m.tool_on("search_history") && m.tool_on("lock"));
     assert!(!m.tool_on("get_images") && !m.tool_on("change_settings"));
@@ -27,7 +27,10 @@ fn tool_switches_default_from_the_catalog() {
     for d in MCP_TOOLS {
         let always_asks =
             d.group == "images"
-                || matches!(d.name, "pause_capture" | "change_settings" | "gate_set" | "gate_delete");
+                || matches!(
+                    d.name,
+                    "pause_capture" | "change_settings" | "gate_set" | "gate_delete" | "gate_run" | "gate_emit"
+                );
         assert_eq!(
             always_asks,
             matches!(

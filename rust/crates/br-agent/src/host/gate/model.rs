@@ -78,6 +78,8 @@ pub(crate) struct RuleDef {
     pub enabled: bool,
     pub while_locked: Option<bool>,
     pub outside: bool,
+    pub mcp: bool,
+    pub public_name: bool,
     pub max_running: u32,
     pub on_busy: OnBusy,
     pub debounce_ms: Option<u64>,
@@ -189,10 +191,39 @@ pub(crate) enum TriggerKind {
         kind: Option<String>,
         result: Option<String>,
     },
-    Message(String),
+    Message {
+        name: String,
+        from: MessageFrom,
+    },
+    File {
+        folder: String,
+        pattern: Option<String>,
+        on: Vec<String>,
+    },
     Schedule(ScheduleSpec),
     Manual,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageFrom {
+    Rules,
+    Outside,
+    Mcp,
+    Any,
+}
+
+impl MessageFrom {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MessageFrom::Rules => "rules",
+            MessageFrom::Outside => "outside",
+            MessageFrom::Mcp => "mcp",
+            MessageFrom::Any => "any",
+        }
+    }
+}
+
+pub(crate) const FILE_EVENTS: &[&str] = &["created", "changed", "deleted"];
 
 #[derive(Debug, Clone)]
 pub(crate) struct StepDef {
@@ -240,6 +271,7 @@ pub(crate) enum ActionDef {
     Emit {
         message: Template,
         payload: Option<PayloadTemplate>,
+        public: bool,
     },
     Set {
         assignments: Vec<(String, ValueExpr)>,
@@ -549,6 +581,22 @@ impl RuleSet {
         mask
     }
 
+    pub fn file_folders(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for r in self.rules.iter().filter(|r| r.enabled) {
+            if let TriggerKind::File { folder, .. } = &r.trigger.kind
+                && !out.iter().any(|f| f.eq_ignore_ascii_case(folder))
+            {
+                out.push(folder.clone());
+            }
+        }
+        out
+    }
+
+    pub fn rule_mcp(&self, name: &str) -> Option<bool> {
+        self.rules.iter().find(|r| r.name == name).map(|r| r.mcp)
+    }
+
     pub fn has_capture_rules(&self) -> bool {
         self.rules
             .iter()
@@ -565,6 +613,10 @@ impl RuleSet {
                 let powerful = steps_are_powerful(&r.steps);
                 let newly_locked = runs_locked(r) && !prev.is_some_and(runs_locked);
                 if newly_locked && !default_while_locked {
+                    return true;
+                }
+                // PRIVACY: letting other programs or MCP clients start a rule needs presence when it is turned on.
+                if (r.outside && !prev.is_some_and(|p| p.outside)) || (r.mcp && !prev.is_some_and(|p| p.mcp)) {
                     return true;
                 }
                 if !powerful {
@@ -587,6 +639,12 @@ impl RuleSet {
         for r in self.rules.iter().filter(|r| names.contains(&r.name)) {
             if r.while_locked.unwrap_or(default_while_locked) && !default_while_locked {
                 out.push(format!("{}\twhile-locked\tRuns while BetterRecall is locked", one_line(&r.name)));
+            }
+            if r.outside {
+                out.push(format!("{}\toutside\tOther programs can start this rule", one_line(&r.name)));
+            }
+            if r.mcp {
+                out.push(format!("{}\tmcp\tMCP clients can start this rule without asking", one_line(&r.name)));
             }
         }
         out
@@ -938,6 +996,18 @@ impl<'a> DocParser<'a> {
                 }
             },
         };
+        let rule_flag = |p: &mut Self, key: &str| match tbl.get(key) {
+            None => false,
+            Some(item) => match item.as_bool() {
+                Some(b) => b,
+                None => {
+                    p.err_item(item, format!("'{key}' must be a boolean"));
+                    false
+                }
+            },
+        };
+        let mcp = rule_flag(self, "mcp");
+        let public_name = rule_flag(self, "public_name");
         let max_running = match tbl.get("max_running") {
             None => 1u32,
             Some(item) => match item.as_integer() {
@@ -975,6 +1045,8 @@ impl<'a> DocParser<'a> {
                     | "enabled"
                     | "while_locked"
                     | "outside"
+                    | "mcp"
+                    | "public_name"
                     | "max_running"
                     | "on_busy"
                     | "debounce"
@@ -1037,6 +1109,8 @@ impl<'a> DocParser<'a> {
             enabled,
             while_locked,
             outside,
+            mcp,
+            public_name,
             max_running,
             on_busy,
             debounce_ms,
@@ -1046,6 +1120,19 @@ impl<'a> DocParser<'a> {
             trigger,
             steps,
         })
+    }
+
+    fn emit_public(&mut self, item: Option<&Item>) -> bool {
+        match item {
+            None => false,
+            Some(i) => match i.as_bool() {
+                Some(b) => b,
+                None => {
+                    self.err_item(i, "'public' must be a boolean");
+                    false
+                }
+            },
+        }
     }
 
     fn parse_opt_timer_item(&mut self, item: Option<&Item>, field: &str) -> Option<u64> {
@@ -1463,8 +1550,73 @@ impl<'a> DocParser<'a> {
                         self.err_item(v, "trigger may only have one event source");
                         continue;
                     }
-                    if let Some(m) = self.req_str_item(v, "trigger.message") {
-                        kind = Some(TriggerKind::Message(m));
+                    if let Some(m) = v.as_str() {
+                        if m.trim().is_empty() {
+                            self.err_item(v, "trigger.message must not be empty");
+                        } else {
+                            kind = Some(TriggerKind::Message { name: m.to_string(), from: MessageFrom::Rules });
+                        }
+                    } else if let Some(mt) = v.as_table_like() {
+                        let mut name = None;
+                        let mut from = MessageFrom::Rules;
+                        for (mk, mv) in mt.iter() {
+                            match mk {
+                                "name" => name = self.req_str_item(mv, "message.name"),
+                                "from" => match mv.as_str() {
+                                    Some("rules") => from = MessageFrom::Rules,
+                                    Some("outside") => from = MessageFrom::Outside,
+                                    Some("mcp") => from = MessageFrom::Mcp,
+                                    Some("any") => from = MessageFrom::Any,
+                                    _ => self.err_item(mv, "message.from must be \"rules\", \"outside\", \"mcp\" or \"any\""),
+                                },
+                                _ => self.err_item(mv, format!("unknown message key '{mk}'")),
+                            }
+                        }
+                        match name {
+                            Some(n) if !n.trim().is_empty() => kind = Some(TriggerKind::Message { name: n, from }),
+                            _ => self.err_item(v, "trigger.message table requires 'name'"),
+                        }
+                    } else {
+                        self.err_item(v, "trigger.message must be a string or table");
+                    }
+                }
+                "file" => {
+                    if kind.is_some() {
+                        self.err_item(v, "trigger may only have one event source");
+                        continue;
+                    }
+                    if let Some(ft) = v.as_table_like() {
+                        let mut folder = None;
+                        let mut pattern = None;
+                        let mut on = Vec::new();
+                        for (fk, fv) in ft.iter() {
+                            match fk {
+                                "folder" => folder = self.req_str_item(fv, "file.folder"),
+                                "pattern" => pattern = self.req_str_item(fv, "file.pattern"),
+                                "on" => {
+                                    on = if let Some(one) = fv.as_str() {
+                                        if FILE_EVENTS.contains(&one) {
+                                            vec![one.to_string()]
+                                        } else {
+                                            self.err_item(fv, "file.on must be \"created\", \"changed\" or \"deleted\"");
+                                            Vec::new()
+                                        }
+                                    } else {
+                                        self.str_list_item(fv, "file.on", Some(FILE_EVENTS))
+                                    }
+                                }
+                                _ => self.err_item(fv, format!("unknown file key '{fk}'")),
+                            }
+                        }
+                        match folder {
+                            Some(f) if !f.trim().is_empty() && !f.contains("{{") => {
+                                kind = Some(TriggerKind::File { folder: f, pattern, on });
+                            }
+                            Some(_) => self.err_item(v, "file.folder must be a plain folder path"),
+                            None => self.err_item(v, "trigger.file requires 'folder'"),
+                        }
+                    } else {
+                        self.err_item(v, "trigger.file must be a table");
                     }
                 }
                 "schedule" => {
@@ -1693,7 +1845,7 @@ impl<'a> DocParser<'a> {
         for (k, v) in tbl.iter() {
             match k {
                 "id" | "if" | "between" | "timeout" | "retry" | "on_error" | "payload" | "max"
-                | "as" | "do" | "join" => {}
+                | "as" | "do" | "join" | "public" => {}
                 "sleep" => {
                     if let Some(s) = self.req_str_item(v, "sleep") {
                         match parse_duration_ms(&s) {
@@ -1715,7 +1867,8 @@ impl<'a> DocParser<'a> {
                             let payload = tbl
                                 .get("payload")
                                 .and_then(|pi| self.parse_payload_template_item(pi));
-                            set_action(self, v, ActionDef::Emit { message: msg, payload });
+                            let public = self.emit_public(tbl.get("public"));
+                            set_action(self, v, ActionDef::Emit { message: msg, payload, public });
                         }
                     } else if let Some(et) = v.as_table_like() {
                         let msg_str = et
@@ -1728,7 +1881,8 @@ impl<'a> DocParser<'a> {
                                     .get("payload")
                                     .or_else(|| tbl.get("payload"))
                                     .and_then(|pi| self.parse_payload_template_item(pi));
-                                set_action(self, v, ActionDef::Emit { message: msg, payload });
+                                let public = self.emit_public(et.get("public").or_else(|| tbl.get("public")));
+                                set_action(self, v, ActionDef::Emit { message: msg, payload, public });
                             }
                         } else {
                             self.err_item(v, "emit table requires 'message'");
@@ -2651,7 +2805,18 @@ fn trigger_summary(kind: &TriggerKind) -> String {
             }
             s
         }
-        TriggerKind::Message(m) => format!("message {m}"),
+        TriggerKind::Message { name, from: MessageFrom::Rules } => format!("message {name}"),
+        TriggerKind::Message { name, from } => format!("message {name} from={}", from.as_str()),
+        TriggerKind::File { folder, pattern, on } => {
+            let mut s = format!("file {folder}");
+            if let Some(p) = pattern {
+                s.push_str(&format!(" pattern={p}"));
+            }
+            if !on.is_empty() {
+                s.push_str(&format!(" on={}", on.join(",")));
+            }
+            s
+        }
         TriggerKind::Schedule(spec) => spec.summary(),
         TriggerKind::Manual => "manual".to_string(),
     }
