@@ -97,9 +97,9 @@ impl Ctx {
         let now = Instant::now();
         Limiter::prune(&mut l.fails, now);
         l.fails.push_back(now);
-        if l.fails.len() == AUTH_FAIL_LIMIT {
-            Log::warn("local api: too many refused requests, refusing all for a minute");
-        }
+    if l.fails.len() == AUTH_FAIL_LIMIT {
+        Log::warn("local api: too many bad token attempts, refusing bad tokens for a minute");
+    }
     }
 
     fn over_rate(&self) -> bool {
@@ -267,37 +267,35 @@ fn serve_conn(ctx: &Ctx, mut stream: TcpStream, peer: SocketAddr, accepted: Date
             return;
         }
     };
-    if ctx.locked_out() {
-        respond(
-            &mut stream,
-            429,
-            &Envelope::error("Too many refused requests. Try again in a minute."),
-            "",
-        );
-        return;
-    }
     let pid = tcp_owner_pid(peer.port(), ctx.port);
     let peer_info = pid.map(|p| ProcessInfo::read(p, ProcessInfo::session_of(p)));
     let image = peer_info
         .as_ref()
         .and_then(|p| p.image.clone())
         .unwrap_or_default();
-    let refuse = |stream: &mut TcpStream, code: u16, why: &str, msg: &str, extra: &str| {
-        ctx.note_fail();
+    let refuse = |stream: &mut TcpStream, code: u16, why: &str, msg: &str, extra: &str, count_fail: bool, throttle: bool| {
+        if count_fail {
+            ctx.note_fail();
+        }
         Log::info(&format!("local api refused: {why}"));
         let session = ctx.processor.http_session(pid.unwrap_or(-1), &image);
-        ctx.processor.audit_http(&session, &format!("http refused {why}"));
+        let verb = format!("http refused {why}");
+        if throttle {
+            ctx.processor.audit_http_throttled(&session, &verb);
+        } else {
+            ctx.processor.audit_http(&session, &verb);
+        }
         respond(stream, code, &Envelope::error(msg), extra);
     };
 
     // PRIVACY: any Origin header means a browser page; refuse so web pages cannot reach the API (no CORS).
     if req.header("origin").is_some() {
-        refuse(&mut stream, 403, "origin", "Requests from web pages are refused.", "");
+        refuse(&mut stream, 403, "origin", "Requests from web pages are refused.", "", false, true);
         return;
     }
     // PRIVACY: Host must name this PC's loopback, which stops DNS-rebinding pages.
     if !host_ok(req.header("host"), ctx.port) {
-        refuse(&mut stream, 403, "host", "The Host header must be 127.0.0.1 or localhost.", "");
+        refuse(&mut stream, 403, "host", "The Host header must be 127.0.0.1 or localhost.", "", false, true);
         return;
     }
     let token = req
@@ -308,22 +306,36 @@ fn serve_conn(ctx: &Ctx, mut stream: TcpStream, peer: SocketAddr, accepted: Date
         })
         .unwrap_or("");
     // PRIVACY: bearer token on every call; only its SHA-256 is stored and compared.
+    // PRIVACY: check the token before lockout so bad-token attempts never lock out a valid token.
     if !ctx.shared.verify(token) {
+        if ctx.locked_out() {
+            respond(
+                &mut stream,
+                429,
+                &Envelope::error("Too many failed token attempts. Try again in a minute."),
+                "",
+            );
+            return;
+        }
         refuse(
             &mut stream,
             401,
             "token",
             "A valid API token is required.",
             "WWW-Authenticate: Bearer\r\n",
+            true,
+            false,
         );
         return;
     }
     if ctx.over_rate() {
+        let session = ctx.processor.http_session(pid.unwrap_or(-1), &image);
+        ctx.processor.audit_http_throttled(&session, "http refused rate");
         respond(&mut stream, 429, &Envelope::error(CommandProcessor::ERR_RATE), "");
         return;
     }
     let (Some(pid), Some(info)) = (pid, peer_info.as_ref()) else {
-        refuse(&mut stream, 403, "unidentified", "BetterRecall could not identify this program.", "");
+        refuse(&mut stream, 403, "unidentified", "BetterRecall could not identify this program.", "", false, false);
         return;
     };
     // PRIVACY: same peer checks as the public pipe: this user and session, medium integrity, no AppContainer, ipc.allowClients.
@@ -334,28 +346,38 @@ fn serve_conn(ctx: &Ctx, mut stream: TcpStream, peer: SocketAddr, accepted: Date
             why,
             "This program is not allowed to use the localhost API.",
             "",
+            false,
+            false,
         );
         return;
     }
+    let mut session = ctx.processor.http_session(pid, &image);
     let route = match route(&req.method, &req.path, &req.query, &req.body) {
         Ok(r) => r,
         Err((code, msg)) => {
+            ctx.processor.audit_http(&session, &format!("http {code}"));
             respond(&mut stream, code, &Envelope::error(msg), "");
             return;
         }
     };
 
-    let mut session = ctx.processor.http_session(pid, &image);
     ctx.processor.audit_http_connect(&session);
-    let req_cts = CancelSource::linked(&ctx.ct);
+    let req_cts = Arc::new(CancelSource::linked(&ctx.ct));
     match route {
         Route::Line(line) => {
             let reply = ctx.processor.handle(&mut session, &line, &req_cts.token());
             write_reply(&mut stream, reply, &req_cts);
         }
         Route::Stream(line) => {
-            let reply = ctx.processor.handle(&mut session, &line, &req_cts.token());
-            serve_stream(ctx, &mut stream, reply, &req_cts);
+            if ctx.streams.fetch_add(1, Ordering::AcqRel) >= MAX_STREAMS {
+                ctx.streams.fetch_sub(1, Ordering::AcqRel);
+                ctx.processor.audit_http(&session, "gate subscribe refused limit");
+                respond(&mut stream, 429, &Envelope::error("Too many open event streams."), "");
+            } else {
+                let reply = ctx.processor.handle(&mut session, &line, &req_cts.token());
+                serve_stream(ctx, &mut stream, reply, &req_cts);
+                ctx.streams.fetch_sub(1, Ordering::AcqRel);
+            }
         }
     }
     req_cts.cancel();
@@ -388,24 +410,49 @@ fn write_reply(stream: &mut TcpStream, mut reply: Reply, cts: &CancelSource) {
     reply.line.zeroize();
 }
 
-fn serve_stream(ctx: &Ctx, stream: &mut TcpStream, mut reply: Reply, cts: &CancelSource) {
+fn serve_stream(ctx: &Ctx, stream: &mut TcpStream, mut reply: Reply, cts: &Arc<CancelSource>) {
     let Some(producer) = reply.stream.take() else {
         write_reply(stream, reply, cts);
         return;
     };
-    if ctx.streams.fetch_add(1, Ordering::AcqRel) >= MAX_STREAMS {
-        ctx.streams.fetch_sub(1, Ordering::AcqRel);
-        respond(stream, 429, &Envelope::error("Too many open event streams."), "");
-        return;
-    }
     let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n";
     let generation = ctx.shared.generation();
     let rx = spawn_producer(producer);
+    let drain_handle = stream.try_clone().ok().and_then(|mut reader| {
+        let _ = reader.set_read_timeout(Some(Duration::from_secs(1)));
+        let drain_cts = Arc::clone(cts);
+        thread::Builder::new()
+            .name("BetterRecall.LocalApiSubDrain".to_string())
+            .spawn(move || {
+                let mut buf = [0u8; 64];
+                while !drain_cts.is_cancelled() {
+                    match reader.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(_) => continue,
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                            ) =>
+                        {
+                            continue;
+                        }
+                        Err(_) => break,
+                    }
+                }
+                drain_cts.cancel();
+            })
+            .ok()
+    });
     let mut ok = stream.write_all(head.as_bytes()).is_ok();
     let mut idle = 0u32;
     while ok && !cts.is_cancelled() && ctx.shared.generation() == generation {
         match rx.recv_timeout(Duration::from_secs(1)) {
             Ok(mut line) => {
+                if cts.is_cancelled() || ctx.shared.generation() != generation {
+                    line.zeroize();
+                    break;
+                }
                 idle = 0;
                 let one_line = line.replace(['\r', '\n'], " ");
                 line.zeroize();
@@ -424,7 +471,10 @@ fn serve_stream(ctx: &Ctx, stream: &mut TcpStream, mut reply: Reply, cts: &Cance
         }
     }
     cts.cancel();
-    ctx.streams.fetch_sub(1, Ordering::AcqRel);
+    let _ = stream.shutdown(Shutdown::Both);
+    if let Some(h) = drain_handle {
+        let _ = h.join();
+    }
 }
 
 fn spawn_producer(producer: crate::ipc::command_processor::StreamProducer) -> mpsc::Receiver<String> {

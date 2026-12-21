@@ -6016,7 +6016,11 @@ impl AgentControl for AgentHost {
     }
 
     fn gate_caller_prompt(&self, _id: &str, display: &str, script_host: bool) {
-        let extra = if script_host {
+        let extra = if script_host
+            && (display.contains(" running inline:") || display.contains(" running cmd:"))
+        {
+            " This program runs code typed on its command line, so it can only be allowed once."
+        } else if script_host {
             " This is a script host: allowing it trusts any program on your account that can start this script, so prefer Allow once."
         } else {
             ""

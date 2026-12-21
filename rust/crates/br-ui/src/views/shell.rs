@@ -2943,6 +2943,12 @@ pub fn gate_caller_banner_text(p: &GateCallerPrompt) -> (String, String) {
     if p.script_host && p.can_pin {
         message.push(' ');
         message.push_str(tr("This is a script host: Allow trusts this script, and any program on your account that can start it. Allow once is safer."));
+    } else if !p.can_pin
+        && p.script_host
+        && (p.display.contains(" running inline:") || p.display.contains(" running cmd:"))
+    {
+        message.push(' ');
+        message.push_str(tr("This program runs code typed on its command line, so it can only be allowed once."));
     } else if !p.can_pin {
         message.push(' ');
         message.push_str(tr("BetterRecall cannot tell which script is running, so it can only be allowed once."));
