@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use br_contracts::{ActiveFallback, WorkerFallbacks};
@@ -80,6 +80,28 @@ pub fn clear(id: &str) {
     });
 }
 
+pub const LOCAL_AI_ID: &str = "local-ai";
+static LOCAL_AI_FAILURES: AtomicU32 = AtomicU32::new(0);
+
+pub fn note_local_ai(failed: bool) {
+    if failed {
+        let n = LOCAL_AI_FAILURES.fetch_add(1, Ordering::AcqRel).saturating_add(1);
+        if n >= br_core::ai::local_ai::FAILURES_BEFORE_ALERT {
+            set(LOCAL_AI_ID, "local AI requests fail", None, n);
+        }
+    } else {
+        LOCAL_AI_FAILURES.store(0, Ordering::Release);
+        clear(LOCAL_AI_ID);
+    }
+}
+
+pub fn local_ai_settings(ai: &br_contracts::AiSettings) {
+    if !(ai.enabled && br_contracts::AiDefaults::is_local(ai)) {
+        LOCAL_AI_FAILURES.store(0, Ordering::Release);
+        clear(LOCAL_AI_ID);
+    }
+}
+
 pub fn note_worker(f: Option<&WorkerFallbacks>) {
     let Some(f) = f else { return };
     with(|s| {
@@ -141,6 +163,7 @@ pub fn balloon_text(f: &ActiveFallback) -> (&'static str, String) {
         "whisper-off" => "The speech model keeps failing to load, so audio is not turned into text.".to_string(),
         "integration-webhook" => "A Recall Gate webhook keeps failing, so its events are not delivered.".to_string(),
         "integration-home-assistant" => "Calls to Home Assistant keep failing, so Recall Gate rules cannot control it.".to_string(),
+        "local-ai" => "Your local AI server keeps failing, so AI Ask and AI Rule Assist cannot get answers.".to_string(),
         c if c.starts_with("device-") => {
             let what = match &c["device-".len()..] {
                 "embedder" => "Search",

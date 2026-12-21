@@ -1813,6 +1813,40 @@ impl AgentApi for PipeAgent {
         WireAgentApi::new(&*self.main_client).clear_integration_secret(name, &ct)
     }
 
+    fn ai_probe(&self, target: &str, key: Option<&str>) -> Result<ui::LocalAiProbe, AgentError> {
+        let ct = self.ct();
+        let run = self.new_run_client();
+        let res = WireAgentApi::new(&run).ai_probe(target, key, &ct);
+        run.close();
+        res
+    }
+
+    fn ai_detect(&self) -> Result<Vec<ui::LocalAiFound>, AgentError> {
+        let ct = self.ct();
+        let run = self.new_run_client();
+        let res = WireAgentApi::new(&run).ai_detect(&ct);
+        run.close();
+        res
+    }
+
+    fn ai_ruleassist_preview(&self, req: &serde_json::Value) -> Result<ui::RuleAssistPreview, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).ai_ruleassist_preview(req, &ct)
+    }
+
+    fn ai_ruleassist_send(&self, req: &serde_json::Value) -> Result<ui::RuleAssistAnswer, AgentError> {
+        let ct = self.ct();
+        let run = self.new_run_client();
+        let res = WireAgentApi::new(&run).ai_ruleassist_send(req, &ct);
+        run.close();
+        res
+    }
+
+    fn ai_ruleassist_result(&self, name: &str, accepted: bool) -> Result<(), AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).ai_ruleassist_result(name, accepted, &ct)
+    }
+
     fn ai_clear_key(&self) -> Result<ui::AiStatus, AgentError> {
         let ct = self.ct();
         let st = WireAgentApi::new(&*self.main_client).ai_clear_key(&ct)?;

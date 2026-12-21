@@ -2493,6 +2493,7 @@ impl AgentHost {
     }
 
     fn on_settings_changed(self: &Arc<Self>, s: Settings) {
+        super::fallbacks::local_ai_settings(&s.ai);
         if let Some(g) = self.gate_rt() {
             g.set_enabled(s.gate.enabled);
             g.settings_changed(&s);
@@ -5603,6 +5604,10 @@ impl AgentControl for AgentHost {
             return Err(AgentError::NotSupported);
         };
         g.call(call, self.is_unlocked())
+    }
+
+    fn note_local_ai(&self, failure_code: Option<&str>) {
+        super::fallbacks::note_local_ai(failure_code.is_some());
     }
 
     fn notify_privacy(&self, title: &str, body: &str) {

@@ -1565,6 +1565,7 @@ impl AgentApi for MockAgent {
             "ai.provider" => s.ai.provider = value,
             "ai.model" => s.ai.model = value,
             "ai.endpoint" => s.ai.endpoint = value,
+            "ai.localApi" if matches!(value.as_str(), "openai" | "ollama") => s.ai.local_api = value,
             "integrations.homeAssistantUrl" => s.integrations.home_assistant_url = value,
             "security.unlockMethod" => {
                 if value == "password" && !password_set {
@@ -2988,6 +2989,103 @@ impl AgentApi for MockAgent {
         let mut st = self.state.lock().unwrap();
         st.ai_key_set = false;
         Ok(build_ai_status(&st))
+    }
+
+    fn ai_probe(&self, target: &str, _key: Option<&str>) -> Result<LocalAiProbe, AgentError> {
+        let t = target.trim();
+        let port = t
+            .parse::<u16>()
+            .ok()
+            .or_else(|| {
+                let host = t.split("://").nth(1).unwrap_or(t);
+                let authority = host.split('/').next().unwrap_or(host);
+                authority.rsplit(':').next()?.parse::<u16>().ok()
+            })
+            .unwrap_or(11434);
+        if port == 8080 {
+            return Err(AgentError::server("No server answered on that port. Start your local AI server, then try again."));
+        }
+        Ok(LocalAiProbe {
+            endpoint: format!("http://127.0.0.1:{port}/v1"),
+            api: "openai".to_string(),
+            server: "Ollama".to_string(),
+            version: "0.12.3".to_string(),
+            models: vec![
+                LocalAiModel { id: "llama3.2:3b".to_string(), vision: false, leaves_pc: false },
+                LocalAiModel { id: "gemma3:4b".to_string(), vision: true, leaves_pc: false },
+                LocalAiModel { id: "gpt-oss:120b-cloud".to_string(), vision: false, leaves_pc: true },
+            ],
+        })
+    }
+
+    fn ai_detect(&self) -> Result<Vec<LocalAiFound>, AgentError> {
+        Ok(vec![
+            LocalAiFound { port: 11434, preset: "Ollama".to_string(), found: true, probe: self.ai_probe("11434", None).ok(), error: None },
+            LocalAiFound { port: 1234, preset: "LM Studio".to_string(), found: false, probe: None, error: Some("No server answered on that port.".to_string()) },
+            LocalAiFound { port: 8080, preset: "llama.cpp".to_string(), found: false, probe: None, error: Some("No server answered on that port.".to_string()) },
+        ])
+    }
+
+    fn ai_ruleassist_preview(&self, req: &serde_json::Value) -> Result<RuleAssistPreview, AgentError> {
+        let ai = self.settings().ai;
+        let name = req.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let rule = req.get("rule").and_then(|v| v.as_str()).unwrap_or("");
+        let request = req.get("request").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if request.is_empty() {
+            return Err(AgentError::server("Describe what you want the AI to create or change."));
+        }
+        let placeholders = ai.rule_placeholders || ai.provider != "local";
+        let red = br_core::ai::rule_assist::redact_for_send(
+            rule,
+            placeholders,
+            &br_core::ai::BasicTextRedactor,
+        );
+        Ok(RuleAssistPreview {
+            provider: ai.provider,
+            system: br_core::ai::rule_assist::SYSTEM_PROMPT_SUMMARY.to_string(),
+            docs_version: br_core::ai::rule_assist::docs_version(),
+            rule: red.text.clone(),
+            redacted: red.count,
+            message: br_core::ai::rule_assist::user_message(name, &red.text, request),
+        })
+    }
+
+    fn ai_ruleassist_send(&self, req: &serde_json::Value) -> Result<RuleAssistAnswer, AgentError> {
+        let name = req
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or("ai-rule");
+        let rule = req.get("rule").and_then(|v| v.as_str()).unwrap_or("");
+        let request = req.get("request").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if request.contains('?') {
+            return Ok(RuleAssistAnswer {
+                text: "QUESTION: Which trigger should start this rule?".to_string(),
+                dropped: Vec::new(),
+                invented: Vec::new(),
+                question: true,
+            });
+        }
+        let text = if rule.trim().is_empty() {
+            format!(
+                "[[rule]]\nname = \"{name}\"\nenabled = true\n[rule.trigger]\nmanual = true\n[[rule.step]]\nnotify = {{ title = \"Recall Gate\", text = \"Created by AI Rule Assist\" }}\n"
+            )
+        } else {
+            format!(
+                "{}\n[[rule.step]]\nnotify = {{ title = \"Recall Gate\", text = \"Updated by AI Rule Assist\" }}\n",
+                rule.trim_end()
+            )
+        };
+        Ok(RuleAssistAnswer {
+            text,
+            dropped: Vec::new(),
+            invented: Vec::new(),
+            question: false,
+        })
+    }
+
+    fn ai_ruleassist_result(&self, _name: &str, _accepted: bool) -> Result<(), AgentError> {
+        Ok(())
     }
 
     fn models_list(&self) -> ModelsList {

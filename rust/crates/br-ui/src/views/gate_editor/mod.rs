@@ -6,6 +6,7 @@
 pub mod canvas;
 pub mod graph;
 pub mod props;
+pub mod rule_assist;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -330,6 +331,8 @@ pub struct GateEditor {
     pub(crate) clipboard: Option<StepNode>,
     pub(crate) cv: canvas::CanvasState,
     pub(crate) props: props::PropsState,
+    assist: Option<rule_assist::RuleAssist>,
+    assist_gen: u64,
     _subs: Vec<Subscription>,
 }
 
@@ -500,6 +503,8 @@ impl GateEditor {
             clipboard: None,
             cv: canvas::CanvasState::new(palette_input),
             props: props::PropsState::default(),
+            assist: None,
+            assist_gen: 0,
             _subs: subs,
         };
         this.load(window, cx);
@@ -950,7 +955,9 @@ impl GateEditor {
             return;
         }
         if key == "escape" {
-            if self.cv.palette.is_some() {
+            if self.assist.is_some() {
+                self.close_rule_assist(cx);
+            } else if self.cv.palette.is_some() {
                 self.cv.palette = None;
             } else if self.insert_menu.is_some() {
                 self.insert_menu = None;
@@ -1054,6 +1061,307 @@ impl GateEditor {
             .into_any_element()
     }
 
+    fn assist_block_reason(&self) -> Option<String> {
+        if !self.loaded {
+            return Some(tr("Loading rules…").to_string());
+        }
+        if self.parse_error.is_some() {
+            return Some(tr("Fix the errors in the code first.").to_string());
+        }
+        rule_assist::block_reason(&self.agent.settings(), &self.agent.ai_status())
+    }
+
+    fn open_rule_assist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.assist_block_reason().is_some() {
+            return;
+        }
+        self.commit_props(window, cx);
+        let (target_idx, target_name, rule_toml) = match (self.doc.as_ref(), self.selected_rule) {
+            (Some(doc), Some(idx)) => {
+                let name = graph::rule_names(doc).get(idx).cloned().unwrap_or_default();
+                let toml = rule_assist::extract_rule_toml(doc, idx).unwrap_or_default();
+                (Some(idx), name, toml)
+            }
+            _ => (None, String::new(), String::new()),
+        };
+        let request = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(tr("Describe what to create or change…"))
+        });
+        let hidden = self.agent.settings().ui.notices_hidden;
+        self.assist_gen = self.assist_gen.wrapping_add(1);
+        let generation = self.assist_gen;
+        self.assist = Some(rule_assist::RuleAssist::new(
+            request,
+            target_idx,
+            target_name,
+            rule_toml,
+            &hidden,
+            generation,
+        ));
+        cx.notify();
+    }
+
+    fn close_rule_assist(&mut self, cx: &mut Context<Self>) {
+        if let Some(a) = self.assist.take() {
+            if let rule_assist::RuleAssistStep::Review(r) = a.step {
+                let agent = self.agent.clone();
+                let name = r.rule_name;
+                cx.background_spawn(async move {
+                    let _ = agent.ai_ruleassist_result(&name, false);
+                })
+                .detach();
+            }
+            self.assist_gen = self.assist_gen.wrapping_add(1);
+            cx.notify();
+        }
+    }
+
+    fn assist_continue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(a) = self.assist.as_mut() else {
+            return;
+        };
+        let req_text = a.request.read(cx).value().trim().to_string();
+        if req_text.is_empty() {
+            a.error = Some(tr("Describe what you want the AI to create or change.").to_string());
+            cx.notify();
+            return;
+        }
+        let generation = a.generation;
+        let name = a.target_name.clone();
+        let rule = a.rule_toml.clone();
+        let hide_warn = a.dont_show_warn && !a.warn_hidden;
+        let preview_seen = a.preview_seen;
+        if hide_warn {
+            a.warn_hidden = true;
+        }
+        a.error = None;
+        a.step = rule_assist::RuleAssistStep::Busy(tr("Preparing preview…").to_string());
+        cx.notify();
+
+        let next_hidden = if hide_warn {
+            rule_assist::append_notice(
+                &self.agent.settings().ui.notices_hidden,
+                rule_assist::NOTICE_WARN,
+            )
+        } else {
+            None
+        };
+        let agent = self.agent.clone();
+        let payload = serde_json::json!({
+            "name": name,
+            "rule": rule,
+            "request": req_text,
+        });
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move {
+                    if let Some(h) = next_hidden {
+                        let _ = agent.set_string_setting("ui.noticesHidden", h);
+                    }
+                    agent.ai_ruleassist_preview(&payload)
+                })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                let matches_gen = this.assist.as_ref().is_some_and(|a| a.generation == generation);
+                if !matches_gen {
+                    return;
+                }
+                match res {
+                    Ok(preview) => {
+                        let count = preview.redacted;
+                        if let Some(a) = this.assist.as_mut() {
+                            a.redacted_count = count;
+                        }
+                        if !preview_seen || count > 0 {
+                            if let Some(a) = this.assist.as_mut() {
+                                a.step = rule_assist::RuleAssistStep::Preview(preview);
+                            }
+                            cx.notify();
+                        } else {
+                            this.assist_send(window, cx);
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(a) = this.assist.as_mut() {
+                            a.error = Some(friendly_error_text(e.kind, Some(&e.message)));
+                            a.step = rule_assist::RuleAssistStep::Compose;
+                        }
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn assist_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(a) = self.assist.as_mut() else {
+            return;
+        };
+        let req_text = a.request.read(cx).value().trim().to_string();
+        let generation = a.generation;
+        let name = a.target_name.clone();
+        let rule = a.rule_toml.clone();
+        let target_idx = a.target_idx;
+        let placeholder_count = a.redacted_count;
+        let mark_preview = !a.preview_seen;
+        a.preview_seen = true;
+        a.error = None;
+        a.step = rule_assist::RuleAssistStep::Busy(tr("Waiting for AI…").to_string());
+        cx.notify();
+
+        let next_hidden = if mark_preview {
+            rule_assist::append_notice(
+                &self.agent.settings().ui.notices_hidden,
+                rule_assist::NOTICE_PREVIEW,
+            )
+        } else {
+            None
+        };
+        let full_doc = self.text.clone();
+        let agent = self.agent.clone();
+        let payload = serde_json::json!({
+            "name": name,
+            "rule": rule,
+            "request": req_text,
+        });
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move {
+                    if let Some(h) = next_hidden {
+                        let _ = agent.set_string_setting("ui.noticesHidden", h);
+                    }
+                    agent.ai_ruleassist_send(&payload)
+                })
+                .await;
+            let _ = weak.update_in(cx, |this, _, cx| {
+                let matches_gen = this.assist.as_ref().is_some_and(|a| a.generation == generation);
+                if !matches_gen {
+                    return;
+                }
+                match res {
+                    Ok(ans) if ans.question => {
+                        let q = ans
+                            .text
+                            .trim()
+                            .strip_prefix("QUESTION:")
+                            .unwrap_or(ans.text.trim())
+                            .trim()
+                            .to_string();
+                        if let Some(a) = this.assist.as_mut() {
+                            a.step = rule_assist::RuleAssistStep::Question(q);
+                        }
+                    }
+                    Ok(ans) => {
+                        match rule_assist::prepare_review(
+                            &full_doc,
+                            target_idx,
+                            &ans.text,
+                            ans.dropped,
+                            ans.invented,
+                            placeholder_count,
+                        ) {
+                            Ok(review) => {
+                                if let Some(a) = this.assist.as_mut() {
+                                    a.step = rule_assist::RuleAssistStep::Review(review);
+                                }
+                            }
+                            Err(msg) => {
+                                if let Some(a) = this.assist.as_mut() {
+                                    a.error = Some(msg);
+                                    a.step = rule_assist::RuleAssistStep::Compose;
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(a) = this.assist.as_mut() {
+                            a.error = Some(friendly_error_text(e.kind, Some(&e.message)));
+                            a.step = rule_assist::RuleAssistStep::Compose;
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn assist_accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(a) = self.assist.take() else {
+            return;
+        };
+        self.assist_gen = self.assist_gen.wrapping_add(1);
+        let rule_assist::RuleAssistStep::Review(review) = a.step else {
+            cx.notify();
+            return;
+        };
+        self.push_undo();
+        self.text = review.full_new_doc;
+        self.after_text_replaced(window, cx);
+        self.select_rule_by_name(&review.rule_name, window, cx);
+        self.status = Some(tr("AI change added (unsaved). Review and press Save.").to_string());
+        let agent = self.agent.clone();
+        let name = review.rule_name;
+        cx.background_spawn(async move {
+            let _ = agent.ai_ruleassist_result(&name, true);
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn render_rule_assist_dialog(
+        &self,
+        t: &FluentTheme,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let assist = self.assist.as_ref()?;
+        let settings = self.agent.settings();
+        let e_continue = cx.entity();
+        let e_send = cx.entity();
+        let e_accept = cx.entity();
+        let e_discard = cx.entity();
+        let e_close = cx.entity();
+        let e_ask = cx.entity();
+        let e_toggle = cx.entity();
+        let handlers = rule_assist::DialogHandlers {
+            on_continue: Box::new(move |_, window, cx| {
+                e_continue.update(cx, |this, cx| this.assist_continue(window, cx));
+            }),
+            on_send: Box::new(move |_, window, cx| {
+                e_send.update(cx, |this, cx| this.assist_send(window, cx));
+            }),
+            on_accept: Box::new(move |_, window, cx| {
+                e_accept.update(cx, |this, cx| this.assist_accept(window, cx));
+            }),
+            on_discard: Box::new(move |_, _, cx| {
+                e_discard.update(cx, |this, cx| this.close_rule_assist(cx));
+            }),
+            on_close: Box::new(move |_, _, cx| {
+                e_close.update(cx, |this, cx| this.close_rule_assist(cx));
+            }),
+            on_ask_again: Box::new(move |_, _, cx| {
+                e_ask.update(cx, |this, cx| {
+                    if let Some(a) = this.assist.as_mut() {
+                        a.error = None;
+                        a.step = rule_assist::RuleAssistStep::Compose;
+                    }
+                    cx.notify();
+                });
+            }),
+            on_toggle_warn: Box::new(move |on, _, cx| {
+                e_toggle.update(cx, |this, cx| {
+                    if let Some(a) = this.assist.as_mut() {
+                        a.dont_show_warn = on;
+                    }
+                    cx.notify();
+                });
+            }),
+        };
+        Some(rule_assist::render_dialog(assist, &settings, t, window, cx, handlers))
+    }
+
     fn render_toolbar(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
         let seg = |id: &'static str, label: &'static str, view: EditorView, cx: &mut Context<Self>| {
             let on = self.view == view;
@@ -1063,6 +1371,7 @@ impl GateEditor {
             }
             b.on_click(cx.listener(move |this, _, window, cx| this.switch_view(view, window, cx)))
         };
+        let assist_reason = self.assist_block_reason();
         h_flex()
             .w_full()
             .px(px(12.0))
@@ -1083,6 +1392,20 @@ impl GateEditor {
                     t,
                     cx,
                 ))
+            })
+            .child(
+                FluentButton::new("gate-ed-rule-assist")
+                    .label(tr("Rule Assist"))
+                    .disabled(assist_reason.is_some())
+                    .on_click(cx.listener(|this, _, window, cx| this.open_rule_assist(window, cx))),
+            )
+            .when_some(assist_reason, |d, reason| {
+                d.child(
+                    caption(reason)
+                        .text_color(t.text_secondary)
+                        .max_w(px(260.0))
+                        .truncate(),
+                )
             })
             .child(div().flex_1())
             .when_some(self.status.clone(), |d, s| d.child(caption(s).text_color(t.text_secondary)))
@@ -1561,6 +1884,7 @@ impl Render for GateEditor {
             row.into_any_element()
         };
         let engine_dialog = self.engine.update(cx, |v, cx| v.render_dialog(&t, window, cx));
+        let assist_dialog = self.render_rule_assist_dialog(&t, window, cx);
         v_flex()
             .id("gate-editor-root")
             .font(crate::i18n::ui_font())
@@ -1592,6 +1916,7 @@ impl Render for GateEditor {
             .child(self.render_toolbar(&t, cx))
             .child(div().flex_1().min_h_0().child(main))
             .child(self.render_footer(&t, cx))
+            .when_some(assist_dialog, |d, el| d.child(el))
             .when(self.close_prompt, |d| d.child(self.render_close_prompt(&t, cx)))
             .when(self.discard_prompt && !self.close_prompt, |d| d.child(self.render_discard_prompt(&t, cx)))
             .when_some(engine_dialog, |d, el| d.child(el))

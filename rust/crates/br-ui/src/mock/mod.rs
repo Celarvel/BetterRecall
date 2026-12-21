@@ -620,6 +620,21 @@ pub trait AgentApi: Send + Sync {
     fn ai_status(&self) -> AiStatus;
     fn ai_set_key(&self, key: &str) -> Result<AiStatus, AgentError>;
     fn ai_clear_key(&self) -> Result<AiStatus, AgentError>;
+    fn ai_probe(&self, _target: &str, _key: Option<&str>) -> Result<LocalAiProbe, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn ai_detect(&self) -> Result<Vec<LocalAiFound>, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn ai_ruleassist_preview(&self, _req: &serde_json::Value) -> Result<RuleAssistPreview, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn ai_ruleassist_send(&self, _req: &serde_json::Value) -> Result<RuleAssistAnswer, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn ai_ruleassist_result(&self, _name: &str, _accepted: bool) -> Result<(), AgentError> {
+        Ok(())
+    }
     fn integration_secrets(&self) -> Result<Vec<String>, AgentError> {
         Ok(Vec::new())
     }

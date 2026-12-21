@@ -435,6 +435,11 @@ pub struct SettingsShellView {
     ai_status: AiStatus,
     ai_key_input: Entity<InputState>,
     ai_key_error: Option<String>,
+    local_key_input: Entity<InputState>,
+    local_probe: Option<crate::mock::LocalAiProbe>,
+    local_error: Option<String>,
+    local_found: Option<Vec<crate::mock::LocalAiFound>>,
+    local_sync_pending: bool,
     integration_secret_names: Vec<String>,
     ha_token_input: Entity<InputState>,
     secret_name_input: Entity<InputState>,
@@ -503,6 +508,9 @@ impl SettingsShellView {
             .new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("New password again")));
         let ai_key_input =
             cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("Paste the API key")));
+        let local_key_input = cx.new(|cx| {
+            InputState::new(window, cx).masked(true).placeholder(tr("API key, only if your server needs one"))
+        });
         let ha_token_input =
             cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("Paste the access token")));
         let secret_name_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Secret name")));
@@ -570,6 +578,11 @@ impl SettingsShellView {
             ai_status,
             ai_key_input,
             ai_key_error: None,
+            local_key_input,
+            local_probe: None,
+            local_error: None,
+            local_found: None,
+            local_sync_pending: false,
             integration_secret_names: Vec::new(),
             ha_token_input,
             secret_name_input,
@@ -959,6 +972,7 @@ impl SettingsShellView {
             (&self.passphrase_input, "Passphrase"),
             (&self.pw_again_input, "New password again"),
             (&self.ai_key_input, "Paste the API key"),
+            (&self.local_key_input, "API key, only if your server needs one"),
             (&self.ha_token_input, "Paste the access token"),
             (&self.secret_name_input, "Secret name"),
             (&self.secret_value_input, "Secret value"),
@@ -1053,6 +1067,19 @@ impl SettingsShellView {
             let pending = self.editor.refresh(fresh);
             self.sync_inputs_skipping(&pending, focused, window, cx);
         }
+    }
+
+    fn sync_input_keys(&mut self, keys: &[&'static str], window: &mut Window, cx: &mut Context<Self>) {
+        self.suppressing_input_sync = true;
+        for key in keys {
+            if let Some(d) = find_descriptor(key)
+                && let Some(ent) = self.inputs.get(key)
+            {
+                let text = format_setting_for_input(&self.editor.working, d);
+                ent.update(cx, |inp, cx| inp.set_value(text, window, cx));
+            }
+        }
+        self.suppressing_input_sync = false;
     }
 
     fn sync_inputs_from_working(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2614,6 +2641,274 @@ impl SettingsShellView {
             .into_any_element()
     }
 
+    fn local_endpoint_target(&self) -> String {
+        let e = self.editor.working.ai.endpoint.trim();
+        if e.is_empty() {
+            br_contracts::AiDefaults::endpoint(br_contracts::AiDefaults::LOCAL).to_string()
+        } else {
+            e.to_string()
+        }
+    }
+
+    fn apply_local_probe(&mut self, p: crate::mock::LocalAiProbe) {
+        if matches!(p.api.as_str(), "openai" | "ollama") {
+            self.editor.set_choice("ai.localApi", p.api.clone());
+        }
+        if !p.endpoint.is_empty() && p.endpoint != self.local_endpoint_target() {
+            self.editor.set_raw_text("ai.endpoint", p.endpoint.clone());
+            self.local_sync_pending = true;
+        }
+        if let Some(m) = p.models.iter().find(|m| m.id == self.editor.working.ai.model.trim()) {
+            self.editor.set_bool("ai.localVision", m.vision);
+        }
+        self.local_error = None;
+        self.local_probe = Some(p);
+    }
+
+    fn local_model_entries(&self) -> Option<(Vec<SharedString>, Vec<String>, usize, f32)> {
+        let p = self.local_probe.as_ref()?;
+        let cur = self.editor.working.ai.model.trim().to_string();
+        let mut labels: Vec<SharedString> = p.models.iter().map(|m| local_model_label(m).into()).collect();
+        let mut vals: Vec<String> = p.models.iter().map(|m| m.id.clone()).collect();
+        let idx = if let Some(pos) = vals.iter().position(|v| *v == cur) {
+            pos
+        } else if !cur.is_empty() {
+            labels.insert(0, trf("{0} (not on server)", &[&cur]).into());
+            vals.insert(0, cur);
+            0
+        } else if vals.is_empty() {
+            return None;
+        } else {
+            0
+        };
+        Some((labels, vals, idx, 260.0))
+    }
+
+    fn pick_local_model(&mut self, id: &str) {
+        let Some(p) = self.local_probe.as_ref() else {
+            return;
+        };
+        let Some(m) = p.models.iter().find(|m| m.id == id).cloned() else {
+            return;
+        };
+        let api = p.api.clone();
+        self.editor.set_raw_text("ai.model", m.id.clone());
+        self.editor.set_bool("ai.localVision", m.vision);
+        if matches!(api.as_str(), "openai" | "ollama") {
+            self.editor.set_choice("ai.localApi", api);
+        }
+        self.local_sync_pending = true;
+    }
+
+    fn render_local_ai_card(
+        &self,
+        t: &FluentTheme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let enabled = self.editor.working.ai.enabled && !self.agent_busy;
+        let mut presets = h_flex().w_full().flex_wrap().gap(px(8.0)).items_center();
+        for (i, (port, name)) in br_contracts::AiDefaults::LOCAL_PORTS.iter().copied().enumerate() {
+            presets = presets.child(
+                FluentButton::new(("settings-local-preset", i))
+                    .label(format!("{name} ({port})"))
+                    .disabled(!enabled)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.local_probe = None;
+                        this.local_error = None;
+                        this.set_path_value("ai.endpoint", format!("http://127.0.0.1:{port}/v1"), window, cx);
+                    })),
+            );
+        }
+        presets = presets.child(
+            FluentButton::new("settings-local-detect")
+                .label(tr("Detect"))
+                .disabled(!enabled)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.local_error = None;
+                    this.run_agent_call(
+                        |agent| agent.ai_detect(),
+                        |this, res, _, _| match res {
+                            Ok(found) => {
+                                if let Some(p) = found.iter().find_map(|f| f.probe.clone().filter(|_| f.found)) {
+                                    this.apply_local_probe(p);
+                                } else {
+                                    this.local_probe = None;
+                                    this.local_error = Some(
+                                        tr("No local AI server answered on the usual ports. Start your server, or type its address in Endpoint.").to_string(),
+                                    );
+                                }
+                                this.local_found = Some(found);
+                            }
+                            Err(err) => this.local_error = Some(err.message),
+                        },
+                        window,
+                        cx,
+                    );
+                })),
+        );
+
+        let found_text = self.local_found.as_ref().map(|found| {
+            let hits: Vec<String> = found
+                .iter()
+                .filter(|f| f.found)
+                .map(|f| format!("{} ({})", f.preset, f.port))
+                .collect();
+            if hits.is_empty() {
+                tr("Detect found no server.").to_string()
+            } else {
+                trf("Detect found: {0}", &[&hits.join(", ")])
+            }
+        });
+
+        let check_row = h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap(px(8.0))
+            .items_center()
+            .child(
+                div().flex_1().min_w(px(160.0)).max_w(px(280.0)).child(
+                    render_fluent_text_box(
+                        "settings-local-key-box",
+                        &self.local_key_input,
+                        !enabled,
+                        true,
+                        None,
+                        window,
+                        cx,
+                    )
+                    .w_full(),
+                ),
+            )
+            .child(
+                FluentButton::new("settings-local-check")
+                    .label(tr("Check connection"))
+                    .disabled(!enabled)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let target = this.local_endpoint_target();
+                        let key = this.local_key_input.read(cx).value().trim().to_string();
+                        this.local_key_input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                        this.local_error = None;
+                        this.run_agent_call(
+                            move |agent| agent.ai_probe(&target, (!key.is_empty()).then_some(key.as_str())),
+                            |this, res, _, _| match res {
+                                Ok(p) => this.apply_local_probe(p),
+                                Err(err) => {
+                                    this.local_probe = None;
+                                    this.local_error = Some(err.message);
+                                }
+                            },
+                            window,
+                            cx,
+                        );
+                    })),
+            );
+
+        let cur_model = self.editor.working.ai.model.trim().to_string();
+        let picked = self
+            .local_probe
+            .as_ref()
+            .and_then(|p| p.models.iter().find(|m| m.id == cur_model))
+            .cloned();
+        let has_models = self.local_probe.as_ref().is_some_and(|p| !p.models.is_empty());
+        let is_open = self.open_dropdown == Some(LOCAL_MODEL_KEY);
+        let mut fit: Vec<SharedString> = self
+            .local_probe
+            .as_ref()
+            .map(|p| p.models.iter().map(|m| local_model_label(m).into()).collect())
+            .unwrap_or_default();
+        let model_label = if cur_model.is_empty() {
+            tr("Pick a model").to_string()
+        } else if self.local_probe.is_some() && picked.is_none() {
+            let lbl = trf("{0} (not on server)", &[&cur_model]);
+            fit.insert(0, lbl.clone().into());
+            lbl
+        } else {
+            cur_model.clone()
+        };
+        let model_row = h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap(px(12.0))
+            .items_center()
+            .child(body(tr("Model")).text_color(t.text_primary))
+            .child(
+                div()
+                    .relative()
+                    .child(
+                        FluentDropdownButton::new("settings-local-model", model_label)
+                            .min_w(px(220.0))
+                            .fit_choices(fit)
+                            .disabled(!enabled || !has_models)
+                            .open(is_open)
+                            .on_open_key(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                                this.dropdown_key(LOCAL_MODEL_KEY, &ev.keystroke.key, cx);
+                            }))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_dropdown = if this.open_dropdown == Some(LOCAL_MODEL_KEY) {
+                                    None
+                                } else {
+                                    Some(LOCAL_MODEL_KEY)
+                                };
+                                this.dropdown_hi = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(self.combo_bounds_probe(LOCAL_MODEL_KEY)),
+            )
+            .when(self.editor.working.ai.local_vision, |row| {
+                row.child(caption(tr("Reads images")).text_color(t.system_success))
+            })
+            .when(
+                !self.editor.working.ai.local_vision && picked.as_ref().is_some_and(|m| m.vision),
+                |row| {
+                    row.child(
+                        caption(tr("Supports images (turned off below)"))
+                            .text_color(t.system_caution),
+                    )
+                },
+            )
+            .when(
+                !self.editor.working.ai.local_vision && picked.as_ref().is_some_and(|m| !m.vision),
+                |row| row.child(caption(tr("Text only")).text_color(t.text_secondary)),
+            )
+            .when(
+                picked.as_ref().is_some_and(|m| m.leaves_pc)
+                    || (picked.is_none() && crate::mock::model_leaves_pc(&cur_model)),
+                |row| {
+                    row.child(
+                        caption(tr("Leaves this PC: your local server forwards what you send to it over the internet."))
+                            .text_color(t.system_caution),
+                    )
+                },
+            );
+
+        fluent_card(t)
+            .px(px(16.0))
+            .py(px(12.0))
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(px(8.0))
+                    .child(action_card_header(
+                        "Local AI server",
+                        "Pick your server's port, or let Detect look on the usual ports. Check connection lists the models it has. Only 127.0.0.1, ::1 and localhost are used. The key here is used for this check only and is not saved.",
+                        t,
+                    ))
+                    .child(presets)
+                    .when_some(found_text, |col, s| col.child(caption(s).text_color(t.text_secondary)))
+                    .child(check_row)
+                    .when_some(self.local_probe.as_ref().map(local_probe_summary), |col, s| {
+                        col.child(caption(s).text_color(t.text_secondary))
+                    })
+                    .when_some(self.local_error.clone(), |col, err| {
+                        col.child(caption(err).text_color(t.system_critical))
+                    })
+                    .child(model_row),
+            )
+            .into_any_element()
+    }
+
     fn render_api_key_card(
         &self,
         t: &FluentTheme,
@@ -2774,7 +3069,9 @@ impl SettingsShellView {
     }
 
     fn pick_dropdown(&mut self, key: &'static str, val: String) {
-        if key == "ocr.engine" {
+        if key == LOCAL_MODEL_KEY {
+            self.pick_local_model(&val);
+        } else if key == "ocr.engine" {
             if let Some(pick) = OcrEngineChoice::from_value(&val) {
                 self.editor.set_ocr_engine(pick.value());
             }
@@ -2790,6 +3087,9 @@ impl SettingsShellView {
         &self,
         key: &'static str,
     ) -> Option<(Vec<SharedString>, Vec<String>, usize, f32)> {
+        if key == LOCAL_MODEL_KEY {
+            return self.local_model_entries();
+        }
         let d = find_descriptor(key)?;
         Some(
             if d.kind == SettingKind::Adapter {
@@ -4157,6 +4457,9 @@ impl SettingsShellView {
             cards.push(self.render_protections_card(t, window, cx));
         }
         if group == "ai" {
+            if self.editor.working.ai.provider == "local" {
+                cards.push(self.render_local_ai_card(t, window, cx));
+            }
             cards.push(self.render_api_key_card(t, window, cx));
         }
         if group == "integrations" {
@@ -4724,6 +5027,9 @@ pub fn narrow_strip_categories(shell_w: f32, selected: usize) -> (Vec<usize>, Ve
 impl Render for SettingsShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh_placeholders(window, cx);
+        if std::mem::take(&mut self.local_sync_pending) {
+            self.sync_input_keys(&["ai.model", "ai.endpoint"], window, cx);
+        }
         let t = FluentTheme::of(cx);
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
         let shell_w = (viewport_w - nav_inset()).max(320.0);
@@ -5167,6 +5473,26 @@ mod u29_tests {
         assert!(!super::stack_controls(641.0));
         assert!(!super::stack_controls(1200.0));
     }
+}
+
+const LOCAL_MODEL_KEY: &str = "ai.localModel";
+
+pub fn local_model_label(m: &crate::mock::LocalAiModel) -> String {
+    match (m.vision, m.leaves_pc) {
+        (_, true) => trf("{0} (leaves this PC)", &[&m.id]),
+        (true, false) => trf("{0} (reads images)", &[&m.id]),
+        (false, false) => m.id.clone(),
+    }
+}
+
+pub fn local_probe_summary(p: &crate::mock::LocalAiProbe) -> String {
+    let server = match (p.server.trim(), p.version.trim()) {
+        ("", _) => tr("A local AI server").to_string(),
+        (s, "") => s.to_string(),
+        (s, v) => format!("{s} {v}"),
+    };
+    let api = if p.api == "ollama" { tr("Ollama native API") } else { tr("OpenAI-compatible API") };
+    trf("Connected: {0}, {1}, {2} models.", &[&server, &api, &p.models.len().to_string()])
 }
 
 fn action_card_header(title_text: &'static str, description: &'static str, t: &FluentTheme) -> Div {

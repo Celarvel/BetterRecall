@@ -9,7 +9,7 @@ use br_contracts::{AiDefaults, is_loopback_endpoint};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::ai::provider_http::{HttpRequest, HttpTransport, ProviderHttp, TransportError};
+use crate::ai::provider_http::{ChatFailure, HttpRequest, HttpTransport, ProviderHttp, TransportError};
 use crate::cancel::CancelToken;
 
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -264,4 +264,30 @@ pub fn detect(transport: &dyn HttpTransport, ct: &CancelToken) -> Vec<(u16, &'st
         .iter()
         .map(|&(port, name)| (port, name, probe(transport, &endpoint_for_port(port), None, ct)))
         .collect()
+}
+
+pub const FAILURES_BEFORE_ALERT: u32 = 3;
+
+pub fn server_failure(code: &str) -> bool {
+    matches!(code, "offline" | "timeout" | "model" | "overloaded" | "server" | "bad_request" | "empty")
+}
+
+pub fn plain_failure(f: ChatFailure, endpoint: &str, model: &str) -> ChatFailure {
+    let model = if model.trim().is_empty() { "(none picked)" } else { model.trim() };
+    let text = match f.code.as_str() {
+        "offline" => format!(
+            "The local AI server is not running at {}. Start it (for example Ollama or LM Studio), then try again.",
+            base_of(endpoint)
+        ),
+        "timeout" => "The local AI server did not answer in time. A large model may still be loading: wait a moment and try again, or pick a smaller model.".to_string(),
+        "model" => format!(
+            "The model '{model}' is not loaded on your local AI server. Load or pull it in the server, or pick another model in Settings > AI Features."
+        ),
+        "context" => "The request is too long for the context size of your local model. Start a new chat, ask a shorter question, or raise the context length in your local server.".to_string(),
+        "overloaded" => "The local AI server is busy or still loading the model. Try again in a moment.".to_string(),
+        "auth" | "forbidden" => "The local AI server wants an API key. Save it under Settings > AI Features, then try again.".to_string(),
+        "server" => "The local AI server had an error. Check its window or log, then try again.".to_string(),
+        _ => return f,
+    };
+    ChatFailure::new(f.code, text, f.retry_at)
 }
