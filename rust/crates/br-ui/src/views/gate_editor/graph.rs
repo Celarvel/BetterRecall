@@ -548,15 +548,15 @@ impl StepNode {
             "parallel" => None,
             "powershell" => tbl(&[("command", "")]),
             "program" => tbl(&[("path", "")]),
-            "write" | "append" => tbl(&[("path", ""), ("text", "")]),
+            "write" | "append" => tbl(&[("path", ""), ("text", "{{ payload }}")]),
             "http" => tbl(&[("url", "http://localhost/"), ("method", "GET")]),
-            "pipe" => tbl(&[("name", r"\\.\pipe\"), ("send", "")]),
-            "webhook" => tbl(&[("url", "https://"), ("event", "rule_finished")]),
+            "pipe" => tbl(&[("name", r"\\.\pipe\"), ("send", "{{ payload }}")]),
+            "webhook" => tbl(&[("url", "https://"), ("event", "rule_finished"), ("secret", "webhook-secret")]),
             "home_assistant" => tbl(&[("service", "light.turn_on")]),
             "screenshot" => {
                 let mut t = InlineTable::new();
                 t.insert("source", "now".into());
-                t.insert("app", "".into());
+                t.insert("monitor", 1i64.into());
                 t.insert("format", "png".into());
                 t.insert("max_px", 1920i64.into());
                 t.fmt();
