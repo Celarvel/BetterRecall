@@ -178,10 +178,16 @@ pub fn still_valid(img: &ShotImage) -> bool {
     img.epoch == epoch() && !locked()
 }
 
+pub enum ReplyOutcome {
+    Image(Arc<ShotImage>),
+    Done,
+    Cancelled,
+}
+
 enum ReplySlot {
     Pending,
     Image(Arc<ShotImage>),
-    Done,
+    Cancelled,
 }
 
 #[derive(Default)]
@@ -221,32 +227,41 @@ impl ReplyBox {
     pub fn finish(&self, run_id: u64) {
         let mut g = self.slots.lock().unwrap_or_else(|e| e.into_inner());
         if matches!(g.get(&run_id), Some(ReplySlot::Pending)) {
-            g.insert(run_id, ReplySlot::Done);
+            g.remove(&run_id);
             self.cv.notify_all();
         }
     }
 
-    pub fn wait(&self, run_id: u64, timeout: Duration) -> Option<Arc<ShotImage>> {
+    pub fn cancel(&self, run_id: u64) {
+        let mut g = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(g.get(&run_id), Some(ReplySlot::Pending)) {
+            g.insert(run_id, ReplySlot::Cancelled);
+            self.cv.notify_all();
+        }
+    }
+
+    pub fn wait(&self, run_id: u64, timeout: Duration) -> ReplyOutcome {
         let deadline = Instant::now() + timeout;
         let mut g = self.slots.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             match g.get(&run_id) {
                 Some(ReplySlot::Pending) => {}
-                None | Some(ReplySlot::Done) => {
+                None => return ReplyOutcome::Done,
+                Some(ReplySlot::Cancelled) => {
                     g.remove(&run_id);
-                    return None;
+                    return ReplyOutcome::Cancelled;
                 }
                 Some(ReplySlot::Image(_)) => {
                     return match g.remove(&run_id) {
-                        Some(ReplySlot::Image(img)) if still_valid(&img) => Some(img),
-                        _ => None,
+                        Some(ReplySlot::Image(img)) if still_valid(&img) => ReplyOutcome::Image(img),
+                        _ => ReplyOutcome::Cancelled,
                     };
                 }
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 g.remove(&run_id);
-                return None;
+                return ReplyOutcome::Done;
             }
             g = self
                 .cv
@@ -259,7 +274,7 @@ impl ReplyBox {
     pub fn clear(&self) {
         let mut g = self.slots.lock().unwrap_or_else(|e| e.into_inner());
         for v in g.values_mut() {
-            *v = ReplySlot::Done;
+            *v = ReplySlot::Cancelled;
         }
         self.cv.notify_all();
     }

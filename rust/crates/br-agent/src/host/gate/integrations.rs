@@ -3,7 +3,7 @@
 
 //! Recall Gate integration steps: signed outgoing webhooks and Home Assistant service calls (secrets by name from DPAPI).
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -31,6 +31,7 @@ pub(crate) struct IntegrationSwitches {
     http: AtomicBool,
     webhooks: AtomicBool,
     home_assistant: AtomicBool,
+    allow_hosts: Mutex<Vec<String>>,
 }
 
 impl IntegrationSwitches {
@@ -44,13 +45,12 @@ impl IntegrationSwitches {
         self.http.store(cfg.http_out, Ordering::Release);
         self.webhooks.store(cfg.webhooks_out, Ordering::Release);
         self.home_assistant.store(cfg.home_assistant, Ordering::Release);
+        *self.allow_hosts.lock().unwrap_or_else(|e| e.into_inner()) = cfg.allow_hosts.clone();
         if !cfg.webhooks_out {
-            WEBHOOK_FAILURES.store(0, Ordering::Release);
-            crate::host::fallbacks::clear(WEBHOOK_FALLBACK_ID);
+            clear_webhook_alert();
         }
         if !cfg.home_assistant {
-            HOME_ASSISTANT_FAILURES.store(0, Ordering::Release);
-            crate::host::fallbacks::clear(HOME_ASSISTANT_FALLBACK_ID);
+            clear_home_assistant_alert();
         }
     }
 
@@ -70,11 +70,32 @@ impl IntegrationSwitches {
         cfg.http_out &= self.http();
         cfg.webhooks_out &= self.webhooks();
         cfg.home_assistant &= self.home_assistant();
+        cfg.allow_hosts = self
+            .allow_hosts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
     }
 }
 
 static WEBHOOK_FAILURES: AtomicU32 = AtomicU32::new(0);
 static HOME_ASSISTANT_FAILURES: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) fn clear_webhook_alert() {
+    WEBHOOK_FAILURES.store(0, Ordering::Release);
+    crate::host::fallbacks::clear(WEBHOOK_FALLBACK_ID);
+}
+
+pub(crate) fn clear_home_assistant_alert() {
+    HOME_ASSISTANT_FAILURES.store(0, Ordering::Release);
+    crate::host::fallbacks::clear(HOME_ASSISTANT_FALLBACK_ID);
+}
+
+pub(crate) fn clear_all_alerts() {
+    clear_webhook_alert();
+    clear_home_assistant_alert();
+    crate::host::fallbacks::clear(super::ha_watch::HA_LINK_FALLBACK_ID);
+}
 
 fn is_delivery_failure(res: &Result<Value, String>) -> bool {
     match res {
