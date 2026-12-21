@@ -254,9 +254,11 @@ def wait_run(run_id: str) -> None:
 def find_run(workflow: str, branch: str, event: str, after: float, timeout: int = 900) -> str:
     deadline = time.time() + timeout
     while time.time() < deadline:
-        runs = json.loads(sh(["gh", "api", f"repos/{REPO}/actions/workflows/{Path(workflow).name}/runs"
-                                           f"?branch={branch}&event={event}&per_page=5"])).get("workflow_runs", [])
+        runs = json.loads(sh(["gh", "api", f"repos/{REPO}/actions/runs"
+                                           f"?branch={branch}&event={event}&per_page=20"])).get("workflow_runs", [])
         for r in runs:
+            if r.get("path") != workflow:
+                continue
             created = dt.datetime.strptime(r["created_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
             if created.timestamp() >= after - 5:
                 return str(r["id"])
