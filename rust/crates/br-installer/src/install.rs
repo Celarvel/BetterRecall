@@ -1555,8 +1555,12 @@ fn write_model_selection(home: &Path, lite: bool, catalog: Option<&Catalog>) {
         }
     };
     let _ = lite;
+    let benched = cat.map(|c| benchmarked_components(home, &models_dir, c)).unwrap_or_default();
+    let mut kept = Vec::new();
     match br_fetch::Selection::update(&models_dir, |sel| {
+        let prior = sel.clone();
         apply_setup_selection(sel, &profile, cat, siglip_present);
+        kept = keep_benchmark_choice(sel, &prior, &benched, &models_dir, cat);
     }) {
         Ok(sel) => log_line(
             home,
@@ -1575,6 +1579,107 @@ fn write_model_selection(home: &Path, lite: bool, catalog: Option<&Catalog>) {
         ),
         Err(e) => log_line(home, &format!("model selection not written: {e}")),
     }
+    if !kept.is_empty() {
+        log_line(
+            home,
+            &format!("model selection: kept the benchmark's choice for {}", kept.join(", ")),
+        );
+    }
+}
+
+fn bench_kind(id: &str) -> Option<&'static str> {
+    use br_contracts::model_pick::{KIND_EMBEDDER, KIND_NER, KIND_NSFW, KIND_OCR, KIND_WHISPER};
+    match id {
+        "embeddinggemma-2" | br_fetch::catalog::LITE_EMBEDDER => Some(KIND_EMBEDDER),
+        "ocr" => Some(KIND_OCR),
+        "ner" => Some(KIND_NER),
+        br_contracts::nsfw::FILTER_COMPONENT => Some(KIND_NSFW),
+        _ if id.starts_with("whisper-") => Some(KIND_WHISPER),
+        _ => None,
+    }
+}
+
+pub(crate) fn benchmarked_components(
+    home: &Path,
+    models_dir: &Path,
+    catalog: &Catalog,
+) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    let path = DataPaths::balance_cache(home);
+    let mtime = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+    let Some(bench_at) = mtime(&path) else {
+        return out;
+    };
+    let Some(rows) = fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.get("rows").and_then(|r| r.as_array().cloned()))
+    else {
+        return out;
+    };
+    let kinds: std::collections::BTreeSet<String> = rows
+        .iter()
+        .filter_map(|r| r.get("kind").and_then(|k| k.as_str()).map(str::to_string))
+        .collect();
+    let comps_of = |kind: &str| {
+        catalog
+            .components
+            .iter()
+            .filter(move |c| bench_kind(&c.id) == Some(kind))
+            .map(|c| c.id.clone())
+            .collect::<Vec<_>>()
+    };
+    for kind in &kinds {
+        let ids = comps_of(kind);
+        let newer_install = ids.iter().any(|id| {
+            mtime(&models_dir.join(id).join("manifest.json")).is_some_and(|at| at > bench_at)
+        });
+        if !newer_install {
+            out.extend(ids);
+        }
+    }
+    out
+}
+
+pub(crate) fn keep_benchmark_choice(
+    sel: &mut br_fetch::Selection,
+    prior: &br_fetch::Selection,
+    benched: &std::collections::BTreeSet<String>,
+    models_dir: &Path,
+    catalog: Option<&Catalog>,
+) -> Vec<String> {
+    let installed = |id: &str| models_dir.join(id).join("manifest.json").is_file();
+    let mut kept = Vec::new();
+    for id in benched {
+        if id == br_fetch::selection::SIGLIP {
+            continue;
+        }
+        if prior.exclude_components.contains(id) {
+            let kind = bench_kind(id);
+            let sibling_installed = catalog.is_some_and(|c| {
+                c.components.iter().any(|o| {
+                    o.id != *id
+                        && bench_kind(&o.id) == kind
+                        && !prior.exclude_components.contains(&o.id)
+                        && installed(&o.id)
+                })
+            });
+            if sibling_installed {
+                sel.exclude(id, None);
+                kept.push(id.clone());
+            }
+            continue;
+        }
+        if let Some(files) = prior.exclude_files.get(id)
+            && !files.is_empty()
+            && installed(id)
+        {
+            let list: Vec<String> = files.iter().cloned().collect();
+            sel.exclude(id, Some(&list));
+            kept.push(id.clone());
+        }
+    }
+    kept
 }
 
 pub(crate) fn probe_hardware_profile() -> br_fetch::HardwareProfile {
@@ -1608,7 +1713,7 @@ pub(crate) fn planned_selection(
     lite: bool,
     catalog: Option<&Catalog>,
 ) -> br_fetch::Selection {
-    let _ = (home, lite);
+    let _ = lite;
     let siglip_present = models_dir
         .join(br_fetch::selection::SIGLIP)
         .join("manifest.json")
@@ -1622,7 +1727,12 @@ pub(crate) fn planned_selection(
         }
     };
     let mut sel = br_fetch::Selection::load(models_dir);
+    let prior = sel.clone();
     apply_setup_selection(&mut sel, profile, cat, siglip_present);
+    if let Some(c) = cat {
+        let benched = benchmarked_components(home, models_dir, c);
+        keep_benchmark_choice(&mut sel, &prior, &benched, models_dir, cat);
+    }
     sel
 }
 
