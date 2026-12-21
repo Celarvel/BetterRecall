@@ -487,6 +487,8 @@ Effort in person-weeks for one experienced developer, agent-assisted; ranges ref
 
 ## 9. Open questions for the user
 
+Deferred: the user decides these after 1.0.0 ships (2026-12-21).
+
 1. **Replay buffer and per-app audio in 1.1.0 or 1.2?** Recommendation: defer both.
 2. **GNOME extension:** acceptable to ship and auto-enable a BetterRecall GNOME Shell extension from the package (needs user consent; GNOME may require logout on Wayland to load new extensions **(unverified)**)?
 3. **Fonts and WinUI parity on Linux:** keep the Windows 11 look with an open font (e.g. Inter/Noto) or adopt native-looking defaults (Adwaita/Breeze accent, system font)?
