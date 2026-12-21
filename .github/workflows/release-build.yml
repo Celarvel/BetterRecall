@@ -85,15 +85,15 @@ jobs:
         run: rustup show active-toolchain; rustup component add clippy
       - name: Native DLLs for the test binaries
         run: |
-          python -I Scripts/models/stage_genai_runtime.py --cache "${{ runner.temp }}\genai-cache"
-          python -I Scripts/ci_release.py test-dlls --out "$env:BR_NATIVE_DIR"
+          python Scripts/models/stage_genai_runtime.py --cache "${{ runner.temp }}\genai-cache"
+          python Scripts/ci_release.py test-dlls --out "$env:BR_NATIVE_DIR"
       - name: i18n catalog
-        run: python -I -X utf8 Scripts/i18n_catalog.py check
+        run: python -X utf8 Scripts/i18n_catalog.py check
       - name: Clippy
         working-directory: rust
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Tests
-        run: python -I Scripts/run_tests.py
+        run: python Scripts/run_tests.py
       - name: Test log
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -125,11 +125,11 @@ jobs:
         working-directory: rust
         run: rustup show active-toolchain
       - name: OpenVINO GenAI runtime
-        run: python -I Scripts/models/stage_genai_runtime.py --cache "${{ runner.temp }}\genai-cache"
+        run: python Scripts/models/stage_genai_runtime.py --cache "${{ runner.temp }}\genai-cache"
       - name: Trust chain
-        run: python -I Scripts/ci_release.py trust --kind "$env:TRUST_KIND" --out "${{ runner.temp }}\trust"
+        run: python Scripts/ci_release.py trust --kind "$env:TRUST_KIND" --out "${{ runner.temp }}\trust"
       - name: Build the layout
-        run: python -I Scripts/build_installer.py --trust "${{ runner.temp }}\trust\trust-pq" --ci-stage layout --out "$env:OUT"
+        run: python Scripts/build_installer.py --trust "${{ runner.temp }}\trust\trust-pq" --ci-stage layout --out "$env:OUT"
       - name: Disk
         if: always()
         run: Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free -AutoSize
@@ -201,7 +201,7 @@ jobs:
           COMMIT: ${{ github.sha }}
           RUN_ID: ${{ github.run_id }}
         run: |
-          python -I Scripts/ci_release.py seal --out "$env:OUT" --trust-kind "$env:TRUST_KIND" --commit "$env:COMMIT" --run-id "$env:RUN_ID"
+          python Scripts/ci_release.py seal --out "$env:OUT" --trust-kind "$env:TRUST_KIND" --commit "$env:COMMIT" --run-id "$env:RUN_ID"
           New-Item -ItemType Directory -Force "$env:OUT\request" | Out-Null
           Copy-Item "$env:OUT\layout\integrity.json", "$env:OUT\build-info.json" "$env:OUT\request\"
           Get-Content "$env:OUT\build-info.json" | Add-Content $env:GITHUB_STEP_SUMMARY

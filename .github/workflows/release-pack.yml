@@ -50,11 +50,11 @@ jobs:
           if [ "$changed" != "ci/release-request/ci-request.json ci/release-request/integrity.sig.json " ]; then
             echo "::error::the signature commit may only add ci/release-request/{ci-request,integrity.sig}.json (changed: $changed)"; exit 1
           fi
-          python3 -I Scripts/ci_release.py check-request --file ci/release-request/ci-request.json --parent "$parent"
+          python3 Scripts/ci_release.py check-request --file ci/release-request/ci-request.json --parent "$parent"
           run_id=$(grep '^run_id=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2)
           kind=$(grep '^trust_kind=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2)
           gh api "repos/$REPO/actions/runs/$run_id" > run.json
-          python3 -I - "$parent" "$kind" run.json <<'PY'
+          python3 - "$parent" "$kind" run.json <<'PY'
           import json, sys
           parent, kind, path = sys.argv[1:]
           r = json.load(open(path, encoding="utf-8"))
@@ -109,10 +109,10 @@ jobs:
           run-id: ${{ needs.request.outputs.run_id }}
           github-token: ${{ github.token }}
       - name: Trust chain
-        run: python -I Scripts/ci_release.py trust --kind "$env:TRUST_KIND" --out "${{ runner.temp }}\trust"
+        run: python Scripts/ci_release.py trust --kind "$env:TRUST_KIND" --out "${{ runner.temp }}\trust"
       - name: Verify and pack
         run: >-
-          python -I Scripts/ci_release.py pack --out "$env:OUT" --trust "${{ runner.temp }}\trust\trust-pq"
+          python Scripts/ci_release.py pack --out "$env:OUT" --trust "${{ runner.temp }}\trust\trust-pq"
           --sig ci/release-request/integrity.sig.json --expect-run "$env:BUILD_RUN"
           --expect-kind "$env:TRUST_KIND" --expect-integrity "$env:INTEGRITY_SHA256"
       - id: unsigned
@@ -141,7 +141,7 @@ jobs:
         run: echo "::warning::SignPath is not configured or this is a test build; the installer is not Authenticode-signed."
       - name: update.json (unsigned)
         run: |
-          python -I Scripts/ci_release.py update --out "$env:OUT"
+          python Scripts/ci_release.py update --out "$env:OUT"
           $rel = "$env:OUT\release"
           New-Item -ItemType Directory -Force $rel | Out-Null
           Copy-Item "$env:OUT\BetterRecall-Setup-$env:VERSION.exe", "$env:OUT\BetterRecall-Setup-$env:VERSION.notices.txt", "$env:OUT\update.json", "$env:OUT\build-info.json", "$env:OUT\build-stamp.json" $rel
