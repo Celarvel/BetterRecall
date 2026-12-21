@@ -1243,6 +1243,18 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
         self.integration_names(&line, ct)
     }
 
+    pub fn local_api_state(&self, ct: &CancelToken) -> Result<ui::LocalApiState, AgentError> {
+        self.client
+            .send("integrations localapi", ct)
+            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
+    pub fn local_api_new_token(&self, ct: &CancelToken) -> Result<ui::LocalApiState, AgentError> {
+        self.client
+            .send("integrations localapi-token", ct)
+            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
     pub fn ai_clear_key(&self, ct: &CancelToken) -> Result<ui::AiStatus, AgentError> {
         self.client.send("ai clearkey", ct).into_typed(|d| {
             let ai: c::AiStatus = serde_json::from_value(d.clone()).map_err(|_| ())?;

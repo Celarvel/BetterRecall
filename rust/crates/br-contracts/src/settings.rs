@@ -938,6 +938,8 @@ pub struct IntegrationsSettings {
     pub home_assistant: bool,
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub home_assistant_url: String,
+    pub local_api: bool,
+    pub local_api_port: i32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1602,6 +1604,10 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
             "notifications.muted",
             s.notifications.muted.len() <= crate::notifications::MUTED_MAX
                 && s.notifications.muted.iter().all(|m| crate::notifications::valid_muted_id(m)),
+        ),
+        (
+            "integrations.localApiPort",
+            s.integrations.local_api_port == 0 || (1024..=65535).contains(&s.integrations.local_api_port),
         ),
         (
             "integrations.homeAssistantUrl",

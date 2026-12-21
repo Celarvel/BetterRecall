@@ -629,6 +629,12 @@ pub trait AgentApi: Send + Sync {
     fn clear_integration_secret(&self, _name: &str) -> Result<Vec<String>, AgentError> {
         Err(AgentError::server("Not supported."))
     }
+    fn local_api_state(&self) -> Result<LocalApiState, AgentError> {
+        Ok(LocalApiState::default())
+    }
+    fn local_api_new_token(&self) -> Result<LocalApiState, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
     fn models_list(&self) -> ModelsList;
     fn models_download(&self, target: &str) -> Result<ModelsList, AgentError>;
     fn models_remove(&self, _id: &str) -> Result<ModelsList, AgentError> {

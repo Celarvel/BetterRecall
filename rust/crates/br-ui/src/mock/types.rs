@@ -5,7 +5,7 @@
 //! `Settings.cs`) and `BetterRecall.UI.Logic` (`ViewModels.cs`).
 
 #![allow(dead_code)]
-
+
 use crate::i18n::{tr, trf};
 use chrono::{DateTime, Local, Timelike, Utc};
 use serde::{Deserialize, Serialize};
@@ -1610,6 +1610,15 @@ impl Default for PerformanceSettings {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LocalApiState {
+    pub token_set: bool,
+    pub listening: bool,
+    pub port: u16,
+    pub token: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct IntegrationsSettings {
@@ -1617,6 +1626,8 @@ pub struct IntegrationsSettings {
     pub webhooks: bool,
     pub home_assistant: bool,
     pub home_assistant_url: String,
+    pub local_api: bool,
+    pub local_api_port: i32,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -1748,6 +1759,7 @@ impl Settings {
             k if k.starts_with("notifications.show.") => self.notifications.id_on(&k["notifications.show.".len()..]),
             "integrations.webhooks" => self.integrations.webhooks,
             "integrations.homeAssistant" => self.integrations.home_assistant,
+            "integrations.localApi" => self.integrations.local_api,
             "mcp.enabled" => self.mcp.enabled,
             "mcp.fullImages" => self.mcp.full_images,
             "mcp.bypassPermissions" => self.mcp.bypass_permissions,

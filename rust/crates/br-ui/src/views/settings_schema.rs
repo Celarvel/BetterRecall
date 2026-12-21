@@ -1789,6 +1789,19 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         enabled_when: Some(("integrations.homeAssistant", "true")),
     },
     SettingDescriptor {
+        key: "integrations.localApi", group: "integrations", kind: SettingKind::Bool,
+        label: "Localhost API",
+        description: Some("Lets scripts and tools on this PC call BetterRecall over HTTP on 127.0.0.1, with an API token: status, search and Recall Gate. Needs Recall Gate on."),
+        min: None, max: None, choices: &[], warning: Some("Any program on this PC that has the token can search your history and run rules that allow outside calls."), enabled_when: Some(("gate.enabled", "true")),
+    },
+    SettingDescriptor {
+        key: "integrations.localApiPort", group: "integrations", kind: SettingKind::Int,
+        label: "Localhost API port",
+        description: Some("0 picks a free port the first time the API starts. Otherwise 1024 to 65535."),
+        min: Some(0.0), max: Some(65535.0), choices: &[], warning: None,
+        enabled_when: Some(("integrations.localApi", "true")),
+    },
+    SettingDescriptor {
         key: "gate.allowOutsideTrigger", group: "gate", kind: SettingKind::Bool,
         label: "Let other programs run rules",
         description: Some("Lets allowed scripts and the BetterRecall CLI start a rule with gate run."),
@@ -2148,6 +2161,7 @@ pub fn set_bool(s: &mut Settings, key: &str, v: bool) {
         }
         "integrations.webhooks" => s.integrations.webhooks = v,
         "integrations.homeAssistant" => s.integrations.home_assistant = v,
+        "integrations.localApi" => s.integrations.local_api = v,
         "storage.overwrite" => s.storage.overwrite = v,
         "ui.searchAlwaysOnTop" => s.ui.search_always_on_top = v,
         "ui.startMinimized" => s.ui.start_minimized = v,
@@ -2208,6 +2222,7 @@ pub fn get_int(s: &Settings, key: &str) -> i64 {
         "ai.chatMaxImages" => i64::from(s.ai.chat_max_images),
         "ai.dailyRequests" => i64::from(s.ai.daily_requests),
         "ai.dailyTokens" => s.ai.daily_tokens,
+        "integrations.localApiPort" => i64::from(s.integrations.local_api_port),
         _ => 0,
     }
 }
@@ -2251,6 +2266,7 @@ pub fn set_int(s: &mut Settings, key: &str, v: i64) {
         "ai.chatMaxImages" => s.ai.chat_max_images = v as i32,
         "ai.dailyRequests" => s.ai.daily_requests = v as i32,
         "ai.dailyTokens" => s.ai.daily_tokens = v,
+        "integrations.localApiPort" => s.integrations.local_api_port = v as i32,
         _ => {}
     }
 }
@@ -2581,6 +2597,8 @@ pub fn validate_descriptor(
             let in_range = d.min.is_none_or(|lo| n >= lo) && d.max.is_none_or(|hi| n <= hi);
             let extra = if d.key == "ipc.defaultResults" {
                 (n as i64) <= get_int(s, "ipc.maxResults")
+            } else if d.key == "integrations.localApiPort" {
+                n == 0.0 || n >= 1024.0
             } else {
                 true
             };

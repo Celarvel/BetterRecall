@@ -37,6 +37,7 @@ use crate::core_json::{
 use crate::crypto::{BlobCipher, HelloVerifyResult, KeyVault, PasswordCheck, UnlockPassword};
 use crate::ipc::audit_throttle::AuditThrottle;
 use crate::ipc::gate_callers::{AnswerEffect, CallerAnswer, CallerVerdict, GateCallers, OutsideCall};
+use crate::ipc::local_api_token::LocalApiShared;
 use crate::ipc::mcp_gate::{McpClientInfo, McpGate};
 use crate::ipc::pipe_server::{PipeConnection, PipeKind};
 use crate::ipc::pipe_stream::{PipeLineReader, PipeStream};
@@ -106,6 +107,7 @@ pub struct ClientSession {
     id: u64,
     pub(crate) peer: Option<PipeStream>,
     relock_ok: bool,
+    pub(crate) http: bool,
 }
 
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
@@ -123,6 +125,7 @@ impl ClientSession {
             id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
             peer: None,
             relock_ok: false,
+            http: false,
         }
     }
 
@@ -131,6 +134,9 @@ impl ClientSession {
     }
 
     pub fn pipe_label(&self) -> &'static str {
+        if self.http {
+            return "http";
+        }
         match self.kind {
             PipeKind::Ui => "ui",
             PipeKind::Mcp => "mcp",
@@ -376,6 +382,7 @@ pub struct CommandProcessor {
     d: CommandDeps,
     mcp_gate: Arc<McpGate>,
     gate_callers: GateCallers,
+    local_api: Arc<LocalApiShared>,
     connect_audit: AuditThrottle,
     last_unlock: EpochStamp,
     last_presence: EpochStamp,
@@ -463,7 +470,7 @@ impl CommandProcessor {
     pub const ERR_SETUP_NOT_NEEDED: &'static str =
         "Windows Hello works on this PC. Unlock with it, then set a password in Settings.";
     pub const USAGE_AI: &'static str = "Usage: ai | ai setkey <key> | ai clearkey | ai probe [port|endpoint] | ai detect | ai ruleassist-preview <json> | ai ruleassist-send <json>";
-    pub const USAGE_INTEGRATIONS: &'static str = "Usage: integrations secrets | integrations setsecret <name> <value> | integrations clearsecret <name>";
+    pub const USAGE_INTEGRATIONS: &'static str = "Usage: integrations secrets | integrations setsecret <name> <value> | integrations clearsecret <name> | integrations localapi | integrations localapi-token";
     pub const ERR_SECRET_RULE: &'static str = "Secret names use a-z, 0-9, _ and - (up to 32). Secrets are 1 to 4096 printable characters with no spaces.";
     pub const USAGE_DESCRIBE: &'static str = "Usage: describe preview <id> | describe send <token>";
     pub const USAGE_CHAT: &'static str = "Usage: chat list | chat get <id> | chat send <json> | chat approve <json> | chat deny <token> | chat rename <json> | chat delete <id> | chat clear";
@@ -734,10 +741,12 @@ impl CommandProcessor {
             }));
         }
 
+        let local_api = Arc::new(LocalApiShared::new(deps.home.as_deref()));
         Self {
             d: deps,
             mcp_gate,
             gate_callers: GateCallers::new(),
+            local_api,
             connect_audit: AuditThrottle::new(Duration::from_secs(60), 30, 512),
             last_unlock: Mutex::new((DateTime::<Utc>::MIN_UTC, 0)),
             last_presence: Mutex::new((DateTime::<Utc>::MIN_UTC, 0)),
@@ -3755,7 +3764,61 @@ impl CommandProcessor {
                 self.audit(s, "integrations clearsecret", 1, "");
                 Reply::ok(serde_json::json!({ "names": store.names() }).to_string())
             }
+            "localapi" if tail.is_empty() && s.kind == PipeKind::Ui => {
+                Reply::ok(self.local_api_state().to_string())
+            }
+            "localapi-token" if tail.is_empty() && s.kind == PipeKind::Ui => {
+                // PRIVACY: the new token is returned once to the UI and never stored in plain text.
+                match self.local_api.regenerate() {
+                    Ok(mut token) => {
+                        self.audit(s, "integrations localapi token", 1, "");
+                        let mut v = self.local_api_state();
+                        v["token"] = Value::String(token.clone());
+                        token.zeroize();
+                        Reply::ok_wiped(v.to_string())
+                    }
+                    Err(e) => {
+                        Log::warn_err("local api token could not be stored", &e);
+                        self.audit(s, "integrations localapi token", 0, "");
+                        Reply::err(Self::ERR_INTERNAL)
+                    }
+                }
+            }
             _ => Reply::err(Self::USAGE_INTEGRATIONS),
+        }
+    }
+
+    fn local_api_state(&self) -> Value {
+        let port = self.local_api.listening_port();
+        serde_json::json!({
+            "tokenSet": self.local_api.token_set(),
+            "listening": port != 0,
+            "port": port,
+        })
+    }
+
+    pub fn local_api(&self) -> &Arc<LocalApiShared> {
+        &self.local_api
+    }
+
+    pub(crate) fn http_session(&self, pid: i32, image: &str) -> ClientSession {
+        let mut s = ClientSession::new(PipeKind::Public, pid, image);
+        s.http = true;
+        if pid > 0 {
+            s.created = self.d.agent.process_created(pid);
+        }
+        s
+    }
+
+    pub(crate) fn audit_http(&self, s: &ClientSession, verb: &str) {
+        self.audit(s, verb, 0, "");
+    }
+
+    pub(crate) fn audit_http_connect(&self, s: &ClientSession) {
+        let key = format!("{}|{}", s.pipe_label(), s.image);
+        let merged = self.connect_audit.admit(&key, self.monotonic_now());
+        if merged > 0 {
+            self.audit(s, "connect", merged, "");
         }
     }
 

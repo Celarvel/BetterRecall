@@ -59,6 +59,7 @@ pub const GUARDED_PRIVACY_KEYS: &[&str] = &[
     "integrations.webhooks",
     "integrations.homeAssistant",
     "integrations.homeAssistantUrl",
+    "integrations.localApi",
     "gate.allowOutsideTrigger",
     "gate.writeFolders",
     "gate.allowHosts",
@@ -299,6 +300,9 @@ pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
     {
         out.push("integrations.homeAssistantUrl");
     }
+    if !old.integrations.local_api && new.integrations.local_api {
+        out.push("integrations.localApi");
+    }
 
     if !old.mcp.enabled && new.mcp.enabled {
         out.push("mcp.enabled");
@@ -386,6 +390,7 @@ pub fn extract_guarded_values(s: &Settings) -> BTreeMap<String, Value> {
     map.insert("integrations.webhooks".to_string(), json!(s.integrations.webhooks));
     map.insert("integrations.homeAssistant".to_string(), json!(s.integrations.home_assistant));
     map.insert("integrations.homeAssistantUrl".to_string(), json!(s.integrations.home_assistant_url));
+    map.insert("integrations.localApi".to_string(), json!(s.integrations.local_api));
     map.insert("gate.allowOutsideTrigger".to_string(), json!(s.gate.allow_outside_trigger));
     map.insert("gate.writeFolders".to_string(), json!(s.gate.write_folders));
     map.insert("gate.allowHosts".to_string(), json!(s.gate.allow_hosts));
@@ -626,6 +631,10 @@ pub fn apply_guarded_key(target: &mut Settings, key: &str, value: &Value) -> boo
         "integrations.homeAssistantUrl" => {
             let Some(v) = value.as_str() else { return false };
             target.integrations.home_assistant_url = v.to_string();
+        }
+        "integrations.localApi" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.integrations.local_api = v;
         }
         "gate.allowOutsideTrigger" => {
             let Some(v) = value.as_bool() else { return false };
