@@ -223,6 +223,7 @@ def cmd_update(a: argparse.Namespace) -> None:
     if a.require_authenticode:
         require_authenticode([setup])
     run([str(sign), "update", "--installer", str(setup), "--version", version, "--out", str(out), "--unsigned"])
+    info["installerAuthenticode"] = bool(a.require_authenticode)
     info["installerSha256"] = sha256_file(setup)
     info["updateSha256"] = sha256_file(out / "update.json")
     (out / "build-info.json").write_text(json.dumps(info, indent=1) + "\n", encoding="utf-8")

@@ -223,6 +223,12 @@ def cmd_update(a: argparse.Namespace) -> None:
             or upd.get("installer") != setup.name:
         raise SystemExit(f"ci_sign: update.json {upd} does not describe {setup.name} ({digest})")
     print(f"run {a.run}: {setup.name}, {setup.stat().st_size} bytes, sha256 {digest}, trust {kind.upper()}")
+    import ci_release
+    unsigned = ci_release.authenticode_problems([setup])
+    if info.get("installerAuthenticode") and unsigned:
+        raise SystemExit(f"ci_sign: CI says SignPath signed the installer, but: {unsigned[0]}")
+    print("installer Authenticode: " + ("NOT SIGNED (SignPath off); release notes must say so" if unsigned
+                                        else "valid"))
     br_sign, key, pq, classic, pw = setup_key(a, version, kind)
     rk.run([str(br_sign), "sign-file", str(update), "--kind", "update", "--key", str(key), "--trust", str(pq),
             "--classic-trust", str(classic), "--version", version], pw)
