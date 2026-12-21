@@ -644,7 +644,7 @@ impl Render for ChatPageView {
         } else {
             380.0
         };
-        let ai_on = self.agent.settings().ai.enabled;
+        let ai_on = crate::views::chat_view::ask_block_reason(&self.agent.settings().ai, &self.agent.ai_status()).is_none();
         let hover_bg = t.subtle_fill_secondary;
         let sel_bg = t.subtle_fill_secondary;
 

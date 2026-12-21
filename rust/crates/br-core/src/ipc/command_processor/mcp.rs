@@ -1109,7 +1109,7 @@ fn gate_ordered_ops<'a>(a: &[&'a str], b: &[&'a str]) -> Vec<(char, usize, usize
     ops
 }
 
-pub(crate) fn gate_diff(old: Option<&str>, new: Option<&str>, same_meaning: bool) -> String {
+pub fn gate_diff(old: Option<&str>, new: Option<&str>, same_meaning: bool) -> String {
     let a: Vec<&str> = old.unwrap_or("").lines().filter(|l| !l.trim().is_empty()).collect();
     let b: Vec<&str> = new.unwrap_or("").lines().filter(|l| !l.trim().is_empty()).collect();
     let la = gate_line_labels(&a);

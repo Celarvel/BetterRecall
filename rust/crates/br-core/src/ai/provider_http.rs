@@ -283,7 +283,14 @@ impl ProviderErrors {
             || msg_lower.contains("context length")
             || msg_lower.contains("context window")
             || msg_lower.contains("input context is too long")
-            || msg_lower.contains("too many tokens");
+            || msg_lower.contains("too many tokens")
+            || msg_lower.contains("exceeds the available context size")
+            || msg_lower.contains("greater than the context length")
+            || msg_lower.contains("context size");
+        let not_loaded = msg_lower.contains("no models loaded")
+            || msg_lower.contains("model is not loaded")
+            || msg_lower.contains("model not loaded")
+            || msg_lower.contains("try pulling it first");
 
         let quota = status == 402
             || has(parsed.error_type.as_deref(), "insufficient_quota")
@@ -333,6 +340,7 @@ impl ProviderErrors {
             );
         }
         if status == 404
+            || not_loaded
             || has(parsed.error_type.as_deref(), "not_found_error")
             || has(parsed.code.as_deref(), "model_not_found")
             || has(parsed.gstatus.as_deref(), "NOT_FOUND")
@@ -581,6 +589,12 @@ impl ProviderErrors {
             } else {
                 return ParsedErrorBody::default();
             }
+        }
+        if let Some(text) = root.get("error").and_then(Value::as_str) {
+            return ParsedErrorBody {
+                message: text.to_string(),
+                ..ParsedErrorBody::default()
+            };
         }
         let Some(e) = root.get("error").and_then(Value::as_object) else {
             return ParsedErrorBody::default();

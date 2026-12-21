@@ -81,6 +81,7 @@ impl ChatView {
         });
 
         let ai = agent.ai_status();
+        let ask_ok = ask_block_reason(&agent.settings().ai, &ai).is_none();
         let focus_handle = cx.focus_handle().tab_stop(true);
         let mut m = ChatModel::default();
         m.usage = ai.usage;
@@ -88,7 +89,7 @@ impl ChatView {
             agent,
             m,
             local_endpoint: ai.local,
-            ai_enabled: ai.enabled,
+            ai_enabled: ask_ok,
             input,
             on_open_settings,
             on_source,
@@ -122,7 +123,7 @@ impl ChatView {
 
     pub fn refresh_ai_status(&mut self, cx: &mut Context<Self>) {
         let ai = self.agent.ai_status();
-        self.ai_enabled = ai.enabled;
+        self.ai_enabled = ask_block_reason(&self.agent.settings().ai, &ai).is_none();
         self.local_endpoint = ai.local;
         if ai.usage.is_some() {
             self.m.usage = ai.usage;
@@ -392,7 +393,8 @@ impl Render for ChatView {
         }
         let t = FluentTheme::of(cx);
         let ai_status = self.agent.ai_status();
-        let ai_on = ai_status.enabled;
+        let block = ask_block_reason(&self.agent.settings().ai, &ai_status);
+        let ai_on = block.is_none();
         self.ai_enabled = ai_on;
         self.local_endpoint = ai_status.local;
         if let Some(u) = ai_status.usage {
@@ -471,9 +473,7 @@ impl Render for ChatView {
                         .items_center()
                         .child(glyph_icon(CHAT, 40.0).text_color(t.text_secondary))
                         .child(
-                            body(
-                                tr("Cloud chat is off. Turning it on ends BetterRecall's no-network guarantee."),
-                            )
+                            body(block.clone().unwrap_or_default())
                             .text_color(t.text_primary)
                             .text_center(),
                         )
@@ -853,4 +853,28 @@ impl ChatView {
                 .into_any_element(),
         )
     }
+}
+
+pub fn ask_block_reason(ai: &crate::mock::AiSettings, status: &crate::mock::AiStatus) -> Option<String> {
+    let local = ai.provider == br_contracts::AiDefaults::LOCAL;
+    if !ai.enabled {
+        return Some(if local {
+            tr("AI Features is off. Turn it on in Settings > AI Features to use AI Ask.").to_string()
+        } else {
+            tr("AI Features is off. With a cloud provider, turning it on ends BetterRecall's no-network guarantee.").to_string()
+        });
+    }
+    if !ai.ask_enabled {
+        return Some(tr("AI Ask is turned off in Settings > AI Features.").to_string());
+    }
+    if !br_contracts::AiDefaults::key_optional(&ai.provider) && !status.key_set {
+        return Some(trf(
+            "No AI provider is set up: save an API key for {0} in Settings > AI Features.",
+            &[&crate::mock::provider_display_name(&ai.provider)],
+        ));
+    }
+    if local && ai.model.trim().is_empty() {
+        return Some(tr("No local model is picked. Pick one under Local AI server in Settings > AI Features.").to_string());
+    }
+    None
 }

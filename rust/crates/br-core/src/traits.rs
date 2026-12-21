@@ -108,6 +108,7 @@ pub trait AgentControl: Send + Sync {
         self.verify_user(ct)
     }
     fn notify_privacy(&self, _title: &str, _body: &str) {}
+    fn note_local_ai(&self, _failure_code: Option<&str>) {}
     fn dismiss_privacy_restored_notice(&self) {}
     fn lock(&self);
     fn consent(&self);

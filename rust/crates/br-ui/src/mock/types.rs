@@ -681,6 +681,54 @@ pub struct AiStatus {
     pub local: bool,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LocalAiModel {
+    pub id: String,
+    pub vision: bool,
+    pub leaves_pc: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LocalAiProbe {
+    pub endpoint: String,
+    pub api: String,
+    pub server: String,
+    pub version: String,
+    pub models: Vec<LocalAiModel>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LocalAiFound {
+    pub port: u16,
+    pub preset: String,
+    pub found: bool,
+    pub probe: Option<LocalAiProbe>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RuleAssistPreview {
+    pub provider: String,
+    pub system: String,
+    pub docs_version: String,
+    pub rule: String,
+    pub redacted: usize,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RuleAssistAnswer {
+    pub text: String,
+    pub dropped: Vec<usize>,
+    pub invented: Vec<usize>,
+    pub question: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct ChatSource {
     pub id: String,

@@ -31,6 +31,7 @@ use crate::traits::{QueryEmbedder, Thumbnailer};
 use crate::win32;
 
 pub type AuditFn = Arc<dyn Fn(&str, i32, &str) + Send + Sync>;
+pub type LocalOutcomeFn = Arc<dyn Fn(Option<&ChatFailure>) + Send + Sync>;
 pub type ProviderFactoryFn =
     Arc<dyn Fn(&str) -> Result<Arc<dyn ChatProvider>, String> + Send + Sync>;
 
@@ -139,6 +140,7 @@ pub struct ChatService {
     d: ChatDeps,
     gate: Mutex<ServiceState>,
     idle_timeout_ms: AtomicU64,
+    local_outcome: Mutex<Option<LocalOutcomeFn>>,
 }
 
 impl ChatService {
@@ -211,7 +213,36 @@ impl ChatService {
                 stop_gen: 0,
             }),
             idle_timeout_ms: AtomicU64::new(60_000),
+            local_outcome: Mutex::new(None),
         }
+    }
+
+    pub fn set_local_outcome(&self, f: LocalOutcomeFn) {
+        *self.local_outcome.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+    }
+
+    fn note_local(&self, f: Option<&ChatFailure>) {
+        let hook = self.local_outcome.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(h) = hook {
+            h(f);
+        }
+    }
+
+    fn local_ok(&self, ai: &br_contracts::AiSettings) {
+        if AiDefaults::is_local(ai) {
+            self.note_local(None);
+        }
+    }
+
+    pub fn local_failure(&self, ai: &br_contracts::AiSettings, f: ChatFailure, endpoint: &str, model: &str) -> ChatFailure {
+        if !AiDefaults::is_local(ai) {
+            return f;
+        }
+        let f = crate::ai::local_ai::plain_failure(f, endpoint, model);
+        if crate::ai::local_ai::server_failure(&f.code) {
+            self.note_local(Some(&f));
+        }
+        f
     }
 
     pub fn set_idle_timeout_for_test(&self, dur: Duration) {
@@ -748,7 +779,7 @@ impl ChatService {
             .d
             .http
             .send(|| provider.build_request(&request), &endpoint, &model, key.as_deref(), None, ct)
-            .map_err(|e| e.0)?;
+            .map_err(|e| self.local_failure(&ai, e.0, &endpoint, &model))?;
         let stream_to = CancelSource::with_timeout(ct, Self::STREAM_TIMEOUT);
         let stream_ct = stream_to.token();
         let mut reader = SseReader::channel_reader(resp.body, stream_ct.clone(), self.idle_timeout());
@@ -762,21 +793,30 @@ impl ChatService {
                 return Err(if ct.is_cancelled() {
                     ChatFailure::new("cancelled", "Cancelled", None)
                 } else {
-                    ProviderErrors::timeout(Self::STREAM_TIMEOUT)
+                    self.local_failure(&ai, ProviderErrors::timeout(Self::STREAM_TIMEOUT), &endpoint, &model)
                 });
             }
             Err(SseReadError::IdleTimeout) => {
-                return Err(ChatFailure::new("timeout", "The AI provider stopped responding.", None));
+                return Err(self.local_failure(
+                    &ai,
+                    ChatFailure::new("timeout", "The AI provider stopped responding.", None),
+                    &endpoint,
+                    &model,
+                ));
             }
             Err(SseReadError::Stream(ex)) => {
-                return Err(ProviderErrors::from_stream(&ex, &model, self.now(), key.as_deref()));
+                let f = ProviderErrors::from_stream(&ex, &model, self.now(), key.as_deref());
+                return Err(self.local_failure(&ai, f, &endpoint, &model));
             }
-            Err(SseReadError::Io(_)) => return Err(ProviderErrors::offline(&endpoint)),
+            Err(SseReadError::Io(_)) => {
+                return Err(self.local_failure(&ai, ProviderErrors::offline(&endpoint), &endpoint, &model));
+            }
             Err(SseReadError::InvalidData(_)) => {
-                return Err(ChatFailure::new(
-                    "bad_request",
-                    "The provider sent a reply BetterRecall could not read.",
-                    None,
+                return Err(self.local_failure(
+                    &ai,
+                    ChatFailure::new("bad_request", "The provider sent a reply BetterRecall could not read.", None),
+                    &endpoint,
+                    &model,
                 ));
             }
         };
@@ -793,8 +833,14 @@ impl ChatService {
             out = format!("QUESTION: {q}");
         }
         if out.trim().is_empty() {
-            return Err(ChatFailure::new("empty", "The AI did not return a rule. Try again.", None));
+            return Err(self.local_failure(
+                &ai,
+                ChatFailure::new("empty", "The AI did not return a rule. Try again.", None),
+                &endpoint,
+                &model,
+            ));
         }
+        self.local_ok(&ai);
         Ok(out)
     }
 
@@ -900,7 +946,8 @@ impl ChatService {
                         return;
                     }
                     audit_send(&mut turn, 0);
-                    fail_turn(&mut turn, emit, &e.0);
+                    let f = self.local_failure(&ai, e.0, &turn.endpoint, &turn.model);
+                    fail_turn(&mut turn, emit, &f);
                     return;
                 }
             };
@@ -939,28 +986,37 @@ impl ChatService {
                     if outer_ct.is_cancelled() {
                         return;
                     }
-                    fail_turn(
-                        &mut turn,
-                        emit,
-                        &ProviderErrors::timeout(Self::STREAM_TIMEOUT),
+                    let f = self.local_failure(
+                        &ai,
+                        ProviderErrors::timeout(Self::STREAM_TIMEOUT),
+                        &turn.endpoint,
+                        &turn.model,
                     );
+                    fail_turn(&mut turn, emit, &f);
                     return;
                 }
                 Err(SseReadError::IdleTimeout) => {
                     audit_send(&mut turn, 0);
-                    emit(err_event("timeout", "The AI provider stopped responding."));
+                    let f = self.local_failure(
+                        &ai,
+                        ChatFailure::new("timeout", "The AI provider stopped responding.", None),
+                        &turn.endpoint,
+                        &turn.model,
+                    );
+                    emit(err_event(&f.code, &f.message));
                     return;
                 }
                 Err(SseReadError::Stream(ex)) => {
                     audit_send(&mut turn, 0);
                     let f =
                         ProviderErrors::from_stream(&ex, &turn.model, self.now(), key.as_deref());
+                    let f = self.local_failure(&ai, f, &turn.endpoint, &turn.model);
                     fail_turn(&mut turn, emit, &f);
                     return;
                 }
                 Err(SseReadError::Io(_)) => {
                     audit_send(&mut turn, 0);
-                    let f = ProviderErrors::offline(&turn.endpoint);
+                    let f = self.local_failure(&ai, ProviderErrors::offline(&turn.endpoint), &turn.endpoint, &turn.model);
                     fail_turn(&mut turn, emit, &f);
                     return;
                 }
@@ -979,6 +1035,7 @@ impl ChatService {
                 }
             };
 
+            let has_text = !result.text.trim().is_empty() || !turn.text.trim().is_empty();
             let _ = store.add_ai_usage(
                 &AiBudget::today(self.now()),
                 1,
@@ -1001,17 +1058,34 @@ impl ChatService {
                     return;
                 }
                 if result.stop_reason == "context" {
-                    fail_turn(
-                        &mut turn,
-                        emit,
-                        &ChatFailure::new(
+                    let f = self.local_failure(
+                        &ai,
+                        ChatFailure::new(
                             "context",
                             "The conversation is too long for this model. Start a new chat.",
                             None,
                         ),
+                        &turn.endpoint,
+                        &turn.model,
                     );
+                    fail_turn(&mut turn, emit, &f);
                     return;
                 }
+                if !has_text {
+                    let f = self.local_failure(
+                        &ai,
+                        ChatFailure::new(
+                            "empty",
+                            "The AI returned an empty answer. Try again.",
+                            None,
+                        ),
+                        &turn.endpoint,
+                        &turn.model,
+                    );
+                    fail_turn(&mut turn, emit, &f);
+                    return;
+                }
+                self.local_ok(&ai);
                 if result.stop_reason == "max_tokens" {
                     emit(ChatEvent {
                         event_type: "warning".to_string(),
@@ -1022,6 +1096,9 @@ impl ChatService {
                 }
                 self.finish(turn, emit, &store, halt);
                 return;
+            }
+            if has_text {
+                self.local_ok(&ai);
             }
 
             let calls = result.calls;

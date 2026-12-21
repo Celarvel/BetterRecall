@@ -272,7 +272,6 @@ pub const HIDDEN_KEYS: &[&str] = &[
     "ui.noticesSnoozed",
     "ui.settingsCollapsed",
     "inference.residencyEnabled",
-    "ai.localApi",
     "gate.outsideClients",
     "gate.outsideBlocked",
 ];
@@ -960,6 +959,10 @@ const CHOICES_AI_PROVIDER: &[SettingChoice] = &[
     SettingChoice { value: "openai-compatible", label: "OpenAI-compatible" },
     SettingChoice { value: "claude", label: "Anthropic Claude" },
     SettingChoice { value: "local", label: "Local AI (on this PC)" },
+];
+const CHOICES_AI_LOCAL_API: &[SettingChoice] = &[
+    SettingChoice { value: "openai", label: "OpenAI-compatible (/v1)" },
+    SettingChoice { value: "ollama", label: "Ollama native (/api)" },
 ];
 const CHOICES_AI_SHARE: &[SettingChoice] = &[
     SettingChoice { value: "textImages", label: "Text and redacted images" },
@@ -1898,6 +1901,13 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         enabled_when: Some(("ai.enabled", "true")),
     },
     SettingDescriptor {
+        key: "ai.localApi", group: "ai", kind: SettingKind::Choice,
+        label: "Local server API",
+        description: Some("Local AI only. Which API BetterRecall talks to on your local server. Check connection below sets it from what answered."),
+        min: None, max: None, choices: CHOICES_AI_LOCAL_API, warning: None,
+        enabled_when: Some(("ai.provider", "local")),
+    },
+    SettingDescriptor {
         key: "ai.localVision", group: "ai", kind: SettingKind::Bool,
         label: "Local model can read images",
         description: Some("Local AI only. Turn on when your local model accepts images, so Describe and AI Ask may send redacted screenshots to it. Off sends text only."),
@@ -2314,6 +2324,7 @@ pub fn get_string(s: &Settings, key: &str) -> String {
         "ai.provider" => s.ai.provider.clone(),
         "ai.model" => s.ai.model.clone(),
         "ai.endpoint" => s.ai.endpoint.clone(),
+        "ai.localApi" => s.ai.local_api.clone(),
         "ai.share" => s.ai.share.clone(),
         "integrations.homeAssistantUrl" => s.integrations.home_assistant_url.clone(),
         _ => String::new(),
@@ -2384,6 +2395,7 @@ pub fn set_string(s: &mut Settings, key: &str, v: String) {
         "ai.provider" => s.ai.provider = v,
         "ai.model" => s.ai.model = v,
         "ai.endpoint" => s.ai.endpoint = v,
+        "ai.localApi" => s.ai.local_api = v,
         "ai.share" => s.ai.share = v,
         "integrations.homeAssistantUrl" => s.integrations.home_assistant_url = v,
         _ => {}

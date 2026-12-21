@@ -462,7 +462,7 @@ impl CommandProcessor {
         "An unlock password is already set. Use Forgot password to reset it.";
     pub const ERR_SETUP_NOT_NEEDED: &'static str =
         "Windows Hello works on this PC. Unlock with it, then set a password in Settings.";
-    pub const USAGE_AI: &'static str = "Usage: ai | ai setkey <key> | ai clearkey | ai probe [port|endpoint] | ai detect | ai ruleassist-preview <json> | ai ruleassist-send <json>";
+    pub const USAGE_AI: &'static str = "Usage: ai | ai setkey <key> | ai clearkey | ai probe [port|endpoint] [key] | ai detect | ai ruleassist-preview <json> | ai ruleassist-send <json> | ai ruleassist-result <json>";
     pub const USAGE_INTEGRATIONS: &'static str = "Usage: integrations secrets | integrations setsecret <name> <value> | integrations clearsecret <name>";
     pub const ERR_SECRET_RULE: &'static str = "Secret names use a-z, 0-9, _ and - (up to 32). Secrets are 1 to 4096 printable characters with no spaces.";
     pub const USAGE_DESCRIBE: &'static str = "Usage: describe preview <id> | describe send <token>";
@@ -681,6 +681,12 @@ impl CommandProcessor {
             }))
         });
 
+        if let Some(ref c) = chat {
+            let agent_for_local = deps.agent.clone();
+            c.set_local_outcome(Arc::new(move |f: Option<&crate::ai::provider_http::ChatFailure>| {
+                agent_for_local.note_local_ai(f.map(|f| f.code.as_str()));
+            }));
+        }
         let chat_for_status = chat.clone();
         let pipes_were_open = AtomicBool::new(agent_for_status.is_unlocked_for_pipes());
         let was_locked = AtomicBool::new(deps.agent.get_status().locked);
@@ -3795,6 +3801,13 @@ impl CommandProcessor {
             }
             "probe" => {
                 let ai = self.live().ai;
+                let (tail, typed_key) = match tail.split_once(char::is_whitespace) {
+                    Some((t, k)) if !k.trim().is_empty() => (t, Some(k.trim())),
+                    _ => (tail, None),
+                };
+                if typed_key.is_some_and(|k| !ApiKeyStore::valid(Some(k))) {
+                    return Reply::err(Self::ERR_API_KEY_RULE);
+                }
                 let endpoint = if tail.is_empty() {
                     AiDefaults::effective_endpoint(&ai)
                 } else if let Ok(port) = tail.parse::<u16>() {
@@ -3803,7 +3816,9 @@ impl CommandProcessor {
                     tail.to_string()
                 };
                 let configured = crate::ai::local_ai::base_of(&AiDefaults::effective_endpoint(&ai));
-                let key = if ai.provider == AiDefaults::LOCAL
+                let key = if let Some(k) = typed_key {
+                    Some(k.to_string())
+                } else if ai.provider == AiDefaults::LOCAL
                     && crate::ai::local_ai::base_of(&endpoint).eq_ignore_ascii_case(&configured)
                 {
                     self.d.ai_key.as_ref().and_then(|k| k.read(&ai))
@@ -5629,6 +5644,7 @@ fn only_unlock_method(root: &Value) -> bool {
 }
 
 pub(crate) mod mcp;
+pub use mcp::gate_diff;
 
 fn split_verb(line: &str) -> (&str, &str) {
     let t = line.trim();

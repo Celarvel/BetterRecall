@@ -1243,6 +1243,42 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
         self.integration_names(&line, ct)
     }
 
+    pub fn ai_probe(&self, target: &str, key: Option<&str>, ct: &CancelToken) -> Result<ui::LocalAiProbe, AgentError> {
+        let mut line = format!("ai probe {}", convert::one_line(target.trim()));
+        if let Some(k) = key.map(str::trim).filter(|k| !k.is_empty()) {
+            line.push(' ');
+            line.push_str(&convert::one_line(k));
+        }
+        self.client
+            .send(&line, ct)
+            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
+    pub fn ai_detect(&self, ct: &CancelToken) -> Result<Vec<ui::LocalAiFound>, AgentError> {
+        self.client
+            .send("ai detect", ct)
+            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
+    pub fn ai_ruleassist_preview(&self, req: &serde_json::Value, ct: &CancelToken) -> Result<ui::RuleAssistPreview, AgentError> {
+        let line = format!("ai ruleassist-preview {req}");
+        self.client
+            .send(&line, ct)
+            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
+    pub fn ai_ruleassist_send(&self, req: &serde_json::Value, ct: &CancelToken) -> Result<ui::RuleAssistAnswer, AgentError> {
+        let line = format!("ai ruleassist-send {req}");
+        self.client
+            .send(&line, ct)
+            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
+    pub fn ai_ruleassist_result(&self, name: &str, accepted: bool, ct: &CancelToken) -> Result<(), AgentError> {
+        let line = format!("ai ruleassist-result {}", serde_json::json!({ "name": name, "accepted": accepted }));
+        self.client.send(&line, ct).into_unit()
+    }
+
     pub fn ai_clear_key(&self, ct: &CancelToken) -> Result<ui::AiStatus, AgentError> {
         self.client.send("ai clearkey", ct).into_typed(|d| {
             let ai: c::AiStatus = serde_json::from_value(d.clone()).map_err(|_| ())?;
