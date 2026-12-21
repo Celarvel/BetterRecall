@@ -69,15 +69,23 @@ const FEATURES: [(&str, &str, &str, &str); 18] = [
     ("integrations.webhooks", SEND, "Webhooks", "integrations"),
     ("integrations.homeAssistant", HOME, "Home Assistant", "integrations"),
     ("ipc.enabled", LINK, "Allow scripts (IPC)", "ipc"),
-    ("mcp.enabled", ROBOT, "Allow AI assistants (MCP)", "mcpTools"),
+    ("mcp.enabled", ROBOT, "Allow AI assistants (MCP)", MCP_PAGE),
     ("notifications.quietFullscreen", RINGER, "Quiet notifications in full screen", "notifications"),
 ];
 
+const MCP_PAGE: &str = "mcpPage";
+
 fn feature_target(group: &str) -> (Page, Option<String>) {
+    if group == MCP_PAGE {
+        return (Page::Mcp, None);
+    }
     (Page::Settings, Some(group.to_string()))
 }
 
 fn feature_target_name(group: &str) -> String {
+    if group == MCP_PAGE {
+        return tr("MCP").to_string();
+    }
     trf("Open {0} settings", &[&tr(crate::views::settings_schema::group_label(group))])
 }
 
@@ -889,9 +897,9 @@ mod tests {
 
     #[test]
     fn mcp_feature_chevron_opens_the_mcp_page() {
-        let _why = br_testwhy::why!("U2 (86e9aac): Home MCP feature chevron opened Settings > IPC instead of the MCP section; since 0.7.0 s3 MCP options live in Settings > MCP tools and approvals, so the chevron opens that section (plan 0.7.0 s3)");
+        let _why = br_testwhy::why!("U2 (86e9aac): Home MCP feature chevron opened Settings > IPC instead of the MCP section; user decision 2026-12-21: the chevron opens the MCP page, which links on to MCP settings");
         let (_, _, _, group) = FEATURES.iter().find(|f| f.0 == "mcp.enabled").unwrap();
-        assert_eq!(feature_target(group), (Page::Settings, Some("mcpTools".to_string())));
+        assert_eq!(feature_target(group), (Page::Mcp, None));
         assert_eq!(feature_target("ipc"), (Page::Settings, Some("ipc".to_string())));
     }
 }
