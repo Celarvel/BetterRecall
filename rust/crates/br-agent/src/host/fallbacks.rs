@@ -20,12 +20,14 @@ pub const RENOTIFY_AFTER: Duration = Duration::from_secs(30 * 60);
 struct State {
     agent: BTreeMap<String, ActiveFallback>,
     worker: Vec<ActiveFallback>,
+    worker_conn: u64,
     worker_gen: Option<u64>,
-    notified: HashMap<String, Instant>,
+    notified: HashMap<String, Option<Instant>>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+static NEXT_WORKER_CONN: AtomicU64 = AtomicU64::new(0);
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -102,32 +104,49 @@ pub fn local_ai_settings(ai: &br_contracts::AiSettings) {
     }
 }
 
+pub fn begin_worker() -> u64 {
+    NEXT_WORKER_CONN.fetch_add(1, Ordering::AcqRel).saturating_add(1)
+}
+
 pub fn note_worker(f: Option<&WorkerFallbacks>) {
     let Some(f) = f else { return };
-    with(|s| {
-        if s.worker_gen == Some(f.generation) && s.worker == f.active {
-            return;
+    with(|s| apply_worker(s, s.worker_conn, f));
+}
+
+pub fn note_worker_from(conn: u64, f: Option<&WorkerFallbacks>) {
+    let Some(f) = f else { return };
+    with(|s| apply_worker(s, conn, f));
+}
+
+fn apply_worker(s: &mut State, conn: u64, f: &WorkerFallbacks) {
+    if conn < s.worker_conn {
+        return;
+    }
+    if conn > s.worker_conn {
+        s.worker_conn = conn;
+        s.worker_gen = None;
+    } else if s.worker_gen.is_some_and(|prev| f.generation <= prev) {
+        return;
+    }
+    for old in &s.worker {
+        if !f.active.iter().any(|n| n.id == old.id) {
+            AgentLog::info(&format!("fallback end: worker {}", old.id));
         }
-        for old in &s.worker {
-            if !f.active.iter().any(|n| n.id == old.id) {
-                AgentLog::info(&format!("fallback end: worker {}", old.id));
-            }
+    }
+    for new in &f.active {
+        if !s.worker.iter().any(|o| o.id == new.id) {
+            AgentLog::warn(&format!(
+                "fallback start: worker {} | {} | device {} | {} failures",
+                new.id,
+                new.fallback,
+                new.device.as_deref().unwrap_or("-"),
+                new.failures
+            ));
         }
-        for new in &f.active {
-            if !s.worker.iter().any(|o| o.id == new.id) {
-                AgentLog::warn(&format!(
-                    "fallback start: worker {} | {} | device {} | {} failures",
-                    new.id,
-                    new.fallback,
-                    new.device.as_deref().unwrap_or("-"),
-                    new.failures
-                ));
-            }
-        }
-        s.worker_gen = Some(f.generation);
-        s.worker = f.active.clone();
-        bump();
-    });
+    }
+    s.worker_gen = Some(f.generation);
+    s.worker = f.active.clone();
+    bump();
 }
 
 pub fn snapshot() -> Vec<ActiveFallback> {
@@ -142,13 +161,19 @@ pub fn snapshot() -> Vec<ActiveFallback> {
 pub fn due_notifications(now: Instant) -> Vec<ActiveFallback> {
     let active = snapshot();
     with(|s| {
-        s.notified.retain(|id, at| {
-            active.iter().any(|f| &f.id == id) || now.duration_since(*at) < RENOTIFY_AFTER
+        s.notified.retain(|id, cleared_at| {
+            if active.iter().any(|f| &f.id == id) {
+                *cleared_at = None;
+                true
+            } else {
+                let at = *cleared_at.get_or_insert(now);
+                now.saturating_duration_since(at) < RENOTIFY_AFTER
+            }
         });
         let mut due = Vec::new();
         for f in active {
             if !s.notified.contains_key(&f.id) {
-                s.notified.insert(f.id.clone(), now);
+                s.notified.insert(f.id.clone(), None);
                 due.push(f);
             }
         }

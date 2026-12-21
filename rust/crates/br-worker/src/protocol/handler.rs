@@ -48,15 +48,32 @@ impl<'a> RequestHandler<'a> {
 
     pub fn handle(&self, header_bytes: &[u8], payload: &[u8]) -> WorkerReply {
         let mut reply = self.handle_inner(header_bytes, payload);
-        if let Some(f) = self.engine.fallbacks() {
-            let prev = self
-                .fallbacks_sent
-                .swap(f.generation, std::sync::atomic::Ordering::Relaxed);
-            if prev != f.generation {
-                reply.header.fallbacks = Some(f);
-            }
+        if let Some(fb_gen) = self.attach_fallbacks(&mut reply.header) {
+            self.mark_fallbacks_sent(fb_gen);
         }
         reply
+    }
+
+    pub fn handle_raw(&self, header_bytes: &[u8], payload: &[u8]) -> WorkerReply {
+        self.handle_inner(header_bytes, payload)
+    }
+
+    pub fn attach_fallbacks(&self, header: &mut WorkerResponse) -> Option<u64> {
+        let f = self.engine.fallbacks()?;
+        let prev = self
+            .fallbacks_sent
+            .load(std::sync::atomic::Ordering::Acquire);
+        if prev != u64::MAX && f.generation <= prev {
+            return None;
+        }
+        let fb_gen = f.generation;
+        header.fallbacks = Some(f);
+        Some(fb_gen)
+    }
+
+    pub fn mark_fallbacks_sent(&self, fb_gen: u64) {
+        self.fallbacks_sent
+            .store(fb_gen, std::sync::atomic::Ordering::Release);
     }
 
     fn handle_inner(&self, header_bytes: &[u8], payload: &[u8]) -> WorkerReply {
