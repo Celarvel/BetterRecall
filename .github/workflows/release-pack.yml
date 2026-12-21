@@ -1,0 +1,161 @@
+# Run B of the release pipeline (docs/ci-release-pipeline.md). Starts when Scripts/ci_sign.py seal pushes
+# release-sigs/<version>-<run>: one commit on top of the commit release-build built, adding only
+# ci/release-request/integrity.sig.json (made with the release key on the maintainer's PC) and
+# ci-request.json. Packs the installer from release-build's sealed layout, has SignPath sign it (release,
+# once configured) and writes the unsigned update.json, which the maintainer signs with ci_sign.py update.
+# With a release trust chain the pack job runs in the environment release-signing (required reviewer).
+name: release-pack
+
+on:
+  push:
+    branches: ['release-sigs/**']
+
+permissions: {}
+
+concurrency:
+  group: release-pack-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYTHONUTF8: "1"
+
+jobs:
+  request:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run_id: ${{ steps.req.outputs.run_id }}
+      version: ${{ steps.req.outputs.version }}
+      trust_kind: ${{ steps.req.outputs.trust_kind }}
+      integrity_sha256: ${{ steps.req.outputs.integrity_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: req
+        name: Check the signature commit and the build run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          parents=$(git rev-list --parents -n 1 HEAD | wc -w)
+          if [ "$parents" -ne 2 ]; then echo "::error::the signature commit must have exactly one parent"; exit 1; fi
+          parent=$(git rev-parse HEAD^)
+          changed=$(git diff --name-only HEAD^ HEAD | sort | tr '\n' ' ')
+          if [ "$changed" != "ci/release-request/ci-request.json ci/release-request/integrity.sig.json " ]; then
+            echo "::error::the signature commit may only add ci/release-request/{ci-request,integrity.sig}.json (changed: $changed)"; exit 1
+          fi
+          python3 -I Scripts/ci_release.py check-request --file ci/release-request/ci-request.json --parent "$parent"
+          run_id=$(grep '^run_id=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2)
+          kind=$(grep '^trust_kind=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2)
+          gh api "repos/$REPO/actions/runs/$run_id" > run.json
+          python3 -I - "$parent" "$kind" run.json <<'PY'
+          import json, sys
+          parent, kind, path = sys.argv[1:]
+          r = json.load(open(path, encoding="utf-8"))
+          problems = []
+          if r.get("path", "").split("@")[0] != ".github/workflows/release-build.yml":
+              problems.append(f"run is {r.get('path')}")
+          if r.get("status") != "completed" or r.get("conclusion") != "success":
+              problems.append(f"run is {r.get('status')}/{r.get('conclusion')}")
+          if r.get("head_sha") != parent:
+              problems.append(f"run built {r.get('head_sha')}, the signature sits on {parent}")
+          if r.get("head_repository", {}).get("full_name") != r.get("repository", {}).get("full_name"):
+              problems.append("run built a fork")
+          if kind == "release" and (r.get("event") != "workflow_dispatch" or r.get("head_branch") != "main"):
+              problems.append("release builds come from a workflow_dispatch run on main")
+          if problems:
+              print("::error::" + "; ".join(problems))
+              sys.exit(1)
+          print(f"build run ok: {r.get('event')} on {r.get('head_branch')} at {parent}")
+          PY
+          {
+            echo "Build run: $run_id"
+            echo "Trust chain: $kind"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  pack:
+    needs: request
+    runs-on: windows-latest
+    timeout-minutes: 60
+    environment: ${{ needs.request.outputs.trust_kind == 'release' && 'release-signing' || '' }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    env:
+      TRUST_KIND: ${{ needs.request.outputs.trust_kind }}
+      BUILD_RUN: ${{ needs.request.outputs.run_id }}
+      INTEGRITY_SHA256: ${{ needs.request.outputs.integrity_sha256 }}
+      VERSION: ${{ needs.request.outputs.version }}
+      SIGNPATH_ON: ${{ needs.request.outputs.trust_kind == 'release' && vars.SIGNPATH_ORGANIZATION_ID != '' && vars.SIGNPATH_INSTALLER_CONFIG != '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Paths
+        run: '"OUT=$env:RUNNER_TEMP\out" >> $env:GITHUB_ENV'
+      - name: Download the sealed layout from release-build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: seal-layout
+          path: ${{ runner.temp }}\out
+          run-id: ${{ needs.request.outputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Trust chain
+        run: python -I Scripts/ci_release.py trust --kind "$env:TRUST_KIND" --out "${{ runner.temp }}\trust"
+      - name: Verify and pack
+        run: >-
+          python -I Scripts/ci_release.py pack --out "$env:OUT" --trust "${{ runner.temp }}\trust\trust-pq"
+          --sig ci/release-request/integrity.sig.json --expect-run "$env:BUILD_RUN"
+          --expect-kind "$env:TRUST_KIND" --expect-integrity "$env:INTEGRITY_SHA256"
+      - id: unsigned
+        name: Upload the installer (SignPath input)
+        if: env.SIGNPATH_ON == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer-unsigned
+          path: ${{ runner.temp }}\out\BetterRecall-Setup-${{ needs.request.outputs.version }}.exe
+          retention-days: 3
+          if-no-files-found: error
+      - name: SignPath (Authenticode, installer)
+        if: env.SIGNPATH_ON == 'true'
+        uses: signpath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_INSTALLER_CONFIG }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: ${{ runner.temp }}\out
+      - name: Authenticode note
+        if: env.SIGNPATH_ON != 'true'
+        run: echo "::warning::SignPath is not configured or this is a test build; the installer is not Authenticode-signed."
+      - name: update.json (unsigned)
+        run: |
+          python -I Scripts/ci_release.py update --out "$env:OUT"
+          $rel = "$env:OUT\release"
+          New-Item -ItemType Directory -Force $rel | Out-Null
+          Copy-Item "$env:OUT\BetterRecall-Setup-$env:VERSION.exe", "$env:OUT\BetterRecall-Setup-$env:VERSION.notices.txt", "$env:OUT\update.json", "$env:OUT\build-info.json", "$env:OUT\build-stamp.json" $rel
+          Get-Content "$env:OUT\build-info.json" | Add-Content $env:GITHUB_STEP_SUMMARY
+      - name: Attest the installer and update.json
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}\out\release\BetterRecall-Setup-${{ needs.request.outputs.version }}.exe
+            ${{ runner.temp }}\out\release\update.json
+      - name: Upload release (for ci_sign.py update)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}\out\release
+          retention-days: 7
+          if-no-files-found: error

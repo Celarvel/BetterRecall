@@ -1,0 +1,255 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) Celarvel
+r"""PC side of the CI release pipeline (docs\ci-release-pipeline.md): the release key signs here, never on CI.
+
+  python Scripts/ci_sign.py seal --run <release-build run id> [--vault DIR] [--br-sign EXE] [--no-push]
+  python Scripts/ci_sign.py update --run <release-pack run id> [--vault DIR] [--br-sign EXE]
+  python Scripts/ci_sign.py pins [--vault DIR] [--check]
+
+seal    downloads the small "seal-request" artifact of a release-build run (integrity.json + build-info.json),
+        checks the run (workflow file, success, commit) and the GitHub attestation, signs integrity.json with
+        the release key and pushes the signature as one commit on top of the built commit to the branch
+        release-sigs/<version>-<run id>. That push starts release-pack.
+update  downloads the "release" artifact of a release-pack run into artifacts\release-ci\<version>\, checks
+        the run, the attestations and that update.json names the installer's hash, then signs update.json
+        (update.pq.sig.json + update.sig.json). The folder then holds what docs\release-procedure.md publishes.
+pins    writes ci\trust-pins.json (SHA-256 of the public trust files in the vault); --check also compares
+        them with the GitHub release tagged "trust".
+
+The passphrase is asked for in the terminal and goes to br-sign only (release_keys.py). br-sign is the one
+built on this PC (CARGO_TARGET_DIR or --br-sign), never a binary from a CI artifact. A run built with the
+test trust chain (ci\test-trust) is signed only with a vault whose chain is that test chain, and a release
+run only with a vault whose chain is not.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "Scripts"))
+import release_keys as rk  # noqa: E402
+
+REPO = "Celarvel/BetterRecall"
+BUILD_WORKFLOW = ".github/workflows/release-build.yml"
+PACK_WORKFLOW = ".github/workflows/release-pack.yml"
+TEST_TRUST = ROOT / "ci" / "test-trust"
+PINS = ROOT / "ci" / "trust-pins.json"
+REQUEST_DIR = "ci/release-request"
+TMP = ROOT / "artifacts" / "ci-sign"
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+
+
+def sh(cmd: list[str], capture: bool = True, cwd: Path | None = None) -> str:
+    env = os.environ.copy()
+    env.pop(rk.PASS_ENV, None)
+    r = subprocess.run(cmd, env=env, text=True, capture_output=capture, cwd=cwd)
+    if r.returncode != 0:
+        err = (r.stderr or "").strip() if capture else ""
+        raise SystemExit(f"ci_sign: failed ({r.returncode}): {' '.join(cmd[:4])} ... {err}")
+    return (r.stdout or "").strip() if capture else ""
+
+
+def sha256_file(p: Path) -> str:
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def run_info(run_id: str, workflow: str) -> dict:
+    if not run_id.isdigit():
+        raise SystemExit("ci_sign: --run must be a run id (digits)")
+    info = json.loads(sh(["gh", "api", f"repos/{REPO}/actions/runs/{run_id}"]))
+    if info.get("path", "").split("@")[0] != workflow:
+        raise SystemExit(f"ci_sign: run {run_id} is {info.get('path')}, not {workflow}")
+    if info.get("status") != "completed" or info.get("conclusion") != "success":
+        raise SystemExit(f"ci_sign: run {run_id} is {info.get('status')}/{info.get('conclusion')}, not a success")
+    if info.get("repository", {}).get("full_name") != REPO or info.get("head_repository", {}).get("full_name") != REPO:
+        raise SystemExit(f"ci_sign: run {run_id} did not build {REPO} itself")
+    return info
+
+
+def download(run_id: str, name: str, dest: Path) -> Path:
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True)
+    sh(["gh", "run", "download", run_id, "--repo", REPO, "--name", name, "--dir", str(dest)], capture=False)
+    return dest
+
+
+def attest(path: Path, workflow: str) -> None:
+    sh(["gh", "attestation", "verify", str(path), "--repo", REPO,
+        "--signer-workflow", f"{REPO}/{workflow}"])
+    print(f"attestation ok: {path.name} built by {workflow}")
+
+
+def vault_chains(vault: Path) -> tuple[Path, Path, Path]:
+    info = json.loads((vault / "vault.json").read_text(encoding="utf-8"))
+    key = vault / info["release"][-1]["file"]
+    pq, classic = vault / "trust-pq", vault / "trust"
+    for p in (key, pq / "trust-1.json", classic / "trust-1.json"):
+        if not p.is_file():
+            raise SystemExit(f"ci_sign: {p} missing in the vault")
+    return key, pq, classic
+
+
+def same_chain(a: Path, b: Path) -> bool:
+    names = sorted(p.name for p in a.glob("trust-*.json"))
+    return names == sorted(p.name for p in b.glob("trust-*.json")) and all(
+        (a / n).read_bytes() == (b / n).read_bytes() for n in names)
+
+
+def check_vault_kind(kind: str, pq: Path, classic: Path) -> None:
+    is_test = same_chain(pq, TEST_TRUST / "trust-pq") and same_chain(classic, TEST_TRUST / "trust")
+    if kind == "test" and not is_test:
+        raise SystemExit("ci_sign: this run embeds the TEST trust chain; sign it with the test vault only")
+    if kind == "release" and is_test:
+        raise SystemExit("ci_sign: this run embeds the release trust chain but the vault is the test vault")
+    if kind == "release":
+        pins = json.loads(PINS.read_text(encoding="utf-8"))
+        for chain, d in (("trust", classic), ("trust-pq", pq)):
+            for name, want in pins.get(chain, {}).items():
+                if sha256_file(d / name) != want:
+                    raise SystemExit(f"ci_sign: vault {chain}/{name} differs from ci/trust-pins.json")
+
+
+def setup_key(a: argparse.Namespace, version: str, kind: str) -> tuple[Path, Path, Path, Path, str]:
+    vault = Path(a.vault) if a.vault else rk.default_vault()
+    key, pq, classic = vault_chains(vault)
+    check_vault_kind(kind, pq, classic)
+    br_sign = rk.find_br_sign(a.br_sign)
+    pw = rk.check_passphrase(br_sign, key, pq, version)
+    return br_sign, key, pq, classic, pw
+
+
+def cmd_seal(a: argparse.Namespace) -> None:
+    run = run_info(a.run, BUILD_WORKFLOW)
+    head = run["head_sha"]
+    d = download(a.run, "seal-request", TMP / f"seal-{a.run}")
+    integrity, build_info = d / "integrity.json", d / "build-info.json"
+    attest(integrity, BUILD_WORKFLOW)
+    info = json.loads(build_info.read_text(encoding="utf-8"))
+    manifest = json.loads(integrity.read_bytes())
+    if info.get("buildCommit") != head or str(info.get("buildRunId")) != a.run:
+        raise SystemExit(f"ci_sign: build-info.json names {info.get('buildCommit')} / run {info.get('buildRunId')}, "
+                         f"the run built {head} / {a.run}")
+    if sha256_file(integrity) != info.get("integritySha256") or manifest.get("version") != info.get("version"):
+        raise SystemExit("ci_sign: integrity.json does not match build-info.json")
+    version, kind = info["version"], info["trustKind"]
+    if kind == "release" and (run.get("event") != "workflow_dispatch" or run.get("head_branch") != "main"):
+        raise SystemExit("ci_sign: release builds must come from a workflow_dispatch run on main")
+    print(f"run {a.run}: {run.get('event')} on {run.get('head_branch')} at {head}")
+    print(f"version {version}, trust {kind.upper()}, {len(manifest.get('files', []))} files in integrity.json")
+    br_sign, key, pq, _, pw = setup_key(a, version, kind)
+    rk.run([str(br_sign), "sign-file", str(integrity), "--kind", "integrity", "--key", str(key),
+            "--trust", str(pq), "--version", version], pw)
+    sh([str(br_sign), "verify-file", str(integrity), "--kind", "integrity", "--trust", str(pq),
+        "--version", version], capture=False)
+    request = {"format": 1, "version": version, "buildRunId": a.run, "buildCommit": head,
+               "trustKind": kind, "integritySha256": info["integritySha256"]}
+    branch = f"release-sigs/{version}-{a.run}"
+    wt = TMP / f"wt-{a.run}"
+    if wt.exists():
+        sh(["git", "worktree", "remove", "--force", str(wt)], cwd=ROOT)
+    sh(["git", "fetch", "--quiet", "origin", head], cwd=ROOT)
+    sh(["git", "worktree", "add", "--detach", str(wt), head], cwd=ROOT)
+    try:
+        req_dir = wt / REQUEST_DIR
+        req_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(d / "integrity.sig.json", req_dir / "integrity.sig.json")
+        (req_dir / "ci-request.json").write_text(json.dumps(request, indent=1) + "\n", encoding="utf-8")
+        sh(["git", "add", "--", f"{REQUEST_DIR}/integrity.sig.json", f"{REQUEST_DIR}/ci-request.json"], cwd=wt)
+        sh(["git", "commit", "--quiet", "-m", f"release-sigs: integrity signature for {version} (run {a.run})"], cwd=wt)
+        commit = sh(["git", "rev-parse", "HEAD"], cwd=wt)
+        if a.no_push:
+            print(f"signature commit {commit} (not pushed; --no-push). Push with:\n"
+                  f"  git push origin {commit}:refs/heads/{branch}")
+            return
+        sh(["git", "push", "--quiet", "origin", f"{commit}:refs/heads/{branch}"], cwd=wt)
+        print(f"pushed {branch} ({commit}); release-pack starts on it. Approve it if it waits for review.")
+    finally:
+        sh(["git", "worktree", "remove", "--force", str(wt)], cwd=ROOT)
+
+
+def cmd_update(a: argparse.Namespace) -> None:
+    run = run_info(a.run, PACK_WORKFLOW)
+    if not run.get("head_branch", "").startswith("release-sigs/"):
+        raise SystemExit(f"ci_sign: run {a.run} ran on {run.get('head_branch')}, not a release-sigs branch")
+    staging = download(a.run, "release", TMP / f"release-{a.run}")
+    info = json.loads((staging / "build-info.json").read_text(encoding="utf-8"))
+    version, kind = info["version"], info["trustKind"]
+    setup = staging / f"BetterRecall-Setup-{version}.exe"
+    update = staging / "update.json"
+    for p in (setup, update):
+        attest(p, PACK_WORKFLOW)
+    upd = json.loads(update.read_bytes())
+    digest = sha256_file(setup)
+    if upd.get("version") != version or upd.get("sha256") != digest or upd.get("size") != setup.stat().st_size \
+            or upd.get("installer") != setup.name:
+        raise SystemExit(f"ci_sign: update.json {upd} does not describe {setup.name} ({digest})")
+    print(f"run {a.run}: {setup.name}, {setup.stat().st_size} bytes, sha256 {digest}, trust {kind.upper()}")
+    br_sign, key, pq, classic, pw = setup_key(a, version, kind)
+    rk.run([str(br_sign), "sign-file", str(update), "--kind", "update", "--key", str(key), "--trust", str(pq),
+            "--classic-trust", str(classic), "--version", version], pw)
+    sh([str(br_sign), "verify-file", str(update), "--kind", "update", "--trust", str(pq),
+        "--classic-trust", str(classic), "--version", version], capture=False)
+    dest = ROOT / "artifacts" / ("release-ci" if kind == "release" else "release-ci-test") / version
+    if dest.exists():
+        shutil.rmtree(dest)
+    shutil.copytree(staging, dest)
+    print(f"release files ready: {dest}")
+    if kind == "test":
+        print("TEST trust chain: this build is for pipeline checks only and must never be published.")
+
+
+def cmd_pins(a: argparse.Namespace) -> None:
+    vault = Path(a.vault) if a.vault else rk.default_vault()
+    _, pq, classic = vault_chains(vault)
+    pins = {chain: {p.name: sha256_file(p) for p in sorted(d.glob("trust-*.json"))}
+            for chain, d in (("trust", classic), ("trust-pq", pq))}
+    if a.check:
+        for chain, files in pins.items():
+            for name, want in files.items():
+                asset = name.replace("trust-", "trust-pq-", 1) if chain == "trust-pq" else name
+                url = f"https://github.com/{REPO}/releases/download/trust/{asset}"
+                with urllib.request.urlopen(url, timeout=60) as r:
+                    got = hashlib.sha256(r.read()).hexdigest()
+                if got != want:
+                    raise SystemExit(f"ci_sign: {url} differs from the vault's {chain}/{name}")
+                print(f"ok: {asset}")
+    PINS.parent.mkdir(parents=True, exist_ok=True)
+    PINS.write_text(json.dumps(pins, indent=1) + "\n", encoding="utf-8")
+    print(f"wrote {PINS}; commit it")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name in ("seal", "update"):
+        p = sub.add_parser(name)
+        p.add_argument("--run", required=True)
+        p.add_argument("--vault", default="")
+        p.add_argument("--br-sign", default="")
+        if name == "seal":
+            p.add_argument("--no-push", action="store_true")
+    p = sub.add_parser("pins")
+    p.add_argument("--vault", default="")
+    p.add_argument("--check", action="store_true")
+    a = ap.parse_args()
+    if getattr(a, "br_sign", None) == "":
+        a.br_sign = None
+    {"seal": cmd_seal, "update": cmd_update, "pins": cmd_pins}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    main()

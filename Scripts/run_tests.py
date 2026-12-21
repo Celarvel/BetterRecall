@@ -28,7 +28,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 RUST = ROOT / "rust"
-LOG_DIR = Path(r"K:\scratch\br-test-logs")
+LOG_DIR = Path(os.environ.get("BR_TEST_LOG_DIR") or r"K:\scratch\br-test-logs")
 
 CREATE_NO_WINDOW = 0x08000000
 BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
