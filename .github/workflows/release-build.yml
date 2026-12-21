@@ -94,6 +94,7 @@ jobs:
         run: |
           "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
           "RUSTC_WRAPPER=sccache" >> $env:GITHUB_ENV
+          "SCCACHE_IDLE_TIMEOUT=0" >> $env:GITHUB_ENV
       - name: Download cache (GenAI zip, NuGet packages; both SHA-pinned)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -118,6 +119,9 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Tests
         run: python Scripts/run_tests.py
+      - name: sccache stats
+        if: always()
+        run: sccache --show-stats
       - name: Test log
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -157,6 +161,7 @@ jobs:
         run: |
           "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
           "RUSTC_WRAPPER=sccache" >> $env:GITHUB_ENV
+          "SCCACHE_IDLE_TIMEOUT=0" >> $env:GITHUB_ENV
       - name: Download cache (GenAI zip, NuGet packages; both SHA-pinned)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
