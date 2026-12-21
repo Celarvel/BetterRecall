@@ -1863,6 +1863,11 @@ fn review_lines(message: &str) -> Vec<(String, String)> {
                 "webhook" => trf("Sends a webhook to {0}", &[&detail]),
                 "webhook-dynamic" => trf("Sends a webhook to an address built when it runs: {0}", &[&detail]),
                 "home-assistant" => trf("Calls the Home Assistant service {0}", &[&detail]),
+                "screenshot" if detail.is_empty() => tr("Takes a screenshot").to_string(),
+                "screenshot" => trf("Takes a screenshot of {0}", &[&detail]),
+                "reply" => trf("Sends screenshot {0} back to the program that ran the rule", &[&detail]),
+                "outside" => tr("Other programs can run this rule").to_string(),
+                "mcp" => tr("AI assistants (MCP) can run this rule without asking").to_string(),
                 "while-locked" => tr("Runs while BetterRecall is locked").to_string(),
                 _ => detail.to_string(),
             };

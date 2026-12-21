@@ -193,7 +193,9 @@ impl RenderOnce for FluentSettingsCard {
             .when_some(on_click_key, |d, cb| {
                 d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
                     if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
-                        cb(&ClickEvent::default(), window, cx);
+                        if !ev.is_held {
+                            cb(&ClickEvent::default(), window, cx);
+                        }
                         cx.stop_propagation();
                     }
                 })
@@ -498,7 +500,9 @@ impl RenderOnce for FluentButton {
                 .when_some(on_click_key, |d, cb| {
                     d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
                         if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
-                            cb(&ClickEvent::default(), window, cx);
+                            if !ev.is_held {
+                                cb(&ClickEvent::default(), window, cx);
+                            }
                             cx.stop_propagation();
                         }
                     })
@@ -602,7 +606,9 @@ impl RenderOnce for FluentHyperlinkButton {
                 .when_some(on_click_key, |d, cb| {
                     d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
                         if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
-                            cb(&ClickEvent::default(), window, cx);
+                            if !ev.is_held {
+                                cb(&ClickEvent::default(), window, cx);
+                            }
                             cx.stop_propagation();
                         }
                     })
@@ -2442,10 +2448,12 @@ fn render_content_dialog_with(
                                 .as_ref()
                                 .is_some_and(|f| f.is_focused(window)) =>
                     {
-                        if default_is_close {
+                        if ev.is_held {
+                            cx.stop_propagation();
+                        } else if default_is_close {
                             esc_cb(&ClickEvent::default(), window, cx);
                             cx.stop_propagation();
-                        } else if !primary_disabled {
+                        } else if !danger && !primary_disabled {
                             enter_cb(&ClickEvent::default(), window, cx);
                             cx.stop_propagation();
                         }

@@ -193,7 +193,7 @@ fn action_fields(kind: &str) -> Vec<FieldSpec> {
         "webhook" => vec![
             (FieldKey::Action("url"), "URL", "Such as https://example.com/hook", Text),
             (FieldKey::Action("event"), "Event", "Event name sent in the body", Text),
-            (FieldKey::Action("secret"), "Secret", "Name of a secret saved in Settings > Integrations", Text),
+            (FieldKey::Action("secret"), "Secret", "Required. Name of a secret saved in Settings > Integrations (a-z, 0-9, _ and -)", Text),
             (FieldKey::Action("data"), "Data", "JSON or text, {{ }} allowed", Text),
         ],
         "home_assistant" => vec![
@@ -336,16 +336,18 @@ impl GateEditor {
 
     pub(crate) fn commit_props(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for i in 0..self.props.fields.len() {
-            self.commit_field(i, window, cx);
+            self.commit_field(i, false, window, cx);
         }
     }
 
-    fn commit_field(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn commit_field(&mut self, idx: usize, allow_remove_empty: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = self.props.fields.get(idx) else { return };
         let key = f.key.clone();
         let kind = f.kind;
         let text = f.input.read(cx).value().to_string();
-        if text == field_text(self.field_value(&key).as_ref(), kind) {
+        let current = self.field_value(&key);
+        let clearing = allow_remove_empty && text.trim().is_empty() && current.is_some();
+        if !clearing && text == field_text(current.as_ref(), kind) {
             if let Some(f) = self.props.fields.get_mut(idx) {
                 f.error = None;
             }
@@ -409,7 +411,7 @@ impl GateEditor {
             });
             let sub = cx.subscribe_in(&input, window, move |this, _, ev: &InputEvent, window, cx| {
                 if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
-                    this.commit_field(i, window, cx);
+                    this.commit_field(i, true, window, cx);
                 }
             });
             fields.push(PropField { key, label, kind, input, error: None, _sub: sub });
