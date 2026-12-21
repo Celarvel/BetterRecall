@@ -485,7 +485,11 @@ impl MessageWindow {
         }
     }
 
-    pub fn notify(&self, title: &str, text: &str) {
+    pub fn can_notify(&self) -> bool {
+        self.inner.hwnd.load(Ordering::Acquire) != 0 && self.inner.icon_added.load(Ordering::Acquire)
+    }
+
+    pub fn notify_raw(&self, title: &str, text: &str) {
         if !self.inner.icon_added.load(Ordering::Acquire) {
             return;
         }

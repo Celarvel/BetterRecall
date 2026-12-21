@@ -66,6 +66,7 @@ pub const GUARDED_PRIVACY_KEYS: &[&str] = &[
     "mcp.tools",
     "log.level",
     "developer.mode",
+    "notifications.muted",
 ];
 
 fn log_level_rank(level: &str) -> i32 {
@@ -82,6 +83,14 @@ fn log_level_rank(level: &str) -> i32 {
 fn any_removed(old: &[String], new: &[String]) -> bool {
     let new_set: HashSet<&str> = new.iter().map(String::as_str).collect();
     old.iter().any(|item| !new_set.contains(item.as_str()))
+}
+
+fn guarded_muted(muted: &[String]) -> Vec<String> {
+    crate::notifications::GUARDED_IDS
+        .iter()
+        .filter(|id| muted.iter().any(|m| m == *id))
+        .map(|id| id.to_string())
+        .collect()
 }
 
 fn any_added(old: &[String], new: &[String]) -> bool {
@@ -294,6 +303,13 @@ pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
         out.push("developer.mode");
     }
 
+    if any_added(
+        &guarded_muted(&old.notifications.muted),
+        &guarded_muted(&new.notifications.muted),
+    ) {
+        out.push("notifications.muted");
+    }
+
     out
 }
 
@@ -362,6 +378,11 @@ pub fn extract_guarded_values(s: &Settings) -> BTreeMap<String, Value> {
     map.insert("log.level".to_string(), json!(s.log.level));
 
     map.insert("developer.mode".to_string(), json!(s.developer.mode));
+
+    map.insert(
+        "notifications.muted".to_string(),
+        json!(guarded_muted(&s.notifications.muted)),
+    );
 
     map
 }
@@ -611,6 +632,14 @@ pub fn apply_guarded_key(target: &mut Settings, key: &str, value: &Value) -> boo
         "developer.mode" => {
             let Some(v) = value.as_bool() else { return false };
             target.developer.mode = v;
+        }
+        "notifications.muted" => {
+            let Some(v) = parse_string_vec(value) else { return false };
+            let muted = &mut target.notifications.muted;
+            muted.retain(|m| !crate::notifications::GUARDED_IDS.contains(&m.as_str()));
+            for id in guarded_muted(&v) {
+                muted.push(id);
+            }
         }
         _ => return false,
     }
@@ -999,5 +1028,25 @@ mod tests {
         assert_eq!(weakened_keys(&auto_p, &int8_p), vec!["privacy.nsfwPrecision"]);
         assert!(weakened_keys(&int8_p, &fp16_p).is_empty());
         assert!(weakened_keys(&auto_p, &fp16_p).is_empty());
+    }
+
+    #[test]
+    fn muting_security_notifications_is_guarded_and_restored() {
+        let _why = br_testwhy::why!("s23 verified 2026-12-21: adding privacy/developerMode/recallGate to notifications.muted weakens and is restored; other mutes stay unguarded and survive restore");
+        let base = s();
+        let mut other = s();
+        other.notifications.muted = vec!["capturePaused".to_string()];
+        assert!(weakened_keys(&base, &other).is_empty());
+        for id in ["privacy", "developerMode", "recallGate"] {
+            let mut m = other.clone();
+            m.notifications.muted.push(id.to_string());
+            assert_eq!(weakened_keys(&other, &m), vec!["notifications.muted"], "{id}");
+            assert!(weakened_keys(&m, &other).is_empty(), "{id}");
+        }
+        let guard = extract_guarded_values(&base);
+        let mut file = s();
+        file.notifications.muted = vec!["capturePaused".to_string(), "privacy".to_string()];
+        assert_eq!(restore_weakened_keys(&guard, &mut file), vec!["notifications.muted"]);
+        assert_eq!(file.notifications.muted, vec!["capturePaused".to_string()]);
     }
 }

@@ -3730,6 +3730,20 @@ impl SettingsShellView {
             }
         }
 
+        if group == "notifications" {
+            cards.push(
+                FluentInfoBar::new(
+                    "settings-notifications-note",
+                    InfoBarSeverity::Informational,
+                    tr("Only Windows notifications"),
+                    tr("Turning a notification off stops only the Windows notification. Banners in BetterRecall, the Home status line and the log still show the event."),
+                )
+                .closable(false)
+                .available_width(settings_bar_w)
+                .into_any_element(),
+            );
+        }
+
         if matches!(group, "inference" | "replay") {
             cards.push(self.render_bench_link_card(t));
         }
