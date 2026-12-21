@@ -136,6 +136,12 @@ const HIDDEN_ANY: &[&str] = &[
 
 const HIDDEN_WORDS: &[&str] = &["iex", "-enc", "-ec"];
 
+pub fn is_shell_program(path: &str) -> bool {
+    let lower = path.trim().trim_matches('"').to_ascii_lowercase().replace('/', "\\");
+    let name = lower.rsplit('\\').next().unwrap_or(&lower).trim_end_matches(['.', ' ', '"']);
+    SHELL_WORDS.contains(&name)
+}
+
 const SHELL_WORDS: &[&str] = &[
     "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe", "powershell_ise.exe", "wscript",
     "wscript.exe", "cscript", "cscript.exe", "mshta", "mshta.exe", "regsvr32", "regsvr32.exe", "rundll32",

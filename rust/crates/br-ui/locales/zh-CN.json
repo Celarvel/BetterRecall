@@ -1865,6 +1865,7 @@
  "This benchmark is more than an hour old, so its recommendations are no longer shown. Run the benchmark again for new ones.": "此基准测试已超过一小时，因此不再显示其建议。请重新运行基准测试以获取新建议。",
  "This capture has no image to describe.": "此捕获没有可描述的图像。",
  "This capture will be permanently removed from your history.": "此捕获将从你的历史记录中永久删除。",
+ "This change is too large to show for approval. Split the rule into smaller rules.": "此更改过大，无法显示以供批准。请将规则拆分为更小的规则。",
  "This history belongs to another Windows account": "此历史记录属于另一个 Windows 账户",
  "This image will be sent to {0} (model {1}, {2}). The text that comes back is shown here and not saved.": "此图像将发送至 {0}（模型 {1}，{2}）。返回的文本仅在此处显示，不会保存。",
  "This is a script host: Allow trusts this script, and any program on your account that can start it. Allow once is safer.": "这是脚本宿主：“允许”会信任此脚本，以及你帐户中任何能启动它的程序。“允许一次”更安全。",

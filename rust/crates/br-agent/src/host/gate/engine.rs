@@ -2935,6 +2935,18 @@ impl Scheduler {
                         Err(e) => return StepControl::Failed("program".to_string(), e),
                     }
                 }
+                if super::protect::is_shell_program(&p)
+                    && let Some(run) = self.runs.get(&run_id)
+                {
+                    let bad = |t: &Template| template_tainted(t, run.tainted, &run.locals, &self.tainted_vars);
+                    // PRIVACY: a shell (cmd.exe, powershell.exe, ...) run as a program parses its own command line, so outside data never reaches its arguments or stdin, whatever protectSystem says.
+                    if args.iter().any(bad) || stdin.as_ref().is_some_and(bad) {
+                        return StepControl::Failed(
+                            "program".to_string(),
+                            "refused: the shell command line is built from outside data".to_string(),
+                        );
+                    }
+                }
                 if dry {
                     self.record_and_advance(
                         run_id,

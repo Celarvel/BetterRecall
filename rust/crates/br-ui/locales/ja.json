@@ -1865,6 +1865,7 @@
  "This benchmark is more than an hour old, so its recommendations are no longer shown. Run the benchmark again for new ones.": "このベンチマークは 1 時間以上前のものなので、推奨設定は表示されなくなりました。新しい推奨設定を得るにはベンチマークを再実行してください。",
  "This capture has no image to describe.": "このキャプチャには説明する画像がありません。",
  "This capture will be permanently removed from your history.": "このキャプチャは履歴から完全に削除されます。",
+ "This change is too large to show for approval. Split the rule into smaller rules.": "この変更は大きすぎるため、承認用に表示できません。ルールを小さなルールに分割してください。",
  "This history belongs to another Windows account": "この履歴は別の Windows アカウントのものです",
  "This image will be sent to {0} (model {1}, {2}). The text that comes back is shown here and not saved.": "この画像は {0} (モデル {1}、{2}) に送信されます。返されたテキストはここに表示されるのみで保存されません。",
  "This is a script host: Allow trusts this script, and any program on your account that can start it. Allow once is safer.": "これはスクリプト ホストです。[許可] は、このスクリプトと、それを起動できるアカウント上のすべてのプログラムを信頼します。[今回のみ許可] の方が安全です。",

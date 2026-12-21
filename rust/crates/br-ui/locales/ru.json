@@ -1865,6 +1865,7 @@
  "This benchmark is more than an hour old, so its recommendations are no longer shown. Run the benchmark again for new ones.": "Этому тесту больше часа, поэтому его рекомендации больше не показываются. Запустите тест снова, чтобы получить новые.",
  "This capture has no image to describe.": "В этом снимке нет изображения для описания.",
  "This capture will be permanently removed from your history.": "Этот снимок будет навсегда удалён из истории.",
+ "This change is too large to show for approval. Split the rule into smaller rules.": "Это изменение слишком большое, чтобы показать его для подтверждения. Разделите правило на более мелкие правила.",
  "This history belongs to another Windows account": "История принадлежит другой учётной записи Windows",
  "This image will be sent to {0} (model {1}, {2}). The text that comes back is shown here and not saved.": "Это изображение будет отправлено в {0} (модель {1}, {2}). Полученный текст показан здесь и не сохраняется.",
  "This is a script host: Allow trusts this script, and any program on your account that can start it. Allow once is safer.": "Это хост скриптов: «Разрешить» доверяет этому скрипту и любой программе в вашей учётной записи, которая может его запустить. «Разрешить один раз» безопаснее.",

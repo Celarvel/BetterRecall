@@ -1865,6 +1865,7 @@
  "This benchmark is more than an hour old, so its recommendations are no longer shown. Run the benchmark again for new ones.": "Lần kiểm chuẩn này đã hơn một giờ, nên các đề xuất của nó không còn được hiển thị. Hãy chạy lại để có đề xuất mới.",
  "This capture has no image to describe.": "Bản chụp này không có ảnh để mô tả.",
  "This capture will be permanently removed from your history.": "Bản ghi này sẽ bị xóa vĩnh viễn khỏi lịch sử của bạn.",
+ "This change is too large to show for approval. Split the rule into smaller rules.": "Thay đổi này quá lớn để hiển thị cho việc phê duyệt. Hãy chia quy tắc thành các quy tắc nhỏ hơn.",
  "This history belongs to another Windows account": "Lịch sử này thuộc tài khoản Windows khác",
  "This image will be sent to {0} (model {1}, {2}). The text that comes back is shown here and not saved.": "Ảnh này sẽ được gửi tới {0} (mô hình {1}, {2}). Văn bản trả về chỉ hiển thị tại đây và không được lưu.",
  "This is a script host: Allow trusts this script, and any program on your account that can start it. Allow once is safer.": "Đây là trình chạy tập lệnh: Cho phép sẽ tin cậy tập lệnh này và mọi chương trình trong tài khoản của bạn có thể khởi chạy nó. Cho phép một lần an toàn hơn.",

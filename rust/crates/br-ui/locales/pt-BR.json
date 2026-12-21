@@ -1865,6 +1865,7 @@
  "This benchmark is more than an hour old, so its recommendations are no longer shown. Run the benchmark again for new ones.": "Este benchmark tem mais de uma hora, então as recomendações dele não são mais mostradas. Execute o benchmark novamente para ver novas.",
  "This capture has no image to describe.": "Esta captura não tem imagem para descrever.",
  "This capture will be permanently removed from your history.": "Esta captura será removida permanentemente do seu histórico.",
+ "This change is too large to show for approval. Split the rule into smaller rules.": "Esta alteração é grande demais para ser exibida para aprovação. Divida a regra em regras menores.",
  "This history belongs to another Windows account": "Este histórico pertence a outra conta Windows",
  "This image will be sent to {0} (model {1}, {2}). The text that comes back is shown here and not saved.": "Esta imagem será enviada a {0} (modelo {1}, {2}). O texto retornado é exibido aqui e não é salvo.",
  "This is a script host: Allow trusts this script, and any program on your account that can start it. Allow once is safer.": "Este é um host de scripts: Permitir confia neste script e em qualquer programa da sua conta que possa iniciá-lo. Permitir uma vez é mais seguro.",

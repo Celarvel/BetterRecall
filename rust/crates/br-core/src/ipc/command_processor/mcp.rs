@@ -511,8 +511,11 @@ impl CommandProcessor {
             (_, true) => format!("It will change the rule \"{name}\":"),
             _ => format!("It will add the rule \"{name}\":"),
         };
-        Ok(GatePrep { rule: name, toml, detail: format!("{head}\n{}", gate_diff(old, new, same_meaning)) })
+        let diff = gate_diff(old, new, same_meaning).ok_or(Self::ERR_GATE_DIFF)?;
+        Ok(GatePrep { rule: name, toml, detail: format!("{head}\n{diff}") })
     }
+
+    pub const ERR_GATE_DIFF: &'static str = "This change is too large to show for approval. Split the rule into smaller rules.";
 
     pub const ERR_GATE_NOTHING: &'static str = "Nothing to change: the rule is already exactly like this.";
     pub const ERR_IMAGES_UNCHECKED: &'static str = "Images are sent only after on-screen text reading has checked them, and it is off, not installed or failed.";
@@ -1217,15 +1220,13 @@ fn gate_ordered_ops<'a>(a: &[&'a str], b: &[&'a str]) -> Option<Vec<(char, usize
     Some(ops)
 }
 
-pub fn gate_diff(old: Option<&str>, new: Option<&str>, same_meaning: bool) -> String {
+pub fn gate_diff(old: Option<&str>, new: Option<&str>, same_meaning: bool) -> Option<String> {
     let a: Vec<&str> = old.unwrap_or("").lines().filter(|l| !l.trim().is_empty()).collect();
     let b: Vec<&str> = new.unwrap_or("").lines().filter(|l| !l.trim().is_empty()).collect();
     if a.len() > GATE_DIFF_MAX_LINES || b.len() > GATE_DIFF_MAX_LINES {
-        return "Too many changes to show.".to_string();
+        return None;
     }
-    let Some(ops) = gate_ordered_ops(&a, &b) else {
-        return "Too many changes to show.".to_string();
-    };
+    let ops = gate_ordered_ops(&a, &b)?;
     let la = gate_line_labels(&a);
     let lb = gate_line_labels(&b);
     let changed: Vec<bool> = ops.iter().map(|o| o.0 != ' ').collect();
@@ -1274,5 +1275,5 @@ pub fn gate_diff(old: Option<&str>, new: Option<&str>, same_meaning: bool) -> St
         s.push_str("\n\nFull rule after the change:\n");
         s.push_str(n.trim_end());
     }
-    s
+    Some(s)
 }

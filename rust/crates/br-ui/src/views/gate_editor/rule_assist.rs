@@ -313,7 +313,8 @@ pub fn prepare_review(
         old_toml.as_deref(),
         Some(&new_toml),
         same_meaning,
-    );
+    )
+    .ok_or_else(|| tr("This change is too large to show for approval. Split the rule into smaller rules.").to_string())?;
     Ok(RuleAssistReview {
         rule_name,
         old_toml,
