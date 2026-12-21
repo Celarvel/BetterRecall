@@ -759,10 +759,10 @@ impl FluentTheme {
             toggle_fill_on: hc.highlight,
             toggle_fill_on_hover: hc.button_face,
             toggle_fill_on_pressed: hc.button_face,
-            toggle_fill_on_disabled: hc.window,
+            toggle_fill_on_disabled: hc.gray_text,
             toggle_knob_on: hc.highlight_text,
             toggle_knob_on_hover: hc.button_text,
-            toggle_knob_on_disabled: hc.gray_text,
+            toggle_knob_on_disabled: hc.window,
 
             caption_fg: hc.window_text,
             caption_inactive_fg: hc.gray_text,

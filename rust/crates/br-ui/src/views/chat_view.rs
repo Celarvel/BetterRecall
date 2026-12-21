@@ -715,21 +715,23 @@ impl Render for ChatView {
             })
             .child(middle)
             .when_some(approval_panel, |col, panel| col.child(panel))
-            .child(
-                v_flex()
-                    .w_full()
-                    .gap(px(4.0))
-                    .flex_shrink_0()
-                    .child(input_row)
-                    .when(!usage_text.is_empty(), |col| {
-                        col.child(
-                            caption(SharedString::from(usage_text))
-                                .text_color(t.text_secondary)
-                                .ml(px(4.0))
-                                .mt(px(2.0)),
-                        )
-                    }),
-            )
+            .when(ai_on, |col| {
+                col.child(
+                    v_flex()
+                        .w_full()
+                        .gap(px(4.0))
+                        .flex_shrink_0()
+                        .child(input_row)
+                        .when(!usage_text.is_empty(), |col| {
+                            col.child(
+                                caption(SharedString::from(usage_text))
+                                    .text_color(t.text_secondary)
+                                    .ml(px(4.0))
+                                    .mt(px(2.0)),
+                            )
+                        }),
+                )
+            })
     }
 }
 

@@ -76,11 +76,11 @@ const FEATURES: [(&str, &str, &str, &str); 19] = [
 
 const MCP_PAGE: &str = "mcpPage";
 
-fn feature_target(group: &str) -> (Page, Option<String>) {
+fn feature_target(key: &str, group: &str) -> (Page, Option<String>) {
     if group == MCP_PAGE {
         return (Page::Mcp, None);
     }
-    (Page::Settings, Some(group.to_string()))
+    (Page::Settings, Some(key.to_string()))
 }
 
 fn feature_target_name(group: &str) -> String {
@@ -684,7 +684,7 @@ pub fn render_home_page(
                         .padding(px(8.0), px(10.0), px(8.0), px(10.0))
                         .content(glyph_icon(CHEVRON_RIGHT, 12.0).text_color(t.text_primary))
                         .on_click(move |_, window, cx| {
-                            let (page, param) = feature_target(&group_owned);
+                            let (page, param) = feature_target(key_owned, &group_owned);
                             nav_group(page, param, window, cx);
                         }),
                 )
@@ -903,8 +903,8 @@ mod tests {
     #[test]
     fn mcp_feature_chevron_opens_the_mcp_page() {
         let _why = br_testwhy::why!("U2 (86e9aac): Home MCP feature chevron opened Settings > IPC instead of the MCP section; user decision 2026-12-21: the chevron opens the MCP page, which links on to MCP settings");
-        let (_, _, _, group) = FEATURES.iter().find(|f| f.0 == "mcp.enabled").unwrap();
-        assert_eq!(feature_target(group), (Page::Mcp, None));
-        assert_eq!(feature_target("ipc"), (Page::Settings, Some("ipc".to_string())));
+        let (key, _, _, group) = FEATURES.iter().find(|f| f.0 == "mcp.enabled").unwrap();
+        assert_eq!(feature_target(key, group), (Page::Mcp, None));
+        assert_eq!(feature_target("ipc.enabled", "ipc"), (Page::Settings, Some("ipc.enabled".to_string())));
     }
 }

@@ -259,6 +259,7 @@ pub struct FluentButton {
     height: Option<Pixels>,
     padding: Option<(Pixels, Pixels, Pixels, Pixels)>,
     focus_handle: Option<FocusHandle>,
+    force_focus_ring: bool,
     on_click: Option<ClickHandler>,
     accessible_name: Option<SharedString>,
 }
@@ -277,6 +278,7 @@ impl FluentButton {
             height: None,
             padding: None,
             focus_handle: None,
+            force_focus_ring: false,
             on_click: None,
             accessible_name: None,
         }
@@ -336,6 +338,11 @@ impl FluentButton {
 
     pub fn focus_handle(mut self, handle: FocusHandle) -> Self {
         self.focus_handle = Some(handle);
+        self
+    }
+
+    pub fn force_focus_ring(mut self, force: bool) -> Self {
+        self.force_focus_ring = force;
         self
     }
 
@@ -467,8 +474,14 @@ impl RenderOnce for FluentButton {
         if !disabled {
             base = base
                 .cursor_pointer()
-                .track_focus(&focus_handle)
-                .focus_visible(move |s| s.shadow(shadows.clone()))
+                .track_focus(&focus_handle);
+            if self.force_focus_ring {
+                let s = shadows.clone();
+                base = base.focus(move |st| st.shadow(s.clone()));
+            } else {
+                base = base.focus_visible(move |st| st.shadow(shadows.clone()));
+            }
+            base = base
                 .transitions(motion::brushes)
                 .hover(move |s| s.bg(bg_hover).border_color(bd_hover).text_color(fg_hover))
                 .active(move |s| {
@@ -1949,10 +1962,12 @@ thread_local! {
     static FADED_OUT: Cell<bool> = const { Cell::new(false) };
     static DIALOG_TRAPS: std::cell::RefCell<std::collections::HashMap<&'static str, FocusHandle>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
+    static DIALOG_DEFAULT_FOCUS: std::cell::RefCell<std::collections::HashMap<&'static str, FocusHandle>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
     static TAB_ACTIONS: std::cell::RefCell<Option<TabActions>> = const { std::cell::RefCell::new(None) };
     static DIALOG_SHOWN: Cell<bool> = const { Cell::new(false) };
     static RETURN_FOCUS: std::cell::RefCell<Option<FocusHandle>> = const { std::cell::RefCell::new(None) };
-    static TOP_TRAP: std::cell::RefCell<std::collections::HashMap<gpui::WindowId, FocusHandle>> =
+    static TOP_TRAP: std::cell::RefCell<std::collections::HashMap<gpui::WindowId, (FocusHandle, FocusHandle)>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
@@ -1995,7 +2010,11 @@ fn dialog_trap(id_prefix: &'static str) -> Option<(FocusHandle, TabActions)> {
     Some((focus, actions))
 }
 
-fn ensure_dialog_trap(id_prefix: &'static str, window: &mut Window, cx: &mut App) {
+fn dialog_default_focus(id_prefix: &'static str) -> Option<FocusHandle> {
+    DIALOG_DEFAULT_FOCUS.with(|m| m.borrow().get(id_prefix).cloned())
+}
+
+fn ensure_dialog_trap(id_prefix: &'static str, use_default_btn: bool, window: &mut Window, cx: &mut App) {
     if TAB_ACTIONS.with(|a| a.borrow().is_none()) {
         let actions: Vec<_> = [("root::Tab", false), ("root::TabPrev", true)]
             .into_iter()
@@ -2003,23 +2022,30 @@ fn ensure_dialog_trap(id_prefix: &'static str, window: &mut Window, cx: &mut App
             .collect();
         TAB_ACTIONS.with(|a| *a.borrow_mut() = Some(Rc::new(actions)));
     }
-    let Some(focus) = DIALOG_TRAPS.with(|m| m.borrow().get(id_prefix).cloned()) else {
+    let Some(trap) = DIALOG_TRAPS.with(|m| m.borrow().get(id_prefix).cloned()) else {
         let f = cx.focus_handle();
+        let def = cx.focus_handle().tab_stop(true);
         DIALOG_TRAPS.with(|m| m.borrow_mut().insert(id_prefix, f));
+        DIALOG_DEFAULT_FOCUS.with(|m| m.borrow_mut().insert(id_prefix, def));
         window.request_animation_frame();
         window.defer(cx, |window, _| window.refresh());
         return;
     };
+    let initial = if use_default_btn {
+        dialog_default_focus(id_prefix).unwrap_or_else(|| trap.clone())
+    } else {
+        trap.clone()
+    };
     let win = window.window_handle().window_id();
-    if TOP_TRAP.with(|t| t.borrow_mut().insert(win, focus)).is_some() {
+    if TOP_TRAP.with(|t| t.borrow_mut().insert(win, (trap, initial))).is_some() {
         return;
     }
     window.defer(cx, move |window, cx| {
-        let Some(top) = TOP_TRAP.with(|t| t.borrow_mut().remove(&win)) else {
+        let Some((trap, initial)) = TOP_TRAP.with(|t| t.borrow_mut().remove(&win)) else {
             return;
         };
-        if !top.contains_focused(window, cx) {
-            window.focus(&top, cx);
+        if !trap.contains_focused(window, cx) {
+            window.focus(&initial, cx);
         }
     });
 }
@@ -2296,11 +2322,22 @@ fn render_content_dialog_with(
         })
     };
     let close_click: DialogHandler = Rc::new(fade_then(id_prefix, Rc::new(on_close)));
+    let close_label: SharedString = close_label.into();
+    let close_label_empty = close_label.is_empty();
+    let default_is_close = (danger || primary_disabled) && !close_label_empty;
+    let managed_default = if focus.is_none() && handle_keys {
+        dialog_default_focus(id_prefix)
+    } else {
+        None
+    };
+
     let mut primary_btn = FluentButton::new((id_prefix, 1usize))
         .label(primary_label)
         .disabled(primary_disabled);
     if let Some((p, _)) = focus {
         primary_btn = primary_btn.focus_handle(p.clone());
+    } else if !default_is_close && let Some(def) = managed_default.clone() {
+        primary_btn = primary_btn.focus_handle(def).force_focus_ring(true);
     }
     primary_btn = primary_btn.on_click({
         let cb = primary_click.clone();
@@ -2320,6 +2357,8 @@ fn render_content_dialog_with(
         });
     if let Some((_, c)) = focus {
         close_btn = close_btn.focus_handle(c.clone());
+    } else if default_is_close && let Some(def) = managed_default {
+        close_btn = close_btn.focus_handle(def).force_focus_ring(true);
     }
     note_modal();
     clear_faded_out();
@@ -2396,22 +2435,26 @@ fn render_content_dialog_with(
                         cx.stop_propagation();
                     }
                     "enter"
-                        if !primary_disabled
-                            && !m.control
+                        if !m.control
                             && !m.alt
                             && !m.platform
                             && trap_for_key
                                 .as_ref()
                                 .is_some_and(|f| f.is_focused(window)) =>
                     {
-                        enter_cb(&ClickEvent::default(), window, cx);
-                        cx.stop_propagation();
+                        if default_is_close {
+                            esc_cb(&ClickEvent::default(), window, cx);
+                            cx.stop_propagation();
+                        } else if !primary_disabled {
+                            enter_cb(&ClickEvent::default(), window, cx);
+                            cx.stop_propagation();
+                        }
                     }
                     _ => {}
                 }
             });
         }
-        backdrop = dialog_focus_trap(backdrop, id_prefix);
+        backdrop = dialog_focus_trap_with(backdrop, id_prefix, handle_keys);
     }
     let backdrop = backdrop.child(motion::rise_in(
         card,
@@ -2424,6 +2467,14 @@ fn render_content_dialog_with(
 }
 
 pub fn dialog_focus_trap<E: gpui::InteractiveElement + gpui::ParentElement>(el: E, id_prefix: &'static str) -> E {
+    dialog_focus_trap_with(el, id_prefix, false)
+}
+
+fn dialog_focus_trap_with<E: gpui::InteractiveElement + gpui::ParentElement>(
+    el: E,
+    id_prefix: &'static str,
+    use_default_btn: bool,
+) -> E {
     let mut el = el;
     if let Some((trap, actions)) = dialog_trap(id_prefix) {
         el = el.track_focus(&trap);
@@ -2434,7 +2485,7 @@ pub fn dialog_focus_trap<E: gpui::InteractiveElement + gpui::ParentElement>(el: 
         }
     }
     el.child(
-        canvas(move |_, window, cx| ensure_dialog_trap(id_prefix, window, cx), |_, _, _, _| {})
+        canvas(move |_, window, cx| ensure_dialog_trap(id_prefix, use_default_btn, window, cx), |_, _, _, _| {})
             .absolute()
             .size_0(),
     )

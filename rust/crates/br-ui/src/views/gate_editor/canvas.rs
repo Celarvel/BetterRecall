@@ -303,9 +303,14 @@ impl GateEditor {
         self.cv.palette = Some(Palette { target, at });
         self.cv.palette_sel = 0;
         self.cv.palette_scroll.scroll_to_item(0);
-        self.cv.palette_input.update(cx, |st, cx| {
+        let input = self.cv.palette_input.clone();
+        input.update(cx, |st, cx| {
             st.set_value(String::new(), window, cx);
             st.focus(window, cx);
+        });
+        window.prevent_default();
+        window.defer(cx, move |window, cx| {
+            input.update(cx, |st, cx| st.focus(window, cx));
         });
         cx.notify();
     }
@@ -512,11 +517,11 @@ impl GateEditor {
     }
 
     fn on_canvas_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.canvas_focus.clone(), cx);
         let at = self.cv.to_canvas(ev.position);
         let mouse = point(f32::from(ev.position.x), f32::from(ev.position.y));
         match ev.button {
             MouseButton::Left => {
+                window.focus(&self.canvas_focus.clone(), cx);
                 if self.cv.palette.take().is_some() {
                     cx.notify();
                     return;
@@ -531,6 +536,7 @@ impl GateEditor {
                 }
             }
             MouseButton::Middle => {
+                window.focus(&self.canvas_focus.clone(), cx);
                 self.cv.drag = Some(Drag::Pan { start: mouse, pan: self.cv.pan });
             }
             MouseButton::Right => {

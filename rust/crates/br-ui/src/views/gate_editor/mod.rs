@@ -1397,6 +1397,7 @@ impl GateEditor {
             b.on_click(cx.listener(move |this, _, window, cx| this.switch_view(view, window, cx)))
         };
         let assist_reason = self.assist_block_reason();
+        let has_assist_reason = assist_reason.is_some();
         h_flex()
             .w_full()
             .px(px(12.0))
@@ -1406,39 +1407,49 @@ impl GateEditor {
             .border_color(t.divider_stroke_default)
             .child(
                 h_flex()
+                    .flex_none()
                     .gap(px(4.0))
                     .child(seg("gate-ed-visual", "Visual", EditorView::Visual, cx))
                     .child(seg("gate-ed-code", "Code", EditorView::Code, cx)),
             )
             .when(self.view == EditorView::Code, |d| {
-                d.child(self.insert_dropdown(InsertMenu::Rule, !self.loaded, t, cx)).child(self.insert_dropdown(
-                    InsertMenu::Action,
-                    !self.loaded || self.rule_count() == 0,
-                    t,
-                    cx,
-                ))
+                d.child(
+                    h_flex()
+                        .flex_none()
+                        .gap(px(8.0))
+                        .child(self.insert_dropdown(InsertMenu::Rule, !self.loaded, t, cx))
+                        .child(self.insert_dropdown(
+                            InsertMenu::Action,
+                            !self.loaded || self.rule_count() == 0,
+                            t,
+                            cx,
+                        )),
+                )
             })
             .child(
-                FluentButton::new("gate-ed-rule-assist")
-                    .label(tr("Rule Assist"))
-                    .disabled(assist_reason.is_some())
-                    .on_click(cx.listener(|this, _, window, cx| this.open_rule_assist(window, cx))),
+                div().flex_none().child(
+                    FluentButton::new("gate-ed-rule-assist")
+                        .label(tr("Rule Assist"))
+                        .disabled(has_assist_reason)
+                        .on_click(cx.listener(|this, _, window, cx| this.open_rule_assist(window, cx))),
+                ),
             )
             .when_some(assist_reason, |d, reason| {
                 d.child(
                     caption(reason)
                         .text_color(t.text_secondary)
-                        .max_w(px(260.0))
-                        .truncate(),
+                        .flex_1()
+                        .min_w_0()
+                        .line_clamp(2),
                 )
             })
-            .child(div().flex_1())
-            .when_some(self.status.clone(), |d, s| d.child(caption(s).text_color(t.text_secondary)))
-            .child(self.pane_toggle("gate-ed-show-rules", "Rules", Pane::Rules, cx))
+            .when(!has_assist_reason, |d| d.child(div().flex_1()))
+            .when_some(self.status.clone(), |d, s| d.child(div().flex_none().child(caption(s).text_color(t.text_secondary))))
+            .child(div().flex_none().child(self.pane_toggle("gate-ed-show-rules", "Rules", Pane::Rules, cx)))
             .when(self.view == EditorView::Visual, |d| {
-                d.child(self.pane_toggle("gate-ed-show-props", "Properties", Pane::Props, cx))
+                d.child(div().flex_none().child(self.pane_toggle("gate-ed-show-props", "Properties", Pane::Props, cx)))
             })
-            .child(self.pane_toggle("gate-ed-docs", "Docs", Pane::Docs, cx))
+            .child(div().flex_none().child(self.pane_toggle("gate-ed-docs", "Docs", Pane::Docs, cx)))
             .into_any_element()
     }
 

@@ -344,7 +344,13 @@ fn main() {
                 })
             };
 
-            let main_bounds = Bounds::centered(cursor_display, size(px(1200.0), px(800.0)), cx);
+            let (init_w, init_h) = platform::clamp_initial_size_on_cursor_monitor(
+                1200.0,
+                800.0,
+                MAIN_MIN_WIDTH,
+                480.0,
+            );
+            let main_bounds = Bounds::centered(cursor_display, size(px(init_w), px(init_h)), cx);
             let mut main_opts = TitleBar::window_options();
             main_opts.window_bounds = Some(WindowBounds::Windowed(main_bounds));
             main_opts.window_min_size = Some(size(px(MAIN_MIN_WIDTH), px(480.0)));
@@ -369,6 +375,7 @@ fn main() {
                 .open_window(main_opts, move |window, cx| {
                     if let Some(hwnd) = platform::hwnd_from_window(window) {
                         platform::apply_display_affinity(hwnd, initial_capturable);
+                        platform::clamp_hwnd_to_work_area(hwnd);
                     }
                     motion::apply_to_window(window, cx);
                     theme::follow_app_theme(window, cx);

@@ -758,12 +758,20 @@ impl SettingsShellView {
     }
 
     fn set_route(&mut self, to: SettingsRoute) {
+        let changed = self.route != to;
         self.route = to;
         self.active_group = to.sub().unwrap_or("").to_string();
-        self.pending_scroll_key.set(match to {
+        let scroll_key = match to {
             SettingsRoute::Setting { key, .. } => Some(key),
             _ => None,
-        });
+        };
+        self.pending_scroll_key.set(scroll_key);
+        if changed {
+            self.group_scroll.set_offset(gpui::point(px(0.0), px(0.0)));
+            if scroll_key.is_none() {
+                self.group_scroll.scroll_to_top_of_item(0);
+            }
+        }
     }
 
     pub fn arrive(
@@ -4945,6 +4953,11 @@ impl SettingsShellView {
                         .or_else(|| Some(crate::views::settings_schema::amd_adapter_present())),
                     get_bool(&self.editor.working, d.key),
                 )
+            {
+                continue;
+            }
+            if d.enabled_when == Some(("ai.provider", "local"))
+                && self.editor.working.ai.provider != "local"
             {
                 continue;
             }

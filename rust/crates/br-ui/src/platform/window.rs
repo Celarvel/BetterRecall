@@ -14,18 +14,19 @@ use windows::Win32::Graphics::Dwm::{
     DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumThreadWindows, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetCursorPos, GetWindowLongPtrW, GetWindowRect,
-    HWND_NOTOPMOST, HWND_TOPMOST, MB_ICONERROR, MB_OK, MessageBoxW, SPI_GETCLIENTAREAANIMATION, SW_SHOWNORMAL, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    IsZoomed, SW_SHOW, SW_SHOWMAXIMIZED, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    SystemParametersInfoW, WDA_EXCLUDEFROMCAPTURE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
-    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU,
+    EnumThreadWindows, GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetCursorPos, GetWindowLongPtrW,
+    GetWindowPlacement, GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST, MB_ICONERROR, MB_OK,
+    MessageBoxW, SPI_GETCLIENTAREAANIMATION, SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, IsZoomed, SW_SHOW,
+    SW_SHOWMAXIMIZED, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW,
+    SetWindowPlacement, SetWindowPos, ShowWindow, SystemParametersInfoW, WDA_EXCLUDEFROMCAPTURE,
+    WINDOWPLACEMENT, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU,
 };
 
 pub fn hwnd_from_window(window: &Window) -> Option<HWND> {
@@ -334,7 +335,142 @@ pub fn show_hwnd(hwnd: HWND) {
     show_hwnd_as(hwnd, false);
 }
 
+pub fn clamp_rect_to_work(
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    work: RECT,
+    margin: i32,
+) -> Option<(i32, i32, i32, i32)> {
+    let max_w = (work.right - work.left - 2 * margin).max(200);
+    let max_h = (work.bottom - work.top - 2 * margin).max(200);
+    let new_w = w.min(max_w);
+    let new_h = h.min(max_h);
+    let min_x = work.left + margin;
+    let max_x = (work.right - margin - new_w).max(min_x);
+    let min_y = work.top + margin;
+    let max_y = (work.bottom - margin - new_h).max(min_y);
+    let new_x = x.clamp(min_x, max_x);
+    let new_y = y.clamp(min_y, max_y);
+    if new_x == x && new_y == y && new_w == w && new_h == h {
+        None
+    } else {
+        Some((new_x, new_y, new_w, new_h))
+    }
+}
+
+pub fn clamp_initial_size_on_cursor_monitor(
+    w: f32,
+    h: f32,
+    min_w: f32,
+    min_h: f32,
+) -> (f32, f32) {
+    unsafe {
+        let mut pt = POINT::default();
+        if GetCursorPos(&mut pt).is_err() {
+            return (w, h);
+        }
+        let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        if hmon.is_invalid() {
+            return (w, h);
+        }
+        let mut mi = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            return (w, h);
+        }
+        let (mut dpi_x, mut dpi_y) = (0u32, 0u32);
+        let scale = if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok()
+            && dpi_x > 0
+        {
+            dpi_x as f32 / 96.0
+        } else {
+            1.0
+        };
+        let work_w = (mi.rcWork.right - mi.rcWork.left) as f32 / scale;
+        let work_h = (mi.rcWork.bottom - mi.rcWork.top) as f32 / scale;
+        let max_w = (work_w - 24.0).max(min_w);
+        let max_h = (work_h - 24.0).max(min_h);
+        (w.min(max_w), h.min(max_h))
+    }
+}
+
+pub fn clamp_hwnd_to_work_area(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::IsIconic;
+    unsafe {
+        let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if hmon.is_invalid() {
+            return;
+        }
+        let mut mi = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            return;
+        }
+        let (mut dpi_x, mut dpi_y) = (0u32, 0u32);
+        let scale = if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok()
+            && dpi_x > 0
+        {
+            dpi_x as f32 / 96.0
+        } else {
+            1.0
+        };
+        let margin = (12.0 * scale).round() as i32;
+        if IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            let mut wp = WINDOWPLACEMENT {
+                length: size_of::<WINDOWPLACEMENT>() as u32,
+                ..Default::default()
+            };
+            if GetWindowPlacement(hwnd, &mut wp).is_err() {
+                return;
+            }
+            let dx = mi.rcWork.left - mi.rcMonitor.left;
+            let dy = mi.rcWork.top - mi.rcMonitor.top;
+            let rc = wp.rcNormalPosition;
+            let sx = rc.left + dx;
+            let sy = rc.top + dy;
+            let sw = rc.right - rc.left;
+            let sh = rc.bottom - rc.top;
+            if let Some((nx, ny, nw, nh)) = clamp_rect_to_work(sx, sy, sw, sh, mi.rcWork, margin) {
+                wp.rcNormalPosition = RECT {
+                    left: nx - dx,
+                    top: ny - dy,
+                    right: nx - dx + nw,
+                    bottom: ny - dy + nh,
+                };
+                let _ = SetWindowPlacement(hwnd, &wp);
+            }
+            return;
+        }
+        let mut wr = RECT::default();
+        if GetWindowRect(hwnd, &mut wr).is_err() {
+            return;
+        }
+        let w = wr.right - wr.left;
+        let h = wr.bottom - wr.top;
+        if let Some((nx, ny, nw, nh)) =
+            clamp_rect_to_work(wr.left, wr.top, w, h, mi.rcWork, margin)
+        {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                nx,
+                ny,
+                nw,
+                nh,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
 pub fn show_main_hwnd(hwnd: HWND) {
+    clamp_hwnd_to_work_area(hwnd);
     show_hwnd_as(hwnd, main_maximized_saved());
 }
 
