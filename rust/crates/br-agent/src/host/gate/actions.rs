@@ -65,6 +65,9 @@ pub struct GateConfig {
     pub write_folders: Vec<PathBuf>,
     pub allow_hosts: Vec<String>,
     pub http_out: bool,
+    pub webhooks_out: bool,
+    pub home_assistant: bool,
+    pub home_assistant_url: String,
     pub data_home: PathBuf,
     pub protect_system: bool,
 }
@@ -955,12 +958,35 @@ pub(crate) fn run_http(
     }
     if !is_local_host(&host) {
         if !cfg.http_out {
-            return Err("HTTP to hosts off this PC is off (Settings > Integrations)".to_string());
+            return Err(super::integrations::HTTP_OFF.to_string());
         }
-        let https = url.trim_start().get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"));
-        if !https && !super::model::is_private_network_host(&host) {
-            return Err("internet hosts need https".to_string());
-        }
+        check_https_rule(url, &host)?;
+    }
+    http_send(url, &host, method, body, headers, timeout_ms, deadline, cancel, shutdown)
+}
+
+pub(crate) fn check_https_rule(url: &str, host: &str) -> Result<(), String> {
+    let https = url.trim_start().get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"));
+    if !https && !is_local_host(host) && !super::model::is_private_network_host(host) {
+        return Err("internet hosts need https".to_string());
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn http_send(
+    url: &str,
+    host: &str,
+    method: HttpMethod,
+    body: Option<&str>,
+    headers: &[(String, String)],
+    timeout_ms: Option<u64>,
+    deadline: Instant,
+    cancel: &Arc<AtomicBool>,
+    shutdown: &Arc<AtomicBool>,
+) -> Result<Value, String> {
+    if cancel.load(Ordering::Acquire) || shutdown.load(Ordering::Acquire) {
+        return Err("cancelled".to_string());
     }
     let step_timeout = Duration::from_millis(
         timeout_ms
@@ -972,7 +998,7 @@ pub(crate) fn run_http(
         return Err("timed out".to_string());
     }
     let timeout = step_timeout.min(rem);
-    let proxy = if is_local_host(&host) {
+    let proxy = if is_local_host(host) {
         None
     } else {
         ureq::Proxy::try_from_env()

@@ -43,7 +43,7 @@ Step nodes, one per step kind:
 | Set saved variable / Set run variable | Changes variables (`set` / `let`) |
 | For each | Repeats its Body branch once per item |
 | Parallel | Runs its branches at the same time; Join decides whether to wait for all or the first |
-| PowerShell, Program, Write file, HTTP, Pipe | Powerful steps, marked with the warning colour. Program can send text to the program and read its output; Pipe sends a message to another app's named pipe |
+| PowerShell, Program, Write file, HTTP, Pipe, Webhook, Home Assistant | Powerful steps, marked with the warning colour. Program can send text to the program and read its output; Pipe sends a message to another app's named pipe; Webhook sends signed JSON; Home Assistant calls a service such as light.turn_on |
 
 Outputs and wires:
 

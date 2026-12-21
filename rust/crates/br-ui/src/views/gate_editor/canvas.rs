@@ -120,6 +120,8 @@ pub fn step_label(kind: &str) -> &'static str {
         "append" => "Append to file",
         "http" => "HTTP",
         "pipe" => "Named pipe",
+        "webhook" => "Webhook",
+        "home_assistant" => "Home Assistant",
         _ => "Step",
     }
 }

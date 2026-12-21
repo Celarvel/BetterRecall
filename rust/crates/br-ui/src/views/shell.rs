@@ -2807,6 +2807,8 @@ pub fn fallback_banners(active: &[br_contracts::ActiveFallback]) -> Vec<WarningB
                 "capture-wgc" => tr("Desktop duplication keeps failing, so Windows screen capture is used instead. This goes away by itself when desktop duplication works again.").to_string(),
                 "ocr-windows" => tr("BetterRecall OCR keeps failing on the NPU, so Windows OCR reads the screen instead. Text search may be less accurate until BetterRecall OCR works again.").to_string(),
                 "whisper-off" => tr("The speech model keeps failing to load, so audio is not turned into text. BetterRecall keeps trying.").to_string(),
+                "integration-webhook" => tr("A Recall Gate webhook keeps failing, so its events are not delivered. This goes away by itself when a webhook is delivered again.").to_string(),
+                "integration-home-assistant" => tr("Calls to Home Assistant keep failing, so Recall Gate rules cannot control it. This goes away by itself when a call works again.").to_string(),
                 c if c.starts_with("device-") => {
                     let what = match &c["device-".len()..] {
                         "embedder" => tr("Search"),

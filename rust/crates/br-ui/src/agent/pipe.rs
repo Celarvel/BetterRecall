@@ -1798,6 +1798,21 @@ impl AgentApi for PipeAgent {
         Ok(st)
     }
 
+    fn integration_secrets(&self) -> Result<Vec<String>, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).integration_secrets(&ct)
+    }
+
+    fn set_integration_secret(&self, name: &str, value: &str) -> Result<Vec<String>, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).set_integration_secret(name, value, &ct)
+    }
+
+    fn clear_integration_secret(&self, name: &str) -> Result<Vec<String>, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).clear_integration_secret(name, &ct)
+    }
+
     fn ai_clear_key(&self) -> Result<ui::AiStatus, AgentError> {
         let ct = self.ct();
         let st = WireAgentApi::new(&*self.main_client).ai_clear_key(&ct)?;

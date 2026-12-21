@@ -620,6 +620,15 @@ pub trait AgentApi: Send + Sync {
     fn ai_status(&self) -> AiStatus;
     fn ai_set_key(&self, key: &str) -> Result<AiStatus, AgentError>;
     fn ai_clear_key(&self) -> Result<AiStatus, AgentError>;
+    fn integration_secrets(&self) -> Result<Vec<String>, AgentError> {
+        Ok(Vec::new())
+    }
+    fn set_integration_secret(&self, _name: &str, _value: &str) -> Result<Vec<String>, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn clear_integration_secret(&self, _name: &str) -> Result<Vec<String>, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
     fn models_list(&self) -> ModelsList;
     fn models_download(&self, target: &str) -> Result<ModelsList, AgentError>;
     fn models_remove(&self, _id: &str) -> Result<ModelsList, AgentError> {

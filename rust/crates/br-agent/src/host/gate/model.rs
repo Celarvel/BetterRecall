@@ -284,6 +284,16 @@ pub(crate) enum ActionDef {
         read: bool,
         server: Option<super::pipe_action::PipePin>,
     },
+    Webhook {
+        url: Template,
+        secret: Option<String>,
+        event: String,
+        data: Option<Template>,
+    },
+    HomeAssistant {
+        service: String,
+        data: Value,
+    },
     WaitFor {
         message: String,
         where_expr: Option<Expr>,
@@ -662,6 +672,13 @@ pub fn extract_http_host(url: &str) -> Option<String> {
     if host.is_empty() { None } else { Some(host) }
 }
 
+pub fn home_assistant_service_ok(s: &str) -> bool {
+    let part_ok = |p: &str| {
+        (1..=64).contains(&p.len()) && p.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+    };
+    matches!(s.split_once('.'), Some((d, n)) if part_ok(d) && part_ok(n))
+}
+
 pub fn is_local_host(host: &str) -> bool {
     matches!(
         host.to_ascii_lowercase().as_str(),
@@ -675,6 +692,8 @@ fn steps_are_powerful(steps: &[StepDef]) -> bool {
             ActionDef::PowerShell { .. }
             | ActionDef::Program { .. }
             | ActionDef::Pipe { .. }
+            | ActionDef::Webhook { .. }
+            | ActionDef::HomeAssistant { .. }
             | ActionDef::WriteFile { .. } => true,
             ActionDef::Http { url, method, .. } => {
                 if url.has_expr() || method.changes_state() {
@@ -711,6 +730,11 @@ fn collect_powerful(steps: &[StepDef], out: &mut Vec<(&'static str, String)>) {
                 one_line(name),
             )),
             ActionDef::WriteFile { path, .. } => out.push(("write", one_line(path.raw()))),
+            ActionDef::Webhook { url, .. } => match extract_http_host(url.raw()) {
+                Some(h) if !url.has_expr() => out.push(("webhook", one_line(&h))),
+                _ => out.push(("webhook-dynamic", one_line(url.raw()))),
+            },
+            ActionDef::HomeAssistant { service, .. } => out.push(("home-assistant", one_line(service))),
             ActionDef::Http { url, .. } => {
                 if url.has_expr() {
                     out.push(("http-dynamic", one_line(url.raw())));
@@ -1875,6 +1899,79 @@ impl<'a> DocParser<'a> {
                     };
                     set_action(self, v, ActionDef::Pipe { name, send, read, server });
                 }
+                "webhook" => {
+                    let Some(wt) = v.as_table_like() else {
+                        self.err_item(v, "webhook must be a table");
+                        continue;
+                    };
+                    let (Some(ui), Some(ei)) = (wt.get("url"), wt.get("event")) else {
+                        self.err_item(v, "webhook requires 'url' and 'event'");
+                        continue;
+                    };
+                    let Some(url) = self.req_template_item(ui, "webhook.url") else {
+                        continue;
+                    };
+                    let event = match ei.as_str().map(str::trim) {
+                        Some(e) if !e.is_empty() && e.len() <= 64 && !e.contains(['\r', '\n']) => e.to_string(),
+                        _ => {
+                            self.err_item(ei, "webhook.event must be text up to 64 characters");
+                            continue;
+                        }
+                    };
+                    let secret = match wt.get("secret") {
+                        None => {
+                            self.err_item(v, "webhook requires secret");
+                            continue;
+                        }
+                        Some(si) => match si.as_str() {
+                            Some(s) if br_core::integration_secrets::IntegrationSecrets::valid_name(s) => Some(s.to_string()),
+                            _ => {
+                                self.err_item(si, "webhook.secret must be a secret name (a-z, 0-9, _ and -)");
+                                continue;
+                            }
+                        },
+                    };
+                    let data = wt
+                        .get("data")
+                        .and_then(|di| self.req_template_item(di, "webhook.data"));
+                    if data.as_ref().is_some_and(|d| d.raw().len() > super::integrations::MAX_WEBHOOK_BODY) {
+                        self.err_item(v, "webhook.data is longer than 60 KB");
+                        continue;
+                    }
+                    set_action(self, v, ActionDef::Webhook { url, secret, event, data });
+                }
+                "home_assistant" => {
+                    let Some(ht) = v.as_table_like() else {
+                        self.err_item(v, "home_assistant must be a table");
+                        continue;
+                    };
+                    let Some(si) = ht.get("service") else {
+                        self.err_item(v, "home_assistant requires 'service'");
+                        continue;
+                    };
+                    let service = match si.as_str().map(str::trim) {
+                        Some(s) if home_assistant_service_ok(s) => s.to_string(),
+                        _ => {
+                            self.err_item(si, "home_assistant.service must look like domain.service (a-z, 0-9, _)");
+                            continue;
+                        }
+                    };
+                    let data = match ht.get("data") {
+                        None => Value::Object(serde_json::Map::new()),
+                        Some(di) => match item_to_json(di) {
+                            Ok(j @ Value::Object(_)) => j,
+                            _ => {
+                                self.err_item(di, "home_assistant.data must be a table");
+                                continue;
+                            }
+                        },
+                    };
+                    if data.to_string().len() > super::integrations::MAX_HA_DATA {
+                        self.err_item(v, "home_assistant.data is larger than 16 KB");
+                        continue;
+                    }
+                    set_action(self, v, ActionDef::HomeAssistant { service, data });
+                }
                 "write" | "append" => {
                     let append = k == "append";
                     if let Some(wt) = v.as_table_like() {
@@ -2665,5 +2762,17 @@ mod net_tests {
         }
         assert!(HttpMethod::Delete.changes_state() && !HttpMethod::Post.changes_state());
         assert!(!http_header_name_ok("Host") && !http_header_name_ok("Proxy-Authorization") && http_header_name_ok("X-Token"));
+    }
+
+    #[test]
+    fn webhook_step_requires_a_secret() {
+        let _why = br_testwhy::why!("s20 verified 2026-12-21: every webhook is signed, so a webhook step without secret is refused at parse");
+        let p = |step: &str| {
+            RuleSet::parse(&format!("version = 1\n\n[[rule]]\nname = \"r\"\n[rule.trigger]\nmanual = true\n[[rule.step]]\n{step}\n"))
+                .map(|_| ())
+                .map_err(|e| format!("{e:?}"))
+        };
+        assert!(p("webhook = { url = \"http://localhost:9/h\", event = \"x\" }").unwrap_err().contains("webhook requires secret"));
+        assert!(p("webhook = { url = \"http://localhost:9/h\", event = \"x\", secret = \"phone\" }").is_ok());
     }
 }

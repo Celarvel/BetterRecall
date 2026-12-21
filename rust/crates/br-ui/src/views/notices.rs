@@ -16,11 +16,20 @@ pub fn guarantee_notice_id(s: &Settings) -> Option<String> {
     if gate_reaches_internet(s) {
         reasons.push('g');
     }
+    if integrations_reach_network(s) {
+        reasons.push('i');
+    }
     (!reasons.is_empty()).then(|| format!("nonet{reasons}"))
 }
 
 pub fn gate_reaches_internet(s: &Settings) -> bool {
     s.gate.enabled && s.integrations.http && s.gate.allow_hosts.iter().any(|h| !h.trim().is_empty())
+}
+
+pub fn integrations_reach_network(s: &Settings) -> bool {
+    s.gate.enabled
+        && ((s.integrations.webhooks && s.gate.allow_hosts.iter().any(|h| !h.trim().is_empty()))
+            || (s.integrations.home_assistant && !s.integrations.home_assistant_url.trim().is_empty()))
 }
 
 fn day(now: DateTime<Utc>) -> u32 {

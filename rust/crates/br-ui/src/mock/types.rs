@@ -1604,6 +1604,9 @@ impl Default for PerformanceSettings {
 #[serde(rename_all = "camelCase", default)]
 pub struct IntegrationsSettings {
     pub http: bool,
+    pub webhooks: bool,
+    pub home_assistant: bool,
+    pub home_assistant_url: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -1729,6 +1732,8 @@ impl Settings {
             "integrations.http" => self.integrations.http,
             "notifications.quietFullscreen" => self.notifications.quiet_fullscreen,
             k if k.starts_with("notifications.show.") => self.notifications.id_on(&k["notifications.show.".len()..]),
+            "integrations.webhooks" => self.integrations.webhooks,
+            "integrations.homeAssistant" => self.integrations.home_assistant,
             "mcp.enabled" => self.mcp.enabled,
             "mcp.fullImages" => self.mcp.full_images,
             "mcp.bypassPermissions" => self.mcp.bypass_permissions,

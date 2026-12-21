@@ -152,7 +152,7 @@ pub const SUB_CATEGORIES: &[SubCategory] = &[
     sub("gateRules", "Rules, editor, import and export", SubTarget::MainPage(crate::args::Page::Gate)),
     SubCategory {
         related: &[("gate", "Recall Gate")],
-        ..sub("integrations", "HTTP to other hosts from Recall Gate rules", SubTarget::Schema)
+        ..sub("integrations", "HTTP, webhooks and Home Assistant from Recall Gate rules", SubTarget::Schema)
     },
     sub(
         "audit",
@@ -1749,6 +1749,25 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: None, max: None, choices: &[], warning: Some("Turning this on ends BetterRecall's no-network guarantee once a rule sends data to another host."), enabled_when: None,
     },
     SettingDescriptor {
+        key: "integrations.webhooks", group: "integrations", kind: SettingKind::Bool,
+        label: "Webhooks",
+        description: Some("Lets webhook steps send signed JSON to this PC or to hosts in the allowed hosts list. Internet hosts need https."),
+        min: None, max: None, choices: &[], warning: Some("Turning this on ends BetterRecall's no-network guarantee once a rule sends a webhook to another host."), enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "integrations.homeAssistant", group: "integrations", kind: SettingKind::Bool,
+        label: "Home Assistant",
+        description: Some("Lets home_assistant steps call services on your Home Assistant. The access token is kept encrypted by Windows, never in rules or exports."),
+        min: None, max: None, choices: &[], warning: Some("Turning this on ends BetterRecall's no-network guarantee once a rule calls Home Assistant."), enabled_when: None,
+    },
+    SettingDescriptor {
+        key: "integrations.homeAssistantUrl", group: "integrations", kind: SettingKind::Text,
+        label: "Home Assistant URL",
+        description: Some("For example http://homeassistant.local:8123. Internet addresses need https."),
+        min: None, max: None, choices: &[], warning: None,
+        enabled_when: Some(("integrations.homeAssistant", "true")),
+    },
+    SettingDescriptor {
         key: "gate.allowOutsideTrigger", group: "gate", kind: SettingKind::Bool,
         label: "Let other programs run rules",
         description: Some("Lets allowed scripts and the BetterRecall CLI start a rule with gate run."),
@@ -2078,6 +2097,8 @@ pub fn set_bool(s: &mut Settings, key: &str, v: bool) {
         k if k.starts_with("notifications.show.") => {
             s.notifications.set_on(&k["notifications.show.".len()..], v);
         }
+        "integrations.webhooks" => s.integrations.webhooks = v,
+        "integrations.homeAssistant" => s.integrations.home_assistant = v,
         "storage.overwrite" => s.storage.overwrite = v,
         "ui.searchAlwaysOnTop" => s.ui.search_always_on_top = v,
         "ui.startMinimized" => s.ui.start_minimized = v,
@@ -2241,8 +2262,17 @@ pub fn get_string(s: &Settings, key: &str) -> String {
         "ai.model" => s.ai.model.clone(),
         "ai.endpoint" => s.ai.endpoint.clone(),
         "ai.share" => s.ai.share.clone(),
+        "integrations.homeAssistantUrl" => s.integrations.home_assistant_url.clone(),
         _ => String::new(),
     }
+}
+
+pub fn is_valid_home_assistant_url(v: &str) -> bool {
+    let v = v.trim();
+    if v.is_empty() {
+        return true;
+    }
+    br_contracts::settings::valid_home_assistant_url(v)
 }
 
 pub fn set_string(s: &mut Settings, key: &str, v: String) {
@@ -2302,6 +2332,7 @@ pub fn set_string(s: &mut Settings, key: &str, v: String) {
         "ai.model" => s.ai.model = v,
         "ai.endpoint" => s.ai.endpoint = v,
         "ai.share" => s.ai.share = v,
+        "integrations.homeAssistantUrl" => s.integrations.home_assistant_url = v,
         _ => {}
     }
 }
@@ -2536,6 +2567,7 @@ pub fn validate_descriptor(
                 "ipc.pipeName" => is_valid_pipe_name(&v),
                 "ai.model" => is_valid_ai_model(&v),
                 "ai.endpoint" => is_valid_ai_endpoint(&v),
+                "integrations.homeAssistantUrl" => is_valid_home_assistant_url(&v),
                 _ => true,
             }
         }

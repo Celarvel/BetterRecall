@@ -208,6 +208,8 @@ enum SettingsDialog {
     ConfirmCloudEnable { provider_label: String },
     ConfirmGateEnable,
     ConfirmHttpEnable,
+    ConfirmWebhooksEnable,
+    ConfirmHomeAssistantEnable,
     ConfirmLocalEnable,
     ConfirmReembed { family: String, captures: Option<i64>, eta_s: Option<i64> },
     PasswordSet { is_change: bool, error: Option<String> },
@@ -231,6 +233,20 @@ pub const HTTP_ENABLE_TEXT: &str = "Recall Gate rules will be able to send data 
      - BetterRecall's no-network guarantee ends once a rule sends data to another host.\n\
      - Whatever a rule puts in a request leaves this PC. Internet hosts need https; plain http is only allowed on your home network.\n\
      - Turn this off to stop all such requests at once.";
+
+const HOME_ASSISTANT_SECRET: &str = "home_assistant";
+
+pub const WEBHOOKS_ENABLE_TEXT: &str = "Recall Gate rules will be able to send webhooks: signed JSON messages to this PC or to the hosts in the allowed hosts list.\n\n\
+     - BetterRecall's no-network guarantee ends once a rule sends a webhook to another host.\n\
+     - A webhook carries the event name, the time and what the rule puts in it. Screen text, transcripts and images only leave if a rule sends them on purpose.\n\
+     - Webhook secrets are kept encrypted by Windows for your account, never in rules or exports.\n\
+     - Turn this off to stop all webhooks at once.";
+
+pub const HOME_ASSISTANT_ENABLE_TEXT: &str = "Recall Gate rules will be able to call services on your Home Assistant, such as turning lights or devices on and off.\n\n\
+     - BetterRecall's no-network guarantee ends once a rule calls Home Assistant.\n\
+     - The long-lived access token gives full control of your Home Assistant. It is kept encrypted by Windows for your account, never in rules or exports.\n\
+     - Internet addresses need https; plain http is only allowed on your home network.\n\
+     - Turn this off to stop all Home Assistant calls at once.";
 
 pub const GATE_ENABLE_TEXT: &str = "Recall Gate runs your rules on their own: it can run PowerShell scripts and programs, write files, call web addresses and, if you allow it, send redacted screenshots out.\n\n\
      - BetterRecall's no-network guarantee ends as soon as a rule can reach the internet (an allowed host, an integration, a webhook, screenshots sent out).\n\
@@ -314,6 +330,11 @@ pub struct SettingsShellView {
     ai_status: AiStatus,
     ai_key_input: Entity<InputState>,
     ai_key_error: Option<String>,
+    integration_secret_names: Vec<String>,
+    ha_token_input: Entity<InputState>,
+    secret_name_input: Entity<InputState>,
+    secret_value_input: Entity<InputState>,
+    integration_secret_error: Option<String>,
 
     dialog: Option<SettingsDialog>,
     effective: Option<crate::mock::EffectiveSettingsReply>,
@@ -377,6 +398,11 @@ impl SettingsShellView {
             .new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("New password again")));
         let ai_key_input =
             cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("Paste the API key")));
+        let ha_token_input =
+            cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("Paste the access token")));
+        let secret_name_input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Secret name")));
+        let secret_value_input =
+            cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("Secret value")));
 
         let focus_handle = cx.focus_handle().tab_stop(true);
         let mut view = Self {
@@ -438,6 +464,11 @@ impl SettingsShellView {
             ai_status,
             ai_key_input,
             ai_key_error: None,
+            integration_secret_names: Vec::new(),
+            ha_token_input,
+            secret_name_input,
+            secret_value_input,
+            integration_secret_error: None,
             dialog: None,
             agent_busy: false,
             effective: None,
@@ -644,6 +675,10 @@ impl SettingsShellView {
             if self.active_group == "gate" {
                 self.gate_view.update(cx, |v, cx| v.reload(cx));
             }
+            if self.active_group == "integrations" {
+                self.integration_secret_error = None;
+                self.reload_integration_secrets(cx);
+            }
         }
         cx.notify();
     }
@@ -810,6 +845,9 @@ impl SettingsShellView {
             (&self.passphrase_input, "Passphrase"),
             (&self.pw_again_input, "New password again"),
             (&self.ai_key_input, "Paste the API key"),
+            (&self.ha_token_input, "Paste the access token"),
+            (&self.secret_name_input, "Secret name"),
+            (&self.secret_value_input, "Secret value"),
             (&self.search_input, "Find a setting"),
         ] {
             inp.update(cx, |inp, cx| inp.set_placeholder(tr(text), window, cx));
@@ -1588,6 +1626,19 @@ impl SettingsShellView {
                                 cx.notify();
                                 return;
                             }
+                            if key == "integrations.webhooks" && next && !this.editor.original.integrations.webhooks {
+                                this.dialog = Some(SettingsDialog::ConfirmWebhooksEnable);
+                                cx.notify();
+                                return;
+                            }
+                            if key == "integrations.homeAssistant"
+                                && next
+                                && !this.editor.original.integrations.home_assistant
+                            {
+                                this.dialog = Some(SettingsDialog::ConfirmHomeAssistantEnable);
+                                cx.notify();
+                                return;
+                            }
                             if key == "ai.enabled"
                                 && next
                                 && !this.editor.original.ai.enabled
@@ -2244,6 +2295,211 @@ impl SettingsShellView {
             .into_any_element()
     }
 
+    fn reload_integration_secrets(&mut self, cx: &mut Context<Self>) {
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let names = cx.background_spawn(async move { agent.integration_secrets() }).await;
+            let _ = weak.update(cx, |this, cx| {
+                match names {
+                    Ok(n) => this.integration_secret_names = n,
+                    Err(err) => this.integration_secret_error = Some(err.message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn save_integration_secret(&mut self, name: String, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        if name.is_empty() || value.is_empty() || self.agent_busy {
+            return;
+        }
+        for inp in [&self.ha_token_input, &self.secret_name_input, &self.secret_value_input] {
+            inp.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        }
+        self.run_agent_call(
+            move |agent| agent.set_integration_secret(&name, &value),
+            |this, res, _, _| match res {
+                Ok(names) => {
+                    this.integration_secret_names = names;
+                    this.integration_secret_error = None;
+                }
+                Err(err) => this.integration_secret_error = Some(err.message),
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn remove_integration_secret(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_agent_call(
+            move |agent| agent.clear_integration_secret(&name),
+            |this, res, _, _| match res {
+                Ok(names) => {
+                    this.integration_secret_names = names;
+                    this.integration_secret_error = None;
+                }
+                Err(err) => this.integration_secret_error = Some(err.message),
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn render_integration_secrets_card(
+        &self,
+        t: &FluentTheme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let ha_set = self.integration_secret_names.iter().any(|n| n == HOME_ASSISTANT_SECRET);
+        let ha_state = if ha_set {
+            tr("A Home Assistant token is saved.")
+        } else {
+            tr("No Home Assistant token saved. Create a long-lived access token in your Home Assistant profile.")
+        };
+        let webhook_names: Vec<String> = self
+            .integration_secret_names
+            .iter()
+            .filter(|n| n.as_str() != HOME_ASSISTANT_SECRET)
+            .cloned()
+            .collect();
+        let mut list = v_flex().w_full().gap(px(4.0));
+        if webhook_names.is_empty() {
+            list = list.child(caption(tr("No webhook secrets saved.")).text_color(t.text_secondary));
+        }
+        for (i, name) in webhook_names.into_iter().enumerate() {
+            let remove_name = name.clone();
+            list = list.child(
+                h_flex()
+                    .w_full()
+                    .gap(px(8.0))
+                    .items_center()
+                    .child(div().flex_1().child(body_strong(name).text_color(t.text_primary)))
+                    .child(
+                        FluentButton::new(("settings-webhook-secret-remove", i))
+                            .label(tr("Remove"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.remove_integration_secret(remove_name.clone(), window, cx);
+                            })),
+                    ),
+            );
+        }
+
+        fluent_card(t)
+            .px(px(16.0))
+            .py(px(12.0))
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(px(8.0))
+                    .child(action_card_header(
+                        "Home Assistant access token",
+                        "Stored encrypted for your Windows account in its own file, never in settings.json or rules. It is never shown again after saving.",
+                        t,
+                    ))
+                    .child(caption(ha_state).text_color(t.text_secondary))
+                    .when_some(self.integration_secret_error.clone(), |col, err| {
+                        col.child(caption(err).text_color(t.system_critical))
+                    })
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .flex_wrap()
+                            .gap(px(8.0))
+                            .items_center()
+                            .child(
+                                div().flex_1().min_w(px(160.0)).max_w(px(280.0)).child(
+                                    render_fluent_text_box(
+                                        "settings-ha-token-box",
+                                        &self.ha_token_input,
+                                        false,
+                                        true,
+                                        None,
+                                        window,
+                                        cx,
+                                    )
+                                    .w_full(),
+                                ),
+                            )
+                            .child(
+                                FluentButton::new("settings-ha-token-save")
+                                    .label(tr("Save"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let value = this.ha_token_input.read(cx).value().to_string();
+                                        this.save_integration_secret(HOME_ASSISTANT_SECRET.to_string(), value, window, cx);
+                                    })),
+                            )
+                            .when(ha_set, |row| {
+                                row.child(
+                                    FluentButton::new("settings-ha-token-remove")
+                                        .label(tr("Remove token"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.remove_integration_secret(HOME_ASSISTANT_SECRET.to_string(), window, cx);
+                                        })),
+                                )
+                            }),
+                    )
+                    .child(action_card_header(
+                        "Webhook secrets",
+                        "Rules refer to a secret by its name (secret = \"name\"). Each webhook request is signed with it. Values are never shown again after saving.",
+                        t,
+                    ))
+                    .child(list)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .flex_wrap()
+                            .gap(px(8.0))
+                            .items_center()
+                            .child(
+                                div().min_w(px(120.0)).max_w(px(180.0)).child(
+                                    render_fluent_text_box(
+                                        "settings-webhook-secret-name",
+                                        &self.secret_name_input,
+                                        false,
+                                        false,
+                                        None,
+                                        window,
+                                        cx,
+                                    )
+                                    .w_full(),
+                                ),
+                            )
+                            .child(
+                                div().flex_1().min_w(px(160.0)).max_w(px(280.0)).child(
+                                    render_fluent_text_box(
+                                        "settings-webhook-secret-value",
+                                        &self.secret_value_input,
+                                        false,
+                                        true,
+                                        None,
+                                        window,
+                                        cx,
+                                    )
+                                    .w_full(),
+                                ),
+                            )
+                            .child(
+                                FluentButton::new("settings-webhook-secret-add")
+                                    .label(tr("Add"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let name = this.secret_name_input.read(cx).value().trim().to_string();
+                                        let value = this.secret_value_input.read(cx).value().to_string();
+                                        if name == HOME_ASSISTANT_SECRET {
+                                            this.integration_secret_error =
+                                                Some(tr("That name is kept for the Home Assistant token.").to_string());
+                                            cx.notify();
+                                            return;
+                                        }
+                                        this.save_integration_secret(name, value, window, cx);
+                                    })),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn render_api_key_card(
         &self,
         t: &FluentTheme,
@@ -2670,6 +2926,50 @@ impl SettingsShellView {
                     cx.listener(|this, _, _, cx| {
                         this.dialog = None;
                         this.editor.set_bool("integrations.http", true);
+                        cx.notify();
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
+            SettingsDialog::ConfirmWebhooksEnable => {
+                let msg = tr(WEBHOOKS_ENABLE_TEXT);
+                Some(render_content_dialog(
+                    "settings-webhooks-confirm",
+                    tr("Turn on webhooks?"),
+                    body(msg).text_color(t.text_primary).into_any_element(),
+                    tr("Turn on"),
+                    tr("Cancel"),
+                    true,
+                    false,
+                    t,
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        this.editor.set_bool("integrations.webhooks", true);
+                        cx.notify();
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
+            SettingsDialog::ConfirmHomeAssistantEnable => {
+                let msg = tr(HOME_ASSISTANT_ENABLE_TEXT);
+                Some(render_content_dialog(
+                    "settings-home-assistant-confirm",
+                    tr("Turn on Home Assistant?"),
+                    body(msg).text_color(t.text_primary).into_any_element(),
+                    tr("Turn on"),
+                    tr("Cancel"),
+                    true,
+                    false,
+                    t,
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        this.editor.set_bool("integrations.homeAssistant", true);
                         cx.notify();
                     }),
                     cx.listener(|this, _, _, cx| {
@@ -3639,6 +3939,28 @@ impl SettingsShellView {
                 cards.push(bar);
             }
         }
+        if (group == "integrations" || group == "gate")
+            && crate::views::notices::integrations_reach_network(&self.editor.original)
+            && let Some(bar) = self.guarantee_banner(
+                "settings-integrations-guarantee-off",
+                tr("No-network guarantee off: Recall Gate integrations can reach the network."),
+                settings_bar_w,
+                cx,
+            )
+        {
+            cards.push(bar);
+        }
+        if group == "integrations"
+            && crate::views::notices::gate_reaches_internet(&self.editor.original)
+            && let Some(bar) = self.guarantee_banner(
+                "settings-integrations-http-guarantee-off",
+                tr("No-network guarantee off: Recall Gate can reach the internet."),
+                settings_bar_w,
+                cx,
+            )
+        {
+            cards.push(bar);
+        }
         if group == "ai" {
             if crate::mock::ai_ends_guarantee(&self.editor.original.ai)
                 && let Some(bar) = self.guarantee_banner(
@@ -3830,6 +4152,9 @@ impl SettingsShellView {
         }
         if group == "ai" {
             cards.push(self.render_api_key_card(t, window, cx));
+        }
+        if group == "integrations" {
+            cards.push(self.render_integration_secrets_card(t, window, cx));
         }
         if let Some((_, view)) = self.group_extras.iter().find(|(g, _)| *g == group) {
             cards.push(view.clone().into_any_element());

@@ -139,6 +139,8 @@ pub fn balloon_text(f: &ActiveFallback) -> (&'static str, String) {
         "capture-wgc" => "Desktop duplication keeps failing, so Windows screen capture is used instead.".to_string(),
         "ocr-windows" => "BetterRecall OCR keeps failing on the NPU, so Windows OCR reads the screen instead.".to_string(),
         "whisper-off" => "The speech model keeps failing to load, so audio is not turned into text.".to_string(),
+        "integration-webhook" => "A Recall Gate webhook keeps failing, so its events are not delivered.".to_string(),
+        "integration-home-assistant" => "Calls to Home Assistant keep failing, so Recall Gate rules cannot control it.".to_string(),
         c if c.starts_with("device-") => {
             let what = match &c["device-".len()..] {
                 "embedder" => "Search",
