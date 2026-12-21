@@ -607,6 +607,14 @@ impl RuleSet {
         out
     }
 
+    pub fn has_webhook_rules(&self) -> bool {
+        self.rules.iter().any(|r| r.enabled && steps_have_webhook(&r.steps))
+    }
+
+    pub fn has_home_assistant_action_rules(&self) -> bool {
+        self.rules.iter().any(|r| r.enabled && steps_have_home_assistant(&r.steps))
+    }
+
     pub fn wanted_signals(&self) -> u32 {
         use crate::host::gate_signals as gs;
         let mut mask = 0;
@@ -824,7 +832,7 @@ fn steps_are_powerful(steps: &[StepDef]) -> bool {
     false
 }
 
-fn steps_have_reply(steps: &[StepDef]) -> bool {
+pub(crate) fn steps_have_reply(steps: &[StepDef]) -> bool {
     for step in steps {
         match &step.action {
             ActionDef::Reply { .. } => return true,
@@ -833,6 +841,36 @@ fn steps_have_reply(steps: &[StepDef]) -> bool {
             _ => {}
         }
         if steps_have_reply(&step.on_error) {
+            return true;
+        }
+    }
+    false
+}
+
+fn steps_have_webhook(steps: &[StepDef]) -> bool {
+    for step in steps {
+        match &step.action {
+            ActionDef::Webhook { .. } => return true,
+            ActionDef::ForEach { body, .. } if steps_have_webhook(body) => return true,
+            ActionDef::Parallel { branches, .. } if branches.iter().any(|b| steps_have_webhook(b)) => return true,
+            _ => {}
+        }
+        if steps_have_webhook(&step.on_error) {
+            return true;
+        }
+    }
+    false
+}
+
+fn steps_have_home_assistant(steps: &[StepDef]) -> bool {
+    for step in steps {
+        match &step.action {
+            ActionDef::HomeAssistant { .. } => return true,
+            ActionDef::ForEach { body, .. } if steps_have_home_assistant(body) => return true,
+            ActionDef::Parallel { branches, .. } if branches.iter().any(|b| steps_have_home_assistant(b)) => return true,
+            _ => {}
+        }
+        if steps_have_home_assistant(&step.on_error) {
             return true;
         }
     }

@@ -26,7 +26,7 @@ use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleO
 use windows::core::PCWSTR;
 
 use super::gate::engine::MessageOrigin;
-use super::gate::shots::{self, ShotDest, ShotImage, ShotRequest};
+use super::gate::shots::{self, ReplyOutcome, ShotDest, ShotImage, ShotRequest};
 use super::gate::{
     GateConfig, GateEngine, GateEvent, GateHost, GateLogLevel, RuleSet,
 };
@@ -411,6 +411,7 @@ impl GateRuntime {
                 e.shutdown();
                 AgentLog::info("recall gate turned off, rules stopped");
             }
+            super::gate::integrations::clear_all_alerts();
             return;
         }
         if !loaded || has_engine {
@@ -500,6 +501,8 @@ impl GateRuntime {
             if running { "started" } else { "loaded while off" },
             g.rules.as_ref().map(|r| r.rule_names().len()).unwrap_or(0)
         ));
+        drop(g);
+        self.clear_unused_integration_alerts();
     }
 
     pub fn cancel_shots(&self) {
@@ -527,6 +530,7 @@ impl GateRuntime {
         if let Some(e) = engine {
             e.shutdown();
         }
+        super::gate::integrations::clear_all_alerts();
         for (_, p) in edits {
             let _ = std::fs::remove_file(p);
         }
@@ -847,6 +851,7 @@ impl GateRuntime {
             if let Some(ha) = g.ha.take() {
                 ha.stop();
             }
+            crate::host::fallbacks::clear(crate::host::gate::ha_watch::HA_LINK_FALLBACK_ID);
             return;
         }
         let key = HaWatch::key_for(&url, &entities);
@@ -1058,6 +1063,34 @@ impl GateRuntime {
         Some(AgentError::InvalidOperation(hits.join("\n")))
     }
 
+    fn clear_unused_integration_alerts(&self) {
+        let (enabled, webhook_used, ha_action_used, ha_trigger_used) = {
+            let g = self.lock();
+            let enabled = g.enabled && g.engine.is_some();
+            let (wh, ha_act, ha_trig) = g
+                .rules
+                .as_ref()
+                .map(|r| {
+                    (
+                        r.has_webhook_rules(),
+                        r.has_home_assistant_action_rules(),
+                        !r.home_assistant_entities().is_empty(),
+                    )
+                })
+                .unwrap_or((false, false, false));
+            (enabled, wh, ha_act, ha_trig)
+        };
+        if !enabled || !webhook_used {
+            super::gate::integrations::clear_webhook_alert();
+        }
+        if !enabled || !ha_action_used {
+            super::gate::integrations::clear_home_assistant_alert();
+        }
+        if !enabled || !ha_trigger_used {
+            crate::host::fallbacks::clear(super::gate::ha_watch::HA_LINK_FALLBACK_ID);
+        }
+    }
+
     fn save(&self, set: RuleSet) -> Result<String, AgentError> {
         let Some(store) = self.core.store() else {
             return Err(AgentError::InvalidOperation("Store is not open.".to_string()));
@@ -1073,6 +1106,7 @@ impl GateRuntime {
         }
         g.rules = Some(set);
         drop(g);
+        self.clear_unused_integration_alerts();
         self.ha_sync(&self.core.settings().current());
         Ok("null".to_string())
     }
@@ -1153,27 +1187,30 @@ impl GateRuntime {
                     (engine, wants_reply)
                 };
                 let id = engine
-                    .run_from(&rule, dry, source.as_str(), payload, caller)
+                    .run_from(&rule, dry, source.as_str(), payload, if wants_reply { caller } else { None })
                     .map_err(AgentError::InvalidOperation)?;
                 if id == 0 {
                     return ser(json!({ "held": true }));
                 }
                 if wants_reply {
-                    let reply_img = engine.wait_reply(id, Duration::from_millis(shots::REPLY_WAIT_MS));
-                    let mut out = json!({ "runId": id });
-                    if let Some(img) = reply_img {
-                        let mut data = br_contracts::dotnet_base64::encode(&img.bytes);
-                        out["image"] = json!({
-                            "mime": img.mime,
-                            "width": img.width,
-                            "height": img.height,
-                            "bytes": img.bytes.len(),
-                            "data": data,
-                        });
-                        zeroize::Zeroize::zeroize(&mut data);
-                        drop(img);
-                    }
-                    return ser(out);
+                    return match engine.wait_reply(id, Duration::from_millis(shots::REPLY_WAIT_MS)) {
+                        ReplyOutcome::Image(img) => {
+                            let mut data = br_contracts::dotnet_base64::encode(&img.bytes);
+                            let reply = format!(
+                                r#"{{"runId":{id},"image":{{"mime":{:?},"width":{},"height":{},"bytes":{},"data":"{data}"}}}}"#,
+                                img.mime,
+                                img.width,
+                                img.height,
+                                img.bytes.len(),
+                            );
+                            // PRIVACY: zeroize the temporary base64 buffer and drop image bytes right after serializing.
+                            zeroize::Zeroize::zeroize(&mut data);
+                            drop(img);
+                            Ok(reply)
+                        }
+                        ReplyOutcome::Cancelled => ser(json!({ "runId": id, "cancelled": true })),
+                        ReplyOutcome::Done => ser(json!({ "runId": id })),
+                    };
                 }
                 ser(json!({ "runId": id }))
             }

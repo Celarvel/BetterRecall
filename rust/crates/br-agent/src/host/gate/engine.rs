@@ -24,12 +24,13 @@ use super::actions::{
 use super::expr::{EvalContext, Expr, ExprRoot, Template, glob_match};
 use super::integrations::IntegrationSwitches;
 use super::protect::ProtectScan;
-use super::shots::{ReplyBox, ShotDest, ShotImage, ShotRequest};
+use super::shots::{ReplyBox, ReplyOutcome, ShotDest, ShotImage, ShotRequest};
 use super::model::{
     ActionDef, DEFAULT_ACTION_TIMEOUT_MS, GateLimits, HttpMethod, JoinMode, MAX_ACTION_TIMEOUT_MS,
     MAX_PROGRAM_STDIN,
     MessageFrom, OnBusy, PayloadTemplate, RuleDef, RuleSet, StepDef, TriggerKind, ValueExpr,
     check_json_payload_size, clamp_json_payload, extract_http_host, is_local_host,
+    steps_have_reply,
 };
 
 const SAVE_VARS_DEBOUNCE_MS: i64 = 5_000;
@@ -322,17 +323,7 @@ impl GateEngine {
             }
         }
 
-        let initial_vars: HashMap<String, Value> = vars_json
-            .and_then(|s| serde_json::from_str::<HashMap<String, Value>>(s).ok())
-            .map(|mut m| {
-                if serde_json::to_vec(&m)
-                    .is_ok_and(|b| b.len() > GateLimits::MAX_PAYLOAD_BYTES)
-                {
-                    m.clear();
-                }
-                m
-            })
-            .unwrap_or_default();
+        let (initial_vars, initial_tainted) = parse_persisted_vars(vars_json);
 
         let snap_c = snapshot.clone();
         let shutdown_c = shutdown.clone();
@@ -350,6 +341,7 @@ impl GateEngine {
                     host_c,
                     cfg,
                     initial_vars,
+                    initial_tainted,
                     act_tx,
                     sched_tx_c,
                     snap_c,
@@ -452,7 +444,7 @@ impl GateEngine {
         });
     }
 
-    pub fn wait_reply(&self, run_id: u64, timeout: Duration) -> Option<Arc<ShotImage>> {
+    pub fn wait_reply(&self, run_id: u64, timeout: Duration) -> ReplyOutcome {
         self.inner.replies.wait(run_id, timeout)
     }
 
@@ -681,6 +673,24 @@ impl ShotOut {
     }
 }
 
+fn http_shot_allowed(url: &str, cfg: &GateConfig) -> Result<(), String> {
+    let Some(host) = extract_http_host(url) else {
+        return Err("invalid http url".to_string());
+    };
+    let host_ok = is_local_host(&host)
+        || cfg
+            .allow_hosts
+            .iter()
+            .any(|h| h.trim().eq_ignore_ascii_case(&host));
+    if !host_ok {
+        return Err("host not allowed".to_string());
+    }
+    if !is_local_host(&host) && !cfg.http_out {
+        return Err(super::integrations::HTTP_OFF.to_string());
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn deliver_shot(
     host: &dyn GateHost,
@@ -688,6 +698,7 @@ fn deliver_shot(
     image: &Arc<ShotImage>,
     to: ShotOut,
     cfg: &GateConfig,
+    switches: &IntegrationSwitches,
     deadline: Instant,
     cancel: &Arc<AtomicBool>,
     shutdown: &Arc<AtomicBool>,
@@ -707,6 +718,13 @@ fn deliver_shot(
     if !still_valid(image) || cancel.load(Ordering::Acquire) || shutdown.load(Ordering::Acquire) {
         return refuse("cancelled", ERR_SHOT_CANCELLED);
     }
+    let mut live_cfg = cfg.clone();
+    switches.apply(&mut live_cfg);
+    if let ShotOut::Http { url, .. } = &to
+        && let Err(e) = http_shot_allowed(url, &live_cfg)
+    {
+        return refuse("refused, http not allowed", &e);
+    }
     if !br_core::ipc::image_budget::ImageBudget::try_take(n) {
         return refuse("refused, image rate limit", ERR_SHOT_RATE);
     }
@@ -717,6 +735,8 @@ fn deliver_shot(
     if !still_valid(image) || cancel.load(Ordering::Acquire) || shutdown.load(Ordering::Acquire) {
         return refuse("cancelled after confirm", ERR_SHOT_CANCELLED);
     }
+    // PRIVACY: re-check current integration switches and allowHosts right after confirmation before sending.
+    switches.apply(&mut live_cfg);
     let asked = if confirmed { "confirmed" } else { "not asked (confirmation off)" };
     let res = match to {
         ShotOut::Http { url, method, mut headers, multipart, timeout_ms } => {
@@ -728,18 +748,18 @@ fn deliver_shot(
                 headers.push(("Content-Type".to_string(), ctype));
             }
             let r = super::actions::run_http_bytes(
-                &url, method, Some(&body), &headers, timeout_ms, cfg, deadline, cancel, shutdown,
+                &url, method, Some(&body), &headers, timeout_ms, &live_cfg, deadline, cancel, shutdown,
             );
             zeroize::Zeroize::zeroize(&mut body);
             r
         }
-        ShotOut::File { path } => match cfg
+        ShotOut::File { path } => match live_cfg
             .protect_system
-            .then(|| ProtectScan::write_path(Path::new(&path), &cfg.data_home))
+            .then(|| ProtectScan::write_path(Path::new(&path), &live_cfg.data_home))
             .flatten()
         {
             Some(reason) => Err(format!("blocked by Recall Gate protection: it {reason}")),
-            None => super::actions::run_write_bytes(&path, &image.bytes, false, cfg, super::shots::MAX_SHOT_BYTES),
+            None => super::actions::run_write_bytes(&path, &image.bytes, false, &live_cfg, super::shots::MAX_SHOT_BYTES),
         },
         ShotOut::Pipe { name, read, server, timeout_ms } => super::pipe_action::run_pipe_bytes(
             &name,
@@ -748,6 +768,7 @@ fn deliver_shot(
             read,
             server.as_ref(),
             timeout_ms,
+            Some(image.epoch),
             cancel,
             shutdown,
         ),
@@ -968,6 +989,7 @@ fn action_worker(
                 &image,
                 to,
                 &live_cfg,
+                &switches,
                 job.deadline,
                 &combined_cancel,
                 &shutdown,
@@ -1194,14 +1216,16 @@ struct Scheduler {
     tainted_vars: HashSet<String>,
     replies: Arc<ReplyBox>,
     shot_slots: Arc<Mutex<HashMap<u64, Arc<ShotImage>>>>,
-    remote_http: HashMap<u64, u64>,
+    remote_http: HashMap<u64, (u64, String)>,
 }
 
 impl Scheduler {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         host: Arc<dyn GateHost>,
         cfg: GateConfig,
         vars: HashMap<String, Value>,
+        tainted_vars: HashSet<String>,
         act_tx: mpsc::Sender<ActionJob>,
         sched_tx: mpsc::Sender<SchedMsg>,
         snapshot: Arc<Mutex<SharedSnapshot>>,
@@ -1232,7 +1256,7 @@ impl Scheduler {
             sched_tx,
             snapshot,
             shutdown,
-            tainted_vars: HashSet::new(),
+            tainted_vars,
             replies: Arc::new(ReplyBox::default()),
             shot_slots: Arc::new(Mutex::new(HashMap::new())),
             remote_http: HashMap::new(),
@@ -1379,12 +1403,14 @@ impl Scheduler {
                 let webhooks_off = self.cfg.webhooks_out && !cfg.webhooks_out;
                 let home_assistant_off = self.cfg.home_assistant && !cfg.home_assistant;
                 let http_off = self.cfg.http_out && !cfg.http_out;
+                let hosts_changed = self.cfg.allow_hosts != cfg.allow_hosts;
                 self.cfg = cfg;
                 if webhooks_off || home_assistant_off {
                     self.drop_integration_sends(webhooks_off, home_assistant_off);
                 }
-                if http_off {
-                    self.drop_remote_http();
+                if http_off || hosts_changed {
+                    let allow = self.cfg.allow_hosts.clone();
+                    self.drop_remote_http(http_off, &allow);
                 }
                 false
             }
@@ -1559,10 +1585,16 @@ impl Scheduler {
             new_vars.insert(k.clone(), val);
         }
         self.vars = new_vars;
+        let before_taint = self.tainted_vars.len();
+        self.tainted_vars.retain(|k| self.vars.contains_key(k));
+        if self.tainted_vars.len() != before_taint {
+            self.mark_vars_dirty();
+        }
 
         let mut old_history: HashMap<String, VecDeque<RunRecord>> = HashMap::new();
         let mut old_meta: HashMap<String, OldRuleMeta> = HashMap::new();
         let mut old_missed: HashMap<String, SavedMissed> = HashMap::new();
+        let mut old_queues: HashMap<String, VecDeque<QueuedTrigger>> = HashMap::new();
         for rt in self.rules.drain(..) {
             old_meta.insert(
                 rt.def.name.clone(),
@@ -1570,6 +1602,9 @@ impl Scheduler {
             );
             if let Some(m) = rt.missed_while_paused {
                 old_missed.insert(rt.def.name.clone(), (rt.def.trigger.trigger_key.clone(), m));
+            }
+            if !rt.queue.is_empty() {
+                old_queues.insert(rt.def.name.clone(), rt.queue);
             }
             old_history.insert(rt.def.name, rt.history);
         }
@@ -1590,6 +1625,14 @@ impl Scheduler {
             }
             if let Some(h) = old_history.remove(&name) {
                 rt.history = h;
+            }
+            if rt.def.enabled
+                && let Some(mut q) = old_queues.remove(&name)
+            {
+                if !rt.def.outside {
+                    q.retain(|e| e.trigger_desc != "manual:outside");
+                }
+                rt.queue = q;
             }
             if (self.paused
                 || (self.locked && !rt.def.while_locked.unwrap_or(self.default_while_locked)))
@@ -1613,10 +1656,24 @@ impl Scheduler {
         for id in to_cancel {
             self.cancel_run(id, "cancelled: rule removed or disabled");
         }
+        for (_, q) in old_queues {
+            for queued in q {
+                if let Some((caller_id, caller_token)) = queued.parent_call {
+                    self.on_call_child_done(
+                        caller_id,
+                        caller_token,
+                        false,
+                        "cancelled: rule removed or disabled".to_string(),
+                        Value::Null,
+                    );
+                }
+            }
+        }
 
         let now = now_ms();
         for i in 0..self.rules.len() {
             self.schedule_rule_next(i, now);
+            self.drain_rule_queue(i);
         }
         self.maybe_compact_timers();
         self.publish_snapshot();
@@ -1714,8 +1771,27 @@ impl Scheduler {
         self.rules[idx].missed_while_paused = Some((payload, trigger_desc, hop));
     }
 
+    fn drop_rule_queue(&mut self, idx: usize, reason: &str) {
+        let dropped: Vec<QueuedTrigger> = self.rules[idx].queue.drain(..).collect();
+        for q in dropped {
+            if let Some((caller_id, caller_token)) = q.parent_call {
+                self.on_call_child_done(
+                    caller_id,
+                    caller_token,
+                    false,
+                    reason.to_string(),
+                    Value::Null,
+                );
+            }
+        }
+    }
+
     fn drain_rule_queue(&mut self, idx: usize) {
-        if self.held(idx) || !self.rules[idx].def.enabled {
+        if !self.rules[idx].def.enabled {
+            self.drop_rule_queue(idx, "rule disabled");
+            return;
+        }
+        if self.held(idx) {
             return;
         }
         loop {
@@ -1767,6 +1843,9 @@ impl Scheduler {
         if source == "outside" && !self.rules[idx].def.outside {
             return Err("rule does not accept outside runs (set outside = true)".to_string());
         }
+        if source != "ui" && !self.rules[idx].def.enabled {
+            return Err("rule disabled".to_string());
+        }
         let mut payload = json!({ "source": source });
         if let Some(p) = outside_payload {
             payload["payload"] = p;
@@ -1799,8 +1878,9 @@ impl Scheduler {
         if self.active_top_runs() >= GateLimits::MAX_RUNS {
             return Err("maximum concurrent runs reached".to_string());
         }
+        let wants_reply = !dry && source == "outside" && steps_have_reply(&self.rules[idx].def.steps);
         let run_id = self.start_run(idx, payload, trigger_desc, dry, 0, None, None);
-        if source == "outside"
+        if wants_reply
             && let Some(c) = caller
             && let Some(run) = self.runs.get_mut(&run_id)
         {
@@ -2686,31 +2766,36 @@ impl Scheduler {
                     return StepControl::Continue;
                 }
                 let run_tainted = self.runs.get(&run_id).is_none_or(|r| r.tainted);
-                for (k, _) in &evaluated {
-                    if run_tainted {
-                        self.tainted_vars.insert(k.clone());
-                    } else {
-                        self.tainted_vars.remove(k);
-                    }
-                }
                 let mut candidate = self.vars.clone();
                 let mut changed = false;
+                let mut taint_changed = false;
+                let keys: Vec<String> = evaluated.iter().map(|(k, _)| k.clone()).collect();
                 for (k, v) in evaluated {
                     if candidate.get(&k) != Some(&v) {
                         candidate.insert(k, v);
                         changed = true;
                     }
                 }
-                if changed {
-                    if serde_json::to_vec(&candidate)
+                if changed
+                    && serde_json::to_vec(&candidate)
                         .is_ok_and(|b| b.len() > GateLimits::MAX_PAYLOAD_BYTES)
-                    {
-                        return StepControl::Failed(
-                            "set".to_string(),
-                            "state size limit exceeded".to_string(),
-                        );
+                {
+                    return StepControl::Failed(
+                        "set".to_string(),
+                        "state size limit exceeded".to_string(),
+                    );
+                }
+                for k in keys {
+                    if run_tainted {
+                        taint_changed |= self.tainted_vars.insert(k);
+                    } else {
+                        taint_changed |= self.tainted_vars.remove(&k);
                     }
+                }
+                if changed {
                     self.vars = candidate;
+                }
+                if changed || taint_changed {
                     self.mark_vars_dirty();
                 }
                 self.record_and_advance(run_id, "set".to_string(), "ok");
@@ -2944,6 +3029,7 @@ impl Scheduler {
                 };
                 if let Some(img_id) = image {
                     let eff_timeout = timeout_ms.or(step.timeout_ms);
+                    let remote_host = extract_http_host(&u).filter(|h| !is_local_host(h));
                     let to = ShotOut::Http {
                         url: u,
                         method: *method,
@@ -2951,7 +3037,13 @@ impl Scheduler {
                         multipart: multipart.clone(),
                         timeout_ms: eff_timeout,
                     };
-                    return self.dispatch_shot(run_id, step, img_id, "http", dry, to);
+                    let ctl = self.dispatch_shot(run_id, step, img_id, "http", dry, to);
+                    if let Some(host) = remote_host
+                        && let Some(RunState { wait: WaitState::WaitingForAction { token, .. }, .. }) = self.runs.get(&run_id)
+                    {
+                        self.remote_http.insert(run_id, (*token, host));
+                    }
+                    return ctl;
                 }
                 if dry {
                     self.record_and_advance(
@@ -2966,7 +3058,7 @@ impl Scheduler {
                 }
                 self.mark_tainted(run_id);
                 let eff_timeout = timeout_ms.or(step.timeout_ms);
-                let remote = extract_http_host(&u).is_some_and(|h| !is_local_host(&h));
+                let remote_host = extract_http_host(&u).filter(|h| !is_local_host(h));
                 let ctl = self.dispatch_action(
                     run_id,
                     eff_timeout,
@@ -2978,10 +3070,10 @@ impl Scheduler {
                         timeout_ms: eff_timeout,
                     },
                 );
-                if remote
+                if let Some(host) = remote_host
                     && let Some(RunState { wait: WaitState::WaitingForAction { token, .. }, .. }) = self.runs.get(&run_id)
                 {
-                    self.remote_http.insert(run_id, *token);
+                    self.remote_http.insert(run_id, (*token, host));
                 }
                 ctl
             }
@@ -3579,19 +3671,30 @@ impl Scheduler {
         }
     }
 
-    fn drop_remote_http(&mut self) {
-        let waiting: Vec<(u64, u64)> = self.remote_http.drain().collect();
+    fn drop_remote_http(&mut self, all: bool, allow_hosts: &[String]) {
+        let mut keep = HashMap::new();
         let mut hits = Vec::new();
-        for (run_id, token) in waiting {
-            if let Some(RunState { wait: WaitState::WaitingForAction { token: t, action_cancel }, .. }) = self.runs.get(&run_id)
-                && *t == token
-            {
-                action_cancel.store(true, Ordering::Release);
-                hits.push((run_id, token));
+        for (run_id, (token, host)) in self.remote_http.drain() {
+            let disallowed = all || !allow_hosts.iter().any(|h| h.trim().eq_ignore_ascii_case(&host));
+            if disallowed {
+                if let Some(RunState { wait: WaitState::WaitingForAction { token: t, action_cancel }, .. }) = self.runs.get(&run_id)
+                    && *t == token
+                {
+                    action_cancel.store(true, Ordering::Release);
+                    let reason = if all {
+                        super::integrations::HTTP_OFF
+                    } else {
+                        "host not allowed"
+                    };
+                    hits.push((run_id, token, reason));
+                }
+            } else {
+                keep.insert(run_id, (token, host));
             }
         }
-        for (run_id, token) in hits {
-            self.handle_action_done(run_id, token, Err(super::integrations::HTTP_OFF.to_string()));
+        self.remote_http = keep;
+        for (run_id, token, reason) in hits {
+            self.handle_action_done(run_id, token, Err(reason.to_string()));
         }
     }
 
@@ -3601,7 +3704,7 @@ impl Scheduler {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&token);
-        if self.remote_http.get(&run_id) == Some(&token) {
+        if self.remote_http.get(&run_id).is_some_and(|(t, _)| *t == token) {
             self.remote_http.remove(&run_id);
         }
         let valid = self.runs.get(&run_id).is_some_and(|r| {
@@ -4002,6 +4105,12 @@ impl Scheduler {
         let Some(mut run) = self.runs.remove(&run_id) else {
             return;
         };
+        if run.parent_parallel.is_none()
+            && let Some((root, _)) = run.reply_run
+        {
+            self.replies.cancel(root);
+        }
+        run.images.clear();
         run.cancel.store(true, Ordering::Release);
         if let WaitState::WaitingForAction {
             ref action_cancel, ..
@@ -4039,6 +4148,16 @@ impl Scheduler {
             steps: run.step_records,
         };
         let ridx_opt = self.rule_index.get(&run.rule_name).copied();
+        if !run.dry && run.parent_parallel.is_none() {
+            let class = classify_result(reason);
+            let res_class = public_class(&class);
+            let event = if res_class == "error" { "failed" } else { "finished" };
+            let line = json!({ "event": event, "runId": run.run_id, "ts": end_ms, "result": res_class });
+            match ridx_opt {
+                Some(ridx) => self.public_event(ridx, line),
+                None => self.host.public_event(&line.to_string()),
+            }
+        }
         if let Some(ridx) = ridx_opt {
             let rt = &mut self.rules[ridx];
             if !run.dry {
@@ -4137,7 +4256,7 @@ impl Scheduler {
     }
 
     fn persist_vars(&mut self) {
-        if let Ok(s) = serde_json::to_string(&self.vars) {
+        if let Some(s) = format_persisted_vars(&self.vars, &self.tainted_vars) {
             self.host.save_vars(&s);
         }
         self.vars_dirty = false;
@@ -4880,6 +4999,58 @@ fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+const VARS_ENVELOPE_KEY: &str = "__br_gate_vars";
+
+fn parse_persisted_vars(vars_json: Option<&str>) -> (HashMap<String, Value>, HashSet<String>) {
+    let Some(s) = vars_json else {
+        return (HashMap::new(), HashSet::new());
+    };
+    let Ok(Value::Object(mut obj)) = serde_json::from_str::<Value>(s) else {
+        return (HashMap::new(), HashSet::new());
+    };
+    let (vars_val, tainted_val) = if obj.len() == 3
+        && obj.get(VARS_ENVELOPE_KEY).and_then(Value::as_u64) == Some(1)
+        && matches!(obj.get("vars"), Some(Value::Object(_)))
+        && matches!(obj.get("tainted"), Some(Value::Array(_)))
+    {
+        (obj.remove("vars"), obj.remove("tainted"))
+    } else {
+        (Some(Value::Object(obj)), None)
+    };
+    let mut vars: HashMap<String, Value> = vars_val
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    if serde_json::to_vec(&vars).is_ok_and(|b| b.len() > GateLimits::MAX_PAYLOAD_BYTES) {
+        vars.clear();
+        return (vars, HashSet::new());
+    }
+    let tainted: HashSet<String> = tainted_val
+        .and_then(|v| v.as_array().cloned())
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .filter(|k| vars.contains_key(k))
+        .collect();
+    (vars, tainted)
+}
+
+fn format_persisted_vars(
+    vars: &HashMap<String, Value>,
+    tainted_vars: &HashSet<String>,
+) -> Option<String> {
+    let mut tainted: Vec<&str> = tainted_vars
+        .iter()
+        .filter(|k| vars.contains_key(*k))
+        .map(String::as_str)
+        .collect();
+    tainted.sort_unstable();
+    let mut map = Map::with_capacity(3);
+    map.insert(VARS_ENVELOPE_KEY.to_string(), Value::from(1u64));
+    map.insert("vars".to_string(), serde_json::to_value(vars).ok()?);
+    map.insert("tainted".to_string(), serde_json::to_value(tainted).ok()?);
+    serde_json::to_string(&Value::Object(map)).ok()
 }
 
 fn now_iso() -> String {
