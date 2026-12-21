@@ -5762,9 +5762,11 @@ impl AgentControl for AgentHost {
         } else {
             ""
         };
-        self.notify_privacy(
+        self.notify(
+            Notification::RecallGate,
             "A program wants to use Recall Gate",
             &format!("{display} was refused. Open BetterRecall to allow it or not.{extra}"),
+            Some(true),
         );
         self.on_warnings_changed();
     }

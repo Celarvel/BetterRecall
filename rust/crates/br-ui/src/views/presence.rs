@@ -113,11 +113,13 @@ pub fn render_presence_password_dialog<V: 'static>(
 
 pub type PresenceDone<V> = fn(&mut V, Result<(), String>, &mut Window, &mut Context<V>);
 
+pub type PresenceCall = Arc<dyn Fn(&dyn AgentApi) -> Result<(), AgentError> + Send + Sync>;
+
 pub struct PresencePrompt {
     input: Entity<InputState>,
     dialog: Option<Option<String>>,
     busy: bool,
-    pending: Option<(String, bool)>,
+    pending: Option<PresenceCall>,
 }
 
 impl PresencePrompt {
@@ -168,19 +170,31 @@ impl PresencePrompt {
         window: &mut Window,
         cx: &mut Context<V>,
     ) {
+        let call: PresenceCall = Arc::new(move |agent| agent.set_bool_setting(&key, value).map(|_| ()));
+        Self::call_with_presence(get, agent, call, done, window, cx);
+    }
+
+    pub fn call_with_presence<V: 'static>(
+        get: fn(&mut V) -> &mut PresencePrompt,
+        agent: Arc<dyn AgentApi>,
+        call: PresenceCall,
+        done: PresenceDone<V>,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
         cx.spawn_in(window, async move |weak, cx| {
             let res = cx
                 .background_spawn({
                     let agent = agent.clone();
-                    let key = key.clone();
-                    async move { agent.set_bool_setting(&key, value) }
+                    let call = call.clone();
+                    async move { call(agent.as_ref()) }
                 })
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| match res {
-                Ok(_) => done(this, Ok(()), window, cx),
+                Ok(()) => done(this, Ok(()), window, cx),
                 // PRIVACY: Hold privacy-weakening writes pending until presence is confirmed via Hello or password.
                 Err(e) if AgentErrors::is_presence_required(&e.message) => {
-                    get(this).pending = Some((key, value));
+                    get(this).pending = Some(call);
                     Self::confirm(get, agent, done, this, window, cx);
                 }
                 Err(e) => done(this, Err(e.message), window, cx),
@@ -238,14 +252,14 @@ impl PresencePrompt {
                 .update(cx, |this, _| get(this).pending.take())
                 .ok()
                 .flatten();
-            let Some((key, value)) = pending else {
+            let Some(call) = pending else {
                 return;
             };
             let res = cx
-                .background_spawn(async move { agent.set_bool_setting(&key, value) })
+                .background_spawn(async move { call(agent.as_ref()) })
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| {
-                done(this, res.map(|_| ()).map_err(|e| e.message), window, cx);
+                done(this, res.map_err(|e| e.message), window, cx);
             });
         })
         .detach();

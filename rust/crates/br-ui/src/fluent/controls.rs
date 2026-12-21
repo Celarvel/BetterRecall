@@ -889,6 +889,7 @@ pub struct FluentInfoBar {
     on_action: Option<ClickHandler>,
     action2_label: Option<SharedString>,
     on_action2: Option<ClickHandler>,
+    more_actions: Vec<(SharedString, ClickHandler)>,
     on_close: Option<ClickHandler>,
     compact: bool,
 }
@@ -910,6 +911,7 @@ impl FluentInfoBar {
             action_label: None,
             action2_label: None,
             on_action2: None,
+            more_actions: Vec::new(),
             on_action: None,
             on_close: None,
             compact: false,
@@ -948,6 +950,15 @@ impl FluentInfoBar {
     ) -> Self {
         self.action2_label = Some(label.into());
         self.on_action2 = Some(Rc::new(on_click));
+        self
+    }
+
+    pub fn more_action(
+        mut self,
+        label: impl Into<SharedString>,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.more_actions.push((label.into(), Rc::new(on_click)));
         self
     }
 
@@ -1002,20 +1013,21 @@ impl RenderOnce for FluentInfoBar {
 
         let has_title = !self.title.is_empty();
         let has_msg = !self.message.is_empty();
-        let has_action = self.action_label.is_some() || self.action2_label.is_some();
+        let has_action =
+            self.action_label.is_some() || self.action2_label.is_some() || !self.more_actions.is_empty();
 
         let title_w = measure_text_px(&self.title, FontWeight::SEMIBOLD, window);
         let msg_w = measure_text_px(&self.message, FontWeight::NORMAL, window);
-        let action_w = [self.action_label.as_ref(), self.action2_label.as_ref()]
+        let action_labels: Vec<&SharedString> = [self.action_label.as_ref(), self.action2_label.as_ref()]
             .into_iter()
             .flatten()
+            .chain(self.more_actions.iter().map(|(l, _)| l))
+            .collect();
+        let action_w = action_labels
+            .iter()
             .map(|lbl| measure_text_px(lbl, FontWeight::NORMAL, window) + 24.0)
             .sum::<f32>()
-            + if self.action_label.is_some() && self.action2_label.is_some() {
-                8.0
-            } else {
-                0.0
-            };
+            + 8.0 * action_labels.len().saturating_sub(1) as f32;
 
         let chrome_w = 2.0
             + 16.0
@@ -1067,11 +1079,26 @@ impl RenderOnce for FluentInfoBar {
             }
             btn
         });
+        let more_btns: Vec<FluentButton> = self
+            .more_actions
+            .into_iter()
+            .enumerate()
+            .map(|(i, (label, cb))| {
+                FluentButton::new(ElementId::NamedChild(
+                    std::sync::Arc::new(self.id.clone()),
+                    format!("action-more-{i}").into(),
+                ))
+                    .label(label)
+                    .on_click(move |ev, window, cx| cb(ev, window, cx))
+            })
+            .collect();
         let action_btn = has_action.then(|| {
             h_flex()
+                .flex_wrap()
                 .gap(px(8.0))
                 .children(first_btn)
                 .children(second_btn)
+                .children(more_btns)
         });
 
         if self.compact {
@@ -1170,7 +1197,7 @@ impl RenderOnce for FluentInfoBar {
                     )
                 })
                 .when_some(action_btn, |d, btn| {
-                    d.child(h_flex().mt(px(8.0)).child(btn))
+                    d.child(btn.w_full().min_w_0().mt(px(8.0)))
                 })
                 .into_any_element()
         };

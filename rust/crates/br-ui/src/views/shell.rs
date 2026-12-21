@@ -32,8 +32,8 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption, subtitle};
 use crate::i18n::{tr, trf};
 use crate::mock::{
-    AgentApi, AgentError, AgentErrorKind, friendly_error_text, is_user_paused, pause_button_label,
-    status_detail_parts, status_state_parts,
+    AgentApi, AgentError, AgentErrorKind, GateCallerAnswer, GateCallerPrompt, GateCallersReply,
+    friendly_error_text, is_user_paused, pause_button_label, status_detail_parts, status_state_parts,
 };
 use crate::views::about::{AboutEvent, AboutView};
 use crate::views::presence::PresencePrompt;
@@ -107,6 +107,12 @@ pub struct MainShell {
     action_bar: Option<(InfoBarSeverity, String)>,
     home_error: Option<String>,
     home_presence: PresencePrompt,
+    gate_callers: GateCallersReply,
+    gate_callers_loading: bool,
+    gate_callers_dirty: bool,
+    gate_callers_hidden: Vec<String>,
+    caller_answering: Option<String>,
+    caller_presence: PresencePrompt,
     start_busy: bool,
     start_gen: u64,
     reset_confirm_open: bool,
@@ -482,6 +488,14 @@ impl MainShell {
             window,
             cx,
         ));
+        let caller_presence = PresencePrompt::new(window, cx);
+        subscriptions.push(caller_presence.subscribe_enter(
+            |v: &mut Self| &mut v.caller_presence,
+            agent.clone(),
+            Self::caller_presence_done,
+            window,
+            cx,
+        ));
 
         let initial_page = if args.mock_firstrun && !args.page_explicit {
             Page::Consent
@@ -522,7 +536,7 @@ impl MainShell {
             None => this.maybe_show_whats_new(window, cx),
         });
 
-        Self {
+        let mut shell = Self {
             hide_main_hook,
             agent,
             active_page: initial_page,
@@ -544,6 +558,12 @@ impl MainShell {
             action_bar: None,
             home_error: None,
             home_presence,
+            gate_callers: GateCallersReply::default(),
+            gate_callers_loading: false,
+            gate_callers_dirty: false,
+            gate_callers_hidden: Vec::new(),
+            caller_answering: None,
+            caller_presence,
             start_busy: false,
             start_gen: 0,
             reset_confirm_open: false,
@@ -597,7 +617,9 @@ impl MainShell {
             focus_handle,
             nav_toggle_focus,
             _subscriptions: subscriptions,
-        }
+        };
+        shell.refresh_gate_callers(cx);
+        shell
     }
 
     pub fn focus_initial(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -701,6 +723,89 @@ impl MainShell {
 
     pub fn on_status_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.on_bench_changed(window, cx);
+        self.refresh_gate_callers(cx);
+        cx.notify();
+    }
+
+    fn refresh_gate_callers(&mut self, cx: &mut Context<Self>) {
+        let s = self.agent.settings();
+        if !(s.gate.enabled && s.gate.allow_outside_trigger) {
+            if !self.gate_callers.pending.is_empty() {
+                self.gate_callers.pending.clear();
+                cx.notify();
+            }
+            return;
+        }
+        if self.gate_callers_loading {
+            self.gate_callers_dirty = true;
+            return;
+        }
+        self.gate_callers_loading = true;
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx.background_spawn(async move { agent.gate_callers() }).await;
+            let _ = weak.update(cx, |this, cx| {
+                this.gate_callers_loading = false;
+                if let Ok(reply) = res
+                    && reply != this.gate_callers
+                {
+                    this.gate_callers_hidden
+                        .retain(|id| reply.pending.iter().any(|p| &p.id == id));
+                    this.settings_view
+                        .update(cx, |v, cx| v.set_gate_callers(reply.clone(), cx));
+                    this.gate_callers = reply;
+                    cx.notify();
+                }
+                if std::mem::take(&mut this.gate_callers_dirty) {
+                    this.refresh_gate_callers(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn answer_gate_caller(
+        &mut self,
+        id: String,
+        answer: GateCallerAnswer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.caller_answering.is_some() || self.caller_presence.is_open() {
+            return;
+        }
+        if !self.gate_callers_hidden.contains(&id) {
+            self.gate_callers_hidden.push(id.clone());
+        }
+        self.caller_answering = Some(id.clone());
+        cx.notify();
+        let call: crate::views::presence::PresenceCall =
+            Arc::new(move |agent| agent.gate_caller_answer(&id, answer));
+        PresencePrompt::call_with_presence(
+            |v: &mut Self| &mut v.caller_presence,
+            self.agent.clone(),
+            call,
+            Self::caller_presence_done,
+            window,
+            cx,
+        );
+    }
+
+    fn caller_presence_done(
+        &mut self,
+        res: Result<(), String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let answered = self.caller_answering.take();
+        if let Err(e) = res {
+            if let Some(id) = answered {
+                self.gate_callers_hidden.retain(|h| *h != id);
+            }
+            self.action_bar = Some((InfoBarSeverity::Warning, e));
+        }
+        (self.on_settings_changed)(window, cx);
+        self.refresh_gate_callers(cx);
         cx.notify();
     }
 
@@ -716,6 +821,7 @@ impl MainShell {
 
     pub fn on_reconnected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.start_busy = false;
+        self.refresh_gate_callers(cx);
         if self.agent.status().locked && is_data_page(self.active_page) && !self.danger_wipe_mode {
             self.unlock_view
                 .update(cx, |v, cx| v.refresh(true, window, cx));
@@ -1231,6 +1337,7 @@ impl MainShell {
 
     pub fn on_settings_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.maybe_show_whats_new(window, cx);
+        self.refresh_gate_callers(cx);
         if self.active_page == Page::Settings {
             self.settings_view
                 .update(cx, |v, cx| v.on_settings_loaded(window, cx));
@@ -1327,6 +1434,9 @@ impl MainShell {
             && (!in_settings(page) || crate::views::settings::settings_fits_open_nav(viewport_now));
         self.action_bar = None;
 
+        if matches!(page, Page::Home | Page::Settings | Page::Gate) {
+            self.refresh_gate_callers(cx);
+        }
         let locked = self.agent.status().locked;
         if locked && is_data_page(page) && !self.danger_wipe_mode {
             self.bench_after_unlock = page == Page::Bench && param.as_deref() == Some("run");
@@ -1701,6 +1811,17 @@ impl Render for MainShell {
         } else {
             Vec::new()
         };
+        let caller_prompts: Vec<GateCallerPrompt> = if show_banners && !is_offline {
+            self.gate_callers
+                .pending
+                .iter()
+                .filter(|p| !self.gate_callers_hidden.contains(&p.id))
+                .take(3)
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
         let action_bar = self.action_bar.clone();
         let ocr_retry_busy = self.ocr_retry_busy;
         let ocr_models_missing = self.ocr_models_missing;
@@ -1928,6 +2049,39 @@ impl Render for MainShell {
                     );
                 }
                 d.child(div().pb(px(9.0)).px(px(24.0)).child(bar))
+            })
+            .when(!caller_prompts.is_empty(), |d| {
+                d.children(caller_prompts.into_iter().enumerate().map(|(idx, p)| {
+                    let (title, message) = gate_caller_banner_text(&p);
+                    let mut bar = FluentInfoBar::new(
+                        ("main-gate-caller-bar", idx),
+                        InfoBarSeverity::Warning,
+                        title,
+                        message,
+                    )
+                    .closable(true)
+                    .available_width(bar_avail_w);
+                    let hide_id = p.id.clone();
+                    bar = bar.on_close(cx.listener(move |this, _, _window, cx| {
+                        if !this.gate_callers_hidden.contains(&hide_id) {
+                            this.gate_callers_hidden.push(hide_id.clone());
+                        }
+                        cx.notify();
+                    }));
+                    for (n, answer) in gate_caller_answers(&p).into_iter().enumerate() {
+                        let id = p.id.clone();
+                        let on = cx.listener(move |this, _, window, cx| {
+                            this.answer_gate_caller(id.clone(), answer, window, cx);
+                        });
+                        let label = gate_caller_answer_label(answer);
+                        bar = match n {
+                            0 => bar.action(label, on),
+                            1 => bar.secondary_action(label, on),
+                            _ => bar.more_action(label, on),
+                        };
+                    }
+                    div().pb(px(9.0)).px(px(24.0)).child(bar)
+                }))
             })
             .when(!warnings.is_empty(), |d| {
                 d.children(warnings.into_iter().enumerate().map(|(idx, w)| {
@@ -2370,6 +2524,19 @@ impl Render for MainShell {
                 ),
                 |d, dlg| d.child(dlg),
             )
+            .when_some(
+                self.caller_presence.render(
+                    "gate-caller-presence-dlg",
+                    "gate-caller-presence-box",
+                    |v: &mut Self| &mut v.caller_presence,
+                    self.agent.clone(),
+                    Self::caller_presence_done,
+                    &t,
+                    window,
+                    cx,
+                ),
+                |d, dlg| d.child(dlg),
+            )
             .when(self.reset_confirm_open, |d| {
                 d.child(crate::motion::fade_in(
                     self.modal_keys(
@@ -2744,6 +2911,43 @@ pub fn border_dialog_notice(codes: &[String], notices_hidden: &str) -> Option<St
     }
     value.push_str(NOTICE_CAPTURE_BORDER);
     Some(value)
+}
+
+pub fn gate_caller_answers(p: &GateCallerPrompt) -> Vec<GateCallerAnswer> {
+    if p.can_pin {
+        vec![
+            GateCallerAnswer::Allow,
+            GateCallerAnswer::AllowOnce,
+            GateCallerAnswer::Deny,
+            GateCallerAnswer::Never,
+        ]
+    } else {
+        vec![GateCallerAnswer::AllowOnce, GateCallerAnswer::Deny]
+    }
+}
+
+pub fn gate_caller_answer_label(answer: GateCallerAnswer) -> &'static str {
+    match answer {
+        GateCallerAnswer::Allow => tr("Allow"),
+        GateCallerAnswer::AllowOnce => tr("Allow once"),
+        GateCallerAnswer::Deny => tr("Don't allow"),
+        GateCallerAnswer::Never => tr("Don't allow and never show again"),
+    }
+}
+
+pub fn gate_caller_banner_text(p: &GateCallerPrompt) -> (String, String) {
+    let mut message = trf(
+        "{0} tried to use Recall Gate and was refused. Allow it to run your rules and read their status?",
+        &[&p.display],
+    );
+    if p.script_host && p.can_pin {
+        message.push(' ');
+        message.push_str(tr("This is a script host: Allow trusts this script, and any program on your account that can start it. Allow once is safer."));
+    } else if !p.can_pin {
+        message.push(' ');
+        message.push_str(tr("BetterRecall cannot tell which script is running, so it can only be allowed once."));
+    }
+    (tr("A program wants to use Recall Gate").to_string(), message)
 }
 
 pub fn border_recheck_message(r: &br_contracts::CaptureRecheck) -> (InfoBarSeverity, String) {

@@ -33,6 +33,7 @@ pub struct MockOptions {
     pub index_queue: bool,
     pub bench_running: bool,
     pub gate_rejected: bool,
+    pub gate_callers: bool,
 }
 
 impl Default for MockOptions {
@@ -55,7 +56,47 @@ impl Default for MockOptions {
             index_queue: false,
             bench_running: false,
             gate_rejected: false,
+            gate_callers: false,
         }
+    }
+}
+
+fn mock_gate_callers(now: DateTime<Utc>) -> GateCallersReply {
+    let call = |mins: i64, caller: &str, verb: &str, result: &str| GateOutsideCall {
+        ts: (now - Duration::minutes(mins)).to_rfc3339(),
+        caller: caller.to_string(),
+        verb: verb.to_string(),
+        result: result.to_string(),
+    };
+    GateCallersReply {
+        pending: vec![
+            GateCallerPrompt {
+                id: "c3".to_string(),
+                display: r"sync-notes.exe (C:\Tools\sync-notes.exe, not signed)".to_string(),
+                script_host: false,
+                can_pin: true,
+            },
+            GateCallerPrompt {
+                id: "c4".to_string(),
+                display: r"python.exe running C:\Users\demo\scripts\daily.py (signed by Python Software Foundation)".to_string(),
+                script_host: true,
+                can_pin: true,
+            },
+        ],
+        recent: vec![
+            call(2, r"C:\Users\demo\AppData\Local\Programs\Python\Python313\python.exe", "gate run", "asked"),
+            call(3, r"C:\Tools\sync-notes.exe", "gate run", "asked"),
+            call(18, r"C:\Program Files\BetterRecall\br.exe", "gate status", "ok"),
+            call(19, r"C:\Program Files\BetterRecall\br.exe", "gate run", "ok"),
+            call(55, r"C:\Users\demo\Downloads\helper.exe", "gate list", "blocked"),
+            call(90, r"C:\Program Files\BetterRecall\br.exe", "gate history", "failed"),
+        ],
+        pinned: vec![
+            "signer:Celarvel|br.exe".to_string(),
+            "sha256:9f2c4a7be01d5c3e88a1f0b6d24c7e9a3b5f6d8c0e1a2b3c4d5e6f708192a3b4".to_string(),
+            "script:4be1c09d7f3a2e5b6c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d".to_string(),
+        ],
+        blocked: vec!["sha256:0d3b7c2a9e8f1b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c".to_string()],
     }
 }
 
@@ -255,6 +296,7 @@ struct MockState {
     gate_rejected_toml: String,
     gate_run_seq: u64,
     gate_edit_nonce: Option<String>,
+    gate_callers: GateCallersReply,
 }
 
 pub struct MockAgent {
@@ -515,6 +557,13 @@ impl MockAgent {
         });
         settings.ui.donate_shown = settings.ui.onboarded.clone();
         settings.ai.enabled = !settings.ui.onboarded.is_empty();
+        if options.gate_callers {
+            settings.gate.enabled = true;
+            settings.gate.allow_outside_trigger = true;
+            let c = mock_gate_callers(Utc::now());
+            settings.gate.outside_clients = c.pinned;
+            settings.gate.outside_blocked = c.blocked;
+        }
 
         let locked = options.start_locked;
         let key_lost = matches!(options.key_state.as_deref(), Some("keylost" | "wrong-account"));
@@ -910,6 +959,11 @@ impl MockAgent {
                 gate_rejected_toml: MOCK_GATE_REJECTED_TOML.to_string(),
                 gate_run_seq: 10,
                 gate_edit_nonce: None,
+                gate_callers: if options.gate_callers {
+                    mock_gate_callers(now)
+                } else {
+                    GateCallersReply::default()
+                },
             }),
         }
     }
@@ -2836,6 +2890,44 @@ impl AgentApi for MockAgent {
         let mut st = self.state.lock().unwrap();
         if st.gate_edit_nonce.as_deref() == Some(nonce) {
             st.gate_edit_nonce = None;
+        }
+        Ok(())
+    }
+
+    fn gate_callers(&self) -> Result<GateCallersReply, AgentError> {
+        let st = self.state.lock().unwrap();
+        Ok(GateCallersReply {
+            pending: st.gate_callers.pending.clone(),
+            recent: st.gate_callers.recent.clone(),
+            pinned: st.settings.gate.outside_clients.clone(),
+            blocked: st.settings.gate.outside_blocked.clone(),
+        })
+    }
+
+    fn gate_caller_answer(&self, id: &str, answer: GateCallerAnswer) -> Result<(), AgentError> {
+        let mut st = self.state.lock().unwrap();
+        let Some(idx) = st.gate_callers.pending.iter().position(|p| p.id == id) else {
+            return Err(AgentError::server("That request is gone or cannot be pinned."));
+        };
+        if matches!(answer, GateCallerAnswer::Allow | GateCallerAnswer::Never)
+            && !st.gate_callers.pending[idx].can_pin
+        {
+            return Err(AgentError::server("That request is gone or cannot be pinned."));
+        }
+        st.gate_callers.pending.remove(idx);
+        let key = format!("sha256:mock{id}");
+        match answer {
+            GateCallerAnswer::Allow => {
+                if !st.settings.gate.outside_clients.contains(&key) {
+                    st.settings.gate.outside_clients.push(key);
+                }
+            }
+            GateCallerAnswer::Never => {
+                if !st.settings.gate.outside_blocked.contains(&key) {
+                    st.settings.gate.outside_blocked.push(key);
+                }
+            }
+            GateCallerAnswer::AllowOnce | GateCallerAnswer::Deny => {}
         }
         Ok(())
     }
