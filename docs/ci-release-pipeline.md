@@ -5,10 +5,11 @@ Written 2026-12-21. Status: implemented on branch `ci/pipeline`, dry-run with th
 ## 1. Goals and rules
 
 - The build that ships comes from GitHub Actions, from the public repository, on GitHub-hosted Windows runners. That is what SignPath Foundation needs to sign it (origin verification: every job before a signing request runs on a GitHub-hosted runner, and the file to sign is a workflow artifact).
-- CI runs only when the maintainer starts it: before a release or before a hand-test round. No schedule, no build on every push, no pull-request trigger.
+- CI runs only for releases, started by the maintainer (`ci_sign.py release`). No schedule, no build on every push, no pull-request trigger. Hand-test rounds stay local: one signed build on the PC (`release_keys.py sign`), no CI. A release is: CI builds (SignPath signs the layout binaries) -> PC signs `integrity.json` -> CI packs (SignPath signs the installer) -> PC signs `update.json`, all in one `ci_sign.py release` run.
 - Two signatures stay with the maintainer:
   - **Release key** (ECDSA P-256 + ML-DSA-65, `docs\key-trust.md`): signs `integrity.json` and `update.json`. It never goes to CI, not even encrypted. The maintainer signs on his PC and CI only receives the signature files, which are public data.
-  - **Approval**: every CI job that signs (SignPath) or packs a release runs in the GitHub environment `release-signing` with the maintainer as required reviewer. Nothing is signed without his click.
+  - **Approval**: run A's `seal` job (the first SignPath request of a release) runs in the GitHub environment `release-signing` with the maintainer as required reviewer. Run B's `pack` job runs in `release-pack` without a reviewer: its gate is the release-key signature on `integrity.json`, verified against the pinned trust chain before anything is packed, and `release-pack` only allows `release-sigs/**` branches.
+- **One passphrase prompt per release**: `python Scripts\ci_sign.py release` asks once, starts run A, waits, signs `integrity.json`, pushes, waits for run B, signs `update.json`. The passphrase stays in that process's memory and nowhere else. The only other manual steps are the one GitHub approval and SignPath Foundation's own per-release approval in their portal.
 - **Authenticode** comes from SignPath Foundation, called from CI. Until SignPath approves the project, those steps are skipped and say so.
 - The PC build paths stay as they are: `python Scripts/release_keys.py sign` (release signed on the PC) and `python Scripts/build_installer.py --dev` / `dev_build.py` (dev testing). The CI path is added next to them, not instead of them.
 - GitHub Actions safety: third-party actions pinned to a full commit hash; `permissions: {}` at the top of every workflow and the least each job needs; no `pull_request_target`, no workflow that a fork can trigger gets a secret; SignPath secrets are environment secrets of `release-signing` only, so an unapproved job never sees them.
@@ -32,7 +33,7 @@ CI  run A  "release-build"            PC                        CI  run B  "rele
 ---------------------------------     -----------------------   ----------------------------------    ----------------------------
 tests + clippy + i18n check           ci_sign.py seal           checkout the signature commit          ci_sign.py update
 build layout (unsigned)               - download seal artifact  download seal artifact from run A      - download release artifact
-[env release-signing]                 - gh attestation verify   [env release-signing]                  - gh attestation verify
+[env release-signing]                 - gh attestation verify   [env release-pack]                     - gh attestation verify
 SignPath: sign layout binaries        - show version/files      verify integrity.sig.json vs trust     - check update.json hash
 br-sign manifest --unsigned           - sign integrity.json     br-sign verify layout                  - sign update.json
   -> integrity.json                     with the release key    br-sign pack -> installer              - files ready for the release
@@ -68,6 +69,7 @@ The existing `manifest` and `update` keep their behaviour; they call the same ha
 | `Scripts\ci_release.py update` | CI run B, job `pack` | `br-sign update --unsigned`, hashes into `build-info.json` |
 | `Scripts\ci_sign.py seal --run <id>` | PC | checks the run (workflow file, success, same repository; release: `workflow_dispatch` on `main`), downloads `seal-request`, `gh attestation verify`, checks the vault matches the run's trust kind, signs `integrity.json`, commits `ci\release-request\{integrity.sig.json, ci-request.json}` on top of the built commit (temporary git worktree) and pushes `release-sigs/<v>-<run>`; `--no-push` stops before the push |
 | `Scripts\ci_sign.py update --run <id>` | PC | checks the run (release-pack on a `release-sigs/` branch), downloads `release`, attestation check for installer and `update.json`, checks `update.json` names the installer's size and SHA-256, signs `update.json` (`update.pq.sig.json` + `update.sig.json`); copies everything to `artifacts\release-ci\<v>\` (test chain: `artifacts\release-ci-test\<v>\`) |
+| `Scripts\ci_sign.py release [--run <id>] [--test]` | PC | the whole round with one passphrase prompt: starts run A on `main` (or continues `--run`), waits, `seal`, waits for run B, `update` |
 | `Scripts\ci_sign.py pins [--check]` | PC | writes `ci\trust-pins.json` from the vault's public trust files; `--check` compares them with the GitHub `trust` release |
 | `Scripts\run_tests.py` | CI job `checks`, PC | unchanged; `BR_TEST_LOG_DIR` moves the log folder off `K:` |
 
@@ -89,7 +91,7 @@ Trust files on CI: the release chain comes from the GitHub release tagged `trust
 `.github/workflows/release-pack.yml` (run B)
 - Trigger: a push to a branch `release-sigs/**`.
 - `request` (ubuntu): the pushed commit has one parent and changes exactly `ci/release-request/ci-request.json` and `ci/release-request/integrity.sig.json`; `check-request`; the build run is `release-build.yml`, succeeded, built the parent commit, not from a fork; release: `workflow_dispatch` on `main`.
-- `pack` (windows): environment `release-signing` for release; downloads `seal-layout` from run A (`actions: read`); trust chain; `ci_release.py pack`; SignPath on the installer when configured; `ci_release.py update`; attestation for the installer and `update.json`; uploads `release`.
+- `pack` (windows): environment `release-pack` for release (no reviewer, `release-sigs/**` only); downloads `seal-layout` from run A (`actions: read`); trust chain; `ci_release.py pack`; SignPath on the installer when configured; `ci_release.py update`; attestation for the installer and `update.json`; uploads `release`.
 
 Permissions: `permissions: {}` at the top; `contents: read` per job; `actions: read` where run A's data is read; `id-token: write` + `attestations: write` only in `seal` and `pack`. Checkout with `persist-credentials: false`. All actions pinned to a commit: `actions/checkout` v7.0.1, `actions/upload-artifact` v7.0.2, `actions/download-artifact` v8.0.2, `actions/attest-build-provenance` v4.2.2, `signpath/github-action-submit-signing-request` v2. No cargo cache (a poisoned cache would flow into release builds); every run builds clean.
 
@@ -114,12 +116,12 @@ Nothing from the dry run is published or kept as a release asset. The test branc
 ## 8. Maintainer steps (not done by agents)
 
 1. Read the workflows and scripts (SignPath's reviewers will too).
-2. Create the environment `release-signing` (Settings > Environments): required reviewer = maintainer, "Prevent self-review" **off** (single maintainer), deployment branches: `main` and `release-sigs/**`.
+2. Create the environments (Settings > Environments): `release-signing` with required reviewer = maintainer, "Prevent self-review" **off** (single maintainer), deployment branches: `main`; `release-pack` with no reviewer, deployment branches: `release-sigs/**`.
 3. Commit the real public trust pins: `python Scripts\ci_sign.py pins` writes `ci\trust-pins.json` from the `trust` release.
 4. Merge `ci/pipeline` into `main` when happy, then remove the `ci/dry-run` push trigger (or keep it for future pipeline changes).
-5. Apply to SignPath Foundation; when approved, add environment secrets `SIGNPATH_API_TOKEN` and variables `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_POLICY_SLUG` (release-signing), `SIGNPATH_LAYOUT_CONFIG`, `SIGNPATH_INSTALLER_CONFIG`. The Authenticode steps turn on by themselves when the variables exist.
+5. Apply to SignPath Foundation; when approved, add environment secrets `SIGNPATH_API_TOKEN` and variables `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_POLICY_SLUG` (both environments), `SIGNPATH_LAYOUT_CONFIG`, `SIGNPATH_INSTALLER_CONFIG`. The Authenticode steps turn on by themselves when the variables exist.
 6. Branch ruleset (later, SignPath source policies): protect `main` (no force push, PR required).
-7. First real run: Actions > release-build > Run workflow (`trust: release`), approve, then `python Scripts\ci_sign.py seal --run <id>`, approve run B, `python Scripts\ci_sign.py update --run <id>`, then the release procedure from step 2 (sandbox test) on the CI installer.
+7. First real run: `python Scripts\ci_sign.py release` (passphrase once; approve the seal job on GitHub when asked), then the release procedure from step 2 (sandbox test) on the CI installer in `artifacts\release-ci\<v>\`. `seal --run` and `update --run` stay available to redo one half.
 
 ## 9. Open questions
 

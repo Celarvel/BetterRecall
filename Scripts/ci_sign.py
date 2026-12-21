@@ -5,6 +5,7 @@ r"""PC side of the CI release pipeline (docs\ci-release-pipeline.md): the releas
   python Scripts/ci_sign.py seal --run <release-build run id> [--vault DIR] [--br-sign EXE] [--no-push]
   python Scripts/ci_sign.py update --run <release-pack run id> [--vault DIR] [--br-sign EXE]
   python Scripts/ci_sign.py pins [--vault DIR] [--check]
+  python Scripts/ci_sign.py release [--run <release-build run id>] [--test] [--vault DIR] [--br-sign EXE]
 
 seal    downloads the small "seal-request" artifact of a release-build run (integrity.json + build-info.json),
         checks the run (workflow file, success, commit) and the GitHub attestation, signs integrity.json with
@@ -13,6 +14,9 @@ seal    downloads the small "seal-request" artifact of a release-build run (inte
 update  downloads the "release" artifact of a release-pack run into artifacts\release-ci\<version>\, checks
         the run, the attestations and that update.json names the installer's hash, then signs update.json
         (update.pq.sig.json + update.sig.json). The folder then holds what docs\release-procedure.md publishes.
+release the whole round with one passphrase prompt: starts release-build on main (or continues --run),
+        waits for it (approve its seal job on GitHub), does seal, waits for release-pack, does update. The
+        passphrase stays in this process's memory until the end and is never written anywhere.
 pins    writes ci\trust-pins.json (SHA-256 of the public trust files in the vault); --check also compares
         them with the GitHub release tagged "trust".
 
@@ -24,6 +28,7 @@ run only with a vault whose chain is not.
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import hashlib
 import json
 import os
@@ -31,6 +36,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
@@ -132,16 +138,21 @@ def check_vault_kind(kind: str, pq: Path, classic: Path) -> None:
                     raise SystemExit(f"ci_sign: vault {chain}/{name} differs from ci/trust-pins.json")
 
 
+_KEY: dict = {}
+
+
 def setup_key(a: argparse.Namespace, version: str, kind: str) -> tuple[Path, Path, Path, Path, str]:
     vault = Path(a.vault) if a.vault else rk.default_vault()
     key, pq, classic = vault_chains(vault)
     check_vault_kind(kind, pq, classic)
-    br_sign = rk.find_br_sign(a.br_sign)
-    pw = rk.check_passphrase(br_sign, key, pq, version)
-    return br_sign, key, pq, classic, pw
+    if "pw" not in _KEY:
+        br_sign = rk.find_br_sign(a.br_sign)
+        _KEY["br_sign"] = br_sign
+        _KEY["pw"] = rk.check_passphrase(br_sign, key, pq, version)
+    return _KEY["br_sign"], key, pq, classic, _KEY["pw"]
 
 
-def cmd_seal(a: argparse.Namespace) -> None:
+def cmd_seal(a: argparse.Namespace) -> str:
     run = run_info(a.run, BUILD_WORKFLOW)
     head = run["head_sha"]
     d = download(a.run, "seal-request", TMP / f"seal-{a.run}")
@@ -184,12 +195,13 @@ def cmd_seal(a: argparse.Namespace) -> None:
         sh(["git", "add", "--", f"{REQUEST_DIR}/integrity.sig.json", f"{REQUEST_DIR}/ci-request.json"], cwd=wt)
         sh(["git", "commit", "--quiet", "-m", f"release-sigs: integrity signature for {version} (run {a.run})"], cwd=wt)
         commit = sh(["git", "rev-parse", "HEAD"], cwd=wt)
-        if a.no_push:
+        if getattr(a, "no_push", False):
             print(f"signature commit {commit} (not pushed; --no-push). Push with:\n"
                   f"  git push origin {commit}:refs/heads/{branch}")
-            return
+            return branch
         sh(["git", "push", "--quiet", "origin", f"{commit}:refs/heads/{branch}"], cwd=wt)
-        print(f"pushed {branch} ({commit}); release-pack starts on it. Approve it if it waits for review.")
+        print(f"pushed {branch} ({commit}); release-pack starts on it.")
+        return branch
     finally:
         sh(["git", "worktree", "remove", "--force", str(wt)], cwd=ROOT)
 
@@ -225,6 +237,51 @@ def cmd_update(a: argparse.Namespace) -> None:
         print("TEST trust chain: this build is for pipeline checks only and must never be published.")
 
 
+def wait_run(run_id: str) -> None:
+    print(f"waiting for run {run_id}: https://github.com/{REPO}/actions/runs/{run_id}", flush=True)
+    subprocess.run(["gh", "run", "watch", run_id, "--repo", REPO, "--interval", "30"],
+                   env={k: v for k, v in os.environ.items() if k != rk.PASS_ENV})
+
+
+def find_run(workflow: str, branch: str, event: str, after: float, timeout: int = 900) -> str:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        runs = json.loads(sh(["gh", "api", f"repos/{REPO}/actions/workflows/{Path(workflow).name}/runs"
+                                           f"?branch={branch}&event={event}&per_page=5"])).get("workflow_runs", [])
+        for r in runs:
+            created = dt.datetime.strptime(r["created_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+            if created.timestamp() >= after - 5:
+                return str(r["id"])
+        time.sleep(15)
+    raise SystemExit(f"ci_sign: no {workflow} run on {branch} appeared within {timeout} s")
+
+
+def cmd_release(a: argparse.Namespace) -> None:
+    import build_installer as bi
+    kind = "test" if a.test else "release"
+    version = bi.read_cargo_version()
+    setup_key(a, version, kind)
+    if a.run:
+        run_a = a.run
+    else:
+        if a.test:
+            raise SystemExit("ci_sign: --test needs --run (test builds start from a push to ci/dry-run)")
+        start = time.time()
+        sh(["gh", "workflow", "run", Path(BUILD_WORKFLOW).name, "--repo", REPO, "--ref", "main",
+            "-f", "trust=release"])
+        run_a = find_run(BUILD_WORKFLOW, "main", "workflow_dispatch", start, timeout=120)
+        print("release-build started; approve its seal job (environment release-signing) when GitHub asks.")
+    wait_run(run_a)
+    a.run = run_a
+    start = time.time()
+    branch = cmd_seal(a)
+    run_b = find_run(PACK_WORKFLOW, branch, "push", start)
+    wait_run(run_b)
+    a.run = run_b
+    cmd_update(a)
+    _KEY.clear()
+
+
 def cmd_pins(a: argparse.Namespace) -> None:
     vault = Path(a.vault) if a.vault else rk.default_vault()
     _, pq, classic = vault_chains(vault)
@@ -255,13 +312,18 @@ def main() -> None:
         p.add_argument("--br-sign", default="")
         if name == "seal":
             p.add_argument("--no-push", action="store_true")
+    p = sub.add_parser("release")
+    p.add_argument("--run", default="", help="release-build run to continue from (default: start one on main)")
+    p.add_argument("--test", action="store_true", help="dry run with the test trust chain and the test vault")
+    p.add_argument("--vault", default="")
+    p.add_argument("--br-sign", default="")
     p = sub.add_parser("pins")
     p.add_argument("--vault", default="")
     p.add_argument("--check", action="store_true")
     a = ap.parse_args()
     if getattr(a, "br_sign", None) == "":
         a.br_sign = None
-    {"seal": cmd_seal, "update": cmd_update, "pins": cmd_pins}[a.cmd](a)
+    {"seal": cmd_seal, "update": cmd_update, "release": cmd_release, "pins": cmd_pins}[a.cmd](a)
 
 
 if __name__ == "__main__":

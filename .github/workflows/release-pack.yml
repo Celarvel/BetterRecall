@@ -3,7 +3,9 @@
 # ci/release-request/integrity.sig.json (made with the release key on the maintainer's PC) and
 # ci-request.json. Packs the installer from release-build's sealed layout, has SignPath sign it (release,
 # once configured) and writes the unsigned update.json, which the maintainer signs with ci_sign.py update.
-# With a release trust chain the pack job runs in the environment release-signing (required reviewer).
+# With a release trust chain the pack job runs in the environment release-pack: no reviewer, because the
+# gate is the release-key signature itself (verified against the pinned trust chain before anything is
+# packed); the environment only holds the SignPath secrets and allows release-sigs/** branches only.
 name: release-pack
 
 on:
@@ -87,7 +89,7 @@ jobs:
     needs: request
     runs-on: windows-latest
     timeout-minutes: 60
-    environment: ${{ needs.request.outputs.trust_kind == 'release' && 'release-signing' || '' }}
+    environment: ${{ needs.request.outputs.trust_kind == 'release' && 'release-pack' || '' }}
     permissions:
       contents: read
       actions: read

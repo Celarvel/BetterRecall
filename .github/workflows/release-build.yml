@@ -86,7 +86,22 @@ jobs:
       - name: Toolchain
         working-directory: rust
         run: rustup show active-toolchain; rustup component add clippy
-      - name: Cargo cache (checks only; release builds never use a cache)
+      - name: sccache (content-hashed compiler cache)
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.22.0
+      - name: sccache on
+        run: |
+          "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
+          "RUSTC_WRAPPER=sccache" >> $env:GITHUB_ENV
+      - name: Download cache (GenAI zip, NuGet packages; both SHA-pinned)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}\genai-cache
+            artifacts\nuget
+          key: downloads-${{ hashFiles('Scripts/native_deps.py', 'Scripts/models/common.py') }}
+      - name: Cargo cache (dependencies, debug)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
@@ -134,6 +149,21 @@ jobs:
       - name: Toolchain
         working-directory: rust
         run: rustup show active-toolchain
+      - name: sccache (content-hashed compiler cache)
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.22.0
+      - name: sccache on
+        run: |
+          "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
+          "RUSTC_WRAPPER=sccache" >> $env:GITHUB_ENV
+      - name: Download cache (GenAI zip, NuGet packages; both SHA-pinned)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}\genai-cache
+            artifacts\nuget
+          key: downloads-${{ hashFiles('Scripts/native_deps.py', 'Scripts/models/common.py') }}
       - name: OpenVINO GenAI runtime
         run: python Scripts/models/stage_genai_runtime.py --cache "${{ runner.temp }}\genai-cache"
       - name: Trust chain
@@ -143,6 +173,9 @@ jobs:
       - name: Disk
         if: always()
         run: Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free -AutoSize
+      - name: sccache stats
+        if: always()
+        run: sccache --show-stats
       - id: layout
         name: Upload the layout (SignPath input)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
