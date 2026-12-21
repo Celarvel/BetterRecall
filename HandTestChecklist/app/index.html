@@ -16,23 +16,36 @@
     <div class="save-state" id="save-state" aria-live="polite"></div>
   </div>
 </header>
-<main>
-  <section class="card summary" aria-label="Progress">
-    <div class="progress-row">
+<div class="layout">
+  <aside class="side side-left" aria-label="Results">
+    <div class="card side-card">
+      <span class="caption">Results</span>
+      <div class="counts" id="counts"></div>
+      <span class="caption">Show</span>
+      <div class="filters" role="group" aria-label="Show">
+        <button class="chip selected" data-filter="all">All</button>
+        <button class="chip" data-filter="open">Not tested</button>
+        <button class="chip" data-filter="fix">Need fixing</button>
+        <button class="chip" data-filter="deferred">Deferred</button>
+        <button class="chip" data-filter="cant">Can't test</button>
+        <button class="chip" data-filter="changing">Changing behavior</button>
+      </div>
+    </div>
+  </aside>
+  <main>
+    <div id="sections"></div>
+    <p id="error" class="error" hidden></p>
+  </main>
+  <aside class="side side-right" aria-label="Progress">
+    <div class="card side-card progress-card">
       <span id="progress-text" class="body-strong"></span>
-      <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="progress"><div id="progress-fill"></div></div>
+      <div class="vprogress-wrap">
+        <div class="vprogress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="Checked" id="progress"><div id="progress-fill"></div></div>
+        <nav class="toc" id="toc" aria-label="Sections"></nav>
+      </div>
     </div>
-    <div class="counts" id="counts"></div>
-    <div class="filters" role="group" aria-label="Show">
-      <button class="chip selected" data-filter="all">All</button>
-      <button class="chip" data-filter="open">Not tested</button>
-      <button class="chip" data-filter="fix">Need fixing</button>
-      <button class="chip" data-filter="changing">Changing behavior</button>
-    </div>
-  </section>
-  <div id="sections"></div>
-  <p id="error" class="error" hidden></p>
-</main>
+  </aside>
+</div>
 <script src="/app/app.js"></script>
 </body>
 </html>

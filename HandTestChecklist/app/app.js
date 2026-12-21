@@ -59,12 +59,19 @@ function renderSummary() {
   const done = items.filter((i) => i.status).length;
   const pct = items.length ? Math.round((done * 100) / items.length) : 0;
   document.getElementById("progress-text").textContent = `${done} of ${items.length} checked`;
-  document.getElementById("progress-fill").style.width = pct + "%";
+  document.getElementById("progress-fill").style.height = pct + "%";
   document.getElementById("progress").setAttribute("aria-valuenow", pct);
   const counts = document.getElementById("counts");
   counts.replaceChildren(
     ...STATUSES.map(([v, label]) => el("span", { class: "c-" + v }, `${label}: ${items.filter((i) => i.status === v).length}`)),
     el("span", { class: "c-open" }, `Not tested: ${items.length - done}`),
+  );
+  const toc = document.getElementById("toc");
+  toc.replaceChildren(
+    ...state.data.sections.map((s, i) => {
+      const n = s.items.filter((it) => it.status).length;
+      return el("a", { href: "#sec-" + i, class: n === s.items.length ? "done" : "" }, el("span", {}, s.title), el("span", { class: "n" }, `${n}/${s.items.length}`));
+    }),
   );
 }
 
@@ -116,11 +123,11 @@ function render() {
   const keepNote = active && active.tagName === "TEXTAREA";
   if (keepNote) return;
   host.replaceChildren();
-  for (const s of state.data.sections) {
+  state.data.sections.forEach((s, i) => {
     const items = s.items.filter(visible);
-    if (!items.length) continue;
-    host.append(el("h2", {}, s.title), el("div", { class: "items" }, ...items.map(renderItem)));
-  }
+    if (!items.length) return;
+    host.append(el("h2", { id: "sec-" + i }, s.title), el("div", { class: "items" }, ...items.map(renderItem)));
+  });
 }
 
 async function load() {
