@@ -244,7 +244,8 @@ jobs:
           COMMIT: ${{ github.sha }}
           RUN_ID: ${{ github.run_id }}
         run: |
-          python Scripts/ci_release.py seal --out "$env:OUT" --trust-kind "$env:TRUST_KIND" --commit "$env:COMMIT" --run-id "$env:RUN_ID"
+          $auth = @(); if ($env:SIGNPATH_ON -eq 'true') { $auth = @('--require-authenticode') }
+          python Scripts/ci_release.py seal --out "$env:OUT" --trust-kind "$env:TRUST_KIND" --commit "$env:COMMIT" --run-id "$env:RUN_ID" @auth
           New-Item -ItemType Directory -Force "$env:OUT\request" | Out-Null
           Copy-Item "$env:OUT\layout\integrity.json", "$env:OUT\build-info.json" "$env:OUT\request\"
           Get-Content "$env:OUT\build-info.json" | Add-Content $env:GITHUB_STEP_SUMMARY

@@ -95,6 +95,8 @@ Trust files on CI: the release chain comes from the GitHub release tagged `trust
 
 Permissions: `permissions: {}` at the top; `contents: read` per job; `actions: read` where run A's data is read; `id-token: write` + `attestations: write` only in `seal` and `pack`. Checkout with `persist-credentials: false`. All actions pinned to a commit: `actions/checkout` v7.0.1, `actions/upload-artifact` v7.0.2, `actions/download-artifact` v8.0.2, `actions/attest-build-provenance` v4.2.2, `signpath/github-action-submit-signing-request` v2. No cargo cache (a poisoned cache would flow into release builds); every run builds clean.
 
+Authenticode per file: SignPath signs only BetterRecall's own unsigned binaries, listed in `ci\signpath\layout.xml` (the 5 exes and the 4 AVIF/JPEG XL codec DLLs); the 37 vendor-signed DLLs keep their vendor signature and the stub copy `BetterRecall-Setup.exe` stays unsigned, as on the PC (`build_installer.py --sign`). `ci\signpath\installer.xml` signs the packed installer. With SignPath on, `ci_release.py seal --require-authenticode` refuses a layout where one of the listed files is not validly signed, and `update --require-authenticode` refuses an unsigned installer, so a SignPath step that silently signed nothing cannot reach the release key. No file gets its own release-key signature: every file's SHA-256 is in `integrity.json`, signed once.
+
 Artifacts expire after 3 days (`layout-unsigned`, `tools`, `installer-unsigned`) or 7 days (`seal-layout`, `seal-request`, `release`, `test-log`): run B and `ci_sign.py update` must happen within a week of run A.
 
 ## 6. Tests on CI

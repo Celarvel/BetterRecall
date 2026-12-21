@@ -4,9 +4,9 @@ r"""CI halves of the release build (docs\ci-release-pipeline.md); none of them t
 
   python Scripts/ci_release.py trust --kind test|release --out DIR
   python Scripts/ci_release.py test-dlls --out DIR
-  python Scripts/ci_release.py seal --out OUT --trust-kind test|release --commit SHA --run-id ID
+  python Scripts/ci_release.py seal --out OUT --trust-kind test|release --commit SHA --run-id ID [--require-authenticode]
   python Scripts/ci_release.py pack --out OUT --trust DIR --sig FILE --expect-run ID --expect-kind K --expect-integrity SHA
-  python Scripts/ci_release.py update --out OUT
+  python Scripts/ci_release.py update --out OUT [--require-authenticode]
   python Scripts/ci_release.py check-request --file ci-request.json --parent SHA
   python Scripts/ci_release.py --self-test
 
@@ -122,6 +122,31 @@ def cmd_test_dlls(a: argparse.Namespace) -> None:
     print(f"ci_release: {n} native DLLs in {out} (set BR_NATIVE_DIR to it)")
 
 
+OWN_BINARIES = ("BetterRecall.Agent.exe", "betterrecall.exe", "betterrecall-mcp.exe", "worker/BetterRecall.Worker.exe",
+                "ui/BetterRecall.UI.exe", "avif.dll", "jxl.dll", "jxl_cms.dll", "jxl_threads.dll")
+
+
+def authenticode_problems(files: list[Path]) -> list[str]:
+    paths = ",".join("'" + str(f).replace("'", "''") + "'" for f in files)
+    script = (f"@({paths}) | ForEach-Object {{ $s = Get-AuthenticodeSignature -LiteralPath $_; "
+              "if ($s.Status -ne 'Valid') { \"$_ $($s.Status)\" } }")
+    r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit(f"ci_release: Authenticode check failed: {r.stderr.strip()}")
+    return [line for line in r.stdout.splitlines() if line.strip()]
+
+
+def require_authenticode(files: list[Path]) -> None:
+    missing = [f for f in files if not f.is_file()]
+    if missing:
+        raise SystemExit(f"ci_release: missing {', '.join(map(str, missing))}")
+    problems = authenticode_problems(files)
+    if problems:
+        raise SystemExit("ci_release: not Authenticode-signed:\n  " + "\n  ".join(problems))
+    print(f"ci_release: Authenticode ok on {len(files)} file(s)")
+
+
 def tools_of(out: Path) -> tuple[Path, Path]:
     sign = out / "tools" / "br-sign.exe"
     stub = out / "tools" / "br-installer.exe"
@@ -143,6 +168,8 @@ def cmd_seal(a: argparse.Namespace) -> None:
     stamp = json.loads((out / "build-stamp.json").read_text(encoding="utf-8"))
     if stamp.get("version") != version or stamp.get("dev"):
         raise SystemExit(f"ci_release: layout stamp {stamp} does not match release {version}")
+    if a.require_authenticode:
+        require_authenticode([layout / rel for rel in OWN_BINARIES])
     for stale in layout.glob("trust-*.json"):
         stale.unlink()
     shutil.copy2(stub, layout / SETUP_EXE)
@@ -193,6 +220,8 @@ def cmd_update(a: argparse.Namespace) -> None:
     info = json.loads((out / "build-info.json").read_text(encoding="utf-8"))
     version = info["version"]
     setup = out / f"BetterRecall-Setup-{version}.exe"
+    if a.require_authenticode:
+        require_authenticode([setup])
     run([str(sign), "update", "--installer", str(setup), "--version", version, "--out", str(out), "--unsigned"])
     info["installerSha256"] = sha256_file(setup)
     info["updateSha256"] = sha256_file(out / "update.json")
@@ -243,6 +272,9 @@ def _self_test() -> None:
     assert release_asset_name("trust", "trust-2.json") == "trust-2.json"
     for chain in ("trust", "trust-pq"):
         assert (TEST_TRUST / chain / "trust-1.json").is_file(), chain
+    xml = (ROOT / "ci" / "signpath" / "layout.xml").read_text(encoding="utf-8")
+    listed = tuple(re.findall(r'<pe-file path="([^"]+)"', xml))
+    assert listed == OWN_BINARIES, f"ci/signpath/layout.xml lists {listed}, OWN_BINARIES is {OWN_BINARIES}"
     print("ci_release self-test ok")
 
 
@@ -260,6 +292,8 @@ def main() -> None:
     s.add_argument("--trust-kind", choices=("test", "release"), required=True)
     s.add_argument("--commit", required=True)
     s.add_argument("--run-id", required=True)
+    s.add_argument("--require-authenticode", action="store_true",
+                   help="refuse unless BetterRecall's own binaries are Authenticode-signed (after SignPath)")
     p = sub.add_parser("pack")
     p.add_argument("--out", required=True)
     p.add_argument("--trust", required=True)
@@ -269,6 +303,8 @@ def main() -> None:
     p.add_argument("--expect-integrity", required=True)
     u = sub.add_parser("update")
     u.add_argument("--out", required=True)
+    u.add_argument("--require-authenticode", action="store_true",
+                   help="refuse unless the installer is Authenticode-signed (after SignPath)")
     c = sub.add_parser("check-request")
     c.add_argument("--file", required=True)
     c.add_argument("--parent", required=True)

@@ -147,7 +147,8 @@ jobs:
         run: echo "::warning::SignPath is not configured or this is a test build; the installer is not Authenticode-signed."
       - name: update.json (unsigned)
         run: |
-          python Scripts/ci_release.py update --out "$env:OUT"
+          $auth = @(); if ($env:SIGNPATH_ON -eq 'true') { $auth = @('--require-authenticode') }
+          python Scripts/ci_release.py update --out "$env:OUT" @auth
           $rel = "$env:OUT\release"
           New-Item -ItemType Directory -Force $rel | Out-Null
           Copy-Item "$env:OUT\BetterRecall-Setup-$env:VERSION.exe", "$env:OUT\BetterRecall-Setup-$env:VERSION.notices.txt", "$env:OUT\update.json", "$env:OUT\build-info.json", "$env:OUT\build-stamp.json" $rel
