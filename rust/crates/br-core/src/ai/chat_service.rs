@@ -448,7 +448,7 @@ impl ChatService {
             id: id.clone(),
         };
 
-        let provider = match (self.d.providers)(&ai.provider) {
+        let provider = match (self.d.providers)(AiDefaults::chat_provider(&ai)) {
             Ok(p) => p,
             Err(e) => {
                 emit(err_event("bad_request", &e));
@@ -627,7 +627,7 @@ impl ChatService {
         };
 
         let ai = self.settings().ai;
-        let provider = match (self.d.providers)(&pending.turn.provider) {
+        let provider = match (self.d.providers)(if pending.turn.provider == ai.provider { AiDefaults::chat_provider(&ai) } else { &pending.turn.provider }) {
             Ok(p) => p,
             Err(e) => {
                 emit(err_event("bad_request", &e));
@@ -728,7 +728,7 @@ impl ChatService {
         if let Some(stop) = AiBudget::check(&usage) {
             return Err(stop);
         }
-        let provider = (self.d.providers)(&ai.provider).map_err(|e| ChatFailure::new("bad_request", &e, None))?;
+        let provider = (self.d.providers)(AiDefaults::chat_provider(&ai)).map_err(|e| ChatFailure::new("bad_request", &e, None))?;
         let key = (self.d.api_key)();
         let endpoint = AiDefaults::effective_endpoint(&ai);
         let model = AiDefaults::effective_model(&ai);

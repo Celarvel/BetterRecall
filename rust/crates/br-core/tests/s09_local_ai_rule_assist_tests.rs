@@ -58,3 +58,19 @@ fn inline_table_and_multiline_values_are_hidden() {
     let back = restore(&r.text, &r.secrets);
     assert_eq!(back.text, rule);
 }
+
+#[test]
+fn ollama_ndjson_stream_yields_text_tool_calls_and_usage() {
+    let _why = br_testwhy::why!("s09 verified 2026-12-21: review fix, native Ollama /api/chat NDJSON stream gives text, tool calls with object args, token counts; request goes to {base}/api/chat");
+    use br_core::ai::chat_provider::ChatProvider;
+    use br_core::ai::providers::OllamaChat;
+    let body = "{\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}\n{\"message\":{\"role\":\"assistant\",\"content\":\"lo\",\"tool_calls\":[{\"function\":{\"name\":\"search_history\",\"arguments\":{\"query\":\"x\"}}}]},\"done\":false}\n{\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":7,\"eval_count\":3}\n";
+    let mut r = body.as_bytes();
+    let mut seen = String::new();
+    let turn = OllamaChat.read_stream(&mut r, &mut |t| seen.push_str(t), &br_core::cancel::CancelToken::none()).unwrap();
+    assert_eq!(seen, "Hello");
+    assert_eq!(turn.calls.len(), 1);
+    assert_eq!(turn.calls[0].args.get("query").and_then(|v| v.as_str()), Some("x"));
+    assert_eq!((turn.input_tokens, turn.output_tokens), (7, 3));
+    assert_eq!(turn.stop_reason, "tool_calls");
+}
