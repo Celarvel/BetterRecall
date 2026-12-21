@@ -41,6 +41,19 @@ impl PageId {
         }
     }
 
+    pub fn header_for(self, action: Action, upgrade: bool) -> &'static str {
+        if upgrade && action == Action::Install {
+            match self {
+                Self::SystemCheck => return strings::UPGRADE_HEADER,
+                Self::Ready => return strings::READY_HEADER_UPGRADE,
+                Self::Progress => return strings::PROGRESS_HEADER_UPGRADE,
+                Self::Finish => return strings::FINISH_HEADER_UPGRADE,
+                _ => {}
+            }
+        }
+        self.header_title(action)
+    }
+
     pub fn header_title(self, action: Action) -> &'static str {
         match self {
             Self::Licence => strings::LICENCE_HEADER,
@@ -86,6 +99,10 @@ pub fn show_system_check(
         && (fresh_install || hardware_warns || choice == InstallChoice::Refuse)
 }
 
+pub fn pages_for_upgrade() -> Vec<PageId> {
+    vec![PageId::SystemCheck, PageId::Ready, PageId::Progress, PageId::Finish]
+}
+
 pub fn pages_for(action: Action, system_check: bool) -> Vec<PageId> {
     let mut pages = pages_for_action(action).to_vec();
     if system_check && action == Action::Install {
@@ -118,6 +135,7 @@ pub struct WizardInit {
     pub hardware_warns: bool,
     pub installed_edition: Edition,
     pub cli_edition: Option<Edition>,
+    pub upgrade_detected: bool,
 }
 
 impl Default for WizardInit {
@@ -135,6 +153,7 @@ impl Default for WizardInit {
             hardware_warns: false,
             installed_edition: Edition::Full,
             cli_edition: None,
+            upgrade_detected: false,
         }
     }
 }
@@ -155,6 +174,7 @@ pub struct WizardModel {
     pub edition: Edition,
     pub install_choice: InstallChoice,
     pub edition_locked: bool,
+    pub upgrade: bool,
 }
 
 impl WizardModel {
@@ -172,6 +192,7 @@ impl WizardModel {
         };
         let install_choice = install_choice(init.windows_build);
         let fresh = init.action == Action::Install && init.fresh_install;
+        let upgrade = init.action == Action::Install && !fresh && init.upgrade_detected;
         let edition = match init.cli_edition {
             Some(e) => e,
             None if fresh => preselected_edition(init.windows_build, init.hardware_warns),
@@ -185,7 +206,8 @@ impl WizardModel {
         Self {
             edition,
             install_choice,
-            edition_locked: !fresh && init.cli_edition.is_none(),
+            edition_locked: !fresh && !upgrade && init.cli_edition.is_none(),
+            upgrade,
             action: init.action,
             licence_found: init.licence_found,
             licence_accepted: false,
@@ -238,7 +260,7 @@ impl WizardModel {
                 cancel_label: None,
             },
             PageId::SystemCheck => WizardButtons {
-                back: true,
+                back: !self.upgrade,
                 next: self.install_choice != InstallChoice::Refuse,
                 finish: false,
                 cancel: true,
@@ -258,7 +280,11 @@ impl WizardModel {
                 next: true,
                 finish: false,
                 cancel: true,
-                next_label: Some(strings::BTN_INSTALL),
+                next_label: Some(if self.upgrade {
+                    strings::BTN_UPGRADE
+                } else {
+                    strings::BTN_INSTALL
+                }),
                 cancel_label: None,
             },
             PageId::UninstallConfirm => WizardButtons {
@@ -306,7 +332,10 @@ impl WizardModel {
     }
 
     pub fn edition_for_install(&self) -> Option<Edition> {
-        (!self.edition_locked).then_some(self.edition)
+        let full_blocked = self.upgrade
+            && self.edition == Edition::Full
+            && self.install_choice != InstallChoice::Both;
+        (!self.edition_locked && !full_blocked).then_some(self.edition)
     }
 
     pub fn full_edition_enabled(&self) -> bool {

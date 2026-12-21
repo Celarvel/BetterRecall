@@ -70,7 +70,7 @@ use crate::wizard::model::{
     FinishMessage, PageId, PlannedSelections, WizardButtons, WizardInit, WizardModel,
     edition_from_radio,
     format_finish_error, format_finish_outcome, lite_model_mode_from_radio, model_mode_from_radio,
-    models_radio_for, pages_for, radio_from_edition, scale_progress, show_system_check,
+    models_radio_for, pages_for, pages_for_upgrade, radio_from_edition, scale_progress, show_system_check,
 };
 
 const WM_APP_STEP: u32 = WM_APP + 1;
@@ -102,6 +102,8 @@ struct WizardState {
     hw_lines: String,
     windows_build: u32,
     page_count: usize,
+    installed_version: Option<String>,
+    incoming_version: Option<String>,
     speed: Arc<std::sync::Mutex<Option<hwcheck::SpeedCheck>>>,
     tour: Option<crate::wizard::tour_player::TourPlayer>,
 }
@@ -225,8 +227,32 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         .unwrap_or_default();
 
     let windows_build = effective_build(args.dev_windows_build);
-    let fresh_install = read_install_marker(&ctx.install_dir).is_none()
+    let installed_version = read_install_marker(&ctx.install_dir).map(|m| m.version);
+    let fresh_install = installed_version.is_none()
         && crate::edition::kept_data_edition(&ctx).is_none();
+    let incoming_version = (args.action == Action::Install)
+        .then(|| {
+            crate::payload::read_trailer(&exe)
+                .and_then(|t| crate::payload::read_setup_manifest(&exe, &t))
+                .ok()
+                .map(|m| m.version)
+        })
+        .flatten();
+    if args.action == Action::Install
+        && !args.allow_downgrade
+        && let (Some(installed), Some(incoming)) = (&installed_version, &incoming_version)
+        && crate::install::compare_versions(incoming, installed) == std::cmp::Ordering::Less
+    {
+        log_line(
+            &ctx.home,
+            &format!("downgrade refused: installed={installed} incoming={incoming}"),
+        );
+        crate::cli::show_message(
+            &strings::downgrade_refused(installed, incoming),
+            MB_OK | MB_ICONERROR,
+        );
+        return exit_code::DOWNGRADE;
+    }
     let choice = install_choice(windows_build);
     if args.action == Action::Install
         && choice != InstallChoice::Refuse
@@ -262,11 +288,23 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         hardware_warns,
         installed_edition: installed_edition(&ctx),
         cli_edition: args.edition,
+        upgrade_detected: match (&installed_version, &incoming_version) {
+            (Some(installed), Some(incoming)) => {
+                crate::install::compare_versions(incoming, installed)
+                    == std::cmp::Ordering::Greater
+            }
+            _ => false,
+        },
     });
-    let page_ids = pages_for(
-        args.action,
-        show_system_check(args.action, fresh_install, hardware_warns, choice),
-    );
+    let upgrade = model.upgrade;
+    let page_ids = if upgrade {
+        pages_for_upgrade()
+    } else {
+        pages_for(
+            args.action,
+            show_system_check(args.action, fresh_install, hardware_warns, choice),
+        )
+    };
 
     let mut state = Box::new(WizardState {
         ctx,
@@ -288,6 +326,8 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         hw_lines,
         windows_build,
         page_count: page_ids.len(),
+        installed_version,
+        incoming_version,
         speed: Arc::new(std::sync::Mutex::new(None)),
         tour: None,
     });
@@ -300,7 +340,7 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
 
     let header_wides: Vec<Vec<u16>> = page_ids
         .iter()
-        .map(|p| to_wide_nul(p.header_title(args.action)))
+        .map(|p| to_wide_nul(p.header_for(args.action, upgrade)))
         .collect();
     let state_ptr = (&mut *state as *mut WizardState) as isize;
 
@@ -463,16 +503,36 @@ unsafe extern "system" fn syscheck_proc(
                 strings::SYSCHECK_EDITION_KEPT.to_string()
             } else if state.model.install_choice == InstallChoice::LiteOnly {
                 strings::SYSCHECK_FULL_NEEDS_WIN11.to_string()
+            } else if state.model.upgrade {
+                strings::UPGRADE_EDITION_NOTE.to_string()
             } else {
                 String::new()
             };
             set_item_text(hwnd, IDC_SYSCHECK_EDITION_NOTE, &note);
             check_only_edition_radio(hwnd, state.model.edition);
             let warned = !state.hw_lines.is_empty();
-            set_item_text(hwnd, IDC_SYSCHECK_INTRO, strings::SYSCHECK_INTRO);
             set_item_text(hwnd, IDC_SYSCHECK_LIST, &state.hw_lines);
             set_item_text(hwnd, IDC_SYSCHECK_NOTE, strings::SYSCHECK_NOTE);
-            for id in [IDC_SYSCHECK_INTRO, IDC_SYSCHECK_LIST, IDC_SYSCHECK_NOTE] {
+            match (
+                state.model.upgrade,
+                &state.installed_version,
+                &state.incoming_version,
+            ) {
+                (true, Some(installed), Some(incoming)) => {
+                    let mut intro = strings::upgrade_versions(installed, incoming);
+                    if warned {
+                        intro.push_str("\r\n\r\n");
+                        intro.push_str(strings::SYSCHECK_INTRO);
+                    }
+                    set_item_text(hwnd, IDC_SYSCHECK_INTRO, &intro);
+                    show_item(hwnd, IDC_SYSCHECK_INTRO, true);
+                }
+                _ => {
+                    set_item_text(hwnd, IDC_SYSCHECK_INTRO, strings::SYSCHECK_INTRO);
+                    show_item(hwnd, IDC_SYSCHECK_INTRO, warned);
+                }
+            }
+            for id in [IDC_SYSCHECK_LIST, IDC_SYSCHECK_NOTE] {
                 show_item(hwnd, id, warned);
             }
             1
@@ -998,7 +1058,14 @@ unsafe extern "system" fn finish_proc(
                     if let Some(ref msg) = state.finish_message {
                         set_item_text(hwnd, IDC_FINISH_SUMMARY, &msg.summary);
                         set_item_text(hwnd, IDC_FINISH_DETAIL, &msg.detail);
-                        set_finish_header(hwnd, state.page_count, msg.header);
+                        let header = if state.model.upgrade
+                            && msg.header == strings::FINISH_HEADER_INSTALL
+                        {
+                            strings::FINISH_HEADER_UPGRADE
+                        } else {
+                            msg.header
+                        };
+                        set_finish_header(hwnd, state.page_count, header);
                     }
                     apply_buttons(hwnd, state.model.buttons_for(PageId::Finish));
                 }
@@ -1039,6 +1106,7 @@ fn spawn_worker(hwnd: HWND, state: &mut WizardState) {
     let allow_downgrade = state.allow_downgrade;
     let model_mode = state.model.model_mode;
     let edition = state.model.edition_for_install();
+    let skip_model_download = upgrade_remaining_bytes(state) == Some(0);
     let delete_data = state.model.delete_data;
     let keep_models = delete_data && state.model.keep_models;
     let hwnd_raw = hwnd.0 as isize;
@@ -1064,7 +1132,7 @@ fn spawn_worker(hwnd: HWND, state: &mut WizardState) {
                 &InstallOpts {
                     allow_downgrade,
                     model_mode,
-                    skip_model_download: false,
+                    skip_model_download,
                     edition,
                     catalog: dev_catalog,
                     trust_root: None,
@@ -1477,7 +1545,28 @@ fn label_models_page(hwnd: HWND, state: &WizardState) {
     update_models_note(hwnd, state);
 }
 
+fn upgrade_remaining_bytes(state: &WizardState) -> Option<u64> {
+    if !state.model.upgrade {
+        return None;
+    }
+    let set = crate::edition::model_set_for(state.model.model_mode, state.model.edition)?;
+    let cat = state.catalog.as_ref()?;
+    let models_dir = resolve_models_dir(&state.ctx.home);
+    let loaded;
+    let planned = match state.planned_for() {
+        Some(p) => p,
+        None => {
+            loaded = br_fetch::Selection::load(&models_dir);
+            &loaded
+        }
+    };
+    Some(crate::install::remaining_model_bytes(&models_dir, cat, set, planned))
+}
+
 fn ready_summary(state: &WizardState) -> String {
+    if let Some(remaining) = upgrade_remaining_bytes(state) {
+        return strings::upgrade_download_summary(remaining);
+    }
     let cat = state.catalog.as_ref();
     let planned = state.planned_for();
     match state.model.edition {
