@@ -116,39 +116,51 @@ impl UiDriverClient {
 
     fn call(&self, mut cmd: Value, timeout_ms: u64) -> Value {
         let mut io = self.io.lock().unwrap_or_else(|e| e.into_inner());
-        {
-            let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
-            if matches!(child.try_wait(), Ok(Some(_))) {
-                let (c, fresh) = Self::spawn(&self.exe, &self.stderr);
-                *child = c;
-                *io = fresh;
+        let mut retried = false;
+        loop {
+            {
+                let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    let (c, fresh) = Self::spawn(&self.exe, &self.stderr);
+                    *child = c;
+                    *io = fresh;
+                }
             }
-        }
-        io.next_id += 1;
-        let id = io.next_id;
-        cmd["id"] = json!(id);
-        let line = cmd.to_string();
-        let stdin = io.stdin.as_mut().expect("driver stdin open");
-        stdin
-            .write_all(line.as_bytes())
-            .and_then(|()| stdin.write_all(b"\n"))
-            .and_then(|()| stdin.flush())
-            .unwrap_or_else(|e| panic!("UI driver stdin write failed: {e}; stderr: {}", self.stderr_text()));
-        match io.lines.recv_timeout(Duration::from_millis(timeout_ms)) {
-            Ok(reply) => serde_json::from_str(&reply)
-                .unwrap_or_else(|e| panic!("UI driver sent bad JSON '{reply}': {e}")),
-            Err(RecvTimeoutError::Timeout) => panic!("UI driver did not answer {line} within {timeout_ms} ms"),
-            Err(RecvTimeoutError::Disconnected) => {
-                let code = self
-                    .child
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .wait()
-                    .ok()
-                    .and_then(|s| s.code());
-                std::thread::sleep(Duration::from_millis(100));
-                panic!("UI driver exited unexpectedly (exit={code:?}): {}", self.stderr_text())
+            io.next_id += 1;
+            let id = io.next_id;
+            cmd["id"] = json!(id);
+            let line = cmd.to_string();
+            let stdin = io.stdin.as_mut().expect("driver stdin open");
+            let written = stdin
+                .write_all(line.as_bytes())
+                .and_then(|()| stdin.write_all(b"\n"))
+                .and_then(|()| stdin.flush());
+            let failure = match written {
+                Err(e) => format!("UI driver stdin write failed: {e}"),
+                Ok(()) => match io.lines.recv_timeout(Duration::from_millis(timeout_ms)) {
+                    Ok(reply) => {
+                        return serde_json::from_str(&reply)
+                            .unwrap_or_else(|e| panic!("UI driver sent bad JSON '{reply}': {e}"));
+                    }
+                    Err(RecvTimeoutError::Timeout) => {
+                        panic!("UI driver did not answer {line} within {timeout_ms} ms")
+                    }
+                    Err(RecvTimeoutError::Disconnected) => "UI driver exited unexpectedly".to_string(),
+                },
+            };
+            let code = self
+                .child
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .wait()
+                .ok()
+                .and_then(|s| s.code());
+            if !retried && code == Some(0) {
+                retried = true;
+                continue;
             }
+            std::thread::sleep(Duration::from_millis(100));
+            panic!("{failure} (exit={code:?}): {}", self.stderr_text())
         }
     }
 

@@ -227,7 +227,7 @@ impl AgentHarness {
         let start = Instant::now();
         loop {
             let st: AgentStatus = self.ui().request(conn, "status").expect_ok("status");
-            if !st.device.eq_ignore_ascii_case("none") {
+            if !st.device.eq_ignore_ascii_case("none") && !st.device.eq_ignore_ascii_case("starting") {
                 return;
             }
             if start.elapsed() >= limit {
