@@ -1186,7 +1186,23 @@ impl<'a> DocParser<'a> {
                                     }
                                 }
                                 "kind" => cap_kind = self.req_str_item(cv, "capture.kind"),
-                                "entity" => entity = self.str_list_item(cv, "capture.entity", None),
+                                "entity" => {
+                                    let mut kinds: Vec<String> = self
+                                        .str_list_item(cv, "capture.entity", None)
+                                        .iter()
+                                        .map(|k| crate::host::gate_signals::entity_kind(k))
+                                        .collect();
+                                    kinds.dedup();
+                                    let mut seen = Vec::new();
+                                    kinds.retain(|k| {
+                                        let fresh = !seen.contains(k);
+                                        if fresh {
+                                            seen.push(k.clone());
+                                        }
+                                        fresh
+                                    });
+                                    entity = kinds;
+                                }
                                 _ => self.err_item(cv, format!("unknown capture key '{ck}'")),
                             }
                         }

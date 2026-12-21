@@ -399,6 +399,8 @@ impl GateRuntime {
     }
 
     pub fn stop(&self) {
+        crate::host::gate_signals::set_wanted(0);
+        crate::host::gate_signals::clear();
         let (engine, watcher, edits) = {
             let mut g = self.lock();
             g.loaded = false;
@@ -598,6 +600,8 @@ impl GateRuntime {
     }
 
     pub fn reset_watch(&self) {
+        crate::host::gate_signals::set_wanted(0);
+        crate::host::gate_signals::clear();
         let mut g = self.lock();
         g.models_seen = None;
         g.procs.reset();

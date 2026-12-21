@@ -1013,7 +1013,9 @@ impl EmbeddingScheduler {
                 res.map_err(JobErr::Worker)?
             };
             if r.dropped_nsfw {
-                crate::host::gate_signals::blocked("", "nsfw");
+                if job.fresh {
+                    crate::host::gate_signals::nsfw_flagged();
+                }
                 AgentLog::info(&nsfw_drop_line(r.nsfw_scores.as_ref(), s));
                 // PRIVACY: Drop the capture from the store immediately when the NSFW filter rejects it.
                 let _ = store.drop_capture(&job.id, "nsfw");
@@ -1039,7 +1041,9 @@ impl EmbeddingScheduler {
             {
                 let v = self.check_nsfw_only(img, mime, s.privacy.nsfw_threshold, lane, ct)?;
                 if v.dropped {
-                    crate::host::gate_signals::blocked("", "nsfw");
+                    if job.fresh {
+                    crate::host::gate_signals::nsfw_flagged();
+                }
                     AgentLog::info(&nsfw_drop_line(v.scores.as_ref(), s));
                     // PRIVACY: Drop the capture from the store immediately when the NSFW filter rejects it.
                     let _ = store.drop_capture(&job.id, "nsfw");

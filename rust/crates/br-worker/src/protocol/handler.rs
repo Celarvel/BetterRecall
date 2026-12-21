@@ -48,17 +48,6 @@ impl<'a> RequestHandler<'a> {
 
     pub fn handle(&self, header_bytes: &[u8], payload: &[u8]) -> WorkerReply {
         let mut reply = self.handle_inner(header_bytes, payload);
-        if reply.header.dropped.as_deref() == Some("nsfw") {
-            let ts_unix_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis() as i64)
-                .unwrap_or(0);
-            reply.header.gate_events = Some(vec![br_contracts::WorkerGateEvent {
-                event: br_contracts::WORKER_GATE_MODEL_FLAGGED.to_string(),
-                kind: "nsfw".to_string(),
-                ts_unix_ms,
-            }]);
-        }
         if let Some(f) = self.engine.fallbacks() {
             let prev = self
                 .fallbacks_sent

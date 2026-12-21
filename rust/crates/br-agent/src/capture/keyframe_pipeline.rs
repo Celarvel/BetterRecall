@@ -1807,7 +1807,8 @@ fn prepare_grab(
                 s.capture.dirty_min_percent.clamp(0.0, 100.0),
             )
         };
-        reason = if CapturePolicy::drop_while_behind(r, c, crate::scheduling::embedding_scheduler::index_behind()) {
+        let behind = CapturePolicy::drop_while_behind(r, c, crate::scheduling::embedding_scheduler::index_behind());
+        reason = if behind {
             inner.skipped_behind.fetch_add(1, Ordering::AcqRel);
             crate::host::gate_signals::dropped("behind_queue");
             KeepReason::Skip
@@ -1819,7 +1820,9 @@ fn prepare_grab(
         if reason == KeepReason::Skip {
             cm.clear();
             inner.skipped_similar.fetch_add(1, Ordering::AcqRel);
-            crate::host::gate_signals::dropped("duplicate");
+            if !behind {
+                crate::host::gate_signals::dropped("duplicate");
+            }
             keep = false;
         } else {
             if let Some(i) = KeepReasonCounts::slot(reason) {

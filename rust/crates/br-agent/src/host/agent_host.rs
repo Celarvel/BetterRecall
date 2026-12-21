@@ -2248,6 +2248,7 @@ impl AgentHost {
     }
 
     fn clear_audio(&self) {
+        crate::host::gate_signals::clear();
         let (sys, mic) = {
             let st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
             (st.system_audio.clone(), st.mic_audio.clone())
@@ -2977,6 +2978,7 @@ impl AgentHost {
     // PRIVACY: Clear thumbnails, pending embeddings, and (when the purge reaches the replay window) replay rings, samples, audio, and in-flight saves so purged data leaves RAM.
     pub fn on_purged(&self, n: &PurgeNotice) {
         self.thumbs.clear_cache();
+        crate::host::gate_signals::clear();
         if n.reason == "all" {
             if let Some(sc) = self.scheduler() {
                 sc.clear();

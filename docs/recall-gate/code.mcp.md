@@ -26,10 +26,10 @@ One TOML file. Rule = trigger + steps (in order). gate_set takes ONE `[[rule]]` 
 - `idle` `active` `locked` `unlocked` `paused` `resumed` `started` `manual` = `true`. No payload.
 - `power = { on_battery = bool, below = 0..100 }`. payload `{ on_battery, percent }`.
 - `app_open` / `app_exit` = `true` | `{ path (glob, ci), signer }`. payload `{ path, pid }`. 2 s poll.
-- `model` = `true` | `{ kind: ocr|nsfw|ner|whisper|embed|capture|other, result: failed|recovered }`. from fallback alerts. payload `{ ts, delay_ms, kind, result, component, fallback }`. start-of-gate fallbacks = baseline, pause ≠ recovered. `flagged` = model verdict (now: nsfw filter rejected frame; component/fallback empty).
+- `model` = `true` | `{ kind: ocr|nsfw|ner|whisper|embed|capture|other, result: failed|flagged|recovered }`. from fallback alerts. payload `{ ts, delay_ms, kind, result, component, fallback }`. start-of-gate fallbacks = baseline, pause ≠ recovered. `flagged` = model verdict (now: nsfw filter rejected frame; component/fallback empty).
 - `transcript` = `true` | `{ text_contains, source: mic|system|any }`. payload `{ ts, delay_ms, source, text }` (redacted). after transcription.
-- `blocked` = `true` | `{ reason: str|[no_ocr|nsfw|deny_list|capture_excluded|private_browser|secret|unscanned_hold], app }`. payload `{ ts, delay_ms, app, reason }`, no image/text/title. app "" if unknown. same reason+app ≤1/5s.
-- `dropped` = `true` | `{ reason: str|[duplicate|static|behind_queue|encode_budget] }`. payload `{ ts, reason }`. same reason ≤1/5s.
+- `blocked` = `true` | `{ reason: str|[no_ocr|nsfw|deny_list|capture_excluded|private_browser|unscanned_hold], app }`. payload `{ ts, delay_ms, app, reason }`, no image/text/title. app "" if unknown. same reason+app ≤1/5s.
+- `dropped` = `true` | `{ reason: str|[duplicate|behind_queue|encode_budget] }`. payload `{ ts, reason }`. same reason ≤1/5s.
 - Delayed (not real-time, seconds..minutes): transcript, capture text/entity, blocked no_ocr/nsfw, model. Editor shows "Delayed" badge.
 - `message = "name"`. payload = sender's.
 - Filters: `when = "expr"` (event in `payload`); `cancel_on = "msg"` | `{ message, where }`.
