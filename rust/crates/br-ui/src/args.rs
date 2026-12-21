@@ -89,6 +89,7 @@ pub struct LaunchArgs {
     pub mock_index_queue: bool,
     pub mock_bench_running: bool,
     pub mock_gate_rejected: bool,
+    pub mock_gate_callers: bool,
     pub mock_key_state: Option<String>,
     pub mock_os_integrity: Option<String>,
     pub mock_ocr: Option<String>,
@@ -135,6 +136,7 @@ impl Default for LaunchArgs {
             mock_index_queue: false,
             mock_bench_running: false,
             mock_gate_rejected: false,
+            mock_gate_callers: false,
             mock_key_state: None,
             mock_os_integrity: None,
             mock_ocr: None,
@@ -192,13 +194,14 @@ impl LaunchArgs {
             index_queue: self.mock_index_queue,
             bench_running: self.mock_bench_running,
             gate_rejected: self.mock_gate_rejected,
+            gate_callers: self.mock_gate_callers,
         }
     }
 }
 
 pub const USAGE: &str = "Usage: br-ui --mock [--page home|timeline|chat|replays|bench|danger|audit|shortcuts|consent|settings[:category|group|key]|player|mcp|about|help] \
     [--replays] [--settings] [--hidden] [--mock-capturable] [--mock-locked] [--mock-password] [--mock-passphrase] \
-    [--mock-firstrun] [--mock-storage] [--mock-reindex] [--mock-index-queue] [--mock-bench-running] [--mock-gate-rejected] 
+    [--mock-firstrun] [--mock-storage] [--mock-reindex] [--mock-index-queue] [--mock-bench-running] [--mock-gate-rejected] [--mock-gate-callers] 
 [--mock-key-state at-risk|dpapi|keylost|wrong-account|recovery-set] [--mock-os-integrity on|clean] [--mock-ocr failing|no-models|ner|behind|starting] [--mock-capture-border allowed|off-device|off-user|off-desktop|off-policy]
  [--mock-onboarding 1-9|new] [--mock-page <route>] [--mock-edition lite|full] [--mock-build <n>] [--mock-query <text>] [--mock-menu] [--mock-gate-editor] [--mock-capture-flip] [--mock-now <iso-8601>] [--video <abs-path>] [--offset-ms <n>] \
     [--motion system|full|limited] [--assets <abs-path>] [--stats] [--mock-mcp-home <abs-path>] \
@@ -298,6 +301,10 @@ impl LaunchArgs {
                 "--mock-gate-rejected" => {
                     args.mock = true;
                     args.mock_gate_rejected = true;
+                }
+                "--mock-gate-callers" => {
+                    args.mock = true;
+                    args.mock_gate_callers = true;
                 }
                 "--mock-onboarding" => {
                     args.mock = true;

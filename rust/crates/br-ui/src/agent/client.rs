@@ -1139,6 +1139,12 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
             .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
     }
 
+    pub fn gate_callers(&self, ct: &CancelToken) -> Result<ui::GateCallersReply, AgentError> {
+        self.client
+            .send("gate callers", ct)
+            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
+    }
+
     pub fn gate_edit_begin(&self, ct: &CancelToken) -> Result<ui::GateEditBeginReply, AgentError> {
         self.client
             .send("gate edit-begin", ct)

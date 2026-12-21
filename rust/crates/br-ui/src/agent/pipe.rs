@@ -1744,6 +1744,21 @@ impl AgentApi for PipeAgent {
         WireAgentApi::new(&*self.main_client).gate_unit(&line, &ct)
     }
 
+    fn gate_callers(&self) -> Result<ui::GateCallersReply, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).gate_callers(&ct)
+    }
+
+    fn gate_caller_answer(&self, id: &str, answer: ui::GateCallerAnswer) -> Result<(), AgentError> {
+        let ct = self.ct();
+        let line = format!("gate caller {} {}", super::convert::one_line(id), answer.verb());
+        let res = WireAgentApi::new(&*self.main_client).gate_unit(&line, &ct);
+        if res.is_ok() && matches!(answer, ui::GateCallerAnswer::Allow | ui::GateCallerAnswer::Never) {
+            let _ = self.refresh_settings();
+        }
+        res
+    }
+
     fn notice_dismiss(&self, code: &str) {
         let ct = self.ct();
         let _ = WireAgentApi::new(&*self.main_client).notice_dismiss(code, &ct);

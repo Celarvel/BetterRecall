@@ -1724,15 +1724,17 @@ impl CommandProcessor {
             CallerVerdict::Prompted => {
                 self.audit(s, &format!("{verb_ref} refused not allowed"), 0, "");
                 self.note_outside_call(s, verb_ref, "asked");
-                if let Some(p) = prompt
-                    && let Some(skipped) = self.gate_callers.toast_allowed()
-                {
-                    let display = if skipped > 0 {
-                        format!("{} (and {skipped} other requests)", p.display)
+                if let Some(p) = prompt {
+                    if let Some(skipped) = self.gate_callers.toast_allowed() {
+                        let display = if skipped > 0 {
+                            format!("{} (and {skipped} other requests)", p.display)
+                        } else {
+                            p.display.clone()
+                        };
+                        self.d.agent.gate_caller_prompt(&p.id, &display, p.script_host);
                     } else {
-                        p.display.clone()
-                    };
-                    self.d.agent.gate_caller_prompt(&p.id, &display, p.script_host);
+                        self.d.agent.on_warnings_changed();
+                    }
                 }
                 Err(Reply::err(
                     "This program is not on the Recall Gate allow-list. BetterRecall asked you to allow it.",

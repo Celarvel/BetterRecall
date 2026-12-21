@@ -2136,6 +2136,87 @@ pub struct GateEditBeginReply {
     pub path: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GateCallerPrompt {
+    pub id: String,
+    pub display: String,
+    #[serde(default)]
+    pub script_host: bool,
+    #[serde(default)]
+    pub can_pin: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GateOutsideCall {
+    pub ts: String,
+    pub caller: String,
+    pub verb: String,
+    pub result: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GateCallersReply {
+    #[serde(default)]
+    pub pending: Vec<GateCallerPrompt>,
+    #[serde(default)]
+    pub recent: Vec<GateOutsideCall>,
+    #[serde(default)]
+    pub pinned: Vec<String>,
+    #[serde(default)]
+    pub blocked: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateCallerAnswer {
+    Allow,
+    AllowOnce,
+    Deny,
+    Never,
+}
+
+impl GateCallerAnswer {
+    pub fn verb(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::AllowOnce => "once",
+            Self::Deny => "deny",
+            Self::Never => "never",
+        }
+    }
+}
+
+pub fn gate_caller_key_label(key: &str) -> String {
+    let short = |hex: &str| hex.chars().take(12).collect::<String>();
+    if let Some(rest) = key.strip_prefix("signer:") {
+        let (signer, file) = rest.split_once('|').unwrap_or((rest, ""));
+        if file.is_empty() {
+            return crate::i18n::trf("Signed by {0}", &[&signer]);
+        }
+        return crate::i18n::trf("{0}, signed by {1}", &[&file, &signer]);
+    }
+    if let Some(hex) = key.strip_prefix("sha256:") {
+        return crate::i18n::trf("Unsigned program, SHA-256 {0}…", &[&short(hex)]);
+    }
+    if let Some(hex) = key.strip_prefix("script:") {
+        return crate::i18n::trf("Script, fingerprint {0}…", &[&short(hex)]);
+    }
+    key.to_string()
+}
+
+pub fn gate_outside_result_label(result: &str) -> &'static str {
+    match result {
+        "ok" => crate::i18n::tr("Allowed"),
+        "failed" => crate::i18n::tr("Failed"),
+        "blocked" => crate::i18n::tr("Blocked"),
+        "unidentified" => crate::i18n::tr("Not identified, refused"),
+        "asked" => crate::i18n::tr("Refused, asked you"),
+        _ => crate::i18n::tr("Refused"),
+    }
+}
+
 pub fn format_relative_time(ts: DateTime<Utc>, now: DateTime<Utc>) -> String {
     let secs = (now - ts).num_seconds();
     if secs < 60 {

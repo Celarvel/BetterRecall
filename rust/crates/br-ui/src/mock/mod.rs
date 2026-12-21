@@ -617,6 +617,12 @@ pub trait AgentApi: Send + Sync {
     fn gate_edit_cancel(&self, _nonce: &str) -> Result<(), AgentError> {
         Err(AgentError::server("Not supported."))
     }
+    fn gate_callers(&self) -> Result<GateCallersReply, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn gate_caller_answer(&self, _id: &str, _answer: GateCallerAnswer) -> Result<(), AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
     fn ai_status(&self) -> AiStatus;
     fn ai_set_key(&self, key: &str) -> Result<AiStatus, AgentError>;
     fn ai_clear_key(&self) -> Result<AiStatus, AgentError>;

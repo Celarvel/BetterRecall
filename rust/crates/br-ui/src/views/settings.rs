@@ -34,15 +34,16 @@ use crate::fluent::tokens::{FluentTheme, ThemeVariant};
 use crate::fluent::typography::{body, body_strong, caption, subtitle};
 use crate::i18n::{tr, trf, trn};
 use crate::mock::{
-    AgentApi, AgentErrors, AiStatus, BenchResult, PasswordStatus, RecoveryStatus,
-    format_int_commas, friendly_error_text, provider_display_name,
+    AgentApi, AgentErrors, AiStatus, BenchResult, GateCallersReply, PasswordStatus, RecoveryStatus,
+    format_int_commas, format_relative_time, friendly_error_text, gate_caller_key_label,
+    gate_outside_result_label, provider_display_name,
 };
 use crate::theme;
 use crate::views::gate_page::GateView;
 use crate::views::models_page::ModelsView;
 use crate::views::presence::{
-    HelloPresenceOutcome, PRESENCE_CANCEL_TEXT, PresenceStart, classify_hello_presence,
-    decide_presence_start, render_presence_password_dialog,
+    HelloPresenceOutcome, PRESENCE_CANCEL_TEXT, PresenceCall, PresencePrompt, PresenceStart,
+    classify_hello_presence, decide_presence_start, render_presence_password_dialog,
 };
 use crate::views::settings_schema::{
     SEARCH_MAX, SETTINGS_CATEGORIES, SETTINGS_NAV_GROUPS, SearchHit, SettingDescriptor, SettingKind,
@@ -445,6 +446,11 @@ pub struct SettingsShellView {
     secret_name_input: Entity<InputState>,
     secret_value_input: Entity<InputState>,
     integration_secret_error: Option<String>,
+    gate_callers: GateCallersReply,
+    outside_pending: Option<(String, bool, bool)>,
+    outside_undo: Option<(String, bool)>,
+    outside_error: Option<String>,
+    outside_presence: PresencePrompt,
 
     dialog: Option<SettingsDialog>,
     effective: Option<crate::mock::EffectiveSettingsReply>,
@@ -598,7 +604,20 @@ impl SettingsShellView {
             last_lang: crate::i18n::current(),
             _subscriptions: Vec::new(),
             bypass: crate::views::bypass::BypassFlow::new(window, cx),
+            gate_callers: GateCallersReply::default(),
+            outside_pending: None,
+            outside_undo: None,
+            outside_error: None,
+            outside_presence: PresencePrompt::new(window, cx),
         };
+        let outside_enter = view.outside_presence.subscribe_enter(
+            |v: &mut Self| &mut v.outside_presence,
+            view.agent.clone(),
+            Self::outside_presence_done,
+            window,
+            cx,
+        );
+        view._subscriptions.push(outside_enter);
         view.load_perf_state(window, cx);
         view.ensure_group_inputs(window, cx);
         let enter = cx.subscribe_in(
@@ -801,6 +820,9 @@ impl SettingsShellView {
             self.load_perf_state(window, cx);
             if self.active_group == "gate" {
                 self.gate_view.update(cx, |v, cx| v.reload(cx));
+                self.outside_undo = None;
+                self.outside_error = None;
+                self.reload_gate_callers(cx);
             }
             if self.active_group == "integrations" {
                 self.integration_secret_error = None;
@@ -2432,6 +2454,254 @@ impl SettingsShellView {
                                 )
                             }),
                     ),
+            )
+            .into_any_element()
+    }
+
+    pub fn set_gate_callers(&mut self, reply: GateCallersReply, cx: &mut Context<Self>) {
+        self.gate_callers = reply;
+        self.sync_outside_lists();
+        cx.notify();
+    }
+
+    fn sync_outside_lists(&mut self) {
+        let live = self.agent.settings();
+        for s in [&mut self.editor.original, &mut self.editor.working] {
+            s.gate.outside_clients = live.gate.outside_clients.clone();
+            s.gate.outside_blocked = live.gate.outside_blocked.clone();
+        }
+    }
+
+    fn reload_gate_callers(&mut self, cx: &mut Context<Self>) {
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx.background_spawn(async move { agent.gate_callers() }).await;
+            let _ = weak.update(cx, |this, cx| {
+                match res {
+                    Ok(reply) => this.gate_callers = reply,
+                    Err(err) => this.outside_error = Some(err.message),
+                }
+                this.sync_outside_lists();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn edit_outside_list(
+        &mut self,
+        key: String,
+        blocked: bool,
+        add: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.outside_pending.is_some() {
+            return;
+        }
+        self.outside_pending = Some((key.clone(), blocked, add));
+        self.outside_error = None;
+        let call: PresenceCall = Arc::new(move |agent| {
+            let mut next = agent.settings();
+            let list = if blocked {
+                &mut next.gate.outside_blocked
+            } else {
+                &mut next.gate.outside_clients
+            };
+            if add {
+                if !list.contains(&key) {
+                    list.push(key.clone());
+                }
+            } else {
+                list.retain(|k| *k != key);
+            }
+            agent.apply_settings(next).map(|_| ())
+        });
+        PresencePrompt::call_with_presence(
+            |v: &mut Self| &mut v.outside_presence,
+            self.agent.clone(),
+            call,
+            Self::outside_presence_done,
+            window,
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn outside_presence_done(
+        &mut self,
+        res: Result<(), String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let op = self.outside_pending.take();
+        match res {
+            Ok(()) => {
+                self.outside_error = None;
+                self.outside_undo = match op {
+                    Some((key, blocked, false)) => Some((key, blocked)),
+                    _ => None,
+                };
+            }
+            Err(e) => self.outside_error = Some(e),
+        }
+        self.sync_outside_lists();
+        (self.on_settings_changed)(window, cx);
+        self.reload_gate_callers(cx);
+        cx.notify();
+    }
+
+    fn render_outside_access_card(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let saved = &self.editor.original;
+        let pinned = &saved.gate.outside_clients;
+        let blocked = &saved.gate.outside_blocked;
+        let state = if !saved.gate.enabled {
+            tr("Off: Recall Gate is off.").to_string()
+        } else if !saved.gate.allow_outside_trigger {
+            tr("Off: Let other programs run rules is off.").to_string()
+        } else if pinned.is_empty() {
+            tr("On, but no program is allowed yet. Programs that try are refused and you are asked.").to_string()
+        } else {
+            trn(pinned.len() as i64, "On: 1 program allowed.", "On: {0} programs allowed.")
+        };
+        let busy = self.outside_pending.is_some();
+        let key_list = |items: &[String], is_blocked: bool, cx: &mut Context<Self>| {
+            let mut list = v_flex().w_full().gap(px(4.0));
+            if items.is_empty() {
+                list = list.child(
+                    caption(if is_blocked { tr("No programs blocked.") } else { tr("No programs allowed.") })
+                        .text_color(t.text_secondary),
+                );
+            }
+            for (i, key) in items.iter().enumerate() {
+                let k = key.clone();
+                let id = if is_blocked { "settings-outside-unblock" } else { "settings-outside-remove" };
+                list = list.child(
+                    h_flex()
+                        .id((if is_blocked { "settings-outside-blocked-row" } else { "settings-outside-allowed-row" }, i))
+                        .w_full()
+                        .min_h(px(36.0))
+                        .gap(px(8.0))
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(body(gate_caller_key_label(key)).text_color(t.text_primary)),
+                        )
+                        .child(
+                            FluentButton::new((id, i))
+                                .label(if is_blocked { tr("Unblock") } else { tr("Remove") })
+                                .disabled(busy)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.edit_outside_list(k.clone(), is_blocked, false, window, cx);
+                                })),
+                        ),
+                );
+            }
+            list
+        };
+        let allowed_list = key_list(pinned, false, cx);
+        let blocked_list = key_list(blocked, true, cx);
+
+        let now = self.agent.now();
+        let mut calls = v_flex().w_full().gap(px(2.0));
+        if self.gate_callers.recent.is_empty() {
+            calls = calls.child(caption(tr("No outside calls yet.")).text_color(t.text_secondary));
+        }
+        for (i, c) in self.gate_callers.recent.iter().rev().enumerate() {
+            let when = chrono::DateTime::parse_from_rfc3339(&c.ts)
+                .map(|ts| format_relative_time(ts.with_timezone(&chrono::Utc), now))
+                .unwrap_or_default();
+            calls = calls.child(
+                h_flex()
+                    .id(("settings-outside-call", i))
+                    .w_full()
+                    .min_h(px(32.0))
+                    .gap(px(12.0))
+                    .items_center()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                body(c.caller.clone())
+                                    .text_color(t.text_primary)
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis(),
+                            )
+                            .child(caption(format!("{} · {}", c.verb, when)).text_color(t.text_secondary)),
+                    )
+                    .child(caption(gate_outside_result_label(&c.result)).text_color(t.text_secondary).flex_shrink_0()),
+            );
+        }
+
+        let undo_bar = self.outside_undo.clone().map(|(key, was_blocked)| {
+            let msg = if was_blocked {
+                trf("Unblocked {0}.", &[&gate_caller_key_label(&key)])
+            } else {
+                trf("Removed {0} from the allow-list.", &[&gate_caller_key_label(&key)])
+            };
+            FluentInfoBar::new("settings-outside-undo", InfoBarSeverity::Informational, "", msg)
+                .compact(true)
+                .closable(true)
+                .action(
+                    tr("Undo"),
+                    cx.listener(move |this, _, window, cx| {
+                        this.edit_outside_list(key.clone(), was_blocked, true, window, cx);
+                    }),
+                )
+                .on_close(cx.listener(|this, _, _, cx| {
+                    this.outside_undo = None;
+                    cx.notify();
+                }))
+        });
+
+        fluent_card(t)
+            .px(px(16.0))
+            .py(px(12.0))
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(px(8.0))
+                    .child(action_card_header(
+                        "Outside access",
+                        "Other programs can run rules marked outside = true and read rule status. Only programs on the allow-list get in; anything else is refused and you are asked in a notification and a banner.",
+                        t,
+                    ))
+                    .child(body_strong(state).text_color(t.text_primary))
+                    .when_some(undo_bar, |col, bar| col.child(bar))
+                    .when_some(self.outside_error.clone(), |col, err| {
+                        col.child(caption(err).text_color(t.system_critical))
+                    })
+                    .child(
+                        action_card_header(
+                            "Allowed programs",
+                            "Pinned by signer, file hash or script fingerprint, not by path. Adding a program needs Windows Hello or your password.",
+                            t,
+                        )
+                        .mt(px(4.0)),
+                    )
+                    .child(allowed_list)
+                    .child(
+                        action_card_header(
+                            "Blocked programs",
+                            "Refused without asking. Calls are still logged.",
+                            t,
+                        )
+                        .mt(px(4.0)),
+                    )
+                    .child(blocked_list)
+                    .child(
+                        action_card_header(
+                            "Last outside calls",
+                            "The last 20 calls from other programs since BetterRecall started, newest first.",
+                            t,
+                        )
+                        .mt(px(4.0)),
+                    )
+                    .child(calls),
             )
             .into_any_element()
     }
@@ -4465,6 +4735,9 @@ impl SettingsShellView {
         if group == "integrations" {
             cards.push(self.render_integration_secrets_card(t, window, cx));
         }
+        if group == "gate" {
+            cards.push(self.render_outside_access_card(t, cx));
+        }
         if let Some((_, view)) = self.group_extras.iter().find(|(g, _)| *g == group) {
             cards.push(view.clone().into_any_element());
         }
@@ -5323,6 +5596,18 @@ impl Render for SettingsShellView {
         let dropdown_overlay = self.render_active_dropdown_overlay(&t, cx);
         let dialog_overlay = self
             .render_dialog(&t, window, cx)
+            .or_else(|| {
+                self.outside_presence.render(
+                    "settings-outside-presence-dlg",
+                    "settings-outside-presence-box",
+                    |v: &mut Self| &mut v.outside_presence,
+                    self.agent.clone(),
+                    Self::outside_presence_done,
+                    &t,
+                    window,
+                    cx,
+                )
+            })
             .or_else(|| {
                 self.bypass.render(
                     "settings-bypass-dialog",

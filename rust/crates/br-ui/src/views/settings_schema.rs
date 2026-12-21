@@ -261,6 +261,8 @@ pub const PAGE_KEYS: &[(&str, &str)] = &[
     ("mcp.fullImages", "mcpTools"),
     ("mcp.bypassPermissions", "mcpTools"),
     ("notifications.muted", "notifications"),
+    ("gate.outsideClients", "gate"),
+    ("gate.outsideBlocked", "gate"),
 ];
 
 #[cfg(test)]
@@ -272,8 +274,6 @@ pub const HIDDEN_KEYS: &[&str] = &[
     "ui.noticesSnoozed",
     "ui.settingsCollapsed",
     "inference.residencyEnabled",
-    "gate.outsideClients",
-    "gate.outsideBlocked",
 ];
 
 pub fn sub_of_key(key: &str) -> Option<&'static str> {
