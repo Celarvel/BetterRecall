@@ -13,6 +13,7 @@ use chrono::Utc;
 
 use crate::cancel::ListenerGuard;
 use crate::ipc::command_processor::CommandProcessor;
+use crate::ipc::local_api::LocalApiServer;
 use crate::ipc::pipe_server::{PipeKind, PipeServer, RejectHandlerFn};
 use crate::ipc::process_info::{PeerInfo, ProcessInfo};
 use crate::log::Log;
@@ -27,6 +28,8 @@ struct ManagerState {
     ui: Option<Arc<PipeServer>>,
     public: Option<Arc<PipeServer>>,
     mcp: Option<Arc<PipeServer>>,
+    local_api: Option<Arc<LocalApiServer>>,
+    picking_port: bool,
     public_ipc: Option<IpcSettings>,
     stopped: bool,
     settings_guard: Option<ListenerGuard>,
@@ -68,6 +71,8 @@ impl PipeManager {
                     ui: None,
                     public: None,
                     mcp: None,
+                    local_api: None,
+                    picking_port: false,
                     public_ipc: None,
                     stopped: false,
                     settings_guard: None,
@@ -230,11 +235,15 @@ impl PipeManager {
             if let Some(s) = st.mcp.take() {
                 v.push(s);
             }
-            v
+            (v, st.local_api.take())
         };
+        let (servers, api) = servers;
         std::thread::scope(|scope| {
             for s in &servers {
                 scope.spawn(move || s.stop());
+            }
+            if let Some(api) = &api {
+                scope.spawn(move || api.stop());
             }
         });
     }
@@ -328,6 +337,7 @@ fn try_create(inner: &Arc<ManagerInner>, kind: PipeKind, s: &Settings) -> Option
 
 fn apply_settings(inner: &Arc<ManagerInner>) {
     let mut to_stop: Vec<Arc<PipeServer>> = Vec::new();
+    let mut api_stop: Option<Arc<LocalApiServer>> = None;
     {
         let mut st = inner.gate.lock().unwrap_or_else(|e| e.into_inner());
         if st.stopped {
@@ -384,9 +394,73 @@ fn apply_settings(inner: &Arc<ManagerInner>) {
         if s.mcp.enabled && st.mcp.is_none() {
             st.mcp = try_create(inner, PipeKind::Mcp, &s);
         }
+
+        // PRIVACY: the localhost API runs only while both gate.enabled and integrations.localApi are on.
+        let want_api = s.gate.enabled && s.integrations.local_api;
+        let port = s.integrations.local_api_port;
+        if st
+            .local_api
+            .as_ref()
+            .is_some_and(|api| !want_api || api.configured_port() != port)
+        {
+            api_stop = st.local_api.take();
+        }
+        if want_api && st.local_api.is_none() {
+            if port == 0 {
+                if !st.picking_port {
+                    st.picking_port = spawn_port_pick(inner);
+                }
+            } else {
+                st.local_api = try_create_api(inner, port);
+            }
+        }
     }
     // LOCK: stop retired pipe servers after releasing gate so blocking accept-loop joins cannot deadlock callbacks.
     for s in to_stop {
         s.stop();
     }
+    if let Some(api) = api_stop {
+        api.stop();
+    }
+}
+
+fn try_create_api(inner: &Arc<ManagerInner>, port: i32) -> Option<Arc<LocalApiServer>> {
+    let port = u16::try_from(port).ok()?;
+    let inner_allow = inner.clone();
+    let allowed: crate::ipc::pipe_server::ImageAllowedFn =
+        Arc::new(move |img| image_allowed_inner(&inner_allow, PipeKind::Public, img));
+    match LocalApiServer::start(port, inner.processor.clone(), allowed) {
+        Ok(api) => Some(Arc::new(api)),
+        Err(e) => {
+            Log::error_err("local api could not listen", &format!("{:?}", e.kind()));
+            None
+        }
+    }
+}
+
+fn spawn_port_pick(inner: &Arc<ManagerInner>) -> bool {
+    let weak = Arc::downgrade(inner);
+    let spawned = std::thread::Builder::new()
+        .name("BetterRecall.LocalApiPort".to_string())
+        .spawn(move || {
+            let port = crate::ipc::local_api::pick_port();
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            inner.gate.lock().unwrap_or_else(|e| e.into_inner()).picking_port = false;
+            if port == 0 || inner.settings.current().integrations.local_api_port != 0 {
+                return;
+            }
+            if let Some(err) = inner
+                .settings
+                .try_update(&serde_json::json!({ "integrations": { "localApiPort": port } }))
+            {
+                Log::warn_err("local api port could not be saved", &err);
+            }
+        });
+    if spawned.is_err() {
+        Log::warn("local api port thread could not start");
+        return false;
+    }
+    true
 }

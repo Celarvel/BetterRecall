@@ -20,7 +20,7 @@ use crate::fluent::controls::{
     fluent_card, fluent_keycap,
 };
 use crate::fluent::icons::{
-    CHAT, CHEVRON_RIGHT, CLOUD, CODE_PROMPT, DIAGNOSTIC, FONT_SIZE, GLOBE, HISTORY, HOME, LIGHTNING,
+    CHAT, CHEVRON_RIGHT, CLOUD, CODE_PROMPT, DIAGNOSTIC, FONT_SIZE, GLOBE, HISTORY, HOME, KEYBOARD, LIGHTNING,
     LINK, MICROPHONE, MONITOR, OPEN_IN_NEW, PHOTO, RINGER, ROBOT, SEARCH, SEND, SETTINGS, SHIELD,
     SPEED_HIGH, SYNC, VIDEO, VOLUME, WARNING, glyph_icon,
 };
@@ -52,7 +52,7 @@ const TILES: [(&str, &str, Option<Page>); 10] = [
     (SETTINGS, "Settings", Some(Page::Settings)),
 ];
 
-const FEATURES: [(&str, &str, &str, &str); 18] = [
+const FEATURES: [(&str, &str, &str, &str); 19] = [
     ("capture.enabled", MONITOR, "Capture keyframes", "capture"),
     ("keyframes.enabled", PHOTO, "Keep keyframe images", "keyframes"),
     ("ocr.enabled", FONT_SIZE, "Text recognition", "ocr"),
@@ -68,6 +68,7 @@ const FEATURES: [(&str, &str, &str, &str); 18] = [
     ("integrations.http", GLOBE, "HTTP to other hosts", "integrations"),
     ("integrations.webhooks", SEND, "Webhooks", "integrations"),
     ("integrations.homeAssistant", HOME, "Home Assistant", "integrations"),
+    ("integrations.localApi", KEYBOARD, "Localhost API", "integrations"),
     ("ipc.enabled", LINK, "Allow scripts (IPC)", "ipc"),
     ("mcp.enabled", ROBOT, "Allow AI assistants (MCP)", MCP_PAGE),
     ("notifications.quietFullscreen", RINGER, "Quiet notifications in full screen", "notifications"),
@@ -173,6 +174,8 @@ fn guarantee_item(s: &Settings) -> StatusItem {
         (tr("Off: Recall Gate can reach the internet").to_string(), Tone::Caution, "integrations")
     } else if crate::views::notices::integrations_reach_network(s) {
         (tr("Off: integrations can reach the network").to_string(), Tone::Caution, "integrations")
+    } else if crate::views::notices::local_api_on(s) {
+        (tr("Off: the localhost API is on").to_string(), Tone::Caution, "integrations")
     } else {
         (tr("On").to_string(), Tone::Good, "privacy")
     };

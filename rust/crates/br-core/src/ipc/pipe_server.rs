@@ -441,7 +441,7 @@ fn raise_connected(inner: &ServerInner, n: i32) {
 }
 
 // PRIVACY: reject any peer that fails PID-reuse, session, user SID, medium integrity, AppContainer, or allowed-image checks.
-fn check_peer(
+pub(crate) fn check_peer(
     image_allowed: &ImageAllowedFn,
     p: &PeerInfo,
     connected_utc: Option<DateTime<Utc>>,

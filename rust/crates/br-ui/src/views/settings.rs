@@ -34,9 +34,9 @@ use crate::fluent::tokens::{FluentTheme, ThemeVariant};
 use crate::fluent::typography::{body, body_strong, caption, subtitle};
 use crate::i18n::{tr, trf, trn};
 use crate::mock::{
-    AgentApi, AgentErrors, AiStatus, BenchResult, GateCallersReply, PasswordStatus, RecoveryStatus,
-    format_int_commas, format_relative_time, friendly_error_text, gate_caller_key_label,
-    gate_outside_result_label, provider_display_name,
+    AgentApi, AgentErrors, AiStatus, BenchResult, GateCallersReply, LocalApiState, PasswordStatus,
+    RecoveryStatus, format_int_commas, format_relative_time, friendly_error_text,
+    gate_caller_key_label, gate_outside_result_label, provider_display_name,
 };
 use crate::theme;
 use crate::views::gate_page::GateView;
@@ -211,6 +211,9 @@ enum SettingsDialog {
     ConfirmHttpEnable,
     ConfirmWebhooksEnable,
     ConfirmHomeAssistantEnable,
+    ConfirmLocalApiEnable,
+    LocalApiTokenReplace,
+    LocalApiTokenShow { token: String },
     ConfirmLocalEnable,
     ConfirmReembed { family: String, captures: Option<i64>, eta_s: Option<i64> },
     PasswordSet { is_change: bool, error: Option<String> },
@@ -249,6 +252,12 @@ pub const HOME_ASSISTANT_ENABLE_TEXT: &str = "Recall Gate rules will be able to 
      - Internet addresses need https; plain http is only allowed on your home network.\n\
      - Turn this off to stop all Home Assistant calls at once.";
 
+pub const LOCAL_API_ENABLE_TEXT: &str = "Scripts and tools on this PC will be able to call BetterRecall over HTTP on 127.0.0.1, with an API token.\n\n\
+     - Any program on this PC that has the token can check status, search your history and use Recall Gate like other outside programs (allowed programs and rules with outside = true only).\n\
+     - The server listens on 127.0.0.1 only and refuses web pages. BetterRecall cannot see what a program does with what it reads, so the no-network guarantee no longer fully holds.\n\
+     - The token is shown once when you create it. Only a hash of it is kept, encrypted by Windows for your account.\n\
+     - Turn this off to close every connection at once.";
+
 pub const GATE_ENABLE_TEXT: &str = "Recall Gate runs your rules on their own: it can run PowerShell scripts and programs, write files, call web addresses and, if you allow it, send redacted screenshots out.\n\n\
      - BetterRecall's no-network guarantee ends as soon as a rule can reach the internet (an allowed host, an integration, a webhook, screenshots sent out).\n\
      - BetterRecall can no longer guarantee your security once rules run programs or scripts, or other programs can trigger rules. Protection is on by default but cannot catch everything.\n\
@@ -262,6 +271,7 @@ pub enum TurnOnWarning {
     Http,
     Webhooks,
     HomeAssistant,
+    LocalApi,
 }
 
 impl TurnOnWarning {
@@ -271,6 +281,7 @@ impl TurnOnWarning {
             "integrations.http" => Self::Http,
             "integrations.webhooks" => Self::Webhooks,
             "integrations.homeAssistant" => Self::HomeAssistant,
+            "integrations.localApi" => Self::LocalApi,
             "ai.enabled" if ai_provider == "local" => Self::Local,
             "ai.enabled" => Self::Cloud {
                 provider_label: provider_display_name(ai_provider).to_string(),
@@ -286,6 +297,7 @@ impl TurnOnWarning {
             Self::Http => "integrations.http",
             Self::Webhooks => "integrations.webhooks",
             Self::HomeAssistant => "integrations.homeAssistant",
+            Self::LocalApi => "integrations.localApi",
         }
     }
 
@@ -297,6 +309,7 @@ impl TurnOnWarning {
             Self::Http => "settings-http-confirm",
             Self::Webhooks => "settings-webhooks-confirm",
             Self::HomeAssistant => "settings-home-assistant-confirm",
+            Self::LocalApi => "settings-local-api-confirm",
         }
     }
 
@@ -308,6 +321,7 @@ impl TurnOnWarning {
             Self::Http => tr("Turn on HTTP to other hosts?"),
             Self::Webhooks => tr("Turn on webhooks?"),
             Self::HomeAssistant => tr("Turn on Home Assistant?"),
+            Self::LocalApi => tr("Turn on the localhost API?"),
         }
     }
 
@@ -315,7 +329,7 @@ impl TurnOnWarning {
         match self {
             Self::Cloud { .. } => tr("Turn on and end guarantee"),
             Self::Gate => tr("Turn on Recall Gate"),
-            Self::Local | Self::Http | Self::Webhooks | Self::HomeAssistant => tr("Turn on"),
+            Self::Local | Self::Http | Self::Webhooks | Self::HomeAssistant | Self::LocalApi => tr("Turn on"),
         }
     }
 
@@ -334,6 +348,7 @@ impl TurnOnWarning {
             Self::Http => tr(HTTP_ENABLE_TEXT).to_string(),
             Self::Webhooks => tr(WEBHOOKS_ENABLE_TEXT).to_string(),
             Self::HomeAssistant => tr(HOME_ASSISTANT_ENABLE_TEXT).to_string(),
+            Self::LocalApi => tr(LOCAL_API_ENABLE_TEXT).to_string(),
         }
     }
 }
@@ -369,6 +384,8 @@ fn dialog_drops_on_lock(d: &SettingsDialog) -> bool {
             | SettingsDialog::RecoveryShow { .. }
             | SettingsDialog::RecoveryRemove { .. }
             | SettingsDialog::RecoveryReplace
+            | SettingsDialog::LocalApiTokenShow { .. }
+            | SettingsDialog::LocalApiTokenReplace
     )
 }
 
@@ -451,6 +468,8 @@ pub struct SettingsShellView {
     outside_undo: Option<(String, bool)>,
     outside_error: Option<String>,
     outside_presence: PresencePrompt,
+    local_api: LocalApiState,
+    local_api_error: Option<String>,
 
     dialog: Option<SettingsDialog>,
     effective: Option<crate::mock::EffectiveSettingsReply>,
@@ -594,6 +613,8 @@ impl SettingsShellView {
             secret_name_input,
             secret_value_input,
             integration_secret_error: None,
+            local_api: LocalApiState::default(),
+            local_api_error: None,
             dialog: None,
             agent_busy: false,
             effective: None,
@@ -827,6 +848,8 @@ impl SettingsShellView {
             if self.active_group == "integrations" {
                 self.integration_secret_error = None;
                 self.reload_integration_secrets(cx);
+                self.local_api_error = None;
+                self.reload_local_api(cx);
             }
         }
         cx.notify();
@@ -916,6 +939,9 @@ impl SettingsShellView {
         self.load_perf_state(window, cx);
         self.pw_status = self.agent.password_status();
         self.ai_status = self.agent.ai_status();
+        if self.active_group == "integrations" {
+            self.reload_local_api(cx);
+        }
         cx.notify();
     }
 
@@ -956,6 +982,9 @@ impl SettingsShellView {
         self.ai_status = self.agent.ai_status();
         if self.active_group == "osIntegrity" {
             self.os_integrity_view.update(cx, |v, cx| v.reload(cx));
+        }
+        if self.active_group == "integrations" {
+            self.reload_local_api(cx);
         }
         if self.agent.is_live() {
             let agent = self.agent.clone();
@@ -1791,6 +1820,14 @@ impl SettingsShellView {
                             }
                             if key == "integrations.webhooks" && next && !this.editor.original.integrations.webhooks {
                                 this.dialog = Some(SettingsDialog::ConfirmWebhooksEnable);
+                                cx.notify();
+                                return;
+                            }
+                            if key == "integrations.localApi"
+                                && next
+                                && !this.editor.original.integrations.local_api
+                            {
+                                this.dialog = Some(SettingsDialog::ConfirmLocalApiEnable);
                                 cx.notify();
                                 return;
                             }
@@ -2757,6 +2794,93 @@ impl SettingsShellView {
         );
     }
 
+    fn reload_local_api(&mut self, cx: &mut Context<Self>) {
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let state = cx.background_spawn(async move { agent.local_api_state() }).await;
+            let _ = weak.update(cx, |this, cx| {
+                match state {
+                    Ok(s) => this.local_api = s,
+                    Err(err) => this.local_api_error = Some(err.message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn new_local_api_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_agent_call(
+            |agent| agent.local_api_new_token(),
+            |this, res, _, _| match res {
+                Ok(mut state) => {
+                    this.local_api_error = None;
+                    if let Some(token) = state.token.take() {
+                        this.dialog = Some(SettingsDialog::LocalApiTokenShow { token });
+                    }
+                    this.local_api = state;
+                }
+                Err(err) => this.local_api_error = Some(err.message),
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn render_local_api_card(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let s = &self.editor.original;
+        let state_text = if !s.integrations.local_api {
+            tr("The localhost API is off.").to_string()
+        } else if !s.gate.enabled {
+            tr("The localhost API waits for Recall Gate to be turned on.").to_string()
+        } else if self.local_api.listening {
+            trf("Listening on http://127.0.0.1:{0}", &[&self.local_api.port.to_string()])
+        } else if s.integrations.local_api_port == 0 {
+            tr("Picking a free port…").to_string()
+        } else {
+            tr("The localhost API is not listening. The port may be in use by another program.").to_string()
+        };
+        let token_text = if self.local_api.token_set {
+            tr("An API token is set. Only a hash of it is kept.")
+        } else {
+            tr("No API token yet. Every call is refused until you create one.")
+        };
+        let token_set = self.local_api.token_set;
+        fluent_card(t)
+            .px(px(16.0))
+            .py(px(12.0))
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(px(8.0))
+                    .child(action_card_header(
+                        "Localhost API token",
+                        "Scripts send it as Authorization: Bearer <token>. Calls with an Origin header or another Host than 127.0.0.1 or localhost are refused.",
+                        t,
+                    ))
+                    .child(caption(state_text).text_color(t.text_secondary))
+                    .child(caption(token_text).text_color(t.text_secondary))
+                    .when_some(self.local_api_error.clone(), |col, err| {
+                        col.child(caption(err).text_color(t.system_critical))
+                    })
+                    .child(
+                        h_flex().w_full().gap(px(8.0)).child(
+                            FluentButton::new("settings-local-api-token")
+                                .label(if token_set { tr("New token") } else { tr("Create token") })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    if token_set {
+                                        this.dialog = Some(SettingsDialog::LocalApiTokenReplace);
+                                        cx.notify();
+                                    } else {
+                                        this.new_local_api_token(window, cx);
+                                    }
+                                })),
+                        ),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn render_integration_secrets_card(
         &self,
         t: &FluentTheme,
@@ -3553,6 +3677,74 @@ impl SettingsShellView {
             }
             SettingsDialog::ConfirmHomeAssistantEnable => {
                 Some(self.turn_on_dialog(TurnOnWarning::HomeAssistant, t, cx))
+            }
+            SettingsDialog::ConfirmLocalApiEnable => {
+                Some(self.turn_on_dialog(TurnOnWarning::LocalApi, t, cx))
+            }
+            SettingsDialog::LocalApiTokenReplace => Some(render_content_dialog(
+                "settings-local-api-replace-dlg",
+                tr("Create a new API token?"),
+                body(tr("Programs that use the current token stop working right away, and open event streams close."))
+                    .text_color(t.text_primary)
+                    .into_any_element(),
+                tr("Create new token"),
+                tr("Cancel"),
+                true,
+                false,
+                t,
+                cx.listener(|this, _, window, cx| {
+                    this.dialog = None;
+                    this.new_local_api_token(window, cx);
+                    cx.notify();
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.dialog = None;
+                    cx.notify();
+                }),
+            )),
+            SettingsDialog::LocalApiTokenShow { token } => {
+                let copy = token.clone();
+                let body_el = v_flex()
+                    .min_w(px(460.0))
+                    .gap(px(12.0))
+                    .child(
+                        body(tr("Copy the token now and keep it somewhere safe. BetterRecall keeps only a hash and cannot show it again."))
+                            .text_color(t.text_primary),
+                    )
+                    .child(
+                        div()
+                            .px(px(12.0))
+                            .py(px(10.0))
+                            .rounded(px(4.0))
+                            .bg(t.control_fill_secondary)
+                            .child(body(token.clone()).text_color(t.text_primary)),
+                    )
+                    .child(
+                        FluentButton::new("settings-local-api-copy")
+                            .label(tr("Copy"))
+                            .on_click(move |_, _, _cx: &mut App| {
+                                let _ = crate::platform::clipboard::copy_text_excluded(&copy);
+                            }),
+                    )
+                    .into_any_element();
+                Some(render_content_dialog(
+                    "settings-local-api-token-dlg",
+                    tr("Your API token"),
+                    body_el,
+                    tr("Done"),
+                    tr("Close"),
+                    false,
+                    false,
+                    t,
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
             }
             SettingsDialog::ConfirmReembed { family, captures, eta_s } => {
                 let msg = crate::views::engine_choice::reembed_confirm_text(family, *captures, *eta_s);
@@ -4527,6 +4719,17 @@ impl SettingsShellView {
             cards.push(bar);
         }
         if group == "integrations"
+            && crate::views::notices::local_api_on(&self.editor.original)
+            && let Some(bar) = self.guarantee_banner(
+                "settings-local-api-guarantee-off",
+                tr("No-network guarantee off: programs on this PC with the API token can read BetterRecall through the localhost API."),
+                settings_bar_w,
+                cx,
+            )
+        {
+            cards.push(bar);
+        }
+        if group == "integrations"
             && crate::views::notices::gate_reaches_internet(&self.editor.original)
             && let Some(bar) = self.guarantee_banner(
                 "settings-integrations-http-guarantee-off",
@@ -4734,6 +4937,7 @@ impl SettingsShellView {
         }
         if group == "integrations" {
             cards.push(self.render_integration_secrets_card(t, window, cx));
+            cards.push(self.render_local_api_card(t, cx));
         }
         if group == "gate" {
             cards.push(self.render_outside_access_card(t, cx));

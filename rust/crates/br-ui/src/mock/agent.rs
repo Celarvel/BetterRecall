@@ -263,6 +263,7 @@ struct MockState {
     password_blocked_until: Option<DateTime<Utc>>,
     ai_key_set: bool,
     integration_secrets: Vec<String>,
+    local_api_token_set: bool,
     last_unlock: Option<DateTime<Utc>>,
     last_presence: Option<DateTime<Utc>>,
     #[cfg(test)]
@@ -826,6 +827,7 @@ impl MockAgent {
                 password_blocked_until: None,
                 ai_key_set: true,
                 integration_secrets: Vec::new(),
+                local_api_token_set: false,
                 last_unlock: None,
             last_presence: None,
             #[cfg(test)]
@@ -1534,6 +1536,7 @@ impl AgentApi for MockAgent {
             }
             "integrations.webhooks" => s.integrations.webhooks = value,
             "integrations.homeAssistant" => s.integrations.home_assistant = value,
+            "integrations.localApi" => s.integrations.local_api = value,
             "mcp.enabled" => s.mcp.enabled = value,
             "ui.searchAlwaysOnTop" => s.ui.search_always_on_top = value,
             "ui.startMinimized" => s.ui.start_minimized = value,
@@ -1645,6 +1648,7 @@ impl AgentApi for MockAgent {
             "replay.seconds" => s.replay.seconds = value as i32,
             "replay.fps" => s.replay.fps = value as i32,
             "replay.bitrateKbps" => s.replay.bitrate_kbps = value as i32,
+            "integrations.localApiPort" => s.integrations.local_api_port = value as i32,
             _ => return Err(AgentError::server(format!("Invalid {key}."))),
         }
         Ok(st.settings.clone())
@@ -3075,6 +3079,25 @@ impl AgentApi for MockAgent {
         let mut st = self.state.lock().unwrap();
         st.integration_secrets.retain(|n| n != name);
         Ok(st.integration_secrets.clone())
+    }
+
+    fn local_api_state(&self) -> Result<LocalApiState, AgentError> {
+        let st = self.state.lock().unwrap();
+        let on = st.settings.gate.enabled && st.settings.integrations.local_api;
+        let port = u16::try_from(st.settings.integrations.local_api_port).unwrap_or(0);
+        Ok(LocalApiState {
+            token_set: st.local_api_token_set,
+            listening: on && port != 0,
+            port: if on { port } else { 0 },
+            token: None,
+        })
+    }
+
+    fn local_api_new_token(&self) -> Result<LocalApiState, AgentError> {
+        self.state.lock().unwrap().local_api_token_set = true;
+        let mut out = self.local_api_state()?;
+        out.token = Some(format!("brla_{}", "0".repeat(64)));
+        Ok(out)
     }
 
     fn ai_clear_key(&self) -> Result<AiStatus, AgentError> {
