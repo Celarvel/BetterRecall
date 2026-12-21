@@ -650,11 +650,12 @@ pub struct WorkerConnection {
 impl WorkerConnection {
     pub fn new(stream: Arc<dyn WorkerStream>, clock: Option<ClockFn>) -> Arc<Self> {
         let inner = ConnInner::new(stream, clock);
+        let worker_conn = crate::host::fallbacks::begin_worker();
 
         let r_inner = inner.clone();
         let reader = thread::Builder::new()
             .name("BetterRecall.WorkerReader".to_string())
-            .spawn(move || read_loop(r_inner))
+            .spawn(move || read_loop(r_inner, worker_conn))
             .ok();
 
         let w_inner = inner.clone();
@@ -989,7 +990,7 @@ fn write_loop(inner: Arc<ConnInner>) {
     }
 }
 
-fn read_loop(inner: Arc<ConnInner>) {
+fn read_loop(inner: Arc<ConnInner>, worker_conn: u64) {
     let ct = inner.cts.token();
     let mut error: Option<String> = None;
     loop {
@@ -1007,7 +1008,7 @@ fn read_loop(inner: Arc<ConnInner>) {
                     }
                 };
                 inner.touch();
-                crate::host::fallbacks::note_worker(header.fallbacks.as_ref());
+                crate::host::fallbacks::note_worker_from(worker_conn, header.fallbacks.as_ref());
                 let at = (inner.now)();
                 inner.last_reply_ticks.store(at, Ordering::Release);
                 inner.note_reply(header.id, at);

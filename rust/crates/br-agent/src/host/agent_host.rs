@@ -480,15 +480,20 @@ impl AgentHost {
 
     fn check_fallbacks(&self) {
         let paused = self.pause.current().0.is_some();
-        if !paused && self.capture().is_some_and(|c| c.any_wgc_active()) {
-            super::fallbacks::set(
-                "capture-wgc",
-                "Windows screen capture stands in for desktop duplication",
-                None,
-                3,
-            );
-        } else {
+        let enabled = self.settings().capture.enabled;
+        if !enabled {
             super::fallbacks::clear("capture-wgc");
+        } else if !paused {
+            if self.capture().is_some_and(|c| c.any_wgc_active()) {
+                super::fallbacks::set(
+                    "capture-wgc",
+                    "Windows screen capture stands in for desktop duplication",
+                    None,
+                    3,
+                );
+            } else {
+                super::fallbacks::clear("capture-wgc");
+            }
         }
         let fb_gen = super::fallbacks::generation();
         if self.fallback_gen_seen.swap(fb_gen, Ordering::AcqRel) != fb_gen {
@@ -6861,7 +6866,6 @@ pub fn is_balloon_quiet_state(state: UserNotificationState) -> bool {
         UserNotificationState::Busy
             | UserNotificationState::FullscreenD3D
             | UserNotificationState::Presentation
-            | UserNotificationState::QuietTime
     )
 }
 
@@ -7019,11 +7023,11 @@ mod ocr_alert_tests {
 
     #[test]
     fn balloon_quiet_state_matches_fullscreen_and_dnd_states() {
-        let _why = br_testwhy::why!("documented: tray balloons are suppressed during Busy, FullscreenD3D, Presentation, and QuietTime notification states (6b6e002)");
+        let _why = br_testwhy::why!("D5 fix: quiet-in-full-screen holds only for Busy, FullscreenD3D, and Presentation, not QuietTime");
         assert!(is_balloon_quiet_state(UserNotificationState::Busy));
         assert!(is_balloon_quiet_state(UserNotificationState::FullscreenD3D));
         assert!(is_balloon_quiet_state(UserNotificationState::Presentation));
-        assert!(is_balloon_quiet_state(UserNotificationState::QuietTime));
+        assert!(!is_balloon_quiet_state(UserNotificationState::QuietTime));
         assert!(!is_balloon_quiet_state(UserNotificationState::AcceptsNotifications));
         assert!(!is_balloon_quiet_state(UserNotificationState::NotPresent));
         assert!(!is_balloon_quiet_state(UserNotificationState::Unknown));

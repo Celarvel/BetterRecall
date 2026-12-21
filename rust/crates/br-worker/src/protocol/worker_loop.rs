@@ -147,18 +147,20 @@ impl Shared<'_, '_> {
             cv: &self.ka_cv,
             token,
         };
-        self.handler.handle(header, payload)
+        self.handler.handle_raw(header, payload)
     }
 
-    fn send_reply(&self, reply: WorkerReply) -> bool {
+    fn send_reply(&self, mut reply: WorkerReply) -> bool {
+        let _w = self.write_lock.lock().expect("write lock");
+        let attached_gen = self.handler.attach_fallbacks(&mut reply.header);
         // PRIVACY: wrap serialized replies in ZeroOnDrop so OCR and transcript text is wiped after writing to the pipe.
         let mut resp_header = ZeroOnDrop::new(
             serde_json::to_vec(&reply.header).expect("serialize worker response"),
         );
         let mut resp_payload = ZeroOnDrop::new(reply.payload);
-        if resp_header.len() > BinaryFrame::MAX_HEADER_BYTES
-            || resp_payload.len() > BinaryFrame::MAX_PAYLOAD_BYTES
-        {
+        let oversized = resp_header.len() > BinaryFrame::MAX_HEADER_BYTES
+            || resp_payload.len() > BinaryFrame::MAX_PAYLOAD_BYTES;
+        if oversized {
             Log::warn(&format!(
                 "reply too large for a frame (header {} B, payload {} B): internal error sent",
                 resp_header.len(),
@@ -173,8 +175,11 @@ impl Shared<'_, '_> {
             );
             resp_payload = ZeroOnDrop::new(Vec::new());
         }
-        let _w = self.write_lock.lock().expect("write lock");
-        self.pipe.write_frame(&resp_header, &resp_payload).is_ok()
+        let ok = self.pipe.write_frame(&resp_header, &resp_payload).is_ok();
+        if ok && !oversized && let Some(fb_gen) = attached_gen {
+            self.handler.mark_fallbacks_sent(fb_gen);
+        }
+        ok
     }
 }
 

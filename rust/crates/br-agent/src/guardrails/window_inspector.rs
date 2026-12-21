@@ -85,7 +85,7 @@ type PathCache = HashMap<(u32, u64), (String, i64)>;
 static PATH_CACHE: LazyLock<Mutex<PathCache>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-const SHELL_CLASSES: &[&str] = &[
+pub(crate) const SHELL_CLASSES: &[&str] = &[
     "Progman",
     "WorkerW",
     "Shell_TrayWnd",

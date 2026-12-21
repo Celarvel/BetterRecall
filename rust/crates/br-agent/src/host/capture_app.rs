@@ -47,6 +47,15 @@ pub fn nsfw_gate(
     }
 }
 
+fn is_own_window(pid: u32, exe_path: &str) -> bool {
+    pid == std::process::id()
+        || std::path::Path::new(exe_path).file_name().is_some_and(|n| {
+            n.to_string_lossy()
+                .to_ascii_lowercase()
+                .starts_with("betterrecall")
+        })
+}
+
 // PRIVACY: Refuse live MCP capture for BetterRecall windows, excluded apps, display-affinity-protected windows, and private or unchecked browsers.
 pub fn refusal(
     exe_path: &str,
@@ -56,13 +65,7 @@ pub fn refusal(
     p: &PrivacySettings,
     badge: impl FnOnce() -> BadgeResult,
 ) -> Option<&'static str> {
-    if pid == std::process::id()
-        || std::path::Path::new(exe_path).file_name().is_some_and(|n| {
-            n.to_string_lossy()
-                .to_ascii_lowercase()
-                .starts_with("betterrecall")
-        })
-    {
+    if is_own_window(pid, exe_path) {
         return Some("BetterRecall does not capture its own windows.");
     }
     let info = crate::guardrails::WindowInfo {
@@ -129,7 +132,9 @@ pub fn capture_monitor(monitor: u32, privacy: &PrivacySettings, max_width: i32) 
     let rect = *monitors
         .get(idx)
         .ok_or_else(|| format!("Monitor {monitor} was not found."))?;
-    // PRIVACY: refuse monitor capture if any visible non-cloaked window on that monitor is excluded, private or blocks capture.
+    let mut masks: Vec<RECT> = Vec::new();
+    let mut detector: Option<BrowserBadgeDetector> = None;
+    // PRIVACY: refuse monitor capture on display-affinity-protected windows and mask own, excluded, and private windows including untitled ones.
     for h in WindowInspector::top_level_windows() {
         let hw = HWND(h as *mut c_void);
         // SAFETY: Win32 window queries tolerate any HWND value and return false if the window has closed.
@@ -145,23 +150,69 @@ pub fn capture_monitor(monitor: u32, privacy: &PrivacySettings, max_width: i32) 
         let Some(w) = WindowInspector::describe(h) else {
             continue;
         };
-        if w.title.is_empty() {
+        if is_own_window(w.pid, &w.exe_path) {
+            masks.push(wr);
             continue;
         }
         let mut affinity = 0u32;
         // SAFETY: affinity is a valid writable stack u32 and GetWindowDisplayAffinity validates hw.
         let _ = unsafe { GetWindowDisplayAffinity(hw, &mut affinity) };
-        let badge = || {
-            BrowserBadgeDetector::new()
-                .map(|mut d| d.check(w.hwnd))
-                .unwrap_or(BadgeResult::CheckFailed)
+        if privacy.honor_display_affinity && affinity != 0 {
+            return Err("That window blocks screen capture.".to_string());
+        }
+        if crate::guardrails::window_inspector::SHELL_CLASSES.contains(&w.class_name.as_str()) {
+            continue;
+        }
+        let denied = GuardrailPolicy::match_deny_lists(&w, privacy) != GuardReason::None;
+        let private_browser = if denied {
+            false
+        } else if !privacy.browser_badge_detection {
+            !w.title.is_empty() && GuardrailPolicy::is_chromium_browser(w.process_name())
+        } else {
+            GuardrailPolicy::hides_browser_window(
+                &w,
+                Some(|hwnd| {
+                    let det = match detector.as_mut() {
+                        Some(d) => d,
+                        None => match BrowserBadgeDetector::new() {
+                            Ok(d) => detector.insert(d),
+                            Err(_) => return BadgeResult::CheckFailed,
+                        },
+                    };
+                    det.check(hwnd)
+                }),
+            )
         };
-        if let Some(why) = refusal(&w.exe_path, &w.title, w.pid, affinity, privacy, badge) {
-            return Err(why.to_string());
+        if denied || private_browser {
+            masks.push(wr);
         }
     }
-    let (px, width, height) = grab_rect(rect)?;
+    let (mut px, width, height) = grab_rect(rect)?;
+    for m in masks {
+        mask_rect(&mut px, width, height, rect, m);
+    }
     encode_captured(px, width, height, max_width)
+}
+
+fn mask_rect(px: &mut [u8], width: i32, height: i32, mon: RECT, win: RECT) {
+    let x0 = (win.left - mon.left).clamp(0, width) as usize;
+    let y0 = (win.top - mon.top).clamp(0, height) as usize;
+    let x1 = (win.right - mon.left).clamp(0, width) as usize;
+    let y1 = (win.bottom - mon.top).clamp(0, height) as usize;
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let row_bytes = (width as usize) * 4;
+    for y in y0..y1 {
+        let start = y * row_bytes + x0 * 4;
+        let end = y * row_bytes + x1 * 4;
+        for p in px[start..end].chunks_exact_mut(4) {
+            p[0] = 0;
+            p[1] = 0;
+            p[2] = 0;
+            p[3] = 255;
+        }
+    }
 }
 
 fn encode_captured(mut px: Vec<u8>, width: i32, height: i32, max_width: i32) -> Result<ThumbData, String> {

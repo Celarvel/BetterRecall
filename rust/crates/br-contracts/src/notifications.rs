@@ -147,8 +147,8 @@ pub fn decide(s: &NotificationsSettings, n: Notification, fullscreen_now: bool) 
 pub fn held_summary(held: u32) -> Option<(&'static str, String)> {
     match held {
         0 => None,
-        1 => Some(("BetterRecall", "1 notification while you were in full screen. Open BetterRecall to see it.".to_string())),
-        n => Some(("BetterRecall", format!("{n} notifications while you were in full screen. Open BetterRecall to see them."))),
+        1 => Some(("BetterRecall", "1 notification while you were in full screen or presentation mode. Open BetterRecall to see it.".to_string())),
+        n => Some(("BetterRecall", format!("{n} notifications while you were in full screen or presentation mode. Open BetterRecall to see them."))),
     }
 }
 
