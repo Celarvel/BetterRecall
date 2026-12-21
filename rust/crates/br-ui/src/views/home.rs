@@ -20,9 +20,9 @@ use crate::fluent::controls::{
     fluent_card, fluent_keycap,
 };
 use crate::fluent::icons::{
-    CHAT, CHEVRON_RIGHT, CLOUD, CODE_PROMPT, DIAGNOSTIC, FONT_SIZE, GLOBE, HISTORY, HOME, LINK,
-    MICROPHONE, MONITOR, PHOTO, RINGER, ROBOT, SEARCH, SEND, SETTINGS, SHIELD, SPEED_HIGH, SYNC,
-    VIDEO, VOLUME, WARNING, glyph_icon,
+    CHAT, CHEVRON_RIGHT, CLOUD, CODE_PROMPT, DIAGNOSTIC, FONT_SIZE, GLOBE, HISTORY, HOME, LIGHTNING,
+    LINK, MICROPHONE, MONITOR, OPEN_IN_NEW, PHOTO, RINGER, ROBOT, SEARCH, SEND, SETTINGS, SHIELD,
+    SPEED_HIGH, SYNC, VIDEO, VOLUME, WARNING, glyph_icon,
 };
 use crate::fluent::page::{page_column, row_width};
 use crate::fluent::tokens::FluentTheme;
@@ -52,7 +52,7 @@ const TILES: [(&str, &str, Option<Page>); 10] = [
     (SETTINGS, "Settings", Some(Page::Settings)),
 ];
 
-const FEATURES: [(&str, &str, &str, &str); 15] = [
+const FEATURES: [(&str, &str, &str, &str); 18] = [
     ("capture.enabled", MONITOR, "Capture keyframes", "capture"),
     ("keyframes.enabled", PHOTO, "Keep keyframe images", "keyframes"),
     ("ocr.enabled", FONT_SIZE, "Text recognition", "ocr"),
@@ -61,7 +61,10 @@ const FEATURES: [(&str, &str, &str, &str); 15] = [
     ("audio.mic", MICROPHONE, "Transcribe microphone", "audio"),
     ("privacy.nsfwFilter", SHIELD, "Filter explicit images", "nsfw"),
     ("ai.enabled", CLOUD, "AI Features", "ai"),
+    ("ai.askEnabled", CHAT, "AI Ask", "ai"),
+    ("ai.ruleAssist", LIGHTNING, "AI Rule Assist", "ai"),
     ("gate.enabled", CODE_PROMPT, "Recall Gate", "gate"),
+    ("gate.allowOutsideTrigger", OPEN_IN_NEW, "Let other programs run rules", "gate"),
     ("integrations.http", GLOBE, "HTTP to other hosts", "integrations"),
     ("integrations.webhooks", SEND, "Webhooks", "integrations"),
     ("integrations.homeAssistant", HOME, "Home Assistant", "integrations"),
@@ -607,6 +610,9 @@ pub fn render_home_page(
                 crate::views::edition::audio_models_reason(key, &settings, audio_models_missing)
             });
             let checked = gated.is_none() && settings.get_bool(key).unwrap_or(false);
+            let parent_off = gated.is_none()
+                && crate::views::settings_schema::find_descriptor(key)
+                    .is_some_and(|d| !d.is_enabled(&settings));
             let detail = gated.clone().or_else(|| {
                 (*key == "ai.enabled" && !settings.ai.provider.is_empty())
                     .then(|| provider_display_name(&settings.ai.provider).to_string())
@@ -644,7 +650,7 @@ pub fn render_home_page(
                 )
                 .child(
                     FluentToggleSwitch::new(("home-feat-sw", idx), checked)
-                        .disabled(gated.is_some() || is_offline || is_connecting)
+                        .disabled(gated.is_some() || parent_off || is_offline || is_connecting)
                         .accessible_name(tr(label))
                         .on_toggle(move |next, window, cx| {
                             if next
