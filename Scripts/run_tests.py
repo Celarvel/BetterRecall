@@ -143,22 +143,23 @@ def run_pass(cmd: list[str], log, label: str):
     in_failures_list = False
     log.write(f"== {label}: " + " ".join(cmd) + "\n")
     log.flush()
-    proc = subprocess.Popen(
-        cmd,
-        cwd=RUST,
-        env=build_env(),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        creationflags=flags,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    assert proc.stdout is not None
-    for line in proc.stdout:
-        log.write(line)
-        log.flush()
+    start = os.path.getsize(log.name)
+    with open(log.name, "ab") as out:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=RUST,
+            env=build_env(),
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=subprocess.STDOUT,
+            creationflags=flags,
+        )
+        code = proc.wait()
+    with open(log.name, "rb") as f:
+        f.seek(start)
+        text = f.read().decode("utf-8", errors="replace")
+    log.seek(0, os.SEEK_END)
+    for line in text.splitlines():
         s = line.rstrip("\r\n")
         m = RESULT_RE.match(s)
         if m:
@@ -178,7 +179,6 @@ def run_pass(cmd: list[str], log, label: str):
             m = FAILED_LIST_RE.match(s)
             if m and m.group(1) not in failing:
                 failing.append(m.group(1))
-    code = proc.wait()
     return passed, failed, ignored, failing, code
 
 
