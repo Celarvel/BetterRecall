@@ -137,14 +137,15 @@ pub const SUB_CATEGORIES: &[SubCategory] = &[
     sub("security", "Unlock, relock times, key protection", SubTarget::Schema),
     sub("osIntegrity", "Check Windows startup locations for changes", SubTarget::View),
     SubCategory {
-        related: &[("mcpTools", "MCP tools and approvals")],
+        related: &[("mcpTools", "MCP tools and approvals"), ("mcpClients", "MCP clients")],
         ..sub("ipc", "Local scripts and AI assistants", SubTarget::Schema)
     },
     sub(
         "mcpTools",
         "Tools and approvals for AI assistants",
-        SubTarget::MainPage(crate::args::Page::Mcp),
+        SubTarget::View,
     ),
+    sub("mcpClients", "Let AI tools such as Claude and Cursor search your history.", SubTarget::MainPage(crate::args::Page::Mcp)),
     SubCategory {
         related: &[("gateRules", "Recall Gate rules"), ("ipc", "IPC and MCP")],
         ..sub("gate", "Options for Recall Gate rules", SubTarget::Schema)
@@ -210,6 +211,16 @@ pub fn category(id: &str) -> Option<&'static SettingsCategory> {
 
 pub fn category_of_sub(sub: &str) -> Option<&'static SettingsCategory> {
     SETTINGS_CATEGORIES.iter().find(|c| c.subs.contains(&sub))
+}
+
+pub fn related_parent(sub: &str) -> Option<(&'static SubCategory, &'static str)> {
+    SUB_CATEGORIES.iter().find_map(|p| {
+        p.related
+            .iter()
+            .find(|(id, _)| *id == sub)
+            .filter(|_| category_of_sub(p.id).is_some())
+            .map(|(_, label)| (p, *label))
+    })
 }
 
 pub fn subs_for(cat: &str) -> Vec<&'static SubCategory> {
@@ -313,7 +324,8 @@ impl SettingsRoute {
     pub fn category(&self) -> &'static SettingsCategory {
         let found = match *self {
             Self::Category(c) => category(c),
-            Self::Sub(s) | Self::Setting { sub: s, .. } => category_of_sub(s),
+            Self::Sub(s) | Self::Setting { sub: s, .. } => category_of_sub(s)
+                .or_else(|| related_parent(s).and_then(|(p, _)| category_of_sub(p.id))),
         };
         found.unwrap_or(&SETTINGS_CATEGORIES[0])
     }
@@ -502,7 +514,13 @@ fn search_settings_in(
     }
     for s in SUB_CATEGORIES {
         let g = SETTINGS_NAV_GROUPS.iter().find(|g| g.id == s.id);
-        let label = g.map(|g| g.label).unwrap_or(s.id);
+        let label = match g {
+            Some(g) => g.label,
+            None => match related_parent(s.id) {
+                Some((_, l)) => l,
+                None => continue,
+            },
+        };
         let words = PAGE_SEARCH.iter().find(|(id, _)| *id == s.id).map(|(_, w)| *w).unwrap_or("");
         let score = search_score(&q, &[tr(label), label], &[tr(s.description), s.description, words]);
         if score > 0 {
@@ -3351,6 +3369,17 @@ mod tests {
     }
 
     #[test]
+    fn mcp_options_open_in_settings_and_clients_on_the_mcp_page() {
+        let _why = br_testwhy::why!("s03 verified 2026-12-21: MCP tools, approvals, full images and bypass live in Settings > MCP tools and approvals; the MCP page keeps clients and links there");
+        use crate::args::Page;
+        assert_eq!(resolve_route(Some("mcpTools")), SettingsRoute::Sub("mcpTools"));
+        assert_eq!(page_of_route(SettingsRoute::Sub("mcpTools")), None);
+        assert_eq!(page_of_route(resolve_route(Some("mcp.fullImages"))), None);
+        assert_eq!(page_of_route(resolve_route(Some("mcpClients"))), Some(Page::Mcp));
+        assert_eq!(parse_page_route("settings/privacySecurity/mcpTools"), Some((Page::Settings, Some("mcpTools".to_string()))));
+    }
+
+    #[test]
     fn every_category_and_sub_label_translated() {
         let _why = br_testwhy::why!("documented: all 9 non-English UI locale catalogs must translate every Settings category, subcategory and description (agents.md 3.12)");
         let same_word = ["Audio", "Benchmark", "Keyframes", "Recall Gate"];
@@ -3520,5 +3549,20 @@ mod tests {
         let shown = descriptors_in_group("notifications").filter(|d| d.key.starts_with("notifications.show.")).count();
         assert_eq!(br_contracts::notifications::NOTIFICATIONS.len(), shown);
         assert!(get_bool(&Settings::default(), "notifications.quietFullscreen"));
+    }
+
+    #[test]
+    fn search_hits_for_related_only_pages_use_parent_category() {
+        let _why = br_testwhy::why!("s03 verified 2026-12-21: mcpClients and gateRules have no nav group; search showed raw id under Appearance & Behavior, now related label under parent category");
+        let id = |e: &'static str| e;
+        for (q, sub, label, parent) in [("Cursor", "mcpClients", "MCP clients", "ipc"), ("import and export", "gateRules", "Recall Gate rules", "gate")] {
+            let hit = search_settings_in(q, 50, &id)
+                .into_iter()
+                .find(|h| h.route == SettingsRoute::Sub(sub))
+                .unwrap_or_else(|| panic!("{q}: no hit for {sub}"));
+            assert_eq!(hit.label, label);
+            assert_eq!(hit.path, category_of_sub(parent).unwrap().label);
+            assert_eq!(SettingsRoute::Sub(sub).category().id, category_of_sub(parent).unwrap().id);
+        }
     }
 }

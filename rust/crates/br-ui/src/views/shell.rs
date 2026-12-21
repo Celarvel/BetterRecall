@@ -36,7 +36,6 @@ use crate::mock::{
     status_detail_parts, status_state_parts,
 };
 use crate::views::about::{AboutEvent, AboutView};
-use crate::views::presence::PresencePrompt;
 use crate::views::donate::DonateFocus;
 use crate::views::audit::AuditView;
 use crate::views::bench::BenchView;
@@ -106,7 +105,6 @@ pub struct MainShell {
     last_warning_codes: Vec<String>,
     action_bar: Option<(InfoBarSeverity, String)>,
     home_error: Option<String>,
-    home_presence: PresencePrompt,
     start_busy: bool,
     start_gen: u64,
     reset_confirm_open: bool,
@@ -136,6 +134,7 @@ pub struct MainShell {
     about_view: Entity<AboutView>,
     player_view: Entity<PlayerView>,
     mcp_view: Entity<McpView>,
+    mcp_settings_view: Entity<McpView>,
     gate_main: Entity<crate::views::gate_main::GateMainView>,
     onboarding_view: Entity<OnboardingView>,
     whats_new_checked: bool,
@@ -353,6 +352,15 @@ impl MainShell {
         let mcp_agent = agent.clone();
         let mcp_view =
             cx.new(|cx| McpView::new(mcp_agent, mcp_home.as_deref(), show_tips, window, cx));
+        let mcp_settings_view = cx.new(|cx| McpView::settings_panel(agent.clone(), window, cx));
+        let weak_mcp_settings = cx.entity().downgrade();
+        mcp_view.update(cx, |v, _| {
+            v.set_on_open_settings(Rc::new(move |group, window, cx| {
+                let _ = weak_mcp_settings.update(cx, |this, cx| {
+                    this.navigate(Page::Settings, Some(group.to_string()), window, cx);
+                });
+            }));
+        });
         let no_shell = args.mock_no_shell;
         let dev_machine_flag: Arc<dyn crate::platform::dev_mode::DevModeMachineFlag> = if no_shell {
             Arc::new(crate::platform::dev_mode::MemoryDevModeMachineFlag::new(false))
@@ -381,6 +389,12 @@ impl MainShell {
             v.set_page_view("audit", audit_view.clone().into());
             v.set_page_view("help", help_view.clone().into());
             v.set_page_view("about", about_view.clone().into());
+            v.set_page_view("mcpTools", mcp_settings_view.clone().into());
+            let arrive_mcp = mcp_settings_view.clone();
+            v.set_page_arrive(
+                "mcpTools",
+                Rc::new(move |cx| arrive_mcp.update(cx, |m, cx| m.refresh(cx))),
+            );
             v.set_group_extra("log", diagnostics_view.clone().into());
         });
         let _ = assets_dir;
@@ -458,14 +472,6 @@ impl MainShell {
         subscriptions.push(cx.on_focus_lost(window, |_, window, cx| {
             crate::fluent::controls::restore_dialog_focus(window, cx);
         }));
-        let home_presence = PresencePrompt::new(window, cx);
-        subscriptions.push(home_presence.subscribe_enter(
-            |v: &mut Self| &mut v.home_presence,
-            agent.clone(),
-            Self::home_presence_done,
-            window,
-            cx,
-        ));
 
         let initial_page = if args.mock_firstrun && !args.page_explicit {
             Page::Consent
@@ -527,7 +533,6 @@ impl MainShell {
             last_warning_codes: Vec::new(),
             action_bar: None,
             home_error: None,
-            home_presence,
             start_busy: false,
             start_gen: 0,
             reset_confirm_open: false,
@@ -559,6 +564,7 @@ impl MainShell {
             about_view,
             player_view,
             mcp_view,
+            mcp_settings_view,
             gate_main,
             onboarding_view,
             whats_new_checked: false,
@@ -605,6 +611,7 @@ impl MainShell {
             Page::Audit => self.audit_view.update(cx, |v, cx| v.reload(cx)),
             Page::Mcp => self.mcp_view.update(cx, |v, cx| v.refresh(cx)),
             Page::Gate => self.gate_main.update(cx, |v, cx| v.reload(cx)),
+            Page::Settings => self.refresh_mcp_settings_if_shown(cx),
             _ => {}
         }
     }
@@ -932,37 +939,12 @@ impl MainShell {
         );
     }
 
-    fn home_presence_done(
-        &mut self,
-        res: Result<(), String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.home_error = res.err();
-        (self.on_settings_changed)(window, cx);
-        cx.notify();
-    }
-
     fn run_home_call(&mut self, call: HomeAgentCall, window: &mut Window, cx: &mut Context<Self>) {
-        if let HomeAgentCall::SetBool(key, value) = call {
-            self.home_error = None;
-            PresencePrompt::set_bool_with_presence(
-                |v: &mut Self| &mut v.home_presence,
-                self.agent.clone(),
-                key.to_string(),
-                value,
-                Self::home_presence_done,
-                window,
-                cx,
-            );
-            return;
-        }
         self.run_agent_call(
             move |agent| match call {
                 HomeAgentCall::Pause => agent.pause(None),
                 HomeAgentCall::Resume => agent.resume(),
                 HomeAgentCall::Lock => agent.lock(),
-                HomeAgentCall::SetBool(..) => Ok(()),
                 HomeAgentCall::ReindexStop => agent.reindex_stop().map(|_| ()),
             },
             |this, res, window, cx| {
@@ -1200,11 +1182,18 @@ impl MainShell {
         .into_any_element()
     }
 
+    fn refresh_mcp_settings_if_shown(&mut self, cx: &mut Context<Self>) {
+        if self.settings_view.read(cx).route().sub() == Some("mcpTools") {
+            self.mcp_settings_view.update(cx, |v, cx| v.refresh(cx));
+        }
+    }
+
     pub fn on_settings_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.maybe_show_whats_new(window, cx);
         if self.active_page == Page::Settings {
             self.settings_view
                 .update(cx, |v, cx| v.on_settings_loaded(window, cx));
+            self.refresh_mcp_settings_if_shown(cx);
         } else if self.active_page == Page::Shortcuts {
             self.shortcuts_view.update(cx, |v, cx| v.on_settings_loaded(cx));
         } else if self.active_page == Page::Mcp {
@@ -1212,6 +1201,7 @@ impl MainShell {
         }
         self.chat_view.update(cx, |_, cx| cx.notify());
         self.mcp_view.update(cx, |_, cx| cx.notify());
+        self.mcp_settings_view.update(cx, |_, cx| cx.notify());
         cx.notify();
     }
 
@@ -2320,19 +2310,6 @@ impl Render for MainShell {
             .when_some(self.border_dialog.clone(), |d, b| {
                 d.child(self.render_border_dialog(&t, b, win_build, cx))
             })
-            .when_some(
-                self.home_presence.render(
-                    "home-presence-dlg",
-                    "home-presence-box",
-                    |v: &mut Self| &mut v.home_presence,
-                    self.agent.clone(),
-                    Self::home_presence_done,
-                    &t,
-                    window,
-                    cx,
-                ),
-                |d, dlg| d.child(dlg),
-            )
             .when(self.reset_confirm_open, |d| {
                 d.child(crate::motion::fade_in(
                     self.modal_keys(

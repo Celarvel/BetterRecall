@@ -3,19 +3,18 @@
 
 //! WinUI 3 `HomePage` pixel-level port (`src/BetterRecall.UI/Views/HomePage.xaml(.cs)`).
 
-use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, InteractiveElement as _, IntoElement, StatefulInteractiveElement as _, ParentElement as _, Styled as _, Window, anchored, deferred, div, point, prelude::FluentBuilder as _, px,
+    AnyElement, App, InteractiveElement as _, IntoElement, StatefulInteractiveElement as _, ParentElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
 
 use crate::args::Page;
 use crate::fluent::controls::{
-    FluentButton, FluentHyperlinkButton, FluentInfoBar, FluentToggleSwitch, InfoBarSeverity,
-    fluent_card, fluent_keycap, render_content_dialog,
+    FluentButton, FluentHyperlinkButton, FluentInfoBar, InfoBarSeverity, fluent_card,
+    fluent_keycap,
 };
 use crate::fluent::icons::{
     CHEVRON_RIGHT, CODE_PROMPT, DIAGNOSTIC, HISTORY, MICROPHONE, MONITOR, PHOTO, ROBOT, SEARCH,
@@ -30,11 +29,6 @@ use crate::mock::{
     format_short_date, friendly_error_text, is_user_paused, pause_button_label,
     status_state_parts,
 };
-use crate::views::settings_schema::find_descriptor;
-
-thread_local! {
-    static PENDING_WARNING: Cell<Option<&'static str>> = const { Cell::new(None) };
-}
 
 const TILES: [(&str, &str, Option<Page>); 7] = [
     (SEARCH, "Search", None),
@@ -93,7 +87,6 @@ pub enum HomeAgentCall {
     Pause,
     Resume,
     Lock,
-    SetBool(&'static str, bool),
     ReindexStop,
 }
 
@@ -112,7 +105,7 @@ pub fn render_home_page(
     content_width: f32,
     call_busy: bool,
     callbacks: HomeCallbacks,
-    window: &mut Window,
+    _window: &mut Window,
     cx: &App,
 ) -> impl IntoElement {
     let t = FluentTheme::of(cx);
@@ -467,9 +460,6 @@ pub fn render_home_page(
                             )
                         });
                         let checked = gated.is_none() && settings.get_bool(key).unwrap_or(false);
-                        let agent_toggle = agent.clone();
-                        let call_toggle = callbacks.on_agent_call.clone();
-                        let key_owned = *key;
                         let nav_group = callbacks.on_navigate.clone();
                         let group_owned = (*group).to_string();
 
@@ -497,24 +487,13 @@ pub fn render_home_page(
                                             .whitespace_nowrap()
                                     })),
                             )
-                            .child(
-                                FluentToggleSwitch::new(("home-feat-sw", idx), checked)
-                                    .disabled(gated.is_some() || is_offline || is_connecting)
-                                    .accessible_name(tr(label))
-                                    .on_toggle(
-                                    move |next, window, cx| {
-                                        if next
-                                            && agent_toggle.is_live()
-                                            && find_descriptor(key_owned).is_some_and(|d| d.warning.is_some())
-                                        {
-                                            PENDING_WARNING.with(|p| p.set(Some(key_owned)));
-                                            window.refresh();
-                                            return;
-                                        }
-                                        call_toggle(HomeAgentCall::SetBool(key_owned, next), window, cx);
-                                    },
-                                ),
-                            )
+                            .when(gated.is_none() && !is_offline && !is_connecting, |row| {
+                                row.child(
+                                    caption(tr(if checked { "On" } else { "Off" }))
+                                        .text_color(t.text_secondary)
+                                        .flex_shrink_0(),
+                                )
+                            })
                             .child(
                                 FluentButton::new(("home-feat-open", idx))
                                     .accessible_name(feature_target_name(group))
@@ -556,43 +535,6 @@ pub fn render_home_page(
     };
 
 
-    let warning_dialog = PENDING_WARNING
-        .with(Cell::get)
-        .and_then(find_descriptor)
-        .and_then(|d| d.warning.map(|w| (d, w)))
-        .map(|(d, warning)| {
-            let key = d.key;
-            let call_on = callbacks.on_agent_call.clone();
-            let vp = window.viewport_size();
-            let dialog = render_content_dialog(
-                "home-warn-dlg",
-                tr(d.label),
-                body(tr(warning))
-                    .w_full()
-                    .text_color(t.text_primary)
-                    .into_any_element(),
-                tr("Turn on"),
-                tr("Cancel"),
-                false,
-                false,
-                &t,
-                move |_, window, cx| {
-                    PENDING_WARNING.with(|p| p.set(None));
-                    call_on(HomeAgentCall::SetBool(key, true), window, cx);
-                },
-                |_, window, _cx| {
-                    PENDING_WARNING.with(|p| p.set(None));
-                    window.refresh();
-                },
-            );
-            deferred(
-                anchored()
-                    .position(point(px(0.0), px(0.0)))
-                    .child(div().relative().w(vp.width).h(vp.height).occlude().child(dialog)),
-            )
-            .priority(10)
-        });
-
     let reindex_card = st.reindex.as_ref().filter(|r| r.active).map(|rx| {
         let call_stop = callbacks.on_agent_call.clone();
         crate::views::reindex::render_reindex_card(
@@ -624,7 +566,6 @@ pub fn render_home_page(
                 .when_some(reindex_card, |d, card| d.child(card))
                 .child(lower_section),
         )
-        .when_some(warning_dialog, |d, dlg| d.child(dlg))
 }
 
 pub const NEEDED_MODELS_TITLE: &str = "Model files needed on this PC";
