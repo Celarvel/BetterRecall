@@ -22,3 +22,12 @@ Cause: the nested message pump dispatched `WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREA
 
 Fix: `AppCell` counts live borrows per thread. A foreground future polled while the count is above zero registers its waker and returns `Pending`; the outermost borrow's drop wakes it. The display-changed and close callbacks spawn their update as a task when the app is borrowed.
 
+## 2. Wrapped text painted at another width (0.7.0)
+
+File: `src/elements/text.rs` (`TextLayoutState::source`, `TextLayout::layout`, `TextLayout::prepaint`).
+
+Symptom: the Diagnostics card description in Settings ran on one line under the Export logs and Copy diagnostics buttons; the card kept the height of the wrapped text.
+
+Cause: same cache split as patch 1, but the layout left in `layout` came from a definite measure at a wider width (a flex pass before the buttons took their space), not from an unbounded probe, so patch 1 did not apply.
+
+Fix: `layout` stores the text, runs, font size and whether the style wraps. In prepaint, after patch 1, if the stored layout is still wider than the box, is not truncated and was not wrapped at the box's width (within 1 px), and the style wraps, the text is shaped again at the box's width and that layout is painted.

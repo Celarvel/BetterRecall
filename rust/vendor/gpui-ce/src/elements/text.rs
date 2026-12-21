@@ -707,6 +707,9 @@ struct TextLayoutState {
     /// size from its cache without measuring again, so `layout` may hold the probe's unwrapped
     /// lines while the bounds are the wrapped size; prepaint then switches back to this one.
     wrapped: RefCell<Option<TextLayoutInner>>,
+    /// BetterRecall patch: text, runs and font size of the last layout request, so prepaint
+    /// can wrap again at the painted width when no stored layout matches it.
+    source: RefCell<Option<(SharedString, Arc<[TextRun]>, Pixels, bool)>>,
 }
 
 #[derive(Clone, Copy)]
@@ -1102,6 +1105,12 @@ impl TextLayout {
         };
 
         let runs: Arc<[TextRun]> = runs.into();
+        *self.0.source.borrow_mut() = Some((
+            text.clone(),
+            runs.clone(),
+            font_size,
+            matches!(text_style.white_space, WhiteSpace::Normal),
+        ));
         let content = crate::InlineContent::Text {
             text: text.clone(),
             runs: runs.clone(),
@@ -1232,6 +1241,41 @@ impl TextLayout {
                     .is_some_and(|w| (w - bounds.size.width).abs() <= px(1.0))
             {
                 std::mem::swap(element_state.as_mut().unwrap(), wrapped.as_mut().unwrap());
+            }
+        }
+        // BetterRecall patch: the stored layout still does not fit the box and was not wrapped at
+        // its width (a definite measure at another width answered last): wrap again at the box.
+        if let Some(current) = element_state.as_ref()
+            && current.truncate_width.is_none()
+            && current.size.width > bounds.size.width + px(0.5)
+            && current
+                .options
+                .wrap_width
+                .is_none_or(|w| (w - bounds.size.width).abs() > px(1.0))
+            && let Some((source_text, runs, font_size, true)) = self.0.source.borrow().clone()
+        {
+            let options = TextLayoutOptions {
+                wrap_width: Some(bounds.size.width),
+                alignment_width: Some(bounds.size.width),
+                ..current.options
+            };
+            let line_height = current.line_height;
+            if let Some(document) = window
+                .text_system()
+                .shape_text_with_options(source_text, font_size, &runs, options)
+                .log_err()
+            {
+                let size = document.size(line_height);
+                let len = document.len();
+                *element_state = Some(TextLayoutInner {
+                    len,
+                    document: Some(document),
+                    line_height,
+                    truncate_width: None,
+                    options,
+                    size,
+                    bounds: None,
+                });
             }
         }
         let element_state = element_state
