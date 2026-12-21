@@ -21,13 +21,13 @@ use crate::scheduling::Governance;
 use super::actions::{
     GateConfig, ProgramIo, RateLimiter, run_http, run_powershell, run_program_outbound, run_write_file,
 };
-use super::expr::{EvalContext, Expr, glob_match};
+use super::expr::{EvalContext, Expr, ExprRoot, Template, glob_match};
 use super::integrations::IntegrationSwitches;
 use super::protect::ProtectScan;
 use super::model::{
     ActionDef, DEFAULT_ACTION_TIMEOUT_MS, GateLimits, HttpMethod, JoinMode, MAX_ACTION_TIMEOUT_MS,
     MAX_PROGRAM_STDIN,
-    OnBusy, PayloadTemplate, RuleDef, RuleSet, StepDef, TriggerKind, ValueExpr,
+    MessageFrom, OnBusy, PayloadTemplate, RuleDef, RuleSet, StepDef, TriggerKind, ValueExpr,
     check_json_payload_size, clamp_json_payload, extract_http_host,
 };
 
@@ -59,6 +59,32 @@ pub trait GateHost: Send + Sync + 'static {
     fn log(&self, level: GateLogLevel, line: &str);
     fn save_vars(&self, vars_json: &str);
     fn missed_while_paused(&self, _rule: &str) {}
+    fn public_event(&self, _line: &str) {}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageOrigin {
+    Rule,
+    Outside,
+    Mcp,
+}
+
+impl MessageOrigin {
+    pub fn parse(source: &str) -> Option<Self> {
+        match source {
+            "outside" => Some(Self::Outside),
+            "mcp" => Some(Self::Mcp),
+            _ => None,
+        }
+    }
+
+    fn heard_by(self, from: MessageFrom) -> bool {
+        match self {
+            MessageOrigin::Rule => matches!(from, MessageFrom::Rules | MessageFrom::Any),
+            MessageOrigin::Outside => matches!(from, MessageFrom::Outside | MessageFrom::Any),
+            MessageOrigin::Mcp => matches!(from, MessageFrom::Outside | MessageFrom::Mcp | MessageFrom::Any),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -119,6 +145,14 @@ pub enum GateEvent {
     Message {
         name: String,
         payload: Value,
+        origin: MessageOrigin,
+        tainted: bool,
+    },
+    File {
+        folder: String,
+        path: String,
+        name: String,
+        event: &'static str,
     },
 }
 
@@ -358,6 +392,26 @@ impl GateEngine {
             .map_err(|_| "gate engine did not respond".to_string())?
     }
 
+    pub fn emit_outside(&self, name: &str, origin: MessageOrigin, payload: Option<Value>) -> Result<usize, String> {
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        let msg = SchedMsg::OutsideEmit {
+            name: name.to_string(),
+            origin,
+            payload,
+            reply: reply_tx,
+        };
+        if !self.send(msg) {
+            return Err("gate engine is shut down".to_string());
+        }
+        reply_rx
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|_| "gate engine did not respond".to_string())
+    }
+
+    pub fn drop_held(&self) {
+        self.send(SchedMsg::DropHeld);
+    }
+
     pub fn set_paused(&self, paused: bool, locked: bool, default_while_locked: bool) {
         self.send(SchedMsg::SetPaused {
             paused,
@@ -444,7 +498,15 @@ enum SchedMsg {
         name: String,
         payload: Value,
         hop: u8,
+        tainted: bool,
     },
+    OutsideEmit {
+        name: String,
+        origin: MessageOrigin,
+        payload: Option<Value>,
+        reply: mpsc::SyncSender<usize>,
+    },
+    DropHeld,
     ManualRun {
         rule: String,
         dry: bool,
@@ -891,6 +953,7 @@ struct RunState {
     parent_call: Option<(u64, u64)>,
     parent_parallel: Option<(u64, u64, usize)>,
     last_value: Value,
+    tainted: bool,
 }
 
 struct Scheduler {
@@ -918,6 +981,7 @@ struct Scheduler {
     sched_tx: mpsc::Sender<SchedMsg>,
     snapshot: Arc<Mutex<SharedSnapshot>>,
     shutdown: Arc<AtomicBool>,
+    tainted_vars: HashSet<String>,
 }
 
 impl Scheduler {
@@ -955,6 +1019,7 @@ impl Scheduler {
             sched_tx,
             snapshot,
             shutdown,
+            tainted_vars: HashSet::new(),
         }
     }
 
@@ -1107,7 +1172,7 @@ impl Scheduler {
                 self.handle_event(ev, 0);
                 false
             }
-            SchedMsg::EmittedMessage { name, payload, hop } => {
+            SchedMsg::EmittedMessage { name, payload, hop, tainted } => {
                 if hop > MAX_MESSAGE_HOPS {
                     self.host.log(
                         GateLogLevel::Warn,
@@ -1115,7 +1180,28 @@ impl Scheduler {
                     );
                     return false;
                 }
-                self.handle_event(GateEvent::Message { name, payload }, hop);
+                self.handle_event(
+                    GateEvent::Message { name, payload, origin: MessageOrigin::Rule, tainted },
+                    hop,
+                );
+                false
+            }
+            SchedMsg::OutsideEmit { name, origin, payload, reply } => {
+                let heard = self.handle_outside_emit(name, origin, payload);
+                let _ = reply.send(heard);
+                false
+            }
+            SchedMsg::DropHeld => {
+                let mut dropped = 0usize;
+                for rt in &mut self.rules {
+                    dropped += rt.queue.len() + usize::from(rt.missed_while_paused.is_some());
+                    rt.queue.retain(|q| q.parent_call.is_some());
+                    rt.missed_while_paused = None;
+                }
+                if dropped > 0 {
+                    self.host.log(GateLogLevel::Info, &format!("gate dropped {dropped} held runs"));
+                }
+                self.publish_snapshot();
                 false
             }
             SchedMsg::ManualRun {
@@ -1445,9 +1531,6 @@ impl Scheduler {
         source: &str,
         outside_payload: Option<Value>,
     ) -> Result<u64, String> {
-        if self.paused && !dry {
-            return Err("gate is paused".to_string());
-        }
         let Some(&idx) = self.rule_index.get(rule) else {
             return Err(format!("rule not found: {rule}"));
         };
@@ -1455,18 +1538,38 @@ impl Scheduler {
         if source == "outside" && !self.rules[idx].def.outside {
             return Err("rule does not accept outside runs (set outside = true)".to_string());
         }
-        if self.held(idx) && !dry {
-            return Err("rule does not run while BetterRecall is locked".to_string());
-        }
-        if self.active_top_runs() >= GateLimits::MAX_RUNS {
-            return Err("maximum concurrent runs reached".to_string());
-        }
         let mut payload = json!({ "source": source });
         if let Some(p) = outside_payload {
             payload["payload"] = p;
         }
         let payload = clamp_json_payload(payload);
         let trigger_desc = format!("manual:{source}");
+        if self.held(idx) && !dry {
+            if source == "ui" {
+                return Err(if self.paused {
+                    "gate is paused".to_string()
+                } else {
+                    "rule does not run while BetterRecall is locked".to_string()
+                });
+            }
+            // LOCK: a held outside or MCP run waits in the rule queue until unlock; panic and turning Recall Gate off drop it.
+            if self.rules[idx].queue.len() >= MAX_RULE_QUEUE {
+                return Err("rule queue is full".to_string());
+            }
+            self.rules[idx].queue.push_back(QueuedTrigger {
+                payload,
+                trigger_desc,
+                hop: 0,
+                parent_call: None,
+                call_chain: None,
+            });
+            self.rules[idx].last_result = Some("held: waiting for unlock".to_string());
+            self.publish_snapshot();
+            return Ok(0);
+        }
+        if self.active_top_runs() >= GateLimits::MAX_RUNS {
+            return Err("maximum concurrent runs reached".to_string());
+        }
         let run_id = self.start_run(idx, payload, trigger_desc, dry, 0, None, None);
         self.drain_ready();
         self.publish_snapshot();
@@ -1475,8 +1578,9 @@ impl Scheduler {
 
     fn handle_event(&mut self, ev: GateEvent, hop: u8) {
         let payload = clamp_json_payload(event_to_payload(&ev));
-        if let GateEvent::Message { ref name, .. } = ev {
-            self.deliver_message_to_waiters(name, &payload);
+        // PRIVACY: messages from other programs or MCP reach only triggers that opt in; never wait_for or cancel_on.
+        if let GateEvent::Message { ref name, origin: MessageOrigin::Rule, tainted, .. } = ev {
+            self.deliver_message_to_waiters(name, &payload, tainted);
             self.deliver_cancel_on(name, &payload);
         }
 
@@ -1494,7 +1598,30 @@ impl Scheduler {
         }
     }
 
-    fn deliver_message_to_waiters(&mut self, msg_name: &str, payload: &Value) {
+    fn handle_outside_emit(&mut self, name: String, origin: MessageOrigin, payload: Option<Value>) -> usize {
+        let heard = self
+            .rules
+            .iter()
+            .filter(|rt| {
+                rt.def.enabled
+                    && matches!(&rt.def.trigger.kind, TriggerKind::Message { name: n, from } if *n == name && origin.heard_by(*from))
+            })
+            .count();
+        if heard == 0 {
+            return 0;
+        }
+        if !self.rate_limiter.try_take() {
+            self.host.log(GateLogLevel::Warn, "gate outside message dropped: rate limited");
+            return 0;
+        }
+        let source = if origin == MessageOrigin::Mcp { "mcp" } else { "outside" };
+        let payload = json!({ "source": source, "payload": payload.unwrap_or(Value::Null) });
+        self.handle_event(GateEvent::Message { name, payload, origin, tainted: true }, 0);
+        self.publish_snapshot();
+        heard
+    }
+
+    fn deliver_message_to_waiters(&mut self, msg_name: &str, payload: &Value, tainted: bool) {
         let Some(run_ids) = self.waiters.get(msg_name).cloned() else {
             return;
         };
@@ -1557,6 +1684,7 @@ impl Scheduler {
                     run.steps_written.insert(sid, payload.clone());
                 }
                 run.last_value = payload.clone();
+                run.tainted |= tainted;
                 push_step_record(run, "wait_for".to_string(), "ok".to_string());
                 if let Some(frame) = run.stack.last_mut() {
                     frame.idx += 1;
@@ -1949,6 +2077,8 @@ impl Scheduler {
             (rt.def.name.clone(), rt.def.steps.clone())
         };
         let dry_vars = if dry { Some(self.vars.clone()) } else { None };
+        let tainted = desc_tainted(&trigger_desc)
+            || parent_call.is_some_and(|(pid, _)| self.runs.get(&pid).is_some_and(|r| r.tainted));
         let locked_tag = if locked_run { " [locked]" } else { "" };
         self.host.log(
             GateLogLevel::Info,
@@ -1994,10 +2124,23 @@ impl Scheduler {
             parent_call,
             parent_parallel: None,
             last_value: Value::Null,
+            tainted,
         };
+        if !dry {
+            self.public_event(rule_idx, json!({ "event": "started", "runId": run_id, "ts": start_ms }));
+        }
         self.runs.insert(run_id, run);
         self.enqueue_ready(run_id);
         run_id
+    }
+
+    fn public_event(&self, rule_idx: usize, mut line: Value) {
+        if let Some(rt) = self.rules.get(rule_idx)
+            && rt.def.public_name
+        {
+            line["rule"] = Value::String(rt.def.name.clone());
+        }
+        self.host.public_event(&line.to_string());
     }
 
     fn start_parallel_branch(
@@ -2019,6 +2162,7 @@ impl Scheduler {
             dry_vars,
             steps_executed,
             call_chain,
+            tainted,
         ) = {
             let parent = self.runs.get(&parent_id)?;
             (
@@ -2033,6 +2177,7 @@ impl Scheduler {
                 parent.dry_vars.clone(),
                 parent.steps_executed.clone(),
                 parent.call_chain.clone(),
+                parent.tainted,
             )
         };
         let branch_id = self.next_run_id;
@@ -2067,6 +2212,7 @@ impl Scheduler {
             parent_call: None,
             parent_parallel: Some((parent_id, parent_token, branch_idx)),
             last_value: Value::Null,
+            tainted,
         };
         self.runs.insert(branch_id, run);
         self.enqueue_ready(branch_id);
@@ -2198,6 +2344,21 @@ impl Scheduler {
             }
             return StepControl::Parked;
         }
+        if !self.tainted_vars.is_empty() {
+            let roots = step_roots(&step.action);
+            if let Some(run) = self.runs.get_mut(&run_id)
+                && !run.tainted
+                && roots_tainted(&roots, false, &run.locals, &self.tainted_vars)
+            {
+                run.tainted = true;
+            }
+        }
+        if let Some(what) = self.taint_refusal(run_id, &step.action) {
+            return StepControl::Failed(
+                step_label(&step.action),
+                format!("refused: the {what} is built from outside data"),
+            );
+        }
 
         match &step.action {
             ActionDef::Sleep { ms } => {
@@ -2218,7 +2379,7 @@ impl Scheduler {
                 self.push_timer(due, TimerKind::RunResume { run_id, token });
                 StepControl::Parked
             }
-            ActionDef::Emit { message, payload } => {
+            ActionDef::Emit { message, payload, public } => {
                 let (msg_name, val) =
                     match self.render_emit(run_id, message, payload.as_ref(), &now_str) {
                         Ok(v) => v,
@@ -2237,6 +2398,18 @@ impl Scheduler {
                     .map(|r| r.hop.saturating_add(1))
                     .unwrap_or(1);
                 self.record_and_advance(run_id, "emit".to_string(), "ok");
+                let (tainted, ridx) = self
+                    .runs
+                    .get(&run_id)
+                    .map(|r| (r.tainted, self.rule_index.get(&r.rule_name).copied()))
+                    .unwrap_or((true, None));
+                // PRIVACY: only emit steps marked public = true reach gate subscribe listeners.
+                if *public && let Some(ridx) = ridx {
+                    self.public_event(
+                        ridx,
+                        json!({ "event": "emit", "message": msg_name, "payload": val, "ts": now_ms() }),
+                    );
+                }
                 if next_hop > MAX_MESSAGE_HOPS {
                     self.host.log(
                         GateLogLevel::Warn,
@@ -2247,6 +2420,7 @@ impl Scheduler {
                         name: msg_name,
                         payload: val,
                         hop: next_hop,
+                        tainted,
                     });
                 }
                 StepControl::Continue
@@ -2266,6 +2440,14 @@ impl Scheduler {
                     }
                     self.record_and_advance(run_id, "set".to_string(), "dry: set state");
                     return StepControl::Continue;
+                }
+                let run_tainted = self.runs.get(&run_id).is_none_or(|r| r.tainted);
+                for (k, _) in &evaluated {
+                    if run_tainted {
+                        self.tainted_vars.insert(k.clone());
+                    } else {
+                        self.tainted_vars.remove(k);
+                    }
                 }
                 let mut candidate = self.vars.clone();
                 let mut changed = false;
@@ -2435,6 +2617,9 @@ impl Scheduler {
                 if !self.rate_limiter.try_take() {
                     return StepControl::Failed("program".to_string(), "rate limited".to_string());
                 }
+                if *capture {
+                    self.mark_tainted(run_id);
+                }
                 self.dispatch_action(
                     run_id,
                     step.timeout_ms,
@@ -2515,6 +2700,7 @@ impl Scheduler {
                 if !self.rate_limiter.try_take() {
                     return StepControl::Failed("http".to_string(), "rate limited".to_string());
                 }
+                self.mark_tainted(run_id);
                 let eff_timeout = timeout_ms.or(step.timeout_ms);
                 self.dispatch_action(
                     run_id,
@@ -2547,6 +2733,7 @@ impl Scheduler {
                 if !self.rate_limiter.try_take() {
                     return StepControl::Failed("webhook".to_string(), "rate limited".to_string());
                 }
+                self.mark_tainted(run_id);
                 self.dispatch_action(
                     run_id,
                     step.timeout_ms,
@@ -2567,6 +2754,7 @@ impl Scheduler {
                 if !self.rate_limiter.try_take() {
                     return StepControl::Failed("home_assistant".to_string(), "rate limited".to_string());
                 }
+                self.mark_tainted(run_id);
                 self.dispatch_action(
                     run_id,
                     step.timeout_ms,
@@ -2588,6 +2776,9 @@ impl Scheduler {
                 }
                 if !self.rate_limiter.try_take() {
                     return StepControl::Failed("pipe".to_string(), "rate limited".to_string());
+                }
+                if *read {
+                    self.mark_tainted(run_id);
                 }
                 self.dispatch_action(
                     run_id,
@@ -2908,6 +3099,27 @@ impl Scheduler {
         }
     }
 
+    fn mark_tainted(&mut self, run_id: u64) {
+        if let Some(run) = self.runs.get_mut(&run_id) {
+            run.tainted = true;
+        }
+    }
+
+    fn taint_refusal(&self, run_id: u64, action: &ActionDef) -> Option<&'static str> {
+        let run = self.runs.get(&run_id)?;
+        let bad = |t: &Template| template_tainted(t, run.tainted, &run.locals, &self.tainted_vars);
+        // PRIVACY: values from outside (payloads, program output, http bodies, pipe replies) never pick a file path, a host, a program or PowerShell text.
+        match action {
+            ActionDef::WriteFile { path, .. } if bad(path) => Some("file path"),
+            ActionDef::Http { url, .. } if !url_host_literal(url) && bad(url) => Some("web address host"),
+            ActionDef::Webhook { url, .. } if !url_host_literal(url) && bad(url) => Some("webhook host"),
+            ActionDef::Program { path, .. } if bad(path) => Some("program path"),
+            ActionDef::PowerShell { command: Some(c), .. } if bad(c) => Some("PowerShell command"),
+            ActionDef::PowerShell { file: Some(f), .. } if bad(f) => Some("PowerShell script path"),
+            _ => None,
+        }
+    }
+
     fn dispatch_action(
         &mut self,
         run_id: u64,
@@ -3108,6 +3320,13 @@ impl Scheduler {
         };
         run.cancel.store(true, Ordering::Release);
         self.cleanup_run_children(&run);
+        if run.tainted {
+            for pid in [run.parent_parallel.map(|p| p.0), run.parent_call.map(|p| p.0)].into_iter().flatten() {
+                if let Some(parent) = self.runs.get_mut(&pid) {
+                    parent.tainted = true;
+                }
+            }
+        }
 
         if let Some((parent_id, parent_token, branch_idx)) = run.parent_parallel {
             self.on_parallel_branch_done(
@@ -3154,6 +3373,16 @@ impl Scheduler {
         };
 
         let ridx_opt = self.rule_index.get(&run.rule_name).copied();
+        if !run.dry
+            && let Some(ridx) = ridx_opt
+        {
+            let class = classify_result(&result);
+            let event = if !ok && public_class(&class) == "error" { "failed" } else { "finished" };
+            self.public_event(
+                ridx,
+                json!({ "event": event, "runId": run.run_id, "ts": end_ms, "result": public_class(&class) }),
+            );
+        }
         if let Some(ridx) = ridx_opt {
             let rt = &mut self.rules[ridx];
             if !run.dry {
@@ -3948,7 +4177,14 @@ fn event_matches(ev: &GateEvent, kind: &TriggerKind) -> bool {
         (GateEvent::Dropped { reason, .. }, TriggerKind::Dropped { reasons }) => {
             reasons.is_empty() || reasons.contains(reason)
         }
-        (GateEvent::Message { name, .. }, TriggerKind::Message(want)) => name == want,
+        (GateEvent::Message { name, origin, .. }, TriggerKind::Message { name: want, from }) => {
+            name == want && origin.heard_by(*from)
+        }
+        (GateEvent::File { folder, name, event, .. }, TriggerKind::File { folder: want, pattern, on }) => {
+            folder.eq_ignore_ascii_case(want)
+                && (on.is_empty() || on.iter().any(|o| o == event))
+                && pattern.as_ref().is_none_or(|p| glob_match(p, name, true))
+        }
         _ => false,
     }
 }
@@ -4020,6 +4256,12 @@ fn event_to_payload(ev: &GateEvent) -> Value {
             "fallback": fallback,
         }),
         GateEvent::Message { payload, .. } => payload.clone(),
+        GateEvent::File { folder, path, name, event } => json!({
+            "folder": folder,
+            "path": path,
+            "name": name,
+            "event": event,
+        }),
         _ => Value::Null,
     }
 }
@@ -4042,7 +4284,124 @@ fn event_trigger_desc(ev: &GateEvent) -> String {
         GateEvent::AppProcess { exit: false, .. } => "app_open".to_string(),
         GateEvent::AppProcess { exit: true, .. } => "app_exit".to_string(),
         GateEvent::Model { .. } => "model".to_string(),
+        GateEvent::Message { origin: MessageOrigin::Outside, .. } => "message:outside".to_string(),
+        GateEvent::Message { origin: MessageOrigin::Mcp, .. } => "message:mcp".to_string(),
+        GateEvent::Message { tainted: true, .. } => "message:tainted".to_string(),
         GateEvent::Message { .. } => "message".to_string(),
+        GateEvent::File { .. } => "file".to_string(),
+    }
+}
+
+fn desc_tainted(desc: &str) -> bool {
+    matches!(
+        desc,
+        "manual:outside" | "manual:mcp" | "message:outside" | "message:mcp" | "message:tainted" | "file"
+    )
+}
+
+fn public_class(class: &str) -> &'static str {
+    let head = class.split(':').next().unwrap_or("").trim();
+    match head {
+        "ok" => "ok",
+        "dry" => "dry",
+        "cancelled" => "cancelled",
+        "skipped" => "skipped",
+        "held" => "held",
+        _ => "error",
+    }
+}
+
+const TAINT_ROOTS_CLEAN: &[&str] = &["run", "now"];
+
+fn template_tainted(tpl: &Template, run_tainted: bool, locals: &HashMap<String, Value>, tainted_vars: &HashSet<String>) -> bool {
+    roots_tainted(&tpl.roots(), run_tainted, locals, tainted_vars)
+}
+
+fn roots_tainted(roots: &[ExprRoot], run_tainted: bool, locals: &HashMap<String, Value>, tainted_vars: &HashSet<String>) -> bool {
+    roots.iter().any(|r| {
+        if locals.contains_key(&r.name) {
+            return run_tainted;
+        }
+        if r.name == "state" {
+            return match &r.field {
+                Some(f) => tainted_vars.contains(f),
+                None => !tainted_vars.is_empty(),
+            };
+        }
+        run_tainted && !TAINT_ROOTS_CLEAN.contains(&r.name.as_str())
+    })
+}
+
+fn url_host_literal(tpl: &Template) -> bool {
+    if !tpl.has_expr() {
+        return true;
+    }
+    let prefix = tpl.literal_prefix();
+    let Some(pos) = prefix.find("://") else {
+        return false;
+    };
+    let authority_prefix = &prefix[pos + 3..];
+    !authority_prefix.contains(['\\', '@']) && authority_prefix.contains(['/', '?', '#'])
+}
+
+fn step_roots(action: &ActionDef) -> Vec<ExprRoot> {
+    let mut out = Vec::new();
+    let mut tpl = |t: &Template| out.extend(t.roots());
+    match action {
+        ActionDef::Ipc { line } => tpl(line),
+        ActionDef::Notify { title, text } => {
+            tpl(title);
+            tpl(text);
+        }
+        ActionDef::PowerShell { file, command, args } => {
+            file.iter().chain(command.iter()).chain(args.iter()).for_each(&mut tpl);
+        }
+        ActionDef::Program { path, args, stdin, .. } => {
+            std::iter::once(path).chain(args.iter()).chain(stdin.iter()).for_each(&mut tpl);
+        }
+        ActionDef::WriteFile { path, text, .. } => {
+            tpl(path);
+            tpl(text);
+        }
+        ActionDef::Http { url, body, headers, .. } => {
+            tpl(url);
+            body.iter().for_each(&mut tpl);
+            headers.iter().for_each(|(_, v)| tpl(v));
+        }
+        ActionDef::Webhook { url, data, .. } => {
+            tpl(url);
+            data.iter().for_each(&mut tpl);
+        }
+        ActionDef::Pipe { send, .. } => tpl(send),
+        ActionDef::Emit { payload, message, .. } => {
+            tpl(message);
+            if let Some(p) = payload {
+                payload_roots(p, &mut tpl);
+            }
+        }
+        ActionDef::Call { payload: Some(p), .. } => payload_roots(p, &mut tpl),
+        _ => {}
+    }
+    match action {
+        ActionDef::Set { assignments: list } | ActionDef::Let { bindings: list } => {
+            for (_, v) in list {
+                if let ValueExpr::Expr(e) = v {
+                    e.roots(&mut out);
+                }
+            }
+        }
+        ActionDef::ForEach { expr, .. } => expr.roots(&mut out),
+        _ => {}
+    }
+    out
+}
+
+fn payload_roots(p: &PayloadTemplate, f: &mut dyn FnMut(&Template)) {
+    match p {
+        PayloadTemplate::Str(t) => f(t),
+        PayloadTemplate::Array(items) => items.iter().for_each(|i| payload_roots(i, f)),
+        PayloadTemplate::Object(fields) => fields.iter().for_each(|(_, v)| payload_roots(v, f)),
+        PayloadTemplate::Bool(_) | PayloadTemplate::Number(_) => {}
     }
 }
 

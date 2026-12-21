@@ -60,6 +60,8 @@ pub struct PendingCaller {
     pub since: Option<Instant>,
     #[serde(skip)]
     pub image: String,
+    #[serde(skip)]
+    pub process: Option<(i32, u64)>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -81,7 +83,7 @@ pub enum AnswerEffect {
 #[derive(Default)]
 pub struct GateCallers {
     pending: Mutex<Vec<PendingCaller>>,
-    once: Mutex<HashMap<String, Instant>>,
+    once: Mutex<HashMap<(i32, u64), Instant>>,
     recent: Mutex<VecDeque<OutsideCall>>,
     next_id: Mutex<u64>,
     toast: Mutex<(Option<Instant>, u32)>,
@@ -96,6 +98,7 @@ impl GateCallers {
         &self,
         info: &McpClientInfo,
         image: &str,
+        process: Option<(i32, u64)>,
         pinned: &[String],
         blocked: &[String],
     ) -> (CallerVerdict, Option<PendingCaller>) {
@@ -108,11 +111,11 @@ impl GateCallers {
                 return (CallerVerdict::Allowed, None);
             }
         }
-        let once_key = info.key.clone().unwrap_or_else(|| format!("display:{}", info.display));
-        {
+        // PRIVACY: Allow once is bound to the asking process (pid + creation time), never to a display string.
+        if let Some(proc_key) = process {
             let mut once = self.once.lock().unwrap_or_else(|e| e.into_inner());
             once.retain(|_, t| now.duration_since(*t) < ONCE_TTL);
-            if once.remove(&once_key).is_some() {
+            if once.remove(&proc_key).is_some() {
                 return (CallerVerdict::Allowed, None);
             }
         }
@@ -145,6 +148,7 @@ impl GateCallers {
             key: info.key.clone(),
             since: Some(now),
             image: image.to_string(),
+            process,
         };
         pending.push(p.clone());
         (CallerVerdict::Prompted, Some(p))
@@ -176,17 +180,21 @@ impl GateCallers {
         if matches!(answer, CallerAnswer::Allow | CallerAnswer::Never) && p.key.is_none() {
             return None;
         }
+        if answer == CallerAnswer::AllowOnce && p.process.is_none() {
+            return None;
+        }
         pending.remove(idx);
         drop(pending);
         Some(match answer {
             CallerAnswer::Allow => AnswerEffect::Pin(p.key.unwrap_or_default()),
             CallerAnswer::Never => AnswerEffect::Block(p.key.unwrap_or_default()),
             CallerAnswer::AllowOnce => {
-                let k = p.key.unwrap_or_else(|| format!("display:{}", p.display));
-                self.once
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(k, Instant::now());
+                if let Some(k) = p.process {
+                    self.once
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(k, Instant::now());
+                }
                 AnswerEffect::None
             }
             CallerAnswer::Deny => AnswerEffect::None,
@@ -216,6 +224,22 @@ impl GateCallers {
     }
 }
 
+pub fn signer_label(info: &McpClientInfo) -> String {
+    match info.key.as_deref() {
+        Some(k) if k.starts_with("signer:") => {
+            let signer = k["signer:".len()..].split('|').next().unwrap_or("");
+            format!("signed by {signer}")
+        }
+        Some(k) if k.starts_with("sha256:") => "not signed".to_string(),
+        Some(_) => "script".to_string(),
+        None => match info.check {
+            McpClientCheck::ScriptHost => "script".to_string(),
+            McpClientCheck::Unsigned => "not signed".to_string(),
+            _ => "unknown signer".to_string(),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,10 +257,10 @@ mod tests {
     fn caller_flood_keeps_first_prompt() {
         let _why = br_testwhy::why!("s17 verified 2026-12-21: a flood of new callers from one host no longer evicts an earlier Allow prompt, and toasts are spaced 30 s apart");
         let g = GateCallers::new();
-        let (_, first) = g.check(&caller("real"), r"C:\real.exe", &[], &[]);
+        let (_, first) = g.check(&caller("real"), r"C:\real.exe", None, &[], &[]);
         let first = first.expect("first caller gets a prompt");
         for i in 0..40 {
-            let _ = g.check(&caller(&format!("flood{i}")), r"C:\py\python.exe", &[], &[]);
+            let _ = g.check(&caller(&format!("flood{i}")), r"C:\py\python.exe", None, &[], &[]);
         }
         let pending = g.pending();
         assert!(pending.iter().any(|p| p.id == first.id));

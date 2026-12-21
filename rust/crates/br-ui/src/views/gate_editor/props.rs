@@ -127,7 +127,15 @@ fn trigger_fields(source: Option<&str>) -> Vec<FieldSpec> {
             (FieldKey::TriggerSub("power", "on_battery"), "On battery", "true or false", Raw),
             (FieldKey::TriggerSub("power", "below"), "Battery below (%)", "0 to 100", Raw),
         ],
-        Some("message") => vec![(FieldKey::Trigger("message"), "Message name", "", Text)],
+        Some("file") => vec![
+            (FieldKey::TriggerSub("file", "folder"), "Folder", "Folder in gate.writeFolders or gate.watchFolders", Text),
+            (FieldKey::TriggerSub("file", "pattern"), "Pattern", "Such as *.json", Text),
+            (FieldKey::TriggerSub("file", "on"), "Events", "created, changed, deleted, or a list", Raw),
+        ],
+        Some("message") => vec![
+            (FieldKey::TriggerSub("message", "name"), "Message name", "", Text),
+            (FieldKey::TriggerSub("message", "from"), "From", "rules, outside, mcp or any", Text),
+        ],
         _ => Vec::new(),
     };
     v.push((FieldKey::Trigger("when"), "Run only if", "Condition, such as payload.app == …", Text));
@@ -238,6 +246,7 @@ impl GateEditor {
             FieldKey::Trigger(k) => g.trigger.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()),
             FieldKey::TriggerSub(src, k) => match g.trigger.iter().find(|(n, _)| n == src).map(|(_, v)| v) {
                 Some(Value::InlineTable(t)) => t.get(k).cloned(),
+                Some(v @ Value::String(_)) if *src == "message" && *k == "name" => Some(v.clone()),
                 _ => None,
             },
             FieldKey::Action(k) | FieldKey::Common(k) => {
@@ -260,6 +269,11 @@ impl GateEditor {
             FieldKey::TriggerSub(src, k) => {
                 let mut t = match g.trigger.iter().find(|(n, _)| n == src).map(|(_, v)| v.clone()) {
                     Some(Value::InlineTable(t)) => t,
+                    Some(v @ Value::String(_)) if *src == "message" => {
+                        let mut t = InlineTable::new();
+                        t.insert("name", v);
+                        t
+                    }
                     _ => InlineTable::new(),
                 };
                 match v {
@@ -271,7 +285,16 @@ impl GateEditor {
                     }
                 }
                 t.fmt();
-                let v = if t.is_empty() && *src != "power" { Value::from(true) } else { Value::InlineTable(t) };
+                let v = if *src == "message"
+                    && t.len() == 1
+                    && let Some(name) = t.get("name")
+                {
+                    name.clone()
+                } else if t.is_empty() && *src != "power" && *src != "file" {
+                    Value::from(true)
+                } else {
+                    Value::InlineTable(t)
+                };
                 g.set_trigger(src, Some(v));
             }
             FieldKey::Action(k) => {
@@ -393,6 +416,13 @@ impl GateEditor {
                 t.insert("on_battery", true.into());
                 Value::InlineTable(t)
             }
+            "file" => {
+                let mut t = InlineTable::new();
+                t.insert("folder", r"%USERPROFILE%\Documents\BetterRecall Gate".into());
+                t.insert("pattern", "*".into());
+                t.insert("on", "created".into());
+                Value::InlineTable(t)
+            }
             "message" => "my-message".into(),
             _ => true.into(),
         };
@@ -404,7 +434,25 @@ impl GateEditor {
 
     fn set_rule_flag(&mut self, key: &'static str, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(g) = self.graph.as_mut() {
-            g.set(key, if key == "while_locked" && !on { None } else { Some(on.into()) });
+            let clear_when_off = matches!(key, "while_locked" | "outside" | "mcp" | "public_name");
+            g.set(key, if clear_when_off && !on { None } else { Some(on.into()) });
+        }
+        self.commit_graph(window, cx);
+    }
+
+    fn set_step_flag(&mut self, key: &'static str, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Selection::Step(p)) = self.selection.clone()
+            && let Some(g) = self.graph.as_mut()
+            && let Some(n) = g.node_mut(&p)
+        {
+            if on {
+                n.set_common(key, Some(true.into()));
+            } else {
+                n.set_common(key, None);
+                if n.action_field(key).is_some() {
+                    n.set_action_field(key, None);
+                }
+            }
         }
         self.commit_graph(window, cx);
     }
@@ -450,12 +498,18 @@ impl GateEditor {
                 col = col.child(chips);
                 let enabled = g.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
                 let locked = g.get("while_locked").and_then(|v| v.as_bool()).unwrap_or(false);
+                let outside = g.get("outside").and_then(|v| v.as_bool()).unwrap_or(false);
+                let mcp = g.get("mcp").and_then(|v| v.as_bool()).unwrap_or(false);
+                let public_name = g.get("public_name").and_then(|v| v.as_bool()).unwrap_or(false);
                 let mut rule_header_done = false;
                 for (i, f) in self.props.fields.iter().enumerate() {
                     if matches!(f.key, FieldKey::Rule(_)) && !rule_header_done {
                         rule_header_done = true;
                         let e1 = entity.clone();
                         let e2 = entity.clone();
+                        let e3 = entity.clone();
+                        let e4 = entity.clone();
+                        let e5 = entity.clone();
                         col = col
                             .child(div().h(px(1.0)).bg(t.divider_stroke_default))
                             .child(body_strong(tr("Rule")))
@@ -471,6 +525,27 @@ impl GateEditor {
                                     .header(tr("Run while BetterRecall is locked"))
                                     .on_toggle(move |on, window, cx| {
                                         e2.update(cx, |this, cx| this.set_rule_flag("while_locked", on, window, cx));
+                                    }),
+                            )
+                            .child(
+                                FluentToggleSwitch::new("gate-prop-outside", outside)
+                                    .header(tr("Allow other programs to run this rule"))
+                                    .on_toggle(move |on, window, cx| {
+                                        e3.update(cx, |this, cx| this.set_rule_flag("outside", on, window, cx));
+                                    }),
+                            )
+                            .child(
+                                FluentToggleSwitch::new("gate-prop-mcp", mcp)
+                                    .header(tr("Allow MCP clients to run this rule without asking"))
+                                    .on_toggle(move |on, window, cx| {
+                                        e4.update(cx, |this, cx| this.set_rule_flag("mcp", on, window, cx));
+                                    }),
+                            )
+                            .child(
+                                FluentToggleSwitch::new("gate-prop-public-name", public_name)
+                                    .header(tr("Show rule name in gate subscribe"))
+                                    .on_toggle(move |on, window, cx| {
+                                        e5.update(cx, |this, cx| this.set_rule_flag("public_name", on, window, cx));
                                     }),
                             );
                     }
@@ -500,6 +575,21 @@ impl GateEditor {
                     }
                     for (i, f) in self.props.fields.iter().enumerate() {
                         col = col.child(self.render_field(i, f, t, window, cx));
+                    }
+                    if n.kind == "emit" {
+                        let public = n
+                            .get_common("public")
+                            .or_else(|| n.action_field("public"))
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        let e_pub = entity.clone();
+                        col = col.child(
+                            FluentToggleSwitch::new("gate-prop-emit-public", public)
+                                .header(tr("Send to gate subscribe (public)"))
+                                .on_toggle(move |on, window, cx| {
+                                    e_pub.update(cx, |this, cx| this.set_step_flag("public", on, window, cx));
+                                }),
+                        );
                     }
                     if n.kind == "parallel" {
                         col = col.child(

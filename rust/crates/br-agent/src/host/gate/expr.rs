@@ -119,6 +119,35 @@ impl Expr {
         let v = eval_node(&self.root, ctx, &mut budget, 0)?;
         Ok(is_truthy(&v))
     }
+
+    pub fn roots(&self, out: &mut Vec<ExprRoot>) {
+        let mut stack: Vec<&Node> = vec![&self.root];
+        while let Some(node) = stack.pop() {
+            match node {
+                Node::Lit(_) => {}
+                Node::Ident(name) => out.push(ExprRoot { name: name.clone(), field: None }),
+                Node::Field(target, field) => {
+                    if let Node::Ident(root) = target.as_ref() {
+                        out.push(ExprRoot { name: root.clone(), field: Some(field.clone()) });
+                    } else {
+                        stack.push(target);
+                    }
+                }
+                Node::Unary(_, a) => stack.push(a),
+                Node::Index(a, b) | Node::Binary(_, a, b) => {
+                    stack.push(a);
+                    stack.push(b);
+                }
+                Node::Call(_, args) => stack.extend(args.iter()),
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExprRoot {
+    pub name: String,
+    pub field: Option<String>,
 }
 
 fn ast_depth(root: &Node) -> usize {
@@ -179,6 +208,23 @@ impl Template {
 
     pub fn raw(&self) -> &str {
         &self.raw
+    }
+
+    pub fn roots(&self) -> Vec<ExprRoot> {
+        let mut out = Vec::new();
+        for p in &self.parts {
+            if let TemplatePart::Expr(e) = p {
+                e.roots(&mut out);
+            }
+        }
+        out
+    }
+
+    pub fn literal_prefix(&self) -> &str {
+        match self.parts.first() {
+            Some(TemplatePart::Literal(s)) => s,
+            _ => "",
+        }
     }
 
     pub fn has_expr(&self) -> bool {

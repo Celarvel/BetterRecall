@@ -119,6 +119,7 @@ pub struct AgentOptions {
 
 type StatusListener = Arc<dyn Fn(&AgentStatus) + Send + Sync>;
 type CaptureListener = Arc<dyn Fn(&CaptureMeta) + Send + Sync>;
+type GateEventListener = Arc<dyn Fn(&str) + Send + Sync>;
 type PanicListener = Arc<dyn Fn() + Send + Sync>;
 type RestartHook = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -401,6 +402,7 @@ pub struct AgentHost {
     stored_snapshot: Mutex<Settings>,
     status_listeners: Arc<Mutex<Vec<(u64, StatusListener)>>>,
     capture_listeners: Arc<Mutex<Vec<(u64, CaptureListener)>>>,
+    gate_event_listeners: Arc<Mutex<Vec<(u64, GateEventListener)>>>,
     panic_listeners: Arc<Mutex<Vec<(u64, PanicListener)>>>,
     panic_presses: Arc<Mutex<PanicPresses>>,
     next_listener_id: AtomicU64,
@@ -771,6 +773,7 @@ impl AgentHost {
             stored_snapshot: Mutex::new(initial_stored),
             status_listeners: Arc::new(Mutex::new(Vec::new())),
             capture_listeners: Arc::new(Mutex::new(Vec::new())),
+            gate_event_listeners: Arc::new(Mutex::new(Vec::new())),
             panic_listeners: Arc::new(Mutex::new(Vec::new())),
             panic_presses: Arc::new(Mutex::new(PanicPresses::default())),
             next_listener_id: AtomicU64::new(1),
@@ -3230,6 +3233,18 @@ impl AgentHost {
             }
         });
         let rt = crate::host::gate_host::GateRuntime::new(self.core.clone(), notify);
+        let listeners = self.gate_event_listeners.clone();
+        rt.set_public_sink(Some(Arc::new(move |line: &str| {
+            let list: Vec<GateEventListener> = listeners
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .map(|(_, cb)| cb.clone())
+                .collect();
+            for cb in list {
+                cb(line);
+            }
+        })));
         *self.gate_rt.lock().unwrap_or_else(|e| e.into_inner()) = Some(rt.clone());
         if SettingsStore::gate_auto_enabled() {
             self.notify(
@@ -3240,6 +3255,17 @@ impl AgentHost {
             );
         }
         let mut guards = Vec::new();
+        {
+            let rt = Arc::downgrade(&rt);
+            guards.push(AgentControl::on_panicked(
+                self.as_ref(),
+                Arc::new(move || {
+                    if let Some(rt) = rt.upgrade() {
+                        rt.on_panic();
+                    }
+                }),
+            ));
+        }
         {
             let rt = Arc::downgrade(&rt);
             guards.push(AgentControl::on_capture_stored(
@@ -3303,6 +3329,7 @@ impl AgentHost {
         }
         g.idle_tick();
         g.process_tick();
+        g.file_tick(s);
         g.model_tick(self.pause.current().0.is_some());
         g.signal_tick();
     }
@@ -5762,9 +5789,11 @@ impl AgentControl for AgentHost {
         } else {
             ""
         };
-        self.notify_privacy(
+        self.notify(
+            Notification::RecallGate,
             "A program wants to use Recall Gate",
             &format!("{display} was refused. Open BetterRecall to allow it or not.{extra}"),
+            None,
         );
         self.on_warnings_changed();
     }
@@ -6449,6 +6478,19 @@ impl AgentControl for AgentHost {
     fn on_status_changed(&self, cb: Arc<dyn Fn(&AgentStatus) + Send + Sync>) -> ListenerGuard {
         let id = self.next_listener_id.fetch_add(1, Ordering::Relaxed);
         let list = self.status_listeners.clone();
+        list.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((id, cb));
+        ListenerGuard::new(move || {
+            list.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|(i, _)| *i != id);
+        })
+    }
+
+    fn on_gate_event(&self, cb: Arc<dyn Fn(&str) + Send + Sync>) -> ListenerGuard {
+        let id = self.next_listener_id.fetch_add(1, Ordering::Relaxed);
+        let list = self.gate_event_listeners.clone();
         list.lock()
             .unwrap_or_else(|e| e.into_inner())
             .push((id, cb));

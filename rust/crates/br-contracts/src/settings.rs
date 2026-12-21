@@ -914,6 +914,8 @@ pub struct GateSettings {
     pub outside_clients: Vec<String>,
     #[serde(deserialize_with = "deser_or_default")]
     pub outside_blocked: Vec<String>,
+    #[serde(deserialize_with = "deser_or_default")]
+    pub watch_folders: Vec<String>,
 }
 
 impl Default for GateSettings {
@@ -926,6 +928,7 @@ impl Default for GateSettings {
             protect_system: true,
             outside_clients: Vec::new(),
             outside_blocked: Vec::new(),
+            watch_folders: Vec::new(),
         }
     }
 }
@@ -1592,6 +1595,11 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
             "gate.writeFolders",
             s.gate.write_folders.len() <= 20
                 && s.gate.write_folders.iter().all(|f| valid_gate_write_folder(f)),
+        ),
+        (
+            "gate.watchFolders",
+            s.gate.watch_folders.len() <= 20
+                && s.gate.watch_folders.iter().all(|f| valid_gate_write_folder(f)),
         ),
         (
             "gate.allowHosts",

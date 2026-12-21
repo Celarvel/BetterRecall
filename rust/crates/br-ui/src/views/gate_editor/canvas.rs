@@ -153,6 +153,7 @@ pub fn trigger_label(source: Option<&str>) -> &'static str {
         Some("resumed") => "Resumed",
         Some("power") => "Power",
         Some("started") => "Started",
+        Some("file") => "File changed",
         Some("message") => "Message",
         Some("manual") => "Manual",
         _ => "No trigger",

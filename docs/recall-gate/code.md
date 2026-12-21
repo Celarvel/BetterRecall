@@ -36,6 +36,9 @@ notify = { title = "Recall Gate", text = "Time for a break" }
 | `name` | string | required | Unique, not empty. |
 | `enabled` | bool | true | Off rules keep their text but never run. |
 | `while_locked` | bool | follows Settings | Run while BetterRecall is locked. Absent: follows "Work while locked" (`ipc.workWhileLocked`). Turning it on asks for Windows Hello or your password. |
+| `outside` | bool | false | Allow other programs to start this rule with public `gate run <rule> [json]`. Needs `gate.allowOutsideTrigger` and a pinned caller in `gate.outsideClients`. Turning it on asks for Windows Hello or your password. |
+| `mcp` | bool | false | Allow MCP clients to call `gate_run` on this rule without asking every call. Turning it on asks for Windows Hello or your password. |
+| `public_name` | bool | false | Include this rule's `name` in `gate subscribe` event lines. Off by default. |
 | `max_running` | integer | 1 | Runs of this rule at once, 1 to 32. |
 | `on_busy` | string | `"drop"` | When a run is already going and `max_running` is reached: `drop`, `queue` or `replace`. |
 | `debounce` | duration | none | Wait until the trigger has been quiet this long, then run once. |
@@ -70,7 +73,8 @@ A trigger has exactly one event source plus optional filters.
 | `resumed` | `true` | Capture resumes. |
 | `power` | table | Power changes. Keys: `on_battery` (bool), `below` (battery percent 0 to 100). |
 | `started` | `true` | Recall Gate starts (app start, rules reloaded). |
-| `message` | string | Another rule emits this message name. |
+| `message` | string or table | Another rule emits this message name. Table form: `{ name = "x", from = "outside" }` where `from` is `rules` (default), `outside` (public `gate emit`), `mcp` (MCP `gate_emit`) or `any`. Outside and MCP payloads arrive as `{ source, payload }` and never trigger `wait_for` or `cancel_on`. |
+| `file` | table | A file is created, changed or deleted in a folder listed in `gate.writeFolders` or `gate.watchFolders`. Keys: `folder` (plain path, required), `pattern` (glob, optional), `on` (`created`, `changed`, `deleted`, or a list). Payload: `{ folder, path, name, event }`. Checked every 2 seconds, top-level files only. |
 | `manual` | `true` | Only when you press Run (or `gate run`). |
 
 Schedule (exactly one of `every`, `at`, `cron`):
@@ -88,7 +92,7 @@ Filters:
 | `when` | Expression; the rule starts only when it is true. The event is in `payload`. |
 | `cancel_on` | Message name, or `{ message = "name", where = "expression" }`. A running run stops when that message arrives. |
 
-Event payloads: capture `{ id, ts, kind, app, title, text }` (text is the redacted on-screen text); app_switch `{ app, title }`; power `{ on_battery, percent }`; app_open and app_exit `{ path, pid }`; model `{ ts, delay_ms, kind, result, component, fallback }`; transcript `{ ts, delay_ms, source, text }`; blocked `{ ts, delay_ms, app, reason }`; dropped `{ ts, reason }`; capture also carries `delay_ms` and `entities` (the entity kinds found, empty unless a rule asks for `entity`); message: the payload the sender emitted. Other sources have no payload.
+Event payloads: capture `{ id, ts, kind, app, title, text }` (text is the redacted on-screen text); app_switch `{ app, title }`; power `{ on_battery, percent }`; app_open and app_exit `{ path, pid }`; model `{ ts, delay_ms, kind, result, component, fallback }`; transcript `{ ts, delay_ms, source, text }`; blocked `{ ts, delay_ms, app, reason }`; dropped `{ ts, reason }`; file `{ folder, path, name, event }`; capture also carries `delay_ms` and `entities` (the entity kinds found, empty unless a rule asks for `entity`); message: the payload the sender emitted (`{ source, payload }` for outside or MCP messages). Other sources have no payload.
 
 ## Steps
 
@@ -112,7 +116,7 @@ Nested steps (`on_error`, `for_each`, `parallel`) go at most 4 levels deep and a
 | `sleep` | `sleep = "30s"` | 1 s to 24 h. Does not block other rules. |
 | `notify` | `notify = { title = "...", text = "..." }` | Windows notification. `title` defaults to "Recall Gate". |
 | `ipc` | `ipc = "pause 10m"` or `{ line = "..." }` | One BetterRecall command line, with the same checks as other clients. Verbs: ping, version, status, search, latest, get, thumb, timeline, pauses, pause, resume, lock, replay save, gpu. |
-| `emit` | `emit = "name"` or `{ message = "name", payload = { ... } }` | Send a message to rules with a `message` trigger. |
+| `emit` | `emit = "name"` or `{ message = "name", payload = { ... }, public = true }` | Send a message to rules with a `message` trigger. With `public = true` (also allowed as a step key), the emit is also streamed to pinned `gate subscribe` callers. |
 | `call` | `call = "rule"` plus optional step key `payload` | Run another rule and wait for it. Call chains go 4 deep, no cycles. |
 | `stop` | `stop = "rule"` | Stop the runs of another rule. |
 | `reset` | `reset = "rule"` | Clear another rule's debounce, throttle and cooldown. |
@@ -154,6 +158,18 @@ Durations: number plus unit, joined: `ms`, `s`, `m`, `h`, `d`, e.g. `"90s"`, `"1
 ## Limits
 
 200 rules; 100 steps per rule; nesting 4 levels; 32 runs per rule; 100 items per `for_each`; payloads and `[vars]` 64 KB; actions per minute from `[limits]`; rules file 1 MB.
+
+## Talking to other programs
+
+When `gate.enabled` and `gate.allowOutsideTrigger` are on, pinned callers in `gate.outsideClients` can use the public named pipe:
+
+- `gate run <rule> [json]`: runs a rule with `outside = true`; payload arrives as `payload.payload` (`payload.source = "outside"`). Held rules wait for unlock.
+- `gate emit <message> [json]`: fires rules whose `message` trigger has `from = "outside"` or `from = "any"`; payload arrives as `payload.payload`.
+- `gate subscribe`: streams one JSON line per event (`started`, `finished`, `failed`, and `emit` steps marked `public = true`). Rule names are omitted unless `public_name = true`. Panic, purge, or turning Recall Gate or outside triggers off closes the stream.
+- `gate status` / `gate list`: rule names, enabled, while-locked, last run time and result class (never rule text).
+- `gate history <rule>`: recent runs with start/end time and result class (`ok`, `dry`, `cancelled`, `skipped`, `held`, `error`; no error text).
+
+Values from outside (payloads, `program` output, `http` bodies, `pipe` replies, and `file` triggers) are tainted: write/append paths, http/webhook hosts, program paths and PowerShell command text built from tainted values are refused. Payload arguments passed to PowerShell scripts arrive in `$args`, never spliced into script text.
 
 ## Examples
 
@@ -275,4 +291,36 @@ dropped = { reason = "behind_queue" }
 cooldown = "30m"
 [[rule.step]]
 notify = { text = "BetterRecall is behind and skips frames" }
+
+[[rule]]
+name = "from-my-script"
+outside = true
+public_name = true
+[rule.trigger]
+message = { name = "deploy-done", from = "outside" }
+[[rule.step]]
+notify = { text = "Deploy finished: {{ payload.payload.version }}" }
+[[rule.step]]
+emit = { message = "deploy-seen", public = true }
+
+[[rule]]
+name = "watch-drops"
+[rule.trigger]
+file = { folder = "%USERPROFILE%\\Documents\\BetterRecall Gate", pattern = "*.json", on = "created" }
+[[rule.step]]
+notify = { text = "New file: {{ payload.name }}" }
+```
+
+Sending a message from a PowerShell script over the public pipe (the script must be allowed by BetterRecall first; use Allow once for untrusted scripts):
+
+```powershell
+$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$pipe = [System.IO.Pipes.NamedPipeClientStream]::new('.', "BetterRecall.$sid", [System.IO.Pipes.PipeDirection]::InOut)
+$pipe.Connect(3000)
+$writer = [System.IO.StreamWriter]::new($pipe)
+$writer.AutoFlush = $true
+$reader = [System.IO.StreamReader]::new($pipe)
+$writer.WriteLine('gate emit deploy-done {"version":"1.2.3"}')
+$reader.ReadLine()
+$pipe.Dispose()
 ```

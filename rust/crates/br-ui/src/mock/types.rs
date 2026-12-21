@@ -1629,6 +1629,7 @@ pub struct GateSettings {
     pub protect_system: bool,
     pub outside_clients: Vec<String>,
     pub outside_blocked: Vec<String>,
+    pub watch_folders: Vec<String>,
 }
 
 impl Default for GateSettings {
@@ -1641,6 +1642,7 @@ impl Default for GateSettings {
             protect_system: true,
             outside_clients: Vec::new(),
             outside_blocked: Vec::new(),
+            watch_folders: Vec::new(),
         }
     }
 }

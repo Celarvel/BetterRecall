@@ -36,7 +36,9 @@ use crate::core_json::{
 };
 use crate::crypto::{BlobCipher, HelloVerifyResult, KeyVault, PasswordCheck, UnlockPassword};
 use crate::ipc::audit_throttle::AuditThrottle;
-use crate::ipc::gate_callers::{AnswerEffect, CallerAnswer, CallerVerdict, GateCallers, OutsideCall};
+use crate::ipc::gate_callers::{
+    AnswerEffect, CallerAnswer, CallerVerdict, GateCallers, OutsideCall, signer_label,
+};
 use crate::ipc::mcp_gate::{McpClientInfo, McpGate};
 use crate::ipc::pipe_server::{PipeConnection, PipeKind};
 use crate::ipc::pipe_stream::{PipeLineReader, PipeStream};
@@ -267,6 +269,7 @@ pub enum Subscription {
     None,
     Status,
     Captures,
+    Gate,
 }
 
 pub type StreamProducer = Box<dyn FnOnce(&mut dyn FnMut(String)) + Send>;
@@ -390,6 +393,7 @@ pub struct CommandProcessor {
     mcp_searches: Mutex<VecDeque<Instant>>,
     monotonic_now: Mutex<MonotonicClockFn>,
     purge_all_epoch: AtomicI32,
+    gate_sub_epoch: Arc<AtomicU64>,
     removed_listeners: Arc<Mutex<Vec<(u64, RemovedHandler)>>>,
     next_removed_id: AtomicU64,
     lock_cts: Arc<Mutex<CancelSource>>,
@@ -649,6 +653,8 @@ impl CommandProcessor {
         let mcp_gate = Arc::new(McpGate::new(deps.home.as_deref()));
         let gate_status = mcp_gate.clone();
         let gate_panic = mcp_gate.clone();
+        let gate_sub_epoch = Arc::new(AtomicU64::new(0));
+        let gate_sub_panic = gate_sub_epoch.clone();
 
         let chat = deps.ai_key.as_ref().map(|keys| {
             let settings_fn = deps.settings.clone();
@@ -712,6 +718,7 @@ impl CommandProcessor {
         let store_for_panic = deps.store.clone();
         guards.push(deps.agent.on_panicked(Arc::new(move || {
             pipe_epoch_panic.fetch_add(1, Ordering::AcqRel);
+            gate_sub_panic.fetch_add(1, Ordering::AcqRel);
             cancel_lock_cts(&lock_cts_panic);
             clear_describe_tickets(&tickets_panic, &epoch_panic);
             gate_panic.clear_temporary();
@@ -752,6 +759,7 @@ impl CommandProcessor {
             mcp_searches: Mutex::new(VecDeque::new()),
             monotonic_now: Mutex::new(Arc::new(Instant::now)),
             purge_all_epoch: AtomicI32::new(0),
+            gate_sub_epoch,
             removed_listeners: Arc::new(Mutex::new(Vec::new())),
             next_removed_id: AtomicU64::new(1),
             lock_cts,
@@ -831,6 +839,7 @@ impl CommandProcessor {
     }
 
     pub fn on_store_purged(&self, n: &PurgeNotice) {
+        self.gate_sub_epoch.fetch_add(1, Ordering::AcqRel);
         if n.reason == "all" {
             self.purge_all_epoch.fetch_add(1, Ordering::AcqRel);
         }
@@ -1173,8 +1182,15 @@ impl CommandProcessor {
 
         let mut guards = Vec::new();
         let last_sent = Arc::new(Mutex::new(Option::<String>::None));
+        let gate_epoch = self.gate_sub_epoch.load(Ordering::Acquire);
 
-        if sub == Subscription::Status {
+        if sub == Subscription::Gate {
+            let push_g = push.clone();
+            // PRIVACY: the gate stream carries only engine event lines (no payloads of private emits, no capture text).
+            guards.push(self.d.agent.on_gate_event(Arc::new(move |line: &str| {
+                push_g(Envelope::ok_raw(line));
+            })));
+        } else if sub == Subscription::Status {
             let push_s = push.clone();
             let last_s = last_sent.clone();
             let d_settings = self.d.settings.clone();
@@ -1316,6 +1332,16 @@ impl CommandProcessor {
                 Duration::from_millis(100)
             };
 
+            if sub == Subscription::Gate {
+                let st = self.settings();
+                // PRIVACY: panic, purge and turning Recall Gate or outside access off drop gate subscriptions.
+                if self.gate_sub_epoch.load(Ordering::Acquire) != gate_epoch
+                    || !st.gate.enabled
+                    || !st.gate.allow_outside_trigger
+                {
+                    break;
+                }
+            }
             let msg = match rx.recv_timeout(wait) {
                 Ok(m) => Some(m),
                 Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -1475,6 +1501,7 @@ impl CommandProcessor {
             "panic" => {
                 self.d.agent.panic();
                 self.pipe_lock_epoch.fetch_add(1, Ordering::AcqRel);
+                self.gate_sub_epoch.fetch_add(1, Ordering::AcqRel);
                 self.mcp_gate.clear_temporary();
                 Reply::ok("null".to_string())
             }
@@ -1649,7 +1676,7 @@ impl CommandProcessor {
     }
 
     pub const USAGE_GATE_PUBLIC: &'static str =
-        "Usage: gate run <rule> [json] | gate status | gate list | gate history <rule>";
+        "Usage: gate run <rule> [json] | gate emit <message> [json] | gate subscribe | gate status | gate list | gate history <rule>";
 
     fn note_outside_call(&self, s: &ClientSession, verb: &str, result: &str) {
         self.gate_callers.record(OutsideCall {
@@ -1660,29 +1687,37 @@ impl CommandProcessor {
         });
     }
 
-    fn check_outside_caller(&self, s: &ClientSession, verb: &str) -> Result<(), Reply> {
+    fn check_outside_caller(&self, s: &ClientSession, verb: &str) -> Result<String, Reply> {
         // PRIVACY: outside Recall Gate callers must be pinned in gate.outsideClients (SHA-256 or signer); empty list means nobody.
         // PRIVACY: identity is bound to the process that connected; a reused PID or another image is refused.
         let info = self.d.agent.gate_caller(s.pid, s.created, &s.image);
         let st = self.settings();
-        let (verdict, prompt) =
-            self.gate_callers
-                .check(&info, &s.image, &st.gate.outside_clients, &st.gate.outside_blocked);
+        let process = s.created.map(|c| (s.pid, c));
+        let (verdict, prompt) = self.gate_callers.check(
+            &info,
+            &s.image,
+            process,
+            &st.gate.outside_clients,
+            &st.gate.outside_blocked,
+        );
+        let signer = signer_label(&info);
+        let verb_with_signer = format!("{verb} [{signer}]");
+        let verb_ref = verb_with_signer.as_str();
         match verdict {
-            CallerVerdict::Allowed => Ok(()),
+            CallerVerdict::Allowed => Ok(verb_with_signer),
             CallerVerdict::Blocked => {
-                self.audit(s, &format!("{verb} refused blocked"), 0, "");
-                self.note_outside_call(s, verb, "blocked");
+                self.audit(s, &format!("{verb_ref} refused blocked"), 0, "");
+                self.note_outside_call(s, verb_ref, "blocked");
                 Err(Reply::err("This program is not allowed to use Recall Gate."))
             }
             CallerVerdict::Unidentified => {
-                self.audit(s, &format!("{verb} refused unidentified"), 0, "");
-                self.note_outside_call(s, verb, "unidentified");
+                self.audit(s, &format!("{verb_ref} refused unidentified"), 0, "");
+                self.note_outside_call(s, verb_ref, "unidentified");
                 Err(Reply::err("BetterRecall could not identify this program."))
             }
             CallerVerdict::Prompted => {
-                self.audit(s, &format!("{verb} refused not allowed"), 0, "");
-                self.note_outside_call(s, verb, "asked");
+                self.audit(s, &format!("{verb_ref} refused not allowed"), 0, "");
+                self.note_outside_call(s, verb_ref, "asked");
                 if let Some(p) = prompt
                     && let Some(skipped) = self.gate_callers.toast_allowed()
                 {
@@ -5098,23 +5133,24 @@ impl CommandProcessor {
         let sub = sub_raw.to_ascii_lowercase();
 
         if s.kind == PipeKind::Public {
-            // PRIVACY: public pipe only allows 'gate run <rule>' when gate.enabled and gate.allowOutsideTrigger are on.
+            // PRIVACY: public pipe allows only gate run/emit/subscribe/status/list/history, when gate.enabled and gate.allowOutsideTrigger are on, for pinned callers.
             if !self.settings().gate.enabled {
                 return Reply::err("Recall Gate is off.");
             }
             if !self.settings().gate.allow_outside_trigger {
                 return Reply::err("Outside triggers are off.");
             }
-            if !matches!(sub.as_str(), "run" | "status" | "list" | "history") {
+            if !matches!(sub.as_str(), "run" | "emit" | "subscribe" | "status" | "list" | "history") {
                 return Reply::err(Self::USAGE_GATE_PUBLIC);
             }
             if self.rate_limited(s) {
                 return Reply::err(Self::ERR_RATE);
             }
             let verb_label = format!("gate {sub}");
-            if let Err(reply) = self.check_outside_caller(s, &verb_label) {
-                return reply;
-            }
+            let verb_audit = match self.check_outside_caller(s, &verb_label) {
+                Ok(v) => v,
+                Err(reply) => return reply,
+            };
             // LOCK: pinned callers get the public projection while locked; runs follow the rule's while_locked in the engine.
             let res = match sub.as_str() {
                 "run" => {
@@ -5134,6 +5170,32 @@ impl CommandProcessor {
                         payload,
                     })
                 }
+                "emit" => {
+                    let (message, _) = split_verb(sub_rest);
+                    if !valid_gate_message_name(message) {
+                        return Reply::err("Invalid message name.");
+                    }
+                    let payload =
+                        match validate_outside_payload(raw_rest(raw_rest(raw_rest_str)).trim()) {
+                            Ok(p) => p,
+                            Err(e) => return Reply::err(e),
+                        };
+                    self.d.agent.gate(GateCall::Emit {
+                        message: message.to_string(),
+                        source: GateSource::Outside,
+                        payload,
+                    })
+                }
+                "subscribe" if sub_rest.trim().is_empty() => {
+                    self.audit(s, &verb_audit, 1, "");
+                    self.note_outside_call(s, &verb_audit, "ok");
+                    return Reply {
+                        line: Envelope::ok_raw(r#"{"subscribed":"gate"}"#),
+                        subscribe: Subscription::Gate,
+                        close: false,
+                        stream: None,
+                    };
+                }
                 "status" | "list" if sub_rest.trim().is_empty() => self
                     .d
                     .agent
@@ -5151,8 +5213,8 @@ impl CommandProcessor {
                 }
                 _ => return Reply::err(Self::USAGE_GATE_PUBLIC),
             };
-            self.audit(s, &verb_label, if res.is_ok() { 1 } else { 0 }, "");
-            self.note_outside_call(s, &verb_label, if res.is_ok() { "ok" } else { "failed" });
+            self.audit(s, &verb_audit, if res.is_ok() { 1 } else { 0 }, "");
+            self.note_outside_call(s, &verb_audit, if res.is_ok() { "ok" } else { "failed" });
             return map_gate_reply(res);
         }
 
@@ -5317,6 +5379,13 @@ impl CommandProcessor {
 
         map_gate_reply(self.d.agent.gate(call))
     }
+}
+
+pub(super) fn valid_gate_message_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    (1..=64).contains(&b.len())
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-' | b':'))
 }
 
 pub(super) fn valid_gate_rule_name(name: &str) -> bool {
