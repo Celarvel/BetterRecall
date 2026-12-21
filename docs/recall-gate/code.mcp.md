@@ -21,7 +21,7 @@ One TOML file. Rule = trigger + steps (in order). gate_set takes ONE `[[rule]]` 
 
 ## Trigger: exactly 1 source + filters
 - `schedule = { every = "5m" }` (1s..366d) | `{ at = "09:00", days = ["mon","fri"] }` | `{ cron = "*/15 9-17 * * 1-5" }` (5 fields, 0/7=Sun, `*` `N` `A-B` `*/S` `A-B/S` commas). Exactly one of every/at/cron.
-- `capture = true` | `{ app, title_contains, text_contains, text_matches (regex, ci, ≤256, linear-time: no look-around/backrefs), kind, entity (str|[str], NER kinds: email, phone, person, address, card, iban, ...) }`. payload `{ id, ts, delay_ms, kind, app, title, text, entities }` (text redacted; entities only when a rule asks).
+- `capture = true` | `{ app, title_contains, text_contains, text_matches (regex, ci, ≤256, linear-time: no look-around/backrefs), kind, entity (str|[str]: email, phone, card always (own patterns); person, address, iban, ... need NER) }`. payload `{ id, ts, delay_ms, kind, app, title, text, entities }` (text redacted; entities only when a rule asks).
 - `app_switch = true` | `{ app, title_contains }`. payload `{ app, title }`.
 - `idle` `active` `locked` `unlocked` `paused` `resumed` `started` `manual` = `true`. No payload.
 - `power = { on_battery = bool, below = 0..100 }`. payload `{ on_battery, percent }`.
@@ -31,6 +31,7 @@ One TOML file. Rule = trigger + steps (in order). gate_set takes ONE `[[rule]]` 
 - `blocked` = `true` | `{ reason: str|[no_ocr|nsfw|deny_list|capture_excluded|private_browser|unscanned_hold], app }`. payload `{ ts, delay_ms, app, reason }`, no image/text/title. app "" if unknown. same reason+app ≤1/5s.
 - `dropped` = `true` | `{ reason: str|[duplicate|behind_queue|encode_budget] }`. payload `{ ts, reason }`. same reason ≤1/5s.
 - Delayed (not real-time, seconds..minutes): transcript, capture text/entity, blocked no_ocr/nsfw, model. Editor shows "Delayed" badge.
+- `home_assistant = { entity "domain.name" (req), from, to }` (state text, ci). needs integrations.homeAssistant + URL + token. payload `{ ts, entity, from, to }`, no attributes; attribute-only changes ignored. One WebSocket link while a rule uses it, auto reconnect; HA off closes it.
 - `message = "name"`. payload = sender's.
 - Filters: `when = "expr"` (event in `payload`); `cancel_on = "msg"` | `{ message, where }`.
 
@@ -50,7 +51,7 @@ One TOML file. Rule = trigger + steps (in order). gate_set takes ONE `[[rule]]` 
 - `set = { k = "expr" }` saved vars; strings = expr, others literal. `let = { k = "expr" }` run-only.
 - `for_each = "expr"`, `as = "item"`, `max` 1..100 def 100, `do = [..]`.
 - `parallel = [[..],[..]]`, `join = "all"|"first"`.
-- POWERFUL (agent write refused, user must save in editor): `powershell = { command, args }` | `{ file }`; `program = { path (absolute, no .bat/.cmd), args, capture, stdin, wait }` (capture -> result `{ exitCode, stdout, stderr, json }` 60KB each; wait=false -> `{ pid }`, capture needs wait); `write`/`append = { path, text }` only in gate.writeFolders; `http = { url, method GET|POST|PUT|PATCH|DELETE, headers {<=16}, body <=60KB, timeout }` local hosts, or gate.allowHosts + integrations.http (internet https only) -> result `{ status, headers, body, json }`; `pipe = { name "\\\\.\\pipe\\x", send, read, server = { signer } | { sha256 } }` -> `{ sent, reply, json }`, BetterRecall pipes refused; `webhook = { url, event (<=64), secret (name), data (template, JSON or text, <=60KB) }` needs integrations.webhooks, same host rule as http, signed `X-BetterRecall-Signature: sha256=<hmac hex>`; `home_assistant = { service "domain.service", data {table <=16KB} }` needs integrations.homeAssistant + URL + token. Secrets by name only, never in rules.
+- POWERFUL (agent write refused, user must save in editor): `powershell = { command, args }` | `{ file }`; `program = { path (absolute, no .bat/.cmd), args, capture, stdin, wait }` (capture -> result `{ exitCode, stdout, stderr, json }` 60KB each; wait=false -> `{ pid }`, capture needs wait); `write`/`append = { path, text }` only in gate.writeFolders; `http = { url, method GET|POST|PUT|PATCH|DELETE, headers {<=16}, body <=60KB, timeout }` local hosts, or gate.allowHosts + integrations.http (internet https only) -> result `{ status, headers, body, json }`; `pipe = { name "\\\\.\\pipe\\x", send, read, server = { signer } | { sha256 } }` -> `{ sent, reply, json }`, BetterRecall pipes refused; `webhook = { url, event (<=64), secret (name), data (template, JSON or text, <=60KB) }` needs integrations.webhooks, same host rule as http, signed `X-BetterRecall-Signature: sha256=<hmac hex>`; `home_assistant = { service "domain.service", data {table <=16KB, {{ }} in text values} }` needs integrations.homeAssistant + URL + token. Secrets by name only, never in rules.
 - Output from program/http/pipe = untrusted (60 KB caps, json depth 16).
 - gate.protectSystem (def on) refuses registry/device/BetterRecall-file/hidden/encoded/other-shell scripts.
 

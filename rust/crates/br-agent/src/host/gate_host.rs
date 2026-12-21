@@ -105,12 +105,31 @@ impl GateHost for Bridge {
         (self.missed)(rule);
     }
 
+    fn audit(&self, verb: &str, ok: bool) {
+        audit_integration(&self.core, verb, ok);
+    }
+
     fn save_vars(&self, vars_json: &str) {
         if let Some(st) = self.core.store()
             && let Err(e) = st.set_meta(VARS_META_KEY, Some(vars_json))
         {
             AgentLog::warn_err("recall gate vars save failed", &e.to_string());
         }
+    }
+}
+
+fn audit_integration(core: &CoreHost, verb: &str, ok: bool) {
+    let Some(st) = core.store() else { return };
+    if let Err(e) = st.append_audit(&br_contracts::AuditEntry {
+        ts: chrono::Utc::now(),
+        pipe: "integration".to_string(),
+        client_pid: std::process::id() as i32,
+        client_image: String::new(),
+        verb: verb.chars().take(200).collect(),
+        result_count: i32::from(ok),
+        query_sha256: String::new(),
+    }) {
+        AgentLog::warn_err("audit append for integration failed", &e.to_string());
     }
 }
 
@@ -215,6 +234,7 @@ struct Inner {
     loaded: bool,
     enabled: bool,
     procs: crate::host::gate::proc_watch::ProcWatch,
+    ha: Option<crate::host::gate::ha_watch::HaWatch>,
     models_seen: Option<(u64, std::collections::BTreeMap<String, (String, i64)>)>,
 }
 
@@ -407,6 +427,9 @@ impl GateRuntime {
         let (engine, watcher, edits) = {
             let mut g = self.lock();
             g.loaded = false;
+            if let Some(ha) = g.ha.take() {
+                ha.stop();
+            }
             (g.engine.take(), g.watcher.take(), std::mem::take(&mut g.edits))
         };
         if let Some(w) = watcher {
@@ -608,6 +631,52 @@ impl GateRuntime {
         let mut g = self.lock();
         g.models_seen = None;
         g.procs.reset();
+        if let Some(ha) = g.ha.take() {
+            ha.stop();
+        }
+    }
+
+    pub fn ha_tick(&self) {
+        let s = self.core.settings().current();
+        self.ha_sync(&s);
+    }
+
+    fn ha_sync(&self, s: &Settings) {
+        use crate::host::gate::ha_watch::HaWatch;
+        let mut g = self.lock();
+        let url = s.integrations.home_assistant_url.trim().to_string();
+        let entities = match (&g.engine, &g.rules) {
+            (Some(_), Some(r)) if g.enabled && s.gate.enabled && s.integrations.home_assistant && !url.is_empty() => {
+                r.home_assistant_entities()
+            }
+            _ => Vec::new(),
+        };
+        if entities.is_empty() {
+            if let Some(ha) = g.ha.take() {
+                ha.stop();
+            }
+            return;
+        }
+        let key = HaWatch::key_for(&url, &entities);
+        if g.ha.as_ref().is_some_and(|w| w.key() == key) {
+            return;
+        }
+        if let Some(ha) = g.ha.take() {
+            ha.stop();
+        }
+        let me = self.me.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let core = self.core.clone();
+        g.ha = HaWatch::start(
+            &url,
+            entities,
+            self.home(),
+            Arc::new(move |st| {
+                if let Some(rt) = me.upgrade() {
+                    rt.event(GateEvent::HomeAssistant { ts: st.ts, entity: st.entity, from: st.from, to: st.to });
+                }
+            }),
+            Arc::new(move |verb: &str, ok: bool| audit_integration(&core, verb, ok)),
+        );
     }
 
     pub fn model_tick(&self, capture_paused: bool) {
@@ -716,6 +785,7 @@ impl GateRuntime {
         if let Some(engine) = &self.lock().engine {
             engine.set_config(cfg);
         }
+        self.ha_sync(s);
     }
 
     fn current_text(&self) -> String {
@@ -804,6 +874,8 @@ impl GateRuntime {
             engine.load(set.clone());
         }
         g.rules = Some(set);
+        drop(g);
+        self.ha_sync(&self.core.settings().current());
         Ok("null".to_string())
     }
 

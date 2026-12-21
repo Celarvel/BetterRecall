@@ -28,7 +28,7 @@ use super::model::{
     ActionDef, DEFAULT_ACTION_TIMEOUT_MS, GateLimits, HttpMethod, JoinMode, MAX_ACTION_TIMEOUT_MS,
     MAX_PROGRAM_STDIN,
     OnBusy, PayloadTemplate, RuleDef, RuleSet, StepDef, TriggerKind, ValueExpr,
-    check_json_payload_size, clamp_json_payload, extract_http_host,
+    check_json_payload_size, clamp_json_payload, extract_http_host, is_local_host,
 };
 
 const SAVE_VARS_DEBOUNCE_MS: i64 = 5_000;
@@ -59,6 +59,7 @@ pub trait GateHost: Send + Sync + 'static {
     fn log(&self, level: GateLogLevel, line: &str);
     fn save_vars(&self, vars_json: &str);
     fn missed_while_paused(&self, _rule: &str) {}
+    fn audit(&self, _verb: &str, _ok: bool) {}
 }
 
 #[derive(Debug, Clone)]
@@ -115,6 +116,12 @@ pub enum GateEvent {
         fallback: String,
         ts: i64,
         delay_ms: i64,
+    },
+    HomeAssistant {
+        ts: i64,
+        entity: String,
+        from: Option<String>,
+        to: Option<String>,
     },
     Message {
         name: String,
@@ -572,17 +579,20 @@ fn action_worker(
         };
         let mut live_cfg = job.cfg.clone();
         switches.apply(&mut live_cfg);
-        let integration: Option<(&'static str, &'static str, String)> = match &job.kind {
+        let integration: Option<(&'static str, Option<&'static str>, String)> = match &job.kind {
             ActionJobKind::Webhook { url, .. } => Some((
                 "webhook",
-                super::integrations::WEBHOOK_FALLBACK_ID,
+                Some(super::integrations::WEBHOOK_FALLBACK_ID),
                 extract_http_host(url).unwrap_or_default(),
             )),
             ActionJobKind::HomeAssistant { .. } => Some((
                 "home_assistant",
-                super::integrations::HOME_ASSISTANT_FALLBACK_ID,
+                Some(super::integrations::HOME_ASSISTANT_FALLBACK_ID),
                 extract_http_host(&live_cfg.home_assistant_url).unwrap_or_default(),
             )),
+            ActionJobKind::Http { url, .. } => extract_http_host(url)
+                .filter(|h| !is_local_host(h))
+                .map(|h| ("http", None, h)),
             _ => None,
         };
         let res = catch_unwind(AssertUnwindSafe(|| match job.kind {
@@ -725,10 +735,14 @@ fn action_worker(
         .unwrap_or_else(|_| Err("action panicked".to_string()));
 
         if let Some((kind, fallback_id, dest)) = integration {
-            super::integrations::note_delivery(fallback_id, &res);
+            if let Some(id) = fallback_id {
+                super::integrations::note_delivery(id, &res);
+            }
             let outcome = super::integrations::result_summary(&res, classify_error);
             let dest = if dest.is_empty() { "-".to_string() } else { dest };
-            host.log(GateLogLevel::Info, &format!("integration {kind} -> {dest}: {outcome}"));
+            let line = format!("integration {kind} -> {dest}: {outcome}");
+            host.log(GateLogLevel::Info, &line);
+            host.audit(&line, res.is_ok());
         }
 
         let _ = tx_back.send(SchedMsg::ActionDone {
@@ -918,6 +932,7 @@ struct Scheduler {
     sched_tx: mpsc::Sender<SchedMsg>,
     snapshot: Arc<Mutex<SharedSnapshot>>,
     shutdown: Arc<AtomicBool>,
+    remote_http: HashMap<u64, u64>,
 }
 
 impl Scheduler {
@@ -955,6 +970,7 @@ impl Scheduler {
             sched_tx,
             snapshot,
             shutdown,
+            remote_http: HashMap::new(),
         }
     }
 
@@ -1097,9 +1113,13 @@ impl Scheduler {
             SchedMsg::SetConfig(cfg) => {
                 let webhooks_off = self.cfg.webhooks_out && !cfg.webhooks_out;
                 let home_assistant_off = self.cfg.home_assistant && !cfg.home_assistant;
+                let http_off = self.cfg.http_out && !cfg.http_out;
                 self.cfg = cfg;
                 if webhooks_off || home_assistant_off {
                     self.drop_integration_sends(webhooks_off, home_assistant_off);
+                }
+                if http_off {
+                    self.drop_remote_http();
                 }
                 false
             }
@@ -2516,7 +2536,8 @@ impl Scheduler {
                     return StepControl::Failed("http".to_string(), "rate limited".to_string());
                 }
                 let eff_timeout = timeout_ms.or(step.timeout_ms);
-                self.dispatch_action(
+                let remote = extract_http_host(&u).is_some_and(|h| !is_local_host(&h));
+                let ctl = self.dispatch_action(
                     run_id,
                     eff_timeout,
                     ActionJobKind::Http {
@@ -2526,7 +2547,13 @@ impl Scheduler {
                         headers: r_headers,
                         timeout_ms: eff_timeout,
                     },
-                )
+                );
+                if remote
+                    && let Some(RunState { wait: WaitState::WaitingForAction { token, .. }, .. }) = self.runs.get(&run_id)
+                {
+                    self.remote_http.insert(run_id, *token);
+                }
+                ctl
             }
             ActionDef::Webhook { url, secret, event, data } => {
                 let u = match self.render_tpl(run_id, url, &now_str) {
@@ -2560,6 +2587,13 @@ impl Scheduler {
                 )
             }
             ActionDef::HomeAssistant { service, data } => {
+                let data = match self.render_payload(run_id, data, &now_str) {
+                    Ok(d) => d,
+                    Err(e) => return StepControl::Failed("home_assistant".to_string(), e),
+                };
+                if data.to_string().len() > super::integrations::MAX_HA_DATA {
+                    return StepControl::Failed("home_assistant".to_string(), "home_assistant.data is larger than 16 KB".to_string());
+                }
                 if dry {
                     self.record_and_advance(run_id, "home_assistant".to_string(), "dry: would call Home Assistant");
                     return StepControl::Continue;
@@ -2572,7 +2606,7 @@ impl Scheduler {
                     step.timeout_ms,
                     ActionJobKind::HomeAssistant {
                         service: service.clone(),
-                        data: data.clone(),
+                        data,
                         timeout_ms: step.timeout_ms,
                     },
                 )
@@ -2970,7 +3004,26 @@ impl Scheduler {
         }
     }
 
+    fn drop_remote_http(&mut self) {
+        let waiting: Vec<(u64, u64)> = self.remote_http.drain().collect();
+        let mut hits = Vec::new();
+        for (run_id, token) in waiting {
+            if let Some(RunState { wait: WaitState::WaitingForAction { token: t, action_cancel }, .. }) = self.runs.get(&run_id)
+                && *t == token
+            {
+                action_cancel.store(true, Ordering::Release);
+                hits.push((run_id, token));
+            }
+        }
+        for (run_id, token) in hits {
+            self.handle_action_done(run_id, token, Err(super::integrations::HTTP_OFF.to_string()));
+        }
+    }
+
     fn handle_action_done(&mut self, run_id: u64, token: u64, res: Result<Value, String>) {
+        if self.remote_http.get(&run_id) == Some(&token) {
+            self.remote_http.remove(&run_id);
+        }
         let valid = self.runs.get(&run_id).is_some_and(|r| {
             matches!(r.wait, WaitState::WaitingForAction { token: t, .. } if t == token)
         });
@@ -3948,6 +4001,15 @@ fn event_matches(ev: &GateEvent, kind: &TriggerKind) -> bool {
         (GateEvent::Dropped { reason, .. }, TriggerKind::Dropped { reasons }) => {
             reasons.is_empty() || reasons.contains(reason)
         }
+        (
+            GateEvent::HomeAssistant { entity, from, to, .. },
+            TriggerKind::HomeAssistant { entity: want_entity, from: want_from, to: want_to },
+        ) => {
+            let same = |want: &Option<String>, got: &Option<String>| {
+                want.as_ref().is_none_or(|w| got.as_ref().is_some_and(|g| g.eq_ignore_ascii_case(w)))
+            };
+            entity.eq_ignore_ascii_case(want_entity) && same(want_from, from) && same(want_to, to)
+        }
         (GateEvent::Message { name, .. }, TriggerKind::Message(want)) => name == want,
         _ => false,
     }
@@ -4019,6 +4081,12 @@ fn event_to_payload(ev: &GateEvent) -> Value {
             "component": component,
             "fallback": fallback,
         }),
+        GateEvent::HomeAssistant { ts, entity, from, to } => json!({
+            "ts": ts,
+            "entity": entity,
+            "from": from,
+            "to": to,
+        }),
         GateEvent::Message { payload, .. } => payload.clone(),
         _ => Value::Null,
     }
@@ -4042,6 +4110,7 @@ fn event_trigger_desc(ev: &GateEvent) -> String {
         GateEvent::AppProcess { exit: false, .. } => "app_open".to_string(),
         GateEvent::AppProcess { exit: true, .. } => "app_exit".to_string(),
         GateEvent::Model { .. } => "model".to_string(),
+        GateEvent::HomeAssistant { entity, .. } => format!("home_assistant:{entity}"),
         GateEvent::Message { .. } => "message".to_string(),
     }
 }

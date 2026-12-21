@@ -145,6 +145,7 @@ pub fn trigger_label(source: Option<&str>) -> &'static str {
         Some("transcript") => "Transcript",
         Some("blocked") => "Frame blocked",
         Some("dropped") => "Frame dropped",
+        Some("home_assistant") => "Home Assistant",
         Some("idle") => "Idle",
         Some("active") => "Active",
         Some("locked") => "Locked",

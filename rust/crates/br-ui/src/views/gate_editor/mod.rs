@@ -363,6 +363,7 @@ pub(crate) fn rule_template(kind: &str, name: &str) -> String {
         "entity" => "capture = { entity = [\"email\", \"phone\"] }",
         "blocked" => "blocked = { reason = [\"no_ocr\", \"nsfw\"] }",
         "dropped" => "dropped = { reason = [\"behind_queue\"] }",
+        "home_assistant" => "home_assistant = { entity = \"binary_sensor.front_door\", to = \"on\" }",
         "message" => "message = \"my-message\"",
         "manual" => "manual = true",
         _ => "schedule = { every = \"5m\" }",
@@ -392,6 +393,7 @@ pub(crate) const TEMPLATE_KINDS: &[(&str, &str)] = &[
     ("entity", "On-screen entity"),
     ("blocked", "Frame blocked"),
     ("dropped", "Frame dropped"),
+    ("home_assistant", "Home Assistant"),
     ("message", "Message"),
     ("manual", "Manual"),
 ];

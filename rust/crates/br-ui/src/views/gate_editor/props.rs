@@ -94,7 +94,7 @@ fn trigger_fields(source: Option<&str>) -> Vec<FieldSpec> {
             (FieldKey::TriggerSub("capture", "text_contains"), "Text contains", "", Text),
             (FieldKey::TriggerSub("capture", "text_matches"), "Text matches", "Regular expression, case ignored, up to 256 characters", Text),
             (FieldKey::TriggerSub("capture", "kind"), "Kind", "", Text),
-            (FieldKey::TriggerSub("capture", "entity"), "Entity kinds", "Such as [\"email\", \"phone\"]; needs the name and address detector", Raw),
+            (FieldKey::TriggerSub("capture", "entity"), "Entity kinds", "Such as [\"email\", \"phone\"]; email, phone and card always work, other kinds need the name and address detector", Raw),
         ],
         Some("transcript") => vec![
             (FieldKey::TriggerSub("transcript", "text_contains"), "Text contains", "Redacted transcript text, case ignored", Text),
@@ -126,6 +126,11 @@ fn trigger_fields(source: Option<&str>) -> Vec<FieldSpec> {
         Some("power") => vec![
             (FieldKey::TriggerSub("power", "on_battery"), "On battery", "true or false", Raw),
             (FieldKey::TriggerSub("power", "below"), "Battery below (%)", "0 to 100", Raw),
+        ],
+        Some("home_assistant") => vec![
+            (FieldKey::TriggerSub("home_assistant", "entity"), "Entity", "Such as light.desk or binary_sensor.door", Text),
+            (FieldKey::TriggerSub("home_assistant", "from"), "From state", "Such as off; empty means any", Text),
+            (FieldKey::TriggerSub("home_assistant", "to"), "To state", "Such as on; empty means any", Text),
         ],
         Some("message") => vec![(FieldKey::Trigger("message"), "Message name", "", Text)],
         _ => Vec::new(),
@@ -184,7 +189,7 @@ fn action_fields(kind: &str) -> Vec<FieldSpec> {
         ],
         "home_assistant" => vec![
             (FieldKey::Action("service"), "Service", "Such as light.turn_on", Text),
-            (FieldKey::Action("data"), "Data", "Such as { entity_id = \"light.desk\" }", Raw),
+            (FieldKey::Action("data"), "Data", "Such as { entity_id = \"light.desk\" }, {{ }} allowed in text", Raw),
         ],
         "write" | "append" => vec![
             (FieldKey::Action("path"), "File", "Path", Text),
@@ -271,7 +276,7 @@ impl GateEditor {
                     }
                 }
                 t.fmt();
-                let v = if t.is_empty() && *src != "power" { Value::from(true) } else { Value::InlineTable(t) };
+                let v = if t.is_empty() && !matches!(*src, "power" | "home_assistant") { Value::from(true) } else { Value::InlineTable(t) };
                 g.set_trigger(src, Some(v));
             }
             FieldKey::Action(k) => {
@@ -391,6 +396,12 @@ impl GateEditor {
             "power" => {
                 let mut t = InlineTable::new();
                 t.insert("on_battery", true.into());
+                Value::InlineTable(t)
+            }
+            "home_assistant" => {
+                let mut t = InlineTable::new();
+                t.insert("entity", "light.desk".into());
+                t.insert("to", "on".into());
                 Value::InlineTable(t)
             }
             "message" => "my-message".into(),

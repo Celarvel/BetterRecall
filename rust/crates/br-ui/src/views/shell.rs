@@ -2846,6 +2846,7 @@ pub fn fallback_banners(active: &[br_contracts::ActiveFallback]) -> Vec<WarningB
                 "whisper-off" => tr("The speech model keeps failing to load, so audio is not turned into text. BetterRecall keeps trying.").to_string(),
                 "integration-webhook" => tr("A Recall Gate webhook keeps failing, so its events are not delivered. This goes away by itself when a webhook is delivered again.").to_string(),
                 "integration-home-assistant" => tr("Calls to Home Assistant keep failing, so Recall Gate rules cannot control it. This goes away by itself when a call works again.").to_string(),
+                "integration-home-assistant-link" => tr("BetterRecall cannot connect to Home Assistant, so Home Assistant triggers do not fire. It keeps trying, and this goes away by itself once it connects.").to_string(),
                 c if c.starts_with("device-") => {
                     let what = match &c["device-".len()..] {
                         "embedder" => tr("Search"),

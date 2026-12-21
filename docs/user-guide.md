@@ -73,6 +73,10 @@ Recall Gate runs your own rules when something happens in BetterRecall: a captur
 
 Select **Open editor** to edit rules in their own window. The visual view (the default) shows each rule as a flow of steps you can add, drag, connect and change in the properties panel. The code view shows the same rules as TOML. Switch views with the buttons at the top; each view has a **Docs** button that opens its guide beside the editor. Rules with PowerShell, programs, file writes or web requests, and rules that run while BetterRecall is locked, ask for Windows Hello or your password when you save. Locking BetterRecall closes the editor.
 
+Recall Gate triggers are not real-time. Triggers that depend on what BetterRecall read from the screen or heard (on-screen text and entities, transcripts, frames blocked by the nudity filter or missing text recognition, model health) fire only after BetterRecall has processed the frame or audio: seconds later, and minutes later when BetterRecall is behind, on battery, or after a pause or lock. The editor marks these triggers "Delayed". For instant reactions to keys, windows or sound, use a tool built for that, such as AutoHotkey or Python.
+
+With Settings > Integrations > Home Assistant on, a rule can start when a Home Assistant entity changes state (for example a door sensor turning on) and can call Home Assistant services. BetterRecall keeps one connection open while such a rule exists, reconnects on its own, and shows a banner when it keeps failing to connect.
+
 AI tools can read and change rules through the MCP tools in the Recall Gate group (all off by default). Every change asks you first and shows what will change. An AI tool cannot save a rule that would need Windows Hello or your password; save those yourself in the editor.
 
 ## Updates and uninstall

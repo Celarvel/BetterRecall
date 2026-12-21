@@ -13,7 +13,7 @@ pub const POWERFUL_KINDS: &[&str] =
     &["powershell", "program", "write", "append", "http", "pipe", "webhook", "home_assistant"];
 pub const TRIGGER_SOURCES: &[&str] = &[
     "schedule", "capture", "app_switch", "app_open", "app_exit", "idle", "active", "locked", "unlocked", "paused", "resumed", "power",
-    "started", "model", "transcript", "blocked", "dropped", "message", "manual",
+    "started", "model", "transcript", "blocked", "dropped", "home_assistant", "message", "manual",
 ];
 pub const RULE_KEYS: &[&str] = &[
     "name", "enabled", "while_locked", "max_running", "on_busy", "debounce", "throttle", "cooldown", "between",
