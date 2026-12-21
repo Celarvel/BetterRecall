@@ -22,7 +22,6 @@ use crate::args::Page;
 use crate::fluent::controls::{
     DropdownNav, FluentButton, FluentCheckBox, FluentDropdownButton, FluentHyperlinkButton, FluentToggleSwitch,
     fluent_card, focus_visual_shadows, render_dropdown_popup, render_fluent_text_box,
-    dropdown_nav,
 };
 use crate::fluent::icons::{CHECKMARK_GLYPH, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
@@ -1153,9 +1152,14 @@ impl OnboardingView {
                                 .fit_choices(fit_choices)
                                 .disabled(!enabled)
                                 .open(is_open)
-                                .on_open_key(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
-                                    this.dropdown_key(key, &ev.keystroke.key, cx);
-                                }))
+                                .keyboard(
+                                    choices.len(),
+                                    Some(choices.iter().position(|c| c.value == cur).unwrap_or(0)),
+                                    self.dropdown_hi.filter(|_| is_open),
+                                    cx.listener(move |this, nav: &DropdownNav, _, cx| {
+                                        this.dropdown_key(key, *nav, cx);
+                                    }),
+                                )
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.open_dropdown = if this.open_dropdown == Some(key) {
                                         None
@@ -1341,17 +1345,19 @@ impl OnboardingView {
             .into_any_element()
     }
 
-    fn dropdown_key(&mut self, key: &'static str, pressed: &str, cx: &mut Context<Self>) {
-        if self.open_dropdown != Some(key) {
-            return;
-        }
+    fn dropdown_key(&mut self, key: &'static str, nav: DropdownNav, cx: &mut Context<Self>) {
         let Some(desc) = crate::views::settings_schema::find_descriptor(key) else {
             return;
         };
         let cur = crate::views::settings_schema::get_string(&self.settings, key);
-        let selected = desc.choices.iter().position(|c| c.value == cur).unwrap_or(0);
-        match dropdown_nav(pressed, self.dropdown_hi, selected, desc.choices.len()) {
-            DropdownNav::Move(i) => self.dropdown_hi = Some(i),
+        let open = self.open_dropdown == Some(key);
+        match nav {
+            DropdownNav::Open(hi) => {
+                self.open_dropdown = Some(key);
+                self.dropdown_hi = hi;
+            }
+            DropdownNav::Move(i) if open => self.dropdown_hi = Some(i),
+            DropdownNav::Move(_) => return,
             DropdownNav::Pick(i) => {
                 self.open_dropdown = None;
                 self.dropdown_hi = None;
@@ -1361,11 +1367,11 @@ impl OnboardingView {
                     self.write(Write::Str(key, c.value), cx);
                 }
             }
-            DropdownNav::Close => {
+            DropdownNav::Close if open => {
                 self.open_dropdown = None;
                 self.dropdown_hi = None;
             }
-            DropdownNav::Ignore => return,
+            DropdownNav::Close | DropdownNav::Ignore => return,
         }
         cx.notify();
     }

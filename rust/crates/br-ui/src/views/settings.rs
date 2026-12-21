@@ -27,17 +27,18 @@ use crate::fluent::controls::{
 };
 use crate::fluent::breadcrumb::FluentBreadcrumb;
 use crate::fluent::controls::FluentSettingsCard;
-use crate::fluent::controls::{DropdownNav, dropdown_nav};
+use crate::fluent::controls::DropdownNav;
 use crate::fluent::icons::{BACK, MORE, OPEN_IN_NEW, SEARCH, glyph_icon};
 use crate::fluent::page::{PAGE_PAD_BOTTOM, PAGE_PAD_TOP, PAGE_PAD_X, row_width};
 use crate::fluent::tokens::{FluentTheme, ThemeVariant};
 use crate::fluent::typography::{body, body_strong, caption, subtitle};
 use crate::i18n::{tr, trf, trn};
 use crate::mock::{
-    AgentApi, AgentErrors, AiStatus, BenchResult, GateCallersReply, LocalApiState, PasswordStatus,
-    RecoveryStatus, format_int_commas, format_relative_time, friendly_error_text,
+    AgentApi, AgentErrors, AiStatus, BenchResult, GateCallerAnswer, GateCallersReply, LocalApiState,
+    PasswordStatus, RecoveryStatus, format_int_commas, format_relative_time, friendly_error_text,
     gate_caller_key_label, gate_outside_result_label, provider_display_name,
 };
+use crate::views::shell::{gate_caller_answer_label, gate_caller_answers, gate_caller_banner_text};
 use crate::theme;
 use crate::views::gate_page::GateView;
 use crate::views::models_page::ModelsView;
@@ -489,6 +490,8 @@ pub struct SettingsShellView {
     outside_undo: Option<(String, bool)>,
     outside_error: Option<String>,
     outside_presence: PresencePrompt,
+    outside_editing: bool,
+    outside_answering: Option<String>,
     local_api: LocalApiState,
     local_api_error: Option<String>,
 
@@ -651,6 +654,8 @@ impl SettingsShellView {
             outside_undo: None,
             outside_error: None,
             outside_presence: PresencePrompt::new(window, cx),
+            outside_editing: false,
+            outside_answering: None,
         };
         let outside_enter = view.outside_presence.subscribe_enter(
             |v: &mut Self| &mut v.outside_presence,
@@ -872,6 +877,7 @@ impl SettingsShellView {
                 self.gate_view.update(cx, |v, cx| v.reload(cx));
                 self.outside_undo = None;
                 self.outside_error = None;
+                self.outside_editing = false;
                 self.reload_gate_callers(cx);
             }
             if self.active_group == "integrations" {
@@ -1960,6 +1966,7 @@ impl SettingsShellView {
                 };
                 let is_open = self.open_dropdown == Some(d.key);
                 let key = d.key;
+                let (nav_len, nav_sel) = self.dropdown_nav_keys(key);
 
                 div()
                     .relative()
@@ -1969,8 +1976,8 @@ impl SettingsShellView {
                             .fit_choices(fit_choices)
                             .disabled(!enabled)
                             .open(is_open)
-                            .on_open_key(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
-                                this.dropdown_key(key, &ev.keystroke.key, cx);
+                            .keyboard(nav_len, nav_sel, self.dropdown_hi.filter(|_| is_open), cx.listener(move |this, nav: &DropdownNav, _, cx| {
+                                this.dropdown_key(key, *nav, cx);
                             }))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.open_dropdown =
@@ -1995,6 +2002,7 @@ impl SettingsShellView {
                 };
                 let is_open = self.open_dropdown == Some(d.key);
                 let key = d.key;
+                let (nav_len, nav_sel) = self.dropdown_nav_keys(key);
                 div()
                     .relative()
                     .child(
@@ -2007,9 +2015,10 @@ impl SettingsShellView {
                             )
                             .disabled(!enabled)
                             .open(is_open)
-                            .on_open_key(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
-                                this.dropdown_key(key, &ev.keystroke.key, cx);
+                            .keyboard(nav_len, nav_sel, self.dropdown_hi.filter(|_| is_open), cx.listener(move |this, nav: &DropdownNav, _, cx| {
+                                this.dropdown_key(key, *nav, cx);
                             }))
+                            .arrows_open_list()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.open_dropdown = if this.open_dropdown == Some(key) {
                                     None
@@ -2572,7 +2581,7 @@ impl SettingsShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.outside_pending.is_some() {
+        if self.outside_pending.is_some() || self.outside_answering.is_some() {
             return;
         }
         self.outside_pending = Some((key.clone(), blocked, add));
@@ -2604,6 +2613,30 @@ impl SettingsShellView {
         cx.notify();
     }
 
+    fn answer_outside_caller(
+        &mut self,
+        id: String,
+        answer: GateCallerAnswer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.outside_pending.is_some() || self.outside_answering.is_some() {
+            return;
+        }
+        self.outside_answering = Some(id.clone());
+        self.outside_error = None;
+        let call: PresenceCall = Arc::new(move |agent| agent.gate_caller_answer(&id, answer));
+        PresencePrompt::call_with_presence(
+            |v: &mut Self| &mut v.outside_presence,
+            self.agent.clone(),
+            call,
+            Self::outside_presence_done,
+            window,
+            cx,
+        );
+        cx.notify();
+    }
+
     fn outside_presence_done(
         &mut self,
         res: Result<(), String>,
@@ -2611,6 +2644,7 @@ impl SettingsShellView {
         cx: &mut Context<Self>,
     ) {
         let op = self.outside_pending.take();
+        self.outside_answering = None;
         match res {
             Ok(()) => {
                 self.outside_error = None;
@@ -2631,22 +2665,30 @@ impl SettingsShellView {
         let saved = &self.editor.original;
         let pinned = &saved.gate.outside_clients;
         let blocked = &saved.gate.outside_blocked;
+        let no_door = !saved.ipc.enabled && !saved.integrations.local_api;
         let state = if !saved.gate.enabled {
             tr("Off: Recall Gate is off.").to_string()
         } else if !saved.gate.allow_outside_trigger {
             tr("Off: Let other programs run rules is off.").to_string()
+        } else if no_door {
+            tr("Off: Allow scripts (IPC) is off, so other programs cannot reach BetterRecall.").to_string()
         } else if pinned.is_empty() {
             tr("On, but no program is allowed yet. Programs that try are refused and you are asked.").to_string()
         } else {
             trn(pinned.len() as i64, "On: 1 program allowed.", "On: {0} programs allowed.")
         };
-        let busy = self.outside_pending.is_some();
+        let busy = self.outside_pending.is_some() || self.outside_answering.is_some();
+        let editing = self.outside_editing;
         let key_list = |items: &[String], is_blocked: bool, cx: &mut Context<Self>| {
             let mut list = v_flex().w_full().gap(px(4.0));
             if items.is_empty() {
                 list = list.child(
-                    caption(if is_blocked { tr("No programs blocked.") } else { tr("No programs allowed.") })
-                        .text_color(t.text_secondary),
+                    caption(if is_blocked {
+                        tr("No programs blocked.")
+                    } else {
+                        tr("No programs allowed. Run your script or program once: it is refused and then shows up under Waiting for your answer, where you can allow it.")
+                    })
+                    .text_color(t.text_secondary),
                 );
             }
             for (i, key) in items.iter().enumerate() {
@@ -2665,20 +2707,50 @@ impl SettingsShellView {
                                 .min_w_0()
                                 .child(body(gate_caller_key_label(key)).text_color(t.text_primary)),
                         )
-                        .child(
-                            FluentButton::new((id, i))
-                                .label(if is_blocked { tr("Unblock") } else { tr("Remove") })
-                                .disabled(busy)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.edit_outside_list(k.clone(), is_blocked, false, window, cx);
-                                })),
-                        ),
+                        .when(editing, |row| {
+                            row.child(
+                                FluentButton::new((id, i))
+                                    .label(if is_blocked { tr("Unblock") } else { tr("Remove") })
+                                    .disabled(busy)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.edit_outside_list(k.clone(), is_blocked, false, window, cx);
+                                    })),
+                            )
+                        }),
                 );
             }
             list
         };
         let allowed_list = key_list(pinned, false, cx);
         let blocked_list = key_list(blocked, true, cx);
+
+        let mut waiting = v_flex().w_full().gap(px(8.0));
+        for (i, p) in self.gate_callers.pending.iter().enumerate() {
+            let (_, message) = gate_caller_banner_text(p);
+            let mut buttons = h_flex().gap(px(8.0)).flex_wrap();
+            for (n, answer) in gate_caller_answers(p).into_iter().enumerate() {
+                let id = p.id.clone();
+                let mut btn = FluentButton::new(("settings-outside-answer", i * 4 + n))
+                    .label(gate_caller_answer_label(answer))
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.answer_outside_caller(id.clone(), answer, window, cx);
+                    }));
+                if n == 0 {
+                    btn = btn.accent();
+                }
+                buttons = buttons.child(btn);
+            }
+            waiting = waiting.child(
+                v_flex()
+                    .id(("settings-outside-waiting-row", i))
+                    .w_full()
+                    .gap(px(6.0))
+                    .child(body(message).text_color(t.text_primary))
+                    .child(buttons),
+            );
+        }
+        let has_waiting = !self.gate_callers.pending.is_empty();
 
         let now = self.agent.now();
         let mut calls = v_flex().w_full().gap(px(2.0));
@@ -2741,15 +2813,51 @@ impl SettingsShellView {
                 v_flex()
                     .w_full()
                     .gap(px(8.0))
-                    .child(action_card_header(
-                        "Outside access",
-                        "Other programs can run rules marked outside = true and read rule status. Only programs on the allow-list get in; anything else is refused and you are asked in a notification and a banner.",
-                        t,
-                    ))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap(px(12.0))
+                            .items_start()
+                            .child(div().flex_1().min_w_0().child(action_card_header(
+                                "Outside access",
+                                "Other programs can run rules marked outside = true and read rule status. Only programs on the allow-list get in; anything else is refused and you are asked in a notification and a banner.",
+                                t,
+                            )))
+                            .child(
+                                FluentButton::new("settings-outside-edit")
+                                    .label(if editing { tr("Done") } else { tr("Edit") })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.outside_editing = !this.outside_editing;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
                     .child(body_strong(state).text_color(t.text_primary))
+                    .when(no_door && saved.gate.enabled && saved.gate.allow_outside_trigger, |col| {
+                        col.child(
+                            h_flex().child(
+                                FluentButton::new("settings-outside-open-ipc")
+                                    .label(tr("Open IPC and MCP"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.go(resolve_route(Some("ipc")), true, window, cx);
+                                    })),
+                            ),
+                        )
+                    })
                     .when_some(undo_bar, |col, bar| col.child(bar))
                     .when_some(self.outside_error.clone(), |col, err| {
                         col.child(caption(err).text_color(t.system_critical))
+                    })
+                    .when(has_waiting, |col| {
+                        col.child(
+                            action_card_header(
+                                "Waiting for your answer",
+                                "Programs that were refused because they are not on the allow-list. Allow pins the program; Allow once lets its next call through.",
+                                t,
+                            )
+                            .mt(px(4.0)),
+                        )
+                        .child(waiting)
                     })
                     .child(
                         action_card_header(
@@ -3245,6 +3353,7 @@ impl SettingsShellView {
             .cloned();
         let has_models = self.local_probe.as_ref().is_some_and(|p| !p.models.is_empty());
         let is_open = self.open_dropdown == Some(LOCAL_MODEL_KEY);
+        let (nav_len, nav_sel) = self.dropdown_nav_keys(LOCAL_MODEL_KEY);
         let mut fit: Vec<SharedString> = self
             .local_probe
             .as_ref()
@@ -3274,9 +3383,10 @@ impl SettingsShellView {
                             .fit_choices(fit)
                             .disabled(!enabled || !has_models)
                             .open(is_open)
-                            .on_open_key(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                                this.dropdown_key(LOCAL_MODEL_KEY, &ev.keystroke.key, cx);
+                            .keyboard(nav_len, nav_sel, self.dropdown_hi.filter(|_| is_open), cx.listener(|this, nav: &DropdownNav, _, cx| {
+                                this.dropdown_key(LOCAL_MODEL_KEY, *nav, cx);
                             }))
+                            .arrows_open_list()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.open_dropdown = if this.open_dropdown == Some(LOCAL_MODEL_KEY) {
                                     None
@@ -3478,21 +3588,35 @@ impl SettingsShellView {
             .into_any_element()
     }
 
-    fn dropdown_key(&mut self, key: &'static str, pressed: &str, cx: &mut Context<Self>) {
-        if self.open_dropdown != Some(key) {
-            return;
-        }
-        let Some((_, values, selected_idx, _)) = self.dropdown_entries(key) else {
+    fn dropdown_nav_keys(&self, key: &'static str) -> (usize, Option<usize>) {
+        self.dropdown_entries(key)
+            .map_or((0, None), |(_, values, idx, _)| (values.len(), Some(idx)))
+    }
+
+    fn dropdown_key(&mut self, key: &'static str, nav: DropdownNav, cx: &mut Context<Self>) {
+        let Some((_, values, _, _)) = self.dropdown_entries(key) else {
             return;
         };
-        match dropdown_nav(pressed, self.dropdown_hi, selected_idx, values.len()) {
-            DropdownNav::Move(i) => self.dropdown_hi = Some(i),
+        match nav {
+            DropdownNav::Open(hi) => {
+                self.open_dropdown = Some(key);
+                self.dropdown_hi = hi;
+            }
+            DropdownNav::Move(i) => {
+                if self.open_dropdown != Some(key) {
+                    return;
+                }
+                self.dropdown_hi = Some(i);
+            }
             DropdownNav::Pick(i) => {
                 if let Some(val) = values.get(i).cloned() {
                     self.pick_dropdown(key, val);
                 }
             }
             DropdownNav::Close => {
+                if self.open_dropdown != Some(key) {
+                    return;
+                }
                 self.open_dropdown = None;
                 self.dropdown_hi = None;
             }

@@ -32,7 +32,6 @@ use super::typography::{
 };
 
 type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-type KeyHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
 type ToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 type SliderValueHandler = Rc<dyn Fn(f32, &mut Window, &mut App)>;
 
@@ -1502,11 +1501,26 @@ pub struct FluentDropdownButton {
     disabled: bool,
     open: bool,
     on_click: Option<ClickHandler>,
-    on_open_key: Option<KeyHandler>,
+    keys: Option<DropdownKeys>,
 }
+
+type NavHandler = Rc<dyn Fn(&DropdownNav, &mut Window, &mut App)>;
+type SelectHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+#[derive(Clone)]
+struct DropdownKeys {
+    len: usize,
+    selected: Option<usize>,
+    highlighted: Option<usize>,
+    arrows_open: bool,
+    on_nav: NavHandler,
+}
+
+struct DropdownBlurWatch(std::cell::RefCell<Option<gpui::Subscription>>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DropdownNav {
+    Open(Option<usize>),
     Move(usize),
     Pick(usize),
     Close,
@@ -1529,6 +1543,42 @@ pub fn dropdown_nav(key: &str, highlighted: Option<usize>, selected: usize, len:
     }
 }
 
+pub fn dropdown_key(
+    open: bool,
+    key: &str,
+    alt: bool,
+    highlighted: Option<usize>,
+    selected: Option<usize>,
+    len: usize,
+) -> DropdownNav {
+    let at = highlighted.or(selected).filter(|_| len > 0).map(|i| i.min(len - 1));
+    if open {
+        if (alt && matches!(key, "up" | "down")) || key == "f4" {
+            return at.map_or(DropdownNav::Close, DropdownNav::Pick);
+        }
+        if at.is_none() {
+            return match key {
+                "down" | "home" | "pageup" if len > 0 => DropdownNav::Move(0),
+                "up" | "end" | "pagedown" if len > 0 => DropdownNav::Move(len - 1),
+                "enter" | "space" | "escape" | "tab" => DropdownNav::Close,
+                _ => DropdownNav::Ignore,
+            };
+        }
+        return dropdown_nav(key, highlighted, selected.unwrap_or(0), len);
+    }
+    match key {
+        "enter" | "space" | "f4" => DropdownNav::Open(at),
+        "down" if alt => DropdownNav::Open(at),
+        _ => match (selected.filter(|_| len > 0).map(|s| s.min(len - 1)), key) {
+            (Some(s), "down") => DropdownNav::Pick((s + 1).min(len - 1)),
+            (Some(s), "up") => DropdownNav::Pick(s.saturating_sub(1)),
+            (Some(_), "home") => DropdownNav::Pick(0),
+            (Some(_), "end") => DropdownNav::Pick(len - 1),
+            _ => DropdownNav::Ignore,
+        },
+    }
+}
+
 const COMBO_CHROME_W: f32 = 50.0;
 
 pub fn combo_width_for(label_widths: impl IntoIterator<Item = f32>, min_w: f32) -> f32 {
@@ -1547,12 +1597,31 @@ impl FluentDropdownButton {
             disabled: false,
             open: false,
             on_click: None,
-            on_open_key: None,
+            keys: None,
         }
     }
 
-    pub fn on_open_key(mut self, f: impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.on_open_key = Some(Rc::new(f));
+    pub fn keyboard(
+        mut self,
+        len: usize,
+        selected: Option<usize>,
+        highlighted: Option<usize>,
+        on_nav: impl Fn(&DropdownNav, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.keys = Some(DropdownKeys {
+            len,
+            selected,
+            highlighted,
+            arrows_open: false,
+            on_nav: Rc::new(on_nav),
+        });
+        self
+    }
+
+    pub fn arrows_open_list(mut self) -> Self {
+        if let Some(k) = self.keys.as_mut() {
+            k.arrows_open = true;
+        }
         self
     }
 
@@ -1622,7 +1691,26 @@ impl RenderOnce for FluentDropdownButton {
 
         let on_click_mouse = self.on_click.clone();
         let on_click_key = self.on_click;
-        let open_key = self.on_open_key.filter(|_| self.open);
+        let open = self.open;
+        let keys = self.keys.filter(|_| !disabled);
+        let blur_watch = window.use_keyed_state(
+            gpui::ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "fluent-combo-blur".into()),
+            cx,
+            |_, _| DropdownBlurWatch(std::cell::RefCell::new(None)),
+        );
+        match keys.as_ref().filter(|_| open) {
+            Some(k) if blur_watch.read(cx).0.borrow().is_none() => {
+                let on_nav = k.on_nav.clone();
+                let sub = window.on_focus_out(&focus_handle, cx, move |_, window, cx| {
+                    on_nav(&DropdownNav::Close, window, cx);
+                });
+                *blur_watch.read(cx).0.borrow_mut() = Some(sub);
+            }
+            Some(_) => {}
+            None => {
+                blur_watch.read(cx).0.borrow_mut().take();
+            }
+        }
         let fixed_w = self.choices.as_ref().map(|choices| {
             let min_w = self.min_width.map_or(0.0, f32::from);
             let w = combo_width_for(
@@ -1671,15 +1759,37 @@ impl RenderOnce for FluentDropdownButton {
                         }
                     })
                 })
-                .when_some(open_key.clone(), |d, cb| {
+                .when_some(keys.clone(), |d, k| {
                     d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
-                        if dropdown_nav(&ev.keystroke.key, None, 0, 1) != DropdownNav::Ignore {
-                            cb(ev, window, cx);
-                            cx.stop_propagation();
+                        let ks = &ev.keystroke;
+                        let key = ks.key.as_str();
+                        if key == "tab" {
+                            if open {
+                                (k.on_nav)(&DropdownNav::Close, window, cx);
+                            }
+                            return;
                         }
+                        if ks.modifiers.control || ks.modifiers.platform || ks.modifiers.shift {
+                            return;
+                        }
+                        let mut nav = dropdown_key(open, key, ks.modifiers.alt, k.highlighted, k.selected, k.len);
+                        if !open && k.arrows_open && matches!(nav, DropdownNav::Pick(_)) {
+                            nav = DropdownNav::Open(k.selected);
+                        }
+                        let skip = match nav {
+                            DropdownNav::Ignore => return,
+                            DropdownNav::Open(_) => ev.is_held,
+                            DropdownNav::Pick(i) => !open && k.selected == Some(i),
+                            DropdownNav::Move(i) => k.highlighted == Some(i),
+                            DropdownNav::Close => false,
+                        };
+                        if !skip {
+                            (k.on_nav)(&nav, window, cx);
+                        }
+                        cx.stop_propagation();
                     })
                 })
-                .when_some(on_click_key.filter(|_| open_key.is_none()), |d, cb| {
+                .when_some(on_click_key.filter(|_| keys.is_none()), |d, cb| {
                     d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
                         if matches!(ev.keystroke.key.as_str(), "enter" | "space" | "down") {
                             cb(&ClickEvent::default(), window, cx);
@@ -1723,7 +1833,6 @@ fn dropdown_popup_div(
     t: &FluentTheme,
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> Div {
-    let on_select = Rc::new(on_select);
     div()
         .min_w(px(min_w_px))
         .max_w(px(300.0))
@@ -1736,61 +1845,108 @@ fn dropdown_popup_div(
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
-        .child(
-            div()
-                .id(id)
-                .max_h(px(320.0))
-                .overflow_y_scroll()
-                .child(
-                    v_flex().gap(px(2.0)).children(items.iter().enumerate().map(|(i, label)| {
-                        let is_selected = i == selected_idx;
-                        let is_highlighted = highlighted_idx == Some(i);
-                        let cb = on_select.clone();
-                        let hover_bg = t.subtle_fill_secondary;
-                        let active_bg = t.subtle_fill_tertiary;
-                        let on_fill_fg = t.text_on_subtle_selected();
-                        h_flex()
-                            .id((id, i))
-                            .bg(motion::clear_of(hover_bg))
-                            .relative()
-                            .w_full()
-                            .h(px(32.0))
-                            .pl(px(11.0))
-                            .pr(px(11.0))
-                            .items_center()
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .text_color(t.text_primary)
-                            .when(is_selected || is_highlighted, |d| {
-                                d.bg(t.subtle_fill_secondary).text_color(on_fill_fg)
-                            })
-                            .transitions(motion::brushes)
-                            .hover(move |s| s.bg(hover_bg).text_color(on_fill_fg))
-                            .active(move |s| s.bg(active_bg).text_color(on_fill_fg))
-                            .on_click(move |_, window, cx| {
-                                cb(i, window, cx);
-                                cx.stop_propagation();
-                            })
-                            .when(is_selected, |d| {
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .left(px(0.0))
-                                        .top(px(8.0))
-                                        .w(px(3.0))
-                                        .h(px(16.0))
-                                        .rounded(px(1.5))
-                                        .bg(t.accent_fill_default),
-                                )
-                            })
-                            .child(
-                                body(label.clone())
-                                    .overflow_hidden()
-                                    .whitespace_nowrap(),
-                            )
-                    })),
-                ),
-        )
+        .child(DropdownList {
+            id,
+            items: items.to_vec(),
+            selected_idx,
+            highlighted_idx,
+            on_select: Rc::new(on_select),
+        })
+}
+
+struct DropdownScrollFollow {
+    handle: gpui::ScrollHandle,
+    shown: Cell<Option<usize>>,
+}
+
+#[derive(IntoElement)]
+struct DropdownList {
+    id: &'static str,
+    items: Vec<SharedString>,
+    selected_idx: usize,
+    highlighted_idx: Option<usize>,
+    on_select: SelectHandler,
+}
+
+impl RenderOnce for DropdownList {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        let id = self.id;
+        let follow = window.use_keyed_state(
+            gpui::ElementId::NamedChild(std::sync::Arc::new(id.into()), "fluent-dropdown-scroll".into()),
+            cx,
+            |_, _| DropdownScrollFollow {
+                handle: gpui::ScrollHandle::new(),
+                shown: Cell::new(None),
+            },
+        );
+        let follow = follow.read(cx);
+        let handle = follow.handle.clone();
+        let target = self
+            .highlighted_idx
+            .unwrap_or(self.selected_idx)
+            .min(self.items.len().saturating_sub(1));
+        if !self.items.is_empty() && follow.shown.get() != Some(target) {
+            follow.shown.set(Some(target));
+            handle.scroll_to_item(target);
+        }
+        let selected_idx = self.selected_idx;
+        let highlighted_idx = self.highlighted_idx;
+        let on_select = self.on_select;
+        v_flex()
+            .id(id)
+            .max_h(px(320.0))
+            .overflow_y_scroll()
+            .track_scroll(&handle)
+            .gap(px(2.0))
+            .children(self.items.into_iter().enumerate().map(|(i, label)| {
+                let is_selected = i == selected_idx;
+                let is_highlighted = highlighted_idx == Some(i);
+                let filled = is_highlighted || (is_selected && highlighted_idx.is_none());
+                let cb = on_select.clone();
+                let hover_bg = t.subtle_fill_secondary;
+                let active_bg = t.subtle_fill_tertiary;
+                let on_fill_fg = t.text_on_subtle_selected();
+                h_flex()
+                    .id((id, i))
+                    .bg(motion::clear_of(hover_bg))
+                    .relative()
+                    .w_full()
+                    .flex_shrink_0()
+                    .h(px(32.0))
+                    .pl(px(11.0))
+                    .pr(px(11.0))
+                    .items_center()
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .text_color(t.text_primary)
+                    .when(filled, |d| d.bg(t.subtle_fill_secondary).text_color(on_fill_fg))
+                    .transitions(motion::brushes)
+                    .hover(move |s| s.bg(hover_bg).text_color(on_fill_fg))
+                    .active(move |s| s.bg(active_bg).text_color(on_fill_fg))
+                    .on_click(move |_, window, cx| {
+                        cb(i, window, cx);
+                        cx.stop_propagation();
+                    })
+                    .when(is_selected, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left(px(0.0))
+                                .top(px(8.0))
+                                .w(px(3.0))
+                                .h(px(16.0))
+                                .rounded(px(1.5))
+                                .bg(t.accent_fill_default),
+                        )
+                    })
+                    .child(
+                        body(label)
+                            .overflow_hidden()
+                            .whitespace_nowrap(),
+                    )
+            }))
+    }
 }
 
 pub type MenuActionHandler = Rc<dyn Fn(&mut Window, &mut App)>;

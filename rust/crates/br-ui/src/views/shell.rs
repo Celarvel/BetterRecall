@@ -2949,6 +2949,9 @@ pub fn gate_caller_banner_text(p: &GateCallerPrompt) -> (String, String) {
     {
         message.push(' ');
         message.push_str(tr("This program runs code typed on its command line, so it can only be allowed once."));
+    } else if !p.can_pin && p.script_host {
+        message.push(' ');
+        message.push_str(tr("BetterRecall cannot tell which script is running, so it can only be allowed once. To allow it for good, start the script with its full path, such as python C:\\Scripts\\my_script.py."));
     } else if !p.can_pin {
         message.push(' ');
         message.push_str(tr("BetterRecall cannot tell which script is running, so it can only be allowed once."));

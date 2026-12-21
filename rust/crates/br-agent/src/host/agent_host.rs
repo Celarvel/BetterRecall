@@ -417,7 +417,7 @@ pub struct AgentHost {
     ocr_drop_balloon: Mutex<(bool, Option<Instant>)>,
     fallback_gen_seen: AtomicU64,
     capture_stall_balloon: Mutex<(bool, Option<Instant>)>,
-    balloon_click_home: AtomicBool,
+    balloon_click_page: Mutex<&'static str>,
     notify_held: AtomicU32,
     ocr_auto_fetch_tried: Mutex<HashSet<Vec<String>>>,
     update_downloading: Arc<AtomicBool>,
@@ -468,7 +468,7 @@ impl AgentHost {
                 Notification::OcrDropped,
                 "BetterRecall is not saving new screens",
                 "Text recognition keeps failing, so new screens are dropped to protect your privacy. Open BetterRecall to retry.",
-                Some(true),
+                None,
             )
         {
             AgentLog::info("ocr-failing-dropping tray balloon shown");
@@ -522,7 +522,7 @@ impl AgentHost {
             )
         };
         let ids: Vec<&str> = due.iter().map(|f| f.id.as_str()).collect();
-        if self.notify(kind, &title, &body, Some(true)) {
+        if self.notify(kind, &title, &body, Some("home")) {
             AgentLog::info(&format!("fallback tray balloon shown: {}", ids.join(",")));
         }
     }
@@ -551,7 +551,7 @@ impl AgentHost {
                 Notification::CaptureStalled,
                 "Screen capture stopped",
                 "Screen capture stopped: Windows gives BetterRecall no images. Open BetterRecall for details.",
-                Some(true),
+                None,
             )
         {
             AgentLog::info("capture-stalled tray balloon shown");
@@ -562,7 +562,7 @@ impl AgentHost {
         is_balloon_quiet_state(SystemProbe::notification())
     }
 
-    fn notify(&self, kind: Notification, title: &str, body: &str, click_home: Option<bool>) -> bool {
+    fn notify(&self, kind: Notification, title: &str, body: &str, click_page: Option<&'static str>) -> bool {
         let ns = self.settings().notifications;
         let fullscreen = ns.quiet_fullscreen && ns.is_on(kind) && Self::fullscreen_now();
         match br_contracts::notifications::decide_for(&ns, kind, fullscreen) {
@@ -575,11 +575,13 @@ impl AgentHost {
                 AgentLog::info(&format!("notification held while full screen: {} ({n} held)", kind.id()));
                 false
             }
-            NotifyDecision::Show => self.show_balloon(title, body, click_home),
+            NotifyDecision::Show => {
+                self.show_balloon(title, body, click_page.unwrap_or_else(|| balloon_click_page_for(kind)))
+            }
         }
     }
 
-    fn show_balloon(&self, title: &str, body: &str, click_home: Option<bool>) -> bool {
+    fn show_balloon(&self, title: &str, body: &str, click_page: &'static str) -> bool {
         let Some(win) = self
             .window
             .lock()
@@ -591,9 +593,10 @@ impl AgentHost {
         if !win.can_notify() {
             return false;
         }
-        if let Some(home) = click_home {
-            self.balloon_click_home.store(home, Ordering::Release);
-        }
+        *self
+            .balloon_click_page
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = click_page;
         let (title, body) = (title.to_string(), body.to_string());
         let win2 = win.clone();
         win.invoke(move || win2.notify_raw(&title, &body));
@@ -610,7 +613,7 @@ impl AgentHost {
         }
         let held = self.notify_held.swap(0, Ordering::AcqRel);
         if let Some((title, body)) = br_contracts::notifications::held_summary(held) {
-            if self.show_balloon(title, &body, Some(true)) {
+            if self.show_balloon(title, &body, "home") {
                 AgentLog::info(&format!("held notifications summary: {held}"));
             } else {
                 self.notify_held.fetch_add(held, Ordering::AcqRel);
@@ -796,7 +799,7 @@ impl AgentHost {
             ocr_drop_balloon: Mutex::new((false, None)),
             fallback_gen_seen: AtomicU64::new(0),
             capture_stall_balloon: Mutex::new((false, None)),
-            balloon_click_home: AtomicBool::new(false),
+            balloon_click_page: Mutex::new("home"),
             notify_held: AtomicU32::new(0),
             ocr_auto_fetch_tried: Mutex::new(HashSet::new()),
             update_downloading,
@@ -1119,14 +1122,13 @@ impl AgentHost {
             let me = Arc::downgrade(self);
             let install_dir = self.opt.install_dir.clone();
             window.set_on_balloon_clicked(Arc::new(move || {
-                let open_home = me
-                    .upgrade()
-                    .is_some_and(|h| h.balloon_click_home.swap(false, Ordering::AcqRel));
-                if open_home {
-                    UiLauncher::start(&install_dir, &["--page", "home"]);
-                } else {
-                    UiLauncher::start(&install_dir, &["--replays"]);
-                }
+                let page = me.upgrade().map_or("home", |h| {
+                    std::mem::replace(
+                        &mut *h.balloon_click_page.lock().unwrap_or_else(|e| e.into_inner()),
+                        "home",
+                    )
+                });
+                UiLauncher::start(&install_dir, &["--page", page]);
             }));
         }
         {
@@ -6034,7 +6036,7 @@ impl AgentControl for AgentHost {
             Notification::RecallGate,
             "A program wants to use Recall Gate",
             &format!("{display} was refused. Open BetterRecall to allow it or not.{extra}"),
-            Some(true),
+            Some("settings:gate"),
         );
         self.on_warnings_changed();
     }
@@ -6203,7 +6205,7 @@ impl AgentControl for AgentHost {
                     "Last {} s saved. Click to open the replay list.",
                     duration_ms / 1000
                 ),
-                Some(false),
+                None,
             );
         }
         self.index_replay_frames(&id, ts, duration_ms);
@@ -6871,6 +6873,14 @@ pub fn is_balloon_quiet_state(state: UserNotificationState) -> bool {
             | UserNotificationState::FullscreenD3D
             | UserNotificationState::Presentation
     )
+}
+
+pub fn balloon_click_page_for(kind: Notification) -> &'static str {
+    match kind {
+        Notification::ReplaySaved | Notification::ReplayFailed => "replays",
+        Notification::RecallGate => "gate",
+        _ => "home",
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

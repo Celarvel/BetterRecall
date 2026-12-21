@@ -25,7 +25,7 @@ use gpui_component::{h_flex, v_flex};
 use crate::agent::AgentStart;
 use crate::args::Page;
 use crate::fluent::controls::{
-    FluentButton, FluentDropdownButton, FluentHyperlinkButton, FluentInfoBar, FluentProgressRing,
+    DropdownNav, FluentButton, FluentDropdownButton, FluentHyperlinkButton, FluentInfoBar, FluentProgressRing,
     FluentToggleButton, InfoBarSeverity, MenuActionHandler, MenuFlyoutEntry,
     focus_visual_shadows_inset, render_content_dialog, render_dropdown_popup, render_menu_flyout,
 };
@@ -1392,6 +1392,40 @@ impl LauncherView {
         }
     }
 
+    fn keyed_dropdown(
+        &self,
+        button: FluentDropdownButton,
+        which: ActiveDropdown,
+        cx: &Context<Self>,
+    ) -> FluentDropdownButton {
+        let (items, sel) = self.dropdown_items(which);
+        let hi = self.active_dropdown.filter(|(w, _)| *w == which).and_then(|(_, hi)| hi);
+        button.keyboard(
+            items.len(),
+            Some(sel),
+            hi,
+            cx.listener(move |this, nav: &DropdownNav, _, cx| this.dropdown_nav(which, *nav, cx)),
+        )
+    }
+
+    fn dropdown_nav(&mut self, which: ActiveDropdown, nav: DropdownNav, cx: &mut Context<Self>) {
+        let open = self.active_dropdown.is_some_and(|(w, _)| w == which);
+        match nav {
+            DropdownNav::Open(hi) => {
+                self.card_menu = None;
+                self.active_dropdown = Some((which, hi));
+            }
+            DropdownNav::Move(i) if open => self.active_dropdown = Some((which, Some(i))),
+            DropdownNav::Pick(i) => {
+                self.select_dropdown_item(which, i, cx);
+                return;
+            }
+            DropdownNav::Close if open => self.active_dropdown = None,
+            _ => return,
+        }
+        cx.notify();
+    }
+
     fn select_dropdown_item(&mut self, which: ActiveDropdown, idx: usize, cx: &mut Context<Self>) {
         match which {
             ActiveDropdown::Range => {
@@ -2454,7 +2488,7 @@ impl LauncherView {
                 div()
                     .relative()
                     .child(
-                        FluentDropdownButton::new("filter-range", self.range.label())
+                        self.keyed_dropdown(FluentDropdownButton::new("filter-range", self.range.label()), ActiveDropdown::Range, cx)
                             .min_w(px(150.0))
                             .open(open_kind == Some(ActiveDropdown::Range))
                             .on_click(toggle(ActiveDropdown::Range)),
@@ -2465,7 +2499,7 @@ impl LauncherView {
                 div()
                     .relative()
                     .child(
-                        FluentDropdownButton::new("filter-kind", self.kind.label())
+                        self.keyed_dropdown(FluentDropdownButton::new("filter-kind", self.kind.label()), ActiveDropdown::Kind, cx)
                             .min_w(px(130.0))
                             .open(open_kind == Some(ActiveDropdown::Kind))
                             .on_click(toggle(ActiveDropdown::Kind)),
@@ -2476,7 +2510,7 @@ impl LauncherView {
                 div()
                     .relative()
                     .child(
-                        FluentDropdownButton::new("filter-app", app_sel_label)
+                        self.keyed_dropdown(FluentDropdownButton::new("filter-app", app_sel_label), ActiveDropdown::App, cx)
                             .min_w(px(150.0))
                             .max_w(px(240.0))
                             .disabled(!app_enabled)
@@ -2489,7 +2523,7 @@ impl LauncherView {
                 div()
                     .relative()
                     .child(
-                        FluentDropdownButton::new("filter-site", site_sel_label)
+                        self.keyed_dropdown(FluentDropdownButton::new("filter-site", site_sel_label), ActiveDropdown::Site, cx)
                             .min_w(px(150.0))
                             .max_w(px(240.0))
                             .disabled(!site_enabled)

@@ -20,7 +20,7 @@ use gpui_component::{h_flex, v_flex};
 
 use crate::args::Page;
 use crate::fluent::controls::{
-    FluentButton, FluentCalendarDatePicker, FluentDropdownButton, FluentInfoBar, FluentSlider,
+    DropdownNav, FluentButton, FluentCalendarDatePicker, FluentDropdownButton, FluentInfoBar, FluentSlider,
     FluentToggleButton, InfoBarSeverity, MenuFlyoutEntry, menu_action, render_calendar_popup,
     render_content_dialog, render_dropdown_popup, render_fluent_text_box, render_menu_flyout,
 };
@@ -199,6 +199,7 @@ pub struct TimelineView {
     focus_handle: FocusHandle,
     filter: TimelineFilter,
     filter_open: Option<FilterBox>,
+    filter_hi: Option<usize>,
     filter_bounds: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<FilterBox, gpui::Bounds<gpui::Pixels>>>>,
     filter_input: Option<(gpui::Entity<InputState>, gpui::Subscription)>,
     last_lang: &'static str,
@@ -255,6 +256,7 @@ impl TimelineView {
             pending_count: 0,
             filter: TimelineFilter::default(),
             filter_open: None,
+            filter_hi: None,
             filter_bounds: Default::default(),
             filter_input: None,
             last_lang: crate::i18n::current(),
@@ -1467,6 +1469,26 @@ impl TimelineView {
         self.refilter(cx);
     }
 
+    fn filter_nav(&mut self, which: FilterBox, nav: DropdownNav, cx: &mut Context<Self>) {
+        let open = self.filter_open == Some(which);
+        match nav {
+            DropdownNav::Open(hi) => {
+                self.filter_open = Some(which);
+                self.filter_hi = hi;
+                self.cal_open = false;
+                self.card_menu = None;
+            }
+            DropdownNav::Move(i) if open => self.filter_hi = Some(i),
+            DropdownNav::Pick(i) => {
+                self.select_filter(which, i, cx);
+                return;
+            }
+            DropdownNav::Close if open => self.filter_open = None,
+            _ => return,
+        }
+        cx.notify();
+    }
+
     fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.filter = TimelineFilter::default();
         self.filter_open = None;
@@ -1520,12 +1542,19 @@ impl TimelineView {
                         .max_w(px(240.0))
                         .disabled(which != FilterBox::Type && choices.len() <= 1)
                         .open(this.filter_open == Some(which))
+                        .keyboard(
+                            choices.len(),
+                            Some(sel),
+                            this.filter_hi.filter(|_| this.filter_open == Some(which)),
+                            cx.listener(move |this, nav: &DropdownNav, _, cx| this.filter_nav(which, *nav, cx)),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.filter_open = if this.filter_open == Some(which) {
                                 None
                             } else {
                                 Some(which)
                             };
+                            this.filter_hi = None;
                             this.cal_open = false;
                             this.card_menu = None;
                             cx.notify();
@@ -1584,7 +1613,7 @@ impl TimelineView {
             "timeline-filter-popup",
             &labels,
             sel,
-            None,
+            self.filter_hi,
             anchor.map(|b| f32::from(b.size.width)).unwrap_or(160.0),
             t,
             move |idx, _window, cx| {

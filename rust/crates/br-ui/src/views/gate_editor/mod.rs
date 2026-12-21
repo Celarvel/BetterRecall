@@ -23,7 +23,7 @@ use gpui_component::text::{TextView, TextViewStyle};
 use gpui_component::{Root, TitleBar, h_flex, v_flex};
 use toml_edit::DocumentMut;
 
-use crate::fluent::controls::{FluentButton, FluentDropdownButton, FluentToggleSwitch, render_content_dialog, render_content_dialog3, render_fluent_text_box};
+use crate::fluent::controls::{DropdownNav, FluentButton, FluentDropdownButton, FluentToggleSwitch, render_content_dialog, render_content_dialog3, render_fluent_text_box};
 use crate::fluent::icons::{LOCK, WARNING, glyph_icon};
 use crate::fluent::title_bar::FluentTitleBar;
 use crate::fluent::tokens::FluentTheme;
@@ -328,6 +328,8 @@ pub struct GateEditor {
     discard_prompt: bool,
     close_after_save: bool,
     insert_menu: Option<InsertMenu>,
+    insert_hi: Option<usize>,
+    insert_scroll: gpui::ScrollHandle,
     insert_menu_closed: Option<(InsertMenu, std::time::Instant)>,
     initial_rule: Option<String>,
     pub(crate) clipboard: Option<StepNode>,
@@ -404,6 +406,13 @@ pub(crate) const TEMPLATE_KINDS: &[(&str, &str)] = &[
     ("message", "Message"),
     ("manual", "Manual"),
 ];
+
+fn insert_items(menu: InsertMenu) -> Vec<(&'static str, &'static str)> {
+    match menu {
+        InsertMenu::Rule => TEMPLATE_KINDS.to_vec(),
+        InsertMenu::Action => graph::ACTION_KINDS.iter().map(|k| (*k, canvas::step_label(k))).collect(),
+    }
+}
 
 fn docs_sections(text: &str, query: &str) -> String {
     let q = query.trim().to_lowercase();
@@ -508,6 +517,8 @@ impl GateEditor {
             discard_prompt: false,
             close_after_save: false,
             insert_menu: None,
+            insert_hi: None,
+            insert_scroll: gpui::ScrollHandle::new(),
             insert_menu_closed: None,
             initial_rule: rule,
             clipboard: None,
@@ -1587,12 +1598,19 @@ impl GateEditor {
                 FluentDropdownButton::new(id, tr(label))
                     .open(open)
                     .disabled(disabled)
+                    .keyboard(
+                        insert_items(menu).len(),
+                        None,
+                        self.insert_hi.filter(|_| open),
+                        cx.listener(move |this, nav: &DropdownNav, window, cx| this.insert_nav(menu, *nav, window, cx)),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let just_closed = this
                             .insert_menu_closed
                             .take()
                             .is_some_and(|(m, at)| m == menu && at.elapsed().as_millis() < 300);
                         this.insert_menu = if just_closed || this.insert_menu == Some(menu) { None } else { Some(menu) };
+                        this.insert_hi = None;
                         cx.notify();
                     })),
             )
@@ -1608,13 +1626,43 @@ impl GateEditor {
             .into_any_element()
     }
 
+    fn insert_nav(&mut self, menu: InsertMenu, nav: DropdownNav, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self.insert_menu == Some(menu);
+        match nav {
+            DropdownNav::Open(hi) => {
+                self.insert_menu = Some(menu);
+                self.insert_hi = hi;
+                self.insert_scroll.scroll_to_item(0);
+            }
+            DropdownNav::Move(i) if open => {
+                self.insert_hi = Some(i);
+                self.insert_scroll.scroll_to_item(i);
+            }
+            DropdownNav::Pick(i) if open => {
+                let Some(&(kind, _)) = insert_items(menu).get(i) else {
+                    return;
+                };
+                self.insert_menu = None;
+                self.insert_hi = None;
+                match menu {
+                    InsertMenu::Rule => self.insert_template(kind, window, cx),
+                    InsertMenu::Action => self.insert_action(kind, window, cx),
+                }
+            }
+            DropdownNav::Close if open => {
+                self.insert_menu = None;
+                self.insert_hi = None;
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+
     fn render_insert_menu(&self, menu: InsertMenu, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
-        let items: Vec<(&'static str, &'static str)> = match menu {
-            InsertMenu::Rule => TEMPLATE_KINDS.to_vec(),
-            InsertMenu::Action => graph::ACTION_KINDS.iter().map(|k| (*k, canvas::step_label(k))).collect(),
-        };
+        let items = insert_items(menu);
         let mut col = v_flex()
             .id(("gate-ed-insert-menu", menu as usize))
+            .track_scroll(&self.insert_scroll)
             .w(px(200.0))
             .max_h(px(400.0))
             .overflow_y_scroll()
@@ -1636,10 +1684,12 @@ impl GateEditor {
             col = col.child(
                 div()
                     .id(("gate-ed-insert-item", i))
+                    .flex_shrink_0()
                     .px(px(10.0))
                     .py(px(6.0))
                     .rounded(px(4.0))
                     .cursor_pointer()
+                    .when(self.insert_hi == Some(i), |d| d.bg(t.subtle_fill_secondary))
                     .hover(|d| d.bg(t.subtle_fill_secondary))
                     .active(|d| d.bg(t.subtle_fill_tertiary))
                     .child(body(tr(label)))

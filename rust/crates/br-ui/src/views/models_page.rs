@@ -19,7 +19,7 @@ use gpui::{
 use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::controls::{
-    FluentButton, FluentDropdownButton, FluentHyperlinkButton, FluentInfoBar, FluentProgressBar,
+    DropdownNav, FluentButton, FluentDropdownButton, FluentHyperlinkButton, FluentInfoBar, FluentProgressBar,
     FluentProgressRing,
 
     InfoBarSeverity, fluent_card, render_content_dialog, render_dropdown_popup,
@@ -220,6 +220,7 @@ pub struct ModelsView {
     ocr_error: Option<String>,
     ocr_error_locked: bool,
     open_dropdown: Option<&'static str>,
+    dropdown_hi: Option<usize>,
     choices_open: Vec<&'static str>,
     notice_closed: bool,
     combo_bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
@@ -302,6 +303,7 @@ impl ModelsView {
             ocr_error: None,
             ocr_error_locked: false,
             open_dropdown: None,
+            dropdown_hi: None,
             on_open_setting: None,
             choices_open: Vec::new(),
             notice_closed: false,
@@ -394,6 +396,7 @@ impl ModelsView {
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.open_dropdown = None;
+                                this.dropdown_hi = None;
                                 this.edition_dialog = Some(to);
                                 this.reload(cx);
                                 cx.notify();
@@ -405,6 +408,7 @@ impl ModelsView {
 
     fn select_ocr_setting(&mut self, key: &'static str, value: &'static str, cx: &mut Context<Self>) {
         self.open_dropdown = None;
+        self.dropdown_hi = None;
         if self.busy || self.downloading || self.list.downloading || self.load_failed {
             cx.notify();
             return;
@@ -500,7 +504,7 @@ impl ModelsView {
                         div()
                             .relative()
                             .child(
-                                FluentDropdownButton::new("models-embedding-precision", prec_label)
+                                self.keyed_dropdown(FluentDropdownButton::new("models-embedding-precision", prec_label), "inference.embeddingPrecision", cx)
                                     .min_w(px(160.0))
                                     .fit_choices(prec_choices)
                                     .disabled(is_busy)
@@ -513,6 +517,7 @@ impl ModelsView {
                                         } else {
                                             Some("inference.embeddingPrecision")
                                         };
+                                        this.dropdown_hi = None;
                                         cx.notify();
                                     })),
                             )
@@ -574,7 +579,7 @@ impl ModelsView {
                         div()
                             .relative()
                             .child(
-                                FluentDropdownButton::new("models-ner-precision", label)
+                                self.keyed_dropdown(FluentDropdownButton::new("models-ner-precision", label), "inference.nerPrecision", cx)
                                     .min_w(px(160.0))
                                     .fit_choices(choices)
                                     .disabled(is_busy)
@@ -587,6 +592,7 @@ impl ModelsView {
                                         } else {
                                             Some("inference.nerPrecision")
                                         };
+                                        this.dropdown_hi = None;
                                         cx.notify();
                                     })),
                             )
@@ -657,6 +663,7 @@ impl ModelsView {
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.open_dropdown = None;
+                        this.dropdown_hi = None;
                         if let Some(pos) = this.choices_open.iter().position(|x| *x == id) {
                             this.choices_open.remove(pos);
                         } else {
@@ -726,7 +733,7 @@ impl ModelsView {
                                 div()
                                     .relative()
                                     .child(
-                                        FluentDropdownButton::new("models-ocr-model", model_label)
+                                        self.keyed_dropdown(FluentDropdownButton::new("models-ocr-model", model_label), "ocr.model", cx)
                                             .min_w(px(160.0))
                                             .fit_choices(model_choices)
                                             .disabled(model_disabled)
@@ -738,6 +745,7 @@ impl ModelsView {
                                                     } else {
                                                         Some("ocr.model")
                                                     };
+                                                this.dropdown_hi = None;
                                                 cx.notify();
                                             })),
                                     )
@@ -760,7 +768,7 @@ impl ModelsView {
                                 div()
                                     .relative()
                                     .child(
-                                        FluentDropdownButton::new("models-ocr-precision", precision_label)
+                                        self.keyed_dropdown(FluentDropdownButton::new("models-ocr-precision", precision_label), "ocr.precision", cx)
                                             .min_w(px(160.0))
                                             .fit_choices(precision_choices)
                                             .disabled(precision_disabled)
@@ -773,6 +781,7 @@ impl ModelsView {
                                                 } else {
                                                     Some("ocr.precision")
                                                 };
+                                                this.dropdown_hi = None;
                                                 cx.notify();
                                             })),
                                     )
@@ -782,6 +791,109 @@ impl ModelsView {
                     .child(caption(precision_caption).text_color(t.text_secondary)),
             )
             .into_any_element()
+    }
+
+    fn dropdown_nav(&mut self, key: &'static str, nav: DropdownNav, cx: &mut Context<Self>) {
+        let open = self.open_dropdown == Some(key);
+        match nav {
+            DropdownNav::Open(hi) => {
+                self.open_dropdown = Some(key);
+                self.dropdown_hi = hi;
+            }
+            DropdownNav::Move(i) if open => self.dropdown_hi = Some(i),
+            DropdownNav::Pick(i) => {
+                if let Some((values, _, _)) = self.ocr_dropdown_entries(key)
+                    && let Some(&val) = values.get(i)
+                {
+                    self.select_ocr_setting(key, val, cx);
+                }
+                return;
+            }
+            DropdownNav::Close if open => self.open_dropdown = None,
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    fn keyed_dropdown(
+        &self,
+        button: FluentDropdownButton,
+        key: &'static str,
+        cx: &mut Context<Self>,
+    ) -> FluentDropdownButton {
+        let (len, sel) = self
+            .ocr_dropdown_entries(key)
+            .map_or((0, None), |(_, items, idx)| (items.len(), Some(idx)));
+        let hi = self.dropdown_hi.filter(|_| self.open_dropdown == Some(key));
+        button.keyboard(
+            len,
+            sel,
+            hi,
+            cx.listener(move |this, nav: &DropdownNav, _, cx| this.dropdown_nav(key, *nav, cx)),
+        )
+        .arrows_open_list()
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn ocr_dropdown_entries(
+        &self,
+        key: &'static str,
+    ) -> Option<(&'static [&'static str], Vec<SharedString>, usize)> {
+        let s = self.agent.settings();
+        let ocr = &s.ocr;
+        Some(match key {
+            "ocr.model" => {
+                let items = OCR_MODELS
+                    .iter()
+                    .filter_map(|v| {
+                        ocr_model_choice(v).map(|(l, _)| SharedString::new_static(l))
+                    })
+                    .collect();
+                let idx = OCR_MODELS
+                    .iter()
+                    .position(|v| *v == ocr.model.as_str())
+                    .unwrap_or(0);
+                (&OCR_MODELS, items, idx)
+            }
+            "ocr.precision" => {
+                let items = OCR_PRECISIONS
+                    .iter()
+                    .filter_map(|v| {
+                        ocr_precision_choice(v).map(|(l, _)| SharedString::new_static(l))
+                    })
+                    .collect();
+                let idx = OCR_PRECISIONS
+                    .iter()
+                    .position(|v| *v == ocr.precision.as_str())
+                    .unwrap_or(0);
+                (&OCR_PRECISIONS, items, idx)
+            }
+            "inference.embeddingPrecision" => {
+                let items = EMBEDDING_PRECISIONS
+                    .iter()
+                    .filter_map(|v| {
+                        embedding_precision_choice(v).map(SharedString::new_static)
+                    })
+                    .collect();
+                let idx = EMBEDDING_PRECISIONS
+                    .iter()
+                    .position(|v| *v == s.inference.embedding_precision.as_str())
+                    .unwrap_or(0);
+                (&EMBEDDING_PRECISIONS, items, idx)
+            }
+            "inference.nerPrecision" => {
+                let items = NER_PRECISIONS
+                    .iter()
+                    .filter_map(|v| ner_precision_choice(v).map(|(l, _)| SharedString::new_static(l)))
+                    .collect();
+                let idx = NER_PRECISIONS
+                    .iter()
+                    .position(|v| *v == s.inference.ner_precision.as_str())
+                    .unwrap_or(0);
+                (&NER_PRECISIONS, items, idx)
+            }
+            _ => return None,
+        })
     }
 
     fn render_ocr_dropdown_overlay(
@@ -799,60 +911,7 @@ impl ModelsView {
         if (key == "ocr.model" || key == "ocr.precision") && !ocr.enabled {
             return None;
         }
-        let (values, items, selected_idx): (&'static [&'static str], Vec<SharedString>, usize) =
-            match key {
-                "ocr.model" => {
-                    let items = OCR_MODELS
-                        .iter()
-                        .filter_map(|v| {
-                            ocr_model_choice(v).map(|(l, _)| SharedString::new_static(l))
-                        })
-                        .collect();
-                    let idx = OCR_MODELS
-                        .iter()
-                        .position(|v| *v == ocr.model.as_str())
-                        .unwrap_or(0);
-                    (&OCR_MODELS, items, idx)
-                }
-                "ocr.precision" => {
-                    let items = OCR_PRECISIONS
-                        .iter()
-                        .filter_map(|v| {
-                            ocr_precision_choice(v).map(|(l, _)| SharedString::new_static(l))
-                        })
-                        .collect();
-                    let idx = OCR_PRECISIONS
-                        .iter()
-                        .position(|v| *v == ocr.precision.as_str())
-                        .unwrap_or(0);
-                    (&OCR_PRECISIONS, items, idx)
-                }
-                "inference.embeddingPrecision" => {
-                    let items = EMBEDDING_PRECISIONS
-                        .iter()
-                        .filter_map(|v| {
-                            embedding_precision_choice(v).map(SharedString::new_static)
-                        })
-                        .collect();
-                    let idx = EMBEDDING_PRECISIONS
-                        .iter()
-                        .position(|v| *v == s.inference.embedding_precision.as_str())
-                        .unwrap_or(0);
-                    (&EMBEDDING_PRECISIONS, items, idx)
-                }
-                "inference.nerPrecision" => {
-                    let items = NER_PRECISIONS
-                        .iter()
-                        .filter_map(|v| ner_precision_choice(v).map(|(l, _)| SharedString::new_static(l)))
-                        .collect();
-                    let idx = NER_PRECISIONS
-                        .iter()
-                        .position(|v| *v == s.inference.ner_precision.as_str())
-                        .unwrap_or(0);
-                    (&NER_PRECISIONS, items, idx)
-                }
-                _ => return None,
-            };
+        let (values, items, selected_idx) = self.ocr_dropdown_entries(key)?;
 
         let anchor = self.combo_bounds.borrow().get(key).copied();
         let min_w = anchor.map_or(180.0f32, |b| 180.0f32.max(f32::from(b.size.width)));
@@ -861,7 +920,7 @@ impl ModelsView {
             "models-ocr-combo-popup",
             &items,
             selected_idx,
-            None,
+            self.dropdown_hi,
             min_w,
             t,
             move |idx, _window, cx| {
@@ -881,6 +940,7 @@ impl ModelsView {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.open_dropdown = None;
+                    this.dropdown_hi = None;
                     cx.notify();
                 }),
             );
@@ -987,6 +1047,7 @@ impl ModelsView {
 
     fn request_download(&mut self, target: String, target_label: String, cx: &mut Context<Self>) {
         self.open_dropdown = None;
+        self.dropdown_hi = None;
         self.confirm_dialog = Some(DownloadConfirm {
             target,
             target_label,
@@ -1437,6 +1498,7 @@ impl Render for ModelsView {
                                         .disabled(is_busy)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.open_dropdown = None;
+                                            this.dropdown_hi = None;
                                             this.remove_dialog = Some(remove.clone());
                                             cx.notify();
                                         })),
@@ -1537,6 +1599,7 @@ impl Render for ModelsView {
                         cx.stop_propagation();
                     } else if this.open_dropdown.is_some() {
                         this.open_dropdown = None;
+                        this.dropdown_hi = None;
                         cx.notify();
                         cx.stop_propagation();
                     }
