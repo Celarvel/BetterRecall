@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, S_OK};
 use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::{
-    AudioSessionStateActive, DEVICE_STATE_ACTIVE, IAudioSessionControl2, IAudioSessionManager2,
+    AudioSessionState, AudioSessionStateExpired, DEVICE_STATE_ACTIVE, IAudioSessionControl2, IAudioSessionManager2,
     IMMDeviceEnumerator, MMDeviceEnumerator, eRender,
 };
 use windows::Win32::System::Com::{
@@ -59,6 +59,10 @@ impl SoundTimeline {
 
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    fn last_change(&self) -> Option<i64> {
+        self.entries.back().map(|(at, _)| *at)
     }
 
     pub fn note(&mut self, qpc_100ns: i64, app: Option<Arc<str>>) {
@@ -115,6 +119,17 @@ impl SoundTimeline {
     pub fn clear(&mut self) {
         self.entries.clear();
     }
+}
+
+fn denied_start(listed_before: i64, last_change: Option<i64>, now: i64) -> i64 {
+    last_change
+        .map_or(listed_before, |at| at.max(listed_before))
+        .min(now)
+}
+
+// PRIVACY: a paused session stays listed, so a denied app that resumes is heard at the next meter read, not at the next listing.
+fn listed_state(state: Option<AudioSessionState>) -> bool {
+    state.is_some_and(|s| s != AudioSessionStateExpired)
 }
 
 pub fn stem(exe: &str) -> String {
@@ -259,6 +274,17 @@ impl SessionMeter {
             .note(qpc_100ns, app.map(Arc::from));
     }
 
+    // PRIVACY: a denied app first heard right after a listing may have played since the listing before it, so its span starts there.
+    fn note_denied_heard(&self, now: i64, listed_before: Option<i64>, app: Option<Arc<str>>) {
+        self.denied_now.store(app.is_some(), Ordering::Release);
+        let mut t = self.denied.lock().unwrap_or_else(|e| e.into_inner());
+        let at = match listed_before {
+            Some(from) if app.is_some() => denied_start(from, t.last_change(), now),
+            _ => now,
+        };
+        t.note(at, app);
+    }
+
     pub fn denied_spans(&self, start_qpc: i64, end_qpc: i64) -> Vec<(i64, i64, String)> {
         if !self.working.load(Ordering::Acquire) {
             return Vec::new();
@@ -346,6 +372,7 @@ fn run(weak: std::sync::Weak<SessionMeter>, own_pids: OwnPids, denied_sound: Den
     let mut labels: Labels = HashMap::new();
     let mut last_devices: Option<Instant> = None;
     let mut last_sessions: Option<Instant> = None;
+    let mut listed_at: Option<i64> = None;
     loop {
         let Some(me) = weak.upgrade() else {
             break;
@@ -367,7 +394,9 @@ fn run(weak: std::sync::Weak<SessionMeter>, own_pids: OwnPids, denied_sound: Den
             last_devices = Some(Instant::now());
             last_sessions = None;
         }
+        let mut listed_before = None;
         if last_sessions.is_none_or(|t| t.elapsed() >= SESSIONS_EVERY) {
+            listed_before = listed_at.replace(OutputCapture::qpc_100ns(qpc()));
             sessions = active_sessions(&managers, &own_pids, &denied_sound, &mut labels);
             last_sessions = Some(Instant::now());
         }
@@ -387,20 +416,16 @@ fn run(weak: std::sync::Weak<SessionMeter>, own_pids: OwnPids, denied_sound: Den
             Err(_) => false,
         });
         let now = OutputCapture::qpc_100ns(qpc());
-        me.denied_now.store(denied.is_some(), Ordering::Release);
         me.timeline
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .note(now, loudest.map(|(_, l)| l));
         // PRIVACY: a denied app found by the first look counts from the moment the streams opened, not from the look.
-        let since = match me.unseen_since.swap(0, Ordering::AcqRel) {
-            0 => now,
-            t => t.min(now),
+        let heard_from = match me.unseen_since.swap(0, Ordering::AcqRel) {
+            0 => listed_before,
+            t => Some(t),
         };
-        me.denied
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .note(since, denied);
+        me.note_denied_heard(now, heard_from, denied);
         drop(me);
         thread::sleep(METER_EVERY);
     }
@@ -463,7 +488,7 @@ fn active_sessions(
                 continue;
             }
             // SAFETY: `ctl2` is a live IAudioSessionControl2 on this MTA thread.
-            if unsafe { ctl2.GetState() }.ok() != Some(AudioSessionStateActive) {
+            if !listed_state(unsafe { ctl2.GetState() }.ok()) {
                 continue;
             }
             // SAFETY: `ctl2` is a live IAudioSessionControl2 on this MTA thread.
@@ -637,6 +662,45 @@ mod tests {
         let mut lone = HashMap::new();
         lone.insert(5, (0, "msedgewebview2.exe".to_string()));
         assert_eq!(None, host_pid(5, &lone));
+    }
+
+    #[test]
+    fn a_new_denied_session_counts_from_the_listing_before() {
+        let _why = br_testwhy::why!("S21-A5: a denied app that began to play between two session listings was transcribed for up to 2 s; its span starts at the listing before, never inside an earlier span");
+        let vault = || Some(Arc::from("vault"));
+        let m = SessionMeter::for_test();
+        m.note_denied_heard(0, None, None);
+        m.note_denied_heard(4 * SEC, Some(2 * SEC), vault());
+        assert!(m.denied_now());
+        assert_eq!(
+            vec![(2 * SEC, 5 * SEC, "vault".to_string())],
+            m.denied_spans(0, 5 * SEC)
+        );
+        m.note_denied_heard(6 * SEC, Some(4 * SEC), None);
+        assert_eq!(
+            vec![(2 * SEC, 6 * SEC, "vault".to_string())],
+            m.denied_spans(0, 7 * SEC),
+            "the end of the sound is not moved back"
+        );
+        m.note_denied_heard(7 * SEC, None, vault());
+        assert_eq!(
+            vec![(7 * SEC, 8 * SEC, "vault".to_string())],
+            m.denied_spans(6 * SEC, 8 * SEC),
+            "between listings the sound counts from the meter read"
+        );
+        assert_eq!(6 * SEC, denied_start(4 * SEC, Some(6 * SEC), 8 * SEC));
+        assert_eq!(4 * SEC, denied_start(4 * SEC, None, 8 * SEC));
+        assert_eq!(8 * SEC, denied_start(9 * SEC, None, 8 * SEC));
+    }
+
+    #[test]
+    fn a_paused_session_stays_listed() {
+        use windows::Win32::Media::Audio::{AudioSessionStateActive, AudioSessionStateInactive};
+        let _why = br_testwhy::why!("S21-A5: only playing sessions were listed, so each time a denied app resumed up to 2 s of it reached the replay sound; paused sessions stay listed");
+        assert!(listed_state(Some(AudioSessionStateActive)));
+        assert!(listed_state(Some(AudioSessionStateInactive)));
+        assert!(!listed_state(Some(AudioSessionStateExpired)));
+        assert!(!listed_state(None));
     }
 
     #[test]

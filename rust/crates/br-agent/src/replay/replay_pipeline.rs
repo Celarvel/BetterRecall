@@ -415,6 +415,19 @@ impl ReplayPipeline {
         encoder_takes_texture && source_devices.all(|d| Arc::ptr_eq(&d, enc_dev))
     }
 
+    // PRIVACY: nothing is copied from the picture before an outage, so a mask that is gone stays black until a new frame arrives.
+    fn take_dirty(slot: &mut Slot, force_all: bool) -> Rect {
+        if !slot.source.picture_current() {
+            slot.force_full = true;
+            return Rect::default();
+        }
+        let dirty = slot.source.take_feed_dirty();
+        if std::mem::take(&mut slot.force_full) || force_all {
+            return Rect::new(0, 0, slot.source_width, slot.source_height);
+        }
+        dirty
+    }
+
     fn slot_masks(slot: &Slot, desktop_masks: &[Rect]) -> Vec<Rect> {
         let src_left = slot.source.info().left;
         let src_top = slot.source.info().top;
@@ -461,11 +474,7 @@ impl ReplayPipeline {
                 }
                 let src_w = slot.source_width;
                 let src_h = slot.source_height;
-                let mut dirty = slot.source.take_feed_dirty();
-                if slot.force_full || force_all {
-                    dirty = Rect::new(0, 0, src_w, src_h);
-                }
-                slot.force_full = false;
+                let dirty = Self::take_dirty(slot, force_all);
                 let mut wrote = false;
                 if !DirtyMapper::is_empty(dirty)
                     && let Some(latest) = slot.source.latest()
@@ -602,6 +611,12 @@ impl ReplayPipeline {
         let cursor = CursorProbe::current();
         let cursor_moved = cursor != self.cursor;
         self.cursor = cursor;
+        for slot in &mut self.slots {
+            if slot.pending >= 0 && !slot.source.picture_current() {
+                slot.pending = -1;
+                slot.force_full = true;
+            }
+        }
         let any_pending = self.slots.iter().any(|s| s.pending >= 0);
         let mut restored = false;
         if self.painter.has_patch() && (cursor_moved || any_pending) {
@@ -787,11 +802,7 @@ impl ReplayPipeline {
             let src_w = slot.source_width;
             let src_h = slot.source_height;
             let _g = src_dev.gate.lock().unwrap_or_else(|e| e.into_inner());
-            let mut dirty = slot.source.take_feed_dirty();
-            if slot.force_full || force_all {
-                dirty = Rect::new(0, 0, src_w, src_h);
-            }
-            slot.force_full = false;
+            let dirty = Self::take_dirty(slot, force_all);
             if !DirtyMapper::is_empty(dirty)
                 && let Some(latest) = slot.source.latest()
             {
@@ -921,4 +932,335 @@ fn find_cursor_slot(
         ));
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capture::gpu_devices::{GpuDevices, OutputInfo};
+    use crate::capture::output_capture::FrameFeed;
+    use crate::replay::video_encoders::LatencyStats;
+    use std::sync::Mutex;
+    use std::time::Duration;
+    use windows::Win32::Graphics::Direct3D11::D3D11_SUBRESOURCE_DATA;
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+
+    const W: i32 = 640;
+    const H: i32 = 480;
+    const LEFT: i32 = -20_000;
+
+    struct FakeEncoder {
+        copies: bool,
+        last: Arc<Mutex<Option<ID3D11Texture2D>>>,
+        latency: LatencyStats,
+    }
+
+    impl VideoEncoder for FakeEncoder {
+        fn codec(&self) -> crate::replay::bitstream::VideoCodec {
+            crate::replay::bitstream::VideoCodec::H264
+        }
+        fn api(&self) -> &str {
+            "fake"
+        }
+        fn name(&self) -> &str {
+            "fake"
+        }
+        fn width(&self) -> i32 {
+            W
+        }
+        fn height(&self) -> i32 {
+            H
+        }
+        fn surface_width(&self) -> i32 {
+            W
+        }
+        fn surface_height(&self) -> i32 {
+            H
+        }
+        fn copies_input(&self) -> bool {
+            self.copies
+        }
+        fn ready_for_input(&self) -> bool {
+            true
+        }
+        fn try_submit(&self, nv12: &ID3D11Texture2D, _pts: i64, _key: bool) -> bool {
+            *self.last.lock().unwrap() = Some(nv12.clone());
+            true
+        }
+        fn frames_in(&self) -> i64 {
+            0
+        }
+        fn packets_out(&self) -> i64 {
+            0
+        }
+        fn frames_dropped(&self) -> i64 {
+            0
+        }
+        fn forced_keyframes(&self) -> i64 {
+            0
+        }
+        fn error(&self) -> Option<String> {
+            None
+        }
+        fn latency(&self) -> &LatencyStats {
+            &self.latency
+        }
+        fn dispose(&self) {}
+    }
+
+    fn solid(dev: &GpuDevice, v: u8) -> ID3D11Texture2D {
+        let px = vec![v; (W * H * 4) as usize];
+        let init = D3D11_SUBRESOURCE_DATA {
+            pSysMem: px.as_ptr().cast(),
+            SysMemPitch: (W * 4) as u32,
+            SysMemSlicePitch: 0,
+        };
+        let desc = desc(DXGI_FORMAT_B8G8R8A8_UNORM, false);
+        let mut t = None;
+        let _g = dev.gate.lock().unwrap();
+        // SAFETY: desc is valid and px outlives the call with W * H * 4 bytes.
+        unsafe { dev.device.CreateTexture2D(&desc, Some(&init), Some(&mut t)) }.unwrap();
+        t.unwrap()
+    }
+
+    fn desc(
+        format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
+        staging: bool,
+    ) -> D3D11_TEXTURE2D_DESC {
+        D3D11_TEXTURE2D_DESC {
+            Width: W as u32,
+            Height: H as u32,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: if staging { D3D11_USAGE_STAGING } else { D3D11_USAGE_DEFAULT },
+            BindFlags: 0,
+            CPUAccessFlags: if staging { D3D11_CPU_ACCESS_READ.0 as u32 } else { 0 },
+            MiscFlags: 0,
+        }
+    }
+
+    fn luma(dev: &GpuDevice, tex: &ID3D11Texture2D, x: usize, y: usize) -> u8 {
+        let _g = dev.gate.lock().unwrap();
+        let mut st = None;
+        // SAFETY: the staging texture matches the NV12 surface and is unmapped before release.
+        unsafe {
+            dev.device
+                .CreateTexture2D(&desc(DXGI_FORMAT_NV12, true), None, Some(&mut st))
+                .unwrap();
+            let st: ID3D11Resource = st.unwrap().cast().unwrap();
+            dev.context.CopyResource(&st, &tex.cast::<ID3D11Resource>().unwrap());
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            dev.context.Map(&st, 0, D3D11_MAP_READ, 0, Some(&mut m)).unwrap();
+            let v = *m.pData.cast::<u8>().add(y * m.RowPitch as usize + x);
+            dev.context.Unmap(&st, 0);
+            v
+        }
+    }
+
+    struct Rig {
+        dev: Arc<GpuDevice>,
+        feed: FrameFeed,
+        pipe: ReplayPipeline,
+        last: Arc<Mutex<Option<ID3D11Texture2D>>>,
+        pts: i64,
+    }
+
+    impl Rig {
+        fn run(&mut self, masks: &[Rect]) -> u8 {
+            for _ in 0..4 {
+                self.pts += 10_000_000;
+                self.pipe.tick(self.pts, masks, false);
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            let t = self.last.lock().unwrap().clone().unwrap();
+            luma(&self.dev, &t, 300, 200)
+        }
+    }
+
+    fn rig(gpu_path: bool) -> Option<Rig> {
+        let devices = GpuDeviceCache::new();
+        let (adapter, dev) = GpuDevices::adapters()
+            .into_iter()
+            .find_map(|a| devices.get(a.luid).ok().map(|d| (a, d)))?;
+        let source = Arc::new(OutputCapture::new(
+            OutputInfo {
+                index: 0,
+                device_name: r"\\.\DISPLAY1".to_string(),
+                adapter_luid: dev.luid,
+                vendor_id: dev.vendor_id,
+                adapter_name: "gpu".to_string(),
+                left: LEFT,
+                top: 0,
+                width: W,
+                height: H,
+                monitor: 0,
+                refresh_hz: 60,
+            },
+            Arc::new(GpuDeviceCache::new()),
+            Arc::new(|_| {}),
+        ));
+        let mut feed = FrameFeed::new(&source, &dev);
+        feed.backend_up();
+        let last = Arc::new(Mutex::new(None));
+        let encoder = Box::new(FakeEncoder {
+            copies: !gpu_path,
+            last: last.clone(),
+            latency: LatencyStats::new(),
+        });
+        let layout = CanvasLayout::compute(
+            &[MonitorPlacement { index: 0, left: LEFT, top: 0, width: W, height: H }],
+            Some("native"),
+            100,
+            4096,
+            4096,
+        )
+        .unwrap();
+        let mk = |format, usage, bind: i32, cpu: i32| {
+            let d = D3D11_TEXTURE2D_DESC {
+                Usage: usage,
+                BindFlags: bind as u32,
+                CPUAccessFlags: cpu as u32,
+                ..desc(format, false)
+            };
+            let mut t = None;
+            // SAFETY: d is a valid texture descriptor and t a valid out-pointer.
+            unsafe { dev.device.CreateTexture2D(&d, None, Some(&mut t)) }.unwrap();
+            t.unwrap()
+        };
+        let staging = || mk(DXGI_FORMAT_NV12, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0);
+        let mirror = mk(
+            DXGI_FORMAT_NV12,
+            D3D11_USAGE_STAGING,
+            0,
+            D3D11_CPU_ACCESS_READ.0 | D3D11_CPU_ACCESS_WRITE.0,
+        );
+        let pool = gpu_path.then(|| {
+            std::array::from_fn(|_| {
+                mk(
+                    DXGI_FORMAT_NV12,
+                    D3D11_USAGE_DEFAULT,
+                    D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0,
+                    0,
+                )
+            })
+        });
+        let scaler = VideoScaler::new(
+            dev.clone(),
+            VideoScalerParams {
+                src_w: W,
+                src_h: H,
+                dst_w: W,
+                dst_h: H,
+                dst_format: DXGI_FORMAT_NV12,
+                with_staging: false,
+                rotation_degrees: 0,
+            },
+        )
+        .ok()?;
+        let slot = Slot {
+            source: source.clone(),
+            dest: Rect::new(0, 0, W, H),
+            scaler,
+            stagings: [staging(), staging()],
+            generation: source.feed_generation(),
+            source_width: W,
+            source_height: H,
+            pending: -1,
+            pending_rect: Rect::default(),
+            next_staging: 0,
+            masks: Vec::new(),
+            force_full: true,
+        };
+        let gpu = gpu_path.then(|| GpuComposite::new(dev.clone(), W, H).unwrap());
+        let pipe = ReplayPipeline {
+            spec: PipelineSpec {
+                key: "canvas".to_string(),
+                sources: vec![source],
+                candidate: EncoderCandidate {
+                    adapter,
+                    codec: crate::replay::bitstream::VideoCodec::H264,
+                    api: "fake".to_string(),
+                },
+                fps: 30,
+                kbps: 1000,
+                resolution: "native".to_string(),
+                scale_percent: 100,
+            },
+            stream: Arc::new(
+                VideoStream::new("canvas", 1 << 20, Duration::from_secs(5), false).unwrap(),
+            ),
+            encoder,
+            layout,
+            pacer: FramePacer::new(30, 10_000_000),
+            enc_dev: dev.clone(),
+            mirror,
+            pool,
+            gpu,
+            slots: vec![slot],
+            pool_index: -1,
+            canvas_changed: true,
+            last_submit_pts: i64::MIN / 2,
+            last_forced_pts: i64::MIN / 2,
+            painter: CursorPainter::new(),
+            cursor: CursorState::HIDDEN,
+            needs_rebuild: false,
+            encoder_failure: None,
+            watchdog: EncoderWatchdog::new(tick_count64(), i64::MAX / 4),
+            synthetic_motion: AtomicBool::new(false),
+            motion_ticks: AtomicI64::new(0),
+            motion_ticks_at_warm: AtomicI64::new(0),
+            motion_frame: 0,
+            copy_ticks: 0,
+            copy_count: 0,
+            submit_count: 0,
+            repeat_count: 0,
+            busy_count: 0,
+        };
+        Some(Rig { dev, feed, pipe, last, pts: 0 })
+    }
+
+    fn closed_window_stays_black(gpu_path: bool, restarted: bool) {
+        let Some(mut r) = rig(gpu_path) else {
+            eprintln!("no GPU with a video processor: skipped");
+            return;
+        };
+        assert_eq!(gpu_path, r.pipe.gpu_compositing());
+        let window = [Rect::new(LEFT + 200, 100, LEFT + 400, 300)];
+        let white = solid(&r.dev, 255);
+        r.feed.frame(&white);
+        assert!(r.run(&[]) > 200, "control: without a mask the picture is visible");
+        assert!(r.run(&window) < 30, "control: the mask blacks the window out");
+        r.feed.backend_lost();
+        if restarted {
+            r.feed.backend_up();
+        }
+        let stale = r.run(&[]);
+        assert!(
+            stale < 30,
+            "the window closed during the outage shows from the old picture: luma {stale}"
+        );
+        if !restarted {
+            r.feed.backend_up();
+        }
+        let grey = solid(&r.dev, 128);
+        r.feed.frame(&grey);
+        let fresh = r.run(&[]);
+        assert!((100..180).contains(&fresh), "the first new picture is shown: luma {fresh}");
+    }
+
+    #[test]
+    fn gpu_canvas_keeps_a_mask_until_a_new_picture_arrives() {
+        let _why = br_testwhy::why!("S21-A1: a hidden window closed while screen capture was down showed up in the replay from the old picture (GPU canvas); masks are only removed with a new picture");
+        closed_window_stays_black(true, false);
+        closed_window_stays_black(true, true);
+    }
+
+    #[test]
+    fn cpu_canvas_keeps_a_mask_until_a_new_picture_arrives() {
+        let _why = br_testwhy::why!("S21-A1: a hidden window closed while screen capture was down showed up in the replay from the old picture (CPU canvas); masks are only removed with a new picture");
+        closed_window_stays_black(false, false);
+        closed_window_stays_black(false, true);
+    }
 }

@@ -83,8 +83,8 @@ pub use performance::{
     PerfBudget, PerfContext, PerfMode, ThreadsRule, WhisperRule, WorkerPriority,
 };
 pub use privacy_guard::{
-    GUARDED_PRIVACY_KEYS, apply_guarded_key, extract_guarded_values, restore_weakened_keys,
-    restore_weakened_keys_trusting, weakened_keys,
+    GUARDED_PRIVACY_KEYS, KEY_PROTECTION, apply_guarded_key, extract_guarded_values,
+    key_protection_weaker, restore_weakened_keys, restore_weakened_keys_trusting, weakened_keys,
 };
 pub use settings::{
     AiDefaults, AiSettings, AiShare, AudioSettings, CaptureSettings, DeveloperSettings,
