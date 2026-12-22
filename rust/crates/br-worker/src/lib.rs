@@ -19,6 +19,7 @@ pub use zero::ZeroOnDrop;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use br_contracts::atomic_file::{with_suffix, write_with};
 use br_contracts::{BenchResult, DataPaths};
 
 use crate::args::WorkerArgs;
@@ -183,7 +184,8 @@ pub fn bench_once_with(engine: &dyn IWorkerEngine, out: &Path) -> Result<BenchRe
     let _ = std::fs::remove_file(&partial_path);
     let write_partial = |res: &BenchResult| {
         if let Ok(json) = br_contracts::to_json_string(res) {
-            let _ = br_contracts::atomic_file::write_unsynced(&partial_path, json.as_bytes());
+            let tmp = with_suffix(&partial_path, ".tmp");
+            let _ = write_with(&partial_path, &tmp, json.as_bytes(), false, |tmp, path| std::fs::rename(tmp, path));
         }
     };
     let result = engine
