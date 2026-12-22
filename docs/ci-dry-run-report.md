@@ -87,7 +87,7 @@ Ran on GitHub for the first time in the dry run of section 7.
 
 **Review findings, fixed in 442396d6:** the packing gate accepted a signature from a revoked or retired release key; a trust file missing from `ci\trust-pins.json` went unnoticed; attestations were not tied to the commit; Setup translations were not checked; Clippy and tests compiled with different debug settings.
 
-**Open: this stops a real release.** `worker_exe_real_mode_loads_runtimes_under_hardening` fails on GitHub on both tries. It expects the worker to report `OpenVINO`. A runner has no Intel GPU or NPU, so the worker picks the plain CPU engine, as designed (`device_selection.rs`). OpenVINO itself loaded there (`OpenVINO 2026.4.1 ... devices [CPU]`). The test has to accept `CPU` on such a PC and check that log line instead; a test edit of this kind needs the maintainer's approval.
+**Fixed after the run, not yet run on GitHub.** `worker_exe_real_mode_loads_runtimes_under_hardening` failed on GitHub on both tries, which would stop a real release. It expected the worker to report `OpenVINO`. A runner has no Intel GPU or NPU, so the worker picks the plain CPU engine, as designed (`device_selection.rs`). OpenVINO itself loaded there (`OpenVINO 2026.4.1 ... devices [CPU]`). The test now reads that log line: with a GPU or NPU in the list it still expects `OpenVINO`, without one it expects another engine (edit approved by the maintainer). On the PC all 45 conformance tests pass; the runner branch gets its first real run in the next dry run.
 
 **Compared with a PC build of the same commit and trust chain** (`build_installer.py --ci-stage layout`):
 
