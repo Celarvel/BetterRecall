@@ -3030,15 +3030,28 @@ pub fn shortcut_used_by(
     })
 }
 
-pub fn format_decimal_size(bytes: i64) -> String {
-    let clamped = bytes.max(0) as f64;
-    if clamped >= 1_000_000_000.0 {
-        trf("{0} GB", &[&crate::i18n::decimal(clamped / 1e9, 1)])
-    } else if bytes > 0 && clamped < 100_000.0 {
-        trf("{0} KB", &[&((bytes + 999) / 1000)])
-    } else {
-        trf("{0} MB", &[&crate::i18n::decimal(clamped / 1e6, 1)])
+fn size_text(bytes: i64, base: f64, smallest: usize) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut v = bytes.max(0) as f64 / base.powi(smallest as i32);
+    let mut unit = smallest;
+    while v >= base && unit < UNITS.len() - 1 {
+        v /= base;
+        unit += 1;
     }
+    let tenths = (v * 10.0).round();
+    let whole = smallest == 0 && tenths % 10.0 == 0.0;
+    format!("{} {}", crate::i18n::decimal(tenths / 10.0, usize::from(!whole)), UNITS[unit])
+}
+
+pub fn format_size(bytes: i64) -> String {
+    size_text(bytes, 1024.0, 0)
+}
+
+pub fn format_decimal_size(bytes: i64) -> String {
+    if (1..100_000).contains(&bytes) {
+        return format!("{} KB", (bytes + 999) / 1000);
+    }
+    size_text(bytes, 1000.0, 2)
 }
 
 pub fn transfer_text(done: u64, total: u64, bytes_per_second: f64) -> String {

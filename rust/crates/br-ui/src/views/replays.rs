@@ -987,7 +987,7 @@ impl Render for ReplaysView {
                     let details = format!(
                         "{} · {} · {enc}",
                         format_duration(clip.duration_ms),
-                        crate::views::settings_schema::format_decimal_size(clip.bytes)
+                        crate::views::settings_schema::format_size(clip.bytes)
                     );
                     let clip_play = clip.clone();
                     let clip_del = clip.clone();

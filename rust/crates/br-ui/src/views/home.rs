@@ -407,7 +407,7 @@ pub fn render_home_page(
     let mut stats: Vec<(&'static str, String)> = Vec::with_capacity(7);
     if !st.locked {
         stats.push(("Captures", format_int_commas(st.store.rows)));
-        stats.push(("Storage", crate::views::settings_schema::format_decimal_size(st.store.bytes)));
+        stats.push(("Storage", crate::views::settings_schema::format_size(st.store.bytes)));
         stats.push((
             "Oldest capture",
             st.store

@@ -4812,7 +4812,7 @@ impl SettingsShellView {
             .perf_estimate
             .as_ref()
             .is_some_and(|e| e.hwcheck_weak || e.bench_duty.is_some_and(|d| d > 0.20));
-        let format_gb = |bytes: u64| crate::i18n::decimal(bytes as f64 / 1e9, 1);
+        let format_gb = |bytes: u64| crate::i18n::decimal(bytes as f64 / 1_073_741_824.0, 1);
 
         let notice = match active {
             PerfMode::Throttled => Some((

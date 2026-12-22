@@ -174,7 +174,7 @@ impl Render for ShotPromptView {
             "{} x {}  |  {}  |  {fmt}",
             self.spec.width,
             self.spec.height,
-            crate::views::settings_schema::format_decimal_size(self.spec.bytes as i64)
+            crate::views::settings_schema::format_size(self.spec.bytes as i64)
         );
         let countdown = trf("No answer in {0} s blocks this screenshot.", &[&self.seconds_left]);
         v_flex()

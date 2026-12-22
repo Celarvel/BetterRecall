@@ -1201,7 +1201,7 @@ pub fn status_detail_parts(st: &AgentStatus, window_width: f32) -> Vec<String> {
     if window_width >= 1000.0 {
         parts.push(trf(
             "{0} captures, {1}",
-            &[&format_int_commas(st.store.rows), &crate::views::settings_schema::format_decimal_size(st.store.bytes)],
+            &[&format_int_commas(st.store.rows), &crate::views::settings_schema::format_size(st.store.bytes)],
         ));
     }
     parts
