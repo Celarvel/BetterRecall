@@ -1797,14 +1797,7 @@ impl CaptureService {
             .take()
             && h.thread().id() != thread::current().id()
         {
-            let deadline = std::time::Instant::now()
-                + Duration::from_millis(OutputCapture::STOP_WAIT_MS + 1000);
-            while !h.is_finished() && std::time::Instant::now() < deadline {
-                thread::sleep(Duration::from_millis(25));
-            }
-            if h.is_finished() {
-                let _ = h.join();
-            }
+            crate::util::join_within(h, Duration::from_millis(OutputCapture::STOP_WAIT_MS + 1000));
         }
         {
             let (lock, cv) = &*self.timer_stop;

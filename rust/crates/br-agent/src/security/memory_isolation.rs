@@ -17,7 +17,7 @@ use windows::Win32::Security::{
 };
 use windows::Win32::System::ErrorReporting::WerAddExcludedApplication;
 use windows::Win32::System::Memory::{
-    GetProcessWorkingSetSizeEx, SETPROCESSWORKINGSETSIZEEX_FLAGS, SetProcessWorkingSetSizeEx,
+    SETPROCESSWORKINGSETSIZEEX_FLAGS, SetProcessWorkingSetSizeEx,
 };
 use windows::Win32::System::Threading::{
     GetCurrentProcess, ProcessDynamicCodePolicy, ProcessImageLoadPolicy,
@@ -30,6 +30,22 @@ use crate::util::AgentLog;
 
 static APPLIED: LazyLock<Mutex<Vec<String>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 static SKIPPED: LazyLock<Mutex<Vec<String>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
+static LOCKED_BYTES: Mutex<LockedBytes> = Mutex::new(LockedBytes {
+    held_frames: 0,
+    replay: 0,
+});
+
+struct LockedBytes {
+    held_frames: i64,
+    replay: i64,
+}
+
+impl LockedBytes {
+    fn total(&self) -> i64 {
+        self.held_frames + self.replay
+    }
+}
 
 pub struct MemoryIsolation;
 
@@ -113,79 +129,56 @@ impl MemoryIsolation {
         });
     }
 
-    pub fn reserve_working_set(locked_bytes: i64) -> bool {
-        // SAFETY: GetCurrentProcess returns the constant current-process pseudo-handle with no preconditions.
-        let self_proc = unsafe { GetCurrentProcess() };
-        let mut min: usize = 0;
-        let mut max: usize = 0;
-        let mut flags: u32 = 0;
-        // SAFETY: self_proc is the current-process pseudo-handle and min, max, and flags are valid writable stack locations.
-        if !unsafe { GetProcessWorkingSetSizeEx(self_proc, &mut min, &mut max, &mut flags) }
-            .as_bool()
-        {
-            return false;
-        }
-        let want_min = (min as i64).max(locked_bytes + 96 * 1024 * 1024) as usize;
-        let want_max = (max as i64).max(want_min as i64 + 512 * 1024 * 1024) as usize;
-        const MIN_DISABLE: u32 = 0x2;
-        const MAX_DISABLE: u32 = 0x8;
-        // SAFETY: self_proc is the current-process pseudo-handle and sizes and flags are valid plain values.
-        let ok = unsafe {
-            SetProcessWorkingSetSizeEx(
-                self_proc,
-                want_min,
-                want_max,
-                SETPROCESSWORKINGSETSIZEEX_FLAGS(MIN_DISABLE | MAX_DISABLE),
-            )
-        };
-        if ok.is_err() {
-            // SAFETY: GetLastError reads the calling thread's last Win32 error code with no preconditions.
-            let err = unsafe { GetLastError().0 };
-            AgentLog::warn(&format!("SetProcessWorkingSetSizeEx failed ({err})"));
-            false
-        } else {
-            true
+    pub fn reserve_held_frames(bytes: i64) -> bool {
+        // LOCK: Held while the size is set so an older sum cannot overwrite a newer one.
+        let mut locked = LOCKED_BYTES.lock().unwrap_or_else(|e| e.into_inner());
+        locked.held_frames = locked.held_frames.max(bytes);
+        apply_working_set(locked.total())
+    }
+
+    pub fn release_held_frames() {
+        // LOCK: Held while the size is set so an older sum cannot overwrite a newer one.
+        let mut locked = LOCKED_BYTES.lock().unwrap_or_else(|e| e.into_inner());
+        if locked.held_frames != 0 {
+            locked.held_frames = 0;
+            apply_working_set(locked.total());
         }
     }
 
-    pub fn set_working_set_floor(locked_bytes: i64) -> bool {
-        // SAFETY: GetCurrentProcess returns the constant current-process pseudo-handle with no preconditions.
-        let self_proc = unsafe { GetCurrentProcess() };
-        let mut min: usize = 0;
-        let mut max: usize = 0;
-        let mut flags: u32 = 0;
-        // SAFETY: self_proc is the current-process pseudo-handle and min, max, and flags are valid writable stack locations.
-        if !unsafe { GetProcessWorkingSetSizeEx(self_proc, &mut min, &mut max, &mut flags) }
-            .as_bool()
-        {
-            return false;
-        }
-        let (want_min, want_max) = Self::floor_sizes(locked_bytes);
-        const MIN_DISABLE: u32 = 0x2;
-        const MAX_DISABLE: u32 = 0x8;
-        // SAFETY: self_proc is the current-process pseudo-handle and sizes and flags are valid plain values.
-        let ok = unsafe {
-            SetProcessWorkingSetSizeEx(
-                self_proc,
-                want_min,
-                want_max,
-                SETPROCESSWORKINGSETSIZEEX_FLAGS(MIN_DISABLE | MAX_DISABLE),
-            )
-        };
-        if ok.is_err() {
-            // SAFETY: GetLastError reads the calling thread's last Win32 error code with no preconditions.
-            let err = unsafe { GetLastError().0 };
-            AgentLog::warn(&format!("SetProcessWorkingSetSizeEx failed ({err})"));
-            false
-        } else {
-            true
-        }
+    pub fn reserve_replay(bytes: i64) -> bool {
+        // LOCK: Held while the size is set so an older sum cannot overwrite a newer one.
+        let mut locked = LOCKED_BYTES.lock().unwrap_or_else(|e| e.into_inner());
+        locked.replay = bytes.max(0);
+        apply_working_set(locked.total())
     }
 
     pub const fn floor_sizes(locked_bytes: i64) -> (usize, usize) {
         let locked = if locked_bytes > 0 { locked_bytes } else { 0 };
         let min = locked + 96 * 1024 * 1024;
         (min as usize, (min + 512 * 1024 * 1024) as usize)
+    }
+}
+
+fn apply_working_set(locked_bytes: i64) -> bool {
+    let (want_min, want_max) = MemoryIsolation::floor_sizes(locked_bytes);
+    const MIN_DISABLE: u32 = 0x2;
+    const MAX_DISABLE: u32 = 0x8;
+    // SAFETY: GetCurrentProcess is the current-process pseudo-handle and sizes and flags are valid plain values.
+    let ok = unsafe {
+        SetProcessWorkingSetSizeEx(
+            GetCurrentProcess(),
+            want_min,
+            want_max,
+            SETPROCESSWORKINGSETSIZEEX_FLAGS(MIN_DISABLE | MAX_DISABLE),
+        )
+    };
+    if ok.is_err() {
+        // SAFETY: GetLastError reads the calling thread's last Win32 error code with no preconditions.
+        let err = unsafe { GetLastError().0 };
+        AgentLog::warn(&format!("SetProcessWorkingSetSizeEx failed ({err})"));
+        false
+    } else {
+        true
     }
 }
 
@@ -236,5 +229,28 @@ fn step(name: &str, action: impl FnOnce() -> bool) {
             .unwrap_or_else(|e| e.into_inner())
             .push(format!("{name} (error {err})"));
         AgentLog::warn(&format!("isolation {name} failed ({err})"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Memory::GetProcessWorkingSetSizeEx;
+
+    fn minimum() -> usize {
+        let (mut min, mut max, mut flags) = (0usize, 0usize, 0u32);
+        // SAFETY: GetCurrentProcess is the current-process pseudo-handle and the three out-pointers are valid.
+        assert!(unsafe { GetProcessWorkingSetSizeEx(GetCurrentProcess(), &mut min, &mut max, &mut flags) }.as_bool());
+        min
+    }
+
+    #[test]
+    fn the_working_set_minimum_falls_when_no_frame_is_held_l17() {
+        let _why = br_testwhy::why!("0.8.0 L17 review: the bytes of held frames only grew, so one busy moment kept the working set minimum raised until restart; it is lowered when the hold is empty");
+        let before = minimum();
+        assert!(MemoryIsolation::reserve_held_frames(200 << 20));
+        assert!(minimum() >= 200 << 20);
+        MemoryIsolation::release_held_frames();
+        assert!(minimum() < 200 << 20, "before {before}, now {}", minimum());
     }
 }

@@ -244,10 +244,12 @@ pub struct GateStatus {
     pub paused: bool,
 }
 
+type RunHistory = Arc<VecDeque<Arc<RunRecord>>>;
+
 #[derive(Default)]
 struct SharedSnapshot {
     rules: Vec<RuleStatus>,
-    history: HashMap<String, Vec<RunRecord>>,
+    history: HashMap<String, RunHistory>,
     status: GateStatus,
 }
 
@@ -497,14 +499,16 @@ impl GateEngine {
     }
 
     pub fn history(&self, rule: &str) -> Vec<RunRecord> {
-        self.inner
+        let history = self
+            .inner
             .snapshot
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .history
             .get(rule)
             .cloned()
-            .unwrap_or_default()
+            .unwrap_or_default();
+        history.iter().map(|r| RunRecord::clone(r)).collect()
     }
 
     pub fn status(&self) -> GateStatus {
@@ -1154,7 +1158,7 @@ struct RuleRuntime {
     debounce_pending: Option<Firing>,
     missed_while_paused: Option<Firing>,
     queue: VecDeque<QueuedTrigger>,
-    history: VecDeque<RunRecord>,
+    history: RunHistory,
 }
 
 impl RuleRuntime {
@@ -1170,8 +1174,14 @@ impl RuleRuntime {
             debounce_pending: None,
             missed_while_paused: None,
             queue: VecDeque::new(),
-            history: VecDeque::new(),
+            history: RunHistory::default(),
         }
+    }
+
+    fn push_history(&mut self, record: RunRecord) {
+        let history = Arc::make_mut(&mut self.history);
+        history.push_front(Arc::new(record));
+        history.truncate(GateLimits::HISTORY_PER_RULE);
     }
 }
 
@@ -1668,7 +1678,7 @@ impl Scheduler {
             self.mark_vars_dirty();
         }
 
-        let mut old_history: HashMap<String, VecDeque<RunRecord>> = HashMap::new();
+        let mut old_history: HashMap<String, RunHistory> = HashMap::new();
         let mut old_meta: HashMap<String, OldRuleMeta> = HashMap::new();
         let mut old_missed: HashMap<String, (String, Firing)> = HashMap::new();
         let mut old_debounce: HashMap<String, (String, u64, Firing)> = HashMap::new();
@@ -4096,10 +4106,7 @@ impl Scheduler {
                 rt.last_finished = Some(end_ms);
                 rt.last_result = Some(result.clone());
             }
-            rt.history.push_front(record);
-            while rt.history.len() > GateLimits::HISTORY_PER_RULE {
-                rt.history.pop_back();
-            }
+            rt.push_history(record);
         }
 
         if let Some((caller_id, caller_token)) = run.parent_call {
@@ -4338,10 +4345,7 @@ impl Scheduler {
                 rt.last_finished = Some(end_ms);
                 rt.last_result = Some(reason.to_string());
             }
-            rt.history.push_front(record);
-            while rt.history.len() > GateLimits::HISTORY_PER_RULE {
-                rt.history.pop_back();
-            }
+            rt.push_history(record);
         }
         if let Some((caller_id, caller_token)) = run.parent_call {
             self.on_call_child_done(
@@ -4585,7 +4589,7 @@ impl Scheduler {
                 while_locked: rt.def.while_locked.unwrap_or(self.default_while_locked),
                 while_locked_default: rt.def.while_locked.is_none(),
             });
-            history.insert(rt.def.name.clone(), rt.history.iter().cloned().collect());
+            history.insert(rt.def.name.clone(), Arc::clone(&rt.history));
         }
         let status = GateStatus {
             rules: self.rules.len() as u32,

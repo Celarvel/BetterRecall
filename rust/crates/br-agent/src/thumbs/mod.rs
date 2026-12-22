@@ -14,6 +14,8 @@ use zeroize::Zeroize;
 
 use crate::capture::ImageCodec;
 
+const UI_JPEG_MAX_BYTES: usize = 10 * 1024 * 1024;
+
 pub trait KeyframeBlobStore: Send + Sync {
     fn get_keyframe(&self, id: &str) -> Result<Option<ThumbData>, String>;
 }
@@ -294,13 +296,24 @@ impl Thumbnailer for AgentThumbnailer {
     fn transcode(&self, mut keyframe: ThumbData, target: &str) -> ThumbData {
         let to = match target {
             "jpeg" if keyframe.mime != "image/jpeg" => Some("jpeg"),
-            "ui" if !ImageCodec::commonly_decodable(&keyframe.mime) => Some("webp"),
+            "ui" if !ImageCodec::commonly_decodable(&keyframe.mime) => {
+                Some(ImageCodec::JPEG_FULL_CHROMA)
+            }
             _ => None,
         };
         let Some(to_fmt) = to else {
             return keyframe;
         };
-        match ImageCodec::transcode(&keyframe.bytes, &keyframe.mime, to_fmt, 90) {
+        let mut coded = ImageCodec::transcode(&keyframe.bytes, &keyframe.mime, to_fmt, 90);
+        if to_fmt == ImageCodec::JPEG_FULL_CHROMA
+            && let Ok((big, ..)) = &mut coded
+            && big.len() > UI_JPEG_MAX_BYTES
+        {
+            // PRIVACY: Zeroize the oversized screen image before it is dropped.
+            big.zeroize();
+            coded = ImageCodec::transcode(&keyframe.bytes, &keyframe.mime, "webp", 90);
+        }
+        match coded {
             Ok((bytes, mime, width, height)) => {
                 keyframe.bytes.zeroize();
                 ThumbData {

@@ -517,7 +517,7 @@ impl PipelineInner {
                 .map(|f| f.p.grab.pixels().len())
                 .sum();
             let total = existing + p.grab.pixels().len();
-            MemoryIsolation::reserve_working_set(total as i64);
+            MemoryIsolation::reserve_held_frames(total as i64);
             let _ = p.grab.lock_pixels();
         }
         let monitor = p.grab.monitor;
@@ -1677,6 +1677,9 @@ fn run_pipeline(inner: Arc<PipelineInner>) {
         let waiting = drain_governor(&inner, None);
 
         let has_hold = inner.hold_non_empty();
+        if !has_hold {
+            MemoryIsolation::release_held_frames();
+        }
         let mut ch = inner.channel.lock().unwrap_or_else(|e| e.into_inner());
         if !ch.slots.is_empty() || inner.flush_flag.load(Ordering::Acquire) {
             continue;

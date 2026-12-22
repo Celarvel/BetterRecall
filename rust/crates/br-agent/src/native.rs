@@ -3,6 +3,7 @@
 
 //! Win32 helpers shared across host, guardrails, scheduling, security, and worker modules.
 
+use std::collections::HashMap;
 use std::ffi::{OsString, c_void};
 use std::os::windows::ffi::OsStringExt;
 
@@ -12,7 +13,9 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
-use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
+use windows::Win32::System::ProcessStatus::{
+    GetProcessMemoryInfo, K32EnumProcesses, PROCESS_MEMORY_COUNTERS_EX,
+};
 use windows::Win32::System::RemoteDesktop::{
     WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSFreeMemory, WTSQuerySessionInformationW,
     WTSSessionInfoEx,
@@ -545,11 +548,41 @@ pub fn thread_cpu_log_line(
 }
 
 pub fn list_processes() -> Vec<(u32, String)> {
+    let mut out = Vec::new();
+    for_each_process(|e, name| out.push((e.th32ProcessID, name)));
+    out
+}
+
+pub fn process_parents() -> HashMap<u32, (u32, String)> {
+    let mut out = HashMap::new();
+    for_each_process(|e, name| {
+        out.insert(e.th32ProcessID, (e.th32ParentProcessID, name));
+    });
+    out
+}
+
+pub fn list_pids() -> Option<Vec<u32>> {
+    let mut pids = vec![0u32; 1024];
+    loop {
+        let room = (pids.len() * size_of::<u32>()) as u32;
+        let mut used = 0u32;
+        // SAFETY: `pids` is writable for `room` bytes and `used` is a valid out-pointer.
+        if !unsafe { K32EnumProcesses(pids.as_mut_ptr(), room, &mut used) }.as_bool() {
+            return None;
+        }
+        if used < room {
+            pids.truncate(used as usize / size_of::<u32>());
+            return Some(pids);
+        }
+        pids.resize(pids.len() * 2, 0);
+    }
+}
+
+fn for_each_process(mut visit: impl FnMut(&PROCESSENTRY32W, String)) {
     // SAFETY: TH32CS_SNAPPROCESS takes a valid process snapshot with pid 0 ignored.
     let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
-        return Vec::new();
+        return;
     };
-    let mut out = Vec::new();
     let mut entry = PROCESSENTRY32W {
         dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
@@ -565,7 +598,7 @@ pub fn list_processes() -> Vec<(u32, String)> {
             let name = OsString::from_wide(&entry.szExeFile[..len])
                 .to_string_lossy()
                 .into_owned();
-            out.push((entry.th32ProcessID, name));
+            visit(&entry, name);
             // SAFETY: `snap` is live and `entry` was initialized by Process32FirstW/Process32NextW.
             if unsafe { Process32NextW(snap, &mut entry) }.is_err() {
                 break;
@@ -576,7 +609,6 @@ pub fn list_processes() -> Vec<(u32, String)> {
     unsafe {
         let _ = CloseHandle(snap);
     }
-    out
 }
 
 pub fn to_wide_z(s: &str) -> Vec<u16> {

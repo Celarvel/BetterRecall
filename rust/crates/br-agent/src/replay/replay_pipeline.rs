@@ -499,20 +499,9 @@ impl ReplayPipeline {
         }
         self.canvas_changed |= canvas_changed || cursor_changes_picture;
 
-        let half_frame = 5_000_000 / self.spec.fps.max(1) as i64;
-        let new_picture = self.canvas_changed || force_all;
-        if !new_picture && pts_100ns - self.last_submit_pts < 10_000_000 - half_frame {
-            self.repeat_count += 1;
+        let Some(force_key) = self.begin_submit(pts_100ns, force_all, tick_count64()) else {
             return;
-        }
-        self.watchdog.attempt(tick_count64());
-        if !self.encoder.ready_for_input() {
-            self.busy_count += 1;
-            return;
-        }
-        let force_key = self.submit_count == 0
-            || pts_100ns - self.stream.last_key_pts().max(self.last_forced_pts)
-                >= 10_000_000 - half_frame;
+        };
         let next_pool = ((self.pool_index + 1) % 4) as usize;
         let Some(tex) = self.pool.as_ref().map(|p| p[next_pool].clone()) else {
             return;
@@ -529,13 +518,36 @@ impl ReplayPipeline {
         }
         self.pool_index = next_pool as isize;
         if self.encoder.try_submit(&tex, pts_100ns, force_key) {
-            self.canvas_changed = false;
-            self.last_submit_pts = pts_100ns;
-            if force_key {
-                self.last_forced_pts = pts_100ns;
-            }
-            self.submit_count += 1;
+            self.note_submitted(pts_100ns, force_key);
         }
+    }
+
+    fn begin_submit(&mut self, pts_100ns: i64, force_all: bool, now_ms: i64) -> Option<bool> {
+        let half_frame = 5_000_000 / self.spec.fps.max(1) as i64;
+        let new_picture = self.canvas_changed || force_all;
+        if !new_picture && pts_100ns - self.last_submit_pts < 10_000_000 - half_frame {
+            self.repeat_count += 1;
+            return None;
+        }
+        self.watchdog.attempt(now_ms);
+        if !self.encoder.ready_for_input() {
+            self.busy_count += 1;
+            return None;
+        }
+        Some(
+            self.submit_count == 0
+                || pts_100ns - self.stream.last_key_pts().max(self.last_forced_pts)
+                    >= 10_000_000 - half_frame,
+        )
+    }
+
+    fn note_submitted(&mut self, pts_100ns: i64, force_key: bool) {
+        self.canvas_changed = false;
+        self.last_submit_pts = pts_100ns;
+        if force_key {
+            self.last_forced_pts = pts_100ns;
+        }
+        self.submit_count += 1;
     }
 
     pub fn tick(&mut self, pts_100ns: i64, desktop_masks: &[Rect], force_all: bool) {
@@ -681,30 +693,7 @@ impl ReplayPipeline {
         }
 
         for (i, slot) in self.slots.iter_mut().enumerate() {
-            let src_left = slot.source.info().left;
-            let src_top = slot.source.info().top;
-            let src_w = slot.source_width;
-            let src_h = slot.source_height;
-            let dest_w = slot.dest.width();
-            let dest_h = slot.dest.height();
-
-            let mut new_masks = Vec::new();
-            for m in desktop_masks {
-                let l = m.left.max(src_left);
-                let t = m.top.max(src_top);
-                let r = m.right.min(src_left + src_w);
-                let b = m.bottom.min(src_top + src_h);
-                if r > l && b > t {
-                    let src_local = Rect::new(l - src_left, t - src_top, r - src_left, b - src_top);
-                    let dest_local = dirty_to_dest(src_local, src_w, src_h, dest_w, dest_h, 0);
-                    new_masks.push(Rect::new(
-                        dest_local.left + slot.dest.left,
-                        dest_local.top + slot.dest.top,
-                        dest_local.right + slot.dest.left,
-                        dest_local.bottom + slot.dest.top,
-                    ));
-                }
-            }
+            let new_masks = Self::slot_masks(slot, desktop_masks);
             let mask_changed = slot.masks != new_masks;
             if mask_changed {
                 slot.masks = new_masks;
@@ -841,22 +830,9 @@ impl ReplayPipeline {
 
         self.canvas_changed |= canvas_changed;
 
-        let half_frame = 5_000_000 / self.spec.fps.max(1) as i64;
-        let new_picture = self.canvas_changed || force_all;
-        if !new_picture && pts_100ns - self.last_submit_pts < 10_000_000 - half_frame {
-            self.repeat_count += 1;
+        let Some(force_key) = self.begin_submit(pts_100ns, force_all, now_ms) else {
             return;
-        }
-
-        self.watchdog.attempt(now_ms);
-        if !self.encoder.ready_for_input() {
-            self.busy_count += 1;
-            return;
-        }
-
-        let force_key = self.submit_count == 0
-            || pts_100ns - self.stream.last_key_pts().max(self.last_forced_pts)
-                >= 10_000_000 - half_frame;
+        };
 
         let submitted = if self.encoder.copies_input() {
             self.encoder.try_submit(&self.mirror, pts_100ns, force_key)
@@ -879,12 +855,7 @@ impl ReplayPipeline {
         };
 
         if submitted {
-            self.canvas_changed = false;
-            self.last_submit_pts = pts_100ns;
-            if force_key {
-                self.last_forced_pts = pts_100ns;
-            }
-            self.submit_count += 1;
+            self.note_submitted(pts_100ns, force_key);
         }
     }
 }

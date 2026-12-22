@@ -564,25 +564,15 @@ impl GuardrailService {
             self.inner.wake_cv.notify_all();
         }
         // LOCK: take the JoinHandle and release `self.thread` before waiting up to `STOP_WAIT` so a slow UIA call cannot deadlock stop().
-        if let Some(h) = self
-            .thread
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
+        let taken = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(h) = taken
             && h.thread().id() != thread::current().id()
+            && !crate::util::join_within(h, Self::STOP_WAIT)
         {
-            let deadline = std::time::Instant::now() + Self::STOP_WAIT;
-            while !h.is_finished() && std::time::Instant::now() < deadline {
-                thread::sleep(std::time::Duration::from_millis(10));
-            }
-            if h.is_finished() {
-                let _ = h.join();
-            } else {
-                AgentLog::warn(&format!(
-                    "guard thread still busy after {} ms (UI Automation call), not waiting",
-                    Self::STOP_WAIT.as_millis()
-                ));
-            }
+            AgentLog::warn(&format!(
+                "guard thread still busy after {} ms (UI Automation call), not waiting",
+                Self::STOP_WAIT.as_millis()
+            ));
         }
     }
 

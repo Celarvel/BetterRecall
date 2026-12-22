@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use br_contracts::LineError;
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_BROKEN_PIPE, ERROR_HANDLE_EOF, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED,
-    ERROR_NO_DATA, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE, WAIT_OBJECT_0,
+    CloseHandle, ERROR_BROKEN_PIPE, ERROR_HANDLE_EOF, ERROR_IO_PENDING, ERROR_MORE_DATA,
+    ERROR_NO_DATA, ERROR_OPERATION_ABORTED, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE, WAIT_OBJECT_0,
     WAIT_TIMEOUT,
 };
 use windows::Win32::Storage::FileSystem::{ReadFile, WriteFile};
@@ -86,11 +86,17 @@ pub struct PipeStream {
 
 impl PipeStream {
     pub unsafe fn from_raw_handle(handle: HANDLE) -> io::Result<Self> {
+        let close_event = EventHandle::new_manual().inspect_err(|_| {
+            // SAFETY: the caller handed over the only owner of handle, and no stream exists to close it.
+            unsafe {
+                let _ = CloseHandle(handle);
+            }
+        })?;
         Ok(Self {
             inner: Arc::new(PipeInner {
                 handle,
                 closed: AtomicBool::new(false),
-                close_event: EventHandle::new_manual()?,
+                close_event,
             }),
         })
     }
@@ -169,15 +175,8 @@ impl PipeStream {
         };
         // SAFETY: self.inner.handle is open, and buf, ov, and io_ev remain alive until overlapped I/O completes or is cancelled.
         match unsafe { ReadFile(self.inner.handle, Some(buf), None, Some(&mut ov)) } {
-            Ok(()) => {
-                let mut n = 0u32;
-                // SAFETY: ReadFile initiated overlapped I/O using ov on this live handle and n is a valid stack out-pointer.
-                match unsafe { GetOverlappedResult(self.inner.handle, &ov, &mut n, true) } {
-                    Ok(()) => Ok(n as usize),
-                    Err(e) if is_eof_win32(&e) => Ok(0),
-                    Err(e) => Err(win32_to_io(e)),
-                }
-            }
+            Ok(()) => self.finished_read(&ov),
+            Err(e) if is_more_data(&e) => self.finished_read(&ov),
             Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
                 match self.wait_overlapped(&io_ev, cancel_ev, &ov, timeout, ct) {
                     Ok(n) => Ok(n as usize),
@@ -185,6 +184,17 @@ impl PipeStream {
                     Err(err) => Err(err),
                 }
             }
+            Err(e) if is_eof_win32(&e) => Ok(0),
+            Err(e) => Err(win32_to_io(e)),
+        }
+    }
+
+    fn finished_read(&self, ov: &OVERLAPPED) -> io::Result<usize> {
+        let mut n = 0u32;
+        // SAFETY: ReadFile already completed the overlapped I/O of ov on this live handle and n is a valid stack out-pointer.
+        match unsafe { GetOverlappedResult(self.inner.handle, ov, &mut n, true) } {
+            Ok(()) => Ok(n as usize),
+            Err(e) if is_more_data(&e) => Ok(n as usize),
             Err(e) if is_eof_win32(&e) => Ok(0),
             Err(e) => Err(win32_to_io(e)),
         }
@@ -251,9 +261,11 @@ impl PipeStream {
         if wait == WAIT_OBJECT_0 {
             let mut n = 0u32;
             // SAFETY: io_ev was signaled for ov on this live handle; waiting for completion ensures the kernel no longer touches ov or the caller's buffer.
-            unsafe { GetOverlappedResult(self.inner.handle, ov, &mut n, true) }
-                .map_err(win32_to_io)?;
-            Ok(n)
+            match unsafe { GetOverlappedResult(self.inner.handle, ov, &mut n, true) } {
+                Ok(()) => Ok(n),
+                Err(e) if is_more_data(&e) => Ok(n),
+                Err(e) => Err(win32_to_io(e)),
+            }
         } else {
             // SAFETY: self.inner.handle is open and ov points to the pending overlapped operation being cancelled.
             unsafe {
@@ -263,6 +275,7 @@ impl PipeStream {
             // SAFETY: waiting on GetOverlappedResult after CancelIoEx guarantees the kernel releases ov and the caller's buffer before this function returns.
             match unsafe { GetOverlappedResult(self.inner.handle, ov, &mut n, true) } {
                 Ok(()) => Ok(n),
+                Err(e) if is_more_data(&e) => Ok(n),
                 Err(e) if e.code() == ERROR_OPERATION_ABORTED.to_hresult() => {
                     if wait == WAIT_TIMEOUT {
                         Err(io::Error::new(io::ErrorKind::TimedOut, "pipe operation timed out"))
@@ -357,11 +370,16 @@ fn is_eof_win32(e: &windows::core::Error) -> bool {
     c == ERROR_BROKEN_PIPE.to_hresult()
         || c == ERROR_PIPE_NOT_CONNECTED.to_hresult()
         || c == ERROR_HANDLE_EOF.to_hresult()
+        || c == ERROR_NO_DATA.to_hresult()
+}
+
+fn is_more_data(e: &windows::core::Error) -> bool {
+    e.code() == ERROR_MORE_DATA.to_hresult()
 }
 
 fn is_eof_io(e: &io::Error) -> bool {
     matches!(
         e.raw_os_error(),
-        Some(109) | Some(233) | Some(38)
+        Some(109) | Some(232) | Some(233) | Some(38)
     )
 }

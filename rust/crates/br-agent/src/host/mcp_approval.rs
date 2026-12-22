@@ -5,11 +5,10 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{Mutex, mpsc};
-use std::time::{Duration, Instant};
+use std::sync::Mutex;
+use std::time::Duration;
 
 use br_contracts::InstallLayout;
 use br_core::ipc::gate_callers::OutsideCaller;
@@ -20,9 +19,6 @@ use br_core::ipc::mcp_gate::{
 use br_osintegrity::{SigState, SystemProvider, WindowsProvider};
 use sha2::{Digest, Sha256};
 use windows::Win32::Foundation::{CloseHandle, HINSTANCE, HWND, LPARAM, S_OK, WPARAM};
-use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
-};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::Controls::{
     TASKDIALOG_BUTTON, TASKDIALOG_NOTIFICATIONS, TASKDIALOGCONFIG, TD_WARNING_ICON,
@@ -30,50 +26,19 @@ use windows::Win32::UI::Controls::{
     TDM_ENABLE_BUTTON, TDN_CREATED, TDN_TIMER,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, HWND_TOPMOST, LoadIconW, SWP_NOMOVE, SWP_NOSIZE, SendMessageW,
+    HWND_TOPMOST, LoadIconW, SWP_NOMOVE, SWP_NOSIZE, SendMessageW,
     SetForegroundWindow, SetWindowPos,
 };
 use windows::core::{HRESULT, PCWSTR};
+use zeroize::Zeroizing;
 
-use crate::native::get_process_image_path_and_creation;
+use super::ui_prompt::{PromptOutcome, run_ui_prompt};
+use crate::native::{get_process_image_path_and_creation, process_parents};
 use crate::util::AgentLog;
 
 pub const PROMPT_TIMEOUT_MS: usize = 60_000;
 
 const MAX_HASH_BYTES: u64 = 512 * 1024 * 1024;
-
-fn snapshot() -> HashMap<u32, (u32, String)> {
-    let mut map = HashMap::new();
-    // SAFETY: CreateToolhelp32Snapshot takes only flags and PID 0; the returned snapshot handle is closed below.
-    let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
-        return map;
-    };
-    let mut entry = PROCESSENTRY32W {
-        dwSize: size_of::<PROCESSENTRY32W>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: snap is an owned toolhelp snapshot and entry has dwSize initialized to size_of::<PROCESSENTRY32W>().
-    if unsafe { Process32FirstW(snap, &mut entry) }.is_ok() {
-        loop {
-            let len = entry
-                .szExeFile
-                .iter()
-                .position(|&c| c == 0)
-                .unwrap_or(entry.szExeFile.len());
-            let exe = String::from_utf16_lossy(&entry.szExeFile[..len]);
-            map.insert(entry.th32ProcessID, (entry.th32ParentProcessID, exe));
-            // SAFETY: snap is an owned toolhelp snapshot and entry is a valid writable PROCESSENTRY32W.
-            if unsafe { Process32NextW(snap, &mut entry) }.is_err() {
-                break;
-            }
-        }
-    }
-    // SAFETY: snap was returned by CreateToolhelp32Snapshot and is closed once here.
-    unsafe {
-        let _ = CloseHandle(snap);
-    }
-    map
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcFact {
@@ -176,7 +141,7 @@ impl McpIdentity {
         let Ok(server_pid) = u32::try_from(server_pid) else {
             return McpClientInfo::unknown();
         };
-        let snap = snapshot();
+        let snap = process_parents();
         let lookup = |pid: u32| -> Option<ProcFact> {
             let (parent, exe) = snap.get(&pid)?.clone();
             let (image, created) = get_process_image_path_and_creation(pid)?;
@@ -814,89 +779,23 @@ fn ask_fluent(
     abandoned: &dyn Fn() -> bool,
     ui: &FluentPromptUi<'_>,
 ) -> FluentOutcome {
-    let exe = InstallLayout::full(ui.install_dir, InstallLayout::UI_EXE);
-    if !exe.is_file() {
-        return FluentOutcome::Unavailable;
-    }
-    if !br_core::install_integrity::verify_install_file(ui.install_dir, InstallLayout::UI_EXE) {
-        AgentLog::warn("MCP approval: the UI exe does not match the install manifest; using the task dialog");
-        return FluentOutcome::Unavailable;
-    }
-    let mut cmd = Command::new(&exe);
-    cmd.arg("--approval-prompt")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .current_dir(br_contracts::DataPaths::ensure_run_dir(
-            &br_contracts::DataPaths::home(),
-        ));
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            AgentLog::warn_err("MCP approval prompt start", &e.to_string());
-            return FluentOutcome::Unavailable;
-        }
-    };
-    // SAFETY: AllowSetForegroundWindow takes only a PID value with no pointer preconditions.
-    unsafe {
-        let _ = AllowSetForegroundWindow(child.id());
-    }
-    let request = fluent_request_json(req, ui.theme, ui.accent, ui.language);
-    let sent = child
-        .stdin
-        .take()
-        .is_some_and(|mut stdin| stdin.write_all(request.as_bytes()).is_ok());
-    let Some(stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return FluentOutcome::Unavailable;
-    };
-    if !sent {
-        let _ = child.kill();
-        let _ = child.wait();
-        return FluentOutcome::Unavailable;
-    }
-    let (tx, rx) = mpsc::channel::<String>();
-    let reader = std::thread::Builder::new()
-        .name("BetterRecall.McpPrompt".to_string())
-        .spawn(move || {
-            let mut line = String::new();
-            if BufReader::new(stdout.take(256)).read_line(&mut line).is_ok() && !line.is_empty() {
-                let _ = tx.send(line);
-            }
-        });
-    if reader.is_err() {
-        let _ = child.kill();
-        let _ = child.wait();
-        return FluentOutcome::Unavailable;
-    }
-    let offered = req.answers();
-    let started = Instant::now();
+    let request = Zeroizing::new(fluent_request_json(req, ui.theme, ui.accent, ui.language));
     let limit = Duration::from_millis(PROMPT_TIMEOUT_MS as u64);
-    loop {
-        match rx.recv_timeout(Duration::from_millis(200)) {
-            Ok(line) => {
-                let _ = child.wait();
-                return FluentOutcome::Answered(
-                    answer_from_id(&line, &offered).unwrap_or(McpApprovalAnswer::Deny),
-                );
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                // PRIVACY: Fail closed to Deny when the caller disconnects or the 60-second prompt timeout expires.
-                if abandoned() || started.elapsed() >= limit {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return FluentOutcome::Answered(McpApprovalAnswer::Deny);
-                }
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                let status = child.wait();
-                AgentLog::warn(&format!(
-                    "MCP approval prompt ended without an answer ({status:?}); using the task dialog"
-                ));
-                return FluentOutcome::Unavailable;
-            }
+    match run_ui_prompt(ui.install_dir, "--approval-prompt", request, limit, abandoned) {
+        PromptOutcome::Answer(line) => FluentOutcome::Answered(
+            answer_from_id(&line, &req.answers()).unwrap_or(McpApprovalAnswer::Deny),
+        ),
+        // PRIVACY: Fail closed to Deny when the caller disconnects or the 60-second prompt timeout expires.
+        PromptOutcome::Cancelled | PromptOutcome::TimedOut => {
+            FluentOutcome::Answered(McpApprovalAnswer::Deny)
         }
+        PromptOutcome::Ended(status) => {
+            AgentLog::warn(&format!(
+                "MCP approval prompt ended without an answer ({status:?}); using the task dialog"
+            ));
+            FluentOutcome::Unavailable
+        }
+        PromptOutcome::Unavailable => FluentOutcome::Unavailable,
     }
 }
 

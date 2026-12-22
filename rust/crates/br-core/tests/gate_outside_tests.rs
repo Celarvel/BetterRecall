@@ -8,7 +8,7 @@ mod common;
 use std::time::Duration;
 
 use br_contracts::{Envelope, LineProtocol, PurgeNotice};
-use br_core::ipc::local_api::{Route, route};
+use br_core::ipc::local_api::{LocalApiServer, Route, route};
 use br_core::{CancelToken, GateCall, PipeClient, PipeConnectResult, PipeKind, PipeServer, ProcessInfo};
 use common::a3::test_pipe_name;
 use common::ports::PortFixture;
@@ -149,4 +149,32 @@ fn localhost_api_and_pipe_accept_the_same_message_names_r10() {
     for path in ["/gate/emit/a%20b", "/hook/a%0Ab", "/gate/emit/%C4%91"] {
         assert!(route("POST", path, "", b"").is_err(), "{path}");
     }
+}
+
+#[test]
+fn localhost_api_answers_without_a_polling_delay_and_stops_at_once_b19() {
+    let _why = br_testwhy::why!("0.8.0 B19: the accept loop looked for a new connection every 100 ms, so each request waited up to 100 ms; accept blocks now and stop() wakes it with one connection");
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, TcpStream};
+    use std::time::Instant;
+    let f = PortFixture::new();
+    let server = LocalApiServer::start(0, f.p.clone(), std::sync::Arc::new(|_: Option<&str>| true)).unwrap();
+    let mut took: Vec<Duration> = (0..15)
+        .map(|_| {
+            let t = Instant::now();
+            let mut c = TcpStream::connect((Ipv4Addr::LOCALHOST, server.port())).unwrap();
+            c.write_all(b"GET /v1/status HTTP/1.1\r\nHost: evil.example\r\n\r\n").unwrap();
+            let mut reply = String::new();
+            let _ = c.read_to_string(&mut reply);
+            assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
+            t.elapsed()
+        })
+        .collect();
+    took.sort();
+    assert!(took[0] < Duration::from_millis(50), "{took:?}");
+    let port = server.port();
+    let t = Instant::now();
+    server.stop();
+    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err(), "the port is closed");
 }

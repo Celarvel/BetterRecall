@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{CloseHandle, S_OK};
+use windows::Win32::Foundation::S_OK;
 use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::{
     AudioSessionStateActive, DEVICE_STATE_ACTIVE, IAudioSessionControl2, IAudioSessionManager2,
@@ -18,15 +18,11 @@ use windows::Win32::Media::Audio::{
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
-use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
-    TH32CS_SNAPPROCESS,
-};
 use windows::core::Interface;
 
 use crate::capture::output_capture::OutputCapture;
 use crate::guardrails::WindowInspector;
-use crate::native::qpc;
+use crate::native::{process_parents, qpc};
 use crate::util::AgentLog;
 
 pub const PEAK_FLOOR: f32 = 0.002;
@@ -149,39 +145,6 @@ pub fn host_pid(pid: u32, procs: &HashMap<u32, (u32, String)>) -> Option<u32> {
         cur = parent;
     }
     None
-}
-
-fn process_snapshot() -> HashMap<u32, (u32, String)> {
-    let mut map = HashMap::new();
-    // SAFETY: TH32CS_SNAPPROCESS takes a valid process-list snapshot with pid 0 ignored.
-    let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
-        return map;
-    };
-    let mut entry = PROCESSENTRY32W {
-        dwSize: size_of::<PROCESSENTRY32W>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: `snap` is an owned snapshot handle and `entry.dwSize` is initialized to `size_of::<PROCESSENTRY32W>()`.
-    if unsafe { Process32FirstW(snap, &mut entry) }.is_ok() {
-        loop {
-            let len = entry
-                .szExeFile
-                .iter()
-                .position(|&c| c == 0)
-                .unwrap_or(entry.szExeFile.len());
-            let exe = String::from_utf16_lossy(&entry.szExeFile[..len]);
-            map.insert(entry.th32ProcessID, (entry.th32ParentProcessID, exe));
-            // SAFETY: `snap` is live and `entry` was initialized by Process32FirstW/Process32NextW.
-            if unsafe { Process32NextW(snap, &mut entry) }.is_err() {
-                break;
-            }
-        }
-    }
-    // SAFETY: `snap` is an owned Win32 handle not closed elsewhere.
-    unsafe {
-        let _ = CloseHandle(snap);
-    }
-    map
 }
 
 pub struct SessionMeter {
@@ -481,7 +444,7 @@ fn active_sessions(
             let (label, path, host_path) = cached_label(labels, pid, creation, || {
                 let path = WindowInspector::process_path(pid);
                 let s = stem(&path);
-                let procs = procs.get_or_insert_with(process_snapshot);
+                let procs = procs.get_or_insert_with(process_parents);
                 let host_path = s.eq_ignore_ascii_case("msedgewebview2").then(|| {
                     host_pid(pid, procs)
                         .map(WindowInspector::process_path)

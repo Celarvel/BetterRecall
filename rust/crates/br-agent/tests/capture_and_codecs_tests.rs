@@ -977,7 +977,7 @@ fn thumbnailer_transcodes_avif_for_the_ui_and_jpeg_for_export() {
         bytes: avif,
     };
     let ui = thumbs.transcode(a, "ui");
-    assert_eq!("image/webp", ui.mime);
+    assert_eq!("image/jpeg", ui.mime);
 
     let plain = ThumbData {
         id: "b".to_string(),

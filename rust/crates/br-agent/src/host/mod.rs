@@ -27,6 +27,7 @@ pub mod panic_press;
 pub mod retention_clock;
 pub mod shell;
 pub mod storage_guard;
+mod ui_prompt;
 pub mod ui_tether;
 pub mod update;
 

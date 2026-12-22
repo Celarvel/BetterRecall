@@ -131,7 +131,6 @@ impl LocalApiServer {
     ) -> std::io::Result<Self> {
         // PRIVACY: bound to 127.0.0.1 only; never to all interfaces.
         let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))?;
-        listener.set_nonblocking(true)?;
         let actual = listener.local_addr()?.port();
         let shared = processor.local_api().clone();
         let cts = CancelSource::new();
@@ -184,7 +183,15 @@ impl LocalApiServer {
         }
         let handle = self.accept.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(h) = handle {
-            let _ = h.join();
+            let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, self.port));
+            let woken = (0..3).any(|_| {
+                h.is_finished() || TcpStream::connect_timeout(&addr, Duration::from_secs(1)).is_ok()
+            });
+            if woken {
+                let _ = h.join();
+            } else {
+                Log::warn("local api: the listener did not wake, it ends with the next connection");
+            }
             self.ctx.shared.set_listening(0);
             Log::info("local api stopped");
         }
@@ -202,7 +209,9 @@ fn accept_loop(listener: TcpListener, ctx: Arc<Ctx>) {
     while !ctx.ct.is_cancelled() {
         match listener.accept() {
             Ok((stream, peer)) => {
-                let _ = stream.set_nonblocking(false);
+                if ctx.ct.is_cancelled() {
+                    break;
+                }
                 if !peer.ip().is_loopback() {
                     continue;
                 }
@@ -246,9 +255,6 @@ fn accept_loop(listener: TcpListener, ctx: Arc<Ctx>) {
                 if spawned.is_err() {
                     ctx.conns.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
                 }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                ctx.ct.wait_timeout(Duration::from_millis(100));
             }
             Err(_) => {
                 ctx.ct.wait_timeout(Duration::from_millis(250));

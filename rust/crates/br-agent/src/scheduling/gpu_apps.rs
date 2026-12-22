@@ -7,6 +7,8 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use br_contracts::GpuProgram;
 use br_contracts::gpu_yield::{
@@ -33,17 +35,49 @@ struct Known {
     checked_ms: i64,
 }
 
-pub struct GpuApps {
+pub(crate) struct GpuCounters {
+    pub engines: Vec<(String, f64)>,
+    pub memory: Option<Vec<(String, f64)>>,
+}
+
+struct CounterQuery {
     query: PDH_HQUERY,
     engines: PDH_HCOUNTER,
-    memory: PDH_HCOUNTER,
-    failed: bool,
+    memory: Option<PDH_HCOUNTER>,
+    read_at: Instant,
+    last: Option<Arc<GpuCounters>>,
+}
+
+// SAFETY: PDH query and counter handles are not thread-affine, and every PDH call runs under the SHARED mutex.
+unsafe impl Send for CounterQuery {}
+
+enum SharedQuery {
+    Closed,
+    Failed,
+    Open(CounterQuery),
+}
+
+static SHARED: Mutex<SharedQuery> = Mutex::new(SharedQuery::Closed);
+const SHARED_MAX_AGE: Duration = Duration::from_millis(2_500);
+const LONGEST_AVERAGE: Duration = Duration::from_secs(60);
+
+pub(crate) fn gpu_counters() -> Option<Arc<GpuCounters>> {
+    // LOCK: SHARED is held while PDH collects so two readers never collect twice; no other lock is taken inside.
+    let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+    match &mut *shared {
+        SharedQuery::Failed => None,
+        SharedQuery::Closed => {
+            *shared = CounterQuery::open().map_or(SharedQuery::Failed, SharedQuery::Open);
+            None
+        }
+        SharedQuery::Open(q) => q.read(),
+    }
+}
+
+pub struct GpuApps {
     own_dir: String,
     known: HashMap<(u32, u64), Known>,
 }
-
-// SAFETY: PDH query and counter handles are not thread-affine, and GpuApps is !Sync so all PDH calls require &mut self.
-unsafe impl Send for GpuApps {}
 
 impl GpuApps {
     const RECHECK_MS: i64 = 60_000;
@@ -54,42 +88,31 @@ impl GpuApps {
             own_dir.push('\\');
         }
         Self {
-            query: PDH_HQUERY::default(),
-            engines: PDH_HCOUNTER::default(),
-            memory: PDH_HCOUNTER::default(),
-            failed: false,
             own_dir,
             known: HashMap::new(),
         }
     }
 
     pub fn scan(&mut self, fullscreen_pid: Option<u32>) -> Vec<GpuProgram> {
-        if self.failed {
+        let Some(counters) = gpu_counters() else {
             return Vec::new();
-        }
-        if self.query.is_invalid() {
-            if !self.open() {
-                self.failed = true;
-            }
+        };
+        let Some(memory) = &counters.memory else {
             return Vec::new();
-        }
-        // SAFETY: self.query is a valid open PDH query owned by self.
-        if unsafe { PdhCollectQueryData(self.query) } != 0 {
-            return Vec::new();
-        }
+        };
         let mut vram: HashMap<u32, u64> = HashMap::new();
-        for (name, bytes) in read_array(self.memory) {
-            if let Some(pid) = pdh_instance_pid(&name) {
+        for (name, bytes) in memory {
+            if let Some(pid) = pdh_instance_pid(name) {
                 *vram.entry(pid).or_insert(0) += (bytes.max(0.0) as u64) / 1_048_576;
             }
         }
         let mut compute: HashMap<u32, f64> = HashMap::new();
         let mut graphics: HashMap<u32, f64> = HashMap::new();
-        for (name, pct) in read_array(self.engines) {
-            let Some(engtype) = pdh_instance_engtype(&name) else {
+        for (name, pct) in &counters.engines {
+            let Some(engtype) = pdh_instance_engtype(name) else {
                 continue;
             };
-            let Some(pid) = pdh_instance_pid(&name) else {
+            let Some(pid) = pdh_instance_pid(name) else {
                 continue;
             };
             let map = if is_compute_engine(engtype) {
@@ -100,7 +123,7 @@ impl GpuApps {
                 continue;
             };
             let e = map.entry(pid).or_insert(0.0);
-            *e = e.max(pct);
+            *e = e.max(*pct);
         }
         let me = std::process::id();
         let now = tick_count64();
@@ -171,12 +194,14 @@ impl GpuApps {
         self.known.retain(|k, _| alive.contains(k));
         out
     }
+}
 
-    fn open(&mut self) -> bool {
+impl CounterQuery {
+    fn open() -> Option<Self> {
         let mut q = PDH_HQUERY::default();
         // SAFETY: Null data source opens a real-time PDH query and q is a valid out-pointer.
         if unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut q) } != 0 {
-            return false;
+            return None;
         }
         let add = |path: &str| -> Option<PDH_HCOUNTER> {
             let mut c = PDH_HCOUNTER::default();
@@ -184,39 +209,51 @@ impl GpuApps {
             // SAFETY: q is an open PDH query, w is NUL-terminated UTF-16 alive for the call, and c is a valid out-pointer.
             (unsafe { PdhAddEnglishCounterW(q, PCWSTR(w.as_ptr()), 0, &mut c) } == 0).then_some(c)
         };
-        let (Some(engines), Some(memory)) = (
-            add(r"\GPU Engine(*)\Utilization Percentage"),
-            add(r"\GPU Process Memory(*)\Dedicated Usage"),
-        ) else {
+        let engines = add(r"\GPU Engine(*)\Utilization Percentage");
+        let memory = add(r"\GPU Process Memory(*)\Dedicated Usage");
+        let Some(engines) = engines else {
             // SAFETY: q was opened by PdhOpenQueryW above and is closed once on this error path.
             unsafe {
                 let _ = PdhCloseQuery(q);
             }
-            return false;
+            return None;
         };
-        self.query = q;
-        self.engines = engines;
-        self.memory = memory;
         // SAFETY: q is a valid open PDH query with attached counters.
         unsafe {
             let _ = PdhCollectQueryData(q);
         }
-        true
+        Some(Self {
+            query: q,
+            engines,
+            memory,
+            read_at: Instant::now(),
+            last: None,
+        })
     }
-}
 
-impl Drop for GpuApps {
-    fn drop(&mut self) {
-        if !self.query.is_invalid() {
-            // SAFETY: self.query is an owned open PDH query handle closed once on drop.
-            unsafe {
-                let _ = PdhCloseQuery(self.query);
-            }
+    fn read(&mut self) -> Option<Arc<GpuCounters>> {
+        if self.last.is_some() && self.read_at.elapsed() < SHARED_MAX_AGE {
+            return self.last.clone();
         }
+        // SAFETY: self.query is a valid open PDH query owned by self.
+        if unsafe { PdhCollectQueryData(self.query) } != 0 {
+            return None;
+        }
+        let average_over = self.read_at.elapsed();
+        self.read_at = Instant::now();
+        if average_over > LONGEST_AVERAGE {
+            self.last = None;
+            return None;
+        }
+        self.last = Some(Arc::new(GpuCounters {
+            engines: read_array(self.engines),
+            memory: self.memory.map(read_array),
+        }));
+        self.last.clone()
     }
 }
 
-pub(crate) fn read_array(counter: PDH_HCOUNTER) -> Vec<(String, f64)> {
+fn read_array(counter: PDH_HCOUNTER) -> Vec<(String, f64)> {
     let mut size = 0u32;
     let mut count = 0u32;
     // SAFETY: Passing None queries the required buffer byte size into size and item count into count for counter.
@@ -383,5 +420,23 @@ mod tests {
             });
         assert_eq!(Err(ERROR_BAD_LENGTH.0), exhausted);
         assert_eq!(4, calls);
+    }
+
+    #[test]
+    fn an_average_over_a_long_pause_is_not_used_k3() {
+        let _why = br_testwhy::why!("0.8.0 K3 review: the GPU counter is an average since the last read, and reads are skipped on battery, in full screen and on a busy CPU; the first read after hours gave the average of those hours, it only starts a new measurement now");
+        let Some(mut q) = CounterQuery::open() else {
+            return;
+        };
+        let ago = |s: u64| Instant::now().checked_sub(Duration::from_secs(s));
+        let (Some(gap), Some(own_wait)) = (ago(65), ago(31)) else {
+            return;
+        };
+        q.read_at = gap;
+        assert!(q.read().is_none(), "old average");
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(q.read().is_some(), "the next read is current");
+        q.read_at = own_wait;
+        assert!(q.read().is_some(), "the scheduler's own waits of up to 30 s are no gap");
     }
 }

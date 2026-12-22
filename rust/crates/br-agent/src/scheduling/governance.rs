@@ -7,13 +7,9 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::time::Duration;
 
-use br_contracts::{CaptureSettings, GovernanceSettings, PerfBudget};
+use br_contracts::{CaptureSettings, GovernanceSettings, PerfBudget, Settings};
 use windows::Win32::Foundation::{FILETIME, HANDLE};
 use br_contracts::gpu_yield::{is_compute_engine, pdh_instance_engtype, pdh_instance_pid};
-use windows::Win32::System::Performance::{
-    PDH_HCOUNTER, PDH_HQUERY, PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData,
-    PdhOpenQueryW,
-};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Threading::{
     GetCurrentThread, GetSystemTimes, IDLE_PRIORITY_CLASS,
@@ -22,9 +18,8 @@ use windows::Win32::System::Threading::{
     SetProcessInformation, SetThreadInformation, ThreadPowerThrottling,
 };
 use windows::Win32::UI::Shell::SHQueryUserNotificationState;
-use windows::core::PCWSTR;
 
-use crate::native::{filetime_to_u64, to_wide_z};
+use crate::native::filetime_to_u64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
@@ -205,22 +200,13 @@ impl Governance {
 pub struct SystemProbe {
     last_idle: u64,
     last_total: u64,
-    pdh_query: PDH_HQUERY,
-    pdh_counter: PDH_HCOUNTER,
-    pdh_failed: bool,
 }
-
-// SAFETY: PDH query and counter handles are not thread-affine, and SystemProbe is !Sync so all PDH calls require &mut self.
-unsafe impl Send for SystemProbe {}
 
 impl SystemProbe {
     pub fn new() -> Self {
         let mut p = Self {
             last_idle: 0,
             last_total: 0,
-            pdh_query: PDH_HQUERY::default(),
-            pdh_counter: PDH_HCOUNTER::default(),
-            pdh_failed: false,
         };
         let _ = p.cpu_percent();
         p
@@ -273,42 +259,23 @@ impl SystemProbe {
         n
     }
 
-    pub fn gpu_percent(&mut self, exclude_pids: &[u32]) -> Option<f64> {
-        if self.pdh_failed {
-            return None;
+    pub fn gpu_percent(exclude_pids: &[u32]) -> Option<f64> {
+        let counters = crate::scheduling::gpu_apps::gpu_counters()?;
+        Some(busiest_engine_percent(&counters.engines, exclude_pids))
+    }
+
+    pub fn inputs(&mut self, s: &Settings, own_gpu_pids: impl FnOnce() -> Vec<u32>) -> GovernanceInputs {
+        let mut i = GovernanceInputs {
+            cpu_percent: self.cpu_percent(),
+            gpu_percent: None,
+            on_battery: Self::on_battery(),
+            notification: Self::notification(),
+            user_idle_ms: crate::native::idle_milliseconds(),
+        };
+        if !s.budget.never_defer && Governance::decide(i, &s.governance, &s.capture, &s.budget).run {
+            i.gpu_percent = Self::gpu_percent(&own_gpu_pids());
         }
-        if self.pdh_query.is_invalid() {
-            let mut q = PDH_HQUERY::default();
-            let mut c = PDH_HCOUNTER::default();
-            // SAFETY: Null data source opens a real-time PDH query and q is a valid out-pointer.
-            if unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut q) } != 0 {
-                self.pdh_failed = true;
-                return None;
-            }
-            let counter_path = to_wide_z(r"\GPU Engine(*)\Utilization Percentage");
-            // SAFETY: q is an open PDH query, counter_path is NUL-terminated UTF-16 alive for the call, and c is a valid out-pointer.
-            if unsafe { PdhAddEnglishCounterW(q, PCWSTR(counter_path.as_ptr()), 0, &mut c) } != 0 {
-                // SAFETY: q was opened by PdhOpenQueryW above and is closed once on this error path.
-                unsafe {
-                    let _ = PdhCloseQuery(q);
-                }
-                self.pdh_failed = true;
-                return None;
-            }
-            self.pdh_query = q;
-            self.pdh_counter = c;
-            // SAFETY: q is a valid open PDH query with an attached counter.
-            unsafe {
-                let _ = PdhCollectQueryData(q);
-            }
-            return None;
-        }
-        // SAFETY: self.pdh_query is a valid open PDH query owned by self.
-        if unsafe { PdhCollectQueryData(self.pdh_query) } != 0 {
-            return None;
-        }
-        let items = crate::scheduling::gpu_apps::read_array(self.pdh_counter);
-        Some(busiest_engine_percent(&items, exclude_pids))
+        i
     }
 }
 
@@ -337,18 +304,6 @@ pub fn busiest_engine_percent(items: &[(String, f64)], exclude_pids: &[u32]) -> 
         *per_engine.entry(lower[at..].to_string()).or_insert(0.0) += val;
     }
     per_engine.values().copied().fold(0.0_f64, f64::max).min(100.0)
-}
-
-impl Drop for SystemProbe {
-    fn drop(&mut self) {
-        if !self.pdh_query.is_invalid() {
-            // SAFETY: self.pdh_query is an owned open PDH query handle closed once here and reset immediately.
-            unsafe {
-                let _ = PdhCloseQuery(self.pdh_query);
-            }
-            self.pdh_query = PDH_HQUERY::default();
-        }
-    }
 }
 
 #[cfg(test)]
