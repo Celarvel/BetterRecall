@@ -520,7 +520,7 @@ impl SettingsShellView {
         let active_group = route.sub().unwrap_or("").to_string();
         let search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr("Find a setting")));
-        let models_view = cx.new(|cx| ModelsView::new(agent.clone(), cx));
+        let models_view = cx.new(|cx| ModelsView::new(agent.clone(), window, cx));
         let weak_self = cx.entity().downgrade();
         models_view.update(cx, |v, _| {
             v.set_on_open_setting(Rc::new(move |key, window, cx| {

@@ -14,7 +14,7 @@ use gpui::AppContext as _;
 use gpui::{
     AnyElement, Bounds, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
     MouseButton, ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, anchored, div, point, prelude::FluentBuilder as _, px,
+    Styled as _, Subscription, Window, anchored, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
 
@@ -30,6 +30,7 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption};
 use crate::mock::{AgentApi, ModelsList, friendly_error_text};
 use crate::i18n::{tr, trf};
+use crate::views::presence::{PresenceCall, PresencePrompt};
 use crate::views::settings_schema::{
     download_size_for, format_decimal_size, has_enough_space, missing_space_bytes, short_revision,
 };
@@ -217,6 +218,9 @@ pub struct ModelsView {
     edition_dialog: Option<Edition>,
     edition_error: Option<String>,
     edition_error_locked: bool,
+    switching_to: Option<Edition>,
+    presence: PresencePrompt,
+    _presence_enter: Subscription,
     ocr_error: Option<String>,
     ocr_error_locked: bool,
     open_dropdown: Option<&'static str>,
@@ -282,8 +286,16 @@ pub fn switch_lines(to: Edition, build: u32) -> Vec<String> {
 }
 
 impl ModelsView {
-    pub fn new(agent: Arc<dyn AgentApi>, cx: &mut Context<Self>) -> Self {
+    pub fn new(agent: Arc<dyn AgentApi>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let list = agent.models_list();
+        let presence = PresencePrompt::new(window, cx);
+        let presence_enter = presence.subscribe_enter(
+            |v: &mut Self| &mut v.presence,
+            agent.clone(),
+            Self::edition_saved,
+            window,
+            cx,
+        );
         Self {
             agent,
             list,
@@ -300,6 +312,9 @@ impl ModelsView {
             edition_dialog: None,
             edition_error: None,
             edition_error_locked: false,
+            switching_to: None,
+            presence,
+            _presence_enter: presence_enter,
             ocr_error: None,
             ocr_error_locked: false,
             open_dropdown: None,
@@ -316,7 +331,7 @@ impl ModelsView {
         crate::views::edition::edition(&self.agent.settings())
     }
 
-    fn switch_edition(&mut self, to: Edition, cx: &mut Context<Self>) {
+    fn switch_edition(&mut self, to: Edition, window: &mut Window, cx: &mut Context<Self>) {
         self.edition_dialog = None;
         self.edition_error = None;
         if let Some(problem) = edition_space_problem(&self.list, to) {
@@ -325,25 +340,36 @@ impl ModelsView {
             cx.notify();
             return;
         }
-        let agent = self.agent.clone();
-        cx.spawn(async move |weak, cx| {
-            let res = cx
-                .background_spawn(async move {
-                    agent.set_string_setting("inference.edition", to.as_str().to_string())
-                })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                match res {
-                    Ok(_) => this.execute_download(to.as_str(), cx),
-                    Err(e) => {
-                        this.edition_error = Some(e.message);
-                        this.edition_error_locked = this.agent.status().locked;
-                    }
+        self.switching_to = Some(to);
+        let call: PresenceCall = Arc::new(move |agent| {
+            agent
+                .set_string_setting("inference.edition", to.as_str().to_string())
+                .map(|_| ())
+        });
+        PresencePrompt::call_with_presence(
+            |v: &mut Self| &mut v.presence,
+            self.agent.clone(),
+            call,
+            Self::edition_saved,
+            window,
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn edition_saved(&mut self, res: Result<(), String>, _window: &mut Window, cx: &mut Context<Self>) {
+        let to = self.switching_to.take();
+        match res {
+            Ok(()) => {
+                if let Some(to) = to {
+                    self.execute_download(to.as_str(), cx);
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+            }
+            Err(e) => {
+                self.edition_error = Some(e);
+                self.edition_error_locked = self.agent.status().locked;
+            }
+        }
         cx.notify();
     }
 
@@ -992,7 +1018,7 @@ impl ModelsView {
             to == Edition::Lite,
             !enough || self.busy,
             t,
-            cx.listener(move |this, _, _, cx| this.switch_edition(to, cx)),
+            cx.listener(move |this, _, window, cx| this.switch_edition(to, window, cx)),
             cx.listener(|this, _, _, cx| {
                 this.edition_dialog = None;
                 cx.notify();
@@ -1579,16 +1605,37 @@ impl Render for ModelsView {
         let dialog_overlay = self
             .render_confirm_dialog(&t, cx)
             .or_else(|| self.render_remove_dialog(&t, cx))
-            .or_else(|| self.render_edition_dialog(&t, cx));
+            .or_else(|| self.render_edition_dialog(&t, cx))
+            .or_else(|| {
+                self.presence.render(
+                    "models-presence-dlg",
+                    "models-presence-box",
+                    |v: &mut Self| &mut v.presence,
+                    self.agent.clone(),
+                    Self::edition_saved,
+                    &t,
+                    window,
+                    cx,
+                )
+            });
 
         div()
             .id("models-page")
             .relative()
             .size_full()
             .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key.as_str() == "escape" {
-                    if this.confirm_dialog.is_some()
+                    if this.presence.is_open() {
+                        PresencePrompt::cancel(
+                            |v: &mut Self| &mut v.presence,
+                            Self::edition_saved,
+                            window,
+                            cx,
+                            this,
+                        );
+                        cx.stop_propagation();
+                    } else if this.confirm_dialog.is_some()
                         || this.remove_dialog.is_some()
                         || this.edition_dialog.is_some()
                     {
