@@ -67,6 +67,34 @@ fn words_inside_unspaced_text_are_found_b9() {
 }
 
 #[test]
+fn thai_lao_and_khmer_words_with_marks_are_found_b9() {
+    let _why = br_testwhy::why!("0.7.1 B9 review: vowel and tone marks were dropped from the index and cut the query, so a common Thai word returned nearly every Thai capture; each mark is indexed as its own word and stays in the phrase");
+    let t = TempStore::new();
+    let s = t.store();
+    let water = add_text(s, 1, "A", "ดื่มน้ำเย็น");
+    let meeting = add_text(s, 2, "B", "ประชุมวันจันทร์");
+    let movie = add_text(s, 3, "C", "ดูหนัง");
+    add_text(s, 4, "D", "อากาศเด็ดขาด");
+    let lao = add_text(s, 5, "E", "ດື່ມນ້ຳເຢັນ");
+    add_text(s, 6, "F", "ນາ");
+    let khmer = add_text(s, 7, "G", "ខ្ញុំរៀនភាសាខ្មែរ");
+    add_text(s, 8, "H", "ខរមក");
+    let kana = add_text(s, 9, "I", "か\u{3099}っこう");
+    add_text(s, 10, "J", "かっこう");
+    for (q, want) in [
+        ("น้ำ", &water),
+        ("ดู", &movie),
+        ("วันจันทร์", &meeting),
+        ("ນ້ຳ", &lao),
+        ("ខ្មែរ", &khmer),
+        ("か\u{3099}", &kana),
+    ] {
+        assert_eq!(vec![want.clone()], hits(s, q), "{q}");
+    }
+    assert!(hits(s, "นำ").is_empty(), "a word without the tone mark is another word");
+}
+
+#[test]
 fn an_old_store_is_reindexed_in_steps_without_losing_rows_b9() {
     let _why = br_testwhy::why!("0.7.1 B9: stores written before the new word splitting are reindexed once, in short steps that go on after a restart, with every row still searchable");
     let mut t = TempStore::new();

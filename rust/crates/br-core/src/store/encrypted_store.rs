@@ -68,6 +68,7 @@ const VECTOR_SCAN_TOP: usize = 400;
 const VECTOR_KEEP: usize = 200;
 const SNIPPET_MAX: usize = 300;
 const FTS_REBUILD_ROWS: usize = 64;
+const MARK_WORD_BASE: u32 = 0xF0000;
 const FTS_REBUILD_SLICE: Duration = Duration::from_millis(25);
 const FTS_REBUILD_PAUSE: Duration = Duration::from_millis(5);
 
@@ -2491,7 +2492,13 @@ impl EncryptedStore {
             let star = if i == tokens.len() - 1 && tok.chars().count() >= 2 { "*" } else { "" };
             let split = fts_text(tok);
             if let Cow::Owned(ref s) = split {
-                sb.push_str(&format!("\"{s}\"{star} OR "));
+                sb.push_str(&format!("\"{s}\"{star}"));
+                if tok.contains(is_unspaced_mark)
+                    && tok.split(is_unspaced_mark).all(|part| part.chars().nth(1).is_none())
+                {
+                    continue;
+                }
+                sb.push_str(" OR ");
             }
             sb.push_str(&format!("\"{tok}\"{star}"));
         }
@@ -3976,6 +3983,21 @@ fn is_unspaced_script(c: char) -> bool {
     )
 }
 
+fn is_unspaced_mark(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x0E31
+            | 0x0E34..=0x0E3A
+            | 0x0E47..=0x0E4E
+            | 0x0EB1
+            | 0x0EB4..=0x0EBC
+            | 0x0EC8..=0x0ECE
+            | 0x17B4..=0x17D3
+            | 0x17DD
+            | 0x3099..=0x309A
+    )
+}
+
 fn fts_text(s: &str) -> Cow<'_, str> {
     if !s.chars().any(|c| matches!(c, 'đ' | 'Đ') || is_unspaced_script(c)) {
         return Cow::Borrowed(s);
@@ -3987,14 +4009,20 @@ fn fts_text(s: &str) -> Cow<'_, str> {
         if prev.is_some_and(|p| p || alone) {
             out.push(' ');
         }
-        out.push(if matches!(c, 'đ' | 'Đ') { 'd' } else { c });
+        out.push(match c {
+            'đ' | 'Đ' => 'd',
+            _ if is_unspaced_mark(c) => {
+                char::from_u32(MARK_WORD_BASE + c as u32).expect("private use character")
+            }
+            _ => c,
+        });
         prev = Some(alone);
     }
     Cow::Owned(out)
 }
 
 fn is_token_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || is_unicode_mark(c)
+    c.is_alphanumeric() || c == '_' || is_unicode_mark(c) || is_unspaced_mark(c)
 }
 
 fn is_unicode_mark(c: char) -> bool {
