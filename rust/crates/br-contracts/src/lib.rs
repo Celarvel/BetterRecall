@@ -83,7 +83,7 @@ pub use performance::{
     PerfBudget, PerfContext, PerfMode, ThreadsRule, WhisperRule, WorkerPriority,
 };
 pub use privacy_guard::{
-    GUARDED_PRIVACY_KEYS, apply_guarded_key, extract_guarded_values, restore_weakened_keys,
+    apply_guarded_key, extract_guarded_values, restore_weakened_keys,
     restore_weakened_keys_trusting, weakened_keys,
 };
 pub use settings::{
