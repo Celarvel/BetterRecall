@@ -95,3 +95,19 @@ Ran on GitHub for the first time in the dry run of section 7.
 - The other 16: our 5 exes, the 10 Visual C++ runtime DLLs (5 in the root, 5 in `worker\`) and the notice line that names the runtime version.
 - Cause: GitHub builds with MSVC 14.52, the PC has 14.44. The exes have the same size, security flags and subsystem; they differ in the C runtime parts linked in.
 - So the installer CI publishes is not the one hand-tested on the PC. Update Visual Studio Build Tools on the PC to 14.52, and hand-test the CI installer before publishing.
+
+## 8. Cost of a release (2026-12-22)
+
+Run 51059054790 on `ci/dry-run` (approved by the maintainer), test keys only, green. It changed all 225 Rust files that the last 250 commits touched, plus a new public constant in 9 crates, so dependent crates compile again. The dependencies (`Cargo.lock`) did not change. One extra job built without any compiler cache, as a real release does.
+
+| Job | With cache | Without (real release) |
+|---|---|---|
+| checks (Clippy, all tests) | 10.2 min | 15.2 min (run 51046655675) |
+| build (layout, end-to-end tests) | 17.9 min (layout 12.0) | 23.6 min (layout 18.0; an earlier run needed 27.4 for the layout) |
+| seal | 0.9 min | 0.9 min |
+| release-pack (second run) | - | 2.4 min |
+
+- `checks` and `build` run at the same time, so a release takes about **27 to 37 minutes** of machine time. The approval on GitHub and, later, SignPath's approval come on top.
+- The number of commits does not matter: a release build compiles everything from scratch on purpose.
+- Tests: 2555 passed, 0 failed, 22 ignored; one flaky test (`a_response_that_breaks_off_is_an_error`) passed when run alone. End-to-end tests: 45 of 45 in both builds, so the test changed in 6592783f also passes on a runner without an Intel GPU or NPU.
+- Billing: the repository is public and uses standard runners, so these runs are not charged. The cache limit (10 GB) only affects speed.
