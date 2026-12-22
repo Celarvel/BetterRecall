@@ -14,9 +14,12 @@ Tests named in Scripts/timing_tests.txt are skipped in the main pass and run aft
 time, since they need exact timing. Failed tests are rerun alone once; a test that passes alone
 is reported as FLAKY (congestion), not FAILED. Use --no-retry to turn that off.
 A test program that crashes is listed as CRASHED and always fails the run.
+A pass (one cargo run) that takes longer than BR_TEST_PASS_MINUTES (default 90) is stopped with
+everything it started, the tests that were still running are listed as HUNG, and the run fails.
 
 Prints a summary (passed, failed, flaky, crashed, failing test names) and the log path.
-Exit 0 when every test passed, 1 on failures, 2 when a test program crashed or cargo itself failed.
+Exit 0 when every test passed, 1 on failures, 2 when a test program crashed, a pass
+was stopped at its time limit or cargo itself failed.
 --self-test checks the parser of cargo's output.
 """
 
@@ -41,6 +44,8 @@ FAILED_RE = re.compile(r"^test (\S+) \.\.\. FAILED$")
 FAILED_LIST_RE = re.compile(r"^    (\S+)$")
 TARGET_RE = re.compile(r"^\s+(?:Running|Doc-tests) \S")
 TARGET_FAILED_RE = re.compile(r"^error: .* to rerun pass `(.+)`$")
+SLOW_RE = re.compile(r"^test (\S+) .*has been running for over")
+STARTED_RE = re.compile(r"^test (\S+) .*\.\.\. ?(\S*)")
 BAD_EXIT_RE = re.compile(r"^  process didn't exit successfully: .*\((exit code: [^)]*)\)$")
 
 
@@ -109,6 +114,7 @@ def main() -> int:
     passed = failed = ignored = 0
     failing: list[str] = []
     crashed: list[str] = []
+    hung: list[str] = []
     code = 0
     with open(log_path, "w", encoding="utf-8", errors="replace") as log:
         for label, cmd in passes:
@@ -120,8 +126,11 @@ def main() -> int:
             crashed += r.crashed
             if r.crashed or not r.failing:
                 code = code or r.code
+            if r.hung:
+                hung = r.hung
+                break
         flaky: list[str] = []
-        if failing and not args.no_retry and len(failing) <= 40:
+        if failing and not hung and not args.no_retry and len(failing) <= 40:
             still: list[str] = []
             for name in failing:
                 cmd = base_cmd(args) + ["--", name, "--exact", "--test-threads=1"]
@@ -141,7 +150,12 @@ def main() -> int:
         print(f"FAILED {name}")
     for target in crashed:
         print(f"CRASHED {target}")
+    for name in hung:
+        print(f"HUNG {name}")
     print(f"log: {log_path}")
+    if hung:
+        print(f"stopped after {pass_minutes():g} minutes (BR_TEST_PASS_MINUTES); the remaining tests did not run")
+        return 2
     if failing:
         return 1
     if code != 0:
@@ -157,7 +171,19 @@ class Pass:
     ignored: int = 0
     failing: list[str] = field(default_factory=list)
     crashed: list[str] = field(default_factory=list)
+    hung: list[str] = field(default_factory=list)
     code: int = 0
+
+
+def pass_minutes() -> float:
+    return float(os.environ.get("BR_TEST_PASS_MINUTES") or 90)
+
+
+def kill_tree(proc: subprocess.Popen) -> None:
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, creationflags=CREATE_NO_WINDOW)
+    proc.kill()
+    proc.wait()
 
 
 def run_pass(cmd: list[str], log, label: str) -> Pass:
@@ -175,14 +201,43 @@ def run_pass(cmd: list[str], log, label: str) -> Pass:
             stderr=subprocess.STDOUT,
             creationflags=flags,
         )
-        code = proc.wait()
+        try:
+            code = proc.wait(timeout=pass_minutes() * 60)
+            timed_out = False
+        except subprocess.TimeoutExpired:
+            kill_tree(proc)
+            code, timed_out = 1, True
     with open(log.name, "rb") as f:
         f.seek(start)
         text = f.read().decode("utf-8", errors="replace")
     log.seek(0, os.SEEK_END)
     r = parse_output(text)
     r.code = code
+    if timed_out:
+        r.hung = still_running(text)
     return r
+
+
+def still_running(text: str) -> list[str]:
+    target = "cargo (no test program was running)"
+    last = ""
+    slow: list[str] = []
+    for s in text.splitlines():
+        if TARGET_RE.match(s):
+            target, last, slow = s.strip(), "", []
+            continue
+        m = SLOW_RE.match(s)
+        if m:
+            slow.append(m.group(1))
+            continue
+        m = STARTED_RE.match(s)
+        if m:
+            last = f"last finished test: {m.group(1)}"
+            if m.group(1) in slow:
+                slow.remove(m.group(1))
+            if not m.group(2):
+                slow.append(m.group(1))
+    return [f"{name} in {target}" for name in slow] or [f"{target} {last}".strip()]
 
 
 def parse_output(text: str) -> Pass:
@@ -280,6 +335,12 @@ error: 2 targets failed:
     late = flaky + crash.split("engine_tests`\n", 1)[1]
     assert parse_output(late).crashed == [want.replace("br-worker --test engine", "br-agent --test host")], \
         "s20 C3: a crash after the summary line counts as crashed"
+    head = "     Running tests\\a.rs (a-1.exe)\n\nrunning 3 tests\n"
+    where = " in Running tests\\a.rs (a-1.exe)"
+    many = head + "test x has been running for over 60 seconds\ntest y has been running for over 60 seconds\ntest x ... ok\n"
+    assert still_running(many) == ["y" + where], still_running(many)
+    assert still_running(head + "test x ... ok\ntest z ... ") == ["z" + where], "s20 C6: the hung test is named"
+    assert still_running(head + "test x ... ok\n")[0].endswith("last finished test: x")
     print("run_tests self-test ok")
 
 

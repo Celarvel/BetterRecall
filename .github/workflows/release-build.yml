@@ -74,7 +74,7 @@ jobs:
     needs: setup
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ci checks')
     runs-on: windows-latest
-    timeout-minutes: 300
+    timeout-minutes: 75
     permissions:
       contents: read
     steps:
@@ -122,6 +122,8 @@ jobs:
         working-directory: rust
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Tests
+        env:
+          BR_TEST_PASS_MINUTES: "45"
         run: python Scripts/run_tests.py
       - name: sccache stats
         if: always()
@@ -139,7 +141,7 @@ jobs:
     needs: setup
     if: ${{ !contains(github.event.head_commit.message, '[ci checks-only]') }}
     runs-on: windows-latest
-    timeout-minutes: 240
+    timeout-minutes: 60
     permissions:
       contents: read
     outputs:

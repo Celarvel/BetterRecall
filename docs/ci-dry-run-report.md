@@ -61,6 +61,7 @@ Checked with local simulations only; the next dry run is their first run on GitH
 
 - Run B (`release-pack`) starts by `workflow_dispatch` on `main` for a release, and from a push to `dry-run-sigs/**` for a dry run. The runs above used a push to `release-sigs/**` for both.
 - `ci_sign.py release --run <run A>` goes on after a stop at any point: it uses the signature that is already pushed and the run B that already works on it. New runs are found by their id, not by the PC clock.
+- `run_tests.py` fails when a test program crashes next to a flaky test, and stops a hung run after 45 minutes. Job limits: `checks` 75 minutes, `build` 60.
 
 ## 6. Left for the maintainer
 

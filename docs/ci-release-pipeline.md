@@ -71,7 +71,7 @@ The existing `manifest` and `update` keep their behaviour; they call the same ha
 | `Scripts\ci_sign.py update --run <id>` | PC | checks the run (release: release-pack started on `main`; test: a push to a `dry-run-sigs/` branch), downloads `release`, attestation check for installer and `update.json`, checks `update.json` names the installer's size and SHA-256, signs `update.json` (`update.pq.sig.json` + `update.sig.json`); copies everything to `artifacts\release-ci\<v>\` (test chain: `artifacts\release-ci-test\<v>\`) |
 | `Scripts\ci_sign.py release [--run <id>] [--test]` | PC | the whole round with one passphrase prompt: starts run A on `main` (or continues `--run`), waits, `seal`, waits for run B, `update`. After a stop at any point, `release --run <run A>` goes on from there |
 | `Scripts\ci_sign.py pins [--check]` | PC | writes `ci\trust-pins.json` from the vault's public trust files; `--check` compares them with the GitHub `trust` release |
-| `Scripts\run_tests.py` | CI job `checks`, PC | unchanged; `BR_TEST_LOG_DIR` moves the log folder off `K:` |
+| `Scripts\run_tests.py` | CI job `checks`, PC | the test gate; `BR_TEST_LOG_DIR` moves the log folder off `K:`, `BR_TEST_PASS_MINUTES` limits one cargo run (45 on CI, 90 by default). A crashed test program or a run stopped at the limit fails the job |
 
 `ci_sign.py` uses the vault and passphrase handling of `release_keys.py` (passphrase asked in the terminal, handed to br-sign through `BR_SIGN_PASSPHRASE`, `br-sign key-check` first). It runs the br-sign built on the PC, never `tools\br-sign.exe` from a CI artifact. A run with the test chain is signed only with a vault whose chains are byte-identical to `ci\test-trust\`; a release run refuses that vault and checks the vault against `ci\trust-pins.json`.
 
@@ -102,6 +102,7 @@ Artifacts expire after 3 days (`layout-unsigned`, `tools`, `installer-unsigned`)
 ## 6. Tests on CI
 
 - `cargo test --workspace` with `BR_TEST_TMP` and `BR_NATIVE_DIR` set, then the 22 timing tests from `Scripts\timing_tests.txt` with `--test-threads=1`, like `run_tests.py`.
+- A hang costs at most 45 minutes: `run_tests.py` stops the run, names the test that was still running and fails. The job limits (75 minutes for `checks`, 60 for `build`) are the backstop.
 - Expected gaps on a GitHub runner (no GPU, NPU, Windows Hello, OCR language packs): those tests already skip or are `#[ignore]`. Tests that still fail on the runner but pass on the PC are listed in the report of the dry run, not edited (test-edit rule 3 needs the maintainer).
 - `cargo clippy --workspace --all-targets -- -D warnings` and `i18n_catalog.py check`.
 
