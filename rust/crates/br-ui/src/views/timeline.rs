@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use chrono::{DateTime, Datelike as _, Local, NaiveDate, TimeZone as _, Timelike as _, Utc};
+use chrono::{DateTime, Datelike as _, Local, NaiveDate, TimeZone as _, Utc};
 use gpui::AppContext as _;
 use gpui::{
     AnyElement, App, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
@@ -25,7 +25,7 @@ use crate::fluent::controls::{
     render_content_dialog, render_dropdown_popup, render_fluent_text_box, render_context_menu, render_menu_flyout,
 };
 use crate::views::timeline_filter::{
-    TimelineFilter, TypeFilter, facet_options, filtered_count_text,
+    ItemKey, TimelineFilter, TypeFilter, facet_options, filtered_count_text,
 };
 use gpui_component::input::{InputEvent, InputState};
 use crate::fluent::icons::{
@@ -35,21 +35,20 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::i18n::{tr, trf, trn};
 use crate::mock::{
-    AgentApi, AgentErrorKind, CaptureItem, DescribePreview, FreshPurge, PURGE_CONFIRM_ROUNDS,
-    PurgeScope, app_name, purge_confirm_fresh,
+    AgentApi, AgentError, AgentErrorKind, CaptureItem, DescribePreview, PurgeScope, app_name,
     format_hour_label, format_int_commas, format_short_naive_date, provider_display_name,
 };
-use crate::platform::clipboard;
-use crate::views::detail_pane::{DescribeBanner, DetailCallbacks, DetailState, render_detail_pane};
+use crate::views::capture_actions::{
+    CaptureHost, DeleteAsk, HostParts, confirm_delete, confirm_describe, copy_item, fetch_viewer_info,
+    render_viewer, request_delete, request_describe, save_item, viewer_key_action,
+};
+use crate::views::detail_pane::{DetailCallbacks, DetailState, render_detail_pane};
 use crate::views::templates::{
-    CaptureImageSource, LiveImage, SharedImage, ThumbnailCache, capture_png_bytes,
-    decode_wire_image, flush_retired_images_later, render_capture_tile, spawn_live_image_fetch,
-    wire_image_to_png,
+    CaptureImageSource, LiveImage, SharedImage, ThumbnailCache, flush_retired_images_later, render_capture_tile, spawn_live_image_fetch,
 };
 use crate::views::tile_window::{ScrollVelocity, TileWindows, row_items, scroll_to_row, tile_windows};
 use crate::views::viewer::{
-    ViewerCallbacks, ViewerInput, ViewerKey, ViewerState, opens_viewer, render_capture_viewer,
-    viewer_key, viewer_step,
+    ViewerKey, ViewerState, opens_viewer, viewer_key, viewer_step,
 };
 
 pub type TimelineNavigateCb = Rc<dyn Fn(Page, Option<String>, &mut Window, &mut App)>;
@@ -74,45 +73,18 @@ struct CardMenuState {
 
 #[derive(Debug, Clone)]
 enum TimelineDialog {
-    DeleteConfirm {
-        title: String,
-        body: String,
-        scope: PurgeScope,
-        label: String,
-        rows: usize,
-        round: u8,
-    },
+    DeleteConfirm(DeleteAsk),
     DescribeConfirm {
         preview: DescribePreview,
         image: Option<SharedImage>,
     },
 }
 
-pub(crate) fn compute_hour_counts(items: &[CaptureItem]) -> [usize; 24] {
-    let mut counts = [0usize; 24];
-    for item in items {
-        let h = item.ts.with_timezone(&Local).hour() as usize;
-        if h < 24 {
-            counts[h] += 1;
-        }
-    }
-    counts
-}
-
-pub(crate) fn count_items_in_hour(items: &[CaptureItem], selected_hour: Option<u32>) -> usize {
-    match selected_hour {
-        None => items.len(),
-        Some(h) => items
-            .iter()
-            .filter(|i| i.ts.with_timezone(&Local).hour() == h)
-            .count(),
-    }
-}
-
-pub(crate) fn append_page(items: &mut Vec<CaptureItem>, incoming: Vec<CaptureItem>) {
+pub(crate) fn append_page(items: &mut Vec<CaptureItem>, incoming: Vec<CaptureItem>) -> Vec<bool> {
     let Some(oldest) = items.last().map(|i| i.ts) else {
+        let kept = vec![true; incoming.len()];
         items.extend(incoming);
-        return;
+        return kept;
     };
     let seen: std::collections::HashSet<String> = items
         .iter()
@@ -120,27 +92,9 @@ pub(crate) fn append_page(items: &mut Vec<CaptureItem>, incoming: Vec<CaptureIte
         .take_while(|i| i.ts <= oldest)
         .map(|i| i.id.clone())
         .collect();
-    items.extend(incoming.into_iter().filter(|i| !(i.ts >= oldest && seen.contains(&i.id))));
-}
-
-pub(crate) fn filter_items_by_hour(
-    items: &[CaptureItem],
-    selected_hour: Option<u32>,
-) -> Vec<CaptureItem> {
-    match selected_hour {
-        None => items.to_vec(),
-        Some(h) => items
-            .iter()
-            .filter(|i| i.ts.with_timezone(&Local).hour() == h)
-            .cloned()
-            .collect(),
-    }
-}
-
-fn save_display_name(path: &std::path::Path) -> String {
-    path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string())
+    let kept: Vec<bool> = incoming.iter().map(|i| !(i.ts >= oldest && seen.contains(&i.id))).collect();
+    items.extend(incoming.into_iter().zip(&kept).filter(|(_, keep)| **keep).map(|(i, _)| i));
+    kept
 }
 
 fn day_on_enter(shown: NaiveDate, last_today: NaiveDate, today: NaiveDate) -> NaiveDate {
@@ -180,7 +134,8 @@ pub struct TimelineView {
     cal_year: i32,
     cal_month: u32,
     all_items: Vec<CaptureItem>,
-    visible: Vec<CaptureItem>,
+    item_keys: Vec<ItemKey>,
+    visible: Vec<usize>,
     hour_counts: [usize; 24],
     selected_hour: Option<u32>,
     slider_hour: u32,
@@ -250,6 +205,7 @@ impl TimelineView {
             cal_year: today.year(),
             cal_month: today.month(),
             all_items: Vec::new(),
+            item_keys: Vec::new(),
             visible: Vec::new(),
             hour_counts: [0; 24],
             selected_hour: None,
@@ -328,206 +284,15 @@ impl TimelineView {
         state.last_index = idx;
         window.focus(&state.focus, cx);
         self.viewer = Some(state);
-        self.fetch_viewer_info(cx);
+        fetch_viewer_info(self, cx);
         cx.notify();
     }
 
-    fn fetch_viewer_info(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.detail.item.as_ref().map(|i| i.id.clone()) else {
-            return;
-        };
-        let Some(v) = self.viewer.as_mut() else {
-            return;
-        };
-        v.info_seq = v.info_seq.wrapping_add(1);
-        v.info = None;
-        let seq = v.info_seq;
-        let agent = self.agent.clone();
-        cx.spawn(async move |weak, cx| {
-            let res = cx
-                .background_spawn(async move { agent.capture_info(&id) })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                if let Some(v) = this.viewer.as_mut()
-                    && v.info_seq == seq
-                {
-                    v.info = res.ok().flatten();
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    pub fn close_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(v) = self.viewer.take() else {
-            return;
-        };
-        if v.os_fullscreen_by_viewer && window.is_fullscreen() {
-            window.toggle_fullscreen();
-        }
-        if v.full_window {
-            self.report_full_window(false, window, cx);
-        }
-        let keep: std::collections::HashSet<String> = self
-            .selected_id
-            .iter()
-            .map(|id| ThumbnailCache::keyframe_key(id.as_str()))
-            .collect();
-        self.thumbs.unpin_keyframes_outside(&keep);
-        if self.thumbs.release_keyframes_outside(&keep) {
-            flush_retired_images_later(cx);
-        }
-        if let Some(idx) = self.selected_index() {
-            self.scroll_index_into_view(idx);
-        }
-        window.focus(&self.focus_handle, cx);
-        cx.notify();
-    }
-
-    fn viewer_go(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        let len = self.visible.len();
-        let Some(cur) = self.selected_index() else {
-            return;
-        };
-        let Some(next) = viewer_step(cur, len, key) else {
-            return;
-        };
-        self.select_index(next, cx);
-        self.scroll_index_into_view(next);
-        let ahead = match key {
-            "left" | "end" => next.checked_sub(1),
-            _ => (next + 1 < len).then_some(next + 1),
-        };
-        let prefetch = ahead
-            .and_then(|i| self.visible.get(i))
-            .filter(|i| i.has_image())
-            .map(|i| i.id.clone());
-        if let Some(ref id) = prefetch {
-            self.schedule_keyframe_fetch(id.clone(), cx);
-        }
-        let mut keep = std::collections::HashSet::new();
-        if let Some(id) = self.selected_id.as_ref() {
-            keep.insert(ThumbnailCache::keyframe_key(id));
-        }
-        if let Some(id) = prefetch.as_ref() {
-            keep.insert(ThumbnailCache::keyframe_key(id));
-        }
-        self.thumbs.unpin_keyframes_outside(&keep);
-        if self.thumbs.release_keyframes_outside(&keep) {
-            flush_retired_images_later(cx);
-        }
+    fn clear_result(&mut self) {
+        self.save_result = None;
         if let Some(v) = self.viewer.as_mut() {
-            v.prefetched = prefetch;
-            v.last_index = next;
             v.result = None;
-            window.focus(&v.focus, cx);
         }
-        self.fetch_viewer_info(cx);
-        cx.notify();
-    }
-
-    fn viewer_toggle_full(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(v) = self.viewer.as_mut() else {
-            return;
-        };
-        let on = !v.full_window;
-        v.set_full_window(on);
-        if !on && v.os_fullscreen_by_viewer {
-            v.os_fullscreen_by_viewer = false;
-            if window.is_fullscreen() {
-                window.toggle_fullscreen();
-            }
-        }
-        self.report_full_window(on, window, cx);
-        cx.notify();
-    }
-
-    fn viewer_os_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(v) = self.viewer.as_mut() else {
-            return;
-        };
-        if !window.is_fullscreen() {
-            window.toggle_fullscreen();
-            v.os_fullscreen_by_viewer = true;
-            if !v.full_window {
-                v.set_full_window(true);
-                self.report_full_window(true, window, cx);
-            }
-        } else if v.os_fullscreen_by_viewer {
-            window.toggle_fullscreen();
-            v.os_fullscreen_by_viewer = false;
-        }
-        cx.notify();
-    }
-
-    fn viewer_item(&self) -> Option<CaptureItem> {
-        self.selected_index().and_then(|i| self.visible.get(i).cloned())
-    }
-
-    fn viewer_key_action(&mut self, k: ViewerKey, window: &mut Window, cx: &mut Context<Self>) {
-        match k {
-            ViewerKey::Escape => {
-                let leave_fullscreen = self
-                    .viewer
-                    .as_ref()
-                    .is_some_and(|v| v.os_fullscreen_by_viewer)
-                    && window.is_fullscreen();
-                if leave_fullscreen {
-                    window.toggle_fullscreen();
-                    if let Some(v) = self.viewer.as_mut() {
-                        v.os_fullscreen_by_viewer = false;
-                    }
-                    cx.notify();
-                } else {
-                    self.close_viewer(window, cx);
-                }
-            }
-            ViewerKey::Step(key) => self.viewer_go(key, window, cx),
-            ViewerKey::ToggleFull => self.viewer_toggle_full(window, cx),
-            ViewerKey::OsFullscreen => self.viewer_os_fullscreen(window, cx),
-            ViewerKey::ToggleDetails => {
-                if let Some(v) = self.viewer.as_mut() {
-                    v.details_open = !v.details_open;
-                    cx.notify();
-                }
-            }
-            ViewerKey::CopyImage => {
-                if let Some(item) = self.viewer_item() {
-                    self.copy_item(&item, cx);
-                }
-            }
-            ViewerKey::CopyText => self.viewer_copy_text(cx),
-            ViewerKey::Save => {
-                if let Some(item) = self.viewer_item().filter(|i| i.has_image()) {
-                    self.save_item_copy(&item, cx);
-                }
-            }
-            ViewerKey::Delete => {
-                if let Some(item) = self.viewer_item() {
-                    self.open_delete_dialog(PurgeScope::Id(item.id.clone()), item.name_lines(), cx);
-                }
-            }
-            ViewerKey::Swallow => {}
-        }
-    }
-
-    fn viewer_copy_text(&mut self, cx: &mut Context<Self>) {
-        let text = self.detail.detail_text.clone();
-        if text.trim().is_empty() {
-            return;
-        }
-        let res = clipboard::copy_text_excluded(&text);
-        if let Some(v) = self.viewer.as_mut() {
-            v.result = Some(match res {
-                Ok(()) => (
-                    InfoBarSeverity::Success,
-                    tr("Copied. It stays out of clipboard history.").to_string(),
-                ),
-                Err(e) => (InfoBarSeverity::Error, trf("Copy failed: {0}", &[&e])),
-            });
-        }
-        cx.notify();
     }
 
     fn reconcile_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -546,7 +311,7 @@ impl TimelineView {
                     if let Some(v) = self.viewer.as_mut() {
                         v.last_index = idx;
                     }
-                    self.fetch_viewer_info(cx);
+                    fetch_viewer_info(self, cx);
                 }
                 None => self.close_viewer(window, cx),
             }
@@ -555,100 +320,6 @@ impl TimelineView {
         {
             v.last_index = idx;
         }
-    }
-
-    fn render_viewer(&mut self, vp: (f32, f32), window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let state = self.viewer.as_ref()?;
-        let t = FluentTheme::of(cx);
-        let is_live = self.agent.is_live();
-        let image = self
-            .detail
-            .item
-            .as_ref()
-            .filter(|i| i.has_image())
-            .and_then(|i| {
-                self.thumbs.resolve_keyframe_nonblocking(
-                    is_live,
-                    self.assets_dir.as_deref(),
-                    &i.id,
-                    &i.app,
-                    &i.title,
-                )
-            });
-        let image_failed = image.is_none()
-            && is_live
-            && self
-                .detail
-                .item
-                .as_ref()
-                .is_some_and(|i| self.thumbs.keyframe_failed(&i.id));
-        let pos = (
-            self.selected_index().map(|i| i + 1).unwrap_or(0),
-            self.visible.len(),
-        );
-        let weak = cx.entity().downgrade();
-        let act = |f: fn(&mut Self, &mut Window, &mut Context<Self>)| -> crate::views::viewer::ViewerAction {
-            let weak = weak.clone();
-            Rc::new(move |window: &mut Window, cx: &mut App| {
-                let _ = weak.update(cx, |this, cx| f(this, window, cx));
-            })
-        };
-        let on_nav = self.on_navigate.clone();
-        let weak_replay = weak.clone();
-        let weak_desc = weak.clone();
-        let weak_close_desc = weak.clone();
-        let cb = ViewerCallbacks {
-            on_close: act(|this, window, cx| this.close_viewer(window, cx)),
-            on_prev: act(|this, window, cx| this.viewer_go("left", window, cx)),
-            on_next: act(|this, window, cx| this.viewer_go("right", window, cx)),
-            on_toggle_full: act(|this, window, cx| this.viewer_toggle_full(window, cx)),
-            on_toggle_details: act(|this, window, cx| {
-                this.viewer_key_action(ViewerKey::ToggleDetails, window, cx)
-            }),
-            on_toggle_actual: act(|this, _window, cx| {
-                if let Some(v) = this.viewer.as_mut() {
-                    v.actual_size = !v.actual_size;
-                    cx.notify();
-                }
-            }),
-            on_copy_image: act(|this, window, cx| this.viewer_key_action(ViewerKey::CopyImage, window, cx)),
-            on_copy_text: act(|this, window, cx| this.viewer_key_action(ViewerKey::CopyText, window, cx)),
-            on_save: act(|this, window, cx| this.viewer_key_action(ViewerKey::Save, window, cx)),
-            on_delete: act(|this, window, cx| this.viewer_key_action(ViewerKey::Delete, window, cx)),
-            on_close_result: act(|this, _window, cx| {
-                if let Some(v) = this.viewer.as_mut() {
-                    v.result = None;
-                    cx.notify();
-                }
-            }),
-            detail: DetailCallbacks {
-                on_open_replay: Rc::new(move |replay_id, offset_ms, window, cx| {
-                    let _ = weak_replay.update(cx, |this, cx| this.close_viewer(window, cx));
-                    on_nav(Page::Replays, Some(format!("{replay_id}@{offset_ms}")), window, cx);
-                }),
-                on_describe: Rc::new(move |capture_id, _window, cx| {
-                    let _ = weak_desc.update(cx, |this, cx| this.open_describe_dialog(&capture_id, cx));
-                }),
-                on_close_describe: Rc::new(move |_, _window, cx| {
-                    let _ = weak_close_desc.update(cx, |this, cx| {
-                        this.detail.describe_banner = None;
-                        cx.notify();
-                    });
-                }),
-            },
-        };
-        let input = ViewerInput {
-            state,
-            detail: &self.detail,
-            image,
-            image_failed,
-            pos,
-            ai_enabled: self.agent.settings().ai.enabled,
-            viewport: vp,
-            scale: window.scale_factor(),
-            can_save: true,
-        };
-        Some(render_capture_viewer(input, &t, cb))
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
@@ -688,11 +359,7 @@ impl TimelineView {
         self.loading_more = false;
         self.load_more_failed = false;
         self.truncated = false;
-        self.all_items = Vec::new();
-        self.items_rev = self.items_rev.wrapping_add(1);
-        self.visible = Vec::new();
-        self.period_total = 0;
-        self.hour_counts = [0; 24];
+        self.clear_items();
         self.selected_id = None;
         self.detail.clear();
         self.error_message = None;
@@ -741,9 +408,10 @@ impl TimelineView {
         if self.card_menu.as_ref().is_some_and(|m| matches(&m.item.id, m.item.ts)) {
             self.card_menu = None;
         }
+        let mut kept = self.all_items.iter().map(|it| !matches(&it.id, it.ts)).collect::<Vec<_>>().into_iter();
+        self.item_keys.retain(|_| kept.next().unwrap_or(false));
         self.all_items.retain(|it| !matches(&it.id, it.ts));
         self.items_rev = self.items_rev.wrapping_add(1);
-        self.hour_counts = compute_hour_counts(&self.filter.apply(&self.all_items));
         self.apply_hour_filter(cx);
         cx.notify();
     }
@@ -799,10 +467,8 @@ impl TimelineView {
         if st.locked {
             self.busy = false;
             self.locked = true;
-            self.all_items.clear();
-            self.visible.clear();
+            self.clear_items();
             self.pauses.clear();
-            self.hour_counts = [0; 24];
             self.selected_id = None;
             self.detail.clear();
             return;
@@ -823,7 +489,13 @@ impl TimelineView {
                 let with_pauses = first;
                 let (res, pauses) = cx
                     .background_spawn(async move {
-                        let items = a.timeline(from, page_to, PAGE_ITEMS);
+                        let items = a.timeline(from, page_to, PAGE_ITEMS).map(|metas| {
+                            let now = a.now();
+                            let page: Vec<CaptureItem> =
+                                metas.iter().map(|m| CaptureItem::from_meta(m, now)).collect();
+                            let keys: Vec<ItemKey> = page.iter().map(ItemKey::of).collect();
+                            (page, keys)
+                        });
                         let pauses = if with_pauses {
                             a.pauses(from, to).unwrap_or_default()
                         } else {
@@ -857,7 +529,7 @@ impl TimelineView {
 
     fn take_page(
         &mut self,
-        res: Result<Vec<crate::mock::CaptureMeta>, crate::mock::AgentError>,
+        res: Result<(Vec<CaptureItem>, Vec<ItemKey>), AgentError>,
         pauses: Vec<br_contracts::PauseSpan>,
         first: bool,
         page_to: DateTime<Utc>,
@@ -868,15 +540,14 @@ impl TimelineView {
             self.pauses = pauses;
         }
         match res {
-            Ok(metas) => {
-                let now = self.agent.now();
-                let full = metas.len() >= PAGE_ITEMS;
-                let page: Vec<CaptureItem> =
-                    metas.iter().map(|m| CaptureItem::from_meta(m, now)).collect();
+            Ok((page, keys)) => {
+                let full = page.len() >= PAGE_ITEMS;
                 if first {
                     self.all_items = page;
+                    self.item_keys = keys;
                 } else {
-                    append_page(&mut self.all_items, page);
+                    let kept = append_page(&mut self.all_items, page);
+                    self.item_keys.extend(keys.into_iter().zip(kept).filter_map(|(k, keep)| keep.then_some(k)));
                 }
                 self.items_rev = self.items_rev.wrapping_add(1);
                 let next_to = self
@@ -889,7 +560,6 @@ impl TimelineView {
                 self.truncated = full && !more;
                 self.loading_more = more;
                 self.load_more_failed = false;
-                self.hour_counts = compute_hour_counts(&self.filter.apply(&self.all_items));
                 if first {
                     self.apply_hour_filter(cx);
                 } else {
@@ -908,11 +578,7 @@ impl TimelineView {
                 } else {
                     self.error_message = Some(err.message);
                 }
-                self.all_items.clear();
-                self.items_rev = self.items_rev.wrapping_add(1);
-                self.visible.clear();
-                self.period_total = 0;
-                self.hour_counts = [0; 24];
+                self.clear_items();
                 self.selected_id = None;
                 self.detail.clear();
                 None
@@ -920,11 +586,34 @@ impl TimelineView {
         }
     }
 
+    fn clear_items(&mut self) {
+        self.all_items = Vec::new();
+        self.item_keys = Vec::new();
+        self.visible = Vec::new();
+        self.items_rev = self.items_rev.wrapping_add(1);
+        self.period_total = 0;
+        self.hour_counts = [0; 24];
+    }
+
+    fn scan_items(&mut self) {
+        let scan = self.filter.scan(&self.all_items, &self.item_keys, self.selected_hour);
+        self.visible = scan.visible;
+        self.hour_counts = scan.hour_counts;
+        self.period_total = scan.period_total;
+    }
+
+    fn shown(&self, idx: usize) -> Option<&CaptureItem> {
+        self.visible.get(idx).and_then(|&i| self.all_items.get(i))
+    }
+
+    fn shown_items(&self) -> impl Iterator<Item = &CaptureItem> {
+        self.visible.iter().filter_map(|&i| self.all_items.get(i))
+    }
+
     fn refresh_visible(&mut self) {
-        self.visible = filter_items_by_hour(&self.filter.apply(&self.all_items), self.selected_hour);
-        self.period_total = count_items_in_hour(&self.all_items, self.selected_hour);
+        self.scan_items();
         if let Some(ref sel) = self.selected_id
-            && !self.visible.iter().any(|i| &i.id == sel)
+            && !self.shown_items().any(|i| &i.id == sel)
         {
             self.selected_id = None;
             self.detail.clear();
@@ -939,10 +628,10 @@ impl TimelineView {
     }
 
     fn apply_hour_filter(&mut self, cx: &mut Context<Self>) {
-        self.visible = filter_items_by_hour(&self.filter.apply(&self.all_items), self.selected_hour);
-        self.period_total = count_items_in_hour(&self.all_items, self.selected_hour);
+        self.scan_items();
         if let Some(ref sel_id) = self.selected_id.clone() {
-            if let Some(item) = self.visible.iter().find(|i| &i.id == sel_id).cloned() {
+            let item = self.shown_items().find(|i| &i.id == sel_id).cloned();
+            if let Some(item) = item {
                 self.load_detail_for(item, cx);
             } else {
                 self.selected_id = None;
@@ -962,7 +651,7 @@ impl TimelineView {
     }
 
     fn select_index(&mut self, idx: usize, cx: &mut Context<Self>) {
-        if let Some(item) = self.visible.get(idx).cloned() {
+        if let Some(item) = self.shown(idx).cloned() {
             self.selected_id = Some(item.id.clone());
             self.load_detail_for(item, cx);
             self.card_menu = None;
@@ -979,7 +668,7 @@ impl TimelineView {
 
     fn selected_index(&self) -> Option<usize> {
         let id = self.selected_id.as_deref()?;
-        self.visible.iter().position(|i| i.id == id)
+        self.shown_items().position(|i| i.id == id)
     }
 
     fn load_detail_for(&mut self, item: CaptureItem, cx: &mut Context<Self>) {
@@ -1003,363 +692,13 @@ impl TimelineView {
                 this.detail.is_busy = false;
                 match res {
                     Ok(detail) => {
-                        this.detail.detail_text = detail.text;
+                        this.detail.set_text(detail.text);
                         this.detail.fg_app = detail.fg_app;
                         this.detail.error_message = None;
                     }
                     Err(err) => {
-                        this.detail.detail_text.clear();
+                        this.detail.set_text(String::new());
                         this.detail.error_message = Some(err.message);
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn copy_item(&mut self, item: &CaptureItem, cx: &mut Context<Self>) {
-        let is_live = self.agent.is_live();
-        let is_audio = item.is_audio();
-        let id = item.id.clone();
-        let app = item.app.clone();
-        let title = item.title.clone();
-        let fallback_snippet = item.snippet.clone();
-        let cached_detail = (self.detail.item.as_ref().is_some_and(|cur| cur.id == id)
-            && !self.detail.detail_text.is_empty())
-        .then(|| self.detail.detail_text.clone());
-        let assets_dir = self.assets_dir.clone();
-        let agent = self.agent.clone();
-
-        cx.spawn(async move |weak, cx| {
-            enum Payload {
-                Text(String),
-                Png(Option<Vec<u8>>),
-            }
-            let payload = cx
-                .background_spawn(async move {
-                    if is_audio {
-                        let text = if let Some(t) = cached_detail {
-                            t
-                        } else if let Ok(det) = agent.get_capture(&id) {
-                            det.text
-                        } else {
-                            fallback_snippet
-                        };
-                        Payload::Text(text)
-                    } else if is_live {
-                        let png = agent
-                            .keyframe(&id)
-                            .ok()
-                            .flatten()
-                            .and_then(|raw| wire_image_to_png(&raw));
-                        Payload::Png(png)
-                    } else {
-                        Payload::Png(Some(capture_png_bytes(
-                            assets_dir.as_deref(),
-                            &id,
-                            &app,
-                            &title,
-                        )))
-                    }
-                })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                if this.locked || this.agent.status().locked {
-                    return;
-                }
-                let res = match payload {
-                    Payload::Text(text) => clipboard::copy_text_excluded(&text),
-                    Payload::Png(Some(png)) => clipboard::copy_png_excluded(&png),
-                    Payload::Png(None) => {
-                        Err(tr("No image available for this capture.").to_string())
-                    }
-                };
-                this.save_result = Some(match res {
-                    Ok(()) => (
-                        InfoBarSeverity::Success,
-                        tr("Copied. It stays out of clipboard history.").to_string(),
-                    ),
-                    Err(e) => (InfoBarSeverity::Error, trf("Copy failed: {0}", &[&e])),
-                });
-                if let Some(v) = this.viewer.as_mut() {
-                    v.result = this.save_result.clone();
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn save_item_copy(&mut self, item: &CaptureItem, cx: &mut Context<Self>) {
-        if self.save_picker_open {
-            return;
-        }
-        let is_live = self.agent.is_live();
-        let id = item.id.clone();
-        let app = item.app.clone();
-        let title = item.title.clone();
-        let assets_dir = self.assets_dir.clone();
-        let agent = self.agent.clone();
-        let filename = format!("betterrecall-{id}.png");
-        let dir = crate::platform::save_dialog_dir();
-        let picked = cx.prompt_for_new_path(&dir, Some(&filename));
-        self.save_picker_open = true;
-
-        cx.spawn(async move |weak, cx| {
-            let picked = picked.await;
-            let _ = weak.update(cx, |this, _| this.save_picker_open = false);
-            let mut path = match picked {
-                Ok(Ok(Some(p))) => p,
-                Ok(Err(e)) => {
-                    let msg = trf("Could not open the save dialog: {0}", &[&e]);
-                    let _ = weak.update(cx, |this, cx| {
-                        this.save_result = Some((InfoBarSeverity::Error, msg));
-                        cx.notify();
-                    });
-                    return;
-                }
-                _ => return,
-            };
-            if path.extension().is_none() {
-                path.set_extension("png");
-                if path.exists() {
-                    let shown = save_display_name(&path);
-                    let _ = weak.update(cx, |this, cx| {
-                        this.save_result = Some((
-                            InfoBarSeverity::Error,
-                            trf("{0} already exists. Nothing was saved.", &[&shown]),
-                        ));
-                        cx.notify();
-                    });
-                    return;
-                }
-            }
-            let shown = save_display_name(&path);
-            let res: Result<(), String> = cx
-                .background_spawn(async move {
-                    let png = if is_live {
-                        match agent.keyframe(&id) {
-                            Ok(Some(raw)) => wire_image_to_png(&raw)
-                                .ok_or_else(|| tr("Could not decode image.").to_string())?,
-                            Ok(None) => return Err(tr("Image unavailable.").to_string()),
-                            Err(e) => return Err(e.message),
-                        }
-                    } else {
-                        capture_png_bytes(assets_dir.as_deref(), &id, &app, &title)
-                    };
-                    std::fs::write(&path, png).map_err(|e| e.to_string())
-                })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                this.save_result = Some(match res {
-                    Ok(()) => (
-                        InfoBarSeverity::Success,
-                        trf("Saved {0}. The file is not encrypted.", &[&shown]),
-                    ),
-                    Err(e) => (
-                        InfoBarSeverity::Error,
-                        trf("Could not save {0}: {1}", &[&shown, &e]),
-                    ),
-                });
-                if let Some(v) = this.viewer.as_mut() {
-                    v.result = this.save_result.clone();
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn open_delete_dialog(&mut self, scope: PurgeScope, label: String, cx: &mut Context<Self>) {
-        self.card_menu = None;
-        self.clear_result();
-        let agent = self.agent.clone();
-        let seq = self.describe_seq;
-        cx.spawn(async move |weak, cx| {
-            let asked = scope.clone();
-            let res = cx
-                .background_spawn(async move { agent.purge_preview(asked) })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                if this.delete_reply_stale(seq, &scope) {
-                    return;
-                }
-                match res {
-                    Ok(preview) => {
-                        let count = preview.rows.unwrap_or(1);
-                        let (title_s, body_s) = delete_texts(&scope, &label, count);
-                        this.dialog = Some(TimelineDialog::DeleteConfirm {
-                            title: title_s,
-                            body: body_s,
-                            scope,
-                            label: label.clone(),
-                            rows: count,
-                            round: 1,
-                        });
-                    }
-                    Err(err) => this.show_error(err.message),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn clear_result(&mut self) {
-        self.save_result = None;
-        if let Some(v) = self.viewer.as_mut() {
-            v.result = None;
-        }
-    }
-
-    fn show_error(&mut self, message: String) {
-        self.save_result = Some((InfoBarSeverity::Error, message));
-        if let Some(v) = self.viewer.as_mut() {
-            v.result = self.save_result.clone();
-        }
-    }
-
-    // PRIVACY: A delete question that arrives after a lock, or after the user moved to another capture, is dropped.
-    fn delete_reply_stale(&self, seq: u64, scope: &PurgeScope) -> bool {
-        seq != self.describe_seq
-            || self.locked
-            || self.agent.status().locked
-            || matches!(scope, PurgeScope::Id(id) if self.selected_id.as_ref() != Some(id))
-    }
-
-    fn confirm_delete(
-        &mut self,
-        scope: PurgeScope,
-        label: String,
-        rows: usize,
-        round: u8,
-        cx: &mut Context<Self>,
-    ) {
-        self.dialog = None;
-        self.clear_result();
-        let agent = self.agent.clone();
-        let seq = self.describe_seq;
-        let api_scope = scope.clone();
-        cx.spawn(async move |weak, cx| {
-            let fresh = cx
-                .background_spawn(async move { purge_confirm_fresh(&*agent, api_scope, rows) })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                let res = match fresh {
-                    FreshPurge::Done(r) => r,
-                    FreshPurge::More(_) if this.delete_reply_stale(seq, &scope) => return,
-                    FreshPurge::More(more) => {
-                        if round < PURGE_CONFIRM_ROUNDS {
-                            let (title, body) = delete_texts(&scope, &label, more);
-                            this.dialog = Some(TimelineDialog::DeleteConfirm {
-                                title,
-                                body,
-                                scope,
-                                label,
-                                rows: more,
-                                round: round + 1,
-                            });
-                        } else {
-                            this.save_result = Some((
-                                InfoBarSeverity::Warning,
-                                tr("More captures keep arriving. Pause capture and try again.")
-                                    .to_string(),
-                            ));
-                        }
-                        cx.notify();
-                        return;
-                    }
-                };
-                if let Err(err) = res {
-                    this.show_error(err.message);
-                }
-                this.load_day(cx);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn open_describe_dialog(&mut self, capture_id: &str, cx: &mut Context<Self>) {
-        self.card_menu = None;
-        let id = capture_id.to_string();
-        let agent = self.agent.clone();
-        let seq = self.describe_seq;
-        cx.spawn(async move |weak, cx| {
-            let res = cx
-                .background_spawn(async move {
-                    agent
-                        .describe_preview(&id)
-                        .map_err(|e| (e, id))
-                        .map(|preview| {
-                            let image = preview
-                                .bytes
-                                .as_deref()
-                                .and_then(decode_wire_image)
-                                .map(|(img, _)| img);
-                            (preview, image)
-                        })
-                })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                match res {
-                    Ok((preview, image)) => {
-                        if seq != this.describe_seq || this.locked || this.agent.status().locked {
-                            this.agent.describe_cancel(&preview.token);
-                            return;
-                        }
-                        this.dialog = Some(TimelineDialog::DescribeConfirm { preview, image });
-                    }
-                    Err((err, id)) => {
-                        this.detail.describe_banner = Some(DescribeBanner {
-                            capture_id: id,
-                            severity: InfoBarSeverity::Error,
-                            title: tr("Describe failed").to_string(),
-                            message: err.message,
-                        });
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn confirm_describe(&mut self, preview: &DescribePreview, cx: &mut Context<Self>) {
-        self.dialog = None;
-        flush_retired_images_later(cx);
-        self.detail.describe_busy = true;
-        cx.notify();
-        let capture_id = preview.capture_id.clone();
-        let token = preview.token.clone();
-        let agent = self.agent.clone();
-        cx.spawn(async move |weak, cx| {
-            let res = cx
-                .background_spawn(async move { agent.describe_send(&token) })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                this.detail.describe_busy = false;
-                match res {
-                    Ok(res) => {
-                        this.detail.describe_banner = Some(DescribeBanner {
-                            capture_id,
-                            severity: InfoBarSeverity::Informational,
-                            title: format!(
-                                "{} ({})",
-                                provider_display_name(&res.provider),
-                                res.model
-                            ),
-                            message: res.text,
-                        });
-                    }
-                    Err(err) => {
-                        this.detail.describe_banner = Some(DescribeBanner {
-                            capture_id,
-                            severity: InfoBarSeverity::Error,
-                            title: tr("Describe failed").to_string(),
-                            message: err.message,
-                        });
                     }
                 }
                 cx.notify();
@@ -1375,7 +714,7 @@ impl TimelineView {
         keyboard: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(item) = self.visible.get(idx).cloned() else {
+        let Some(item) = self.shown(idx).cloned() else {
             return;
         };
         self.cal_open = false;
@@ -1408,7 +747,7 @@ impl TimelineView {
         let mut cursor = 0usize;
         if action_idx == cursor {
             self.card_menu = None;
-            self.copy_item(&item, cx);
+            copy_item(self, &item, cx);
             cx.notify();
             return;
         }
@@ -1416,33 +755,30 @@ impl TimelineView {
         if item.has_image() {
             if action_idx == cursor {
                 self.card_menu = None;
-                self.save_item_copy(&item, cx);
+                save_item(self, &item, cx);
                 cx.notify();
                 return;
             }
             cursor += 1;
         }
         if action_idx == cursor {
-            self.open_delete_dialog(PurgeScope::Id(item.id.clone()), item.name_lines(), cx);
+            request_delete(self, DeleteAsk::one(&item), cx);
             return;
         }
         cursor += 1;
         if !item.app.is_empty() {
             if action_idx == cursor {
-                let name = app_name(&item.app).to_string();
-                self.open_delete_dialog(PurgeScope::App(item.app.clone()), name, cx);
+                request_delete(self, DeleteAsk::app(&item), cx);
                 return;
             }
             cursor += 1;
         }
         if item.has_site() && action_idx == cursor {
-            let site = item.site.clone();
-            self.open_delete_dialog(PurgeScope::Site(site.clone()), site, cx);
+            request_delete(self, DeleteAsk::site(&item), cx);
         }
     }
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
-        self.hour_counts = compute_hour_counts(&self.filter.apply(&self.all_items));
         self.apply_hour_filter(cx);
         cx.notify();
     }
@@ -1736,10 +1072,10 @@ impl TimelineView {
         let item = menu.item.clone();
 
         let mut entries: Vec<MenuFlyoutEntry> = Vec::new();
-        let copy_label = if item.is_audio() {
-            tr("Copy text")
-        } else {
+        let copy_label = if item.has_image() {
             tr("Copy image")
+        } else {
+            tr("Copy text")
         };
         let item_copy = item.clone();
         entries.push(MenuFlyoutEntry::Item {
@@ -1749,7 +1085,7 @@ impl TimelineView {
             accelerator: Some("Ctrl+C"),
             on_click: menu_action(cx, move |this, cx| {
                 this.card_menu = None;
-                this.copy_item(&item_copy, cx);
+                copy_item(this, &item_copy, cx);
                 cx.notify();
             }),
         });
@@ -1763,7 +1099,7 @@ impl TimelineView {
                 accelerator: Some("Ctrl+S"),
                 on_click: menu_action(cx, move |this, cx| {
                     this.card_menu = None;
-                    this.save_item_copy(&item_save, cx);
+                    save_item(this, &item_save, cx);
                     cx.notify();
                 }),
             });
@@ -1778,37 +1114,32 @@ impl TimelineView {
             glyph: DELETE,
             accelerator: Some("Del"),
             on_click: menu_action(cx, move |this, cx| {
-                this.open_delete_dialog(PurgeScope::Id(item_del.id.clone()), item_del.name_lines(), cx);
+                request_delete(this, DeleteAsk::one(&item_del), cx);
             }),
         });
 
         if !item.app.is_empty() {
-            let raw_app = item.app.clone();
-            let clean_app = app_name(&item.app).to_string();
+            let item_app = item.clone();
             entries.push(MenuFlyoutEntry::DangerItem {
                 id: "tl-menu-del-app",
-                label: trf("Delete all from {0}", &[&clean_app]).into(),
+                label: trf("Delete all from {0}", &[&app_name(&item.app)]).into(),
                 glyph: DELETE,
                 accelerator: None,
                 on_click: menu_action(cx, move |this, cx| {
-                    this.open_delete_dialog(
-                        PurgeScope::App(raw_app.clone()),
-                        clean_app.clone(),
-                        cx,
-                    );
+                    request_delete(this, DeleteAsk::app(&item_app), cx);
                 }),
             });
         }
 
         if item.has_site() {
-            let site = item.site.clone();
+            let item_site = item.clone();
             entries.push(MenuFlyoutEntry::DangerItem {
                 id: "tl-menu-del-site",
-                label: trf("Delete all from {0}", &[&site]).into(),
+                label: trf("Delete all from {0}", &[&item.site]).into(),
                 glyph: GLOBE,
                 accelerator: None,
                 on_click: menu_action(cx, move |this, cx| {
-                    this.open_delete_dialog(PurgeScope::Site(site.clone()), site.clone(), cx);
+                    request_delete(this, DeleteAsk::site(&item_site), cx);
                 }),
             });
         }
@@ -1831,19 +1162,13 @@ impl TimelineView {
 
     fn render_dialog(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
         match self.dialog.as_ref()? {
-            TimelineDialog::DeleteConfirm {
-                title: dlg_title,
-                body: dlg_body,
-                scope,
-                label,
-                rows,
-                round,
-            } => {
-                let (scope, label, rows, round) = (scope.clone(), label.clone(), *rows, *round);
+            TimelineDialog::DeleteConfirm(ask) => {
+                let (dlg_title, dlg_body) = delete_texts(&ask.scope, &ask.label, ask.rows);
+                let ask = ask.clone();
                 Some(render_content_dialog(
                     "tl-del-dlg",
-                    dlg_title.clone(),
-                    body(dlg_body.clone())
+                    dlg_title,
+                    body(dlg_body)
                         .text_color(t.text_primary)
                         .into_any_element(),
                     tr("Delete"),
@@ -1851,8 +1176,10 @@ impl TimelineView {
                     true,
                     false,
                     t,
-                    cx.listener(move |this, _, _, cx| {
-                        this.confirm_delete(scope.clone(), label.clone(), rows, round, cx);
+                    cx.listener(move |this, _, window, cx| {
+                        this.dialog = None;
+                        this.clear_result();
+                        confirm_delete(this, ask.clone(), window, cx);
                     }),
                     cx.listener(|this, _, _, cx| {
                         this.dialog = None;
@@ -1898,7 +1225,8 @@ impl TimelineView {
                     false,
                     t,
                     cx.listener(move |this, _, _, cx| {
-                        this.confirm_describe(&preview_clone, cx);
+                        this.dialog = None;
+                        confirm_describe(this, &preview_clone, cx);
                     }),
                     cx.listener(|this, _, _, cx| {
                         this.close_dialog();
@@ -1936,7 +1264,7 @@ impl TimelineView {
         let mut pinned = std::collections::HashSet::new();
         let mut missing: Vec<(usize, String)> = Vec::new();
         for idx in fetch {
-            let item = &self.visible[idx];
+            let item = &self.all_items[self.visible[idx]];
             if !item.has_image() {
                 continue;
             }
@@ -1952,6 +1280,7 @@ impl TimelineView {
         }
         let mut kept: std::collections::HashSet<String> = self.visible[keep]
             .iter()
+            .map(|&i| &self.all_items[i])
             .filter(|i| i.has_image())
             .map(|i| ThumbnailCache::thumb_key(&i.id))
             .collect();
@@ -1999,7 +1328,7 @@ impl TimelineView {
         if self.viewer.is_some() {
             if let Some(k) = viewer_key(key, ctrl, shift, ev.keystroke.modifiers.alt) {
                 if !(ev.is_held && k == ViewerKey::Save) {
-                    self.viewer_key_action(k, window, cx);
+                    viewer_key_action(self, k, window, cx);
                 }
                 cx.stop_propagation();
             }
@@ -2061,9 +1390,9 @@ impl TimelineView {
 
         if ctrl && key.eq_ignore_ascii_case("c") {
             if let Some(idx) = self.selected_index()
-                && let Some(item) = self.visible.get(idx).cloned()
+                && let Some(item) = self.shown(idx).cloned()
             {
-                self.copy_item(&item, cx);
+                copy_item(self, &item, cx);
                 cx.stop_propagation();
             }
             return;
@@ -2071,11 +1400,11 @@ impl TimelineView {
 
         if ctrl && key.eq_ignore_ascii_case("s") {
             if let Some(idx) = self.selected_index()
-                && let Some(item) = self.visible.get(idx).cloned()
+                && let Some(item) = self.shown(idx).cloned()
                 && item.has_image()
             {
                 if !ev.is_held {
-                    self.save_item_copy(&item, cx);
+                    save_item(self, &item, cx);
                 }
                 cx.stop_propagation();
             }
@@ -2084,9 +1413,9 @@ impl TimelineView {
 
         if key == "delete" {
             if let Some(idx) = self.selected_index()
-                && let Some(item) = self.visible.get(idx).cloned()
+                && let Some(item) = self.shown(idx).cloned()
             {
-                self.open_delete_dialog(PurgeScope::Id(item.id.clone()), item.name_lines(), cx);
+                request_delete(self, DeleteAsk::one(&item), cx);
                 cx.stop_propagation();
             }
             return;
@@ -2134,6 +1463,196 @@ impl TimelineView {
             self.scroll_index_into_view(idx);
             window.focus(&self.focus_handle, cx);
             cx.stop_propagation();
+        }
+    }
+}
+
+impl CaptureHost for TimelineView {
+    fn parts(&mut self) -> HostParts<'_> {
+        HostParts {
+            agent: &self.agent,
+            assets_dir: &self.assets_dir,
+            detail: &mut self.detail,
+            viewer: &mut self.viewer,
+            thumbs: &mut self.thumbs,
+            save_picker_open: &mut self.save_picker_open,
+            epoch: self.describe_seq,
+        }
+    }
+
+    fn show_result(&mut self, severity: InfoBarSeverity, message: String) {
+        self.save_result = Some((severity, message));
+        if let Some(v) = self.viewer.as_mut() {
+            v.result = self.save_result.clone();
+        }
+    }
+
+    fn save_target(&self, item: &CaptureItem) -> (PathBuf, String) {
+        let ext = if item.has_image() { "png" } else { "txt" };
+        (crate::platform::save_dialog_dir(), format!("betterrecall-{}.{ext}", item.id))
+    }
+
+    fn moved_off(&self, id: &str) -> bool {
+        self.selected_id.as_deref() != Some(id)
+    }
+
+    fn before_delete(&mut self) {
+        self.card_menu = None;
+        self.clear_result();
+    }
+
+    fn ask_delete(&mut self, ask: DeleteAsk) {
+        self.dialog = Some(TimelineDialog::DeleteConfirm(ask));
+    }
+
+    fn after_delete(
+        &mut self,
+        _ask: &DeleteAsk,
+        res: Result<usize, AgentError>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(err) = res {
+            self.show_result(InfoBarSeverity::Error, err.message);
+        }
+        self.load_day(cx);
+    }
+
+    fn ask_describe(&mut self, preview: DescribePreview, image: Option<SharedImage>) {
+        self.dialog = Some(TimelineDialog::DescribeConfirm { preview, image });
+    }
+
+    fn viewer_item(&self) -> Option<CaptureItem> {
+        self.selected_index().and_then(|i| self.shown(i).cloned())
+    }
+
+    fn viewer_pos(&self) -> (usize, usize) {
+        (self.selected_index().map_or(0, |i| i + 1), self.visible.len())
+    }
+
+    fn viewer_can_save(&self, item: &CaptureItem) -> bool {
+        item.has_image()
+    }
+
+    fn viewer_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let leave_fullscreen =
+            self.viewer.as_ref().is_some_and(|v| v.os_fullscreen_by_viewer) && window.is_fullscreen();
+        if leave_fullscreen {
+            window.toggle_fullscreen();
+            if let Some(v) = self.viewer.as_mut() {
+                v.os_fullscreen_by_viewer = false;
+            }
+            cx.notify();
+        } else {
+            self.close_viewer(window, cx);
+        }
+    }
+
+    fn viewer_go(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let len = self.visible.len();
+        let Some(cur) = self.selected_index() else {
+            return;
+        };
+        let Some(next) = viewer_step(cur, len, key) else {
+            return;
+        };
+        self.select_index(next, cx);
+        self.scroll_index_into_view(next);
+        let ahead = match key {
+            "left" | "end" => next.checked_sub(1),
+            _ => (next + 1 < len).then_some(next + 1),
+        };
+        let prefetch = ahead
+            .and_then(|i| self.shown(i))
+            .filter(|i| i.has_image())
+            .map(|i| i.id.clone());
+        if let Some(ref id) = prefetch {
+            self.schedule_keyframe_fetch(id.clone(), cx);
+        }
+        let mut keep = std::collections::HashSet::new();
+        if let Some(id) = self.selected_id.as_ref() {
+            keep.insert(ThumbnailCache::keyframe_key(id));
+        }
+        if let Some(id) = prefetch.as_ref() {
+            keep.insert(ThumbnailCache::keyframe_key(id));
+        }
+        self.thumbs.unpin_keyframes_outside(&keep);
+        if self.thumbs.release_keyframes_outside(&keep) {
+            flush_retired_images_later(cx);
+        }
+        if let Some(v) = self.viewer.as_mut() {
+            v.prefetched = prefetch;
+            v.last_index = next;
+            v.result = None;
+            window.focus(&v.focus, cx);
+        }
+        fetch_viewer_info(self, cx);
+        cx.notify();
+    }
+
+    fn viewer_toggle_full(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(v) = self.viewer.as_mut() else {
+            return;
+        };
+        let on = !v.full_window;
+        v.set_full_window(on);
+        if !on && v.os_fullscreen_by_viewer {
+            v.os_fullscreen_by_viewer = false;
+            if window.is_fullscreen() {
+                window.toggle_fullscreen();
+            }
+        }
+        self.report_full_window(on, window, cx);
+        cx.notify();
+    }
+
+    fn viewer_os_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(v) = self.viewer.as_mut() else {
+            return;
+        };
+        if !window.is_fullscreen() {
+            window.toggle_fullscreen();
+            v.os_fullscreen_by_viewer = true;
+            if !v.full_window {
+                v.set_full_window(true);
+                self.report_full_window(true, window, cx);
+            }
+        } else if v.os_fullscreen_by_viewer {
+            window.toggle_fullscreen();
+            v.os_fullscreen_by_viewer = false;
+        }
+        cx.notify();
+    }
+
+    fn close_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(v) = self.viewer.take() else {
+            return;
+        };
+        if v.os_fullscreen_by_viewer && window.is_fullscreen() {
+            window.toggle_fullscreen();
+        }
+        if v.full_window {
+            self.report_full_window(false, window, cx);
+        }
+        let keep: std::collections::HashSet<String> = self
+            .selected_id
+            .iter()
+            .map(|id| ThumbnailCache::keyframe_key(id.as_str()))
+            .collect();
+        self.thumbs.unpin_keyframes_outside(&keep);
+        if self.thumbs.release_keyframes_outside(&keep) {
+            flush_retired_images_later(cx);
+        }
+        if let Some(idx) = self.selected_index() {
+            self.scroll_index_into_view(idx);
+        }
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn open_replay_at(this: &gpui::WeakEntity<Self>, target: String, window: &mut Window, cx: &mut App) {
+        if let Ok(on_nav) = this.read_with(cx, |this, _| this.on_navigate.clone()) {
+            on_nav(Page::Replays, Some(target), window, cx);
         }
     }
 }
@@ -2399,7 +1918,7 @@ impl Render for TimelineView {
         for row in win.render.clone() {
           let mut tiles: Vec<AnyElement> = Vec::with_capacity(cols);
           for idx in row_items(&(row..row + 1), cols, self.visible.len()) {
-            let item = &self.visible[idx];
+            let item = &self.all_items[self.visible[idx]];
             let thumb = if item.has_image() {
                 self.thumbs.resolve_thumb_nonblocking(
                     is_live,
@@ -2582,7 +2101,8 @@ impl Render for TimelineView {
                 let weak = cx.entity().downgrade();
                 move |capture_id, _window, cx| {
                     let _ = weak.update(cx, |this, cx| {
-                        this.open_describe_dialog(&capture_id, cx);
+                        this.card_menu = None;
+                        request_describe(this, capture_id, cx);
                     });
                 }
             }),
@@ -2659,7 +2179,7 @@ impl Render for TimelineView {
         } else {
             (content_w, f32::from(window.viewport_size().height))
         };
-        let viewer_overlay = self.render_viewer(viewer_vp, window, cx);
+        let viewer_overlay = render_viewer(self, viewer_vp, window, cx);
         let dialog_overlay = self.render_dialog(&t, cx);
 
         div()
@@ -2716,7 +2236,8 @@ impl Render for TimelineView {
                         let weak = cx.entity().downgrade();
                         move |capture_id, _window, cx| {
                             let _ = weak.update(cx, |this, cx| {
-                                this.open_describe_dialog(&capture_id, cx);
+                                this.card_menu = None;
+                                request_describe(this, capture_id, cx);
                             });
                         }
                     }),
@@ -2936,7 +2457,6 @@ mod tests {
         let mut empty = Vec::new();
         append_page(&mut empty, vec![mk("x", 1)]);
         assert_eq!(empty.len(), 1);
-        assert_eq!(count_items_in_hour(&items, None), 5);
     }
 
     #[test]

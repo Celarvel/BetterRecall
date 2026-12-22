@@ -12,9 +12,9 @@ use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Bounds, BoxShadow, ClickEvent,
     Context, Div, ElementId, Entity, FocusHandle, Font, FontWeight,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement as _, PathBuilder, Pixels, Point, RenderOnce,
+    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, RenderOnce,
     SharedString, StatefulInteractiveElement as _, Styled as _, TextRun, Window, anchored, canvas, deferred, div,
-    point, prelude::FluentBuilder as _, px, Role, Toggled,
+    point, prelude::FluentBuilder as _, px, Role, Toggled, TransformationMatrix,
 };
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_component::{h_flex, v_flex};
@@ -1336,6 +1336,22 @@ impl FluentProgressRing {
     }
 }
 
+const RING_PAD: f32 = (std::f32::consts::SQRT_2 - 1.0) * 0.5;
+
+fn ring_svg(size: f32, stroke: f32, pad: f32) -> (SharedString, String) {
+    let mid = size * 0.5 + pad;
+    let radius = ((size - stroke) * 0.5).max(1.0);
+    let end = 220.0_f32.to_radians();
+    let full = size + pad * 2.0;
+    let art = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {full} {full}\"><path d=\"M{} {mid}A{radius} {radius} 0 1 1 {} {}\" fill=\"none\" stroke=\"#000\" stroke-width=\"{stroke}\"/></svg>",
+        mid + radius,
+        mid + radius * end.cos(),
+        mid + radius * end.sin(),
+    );
+    (format!("fluent-ring-{size}-{stroke}").into(), art)
+}
+
 impl RenderOnce for FluentProgressRing {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = FluentTheme::of(cx);
@@ -1346,32 +1362,28 @@ impl RenderOnce for FluentProgressRing {
 
         let paint_arc = move |angle_deg: f32| {
             canvas(
-                move |_bounds, _window, _cx| {},
-                move |bounds, _, window, _cx| {
-                    let cx_p = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
-                    let cy_p = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
-                    let radius = (f32::from(bounds.size.width).min(f32::from(bounds.size.height))
-                        - stroke_px)
-                        * 0.5;
-                    if radius <= 1.0 {
-                        return;
-                    }
-                    let start_rad = angle_deg.to_radians();
-                    let sweep_rad = 220.0_f32.to_radians();
-                    let steps = 28usize;
-                    let mut pb = PathBuilder::stroke(px(stroke_px));
-                    for i in 0..=steps {
-                        let a = start_rad + sweep_rad * (i as f32 / steps as f32);
-                        let p = point(px(cx_p + radius * a.cos()), px(cy_p + radius * a.sin()));
-                        if i == 0 {
-                            pb.move_to(p);
-                        } else {
-                            pb.line_to(p);
-                        }
-                    }
-                    if let Ok(path) = pb.build() {
-                        window.paint_path(path, color);
-                    }
+                |_, _, _| {},
+                move |bounds, _, window, cx| {
+                    let bounds = window.pixel_snap_bounds(bounds);
+                    let scale = window.scale_factor();
+                    let center = bounds.center();
+                    let turn = TransformationMatrix::unit()
+                        .translate(center.scale(scale))
+                        .rotate(gpui::radians(angle_deg.to_radians()))
+                        .translate(center.scale(-scale));
+                    let size = f32::from(bounds.size.width) * scale;
+                    let pad = (size * RING_PAD).ceil() + 1.0;
+                    let (path, art) = ring_svg(size, stroke_px * scale, pad);
+                    window.with_content_mask(Some(gpui::ContentMask { bounds, fade_out: Default::default() }), |window| {
+                        let _ = window.paint_svg(
+                            bounds.dilate(px(pad / scale)),
+                            path,
+                            Some(art.as_bytes()),
+                            turn,
+                            color,
+                            cx,
+                        );
+                    });
                 },
             )
             .w(px(size_px))
@@ -3216,6 +3228,72 @@ impl RenderOnce for FluentSlider {
     }
 }
 
+fn picker_trigger(
+    base: gpui::Stateful<Div>,
+    disabled: bool,
+    open: bool,
+    on_click: Option<ClickHandler>,
+    focus_handle: &FocusHandle,
+    t: &FluentTheme,
+) -> gpui::Stateful<Div> {
+    let shadows = focus_visual_shadows(t);
+    let bg = if disabled {
+        t.control_fill_disabled
+    } else if open {
+        t.control_fill_tertiary
+    } else {
+        t.control_fill_default
+    };
+    let bg_hover = t.control_fill_secondary;
+    let bg_active = t.control_fill_tertiary;
+    let bd = t.control_elevation_bottom;
+    let bd_hover = t.control_elevation_top;
+    let on_click_mouse = on_click.clone();
+    let on_click_key = on_click;
+
+    let mut base = base
+        .rounded(px(4.0))
+        .border_1()
+        .bg(bg)
+        .border_color(bd)
+        .text_color(if disabled {
+            t.text_disabled
+        } else {
+            t.text_primary
+        });
+
+    base = apply_type_style(base, TypeStyle::Body);
+
+    if !disabled {
+        base = base
+            .cursor_pointer()
+            .track_focus(focus_handle)
+            .focus_visible(move |s| s.shadow(shadows.clone()))
+            .transitions(motion::brushes)
+            .hover(move |s| s.bg(bg_hover).border_color(bd_hover))
+            .active(move |s| s.bg(bg_active))
+            .when_some(on_click_mouse, |d, cb| {
+                d.on_click(move |ev, window, cx| {
+                    if !ev.is_keyboard() {
+                        cb(ev, window, cx);
+                    }
+                })
+            })
+            .when_some(on_click_key, |d, cb| {
+                d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
+                    if matches!(ev.keystroke.key.as_str(), "enter" | "space" | "down") {
+                        if !ev.is_held {
+                            cb(&ClickEvent::default(), window, cx);
+                        }
+                        cx.stop_propagation();
+                    }
+                })
+            });
+    }
+
+    base
+}
+
 #[derive(IntoElement)]
 pub struct FluentCalendarDatePicker {
     id: ElementId,
@@ -3259,22 +3337,7 @@ impl RenderOnce for FluentCalendarDatePicker {
         let t = FluentTheme::of(cx);
         let focus_handle = keyed_focus_handle(window, cx, &self.id, "fluent-cal-focus");
 
-        let shadows = focus_visual_shadows(&t);
-        let bg = if self.disabled {
-            t.control_fill_disabled
-        } else if self.open {
-            t.control_fill_tertiary
-        } else {
-            t.control_fill_default
-        };
-        let bg_hover = t.control_fill_secondary;
-        let bg_active = t.control_fill_tertiary;
-        let bd = t.control_elevation_bottom;
-        let bd_hover = t.control_elevation_top;
-        let on_click_mouse = self.on_click.clone();
-        let on_click_key = self.on_click;
-
-        let mut base = h_flex()
+        let base = h_flex()
             .id(self.id)
             .role(Role::DateInput)
             .aria_label(self.label.clone())
@@ -3285,47 +3348,10 @@ impl RenderOnce for FluentCalendarDatePicker {
             .pr(px(10.0))
             .gap(px(10.0))
             .items_center()
-            .justify_between()
-            .rounded(px(4.0))
-            .border_1()
-            .bg(bg)
-            .border_color(bd)
-            .text_color(if self.disabled {
-                t.text_disabled
-            } else {
-                t.text_primary
-            });
+            .justify_between();
 
-        base = apply_type_style(base, TypeStyle::Body);
-
-        if !self.disabled {
-            base = base
-                .cursor_pointer()
-                .track_focus(&focus_handle)
-                .focus_visible(move |s| s.shadow(shadows.clone()))
-                .transitions(motion::brushes)
-                .hover(move |s| s.bg(bg_hover).border_color(bd_hover))
-                .active(move |s| s.bg(bg_active))
-                .when_some(on_click_mouse, |d, cb| {
-                    d.on_click(move |ev, window, cx| {
-                        if !ev.is_keyboard() {
-                            cb(ev, window, cx);
-                        }
-                    })
-                })
-                .when_some(on_click_key, |d, cb| {
-                    d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
-                        if matches!(ev.keystroke.key.as_str(), "enter" | "space" | "down") {
-                            if !ev.is_held {
-                                cb(&ClickEvent::default(), window, cx);
-                            }
-                            cx.stop_propagation();
-                        }
-                    })
-                });
-        }
-
-        base.child(self.label)
+        picker_trigger(base, self.disabled, self.open, self.on_click, &focus_handle, &t)
+            .child(self.label)
             .child(glyph_icon(CALENDAR, 14.0).text_color(t.text_secondary))
     }
 }
@@ -3572,21 +3598,6 @@ impl RenderOnce for FluentTimePicker {
         let t = FluentTheme::of(cx);
         let focus_handle = keyed_focus_handle(window, cx, &self.id, "fluent-time-focus");
 
-        let shadows = focus_visual_shadows(&t);
-        let bg = if self.disabled {
-            t.control_fill_disabled
-        } else if self.open {
-            t.control_fill_tertiary
-        } else {
-            t.control_fill_default
-        };
-        let bg_hover = t.control_fill_secondary;
-        let bg_active = t.control_fill_tertiary;
-        let bd = t.control_elevation_bottom;
-        let bd_hover = t.control_elevation_top;
-        let on_click_mouse = self.on_click.clone();
-        let on_click_key = self.on_click;
-
         let use_12h = crate::i18n::uses_12_hour_clock();
         let (hour_text, mer) = format_time_picker_hour(self.hour, use_12h);
         let min_text = format!("{:02}", self.minute);
@@ -3594,52 +3605,14 @@ impl RenderOnce for FluentTimePicker {
             .aria_label
             .unwrap_or_else(|| crate::i18n::short_time(self.hour, self.minute).into());
 
-        let mut base = h_flex()
+        let base = h_flex()
             .id(self.id)
             .role(Role::TimeInput)
             .aria_label(a11y_label)
             .w(px(242.0))
             .h(px(32.0))
             .items_center()
-            .rounded(px(4.0))
-            .border_1()
-            .overflow_hidden()
-            .bg(bg)
-            .border_color(bd)
-            .text_color(if self.disabled {
-                t.text_disabled
-            } else {
-                t.text_primary
-            });
-
-        base = apply_type_style(base, TypeStyle::Body);
-
-        if !self.disabled {
-            base = base
-                .cursor_pointer()
-                .track_focus(&focus_handle)
-                .focus_visible(move |s| s.shadow(shadows.clone()))
-                .transitions(motion::brushes)
-                .hover(move |s| s.bg(bg_hover).border_color(bd_hover))
-                .active(move |s| s.bg(bg_active))
-                .when_some(on_click_mouse, |d, cb| {
-                    d.on_click(move |ev, window, cx| {
-                        if !ev.is_keyboard() {
-                            cb(ev, window, cx);
-                        }
-                    })
-                })
-                .when_some(on_click_key, |d, cb| {
-                    d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
-                        if matches!(ev.keystroke.key.as_str(), "enter" | "space" | "down") {
-                            if !ev.is_held {
-                                cb(&ClickEvent::default(), window, cx);
-                            }
-                            cx.stop_propagation();
-                        }
-                    })
-                });
-        }
+            .overflow_hidden();
 
         let cell = |text: String| {
             div()
@@ -3652,7 +3625,8 @@ impl RenderOnce for FluentTimePicker {
         };
         let divider = || div().w(px(1.0)).h_full().bg(t.control_stroke_default);
 
-        base.child(cell(hour_text))
+        picker_trigger(base, self.disabled, self.open, self.on_click, &focus_handle, &t)
+            .child(cell(hour_text))
             .child(divider())
             .child(cell(min_text))
             .when_some(mer, |row, m| row.child(divider()).child(cell(m.to_string())))

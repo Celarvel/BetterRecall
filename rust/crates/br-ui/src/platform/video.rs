@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -52,7 +53,8 @@ pub struct PlayerSnapshot {
     pub has_audio: bool,
     pub notice: Option<String>,
     pub error: Option<String>,
-    pub released: bool,
+    pub idle: bool,
+    pub handled: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +112,23 @@ fn on_cmd(state: PlayState, cmd: DecodeCmd) -> (PlayState, PlayAction) {
     }
 }
 
+const PAUSE_SETTLE: Duration = Duration::from_millis(60);
+
+fn next_idle_cmd(cmd_rx: &mpsc::Receiver<DecodeCmd>, settled: &mut bool) -> Result<Option<DecodeCmd>, mpsc::RecvError> {
+    if *settled {
+        *settled = false;
+        return cmd_rx.recv().map(Some);
+    }
+    match cmd_rx.recv_timeout(PAUSE_SETTLE) {
+        Ok(cmd) => Ok(Some(cmd)),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            *settled = true;
+            Ok(None)
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(mpsc::RecvError),
+    }
+}
+
 fn eof_release_due(queue_len: usize, since_eof: Duration) -> bool {
     queue_len == 0 || since_eof >= Duration::from_secs(1)
 }
@@ -125,6 +144,7 @@ struct SharedState {
 pub struct MediaPlayer {
     shared: Arc<SharedState>,
     cmd_tx: mpsc::Sender<DecodeCmd>,
+    sent: Cell<u64>,
 }
 
 impl MediaPlayer {
@@ -152,27 +172,32 @@ impl MediaPlayer {
             set_error(&shared, crate::i18n::trf("Failed to start decode thread: {0}", &[&e]));
         }
 
-        Self { shared, cmd_tx }
+        Self { shared, cmd_tx, sent: Cell::new(0) }
+    }
+
+    fn send(&self, cmd: DecodeCmd) {
+        self.sent.set(self.sent.get() + 1);
+        let _ = self.cmd_tx.send(cmd);
     }
 
     pub fn play(&self) {
-        let _ = self.cmd_tx.send(DecodeCmd::Play);
+        self.send(DecodeCmd::Play);
     }
 
     pub fn pause(&self) {
-        let _ = self.cmd_tx.send(DecodeCmd::Pause);
+        self.send(DecodeCmd::Pause);
     }
 
     pub fn seek_ms(&self, ms: i64) {
-        let _ = self.cmd_tx.send(DecodeCmd::Seek(ms.max(0)));
+        self.send(DecodeCmd::Seek(ms.max(0)));
     }
 
     pub fn release(&self) {
-        let _ = self.cmd_tx.send(DecodeCmd::Release);
+        self.send(DecodeCmd::Release);
     }
 
-    pub fn is_released(&self) -> bool {
-        self.shared.snapshot.lock().map(|s| s.released).unwrap_or(false)
+    pub fn is_idle(&self, seen: &PlayerSnapshot) -> bool {
+        seen.error.is_some() || (seen.idle && seen.handled == self.sent.get())
     }
 
     pub fn set_volume(&self, volume: f32) {
@@ -783,14 +808,19 @@ fn decode_loop(
     let mut fps_window_start = Instant::now();
     let mut fps_decoded_count: u32 = 0;
     let mut consecutive_convert_errors: u32 = 0;
+    let mut handled: u64 = 0;
+    let mut settled = false;
 
     while !shared.stop.load(Ordering::Relaxed) {
         let mut cmds: Vec<DecodeCmd> = Vec::new();
-        if released.is_some() {
-            match cmd_rx.recv_timeout(Duration::from_millis(500)) {
-                Ok(cmd) => cmds.push(cmd),
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        if released.is_some() || (!playing && !eof && still_at.is_none()) {
+            match next_idle_cmd(cmd_rx, &mut settled) {
+                Ok(Some(cmd)) => {
+                    handled += 1;
+                    cmds.push(cmd);
+                }
+                Ok(None) => {}
+                Err(_) => break,
             }
         } else if eof {
             let qlen = shared.frames.lock().map(|q| q.len()).unwrap_or(0);
@@ -799,6 +829,8 @@ fn decode_loop(
             }
         }
         while let Ok(cmd) = cmd_rx.try_recv() {
+            handled += 1;
+            settled = false;
             cmds.push(cmd);
         }
         for cmd in cmds {
@@ -883,7 +915,6 @@ fn decode_loop(
                     sound = None;
                     reader = None;
                     if let Ok(mut snap) = shared.snapshot.lock() {
-                        snap.released = true;
                         snap.playing = false;
                         snap.queue_len = 0;
                         snap.decoded_fps = 0.0;
@@ -916,7 +947,6 @@ fn decode_loop(
                     mono_base_ms = target;
                     mono_start = Instant::now();
                     if let Ok(mut snap) = shared.snapshot.lock() {
-                        snap.released = false;
                         snap.eof = false;
                         snap.position_ms = target;
                         snap.duration_ms = duration_ms;
@@ -970,13 +1000,18 @@ fn decode_loop(
             };
             snap.playing = playing;
             snap.eof = eof || released == Some(true);
+            snap.idle = settled;
+            snap.handled = handled;
         }
 
         if released.is_some() {
             continue;
         }
-        if eof || (!playing && still_at.is_none()) {
+        if eof {
             thread::sleep(Duration::from_millis(12));
+            continue;
+        }
+        if !playing && still_at.is_none() {
             continue;
         }
         let Some(ref rd) = reader else {
@@ -1355,5 +1390,23 @@ mod nv12_tests {
         let mut f = fmt(2, 2, 2);
         f.crop_w = 4;
         assert!(nv12_to_bgra(&[0u8; 6], f).is_none());
+    }
+
+    #[test]
+    fn a_paused_clip_blocks_on_its_commands_h33() {
+        let _why = br_testwhy::why!("H33: a paused clip polled its commands every 12 ms; after one settle wait the decode thread blocks until a command arrives");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut settled = false;
+        assert_eq!(Ok(None), super::next_idle_cmd(&rx, &mut settled));
+        assert!(settled);
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(super::PAUSE_SETTLE * 3);
+            tx.send(DecodeCmd::Play).unwrap();
+            tx
+        });
+        assert_eq!(Ok(Some(DecodeCmd::Play)), super::next_idle_cmd(&rx, &mut settled));
+        assert!(!settled);
+        drop(sender.join().unwrap());
+        assert!(super::next_idle_cmd(&rx, &mut settled).is_err());
     }
 }

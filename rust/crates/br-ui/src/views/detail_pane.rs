@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, InteractiveElement as _, IntoElement, ObjectFit,
-    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
@@ -33,7 +33,8 @@ pub struct DescribeBanner {
 #[derive(Default)]
 pub struct DetailState {
     pub item: Option<CaptureItem>,
-    pub detail_text: String,
+    text: SharedString,
+    paragraphs: Vec<SharedString>,
     pub fg_app: String,
     pub error_message: Option<String>,
     pub is_busy: bool,
@@ -42,9 +43,26 @@ pub struct DetailState {
 }
 
 impl DetailState {
+    pub fn text(&self) -> &SharedString {
+        &self.text
+    }
+
+    pub fn set_text(&mut self, text: String) {
+        self.paragraphs = ocr_paragraphs(&text).into_iter().map(SharedString::from).collect();
+        self.text = text.into();
+    }
+
+    pub fn shown_paragraphs(&self, item: &CaptureItem) -> &[SharedString] {
+        if item.is_audio() || self.text.trim() == item.display_title().trim() {
+            &[]
+        } else {
+            &self.paragraphs
+        }
+    }
+
     pub fn clear(&mut self) {
         self.item = None;
-        self.detail_text.clear();
+        self.set_text(String::new());
         self.fg_app.clear();
         self.error_message = None;
         self.is_busy = false;
@@ -68,7 +86,7 @@ impl DetailState {
             self.fg_app.clear();
         }
         self.item = item;
-        self.detail_text = detail_text;
+        self.set_text(detail_text);
         self.error_message = error_message;
         self.is_busy = false;
     }
@@ -265,12 +283,8 @@ pub fn render_detail_pane(
             )
         });
 
-    let show_transcript = item.is_audio() && !state.detail_text.is_empty();
-    let ocr_text = if item.is_audio() || state.detail_text.trim() == item.display_title().trim() {
-        Vec::new()
-    } else {
-        ocr_paragraphs(&state.detail_text)
-    };
+    let show_transcript = item.is_audio() && !state.text.is_empty();
+    let ocr_text = state.shown_paragraphs(item);
     let show_ocr_text = !ocr_text.is_empty();
 
     div()
@@ -292,8 +306,8 @@ pub fn render_detail_pane(
                             .gap(px(4.0))
                             .child(body_strong(tr("On-screen text")).text_color(t.text_primary))
                             .child(v_flex().w_full().gap(px(8.0)).children(
-                                ocr_text.into_iter().map(|para| {
-                                    body(para)
+                                ocr_text.iter().map(|para| {
+                                    body(para.clone())
                                         .w_full()
                                         .line_height(px(19.0))
                                         .text_color(t.text_primary)
@@ -308,7 +322,7 @@ pub fn render_detail_pane(
                             .gap(px(4.0))
                             .child(body_strong(tr("Transcript")).text_color(t.text_primary))
                             .child(
-                                body(state.detail_text.clone()).text_color(t.text_primary),
+                                body(state.text.clone()).text_color(t.text_primary),
                             ),
                     )
                 }),
@@ -326,7 +340,7 @@ fn is_junk_char(c: char) -> bool {
             | 0xFE00..=0xFE0F)
 }
 
-pub fn ocr_paragraphs(text: &str) -> Vec<String> {
+fn ocr_paragraphs(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     for raw in text.lines() {

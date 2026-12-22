@@ -11,7 +11,7 @@ use gpui::AppContext as _;
 use gpui::{
     AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    prelude::FluentBuilder as _, px, uniform_list, UniformListScrollHandle,
 };
 use gpui_component::{h_flex, v_flex};
 
@@ -101,126 +101,125 @@ impl AuditView {
     }
 }
 
+impl AuditView {
+    fn render_row(&self, i: usize, t: &FluentTheme, narrow: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let e = self.entries.get(i)?;
+        let (verb_w, client_min_w) = audit_narrow_widths(narrow);
+        let hover_bg = t.subtle_fill_secondary;
+        let sel_bg = t.subtle_fill_secondary;
+        let is_sel = self.selected_idx == Some(i);
+        let hash_line = (!e.query_sha256.is_empty()).then(|| {
+            let prefix: String = e.query_sha256.chars().take(16).collect();
+            trf("Query hash {0}…", &[&prefix])
+        });
+
+        h_flex()
+            .id(("audit-row", i))
+            .bg(crate::motion::clear_of(hover_bg))
+            .relative()
+            .w_full()
+            .h(px(43.0))
+            .px(px(16.0))
+            .py(px(4.0))
+            .gap(px(12.0))
+            .items_start()
+            .rounded(px(4.0))
+            .cursor_pointer()
+            .when(is_sel, |r| r.bg(sel_bg))
+            .transitions(crate::motion::brushes)
+            .hover(move |s| s.bg(hover_bg))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.selected_idx = Some(i);
+                cx.notify();
+            }))
+            .when(is_sel, |r| {
+                r.child(
+                    div()
+                        .absolute()
+                        .left(px(0.0))
+                        .top(px(10.0))
+                        .w(px(3.0))
+                        .h(px(18.0))
+                        .rounded(px(1.5))
+                        .bg(t.accent_fill_default),
+                )
+            })
+            .child(
+                body(format_date_time_upper_g(e.ts))
+                    .w(px(150.0))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_color(t.text_primary),
+            )
+            .child(
+                body(e.pipe.clone())
+                    .w(px(44.0))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_color(t.text_primary),
+            )
+            .child(
+                body(e.verb.clone())
+                    .w(px(verb_w))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_color(t.text_primary),
+            )
+            .when(!narrow, |r| {
+                r.child(
+                    body(e.result_count.to_string())
+                        .w(px(52.0))
+                        .flex_shrink_0()
+                        .text_color(t.text_primary),
+                )
+                .child(
+                    body(e.client_pid.to_string())
+                        .w(px(60.0))
+                        .flex_shrink_0()
+                        .text_color(t.text_primary),
+                )
+            })
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(client_min_w))
+                    .child(
+                        body(e.client_image.clone())
+                            .w_full()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(t.text_primary),
+                    )
+                    .child(
+                        caption(hash_line.unwrap_or_default())
+                            .w_full()
+                            .min_w_0()
+                            .h(px(16.0))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(t.text_secondary),
+                    ),
+            )
+            .into_any_element()
+            .into()
+    }
+}
+
 impl Render for AuditView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
         let narrow = viewport_w < 840.0;
         let (verb_w, client_min_w) = audit_narrow_widths(narrow);
-        let hover_bg = t.subtle_fill_secondary;
-        let sel_bg = t.subtle_fill_secondary;
-
-        let rows: Vec<AnyElement> = self
-            .entries
-            .iter()
-            .enumerate()
-            .map(|(i, e)| {
-                let is_sel = self.selected_idx == Some(i);
-                let hash_line = (!e.query_sha256.is_empty()).then(|| {
-                    let prefix: String = e.query_sha256.chars().take(16).collect();
-                    trf("Query hash {0}…", &[&prefix])
-                });
-
-                h_flex()
-                    .id(("audit-row", i))
-                    .bg(crate::motion::clear_of(hover_bg))
-                    .relative()
-                    .w_full()
-                    .h(px(43.0))
-                    .px(px(16.0))
-                    .py(px(4.0))
-                    .gap(px(12.0))
-                    .items_start()
-                    .rounded(px(4.0))
-                    .cursor_pointer()
-                    .when(is_sel, |r| r.bg(sel_bg))
-                    .transitions(crate::motion::brushes)
-                    .hover(move |s| s.bg(hover_bg))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected_idx = Some(i);
-                        cx.notify();
-                    }))
-                    .when(is_sel, |r| {
-                        r.child(
-                            div()
-                                .absolute()
-                                .left(px(0.0))
-                                .top(px(10.0))
-                                .w(px(3.0))
-                                .h(px(18.0))
-                                .rounded(px(1.5))
-                                .bg(t.accent_fill_default),
-                        )
-                    })
-                    .child(
-                        body(format_date_time_upper_g(e.ts))
-                            .w(px(150.0))
-                            .flex_shrink_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_color(t.text_primary),
-                    )
-                    .child(
-                        body(e.pipe.clone())
-                            .w(px(44.0))
-                            .flex_shrink_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_color(t.text_primary),
-                    )
-                    .child(
-                        body(e.verb.clone())
-                            .w(px(verb_w))
-                            .flex_shrink_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_color(t.text_primary),
-                    )
-                    .when(!narrow, |r| {
-                        r.child(
-                            body(e.result_count.to_string())
-                                .w(px(52.0))
-                                .flex_shrink_0()
-                                .text_color(t.text_primary),
-                        )
-                        .child(
-                            body(e.client_pid.to_string())
-                                .w(px(60.0))
-                                .flex_shrink_0()
-                                .text_color(t.text_primary),
-                        )
-                    })
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w(px(client_min_w))
-                            .child(
-                                body(e.client_image.clone())
-                                    .w_full()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_color(t.text_primary),
-                            )
-                            .child(
-                                caption(hash_line.unwrap_or_default())
-                                    .w_full()
-                                    .min_w_0()
-                                    .h(px(16.0))
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_color(t.text_secondary),
-                            ),
-                    )
-                    .into_any_element()
-            })
-            .collect();
-
         v_flex()
             .id("audit-page-root")
             .track_focus(&self.focus_handle)
@@ -282,19 +281,30 @@ impl Render for AuditView {
                     .child(body(tr("No requests logged yet.")).text_color(t.text_secondary))
                     .into_any_element()
             } else {
-                div()
-                    .id("audit-list-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .overflow_y_scroll()
-                    .child(crate::motion::enter(
-                        v_flex().w_full().children(rows),
-                        ("audit-list-enter", self.entries.len()),
-                        crate::motion::LIST_ITEM_DY,
-                        crate::motion::FAST,
-                    ))
-                    .into_any_element()
+                let scroll = window
+                    .use_keyed_state("audit-list-position", cx, |_, _| UniformListScrollHandle::new())
+                    .read(cx)
+                    .clone();
+                crate::motion::enter(
+                    v_flex().flex_1().min_h_0().w_full().child(
+                        uniform_list(
+                            "audit-list-scroll",
+                            self.entries.len(),
+                            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                                let t = FluentTheme::of(cx);
+                                range.filter_map(|i| this.render_row(i, &t, narrow, cx)).collect()
+                            }),
+                        )
+                        .track_scroll(&scroll)
+                        .flex_1()
+                        .min_h_0()
+                        .w_full(),
+                    ),
+                    ("audit-list-enter", self.entries.len()),
+                    crate::motion::LIST_ITEM_DY,
+                    crate::motion::FAST,
+                )
+                .into_any_element()
             })
     }
 }

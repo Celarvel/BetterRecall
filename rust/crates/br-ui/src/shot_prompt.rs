@@ -3,17 +3,14 @@
 
 //! Recall Gate screenshot confirmation dialog (plan 0.7.0 s18): `BetterRecall.UI.exe --shot-prompt`.
 
-use std::io::{Read, Write};
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext as _, Bounds, Context, FocusHandle, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ObjectFit, ParentElement as _, QuitMode, Render, StatefulInteractiveElement as _,
-    Styled as _, StyledImage as _,
-    Window, WindowBounds, WindowDecorations, WindowOptions, WindowsWindowBackground, div, px, size,
+    Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, ObjectFit,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, px,
 };
-use gpui_component::{Root, h_flex, v_flex};
+use gpui_component::{h_flex, v_flex};
 use serde::Deserialize;
 
 use crate::fluent::controls::FluentButton;
@@ -21,9 +18,9 @@ use crate::fluent::title_bar::FluentTitleBar;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption, subtitle};
 use crate::i18n::{self, tr, trf};
-use crate::prompt_guard::{self, AllowDelay};
+use crate::motion;
+use crate::prompt_guard::{self, AllowDelay, Prompt, PromptWindow, answer};
 use crate::views::templates::{SharedImage, decode_wire_image};
-use crate::{motion, platform, theme};
 
 pub const FLAG: &str = "--shot-prompt";
 
@@ -32,7 +29,6 @@ const MAX_TEXT: usize = 1024;
 const WIDTH: f32 = 640.0;
 const HEIGHT: f32 = 620.0;
 
-#[derive(Clone)]
 struct ShotSpec {
     rule: String,
     dest_kind: String,
@@ -123,20 +119,6 @@ fn dest_line(spec: &ShotSpec) -> String {
     }
 }
 
-fn answer(choice: &str, cx: &mut App) {
-    if cx.try_global::<Answered>().is_some() {
-        return;
-    }
-    cx.set_global(Answered);
-    let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "{choice}");
-    let _ = out.flush();
-    cx.quit();
-}
-
-struct Answered;
-impl gpui::Global for Answered {}
-
 fn format_size(bytes: usize) -> String {
     if bytes >= 1024 * 1024 {
         format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
@@ -181,6 +163,16 @@ impl ShotPromptView {
             block_focus: cx.focus_handle().tab_stop(true),
             allow: AllowDelay::default(),
         }
+    }
+}
+
+impl PromptWindow for ShotPromptView {
+    fn allow_delay(&mut self) -> &mut AllowDelay {
+        &mut self.allow
+    }
+
+    fn refuse_focus(&self) -> FocusHandle {
+        self.block_focus.clone()
     }
 }
 
@@ -287,85 +279,26 @@ impl Render for ShotPromptView {
 }
 
 pub fn run() -> ! {
-    let mut input = String::new();
-    // PRIVACY: cap stdin size and exit non-zero without printing send on malformed input.
-    let read = std::io::stdin().lock().take(MAX_INPUT).read_to_string(&mut input);
-    let (spec, mut image_bytes) = match read.map_err(|e| e.to_string()).and_then(|_| parse_spec(&input)) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("br-ui: shot prompt: {e}");
-            std::process::exit(2);
-        }
-    };
-    input.clear();
+    let name = "shot prompt";
+    let (spec, mut image_bytes) = prompt_guard::read_request(name, MAX_INPUT, parse_spec);
     let decoded = decode_wire_image(&image_bytes);
     image_bytes.fill(0);
     drop(image_bytes);
     let Some((image, _)) = decoded else {
-        eprintln!("br-ui: shot prompt: image decode failed");
+        eprintln!("br-ui: {name}: image decode failed");
         std::process::exit(2);
     };
     i18n::set_current(i18n::resolve(&spec.language));
-    let timeout = Duration::from_millis(spec.timeout_ms);
-    gpui_platform::application()
-        .with_quit_mode(QuitMode::Explicit)
-        .run(move |cx: &mut App| {
-            gpui_component::init(cx);
-            theme::apply_system_theme(cx);
-            if !spec.theme.is_empty() {
-                theme::apply_theme_setting(&spec.theme, &spec.accent, cx);
-            }
-            motion::init(motion::MotionMode::System, cx);
-            let display = platform::display_for_cursor(cx);
-            let bounds = Bounds::centered(display, size(px(WIDTH), px(HEIGHT)), cx);
-            let opts = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: None,
-                window_decorations: Some(WindowDecorations::Client),
-                windows_window_background: WindowsWindowBackground::MicaBackdrop,
-                display_id: display,
-                is_resizable: false,
-                is_minimizable: false,
-                show: false,
-                focus: true,
-                ..Default::default()
-            };
-            let spec_for_view = spec.clone();
-            let image_for_view = image.clone();
-            let opened = cx.open_window(opts, move |window, cx| {
-                window.set_window_title("BetterRecall");
-                if let Some(hwnd) = platform::hwnd_from_window(window) {
-                    platform::apply_display_affinity(hwnd, false);
-                    platform::set_launcher_topmost(hwnd, true);
-                }
-                theme::follow_app_theme(window, cx);
-                motion::apply_to_window(window, cx);
-                window.on_window_should_close(cx, |_, cx| {
-                    answer("block", cx);
-                    true
-                });
-                let view = cx.new(|cx| ShotPromptView::new(spec_for_view, image_for_view, cx));
-                view.update(cx, |v, cx| prompt_guard::watch(|v: &mut ShotPromptView| &mut v.allow, v, window, cx));
-                let focus = view.read(cx).block_focus.clone();
-                if let Some(hwnd) = platform::hwnd_from_window(window) {
-                    platform::show_hwnd(hwnd);
-                }
-                window.focus(&focus, cx);
-                window.activate();
-                cx.new(|cx| Root::new(view, window, cx))
-            });
-            if opened.is_err() {
-                eprintln!("br-ui: shot prompt: window did not open");
-                std::process::exit(3);
-            }
-            // PRIVACY: fail closed by answering block when the confirmation timeout expires.
-            cx.spawn(async move |cx| {
-                cx.background_executor().timer(timeout).await;
-                cx.update(|cx| answer("block", cx));
-            })
-            .detach();
-        });
-    std::process::exit(0)
+    let prompt = Prompt {
+        name,
+        refuse: "block",
+        width: WIDTH,
+        height: HEIGHT,
+        timeout: Duration::from_millis(spec.timeout_ms),
+        theme: spec.theme.clone(),
+        accent: spec.accent.clone(),
+    };
+    prompt_guard::run(prompt, move |cx| ShotPromptView::new(spec, image, cx))
 }
 
 #[cfg(test)]
