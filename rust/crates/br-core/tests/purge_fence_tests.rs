@@ -424,3 +424,34 @@ fn fence_refuses_audio_whose_fg_app_was_purged() {
     ));
     assert!(t.store().add_audio_capture(&heard(before, "teams", "notepad")).is_ok());
 }
+
+#[test]
+fn a_window_purge_takes_sound_that_runs_into_the_window() {
+    let _why = br_testwhy::why!("sweep21 C3: delete last 5 minutes and the panic delete kept a transcript that began just before the window, with the words spoken inside it, and the preview did not count it; sound counts from its start to its end");
+    let t = TempStore::new();
+    let now = Utc::now();
+    let ago = |s: i64| now - ChronoDuration::seconds(s);
+    let sound = |from: i64, seconds: i32| {
+        let mut a = audio(ago(from), "words", "zoom.exe");
+        a.duration_ms = seconds * 1000;
+        t.store().add_audio_capture(&a).unwrap()
+    };
+    let into = sound(2410, 30);
+    let before = sound(2445, 30);
+    let until = sound(2430, 30);
+    let shot = t.store().add_screen_capture(&screen(ago(2401), "a.exe", "x", true)).unwrap();
+    let scope = PurgeScope::range(ago(2400), ago(1800));
+    assert_eq!(1, t.store().count_purge(&scope).unwrap());
+    assert_eq!(1, t.store().purge(&scope).unwrap());
+    let into2 = sound(310, 30);
+    let last = PurgeScope::last(ChronoDuration::minutes(5));
+    assert_eq!(1, t.store().count_purge(&last).unwrap());
+    assert_eq!(1, t.store().purge(&last).unwrap());
+    for id in [&into, &into2] {
+        assert!(t.store().get(id).unwrap().is_none());
+    }
+    for id in [&before, &until] {
+        assert!(t.store().get(id).unwrap().is_some());
+    }
+    assert_eq!(1, t.store().count_purge(&PurgeScope { kind: "id".into(), id: Some(shot), from: None, to: None, app: None, site: None }).unwrap());
+}

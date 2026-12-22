@@ -72,6 +72,7 @@ const FTS_CANDIDATES: usize = 200;
 const VECTOR_SCAN_TOP: usize = 400;
 const VECTOR_KEEP: usize = 200;
 const SNIPPET_MAX: usize = 300;
+const LONGEST_SOUND_MS: i64 = 3_600_000;
 
 pub(crate) type KeyFn = Arc<dyn Fn() -> Result<Zeroizing<Vec<u8>>, StoreError> + Send + Sync>;
 pub(crate) type PurgeListener = Arc<dyn Fn(&PurgeNotice) + Send + Sync>;
@@ -2048,10 +2049,15 @@ impl EncryptedStore {
                     ));
                 };
                 let upper = upper_bound_ms(scope, from, to);
-                let mut stmt =
-                    w.prepare("SELECT rid FROM captures WHERE ts >= $from AND ts <= $to")?;
+                // PRIVACY: sound that began before the window and runs into it holds words spoken inside it.
+                let mut stmt = w.prepare(
+                    "SELECT rid FROM captures WHERE ts >= $near AND ts <= $to
+                       AND (ts >= $from OR (kind = 1 AND ts + duration_ms > $from))",
+                )?;
+                let from = from.timestamp_millis();
                 stmt.bind_all(&[
-                    ("$from", Value::Int64(from.timestamp_millis())),
+                    ("$near", Value::Int64(from.saturating_sub(LONGEST_SOUND_MS))),
+                    ("$from", Value::Int64(from)),
                     ("$to", Value::Int64(upper)),
                 ])?;
                 while stmt.step()? {
