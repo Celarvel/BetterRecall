@@ -2769,7 +2769,6 @@ impl AgentHost {
         if s.security.memory_isolation && !old.security.memory_isolation {
             self.turn_on_memory_isolation(&s);
         }
-        self.record_settings_needs(&s);
         let active_mode = br_contracts::performance::active_mode(&stored.performance, &ctx);
         let on_bat = ctx.has_battery && ctx.on_battery;
         let next_sources: Vec<(String, String, String)> =
@@ -2909,6 +2908,7 @@ impl AgentHost {
         if old.update.auto != s.update.auto {
             self.sync_auto_updater();
         }
+        self.record_settings_needs(&s);
     }
 
     fn storage_check(&self) {

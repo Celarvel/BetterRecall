@@ -13,22 +13,23 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
+use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
 use windows::Win32::Storage::FileSystem::{REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW};
 use windows::core::PCWSTR;
 
-const RETRIES: u64 = 8;
+pub const RETRIES: u64 = 8;
 const RETRY_DELAY_MS: u64 = 25;
 const LEFTOVER_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 const LOCK_TRIES: u32 = 80;
 
 pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_with(path, &temp_path(path), bytes, true, |tmp, path| {
+    write_with(path, &temp_path(path), bytes, true, RETRIES, |tmp, path| {
         if path.exists() { replace_file(tmp, path) } else { fs::rename(tmp, path) }
     })
 }
 
 pub fn write_unsynced(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_with(path, &temp_path(path), bytes, false, |tmp, path| fs::rename(tmp, path))
+    write_with(path, &temp_path(path), bytes, false, RETRIES, |tmp, path| fs::rename(tmp, path))
 }
 
 pub fn write_with(
@@ -36,12 +37,14 @@ pub fn write_with(
     tmp: &Path,
     bytes: &[u8],
     fsync: bool,
+    retries: u64,
     publish: impl Fn(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let res = retry(|| write_tmp(tmp, bytes, fsync)).and_then(|()| retry(|| publish(tmp, path)));
+    let res = retry(retries, || write_tmp(tmp, bytes, fsync))
+        .and_then(|()| retry(retries, || publish(tmp, path)));
     if res.is_err() {
         let _ = fs::remove_file(tmp);
     }
@@ -95,7 +98,7 @@ pub fn lock(path: &Path) -> io::Result<File> {
     let mut tries = 0;
     loop {
         match OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(&lock) {
-            Err(_) if tries < LOCK_TRIES => {
+            Err(e) if tries < LOCK_TRIES && is_held(&e) => {
                 tries += 1;
                 thread::sleep(Duration::from_millis(RETRY_DELAY_MS));
             }
@@ -105,25 +108,24 @@ pub fn lock(path: &Path) -> io::Result<File> {
 }
 
 fn write_tmp(tmp: &Path, bytes: &[u8], fsync: bool) -> io::Result<()> {
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .share_mode(0)
-        .open(tmp)
-        .inspect_err(|e| {
-            if e.kind() == io::ErrorKind::AlreadyExists {
-                let _ = fs::remove_file(tmp);
-            }
-        })?;
+    let create = || OpenOptions::new().write(true).create_new(true).share_mode(0).open(tmp);
+    let mut f = create().or_else(|e| match e.kind() {
+        io::ErrorKind::AlreadyExists => fs::remove_file(tmp).and_then(|()| create()),
+        _ => Err(e),
+    })?;
     f.write_all(bytes)?;
     if fsync { f.sync_all() } else { Ok(()) }
 }
 
-fn retry(step: impl Fn() -> io::Result<()>) -> io::Result<()> {
+fn is_held(e: &io::Error) -> bool {
+    [ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION].iter().any(|c| e.raw_os_error() == Some(c.0 as i32))
+}
+
+fn retry(retries: u64, step: impl Fn() -> io::Result<()>) -> io::Result<()> {
     let mut attempt = 0;
     loop {
         match step() {
-            Err(e) if attempt < RETRIES && e.kind() != io::ErrorKind::StorageFull => {
+            Err(e) if attempt < retries && (is_held(&e) || e.raw_os_error() == Some(ERROR_ACCESS_DENIED.0 as i32)) => {
                 attempt += 1;
                 thread::sleep(Duration::from_millis(RETRY_DELAY_MS * attempt));
             }
@@ -175,6 +177,30 @@ mod tests {
     }
 
     #[test]
+    fn only_a_held_file_is_retried_dedup080_f4() {
+        let _why = br_testwhy::why!("dedup080 F4: lock() and the writers waited up to two seconds on errors that waiting cannot fix; only a held file is retried, and key writers not at all");
+        let dir = std::env::temp_dir().join(format!("br-atomic-retry-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("list.json.lock")).unwrap();
+        let calls = std::cell::Cell::new(0);
+        let count = |retries, code: i32| {
+            calls.set(0);
+            let _ = retry(retries, || {
+                calls.set(calls.get() + 1);
+                Err(io::Error::from_raw_os_error(code))
+            });
+            calls.get()
+        };
+        assert_eq!([3, 3, 3], [5, 32, 33].map(|c| count(2, c)));
+        assert_eq!([1, 1, 1], [2, 112, 183].map(|c| count(2, c)));
+        assert_eq!(1, count(0, 32));
+        let started = std::time::Instant::now();
+        assert!(lock(&dir.join("list.json")).is_err());
+        assert!(started.elapsed() < Duration::from_secs(1));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn sweep_removes_only_old_temps_of_known_files_dedup080_f2() {
         let _why = br_testwhy::why!("dedup080 F2: temp files with unique names piled up after crashes; the sweep at agent start removes day-old ones of known files and nothing else");
         let dir = std::env::temp_dir().join(format!("br-atomic-sweep-{}", std::process::id()));
@@ -207,7 +233,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let (path, tmp) = (dir.join("a.bin"), dir.join("a.bin.tmp"));
         fs::write(&tmp, b"old key").unwrap();
-        write_with(&path, &tmp, b"new", true, |tmp, path| fs::rename(tmp, path)).unwrap();
+        write_with(&path, &tmp, b"new", true, 0, |tmp, path| fs::rename(tmp, path)).unwrap();
         assert_eq!(b"new", fs::read(&path).unwrap().as_slice());
         assert!(!tmp.exists());
         let _ = fs::remove_dir_all(&dir);

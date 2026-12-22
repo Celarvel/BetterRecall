@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use br_contracts::atomic_file::{temp_path, write_with};
+use br_contracts::atomic_file::{RETRIES, temp_path, write_with};
 
 use crate::ClientError;
 
@@ -122,7 +122,7 @@ pub(crate) fn write_text_file(
     }
     bytes.extend_from_slice(normalized.as_bytes());
 
-    write_with(&target, &temp_path(&target), &bytes, true, |tmp, path| fs::rename(tmp, path)).map_err(
+    write_with(&target, &temp_path(&target), &bytes, true, RETRIES, |tmp, path| fs::rename(tmp, path)).map_err(
         |source| ClientError::Io {
             path: strip_verbatim_prefix(target.clone()),
             source,

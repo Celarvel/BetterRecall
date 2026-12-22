@@ -48,5 +48,5 @@ pub fn write_secret(
     fsync: bool,
     publish: fn(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    write_with(path, &with_suffix(path, ".tmp"), bytes, fsync, publish)
+    write_with(path, &with_suffix(path, ".tmp"), bytes, fsync, 0, publish)
 }
