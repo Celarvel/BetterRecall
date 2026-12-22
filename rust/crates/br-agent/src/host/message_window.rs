@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicIsize, AtomicU32, Ordering}
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use br_contracts::Hotkey;
 use windows::Win32::Foundation::{
     ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
@@ -42,7 +43,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::PCWSTR;
 
-use crate::host::hotkey_parser::{Hotkey, HotkeyParser};
 use crate::host::shell::reg_get_dword;
 use crate::native::{tick_count64, to_wide_z};
 use crate::util::AgentLog;
@@ -443,8 +443,7 @@ impl MessageWindow {
             // SAFETY: GetLastError reads the calling thread's last Win32 error code with no preconditions.
             let err = unsafe { GetLastError().0 };
             AgentLog::warn(&format!(
-                "hotkey {name} ({}) not registered: error {err}",
-                HotkeyParser::format(hk)
+                "hotkey {name} ({hk}) not registered: error {err}"
             ));
         }
         ok

@@ -12,6 +12,7 @@ pub mod framing;
 pub mod gate_names;
 pub mod gpu_adapters;
 pub mod gpu_yield;
+pub mod hotkey;
 pub mod hw_balance;
 pub mod json;
 pub mod languages;
@@ -45,6 +46,7 @@ pub use framing::{
     BinaryFrame, Envelope, ErrorReply, Frame, FrameError, LineError, LineProtocol, LineReader,
     LineTooLongError, PipeEnvelope,
 };
+pub use hotkey::Hotkey;
 pub use gpu_adapters::{is_discrete_adapter, is_integrated_gpu};
 pub use gpu_yield::{
     GPU_YIELD_MODES, GpuProgram, GpuReply, GpuYieldMode, GpuYieldStatus, YieldHold,

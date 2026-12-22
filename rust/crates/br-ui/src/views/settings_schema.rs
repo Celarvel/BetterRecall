@@ -8,6 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use br_contracts::Hotkey;
 use gpui::Keystroke;
 
 use crate::fluent::icons::{
@@ -3043,70 +3044,23 @@ pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
 ];
 
 pub fn hotkey_from_keystroke(ks: &Keystroke) -> Option<String> {
-    let ctrl = ks.modifiers.control;
-    let alt = ks.modifiers.alt;
-    let shift = ks.modifiers.shift;
-    let win = ks.modifiers.platform;
-    if !(ctrl || alt || win) {
+    let m = &ks.modifiers;
+    if !(m.control || m.alt || m.platform) {
         return None;
     }
-    let key_name = canonical_gpui_key(&ks.key)?;
-    let mut parts: Vec<&str> = Vec::with_capacity(5);
-    if ctrl {
-        parts.push("Ctrl");
-    }
-    if alt {
-        parts.push("Alt");
-    }
-    if shift {
-        parts.push("Shift");
-    }
-    if win {
-        parts.push("Win");
-    }
-    let mut out = parts.join("+");
-    out.push('+');
-    out.push_str(&key_name);
-    Some(out)
-}
-
-fn canonical_gpui_key(k: &str) -> Option<String> {
-    if k.len() == 1 {
-        let ch = k.chars().next()?;
-        if ch.is_ascii_alphanumeric() {
-            return Some(ch.to_ascii_uppercase().to_string());
+    let mut modifiers = 0;
+    for (held, bit) in [
+        (m.control, Hotkey::MOD_CONTROL),
+        (m.alt, Hotkey::MOD_ALT),
+        (m.shift, Hotkey::MOD_SHIFT),
+        (m.platform, Hotkey::MOD_WIN),
+    ] {
+        if held {
+            modifiers |= bit;
         }
-        if matches!(ch, ';' | '=' | ',' | '-' | '.' | '/' | '`' | '[' | '\\' | ']' | '\'') {
-            return Some(ch.to_string());
-        }
-        return None;
     }
-    let lower = k.to_ascii_lowercase();
-    let named = match lower.as_str() {
-        "space" => "Space",
-        "pageup" => "PageUp",
-        "pagedown" => "PageDown",
-        "end" => "End",
-        "home" => "Home",
-        "left" => "Left",
-        "up" => "Up",
-        "right" => "Right",
-        "down" => "Down",
-        "insert" => "Insert",
-        "delete" => "Delete",
-        "pause" => "Pause",
-        "printscreen" => "PrintScreen",
-        _ => {
-            if let Some(rest) = lower.strip_prefix('f')
-                && let Ok(num) = rest.parse::<u8>()
-                && (1..=24).contains(&num)
-            {
-                return Some(format!("F{num}"));
-            }
-            return None;
-        }
-    };
-    Some(named.to_string())
+    let virtual_key = Hotkey::key_code(&ks.key)?;
+    Some(Hotkey { modifiers, virtual_key }.to_string())
 }
 
 pub fn shortcut_used_by(
@@ -3172,6 +3126,24 @@ pub fn download_size_for(list: &ModelsList, target: &str) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recorder_needs_ctrl_alt_or_win() {
+        let _why = br_testwhy::why!("documented: the shortcut recorder needs Ctrl, Alt or Win and refuses bare and Shift-only keys, and writes the canonical text (agents.md 3.10)");
+        for (keys, combo) in [
+            ("ctrl-alt-k", Some("Ctrl+Alt+K")),
+            ("win-shift-f12", Some("Shift+Win+F12")),
+            ("ctrl-=", Some("Ctrl+=")),
+            ("alt-space", Some("Alt+Space")),
+            ("ctrl-pagedown", Some("Ctrl+PageDown")),
+            ("ctrl-enter", None),
+            ("shift-k", None),
+            ("k", None),
+        ] {
+            let got = hotkey_from_keystroke(&Keystroke::parse(keys).unwrap());
+            assert_eq!(got.as_deref(), combo, "{keys}");
+        }
+    }
 
     #[test]
     fn edits_made_while_a_save_runs_stay_pending_d11() {
