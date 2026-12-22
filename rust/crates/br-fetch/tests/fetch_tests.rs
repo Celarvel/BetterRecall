@@ -1731,3 +1731,40 @@ fn too_many_requests_waits_as_told_and_retries() {
         .expect("429 once then 200");
     assert!(started.elapsed() >= Duration::from_secs(1));
 }
+
+#[test]
+fn a_component_that_lost_its_weights_is_partial_but_one_variant_is_enough() {
+    let _why = br_testwhy::why!("sweep21 F4: a model whose weight file was removed (antivirus) still counted as Complete from its manifest alone, so no Download button came; a missing twin variant alone is normal and stays Complete");
+    let dir = TestDir::new("lost-weights");
+    let m = br#"{"id":"a"}"#.to_vec();
+    let w = b"weights".to_vec();
+    let comp = Component {
+        id: "comp-a".to_string(),
+        sets: vec!["full".to_string()],
+        bytes: (m.len() + 3 * w.len()) as u64,
+        files: vec![
+            catalog_file("manifest.json", &m),
+            catalog_file("model.int8.onnx", &w),
+            catalog_file("model.onnx", &w),
+            catalog_file("tokenizer.json", &w),
+        ],
+    };
+    let catalog = make_test_catalog("http://127.0.0.1:1/", vec![comp]);
+    let c = dir.path().join("comp-a");
+    fs::create_dir_all(&c).unwrap();
+    for f in ["model.int8.onnx", "model.onnx", "tokenizer.json"] {
+        fs::write(c.join(f), &w).unwrap();
+    }
+    fs::write(c.join("manifest.json"), &m).unwrap();
+    let state = || installed_state(dir.path(), &catalog)[0].1;
+    assert_eq!(state(), ComponentState::Complete);
+    fs::remove_file(c.join("model.onnx")).unwrap();
+    assert_eq!(state(), ComponentState::Complete, "one variant left");
+    fs::write(c.join("model.int8.onnx"), b"cut").unwrap();
+    assert_eq!(state(), ComponentState::Partial, "wrong size");
+    fs::remove_file(c.join("model.int8.onnx")).unwrap();
+    assert_eq!(state(), ComponentState::Partial, "no weights");
+    fs::write(c.join("model.onnx"), &w).unwrap();
+    fs::remove_file(c.join("tokenizer.json")).unwrap();
+    assert_eq!(state(), ComponentState::Partial, "no tokenizer");
+}

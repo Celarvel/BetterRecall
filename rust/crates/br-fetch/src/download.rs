@@ -1098,11 +1098,12 @@ pub fn remove_components_from_catalog(
 }
 
 pub fn installed_state(models_dir: &Path, catalog: &Catalog) -> Vec<(String, ComponentState)> {
+    let selection = crate::selection::Selection::load(models_dir);
     catalog
         .components
         .iter()
         .map(|comp| {
-            let state = component_state(models_dir, comp);
+            let state = component_state(models_dir, comp, &selection);
             (comp.id.clone(), state)
         })
         .collect()
@@ -1137,7 +1138,42 @@ pub fn remaining_bytes(models_dir: &Path, comp: &Component, verify_hash: bool) -
         .fold(0u64, u64::saturating_add)
 }
 
-fn component_state(models_dir: &Path, comp: &Component) -> ComponentState {
+fn variant_group(f: &crate::CatalogFile) -> &str {
+    let stem = f.path.split('.').next().unwrap_or(&f.path);
+    let several = f.backend.is_some() || f.path.ends_with(".onnx");
+    match (several, stem.starts_with("rec-")) {
+        (true, true) => "rec",
+        (true, false) => stem,
+        (false, _) => &f.path,
+    }
+}
+
+fn files_present(comp_dir: &Path, comp: &Component, selection: &crate::selection::Selection) -> bool {
+    let mut found: std::collections::BTreeMap<&str, bool> = std::collections::BTreeMap::new();
+    for f in comp.files.iter().filter(|f| f.path != "LICENSE" && f.path != "manifest.json") {
+        let wanted = selection.wants_file(&comp.id, f);
+        match fs::metadata(comp_dir.join(&f.path)) {
+            Ok(m) if m.is_file() && m.len() == f.size => {
+                found.insert(variant_group(f), true);
+            }
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                found.insert(variant_group(f), true);
+            }
+            Ok(_) if wanted => return false,
+            _ if wanted => {
+                found.entry(variant_group(f)).or_insert(false);
+            }
+            _ => {}
+        }
+    }
+    found.into_values().all(|ok| ok)
+}
+
+fn component_state(
+    models_dir: &Path,
+    comp: &Component,
+    selection: &crate::selection::Selection,
+) -> ComponentState {
     let comp_dir = models_dir.join(&comp.id);
     if !comp_dir.is_dir() {
         return ComponentState::Missing;
@@ -1147,6 +1183,7 @@ fn component_state(models_dir: &Path, comp: &Component) -> ComponentState {
         let manifest_path = comp_dir.join("manifest.json");
         if file_matches_catalog(&manifest_path, manifest.size, &manifest.sha256, &|| false)
             .unwrap_or(false)
+            && files_present(&comp_dir, comp, selection)
         {
             return ComponentState::Complete;
         }
