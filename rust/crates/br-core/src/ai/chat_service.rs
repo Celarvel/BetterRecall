@@ -181,6 +181,7 @@ impl ChatService {
     pub const TOOL_NAME: &'static str = "search_history";
     pub const MAX_ROUNDS: i32 = 5;
     pub const MAX_CALLS_PER_ROUND: usize = 3;
+    const LAST_ROUND: &'static str = " No more tool calls are possible for this question: answer now from what you have.";
     pub const MAX_QUESTION_CHARS: usize = 4000;
     pub const MAX_ANSWER_TOKENS: i32 = 4096;
     pub const APPROVAL_LIFETIME_SECS: i64 = 600;
@@ -948,11 +949,15 @@ impl ChatService {
                 });
             }
 
+            let mut system = self.system_prompt(&ai.share);
+            if turn.rounds >= Self::MAX_ROUNDS {
+                system.push_str(Self::LAST_ROUND);
+            }
             let request = ChatRequest {
                 endpoint: turn.endpoint.clone(),
                 model: turn.model.clone(),
                 api_key: key.clone(),
-                system: self.system_prompt(&ai.share),
+                system,
                 transcript: turn.transcript.clone(),
                 tool: Self::tool_spec(),
                 extra_tools: self.extra_tool_specs(&ai),
@@ -1146,6 +1151,10 @@ impl ChatService {
             }
 
             let calls = result.calls;
+            if turn.rounds >= Self::MAX_ROUNDS {
+                append_results(&mut turn, provider.as_ref(), &calls, Some(&[]));
+                continue;
+            }
             let mut plans: Vec<Option<SharePlan>> = Vec::with_capacity(calls.len());
             let rank = AiDefaults::share_rank(&ai).max(0);
             let purge_gen = self

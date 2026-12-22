@@ -1558,3 +1558,35 @@ fn a_larger_image_than_the_card_showed_asks_again_s21_e1() {
         assert_eq!(asks, card(&h.send(Some(&chat), "again?")).is_some(), "width {width}");
     }
 }
+
+#[test]
+fn the_last_model_call_never_asks_to_share_s21_e2() {
+    let _why = br_testwhy::why!("s21 E2: a search in the 5th and last model call still ran and asked for approval, but its result was never sent and the captures were saved as sources; the last call runs no tools");
+    let h = ChatHarness::new(None);
+    add_shot(&h, 10, "a.exe", "alpha", "alpha body", 1);
+    for _ in 1..ChatService::MAX_ROUNDS {
+        h.provider.push(ScriptProvider::search("", 1));
+    }
+    h.provider.push(ScriptProvider::search_in("alpha", "a.exe"));
+    let evs = h.send(None, "alpha?");
+    assert!(card(&evs).is_none(), "nothing can be sent after the last call");
+    assert!(evs.iter().any(|e| e.code.as_deref() == Some("rounds")));
+    assert_eq!("done", evs.last().unwrap().event_type);
+    let systems: Vec<bool> = h
+        .provider
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.system.contains("answer now"))
+        .collect();
+    assert_eq!(vec![false, false, false, false, true], systems);
+
+    let chat = evs[0].chat_id.clone().unwrap();
+    let saved = h.service.get(&chat).unwrap();
+    assert!(saved.messages.last().unwrap().sources.as_ref().unwrap().is_empty());
+    assert_eq!(5, h.provider.tool_outputs.lock().unwrap().len(), "every tool call has a result");
+
+    h.provider.push(ScriptProvider::search_in("alpha", "a.exe"));
+    assert!(card(&h.send(Some(&chat), "go on")).is_some());
+}
