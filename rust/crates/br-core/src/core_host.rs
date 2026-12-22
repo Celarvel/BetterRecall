@@ -61,6 +61,20 @@ pub struct CoreHost {
     _baseline_guard: ListenerGuard,
 }
 
+pub(crate) fn read_bench_report(blobs: &BlobCipher, home: &Path) -> Option<BenchReport> {
+    let path = DataPaths::bench_report(home);
+    if !path.exists() {
+        return None;
+    }
+    let read = || {
+        let mut buf = Vec::new();
+        std::io::Read::read_to_end(&mut blobs.open_read(&path).map_err(|e| e.to_string())?, &mut buf)
+            .map_err(|e| e.to_string())?;
+        serde_json::from_slice(&buf).map_err(|e| e.to_string())
+    };
+    read().map_err(|e| Log::warn_err("bench report unreadable", &e)).ok()
+}
+
 impl CoreHost {
     pub fn create(options: CoreHostOptions) -> Arc<Self> {
         Self::create_with_hello_probe(options, true)
@@ -200,17 +214,7 @@ impl CoreHost {
     }
 
     pub fn load_bench_report(&self) -> Option<BenchReport> {
-        if !self.vault.key_loaded() {
-            return None;
-        }
-        let path = DataPaths::bench_report(&self.options.home);
-        if !path.exists() {
-            return None;
-        }
-        let mut r = self.blobs.open_read(&path).ok()?;
-        let mut buf = Vec::new();
-        std::io::Read::read_to_end(&mut r, &mut buf).ok()?;
-        serde_json::from_slice(&buf).ok()
+        self.vault.key_loaded().then(|| read_bench_report(&self.blobs, &self.options.home)).flatten()
     }
 
     pub fn store(&self) -> Option<Arc<EncryptedStore>> {

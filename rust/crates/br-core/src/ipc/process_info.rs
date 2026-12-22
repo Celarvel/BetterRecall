@@ -127,16 +127,6 @@ impl ProcessInfo {
         Some(running == at_path)
     }
 
-    pub fn image_path_by_pid(pid: i32) -> Option<String> {
-        if pid < 0 {
-            return None;
-        }
-        // SAFETY: OpenProcess returns a limited-query handle immediately wrapped in OwnedHandle.
-        let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid as u32) }.ok()?;
-        let _guard = OwnedHandle(h);
-        image_path_handle(h)
-    }
-
     fn system_started() -> Option<DateTime<Utc>> {
         static SYS_STARTED: OnceLock<Option<DateTime<Utc>>> = OnceLock::new();
         *SYS_STARTED.get_or_init(|| {

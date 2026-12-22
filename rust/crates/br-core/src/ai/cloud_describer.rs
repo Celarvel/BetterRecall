@@ -11,7 +11,7 @@ use br_contracts::{AiDefaults, AiSettings, DescribeResult, dotnet_base64};
 use serde_json::{Value, json};
 use thiserror::Error;
 
-use crate::ai::provider_http::{HttpRequest, HttpTransport, ProviderHttp, TransportError, UreqTransport};
+use crate::ai::provider_http::{HttpRequest, HttpTransport, ProviderErrors, ProviderHttp, TransportError, UreqTransport};
 use crate::cancel::CancelToken;
 use crate::log::Log;
 
@@ -309,36 +309,16 @@ impl CloudDescriber {
     }
 
     pub fn error_text(status: u16, body: &str, api_key: Option<&str>) -> String {
-        let mut message: Option<String> = None;
-        if let Ok(mut root) = serde_json::from_str::<Value>(body) {
-            if let Value::Array(arr) = root {
-                if let Some(first) = arr.into_iter().next() {
-                    root = first;
-                } else {
-                    root = Value::Null;
-                }
-            }
-            if let Some(e) = root.get("error") {
-                if let Some(s) = e.as_str() {
-                    message = Some(s.to_string());
-                } else if let Some(m) = e.get("message").and_then(Value::as_str) {
-                    message = Some(m.to_string());
-                }
-            }
-        }
+        let mut message = ProviderErrors::parse_body(body).message;
         // PRIVACY: never echo the user's API key back in error messages parsed from provider JSON.
-        if let Some(ref mut m) = message
-            && let Some(k) = api_key
-            && !k.is_empty()
-        {
-            *m = m.replace(k, "***");
+        if let Some(k) = api_key.filter(|k| !k.is_empty()) {
+            message = message.replace(k, "***");
         }
-        let suffix = match message {
-            Some(m) if !m.trim().is_empty() => {
-                let clean: String = m.chars().filter(|c| !c.is_control()).take(200).collect();
-                format!(": {clean}")
-            }
-            _ => String::new(),
+        let suffix = if message.trim().is_empty() {
+            String::new()
+        } else {
+            let clean: String = message.chars().filter(|c| !c.is_control()).take(200).collect();
+            format!(": {clean}")
         };
         format!("Provider error (HTTP {status}){suffix}")
     }
