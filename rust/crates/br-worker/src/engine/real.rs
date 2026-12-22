@@ -2043,6 +2043,7 @@ impl RealState {
             measured.push(oc.clone());
         }
 
+        let mut bal_rows: Vec<br_contracts::hw_balance::BalanceOption> = Vec::new();
         let mut fp16_cpu_ref: Option<PrecisionRef> = primary
             .as_ref()
             .and_then(|p| DeviceCache::read_fp16_ref(&cache_path, &p.hash));
@@ -2066,6 +2067,7 @@ impl RealState {
                     &mut keep,
                     &keep_none,
                     &mut fp16_cpu_ref,
+                    &mut bal_rows,
                     &mut |partial_outcomes| {
                         let (_, partial) = Self::build_bench_result(
                             partial_outcomes,
@@ -2123,6 +2125,7 @@ impl RealState {
                 &mut keep,
                 &keep_none,
                 &mut no_ref,
+                &mut bal_rows,
                 &mut |partial_outcomes| {
                     let (_, partial) = Self::build_bench_result(
                         partial_outcomes,
@@ -2166,6 +2169,14 @@ impl RealState {
             budget_mb,
             (!forced_precision).then_some(&balance_pick as &BalancePickFn),
             preferred,
+        );
+        let used_model = chosen.as_ref().map_or(primary_name.as_str(), |c| c.model.as_str());
+        bal_rows.retain(|r| r.variant == used_model);
+        crate::engine::balance::BalanceStore::record(
+            &self.home,
+            &crate::engine::balance::store_key(&main_devices),
+            br_contracts::model_pick::KIND_EMBEDDER,
+            bal_rows,
         );
 
         let mut chosen_embedder = chosen.as_ref().and_then(|c| keep.remove(&outcome_key(c)));
@@ -2317,6 +2328,9 @@ impl RealState {
             candidates.retain(|o| o.model == km);
         }
         let chosen = DevicePolicy::preferred_pick(&candidates, primary_name, preferred)
+            .or_else(|| {
+                DevicePolicy::npu_fallback_pick(&candidates, primary_name, ModelCatalog::SIGLIP, budget_mb)
+            })
             .or_else(|| balanced.and_then(|f| f(&candidates)))
             .and_then(|i| candidates.get(i).cloned())
             .or_else(|| {
@@ -2372,6 +2386,7 @@ impl RealState {
         keep: &mut HashMap<OutcomeKey, Embedder>,
         keep_ids: &HashSet<String>,
         fp16_cpu_ref: &mut Option<PrecisionRef>,
+        bal_rows: &mut Vec<br_contracts::hw_balance::BalanceOption>,
         on_outcome: &mut dyn FnMut(&[BenchOutcome]),
     ) -> Result<(), WorkerError> {
         let image = RealEngine::bench_image();
@@ -2477,7 +2492,6 @@ impl RealState {
                 .map(|b| b.devices().to_vec())
                 .unwrap_or_default();
             let bal_kps = self.keyframes_per_second();
-            let mut bal_rows: Vec<br_contracts::hw_balance::BalanceOption> = Vec::new();
             for dev in order {
                 if lite_cpu_enough {
                     Log::info(&format!(
@@ -2605,12 +2619,6 @@ impl RealState {
                 }
                 on_outcome(outcomes);
             }
-            crate::engine::balance::BalanceStore::record(
-                &self.home,
-                &crate::engine::balance::store_key(&bal_main),
-                br_contracts::model_pick::KIND_EMBEDDER,
-                bal_rows,
-            );
             return Ok(());
         }
 
@@ -2632,6 +2640,11 @@ impl RealState {
                 && m.vision
                     .iter()
                     .any(|v| v.fusion.as_ref().is_some_and(|f| f.inputs_embeds.is_some()));
+            bal_rows.extend(
+                crate::engine::balance::embedder_rows(std::slice::from_ref(&o), &m.name)
+                    .into_iter()
+                    .map(|(_, r)| r),
+            );
             outcomes.push(o);
             if try_split && let Some(ref c) = cpu {
                 let same_backend = match (self.backend_for(&dev), self.backend_for(c)) {
@@ -5909,5 +5922,57 @@ impl RealState {
         scores.head_yes = Some(round_dp(s.p_yes, 3));
         scores.head_border = Some(round_dp(s.p_border, 3));
         Ok(s.blocked)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn siglip_on_the_npu_goes_before_the_balancer() {
+        let _why = br_testwhy::why!("C15 the balancer only sees rows of the primary model and overruled SigLIP on the NPU when EmbeddingGemma fails there; the NPU fallback rule is applied first");
+        let gemma = ModelCatalog::EMBEDDING_GEMMA;
+        let device = |kind, id: &str| DeviceInfo::new(kind, id, id, "OpenVINO", None);
+        let row = |kind, id: &str, model: &str, ok| BenchOutcome {
+            device: device(kind, id),
+            model: model.to_string(),
+            ok,
+            image_ms: 100.0,
+            text_ms: 10.0,
+            cosine: 1.0,
+            error: None,
+            compile_ms: 0.0,
+            text_device: None,
+            compile_cached: false,
+            precision: None,
+            mem_mb: Some(500.0),
+            vram_mb: 0.0,
+        };
+        let mut rows = vec![
+            row(DeviceKind::Cpu, "CPU", gemma, true),
+            row(DeviceKind::Npu, "NPU", gemma, false),
+            row(DeviceKind::Cpu, "CPU", ModelCatalog::SIGLIP, true),
+            row(DeviceKind::Npu, "NPU", ModelCatalog::SIGLIP, true),
+        ];
+        let devices = [device(DeviceKind::Npu, "NPU"), device(DeviceKind::Cpu, "CPU")];
+        let allowed: HashSet<(String, String)> =
+            devices.iter().map(|d| (d.id.clone(), d.ep.clone())).collect();
+        let balancer =
+            |c: &[BenchOutcome]| c.iter().position(|o| o.ok && o.model == ModelCatalog::EMBEDDING_GEMMA);
+        let chosen = |rows: &[BenchOutcome], budget_mb| {
+            RealState::build_bench_result(
+                rows, &allowed, gemma, None, &devices, &[], None, budget_mb, Some(&balancer), None,
+            )
+            .0
+            .map(|c| (c.model, c.device.id))
+        };
+        let on_npu = Some((ModelCatalog::SIGLIP.to_string(), "NPU".to_string()));
+        let on_cpu = Some((gemma.to_string(), "CPU".to_string()));
+        assert_eq!(on_npu, chosen(&rows, 1000.0));
+        rows[3].mem_mb = Some(5000.0);
+        assert_eq!(on_cpu, chosen(&rows, 1000.0), "over the memory budget");
+        rows[3].ok = false;
+        assert_eq!(on_cpu, chosen(&rows, f64::INFINITY));
     }
 }

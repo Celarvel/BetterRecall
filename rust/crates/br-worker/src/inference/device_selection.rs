@@ -620,22 +620,43 @@ impl DevicePolicy {
         })
     }
 
+    pub fn npu_fallback_pick(
+        candidates: &[BenchOutcome],
+        primary: &str,
+        fallback: &str,
+        budget_mb: f64,
+    ) -> Option<usize> {
+        let fits: Vec<&BenchOutcome> = candidates
+            .iter()
+            .filter(|o| !br_contracts::model_pick::over_budget(o.mem_mb, budget_mb))
+            .collect();
+        let pick = Self::npu_fallback(&fits, primary, fallback)?;
+        candidates.iter().position(|o| std::ptr::eq(o, pick))
+    }
+
+    fn npu_fallback<'a>(
+        outcomes: &[&'a BenchOutcome],
+        primary: &str,
+        fallback: &str,
+    ) -> Option<&'a BenchOutcome> {
+        let on_npu = |model: &str, ok: bool| {
+            outcomes
+                .iter()
+                .find(|o| o.model == model && o.device.kind == DeviceKind::Npu && o.ok == ok)
+                .copied()
+        };
+        if on_npu(primary, false).is_none() || on_npu(primary, true).is_some() {
+            return None;
+        }
+        on_npu(fallback, true)
+    }
+
     fn choose_among<'a>(
         outcomes: &[&'a BenchOutcome],
         primary: &str,
         fallback: &str,
     ) -> Option<&'a BenchOutcome> {
-        let primary_failed_on_npu = outcomes
-            .iter()
-            .any(|o| o.model == primary && o.device.kind == DeviceKind::Npu && !o.ok)
-            && !outcomes
-                .iter()
-                .any(|o| o.model == primary && o.device.kind == DeviceKind::Npu && o.ok);
-        if primary_failed_on_npu
-            && let Some(fb_npu) = outcomes
-                .iter()
-                .find(|o| o.model == fallback && o.device.kind == DeviceKind::Npu && o.ok)
-        {
+        if let Some(fb_npu) = Self::npu_fallback(outcomes, primary, fallback) {
             return Some(fb_npu);
         }
         Self::best(outcomes.iter().copied().filter(|o| o.model == primary && o.ok))
