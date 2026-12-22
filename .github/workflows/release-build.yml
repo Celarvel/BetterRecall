@@ -37,6 +37,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      actions: read
     outputs:
       trust: ${{ steps.kind.outputs.trust }}
     steps:
@@ -55,11 +56,14 @@ jobs:
             if [ "$REF" != refs/heads/main ]; then
               echo "::error::release builds run from main only (this is $REF)"; exit 1
             fi
-            rules=$(gh api "repos/$REPO/environments/release-signing" \
-              --jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers | length] | add // 0' \
-              2>/dev/null || echo 0)
-            if [ "${rules:-0}" -lt 1 ]; then
-              echo "::error::environment release-signing with a required reviewer does not exist yet (docs/ci-release-pipeline.md section 8)"
+            if ! rules=$(gh api "repos/$REPO/environments/release-signing" \
+              --jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers | length] | add // 0'); then
+              echo "GitHub API answer: $rules"
+              rules=0
+            fi
+            case "$rules" in ''|*[!0-9]*) rules=0 ;; esac
+            if [ "$rules" -lt 1 ]; then
+              echo "::error::environment release-signing with a required reviewer is missing or could not be read (see the API answer above; setup: docs/ci-release-pipeline.md section 8)"
               exit 1
             fi
           fi
