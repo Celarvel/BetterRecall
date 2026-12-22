@@ -818,3 +818,23 @@ fn read_error_next_to_a_critical_finding_is_shown_and_keeps_ignores() {
     });
     assert_eq!(1, list.entries().count());
 }
+
+#[test]
+fn lsa_packages_shows_a_read_error_next_to_a_finding_l14() {
+    let _why = br_testwhy::why!("L14: the LSA package check dropped a read error when it also had a finding; it ends in finish() like the other DLL checks, which adds the Info line");
+    let provider = FakeProvider::clean()
+        .with_reg_multi_string(
+            r"SYSTEM\CurrentControlSet\Control\Lsa",
+            "Security Packages",
+            &["evilssp", "lockedssp"],
+        )
+        .with_file(r"C:\Windows\System32\evilssp.dll", SigState::Unsigned, None)
+        .with_file_error(
+            r"C:\Windows\System32\lockedssp.dll",
+            ProviderError::AccessDenied("denied".to_string()),
+        );
+    let findings = findings_of(run_check(CheckId::LsaPackages, &provider).outcome);
+    assert_eq!(2, findings.len());
+    assert_eq!(Severity::Critical, findings[0].severity);
+    assert_eq!(br_osintegrity::checks::READ_ERROR_FINGERPRINT, findings[1].value_fingerprint);
+}

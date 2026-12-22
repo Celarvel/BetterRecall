@@ -527,47 +527,18 @@ pub fn check_winlogon(provider: &dyn SystemProvider) -> Outcome {
             let sub_path = format!(r"{NOTIFY_KEY}\{sub}");
             match provider.reg_read_string(&sub_path, "DllName") {
                 Ok(Some(dll)) if !dll.trim().is_empty() => {
-                    let dll_path = resolve_system_dll(dll.trim(), &sys32, windir);
-                    match provider.is_microsoft_signed(&dll_path) {
-                        Ok(SigState::Unsigned) => {
-                            findings.push(Finding {
-                                check: CheckId::Winlogon,
-                                severity: Severity::Critical,
-                                title: format!("Unsigned Winlogon Notify DLL: {sub}"),
-                                detail: format!(
-                                    r"HKLM\{sub_path}\DllName = {} (unsigned)",
-                                    dll.trim()
-                                ),
-                                value_fingerprint: fingerprint_value(&[
-                                    "winlogon-notify",
-                                    &sub,
-                                    dll.trim(),
-                                    "unsigned",
-                                ]),
-                                manual_steps: Some("Inspect and remove the untrusted Winlogon\\Notify subkey."),
-                            });
-                        }
-                        Ok(SigState::OtherSigned(signer)) => {
-                            findings.push(Finding {
-                                check: CheckId::Winlogon,
-                                severity: Severity::Critical,
-                                title: format!("Non-Microsoft Winlogon Notify DLL: {sub}"),
-                                detail: format!(
-                                    r"HKLM\{sub_path}\DllName = {} (signed by '{signer}')",
-                                    dll.trim()
-                                ),
-                                value_fingerprint: fingerprint_value(&[
-                                    "winlogon-notify",
-                                    &sub,
-                                    dll.trim(),
-                                    &signer,
-                                ]),
-                                manual_steps: Some("Inspect and remove the untrusted Winlogon\\Notify subkey."),
-                            });
-                        }
-                        Ok(SigState::MicrosoftSigned | SigState::Missing) => {}
+                    let dll = dll.trim();
+                    match dll_signature_finding(
+                        provider,
+                        &WINLOGON_NOTIFY_DLL,
+                        &sub,
+                        [&sub, dll],
+                        format_args!(r"HKLM\{sub_path}\DllName = {dll} ("),
+                        &resolve_system_dll(dll, &sys32, windir),
+                    ) {
+                        Ok(f) => findings.extend(f),
                         Err(e) => {
-                            read_error.get_or_insert_with(|| e.to_string());
+                            read_error.get_or_insert(e);
                         }
                     }
                 }
@@ -697,60 +668,26 @@ pub fn check_lsa_packages(provider: &dyn SystemProvider) -> Outcome {
                 continue;
             }
             let dll_path = resolve_system_dll(entry, &sys32, windir);
-            match provider.is_microsoft_signed(&dll_path) {
-                Ok(SigState::MicrosoftSigned | SigState::Missing) => {}
-                Ok(SigState::Unsigned) => {
-                    findings.push(Finding {
-                        check: CheckId::LsaPackages,
-                        severity: Severity::Critical,
-                        title: format!("Unsigned LSA package: {entry}"),
-                        detail: format!(
-                            r"HKLM\{KEY}\{val_name} lists '{entry}' ({}, unsigned)",
-                            dll_path.display()
-                        ),
-                        value_fingerprint: fingerprint_value(&[
-                            "lsa-package",
-                            val_name,
-                            entry,
-                            "unsigned",
-                        ]),
-                        manual_steps: Some("Remove the untrusted DLL name from the Control\\Lsa package list and restart Windows."),
-                    });
-                }
-                Ok(SigState::OtherSigned(signer)) => {
-                    findings.push(Finding {
-                        check: CheckId::LsaPackages,
-                        severity: Severity::Critical,
-                        title: format!("Non-Microsoft LSA package: {entry}"),
-                        detail: format!(
-                            r"HKLM\{KEY}\{val_name} lists '{entry}' ({}, signed by '{signer}')",
-                            dll_path.display()
-                        ),
-                        value_fingerprint: fingerprint_value(&[
-                            "lsa-package",
-                            val_name,
-                            entry,
-                            &signer,
-                        ]),
-                        manual_steps: Some("Verify whether this third-party LSA package is expected; remove it from Control\\Lsa if not."),
-                    });
-                }
+            match dll_signature_finding(
+                provider,
+                &LSA_PACKAGE_DLL,
+                entry,
+                [val_name, entry],
+                format_args!(r"HKLM\{KEY}\{val_name} lists '{entry}' ({}, ", dll_path.display()),
+                &dll_path,
+            ) {
+                Ok(f) => findings.extend(f),
                 Err(e) => {
-                    read_error.get_or_insert_with(|| e.to_string());
+                    read_error.get_or_insert(e);
                 }
             }
         }
     }
 
-    if !findings.is_empty() {
-        Outcome::Findings(findings)
-    } else if let Some(err) = read_error {
-        Outcome::NotChecked(err)
-    } else if !saw_any {
-        Outcome::NotPresent
-    } else {
-        Outcome::Clean
+    if !saw_any && read_error.is_none() {
+        return Outcome::NotPresent;
     }
+    finish(findings, read_error)
 }
 
 pub fn check_system_shell_service(provider: &dyn SystemProvider) -> Outcome {
@@ -962,33 +899,17 @@ pub fn check_netsh_helper(provider: &dyn SystemProvider) -> Outcome {
             continue;
         }
         let dll_path = resolve_system_dll(trimmed, &sys32, windir);
-        match provider.is_microsoft_signed(&dll_path) {
-            Ok(SigState::MicrosoftSigned | SigState::Missing) => {}
-            Ok(SigState::Unsigned) => {
-                findings.push(Finding {
-                    check: CheckId::NetshHelper,
-                    severity: Severity::Warning,
-                    title: format!("Unsigned NetSh helper DLL: {name}"),
-                    detail: format!(r"HKLM\{KEY}\{name} = {trimmed} ({}, unsigned)", dll_path.display()),
-                    value_fingerprint: fingerprint_value(&["netsh-helper", &name, trimmed, "unsigned"]),
-                    manual_steps: Some(r"Review HKLM\SOFTWARE\Microsoft\NetSh and remove unexpected helper entries."),
-                });
-            }
-            Ok(SigState::OtherSigned(signer)) => {
-                findings.push(Finding {
-                    check: CheckId::NetshHelper,
-                    severity: Severity::Warning,
-                    title: format!("Non-Microsoft NetSh helper DLL: {name}"),
-                    detail: format!(
-                        r"HKLM\{KEY}\{name} = {trimmed} ({}, signed by '{signer}')",
-                        dll_path.display()
-                    ),
-                    value_fingerprint: fingerprint_value(&["netsh-helper", &name, trimmed, &signer]),
-                    manual_steps: Some(r"Review HKLM\SOFTWARE\Microsoft\NetSh and remove unexpected helper entries."),
-                });
-            }
+        match dll_signature_finding(
+            provider,
+            &NETSH_HELPER_DLL,
+            &name,
+            [&name, trimmed],
+            format_args!(r"HKLM\{KEY}\{name} = {trimmed} ({}, ", dll_path.display()),
+            &dll_path,
+        ) {
+            Ok(f) => findings.extend(f),
             Err(e) => {
-                read_error.get_or_insert_with(|| e.to_string());
+                read_error.get_or_insert(e);
             }
         }
     }
@@ -1026,46 +947,17 @@ pub fn check_port_monitor(provider: &dyn SystemProvider) -> Outcome {
         };
         let trimmed = driver.trim();
         let dll_path = resolve_system_dll(trimmed, &sys32, windir);
-        match provider.is_microsoft_signed(&dll_path) {
-            Ok(SigState::MicrosoftSigned | SigState::Missing) => {}
-            Ok(SigState::Unsigned) => {
-                findings.push(Finding {
-                    check: CheckId::PortMonitor,
-                    severity: Severity::Warning,
-                    title: format!("Unsigned print port monitor: {monitor}"),
-                    detail: format!(
-                        r"HKLM\{key}\Driver = {trimmed} ({}, unsigned)",
-                        dll_path.display()
-                    ),
-                    value_fingerprint: fingerprint_value(&[
-                        "port-monitor",
-                        &monitor,
-                        trimmed,
-                        "unsigned",
-                    ]),
-                    manual_steps: Some("Verify whether this printer port monitor is from a trusted printer driver; remove if unknown."),
-                });
-            }
-            Ok(SigState::OtherSigned(signer)) => {
-                findings.push(Finding {
-                    check: CheckId::PortMonitor,
-                    severity: Severity::Warning,
-                    title: format!("Non-Microsoft print port monitor: {monitor}"),
-                    detail: format!(
-                        r"HKLM\{key}\Driver = {trimmed} ({}, signed by '{signer}')",
-                        dll_path.display()
-                    ),
-                    value_fingerprint: fingerprint_value(&[
-                        "port-monitor",
-                        &monitor,
-                        trimmed,
-                        &signer,
-                    ]),
-                    manual_steps: Some("Verify whether this printer port monitor is from a trusted printer driver; remove if unknown."),
-                });
-            }
+        match dll_signature_finding(
+            provider,
+            &PORT_MONITOR_DLL,
+            &monitor,
+            [&monitor, trimmed],
+            format_args!(r"HKLM\{key}\Driver = {trimmed} ({}, ", dll_path.display()),
+            &dll_path,
+        ) {
+            Ok(f) => findings.extend(f),
             Err(e) => {
-                read_error.get_or_insert_with(|| e.to_string());
+                read_error.get_or_insert(e);
             }
         }
     }
@@ -1683,6 +1575,79 @@ fn command_args_have_user_writable_path(provider: &dyn SystemProvider, args: &st
 }
 
 pub const READ_ERROR_FINGERPRINT: &str = "read-error";
+
+struct DllCheck {
+    check: CheckId,
+    severity: Severity,
+    kind: &'static str,
+    tag: &'static str,
+    unsigned_steps: &'static str,
+    other_signer_steps: &'static str,
+}
+
+const WINLOGON_NOTIFY_DLL: DllCheck = DllCheck {
+    check: CheckId::Winlogon,
+    severity: Severity::Critical,
+    kind: "Winlogon Notify DLL",
+    tag: "winlogon-notify",
+    unsigned_steps: "Inspect and remove the untrusted Winlogon\\Notify subkey.",
+    other_signer_steps: "Inspect and remove the untrusted Winlogon\\Notify subkey.",
+};
+
+const LSA_PACKAGE_DLL: DllCheck = DllCheck {
+    check: CheckId::LsaPackages,
+    severity: Severity::Critical,
+    kind: "LSA package",
+    tag: "lsa-package",
+    unsigned_steps: "Remove the untrusted DLL name from the Control\\Lsa package list and restart Windows.",
+    other_signer_steps: "Verify whether this third-party LSA package is expected; remove it from Control\\Lsa if not.",
+};
+
+const NETSH_HELPER_DLL: DllCheck = DllCheck {
+    check: CheckId::NetshHelper,
+    severity: Severity::Warning,
+    kind: "NetSh helper DLL",
+    tag: "netsh-helper",
+    unsigned_steps: r"Review HKLM\SOFTWARE\Microsoft\NetSh and remove unexpected helper entries.",
+    other_signer_steps: r"Review HKLM\SOFTWARE\Microsoft\NetSh and remove unexpected helper entries.",
+};
+
+const PORT_MONITOR_DLL: DllCheck = DllCheck {
+    check: CheckId::PortMonitor,
+    severity: Severity::Warning,
+    kind: "print port monitor",
+    tag: "port-monitor",
+    unsigned_steps: "Verify whether this printer port monitor is from a trusted printer driver; remove if unknown.",
+    other_signer_steps: "Verify whether this printer port monitor is from a trusted printer driver; remove if unknown.",
+};
+
+fn dll_signature_finding(
+    provider: &dyn SystemProvider,
+    spec: &DllCheck,
+    name: &str,
+    ids: [&str; 2],
+    found_at: std::fmt::Arguments<'_>,
+    path: &Path,
+) -> Result<Option<Finding>, String> {
+    let (who, why, signer, steps) = match provider.is_microsoft_signed(path) {
+        Ok(SigState::MicrosoftSigned | SigState::Missing) => return Ok(None),
+        Ok(SigState::Unsigned) => {
+            ("Unsigned", "unsigned".to_string(), "unsigned".to_string(), spec.unsigned_steps)
+        }
+        Ok(SigState::OtherSigned(s)) => {
+            ("Non-Microsoft", format!("signed by '{s}'"), s, spec.other_signer_steps)
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    Ok(Some(Finding {
+        check: spec.check,
+        severity: spec.severity,
+        title: format!("{who} {}: {name}", spec.kind),
+        detail: format!("{found_at}{why})"),
+        value_fingerprint: fingerprint_value(&[spec.tag, ids[0], ids[1], &signer]),
+        manual_steps: Some(steps),
+    }))
+}
 
 fn finish(mut findings: Vec<Finding>, read_error: Option<String>) -> Outcome {
     match read_error {
