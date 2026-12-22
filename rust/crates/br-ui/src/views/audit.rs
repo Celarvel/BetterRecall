@@ -11,7 +11,7 @@ use gpui::AppContext as _;
 use gpui::{
     AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px, uniform_list,
+    prelude::FluentBuilder as _, px, uniform_list, UniformListScrollHandle,
 };
 use gpui_component::{h_flex, v_flex};
 
@@ -281,6 +281,10 @@ impl Render for AuditView {
                     .child(body(tr("No requests logged yet.")).text_color(t.text_secondary))
                     .into_any_element()
             } else {
+                let scroll = window
+                    .use_keyed_state("audit-list-position", cx, |_, _| UniformListScrollHandle::new())
+                    .read(cx)
+                    .clone();
                 crate::motion::enter(
                     v_flex().flex_1().min_h_0().w_full().child(
                         uniform_list(
@@ -291,6 +295,7 @@ impl Render for AuditView {
                                 range.filter_map(|i| this.render_row(i, &t, narrow, cx)).collect()
                             }),
                         )
+                        .track_scroll(&scroll)
                         .flex_1()
                         .min_h_0()
                         .w_full(),
