@@ -3019,7 +3019,17 @@ impl EncryptedStore {
     }
 
     fn fold_snippet_char(c: char) -> impl Iterator<Item = char> {
-        c.to_lowercase().map(|lc| if lc == 'ς' { 'σ' } else { lc })
+        c.to_lowercase()
+            .filter(|lc| !is_unicode_mark(*lc))
+            .map(|lc| match lc {
+                'ς' => 'σ',
+                'đ' => 'd',
+                _ if lc.is_ascii() || is_unspaced_script(lc) => lc,
+                _ => match crate::win32::decompose(lc).as_slice() {
+                    [base, marks @ ..] if marks.iter().all(|m| is_unicode_mark(*m)) => *base,
+                    _ => lc,
+                },
+            })
     }
 
     pub fn screen_snippet(title: &str, text: Option<&str>, tokens: &[String]) -> String {

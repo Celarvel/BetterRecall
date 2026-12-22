@@ -2401,3 +2401,18 @@ fn small_screen_changes_count_as_near_duplicates() {
     assert!(!is_near_duplicate(0, None, None), "the first frame of a monitor is indexed");
     assert!(!is_near_duplicate(1, Some(3.0), Some(0)), "audio is never a near-duplicate");
 }
+
+#[test]
+fn the_snippet_finds_words_without_their_accents() {
+    let _why = br_testwhy::why!("sweep21 C8: the text index ignores accents but the snippet did not, so a search typed without accents showed only the window title; both compare the plain letters");
+    let long = format!("{} Cuộc họp ở Đà Nẵng, café naïve", "x ".repeat(300));
+    for q in ["hop", "da", "nang", "cafe", "naïve", "naive", "họp"] {
+        let tokens = EncryptedStore::tokens(q);
+        let s = EncryptedStore::screen_snippet("Mail", Some(&long), &tokens);
+        assert!(s.contains("Đà Nẵng"), "{q}: {s}");
+    }
+    let nfd = format!("{} cafe\u{301} au lait", "x ".repeat(300));
+    assert!(EncryptedStore::screen_snippet("Mail", Some(&nfd), &EncryptedStore::tokens("café")).contains("au lait"));
+    let korean = format!("{} 횐 end", "x ".repeat(300));
+    assert_eq!("Mail", EncryptedStore::screen_snippet("Mail", Some(&korean), &EncryptedStore::tokens("회")));
+}
