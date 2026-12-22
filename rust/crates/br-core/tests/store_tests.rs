@@ -924,6 +924,35 @@ fn concurrent_writes_and_searches_are_safe() {
 }
 
 #[test]
+fn writes_wait_for_a_short_lock_of_another_connection() {
+    let _why = br_testwhy::why!("0.8.0 L7 (concurrent_writes_and_searches_are_safe failed once with 'database is locked'): set_embedding read vecidx before its first write, so SQLite did not wait for a lock held for a moment by a reader and the capture was marked failed; transactions now take the write lock at their start");
+    let t = TempStore::new();
+    let s = t.store();
+    let id = add_ready(s, Utc::now(), "Locked", &vec_seeded(1), "a.exe", true);
+    s.mark_ocr_rev(1, &id, "old").expect("rev");
+    let blocked = |write: &dyn Fn()| {
+        let (held, wait) = std::sync::mpsc::channel();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let c = Connection::open(&DataPaths::store_db(t.home.path())).expect("open");
+                c.exec_batch("PRAGMA cipher='sqlcipher'; PRAGMA legacy=4").expect("cipher");
+                c.exec_batch(&format!("PRAGMA key=\"x'{}'\"", hex_upper(&t.key))).expect("key");
+                c.exec_batch("BEGIN IMMEDIATE").expect("lock");
+                held.send(()).expect("held");
+                thread::sleep(std::time::Duration::from_millis(200));
+                c.exec_batch("ROLLBACK").expect("unlock");
+            });
+            wait.recv().expect("wait");
+            write();
+        });
+    };
+    blocked(&|| s.set_embedding(&id, &vec_seeded(2), &vec_info()).expect("embed"));
+    blocked(&|| {
+        s.replace_capture_text(1, &id, "words", "new", false).expect("text");
+    });
+}
+
+#[test]
 fn fts_query_escapes_operators() {
     let _why = br_testwhy::why!("documented: fts_query quotes FTS5 operators into OR tokens with last-term prefix so operator characters cannot cause syntax errors (agents.md 3.4)");
     assert_eq!(
