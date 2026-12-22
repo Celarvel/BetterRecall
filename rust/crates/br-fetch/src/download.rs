@@ -1036,15 +1036,23 @@ pub fn install_components(
         }
         let url = join_base_url(&opts.base_url, item.component_id, item.rel_path);
         progress.file(&format!("{}/{}", item.component_id, item.rel_path));
-        opts.downloader.download_file_in_run(
-            &url,
-            &item.dest,
-            item.size,
-            item.sha256,
-            progress,
-            cancel,
-            &online,
-        )?;
+        let fetch = || {
+            opts.downloader.download_file_in_run(
+                &url,
+                &item.dest,
+                item.size,
+                item.sha256,
+                progress,
+                cancel,
+                &online,
+            )
+        };
+        let part = part_path(&item.dest);
+        let resumed = part.exists();
+        match fetch() {
+            Err(FetchError::Verify { .. }) if resumed && !part.exists() => fetch()?,
+            other => other?,
+        }
         downloaded_files += 1;
         bytes_downloaded = bytes_downloaded.saturating_add(item.remaining);
     }

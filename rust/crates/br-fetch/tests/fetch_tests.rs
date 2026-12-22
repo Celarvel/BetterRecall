@@ -1803,3 +1803,36 @@ fn a_selection_file_held_by_another_program_is_not_replaced_by_an_empty_one() {
     let left = Selection::load(dir.path()).removed_components;
     assert_eq!(left.into_iter().collect::<Vec<_>>(), ["first", "third"]);
 }
+
+#[test]
+fn a_part_left_from_an_older_model_file_is_fetched_again_from_the_start() {
+    let _why = br_testwhy::why!("sweep21 F6: a .part of an older revision was resumed, failed its hash after all the remaining bytes and ended the whole model download; the file starts over once");
+    let dir = TestDir::new("old-part");
+    let payload: Vec<u8> = (0..9_000).map(|i| (i % 251) as u8).collect();
+    let manifest = br#"{"id":"m"}"#.to_vec();
+    let server = LocalHttpServer::start(HashMap::from([
+        ("/m/model.bin".to_string(), payload.clone()),
+        ("/m/manifest.json".to_string(), manifest.clone()),
+    ]));
+    let install = |served_as: &[u8]| {
+        let comp = Component {
+            id: "m".to_string(),
+            sets: vec!["full".to_string(), "minimal".to_string()],
+            bytes: (payload.len() + manifest.len()) as u64,
+            files: vec![catalog_file("manifest.json", &manifest), catalog_file("model.bin", served_as)],
+        };
+        let catalog = make_test_catalog(&server.base_url(), vec![comp]);
+        fs::create_dir_all(dir.path().join("m")).unwrap();
+        fs::write(dir.path().join("m").join("model.bin.part"), vec![9u8; 4_000]).unwrap();
+        let comps = catalog.components_for(ModelSet::Minimal);
+        let opts = InstallOptions::for_catalog(&catalog);
+        install_components(dir.path(), &comps, &opts, &NoFetchProgress, &|| false)
+    };
+    let hits = || server.requests().iter().filter(|r| r.path == "/m/model.bin").count();
+    install(&payload).expect("starts over");
+    assert_eq!(fs::read(dir.path().join("m").join("model.bin")).unwrap(), payload);
+    assert_eq!(hits(), 2);
+    let err = install(&vec![7u8; 9_000]).expect_err("only once");
+    assert!(matches!(err, FetchError::Verify { .. }));
+    assert_eq!(hits(), 4);
+}
