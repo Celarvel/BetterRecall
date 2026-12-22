@@ -13,7 +13,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
+use windows::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, ERROR_UNABLE_TO_MOVE_REPLACEMENT,
+    ERROR_UNABLE_TO_REMOVE_REPLACED,
+};
 use windows::Win32::Storage::FileSystem::{REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW};
 use windows::core::PCWSTR;
 
@@ -43,8 +46,8 @@ pub fn write_with(
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let res = retry(retries, || write_tmp(tmp, bytes, fsync))
-        .and_then(|()| retry(retries, || publish(tmp, path)));
+    let res = retry(retries, is_blocked, || write_tmp(tmp, bytes, fsync))
+        .and_then(|()| retry(retries, |e| is_blocked(e) || is_half_replaced(e), || publish(tmp, path)));
     if res.is_err() {
         let _ = fs::remove_file(tmp);
     }
@@ -77,11 +80,17 @@ pub fn sweep_temps(files: &[PathBuf]) -> usize {
     removed
 }
 
+pub fn temps_of(file: &Path) -> Vec<PathBuf> {
+    let entries = file.parent().and_then(|dir| fs::read_dir(dir).ok());
+    let paths = entries.into_iter().flatten().flatten().map(|e| e.path());
+    paths.filter(|p| temp_target(p).is_some_and(|t| t == file)).collect()
+}
+
 fn temp_target(tmp: &Path) -> Option<PathBuf> {
-    let (file, id) = tmp.file_name()?.to_str()?.strip_suffix(".tmp")?.rsplit_once('.')?;
-    let (pid, n) = id.split_once('-')?;
+    let name = tmp.file_name()?.to_str()?.strip_suffix(".tmp")?;
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    (digits(pid) && digits(n)).then(|| tmp.with_file_name(file))
+    let unique = name.rsplit_once('.').filter(|(_, id)| id.split_once('-').is_some_and(|(pid, n)| digits(pid) && digits(n)));
+    Some(tmp.with_file_name(unique.map_or(name, |(file, _)| file)))
 }
 
 pub fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -121,11 +130,19 @@ fn is_held(e: &io::Error) -> bool {
     [ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION].iter().any(|c| e.raw_os_error() == Some(c.0 as i32))
 }
 
-fn retry(retries: u64, step: impl Fn() -> io::Result<()>) -> io::Result<()> {
+fn is_blocked(e: &io::Error) -> bool {
+    is_held(e) || e.raw_os_error() == Some(ERROR_ACCESS_DENIED.0 as i32)
+}
+
+fn is_half_replaced(e: &io::Error) -> bool {
+    [ERROR_UNABLE_TO_REMOVE_REPLACED, ERROR_UNABLE_TO_MOVE_REPLACEMENT].iter().any(|c| e.raw_os_error() == Some(c.0 as i32))
+}
+
+fn retry(retries: u64, again: impl Fn(&io::Error) -> bool, step: impl Fn() -> io::Result<()>) -> io::Result<()> {
     let mut attempt = 0;
     loop {
         match step() {
-            Err(e) if attempt < retries && (is_held(&e) || e.raw_os_error() == Some(ERROR_ACCESS_DENIED.0 as i32)) => {
+            Err(e) if attempt < retries && again(&e) => {
                 attempt += 1;
                 thread::sleep(Duration::from_millis(RETRY_DELAY_MS * attempt));
             }
@@ -185,7 +202,7 @@ mod tests {
         let calls = std::cell::Cell::new(0);
         let count = |retries, code: i32| {
             calls.set(0);
-            let _ = retry(retries, || {
+            let _ = retry(retries, is_blocked, || {
                 calls.set(calls.get() + 1);
                 Err(io::Error::from_raw_os_error(code))
             });
@@ -201,8 +218,27 @@ mod tests {
     }
 
     #[test]
+    fn a_replace_that_stopped_halfway_is_tried_again_s22() {
+        let _why = br_testwhy::why!("s22: ReplaceFileW fails with 1175 or 1176 when another write of the same file is under way, and after 1176 the old file can be gone; the publish step tries again instead of deleting the only copy");
+        let dir = std::env::temp_dir().join(format!("br-atomic-half-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("a.json");
+        for (code, calls) in [(1175, 2), (1176, 2), (2, 1)] {
+            let tries = std::cell::Cell::new(0);
+            let res = write_with(&path, &temp_path(&path), b"new", false, 2, |tmp, path| {
+                tries.set(tries.get() + 1);
+                let _ = fs::remove_file(path);
+                if tries.get() == 1 { Err(io::Error::from_raw_os_error(code)) } else { fs::rename(tmp, path) }
+            });
+            assert_eq!(calls, tries.get(), "error {code}");
+            assert_eq!(calls == 2, res.is_ok() && fs::read(&path).unwrap() == b"new", "error {code}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn sweep_removes_only_old_temps_of_known_files_dedup080_f2() {
-        let _why = br_testwhy::why!("dedup080 F2: temp files with unique names piled up after crashes; the sweep at agent start removes day-old ones of known files and nothing else");
+        let _why = br_testwhy::why!("dedup080 F2: temp files with unique names piled up after crashes; the sweep at agent start removes day-old ones of known files and nothing else; s22 D1: also the fixed temp name of 0.7");
         let dir = std::env::temp_dir().join(format!("br-atomic-sweep-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -214,15 +250,18 @@ mod tests {
                 f.set_modified(old).unwrap();
             }
         };
-        let kept = ["a.json", "b.json.12-0.tmp", "a.json.12.tmp", "a.json.x-0.tmp", "a.json.12-.tmp", "a.json.tmp"];
-        for name in kept.iter().chain(&["a.json.12-0.tmp"]) {
+        let kept = ["a.json", "b.json.12-0.tmp", "a.json.12.tmp", "a.json.x-0.tmp", "a.json.12-.tmp", "b.json.tmp"];
+        let swept = ["a.json.12-0.tmp", "a.json.tmp"];
+        for name in kept.iter().chain(&swept) {
             make(name, true);
         }
         make("a.json.12-1.tmp", false);
         fs::create_dir(dir.join("a.json.12-2.tmp")).unwrap();
-        assert_eq!(1, sweep_temps(&known));
-        assert!(!dir.join("a.json.12-0.tmp").exists());
+        assert_eq!(2, sweep_temps(&known));
+        assert!(swept.iter().all(|n| !dir.join(n).exists()));
         assert!(kept.iter().chain(&["a.json.12-1.tmp", "a.json.12-2.tmp"]).all(|n| dir.join(n).exists()));
+        make("a.json.tmp", false);
+        assert_eq!(0, sweep_temps(&known), "a temp file of a running save stays");
         let _ = fs::remove_dir_all(&dir);
     }
 

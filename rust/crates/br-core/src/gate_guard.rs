@@ -284,11 +284,9 @@ impl GateGuard {
 
     pub fn delete_files(home: &Path) {
         set_last_write(sha256_bytes(b""));
-        for path in [
-            DataPaths::gate_rules_file(home),
-            DataPaths::gate_rules_file(home).with_extension("toml.tmp"),
-            DataPaths::gate_guard_file(home),
-        ] {
+        let rules = DataPaths::gate_rules_file(home);
+        let temps = br_contracts::atomic_file::temps_of(&rules);
+        for path in [rules, DataPaths::gate_guard_file(home)].into_iter().chain(temps) {
             if path.exists()
                 && let Err(e) = fs::remove_file(&path)
             {
@@ -645,11 +643,11 @@ mod tests {
 
     #[test]
     fn delete_everything_removes_the_temp_copy_of_the_rules() {
-        let _why = br_testwhy::why!("s22 D1: a crash while the rules were saved left rules.toml.tmp with the rule text, and Delete everything kept it; delete_files removes it");
+        let _why = br_testwhy::why!("s22 D1: a crash while the rules were saved left rules.toml.tmp (0.7) or rules.toml.<pid>-<n>.tmp with the rule text, and Delete everything kept it; delete_files removes both");
         let home = temp_home("temp_copy");
         let gate = DataPaths::gate_dir(&home);
         fs::create_dir_all(&gate).unwrap();
-        for name in ["rules.toml", "rules.toml.tmp", "other.txt"] {
+        for name in ["rules.toml", "rules.toml.tmp", "rules.toml.77-1.tmp", "other.txt"] {
             fs::write(gate.join(name), "[[rule]]\n").unwrap();
         }
         GateGuard::delete_files(&home);
