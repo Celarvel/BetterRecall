@@ -20,7 +20,7 @@ use gpui::{
 use gpui_component::input::InputEvent;
 use gpui_component::{h_flex, v_flex};
 
-use crate::fluent::controls::{FluentButton, FluentToggleSwitch, fluent_card};
+use crate::fluent::controls::{FluentButton, FluentToggleSwitch, fluent_card, keyboard_target, keyed_focus_handle};
 use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_RIGHT, CHEVRON_UP, SETTINGS, glyph_icon};
 use crate::mock::{AgentApi, McpStandingApproval};
 use crate::views::bypass::{self, BypassFlow};
@@ -593,6 +593,7 @@ impl McpView {
         self.on_open_settings = Some(f);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn settings_link(
         &self,
         t: &FluentTheme,
@@ -600,10 +601,12 @@ impl McpView {
         group: &'static str,
         header: &'static str,
         desc: &'static str,
+        window: &mut Window,
+        cx: &mut gpui::App,
     ) -> gpui::AnyElement {
         let nav = self.on_open_settings.clone();
-        fluent_card(t)
-            .id(id)
+        let focus = keyed_focus_handle(window, cx, &id.into(), "mcp-link-focus");
+        keyboard_target(fluent_card(t).id(id), &focus, gpui::Role::Button, tr(header), t)
             .px(px(16.0))
             .py(px(12.0))
             .cursor_pointer()
@@ -1001,6 +1004,8 @@ impl Render for McpView {
             "ipc",
             "MCP server",
             "Turn the MCP server on or off",
+            window,
+            cx,
         );
         let tools_link = self.settings_link(
             &t,
@@ -1008,6 +1013,8 @@ impl Render for McpView {
             "mcpTools",
             "MCP tools and approvals",
             "Tools and approvals for AI assistants",
+            window,
+            cx,
         );
 
         let server_row = |label: &'static str, value: String| {
@@ -1269,10 +1276,12 @@ impl McpView {
         desc: String,
         open: bool,
         on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        div()
-            .id(id)
+        let focus = keyed_focus_handle(window, cx, &id.into(), "mcp-expander-focus");
+        keyboard_target(div().id(id), &focus, gpui::Role::Button, tr(header), t)
+            .aria_expanded(open)
             .w_full()
             .px(px(16.0))
             .py(px(12.0))
@@ -1336,6 +1345,7 @@ impl McpView {
                 this.tools_open = !this.tools_open;
                 cx.notify();
             },
+            window,
             cx,
         ));
         let tools_reveal =
@@ -1384,6 +1394,7 @@ impl McpView {
                 }
                 cx.notify();
             },
+            window,
             cx,
         ));
         let approvals_reveal =

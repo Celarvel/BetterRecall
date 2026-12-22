@@ -35,7 +35,7 @@ type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type ToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 type SliderValueHandler = Rc<dyn Fn(f32, &mut Window, &mut App)>;
 
-fn keyed_focus_handle(
+pub fn keyed_focus_handle(
     window: &mut Window,
     cx: &mut App,
     id: &ElementId,
@@ -49,6 +49,20 @@ fn keyed_focus_handle(
         )
         .read(cx)
         .clone()
+}
+
+pub fn keyboard_target(
+    el: gpui::Stateful<Div>,
+    focus: &FocusHandle,
+    role: gpui::Role,
+    label: impl Into<SharedString>,
+    t: &FluentTheme,
+) -> gpui::Stateful<Div> {
+    let shadows = focus_visual_shadows_inset(t);
+    el.role(role)
+        .aria_label(label)
+        .track_focus(focus)
+        .focus_visible(move |s| s.shadow(shadows.clone()))
 }
 
 pub fn focus_visual_shadows(t: &FluentTheme) -> Vec<BoxShadow> {
