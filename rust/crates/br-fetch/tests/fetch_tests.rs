@@ -1661,3 +1661,37 @@ fn whole_component_include_keeps_the_backend_filter() {
     sel.include(&catalog, "sig", Some(&["vision.onnx".to_string()]));
     assert!(sel.wants_file("sig", &comp.files[2]), "named after a failover: it comes");
 }
+
+#[test]
+fn a_model_download_survives_more_drops_than_retries_while_it_moves_on() {
+    let _why = br_testwhy::why!("sweep21 F3: a model file got 4 connections in total, so unstable Wi-Fi ended a download that made progress each time; progress resets the retry count");
+    let dir = TestDir::new("drops");
+    let payload: Vec<u8> = (0..14_000).map(|i| (i % 251) as u8).collect();
+    let manifest = br#"{"id":"m"}"#.to_vec();
+    let server = LocalHttpServer::start(HashMap::from([
+        ("/m/model.bin".to_string(), payload.clone()),
+        ("/m/manifest.json".to_string(), manifest.clone()),
+    ]));
+    server.config.lock().unwrap().cut_after = Some(3_000);
+    let comp = Component {
+        id: "m".to_string(),
+        sets: vec!["full".to_string(), "minimal".to_string()],
+        bytes: (payload.len() + manifest.len()) as u64,
+        files: vec![
+            catalog_file("manifest.json", &manifest),
+            catalog_file("model.bin", &payload),
+        ],
+    };
+    let catalog = make_test_catalog(&server.base_url(), vec![comp]);
+    let comps = catalog.components_for(ModelSet::Minimal);
+    install_components(
+        dir.path(),
+        &comps,
+        &InstallOptions::for_catalog(&catalog),
+        &NoFetchProgress,
+        &|| false,
+    )
+    .expect("every connection made progress");
+    assert_eq!(fs::read(dir.path().join("m").join("model.bin")).unwrap(), payload);
+    assert_eq!(server.requests().iter().filter(|r| r.path == "/m/model.bin").count(), 5);
+}
