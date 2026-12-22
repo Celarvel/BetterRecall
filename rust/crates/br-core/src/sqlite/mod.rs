@@ -286,7 +286,8 @@ impl Connection {
     }
 
     pub fn begin_transaction(&self) -> Result<Transaction<'_>, SqliteError> {
-        self.exec_batch("BEGIN")?;
+        // LOCK: a reader of the same file can hold the write lock for a moment. SQLite waits for it only when a transaction starts as a write; one that reads first fails at its first write without waiting.
+        self.exec_batch("BEGIN IMMEDIATE")?;
         Ok(Transaction {
             conn: self,
             committed: false,
