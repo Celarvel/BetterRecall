@@ -1006,6 +1006,11 @@ impl UpdateManager {
         let trust = self
             .load_current_trust(v1, system_time_from_utc(now))
             .map_err(|e| AgentError::InvalidOperation(format!("Update verification failed: {e}")))?;
+        if trust.expired {
+            return Err(AgentError::InvalidOperation(
+                "Update verification failed: trust file has expired".to_string(),
+            ));
+        }
         let channel = release_channel(&target_ver);
         let (manifest, _signed_by) =
             verify_update_manifest(&manifest_bytes, &sig_bytes, &trust, channel)
@@ -1207,7 +1212,7 @@ impl UpdateManager {
             let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
             match rt.persisted.last_check {
                 None => true,
-                Some(last) => now.signed_duration_since(last) >= ChronoDuration::hours(AUTO_CHECK_AGE_HOURS),
+                Some(last) => last > now || now.signed_duration_since(last) >= ChronoDuration::hours(AUTO_CHECK_AGE_HOURS),
             }
         };
 
@@ -1231,7 +1236,7 @@ impl UpdateManager {
                 && let Some(failed_at) = rt.persisted.failed_at
             {
                 let backoff = failure_backoff(rt.persisted.failed_count);
-                if now < failed_at + backoff {
+                if failed_at <= now && now < failed_at + backoff {
                     return AutoStepOutcome::Deferred;
                 }
             }
