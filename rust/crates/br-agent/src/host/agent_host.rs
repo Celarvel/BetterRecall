@@ -1202,13 +1202,12 @@ impl AgentHost {
             let me = Arc::downgrade(self);
             window.set_menu_state(Arc::new(move || {
                 if let Some(h) = me.upgrade() {
-                    let (reason, _) = h.pause.current();
                     let stored = h.core.settings().current();
                     let ctx = h.core.settings().perf_context();
                     let active = br_contracts::performance::active_mode(&stored.performance, &ctx);
                     MenuStateSnapshot {
                         status: h.status_line(),
-                        paused: matches!(reason.as_deref(), Some("user" | "ipc")),
+                        paused: h.pause.paused_by_request(),
                         replay_on: h.capture().is_some_and(|c| c.replay_active()),
                         perf_mode: active.as_str().to_string(),
                         on_battery: ctx.on_battery,
@@ -2490,14 +2489,13 @@ impl AgentHost {
 
     pub const EMBEDDING_PAUSE_REASONS: [&'static str; 6] =
         ["consent", "keylocked", "keylost", "storeerror", "panic", "bench"];
-    pub const REINDEX_PAUSE_REASONS: [&'static str; 3] = ["user", "ipc", "mcp"];
 
     pub fn embedding_paused(pause: &PauseController) -> bool {
         Self::EMBEDDING_PAUSE_REASONS.iter().any(|r| pause.has(r))
     }
 
     pub fn reindex_paused(pause: &PauseController) -> bool {
-        Self::embedding_paused(pause) || Self::REINDEX_PAUSE_REASONS.iter().any(|r| pause.has(r))
+        Self::embedding_paused(pause) || pause.paused_by_request()
     }
 
     pub fn guard_probes_paused(st: &Settings, pause: &PauseController, store_open: bool) -> bool {
@@ -2830,6 +2828,11 @@ impl AgentHost {
         self.raise_status(false);
     }
 
+    #[doc(hidden)]
+    pub fn on_hotkey_for_test(self: &Arc<Self>, name: &str) {
+        self.on_hotkey(name);
+    }
+
     fn on_hotkey(self: &Arc<Self>, name: &str) {
         AgentLog::info(&format!("hotkey {name}"));
         match name {
@@ -2843,7 +2846,7 @@ impl AgentHost {
                 UiLauncher::show_launcher(&self.opt.install_dir, &self.opt.home);
             }
             "pause" => {
-                if self.pause.has("user") || self.pause.has("ipc") {
+                if self.pause.paused_by_request() {
                     self.resume("user");
                 } else {
                     self.pause(None, "user");
@@ -3765,7 +3768,7 @@ impl AgentHost {
         }
         g.restart_after_purge();
         self.sync_gate_lock(&g, s);
-        let paused = self.pause.has("user") || self.pause.has("ipc") || self.pause.has("mcp");
+        let paused = self.pause.paused_by_request();
         {
             let mut f = self.gate_flags.lock().unwrap_or_else(|e| e.into_inner());
             if f.0 != paused {
@@ -4570,7 +4573,7 @@ impl AgentHost {
         }
     }
 
-    pub fn end_session_shutdown(self: &Arc<Self>) {
+    fn stop_background_work(&self) {
         self.cts.cancel();
         {
             let (lock, cv) = &*self.timer_stop;
@@ -4578,10 +4581,14 @@ impl AgentHost {
             *stop = true;
             cv.notify_all();
         }
-        let store = self.store();
-        if let Some(ref st) = store {
+        if let Some(st) = self.store() {
             st.cancel_maintenance();
         }
+    }
+
+    pub fn end_session_shutdown(self: &Arc<Self>) {
+        self.stop_background_work();
+        let store = self.store();
         let me = self.clone();
         let writer_budget = Duration::from_millis(
             self.end_session_writer_budget_ms_for_test
@@ -5372,12 +5379,26 @@ impl AgentHost {
         keep
     }
 
+    fn benchmarked_embedding_precision(
+        &self,
+        component_dir: &std::path::Path,
+    ) -> Option<br_contracts::embedding_models::EmbeddingPrecision> {
+        let cache = DataPaths::device_cache(&self.opt.home);
+        let mtime = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        if mtime(&cache)? < mtime(&component_dir.join("manifest.json"))? {
+            return None;
+        }
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&cache).ok()?).ok()?;
+        br_contracts::embedding_models::EmbeddingPrecision::parse(v["chosen"]["precision"].as_str()?)
+    }
+
     fn embedding_keep(
+        &self,
         models_dir: &std::path::Path,
         catalog: &br_fetch::Catalog,
         s: &Settings,
         lite: bool,
-        chosen_after_bench: Option<br_contracts::embedding_models::EmbeddingPrecision>,
     ) -> Option<(&'static str, Vec<&'static str>)> {
         let comp_id = if lite {
             br_contracts::embedding_models::COMPONENT_LITE
@@ -5393,7 +5414,7 @@ impl AgentHost {
         let keep = br_contracts::embedding_models::keep_files(
             &s.inference.embedding_precision,
             lite,
-            chosen_after_bench,
+            self.benchmarked_embedding_precision(&dir),
             |f| {
                 comp.files
                     .iter()
@@ -5481,7 +5502,8 @@ impl AgentHost {
         let keep = self.ocr_keep(&models_dir, &s);
         let ner_keep = self.ner_keep(&models_dir, &catalog, &s);
         let lite = s.inference.edition.trim() == "lite";
-        let emb_keep = Self::embedding_keep(&models_dir, &catalog, &s, lite, None)
+        let emb_keep = self
+            .embedding_keep(&models_dir, &catalog, &s, lite)
             .filter(|_| was_measured(br_contracts::model_pick::KIND_EMBEDDER));
         if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
             if was_measured(br_contracts::model_pick::KIND_OCR) {
@@ -5573,16 +5595,10 @@ impl AgentHost {
         }
         let was_measured = |kind: &str| measured.iter().any(|k| k == kind);
         let device_cache = DataPaths::device_cache(home);
-        let device_cache_json = std::fs::read_to_string(&device_cache)
+        let chosen = std::fs::read_to_string(&device_cache)
             .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
-        let chosen = device_cache_json
-            .as_ref()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
             .and_then(|v| v["chosen"]["model"].as_str().map(str::to_string));
-        let chosen_precision = device_cache_json
-            .as_ref()
-            .and_then(|v| v["chosen"]["precision"].as_str())
-            .and_then(br_contracts::embedding_models::EmbeddingPrecision::parse);
         let siglip_manifest = models_dir
             .join(br_fetch::selection::SIGLIP)
             .join("manifest.json");
@@ -5597,7 +5613,7 @@ impl AgentHost {
         let ocr_keep = self.ocr_keep(models_dir, &cur);
         let ner_keep = self.ner_keep(models_dir, catalog, &cur);
         let lite = cur.inference.edition.trim() == "lite";
-        let emb_keep = Self::embedding_keep(models_dir, catalog, &cur, lite, chosen_precision);
+        let emb_keep = self.embedding_keep(models_dir, catalog, &cur, lite);
         let whisper_keep = crate::host::models::whisper_keep(home, catalog);
         let res = br_fetch::Selection::update(models_dir, |sel| {
             if was_measured(br_contracts::model_pick::KIND_OCR) {
@@ -5788,13 +5804,7 @@ impl AgentHost {
         }
         self.flush_held_transcripts();
         self.stop_auto_updater();
-        self.cts.cancel();
-        {
-            let (lock, cv) = &*self.timer_stop;
-            let mut stop = lock.lock().unwrap_or_else(|e| e.into_inner());
-            *stop = true;
-            cv.notify_all();
-        }
+        self.stop_background_work();
         let timers: Vec<JoinHandle<()>> = self
             .timers
             .lock()
@@ -5883,7 +5893,7 @@ impl AgentControl for AgentHost {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone(),
             warnings,
-            user_paused: self.pause.has("user") || self.pause.has("ipc") || self.pause.has("mcp"),
+            user_paused: self.pause.paused_by_request(),
             unlock_needs: None,
             pause_detail: if self.pause.has("keylost") {
                 self.key_lost_detail
@@ -6317,7 +6327,7 @@ impl AgentControl for AgentHost {
         created: Option<u64>,
         image: &str,
     ) -> br_core::ipc::gate_callers::OutsideCaller {
-        crate::host::mcp_approval::describe_caller(client_pid, created, image)
+        crate::host::mcp_approval::describe_caller(client_pid, created, image, &self.opt.install_dir)
     }
 
     fn gate_caller_prompt(&self, _id: &str, display: &str, script_host: bool) {
@@ -6829,7 +6839,7 @@ impl AgentControl for AgentHost {
                 let lite = live_settings.inference.edition.trim() == "lite";
                 if was_measured(br_contracts::model_pick::KIND_EMBEDDER)
                     && let Some((cid, ref files)) =
-                        Self::embedding_keep(&models_dir, &catalog, &live_settings, lite, None)
+                        self.embedding_keep(&models_dir, &catalog, &live_settings, lite)
                 {
                     sel.keep_only_in(
                         cid,
@@ -6911,7 +6921,7 @@ impl AgentControl for AgentHost {
                 let cur = self.core.settings().current();
                 let lite = target.eq_ignore_ascii_case(br_contracts::embedding_models::COMPONENT_LITE);
                 if let Some((cid, ref keep)) =
-                    Self::embedding_keep(&models_dir, &catalog, &cur, lite, None)
+                    self.embedding_keep(&models_dir, &catalog, &cur, lite)
                 {
                     if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
                         sel.keep_only_in(

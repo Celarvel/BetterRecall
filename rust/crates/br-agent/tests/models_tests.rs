@@ -1664,6 +1664,63 @@ fn prune_after_bench_keeps_used_nsfw_precision() {
 }
 
 #[test]
+fn every_model_choice_uses_the_benchmarked_embedding_precision() {
+    let _why = br_testwhy::why!("F6: only prune_after_bench knew the embedding precision the benchmark picked, so applying the OCR choice or a download brought the other precision back into the selection; embedding_keep reads it from the device cache itself");
+    let dir = TempDir::new("emb-precision");
+    let (_core, host) = host_with_core(&dir);
+    let home = dir.path().join("home");
+    let models = DataPaths::models_dir(&home, &Default::default());
+    let id = br_contracts::embedding_models::COMPONENT_FULL;
+    let mut names = vec!["manifest.json"];
+    names.extend(br_contracts::embedding_models::choice_files(false));
+    let catalog = make_test_catalog(
+        "http://127.0.0.1:1/",
+        vec![Component {
+            id: id.to_string(),
+            sets: vec!["full".to_string()],
+            bytes: 1,
+            files: names.iter().map(|p| catalog_file(p, p.as_bytes())).collect(),
+        }],
+    );
+    host.set_catalog_for_test(Some(catalog));
+    fs::create_dir_all(models.join(id)).unwrap();
+    for n in &names {
+        fs::write(models.join(id).join(n), n.as_bytes()).unwrap();
+    }
+    fs::create_dir_all(home.join("cache")).unwrap();
+    let cache = DataPaths::device_cache(&home);
+    fs::write(
+        &cache,
+        r#"{"chosen":{"device":"CPU","deviceId":"CPU","ep":"CPU","model":"embeddinggemma-2","precision":"int8"}}"#,
+    )
+    .unwrap();
+    let set_age = |s: i64| {
+        let now = std::time::SystemTime::now();
+        let at = if s < 0 { now - Duration::from_secs(600) } else { now + Duration::from_secs(60) };
+        fs::File::options().write(true).open(&cache).unwrap().set_modified(at).unwrap();
+    };
+    mark_benchmarked(&home);
+    let excluded = || {
+        br_fetch::Selection::load(&models)
+            .exclude_files
+            .get(id)
+            .cloned()
+            .unwrap_or_default()
+    };
+
+    set_age(-1);
+    host.apply_ocr_choice();
+    assert!(excluded().is_empty(), "a benchmark older than the install did not measure it");
+
+    set_age(1);
+    host.apply_ocr_choice();
+    let out = excluded();
+    assert!(out.contains("text.fp16.onnx") && out.contains("vision.fp16.onnx"), "{out:?}");
+    assert!(!out.contains("text.int8.onnx"), "{out:?}");
+    host.shutdown();
+}
+
+#[test]
 fn prune_after_bench_keeps_the_files_the_pick_caches_name() {
     let _why = br_testwhy::why!("edaf4e3: post-bench pruning deleted files chosen in ner-device.json and ocr-device.json pick caches; prune_stale_models must retain picked NER and OCR files (agents.md 5)");
     let dir = TempDir::new("prune-picks");
