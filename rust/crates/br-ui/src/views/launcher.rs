@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 const SHOW_SETTLE: std::time::Duration = std::time::Duration::from_millis(600);
 const START_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(20);
+const TYPING_PAUSE: std::time::Duration = std::time::Duration::from_millis(120);
 
 use chrono::Local;
 use gpui::{
@@ -108,6 +109,24 @@ enum FocusRegion {
     History,
 }
 
+#[derive(Default)]
+struct SearchSlot {
+    running: bool,
+    again: bool,
+}
+
+impl SearchSlot {
+    fn claim(&mut self) -> bool {
+        self.again = self.running;
+        !std::mem::replace(&mut self.running, true)
+    }
+
+    fn finish(&mut self) -> bool {
+        self.running = false;
+        std::mem::take(&mut self.again)
+    }
+}
+
 pub struct LauncherView {
     agent: Arc<dyn AgentApi>,
     save_picker_open: bool,
@@ -119,6 +138,7 @@ pub struct LauncherView {
     pending_open_menu: bool,
     search_seq: u64,
     search_key: Option<String>,
+    search_slot: SearchSlot,
     detail_seq: u64,
     facets_seq: u64,
     start_busy: bool,
@@ -258,7 +278,7 @@ impl LauncherView {
                         this.query_text = next;
                         this.card_menu = None;
                         if !this.agent.status().locked {
-                            this.run_search(cx);
+                            this.search_after_typing(cx);
                         }
                     }
                 }
@@ -379,6 +399,7 @@ impl LauncherView {
             pending_open_menu: false,
             search_seq: 0,
             search_key: None,
+            search_slot: SearchSlot::default(),
             detail_seq: 0,
             facets_seq: 0,
             start_busy: false,
@@ -1080,6 +1101,7 @@ impl LauncherView {
         self.facets_seq = self.facets_seq.wrapping_add(1);
         self.detail_seq = self.detail_seq.wrapping_add(1);
         self.search_key = None;
+        self.search_slot.again = false;
         self.clear_results();
         self.history.clear();
         self.history_selected = None;
@@ -1204,21 +1226,50 @@ impl LauncherView {
     }
 
     fn run_search(&mut self, cx: &mut Context<Self>) {
-        self.search_seq = self.search_seq.wrapping_add(1);
+        if self.expect_search(cx) {
+            self.start_search(cx);
+        }
+    }
+
+    fn search_after_typing(&mut self, cx: &mut Context<Self>) {
+        if !self.expect_search(cx) {
+            return;
+        }
+        self.search_key = None;
         let seq = self.search_seq;
-        let trimmed = self.query_text.trim();
-        if trimmed.is_empty() {
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(TYPING_PAUSE).await;
+            let _ = weak.update(cx, |this, cx| {
+                if seq == this.search_seq {
+                    this.start_search(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn expect_search(&mut self, cx: &mut Context<Self>) -> bool {
+        self.search_seq = self.search_seq.wrapping_add(1);
+        self.search_slot.again = false;
+        let empty = self.query_text.trim().is_empty();
+        if empty {
             self.search_key = None;
             self.clear_results();
             self.detail.clear();
             self.message_text = tr("Type to search. Arrow keys move, Esc hides.").to_string();
-            self.is_busy = false;
-            cx.notify();
+        }
+        self.is_busy = !empty;
+        cx.notify();
+        !empty
+    }
+
+    fn start_search(&mut self, cx: &mut Context<Self>) {
+        self.search_key = Some(self.current_search_key());
+        if !self.search_slot.claim() {
             return;
         }
-
-        let q_text: String = trimmed.chars().take(1024).collect();
-        self.search_key = Some(self.current_search_key());
+        let seq = self.search_seq;
+        let q_text: String = self.query_text.trim().chars().take(1024).collect();
         let now = self.agent.now();
         let (from, to) = self.range.bounds(now);
         let query = SearchQuery {
@@ -1233,14 +1284,16 @@ impl LauncherView {
             mode: crate::mock::SearchMode::Hybrid,
         };
 
-        self.is_busy = true;
-        cx.notify();
         let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
             let res = cx
                 .background_spawn(async move { agent.search(&query) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
+                if this.search_slot.finish() {
+                    this.start_search(cx);
+                    return;
+                }
                 if seq != this.search_seq {
                     return;
                 }
@@ -3797,6 +3850,19 @@ mod search_key_tests {
         let sites = sites_seen_with_app(items.iter(), "MSEdge");
         let names: Vec<(&str, usize)> = sites.iter().map(|f| (f.name.as_str(), f.count)).collect();
         assert_eq!(names, vec![("github.com", 2), ("docs.rs", 1)]);
+    }
+
+    #[test]
+    fn one_search_runs_and_the_newest_text_follows_d36() {
+        let _why = br_testwhy::why!("D36: every key press sent one more full search next to the running ones; one search runs at a time and the newest text starts when it returns");
+        let mut slot = super::SearchSlot::default();
+        assert!(slot.claim());
+        assert!(!slot.claim());
+        assert!(!slot.claim());
+        assert!(slot.finish(), "the waiting text starts once");
+        assert!(slot.claim());
+        assert!(!slot.finish());
+        assert!(slot.claim());
     }
 
     #[test]
