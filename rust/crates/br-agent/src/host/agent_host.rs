@@ -3782,6 +3782,10 @@ impl AgentHost {
     }
 
     fn status_tick(self: &Arc<Self>) {
+        if self.core.settings().retry_failed_read() {
+            self.reconcile_settings_guard();
+            self.core.settings().renotify();
+        }
         self.power_mode_tick();
         let s = self.settings();
         self.laptop_power_tick(&s);
