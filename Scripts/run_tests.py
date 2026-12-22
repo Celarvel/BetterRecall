@@ -46,7 +46,7 @@ RESULT_RE = re.compile(r"^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) i
 FAILED_RE = re.compile(r"^test (\S+) \.\.\. FAILED$")
 FAILED_LIST_RE = re.compile(r"^    (\S+)$")
 TARGET_RE = re.compile(r"^\s+(?:Running|Doc-tests) \S")
-TARGET_FAILED_RE = re.compile(r"^error: .* to rerun pass `(.+)`$")
+TARGET_FAILED_RE = re.compile(r"error: [^`]* to rerun pass `(.+)`$")
 NO_LAYOUT_RE = re.compile(r"br-conformance: skipped \S+: ")
 SLOW_RE = re.compile(r"^test (\S+) .*has been running for over")
 STARTED_RE = re.compile(r"^test (\S+) .*\.\.\. ?(\S*)")
@@ -138,9 +138,13 @@ def main() -> int:
         flaky: list[str] = []
         if failing and not hung and not args.no_retry and len(failing) <= 40:
             still: list[str] = []
-            for name in failing:
+            for i, name in enumerate(failing):
                 cmd = base_cmd(args) + ["--", name, "--exact", "--test-threads=1"]
                 r = run_pass(cmd, log, f"retry {name}")
+                if r.hung:
+                    hung = r.hung
+                    still += failing[i:]
+                    break
                 if r.passed > 0 and r.failed == 0 and r.code == 0:
                     flaky.append(name)
                 else:
@@ -200,6 +204,7 @@ def run_pass(cmd: list[str], log, label: str) -> Pass:
     log.write(f"== {label}: " + " ".join(cmd) + "\n")
     log.flush()
     start = os.path.getsize(log.name)
+    limit = pass_minutes() * 60
     with open(log.name, "ab") as out:
         proc = subprocess.Popen(
             cmd,
@@ -211,7 +216,7 @@ def run_pass(cmd: list[str], log, label: str) -> Pass:
             creationflags=flags,
         )
         try:
-            code = proc.wait(timeout=pass_minutes() * 60)
+            code = proc.wait(timeout=limit)
             timed_out = False
         except subprocess.TimeoutExpired:
             kill_tree(proc)
@@ -274,7 +279,7 @@ def parse_output(text: str) -> Pass:
             in_failures_list = False
             has_result = True
             continue
-        m = TARGET_FAILED_RE.match(s)
+        m = TARGET_FAILED_RE.search(s)
         if m:
             target = m.group(1)
             if not (has_result and named):
@@ -338,6 +343,11 @@ error: 2 targets failed:
         r = parse_output(text)
         assert r.failing == ["two"] and r.crashed == [want], \
             f"s20 C3: a crash next to a failed test was lost: {r}"
+    one_thread = crash.replace("three ... ok\nerror:", "three ... error:")
+    assert one_thread != crash
+    r = parse_output(flaky + one_thread + tail)
+    assert r.failing == ["two"] and r.crashed == [want], \
+        f"s20 C3: with --test-threads=1 cargo's error follows the test name on one line; the crash was lost: {r}"
     silent = flaky.replace("test two ... FAILED", "").split("failures:")[0] + flaky.split("0.10s")[1]
     assert parse_output(silent).crashed == ["-p br-agent --test host_tests"], \
         "s20 C3: a program that ends without a result line counts as crashed"
