@@ -1711,7 +1711,11 @@ impl Scheduler {
         let mut old_missed: HashMap<String, (String, Firing)> = HashMap::new();
         let mut old_debounce: HashMap<String, (String, u64, Firing)> = HashMap::new();
         let mut old_queues: HashMap<String, VecDeque<QueuedTrigger>> = HashMap::new();
+        let mut old_timers: HashMap<String, (String, u64)> = HashMap::new();
         for rt in self.rules.drain(..) {
+            if rt.def.enabled && matches!(rt.def.trigger.kind, TriggerKind::Schedule(_)) {
+                old_timers.insert(rt.def.name.clone(), (rt.def.trigger.trigger_key.clone(), rt.sched_token));
+            }
             old_meta.insert(
                 rt.def.name.clone(),
                 (rt.last_run, rt.last_finished, rt.last_result, rt.locked_run),
@@ -1730,6 +1734,7 @@ impl Scheduler {
         self.rule_index.clear();
 
         let mut enabled_names = HashMap::new();
+        let mut to_schedule = Vec::new();
         for def in set.rules {
             let name = def.name.clone();
             enabled_names.insert(name.clone(), def.enabled);
@@ -1772,6 +1777,10 @@ impl Scheduler {
                 }
             }
             let idx = self.rules.len();
+            match old_timers.remove(&name) {
+                Some((old_key, token)) if rt.def.enabled && old_key == rt.def.trigger.trigger_key => rt.sched_token = token,
+                _ => to_schedule.push(idx),
+            }
             self.rule_index.insert(name, idx);
             self.rules.push(rt);
         }
@@ -1800,8 +1809,10 @@ impl Scheduler {
         }
 
         let now = now_ms();
-        for i in 0..self.rules.len() {
+        for i in to_schedule {
             self.schedule_rule_next(i, now);
+        }
+        for i in 0..self.rules.len() {
             self.drain_rule_queue(i);
         }
         self.maybe_compact_timers();
@@ -5663,6 +5674,23 @@ step = [{ powershell = { command = "if ($args[0] -like '*Start-Process*') { exit
         assert!(rig.engine.run("drop", false, "ui", None).unwrap() > 0, "Run in the window still starts it");
         thread::sleep(Duration::from_millis(2_600));
         assert_eq!(rig.engine.history("queue").len(), 2, "the queued run follows");
+    }
+
+    #[test]
+    fn saving_rules_does_not_restart_interval_timers() {
+        let _why = br_testwhy::why!("s21 D9: every save started all schedule timers again, so every = \"1h\" never fired while any rule was saved more often than that; a rule keeps its due time while its trigger stays the same");
+        let every = |s: u32| format!("[[rule]]\nname = \"tick\"\ntrigger = {{ schedule = {{ every = \"{s}s\" }} }}\nstep = [{{ notify = {{ text = \"tick\" }} }}]\n");
+        let rig = Rig::new("every", &every(2));
+        for i in 0..5 {
+            thread::sleep(Duration::from_millis(700));
+            rig.load(&format!("{}[[rule]]\nname = \"b{i}\"\ntrigger = {{ manual = true }}\nstep = []\n", every(2)));
+        }
+        let ticks = || rig.host.notes.lock().unwrap().len();
+        assert_eq!(ticks(), 1);
+        rig.load(&every(60));
+        thread::sleep(Duration::from_millis(1_500));
+        assert_eq!(ticks(), 1, "a changed interval drops the old timer");
+        assert_eq!(rig.engine.list()[0].last_result.as_deref(), Some("ok"));
     }
 
     #[test]
