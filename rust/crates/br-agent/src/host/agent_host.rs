@@ -3593,7 +3593,9 @@ impl AgentHost {
     }
 
     fn laptop_power_tick(&self, s: &Settings) {
-        let (_plan, t) = self.laptop_power.tick(s);
+        let (_plan, t) = self
+            .laptop_power
+            .tick(s, self.core.settings().perf_context().on_battery);
         if t.restart_worker {
             self.supervisor.request_restart("power");
         }
