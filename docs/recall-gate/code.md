@@ -35,12 +35,12 @@ notify = { title = "Recall Gate", text = "Time for a break" }
 |---|---|---|---|
 | `name` | string | required | Unique, not empty. Any text without line breaks, up to 128 bytes. |
 | `enabled` | bool | true | Off rules keep their text but never run. |
-| `while_locked` | bool | follows Settings | Run while BetterRecall is locked. Absent: follows "Work while locked" (`ipc.workWhileLocked`). Turning it on asks for Windows Hello or your password. |
+| `while_locked` | bool | follows Settings | Run while BetterRecall is locked. Absent: follows "Work while locked" (`ipc.workWhileLocked`). Turning it on asks for Windows Hello or your password. When you lock BetterRecall yourself or press the panic key, every rule waits until you unlock. |
 | `outside` | bool | false | Allow other programs to start this rule with public `gate run <rule> [json]`. Needs `gate.allowOutsideTrigger` and a pinned caller in `gate.outsideClients`. Turning it on asks for Windows Hello or your password. |
 | `mcp` | bool | false | Allow MCP clients to call `gate_run` on this rule without asking every call. Turning it on asks for Windows Hello or your password. |
 | `public_name` | bool | false | Include this rule's `name` in `gate subscribe` event lines. Off by default. |
 | `max_running` | integer | 1 | Runs of this rule at once, 1 to 32. |
-| `on_busy` | string | `"drop"` | When a run is already going and `max_running` is reached: `drop`, `queue` or `replace`. |
+| `on_busy` | string | `"drop"` | When a run is already going and `max_running` is reached: `drop`, `queue` or `replace`. Also applies to runs started by other programs and MCP: `drop` answers "rule is busy", `queue` answers `{"held": true}` and never returns a `reply` image. The Run button always starts a run. |
 | `debounce` | duration | none | Wait until the trigger has been quiet this long, then run once. |
 | `throttle` | duration | none | Run at most once per this long. |
 | `cooldown` | duration | none | After a run ends, ignore the trigger this long. |
@@ -68,11 +68,11 @@ A trigger has exactly one event source plus optional filters.
 | `home_assistant` | table | A Home Assistant entity changed state. Keys: `entity` (required, such as `light.desk` or `binary_sensor.front_door`), `from` and `to` (state text such as `on`, `off`, `home`; case ignored; leave out for any). Needs Settings > Integrations > Home Assistant (`integrations.homeAssistant`) with its URL and access token. Payload: `ts`, `entity`, `from`, `to` (state text only, no attributes). Changes of attributes alone do not fire. BetterRecall keeps one connection to Home Assistant open while a rule uses this trigger and reconnects on its own; turning Home Assistant off closes it at once. |
 | `idle` | `true` | You stop using the PC. |
 | `active` | `true` | You come back. |
-| `locked` | `true` | BetterRecall locks. |
+| `locked` | `true` | BetterRecall locks. If you lock it yourself, the rule runs when you unlock. It does not run after the panic key. |
 | `unlocked` | `true` | BetterRecall unlocks. |
 | `paused` | `true` | Capture pauses. |
 | `resumed` | `true` | Capture resumes. |
-| `power` | table | Power changes. Keys: `on_battery` (bool), `below` (battery percent 0 to 100). |
+| `power` | table | You plug in or unplug the PC. Keys: `on_battery` (bool), `below` (battery percent 0 to 100). With `below`, it fires once when the level falls below the value, and when you plug in or unplug below it; add `on_battery = true` to leave out plugging in. Starting the PC below the level does not fire it. |
 | `started` | `true` | Recall Gate starts (app start, rules reloaded). |
 | `message` | string or table | Another rule emits this message name. Table form: `{ name = "x", from = "outside" }` where `from` is `rules` (default), `outside` (public `gate emit`), `mcp` (MCP `gate_emit`) or `any`. Outside and MCP payloads arrive as `{ source, payload }` and never trigger `wait_for` or `cancel_on`. |
 | `file` | table | A file is created, changed or deleted in a folder listed in `gate.writeFolders` or `gate.watchFolders`. Keys: `folder` (plain path, required), `pattern` (glob, optional), `on` (`created`, `changed`, `deleted`, or a list). Payload: `{ folder, path, name, event }`. Checked every 2 seconds, top-level files only. A folder with more than 20,000 files gives no events. A folder that answers slowly and then fails, such as a network drive that is offline, is tried again after a minute. |
@@ -118,7 +118,7 @@ Nested steps (`on_error`, `for_each`, `parallel`) go at most 4 levels deep and a
 |---|---|---|
 | `sleep` | `sleep = "30s"` | 1 s to 24 h. Does not block other rules. |
 | `notify` | `notify = { title = "...", text = "..." }` | Windows notification. `title` defaults to "Recall Gate". |
-| `ipc` | `ipc = "pause 10m"` or `{ line = "..." }` | One BetterRecall command line, with the same checks as other clients. Verbs: ping, version, status, search, latest, get, thumb, timeline, pauses, pause, resume, lock, replay save, gpu. |
+| `ipc` | `ipc = "pause 10m"` or `{ line = "..." }` | One BetterRecall command line, with the same checks as other clients. Verbs: ping, version, status, search, latest, get, thumb, timeline, pauses, pause, resume, lock, replay save, gpu. Put `lock` last: later steps wait until you unlock. With `while_locked = true`, steps that start within a second of `lock` still run. |
 | `emit` | `emit = "name"` or `{ message = "name", payload = { ... }, public = true }` | Send a message to rules with a `message` trigger. With `public = true` (also allowed as a step key), the emit is also streamed to pinned `gate subscribe` callers. |
 | `call` | `call = "rule"` plus optional step key `payload` | Run another rule and wait for it. Call chains go 4 deep, no cycles. |
 | `stop` | `stop = "rule"` | Stop the runs of another rule. |
@@ -168,7 +168,7 @@ Durations: number plus unit, joined: `ms`, `s`, `m`, `h`, `d`, e.g. `"90s"`, `"1
 
 When `gate.enabled` and `gate.allowOutsideTrigger` are on, pinned callers in `gate.outsideClients` can use the public named pipe:
 
-- `gate run <rule> [json]`: runs a rule with `outside = true`; payload arrives as `payload.payload` (`payload.source = "outside"`). Held rules wait for unlock.
+- `gate run <rule> [json]`: runs a rule with `outside = true`; payload arrives as `payload.payload` (`payload.source = "outside"`). `{"held": true}` means the run waits: for the unlock, or for its turn when the rule is busy with `on_busy = "queue"`.
 - `gate emit <message> [json]`: fires rules whose `message` trigger has `from = "outside"` or `from = "any"`; payload arrives as `payload.payload`.
 - `gate subscribe`: streams one JSON line per event (`started`, `finished`, `failed`, and `emit` steps marked `public = true`). Rule names are omitted unless `public_name = true`. Panic, purge, or turning Recall Gate or outside triggers off closes the stream.
 - `gate status` / `gate list`: rule names, enabled, while-locked, last run time and result class (never rule text).

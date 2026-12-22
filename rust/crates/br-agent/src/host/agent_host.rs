@@ -491,6 +491,7 @@ pub struct AgentHost {
     exit_hook: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     last_perf_state: Mutex<PerfSnapshot>,
     power_hold: Mutex<(bool, Option<(bool, Instant)>)>,
+    battery_level: Mutex<Option<u8>>,
 }
 
 type PerfSnapshot = (PerfMode, bool, Vec<(String, String, String)>);
@@ -891,6 +892,7 @@ impl AgentHost {
                 initial_perf_sources,
             )),
             power_hold: Mutex::new((initial_on_bat, None)),
+            battery_level: Mutex::new(None),
         });
         *host.weak_self.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&host);
         host
@@ -3104,6 +3106,7 @@ impl AgentHost {
         self.thumbs.clear_cache();
         self.clear_audio();
         self.gate.lock_by_user();
+        self.gate_lock_now();
         self.save_holds();
         let s = self.settings();
         if s.ai.bypass_permissions || s.mcp.bypass_permissions {
@@ -3264,6 +3267,7 @@ impl AgentHost {
                         g.cancel_shots();
                     }
                     self.gate.close();
+                    self.gate_lock_now();
                     self.thumbs.clear_cache();
                 }
                 self.sampler.clear();
@@ -3341,9 +3345,14 @@ impl AgentHost {
                 self.pause.set("keylocked", None);
             }
             self.raise_status(true);
-        } else if let Some(sc) = self.scheduler() {
-            let ids: HashSet<String> = n.ids.iter().cloned().collect();
-            let _ = sc.remove(&ids);
+        } else {
+            if let Some(g) = self.gate_rt() {
+                g.on_purged(n);
+            }
+            if let Some(sc) = self.scheduler() {
+                let ids: HashSet<String> = n.ids.iter().cloned().collect();
+                let _ = sc.remove(&ids);
+            }
         }
         *self.stats_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let now = Utc::now();
@@ -3473,6 +3482,11 @@ impl AgentHost {
         self.power_mode_tick_at(has_battery, raw_on_battery, Instant::now());
     }
 
+    pub fn power_event(on_battery: bool, switched: bool, before: Option<u8>, percent: Option<u8>) -> Option<crate::host::gate::GateEvent> {
+        let fell = matches!((before, percent), (Some(b), Some(p)) if p < b);
+        (switched || fell).then_some(crate::host::gate::GateEvent::Power { on_battery, percent, before, switched })
+    }
+
     pub fn power_mode_tick_at(self: &Arc<Self>, has_battery: bool, raw_on_battery: bool, now: Instant) {
         const POWER_SWITCH_HOLD: Duration = Duration::from_secs(30);
         let applied_on_battery = {
@@ -3505,17 +3519,19 @@ impl AgentHost {
         let mut ctx = self.core.settings().perf_context();
         ctx.has_battery = has_battery;
         ctx.on_battery = has_battery && applied_on_battery;
-        if self.core.settings().set_perf_context(ctx.clone()) {
+        let switched = self.core.settings().set_perf_context(ctx.clone());
+        let percent = has_battery.then(HardwareProbe::battery_percent).flatten();
+        let before = std::mem::replace(&mut *self.battery_level.lock().unwrap_or_else(|e| e.into_inner()), percent);
+        if let Some(e) = Self::power_event(ctx.has_battery && ctx.on_battery, switched, before, percent)
+            && let Some(g) = self.gate_rt()
+        {
+            g.event(e);
+        }
+        if switched {
             let mode = br_contracts::performance::active_mode(
                 &self.core.settings().current().performance,
                 &ctx,
             );
-            if let Some(g) = self.gate_rt() {
-                g.event(crate::host::gate::GateEvent::Power {
-                    on_battery: ctx.has_battery && ctx.on_battery,
-                    percent: None,
-                });
-            }
             AgentLog::info(&format!(
                 "power: {} -> mode {}",
                 if ctx.has_battery && ctx.on_battery {
@@ -3849,6 +3865,13 @@ impl AgentHost {
     fn sync_gate_lock(&self, g: &crate::host::gate_host::GateRuntime, s: &Settings) {
         let stopped = self.gate.is_user_locked() || self.pause.has("keylocked") || self.pause.has("panic");
         g.update_lock(stopped, !self.is_unlocked_for_rules(s), s.ipc.work_while_locked);
+    }
+
+    // LOCK: rules learn of a lock at once; the status tick alone leaves up to a second in which a rule still starts.
+    fn gate_lock_now(&self) {
+        if let Some(g) = self.gate_rt() {
+            self.sync_gate_lock(&g, &self.settings());
+        }
     }
 
     fn gate_tick(&self, s: &Settings, store_open: bool) {
@@ -6593,6 +6616,7 @@ impl AgentControl for AgentHost {
             g.cancel_shots();
         }
         self.gate.lock_by_user();
+        self.gate_lock_now();
         self.save_holds();
         self.thumbs.clear_cache();
         self.sampler.clear();
@@ -7504,6 +7528,48 @@ mod ocr_alert_tests {
         assert!(!is_balloon_quiet_state(UserNotificationState::NotPresent));
         assert!(!is_balloon_quiet_state(UserNotificationState::Unknown));
         assert!(!is_balloon_quiet_state(UserNotificationState::App));
+    }
+}
+
+#[cfg(test)]
+mod gate_lock_tests {
+    use super::*;
+
+    #[test]
+    fn rules_are_held_as_soon_as_betterrecall_locks() {
+        let _why = br_testwhy::why!("s21 D17: Recall Gate learned of a lock or panic on the next status tick, so rules could still start for up to a second after it; lock and panic tell it at once");
+        let home = std::env::var_os("BR_TEST_TMP")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("gate-lock-now-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let settings = r#"{"security":{"keyProtection":"dpapi","requireUnlock":false},"gate":{"enabled":true}}"#;
+        std::fs::write(br_contracts::DataPaths::settings_file(&home), settings).unwrap();
+        let options = br_contracts::CoreHostOptions { home: home.clone(), install_dir: home.clone() };
+        let core = CoreHost::create_with_hello_probe(options, false);
+        core.open_store(&CancelToken::none()).unwrap();
+        let host = AgentHost::new(core.clone(), AgentOptions { install_dir: home.clone(), home: home.clone(), autostart: false });
+        host.gate_init();
+        host.gate_start();
+        let rt = host.gate_rt().unwrap();
+        let toml = "version = 1\n[[rule]]\nname = \"a\"\noutside = true\nmax_running = 8\ntrigger = { manual = true }\nstep = []\n".to_string();
+        rt.call(br_core::GateCall::Set { toml, base: None, presence_ok: true }, true).unwrap();
+        let run = || {
+            let source = br_core::GateSource::Outside;
+            rt.call(br_core::GateCall::Run { rule: "a".to_string(), dry: false, source, payload: None, caller: None }, true).unwrap()
+        };
+        for lock in [|h: &AgentHost| AgentControl::lock(h), |h: &AgentHost| h.panic_lock()] {
+            host.open_read_gate();
+            host.gate_lock_now();
+            assert!(run().contains("runId"));
+            lock(&host);
+            assert_eq!(run(), r#"{"held":true}"#);
+        }
+        rt.stop();
+        host.shutdown();
+        core.shutdown();
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
 
