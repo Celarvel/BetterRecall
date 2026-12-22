@@ -1175,7 +1175,9 @@ impl KeyVault {
     pub fn destroy_key(&self) -> Result<(), CryptoError> {
         let mut st = self.gate.lock().expect("vault gate");
         let file_result = self.shred_key_file();
-        let _ = shred_file(&self.recovery_file);
+        if let Err(e) = shred_file_with_retries(&self.recovery_file, 20) {
+            Log::error_err("the recovery code file of the deleted key could not be deleted (in use)", &e.to_string());
+        }
         let _ = remove_file_quiet(&self.owner_file);
         let _ = remove_file_quiet(&self.throttle_file);
         self.delete_own_tpm_key();

@@ -5,6 +5,7 @@ mod common;
 
 use std::fs;
 use std::io::{Read, Write};
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -742,4 +743,36 @@ fn api_key_store_and_legacy_provider_binding() {
     let mut custom_ep = ai.clone();
     custom_ep.endpoint = "https://example.com".to_string();
     assert!(ks.read(&custom_ep).is_none());
+}
+
+#[test]
+fn delete_everything_waits_for_a_recovery_file_in_use() {
+    let _why = br_testwhy::why!("sweep21 C5: a recovery code file held for a moment by another program survived Delete everything without a word, so the old code still counted as set although it no longer fits the new data; the delete is tried again for 2 seconds");
+    let h = TempHome::new(None);
+    let kv = KeyVault::new(
+        h.path(),
+        || {
+            let mut s = Settings::default();
+            s.security.key_protection = "dpapi".into();
+            s
+        },
+        None,
+        false,
+    );
+    kv.set_argon_params_for_test(8192, 1, 1);
+    kv.try_load_silent().unwrap();
+    kv.create_recovery_code().unwrap();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(DataPaths::recovery_key_file(h.path()))
+        .unwrap();
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(held);
+        });
+        kv.destroy_key().unwrap();
+    });
+    assert!(!kv.has_recovery_code());
 }
