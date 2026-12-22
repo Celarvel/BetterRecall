@@ -14,7 +14,12 @@ use crate::log::Log;
 use crate::win32;
 
 const SUFFIX: &str = ".partial";
-static GATE: Mutex<()> = Mutex::new(());
+static GATE: Mutex<Sweeps> = Mutex::new(Sweeps { sweeps: 0, started: Vec::new() });
+
+struct Sweeps {
+    sweeps: usize,
+    started: Vec<String>,
+}
 
 pub struct ExportJournal;
 
@@ -55,7 +60,10 @@ impl ExportJournal {
             return;
         }
         let full_str = full.to_string_lossy().into_owned();
-        let _guard = GATE.lock().expect("export journal gate");
+        let mut g = GATE.lock().expect("export journal gate");
+        if g.sweeps > 0 {
+            g.started.push(full_str.clone());
+        }
         let mut list = read_entries(home);
         if !list.iter().any(|p| p.eq_ignore_ascii_case(&full_str)) {
             list.push(full_str);
@@ -70,7 +78,7 @@ impl ExportJournal {
             return;
         };
         let full = full_path(partial).unwrap_or_else(|_| partial.to_path_buf());
-        if full.exists() {
+        if full.exists() || folder_missing(&full) {
             return;
         }
         let full_str = full.to_string_lossy().into_owned();
@@ -103,33 +111,78 @@ impl ExportJournal {
     }
 
     pub fn sweep(home: &Path) -> usize {
-        let mut n = 0usize;
+        Self::begin_sweep(home).map_or(0, |list| Self::finish_sweep(home, list))
+    }
+
+    // LOCK: a network folder that is gone can take 20 s to answer, so the start does not wait for it, and GATE is free while a path is asked for.
+    pub fn sweep_in_background(home: &Path) {
+        let Some(list) = Self::begin_sweep(home) else {
+            return;
+        };
+        let owned = home.to_path_buf();
+        if let Err(e) = std::thread::Builder::new()
+            .name("BetterRecall.ExportSweep".to_string())
+            .spawn(move || Self::finish_sweep(&owned, list))
         {
-            let _guard = GATE.lock().expect("export journal gate");
-            let list = read_entries(home);
-            if list.is_empty() {
-                return 0;
+            GATE.lock().expect("export journal gate").sweeps -= 1;
+            Log::warn_err("export sweep not started", &e.to_string());
+        }
+    }
+
+    fn begin_sweep(home: &Path) -> Option<Vec<String>> {
+        let mut g = GATE.lock().expect("export journal gate");
+        let list = read_entries(home);
+        if list.is_empty() {
+            return None;
+        }
+        g.sweeps += 1;
+        Some(list)
+    }
+
+    fn finish_sweep(home: &Path, list: Vec<String>) -> usize {
+        let mut n = 0usize;
+        let mut done = Vec::new();
+        for p in list {
+            let path = PathBuf::from(&p);
+            if !Self::deletable(home, &path) {
+                done.push(p);
+                continue;
             }
-            let mut left = Vec::new();
-            for p in list {
-                let path = PathBuf::from(&p);
-                if !Self::deletable(home, &path) {
-                    continue;
+            if !path.exists() {
+                if !folder_missing(&path) {
+                    done.push(p);
                 }
-                if path.exists() {
-                    match fs::remove_file(&path) {
-                        Ok(()) => n += 1,
-                        Err(e) => {
-                            Log::warn_err("export partial delete failed", &e.to_string());
-                            left.push(p);
-                        }
-                    }
-                }
+                continue;
             }
-            if let Err(e) = write_entries(home, &left) {
-                Log::warn_err("export journal", &e.to_string());
+            // PRIVACY: an export that started meanwhile may write to the same name; its file is not a leftover.
+            let g = GATE.lock().expect("export journal gate");
+            if g.started.iter().any(|s| s.eq_ignore_ascii_case(&p)) {
+                continue;
+            }
+            match fs::remove_file(&path) {
+                Ok(()) => {
+                    n += 1;
+                    done.push(p);
+                }
+                Err(e) => Log::warn_err("export partial delete failed", &e.to_string()),
             }
         }
+        let mut g = GATE.lock().expect("export journal gate");
+        let mut left = read_entries(home);
+        left.retain(|p| {
+            let same = |s: &String| s.eq_ignore_ascii_case(p);
+            g.started.iter().any(same) || !done.iter().any(same)
+        });
+        if !done.is_empty()
+            && let Err(e) = write_entries(home, &left)
+        {
+            Log::warn_err("export journal", &e.to_string());
+        }
+        g.sweeps -= 1;
+        if g.sweeps == 0 {
+            g.started.clear();
+        }
+        drop(g);
         if n > 0 {
             Log::info(&format!(
                 "exports: {n} unfinished export or leftover replay file(s) deleted"
@@ -137,6 +190,11 @@ impl ExportJournal {
         }
         n
     }
+}
+
+// PRIVACY: the file may still be on a drive that is unplugged; it stays listed until its folder is seen again.
+fn folder_missing(path: &Path) -> bool {
+    path.parent().is_some_and(|p| !p.exists())
 }
 
 fn read_entries(home: &Path) -> Vec<String> {
@@ -172,4 +230,30 @@ fn write_entries(home: &Path, list: &[String]) -> std::io::Result<()> {
     fs::write(&tmp, text.as_bytes())?;
     win32::move_replace(&tmp, &f)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sweep_leaves_exports_that_start_meanwhile() {
+        let _why = br_testwhy::why!("r-s21c-071 N1: an unfinished export on a network folder that is off delayed every start by 20 s; the sweep runs beside the start now, so it must not delete the file of an export that began after it, nor hold the list");
+        let home = PathBuf::from(std::env::var("BR_TEST_TMP").unwrap_or_else(|_| std::env::temp_dir().display().to_string()))
+            .join(format!("sweep-{}", std::process::id()));
+        fs::create_dir_all(&home).unwrap();
+        let (old, again) = (home.join("old.partial"), home.join("again.partial"));
+        for p in [&old, &again] {
+            fs::write(p, "plain").unwrap();
+            ExportJournal::add(Some(&home), p);
+        }
+        let list = ExportJournal::begin_sweep(&home).unwrap();
+        ExportJournal::add(Some(&home), &again);
+        assert_eq!(1, ExportJournal::finish_sweep(&home, list));
+        assert!(!old.exists() && again.exists());
+        assert_eq!(vec![full_path(&again).unwrap().to_string_lossy().into_owned()], read_entries(&home));
+        assert_eq!(1, ExportJournal::sweep(&home), "the next start takes it if it was not finished");
+        assert!(read_entries(&home).is_empty());
+        fs::remove_dir_all(&home).unwrap();
+    }
 }

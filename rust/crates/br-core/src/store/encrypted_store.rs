@@ -36,6 +36,12 @@ use crate::store::{StoreError, TimedMutex, TimedMutexGuard};
 pub(crate) const STATE_PENDING: i32 = 0;
 pub(crate) const STATE_FAILED: i32 = 2;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetAsideRow {
+    pub id: String,
+    pub at: (i64, i64),
+}
+
 type JobRow = (i64, String, i32, Option<String>, Option<String>, bool, bool, bool);
 
 pub const NEAR_DUP_MAX_CHANGE: f64 = 25.0;
@@ -61,9 +67,9 @@ pub(crate) const KIND_REPLAY: i32 = 2;
 
 pub(crate) const ALL_KINDS: i32 = 7;
 
+const SWEEP_BATCH: usize = 500;
 const RRF_K: usize = 60;
 const FTS_CANDIDATES: usize = 200;
-const FTS_FILTERED_CANDIDATES: usize = 4000;
 const VECTOR_SCAN_TOP: usize = 400;
 const VECTOR_KEEP: usize = 200;
 const SNIPPET_MAX: usize = 300;
@@ -71,6 +77,7 @@ const FTS_REBUILD_ROWS: usize = 64;
 const MARK_WORD_BASE: u32 = 0xF0000;
 const FTS_REBUILD_SLICE: Duration = Duration::from_millis(25);
 const FTS_REBUILD_PAUSE: Duration = Duration::from_millis(5);
+const LONGEST_SOUND_MS: i64 = 3_600_000;
 
 pub(crate) type KeyFn = Arc<dyn Fn() -> Result<Zeroizing<Vec<u8>>, StoreError> + Send + Sync>;
 pub(crate) type PurgeListener = Arc<dyn Fn(&PurgeNotice) + Send + Sync>;
@@ -97,6 +104,8 @@ pub(crate) struct WriteState {
     pub(crate) w: Option<Connection>,
     pub(crate) kf: HashMap<String, Connection>,
     pub(crate) inflight: HashMap<i64, i64>,
+    pub(crate) unreadable_months: HashMap<String, i64>,
+    pub(crate) adding: Option<i64>,
     pub(crate) space: Option<EmbeddingInfo>,
     pub(crate) disposed: bool,
     pub(crate) fences: Vec<(i64, i64, i64)>,
@@ -177,7 +186,7 @@ impl EncryptedStore {
         }
         let key_fn: KeyFn = Arc::new(move || {
             vault
-                .derive("betterrecall-sqlite")
+                .derive(crate::crypto::key_vault::STORE_LABEL)
                 .map_err(StoreError::Crypto)
         });
         Self::open_inner(home, key_fn, index).map_err(|e| {
@@ -210,6 +219,8 @@ impl EncryptedStore {
                 w: None,
                 kf: HashMap::new(),
                 inflight: HashMap::new(),
+                unreadable_months: HashMap::new(),
+                adding: None,
                 space: None,
                 disposed: false,
                 fences: Vec::new(),
@@ -439,6 +450,9 @@ impl EncryptedStore {
         if !cols.contains("fg_app") {
             w.exec_batch("ALTER TABLE captures ADD COLUMN fg_app TEXT NOT NULL DEFAULT ''")?;
         }
+        if !cols.contains("gave_up") {
+            w.exec_batch("ALTER TABLE captures ADD COLUMN gave_up INTEGER")?;
+        }
         Self::migrate_storage(w, &cols)?;
         w.exec_batch(
             "CREATE INDEX IF NOT EXISTS ix_captures_site ON captures(site, ts);
@@ -612,13 +626,60 @@ impl EncryptedStore {
             if !create && !exists {
                 return Ok(None);
             }
-            let c = self.open_encrypted(&path, !exists)?;
-            c.exec_batch(
-                "CREATE TABLE IF NOT EXISTS kf(rid INTEGER PRIMARY KEY, mime TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, data BLOB NOT NULL)",
-            )?;
+            let c = match self.open_month(&path, !exists) {
+                Err(e) if create && exists && self.month_is_damaged(&path, &e) => {
+                    if self.set_month_aside(st, month).is_err() {
+                        return Err(e);
+                    }
+                    self.open_month(&path, true)?
+                }
+                c => c?,
+            };
             st.kf.insert(month.to_string(), c);
         }
         Ok(st.kf.get(month))
+    }
+
+    fn open_month(&self, path: &Path, new: bool) -> Result<Connection, StoreError> {
+        let c = self.open_encrypted(path, new)?;
+        c.exec_batch(
+            "CREATE TABLE IF NOT EXISTS kf(rid INTEGER PRIMARY KEY, mime TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, data BLOB NOT NULL)",
+        )?;
+        Ok(c)
+    }
+
+    fn put_keyframe(
+        &self,
+        st: &mut WriteState,
+        month: &str,
+        rid: i64,
+        row: &[(&str, Value<'_>)],
+    ) -> Result<(), StoreError> {
+        let put = |st: &mut WriteState| {
+            let kc = self.kf_conn(st, month, true)?.ok_or_else(|| {
+                StoreError::InvalidArgument("keyframe db missing".to_string())
+            })?;
+            kc.execute(
+                "INSERT OR REPLACE INTO kf(rid, mime, width, height, data) VALUES($rid, $mime, $w, $h, $data)",
+                row,
+            )?;
+            Ok(())
+        };
+        let damaged = |st: &WriteState, r: &Result<(), StoreError>| {
+            st.kf.contains_key(month)
+                && matches!(r, Err(e) if e.is_corrupt() || e.is_not_a_db())
+        };
+        st.adding = Some(rid);
+        let mut res = put(st);
+        if damaged(st, &res) {
+            st.kf.remove(month);
+            res = put(st);
+            if damaged(st, &res) && self.set_month_aside(st, month).is_ok() {
+                res = put(st);
+            }
+        }
+        st.adding = None;
+        res
     }
 
     pub(crate) fn kf_path(&self, month: &str) -> PathBuf {
@@ -1101,6 +1162,33 @@ impl EncryptedStore {
             .unwrap_or(0))
     }
 
+    pub fn readable_embedding_count(&self) -> Result<i64, StoreError> {
+        let now = self.boot_instant.elapsed().as_millis() as i64;
+        let (skip, bad): (Vec<String>, Vec<i64>) = {
+            let st = self.wl.lock();
+            st.check_open()?;
+            (
+                st.unreadable_months.keys().cloned().collect(),
+                st.inflight.iter().filter(|&(_, &at)| at > now).map(|(&rid, _)| rid).collect(),
+            )
+        };
+        if skip.is_empty() && bad.is_empty() {
+            return self.pending_embedding_count();
+        }
+        let rl = self.rl.lock().expect("rl");
+        let r = rl.as_ref().ok_or(StoreError::Disposed)?;
+        Ok(r.query_scalar_i64(
+            "SELECT count(*) FROM jobs j JOIN captures c ON c.rid = j.rid
+             WHERE (c.kf_month IS NULL OR c.kf_month NOT IN (SELECT value FROM json_each($skip)))
+               AND j.rid NOT IN (SELECT value FROM json_each($bad))",
+            &[
+                ("$skip", Value::Text(&serde_json::to_string(&skip)?)),
+                ("$bad", Value::Text(&serde_json::to_string(&bad)?)),
+            ],
+        )?
+        .unwrap_or(0))
+    }
+
     pub fn queue_vectorless_screens(&self) -> Result<usize, StoreError> {
         let st = self.wl.lock();
         st.check_open()?;
@@ -1110,7 +1198,7 @@ impl EncryptedStore {
         let n = w.execute(
             "INSERT OR IGNORE INTO jobs(rid, created)
              SELECT c.rid, $now FROM captures c LEFT JOIN vectors v ON v.rid = c.rid
-             WHERE c.state = 1 AND v.rid IS NULL AND c.kind IN (0, 2) AND c.has_keyframe = 1",
+             WHERE c.state = 1 AND v.rid IS NULL AND c.kind IN (0, 2) AND c.has_keyframe = 1 AND c.gave_up IS NULL",
             &[("$now", Value::Int64(now))],
         )?;
         tx.commit()?;
@@ -1229,20 +1317,18 @@ impl EncryptedStore {
         } else {
             c.image_mime.as_str()
         };
-        let kf_res = self.kf_conn(&mut st, &month, true).and_then(|kc_opt| {
-            let kc = kc_opt.ok_or_else(|| StoreError::InvalidArgument("keyframe db missing".to_string()))?;
-            kc.execute(
-                "INSERT OR REPLACE INTO kf(rid, mime, width, height, data) VALUES($rid, $mime, $w, $h, $data)",
-                &[
-                    ("$rid", Value::Int64(rid)),
-                    ("$mime", Value::Text(mime)),
-                    ("$w", Value::Int(c.width)),
-                    ("$h", Value::Int(c.height)),
-                    ("$data", Value::Blob(&c.image)),
-                ],
-            )?;
-            Ok(())
-        });
+        let kf_res = self.put_keyframe(
+            &mut st,
+            &month,
+            rid,
+            &[
+                ("$rid", Value::Int64(rid)),
+                ("$mime", Value::Text(mime)),
+                ("$w", Value::Int(c.width)),
+                ("$h", Value::Int(c.height)),
+                ("$data", Value::Blob(&c.image)),
+            ],
+        );
         if let Err(e) = kf_res {
             if let Ok(w) = st.w() {
                 let _ = w.execute(
@@ -1321,20 +1407,18 @@ impl EncryptedStore {
         } else {
             f.image_mime.as_str()
         };
-        let kf_res = self.kf_conn(&mut st, &month, true).and_then(|kc_opt| {
-            let kc = kc_opt.ok_or_else(|| StoreError::InvalidArgument("keyframe db missing".to_string()))?;
-            kc.execute(
-                "INSERT OR REPLACE INTO kf(rid, mime, width, height, data) VALUES($rid, $mime, $w, $h, $data)",
-                &[
-                    ("$rid", Value::Int64(rid)),
-                    ("$mime", Value::Text(mime)),
-                    ("$w", Value::Int(f.width)),
-                    ("$h", Value::Int(f.height)),
-                    ("$data", Value::Blob(&f.image)),
-                ],
-            )?;
-            Ok(())
-        });
+        let kf_res = self.put_keyframe(
+            &mut st,
+            &month,
+            rid,
+            &[
+                ("$rid", Value::Int64(rid)),
+                ("$mime", Value::Text(mime)),
+                ("$w", Value::Int(f.width)),
+                ("$h", Value::Int(f.height)),
+                ("$data", Value::Blob(&f.image)),
+            ],
+        );
         if let Err(e) = kf_res {
             let before = st.deleted.len();
             let _ = self.delete_rows_locked(&mut st, &[rid]);
@@ -1361,15 +1445,17 @@ impl EncryptedStore {
                     rids.push(stmt.get_i64(0)?);
                 }
             }
-            let n = self.delete_rows_locked(&mut st, &rids)?;
-            if n > 0 {
+            let n = self.delete_rows_locked(&mut st, &rids);
+            if let Ok(n) = n
+                && n > 0
+            {
                 Log::info(&format!("replay deleted: {n} replay frames removed"));
             }
             let notice = take_notice_locked(&mut st, "replay", None, None, None);
             (n, notice)
         };
         self.raise(notice);
-        Ok(n)
+        n
     }
 
     pub fn add_audio_capture(&self, c: &NewAudioCapture) -> Result<String, StoreError> {
@@ -1414,6 +1500,8 @@ impl EncryptedStore {
         Ok(id)
     }
 
+    const BAD_IMAGE_LEASES: i64 = 30;
+
     fn is_leased(&self, st: &WriteState, rid: i64, now: i64) -> bool {
         let timeout = self.embedding_lease_timeout_ms.load(Ordering::Relaxed);
         st.inflight.get(&rid).is_some_and(|&at| now - at < timeout)
@@ -1437,23 +1525,51 @@ impl EncryptedStore {
         let timeout = self.embedding_lease_timeout_ms.load(Ordering::Relaxed);
         st.inflight.retain(|_, &mut at| lease_now - at < timeout);
 
+        let mut skip: Vec<String> = st
+            .unreadable_months
+            .iter()
+            .filter(|&(_, &at)| lease_now - at < timeout / 2)
+            .map(|(m, _)| m.clone())
+            .collect();
+        let mut seen = HashSet::new();
+        let mut jobs = Vec::new();
+        while let Some(month) =
+            self.take_readable(&mut st, max, new_only, lease_now, &skip, &mut seen, &mut jobs)?
+        {
+            skip.push(month);
+        }
+        Ok(jobs)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn take_readable(
+        &self,
+        st: &mut WriteState,
+        max: usize,
+        new_only: bool,
+        lease_now: i64,
+        skip: &[String],
+        seen: &mut HashSet<i64>,
+        jobs: &mut Vec<PendingJob>,
+    ) -> Result<Option<String>, StoreError> {
+        let timeout = self.embedding_lease_timeout_ms.load(Ordering::Relaxed);
+        let mut last_bad: Option<String> = None;
         let limit = (max + st.inflight.len()) as i64;
         let mut rows: Vec<JobRow> = Vec::new();
-        Self::read_job_rows(st.w()?, TAKE_PENDING_SQL, limit, &mut rows)?;
+        Self::read_job_rows(st.w()?, TAKE_PENDING_SQL, limit, skip, &mut rows)?;
         let usable = rows
             .iter()
-            .filter(|r| !self.is_leased(&st, r.0, lease_now))
+            .filter(|r| !self.is_leased(st, r.0, lease_now))
             .count();
         if usable < max && !new_only {
-            Self::read_job_rows(st.w()?, TAKE_BACKLOG_SQL, limit, &mut rows)?;
+            Self::read_job_rows(st.w()?, TAKE_BACKLOG_SQL, limit, skip, &mut rows)?;
         }
 
-        let mut jobs = Vec::new();
         for (rid, id, kind, text, month, has_kf, fresh, near_dup) in rows {
             if jobs.len() >= max {
                 break;
             }
-            if self.is_leased(&st, rid, lease_now) {
+            if self.is_leased(st, rid, lease_now) || !seen.insert(rid) {
                 continue;
             }
             if kind == KIND_AUDIO {
@@ -1469,21 +1585,55 @@ impl EncryptedStore {
                 st.inflight.insert(rid, lease_now);
                 continue;
             }
-            let mut img: Option<(Vec<u8>, String)> = None;
-            if has_kf
-                && let Some(ref m) = month
-                && let Some(kc) = self.kf_conn(&mut st, m, false)?
-            {
-                let mut stmt = kc.prepare("SELECT data, mime FROM kf WHERE rid=$rid")?;
-                stmt.bind_named("$rid", Value::Int64(rid))?;
-                if stmt.step()? {
-                    img = Some((stmt.get_blob(0)?, stmt.get_string(1)?));
+            let mut whole_file = false;
+            let img = match month.as_deref().filter(|_| has_kf) {
+                Some(m) => {
+                    whole_file = self.kf_conn(st, m, false).is_err();
+                    self.read_job_image(st, m, rid)
+                }
+                None => Ok(None),
+            };
+            let (data, mime) = match img {
+                Ok(Some(i)) => i,
+                Ok(None) => {
+                    if let Err(e) = self.fail_locked(st, rid, "keyframe missing", false) {
+                        Log::warn_err("embedding job without its keyframe", &e.to_string());
+                        st.inflight.insert(rid, lease_now);
+                    } else {
+                        st.w()?.execute(
+                            "UPDATE captures SET has_keyframe=0 WHERE rid=$rid",
+                            &[("$rid", Value::Int64(rid))],
+                        )?;
+                    }
+                    continue;
+                }
+                Err(e) => {
+                    let month = month.unwrap_or_default();
+                    if !whole_file && !e.is_busy() {
+                        st.inflight.insert(rid, lease_now + (Self::BAD_IMAGE_LEASES - 1) * timeout);
+                        if last_bad.as_ref() != Some(&month) {
+                            Log::warn_err("an image cannot be read, its embedding waits", &e.to_string());
+                            last_bad = Some(month);
+                            continue;
+                        }
+                    } else {
+                        st.inflight.insert(rid, lease_now);
+                    }
+                    if st.unreadable_months.insert(month.clone(), lease_now).is_none() {
+                        Log::warn_err(
+                            &format!("keyframes of {month} cannot be read, their embeddings wait"),
+                            &e.to_string(),
+                        );
+                    }
+                    return Ok(Some(month));
+                }
+            };
+            if let Some(ref m) = month {
+                st.unreadable_months.remove(m);
+                if last_bad.as_ref() == Some(m) {
+                    last_bad = None;
                 }
             }
-            let Some((data, mime)) = img else {
-                self.fail_locked(&mut st, rid, "keyframe missing")?;
-                continue;
-            };
             jobs.push(PendingJob {
                 id,
                 kind: kind_of(kind),
@@ -1495,16 +1645,62 @@ impl EncryptedStore {
             });
             st.inflight.insert(rid, lease_now);
         }
-        Ok(jobs)
+        Ok(None)
+    }
+
+    fn read_job_image(
+        &self,
+        st: &mut WriteState,
+        month: &str,
+        rid: i64,
+    ) -> Result<Option<(Vec<u8>, String)>, StoreError> {
+        let Some(kc) = self.kf_conn(st, month, false)? else {
+            return Ok(None);
+        };
+        let mut stmt = kc.prepare("SELECT data, mime FROM kf WHERE rid=$rid")?;
+        stmt.bind_named("$rid", Value::Int64(rid))?;
+        if !stmt.step()? {
+            return Ok(None);
+        }
+        Ok(Some((stmt.get_blob(0)?, stmt.get_string(1)?)))
+    }
+
+    // PRIVACY: an image that could not be deleted is left to the next maintenance sweep, which removes every image no row owns.
+    pub(crate) fn delete_images_locked(
+        &self,
+        st: &mut WriteState,
+        month: &str,
+        rids: &[i64],
+    ) -> Result<(), StoreError> {
+        let res = self.kf_conn(st, month, false).and_then(|kc| {
+            if let Some(kc) = kc {
+                kc.exec_batch(&format!("DELETE FROM kf WHERE rid IN ({})", in_list(rids)))?;
+            }
+            Ok(())
+        });
+        if res.is_err() {
+            st.orphans_swept = false;
+        }
+        res
     }
 
     fn read_job_rows(
         w: &Connection,
         sql: &str,
         limit: i64,
+        skip: &[String],
         rows: &mut Vec<JobRow>,
     ) -> Result<(), StoreError> {
-        let mut stmt = w.prepare(sql)?;
+        let mut stmt = if skip.is_empty() {
+            w.prepare(sql)?
+        } else {
+            let mut stmt = w.prepare(&sql.replace(
+                "WHERE c.state",
+                "WHERE (c.kf_month IS NULL OR c.kf_month NOT IN (SELECT value FROM json_each($skip))) AND c.state",
+            ))?;
+            stmt.bind_named("$skip", Value::Text(&serde_json::to_string(skip)?))?;
+            stmt
+        };
         stmt.bind_named("$n", Value::Int64(limit))?;
         while stmt.step()? {
             rows.push((
@@ -1663,12 +1859,12 @@ impl EncryptedStore {
             )
         };
         let (rid, state, kind, title, app, text, keep, month, ts, app_lc, site) = row;
-        st.inflight.remove(&rid);
         if state == STATE_FAILED {
             st.w()?.execute(
                 "DELETE FROM jobs WHERE rid=$rid",
                 &[("$rid", Value::Int64(rid))],
             )?;
+            st.inflight.remove(&rid);
             return Ok(());
         }
         if st.space.is_none() {
@@ -1711,15 +1907,13 @@ impl EncryptedStore {
             }
             tx.commit()?;
         }
+        st.inflight.remove(&rid);
         if kind == KIND_SCREEN
             && !keep
             && let Some(ref m) = month
-            && let Some(kc) = self.kf_conn(&mut st, m, false)?
+            && let Err(e) = self.delete_images_locked(&mut st, m, &[rid])
         {
-            kc.execute(
-                "DELETE FROM kf WHERE rid=$rid",
-                &[("$rid", Value::Int64(rid))],
-            )?;
+            Log::warn_err("keyframe delete after embedding", &e.to_string());
         }
         if Self::in_space(&st.space, &info.model_id, &info.revision) {
             self.index.upsert(rid, &v, ts, kind, &app_lc, &site);
@@ -1730,11 +1924,19 @@ impl EncryptedStore {
     }
 
     pub fn settle_without_vector(&self, id: &str) -> Result<(), StoreError> {
+        self.settle(id, false)
+    }
+
+    pub fn settle_given_up(&self, id: &str) -> Result<(), StoreError> {
+        self.settle(id, true)
+    }
+
+    fn settle(&self, id: &str, gave_up: bool) -> Result<(), StoreError> {
         let mut st = self.wl.lock();
         st.check_open()?;
         let row = {
             let mut stmt = st.w()?.prepare(
-                "SELECT rid, state, title, app, text FROM captures WHERE id=$id",
+                "SELECT rid, state, title, app, text, kind, keep_keyframe, kf_month FROM captures WHERE id=$id",
             )?;
             stmt.bind_named("$id", Value::Text(id))?;
             if !stmt.step()? {
@@ -1746,10 +1948,11 @@ impl EncryptedStore {
                 stmt.get_string(2)?,
                 stmt.get_string(3)?,
                 stmt.get_opt_string(4)?,
+                stmt.get_i32(5)? == KIND_SCREEN && stmt.get_i32(6)? == 0,
+                stmt.get_opt_string(7)?,
             )
         };
-        let (rid, state, title, app, text) = row;
-        st.inflight.remove(&rid);
+        let (rid, state, title, app, text, drop_image, month) = row;
         {
             let w = st.w()?;
             let tx = Self::begin_write(w)?;
@@ -1764,7 +1967,27 @@ impl EncryptedStore {
                 )?;
                 Self::write_fts(w, rid, &title, &app, text.as_deref())?;
             }
+            if drop_image {
+                w.execute(
+                    "UPDATE captures SET has_keyframe=0 WHERE rid=$rid",
+                    &[("$rid", Value::Int64(rid))],
+                )?;
+            }
+            if gave_up {
+                w.execute(
+                    "UPDATE captures SET gave_up=1 WHERE rid=$rid",
+                    &[("$rid", Value::Int64(rid))],
+                )?;
+            }
             tx.commit()?;
+        }
+        st.inflight.remove(&rid);
+        // PRIVACY: with "keep images" off the image goes once the screen is indexed, also when it has no text to embed.
+        if drop_image
+            && let Some(ref m) = month
+            && let Err(e) = self.delete_images_locked(&mut st, m, &[rid])
+        {
+            Log::warn_err("keyframe delete without a vector", &e.to_string());
         }
         Ok(())
     }
@@ -1775,11 +1998,71 @@ impl EncryptedStore {
         let Some(rid) = rid_of(st.w()?, id)? else {
             return Ok(());
         };
-        self.fail_locked(&mut st, rid, reason)
+        self.fail_locked(&mut st, rid, reason, false)
     }
 
-    fn fail_locked(&self, st: &mut WriteState, rid: i64, reason: &str) -> Result<(), StoreError> {
-        st.inflight.remove(&rid);
+    // PRIVACY: the sensitive-image check never finished for this screen, so it stays hidden (state 2); its image stays for the next check, also with "keep images" off.
+    pub fn set_aside_unchecked(&self, id: &str, reason: &str) -> Result<(), StoreError> {
+        let mut st = self.wl.lock();
+        st.check_open()?;
+        let Some(rid) = rid_of(st.w()?, id)? else {
+            return Ok(());
+        };
+        self.fail_locked(&mut st, rid, reason, true)
+    }
+
+    pub fn requeue_set_aside(
+        &self,
+        before: Option<(i64, i64)>,
+        max: usize,
+    ) -> Result<Vec<SetAsideRow>, StoreError> {
+        let st = self.wl.lock();
+        st.check_open()?;
+        let w = st.w()?;
+        let (ts, rid) = before.unwrap_or((i64::MAX, i64::MAX));
+        let mut rows = Vec::new();
+        {
+            let mut stmt = w.prepare(
+                "SELECT rid, id, ts FROM captures INDEXED BY ix_captures_state_ts
+                 WHERE state = 2 AND has_keyframe = 1 AND ts <= $ts AND (ts < $ts OR rid < $rid)
+                 ORDER BY ts DESC, rid DESC LIMIT $n",
+            )?;
+            stmt.bind_all(&[
+                ("$ts", Value::Int64(ts)),
+                ("$rid", Value::Int64(rid)),
+                ("$n", Value::Int64(max as i64)),
+            ])?;
+            while stmt.step()? {
+                rows.push(SetAsideRow {
+                    id: stmt.get_string(1)?,
+                    at: (stmt.get_i64(2)?, stmt.get_i64(0)?),
+                });
+            }
+        }
+        if rows.is_empty() {
+            return Ok(rows);
+        }
+        let list = in_list(&rows.iter().map(|r| r.at.1).collect::<Vec<_>>());
+        let tx = Self::begin_write(w)?;
+        w.execute(
+            &format!("UPDATE captures SET state=0 WHERE state=2 AND rid IN ({list})"),
+            &[],
+        )?;
+        w.execute(
+            &format!("INSERT OR IGNORE INTO jobs(rid, created) SELECT rid, $now FROM captures WHERE rid IN ({list})"),
+            &[("$now", Value::Int64(Utc::now().timestamp_millis()))],
+        )?;
+        tx.commit()?;
+        Ok(rows)
+    }
+
+    fn fail_locked(
+        &self,
+        st: &mut WriteState,
+        rid: i64,
+        reason: &str,
+        keep_image: bool,
+    ) -> Result<(), StoreError> {
         let row = {
             let mut stmt = st.w()?.prepare(
                 "SELECT state, kind, keep_keyframe, kf_month FROM captures WHERE rid=$rid",
@@ -1796,29 +2079,34 @@ impl EncryptedStore {
             )
         };
         let (state, kind, keep, month) = row;
-        st.w()?.execute(
-            "DELETE FROM jobs WHERE rid=$rid",
-            &[("$rid", Value::Int64(rid))],
-        )?;
-        if state == STATE_PENDING {
-            st.w()?.execute(
-                "UPDATE captures SET state=2 WHERE rid=$rid",
+        let drop_image = state == STATE_PENDING && kind == KIND_SCREEN && !keep && !keep_image;
+        {
+            let w = st.w()?;
+            let tx = Self::begin_write(w)?;
+            w.execute(
+                "DELETE FROM jobs WHERE rid=$rid",
                 &[("$rid", Value::Int64(rid))],
             )?;
-            if kind == KIND_SCREEN
-                && !keep
-                && let Some(ref m) = month
-                && let Some(kc) = self.kf_conn(st, m, false)?
-            {
-                kc.execute(
-                    "DELETE FROM kf WHERE rid=$rid",
+            if state == STATE_PENDING {
+                w.execute(
+                    "UPDATE captures SET state=2 WHERE rid=$rid",
                     &[("$rid", Value::Int64(rid))],
                 )?;
-                st.w()?.execute(
+            }
+            if drop_image {
+                w.execute(
                     "UPDATE captures SET has_keyframe=0 WHERE rid=$rid",
                     &[("$rid", Value::Int64(rid))],
                 )?;
             }
+            tx.commit()?;
+        }
+        st.inflight.remove(&rid);
+        if drop_image
+            && let Some(ref m) = month
+            && let Err(e) = self.delete_images_locked(st, m, &[rid])
+        {
+            Log::warn_err("keyframe delete after a failed embedding", &e.to_string());
         }
         Log::info(&format!(
             "embedding failed for a row ({})",
@@ -1834,9 +2122,16 @@ impl EncryptedStore {
             let Some(rid) = rid_of(st.w()?, id)? else {
                 return Ok(());
             };
-            let res = self.delete_rows_locked(&mut st, &[rid]).map(|_| {
+            let res = match self.delete_rows_locked(&mut st, &[rid]) {
+                Err(e @ StoreError::ImagesLeft { .. }) => {
+                    Log::warn_err("keyframe delete of a dropped capture", &e.to_string());
+                    Ok(())
+                }
+                r => r.map(|_| ()),
+            };
+            if res.is_ok() {
                 Log::info(&format!("capture dropped ({})", safe_reason(reason)));
-            });
+            }
             let notice = take_notice_locked(&mut st, "drop", None, None, None);
             (res, notice)
         };
@@ -1850,6 +2145,9 @@ impl EncryptedStore {
         rids: &[i64],
     ) -> Result<usize, StoreError> {
         let mut total = 0usize;
+        let mut images = 0usize;
+        let mut reason = None;
+        let mut stuck: HashSet<String> = HashSet::new();
         for chunk in rids.chunks(500) {
             let list = in_list(chunk);
             Self::delete_chats_citing_locked(st.w()?, chunk)?;
@@ -1889,12 +2187,38 @@ impl EncryptedStore {
                 st.inflight.remove(&rid);
             }
             for (m, l) in months {
-                if let Some(kc) = self.kf_conn(st, &m, false)? {
-                    kc.exec_batch(&format!("DELETE FROM kf WHERE rid IN ({})", in_list(&l)))?;
+                if stuck.contains(&m) {
+                    images += l.len();
+                } else if let Err(e) = self.delete_images_locked(st, &m, &l) {
+                    images += l.len();
+                    reason.get_or_insert(e.to_string());
+                    stuck.insert(m);
                 }
             }
         }
-        Ok(total)
+        match reason {
+            Some(reason) => Err(StoreError::ImagesLeft {
+                rows: total,
+                images,
+                reason,
+            }),
+            None => Ok(total),
+        }
+    }
+
+    // PRIVACY: for rows the store deletes on its own; images left behind are logged and go with the next orphan sweep.
+    pub(crate) fn delete_expired_locked(
+        &self,
+        st: &mut WriteState,
+        rids: &[i64],
+    ) -> Result<usize, StoreError> {
+        match self.delete_rows_locked(st, rids) {
+            Err(e @ StoreError::ImagesLeft { rows, .. }) => {
+                Log::warn_err("deleted rows", &e.to_string());
+                Ok(rows)
+            }
+            r => r,
+        }
     }
 
     fn select_scope(w: &Connection, scope: &PurgeScope) -> Result<Vec<i64>, StoreError> {
@@ -1908,10 +2232,15 @@ impl EncryptedStore {
                     ));
                 };
                 let upper = upper_bound_ms(scope, from, to);
-                let mut stmt =
-                    w.prepare("SELECT rid FROM captures WHERE ts >= $from AND ts <= $to")?;
+                // PRIVACY: sound that began before the window and runs into it holds words spoken inside it.
+                let mut stmt = w.prepare(
+                    "SELECT rid FROM captures WHERE ts >= $near AND ts <= $to
+                       AND (ts >= $from OR (kind = 1 AND ts + duration_ms > $from))",
+                )?;
+                let from = from.timestamp_millis();
                 stmt.bind_all(&[
-                    ("$from", Value::Int64(from.timestamp_millis())),
+                    ("$near", Value::Int64(from.saturating_sub(LONGEST_SOUND_MS))),
+                    ("$from", Value::Int64(from)),
                     ("$to", Value::Int64(upper)),
                 ])?;
                 while stmt.step()? {
@@ -2006,37 +2335,73 @@ impl EncryptedStore {
             let mut st = self.enter_write_priority();
             st.check_open()?;
             let rids = Self::select_scope(st.w()?, scope)?;
-            let res = (|| -> Result<usize, StoreError> {
-                let n = self.delete_rows_locked(&mut st, &rids)?;
-                // PRIVACY: install a purge fence and wipe matching search history, audit hashes, chats, and pause spans before releasing the lock.
-                fence_locked(&mut st, scope);
+            let mut failed = None;
+            let mut images_left = None;
+            let mut rows_done = true;
+            let set_aside = self.set_aside_with(&st, &rids)?;
+            let before = st.deleted.len();
+            let n = match self.delete_rows_locked(&mut st, &rids) {
+                Ok(n) => n,
+                Err(e @ StoreError::ImagesLeft { rows, .. }) => {
+                    images_left = Some(e);
+                    rows
+                }
+                Err(e) => {
+                    rows_done = false;
+                    failed = Some(e);
+                    st.deleted.len().saturating_sub(before)
+                }
+            };
+            if (rows_done || n > 0)
+                && let Err(e) = self.purge_set_aside_locked(&st, &set_aside)
+            {
+                images_left.get_or_insert(StoreError::ImagesLeft {
+                    rows: n,
+                    images: 1,
+                    reason: e.to_string(),
+                });
+            }
+            // PRIVACY: install a purge fence and wipe matching search history, audit hashes, chats, and pause spans before releasing the lock; a step that fails does not stop the next one.
+            fence_locked(&mut st, scope);
+            if !failed.as_ref().is_some_and(StoreError::is_busy) {
                 if matches!(scope.kind.as_str(), "last" | "range")
                     && let (Some(from), Some(to)) = (scope.from, scope.to)
                 {
                     let upper = upper_bound_ms(scope, from, to);
                     let from_ms = from.timestamp_millis();
-                    st.w()?.execute(
-                        "DELETE FROM search_history WHERE ts >= $from AND ts <= $to",
-                        &[
-                            ("$from", Value::Int64(from_ms)),
-                            ("$to", Value::Int64(upper)),
-                        ],
-                    )?;
-                    st.w()?.execute(
-                        "UPDATE audit SET sha = '' WHERE verb = 'search' AND ts >= $from AND ts <= $to",
-                        &[("$from", Value::Int64(from_ms)), ("$to", Value::Int64(upper))],
-                    )?;
-                    Self::delete_chats_in_window_locked(st.w()?, from_ms, upper)?;
-                    Self::delete_pause_spans_locked(st.w()?, from_ms, upper)?;
+                    let w = st.w()?;
+                    let window = [("$from", Value::Int64(from_ms)), ("$to", Value::Int64(upper))];
+                    keep_first(
+                        &mut failed,
+                        w.execute(
+                            "DELETE FROM search_history WHERE ts >= $from AND ts <= $to",
+                            &window,
+                        ),
+                    );
+                    keep_first(
+                        &mut failed,
+                        w.execute(
+                            "UPDATE audit SET sha = '' WHERE verb = 'search' AND ts >= $from AND ts <= $to",
+                            &window,
+                        ),
+                    );
+                    keep_first(&mut failed, Self::delete_chats_in_window_locked(w, from_ms, upper));
+                    keep_first(&mut failed, Self::delete_pause_spans_locked(w, from_ms, upper));
                 }
                 if matches!(scope.kind.as_str(), "app" | "site") {
-                    delete_history_containing_locked(st.w()?, &Self::history_needles(scope))?;
+                    keep_first(
+                        &mut failed,
+                        delete_history_containing_locked(st.w()?, &Self::history_needles(scope)),
+                    );
                 }
                 checkpoint_locked(&st);
-                Log::info(&format!("purge ({}) removed {n} rows", scope.kind));
-                Ok(n)
-            })();
-            let notice = if res.is_ok() || !st.deleted.is_empty() {
+            }
+            Log::info(&format!("purge ({}) removed {n} rows", scope.kind));
+            let res = match failed.or(images_left) {
+                Some(e) => Err(e),
+                None => Ok(n),
+            };
+            let notice = if rows_done || !st.deleted.is_empty() {
                 let window = matches!(scope.kind.as_str(), "last" | "range");
                 let notice_scope = if matches!(scope.kind.as_str(), "app" | "site") {
                     Some(scope.kind.clone())
@@ -2303,18 +2668,18 @@ impl EncryptedStore {
         let n = n.clamp(1, 100);
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;
-        let mut stmt = r.prepare("SELECT ts FROM captures WHERE id=$id AND state=1")?;
+        let mut stmt = r.prepare("SELECT ts, rid FROM captures WHERE id=$id AND state=1")?;
         stmt.bind_named("$id", Value::Text(id))?;
         if !stmt.step()? {
             return Ok(None);
         }
-        let ts = stmt.get_i64(0)?;
+        let (ts, rid) = (stmt.get_i64(0)?, stmt.get_i64(1)?);
         drop(stmt);
         let side = |sql: &str| -> Result<Vec<CaptureMeta>, StoreError> {
             let mut stmt = r.prepare(sql)?;
             stmt.bind_all(&[
                 ("$ts", Value::Int64(ts)),
-                ("$id", Value::Text(id)),
+                ("$rid", Value::Int64(rid)),
                 ("$n", Value::Int(n)),
             ])?;
             let mut list = Vec::new();
@@ -2326,12 +2691,12 @@ impl EncryptedStore {
         let before = side(
             "SELECT c.id, c.ts, c.kind, c.app, c.title, c.monitor, c.duration_ms, c.has_keyframe, v.rid, c.site
              FROM captures c LEFT JOIN vectors v ON v.rid = c.rid
-             WHERE c.state = 1 AND c.kind <> 2 AND c.id <> $id AND c.ts <= $ts ORDER BY c.ts DESC LIMIT $n",
+             WHERE c.state = 1 AND c.kind <> 2 AND c.ts <= $ts AND (c.ts < $ts OR c.rid < $rid) ORDER BY c.ts DESC, c.rid DESC LIMIT $n",
         )?;
         let after = side(
             "SELECT c.id, c.ts, c.kind, c.app, c.title, c.monitor, c.duration_ms, c.has_keyframe, v.rid, c.site
              FROM captures c LEFT JOIN vectors v ON v.rid = c.rid
-             WHERE c.state = 1 AND c.kind <> 2 AND c.id <> $id AND c.ts > $ts ORDER BY c.ts ASC LIMIT $n",
+             WHERE c.state = 1 AND c.kind <> 2 AND c.ts >= $ts AND (c.ts > $ts OR c.rid > $rid) ORDER BY c.ts ASC, c.rid ASC LIMIT $n",
         )?;
         Ok(Some((before, after)))
     }
@@ -2710,92 +3075,52 @@ impl EncryptedStore {
         let Some(match_q) = Self::fts_query(q) else {
             return Ok(Vec::new());
         };
-        let filtered = from != i64::MIN
-            || to != i64::MAX
-            || kind_mask != ALL_KINDS
-            || app_lc.is_some()
-            || site.is_some();
-        let rl = self.rl.lock().expect("rl");
-        let r = rl.as_ref().ok_or(StoreError::Disposed)?;
-        let mut ranked = Vec::new();
-        {
-            let mut stmt = r.prepare(
-                "SELECT rowid FROM fts WHERE fts MATCH $q ORDER BY bm25(fts, 4.0, 2.0, 1.0) LIMIT $n",
-            )?;
-            stmt.bind_all(&[
-                ("$q", Value::Text(&match_q)),
-                (
-                    "$n",
-                    Value::Int(
-                        (if filtered {
-                            FTS_FILTERED_CANDIDATES
-                        } else {
-                            FTS_CANDIDATES
-                        }) as i32,
-                    ),
-                ),
-            ])?;
-            while stmt.step()? {
-                ranked.push(stmt.get_i64(0)?);
-            }
-        }
-        if !filtered || ranked.is_empty() {
-            return Ok(ranked);
-        }
-
-        let mut sql = format!(
-            "SELECT rid FROM captures WHERE rid IN ({})",
-            in_list(&ranked)
-        );
-        let mut params: Vec<(&str, Value<'_>)> = Vec::new();
+        let mut cond = String::new();
+        let mut params: Vec<(&str, Value<'_>)> = vec![("$q", Value::Text(&match_q))];
+        let mut time = String::new();
         if from != i64::MIN {
-            sql.push_str(" AND +ts >= $from");
+            time.push_str(" AND ts >= $from");
             params.push(("$from", Value::Int64(from)));
         }
         if to != i64::MAX {
-            sql.push_str(" AND +ts < $to");
+            time.push_str(" AND ts < $to");
             params.push(("$to", Value::Int64(to)));
         }
-        if kind_mask != ALL_KINDS {
-            let mut kinds = Vec::with_capacity(3);
-            if (kind_mask & 1) != 0 {
-                kinds.push("0");
-            }
-            if (kind_mask & 2) != 0 {
-                kinds.push("1");
-            }
-            if (kind_mask & 4) != 0 {
-                kinds.push("2");
-            }
-            sql.push_str(" AND +kind IN (");
-            if kinds.is_empty() {
-                sql.push_str("-1");
-            } else {
-                sql.push_str(&kinds.join(","));
-            }
-            sql.push(')');
-        }
         if let Some(a) = app_lc {
-            sql.push_str(" AND +app_lc = $app");
+            cond.push_str(&format!(" AND +rowid IN (SELECT rid FROM captures INDEXED BY ix_captures_app WHERE app_lc = $app{time})"));
             params.push(("$app", Value::Text(a)));
         }
         if let Some(s) = site {
-            sql.push_str(" AND +site = $site");
+            cond.push_str(&format!(" AND +rowid IN (SELECT rid FROM captures INDEXED BY ix_captures_site WHERE site = $site{time})"));
             params.push(("$site", Value::Text(s)));
         }
-        let mut keep = HashSet::new();
-        {
-            let mut stmt = r.prepare(&sql)?;
-            stmt.bind_all(&params)?;
-            while stmt.step()? {
-                keep.insert(stmt.get_i64(0)?);
-            }
+        if app_lc.is_none() && site.is_none() && !time.is_empty() {
+            cond.push_str(&format!(" AND +rowid IN (SELECT rid FROM captures INDEXED BY ix_captures_ts WHERE 1{time})"));
         }
-        Ok(ranked
-            .into_iter()
-            .filter(|rid| keep.contains(rid))
-            .take(FTS_CANDIDATES)
-            .collect())
+        if kind_mask != ALL_KINDS {
+            let screens = kind_mask & 1 != 0;
+            let ids: Vec<&str> = [(2, "id >= 'a' AND id < 'b'"), (4, "id >= 'r' AND id < 's'")]
+                .into_iter()
+                .filter(|(bit, _)| (kind_mask & bit != 0) != screens)
+                .map(|(_, range)| range)
+                .collect();
+            let ids = if ids.is_empty() { "0".to_string() } else { ids.join(" OR ") };
+            let not = if screens { "NOT " } else { "" };
+            cond.push_str(&format!(" AND +rowid {not}IN (SELECT rid FROM captures WHERE {ids})"));
+        }
+        let rl = self.rl.lock().expect("rl");
+        let r = rl.as_ref().ok_or(StoreError::Disposed)?;
+        let mut ranked = Vec::new();
+        let mut stmt = r.prepare(&format!(
+            "SELECT rid FROM (SELECT rowid AS rid, rank AS score FROM fts
+               WHERE fts MATCH $q AND rank MATCH 'bm25(4.0, 2.0, 1.0)'{cond} ORDER BY rowid DESC LIMIT -1)
+             ORDER BY score, rid DESC LIMIT {FTS_CANDIDATES}"
+        ))?;
+        stmt.bind_all(&params)?;
+        while stmt.step()? {
+            ranked.push(stmt.get_i64(0)?);
+        }
+        Ok(ranked)
     }
 
     fn vector_search(
@@ -3019,7 +3344,17 @@ impl EncryptedStore {
     }
 
     fn fold_snippet_char(c: char) -> impl Iterator<Item = char> {
-        c.to_lowercase().map(|lc| if lc == 'ς' { 'σ' } else { lc })
+        c.to_lowercase()
+            .filter(|lc| !is_unicode_mark(*lc))
+            .map(|lc| match lc {
+                'ς' => 'σ',
+                'đ' => 'd',
+                _ if lc.is_ascii() || is_unspaced_script(lc) => lc,
+                _ => match crate::win32::decompose(lc).as_slice() {
+                    [base, marks @ ..] if marks.iter().all(|m| is_unicode_mark(*m)) => *base,
+                    _ => lc,
+                },
+            })
     }
 
     pub fn screen_snippet(title: &str, text: Option<&str>, tokens: &[String]) -> String {
@@ -3228,9 +3563,11 @@ impl EncryptedStore {
             (now - ChronoDuration::days(i64::from(settings.retention.days))).timestamp_millis();
         let cutoff_month = Self::month_str(cutoff);
 
+        // PRIVACY: a step that fails does not keep the later ones from removing what is due; the first error is returned at the end.
+        let mut failed: Option<StoreError> = None;
         let mut expired = 0usize;
         while retention
-            && self.maintenance_slice(cancel, |st| {
+            && match self.maintenance_slice(cancel, |st| {
                 let mut rids = Vec::new();
                 {
                     let mut stmt = st
@@ -3244,25 +3581,31 @@ impl EncryptedStore {
                 if rids.is_empty() {
                     return Ok(false);
                 }
-                expired += self.delete_rows_locked(st, &rids)?;
+                expired += self.delete_expired_locked(st, &rids)?;
                 Ok(true)
-            })?
+            }) {
+                Err(e) if stops_maintenance(&e) => return Err(e),
+                Err(e) => {
+                    keep_first::<(), _>(&mut failed, Err(e));
+                    false
+                }
+                Ok(more) => more,
+            }
         {}
         if retention {
             self.maintenance_slice(cancel, |st| {
-                st.w()?.execute(
-                    "DELETE FROM audit WHERE ts < $c",
-                    &[("$c", Value::Int64(cutoff))],
-                )?;
-                st.w()?.execute(
-                    "DELETE FROM search_history WHERE ts < $c",
-                    &[("$c", Value::Int64(cutoff))],
-                )?;
-                Self::delete_chats_older_locked(st.w()?, cutoff)?;
-                st.w()?.execute(
-                    "DELETE FROM pause_spans WHERE end < $c",
-                    &[("$c", Value::Int64(cutoff))],
-                )?;
+                let w = st.w()?;
+                let c = [("$c", Value::Int64(cutoff))];
+                keep_first(&mut failed, w.execute("DELETE FROM audit WHERE ts < $c", &c));
+                keep_first(
+                    &mut failed,
+                    w.execute("DELETE FROM search_history WHERE ts < $c", &c),
+                );
+                keep_first(&mut failed, Self::delete_chats_older_locked(w, cutoff));
+                keep_first(
+                    &mut failed,
+                    w.execute("DELETE FROM pause_spans WHERE end < $c", &c),
+                );
                 Ok(())
             })?;
         }
@@ -3284,20 +3627,29 @@ impl EncryptedStore {
             })?;
         }
 
-        let need_orphans = self.maintenance_slice(cancel, |st| Ok(!st.orphans_swept))?;
+        self.maintenance_slice(cancel, |st| {
+            keep_first(&mut failed, self.drop_finished_set_aside(st));
+            Ok(())
+        })?;
+
+        // PRIVACY: the flag is set before the first month, so an image delete that fails during the sweep asks for another one.
+        let need_orphans = self
+            .maintenance_slice(cancel, |st| Ok(!std::mem::replace(&mut st.orphans_swept, true)))?;
         if need_orphans {
-            let mut orphans = 0usize;
-            let months = self.maintenance_slice(cancel, |_| Ok(self.kf_months()))?;
-            for m in months {
-                self.maintenance_slice(cancel, |st| {
-                    orphans += self.delete_orphan_keyframes_locked(st, &m)?;
-                    Ok(())
-                })?;
-            }
-            self.maintenance_slice(cancel, |st| {
-                st.orphans_swept = true;
-                Ok(())
-            })?;
+            let swept = self
+                .maintenance_slice(cancel, |_| Ok(self.kf_months()))
+                .and_then(|months| self.sweep_orphan_keyframes(cancel, months));
+            let orphans = match swept {
+                Ok(n) => n,
+                Err(e) => {
+                    self.wl.lock().orphans_swept = false;
+                    if stops_maintenance(&e) {
+                        return Err(e);
+                    }
+                    keep_first::<(), _>(&mut failed, Err(e));
+                    0
+                }
+            };
             if orphans > 0 {
                 Log::info(&format!("maintenance: {orphans} orphan keyframes deleted"));
             }
@@ -3310,10 +3662,16 @@ impl EncryptedStore {
             })?
         {
             for d in first_day..=last_day {
-                self.maintenance_slice(cancel, |st| {
-                    thinned += self.thin_day_locked(st, &settings.retention, now, cutoff, d)?;
-                    Ok(())
-                })?;
+                match self.maintenance_slice(cancel, |st| {
+                    self.thin_day_locked(st, &settings.retention, now, cutoff, d)
+                }) {
+                    Ok(n) => thinned += n,
+                    Err(e) if stops_maintenance(&e) => return Err(e),
+                    Err(e) => {
+                        keep_first::<(), _>(&mut failed, Err(e));
+                        break;
+                    }
+                }
             }
         }
         if thinned > 0 {
@@ -3322,9 +3680,19 @@ impl EncryptedStore {
 
         let months = self.maintenance_slice(cancel, |_| Ok(self.kf_months()))?;
         for m in months {
-            while self.maintenance_slice(cancel, |st| {
-                self.release_free_pages_one_locked(st, &m, true)
-            })? {}
+            loop {
+                match self.maintenance_slice(cancel, |st| {
+                    self.release_free_pages_one_locked(st, &m, true)
+                }) {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(e) if stops_maintenance(&e) => return Err(e),
+                    Err(e) => {
+                        keep_first::<(), _>(&mut failed, Err(e));
+                        break;
+                    }
+                }
+            }
         }
 
         self.maintenance_slice(cancel, |st| {
@@ -3356,7 +3724,7 @@ impl EncryptedStore {
             "maintenance: {expired} rows expired in {} ms",
             sw.elapsed().as_millis()
         ));
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 
     fn maintenance_slice<T>(
@@ -3394,38 +3762,105 @@ impl EncryptedStore {
         guard
     }
 
+    pub fn delete_images_left_in(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<usize, StoreError> {
+        let first = Self::month_str(from.timestamp_millis());
+        let last = Self::month_str(to.timestamp_millis());
+        // PRIVACY: called while images of a purge are left; a damaged file set aside since then may hold them.
+        self.delete_set_aside_since(&first, &last, to.timestamp_millis())?;
+        let months = self.kf_months().into_iter().filter(|m| (&first..=&last).contains(&m));
+        self.sweep_orphan_keyframes(None, months.collect())
+    }
+
+    fn sweep_orphan_keyframes(
+        &self,
+        cancel: Option<&AtomicBool>,
+        months: Vec<String>,
+    ) -> Result<usize, StoreError> {
+        let mut orphans = 0usize;
+        let mut failed = None;
+        for m in months {
+            let mut after = i64::MIN;
+            loop {
+                match self
+                    .maintenance_slice(cancel, |st| self.delete_orphan_keyframes_locked(st, &m, after))
+                {
+                    Ok(Some((last, n))) => {
+                        orphans += n;
+                        after = last;
+                    }
+                    Ok(None) => break,
+                    Err(e) if stops_maintenance(&e) => return Err(e),
+                    Err(e) => {
+                        keep_first::<(), _>(&mut failed, Err(e));
+                        break;
+                    }
+                }
+            }
+        }
+        failed.map_or(Ok(orphans), Err)
+    }
+
     fn delete_orphan_keyframes_locked(
         &self,
         st: &mut WriteState,
         month: &str,
-    ) -> Result<usize, StoreError> {
-        let mut rows = HashSet::new();
+        after: i64,
+    ) -> Result<Option<(i64, usize)>, StoreError> {
+        let mut rids = Vec::with_capacity(SWEEP_BATCH);
         {
-            let mut stmt = st
-                .w()?
-                .prepare("SELECT rid FROM captures WHERE kf_month=$m")?;
-            stmt.bind_named("$m", Value::Text(month))?;
+            let Some(kc) = self.kf_conn(st, month, false)? else {
+                return Ok(None);
+            };
+            let mut stmt = kc.prepare("SELECT rid FROM kf WHERE rid>$a ORDER BY rid LIMIT $n")?;
+            stmt.bind_all(&[
+                ("$a", Value::Int64(after)),
+                ("$n", Value::Int64(SWEEP_BATCH as i64)),
+            ])?;
             while stmt.step()? {
-                rows.insert(stmt.get_i64(0)?);
+                rids.push(stmt.get_i64(0)?);
             }
         }
-        let Some(kc) = self.kf_conn(st, month, false)? else {
-            return Ok(0);
+        let Some(&last) = rids.last() else {
+            return Ok(None);
         };
-        let mut orphans = Vec::new();
+        let mut owned = HashSet::new();
+        let mut left_behind = Vec::new();
         {
-            let mut stmt = kc.prepare("SELECT rid FROM kf")?;
+            let mut stmt = st.w()?.prepare(&format!(
+                "SELECT c.rid, c.kind=0 AND c.state=1 AND c.keep_keyframe=0
+                        AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.rid=c.rid)
+                 FROM captures c WHERE c.rid IN ({}) AND +c.kf_month=$m AND c.has_keyframe=1",
+                in_list(&rids)
+            ))?;
+            stmt.bind_named("$m", Value::Text(month))?;
             while stmt.step()? {
                 let rid = stmt.get_i64(0)?;
-                if !rows.contains(&rid) {
-                    orphans.push(rid);
+                if stmt.get_i32(1)? == 1 {
+                    left_behind.push(rid);
+                } else {
+                    owned.insert(rid);
                 }
             }
         }
-        for chunk in orphans.chunks(500) {
-            kc.exec_batch(&format!("DELETE FROM kf WHERE rid IN ({})", in_list(chunk)))?;
+        // PRIVACY: an unkept screen that is indexed and has no job left must not keep its image; one set aside unchecked keeps it for the check.
+        if !left_behind.is_empty() {
+            st.w()?.execute(
+                &format!(
+                    "UPDATE captures SET has_keyframe=0 WHERE rid IN ({})",
+                    in_list(&left_behind)
+                ),
+                &[],
+            )?;
         }
-        Ok(orphans.len())
+        rids.retain(|r| !owned.contains(r));
+        if !rids.is_empty() {
+            self.delete_images_locked(st, month, &rids)?;
+        }
+        Ok(Some((last, rids.len())))
     }
 
     pub fn take_pending_query_plan_for_test(&self) -> Result<String, StoreError> {
@@ -3686,6 +4121,18 @@ pub(crate) fn in_list(rids: &[i64]) -> String {
         let _ = write!(&mut out, "{r}");
     }
     out
+}
+
+fn keep_first<T, E: Into<StoreError>>(first: &mut Option<StoreError>, res: Result<T, E>) {
+    if let Err(e) = res {
+        let e = e.into();
+        Log::warn_err("store cleanup step", &e.to_string());
+        first.get_or_insert(e);
+    }
+}
+
+fn stops_maintenance(e: &StoreError) -> bool {
+    matches!(e, StoreError::Cancelled | StoreError::Disposed)
 }
 
 pub(crate) fn checkpoint_locked(st: &WriteState) {

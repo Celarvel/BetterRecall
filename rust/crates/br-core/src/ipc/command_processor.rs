@@ -460,6 +460,7 @@ impl CommandProcessor {
     pub const ERR_NOT_OPEN: &'static str = "Store is not open.";
     pub const ERR_NOT_FOUND: &'static str = "Not found.";
     pub const ERR_INTERNAL: &'static str = "Internal error.";
+    pub const ERR_DRIVE_FULL: &'static str = "Export failed: the drive is full.";
     pub const ERR_RATE: &'static str = "Rate limit exceeded.";
     pub const ERR_TOKEN: &'static str = "Invalid or expired token.";
     pub const ERR_JSON: &'static str = "Invalid JSON.";
@@ -2191,6 +2192,16 @@ impl CommandProcessor {
         None
     }
 
+    pub fn export_io_error(e: &std::io::Error) -> &'static str {
+        const HANDLE_DISK_FULL: i32 = 39;
+        const DISK_FULL: i32 = 112;
+        if matches!(e.raw_os_error(), Some(HANDLE_DISK_FULL | DISK_FULL)) {
+            Self::ERR_DRIVE_FULL
+        } else {
+            "Export failed."
+        }
+    }
+
     fn rate_limited(&self, s: &ClientSession) -> bool {
         if s.kind == PipeKind::Ui {
             return false;
@@ -2592,7 +2603,7 @@ impl CommandProcessor {
             }
             Err(StoreError::Io(e)) => {
                 Log::warn_err("export failed", &e.to_string());
-                Reply::err("Export failed.")
+                Reply::err(Self::export_io_error(&e))
             }
             Err(StoreError::DirectoryNotFound) => {
                 Log::warn("export failed: directory not found");
@@ -2980,9 +2991,17 @@ impl CommandProcessor {
                 } else {
                     None
                 };
-                let Ok(n) = st.purge(&scope2) else {
-                    return Reply::err(Self::ERR_INTERNAL);
-                };
+                // PRIVACY: hashes and open chats are cleared also when a step of the purge failed; the reply says so afterwards.
+                let (mut n, mut undeleted) = (None, None);
+                match st.purge(&scope2) {
+                    Ok(rows) => n = Some(rows),
+                    Err(StoreError::ImagesLeft { rows, images, reason }) => {
+                        Log::warn_err("purge: images left on disk", &reason);
+                        n = Some(rows);
+                        undeleted = Some(images);
+                    }
+                    Err(e) => Log::warn_err("purge", &e.to_string()),
+                }
                 if let Some(queries) = audit_queries
                     && !queries.is_empty()
                 {
@@ -2995,7 +3014,10 @@ impl CommandProcessor {
                             }
                         }
                     }
-                    let _ = st.clear_audit_query_hashes(&hashes);
+                    if let Err(e) = st.clear_audit_query_hashes(&hashes) {
+                        Log::warn_err("purge: audit hashes", &e.to_string());
+                        n = None;
+                    }
                 }
                 if let Some(ref chat) = self.chat {
                     let window = scope2.kind == "last" || scope2.kind == "range";
@@ -3005,12 +3027,21 @@ impl CommandProcessor {
                         if window { scope2.to } else { None },
                     );
                 }
+                if let Some(images) = undeleted {
+                    self.d.agent.notify_privacy(
+                        "Some images are not deleted yet",
+                        &Self::images_left_text(images),
+                    );
+                }
+                let Some(n) = n else {
+                    return Reply::err(Self::ERR_INTERNAL);
+                };
                 self.audit(s, "purge", n as i32, "");
                 self.tell_replays_kept(&scope2, n);
                 return Reply::ok(
                     CoreJson::to_string(&PurgeResult {
                         purged: n as i32,
-                        undeleted: None,
+                        undeleted: undeleted.map(|v| v as i32),
                     })
                     .unwrap(),
                 );
@@ -3155,6 +3186,15 @@ impl CommandProcessor {
             })
             .unwrap(),
         )
+    }
+
+    pub fn images_left_text(images: usize) -> String {
+        let what = if images == 1 {
+            "The captures are gone, but 1 of their images is".to_string()
+        } else {
+            format!("The captures are gone, but {images} of their images are")
+        };
+        format!("{what} still on disk. BetterRecall tries again within the hour and at the next start.")
     }
 
     fn tell_replays_kept(&self, scope: &PurgeScope, purged: usize) {

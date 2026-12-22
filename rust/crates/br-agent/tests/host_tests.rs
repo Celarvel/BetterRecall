@@ -5,7 +5,7 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI32, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -2326,6 +2326,57 @@ fn ui_opens_at_start_for_first_run_and_after_setup_upgrades() {
     assert!(ui_due_at_start(true, true, true, "", "0.5.0-beta"));
     assert!(!ui_due_at_start(true, true, true, "0.5.0-beta", "0.5.0-beta"));
     assert!(!ui_due_at_start(true, true, false, "0.4.5-beta", "0.5.0-beta"));
+}
+
+#[test]
+fn a_panic_delete_stays_owed_until_its_images_are_gone() {
+    let _why = br_testwhy::why!("PRIVACY: fix070-embed purge: the retry of a panic delete found no rows any more and said everything is deleted while an image was still on disk; it stays owed until the image is gone too");
+    let dir = TempDir::new("owed_images");
+    fs::write(
+        DataPaths::settings_file(dir.path()),
+        r#"{"security":{"keyProtection":"dpapi"},"privacy":{"panicPurgeMinutes":5}}"#,
+    )
+    .unwrap();
+    let (core, agent) = dpapi_host(dir.path());
+    core.open_store(&CancelToken::none()).unwrap();
+    let mut cap = new_screen_capture(vec![2]);
+    cap.ts = Utc::now() - ChronoDuration::seconds(5);
+    let id = core.store().unwrap().add_screen_capture(&cap).unwrap();
+    agent.shutdown();
+    core.shutdown();
+    drop((agent, core));
+    let month = DataPaths::keyframes_dir(dir.path()).join(format!("{}.db", cap.ts.format("%Y-%m")));
+    let bytes = fs::read(&month).unwrap();
+    fs::write(&month, vec![0x5Au8; 8192]).unwrap();
+
+    let (core, agent) = dpapi_host(dir.path());
+    core.open_store(&CancelToken::none()).unwrap();
+    let notices = Arc::new(AtomicUsize::new(0));
+    let seen = notices.clone();
+    let _guard = core.on_purged(move |_| {
+        seen.fetch_add(1, Ordering::AcqRel);
+    });
+    agent.panic();
+    let store = core.store().unwrap();
+    assert_eq!(0, store.count_purge(&PurgeScope::for_id(&id)).unwrap());
+    let owed = || {
+        fs::read_to_string(DataPaths::holds_file(dir.path())).is_ok_and(|s| {
+            let v: serde_json::Value = serde_json::from_str(&s).unwrap();
+            v["owedPurges"].as_array().is_some_and(|a| !a.is_empty())
+        })
+    };
+    assert!(owed());
+    agent.retry_owed_purges();
+    assert!(owed(), "no row left, but the image is");
+    assert_eq!(1, notices.load(Ordering::Acquire), "r-embed2 E4: the retry has no rows to report");
+    fs::write(&month, bytes).unwrap();
+    assert_eq!(1, store.keyframe_count_for_test().unwrap());
+    agent.retry_owed_purges();
+    assert_eq!(0, store.keyframe_count_for_test().unwrap());
+    assert!(!owed());
+    drop(store);
+    agent.shutdown();
+    core.shutdown();
 }
 
 #[test]

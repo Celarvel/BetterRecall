@@ -22,7 +22,10 @@ use crate::crypto::{
     CryptoError, HelloInterop, HelloVerifyResult, SecureKey, UnlockPassword, tpm_seal,
 };
 use crate::log::Log;
+use crate::store::set_aside::key_fits;
 use crate::win32;
+
+pub(crate) const STORE_LABEL: &str = "betterrecall-sqlite";
 
 type SettingsFn = Arc<dyn Fn() -> Settings + Send + Sync>;
 type ClockFn = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
@@ -737,6 +740,19 @@ impl KeyVault {
             return Ok(false);
         };
 
+        // PRIVACY: the code of an earlier data key must not replace the key of the data that is here now, or that data is lost at the next start.
+        let same = match &st.key {
+            Some(loaded) => loaded.derive(STORE_LABEL, 32)? == key.derive(STORE_LABEL, 32)?,
+            None => false,
+        };
+        if !same
+            && !key_fits(&DataPaths::store_db(&self.home), &key.derive(STORE_LABEL, 32)?)
+                .unwrap_or(st.key.is_none())
+        {
+            Log::warn("recovery code refused: it belongs to an earlier data key, not to the data here");
+            return Ok(false);
+        }
+
         let _ = self.refresh_unreadable_locked(&mut st);
         let mut configured = (self.settings)().security.key_protection;
         // PRIVACY: settings.json was not checked yet, so a passphrase wrap is kept and dpapi is only the fallback; the guard check finishes a change the user approved.
@@ -1175,7 +1191,9 @@ impl KeyVault {
     pub fn destroy_key(&self) -> Result<(), CryptoError> {
         let mut st = self.gate.lock().expect("vault gate");
         let file_result = self.shred_key_file();
-        let _ = shred_file(&self.recovery_file);
+        if let Err(e) = shred_file_with_retries(&self.recovery_file, 20) {
+            Log::error_err("the recovery code file of the deleted key could not be deleted (in use)", &e.to_string());
+        }
         let _ = remove_file_quiet(&self.owner_file);
         let _ = remove_file_quiet(&self.throttle_file);
         self.delete_own_tpm_key();

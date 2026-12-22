@@ -4,7 +4,7 @@
 //! Storage policy: change score and window/app switch flag per screen row, progressive thinning,
 //! deletion for space (`storage.overwrite`), legacy month-file rebuild, and live/free byte counts.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -16,7 +16,7 @@ use crate::log::Log;
 use crate::sqlite::{Connection, Value};
 use crate::store::StoreError;
 use crate::store::encrypted_store::{
-    EncryptedStore, WriteState, db_trio, shm_path, take_notice_locked, wal_path,
+    EncryptedStore, WriteState, db_trio, in_list, shm_path, take_notice_locked, wal_path,
 };
 use crate::win32;
 
@@ -39,6 +39,11 @@ pub(crate) struct MonthRebuild {
 }
 
 impl EncryptedStore {
+    pub(crate) fn history_days(&self) -> Result<Option<i64>, StoreError> {
+        let oldest = self.wl.lock().w()?.query_scalar_i64("SELECT min(ts) FROM captures", &[])?;
+        Ok(oldest.map(|t| (Utc::now().timestamp_millis() - t).max(0) / DAY_MS))
+    }
+
     pub(crate) fn migrate_storage(w: &Connection, cols: &HashSet<String>) -> Result<(), StoreError> {
         if !cols.contains("change_pct") {
             w.exec_batch("ALTER TABLE captures ADD COLUMN change_pct REAL")?;
@@ -178,7 +183,7 @@ impl EncryptedStore {
             .take(drop as usize)
             .map(|x| x.rid)
             .collect();
-        self.delete_rows_locked(st, &rids)
+        self.delete_expired_locked(st, &rids)
     }
 
     fn space_order_locked(w: &Connection, max: usize) -> Result<Vec<i64>, StoreError> {
@@ -228,10 +233,29 @@ impl EncryptedStore {
                     if rids.is_empty() {
                         break;
                     }
-                    total += self.delete_rows_locked(&mut st, &rids)?;
+                    // PRIVACY: images go first. If they cannot, the rows stay too: deleting rows alone frees nothing, and the next check would go on with newer history.
+                    for (m, l) in Self::images_by_month(st.w()?, &rids)? {
+                        if let Err(e) = self.delete_images_locked(&mut st, &m, &l) {
+                            let reason = e.to_string();
+                            let e = StoreError::ImagesLeft { rows: total, images: l.len(), reason };
+                            Log::warn_err("storage: no space freed", &e.to_string());
+                            return Err(e);
+                        }
+                    }
+                    total += match self.delete_rows_locked(&mut st, &rids) {
+                        Err(StoreError::ImagesLeft { rows, images, reason }) => {
+                            let e = StoreError::ImagesLeft { rows: total + rows, images, reason };
+                            Log::warn_err("storage: no space freed", &e.to_string());
+                            return Err(e);
+                        }
+                        r => r?,
+                    };
                 }
                 if total > 0 {
                     self.drop_empty_month_files_locked(&mut st)?;
+                    if let Err(e) = self.drop_finished_set_aside(&st) {
+                        Log::warn_err("damaged keyframe file not deleted", &e.to_string());
+                    }
                     for m in self.kf_months() {
                         let _ = self.release_free_pages_one_locked(&mut st, &m, false)?;
                     }
@@ -244,6 +268,23 @@ impl EncryptedStore {
         };
         self.raise(notice);
         res
+    }
+
+    fn images_by_month(
+        w: &Connection,
+        rids: &[i64],
+    ) -> Result<BTreeMap<String, Vec<i64>>, StoreError> {
+        let mut months: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+        for chunk in rids.chunks(500) {
+            let mut stmt = w.prepare(&format!(
+                "SELECT kf_month, rid FROM captures WHERE rid IN ({}) AND +kf_month IS NOT NULL",
+                in_list(chunk)
+            ))?;
+            while stmt.step()? {
+                months.entry(stmt.get_string(0)?).or_default().push(stmt.get_i64(1)?);
+            }
+        }
+        Ok(months)
     }
 
     fn drop_empty_month_files_locked(&self, st: &mut WriteState) -> Result<(), StoreError> {
@@ -536,7 +577,7 @@ impl EncryptedStore {
         for m in self.kf_months() {
             let p = self.kf_path(&m);
             files += Self::file_size(&p) + Self::file_size(&wal_path(&p));
-            if let Some(c) = self.kf_conn(&mut st, &m, false)? {
+            if let Ok(Some(c)) = self.kf_conn(&mut st, &m, false) {
                 free += free_bytes(c);
             }
         }

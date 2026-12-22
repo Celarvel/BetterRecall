@@ -1875,6 +1875,7 @@
  "The chat will send captures to the AI without showing you the approval card first.": "La discussion enverra les captures à l'IA sans afficher la carte d'approbation au préalable.",
  "The confirmation expired. Start again.": "La confirmation a expiré. Recommencez.",
  "The current rules file cannot be parsed: {0}": "Impossible d'analyser le fichier de règles actuel : {0}",
+ "The drive you are exporting to is full. Nothing was exported.": "Le lecteur de destination est plein. Rien n'a été exporté.",
  "The export is not encrypted": "L'export n'est pas chiffré",
  "The first press locks at once; a second press within 10 seconds deletes recent history.": "Un premier appui verrouille aussitôt ; un second sous 10 s supprime l'historique récent.",
  "The full edition needs {0} or later.": "L'édition complète requiert {0} ou ultérieur.",

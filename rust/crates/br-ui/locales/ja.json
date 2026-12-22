@@ -1875,6 +1875,7 @@
  "The chat will send captures to the AI without showing you the approval card first.": "チャットが事前承認カードを表示せずにキャプチャを AI へ送信します。",
  "The confirmation expired. Start again.": "確認の有効期限が切れました。最初からやり直してください。",
  "The current rules file cannot be parsed: {0}": "現在のルール ファイルを解析できません: {0}",
+ "The drive you are exporting to is full. Nothing was exported.": "エクスポート先のドライブがいっぱいです。何もエクスポートされませんでした。",
  "The export is not encrypted": "エクスポートは暗号化されません",
  "The first press locks at once; a second press within 10 seconds deletes recent history.": "1 回押すと即座にロックし、10 秒以内に 2 回目を押すと直近の履歴を削除します。",
  "The full edition needs {0} or later.": "フル エディションには {0} 以降が必要です。",
