@@ -1341,3 +1341,29 @@ fn an_empty_config_file_counts_as_a_missing_one_c16() {
         assert_eq!(blank.starts_with(b"\xEF\xBB\xBF"), fs::read(&cfg).unwrap().starts_with(b"\xEF\xBB\xBF"));
     }
 }
+
+#[test]
+fn a_config_changed_during_the_retries_is_kept_s21_e5() {
+    let _why = br_testwhy::why!("s21 E5: while another program held a client's config, Add retried and then replaced it with text made from the old file, so a server entry that program had just saved was lost; the file is compared before every try");
+    use std::io::Write as _;
+    use std::os::windows::fs::OpenOptionsExt;
+    let tmp = new_test_dir("changed-config");
+    let env = env_in(tmp.path());
+    let config = env.home.join(".cursor").join("mcp.json");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, "{}").unwrap();
+    let mut held = fs::OpenOptions::new().write(true).share_mode(3).open(&config).unwrap();
+    let add_env = env.clone();
+    let adding = std::thread::spawn(move || add(&add_env, "cursor", &sample_relay(), None));
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    held.write_all(br#"{"mcpServers":{"other":{"command":"x"}}}"#).unwrap();
+    drop(held);
+    let res = adding.join().unwrap();
+    let now = fs::read_to_string(&config).unwrap();
+    assert!(now.contains("\"other\""), "{res:?}: {now}");
+    assert_eq!(res.is_ok(), now.contains("betterrecall"), "{res:?}: {now}");
+    assert_no_temp_files(config.parent().unwrap());
+    assert!(add(&env, "cursor", &sample_relay(), None).is_ok());
+    let both = fs::read_to_string(&config).unwrap();
+    assert!(both.contains("\"other\"") && both.contains("betterrecall"));
+}
