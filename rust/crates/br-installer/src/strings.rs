@@ -462,6 +462,7 @@ pub fn error_summary(err: &InstallError) -> String {
             t("another BetterRecall installer is already running").to_string()
         }
         InstallError::Models(reason) => tf("model download failed: {0}", &[reason]),
+        InstallError::DataLeft { error, .. } => error_summary(error),
         InstallError::Integrity(reason) => tf("integrity check failed: {0}", &[reason]),
         InstallError::Cancelled
         | InstallError::Other(_)

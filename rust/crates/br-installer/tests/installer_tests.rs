@@ -4769,3 +4769,22 @@ fn delete_everything_reports_a_tpm_key_it_could_not_delete() {
     }
     assert!(format_finish_outcome(Action::Uninstall, &out).detail.contains("TPM"));
 }
+
+#[test]
+fn a_shortcut_error_does_not_hide_the_data_that_is_left() {
+    let _why = br_testwhy::why!("s21 R3: with the shortcut and a clip both open, the error named only the shortcut and the clip that stayed was never named");
+    use br_installer::wizard::model::format_finish_error;
+    let env = TestEnv::new("r3-both");
+    let clip = env.ctx.home.join("replays").join(CLIP);
+    write_file(&clip);
+    install_plain(&env);
+    let shortcut = shortcut_path(&env.ctx);
+    let _held = [hold_open(&clip), hold_open(&shortcut)];
+    let err = delete_everything(&env).expect_err("the shortcut error is reported");
+    assert_eq!(err.exit_code(), exit_code::OTHER);
+    let page = format_finish_error(&err);
+    assert!(page.summary.contains(&shortcut.display().to_string()), "{page:?}");
+    assert!(page.detail.contains(CLIP), "{page:?}");
+    assert!(!page.summary.contains(CLIP) && err.to_string().contains(CLIP), "{err}");
+    assert!(!DataPaths::logs_dir(&env.ctx.home).exists());
+}

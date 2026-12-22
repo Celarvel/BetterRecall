@@ -639,6 +639,11 @@ pub fn format_finish_error(err: &InstallError) -> FinishMessage {
             summary: strings::error_summary(err),
             detail: strings::HINT_INTEGRITY.to_string(),
         },
+        InstallError::DataLeft { left, .. } => FinishMessage {
+            header: strings::FINISH_HEADER_ERROR,
+            summary: strings::error_summary(err),
+            detail: left.clone(),
+        },
         InstallError::Other(_)
         | InstallError::Usage(_)
         | InstallError::UnsupportedWindows(_)

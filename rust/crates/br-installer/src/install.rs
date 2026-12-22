@@ -754,7 +754,7 @@ pub fn uninstall_with_progress(
     }
     let outcome = uninstall_with_progress_inner(ctx, opts, progress);
     if let Err(ref e) = outcome
-        && (!opts.delete_data || ctx.home.exists())
+        && (!opts.delete_data || DataPaths::logs_dir(&ctx.home).exists())
     {
         log_line(
             &ctx.home,
@@ -943,7 +943,16 @@ fn uninstall_with_progress_inner(
     } else {
         None
     };
-    unregistered?;
+    if let Err(error) = unregistered {
+        return Err(if data_left.is_empty() {
+            error
+        } else {
+            InstallError::DataLeft {
+                error: Box::new(error),
+                left: crate::strings::finish_uninstalled_data_left(&data_left),
+            }
+        });
+    }
 
     progress.step(Step::Done);
     Ok(Outcome::Uninstalled {
