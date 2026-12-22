@@ -94,7 +94,15 @@ Ran on GitHub for the first time in the dry run of section 7.
 - Same 1111 files in both layouts, 1095 of them byte-identical.
 - The other 16: our 5 exes, the 10 Visual C++ runtime DLLs (5 in the root, 5 in `worker\`) and the notice line that names the runtime version.
 - Cause: GitHub builds with MSVC 14.52, the PC has 14.44. The exes have the same size, security flags and subsystem; they differ in the C runtime parts linked in.
-- So the installer CI publishes is not the one hand-tested on the PC. Update Visual Studio Build Tools on the PC to 14.52, and hand-test the CI installer before publishing.
+- So the installer CI publishes was not the one hand-tested on the PC.
+
+**Compared again on 2026-12-23, after the PC got the same build tools (MSVC 14.52.37025):**
+
+- Same 1111 files, 1106 byte-identical. The 10 runtime DLLs and the notice line now match.
+- Only our 5 exes still differ. The linker and every C/C++ tool version recorded in them are the same, and so is the size of the code section.
+- Found difference: the folder of the Rust packages is embedded in panic messages (`C:\Users\<name>\.cargo\...`, 1806 times in the UI exe), and it has another length on GitHub, which shifts the data after it. Build times differ too. Not proven to be the only cause: that needs a build with the paths mapped to a fixed name.
+- An installer built on the PC therefore contains the Windows user name of the builder; one built by GitHub does not. `--remap-path-prefix` would remove it and make the two builds comparable.
+- Hand-test the CI installer before publishing all the same.
 
 ## 8. Cost of a release (2026-12-22)
 
