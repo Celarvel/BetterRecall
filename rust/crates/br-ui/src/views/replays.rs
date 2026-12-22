@@ -383,6 +383,18 @@ impl ReplaysView {
         cx.spawn_in(window, async move |weak, cx| {
             let mut path = match picked.await {
                 Ok(Ok(Some(p))) => p,
+                Ok(Err(err)) => {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.banner = Some(ReplayBanner {
+                            severity: InfoBarSeverity::Error,
+                            title: String::new(),
+                            message: err.to_string(),
+                            action: None,
+                        });
+                        cx.notify();
+                    });
+                    return;
+                }
                 _ => return,
             };
             if path.extension().is_none() {

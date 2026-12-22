@@ -51,6 +51,7 @@ enum ListError {
     Delete,
     Rename,
     Load,
+    Bypass,
 }
 
 #[derive(Debug, Clone)]
@@ -92,12 +93,17 @@ impl ChatPageView {
     fn turn_off_bypass(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let agent = self.agent.clone();
         cx.spawn_in(window, async move |weak, cx| {
-            let _ = cx
+            let res = cx
                 .background_spawn(async move {
                     agent.set_bool_setting(crate::views::bypass::AI_KEY, false)
                 })
                 .await;
-            let _ = weak.update(cx, |_, cx| cx.notify());
+            let _ = weak.update(cx, |this, cx| {
+                if let Err(err) = res {
+                    this.list_error = Some((ListError::Bypass, err.message));
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -296,7 +302,7 @@ impl ChatPageView {
                         }
                         this.reload_list(cx);
                     }
-                    Err(_) => {}
+                    Err(err) => this.list_error = Some((ListError::Load, err.message)),
                 }
                 cx.notify();
             });
@@ -1020,6 +1026,7 @@ impl Render for ChatPageView {
                                         ListError::Delete => tr("Could not delete"),
                                         ListError::Rename => tr("Could not rename"),
                                         ListError::Load => tr("Could not load chats"),
+                                        ListError::Bypass => "",
                                     },
                                     err,
                                 )
