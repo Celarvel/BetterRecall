@@ -5,6 +5,7 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +15,7 @@ use br_contracts::{CoreHostOptions, DataPaths};
 use br_core::crypto::TpmProvider;
 use br_core::{
     CancelToken, CommandProcessor, CoreHost, GUARD_KEY_LABEL, GUARD_META_KEY, GuardCheckOutcome,
-    KeyVault, SettingsGuard, win32,
+    KeyVault, SettingsGuard, SettingsStore, win32,
 };
 use common::TempHome;
 use common::ports::{PortFixture, PortFixtureOpts};
@@ -136,7 +137,8 @@ fn sign_baseline(host: &CoreHost, change: impl FnOnce(&mut serde_json::Map<Strin
     let path = DataPaths::settings_guard_file(host.home());
     let mut v: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     change(v["values"].as_object_mut().unwrap());
-    let payload = format!("{}:{}", v["seq"], serde_json::to_string(&v["values"]).unwrap());
+    let sorted: BTreeMap<String, Value> = serde_json::from_value(v["values"].clone()).unwrap();
+    let payload = format!("{}:{}", v["seq"], serde_json::to_string(&sorted).unwrap());
     let sub = host.keys().derive(GUARD_KEY_LABEL).unwrap();
     let mac: String = win32::hmac_sha256(&sub, payload.as_bytes())
         .iter()
@@ -214,15 +216,16 @@ fn a_settings_edit_never_moves_the_key_from_tpm_to_dpapi() {
 #[test]
 fn a_baseline_without_the_key_takes_the_wrap_as_the_truth() {
     let _why = br_testwhy::why!("keyprot-070: baselines signed by 0.7.0 and older do not hold security.keyProtection; the wrap of the key file decides then, an edit is put back and an unchanged setting gives no notice");
-    for (first, edited, want_wrap, want_setting) in [
-        ("passphrase", Some("dpapi"), "passphrase", "passphrase"),
-        ("passphrase", Some("tpm"), "passphrase", "passphrase"),
-        ("passphrase", Some("deleted"), "passphrase", "passphrase"),
-        ("tpm", Some("dpapi"), "tpm", "auto"),
-        ("passphrase", None, "passphrase", "passphrase"),
-        ("dpapi", None, "dpapi", "dpapi"),
-        ("tpm", None, "tpm", "tpm"),
-        ("auto", None, "tpm", "auto"),
+    for (first, edited, restored, want_wrap, want_setting) in [
+        ("passphrase", Some("dpapi"), true, "passphrase", "passphrase"),
+        ("passphrase", Some("tpm"), true, "passphrase", "passphrase"),
+        ("passphrase", Some("auto"), false, "passphrase", "auto"),
+        ("passphrase", Some("deleted"), false, "passphrase", "auto"),
+        ("tpm", Some("dpapi"), true, "tpm", "auto"),
+        ("passphrase", None, false, "passphrase", "passphrase"),
+        ("dpapi", None, false, "dpapi", "dpapi"),
+        ("tpm", None, false, "tpm", "tpm"),
+        ("auto", None, false, "tpm", "auto"),
     ] {
         let h = TempHome::new(Some(first));
         let tpm = Arc::new(FakeTpm::default());
@@ -235,12 +238,152 @@ fn a_baseline_without_the_key_takes_the_wrap_as_the_truth() {
             edit(&h, mode);
         }
         let (host, outcome) = started(&h, &tpm);
-        assert_eq!(edited.is_some(), restored_key(&outcome), "{first} {edited:?}: {outcome:?}");
+        assert_eq!(restored, restored_key(&outcome), "{first} {edited:?}: {outcome:?}");
         assert_eq!(want_setting, on_disk(&h), "{first} {edited:?}");
         assert_eq!(want_wrap, wrap(&h), "{first} {edited:?}");
         assert_eq!(GuardCheckOutcome::Unchanged, reconcile(&host), "{first} {edited:?}");
         stop(host);
     }
+}
+
+#[test]
+fn automatic_chosen_on_an_older_version_gives_no_notice_and_keeps_the_passphrase() {
+    let _why = br_testwhy::why!("keyprot-070 K2: auto picked in the app on 0.7.0 or older left a passphrase wrap, and the first start of the new build called that an edit from outside; auto is taken over without a notice, never re-wraps at a start, and a later edit is still put back");
+    for no_baseline in [false, true] {
+        for later in ["dpapi", "tpm"] {
+            let h = TempHome::new(Some("passphrase"));
+            let tpm = Arc::new(FakeTpm::default());
+            let host = first_start(&h, &tpm);
+            if no_baseline {
+                host.store().unwrap().set_meta(GUARD_META_KEY, None).unwrap();
+                fs::remove_file(DataPaths::settings_guard_file(h.path())).unwrap();
+            } else {
+                sign_baseline(&host, |v| {
+                    v.remove(KEY);
+                });
+            }
+            stop(host);
+            edit(&h, "auto");
+            let (host, outcome) = started(&h, &tpm);
+            let want = if no_baseline {
+                GuardCheckOutcome::FirstUseWritten
+            } else {
+                GuardCheckOutcome::UpdatedStronger
+            };
+            assert_eq!(want, outcome);
+            stop(host);
+            for _ in 0..2 {
+                let (host, outcome) = started(&h, &tpm);
+                assert_eq!(GuardCheckOutcome::Unchanged, outcome);
+                stop(host);
+                assert_eq!("passphrase", wrap(&h));
+                assert_eq!("auto", on_disk(&h));
+            }
+            edit(&h, later);
+            let (host, outcome) = started(&h, &tpm);
+            assert!(restored_key(&outcome), "{later}: {outcome:?}");
+            stop(host);
+            assert_eq!("passphrase", wrap(&h), "{later}");
+        }
+    }
+}
+
+#[test]
+fn automatic_chosen_in_the_app_replaces_the_passphrase() {
+    let _why = br_testwhy::why!("keyprot-070 K1: Automatic chosen in the app left the passphrase wrap, so after a forgotten passphrase the recovery code was asked at every start; an approved auto re-wraps to the TPM, or to dpapi without one");
+    for dead in [false, true] {
+        for by_code in [false, true] {
+            let f = PortFixture::with_opts(PortFixtureOpts {
+                key_protection: "passphrase",
+                load_silent: false,
+                ..Default::default()
+            });
+            let tpm = Arc::new(FakeTpm::default());
+            tpm.dead.store(dead, Ordering::SeqCst);
+            f.vault.set_tpm_provider_for_test(tpm.clone());
+            f.vault.set_argon_params_for_test(8192, 1, 1);
+            let mut ui = PortFixture::ui();
+            f.agent.unlocked.store(true, Ordering::Release);
+            assert!(f.vault.unlock_with_passphrase(PASS));
+            let before = f.vault.derive("x").unwrap().to_vec();
+            let line = if by_code {
+                let code = f.vault.create_recovery_code().unwrap();
+                format!("recovery unlock {}", json!({ "code": code }))
+            } else {
+                format!("passphrase verify {}", json!({ "passphrase": PASS }))
+            };
+            let (ok, _, err) = f.call(&mut ui, &line);
+            assert!(ok, "{err:?}");
+            assert_eq!("passphrase", wrap(&f.home));
+            let (ok, _, err) = f.call(&mut ui, "confirm-presence");
+            assert!(ok, "{err:?}");
+            let (ok, _, err) =
+                f.call(&mut ui, r#"settings set {"security":{"keyProtection":"auto"}}"#);
+            assert!(ok, "{err:?}");
+            wait_wrap(&f.home, if dead { "dpapi" } else { "tpm" });
+
+            for _ in 0..3 {
+                let settings = SettingsStore::load(f.home.path());
+                let v = KeyVault::new(f.home.path(), move || settings.current(), None, false);
+                v.set_tpm_provider_for_test(tpm.clone());
+                assert!(!v.needs_passphrase());
+                assert!(v.try_load_silent().unwrap());
+                assert_eq!(before, v.derive("x").unwrap().to_vec());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_damaged_key_file_and_an_edit_do_not_choose_dpapi_at_recovery() {
+    let _why = br_testwhy::why!("keyprot-070 K3: with datakey.bin gone or damaged the recovery code wrapped the key with an edited dpapi; the TPM is tried first, and a signed dpapi is applied by the guard check");
+    for damaged in [false, true] {
+        for (first, want) in [("passphrase", "tpm"), ("dpapi", "dpapi")] {
+            let h = TempHome::new(Some(first));
+            let tpm = Arc::new(FakeTpm::default());
+            let host = first_start(&h, &tpm);
+            let code = host.keys().create_recovery_code().unwrap();
+            stop(host);
+            let file = DataPaths::key_file(h.path());
+            if damaged {
+                fs::write(&file, [1u8, 2, 3]).unwrap();
+            } else {
+                fs::remove_file(&file).unwrap();
+            }
+            edit(&h, "dpapi");
+            let host = start(&h, &tpm);
+            assert!(host.keys().unlock_with_recovery_code(&code).unwrap());
+            assert_eq!("tpm", wrap(&h), "{first}");
+            open(&host);
+            let outcome = reconcile(&host);
+            assert_eq!(first == "passphrase", restored_key(&outcome), "{first}: {outcome:?}");
+            assert_eq!(first, on_disk(&h));
+            assert_eq!(want, wrap(&h), "{first}");
+            stop(host);
+        }
+    }
+}
+
+#[test]
+fn a_guard_file_without_a_valid_database_copy_approves_nothing() {
+    let _why = br_testwhy::why!("keyprot-070 K4: an old guard file that says dpapi counted as approval when the database copy was broken; only a valid database copy lets the guard check finish a re-wrap");
+    let h = TempHome::new(Some("passphrase"));
+    let tpm = Arc::new(FakeTpm::default());
+    let host = first_start(&h, &tpm);
+    sign_baseline(&host, |v| {
+        v.insert(KEY.to_string(), json!("dpapi"));
+    });
+    host.store().unwrap().set_meta(GUARD_META_KEY, Some("junk")).unwrap();
+    stop(host);
+    edit(&h, "dpapi");
+    let (host, outcome) = started(&h, &tpm);
+    assert!(restored_key(&outcome), "{outcome:?}");
+    stop(host);
+    let (host, outcome) = started(&h, &tpm);
+    assert_eq!(GuardCheckOutcome::Unchanged, outcome);
+    stop(host);
+    assert_eq!("passphrase", wrap(&h));
+    assert_eq!("passphrase", on_disk(&h));
 }
 
 #[test]

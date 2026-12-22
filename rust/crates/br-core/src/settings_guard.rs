@@ -227,6 +227,11 @@ impl SettingsGuard {
         let kept_wrap = key_protection_weaker(wrap, &current.security.key_protection)
             .then(|| if wrap == KeyVault::MODE_PASSPHRASE { wrap } else { "auto" });
 
+        // PRIVACY: before keyProtection was guarded, auto could be picked in the app and left a passphrase wrap. Auto alone never re-wraps, so it is taken over without a notice.
+        let old_auto =
+            wrap == KeyVault::MODE_PASSPHRASE && current.security.key_protection == "auto";
+        let meta_valid = matches!(meta_cand, Candidate::Valid(_, _));
+
         // PRIVACY: if neither copy has a valid HMAC, do not silently trust tampered settings; wait for a presence-confirmed save.
         let (auth, rewrite_file, promote_meta): (GuardFile, Option<String>, Option<String>) =
             match (file_cand, meta_cand) {
@@ -246,7 +251,9 @@ impl SettingsGuard {
                     (m, Some(m_raw), None)
                 }
                 (Candidate::Missing, Candidate::Missing)
-                    if kept_wrap.is_some() && !approved.contains(KEY_PROTECTION) =>
+                    if kept_wrap.is_some()
+                        && !old_auto
+                        && !approved.contains(KEY_PROTECTION) =>
                 {
                     let mut values = extract_guarded_values(&current);
                     values.remove(KEY_PROTECTION);
@@ -327,6 +334,7 @@ impl SettingsGuard {
         }
         let mut baseline = auth.values.clone();
         let current_values = extract_guarded_values(&current);
+        let approved_now = approved.contains(KEY_PROTECTION);
         for k in approved {
             if let Some(v) = current_values.get(k) {
                 baseline.insert(k.to_string(), v.clone());
@@ -334,12 +342,15 @@ impl SettingsGuard {
         }
         if let Some(mode) = kept_wrap {
             let signed = baseline.get(KEY_PROTECTION);
-            if signed.is_some() && signed == current_values.get(KEY_PROTECTION) {
-                // PRIVACY: the change was approved but not finished, for example after a crash. Only the database copy proves that the file copy is not an old one.
-                if db.is_some() {
+            let same = signed.is_some() && signed == current_values.get(KEY_PROTECTION);
+            if same && (meta_valid || old_auto || approved_now) {
+                // PRIVACY: the change was approved but not finished, for example after a crash. Only a valid database copy proves that the file copy is not an old one. A signed auto over a passphrase can also come from a rescue that could not save the setting, so it never re-wraps here.
+                if meta_valid && !old_auto {
                     keys.migrate_approved();
                 }
-            } else if wrap == KeyVault::MODE_PASSPHRASE || signed.is_none() {
+            } else if signed.is_none() && old_auto {
+                trust_missing.push(KEY_PROTECTION);
+            } else if wrap == KeyVault::MODE_PASSPHRASE || signed.is_none() || same {
                 baseline.insert(KEY_PROTECTION.to_string(), Value::from(mode));
             }
         } else if !baseline.contains_key(KEY_PROTECTION) {

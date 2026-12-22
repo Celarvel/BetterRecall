@@ -739,10 +739,10 @@ impl KeyVault {
 
         let _ = self.refresh_unreadable_locked(&mut st);
         let mut configured = (self.settings)().security.key_protection;
-        // PRIVACY: settings.json was not checked yet, so a passphrase or TPM wrap is kept; the guard check finishes a change the user approved.
+        // PRIVACY: settings.json was not checked yet, so a passphrase wrap is kept and dpapi is only the fallback; the guard check finishes a change the user approved.
         if st.file_mode == Some(Self::MODE_PASSPHRASE) {
             configured = Self::MODE_PASSPHRASE.to_string();
-        } else if st.file_mode == Some(Self::MODE_TPM) && configured == Self::MODE_DPAPI {
+        } else if st.file_mode != Some(Self::MODE_DPAPI) && configured == Self::MODE_DPAPI {
             configured = "auto".to_string();
         }
         let mut final_mode = st.file_mode.unwrap_or(Self::MODE_DPAPI);
@@ -1111,6 +1111,9 @@ impl KeyVault {
         let want: &'static str = match want_str.as_str() {
             Self::MODE_TPM => Self::MODE_TPM,
             Self::MODE_DPAPI => Self::MODE_DPAPI,
+            "auto" if approved && st.file_mode == Some(Self::MODE_PASSPHRASE) => {
+                self.resolve_new_mode("auto", true)
+            }
             _ => return,
         };
         if st.file_mode == Some(want) {
