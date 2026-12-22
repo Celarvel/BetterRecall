@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use br_contracts::{DataPaths, InstallLayout, PipeNames};
 use br_fetch::{Catalog, CatalogFile, Component};
+use br_installer::install::DataLeft;
 use br_installer::{
     APP_SUBKEY, Action, CLEANUP_VALUE_NAME, Ctx, DISPLAY_NAME, InstallError, InstallOpts, LICENSE_ENTRY, ModelMode,
     ModelsResult, ModifyOpts, OLD_PREFIX, Outcome, PUBLISHER, ProcInfo, Progress, RUNONCE_SUBKEY, RUN_SUBKEY,
@@ -708,7 +709,7 @@ fn uninstall_cleans_install_reg_and_shortcut_but_keeps_home() {
             data_folder_kept: None,
             models_kept: None,
             data_kept: Some(env.ctx.home.clone()),
-            data_left: Vec::new(),
+            data_left: Default::default(),
         }
     );
 
@@ -1773,7 +1774,7 @@ fn i7_integrity_staging_modify_and_uninstall_behaviour() {
             data_folder_kept: None,
             models_kept: None,
             data_kept: Some(env.ctx.home.clone()),
-            data_left: Vec::new(),
+            data_left: Default::default(),
         }
     );
     assert!(!env.ctx.install_dir.exists());
@@ -3370,7 +3371,7 @@ fn n2_delete_data_with_unknown_file_reports_folder_kept() {
             data_folder_kept: Some(env.ctx.home.clone()),
             models_kept: None,
             data_kept: None,
-            data_left: Vec::new(),
+            data_left: Default::default(),
         }
     );
     assert!(extra.exists(), "unknown file must remain");
@@ -3746,7 +3747,7 @@ fn delete_home_data_removes_capture_monitors_txt_s7_9() {
             data_folder_kept: None,
             models_kept: None,
             data_kept: None,
-            data_left: Vec::new(),
+            data_left: Default::default(),
         }
     );
     assert!(!monitors.exists());
@@ -4149,7 +4150,7 @@ fn uninstall_delete_data_keep_models_keeps_only_models() {
             data_folder_kept: None,
             models_kept: Some(models.clone()),
             data_kept: None,
-            data_left: Vec::new(),
+            data_left: Default::default(),
         }
     );
     assert!(models.join("ocr").join("model.onnx").is_file(), "models stay");
@@ -4343,8 +4344,30 @@ fn deleted_except(data_left: Vec<PathBuf>) -> Outcome {
         data_folder_kept: None,
         models_kept: None,
         data_kept: None,
-        data_left,
+        data_left: DataLeft {
+            files: data_left,
+            ..Default::default()
+        },
     }
+}
+
+fn deleted_except_folders(folders: Vec<PathBuf>) -> Outcome {
+    Outcome::Uninstalled {
+        reboot_required: false,
+        data_folder_kept: None,
+        models_kept: None,
+        data_kept: None,
+        data_left: DataLeft {
+            folders,
+            ..Default::default()
+        },
+    }
+}
+
+fn dead_junction(link: &Path, target: &Path) {
+    fs::create_dir_all(target).expect("create target");
+    make_junction(link, target);
+    fs::remove_dir_all(target).expect("remove target");
 }
 
 const CLIP: &str = "20261212T101112345Z.mp4";
@@ -4451,7 +4474,7 @@ fn delete_everything_never_follows_a_link_and_names_where_it_points() {
     install_plain(&env);
     let held = hold_open(&home.join("gate").join("open.toml"));
     let out = delete_everything(&env).expect("uninstall");
-    assert_eq!(out, deleted_except(vec![far.join("replays"), home.join("gate").join("open.toml")]));
+    assert_eq!(out, deleted_except(vec![far.join("replays").join(CLIP), home.join("gate").join("open.toml")]));
     assert!(far.join("replays").join(CLIP).is_file());
     assert!(far.join("docs").join("mine.txt").is_file());
     assert!(fs::symlink_metadata(home.join("replays")).is_err());
@@ -4631,4 +4654,75 @@ fn install_restarts_the_agent_opened_during_the_download() {
     unsafe {
         let _ = CloseHandle(agent);
     }
+}
+
+#[test]
+fn delete_everything_names_linked_folders_it_cannot_look_into() {
+    let _why = br_testwhy::why!("s21 R1: a linked replays folder on an unplugged drive counted as empty, so the clips there were reported as deleted; a target that can't be read is named");
+    let env = TestEnv::new("r1-dead-replays");
+    let home = env.ctx.home.clone();
+    let gone = env.root.join("gone");
+    fs::create_dir_all(&home).unwrap();
+    dead_junction(&home.join("replays"), &gone);
+    fs::create_dir_all(env.root.join("empty")).unwrap();
+    make_junction(&home.join("keyframes"), &env.root.join("empty"));
+    install_plain(&env);
+    let out = delete_everything(&env).expect("uninstall");
+    assert_eq!(out, deleted_except_folders(vec![gone]), "an empty target that can be read is not named");
+}
+
+#[test]
+fn delete_everything_names_the_target_of_a_linked_data_folder_that_is_missing() {
+    let _why = br_testwhy::why!("s21 R1: with the data folder linked to a missing drive, Delete everything reported that all data was gone");
+    let env = TestEnv::new("r1-dead-home");
+    let gone = env.root.join("gone");
+    install_plain(&env);
+    fs::remove_dir_all(&env.ctx.home).unwrap();
+    dead_junction(&env.ctx.home, &gone);
+    assert_eq!(delete_everything(&env).expect("uninstall"), deleted_except_folders(vec![gone]));
+    assert!(fs::symlink_metadata(&env.ctx.home).is_ok(), "the link stays while its target can't be read");
+}
+
+#[test]
+fn delete_everything_names_a_custom_replay_folder_behind_a_dead_link() {
+    let _why = br_testwhy::why!("s21 R1: a custom replay folder behind a link to a missing drive counted as deleted by the user; it is named, a folder that is really gone is not");
+    for dead in [true, false] {
+        let env = TestEnv::new("r1-dead-custom");
+        let link = env.root.join("drive");
+        if dead {
+            dead_junction(&link, &env.root.join("gone"));
+        }
+        let clips = link.join("clips");
+        fs::create_dir_all(&env.ctx.home).unwrap();
+        fs::write(
+            env.ctx.home.join("settings.json"),
+            serde_json::json!({"replay": {"exportDir": clips.to_string_lossy()}}).to_string(),
+        )
+        .unwrap();
+        install_plain(&env);
+        let want = if dead { vec![clips] } else { Vec::new() };
+        assert_eq!(delete_everything(&env).expect("uninstall"), deleted_except_folders(want));
+    }
+}
+
+#[test]
+fn delete_everything_never_tells_the_user_to_delete_a_folder_with_his_own_files() {
+    let _why = br_testwhy::why!("s21 R4: the target of a linked folder was named as BetterRecall data to delete, also when it held only the user's own videos");
+    use br_installer::wizard::model::format_finish_outcome;
+    let env = TestEnv::new("r4-own-files");
+    let home = env.ctx.home.clone();
+    let videos = env.root.join("Videos");
+    let frames = env.root.join("frames");
+    write_file(&videos.join("holiday.mp4"));
+    write_file(&frames.join("mine.txt"));
+    fs::create_dir_all(&home).unwrap();
+    make_junction(&home.join("replays"), &videos);
+    make_junction(&home.join("keyframes"), &frames);
+    install_plain(&env);
+    let out = delete_everything(&env).expect("uninstall");
+    assert_eq!(out, deleted_except_folders(vec![frames.clone()]));
+    let detail = format_finish_outcome(Action::Uninstall, &out).detail;
+    assert!(detail.contains("may also hold your own files") && detail.contains(&frames.display().to_string()), "{detail}");
+    assert!(!detail.contains("delete it yourself") && !detail.contains("Videos"), "{detail}");
+    assert!(videos.join("holiday.mp4").is_file() && frames.join("mine.txt").is_file());
 }

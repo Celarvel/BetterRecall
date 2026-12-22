@@ -1031,7 +1031,7 @@ mod tests {
                 data_folder_kept: Some(PathBuf::from(r"C:\dev\home")),
                 models_kept: None,
                 data_kept: None,
-                data_left: Vec::new(),
+                data_left: Default::default(),
             },
         );
         assert!(kept.detail.contains(r"C:\dev\home"));
@@ -1042,7 +1042,7 @@ mod tests {
                 data_folder_kept: None,
                 models_kept: Some(PathBuf::from(r"C:\dev\home\models")),
                 data_kept: None,
-                data_left: Vec::new(),
+                data_left: Default::default(),
             },
         );
         assert!(models.detail.contains(r"C:\dev\home\models"));
@@ -1054,7 +1054,7 @@ mod tests {
                 data_folder_kept: None,
                 models_kept: None,
                 data_kept: Some(PathBuf::from(r"C:\dev\home")),
-                data_left: Vec::new(),
+                data_left: Default::default(),
             },
         );
         assert_eq!(
@@ -1068,7 +1068,7 @@ mod tests {
                 data_folder_kept: None,
                 models_kept: Some(PathBuf::from(r"D:\models")),
                 data_kept: Some(PathBuf::from(r"C:\dev\home")),
-                data_left: Vec::new(),
+                data_left: Default::default(),
             },
         );
         assert_eq!(

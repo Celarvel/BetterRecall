@@ -10,7 +10,7 @@ use br_fetch::{Catalog, ModelSet};
 
 use crate::error::InstallError;
 use crate::hwcheck::{self, HwIssue};
-use crate::install::ModelMode;
+use crate::install::{DataLeft, ModelMode};
 use crate::lang::{t, tf};
 use crate::progress::Step;
 
@@ -228,7 +228,21 @@ pub fn finish_uninstalled_data_kept(home: &Path) -> String {
 const LEFT_FOLDERS_SHOWN: usize = 20;
 const LEFT_NAMES_SHOWN: usize = 5;
 
-pub fn finish_uninstalled_data_left(left: &[PathBuf]) -> String {
+pub fn finish_uninstalled_data_left(left: &DataLeft) -> String {
+    let mut parts = Vec::new();
+    if !left.files.is_empty() {
+        parts.push(files_left(&left.files));
+    }
+    if !left.folders.is_empty() {
+        let mut lines =
+            vec![t("These folders were not deleted. Check them for BetterRecall data, they may also hold your own files:").to_string()];
+        lines.extend(left.folders.iter().map(|f| f.display().to_string()));
+        parts.push(lines.join("\r\n"));
+    }
+    parts.join("\r\n")
+}
+
+fn files_left(left: &[PathBuf]) -> String {
     let mut folders: Vec<(&Path, Vec<String>)> = Vec::new();
     for path in left {
         let folder = path.parent().unwrap_or(path);

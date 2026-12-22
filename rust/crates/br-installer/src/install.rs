@@ -120,6 +120,18 @@ pub struct UninstallOpts {
     pub trust_root: Option<br_integrity::TrustRoot>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DataLeft {
+    pub files: Vec<PathBuf>,
+    pub folders: Vec<PathBuf>,
+}
+
+impl DataLeft {
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.folders.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     Installed {
@@ -135,7 +147,7 @@ pub enum Outcome {
         data_folder_kept: Option<PathBuf>,
         models_kept: Option<PathBuf>,
         data_kept: Option<PathBuf>,
-        data_left: Vec<PathBuf>,
+        data_left: DataLeft,
     },
     NothingToDo,
     Relaunched,
@@ -890,7 +902,7 @@ fn uninstall_with_progress_inner(
             read_custom_models_dir(&ctx.home).filter(|m| !m.starts_with(&ctx.home) && m.exists());
     }
     // PRIVACY: delete-data uninstall removes stored history, keys, and the TPM-sealed key only when the user explicitly opted in.
-    let mut data_left = Vec::new();
+    let mut data_left = DataLeft::default();
     if opts.delete_data {
         progress.step(Step::DeletingData);
         (models_kept, data_left) = delete_home_data(&ctx.home, opts.keep_models)?;
@@ -915,7 +927,7 @@ fn uninstall_with_progress_inner(
     );
 
     let data_folder_kept = if opts.delete_data {
-        remove_rest_of_home(&ctx.home, models_kept.as_deref(), &mut data_left)
+        remove_rest_of_home(&ctx.home, models_kept.as_deref(), &mut data_left.files)
     } else {
         None
     };
@@ -948,7 +960,7 @@ fn remove_rest_of_home(home: &Path, keep: Option<&Path>, left: &mut Vec<PathBuf>
         let logs = DataPaths::logs_dir(home);
         delete_tree(&logs);
         leftovers(&logs, None, left);
-        if !has_entries(home) {
+        if is_empty_dir(home) {
             let _ = fs::remove_dir(home);
         }
     }
@@ -1452,14 +1464,15 @@ const DELETE_RETRY_FOR: Duration = Duration::from_secs(3);
 const DELETE_RETRY_DELAY: Duration = Duration::from_millis(250);
 
 // PRIVACY: deletes every item it can and returns what is left, so one open file never keeps the rest of the history on disk.
-fn delete_home_data(home: &Path, keep_models: bool) -> Result<(Option<PathBuf>, Vec<PathBuf>), InstallError> {
+fn delete_home_data(home: &Path, keep_models: bool) -> Result<(Option<PathBuf>, DataLeft), InstallError> {
     validate_delete_data_home(home)?;
     if !home.exists() {
-        return Ok((None, Vec::new()));
+        let folders = if is_link(home) { vec![link_target(home)] } else { Vec::new() };
+        return Ok((None, DataLeft { folders, ..Default::default() }));
     }
 
     let custom_models_dir = read_custom_models_dir(home);
-    let (clips, mut unreachable) = custom_replays(home);
+    let (clips, mut folders) = custom_replays(home);
 
     let default_models_dir = DataPaths::models_dir(home, &Settings::default());
     let keys_dir = DataPaths::key_file(home)
@@ -1510,16 +1523,28 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<(Option<PathBuf>, 
                 && !trim_trailing_seps(&custom_models).eq_ignore_ascii_case(&trim_trailing_seps(home))
             {
                 kept = Some(custom_models);
+            } else if out_of_reach(&custom_models) {
+                folders.push(custom_models);
             }
         }
         dirs.push(default_models_dir);
     }
 
-    let link_targets: Vec<PathBuf> = dirs
-        .iter()
-        .filter(|d| is_link(d))
-        .filter_map(|d| Some(d.parent()?.join(fs::read_link(d).ok()?)))
-        .collect();
+    let mut linked_clips = Vec::new();
+    for dir in &dirs {
+        if !is_link(dir) {
+            if !dir.exists() && out_of_reach(dir) {
+                folders.push(dir.clone());
+            }
+            continue;
+        }
+        let target = link_target(dir);
+        match fs::read_dir(&target) {
+            Ok(_) if *dir == DataPaths::replays_dir(home) => linked_clips.extend(replay_files(&target)),
+            Ok(_) if is_empty_dir(&target) => {}
+            _ => folders.push(target),
+        }
+    }
 
     let deadline = Instant::now() + DELETE_RETRY_FOR;
     let mut left = loop {
@@ -1546,8 +1571,9 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<(Option<PathBuf>, 
             left.len()
         ),
     );
-    left.extend(link_targets.into_iter().filter(|t| has_entries(t)));
-    left.append(&mut unreachable);
+    left.append(&mut linked_clips);
+    folders.sort();
+    folders.dedup();
 
     let bin_dir = home.join("app").join("bin");
     if bin_dir.is_dir() {
@@ -1556,11 +1582,47 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<(Option<PathBuf>, 
         let _ = fs::remove_dir(home.join("app"));
     }
 
-    Ok((kept, left))
+    Ok((kept, DataLeft { files: left, folders }))
 }
 
 fn is_link(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+fn link_target(link: &Path) -> PathBuf {
+    match (link.parent(), fs::read_link(link)) {
+        (Some(parent), Ok(target)) => parent.join(target),
+        _ => link.to_path_buf(),
+    }
+}
+
+// PRIVACY: true when the folder may exist on a drive that is not there now, so what it holds can't be called deleted.
+fn out_of_reach(dir: &Path) -> bool {
+    match fs::read_dir(dir) {
+        Ok(_) => false,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            !dir.ancestors().last().is_some_and(Path::exists) || dir.ancestors().any(|a| is_link(a) && !a.exists())
+        }
+        Err(_) => true,
+    }
+}
+
+fn replay_files(dir: &Path) -> Vec<PathBuf> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| DataPaths::is_replay_file_name(&n.to_string_lossy()))
+                && p.is_file()
+        })
+        .collect()
+}
+
+fn is_empty_dir(dir: &Path) -> bool {
+    fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_none())
 }
 
 fn has_entries(dir: &Path) -> bool {
@@ -1907,23 +1969,10 @@ fn custom_replays(home: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
         return (Vec::new(), Vec::new());
     }
     let dir = PathBuf::from(dir);
-    let entries = match fs::read_dir(&dir) {
-        Ok(entries) => entries,
-        Err(e) => {
-            let gone = e.kind() == io::ErrorKind::NotFound && dir.ancestors().last().is_some_and(Path::exists);
-            return (Vec::new(), if gone { Vec::new() } else { vec![dir] });
-        }
-    };
-    let clips = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .is_some_and(|n| DataPaths::is_replay_file_name(&n.to_string_lossy()))
-                && p.is_file()
-        })
-        .collect();
-    (clips, Vec::new())
+    if out_of_reach(&dir) {
+        return (Vec::new(), vec![dir]);
+    }
+    (replay_files(&dir), Vec::new())
 }
 
 fn trim_trailing_seps(path: &Path) -> String {
