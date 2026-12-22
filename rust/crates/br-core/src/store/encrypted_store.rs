@@ -2251,14 +2251,14 @@ impl EncryptedStore {
                     st.deleted.len().saturating_sub(before)
                 }
             };
-            if rows_done || n > 0 {
-                if let Err(e) = self.purge_set_aside_locked(&st, &set_aside) {
-                    images_left.get_or_insert(StoreError::ImagesLeft {
-                        rows: n,
-                        images: 1,
-                        reason: e.to_string(),
-                    });
-                }
+            if (rows_done || n > 0)
+                && let Err(e) = self.purge_set_aside_locked(&st, &set_aside)
+            {
+                images_left.get_or_insert(StoreError::ImagesLeft {
+                    rows: n,
+                    images: 1,
+                    reason: e.to_string(),
+                });
             }
             // PRIVACY: install a purge fence and wipe matching search history, audit hashes, chats, and pause spans before releasing the lock; a step that fails does not stop the next one.
             fence_locked(&mut st, scope);
