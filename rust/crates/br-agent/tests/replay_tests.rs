@@ -24,7 +24,7 @@ use br_agent::replay::{
     Nv12Mut, Nv12Ref, PacketRing, ReplayBlobCipher, ReplayBlobWriter, ReplayEngine,
     ReplayEngineConfig, ReplayLibrary,
     ReplayRate, ReplaySampler, ReplayScaling, Sample, TrackKind, VideoCodec, VideoStream,
-    dirty_to_dest,
+    PacketSource, dirty_to_dest, stream_for,
 };
 use br_contracts::{CoreHostOptions, DataPaths, PurgeNotice, Settings};
 use br_core::{AgentControl, AgentError, CancelSource, CancelToken, CoreHost, ExportJournal};
@@ -2641,4 +2641,106 @@ fn duration_not_cached_on_transient_open_failure_s1_16() {
     let third = lib.find(&id).expect("clip listed");
     assert_eq!(5000, third.duration_ms);
     assert_eq!(2, cipher.calls.load(Ordering::Acquire));
+}
+
+fn av1_ring(seq: &[u8], from_s: i64, to_s: i64) -> PacketRing {
+    let r = PacketRing::new(1 << 20, Duration::ZERO, false).unwrap();
+    for i in from_s * 10..to_s * 10 {
+        let key = i % 10 == 0;
+        r.write(&make_av1_frame(seq, key, i as u8), 1000 * SEC + i * SEC / 10, key, 0);
+    }
+    r
+}
+
+fn av1_track<'a>(seq: &[u8], samples: &'a dyn PacketSource, width: i32) -> MuxTrack<'a> {
+    MuxTrack {
+        kind: TrackKind::Video,
+        codec: "av01".to_string(),
+        video_codec: Some(VideoCodec::Av1),
+        width,
+        height: 720,
+        sample_rate: 0,
+        channels: 0,
+        config: Av1::build_av1c(seq).unwrap(),
+        default_duration_100ns: SEC / 10,
+        samples,
+        formats: None,
+        fps: 0,
+    }
+}
+
+fn samples_per_fragment(data: &[u8]) -> Vec<u32> {
+    Mp4Box::parse(data, 0, data.len())
+        .iter()
+        .filter(|b| b.ty == "moof")
+        .map(|b| {
+            let p = b.child("traf").child("trun").offset + 12;
+            u32::from_be_bytes(data[p..p + 4].try_into().unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn a_new_monitor_does_not_shorten_the_clip_of_the_others_s21_a4() {
+    let _why = br_testwhy::why!("S21-A4: a clip began at the first picture of the newest stream, so 5 s after a monitor was plugged in a 60 s clip had 5 s of every monitor; it begins at the oldest stream, which also stays the first track, and every fragment stays short");
+    let seq = av1_seq_header_obu();
+    let (old, new) = (av1_ring(&seq, 0, 60), av1_ring(&seq, 55, 60));
+    let (old_s, new_s) = (old.snapshot(0), new.snapshot(0));
+    let mut data = Vec::new();
+    let tracks = [av1_track(&seq, &new_s, 640), av1_track(&seq, &old_s, 1280)];
+    assert_eq!(60_000, Fmp4Writer::write(&mut data, &tracks).unwrap());
+    let per_fragment = samples_per_fragment(&data);
+    assert_eq!(650, per_fragment.iter().sum::<u32>());
+    assert!(per_fragment.iter().all(|&n| n <= 20), "{per_fragment:?}");
+    let boxes = Mp4Box::parse(&data, 0, data.len());
+    let trak = boxes[1].children.iter().find(|b| b.ty == "trak").unwrap();
+    let tkhd = trak.child("tkhd").offset + trak.child("tkhd").size;
+    let width = u32::from_be_bytes(data[tkhd - 8..tkhd - 4].try_into().unwrap()) >> 16;
+    assert_eq!(1280, width, "the player shows the first track");
+}
+
+#[test]
+fn a_monitor_that_stopped_early_does_not_make_one_huge_fragment_s21_a4() {
+    let _why = br_testwhy::why!("S21-A4: fragments followed only the first video track, so the rest of the clip after its last picture went into one fragment held in memory");
+    let seq = av1_seq_header_obu();
+    let (short, long) = (av1_ring(&seq, 0, 5), av1_ring(&seq, 0, 60));
+    let (short_s, long_s) = (short.snapshot(0), long.snapshot(0));
+    let mut data = Vec::new();
+    let tracks = [av1_track(&seq, &short_s, 640), av1_track(&seq, &long_s, 1280)];
+    assert_eq!(60_000, Fmp4Writer::write(&mut data, &tracks).unwrap());
+    let per_fragment = samples_per_fragment(&data);
+    assert!(per_fragment.iter().all(|&n| n <= 20), "{per_fragment:?}");
+}
+
+#[test]
+fn a_bitrate_change_keeps_the_replay_s21_a4() {
+    let _why = br_testwhy::why!("S21-A4: a third monitor lowers the bitrate to fit the memory budget, and the new ring size threw away every recorded second; the pictures move to a ring of the new size");
+    let window = Duration::from_secs(30);
+    let seq = av1_seq_header_obu();
+    let old = Arc::new(VideoStream::new("mon:1", 4 << 20, window, false).unwrap());
+    let session = old.begin_session(VideoCodec::Av1, 1280, 720, 10);
+    for i in 0..200i64 {
+        old.on_packet(session, &make_av1_frame(&seq, i % 10 == 0, i as u8), 1000 * SEC + i * SEC / 10, i % 10 == 0);
+    }
+    let same = stream_for(Some(&old), "mon:1", 4 << 20, window, false).unwrap();
+    assert!(Arc::ptr_eq(&old, &same));
+    let small = stream_for(Some(&old), "mon:1", 2 << 20, window, false).unwrap();
+    assert_eq!(2 << 20, small.ring().capacity(), "the memory budget holds");
+    assert_eq!(200, small.ring().count());
+    let (a, b) = (old.ring().snapshot(0), small.ring().snapshot(0));
+    assert!(a.packets().iter().zip(b.packets()).all(|(x, y)| {
+        (x.pts, x.key, x.format) == (y.pts, y.key, y.format) && a.data(*x) == b.data(*y)
+    }));
+    assert!(small.to_mux_track(&b).is_some(), "old pictures keep their format");
+    assert_eq!(session + 1, small.begin_session(VideoCodec::Av1, 1280, 720, 10));
+    let other = stream_for(Some(&old), "mon:1", 4 << 20, Duration::from_secs(60), false).unwrap();
+    assert_eq!(0, other.ring().count(), "another length starts empty as before");
+
+    let full = VideoStream::new("mon:1", 4 << 20, window, false).unwrap();
+    for i in 0..30i64 {
+        full.ring().write(&vec![i as u8; 100_000], 1000 * SEC + i * SEC / 10, i % 5 == 0, 1);
+    }
+    let cut = full.resized(2 << 20).unwrap();
+    assert_eq!(full.ring().newest_pts(), cut.ring().newest_pts());
+    assert!(cut.ring().live_bytes() <= 2 << 20 && cut.ring().count() >= 18);
 }
