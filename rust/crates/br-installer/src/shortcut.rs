@@ -8,12 +8,13 @@ use std::fs;
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+use std::sync::Once;
 
 use br_contracts::InstallLayout;
 use windows::Win32::Foundation::{MAX_PATH, RPC_E_CHANGED_MODE, S_FALSE, S_OK};
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-    CoUninitialize, IPersistFile, STGM_READ,
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoIncrementMTAUsage,
+    CoInitializeEx, CoUninitialize, IPersistFile, STGM_READ,
 };
 use windows::Win32::UI::Shell::{IShellLinkW, SLGP_RAWPATH, ShellLink};
 use windows::core::{Interface, PCWSTR};
@@ -123,6 +124,12 @@ struct ComGuard {
 
 impl ComGuard {
     fn init() -> Result<Self, InstallError> {
+        // LOCK: keeps COM open for the whole process. When the last thread closes COM while another one looks up a shell path, an Explorer DLL ends the process.
+        static KEEP_COM: Once = Once::new();
+        KEEP_COM.call_once(|| {
+            // SAFETY: CoIncrementMTAUsage takes no input; its cookie is not given back on purpose.
+            let _ = unsafe { CoIncrementMTAUsage() };
+        });
         // SAFETY: CoInitializeEx takes no pointers and initializes COM in STA mode on this thread.
         let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         if hr == S_OK || hr == S_FALSE {
