@@ -32,6 +32,7 @@ use crate::ctx::Ctx;
 use crate::edition::{installed_edition, model_set_for};
 use crate::extract::{
     available_disk_space, extract_to_staging_with_progress_and_spaces, read_install_marker,
+    sweep_stale_staging,
 };
 use crate::log::log_line;
 use crate::payload::{
@@ -44,7 +45,7 @@ use crate::running::{
 };
 use crate::shims;
 use crate::shortcut;
-use crate::swap::{old_folder_path, rename_with_retry, swap_into_place};
+use crate::swap::{old_folder_path, old_folders, rename_with_retry, swap_into_place, sweep_old_folders};
 
 pub const SETUP_EXE: &str = "BetterRecall-Setup.exe";
 
@@ -818,7 +819,7 @@ fn uninstall_with_progress_inner(
     }
 
     progress.step(Step::RemovingFiles);
-    let mut reboot_required = false;
+    let mut reboot_required = sweep_setup_leftovers(ctx);
     if ctx.install_dir.exists() {
         if progress.cancelled() {
             log_line(&ctx.home, "uninstall cancelled before moving install folder");
@@ -831,7 +832,7 @@ fn uninstall_with_progress_inner(
 
         if self_inside {
             schedule_or_delete_tree(ctx, &ctx.install_dir);
-            reboot_required = ctx.install_dir.exists();
+            reboot_required |= ctx.install_dir.exists();
             restart_on_exit.armed = false;
             progress.step(Step::Unregistering);
             registry::unregister(ctx)?;
@@ -867,7 +868,7 @@ fn uninstall_with_progress_inner(
                         old_dir.display()
                     ),
                 );
-                reboot_required = schedule_old_folder_cleanup(ctx, &old_dir);
+                reboot_required |= schedule_old_folder_cleanup(ctx, &old_dir);
             }
         }
     } else {
@@ -945,6 +946,21 @@ fn uninstall_with_progress_inner(
         models_kept,
         data_kept,
     })
+}
+
+fn sweep_setup_leftovers(ctx: &Ctx) -> bool {
+    let Some(parent) = ctx.install_dir.parent() else {
+        return false;
+    };
+    sweep_stale_staging(parent, &ctx.home);
+    sweep_old_folders(parent, &ctx.home);
+    let mut scheduled = false;
+    for dir in old_folders(parent) {
+        if fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+            scheduled |= schedule_old_folder_cleanup(ctx, &dir);
+        }
+    }
+    scheduled
 }
 
 pub fn sweep_home(home: &Path, keep: Option<&Path>) -> io::Result<()> {

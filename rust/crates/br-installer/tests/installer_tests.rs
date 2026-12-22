@@ -4493,3 +4493,21 @@ fn setup_loads_its_dlls_from_system32_only() {
         .expect("load config section");
     assert_eq!(0x800, u16_at(at + 78));
 }
+
+#[test]
+fn uninstall_removes_old_and_staging_folders_of_earlier_setups() {
+    let _why = br_testwhy::why!("s21 I6: an old install folder kept because betterrecall.exe ran in a terminal during an update, or staging of a stopped Setup, was still there after a later uninstall");
+    let env = TestEnv::new("i6-leftovers");
+    let exe = env.build_installer("setup", b"MZ-STUB", "0.3.0-dev", &[(InstallLayout::AGENT_EXE, b"agent")]);
+    install(&env.ctx, &exe, &InstallOpts::default()).expect("install");
+    let old = env.root.join(format!("{OLD_PREFIX}0011223344556677"));
+    let staging = env.root.join(format!("{STAGING_PREFIX}4294967294"));
+    let other = env.root.join("other app");
+    for dir in [&old, &staging, &other] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("a.exe"), b"x").unwrap();
+    }
+    uninstall(&env.ctx, &UninstallOpts::default()).expect("uninstall");
+    assert!(!old.exists() && !staging.exists());
+    assert!(other.join("a.exe").is_file());
+}

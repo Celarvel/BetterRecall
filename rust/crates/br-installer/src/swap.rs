@@ -100,19 +100,19 @@ pub(crate) fn old_folder_path(parent: &Path) -> PathBuf {
     parent.join(format!("{OLD_PREFIX}{}", random_hex_16()))
 }
 
+pub(crate) fn old_folders(parent: &Path) -> Vec<PathBuf> {
+    fs::read_dir(parent)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(OLD_PREFIX)))
+        .map(|e| e.path())
+        .collect()
+}
+
 pub(crate) fn sweep_old_folders(parent: &Path, home: &Path) {
-    let Ok(entries) = fs::read_dir(parent) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name_str) = name.to_str() else {
-            continue;
-        };
-        if !name_str.starts_with(OLD_PREFIX) {
-            continue;
-        }
-        remove_dir_logged(&entry.path(), home, "leftover old install folder");
+    for dir in old_folders(parent) {
+        remove_dir_logged(&dir, home, "leftover old install folder");
     }
 }
 

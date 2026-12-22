@@ -473,7 +473,7 @@ fn safe_relative_path(raw: &str, enclosed: Option<PathBuf>) -> Result<PathBuf, I
     Ok(rel)
 }
 
-fn sweep_stale_staging(parent: &Path, home: &Path) {
+pub(crate) fn sweep_stale_staging(parent: &Path, home: &Path) {
     let Ok(entries) = fs::read_dir(parent) else {
         return;
     };
