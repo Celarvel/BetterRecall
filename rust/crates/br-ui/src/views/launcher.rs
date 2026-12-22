@@ -1993,6 +1993,17 @@ impl LauncherView {
         }
     }
 
+    fn back_to_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_search(window, cx);
+        if self.agent.status().locked {
+            return;
+        }
+        self.set_selected_index(self.selected_index, cx);
+        if !self.query_text.trim().is_empty() {
+            self.run_search(cx);
+        }
+    }
+
     fn group_sizes(&self) -> Vec<usize> {
         self.groups.iter().map(|g| g.visible().len()).collect()
     }
@@ -2500,10 +2511,7 @@ impl LauncherView {
                         }
                         this.chat_view.update(cx, |v, cx| v.focus_input(window, cx));
                     } else {
-                        this.focus_search(window, cx);
-                        if !this.agent.status().locked && !this.query_text.trim().is_empty() {
-                            this.run_search(cx);
-                        }
+                        this.back_to_results(window, cx);
                     }
                     cx.notify();
                 });
