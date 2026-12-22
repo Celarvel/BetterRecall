@@ -18,6 +18,7 @@ pub mod languages;
 pub mod laptop_power;
 pub mod layout;
 pub mod local_time;
+pub mod log;
 pub mod logfiles;
 pub mod mcp_prompt;
 pub mod mcp_tools;

@@ -23,7 +23,7 @@ use br_contracts::{BenchResult, DataPaths};
 
 use crate::args::WorkerArgs;
 use crate::engine::{EngineFactory, IWorkerEngine};
-use crate::hosting::{Log, ProcessHardening, WorkerSettings};
+use crate::hosting::{Log, ProcessHardening, WorkerSettings, init_log};
 use crate::protocol::{AgentPipe, LoopExit, RequestHandler, WorkerLoop};
 
 pub fn run_with_mta_init<T>(
@@ -52,7 +52,7 @@ pub fn run() -> i32 {
     let home = parsed.home.clone();
     let _ = std::env::set_current_dir(DataPaths::ensure_run_dir(&home));
 
-    Log::init(Some(DataPaths::logs_dir(&home)), "info");
+    init_log(DataPaths::logs_dir(&home), "info");
     let settings = if parsed.settings_from_stdin {
         let mut stdin = std::io::stdin().lock();
         let from_agent = match WorkerSettings::read_agent_input(&mut stdin) {
@@ -73,7 +73,7 @@ pub fn run() -> i32 {
         WorkerSettings::load(&home)
     };
 
-    Log::init(Some(DataPaths::logs_dir(&home)), &settings.log_level);
+    init_log(DataPaths::logs_dir(&home), &settings.log_level);
     if Log::debug_enabled() {
         spawn_usage_thread();
     }
@@ -203,7 +203,7 @@ fn bench_once(args: &[String]) -> i32 {
         return 2;
     };
     let _ = std::env::set_current_dir(DataPaths::ensure_run_dir(&home));
-    Log::init(Some(DataPaths::logs_dir(&home)), "info");
+    init_log(DataPaths::logs_dir(&home), "info");
     let settings = WorkerSettings::load(&home);
     ProcessHardening::apply(
         settings.memory_isolation,

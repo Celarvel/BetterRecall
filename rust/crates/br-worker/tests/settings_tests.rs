@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 
 use br_contracts::{DataPaths, PipeNames, Settings, full_path};
 use br_worker::args::WorkerArgs;
-use br_worker::hosting::{Log, LogSink, WorkerSettings};
+use br_worker::hosting::{Log, LogLevel, LogSink, WorkerSettings, init_log};
 use br_worker::protocol::{AgentPipe, RequestHandler};
 use br_worker::vectors::VectorMath;
 use chrono::{DateTime, Duration as ChronoDuration, FixedOffset, Utc};
@@ -324,13 +324,14 @@ fn c8_worker_log_rotates_at_10mib_and_prunes_beyond_14_files() {
         .join(format!("worker-{}.log", now_base.format("%Y%m%d")));
     {
         let f = File::create(&today_file).unwrap();
-        f.set_len(Log::MAX_FILE_BYTES).unwrap();
+        f.set_len(Log::MAX_FILE_BYTES + 1).unwrap();
         f.set_modified(to_system_time(now_base)).unwrap();
     }
 
     let c = clock_val.clone();
     let mut sink = LogSink::with_clock(move || *c.lock().unwrap());
-    sink.init(Some(dir.path().to_path_buf()), "debug");
+    sink.set_level(LogLevel::Debug);
+    sink.init(Some(dir.path().to_path_buf()), "worker".to_string());
 
     let list_names = || -> Vec<String> {
         let mut v: Vec<String> = fs::read_dir(dir.path())
@@ -348,23 +349,23 @@ fn c8_worker_log_rotates_at_10mib_and_prunes_beyond_14_files() {
     assert!(!after_init.contains(&old_names[4]));
     assert!(after_init.contains(&old_names[5]));
 
-    sink.write(0, "DBG", "first-rotated");
+    sink.write(LogLevel::Debug, "first-rotated", None);
     let first_rot = dir
         .path()
         .join(format!("worker-{}-100000.log", now_base.format("%Y%m%d")));
     assert!(first_rot.exists());
     assert!(fs::read_to_string(&first_rot).unwrap().contains("first-rotated"));
-    assert_eq!(Log::MAX_FILE_BYTES, fs::metadata(&today_file).unwrap().len());
+    assert_eq!(Log::MAX_FILE_BYTES + 1, fs::metadata(&today_file).unwrap().len());
     let after_first: HashSet<String> = list_names().into_iter().collect();
     assert_eq!(Log::KEEP_FILES, after_first.len());
     assert!(!after_first.contains(&old_names[5]));
 
     {
         let f = OpenOptions::new().write(true).open(&first_rot).unwrap();
-        f.set_len(Log::MAX_FILE_BYTES).unwrap();
+        f.set_len(Log::MAX_FILE_BYTES + 1).unwrap();
     }
     *clock_val.lock().unwrap() = now_base + ChronoDuration::seconds(1);
-    sink.write(1, "INF", "second-rotated");
+    sink.write(LogLevel::Info, "second-rotated", None);
     let second_rot = dir
         .path()
         .join(format!("worker-{}-100001.log", now_base.format("%Y%m%d")));
@@ -398,9 +399,9 @@ fn c8_static_log_facade_writes_and_prunes_beyond_14_files() {
         f.set_modified(to_system_time(today_dt - ChronoDuration::minutes(30 - d))).unwrap();
     }
 
-    Log::init(Some(dir.path().to_path_buf()), "info");
+    init_log(dir.path(), "info");
     Log::info("static-probe");
-    Log::init(None, "info");
+    Log::disable();
 
     let log_files: Vec<PathBuf> = fs::read_dir(dir.path())
         .unwrap()

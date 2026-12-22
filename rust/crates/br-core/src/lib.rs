@@ -16,7 +16,6 @@ pub mod gate_guard;
 pub mod install_integrity;
 pub mod integration_secrets;
 pub mod ipc;
-pub mod log;
 pub mod log_export;
 pub mod native_dll;
 pub mod privacy_log;
@@ -59,7 +58,7 @@ pub use ipc::{
     PipeNameFn, PipeServer, PipeStream, ProcessInfo, RejectHandlerFn, Reply, StepClock,
     StoreGetterFn, StreamProducer, Subscription,
 };
-pub use log::{Log, LogLevel, LogSink};
+pub use br_contracts::log::{self, Log, LogLevel, LogSink};
 pub use privacy_log::{PrivacyLogError, append as append_privacy_log, verify_chain as verify_privacy_log_chain};
 pub use recommender::{EncoderProbe, RecLimits, Recommender};
 pub use settings_guard::{GUARD_KEY_LABEL, GUARD_META_KEY, GuardCheckOutcome, SettingsGuard};
