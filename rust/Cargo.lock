@@ -818,7 +818,6 @@ dependencies = [
  "br-testwhy",
  "br-trust",
  "chrono",
- "fancy-regex",
  "libloading 0.9.1",
  "native-tls",
  "png",

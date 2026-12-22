@@ -21,7 +21,6 @@ br-integrity = { path = "../br-integrity" }
 br-osintegrity = { path = "../br-osintegrity" }
 br-trust = { path = "../br-trust" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-fancy-regex = "0.14"
 libloading = "0.9"
 native-tls = "0.2"
 png = "0.18"
