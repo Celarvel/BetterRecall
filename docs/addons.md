@@ -21,7 +21,7 @@ Status verbs (`ping`, `version`, `help`, `status`, `gpu`, `subscribe`) and `lock
 
 ## Talking to the pipe
 
-The pipe accepts only programs of the same Windows user in the same session, at medium integrity or higher (and, when `ipc.allowClients` is set, only the listed programs). A careful client also checks that the pipe's server is the installed `BetterRecall.Agent.exe` (`docs/research.md` 7.4). One request per line, UTF-8, at most 4096 bytes. Each answer is one line: `{"ok":true,"data":...}` or `{"ok":false,"error":"..."}`. `help` lists the verbs this connection may use with the current settings.
+The pipe accepts only programs of the same Windows user in the same session, at medium integrity or higher (and, when `ipc.allowClients` is set, only the listed programs). A careful client also checks that the pipe's server is the installed `BetterRecall.Agent.exe` (`docs/research.md` 7.4). One request per line, UTF-8, at most 4096 bytes (128 KB for `gate` lines). Each answer is one line: `{"ok":true,"data":...}` or `{"ok":false,"error":"..."}`. `help` lists the verbs this connection may use with the current settings.
 
 From a shell, the CLI sends one request and prints the answer:
 

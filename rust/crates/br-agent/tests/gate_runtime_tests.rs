@@ -9,6 +9,7 @@ use std::fs;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use br_agent::host::gate::RuleSet;
 use br_agent::host::gate::shots::{ERR_SHOT_BLOCKED, ERR_SHOTS_OFF};
 use br_agent::host::gate_host::{GateRuntime, ShotHooks, WaitReason};
 use br_contracts::{CoreHostOptions, DataPaths};
@@ -119,4 +120,27 @@ fn tick_for(rig: &Rig, d: Duration) -> bool {
         },
         d,
     )
+}
+
+#[test]
+fn rules_with_any_printable_name_can_be_switched_and_changed() {
+    let _why = br_testwhy::why!("s20 E14: a rule named with brackets, non-ASCII letters or spaces around it was saved but could not be found by name later; names are compared trimmed, new names must be printable text up to 128 bytes, and files with older names still load");
+    let rule = |name: &str, extra: &str| {
+        format!("[[rule]]\nname = {}\n{extra}trigger = {{ manual = true }}\nstep = [{{ notify = {{ text = \"ran\" }} }}]\n", json!(name))
+    };
+    let rig = Rig::new(&format!("{}{}", rule("Đóng cửa (tối)", ""), rule(" padded ", "")));
+    for name in ["Đóng cửa (tối)", "padded"] {
+        let call = GateCall::Enable { rule: name.to_string(), on: false, presence_ok: true };
+        rig.rt.call(call, true).unwrap();
+        let text = rig.rt.call(GateCall::GetRule { rule: name.to_string() }, true).unwrap();
+        assert!(text.contains("enabled = false"), "{text}");
+    }
+    let set = |toml: String| rig.rt.call(GateCall::SetRule { toml, presence_ok: true, dry: false }, true);
+    let reply = set(rule("padded", "enabled = true\n")).unwrap();
+    assert!(reply.contains(r#""added":false"#), "{reply}");
+    for bad in ["two\nlines".to_string(), "x".repeat(129)] {
+        let err = set(rule(&bad, "")).unwrap_err().to_string();
+        assert!(err.contains("up to 128 bytes"), "{err}");
+        assert!(RuleSet::parse(&format!("version = 1\n{}", rule(&bad, ""))).is_ok());
+    }
 }

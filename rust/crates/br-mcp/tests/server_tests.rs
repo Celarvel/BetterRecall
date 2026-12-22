@@ -1006,3 +1006,22 @@ fn image_tools_return_image_content_without_bytes_in_the_text() {
         content[3]["text"].as_str()
     );
 }
+
+#[test]
+fn long_gate_calls_reach_the_pipe_and_refusals_name_the_limit() {
+    let _why = br_testwhy::why!("s20 C12: gate_run promises a 60 KB payload but every request over 4000 bytes was answered with 'Request too long.' and no limit; tool calls use the shared 128 KB limit and the message names both sizes");
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let mut s = make_server(true, "{}", Rc::clone(&sent));
+    let mut call = |tool: &str, args: Value| {
+        let req = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args}});
+        s.handle(&req.to_string()).expect("reply")
+    };
+    let reply = call("gate_run", serde_json::json!({"rule": "x", "payload": {"text": "y".repeat(59_000)}}));
+    assert!(!reply.contains("too long"), "{reply}");
+    assert_eq!(1, sent.borrow().len());
+    let reply = call("search_history", serde_json::json!({"q": "y".repeat(5_000)}));
+    assert!(reply.contains("limit 4096."), "{reply}");
+    let reply = call("gate_set", serde_json::json!({"toml": "y".repeat(140_000)}));
+    assert!(reply.contains("limit 131072."), "{reply}");
+    assert_eq!(1, sent.borrow().len());
+}

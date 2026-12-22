@@ -42,7 +42,7 @@ The localhost API listens on `127.0.0.1` only. BetterRecall cannot see what a lo
 | `POST` | `/hook/<name>` | `gate emit <name> [json]` | Incoming webhook; accepts JSON or plain UTF-8 text (empty body allowed). Fires `message` triggers with `from = "outside"`. |
 | `GET` | `/gate/subscribe` | `gate subscribe` | Server-Sent Events (`text/event-stream`). Sends `data: {"ok":true,"data":{"subscribed":"gate"}}\n\n` first, then `data: <json>\n\n` event lines and `: keepalive\n\n` every 15 s. Closes on client disconnect, Recall Gate or outside triggers turning off, caller being blocked or unpinned, API turning off, or token replacement. |
 
-Names in `<rule>` and `<name>` use ASCII letters, digits, `_`, `.`, and `-` (up to 64 characters; `..` is refused).
+`<rule>` is any rule name, percent-encoded: `/gate/run/Lamp%201`. `<name>` uses ASCII letters, digits, `_`, `.`, and `-` (up to 64 characters; `..` is refused).
 
 Note: `POST /gate/emit/<name>`, `POST /hook/<name>`, and `GET /gate/subscribe` forward straight to the public pipe command processor so both transports share the same rules, audit, and allow-list logic.
 

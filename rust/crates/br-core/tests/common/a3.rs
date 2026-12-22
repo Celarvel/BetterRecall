@@ -314,6 +314,8 @@ pub struct FakeAgent {
     pub mcp_answer: Mutex<Option<br_core::ipc::mcp_gate::McpApprovalAnswer>>,
     pub mcp_prompts: Mutex<Vec<String>>,
     pub mcp_client_key: Mutex<Option<String>>,
+    pub gate_caller_key: Mutex<Option<String>>,
+    pub gate_calls: Mutex<Vec<br_core::GateCall>>,
     pub lock_during_prompt: AtomicBool,
     pub abandoned_seen: AtomicBool,
     next_id: AtomicU64,
@@ -383,6 +385,8 @@ impl FakeAgent {
             mcp_answer: Mutex::new(None),
             mcp_prompts: Mutex::new(Vec::new()),
             mcp_client_key: Mutex::new(None),
+            gate_caller_key: Mutex::new(None),
+            gate_calls: Mutex::new(Vec::new()),
             lock_during_prompt: AtomicBool::new(false),
             abandoned_seen: AtomicBool::new(false),
             on_save_replay: Mutex::new(None),
@@ -574,6 +578,31 @@ impl AgentControl for FakeAgent {
             claim: None,
             ..Default::default()
         }
+    }
+
+    fn gate_caller(
+        &self,
+        _client_pid: i32,
+        _created: Option<u64>,
+        _image: &str,
+    ) -> br_core::ipc::gate_callers::OutsideCaller {
+        let Some(key) = self.gate_caller_key.lock().unwrap().clone() else {
+            return br_core::ipc::gate_callers::OutsideCaller::unknown();
+        };
+        br_core::ipc::gate_callers::OutsideCaller {
+            info: br_core::ipc::mcp_gate::McpClientInfo {
+                display: key.clone(),
+                key: Some(key.clone()),
+                claim: None,
+                check: br_core::ipc::mcp_gate::McpClientCheck::Signed,
+            },
+            once_key: Some(key),
+        }
+    }
+
+    fn gate(&self, call: br_core::GateCall) -> Result<String, AgentError> {
+        self.gate_calls.lock().unwrap().push(call);
+        Err(AgentError::NotSupported)
     }
 
     fn mcp_approve(

@@ -28,8 +28,23 @@ pub struct LineProtocol;
 impl LineProtocol {
     pub const MAX_REQUEST_BYTES: usize = 4096;
     pub const MAX_UI_REQUEST_BYTES: usize = 64 * 1024;
+    pub const MAX_GATE_REQUEST_BYTES: usize = 128 * 1024;
     pub const TOO_LONG_ERROR: &'static str = "Line exceeds 4096 bytes.";
     pub const TOO_LONG_UI_ERROR: &'static str = "Line exceeds 65536 bytes.";
+
+    pub fn request_limit(line_start: &[u8]) -> usize {
+        let line = line_start.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(line_start);
+        let verb = line
+            .trim_ascii_start()
+            .split(u8::is_ascii_whitespace)
+            .next()
+            .unwrap_or_default();
+        if verb.eq_ignore_ascii_case(b"gate") || verb.eq_ignore_ascii_case(b"tool") {
+            Self::MAX_GATE_REQUEST_BYTES
+        } else {
+            Self::MAX_REQUEST_BYTES
+        }
+    }
 
     pub fn read_line<R: Read>(stream: &mut R, max_bytes: usize) -> Result<Option<String>, LineError> {
         let mut buf = Vec::new();
@@ -326,4 +341,20 @@ fn fill_exact<R: Read>(stream: &mut R, mut buf: &mut [u8]) -> Result<(), FrameEr
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_gate_and_tool_lines_may_be_long() {
+        let _why = br_testwhy::why!("s20 C12: the public and MCP pipes cut every line at 4 KB although gate payloads and rules may be 60 KB; gate and tool lines get 128 KB, every other line keeps 4096 bytes");
+        for line in ["gate run x {", " GATE emit m", "tool {\"name\"", "\u{FEFF}gate list"] {
+            assert_eq!(LineProtocol::MAX_GATE_REQUEST_BYTES, LineProtocol::request_limit(line.as_bytes()), "{line}");
+        }
+        for line in ["", "search {", "gatex run", "tools", "status gate"] {
+            assert_eq!(LineProtocol::MAX_REQUEST_BYTES, LineProtocol::request_limit(line.as_bytes()), "{line}");
+        }
+    }
 }

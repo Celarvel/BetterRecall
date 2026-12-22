@@ -33,7 +33,7 @@ notify = { title = "Recall Gate", text = "Time for a break" }
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `name` | string | required | Unique, not empty. |
+| `name` | string | required | Unique, not empty. Any text without line breaks, up to 128 bytes. |
 | `enabled` | bool | true | Off rules keep their text but never run. |
 | `while_locked` | bool | follows Settings | Run while BetterRecall is locked. Absent: follows "Work while locked" (`ipc.workWhileLocked`). Turning it on asks for Windows Hello or your password. |
 | `outside` | bool | false | Allow other programs to start this rule with public `gate run <rule> [json]`. Needs `gate.allowOutsideTrigger` and a pinned caller in `gate.outsideClients`. Turning it on asks for Windows Hello or your password. |
@@ -173,6 +173,8 @@ When `gate.enabled` and `gate.allowOutsideTrigger` are on, pinned callers in `ga
 - `gate subscribe`: streams one JSON line per event (`started`, `finished`, `failed`, and `emit` steps marked `public = true`). Rule names are omitted unless `public_name = true`. Panic, purge, or turning Recall Gate or outside triggers off closes the stream.
 - `gate status` / `gate list`: rule names, enabled, while-locked, last run time and result class (never rule text).
 - `gate history <rule>`: recent runs with start/end time and result class (`ok`, `dry`, `cancelled`, `skipped`, `held`, `error`; no error text).
+
+A rule name may be written as it is or as a JSON string: `gate run "Lamp 1" {"on": true}`. Use the JSON string when the name has spaces and could be mistaken for the payload: `gate run Lamp 1` runs the rule `Lamp` with the payload `1`.
 
 ## Values from outside
 

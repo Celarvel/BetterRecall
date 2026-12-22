@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 use br_contracts as c;
+use br_contracts::gate_names::gate_rule_wire;
 use br_contracts::{Envelope, InstallLayout, LineError, LineProtocol};
 use br_core::{CancelToken, PipeClient, PipeConnectResult};
 use chrono::{DateTime, Utc};
@@ -1110,7 +1111,7 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
 
     pub fn gate_run(&self, rule: &str, dry: bool, ct: &CancelToken) -> Result<u64, AgentError> {
         let sub = if dry { "dry-run" } else { "run" };
-        let line = format!("gate {sub} {}", convert::one_line(rule));
+        let line = format!("gate {sub} {}", gate_rule_wire(rule));
         self.client.send(&line, ct).into_typed(|d| {
             d.get("runId")
                 .and_then(|v| v.as_u64())
@@ -1127,7 +1128,7 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
         rule: &str,
         ct: &CancelToken,
     ) -> Result<Vec<ui::GateRunRecord>, AgentError> {
-        let line = format!("gate history {}", convert::one_line(rule));
+        let line = format!("gate history {}", gate_rule_wire(rule));
         self.client
             .send(&line, ct)
             .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))

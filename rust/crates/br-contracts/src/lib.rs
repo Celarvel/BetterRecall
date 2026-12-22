@@ -9,6 +9,7 @@ pub mod developer;
 pub mod edition;
 pub mod embedding_models;
 pub mod framing;
+pub mod gate_names;
 pub mod gpu_yield;
 pub mod hw_balance;
 pub mod json;

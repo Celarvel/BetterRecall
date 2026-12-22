@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use br_contracts::gate_names::{GATE_RULE_NAME_ERROR, gate_rule_name_ok};
 use br_contracts::{CaptureMeta, DataPaths, PrivacySettings, Settings};
 use br_core::{
     AgentError, ClientSession, CoreHost, GateCall, GateGuard, GateSource, GateStartOutcome,
@@ -1084,10 +1085,23 @@ impl GateRuntime {
                     .join("\n"),
             )
         })?;
+        if let Some(e) = self.name_error(&set) {
+            return Err(e);
+        }
         if let Some(e) = self.protect_error(&set) {
             return Err(e);
         }
         Ok(set)
+    }
+
+    fn name_error(&self, set: &RuleSet) -> Option<AgentError> {
+        let known = self.lock().rules.as_ref().map(RuleSet::rule_names).unwrap_or_default();
+        let bad = set
+            .rules
+            .iter()
+            .find(|r| !gate_rule_name_ok(&r.name) && !known.contains(&r.name))?;
+        let shown: String = bad.name.chars().filter(|c| !c.is_control()).take(40).collect();
+        Some(AgentError::InvalidOperation(format!("Rule \"{shown}\": {GATE_RULE_NAME_ERROR}")))
     }
 
     fn protect_error(&self, set: &RuleSet) -> Option<AgentError> {
@@ -1432,7 +1446,7 @@ fn rule_pos(doc: &toml_edit::DocumentMut, name: &str) -> Option<usize> {
     doc.get("rule")?
         .as_array_of_tables()?
         .iter()
-        .position(|t| t.get("name").and_then(toml_edit::Item::as_str) == Some(name))
+        .position(|t| t.get("name").and_then(toml_edit::Item::as_str).map(str::trim) == Some(name))
 }
 
 fn rule_statuses_off(rules: Option<&RuleSet>, default_wl: bool) -> Vec<super::gate::RuleStatus> {
@@ -1541,7 +1555,8 @@ pub fn replace_rule(full: &str, one: &str) -> Result<(String, String, bool), Str
     let name = table
         .get("name")
         .and_then(toml_edit::Item::as_str)
-        .filter(|n| !n.trim().is_empty())
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
         .ok_or_else(|| "The rule needs a name.".to_string())?
         .to_string();
     let mut doc = rules_doc(full)?;
