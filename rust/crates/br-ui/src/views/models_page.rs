@@ -1086,7 +1086,7 @@ impl ModelsView {
     }
 
     pub fn cancel_presence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.presence.is_open() {
+        if self.presence.is_waiting() {
             PresencePrompt::cancel(
                 |v: &mut Self| &mut v.presence,
                 Self::edition_saved,
