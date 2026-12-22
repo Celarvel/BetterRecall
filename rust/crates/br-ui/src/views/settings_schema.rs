@@ -1667,7 +1667,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "gate.enabled", group: "gate", kind: SettingKind::Bool,
         label: "Recall Gate",
-        description: Some("Runs your rules. When off, no rule runs and no trigger fires; you can still open, edit and save rules."),
+        description: Some("Runs your rules. When off, no rule runs and no trigger fires."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {

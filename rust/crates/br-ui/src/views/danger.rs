@@ -1459,7 +1459,7 @@ impl Render for DangerZoneView {
                                                     .text_color(t.text_primary),
                                             )
                                             .child(
-                                                body(tr("Deletes captures, transcripts and keyframes between two times. You see how many first."))
+                                                body(tr("Deletes captures, transcripts and keyframes between two times. You see how many first. Saved replays are kept."))
                                                     .text_color(t.text_secondary),
                                             )
                                             .child(rng_from)
@@ -1487,7 +1487,7 @@ impl Render for DangerZoneView {
                                                     .text_color(t.text_primary),
                                             )
                                             .child(
-                                                body(tr("Deletes every capture of one app, by process name."))
+                                                body(tr("Deletes every capture of one app, by process name. Saved replays are kept."))
                                                     .text_color(t.text_secondary),
                                             )
                                             .child(

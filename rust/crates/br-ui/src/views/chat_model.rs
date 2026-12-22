@@ -266,7 +266,7 @@ impl ChatModel {
         };
         let mut msg = match code.as_str() {
             "locked" => tr("Unlock BetterRecall, then ask again.").to_string(),
-            "stopped" => tr("The answer was stopped because BetterRecall was locked, captures it quoted were deleted, or AI was turned off.").to_string(),
+            "stopped" => tr("The answer was stopped because BetterRecall was locked, the chat or captures it quoted were deleted, or AI was turned off.").to_string(),
             _ => text.to_string(),
         };
         if let Some(r) = self.retry_at {

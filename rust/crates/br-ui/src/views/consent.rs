@@ -312,7 +312,7 @@ impl Render for ConsentView {
                                 .min_w_0()
                                 .gap(px(6.0))
                                 .child(body_strong(tr("What is never captured")).text_color(t.text_primary))
-                                .child(wrap_body("• Password managers, remote desktop, sign-in and UAC screens, and private browser windows."))
+                                .child(wrap_body("• Password managers, remote desktop, sign-in and UAC screens, and private windows of the browsers BetterRecall knows, such as Chrome, Edge, Brave and Firefox. Add any other browser to the excluded apps."))
                                 .child(wrap_body("• Explicit images are filtered out before indexing. BetterRecall's own windows are hidden from capture.")),
                         ),
                     )

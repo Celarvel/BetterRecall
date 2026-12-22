@@ -3016,7 +3016,9 @@ impl SettingsShellView {
             |this, res, _, _| match res {
                 Ok(mut state) => {
                     this.local_api_error = None;
-                    if let Some(token) = state.token.take() {
+                    if let Some(token) = state.token.take()
+                        && !this.agent.status().locked
+                    {
                         this.dialog = Some(SettingsDialog::LocalApiTokenShow { token });
                     }
                     this.local_api = state;
