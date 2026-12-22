@@ -72,30 +72,42 @@ pub fn protection_lines(s: &Settings, ctx: ProtectionContext) -> Vec<ProtectionL
         );
     }
 
-    let redact = [
-        s.privacy.redact_passwords,
-        s.privacy.redact_cards,
-        s.privacy.redact_ids,
-        s.privacy.redact_birth_dates,
-        s.privacy.redact_emails,
-        s.privacy.redact_phones,
-        s.privacy.redact_names && lite_ok(Feature::NameRedaction),
-        s.privacy.redact_addresses && lite_ok(Feature::NameRedaction),
-    ];
-    if ctx.ocr_ready && redact.iter().any(|on| *on) {
+    let redact: Vec<&str> = [
+        (s.privacy.redact_passwords, "Passwords"),
+        (s.privacy.redact_cards, "Card numbers"),
+        (s.privacy.redact_ids, "ID numbers"),
+        (s.privacy.redact_birth_dates, "Birth dates"),
+        (s.privacy.redact_emails, "Email addresses"),
+        (s.privacy.redact_phones, "Phone numbers"),
+        (s.privacy.redact_names && lite_ok(Feature::NameRedaction), "Names"),
+        (s.privacy.redact_addresses && lite_ok(Feature::NameRedaction), "Addresses"),
+    ]
+    .into_iter()
+    .filter(|(on, _)| *on)
+    .map(|(_, label)| tr(label))
+    .collect();
+    if ctx.ocr_ready && !redact.is_empty() {
         push(
             "redaction",
-            tr("Passwords, card numbers and the other kinds of text you chose are blacked out before anything is saved. Screens that cannot be checked are not saved.").to_string(),
+            trf(
+                "Blacked out before anything is saved: {0}. Screens that cannot be checked are not saved.",
+                &[&redact.join(", ")],
+            ),
             "privacy.redactPasswords",
         );
     }
 
-    if !s.privacy.deny_processes.is_empty() || !s.privacy.deny_title_patterns.is_empty() {
+    let (apps, folders, titles) = (
+        s.privacy.deny_processes.len(),
+        s.privacy.deny_path_prefixes.len(),
+        s.privacy.deny_title_patterns.len(),
+    );
+    if apps + folders + titles > 0 {
         push(
             "excluded",
             trf(
-                "Apps and windows on the exclusion list are never captured ({0} apps, {1} window titles).",
-                &[&s.privacy.deny_processes.len(), &s.privacy.deny_title_patterns.len()],
+                "Apps and windows on the exclusion lists are never captured ({0} apps, {1} folders, {2} window titles).",
+                &[&apps, &folders, &titles],
             ),
             "privacy.denyProcesses",
         );
@@ -267,5 +279,25 @@ mod tests {
         assert!(l.text.contains("15"), "{}", l.text);
         s.hotkeys.panic = String::new();
         assert!(!ids(&protection_lines(&s, ready())).contains(&"panic"));
+    }
+
+    #[test]
+    fn redaction_and_exclusion_lines_name_what_is_on_h4_h5() {
+        let _why = br_testwhy::why!("s21 H4 H5: the redaction line claimed passwords and card numbers while both were off, and an excluded folder alone gave no line; both lines are built from the settings now");
+        let mut s = Settings::default();
+        s.privacy.redact_passwords = false;
+        s.privacy.redact_cards = false;
+        s.privacy.redact_emails = true;
+        s.privacy.deny_processes.clear();
+        s.privacy.deny_title_patterns.clear();
+        s.privacy.deny_path_prefixes = vec!["C:\\Private".to_string()];
+        let lines = protection_lines(&s, ready());
+        let text = |id: &str| lines.iter().find(|l| l.id == id).map(|l| l.text.clone()).unwrap_or_default();
+        assert!(text("redaction").contains("Email addresses"), "{}", text("redaction"));
+        assert!(!text("redaction").to_lowercase().contains("password"), "{}", text("redaction"));
+        assert!(!text("redaction").to_lowercase().contains("card"), "{}", text("redaction"));
+        assert!(text("excluded").contains("1 folders"), "{}", text("excluded"));
+        s.privacy.deny_path_prefixes.clear();
+        assert!(!ids(&protection_lines(&s, ready())).contains(&"excluded"));
     }
 }
