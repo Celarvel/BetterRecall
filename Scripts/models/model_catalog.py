@@ -89,13 +89,17 @@ def build(revision: str, tree: list[dict]) -> dict:
     return {"repo": REPO, "revision": revision, "baseUrl": base, "components": components}
 
 
+def catalog_text(catalog: dict) -> str:
+    return json.dumps(catalog, indent=2) + "\n"
+
+
 def main(revision: str | None) -> None:
     if not revision:
         revision = json.loads(get(API))["sha"]
     catalog = build(revision, json.loads(get(f"{API}/tree/{revision}?recursive=true")))
     components = catalog["components"]
     OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text(json.dumps(catalog, indent=2) + "\n", encoding="utf-8", newline="\n")
+    OUT.write_text(catalog_text(catalog), encoding="utf-8", newline="\n")
     for c in components:
         print(f"{c['id']:24} {len(c['files']):3} files {c['bytes'] / 1e9:6.3f} GB  {'/'.join(c['sets'])}")
     minimal = sum(c["bytes"] for c in components if "minimal" in c["sets"])
@@ -105,7 +109,8 @@ def main(revision: str | None) -> None:
 
 
 def _self_test() -> None:
-    current = json.loads(OUT.read_text(encoding="utf-8"))
+    shipped = OUT.read_text(encoding="utf-8")
+    current = json.loads(shipped)
     tree = [{"type": "file", "path": f"{c['id']}/{f['path']}", "lfs": {"size": f["size"], "oid": f["sha256"]}}
             for c in current["components"] for f in c["files"]]
     tree += [{"type": "file", "path": p, "lfs": {"size": 1, "oid": "0"}} for p in EXCLUDE]
@@ -114,6 +119,7 @@ def _self_test() -> None:
     for a, b in zip(made["components"], current["components"]):
         assert a == b, (b["id"], a["sets"], b["sets"], [f["path"] for f in a["files"] if f not in b["files"]])
     assert made == current, [c["id"] for c in made["components"]]
+    assert catalog_text(made) == shipped, "same content, other text: rerun the generator"
     print("model_catalog self-test ok")
 
 
