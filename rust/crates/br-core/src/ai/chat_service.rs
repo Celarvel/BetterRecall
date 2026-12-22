@@ -800,10 +800,12 @@ impl ChatService {
         let mut text = String::new();
         let mut on_text = |t: &str| text.push_str(t);
         let result = provider.read_stream(&mut reader, &mut on_text, &stream_ct);
+        if result.is_err() {
+            let _ = store.add_ai_usage(&AiBudget::today(self.now()), 1, 0);
+        }
         let turn = match result {
             Ok(r) => r,
             Err(SseReadError::Cancelled) => {
-                let _ = store.add_ai_usage(&AiBudget::today(self.now()), 1, 0);
                 return Err(if ct.is_cancelled() {
                     ChatFailure::new("cancelled", "Cancelled", None)
                 } else {
@@ -989,10 +991,13 @@ impl ChatService {
                     ..empty_event()
                 });
             };
-            let result = match provider.read_stream(&mut channel_reader, &mut on_text, &stream_ct) {
+            let result = provider.read_stream(&mut channel_reader, &mut on_text, &stream_ct);
+            if result.is_err() {
+                let _ = store.add_ai_usage(&AiBudget::today(self.now()), 1, 0);
+            }
+            let result = match result {
                 Ok(r) => r,
                 Err(SseReadError::Cancelled) => {
-                    let _ = store.add_ai_usage(&AiBudget::today(self.now()), 1, 0);
                     audit_send(&mut turn, 0);
                     if halt.is_cancelled() && !outer_ct.is_cancelled() {
                         emit(self.stopped_event(&turn));

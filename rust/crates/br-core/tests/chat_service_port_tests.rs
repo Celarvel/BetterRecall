@@ -1402,3 +1402,25 @@ fn switching_the_local_server_api_starts_a_fresh_transcript_s21_e9() {
     assert!(!h.transport.recorded().last().unwrap().body.contains("first question"));
     assert!(!fresh(&h.send(Some(&chat), "fourth question")));
 }
+
+#[test]
+fn a_broken_answer_counts_against_the_daily_budget_s21_e10() {
+    let _why = br_testwhy::why!("s21 E10: answers that broke off or stalled cost money at the provider but did not count in ai.dailyRequests");
+    let h = ChatHarness::new(None);
+    let used = || h.store.ai_usage(&AiBudget::today(*h.now.lock().unwrap())).unwrap().0;
+    let broken: [fn() -> SseReadError; 5] = [
+        || SseReadError::Io(std::io::ErrorKind::UnexpectedEof.into()),
+        || SseReadError::IdleTimeout,
+        || SseReadError::Cancelled,
+        || SseReadError::InvalidData("x".into()),
+        || SseReadError::Stream(ProviderStreamError::new("overloaded_error", "busy")),
+    ];
+    for (i, err) in broken.iter().enumerate() {
+        h.provider.push_err(err());
+        h.send(None, "question");
+        assert_eq!(i as i32 + 1, used());
+    }
+    h.provider.push_err(SseReadError::IdleTimeout);
+    assert!(h.service.complete_once("s", "m", &CancelToken::none()).is_err());
+    assert_eq!(6, used());
+}
