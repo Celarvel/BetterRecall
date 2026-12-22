@@ -125,7 +125,6 @@ pub fn string_spans(t: &str, o: RedactionOptions) -> Vec<(usize, usize)> {
         }
     }
     if o.phones {
-        let keyword = pat.phone_label.is_match(t).unwrap_or(false);
         for m in pat.phone_candidate.find_iter(t).flatten() {
             let v = m.as_str().trim_end_matches([' ', '.', '-']);
             let d = count_digits(v);
@@ -144,7 +143,7 @@ pub fn string_spans(t: &str, o: RedactionOptions) -> Vec<(usize, usize)> {
                 || v.starts_with('(')
                 || v.starts_with('0')
                 || pat.nanp_phone.is_match(v).unwrap_or(false);
-            if shaped || keyword {
+            if shaped || pat.phone_label.is_match(t).unwrap_or(false) {
                 out.push((start_c, end_c));
             }
         }
@@ -203,11 +202,14 @@ pub fn value_spans(t: &str, value: &str) -> Vec<(usize, usize)> {
 }
 
 pub fn has_birth_label(t: &str) -> bool {
-    matches!(patterns().birth_label.find(t), Ok(Some(_)))
+    may_have_label(t) && matches!(patterns().birth_label.find(t), Ok(Some(_)))
 }
 
 pub fn label_spans(t: &str, o: RedactionOptions) -> LabelHits {
     let mut hits = LabelHits::default();
+    if !may_have_label(t) {
+        return hits;
+    }
     let pat = patterns();
     let c2b = char_byte_map(t);
     let char_len = c2b.len() - 1;
@@ -271,6 +273,9 @@ pub fn transcript_spans(t: &str, o: RedactionOptions) -> Vec<(usize, usize)> {
     let pat = patterns();
     let c2b = char_byte_map(t);
     let char_len = c2b.len() - 1;
+    if !may_have_label(t) {
+        return merge(&spans, char_len);
+    }
     let chars: Vec<char> = t.chars().collect();
 
     if o.passwords {
@@ -607,6 +612,7 @@ struct Patterns {
     id_label: Regex,
     id_value: Regex,
     birth_label: Regex,
+    any_label: Regex,
     phone_label: Regex,
     date_numeric: Regex,
     date_iso: Regex,
@@ -631,6 +637,25 @@ impl Patterns {
     }
 }
 
+const PASSWORD_LABEL: &str = r"(?i)(?<![\p{L}\p{N}])(?:password|passwort|passwd|pwd|passcode|pass phrase|passphrase|pin code|pin(?=\s*[:=：])|m[ậa]t kh[ẩa]u|kennwort|mot de passe|contrase[ñn]a|senha|wachtwoord|has[łl]o|пароль|parola|l[öo]senord|adgangskode|passord|salasana|heslo|jelsz[óo]|κωδικός|[şs]ifre|api[ _\-]?key|secret key|client secret|access token|auth token|api token|bearer|private key|recovery (?:code|phrase|key)|seed phrase|mnemonic|one-time code|verification code|otp|cvv|cvc|cvv2|security code|m[ãa] otp|m[ãa] x[áa]c (?:nh[ậa]n|th[ựu]c))(?![\p{L}\p{N}])|パスワード|暗証番号|密码|密碼|口令|비밀번호|암호|รหัสผ่าน|كلمة (?:المرور|السر)|סיסמה|पासवर्ड";
+const ID_LABEL: &str = r"(?i)(?<![\p{L}\p{N}])(?:ssn|social security(?: number| no\.?)?|national (?:id|insurance)(?: number| no\.?)?|id (?:number|no\.?|card)|identity (?:card|number)|passport(?: number| no\.?)?|driver'?s licen[cs]e(?: number)?|driving licen[cs]e|tax id|taxpayer id(?:entification number)?|cccd|cmnd|c[ăa]n c[ưu][ớo]c(?: c[ôo]ng d[âa]n)?|s[ốo] đ[ịi]nh danh|m[ãa] s[ốo] thu[ếe]|personalausweis(?:nummer)?|ausweisnummer|steuer-?id|steuernummer|sozialversicherungsnummer|num[ée]ro de s[ée]curit[ée] sociale|dni|nie|nif|cpf|codice fiscale|pesel|bsn|burgerservicenummer|personnummer|cpr|henkil[öo]tunnus|aadhaar|nric|mykad)(?![\p{L}\p{N}])|身份证(?:号码?)?|身份證(?:號碼?)?|マイナンバー|個人番号|주민등록번호|여권번호|เลขประจำตัวประชาชน";
+const BIRTH_LABEL: &str = r"(?i)(?<![\p{L}\p{N}])(?:date of birth|birth ?date|birthday|born|dob|d\.o\.b\.?|ng[àa]y sinh|sinh ng[àa]y|geburtsdatum|geboren|geb\.|date de naissance|n[ée]e? le|fecha de nacimiento|data de nascimento|data di nascita|дата рождения|data urodzenia|geboortedatum|f[öo]delsedatum|f[øo]dselsdato|syntym[äa]aika|datum narozen[íi]|sz[üu]let[ée]si (?:id[őo]|d[áa]tum)|do[ğg]um tarihi)(?![\p{L}\p{N}])|生年月日|出生日期|出生年月|生日|생년월일|วันเกิด|تاريخ الميلاد|תאריך לידה|जन्म तिथि";
+
+fn any_label_pattern() -> String {
+    [PASSWORD_LABEL, ID_LABEL, BIRTH_LABEL]
+        .map(|p| {
+            p.replace(r"(?<![\p{L}\p{N}])", "")
+                .replace(r"(?![\p{L}\p{N}])", "")
+                .replace(r"(?=\s*[:=：])", "")
+        })
+        .join("|")
+}
+
+// PRIVACY: looser than the three label patterns, so a line it rejects has no label; an error counts as a match.
+fn may_have_label(t: &str) -> bool {
+    patterns().any_label.is_match(t).unwrap_or(true)
+}
+
 fn patterns() -> &'static Patterns {
     static P: OnceLock<Patterns> = OnceLock::new();
     P.get_or_init(|| {
@@ -643,10 +668,11 @@ fn patterns() -> &'static Patterns {
             phone_candidate: r(r"(?<![\p{L}\p{N}])(?:\+|00)?\(?\d[\d ().\-]{6,}\d(?![\p{L}\p{N}])"),
             nanp_phone: r(r"^\(?\d{3}\)?[ .\-]\d{3}[ .\-]\d{4}$"),
             secret_token: r(r"(?:sk-[A-Za-z0-9_\-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|xox[abprs]-[A-Za-z0-9\-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_\-]{35}|eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,})"),
-            password_label: r(r"(?i)(?<![\p{L}\p{N}])(?:password|passwort|passwd|pwd|passcode|pass phrase|passphrase|pin code|pin(?=\s*[:=：])|m[ậa]t kh[ẩa]u|kennwort|mot de passe|contrase[ñn]a|senha|wachtwoord|has[łl]o|пароль|parola|l[öo]senord|adgangskode|passord|salasana|heslo|jelsz[óo]|κωδικός|[şs]ifre|api[ _\-]?key|secret key|client secret|access token|auth token|api token|bearer|private key|recovery (?:code|phrase|key)|seed phrase|mnemonic|one-time code|verification code|otp|cvv|cvc|cvv2|security code|m[ãa] otp|m[ãa] x[áa]c (?:nh[ậa]n|th[ựu]c))(?![\p{L}\p{N}])|パスワード|暗証番号|密码|密碼|口令|비밀번호|암호|รหัสผ่าน|كلمة (?:المرور|السر)|סיסמה|पासवर्ड"),
-            id_label: r(r"(?i)(?<![\p{L}\p{N}])(?:ssn|social security(?: number| no\.?)?|national (?:id|insurance)(?: number| no\.?)?|id (?:number|no\.?|card)|identity (?:card|number)|passport(?: number| no\.?)?|driver'?s licen[cs]e(?: number)?|driving licen[cs]e|tax id|taxpayer id(?:entification number)?|cccd|cmnd|c[ăa]n c[ưu][ớo]c(?: c[ôo]ng d[âa]n)?|s[ốo] đ[ịi]nh danh|m[ãa] s[ốo] thu[ếe]|personalausweis(?:nummer)?|ausweisnummer|steuer-?id|steuernummer|sozialversicherungsnummer|num[ée]ro de s[ée]curit[ée] sociale|dni|nie|nif|cpf|codice fiscale|pesel|bsn|burgerservicenummer|personnummer|cpr|henkil[öo]tunnus|aadhaar|nric|mykad)(?![\p{L}\p{N}])|身份证(?:号码?)?|身份證(?:號碼?)?|マイナンバー|個人番号|주민등록번호|여권번호|เลขประจำตัวประชาชน"),
+            password_label: r(PASSWORD_LABEL),
+            id_label: r(ID_LABEL),
             id_value: r(r"(?i)[A-Z0-9](?:[A-Z0-9.\-/]|(?<=\d) (?=\d)){3,}[A-Z0-9]"),
-            birth_label: r(r"(?i)(?<![\p{L}\p{N}])(?:date of birth|birth ?date|birthday|born|dob|d\.o\.b\.?|ng[àa]y sinh|sinh ng[àa]y|geburtsdatum|geboren|geb\.|date de naissance|n[ée]e? le|fecha de nacimiento|data de nascimento|data di nascita|дата рождения|data urodzenia|geboortedatum|f[öo]delsedatum|f[øo]dselsdato|syntym[äa]aika|datum narozen[íi]|sz[üu]let[ée]si (?:id[őo]|d[áa]tum)|do[ğg]um tarihi)(?![\p{L}\p{N}])|生年月日|出生日期|出生年月|生日|생년월일|วันเกิด|تاريخ الميلاد|תאריך לידה|जन्म तिथि"),
+            birth_label: r(BIRTH_LABEL),
+            any_label: r(&any_label_pattern()),
             phone_label: r(r"(?i)(?<![\p{L}\p{N}])(?:phone|tel|telephone|mobile|cell|fax|đi[ệe]n tho[ạa]i|s[đd]t|đt|telefon|t[ée]l[ée]phone|tel[ée]fono|telefone|телефон|電話|电话|手机|전화|휴대폰)(?![\p{L}\p{N}])"),
             date_numeric: r(r"(?<!\d)\d{1,2}[./\-]\d{1,2}[./\-](?:\d{4}|\d{2})(?!\d)"),
             date_iso: r(r"(?<!\d)\d{4}[./\-]\d{1,2}[./\-]\d{1,2}(?!\d)"),
@@ -658,4 +684,36 @@ fn patterns() -> &'static Patterns {
             only_punct: r(r"^\p{P}*$"),
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_quick_label_check_never_misses_a_label_k12() {
+        let _why = br_testwhy::why!("0.8.0 K12: one plain pattern decides whether the three label patterns run at all; if it misses a label, the password, id or birth date after it stays readable");
+        let labels = [
+            "password", "Passwort", "PWD", "pass phrase", "pin code", "PIN:", "pin :", "mật khẩu", "MAT KHAU", "Kennwort",
+            "mot de passe", "contraseña", "senha", "hasło", "ПАРОЛЬ", "lösenord", "jelszó", "Κωδικός", "şifre", "api-key",
+            "API key", "secret key", "recovery phrase", "OTP", "cvv2", "mã xác nhận", "パスワード", "密码", "비밀번호", "รหัสผ่าน",
+            "كلمة المرور", "סיסמה", "पासवर्ड", "SSN", "social security number", "national id", "ID no.", "identity card",
+            "passport", "driver's license", "tax id", "CCCD", "căn cước công dân", "số định danh", "Personalausweis",
+            "steuer-id", "numéro de sécurité sociale", "DNI", "codice fiscale", "henkilötunnus", "身份证号码", "マイナンバー",
+            "주민등록번호", "date of birth", "Birthdate", "born", "DOB", "d.o.b.", "ngày sinh", "geb.", "née le",
+            "дата рождения", "födelsedatum", "születési idő", "doğum tarihi", "生年月日", "생년월일", "วันเกิด", "जन्म तिथि",
+        ];
+        let p = patterns();
+        for l in labels {
+            for line in [l.to_string(), format!("Your {l} 12345678"), format!("({l}) x"), format!("x: {l}")] {
+                let strict = [&p.password_label, &p.id_label, &p.birth_label]
+                    .iter()
+                    .any(|r| r.is_match(&line).unwrap());
+                assert!(strict, "sample is no label: {line}");
+                assert!(may_have_label(&line), "missed: {line}");
+            }
+        }
+        assert!(!may_have_label("Quarterly report, 3 windows open at 12:45"));
+        assert!(!any_label_pattern().contains("(?<") && !any_label_pattern().contains("(?="), "no look-around left");
+    }
 }
