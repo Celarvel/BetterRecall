@@ -187,7 +187,7 @@ A web page, a mail, a window title or a voice in a call can choose the text a ru
 | `home_assistant` payload | `from`, `to` |
 | `capture`, `app_switch` and `blocked` payloads | `app`: allowed in a write/append path, refused everywhere else in this list |
 | `file` triggers, `gate run` and `gate emit` payloads | everything |
-| Step results | `program` output, `http` bodies, `pipe` replies, `ipc` results of `search`, `latest`, `get`, `thumb` and `timeline` |
+| Step results | `program` output, `http` bodies, `pipe` replies, `ipc` results of `search`, `latest`, `get`, `thumb`, `timeline`, `status` and `gpu` (the last two name running programs), and `error` after a failed `call` or `parallel` step |
 
 The mark follows a value through `set`, `let`, `for_each`, `emit` and `call`. Comparisons, functions such as `len()` and maths give plain values.
 

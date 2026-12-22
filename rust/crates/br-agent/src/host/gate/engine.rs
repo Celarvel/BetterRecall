@@ -3837,7 +3837,7 @@ impl Scheduler {
         let step_info = self.runs.get(&run_id).and_then(|r| {
             let f = r.stack.last()?;
             let s = f.steps.get(f.idx)?;
-            let taint = if reads_captures(&s.action) {
+            let taint = if reads_outside_data(&s.action) {
                 Taint::Full
             } else {
                 roots_taint(&step_roots(&s.action), r, &self.tainted_vars)
@@ -3912,7 +3912,11 @@ impl Scheduler {
         let retry_and_fallback = self.runs.get(&run_id).and_then(|r| {
             let f = r.stack.last()?;
             let s = f.steps.get(f.idx)?;
-            let taint = roots_taint(&step_roots(&s.action), r, &self.tainted_vars);
+            let taint = if matches!(s.action, ActionDef::Call { .. } | ActionDef::Parallel { .. }) {
+                Taint::Full
+            } else {
+                roots_taint(&step_roots(&s.action), r, &self.tainted_vars)
+            };
             Some((f.attempt, s.retry.clone(), s.on_error.clone(), taint))
         });
         let Some((attempt, retry, on_error, taint)) = retry_and_fallback else {
@@ -5091,14 +5095,14 @@ fn root_taint(r: &ExprRoot, run: &RunState, tainted_vars: &TaintMap) -> Taint {
     }
 }
 
-fn reads_captures(action: &ActionDef) -> bool {
+fn reads_outside_data(action: &ActionDef) -> bool {
     let ActionDef::Ipc { line } = action else {
         return false;
     };
     let verb = line.literal_prefix().split_whitespace().next().unwrap_or("").to_ascii_lowercase();
     !matches!(
         verb.as_str(),
-        "ping" | "version" | "status" | "pauses" | "pause" | "resume" | "lock" | "replay" | "gpu"
+        "ping" | "version" | "pauses" | "pause" | "resume" | "lock" | "replay"
     )
 }
 
@@ -5373,6 +5377,16 @@ trigger = { capture = true }
 step = [{ id = "s", ipc = "latest 1" }, { powershell = { command = "Write-Output '{{ steps.s.result.text }}'" } }]
 
 [[rule]]
+name = "through-gpu"
+trigger = { capture = true }
+step = [{ id = "g", ipc = "gpu" }, { powershell = { command = "Write-Output '{{ steps.g.result.text }}'" } }]
+
+[[rule]]
+name = "through-branch-error"
+trigger = { capture = true }
+step = [{ parallel = [[{ program = { path = "C:\\none\\{{ payload.text }}.exe" } }]], on_error = [{ powershell = { command = "Write-Output '{{ error }}'" } }] }]
+
+[[rule]]
 name = "host"
 trigger = { capture = true }
 step = [{ http = { url = "http://{{ payload.title }}/x" } }]
@@ -5418,6 +5432,8 @@ step = [{ powershell = { command = "if ($args[0] -like '*Start-Process*') { exit
             ("through-let", "program path"),
             ("through-state", "file path"),
             ("through-search", "PowerShell command"),
+            ("through-gpu", "PowerShell command"),
+            ("through-branch-error", "PowerShell command"),
             ("host", "web address host"),
             ("shell", "shell command line"),
             ("app-in-script", "PowerShell command"),
