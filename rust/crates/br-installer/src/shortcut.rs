@@ -8,13 +8,13 @@ use std::fs;
 use std::io;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Once;
 
 use br_contracts::InstallLayout;
 use windows::Win32::Foundation::{MAX_PATH, RPC_E_CHANGED_MODE, S_FALSE, S_OK};
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-    CoUninitialize, IPersistFile, STGM_READ,
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoIncrementMTAUsage,
+    CoInitializeEx, CoUninitialize, IPersistFile, STGM_READ,
 };
 use windows::Win32::UI::Shell::{IShellLinkW, SLGP_RAWPATH, ShellLink};
 use windows::core::{Interface, PCWSTR};
@@ -114,25 +114,25 @@ pub fn read_shortcut_target(lnk_path: &Path) -> Result<PathBuf, InstallError> {
     Ok(PathBuf::from(OsString::from_wide(&buf[..end])))
 }
 
-static COM_USE: Mutex<()> = Mutex::new(());
-
 struct ComGuard {
     should_uninit: bool,
-    // LOCK: One thread at a time. The last CoUninitialize ends COM for the whole process, and the shell aborts when that happens inside IShellLinkW::SetPath on another thread.
-    _turn: MutexGuard<'static, ()>,
 }
 
 impl ComGuard {
     fn init() -> Result<Self, InstallError> {
-        let turn = COM_USE.lock().unwrap_or_else(PoisonError::into_inner);
+        // LOCK: keeps COM open for the whole process. When the last thread closes COM while another one looks up a shell path, an Explorer DLL ends the process.
+        static KEEP_COM: Once = Once::new();
+        KEEP_COM.call_once(|| {
+            // SAFETY: CoIncrementMTAUsage takes no input; its cookie is not given back on purpose.
+            let _ = unsafe { CoIncrementMTAUsage() };
+        });
         // SAFETY: CoInitializeEx takes no pointers and initializes COM in STA mode on this thread.
         let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         if hr == S_OK || hr == S_FALSE {
-            Ok(Self { should_uninit: true, _turn: turn })
+            Ok(Self { should_uninit: true })
         } else if hr == RPC_E_CHANGED_MODE {
             Ok(Self {
                 should_uninit: false,
-                _turn: turn,
             })
         } else {
             Err(InstallError::Other(format!(

@@ -117,6 +117,7 @@ def main() -> int:
 
     passed = failed = ignored = 0
     failing: list[str] = []
+    crashed: list[str] = []
     code = 0
     with open(log_path, "w", encoding="utf-8", errors="replace") as log, \
             concurrent.futures.ThreadPoolExecutor(2) as pool:
@@ -136,7 +137,8 @@ def main() -> int:
             concurrent.futures.wait([in_turn, *beside])
             log.write(slow_log.getvalue())
         done = in_turn.result() + [b.result() for b in beside]
-        for p, f, i, names, c in done:
+        for p, f, i, names, ended, c in done:
+            crashed += ended
             passed += p
             failed += f
             ignored += i
@@ -148,7 +150,7 @@ def main() -> int:
             still: list[str] = []
             for name in failing:
                 cmd = base_cmd(args) + ["--", name, "--exact", "--test-threads=1"]
-                p, f, _, names, _ = run_pass(cmd, env, log, f"retry {name}")
+                p, f, _, names, _, _ = run_pass(cmd, env, log, f"retry {name}")
                 if p > 0 and f == 0 and not names:
                     flaky.append(name)
                 else:
@@ -167,8 +169,10 @@ def main() -> int:
         print(f"FLAKY {name} (failed in the full run, passed alone)")
     for name in failing:
         print(f"FAILED {name}")
+    for name in crashed:
+        print(f"CRASHED {name}: the program ended early, its other tests did not run")
     print(f"log: {log_path}")
-    if failing:
+    if failing or crashed:
         return 1
     if code != 0:
         print(f"cargo exited with {code}; see the log")
@@ -205,9 +209,11 @@ def run_pass(cmd: list[str], env: dict, log, label: str):
     flags = CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 0
     passed = failed = ignored = 0
     failing: list[str] = []
+    crashed: list[str] = []
     in_failures_list = False
     if STOPPED.is_set():
-        return 0, 0, 0, [], 1
+        return 0, 0, 0, [], [], 1
+    program = ""
     log.write(f"== {label}: " + " ".join(cmd) + "\n")
     log.flush()
     proc = subprocess.Popen(
@@ -230,6 +236,10 @@ def run_pass(cmd: list[str], env: dict, log, label: str):
         log.write(line)
         log.flush()
         s = line.rstrip("\r\n")
+        if s.lstrip().startswith("Running "):
+            program = s.split("(")[0].split("Running ", 1)[1].strip()
+        elif s.startswith("note: test exited abnormally"):
+            crashed.append(program)
         m = RESULT_RE.match(s)
         if m:
             passed += int(m.group(1))
@@ -249,7 +259,7 @@ def run_pass(cmd: list[str], env: dict, log, label: str):
             if m and m.group(1) not in failing:
                 failing.append(m.group(1))
     code = proc.wait()
-    return passed, failed, ignored, failing, code
+    return passed, failed, ignored, failing, crashed, code
 
 
 if __name__ == "__main__":
