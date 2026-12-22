@@ -1922,8 +1922,8 @@ impl AgentApi for PipeAgent {
             on_progress(p);
         });
         run.close();
-        res?;
         self.refresh_models_list();
+        res?;
         match final_phase.as_deref() {
             Some("done") | None => Ok(self.models_list()),
             Some("cancelled") => Err(AgentError::server(

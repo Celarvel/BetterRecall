@@ -21,7 +21,7 @@ use gpui_component::{h_flex, v_flex};
 use crate::args::Page;
 use crate::fluent::controls::{
     DropdownNav, FluentButton, FluentCheckBox, FluentDropdownButton, FluentHyperlinkButton, FluentToggleSwitch,
-    fluent_card, focus_visual_shadows, render_dropdown_popup, render_fluent_text_box,
+    fluent_card, focus_visual_shadows, render_content_dialog, render_dropdown_popup, render_fluent_text_box,
 };
 use crate::fluent::icons::{CHECKMARK_GLYPH, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
@@ -546,6 +546,7 @@ pub struct OnboardingView {
     presence_dialog: Option<Option<String>>,
     presence_epoch: DialogEpoch,
     show_all_pages: bool,
+    leave_prompt: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -579,6 +580,7 @@ impl OnboardingView {
             presence_dialog: None,
             presence_epoch: DialogEpoch::default(),
             show_all_pages: false,
+            leave_prompt: false,
             _subscriptions: Vec::new(),
         }
     }
@@ -726,6 +728,7 @@ impl OnboardingView {
         self.error = None;
         self.open_dropdown = None;
         self.finish_busy = false;
+        self.leave_prompt = false;
         self.presence_dialog = None;
         self.presence_epoch.close();
         cx.notify();
@@ -819,9 +822,18 @@ impl OnboardingView {
         cx.notify();
     }
 
+    fn leave(&mut self, cx: &mut Context<Self>) {
+        if self.blocked().is_none() && self.touched.iter().any(|w| !w.is_live()) {
+            self.leave_prompt = true;
+        } else {
+            self.done(Page::Home, None, cx);
+        }
+    }
+
     fn done(&mut self, to: Page, param: Option<String>, cx: &mut Context<Self>) {
         let agent = self.agent.clone();
         self.touched.clear();
+        self.leave_prompt = false;
         cx.background_spawn(async move {
             let _ = agent.set_string_setting("ui.onboarded", env!("CARGO_PKG_VERSION").to_string());
         })
@@ -1815,6 +1827,26 @@ impl Render for OnboardingView {
             ))
         });
 
+        let leave_overlay = self.leave_prompt.then(|| {
+            render_content_dialog(
+                "onb-leave",
+                tr("Skip the rest?"),
+                body(tr("The options you chose here are not saved. You can change them later in Settings."))
+                    .text_color(t.text_primary)
+                    .into_any_element(),
+                tr("Skip"),
+                tr("Cancel"),
+                false,
+                false,
+                &t,
+                cx.listener(|this, _, _, cx| this.done(Page::Home, None, cx)),
+                cx.listener(|this, _, _, cx| {
+                    this.leave_prompt = false;
+                    cx.notify();
+                }),
+            )
+        });
+
         v_flex()
             .id("onboarding-root")
             .track_focus(&self.focus_handle)
@@ -1822,6 +1854,10 @@ impl Render for OnboardingView {
             .size_full()
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key != "escape" {
+                    return;
+                }
+                if ev.is_held {
+                    cx.stop_propagation();
                     return;
                 }
                 if this.presence_dialog.is_some() {
@@ -1835,8 +1871,10 @@ impl Render for OnboardingView {
                 }
                 if this.open_dropdown.is_some() {
                     this.open_dropdown = None;
+                } else if this.leave_prompt {
+                    this.leave_prompt = false;
                 } else {
-                    this.done(Page::Home, None, cx);
+                    this.leave(cx);
                 }
                 cx.notify();
                 cx.stop_propagation();
@@ -1911,6 +1949,7 @@ impl Render for OnboardingView {
                     }),
             )
             .when_some(dropdown_popup, |d, p| d.child(p))
+            .when_some(leave_overlay, |d, p| d.child(p))
             .when_some(presence_overlay, |d, p| d.child(p))
     }
 }

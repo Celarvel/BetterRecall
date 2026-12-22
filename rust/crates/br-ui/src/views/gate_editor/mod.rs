@@ -190,10 +190,35 @@ struct EditorGlobal(Option<EditorSlot>);
 impl Global for EditorGlobal {}
 
 struct KeptEdit {
-    text: String,
-    base: String,
+    changed: Option<KeptText>,
     view: EditorView,
     rule: Option<String>,
+    invalid: Option<KeptFields>,
+}
+
+#[derive(Debug, PartialEq)]
+struct KeptText {
+    text: String,
+    base: String,
+}
+
+impl KeptText {
+    fn of(text: &str, saved: &str, base: &str) -> Option<Self> {
+        (text != saved).then(|| Self { text: text.to_string(), base: base.to_string() })
+    }
+}
+
+struct KeptFields {
+    selection: Selection,
+    kind: String,
+    texts: Vec<(props::FieldKey, String)>,
+}
+
+fn selection_kind(graph: Option<&RuleGraph>, selection: &Selection) -> Option<String> {
+    match selection {
+        Selection::Trigger => graph.map(|_| String::new()),
+        Selection::Step(p) => graph?.node(p).map(|n| n.kind.clone()),
+    }
 }
 
 #[derive(Default)]
@@ -287,6 +312,16 @@ pub fn close_now(cx: &mut App) {
         .flatten();
     if kept.is_some() {
         cx.set_global(KeptGlobal(kept));
+    }
+}
+
+pub fn drop_edits(cx: &mut App) {
+    if let Some(handle) = cx.try_global::<EditorGlobal>().and_then(|g| g.0.as_ref()).map(|s| s.handle) {
+        cx.set_global(EditorGlobal(None));
+        let _ = handle.update(cx, |_, window, _| window.remove_window());
+    }
+    if cx.has_global::<KeptGlobal>() {
+        cx.set_global(KeptGlobal(None));
     }
 }
 
@@ -647,29 +682,50 @@ impl GateEditor {
         }
         self.commit_props(window, cx);
         self.is_dirty().then(|| KeptEdit {
-            text: self.text.clone(),
-            base: self.base.clone(),
+            changed: KeptText::of(&self.text, &self.saved_text, &self.base),
             view: self.view,
             rule: self.selected_rule_name(),
+            invalid: self.selection.clone().and_then(|selection| {
+                let texts = self.props.invalid_texts(cx);
+                let kind = selection_kind(self.graph.as_ref(), &selection)?;
+                (!texts.is_empty()).then_some(KeptFields { selection, kind, texts })
+            }),
         })
     }
 
     fn restore(&mut self, kept: KeptEdit, asked: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        if kept.text == self.text {
+        let changed = kept.changed.filter(|c| c.text != self.text);
+        if changed.is_none() && kept.invalid.is_none() {
             return;
         }
-        self.push_undo();
-        self.text = kept.text;
-        self.base = kept.base;
+        let mut restored = changed.is_some();
+        if let Some(c) = changed {
+            self.push_undo();
+            self.text = c.text;
+            self.base = c.base;
+        }
         self.view = kept.view;
         self.after_text_replaced(window, cx);
+        let rule = kept.rule.clone();
         let idx = self.doc.as_ref().and_then(|d| {
             [asked, kept.rule].into_iter().flatten().find_map(|name| graph::rule_index(d, &name))
         });
         if idx.is_some() {
             self.select_rule(idx, window, cx);
         }
-        self.status = Some(tr("Your unsaved changes from before the lock are back.").to_string());
+        if let Some(f) = kept.invalid
+            && rule == self.selected_rule_name()
+            && selection_kind(self.graph.as_ref(), &f.selection) == Some(f.kind)
+        {
+            self.selection = Some(f.selection);
+            self.props.invalidate();
+            self.sync_props(window, cx);
+            self.restore_props(f.texts, window, cx);
+            restored = true;
+        }
+        if restored {
+            self.status = Some(tr("Your unsaved changes from before the lock are back.").to_string());
+        }
     }
 
     fn show_rules(&mut self, toml: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -840,7 +896,7 @@ impl GateEditor {
     }
 
     pub(crate) fn is_dirty(&self) -> bool {
-        self.text != self.saved_text
+        self.text != self.saved_text || self.props.has_invalid()
     }
 
     pub(crate) fn push_undo(&mut self) {
@@ -1120,6 +1176,12 @@ impl GateEditor {
         }
         match view {
             EditorView::Code => {
+                self.commit_props(window, cx);
+                if self.props.has_invalid() {
+                    self.errors = self.props.invalid_lines();
+                    cx.notify();
+                    return;
+                }
                 self.view = EditorView::Code;
                 self.sync_code(false, window, cx);
                 self.focus_view(window, cx);
@@ -1159,6 +1221,12 @@ impl GateEditor {
         self.commit_props(window, cx);
         if let Some((msg, _)) = &self.parse_error {
             self.errors = vec![msg.clone()];
+            cx.notify();
+            return;
+        }
+        if self.props.has_invalid() {
+            self.errors = self.props.invalid_lines();
+            self.close_after_save = false;
             cx.notify();
             return;
         }
@@ -2422,4 +2490,31 @@ fn docs_text_style() -> TextViewStyle {
     let mut table = gpui::StyleRefinement::default();
     table.overflow.x = Some(gpui::Overflow::Scroll);
     TextViewStyle { table, ..TextViewStyle::default() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_invalid_field_alone_keeps_no_rules_text_r7() {
+        let _why = br_testwhy::why!("R7 review: an invalid field alone kept the whole old rules text over a lock and put it back over newer rules; the text is kept only when it was changed");
+        assert_eq!(None, KeptText::of("version = 1\n", "version = 1\n", "h1"));
+        let kept = KeptText::of("version = 1\n# mine\n", "version = 1\n", "h1").unwrap();
+        assert_eq!(("version = 1\n# mine\n", "h1"), (kept.text.as_str(), kept.base.as_str()));
+    }
+
+    #[test]
+    fn kept_fields_need_the_same_step_r7() {
+        let _why = br_testwhy::why!("R7 review: field text kept over a lock could land on another step after the rules changed; it goes back only when the step is there with the same action");
+        let rule = |step: &str| {
+            let doc = graph::parse_doc(&format!("version = 1\n[[rule]]\nname = \"a\"\n{step}")).unwrap();
+            graph::read_rule(&doc, 0).unwrap()
+        };
+        let first = Selection::Step(vec![(0, None)]);
+        let sleep = selection_kind(Some(&rule("[[rule.step]]\nsleep = \"5s\"\n")), &first);
+        assert_eq!(Some("sleep"), sleep.as_deref());
+        assert_ne!(sleep, selection_kind(Some(&rule("[[rule.step]]\nnotify = \"hi\"\n")), &first));
+        assert_eq!(None, selection_kind(Some(&rule("")), &first));
+    }
 }
