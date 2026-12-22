@@ -13,7 +13,7 @@ use std::thread;
 use std::time::Duration;
 
 use br_agent::audio::{
-    AudioGuardTimeline, AudioLossWindow, AudioReplayEncoder, AudioStore, AudioTimeline, CaptureStream, LoopbackHub,
+    AudioGuardTimeline, AudioLossWindow, AudioReplayEncoder, AudioStore, AudioStoreError, AudioTimeline, CaptureStream, LoopbackHub,
     Pcm, PcmHandler, SpeechSegment, SpeechSegmenter, TimelineStep, TranscribeBackend, Transcriber,
     TranscriptSource, WasapiCapture,
 };
@@ -2756,4 +2756,91 @@ fn whisper_repetition_loop_is_collapsed_or_dropped() {
         ("no no no, that is wrong".to_string(), false),
         Transcriber::collapse_loops("no no no, that is wrong")
     );
+}
+
+struct LockedAudioStore {
+    real: Arc<FakeStore>,
+    left: AtomicI32,
+}
+
+impl AudioStore for LockedAudioStore {
+    fn add_audio_capture(
+        &self,
+        cap: &br_contracts::NewAudioCapture,
+    ) -> Result<String, AudioStoreError> {
+        if self.left.fetch_sub(1, Ordering::AcqRel) > 0 {
+            return Err(AudioStoreError::Temporary("database is locked".to_string()));
+        }
+        self.real.add_audio_capture(cap)
+    }
+}
+
+#[test]
+fn a_transcript_survives_a_locked_store_and_a_clear_still_drops_it() {
+    let _why = br_testwhy::why!("fix070-embed: a transcript was lost when the store was locked at that moment; it is tried again, and a panic or purge during the wait still drops it (PRIVACY)");
+    for (locked_for, clear) in [(2, false), (i32::MAX, true)] {
+        let real = FakeStore::new();
+        let store = Arc::new(LockedAudioStore {
+            real: real.clone(),
+            left: AtomicI32::new(locked_for),
+        });
+        let backend = FakeBackend::new(|_, _, _, _| {
+            Ok(TranscribeResult {
+                speech: true,
+                text: "the meeting starts at noon".to_string(),
+                language: "en".to_string(),
+                segments: Vec::new(),
+                ms: 3,
+                speech_ms: 0,
+            })
+        });
+        let mut spk = Speaker::new();
+        let src = TranscriptSource::new(
+            "system",
+            Some(spk.hub.clone()),
+            Arc::new(Settings::default),
+            Arc::new(|| false),
+            Arc::new(AudioVerdict::allowed),
+        )
+        .unwrap();
+        let st_cb = store.clone();
+        let delay = if clear { 60_000 } else { 100 };
+        let tr = Arc::new(
+            Transcriber::new(
+                backend,
+                Arc::new(move || Some(st_cb.clone() as Arc<dyn AudioStore>)),
+                Arc::new(Settings::default),
+                Arc::new(|| {}),
+            )
+            .with_timing(
+                Arc::new(move |_| Duration::from_millis(delay)),
+                Duration::from_millis(300),
+                100,
+            )
+            .with_batch_idle(0),
+        );
+        let cts = CancelSource::new();
+        let tr_bg = tr.clone();
+        let src_bg = src.clone();
+        let tok = cts.token();
+        let handle = thread::spawn(move || tr_bg.run(src_bg, &tok));
+        spk.play(true, 1500);
+        spk.play(false, 2200);
+        let left = |n: i32| store.left.load(Ordering::Acquire) <= n;
+        if clear {
+            assert!(until(|| left(i32::MAX - 1), Duration::from_secs(10)));
+            src.clear();
+            store.left.store(0, Ordering::Release);
+            thread::sleep(Duration::from_millis(500));
+            assert!(real.inner.lock().unwrap().audio.is_empty());
+        } else {
+            assert!(until(
+                || real.inner.lock().unwrap().audio.len() == 1,
+                Duration::from_secs(10)
+            ));
+            assert!(left(-1));
+        }
+        cts.cancel();
+        handle.join().unwrap();
+    }
 }

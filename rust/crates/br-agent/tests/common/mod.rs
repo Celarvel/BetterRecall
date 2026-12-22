@@ -19,7 +19,7 @@ use br_contracts::{
     OcrResult, PendingJob, StorageUse, TranscribeResult, WorkerHello, WorkerRequest,
     WorkerResponse, to_json_string,
 };
-use br_core::{CancelSource, CancelToken, CoreHost, EncryptedStore, PipeStream};
+use br_core::{CancelSource, CancelToken, CoreHost, EncryptedStore, PipeStream, StoreError};
 use chrono::Utc;
 use sha2::{Digest, Sha256};
 use windows::Win32::Foundation::ERROR_PIPE_BUSY;
@@ -173,6 +173,15 @@ impl RealStore {
         self.store.add_screen_capture(&c).expect("add_screen_capture")
     }
 
+    pub fn raw_store_db(&self) -> br_core::Connection {
+        let c = br_core::Connection::open(&br_contracts::DataPaths::store_db(self.dir.path()))
+            .expect("open store.db");
+        c.exec_batch("PRAGMA cipher='sqlcipher'").expect("cipher");
+        c.exec_batch("PRAGMA legacy=4").expect("legacy");
+        c.exec_batch(&format!("PRAGMA key=\"x'{}'\"", "42".repeat(32))).expect("key");
+        c
+    }
+
     pub fn pending(&self) -> i32 {
         self.store.stats().expect("stats").pending_embeddings
     }
@@ -304,7 +313,12 @@ impl EmbeddingStore for FakeStore {
         Ok(out)
     }
 
-    fn set_embedding(&self, id: &str, vector: &[f32], _space: &EmbeddingInfo) -> Result<(), String> {
+    fn set_embedding(
+        &self,
+        id: &str,
+        vector: &[f32],
+        _space: &EmbeddingInfo,
+    ) -> Result<(), StoreError> {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -322,7 +336,7 @@ impl EmbeddingStore for FakeStore {
         Ok(())
     }
 
-    fn settle_without_vector(&self, id: &str) -> Result<(), String> {
+    fn settle_without_vector(&self, id: &str) -> Result<(), StoreError> {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -331,7 +345,7 @@ impl EmbeddingStore for FakeStore {
         Ok(())
     }
 
-    fn drop_capture(&self, id: &str, reason: &str) -> Result<(), String> {
+    fn drop_capture(&self, id: &str, reason: &str) -> Result<(), StoreError> {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.dropped.insert(id.to_string(), reason.to_string());
         g.screens.remove(id);

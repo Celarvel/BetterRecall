@@ -4,7 +4,7 @@
 //! Drains `take_pending_embeddings` into the worker under governance (`EmbeddingScheduler.cs`).
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -12,7 +12,7 @@ use std::time::Duration;
 use br_contracts::{
     CaptureKind, EmbeddingInfo, IndexQueueStatus, NsfwScores, PendingJob, Settings, WorkerHello,
 };
-use br_core::{CancelSource, CancelToken, EncryptedStore};
+use br_core::{CancelSource, CancelToken, EncryptedStore, StoreError};
 use zeroize::Zeroize;
 
 use crate::native::tick_count64;
@@ -29,10 +29,15 @@ pub trait EmbeddingStore: Send + Sync {
     fn take_new_embeddings(&self, max: usize) -> Result<Vec<PendingJob>, String> {
         self.take_pending_embeddings(max)
     }
-    fn set_embedding(&self, id: &str, vector: &[f32], space: &EmbeddingInfo) -> Result<(), String>;
+    fn set_embedding(
+        &self,
+        id: &str,
+        vector: &[f32],
+        space: &EmbeddingInfo,
+    ) -> Result<(), StoreError>;
     fn fail_embedding(&self, id: &str, reason: &str) -> Result<(), String>;
-    fn settle_without_vector(&self, id: &str) -> Result<(), String>;
-    fn drop_capture(&self, id: &str, reason: &str) -> Result<(), String>;
+    fn settle_without_vector(&self, id: &str) -> Result<(), StoreError>;
+    fn drop_capture(&self, id: &str, reason: &str) -> Result<(), StoreError>;
 }
 
 impl EmbeddingStore for EncryptedStore {
@@ -52,21 +57,25 @@ impl EmbeddingStore for EncryptedStore {
         self.take_new_embeddings(max).map_err(|e| e.to_string())
     }
 
-    fn set_embedding(&self, id: &str, vector: &[f32], space: &EmbeddingInfo) -> Result<(), String> {
+    fn set_embedding(
+        &self,
+        id: &str,
+        vector: &[f32],
+        space: &EmbeddingInfo,
+    ) -> Result<(), StoreError> {
         self.set_embedding(id, vector, space)
-            .map_err(|e| e.to_string())
     }
 
     fn fail_embedding(&self, id: &str, reason: &str) -> Result<(), String> {
         self.fail_embedding(id, reason).map_err(|e| e.to_string())
     }
 
-    fn settle_without_vector(&self, id: &str) -> Result<(), String> {
-        self.settle_without_vector(id).map_err(|e| e.to_string())
+    fn settle_without_vector(&self, id: &str) -> Result<(), StoreError> {
+        self.settle_without_vector(id)
     }
 
-    fn drop_capture(&self, id: &str, reason: &str) -> Result<(), String> {
-        self.drop_capture(id, reason).map_err(|e| e.to_string())
+    fn drop_capture(&self, id: &str, reason: &str) -> Result<(), StoreError> {
+        self.drop_capture(id, reason)
     }
 }
 
@@ -108,6 +117,7 @@ struct SchedulerInner {
     wake_cv: Condvar,
     space: Mutex<SpaceState>,
     attempts: Mutex<HashMap<String, i32>>,
+    store_failures: AtomicU32,
     dim_restart_ticks: AtomicI64,
     space_refused_logged: AtomicBool,
     last_decision: Mutex<String>,
@@ -136,6 +146,8 @@ impl EmbeddingScheduler {
     pub const MODEL_LOADING_RETRY: Duration = Duration::from_secs(15);
     pub const TAKE_BATCH: usize = 8;
     pub const MAX_QUEUED: usize = 32;
+    pub const STORE_RETRY: Duration = Duration::from_secs(5);
+    pub const STORE_RETRY_MAX: Duration = Duration::from_secs(60);
     pub const KEYFRAME_FIRST_RETRY: Duration = Duration::from_millis(300);
 
     pub fn new(
@@ -192,6 +204,7 @@ impl EmbeddingScheduler {
                 space_store_id: None,
             }),
             attempts: Mutex::new(HashMap::new()),
+            store_failures: AtomicU32::new(0),
             dim_restart_ticks: AtomicI64::new(i64::MIN / 2),
             space_refused_logged: AtomicBool::new(false),
             last_decision: Mutex::new("idle".to_string()),
@@ -571,6 +584,7 @@ impl EmbeddingScheduler {
                 | "worker-error"
                 | "poison-job"
                 | "worker-unavailable"
+                | "store-error"
         )
     }
 
@@ -856,6 +870,16 @@ impl EmbeddingScheduler {
                     self.set_decision("worker-unavailable");
                     return Duration::from_secs(15);
                 }
+                Err(JobErr::Store(msg)) => {
+                    let n = self.inner.store_failures.fetch_add(1, Ordering::AcqRel);
+                    AgentLog::warn(&format!(
+                        "embedding {}: {msg} (kept in the store, will retry)",
+                        job.id
+                    ));
+                    self.finish_in_flight(&mut job, false);
+                    self.set_decision("store-error");
+                    return (Self::STORE_RETRY * (1u32 << n.min(4))).min(Self::STORE_RETRY_MAX);
+                }
                 Err(JobErr::Local(msg)) => {
                     self.settled(&job.id);
                     let _ = store.fail_embedding(&job.id, &msg);
@@ -983,6 +1007,18 @@ impl EmbeddingScheduler {
         }
     }
 
+    // PRIVACY: Drop the capture from the store immediately when the NSFW filter rejects it; if the store refuses, the job stays queued there and the filter sees it again.
+    fn drop_nsfw(&self, store: &Arc<dyn EmbeddingStore>, job: &PendingJob) -> Result<(), JobErr> {
+        if job.fresh {
+            crate::host::gate_signals::nsfw_flagged();
+        }
+        store
+            .drop_capture(&job.id, "nsfw")
+            .map_err(|e| JobErr::Store(e.to_string()))?;
+        self.inner.store_failures.store(0, Ordering::Release);
+        Ok(())
+    }
+
     fn process_job(
         &self,
         store: &Arc<dyn EmbeddingStore>,
@@ -1013,12 +1049,8 @@ impl EmbeddingScheduler {
                 res.map_err(JobErr::Worker)?
             };
             if r.dropped_nsfw {
-                if job.fresh {
-                    crate::host::gate_signals::nsfw_flagged();
-                }
+                self.drop_nsfw(store, job)?;
                 AgentLog::info(&nsfw_drop_line(r.nsfw_scores.as_ref(), s));
-                // PRIVACY: Drop the capture from the store immediately when the NSFW filter rejects it.
-                let _ = store.drop_capture(&job.id, "nsfw");
                 self.inner.dropped.fetch_add(1, Ordering::AcqRel);
                 return Ok(());
             }
@@ -1029,7 +1061,8 @@ impl EmbeddingScheduler {
             self.ensure_space(store);
             store
                 .set_embedding(&job.id, &vec, &space)
-                .map_err(JobErr::Local)?;
+                .map_err(JobErr::store)?;
+            self.inner.store_failures.store(0, Ordering::Release);
             self.inner.processed.fetch_add(1, Ordering::AcqRel);
         } else {
             if job.near_dup && job.kind != CaptureKind::Audio && self.is_behind() {
@@ -1041,19 +1074,18 @@ impl EmbeddingScheduler {
             {
                 let v = self.check_nsfw_only(img, mime, s.privacy.nsfw_threshold, lane, ct)?;
                 if v.dropped {
-                    if job.fresh {
-                    crate::host::gate_signals::nsfw_flagged();
-                }
+                    self.drop_nsfw(store, job)?;
                     AgentLog::info(&nsfw_drop_line(v.scores.as_ref(), s));
-                    // PRIVACY: Drop the capture from the store immediately when the NSFW filter rejects it.
-                    let _ = store.drop_capture(&job.id, "nsfw");
                     self.inner.dropped.fetch_add(1, Ordering::AcqRel);
                     return Ok(());
                 }
             }
             let text = job.text.as_deref().unwrap_or("");
             if text.is_empty() {
-                let _ = store.settle_without_vector(&job.id);
+                store
+                    .settle_without_vector(&job.id)
+                    .map_err(JobErr::store)?;
+                self.inner.store_failures.store(0, Ordering::Release);
                 return Ok(());
             }
             let t = self
@@ -1066,7 +1098,8 @@ impl EmbeddingScheduler {
             self.ensure_space(store);
             store
                 .set_embedding(&job.id, &t.vector, &space)
-                .map_err(JobErr::Local)?;
+                .map_err(JobErr::store)?;
+            self.inner.store_failures.store(0, Ordering::Release);
             self.inner.processed.fetch_add(1, Ordering::AcqRel);
         }
         Ok(())
@@ -1193,5 +1226,16 @@ pub fn nsfw_drop_line(scores: Option<&NsfwScores>, s: &Settings) -> String {
 enum JobErr {
     Worker(WorkerError),
     SpaceRefused(String),
+    Store(String),
     Local(String),
+}
+
+impl JobErr {
+    fn store(e: StoreError) -> Self {
+        if e.is_temporary() {
+            Self::Store(e.to_string())
+        } else {
+            Self::Local(e.to_string())
+        }
+    }
 }

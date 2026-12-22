@@ -2461,6 +2461,27 @@ impl AgentHost {
         )
     }
 
+    pub const REPLAY_STORE_RETRIES: u32 = 3;
+
+    pub fn add_replay_frame_retrying(
+        store: &EncryptedStore,
+        f: &br_contracts::NewReplayFrame,
+        retries: &mut u32,
+    ) -> Result<String, StoreError> {
+        loop {
+            match store.add_replay_frame(f) {
+                Err(e)
+                    if *retries > 0 && e.is_temporary() && !matches!(e, StoreError::Disposed) =>
+                {
+                    *retries -= 1;
+                    AgentLog::debug(&format!("replay frames: {e}, tried again"));
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                r => return r,
+            }
+        }
+    }
+
     fn index_replay_frames(&self, id: &str, end: DateTime<Utc>, duration_ms: i32) {
         let s = self.settings();
         if !s.replay.searchable {
@@ -2472,8 +2493,9 @@ impl AgentHost {
         let start = end - ChronoDuration::milliseconds(duration_ms as i64);
         let samples = Self::replay_index_samples(&self.sampler, start, end, &s);
         let mut n = 0usize;
+        let mut retries = Self::REPLAY_STORE_RETRIES;
         for mut f in ReplaySampler::to_frames(id, start, duration_ms, &samples) {
-            match store.add_replay_frame(&f) {
+            match Self::add_replay_frame_retrying(&store, &f, &mut retries) {
                 Ok(_) => n += 1,
                 Err(StoreError::PurgedWindow(_)) => {}
                 Err(e) => AgentLog::warn_err("replay frames", &e.to_string()),

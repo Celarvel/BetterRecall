@@ -14,7 +14,7 @@ use br_contracts::{
     BenchResult, BinaryFrame, CaptureSettings, EmbeddingInfo, GovernanceSettings, PerfBudget,
     Settings, WorkerRequest,
 };
-use br_core::{CancelSource, CancelToken};
+use br_core::{CancelSource, CancelToken, StoreError};
 
 use br_agent::scheduling::{
     EmbeddingScheduler, EmbeddingStore, Governance, GovernanceInputs, UserNotificationState,
@@ -2161,4 +2161,312 @@ fn transcription_does_not_wait_for_screen_reads_when_the_worker_has_an_audio_lan
     let _ = ocr.join().unwrap();
     let _ = audio.join().unwrap();
     sup.dispose();
+}
+
+struct FlakyStore {
+    real: Arc<br_core::EncryptedStore>,
+    code: i32,
+    left: AtomicI32,
+}
+
+impl FlakyStore {
+    fn new(real: &Arc<br_core::EncryptedStore>, code: i32, times: i32) -> Arc<Self> {
+        Arc::new(Self {
+            real: real.clone(),
+            code,
+            left: AtomicI32::new(times),
+        })
+    }
+
+    fn fault(&self) -> Result<(), StoreError> {
+        if self.left.fetch_sub(1, Ordering::AcqRel) > 0 {
+            return Err(StoreError::Sqlite(br_core::SqliteError::Sqlite {
+                code: self.code,
+                extended_code: self.code,
+                message: "injected".to_string(),
+            }));
+        }
+        Ok(())
+    }
+}
+
+impl EmbeddingStore for FlakyStore {
+    fn store_identity(&self) -> usize {
+        self.real.store_identity()
+    }
+
+    fn ensure_embedding_space(&self, info: &EmbeddingInfo) -> Result<(), String> {
+        EmbeddingStore::ensure_embedding_space(&*self.real, info)
+    }
+
+    fn take_pending_embeddings(&self, max: usize) -> Result<Vec<br_contracts::PendingJob>, String> {
+        EmbeddingStore::take_pending_embeddings(&*self.real, max)
+    }
+
+    fn set_embedding(
+        &self,
+        id: &str,
+        vector: &[f32],
+        space: &EmbeddingInfo,
+    ) -> Result<(), StoreError> {
+        self.fault()?;
+        self.real.set_embedding(id, vector, space)
+    }
+
+    fn fail_embedding(&self, id: &str, reason: &str) -> Result<(), String> {
+        EmbeddingStore::fail_embedding(&*self.real, id, reason)
+    }
+
+    fn settle_without_vector(&self, id: &str) -> Result<(), StoreError> {
+        self.fault()?;
+        self.real.settle_without_vector(id)
+    }
+
+    fn drop_capture(&self, id: &str, reason: &str) -> Result<(), StoreError> {
+        self.fault()?;
+        self.real.drop_capture(id, reason)
+    }
+}
+
+const BUSY: i32 = 5;
+const FULL: i32 = 13;
+const CONSTRAINT: i32 = 19;
+
+fn flaky_sched(
+    store: Arc<dyn EmbeddingStore>,
+    settings: Settings,
+) -> (Arc<EmbeddingScheduler>, Arc<WorkerSupervisor>) {
+    let sup = WorkerSupervisor::new(FakeWorker::new(), PathBuf::from("x"), || 120);
+    let sched = EmbeddingScheduler::new(
+        Arc::new(move || Some(store.clone())),
+        Arc::new(move || settings.clone()),
+        Arc::new(WorkerClient::new(sup.clone())),
+        Arc::new(idle_inputs),
+        Arc::new(|| false),
+        None,
+    );
+    (sched, sup)
+}
+
+fn unkept(rs: &RealStore, first: u8, title: &str, secs_ago: i64) -> String {
+    let mut c = new_screen_capture(vec![first, 2, 3]);
+    c.ts = chrono::Utc::now() - chrono::Duration::seconds(secs_ago);
+    c.title = title.to_string();
+    c.keep_keyframe = false;
+    rs.store.add_screen_capture(&c).expect("add")
+}
+
+fn found(rs: &RealStore, q: &str) -> usize {
+    let r = rs
+        .store
+        .search(
+            &br_contracts::SearchRequest {
+                q: q.to_string(),
+                limit: Some(10),
+                offset: None,
+                from: None,
+                to: None,
+                app: None,
+                kind: None,
+                mode: br_contracts::SearchMode::Text,
+                site: None,
+            },
+            &[],
+            50,
+            1 << 20,
+        )
+        .expect("search");
+    r.results.len()
+}
+
+#[test]
+fn a_locked_store_keeps_the_capture_and_its_image_until_the_vector_is_saved() {
+    let _why = br_testwhy::why!("fix070-embed: one 'database is locked' while saving a vector marked the capture failed and deleted its image; a temporary store error keeps the job, lease and image and tries again");
+    let rs = RealStore::new("flaky-lock");
+    unkept(&rs, 1, "lockedcase", 60);
+    let (sched, sup) = flaky_sched(rs.store.clone(), Settings::default());
+    let other = rs.raw_store_db();
+    rs.store
+        .ensure_embedding_space(&EmbeddingInfo {
+            model_id: "fake-model".to_string(),
+            revision: "r1".to_string(),
+            dim: 4,
+            text_revision: None,
+            text_only: false,
+        })
+        .expect("space");
+    other.exec_batch("BEGIN IMMEDIATE").expect("lock");
+    let unlock = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(6500));
+        other.exec_batch("ROLLBACK").expect("unlock");
+    });
+    let wait = sched.step(&CancelToken::none());
+    unlock.join().unwrap();
+    assert_eq!(
+        (1, 1),
+        (rs.pending(), rs.store.keyframe_count_for_test().unwrap()),
+        "waiting captures, images"
+    );
+    assert_eq!("store-error", sched.last_decision());
+    assert_eq!(EmbeddingScheduler::STORE_RETRY, wait);
+
+    rs.store.set_embedding_lease_timeout(Duration::ZERO);
+    sched.step(&CancelToken::none());
+    assert_eq!(0, rs.pending());
+    assert_eq!(1, sched.processed());
+    assert_eq!(1, found(&rs, "lockedcase"));
+    assert_eq!(0, rs.store.keyframe_count_for_test().unwrap());
+    sched.stop();
+    sup.dispose();
+}
+
+#[test]
+fn a_store_that_fails_for_a_while_loses_nothing_and_backs_off() {
+    let _why = br_testwhy::why!("fix070-embed: a full disk during embedding failed every capture it met and deleted the images; the waits grow to a limit and every capture is saved once the store works again");
+    let rs = RealStore::new("flaky-long");
+    for i in 0..3 {
+        unkept(&rs, 1, &format!("longcase{i}"), 60 + i);
+    }
+    rs.store.set_embedding_lease_timeout(Duration::ZERO);
+    let store = FlakyStore::new(&rs.store, FULL, 9);
+    let (sched, sup) = flaky_sched(store.clone(), Settings::default());
+    let waits: Vec<u64> = (0..9)
+        .map(|_| {
+            let w = sched.step(&CancelToken::none()).as_secs();
+            assert_eq!("store-error", sched.last_decision());
+            w
+        })
+        .collect();
+    assert_eq!(vec![5, 10, 20, 40, 60, 60, 60, 60, 60], waits);
+    assert_eq!(3, rs.pending());
+    assert_eq!(3, rs.store.keyframe_count_for_test().unwrap());
+    for _ in 0..3 {
+        sched.step(&CancelToken::none());
+    }
+    assert_eq!(0, rs.pending());
+    for i in 0..3 {
+        assert_eq!(1, found(&rs, &format!("longcase{i}")));
+    }
+    assert_eq!(0, rs.store.keyframe_count_for_test().unwrap());
+    sched.stop();
+    sup.dispose();
+}
+
+#[test]
+fn captures_behind_a_failed_save_are_embedded_first() {
+    let _why = br_testwhy::why!("fix070-embed: a capture the store refused for the moment must not hold up the ones behind it; it waits out its lease in the store while the rest goes on");
+    let rs = RealStore::new("flaky-behind");
+    unkept(&rs, 1, "refusedcase", 10);
+    unkept(&rs, 1, "behindcase", 60);
+    let store = FlakyStore::new(&rs.store, BUSY, 1);
+    let (sched, sup) = flaky_sched(store, Settings::default());
+    sched.step(&CancelToken::none());
+    assert_eq!("store-error", sched.last_decision());
+    sched.step(&CancelToken::none());
+    assert_eq!(1, found(&rs, "behindcase"));
+    assert_eq!(0, found(&rs, "refusedcase"));
+    assert_eq!(1, rs.pending());
+    rs.store.set_embedding_lease_timeout(Duration::ZERO);
+    sched.step(&CancelToken::none());
+    assert_eq!(1, found(&rs, "refusedcase"));
+    sched.stop();
+    sup.dispose();
+}
+
+#[test]
+fn a_store_error_about_the_capture_itself_still_settles_it() {
+    let _why = br_testwhy::why!("fix070-embed: only temporary store errors are tried again; a row the store refuses for its data is settled as failed and its unkept image goes");
+    let rs = RealStore::new("flaky-bad");
+    unkept(&rs, 1, "badcase", 60);
+    let store = FlakyStore::new(&rs.store, CONSTRAINT, 1);
+    let (sched, sup) = flaky_sched(store, Settings::default());
+    sched.step(&CancelToken::none());
+    assert_eq!(0, rs.pending());
+    assert_eq!(0, sched.processed());
+    assert_eq!(0, rs.store.keyframe_count_for_test().unwrap());
+    sched.stop();
+    sup.dispose();
+}
+
+#[test]
+fn a_filtered_capture_is_dropped_once_the_store_accepts_it() {
+    let _why = br_testwhy::why!("PRIVACY: fix070-embed: a store error while dropping a filtered capture was ignored and counted as dropped; the job stays, the filter sees it again and it goes");
+    let rs = RealStore::new("flaky-nsfw");
+    unkept(&rs, 0xEE, "filteredcase", 60);
+    rs.store.set_embedding_lease_timeout(Duration::ZERO);
+    let store = FlakyStore::new(&rs.store, CONSTRAINT, 1);
+    let (sched, sup) = flaky_sched(store, Settings::default());
+    sched.step(&CancelToken::none());
+    assert_eq!("store-error", sched.last_decision());
+    assert_eq!(0, sched.dropped());
+    assert_eq!(1, rs.pending());
+    sched.step(&CancelToken::none());
+    assert_eq!(1, sched.dropped());
+    assert_eq!(0, rs.pending());
+    assert_eq!(0, rs.store.keyframe_count_for_test().unwrap());
+    sched.stop();
+    sup.dispose();
+}
+
+#[test]
+fn lite_keeps_captures_through_a_locked_store() {
+    let _why = br_testwhy::why!("fix070-embed: Lite saves OCR text vectors and settles blank screens through the same store writes; both must survive a temporary store error");
+    let mut settings = Settings::default();
+    settings.inference.edition = "lite".to_string();
+    let settings = br_contracts::edition::effective_settings(&settings, 26100);
+    let rs = RealStore::new("flaky-lite");
+    let mut c = new_screen_capture(vec![1, 2, 3]);
+    c.title = "litecase".to_string();
+    c.text = Some("invoice 42".to_string());
+    rs.store.add_screen_capture(&c).unwrap();
+    let mut blank = new_screen_capture(vec![1, 2, 3]);
+    blank.title = "liteblank".to_string();
+    rs.store.add_screen_capture(&blank).unwrap();
+    rs.store.set_embedding_lease_timeout(Duration::ZERO);
+    let store = FlakyStore::new(&rs.store, BUSY, 2);
+    let (sched, sup) = flaky_sched(store, settings);
+    for _ in 0..2 {
+        sched.step(&CancelToken::none());
+        assert_eq!("store-error", sched.last_decision());
+        assert_eq!(2, rs.pending());
+    }
+    sched.step(&CancelToken::none());
+    sched.step(&CancelToken::none());
+    assert_eq!(0, rs.pending());
+    assert_eq!(1, found(&rs, "invoice"));
+    assert_eq!(1, found(&rs, "liteblank"));
+    sched.stop();
+    sup.dispose();
+}
+
+#[test]
+fn replay_frames_are_stored_after_a_short_lock() {
+    let _why = br_testwhy::why!("fix070-embed: a locked store dropped the search frames of a saved replay; a temporary error is tried again a few times per replay");
+    let rs = RealStore::new("flaky-replay");
+    let other = rs.raw_store_db();
+    other.exec_batch("BEGIN IMMEDIATE").expect("lock");
+    let unlock = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(6500));
+        other.exec_batch("ROLLBACK").expect("unlock");
+    });
+    let f = br_contracts::NewReplayFrame {
+        replay_id: "r1".to_string(),
+        offset_ms: 0,
+        ts: chrono::Utc::now(),
+        app: "app".to_string(),
+        title: "t".to_string(),
+        site: String::new(),
+        monitor: 0,
+        width: 10,
+        height: 10,
+        image: vec![1, 2, 3],
+        image_mime: "image/webp".to_string(),
+        captured_at: None,
+    };
+    let mut retries = 3;
+    let res = br_agent::host::AgentHost::add_replay_frame_retrying(&rs.store, &f, &mut retries);
+    unlock.join().unwrap();
+    assert!(res.is_ok(), "{res:?}");
+    assert!(retries < 3);
+    assert_eq!(1, rs.pending());
 }

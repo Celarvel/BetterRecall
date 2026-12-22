@@ -93,6 +93,7 @@ struct FakeStoreState {
     pending_jobs: i64,
     queued_calls: usize,
     meta: HashMap<String, String>,
+    pending_count_fails: usize,
 }
 
 struct FakeReindexStore {
@@ -180,7 +181,12 @@ impl ReindexStore for FakeReindexStore {
     }
 
     fn pending_embedding_count(&self) -> Result<i64, String> {
-        Ok(self.st.lock().unwrap().pending_jobs)
+        let mut st = self.st.lock().unwrap();
+        if st.pending_count_fails > 0 {
+            st.pending_count_fails -= 1;
+            return Err("database is locked".to_string());
+        }
+        Ok(st.pending_jobs)
     }
 
     fn get_meta(&self, key: &str) -> Result<Option<String>, String> {
@@ -940,4 +946,40 @@ fn reindex_ocr_pauses_while_keyframe_waits() {
     let _ = runner.step(&CancelToken::none());
     assert_eq!(vec![WorkerLane::Backlog], *lanes.lock().unwrap());
     assert_eq!(1, store.st.lock().unwrap().replaced.len());
+}
+
+#[test]
+fn a_locked_store_does_not_end_a_running_reindex() {
+    let _why = br_testwhy::why!("fix070-embed: a failed count of waiting embeddings was read as 0 and ended the reindex with jobs left; the count error waits and tries again");
+    let store = FakeReindexStore::new(FakeStoreState {
+        stale_vectors: 5,
+        ..Default::default()
+    });
+    let s_for_r = store.clone();
+    let runner = ReindexRunner::new(
+        Arc::new(move || Some(s_for_r.clone() as Arc<dyn ReindexStore>)),
+        Arc::new(Settings::default),
+        None,
+        Arc::new(FakeDecoder),
+        Arc::new(idle_inputs),
+        Arc::new(|| false),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    );
+    runner.on_hello(&sample_hello(None, None));
+    let _ = runner.start_reindex().expect("start");
+    store.st.lock().unwrap().pending_count_fails = 1;
+    let mut waited = Duration::ZERO;
+    for _ in 0..5 {
+        waited = runner.step(&CancelToken::none());
+        if store.st.lock().unwrap().pending_count_fails == 0 {
+            break;
+        }
+    }
+    assert_eq!(0, store.st.lock().unwrap().pending_count_fails);
+    assert_eq!(ReindexRunner::TRANSIENT_BACKOFF, waited);
+    assert_eq!(
+        Some("1".to_string()),
+        store.get_meta(META_REINDEX_ACTIVE).unwrap()
+    );
 }

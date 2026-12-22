@@ -1137,7 +1137,18 @@ impl ReindexRunner {
             }
         }
 
-        let remaining = store.pending_embedding_count().unwrap_or(0);
+        let remaining = match store.pending_embedding_count() {
+            Ok(n) => n,
+            Err(e) => {
+                AgentLog::warn_err("reindex pending_embedding_count", &e);
+                let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.state = Some("waiting");
+                st.rate.pause();
+                drop(st);
+                (self.inner.on_progress)();
+                return Self::TRANSIENT_BACKOFF;
+            }
+        };
         if remaining == 0 {
             let _ = store.set_meta(META_REINDEX_ACTIVE, None);
             {
