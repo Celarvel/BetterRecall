@@ -558,6 +558,7 @@ fn apply_pending_config(
 
     if let Some(cfg) = pending_opt {
         let is_disabled = !cfg.enabled;
+        let lock_memory = cfg.lock_memory;
         {
             let mut st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
             if is_disabled {
@@ -567,6 +568,9 @@ fn apply_pending_config(
         }
         pipelines.clear();
         shared.pipelines_count.store(0, Ordering::Release);
+        if is_disabled && lock_memory {
+            MemoryIsolation::set_working_set_floor(AUDIO_RING_BYTES);
+        }
         build_pipelines(shared, pipelines);
     }
 }

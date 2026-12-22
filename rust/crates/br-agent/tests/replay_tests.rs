@@ -2744,3 +2744,69 @@ fn a_bitrate_change_keeps_the_replay_s21_a4() {
     assert_eq!(full.ring().newest_pts(), cut.ring().newest_pts());
     assert!(cut.ring().live_bytes() <= 2 << 20 && cut.ring().count() >= 18);
 }
+
+#[test]
+fn a_sample_in_flight_at_lock_is_not_kept_s21() {
+    let _why = br_testwhy::why!("S21-A note 1: a replay sample still being read when Windows locked was added after the samples were cleared; samples grabbed before the clear are dropped");
+    let clock = Arc::new(Mutex::new(Utc::now()));
+    let clock_cb = clock.clone();
+    let r = ReplaySampler::with_clock(Arc::new(move || *clock_cb.lock().unwrap()));
+    let start = *clock.lock().unwrap();
+    let sample = |ts| Sample {
+        ts,
+        monitor: 0,
+        app: String::new(),
+        title: String::new(),
+        site: String::new(),
+        width: 8,
+        height: 8,
+        bytes: vec![1; 8],
+        mime: "image/webp".to_string(),
+        grabbed: None,
+        masks_age_ms: None,
+    };
+    *clock.lock().unwrap() = start + ChronoDuration::seconds(5);
+    r.clear();
+    r.add(sample(start), 600);
+    assert_eq!(0, r.count());
+    r.add(sample(start + ChronoDuration::seconds(6)), 600);
+    assert_eq!(1, r.count());
+    *clock.lock().unwrap() = start - ChronoDuration::hours(1);
+    r.add(sample(start - ChronoDuration::hours(1)), 600);
+    assert_eq!(2, r.count(), "samples go on after the clock was set back");
+}
+
+#[test]
+fn turning_replay_off_gives_the_memory_floor_back_s21() {
+    let _why = br_testwhy::why!("S21-A note 3: the memory kept in RAM for the replay stayed reserved after replay was turned off, until a restart");
+    use br_agent::security::MemoryIsolation;
+    use windows::Win32::System::Memory::GetProcessWorkingSetSizeEx;
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    let floor = || {
+        let (mut min, mut max, mut flags) = (0usize, 0usize, 0u32);
+        // SAFETY: the pseudo-handle is always valid and the three out-pointers are live stack values.
+        let _ = unsafe { GetProcessWorkingSetSizeEx(GetCurrentProcess(), &mut min, &mut max, &mut flags) };
+        min
+    };
+    let cfg = |enabled| ReplayEngineConfig {
+        enabled,
+        layout: "composited".to_string(),
+        fps: 30,
+        kbps: 6000,
+        seconds: 120,
+        encoder: "auto".to_string(),
+        encoder_adapter: "auto".to_string(),
+        resolution: "native".to_string(),
+        scale_percent: 100,
+        lock_memory: true,
+        uncapped: false,
+    };
+    let eng = ReplayEngine::new(Arc::new(br_agent::capture::GpuDeviceCache::new()), Arc::new(Vec::new), Arc::new(Vec::new));
+    eng.configure(cfg(true));
+    eng.start();
+    assert!(MemoryIsolation::set_working_set_floor(120 << 20));
+    let high = floor();
+    eng.configure(cfg(false));
+    assert!(until(|| floor() < high - (64 << 20), Duration::from_secs(5)));
+    eng.stop();
+}
