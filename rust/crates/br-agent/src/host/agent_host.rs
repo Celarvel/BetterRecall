@@ -5336,8 +5336,8 @@ impl AgentHost {
         let mut ocr_only = br_contracts::ModelFileList::default();
         let refs: Vec<&str> = files.iter().map(String::as_str).collect();
         ocr_only.add("ocr", &refs);
-        if crate::host::models::needed_models(&models_dir, &catalog, &ocr_only).is_empty() {
-            if let Err(e) = br_contracts::ModelFileList::update(&needed_path, |current| {
+        if crate::host::models::needed_models(&models_dir, &catalog, &ocr_only).is_empty()
+            && let Err(e) = br_contracts::ModelFileList::update(&needed_path, |current| {
                 let Some(set) = current.components.get_mut("ocr") else {
                     return false;
                 };
@@ -5346,9 +5346,9 @@ impl AgentHost {
                     current.components.remove("ocr");
                 }
                 true
-            }) {
-                AgentLog::warn(&format!("models-needed.json: {e}"));
-            }
+            })
+        {
+            AgentLog::warn(&format!("models-needed.json: {e}"));
         }
     }
 
