@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
+use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -35,6 +36,7 @@ pub struct SettingsStore {
     notify_gate: Mutex<NotifyState>,
     notify_cv: Condvar,
     perf_ctx: Mutex<PerfContext>,
+    approved: Mutex<BTreeSet<&'static str>>,
 }
 
 struct NotifyState {
@@ -57,8 +59,6 @@ impl SettingsStore {
 
     pub const READ_RETRIES: usize = 3;
     pub const READ_RETRY_DELAY_MS: u64 = 25;
-    pub const MOVE_RETRIES: usize = 8;
-    pub const MOVE_RETRY_DELAY_MS: u64 = 25;
 
     pub fn load(home: &Path) -> Self {
         let path = DataPaths::settings_file(home);
@@ -118,6 +118,7 @@ impl SettingsStore {
             }),
             notify_cv: Condvar::new(),
             perf_ctx: Mutex::new(PerfContext::default()),
+            approved: Mutex::new(BTreeSet::new()),
         };
         if write
             && let Err(e) = store.save()
@@ -314,6 +315,23 @@ impl SettingsStore {
         };
         self.raise_changed(seq, &next);
         Ok(None)
+    }
+
+    pub fn renotify(&self) {
+        let (snapshot, seq) = {
+            let _write_guard = self.write_gate.lock().expect("settings write gate");
+            (self.current(), self.commit_seq.fetch_add(1, Ordering::SeqCst))
+        };
+        self.raise_changed(seq, &snapshot);
+    }
+
+    // PRIVACY: Keys the user lowered with approval while the signed baseline could not be written; the next baseline write takes them over instead of restoring them.
+    pub fn approve_weaker(&self, keys: &[&'static str]) {
+        self.approved.lock().unwrap_or_else(|e| e.into_inner()).extend(keys);
+    }
+
+    pub(crate) fn take_approved(&self) -> BTreeSet<&'static str> {
+        std::mem::take(&mut *self.approved.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     pub fn validate(s: &Settings) -> Option<&'static str> {
@@ -532,62 +550,15 @@ impl SettingsStore {
     }
 
     fn write_file(&self, s: &Settings) -> io::Result<()> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)?;
-        }
         let json = CoreJson::to_pretty_string(s)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        let tmp = tmp_path(&self.path);
-        {
-            let mut f = OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .share_mode(0)
-                .open(&tmp)?;
-            f.write_all(json.as_bytes())?;
-            f.sync_all()?;
-        }
-
-        struct Cleanup<'a>(&'a Path);
-        impl Drop for Cleanup<'_> {
-            fn drop(&mut self) {
-                if self.0.exists() {
-                    let _ = fs::remove_file(self.0);
-                }
-            }
-        }
-        let _cleanup = Cleanup(&tmp);
-
-        for attempt in 0..=Self::MOVE_RETRIES {
-            let res = if self.path.exists() {
-                win32::replace_file(&tmp, &self.path)
-            } else {
-                win32::move_replace(&tmp, &self.path)
-            };
-            match res {
-                Ok(()) => return Ok(()),
-                Err(_) if attempt < Self::MOVE_RETRIES => {
-                    thread::sleep(Duration::from_millis(
-                        Self::MOVE_RETRY_DELAY_MS * (attempt as u64 + 1),
-                    ));
-                }
-                Err(e) => return Err(e),
-            }
-        }
-        unreachable!()
+        crate::atomic_file::write(&self.path, json.as_bytes())
     }
 }
 
 fn bad_path(path: &Path) -> PathBuf {
     let mut os = path.as_os_str().to_os_string();
     os.push(".bad");
-    PathBuf::from(os)
-}
-
-fn tmp_path(path: &Path) -> PathBuf {
-    let mut os = path.as_os_str().to_os_string();
-    os.push(".tmp");
     PathBuf::from(os)
 }
 

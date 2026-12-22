@@ -7,6 +7,7 @@
 #![allow(clippy::missing_safety_doc)]
 
 pub mod ai;
+pub mod atomic_file;
 pub mod cancel;
 pub mod core_host;
 pub mod core_json;

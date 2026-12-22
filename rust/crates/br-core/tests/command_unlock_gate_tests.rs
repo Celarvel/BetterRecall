@@ -955,6 +955,10 @@ fn forgot_passphrase_empty_unlock_no_hello_purge_all_and_damaged_key() {
     });
     let now2_proc = now2.clone();
     proc.set_now_for_test(move || *now2_proc.lock().unwrap());
+    let (now2_mono, wall0, mono0) = (now2.clone(), *now2.lock().unwrap(), std::time::Instant::now());
+    proc.set_monotonic_now_for_test(move || {
+        mono0 + (*now2_mono.lock().unwrap() - wall0).to_std().unwrap_or_default()
+    });
     let mut ui_s = PortFixture::ui();
 
     agent.unlocked.store(true, Ordering::Release);

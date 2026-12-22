@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use br_contracts::{
-    CoreHostOptions, DataPaths, EmbeddingInfo, InstallLayout, PipeNames, PurgeNotice, Settings,
-    StorageSettings, StorageUse,
+    CoreHostOptions, DataPaths, EmbeddingInfo, InstallLayout, PipeNames, PurgeNotice, PurgeScope,
+    Settings, StorageSettings, StorageUse,
 };
 use br_core::{AgentControl, CancelToken, CoreHost, SettingsStore};
 use chrono::{DateTime, Duration as ChronoDuration, FixedOffset, TimeZone, Utc};
@@ -976,6 +976,132 @@ fn on_purged_all_in_passphrase_mode_sets_keylocked_pause_and_clears_capturing() 
     assert!(st.paused);
     assert_eq!(Some("keylocked".to_string()), st.pause_reason);
     assert!(!st.capturing);
+    agent.shutdown();
+    core.shutdown();
+}
+
+fn dpapi_host(home: &Path) -> (Arc<CoreHost>, Arc<AgentHost>) {
+    let settings = DataPaths::settings_file(home);
+    if !settings.exists() {
+        fs::write(settings, r#"{"security":{"keyProtection":"dpapi"}}"#).unwrap();
+    }
+    let core = CoreHost::create_with_hello_probe(
+        CoreHostOptions {
+            home: home.to_path_buf(),
+            install_dir: home.to_path_buf(),
+        },
+        false,
+    );
+    let agent = AgentHost::new(
+        core.clone(),
+        AgentOptions {
+            install_dir: home.to_path_buf(),
+            home: home.to_path_buf(),
+            autostart: false,
+        },
+    );
+    (core, agent)
+}
+
+#[test]
+fn pause_panic_and_user_lock_survive_a_restart() {
+    let _why = br_testwhy::why!("s20 G6: pause, the pause after panic and the user lock were only in memory, so a reboot or an automatic update started capture and opened the history again; they are kept in holds.json and restored before anything starts");
+    let dir = TempDir::new("holds");
+    let file = DataPaths::holds_file(dir.path());
+    let restart = |core: Arc<CoreHost>, agent: Arc<AgentHost>| {
+        agent.shutdown();
+        core.shutdown();
+        drop((agent, core));
+        dpapi_host(dir.path())
+    };
+    let (core, agent) = dpapi_host(dir.path());
+    assert!(!agent.held_by_user() && !file.exists());
+    agent.pause(None, "user");
+    agent.pause(Some(Duration::from_secs(3600)), "mcp:Test client");
+    agent.pause_controller().set("fullscreen", None);
+
+    let (core, agent) = restart(core, agent);
+    let p = agent.pause_controller();
+    assert!(p.has("user") && p.has("mcp") && !p.has("fullscreen"));
+    assert!(p.holds(&["mcp"])["mcp"].is_some_and(|u| u > Utc::now()));
+    assert!(agent.held_by_user() && !agent.is_user_locked());
+    agent.resume("user");
+    assert!(!agent.held_by_user() && !file.exists());
+    agent.panic();
+
+    let (core, agent) = restart(core, agent);
+    assert!(agent.pause_controller().has("panic") && agent.is_user_locked());
+    assert!(!agent.is_unlocked_for_pipes());
+    agent.open_read_gate();
+    assert!(!agent.held_by_user() && !file.exists());
+    agent.lock();
+    agent.pause(Some(Duration::from_millis(50)), "user");
+    std::thread::sleep(Duration::from_millis(120));
+
+    let (core, agent) = restart(core, agent);
+    assert!(agent.is_user_locked());
+    assert!(!agent.pause_controller().has("user"), "a pause that ended while off is over");
+    core.open_store(&CancelToken::none()).unwrap();
+    core.purge_all(&CancelToken::none());
+    assert!(!file.exists(), "Delete everything removes the file");
+    agent.shutdown();
+    core.shutdown();
+}
+
+#[test]
+fn a_panic_delete_that_failed_is_said_and_done_later() {
+    let _why = br_testwhy::why!("s20 A3: with the store closed or the delete failing, panic still said the last minutes were deleted; the text now says they are not, and the delete is owed until it went through, also across a restart");
+    let said = AgentHost::panic_result_text("Locked", 5, false, 0);
+    assert!(said.contains("not deleted yet"), "{said}");
+    assert_eq!("Locked, last 5 min deleted.", AgentHost::panic_result_text("Locked", 5, true, 0));
+    assert!(AgentHost::panic_result_text("Locked", 5, true, 2).ends_with("2 saved replays from that time were kept."));
+
+    let dir = TempDir::new("owed_purge");
+    fs::write(
+        DataPaths::settings_file(dir.path()),
+        r#"{"security":{"keyProtection":"dpapi"},"privacy":{"panicPurgeMinutes":5}}"#,
+    )
+    .unwrap();
+    let (core, agent) = dpapi_host(dir.path());
+    core.open_store(&CancelToken::none()).unwrap();
+    let store = core.store().unwrap();
+    let mut old = new_screen_capture(vec![1]);
+    old.ts = Utc::now() - ChronoDuration::minutes(20);
+    let kept = store.add_screen_capture(&old).unwrap();
+    let recent = store.add_screen_capture(&new_screen_capture(vec![2])).unwrap();
+    let there = |core: &CoreHost, id: &str| core.store().unwrap().count_purge(&PurgeScope::for_id(id)).unwrap() == 1;
+    assert!(there(&core, &kept) && there(&core, &recent));
+    drop(store);
+    agent.shutdown();
+    core.shutdown();
+    drop((agent, core));
+
+    let (core, agent) = dpapi_host(dir.path());
+    agent.panic();
+    agent.shutdown();
+    core.shutdown();
+    drop((agent, core));
+
+    let (core, agent) = dpapi_host(dir.path());
+    agent.open_read_gate();
+    agent.retry_owed_purges();
+    assert!(DataPaths::holds_file(dir.path()).exists(), "still owed while the store is closed");
+    core.open_store(&CancelToken::none()).unwrap();
+    assert!(there(&core, &recent));
+    agent.retry_owed_purges();
+    assert!(there(&core, &kept) && !there(&core, &recent));
+    assert!(!DataPaths::holds_file(dir.path()).exists());
+    agent.shutdown();
+    core.shutdown();
+}
+
+#[test]
+fn a_damaged_holds_file_starts_paused_and_locked() {
+    let _why = br_testwhy::why!("s20 G6: a kept pause that cannot be read must not start capture or open the history; a damaged holds.json counts as paused and locked");
+    let dir = TempDir::new("holds_bad");
+    fs::write(DataPaths::holds_file(dir.path()), "{\"locked\":fal").unwrap();
+    let (core, agent) = dpapi_host(dir.path());
+    assert!(agent.pause_controller().has("user") && agent.is_user_locked());
     agent.shutdown();
     core.shutdown();
 }

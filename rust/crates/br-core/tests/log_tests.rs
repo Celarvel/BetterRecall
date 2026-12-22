@@ -100,6 +100,26 @@ fn log_dir_prunes_after_three_days_and_beyond_50_mib() {
     assert!(!dir.path().join("agent-d.log").exists());
 }
 
+#[test]
+fn log_clean_up_keeps_the_privacy_and_integrity_logs() {
+    let _why = br_testwhy::why!("s20 B4: prune_log_dir deleted privacy.log and integrity.log after 3 days; they are skipped by name and integrity.log moves aside at 2 MB");
+    use br_contracts::logfiles::{MAX_AGE, prune_log_dir};
+    let dir = ScopedDir::new("kept");
+    let now = SystemTime::now();
+    let old = now - Duration::from_secs(30 * 24 * 3600);
+    mk_in(dir.path(), "privacy.log", old, 4096);
+    mk_in(dir.path(), "integrity.log", old, 4096);
+    mk_in(dir.path(), "setup.log", old, 10);
+    assert_eq!(1, prune_log_dir(dir.path(), None, now, MAX_AGE, 1024));
+    assert!(dir.path().join("privacy.log").exists());
+    assert!(dir.path().join("integrity.log").exists());
+
+    mk_in(dir.path(), "integrity.log", now, 3 * 1024 * 1024);
+    assert_eq!(0, prune_log_dir(dir.path(), None, now, MAX_AGE, 1024));
+    assert!(!dir.path().join("integrity.log").exists());
+    assert!(dir.path().join("integrity.1.log").exists());
+}
+
 fn mk_in(dir: &Path, name: &str, modified: SystemTime, len: u64) -> PathBuf {
     let p = dir.join(name);
     let f = File::create(&p).unwrap();

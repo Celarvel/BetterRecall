@@ -565,6 +565,10 @@ fn no_hello_purge_window_password_or_typed_delete() {
     });
     let now_proc = now.clone();
     proc.set_now_for_test(move || *now_proc.lock().unwrap());
+    let (now_mono, wall0, mono0) = (now.clone(), *now.lock().unwrap(), std::time::Instant::now());
+    proc.set_monotonic_now_for_test(move || {
+        mono0 + (*now_mono.lock().unwrap() - wall0).to_std().unwrap_or_default()
+    });
     let mut ui = PortFixture::ui();
     let call = |s: &mut br_core::ClientSession, line: &str| {
         let r = proc.handle(s, line, &CancelToken::none());

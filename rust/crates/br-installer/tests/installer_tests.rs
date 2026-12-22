@@ -957,6 +957,38 @@ fn uninstall_delete_data_removes_only_allowlisted_entries() {
 }
 
 #[test]
+fn uninstall_delete_data_removes_replays_in_the_chosen_folder_and_gate_rules() {
+    let _why = br_testwhy::why!("s20 G13, F10: uninstall with data removal left plain saved replays in a custom replay folder, and gate rules and holds.json in a non-default data folder");
+    let env = TestEnv::new("deldata-replays");
+    let home = &env.ctx.home;
+    let clips = env.root.join("clips");
+    fs::create_dir_all(&clips).expect("create clips");
+    fs::create_dir_all(home.join("gate").join("rejected")).expect("create gate");
+    fs::write(home.join("gate").join("rules.toml"), b"[[rule]]").expect("write rules");
+    fs::write(home.join("holds.json"), b"{}").expect("write holds");
+    fs::write(
+        home.join("settings.json"),
+        serde_json::json!({"replay": {"exportDir": clips.to_string_lossy()}}).to_string(),
+    )
+    .expect("write settings.json");
+    fs::write(clips.join("20261212T101112345Z.mp4"), b"clip").expect("write clip");
+    fs::write(clips.join("holiday.mp4"), b"mine").expect("write other video");
+    let exe = env.build_installer("setup", b"MZ-STUB", "0.3.0-dev", &[(InstallLayout::AGENT_EXE, b"agent")]);
+    install(&env.ctx, &exe, &InstallOpts::default()).expect("install");
+    uninstall(
+        &env.ctx,
+        &UninstallOpts {
+            delete_data: true,
+            ..Default::default()
+        },
+    )
+    .expect("uninstall delete_data");
+    assert!(!clips.join("20261212T101112345Z.mp4").exists());
+    assert!(clips.join("holiday.mp4").exists());
+    assert!(!home.exists(), "nothing of BetterRecall is left in the data folder");
+}
+
+#[test]
 fn validate_delete_data_home_refuses_protected_roots() {
     let _why = br_testwhy::why!("documented: delete-data refuses drive roots, USERPROFILE, and LOCALAPPDATA to prevent catastrophic deletion (PRIVACY install.rs:876, agents.md 3.9)");
     let err = validate_delete_data_home(Path::new(r"C:\")).expect_err("drive root must fail");

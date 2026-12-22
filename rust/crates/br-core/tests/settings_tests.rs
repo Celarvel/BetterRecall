@@ -627,6 +627,33 @@ fn save_succeeds_while_a_reader_holds_the_file() {
 }
 
 #[test]
+fn renotify_never_delivers_an_older_copy_last() {
+    let _why = br_testwhy::why!("s20 E17: the power tick and the OCR refresh handed on_settings_changed their own earlier copy, which could replace a just-saved exclusion in memory; renotify sends the newest copy through the ordered notifier");
+    let h = TempHome::new(None);
+    let store = Arc::new(SettingsStore::load(h.path()));
+    let seen = Arc::new(Mutex::new(0));
+    let seen_c = seen.clone();
+    store.on_changed(move |s| {
+        let v = s.capture.interval_ms;
+        thread::sleep(Duration::from_micros(300));
+        *seen_c.lock().unwrap() = v;
+    });
+    let again = store.clone();
+    let t = thread::spawn(move || {
+        for _ in 0..60 {
+            again.renotify();
+        }
+    });
+    for i in 0..30 {
+        let patch = format!(r#"{{"capture":{{"intervalMs":{}}}}}"#, 2000 + i * 10);
+        assert_eq!(None, store.try_update(&j(&patch)));
+        assert_eq!(2000 + i * 10, *seen.lock().unwrap());
+    }
+    t.join().unwrap();
+    assert_eq!(store.current().capture.interval_ms, *seen.lock().unwrap());
+}
+
+#[test]
 fn concurrent_settings_updates_do_not_notify_out_of_order_e4() {
     let _why = br_testwhy::why!("E4 (eae89fb): concurrent settings updates notified listeners out of commit order; commit_seq/notified_seq must deliver latest last");
     let h = TempHome::new(Some("dpapi"));

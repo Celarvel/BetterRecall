@@ -5,10 +5,9 @@
 //! `EncryptedStore` `meta.settings_guard`).
 
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::os::windows::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::path::Path;
+use std::sync::Mutex;
 
 use br_contracts::{
     DataPaths, Settings, extract_guarded_values, restore_weakened_keys_trusting,
@@ -16,6 +15,7 @@ use br_contracts::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::atomic_file;
 use crate::crypto::KeyVault;
 use crate::log::Log;
 use crate::settings_store::SettingsStore;
@@ -27,6 +27,8 @@ pub const GUARD_KEY_LABEL: &str = "betterrecall-settings-guard";
 pub const GUARD_META_KEY: &str = "settings_guard";
 
 const GUARD_VERSION: u32 = 1;
+
+static BASELINE_WRITE: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct GuardFile {
@@ -69,26 +71,73 @@ impl SettingsGuard {
         let subkey = keys
             .derive(GUARD_KEY_LABEL)
             .map_err(|e| format!("guard key derive failed: {e}"))?;
-        let next_seq = max_valid_seq(home, &subkey, db).saturating_add(1);
+        let _g = BASELINE_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+        let next_seq = newest_valid(home, &subkey, db).map_or(1, |g| g.seq.saturating_add(1));
         write_with_seq(home, &subkey, db, next_seq, settings)
     }
 
-    pub fn update_if_valid(
+    // PRIVACY: Only the keys that changed go into the signed baseline, so an out-of-app edit that was not checked yet is still found later.
+    pub fn record_change(
+        home: &Path,
+        keys: &KeyVault,
+        db: Option<&EncryptedStore>,
+        store: &SettingsStore,
+        old: &Settings,
+        new: &Settings,
+    ) {
+        let before = extract_guarded_values(old);
+        let after = extract_guarded_values(new);
+        if before == after {
+            return;
+        }
+        let Ok(subkey) = keys.derive(GUARD_KEY_LABEL) else {
+            return;
+        };
+        // LOCK: BASELINE_WRITE covers reading the newest copy, merging and writing, so two changes cannot lose each other.
+        let _g = BASELINE_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(mut base) = newest_valid(home, &subkey, db) else {
+            return;
+        };
+        let approved = store.take_approved();
+        for (k, v) in &after {
+            if before.get(k) != Some(v) || approved.contains(k.as_str()) {
+                base.values.insert(k.clone(), v.clone());
+            }
+        }
+        if let Err(e) = write_values(home, &subkey, db, base.seq.saturating_add(1), base.values) {
+            Log::warn_err("settings-guard update failed", &e);
+            store.approve_weaker(&approved.into_iter().collect::<Vec<_>>());
+        }
+    }
+
+    pub fn confirm(
         home: &Path,
         keys: &KeyVault,
         db: Option<&EncryptedStore>,
         settings: &Settings,
-    ) {
-        let Ok(subkey) = keys.derive(GUARD_KEY_LABEL) else {
-            return;
+        weakened: &[&'static str],
+    ) -> Result<(), String> {
+        let subkey = keys
+            .derive(GUARD_KEY_LABEL)
+            .map_err(|e| format!("guard key derive failed: {e}"))?;
+        let _g = BASELINE_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(mut base) = newest_valid(home, &subkey, db) else {
+            return write_with_seq(home, &subkey, db, 1, settings);
         };
-        let cur_seq = max_valid_seq(home, &subkey, db);
-        if cur_seq == 0 {
-            return;
+        let now = extract_guarded_values(settings);
+        let mut stale = false;
+        for &k in weakened {
+            if let Some(v) = now.get(k)
+                && base.values.get(k) != Some(v)
+            {
+                base.values.insert(k.to_string(), v.clone());
+                stale = true;
+            }
         }
-        if let Err(e) = write_with_seq(home, &subkey, db, cur_seq.saturating_add(1), settings) {
-            Log::warn_err("settings-guard update failed", &e);
+        if !stale {
+            return Ok(());
         }
+        write_values(home, &subkey, db, base.seq.saturating_add(1), base.values)
     }
 
     // PRIVACY: compare the file and encrypted-DB copies by highest verified seq and restore any weakened privacy keys.
@@ -108,6 +157,8 @@ impl SettingsGuard {
             return GuardCheckOutcome::Skipped("data key not loaded".to_string());
         };
         let path = DataPaths::settings_guard_file(home);
+        // LOCK: Held from reading the baseline to writing it, so a save at the same moment is not overwritten by an older copy. Dropped before replace(), whose listener takes it.
+        let guard = BASELINE_WRITE.lock().unwrap_or_else(|e| e.into_inner());
 
         let file_cand = if !path.exists() {
             Candidate::Missing
@@ -172,7 +223,10 @@ impl SettingsGuard {
                 }
                 (Candidate::Missing, Candidate::Missing) => {
                     match write_with_seq(home, &subkey, db, 1, &current) {
-                        Ok(()) => return GuardCheckOutcome::FirstUseWritten,
+                        Ok(()) => {
+                            settings_store.take_approved();
+                            return GuardCheckOutcome::FirstUseWritten;
+                        }
                         Err(e) => {
                             Log::warn_err("settings-guard first-use write failed", &e);
                             return GuardCheckOutcome::Skipped(e);
@@ -190,7 +244,7 @@ impl SettingsGuard {
             };
 
         if let Some(ref raw) = rewrite_file
-            && let Err(e) = write_atomic(&path, raw.as_bytes())
+            && let Err(e) = atomic_file::write(&path, raw.as_bytes())
         {
             Log::warn_err("settings-guard.json rewrite from meta failed", &e.to_string());
         }
@@ -200,7 +254,13 @@ impl SettingsGuard {
             Log::warn_err("settings-guard meta promote failed", &e.to_string());
         }
 
-        let mut trust_missing: Vec<&'static str> = Vec::new();
+        // PRIVACY: Baselines signed before these keys were guarded do not hold them; the value in use at the upgrade counts, not a default the user never chose.
+        let mut trust_missing: Vec<&'static str> = vec![
+            "privacy.panicPurgeMinutes",
+            "capture.consented",
+            "ocr.enabled",
+            "inference.edition",
+        ];
         if !auth.values.contains_key("gate.enabled")
             && current.gate.enabled
             && DataPaths::gate_rules_file(home).exists()
@@ -219,11 +279,20 @@ impl SettingsGuard {
                 trust_missing.push("integrations.http");
             }
         }
+        let mut baseline = auth.values.clone();
+        let current_values = extract_guarded_values(&current);
+        for k in settings_store.take_approved() {
+            if let Some(v) = current_values.get(k) {
+                baseline.insert(k.to_string(), v.clone());
+            }
+        }
         let mut reconciled = current;
-        let restored = restore_weakened_keys_trusting(&auth.values, &trust_missing, &mut reconciled);
+        let restored = restore_weakened_keys_trusting(&baseline, &trust_missing, &mut reconciled);
         if !restored.is_empty() {
+            drop(guard);
+            let mut signed = reconciled.clone();
             match settings_store.replace(reconciled.clone()) {
-                Ok(None) => {}
+                Ok(None) => signed = settings_store.current(),
                 Ok(Some(msg)) => {
                     Log::warn(&format!("settings-guard restore validation failed: {msg}"));
                 }
@@ -231,9 +300,9 @@ impl SettingsGuard {
                     Log::warn_err("settings-guard restore save failed", &e.to_string());
                 }
             }
-            if let Err(e) =
-                write_with_seq(home, &subkey, db, auth.seq.saturating_add(1), &reconciled)
-            {
+            let _g = BASELINE_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+            let seq = newest_valid(home, &subkey, db).map_or(auth.seq, |g| g.seq.max(auth.seq));
+            if let Err(e) = write_with_seq(home, &subkey, db, seq.saturating_add(1), &signed) {
                 Log::warn_err("settings-guard update after restore failed", &e);
             }
             return GuardCheckOutcome::Restored {
@@ -265,21 +334,18 @@ impl SettingsGuard {
     }
 }
 
-fn max_valid_seq(home: &Path, subkey: &[u8], db: Option<&EncryptedStore>) -> u64 {
-    let mut max_seq = 0u64;
-    let path = DataPaths::settings_guard_file(home);
-    if let Ok(raw) = fs::read_to_string(&path)
-        && let Ok(gf) = verify_guard_json(&raw, subkey)
-    {
-        max_seq = max_seq.max(gf.seq);
+fn newest_valid(home: &Path, subkey: &[u8], db: Option<&EncryptedStore>) -> Option<GuardFile> {
+    let in_file = fs::read_to_string(DataPaths::settings_guard_file(home))
+        .ok()
+        .and_then(|raw| verify_guard_json(&raw, subkey).ok());
+    let in_db = db
+        .and_then(|store| store.get_meta(GUARD_META_KEY).ok().flatten())
+        .and_then(|raw| verify_guard_json(&raw, subkey).ok());
+    match (in_file, in_db) {
+        (Some(f), Some(d)) if d.seq > f.seq => Some(d),
+        (Some(f), _) => Some(f),
+        (None, d) => d,
     }
-    if let Some(store) = db
-        && let Ok(Some(raw)) = store.get_meta(GUARD_META_KEY)
-        && let Ok(gf) = verify_guard_json(&raw, subkey)
-    {
-        max_seq = max_seq.max(gf.seq);
-    }
-    max_seq
 }
 
 fn write_with_seq(
@@ -289,7 +355,16 @@ fn write_with_seq(
     seq: u64,
     settings: &Settings,
 ) -> Result<(), String> {
-    let values = extract_guarded_values(settings);
+    write_values(home, subkey, db, seq, extract_guarded_values(settings))
+}
+
+fn write_values(
+    home: &Path,
+    subkey: &[u8],
+    db: Option<&EncryptedStore>,
+    seq: u64,
+    values: BTreeMap<String, Value>,
+) -> Result<(), String> {
     let payload = canonical_mac_payload(seq, &values).map_err(|e| e.to_string())?;
     let mac = hex_lower(&win32::hmac_sha256(subkey, payload.as_bytes()));
     let file = GuardFile {
@@ -299,14 +374,22 @@ fn write_with_seq(
         mac,
     };
     let body = serde_json::to_string_pretty(&file).map_err(|e| e.to_string())?;
-    let path = DataPaths::settings_guard_file(home);
-    write_atomic(&path, body.as_bytes()).map_err(|e| e.to_string())?;
-    if let Some(store) = db
-        && let Err(e) = store.set_meta(GUARD_META_KEY, Some(&body))
-    {
-        Log::warn_err("settings-guard meta write failed", &e.to_string());
+    let file_res = atomic_file::write(&DataPaths::settings_guard_file(home), body.as_bytes());
+    let mut in_db = false;
+    if let Some(store) = db {
+        match store.set_meta(GUARD_META_KEY, Some(&body)) {
+            Ok(()) => in_db = true,
+            Err(e) => Log::warn_err("settings-guard meta write failed", &e.to_string()),
+        }
     }
-    Ok(())
+    match file_res {
+        // PRIVACY: One current copy is enough: the higher seq wins at the next start and rewrites the older copy.
+        Err(e) if in_db => {
+            Log::warn_err("settings-guard.json write failed, database copy kept", &e.to_string());
+            Ok(())
+        }
+        res => res.map_err(|e| e.to_string()),
+    }
 }
 
 // PRIVACY: verify the HMAC-SHA256 in constant time over canonical seq:values so forged or rolled-back guards are rejected.
@@ -378,37 +461,10 @@ fn hex_nibble(c: u8) -> Option<u8> {
     }
 }
 
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let mut tmp_os = path.as_os_str().to_os_string();
-    tmp_os.push(".tmp");
-    let tmp = PathBuf::from(tmp_os);
-    {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .share_mode(0)
-            .open(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-    }
-    let res = if path.exists() {
-        win32::replace_file(&tmp, path)
-    } else {
-        win32::move_replace(&tmp, path)
-    };
-    if res.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    res
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn temp_home(tag: &str) -> PathBuf {
         let mut dir = std::env::temp_dir();
@@ -502,6 +558,126 @@ mod tests {
             other => panic!("expected Restored, got {other:?}"),
         }
         drop(db);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    fn hold_without_delete_share(path: &Path) -> fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new().read(true).share_mode(1).open(path).unwrap()
+    }
+
+    #[test]
+    fn approved_change_survives_a_locked_guard_file() {
+        let _why = br_testwhy::why!("s20 F2: with settings-guard.json held by another program the approved change was only in settings.json and the next start undid it; the write retries and the database copy is written either way");
+        let home = temp_home("locked_guard");
+        let kv = vault_with_key(&home);
+        let db = open_store(&home, &kv);
+        let store = SettingsStore::load(&home);
+        assert_eq!(
+            SettingsGuard::check_and_reconcile(&home, &kv, &store, Some(&db)),
+            GuardCheckOutcome::FirstUseWritten
+        );
+
+        let held = hold_without_delete_share(&DataPaths::settings_guard_file(&home));
+        assert_eq!(None, store.try_update(&serde_json::json!({"security": {"excludeOwnWindows": false}})));
+        SettingsGuard::confirm(&home, &kv, Some(&db), &store.current(), &["security.excludeOwnWindows"]).unwrap();
+        drop(held);
+
+        let reloaded = SettingsStore::load(&home);
+        assert_eq!(
+            SettingsGuard::check_and_reconcile(&home, &kv, &reloaded, Some(&db)),
+            GuardCheckOutcome::Unchanged
+        );
+        assert!(!reloaded.current().security.exclude_own_windows);
+        drop(db);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn approved_change_without_any_copy_written_is_taken_over_later() {
+        let _why = br_testwhy::why!("s20 F2: when no copy of the baseline could be written the approved change was undone; it is remembered and the next baseline write takes it over");
+        let home = temp_home("approved_later");
+        let kv = vault_with_key(&home);
+        let store = SettingsStore::load(&home);
+        SettingsGuard::write(&home, &kv, None, &store.current()).unwrap();
+
+        let held = hold_without_delete_share(&DataPaths::settings_guard_file(&home));
+        assert_eq!(None, store.try_update(&serde_json::json!({"security": {"excludeOwnWindows": false}})));
+        assert!(
+            SettingsGuard::confirm(&home, &kv, None, &store.current(), &["security.excludeOwnWindows"]).is_err()
+        );
+        store.approve_weaker(&["security.excludeOwnWindows"]);
+        drop(held);
+
+        assert_eq!(
+            SettingsGuard::check_and_reconcile(&home, &kv, &store, None),
+            GuardCheckOutcome::UpdatedStronger
+        );
+        assert!(!store.current().security.exclude_own_windows);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn recorded_change_keeps_an_unchecked_edit_visible() {
+        let _why = br_testwhy::why!("s20 E9: a settings change before the first check signed the whole file, including an edit made outside the app; only the changed keys go into the baseline");
+        let home = temp_home("record_delta");
+        let kv = vault_with_key(&home);
+        SettingsGuard::write(&home, &kv, None, &SettingsStore::load(&home).current()).unwrap();
+
+        let mut tampered = SettingsStore::load(&home).current();
+        tampered.security.exclude_own_windows = false;
+        fs::write(DataPaths::settings_file(&home), serde_json::to_string_pretty(&tampered).unwrap()).unwrap();
+
+        let store = SettingsStore::load(&home);
+        let old = store.current();
+        assert_eq!(None, store.try_update(&serde_json::json!({"privacy": {"redactEmails": true}})));
+        SettingsGuard::record_change(&home, &kv, None, &store, &old, &store.current());
+
+        match SettingsGuard::check_and_reconcile(&home, &kv, &store, None) {
+            GuardCheckOutcome::Restored { keys, updated, .. } => {
+                assert_eq!(keys, vec!["security.excludeOwnWindows"]);
+                assert!(updated.privacy.redact_emails);
+            }
+            other => panic!("expected Restored, got {other:?}"),
+        }
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn baseline_from_before_a_key_was_guarded_keeps_the_users_value() {
+        let _why = br_testwhy::why!("s20 G7: a baseline signed before 0.7.0 has no edition, consent, ocr or panic delete value; comparing with the defaults would turn a Lite install back to Full and withdraw consent at the upgrade");
+        let home = temp_home("old_baseline");
+        let kv = vault_with_key(&home);
+        let subkey = kv.derive(GUARD_KEY_LABEL).unwrap();
+        let store = SettingsStore::load(&home);
+        let mut mine = store.current();
+        mine.inference.edition = "lite".into();
+        mine.capture.consented = true;
+        mine.ocr.enabled = false;
+        store.replace(mine.clone()).unwrap();
+        let mut values = extract_guarded_values(&mine);
+        for k in ["privacy.panicPurgeMinutes", "capture.consented", "ocr.enabled", "inference.edition"] {
+            values.remove(k);
+        }
+        write_values(&home, &subkey, None, 1, values).unwrap();
+
+        assert_eq!(
+            SettingsGuard::check_and_reconcile(&home, &kv, &store, None),
+            GuardCheckOutcome::UpdatedStronger
+        );
+        let now = store.current();
+        assert!(now.capture.consented && !now.ocr.enabled && now.inference.edition == "lite");
+
+        let mut back = now.clone();
+        back.privacy.panic_purge_minutes = 5;
+        store.replace(back.clone()).unwrap();
+        SettingsGuard::write(&home, &kv, None, &back).unwrap();
+        back.privacy.panic_purge_minutes = 0;
+        store.replace(back).unwrap();
+        match SettingsGuard::check_and_reconcile(&home, &kv, &store, None) {
+            GuardCheckOutcome::Restored { keys, .. } => assert_eq!(keys, vec!["privacy.panicPurgeMinutes"]),
+            other => panic!("expected Restored, got {other:?}"),
+        }
         let _ = fs::remove_dir_all(&home);
     }
 

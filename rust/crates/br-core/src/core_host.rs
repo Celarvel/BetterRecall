@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread;
 use std::time::Duration;
 
@@ -19,6 +19,7 @@ use crate::crypto::{BlobCipher, KeyVault, UnlockPassword};
 use crate::gate_guard::GateGuard;
 use crate::ipc::{CommandDeps, CommandProcessor, PipeManager, PipeNameFn};
 use crate::log::Log;
+use crate::settings_guard::SettingsGuard;
 use crate::settings_store::SettingsStore;
 use crate::store::{EncryptedStore, ExportJournal, StoreError};
 use crate::traits::{AgentControl, QueryEmbedder, Thumbnailer};
@@ -57,6 +58,7 @@ pub struct CoreHost {
     next_purged_id: std::sync::atomic::AtomicU64,
     shutdown_cts: crate::cancel::CancelSource,
     _settings_guard: ListenerGuard,
+    _baseline_guard: ListenerGuard,
 }
 
 impl CoreHost {
@@ -121,7 +123,8 @@ impl CoreHost {
             }
         });
 
-        Arc::new(Self {
+        Arc::new_cyclic(|weak| Self {
+            _baseline_guard: Self::track_baseline(&settings, weak.clone()),
             options: opts,
             settings,
             vault,
@@ -148,6 +151,26 @@ impl CoreHost {
             next_purged_id: std::sync::atomic::AtomicU64::new(1),
             shutdown_cts: crate::cancel::CancelSource::new(),
             _settings_guard: settings_guard,
+        })
+    }
+
+    fn track_baseline(settings: &SettingsStore, host: Weak<Self>) -> ListenerGuard {
+        let last = Mutex::new(settings.current());
+        settings.on_changed_guarded(move |next| {
+            let old = std::mem::replace(
+                &mut *last.lock().unwrap_or_else(|e| e.into_inner()),
+                next.clone(),
+            );
+            if let Some(h) = host.upgrade() {
+                SettingsGuard::record_change(
+                    &h.options.home,
+                    &h.vault,
+                    h.store().as_deref(),
+                    &h.settings,
+                    &old,
+                    next,
+                );
+            }
         })
     }
 
@@ -517,6 +540,13 @@ impl CoreHost {
         }
         drop(old_store);
 
+        let holds = DataPaths::holds_file(&self.options.home);
+        if holds.exists()
+            && let Err(e) = fs::remove_file(&holds)
+        {
+            Log::error_err("holds.json delete failed", &e.to_string());
+        }
+
         let notice = PurgeNotice {
             reason: "all".to_string(),
             ids: Vec::new(),
@@ -543,34 +573,25 @@ impl CoreHost {
         }
         GateGuard::delete_files(&self.options.home);
 
-        let replays = DataPaths::replays_dir(&self.options.home);
         let mut undeleted = 0i32;
-        if replays.exists() {
-            for attempt in 0..=20 {
-                let last = attempt >= 20;
-                let mut failed = 0i32;
-                if let Ok(entries) = fs::read_dir(&replays) {
-                    for entry in entries.flatten() {
-                        let p: PathBuf = entry.path();
-                        if !p.is_file() {
-                            continue;
-                        }
-                        if let Err(e) = fs::remove_file(&p) {
-                            failed += 1;
-                            if !last {
-                                continue;
-                            }
-                            Log::error_err("replay delete failed", &e.to_string());
-                            ExportJournal::add(Some(&self.options.home), &p);
-                        }
+        for attempt in 0..=20 {
+            let last = attempt >= 20;
+            let mut failed = 0i32;
+            for p in self.replay_files() {
+                if let Err(e) = fs::remove_file(&p) {
+                    failed += 1;
+                    if !last {
+                        continue;
                     }
+                    Log::error_err("replay delete failed", &e.to_string());
+                    ExportJournal::add(Some(&self.options.home), &p);
                 }
-                if failed == 0 || last {
-                    undeleted = failed;
-                    break;
-                }
-                thread::sleep(Duration::from_millis(100));
             }
+            if failed == 0 || last {
+                undeleted = failed;
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
         }
         self.last_purge_all_undeleted
             .store(undeleted, Ordering::Release);
@@ -611,6 +632,24 @@ impl CoreHost {
         }
 
         rows
+    }
+
+    fn replay_files(&self) -> Vec<PathBuf> {
+        let files_in = |dir: &Path| -> Vec<PathBuf> {
+            match fs::read_dir(dir) {
+                Ok(entries) => entries.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect(),
+                Err(_) => Vec::new(),
+            }
+        };
+        let mut out = files_in(&DataPaths::replays_dir(&self.options.home));
+        let custom = self.settings.current().replay.export_dir;
+        if !custom.trim().is_empty() {
+            out.extend(files_in(Path::new(&custom)).into_iter().filter(|p| {
+                p.file_name()
+                    .is_some_and(|n| DataPaths::is_replay_file_name(&n.to_string_lossy()))
+            }));
+        }
+        out
     }
 
     pub fn shutdown(&self) {

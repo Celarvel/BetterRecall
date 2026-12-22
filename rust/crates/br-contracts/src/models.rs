@@ -730,6 +730,18 @@ pub struct ReplayClip {
     pub path: String,
 }
 
+impl ReplayClip {
+    const LONGEST_MS: i64 = 600_000;
+
+    pub fn overlaps(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> bool {
+        let ms = match self.duration_ms {
+            0 => Self::LONGEST_MS,
+            d => i64::from(d),
+        };
+        self.ts >= from && self.ts - Duration::milliseconds(ms) <= to
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PasswordStatus {

@@ -861,6 +861,66 @@ fn from_stream_maps_gemini_status_codes_s4_17() {
 }
 
 #[test]
+fn a_cancelled_request_stops_sending_its_body_s20_b7() {
+    let _why = br_testwhy::why!("s20 B7: Stop, lock, panic or AI off reported the request as stopped while a background thread kept uploading captured text and images; the body reader now ends once the request is cancelled");
+    const BODY: usize = 48 << 20;
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().unwrap();
+    let (started_tx, started_rx) = mpsc::channel::<()>();
+    let (drain_tx, drain_rx) = mpsc::channel::<()>();
+    let srv = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        let mut buf = vec![0u8; 64 << 10];
+        let mut got = stream.read(&mut buf).unwrap_or(0);
+        let _ = started_tx.send(());
+        let _ = drain_rx.recv_timeout(Duration::from_secs(10));
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+        while let Ok(n) = stream.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            got += n;
+        }
+        got
+    });
+    let cs = CancelSource::new();
+    let ct = cs.token();
+    let stopper = std::thread::spawn(move || {
+        let _ = started_rx.recv_timeout(Duration::from_secs(10));
+        cs.cancel();
+    });
+    let res = UreqTransport.send(
+        HttpRequest::post_json(format!("http://{addr}/v1"), vec![b'x'; BODY]),
+        Duration::from_secs(30),
+        &ct,
+    );
+    let _ = stopper.join();
+    let _ = drain_tx.send(());
+    let got = srv.join().unwrap();
+    assert!(matches!(res, Err(TransportError::Cancelled)), "got {res:?}");
+    assert!(got > 0 && got < BODY, "{got} of {BODY} bytes were uploaded after the stop");
+}
+
+#[test]
+fn a_request_body_arrives_whole_with_its_length_s20_b7() {
+    let _why = br_testwhy::why!("s20 B7: the body is sent through a reader that can be cancelled; it must still go out whole and with a Content-Length, not chunked");
+    let srv = common::a3::FakeHttpServer::start();
+    srv.set_response_body("{}".to_string());
+    let body = json!({ "text": "x".repeat(300_000) }).to_string();
+    let res = UreqTransport
+        .send(
+            HttpRequest::post_json(format!("{}/v1", srv.base_url()), body.clone().into_bytes()),
+            Duration::from_secs(30),
+            &CancelToken::none(),
+        )
+        .expect("send");
+    assert_eq!(200, res.status);
+    let reqs = srv.requests();
+    assert_eq!(1, reqs.len());
+    assert_eq!(body, reqs[0].body);
+}
+
+#[test]
 fn ureq_send_and_describe_body_honour_cancel_and_timeout_s4_6() {
     let _why = br_testwhy::why!("S4-6 (2086149): Stop and Lock waited 90-360 s on blocked chat/describe HTTP I/O; send and body reads must honour cancel and timeout promptly (agents.md 5)");
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");

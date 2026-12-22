@@ -868,6 +868,7 @@ impl EncryptedStore {
     pub fn replace_capture_text(
         &self,
         rid: i64,
+        id: &str,
         text: &str,
         ocr_rev: &str,
         requeue_embedding: bool,
@@ -879,8 +880,10 @@ impl EncryptedStore {
         let text_opt = (!text.trim().is_empty()).then_some(text);
         let tx = Self::begin_write(w)?;
         let row = {
-            let mut stmt = w.prepare("SELECT state, title, app FROM captures WHERE rid=$rid")?;
-            stmt.bind_named("$rid", Value::Int64(rid))?;
+            // PRIVACY: SQLite hands a deleted rid out again; the id check keeps the text of a purged screen off the capture that took its rid.
+            let mut stmt =
+                w.prepare("SELECT state, title, app FROM captures WHERE rid=$rid AND id=$id")?;
+            stmt.bind_all(&[("$rid", Value::Int64(rid)), ("$id", Value::Text(id))])?;
             if stmt.step()? {
                 Some((stmt.get_i32(0)?, stmt.get_string(1)?, stmt.get_string(2)?))
             } else {
@@ -922,14 +925,18 @@ impl EncryptedStore {
         Ok(())
     }
 
-    pub fn mark_ocr_rev(&self, rid: i64, ocr_rev: &str) -> Result<(), StoreError> {
+    pub fn mark_ocr_rev(&self, rid: i64, id: &str, ocr_rev: &str) -> Result<(), StoreError> {
         let st = self.wl.lock();
         st.check_open()?;
         let w = st.w()?;
         let tx = Self::begin_write(w)?;
         w.execute(
-            "UPDATE captures SET ocr_rev=$rev WHERE rid=$rid",
-            &[("$rev", Value::Text(ocr_rev)), ("$rid", Value::Int64(rid))],
+            "UPDATE captures SET ocr_rev=$rev WHERE rid=$rid AND id=$id",
+            &[
+                ("$rev", Value::Text(ocr_rev)),
+                ("$rid", Value::Int64(rid)),
+                ("$id", Value::Text(id)),
+            ],
         )?;
         tx.commit()?;
         Ok(())
@@ -1823,16 +1830,24 @@ impl EncryptedStore {
                 } else {
                     format!("{app_lc}.exe")
                 };
+                // PRIVACY: SQLite lower() changes ASCII letters only, so the front app of audio is compared in Rust.
                 let mut stmt = w.prepare(
-                    "SELECT rid FROM captures WHERE (app_lc = $app OR app_lc = $app2)
-                     OR (kind = 1 AND lower(fg_app) IN ($app, $app2))",
+                    "SELECT rid, app_lc IN ($app, $app2), fg_app FROM captures
+                     WHERE app_lc IN ($app, $app2) OR (kind = 1 AND fg_app <> '')",
                 )?;
                 stmt.bind_all(&[
                     ("$app", Value::Text(&app_lc)),
                     ("$app2", Value::Text(&app2)),
                 ])?;
                 while stmt.step()? {
-                    rids.push(stmt.get_i64(0)?);
+                    let mut hit = stmt.get_i64(1)? != 0;
+                    if !hit {
+                        let fg = stmt.get_string(2)?.to_lowercase();
+                        hit = fg == app_lc || fg == app2;
+                    }
+                    if hit {
+                        rids.push(stmt.get_i64(0)?);
+                    }
                 }
             }
             "site" => {

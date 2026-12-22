@@ -137,6 +137,7 @@ impl ReindexStore for FakeReindexStore {
     fn replace_capture_text(
         &self,
         rid: i64,
+        _id: &str,
         text: &str,
         ocr_rev: &str,
         requeue_embedding: bool,
@@ -155,7 +156,7 @@ impl ReindexStore for FakeReindexStore {
         Ok(())
     }
 
-    fn mark_ocr_rev(&self, rid: i64, ocr_rev: &str) -> Result<(), String> {
+    fn mark_ocr_rev(&self, rid: i64, _id: &str, ocr_rev: &str) -> Result<(), String> {
         let mut st = self.st.lock().unwrap();
         st.marked.push((rid, ocr_rev.to_string()));
         for (row, rev) in &mut st.ocr_rows {
@@ -370,6 +371,93 @@ fn runner_runs_ocr_then_embed_phase_and_clears_meta_on_finish() {
     let _ = runner.step(&ct);
     assert_eq!(None, runner.status());
     assert_eq!(None, store.get_meta(META_REINDEX_ACTIVE).unwrap());
+}
+
+struct FailingReader {
+    error: Mutex<WorkerError>,
+    calls: AtomicUsize,
+}
+
+impl KeyframeReader for FailingReader {
+    fn read(
+        &self,
+        _bgra: &[u8],
+        _width: i32,
+        _height: i32,
+        _stride: i32,
+        _entities: bool,
+        _ct: &CancelToken,
+    ) -> Result<OcrResult, WorkerError> {
+        self.calls.fetch_add(1, Ordering::AcqRel);
+        Err(self.error.lock().unwrap().clone())
+    }
+}
+
+#[test]
+fn a_screenshot_that_crashes_the_worker_is_set_aside() {
+    let _why = br_testwhy::why!("s20 A4: a screenshot whose OCR crashed the worker was read again every 15 s without end; 3 crashes or 5 worker errors set it aside, and errors of a worker that never got the request do not count");
+    let mut fs = FakeStoreState::default();
+    fs.ocr_rows.push((
+        StaleOcrRow {
+            rid: 1,
+            id: "s_1".into(),
+            title: "Doc".into(),
+            app: "code.exe".into(),
+        },
+        None,
+    ));
+    fs.keyframes.insert(
+        "s_1".into(),
+        ThumbData {
+            id: "s_1".into(),
+            mime: "image/webp".into(),
+            width: 4,
+            height: 4,
+            bytes: vec![1, 2, 3, 4],
+        },
+    );
+    let store = FakeReindexStore::new(fs);
+    let reader = Arc::new(FailingReader {
+        error: Mutex::new(WorkerError::Transport(
+            "Worker died while serving another request.".into(),
+        )),
+        calls: AtomicUsize::new(0),
+    });
+    let s_for_r = store.clone();
+    let runner = ReindexRunner::new(
+        Arc::new(move || Some(s_for_r.clone() as Arc<dyn ReindexStore>)),
+        Arc::new(Settings::default),
+        Some(reader.clone()),
+        Arc::new(FakeDecoder),
+        Arc::new(idle_inputs),
+        Arc::new(|| false),
+        Arc::new(|| {}),
+        Arc::new(|| {}),
+    );
+    runner.on_hello(&sample_hello(Some("rec_v2.onnx@1234567890ab"), Some(false)));
+    let ct = CancelToken::none();
+    let _ = runner.start_reindex().expect("start");
+    for _ in 0..6 {
+        assert_eq!(ReindexRunner::TRANSIENT_BACKOFF, runner.step(&ct));
+    }
+    *reader.error.lock().unwrap() = WorkerError::Reply("Model loading".into());
+    for _ in 0..6 {
+        assert_eq!(ReindexRunner::TRANSIENT_BACKOFF, runner.step(&ct));
+    }
+    assert!(store.st.lock().unwrap().marked.is_empty());
+
+    *reader.error.lock().unwrap() = WorkerError::Transport("Worker pipe closed.".into());
+    let before = reader.calls.load(Ordering::Acquire);
+    assert_eq!(ReindexRunner::TRANSIENT_BACKOFF, runner.step(&ct));
+    assert_eq!(ReindexRunner::TRANSIENT_BACKOFF, runner.step(&ct));
+    let _ = runner.step(&ct);
+    assert_eq!(3, reader.calls.load(Ordering::Acquire) - before);
+    assert_eq!(
+        vec![(1, "rec_v2.onnx@1234567890ab".to_string())],
+        store.st.lock().unwrap().marked
+    );
+    let _ = runner.step(&ct);
+    assert_eq!(3, reader.calls.load(Ordering::Acquire) - before);
 }
 
 #[test]

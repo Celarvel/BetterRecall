@@ -14,13 +14,13 @@ use std::time::Duration;
 
 use br_contracts::{
     CaptureDetail, CaptureKind, CoreHostOptions, Envelope, ExportRequest, NewReplayFrame,
-    PurgeNotice, ThumbData,
+    PurgeNotice, ReplayClip, ThumbData,
 };
 use br_core::{
     AgentError, CancelSource, CancelToken, CommandProcessor, CoreHost, EmbedError, PipeKind,
     SettingsStore, Thumbnailer,
 };
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::{Value, json};
 use zip::ZipArchive;
 
@@ -647,6 +647,56 @@ fn purge_two_step_tokens_usage_expiry_single_use_and_d13_overflow() {
 }
 
 #[test]
+fn a_range_or_app_delete_says_which_saved_replays_stay() {
+    let _why = br_testwhy::why!("s20 G15: deleting a time range or an app left saved replay clips of that time without a word; the clips stay, and BetterRecall says so");
+    let f = PortFixture::new();
+    let mut ui_s = PortFixture::ui();
+    let t = *f.now.lock().unwrap();
+    f.store.add_screen_capture(&screen(t, "b.exe", "c", false)).unwrap();
+    let clip = |ts: DateTime<Utc>, duration_ms| ReplayClip {
+        id: format!("c{}", ts.timestamp()),
+        ts,
+        duration_ms,
+        bytes: 1,
+        encrypted: true,
+        path: String::new(),
+    };
+    let told = |f: &PortFixture| -> Vec<String> {
+        let mut calls = f.agent.calls.lock().unwrap();
+        calls.drain(..).filter(|c| c.starts_with("notify_privacy")).collect()
+    };
+    let mut purge = |what: &str| {
+        let (ok, p, err) = f.call(&mut ui_s, &format!("purge {what}"));
+        assert!(ok, "{err:?}");
+        let tok = p.unwrap()["confirm"].as_str().unwrap().to_string();
+        assert!(f.call(&mut ui_s, &format!("purge confirm {tok}")).0);
+    };
+    let iso = |t: DateTime<Utc>| t.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let range = format!(
+        "range {} {}",
+        iso(t - ChronoDuration::minutes(30)),
+        iso(t - ChronoDuration::minutes(10))
+    );
+    *f.agent.replays.lock().unwrap() = vec![
+        clip(t - ChronoDuration::minutes(40), 120_000),
+        clip(t - ChronoDuration::minutes(9), 120_000),
+        clip(t - ChronoDuration::minutes(5), 120_000),
+    ];
+    purge(&range);
+    let said = told(&f);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("1 saved replay from that time was kept"), "{said:?}");
+
+    purge("app b.exe");
+    let said = told(&f);
+    assert!(said.len() == 1 && said[0].contains("Saved replays were not changed"), "{said:?}");
+
+    f.agent.replays.lock().unwrap().clear();
+    purge(&range);
+    assert!(told(&f).is_empty());
+}
+
+#[test]
 fn purge_all_no_rows_in_preview_and_expires_after_61s() {
     let _why = br_testwhy::why!("documented: purge all requires unlock within 60 s, omits rows in preview, and rejects expired unlock window after 61 s (agents.md 2.2)");
     let f = PortFixture::new();
@@ -682,6 +732,40 @@ fn purge_all_no_rows_in_preview_and_expires_after_61s() {
     assert!(ok);
     assert_eq!(42, res.unwrap()["purged"]);
     assert_eq!(1, f.purge_all_calls.load(Ordering::Acquire));
+}
+
+#[test]
+fn a_clock_set_back_does_not_keep_presence_unlock_or_tokens_alive_s20_g16() {
+    let _why = br_testwhy::why!("s20 G16: presence, the recent unlock and purge tokens were aged by the wall clock, so setting the PC clock back one hour kept them valid for that hour; they use the monotonic clock now");
+    let f = PortFixture::new();
+    let mut ui_s = PortFixture::ui();
+    let mono0 = std::time::Instant::now();
+    let mono = Arc::new(std::sync::Mutex::new(mono0));
+    let mono_p = mono.clone();
+    f.p.set_monotonic_now_for_test(move || *mono_p.lock().unwrap());
+    let weaken = r#"settings set {"privacy":{"redactCards":false}}"#;
+
+    assert!(f.call(&mut ui_s, "unlock").0);
+    let (ok, preview, _) = f.call(&mut ui_s, "purge all");
+    assert!(ok);
+    let tok = preview.unwrap()["confirm"].as_str().unwrap().to_string();
+    assert!(f.call(&mut ui_s, "confirm-presence").0);
+
+    f.advance(ChronoDuration::hours(-1));
+    *mono.lock().unwrap() = mono0 + std::time::Duration::from_secs(300);
+    let (ok, _, err) = f.call(&mut ui_s, weaken);
+    assert!(!ok);
+    assert!(err.unwrap().starts_with(CommandProcessor::ERR_PRESENCE_REQUIRED));
+    let (_, _, err) = f.call(&mut ui_s, &format!("purge confirm {tok}"));
+    assert_eq!(CommandProcessor::ERR_TOKEN, err.unwrap());
+    let (_, _, err) = f.call(&mut ui_s, "purge all");
+    assert_eq!(CommandProcessor::ERR_UNLOCK_REQUIRED, err.unwrap());
+    assert_eq!(0, f.purge_all_calls.load(Ordering::Acquire));
+
+    assert!(f.call(&mut ui_s, "confirm-presence").0);
+    f.advance(ChronoDuration::hours(5));
+    let (ok, _, err) = f.call(&mut ui_s, weaken);
+    assert!(ok, "a clock set ahead does not end a fresh check: {err:?}");
 }
 
 #[test]

@@ -162,6 +162,21 @@ impl UreqTransport {
     }
 }
 
+// PRIVACY: a body still being uploaded stops at the next chunk once the request is cancelled by stop, lock, panic or turning AI off.
+struct CancelBody<'a> {
+    left: &'a [u8],
+    ct: &'a CancelToken,
+}
+
+impl Read for CancelBody<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.ct.is_cancelled() {
+            return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "cancelled"));
+        }
+        self.left.read(buf)
+    }
+}
+
 impl HttpTransport for UreqTransport {
     fn send(
         &self,
@@ -173,10 +188,14 @@ impl HttpTransport for UreqTransport {
             return Err(TransportError::Cancelled);
         }
         let (tx, rx) = mpsc::sync_channel::<Result<HttpResponse, TransportError>>(1);
+        let ct_send = ct.clone();
         if let Err(e) = std::thread::Builder::new()
             .name("BetterRecall.HttpSend".to_string())
             .spawn(move || {
                 let agent = Self::build_agent(header_timeout, &req.url);
+                if ct_send.is_cancelled() {
+                    return;
+                }
                 let res = if req.method.eq_ignore_ascii_case("POST") {
                     let mut builder = agent.post(&req.url);
                     if let Some(ref ct_hdr) = req.content_type {
@@ -185,7 +204,13 @@ impl HttpTransport for UreqTransport {
                     for (k, v) in &req.headers {
                         builder = builder.header(k.as_str(), v.as_str());
                     }
-                    builder.send(req.body.as_slice())
+                    let mut body = CancelBody {
+                        left: &req.body,
+                        ct: &ct_send,
+                    };
+                    builder
+                        .header("Content-Length", req.body.len().to_string())
+                        .send(ureq::SendBody::from_reader(&mut body))
                 } else {
                     let mut builder = agent.get(&req.url);
                     for (k, v) in &req.headers {
