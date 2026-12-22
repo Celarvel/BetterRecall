@@ -1915,6 +1915,7 @@ fn replace_capture_text_updates_text_fts_and_optional_requeue() {
     t.store()
         .replace_capture_text(
             batch[0].rid,
+            &id,
             "betanewtoken refreshed",
             "rec_new.onnx@222222222222",
             false,
@@ -1949,6 +1950,7 @@ fn replace_capture_text_updates_text_fts_and_optional_requeue() {
     t.store()
         .replace_capture_text(
             batch[0].rid,
+            &id,
             "gammathirdtoken",
             "rec_v3.onnx@333333333333",
             true,
@@ -2007,7 +2009,7 @@ fn stale_ocr_count_batch_and_mark_ocr_rev() {
     assert!(batch[0].rid < batch[1].rid);
 
     t.store()
-        .mark_ocr_rev(batch[0].rid, "cur@bbbbbbbbbbbb")
+        .mark_ocr_rev(batch[0].rid, &id1, "cur@bbbbbbbbbbbb")
         .expect("mark");
     assert_eq!(1, t.store().count_stale_ocr("cur@bbbbbbbbbbbb").expect("count2"));
     let batch2 = t
@@ -2015,6 +2017,42 @@ fn stale_ocr_count_batch_and_mark_ocr_rev() {
         .stale_ocr_batch("cur@bbbbbbbbbbbb", 10)
         .expect("batch2");
     assert_eq!(vec![id2], batch2.into_iter().map(|r| r.id).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_re_read_never_writes_to_the_capture_that_took_a_purged_rid() {
+    let _why = br_testwhy::why!("s20 F11: SQLite reuses the highest deleted rid, so a re-read wrote the text of a purged screen to a new capture; both writes check the id too");
+    let t = TempStore::new();
+    let cur = "cur@bbbbbbbbbbbb";
+    let ts = Utc::now() - ChronoDuration::minutes(5);
+    let old_id = t
+        .store()
+        .add_screen_capture(&screen(ts, "bank.exe", "Bank", true))
+        .expect("old");
+    t.store().settle_without_vector(&old_id).expect("settle");
+    let old = t.store().stale_ocr_batch(cur, 10).expect("batch").remove(0);
+    t.store()
+        .purge(&PurgeScope::for_id(old_id))
+        .expect("purge");
+
+    let mut cap = screen(ts + ChronoDuration::seconds(30), "notes.exe", "Notes", true);
+    cap.text = Some("mynotestoken".to_string());
+    let new_id = t.store().add_screen_capture(&cap).expect("new");
+    t.store().settle_without_vector(&new_id).expect("settle");
+    let new = t.store().stale_ocr_batch(cur, 10).expect("batch").remove(0);
+    assert_eq!(old.rid, new.rid, "the rid is reused");
+
+    t.store()
+        .replace_capture_text(old.rid, &old.id, "purgedsecrettoken", cur, false)
+        .expect("replace");
+    t.store().mark_ocr_rev(old.rid, &old.id, cur).expect("mark");
+    assert_eq!("mynotestoken", t.store().get(&new.id).expect("get").expect("row").text);
+    assert!(
+        find(t.store(), "purgedsecrettoken", &[], SearchMode::Text, 10, 1 << 20)
+            .results
+            .is_empty()
+    );
+    assert_eq!(1, t.store().count_stale_ocr(cur).expect("count"));
 }
 
 #[test]
