@@ -412,6 +412,12 @@ impl GateEditor {
         }
     }
 
+    fn commit_field(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.check_field(idx, window, cx);
+        self.refresh_invalid();
+        cx.notify();
+    }
+
     pub(crate) fn restore_props(&mut self, texts: Vec<(FieldKey, String)>, window: &mut Window, cx: &mut Context<Self>) {
         for (key, text) in texts {
             let Some(i) = self.props.fields.iter().position(|f| f.key == key) else { continue };
@@ -423,7 +429,7 @@ impl GateEditor {
         }
     }
 
-    fn commit_field(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn check_field(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = self.props.fields.get(idx) else { return };
         let key = f.key.clone();
         let text = f.input.value(cx);
@@ -521,6 +527,7 @@ impl GateEditor {
             fields.push(PropField { key, label, kind, input, held, error: None, _sub: sub });
         }
         self.props.fields = fields;
+        self.refresh_invalid();
         let webhook = matches!((&self.selection, self.graph.as_ref()), (Some(Selection::Step(p)), Some(g)) if g.node(p).is_some_and(|n| n.kind == "webhook"));
         if webhook {
             if self.props.secret_input.is_none() {

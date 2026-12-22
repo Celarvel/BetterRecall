@@ -400,6 +400,7 @@ pub struct GateEditor {
     committed: Option<RuleGraph>,
     last_rows: Vec<RuleRow>,
     errors: Vec<String>,
+    invalid_shown: Vec<String>,
     saving: bool,
     status: Option<String>,
     close_prompt: bool,
@@ -617,6 +618,7 @@ impl GateEditor {
             committed: None,
             last_rows: Vec::new(),
             errors: Vec::new(),
+            invalid_shown: Vec::new(),
             saving: false,
             status: None,
             close_prompt: false,
@@ -985,12 +987,27 @@ impl GateEditor {
         }
         self.commit_props(window, cx);
         if !self.props.has_invalid() {
+            self.refresh_invalid();
             return false;
         }
+        self.show_invalid(window, cx);
+        true
+    }
+
+    fn show_invalid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.errors = self.props.invalid_lines();
+        self.invalid_shown = self.errors.clone();
+        self.set_pane_visible(Pane::Props, true);
+        self.panes.last_shown = Some(Pane::Props);
         self.props.focus_invalid(window, cx);
         cx.notify();
-        true
+    }
+
+    pub(crate) fn refresh_invalid(&mut self) {
+        if let Some(lines) = refreshed_lines(&self.errors, &self.invalid_shown, self.props.invalid_lines()) {
+            self.invalid_shown = lines.clone();
+            self.errors = lines;
+        }
     }
 
     pub fn select_rule_by_name(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1202,8 +1219,7 @@ impl GateEditor {
             EditorView::Code => {
                 self.commit_props(window, cx);
                 if self.props.has_invalid() {
-                    self.errors = self.props.invalid_lines();
-                    cx.notify();
+                    self.show_invalid(window, cx);
                     return;
                 }
                 self.view = EditorView::Code;
@@ -1249,9 +1265,8 @@ impl GateEditor {
             return;
         }
         if self.props.has_invalid() {
-            self.errors = self.props.invalid_lines();
             self.close_after_save = false;
-            cx.notify();
+            self.show_invalid(window, cx);
             return;
         }
         self.saving = true;
@@ -2488,6 +2503,10 @@ impl Render for GateEditor {
     }
 }
 
+fn refreshed_lines(errors: &[String], shown: &[String], now: Vec<String>) -> Option<Vec<String>> {
+    (!shown.is_empty() && errors == shown && now != shown).then_some(now)
+}
+
 fn table_scrollbar(thumb: gpui::Hsla) -> impl Fn(&TableData, &mut Window, &mut App) -> AnyElement + Send + Sync + 'static {
     move |table, window, cx| {
         let Some(span) = table.span.as_ref() else {
@@ -2542,5 +2561,20 @@ mod tests {
         assert_eq!(Some("sleep"), sleep.as_deref());
         assert_ne!(sleep, selection_kind(Some(&rule("[[rule.step]]\nnotify = \"hi\"\n")), &first));
         assert_eq!(None, selection_kind(Some(&rule("")), &first));
+    }
+}
+
+#[cfg(test)]
+mod invalid_line_tests {
+    use super::refreshed_lines;
+
+    #[test]
+    fn a_corrected_field_takes_its_red_line_away_s21h_r5() {
+        let _why = br_testwhy::why!("s21h review R5: the red line of an invalid field stayed after the field was corrected, until Save or Discard; it goes with the check, other errors stay");
+        let bad = vec!["Port: not a number".to_string()];
+        assert_eq!(Some(Vec::new()), refreshed_lines(&bad, &bad, Vec::new()));
+        assert_eq!(None, refreshed_lines(&bad, &bad, bad.clone()));
+        assert_eq!(None, refreshed_lines(&["Save failed".to_string()], &bad, Vec::new()));
+        assert_eq!(None, refreshed_lines(&["Save failed".to_string()], &[], Vec::new()));
     }
 }
