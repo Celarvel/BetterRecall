@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Process start/exit detection for `app_open` / `app_exit` triggers (Toolhelp snapshot diff) and a signer cache.
+//! Process start/exit detection for `app_open` / `app_exit` triggers (process id diff) and a signer cache.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const MIN_INTERVAL: Duration = Duration::from_secs(2);
+const PATH_TRIES: u8 = 3;
 const SIGNER_CACHE_MAX: usize = 512;
 
 #[derive(Default)]
 pub(crate) struct ProcWatch {
     known: HashMap<u32, String>,
+    unreadable: HashMap<u32, u8>,
     primed: bool,
     last: Option<Instant>,
 }
@@ -26,6 +28,7 @@ pub(crate) struct ProcChange {
 impl ProcWatch {
     pub fn reset(&mut self) {
         self.known.clear();
+        self.unreadable.clear();
         self.primed = false;
         self.last = None;
     }
@@ -35,13 +38,16 @@ impl ProcWatch {
             return Vec::new();
         }
         self.last = Some(Instant::now());
-        let now: Vec<u32> = crate::native::list_processes().into_iter().map(|(pid, _)| pid).collect();
+        let Some(now) = crate::native::list_pids() else {
+            return Vec::new();
+        };
         self.diff(&now, crate::native::get_process_image_path)
     }
 
     fn diff(&mut self, now: &[u32], path_of: impl Fn(u32) -> Option<String>) -> Vec<ProcChange> {
         let mut out = Vec::new();
         let mut next = HashMap::with_capacity(now.len());
+        let mut unreadable = HashMap::new();
         for &pid in now {
             if pid == 0 || pid == 4 {
                 continue;
@@ -51,7 +57,12 @@ impl ProcWatch {
                     next.insert(pid, path);
                 }
                 None => {
-                    let Some(path) = path_of(pid) else { continue };
+                    let tries = self.unreadable.get(&pid).copied().unwrap_or(0);
+                    let path = if tries < PATH_TRIES { path_of(pid) } else { None };
+                    let Some(path) = path else {
+                        unreadable.insert(pid, tries.saturating_add(1).min(PATH_TRIES));
+                        continue;
+                    };
                     if self.primed {
                         out.push(ProcChange { exit: false, path: path.clone(), pid });
                     }
@@ -65,6 +76,7 @@ impl ProcWatch {
             }
         }
         self.known = next;
+        self.unreadable = unreadable;
         self.primed = true;
         out
     }
@@ -104,5 +116,34 @@ mod tests {
         let exited: Vec<_> = ch.iter().filter(|c| c.exit).map(|c| (c.pid, c.path.clone())).collect();
         assert_eq!(opened, vec![12]);
         assert_eq!(exited, vec![(11, r"C:\p\11.exe".to_string())]);
+    }
+
+    #[test]
+    fn a_process_without_a_readable_path_is_tried_three_times_l9() {
+        let _why = br_testwhy::why!("0.8.0 L9: protected processes were opened again every 2 s for ever; after 3 failed reads the id is skipped until it ends, a path that becomes readable before that still counts as opened");
+        let mut w = ProcWatch::default();
+        let calls = std::cell::Cell::new(0);
+        let none = |_: u32| {
+            calls.set(calls.get() + 1);
+            None
+        };
+        for _ in 0..5 {
+            assert!(w.diff(&[20], none).is_empty());
+        }
+        assert_eq!(calls.get(), 3);
+        assert!(w.diff(&[], none).is_empty());
+        let _ = w.diff(&[20], none);
+        assert_eq!(calls.get(), 4, "a new process with the same id is tried again");
+        let ch = w.diff(&[20], |_| Some("C:\\p.exe".to_string()));
+        assert_eq!(ch.len(), 1);
+        assert!(!ch[0].exit && ch[0].pid == 20);
+    }
+
+    #[test]
+    fn list_pids_sees_this_process_l9() {
+        let _why = br_testwhy::why!("0.8.0 L9: the 2 s tick reads process ids only instead of a full process snapshot; both must list the same running processes");
+        let pids = crate::native::list_pids().unwrap();
+        assert!(pids.contains(&std::process::id()));
+        assert!(crate::native::process_parents().contains_key(&std::process::id()));
     }
 }
