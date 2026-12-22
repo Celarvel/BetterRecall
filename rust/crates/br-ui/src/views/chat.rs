@@ -297,6 +297,12 @@ impl ChatPageView {
 
     pub fn on_removed(&mut self, e: &br_contracts::RemovedEvent, cx: &mut Context<Self>) {
         let matches = crate::agent::removed_match(e);
+        self.detail.forget_removed(e);
+        if matches!(&self.dialog, Some(ChatDialog::DescribeConfirm { preview, .. }) if crate::agent::removal_may_hold(e, &preview.capture_id))
+        {
+            self.close_dialog();
+            flush_retired_images_later(cx);
+        }
         if self.detail.item.as_ref().is_some_and(|d| {
             e.truncated || e.reason == "all" || matches(&d.id, d.ts)
         }) {
@@ -311,7 +317,9 @@ impl ChatPageView {
     }
 
     fn open_describe(&mut self, capture_id: String, cx: &mut Context<Self>) {
-        self.detail.describe_busy = true;
+        if !self.detail.start_describe(&capture_id) {
+            return;
+        }
         cx.notify();
         let agent = self.agent.clone();
         let seq = self.describe_seq;
@@ -330,25 +338,27 @@ impl ChatPageView {
                 })
                 .await;
             let _ = weak.update(cx, |this, cx| {
-                this.detail.describe_busy = false;
                 match res {
                     Ok((preview, image)) => {
-                        if seq != this.describe_seq || this.agent.status().locked {
+                        let wanted = this.detail.end_describe(&capture_id, None);
+                        if !wanted || seq != this.describe_seq || this.agent.status().locked {
                             this.agent.describe_cancel(&preview.token);
                             return;
                         }
+                        this.close_dialog();
                         this.dialog = Some(ChatDialog::DescribeConfirm {
                             preview: Box::new(preview),
                             image,
                         })
                     }
                     Err(err) => {
-                        this.detail.describe_banner = Some(DescribeBanner {
-                            capture_id,
+                        let banner = DescribeBanner {
+                            capture_id: capture_id.clone(),
                             severity: InfoBarSeverity::Warning,
                             title: String::new(),
                             message: err.message,
-                        })
+                        };
+                        this.detail.end_describe(&capture_id, Some(banner));
                     }
                 }
                 cx.notify();
@@ -360,19 +370,14 @@ impl ChatPageView {
     fn confirm_describe(&mut self, preview: DescribePreview, cx: &mut Context<Self>) {
         self.dialog = None;
         flush_retired_images_later(cx);
-        self.detail.describe_busy = true;
+        self.detail.start_describe(&preview.capture_id);
         cx.notify();
         let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
             let token = preview.token.clone();
             let res = cx.background_spawn(async move { agent.describe_send(&token) }).await;
             let _ = weak.update(cx, |this, cx| {
-                this.detail.describe_busy = false;
-                if this.detail.item.as_ref().map(|i| i.id.as_str()) != Some(preview.capture_id.as_str()) {
-                    cx.notify();
-                    return;
-                }
-                this.detail.describe_banner = Some(match res {
+                let banner = match res {
                     Ok(r) => DescribeBanner {
                         capture_id: preview.capture_id.clone(),
                         severity: InfoBarSeverity::Informational,
@@ -385,7 +390,8 @@ impl ChatPageView {
                         title: String::new(),
                         message: err.message,
                     },
-                });
+                };
+                this.detail.end_describe(&preview.capture_id, Some(banner));
                 cx.notify();
             });
         })
@@ -851,7 +857,7 @@ impl Render for ChatPageView {
                 }),
                 on_close_describe: Rc::new(move |_, _window, cx| {
                     let _ = weak_close.update(cx, |this, cx| {
-                        this.detail.describe_banner = None;
+                        this.detail.close_describe();
                         cx.notify();
                     });
                 }),

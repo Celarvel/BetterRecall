@@ -679,7 +679,7 @@ impl LauncherView {
                 }),
                 on_close_describe: Rc::new(move |_, _window, cx| {
                     let _ = weak_close_desc.update(cx, |this, cx| {
-                        this.detail.describe_banner = None;
+                        this.detail.close_describe();
                         cx.notify();
                     });
                 }),
@@ -766,6 +766,12 @@ impl LauncherView {
         self.chat_view.update(cx, |v, cx| {
             v.apply_removed(ev, cx);
         });
+        self.detail.forget_removed(ev);
+        if matches!(&self.modal_dialog, Some(ModalDialog::Describe { preview, .. }) if crate::agent::removal_may_hold(ev, &preview.capture_id))
+        {
+            self.close_modal_dialog();
+            flush_retired_images_later(cx);
+        }
         if ev.truncated {
             self.drop_viewer(cx);
             self.detail.clear();
@@ -1750,6 +1756,7 @@ impl LauncherView {
                         if rows == 0 {
                             this.message_text = tr("That item no longer exists.").to_string();
                         } else {
+                            this.close_modal_dialog();
                             this.modal_dialog = Some(ModalDialog::Delete {
                                 item,
                                 scope,
@@ -1792,6 +1799,7 @@ impl LauncherView {
                     FreshPurge::More(_) if this.delete_reply_stale(seq, &item, scope) => return,
                     FreshPurge::More(more) => {
                         if round < PURGE_CONFIRM_ROUNDS {
+                            this.close_modal_dialog();
                             this.modal_dialog = Some(ModalDialog::Delete {
                                 item,
                                 scope,
@@ -1862,6 +1870,11 @@ impl LauncherView {
     }
 
     fn request_describe(&mut self, capture_id: String, cx: &mut Context<Self>) {
+        if !self.detail.start_describe(&capture_id) {
+            return;
+        }
+        cx.notify();
+        let asked = capture_id.clone();
         let agent = self.agent.clone();
         let seq = self.describe_seq;
         cx.spawn(async move |weak, cx| {
@@ -1883,19 +1896,22 @@ impl LauncherView {
             let _ = weak.update(cx, |this, cx| {
                 match res {
                     Ok((preview, image)) => {
-                        if seq != this.describe_seq || this.agent.status().locked {
+                        let wanted = this.detail.end_describe(&asked, None);
+                        if !wanted || seq != this.describe_seq || this.agent.status().locked {
                             this.agent.describe_cancel(&preview.token);
                             return;
                         }
+                        this.close_modal_dialog();
                         this.modal_dialog = Some(ModalDialog::Describe { preview, image });
                     }
                     Err((err, id)) => {
-                        this.detail.describe_banner = Some(DescribeBanner {
+                        let banner = DescribeBanner {
                             capture_id: id,
                             severity: InfoBarSeverity::Warning,
                             title: String::new(),
                             message: err.message,
-                        });
+                        };
+                        this.detail.end_describe(&asked, Some(banner));
                     }
                 }
                 cx.notify();
@@ -1908,35 +1924,35 @@ impl LauncherView {
         let Some(ModalDialog::Describe { preview, .. }) = self.modal_dialog.take() else {
             return;
         };
-        self.detail.describe_busy = true;
         cx.notify();
         let agent = self.agent.clone();
         let capture_id = preview.capture_id.clone();
         let token = preview.token.clone();
+        self.detail.start_describe(&capture_id);
         cx.spawn(async move |weak, cx| {
             let res = cx
                 .background_spawn(async move { agent.describe_send(&token) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
-                this.detail.describe_busy = false;
-                match res {
+                let banner = match res {
                     Ok(res) => {
-                        this.detail.describe_banner = Some(DescribeBanner {
-                            capture_id,
+                        DescribeBanner {
+                            capture_id: capture_id.clone(),
                             severity: InfoBarSeverity::Informational,
                             title: trf("Description ({0})", &[&res.model]),
                             message: res.text,
-                        });
+                        }
                     }
                     Err(err) => {
-                        this.detail.describe_banner = Some(DescribeBanner {
-                            capture_id,
+                        DescribeBanner {
+                            capture_id: capture_id.clone(),
                             severity: InfoBarSeverity::Warning,
                             title: String::new(),
                             message: err.message,
-                        });
+                        }
                     }
-                }
+                };
+                this.detail.end_describe(&capture_id, Some(banner));
                 cx.notify();
             });
         })
@@ -3364,7 +3380,7 @@ impl Render for LauncherView {
                 }),
                 on_close_describe: Rc::new(move |_, _window, cx| {
                     let _ = entity_close_desc.update(cx, |this, cx| {
-                        this.detail.describe_banner = None;
+                        this.detail.close_describe();
                         cx.notify();
                     });
                 }),

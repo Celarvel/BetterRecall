@@ -631,7 +631,7 @@ impl TimelineView {
                 }),
                 on_close_describe: Rc::new(move |_, _window, cx| {
                     let _ = weak_close_desc.update(cx, |this, cx| {
-                        this.detail.describe_banner = None;
+                        this.detail.close_describe();
                         cx.notify();
                     });
                 }),
@@ -715,6 +715,12 @@ impl TimelineView {
 
     // PRIVACY: evict purged captures and cached thumbnails from memory as soon as the agent reports a removal.
     pub fn on_removed(&mut self, ev: &br_contracts::RemovedEvent, cx: &mut Context<Self>) {
+        self.detail.forget_removed(ev);
+        if matches!(&self.dialog, Some(TimelineDialog::DescribeConfirm { preview, .. }) if crate::agent::removal_may_hold(ev, &preview.capture_id))
+        {
+            self.close_dialog();
+            flush_retired_images_later(cx);
+        }
         if ev.truncated {
             if let Some(v) = self.viewer.as_mut() {
                 v.close_requested = true;
@@ -1189,6 +1195,7 @@ impl TimelineView {
                     Ok(preview) => {
                         let count = preview.rows.unwrap_or(1);
                         let (title_s, body_s) = delete_texts(&scope, &label, count);
+                        this.close_dialog();
                         this.dialog = Some(TimelineDialog::DeleteConfirm {
                             title: title_s,
                             body: body_s,
@@ -1252,6 +1259,7 @@ impl TimelineView {
                     FreshPurge::More(more) => {
                         if round < PURGE_CONFIRM_ROUNDS {
                             let (title, body) = delete_texts(&scope, &label, more);
+                            this.close_dialog();
                             this.dialog = Some(TimelineDialog::DeleteConfirm {
                                 title,
                                 body,
@@ -1284,6 +1292,11 @@ impl TimelineView {
     fn open_describe_dialog(&mut self, capture_id: &str, cx: &mut Context<Self>) {
         self.card_menu = None;
         let id = capture_id.to_string();
+        if !self.detail.start_describe(&id) {
+            return;
+        }
+        cx.notify();
+        let asked = id.clone();
         let agent = self.agent.clone();
         let seq = self.describe_seq;
         cx.spawn(async move |weak, cx| {
@@ -1305,19 +1318,22 @@ impl TimelineView {
             let _ = weak.update(cx, |this, cx| {
                 match res {
                     Ok((preview, image)) => {
-                        if seq != this.describe_seq || this.locked || this.agent.status().locked {
+                        let wanted = this.detail.end_describe(&asked, None);
+                        if !wanted || seq != this.describe_seq || this.locked || this.agent.status().locked {
                             this.agent.describe_cancel(&preview.token);
                             return;
                         }
+                        this.close_dialog();
                         this.dialog = Some(TimelineDialog::DescribeConfirm { preview, image });
                     }
                     Err((err, id)) => {
-                        this.detail.describe_banner = Some(DescribeBanner {
+                        let banner = DescribeBanner {
                             capture_id: id,
                             severity: InfoBarSeverity::Error,
                             title: tr("Describe failed").to_string(),
                             message: err.message,
-                        });
+                        };
+                        this.detail.end_describe(&asked, Some(banner));
                     }
                 }
                 cx.notify();
@@ -1329,21 +1345,20 @@ impl TimelineView {
     fn confirm_describe(&mut self, preview: &DescribePreview, cx: &mut Context<Self>) {
         self.dialog = None;
         flush_retired_images_later(cx);
-        self.detail.describe_busy = true;
         cx.notify();
         let capture_id = preview.capture_id.clone();
         let token = preview.token.clone();
+        self.detail.start_describe(&capture_id);
         let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
             let res = cx
                 .background_spawn(async move { agent.describe_send(&token) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
-                this.detail.describe_busy = false;
-                match res {
+                let banner = match res {
                     Ok(res) => {
-                        this.detail.describe_banner = Some(DescribeBanner {
-                            capture_id,
+                        DescribeBanner {
+                            capture_id: capture_id.clone(),
                             severity: InfoBarSeverity::Informational,
                             title: format!(
                                 "{} ({})",
@@ -1351,17 +1366,18 @@ impl TimelineView {
                                 res.model
                             ),
                             message: res.text,
-                        });
+                        }
                     }
                     Err(err) => {
-                        this.detail.describe_banner = Some(DescribeBanner {
-                            capture_id,
+                        DescribeBanner {
+                            capture_id: capture_id.clone(),
                             severity: InfoBarSeverity::Error,
                             title: tr("Describe failed").to_string(),
                             message: err.message,
-                        });
+                        }
                     }
-                }
+                };
+                this.detail.end_describe(&capture_id, Some(banner));
                 cx.notify();
             });
         })
@@ -2590,7 +2606,7 @@ impl Render for TimelineView {
                 let weak = cx.entity().downgrade();
                 move |_, _window, cx| {
                     let _ = weak.update(cx, |this, cx| {
-                        this.detail.describe_banner = None;
+                        this.detail.close_describe();
                         cx.notify();
                     });
                 }
@@ -2724,7 +2740,7 @@ impl Render for TimelineView {
                         let weak = cx.entity().downgrade();
                         move |_, _window, cx| {
                             let _ = weak.update(cx, |this, cx| {
-                                this.detail.describe_banner = None;
+                                this.detail.close_describe();
                                 cx.notify();
                             });
                         }
