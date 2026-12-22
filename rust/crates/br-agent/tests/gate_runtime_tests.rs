@@ -255,3 +255,50 @@ fn purge_drops_waiting_runs_of_deleted_captures_only() {
         assert_eq!(notes.iter().any(|n| n == "outside"), outside_stays, "{reason}: {notes:?}");
     }
 }
+
+const TWO_RULES: &str = "[[rule]]\nname = \"a\"\ntrigger = { manual = true }\nstep = []\n[[rule]]\nname = \"b\"\ntrigger = { manual = true }\nstep = []\n";
+
+#[test]
+fn own_saves_are_never_taken_for_outside_changes() {
+    let _why = br_testwhy::why!("s21 D5: the watcher compared the file it had read before a save with the hash of that save, so two rules switched shortly after each other gave a false 'changed outside BetterRecall' notice and could put the old rules back; reading, comparing and saving share one mutex");
+    let rig = Rig::new(TWO_RULES);
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        for _ in 0..3 {
+            s.spawn(|| {
+                while !stop.load(std::sync::atomic::Ordering::Acquire) {
+                    rig.rt.check_rules_file();
+                }
+            });
+        }
+        for i in 0..150 {
+            let call = GateCall::Enable { rule: "a".to_string(), on: i % 2 == 1, presence_ok: true };
+            rig.rt.call(call, true).unwrap();
+        }
+        stop.store(true, std::sync::atomic::Ordering::Release);
+    });
+    let notes = rig.notes.lock().unwrap().clone();
+    assert!(notes.is_empty(), "{} notices", notes.len());
+    fs::write(DataPaths::gate_rules_file(rig.dir.path()), "# planted\n").unwrap();
+    rig.rt.check_rules_file();
+    assert!(rig.notes.lock().unwrap().iter().any(|n| n.contains("was changed outside BetterRecall")));
+}
+
+#[test]
+fn rule_changes_at_the_same_moment_are_all_kept() {
+    let _why = br_testwhy::why!("s21 D12: the window and MCP changing rules at the same moment both started from the same text, so the later save undid the other one or failed on the file; reading and saving are one step under a mutex");
+    let rig = Rig::new(TWO_RULES);
+    std::thread::scope(|s| {
+        for t in 0..4 {
+            let rt = &rig.rt;
+            s.spawn(move || {
+                for i in 0..5 {
+                    let toml = format!("[[rule]]\nname = \"r{t}-{i}\"\ntrigger = {{ manual = true }}\nstep = []\n");
+                    rt.call(GateCall::SetRule { toml, presence_ok: true, dry: false }, true).unwrap();
+                }
+            });
+        }
+    });
+    let text = rig.rt.call(GateCall::Get, true).unwrap();
+    assert_eq!(text.matches("name = ").count(), 22, "{text}");
+}

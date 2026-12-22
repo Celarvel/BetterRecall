@@ -361,6 +361,8 @@ pub struct GateRuntime {
     public: PublicSink,
     shots: ShotHooks,
     inner: Mutex<Inner>,
+    // LOCK: held from reading the rules to saving them, and while the watcher compares the file; always taken before `inner`, never while `inner` is held.
+    rules_file: Mutex<()>,
     me: Mutex<Weak<GateRuntime>>,
 }
 
@@ -372,6 +374,7 @@ impl GateRuntime {
             public: Arc::new(Mutex::new(None)),
             shots,
             inner: Mutex::new(Inner::default()),
+            rules_file: Mutex::new(()),
             me: Mutex::new(Weak::new()),
         });
         *rt.me.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&rt);
@@ -414,6 +417,10 @@ impl GateRuntime {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn rules_file(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.rules_file.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn config(&self, s: &Settings) -> GateConfig {
@@ -517,6 +524,7 @@ impl GateRuntime {
             return;
         };
         let home = self.home();
+        let file = self.rules_file();
         let outcome = GateGuard::check_at_start(&home, self.core.keys(), Some(&store));
         let text = match outcome {
             GateStartOutcome::Empty => None,
@@ -551,7 +559,7 @@ impl GateRuntime {
             &DataPaths::gate_dir(&home),
             move || {
                 if let Some(rt) = me.upgrade() {
-                    rt.on_file_changed();
+                    rt.check_rules_file();
                 }
             },
             move || {
@@ -563,6 +571,7 @@ impl GateRuntime {
         let mut g = self.lock();
         if g.loaded {
             drop(g);
+            drop(file);
             if let Some(w) = watcher {
                 w.stop();
             }
@@ -584,6 +593,7 @@ impl GateRuntime {
             g.rules.as_ref().map(|r| r.rule_names().len()).unwrap_or(0)
         ));
         drop(g);
+        drop(file);
         self.clear_unused_integration_alerts();
     }
 
@@ -638,9 +648,10 @@ impl GateRuntime {
         }
     }
 
-    fn on_file_changed(&self) {
+    pub fn check_rules_file(&self) {
         let home = self.home();
         let path = DataPaths::gate_rules_file(&home);
+        let file = self.rules_file();
         let bytes = std::fs::read(&path).unwrap_or_default();
         let has_rules = self.lock().rules.is_some();
         if GateGuard::is_own_write(&home, &bytes) || (!has_rules && !path.exists()) {
@@ -649,7 +660,9 @@ impl GateRuntime {
         let Some(store) = self.core.store() else {
             return;
         };
-        match GateGuard::restore_last_good(&home, self.core.keys(), Some(&store)) {
+        let restored = GateGuard::restore_last_good(&home, self.core.keys(), Some(&store));
+        drop(file);
+        match restored {
             Ok(None) => {
                 AgentLog::warn("recall gate: rules file changed outside BetterRecall; set aside");
                 (self.notify)(
@@ -1253,6 +1266,18 @@ impl GateRuntime {
             return Err(AgentError::InvalidOperation("Store is not open.".to_string()));
         }
         let ser = |v: Value| Ok(v.to_string());
+        let _file = matches!(
+            call,
+            GateCall::Set { .. }
+                | GateCall::Import { .. }
+                | GateCall::Enable { .. }
+                | GateCall::WhileLocked { .. }
+                | GateCall::AcceptRejected { .. }
+                | GateCall::EditApply { .. }
+                | GateCall::SetRule { .. }
+                | GateCall::DeleteRule { .. }
+        )
+        .then(|| self.rules_file());
         match call {
             GateCall::List | GateCall::OutsideList => ser(self.list_json()),
             GateCall::Get | GateCall::Export => ser(json!({ "toml": self.current_text() })),
