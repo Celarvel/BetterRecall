@@ -6607,7 +6607,7 @@ impl AgentControl for AgentHost {
         self.notify(
             Notification::RecallGate,
             "A program wants to use Recall Gate",
-            &format!("{display} was refused. Open BetterRecall to allow it or not.{extra}"),
+            &caller_prompt_text(display, extra),
             Some("settings:gate"),
         );
         self.on_warnings_changed();
@@ -7449,6 +7449,28 @@ pub fn ocr_failure_warning_code(s: &Settings) -> &'static str {
     }
 }
 
+fn caller_prompt_text(display: &str, extra: &str) -> String {
+    const BALLOON_UNITS: usize = 255;
+    let rest = format!(" was refused. Open BetterRecall to allow it or not.{extra}");
+    let room = BALLOON_UNITS.saturating_sub(rest.encode_utf16().count());
+    if display.encode_utf16().count() <= room {
+        return format!("{display}{rest}");
+    }
+    let half = room.saturating_sub(1) / 2;
+    let take = |chars: &mut dyn Iterator<Item = char>| {
+        let mut used = 0;
+        chars
+            .take_while(|c| {
+                used += c.len_utf16();
+                used <= half
+            })
+            .collect::<String>()
+    };
+    let start = take(&mut display.chars());
+    let end: String = take(&mut display.chars().rev()).chars().rev().collect();
+    format!("{start}\u{2026}{end}{rest}")
+}
+
 pub const OCR_DROP_BALLOON_REPEAT: Duration = Duration::from_secs(6 * 3600);
 
 pub fn is_balloon_quiet_state(state: UserNotificationState) -> bool {
@@ -7712,6 +7734,21 @@ mod audio_switch_off_tests {
 #[cfg(test)]
 mod tray_text_tests {
     use super::*;
+
+    #[test]
+    fn a_long_caller_path_keeps_the_warning_in_the_notification() {
+        let _why = br_testwhy::why!("S21-B16: Windows cuts a notification at 255 characters, so a long program path cut off the warning that a script host should only be allowed once; the path is shortened in the middle instead");
+        let extra = " This is a script host: allowing it trusts any program on your account that can start this script, so prefer Allow once.";
+        let long = format!("C:\\{}\\python.exe running {}\\tool.py", "a".repeat(200), "\u{1F600}".repeat(90));
+        let text = caller_prompt_text(&long, extra);
+        assert!(text.encode_utf16().count() <= 255);
+        assert!(text.starts_with("C:\\aaa") && text.contains("tool.py was refused."));
+        assert!(text.ends_with("so prefer Allow once."));
+        assert_eq!(
+            "C:\\x.exe was refused. Open BetterRecall to allow it or not.",
+            caller_prompt_text("C:\\x.exe", "")
+        );
+    }
 
     #[test]
     fn the_press_again_hint_stays_in_the_tray_tip() {
