@@ -21,7 +21,7 @@ Dev builds are unsigned and need no passphrase: `python Scripts/build_installer.
 
 Output in `artifacts\release\`: `BetterRecall-Setup-<version>.exe`, its notices file, `update.json` and `update.sig.json`.
 
-Which path: hand-test rounds (checks on the dev machine) use the PC build above, signed once, locally only. Releases use CI (once `docs\ci-release-pipeline.md` is merged and set up): sign on the PC -> SignPath on CI -> sign on the PC, all from one `python Scripts/ci_sign.py release` run (asks the passphrase once, starts and waits for both CI runs, signs both files); approve the `release-signing` review on GitHub when it asks. The files land in `artifacts\release-ci\<version>\` and go through sections 3 to 6 like a PC build. The PC build stays the fallback for a release if CI is down.
+Which path: hand-test rounds (checks on the dev machine) use the PC build above, signed once, locally only. Releases use CI (once `docs\ci-release-pipeline.md` is merged and set up): sign on the PC -> SignPath on CI -> sign on the PC, all from one `python Scripts/ci_sign.py release` run (asks the passphrase once, starts and waits for both CI runs, signs both files); approve the `release-signing` review on GitHub when it asks. The files land in `artifacts\release-ci\<version>\` and go through sections 3 to 6 like a PC build. Keep the `symbols\` folder in there for crash reports (`Scripts\symbolize_crash.py`); it is not a release asset. The PC build stays the fallback for a release if CI is down.
 
 ## 3. Test
 

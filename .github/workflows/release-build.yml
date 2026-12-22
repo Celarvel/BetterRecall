@@ -205,6 +205,14 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+      - name: Upload the symbols (PDBs of the shipped exes, for symbolize_crash.py)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: symbols
+          path: ${{ runner.temp }}\out\symbols
+          retention-days: 14
+          if-no-files-found: error
+
   seal:
     needs: [setup, checks, build]
     if: ${{ !cancelled() && needs.build.result == 'success' && (needs.checks.result == 'success' || needs.setup.outputs.trust == 'test') }}

@@ -31,6 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dev_build  # noqa: E402
 import release_layout  # noqa: E402
+import symbolize_crash  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 SETUP_EXE = "BetterRecall-Setup.exe"
@@ -473,7 +474,53 @@ def _self_test() -> None:
     bad = {"components": [{"id": "w", "bytes": 9, "files": [{"path": "m", "size": 1, "sha256": "0" * 64}]}]}
     assert catalog_problems(bad) == ["w/m: placeholder sha256", "w: bytes 9 != sum of files 1"]
     assert "LICENSE" in BUILD_INPUTS and "docs/releases" in BUILD_INPUTS
+
+    with tempfile.TemporaryDirectory(dir=os.environ.get("BR_TEST_TMP") or None) as td:
+        d = Path(td)
+        import uuid
+        guid, other = uuid.uuid4(), uuid.uuid4()
+        (d / "a.exe").write_bytes(b"MZ..RSDS" + guid.bytes_le + b"\x01\0\0\0C:\\x\\a_b.pdb\0")
+        for sub, g in (("old", other), ("new", guid)):
+            (d / sub).mkdir()
+            _write_test_pdb(d / sub / "a_b.pdb", g)
+        collect_symbols({"A.exe": d / "a.exe"}, [d / "old", d / "new"], d / "symbols")
+        assert symbolize_crash.pdb_guid(d / "symbols" / "a_b.pdb") == guid, "s20 C18: the PDB of another build was kept"
+        assert symbolize_crash.find_pdb(d / "symbols" / "A.exe", [d / "symbols"]) == d / "symbols" / "a_b.pdb"
+        try:
+            collect_symbols({"A.exe": d / "a.exe"}, [d / "old"], d / "symbols")
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError("s20 C18: a release build without the matching PDB was accepted")
     print("build_installer self-test ok")
+
+
+def _write_test_pdb(path: Path, guid) -> None:
+    bs = 512
+    head = bytearray(bs)
+    head[:32] = b"Microsoft C/C++ MSF 7.00\r\n\x1aDS\0\0\0"
+    head[32:36], head[44:48], head[52:56] = (n.to_bytes(4, "little") for n in (bs, 20, 1))
+    blocks = [bytes(head), (2).to_bytes(4, "little"),
+              b"".join(n.to_bytes(4, "little") for n in (2, 0, 28, 3, 0)), bytes(12) + guid.bytes_le]
+    path.write_bytes(b"".join(b.ljust(bs, b"\0") for b in blocks))
+
+
+def collect_symbols(exes: dict[str, Path], pdb_dirs: list[Path], dest: Path) -> None:
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True)
+    for name, exe in exes.items():
+        found = symbolize_crash.codeview(exe)
+        if found is None:
+            raise SystemExit(f"build_installer: {exe} names no PDB")
+        guid, _, pdb_name = found
+        pdb = next((d / pdb_name for d in pdb_dirs
+                    if (d / pdb_name).is_file() and symbolize_crash.pdb_guid(d / pdb_name) == guid), None)
+        if pdb is None:
+            raise SystemExit(f"build_installer: no {pdb_name} with GUID {guid} (for {name}) in "
+                             + ", ".join(map(str, pdb_dirs)))
+        shutil.copy2(exe, dest / name)
+        shutil.copy2(pdb, dest / pdb_name)
 
 
 def _without_passphrase(env: dict[str, str]) -> dict[str, str]:
@@ -513,7 +560,8 @@ def main() -> None:
     ap.add_argument("--self-test", action="store_true", help="run PE parser and version-check self-tests")
     ap.add_argument("--ci-stage", choices=("layout",), default="",
                     help="CI release build without the release key (docs/ci-release-pipeline.md): builds and checks "
-                         "the layout with --trust embedded and copies br-sign.exe and the stub to tools/; "
+                         "the layout with --trust embedded, copies br-sign.exe and the stub to tools/ and the "
+                         "exes with their PDBs to symbols/; "
                          "Scripts/ci_release.py does the rest")
     ap.add_argument("--allow-no-whisper", action="store_true",
                     help="unsigned builds only: pack without the OpenVINO GenAI runtime (transcription will not work)")
@@ -695,6 +743,9 @@ def main() -> None:
         tools.mkdir(exist_ok=True)
         shutil.copy2(sign_exe, tools / "br-sign.exe")
         shutil.copy2(installer_stub, tools / "br-installer.exe")
+        exes = {Path(rel).name: layout_dir / rel for rel in KEYED_LAYOUT_EXES}
+        collect_symbols({**exes, SETUP_EXE: installer_stub},
+                        [dev_build.cargo_target_dir(env) / "release", static_release], out_dir / "symbols")
         print(f"build_installer: CI layout ready (trust embedded, unsigned): {layout_dir}, tools in {tools}",
               flush=True)
         return

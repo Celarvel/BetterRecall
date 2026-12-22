@@ -16,7 +16,9 @@ seal    downloads the small "seal-request" artifact of a release-build run (inte
         signature that is already on GitHub is used again, so a run that stopped halfway can be repeated.
 update  downloads the "release" artifact of a release-pack run into artifacts\release-ci\<version>\, checks
         the run, the attestations and that update.json names the installer's hash, then signs update.json
-        (update.pq.sig.json + update.sig.json). The folder then holds what docs\release-procedure.md publishes.
+        (update.pq.sig.json + update.sig.json). The folder then holds what docs\release-procedure.md publishes,
+        plus symbols\: the exes and PDBs of the release-build run, checked against the exes in the installer.
+        They map tester crash lines to functions (symbolize_crash.py). Keep them, do not publish them.
 release the whole round with one passphrase prompt: starts release-build on main (or continues --run),
         waits for it (approve its seal job on GitHub), does seal, waits for release-pack, does update. The
         passphrase stays in this process's memory until the end and is never written anywhere. After any stop,
@@ -300,6 +302,20 @@ def cmd_seal(a: argparse.Namespace) -> str:
     return start_pack(kind, branch, before, pushed_now=True)
 
 
+def symbol_problems(setup: Path, symbols: Path) -> list[str]:
+    import zipfile
+    import symbolize_crash as sc
+    with zipfile.ZipFile(setup) as z:
+        shipped = {n: sc.codeview_of(z.read(n)) for n in z.namelist() if n.lower().endswith(".exe")}
+    shipped[setup.name] = sc.codeview(setup)
+    problems = []
+    for name, found in shipped.items():
+        pdb = symbols / found[2] if found else None
+        if pdb is None or not pdb.is_file() or sc.pdb_guid(pdb) != found[0]:
+            problems.append(f"{name}: {'no PDB name in the exe' if not found else f'{pdb.name} missing or of another build'}")
+    return problems
+
+
 def cmd_update(a: argparse.Namespace) -> None:
     run = run_info(a.run, PACK_WORKFLOW)
     source = "release" if (run.get("event"), run.get("head_branch")) == ("workflow_dispatch", "main") else "test"
@@ -330,6 +346,14 @@ def cmd_update(a: argparse.Namespace) -> None:
         raise SystemExit(f"ci_sign: CI says SignPath signed the installer, but: {unsigned[0]}")
     print("installer Authenticode: " + ("NOT SIGNED (SignPath off); release notes must say so" if unsigned
                                         else "valid"))
+    built_by = str(info["buildRunId"])
+    run_info(built_by, BUILD_WORKFLOW)
+    symbols = download(built_by, "symbols", TMP / f"symbols-{built_by}")
+    problems = symbol_problems(setup, symbols)
+    if problems:
+        raise SystemExit("ci_sign: the symbols of the release-build run do not match the installer:\n  "
+                         + "\n  ".join(problems))
+    print(f"symbols ok: {len(list(symbols.glob('*.pdb')))} PDBs match the exes in {setup.name}")
     br_sign, key, pq, classic, pw = setup_key(a, version, kind)
     rk.run([str(br_sign), "sign-file", str(update), "--kind", "update", "--key", str(key), "--trust", str(pq),
             "--classic-trust", str(classic), "--version", version], pw)
@@ -339,7 +363,8 @@ def cmd_update(a: argparse.Namespace) -> None:
     if dest.exists():
         shutil.rmtree(dest)
     shutil.copytree(staging, dest)
-    print(f"release files ready: {dest}")
+    shutil.copytree(symbols, dest / "symbols")
+    print(f"release files ready: {dest} (symbols\\ is for crash reports: keep it, do not publish it)")
     if kind == "test":
         print("TEST trust chain: this build is for pipeline checks only and must never be published.")
 
