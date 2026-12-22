@@ -53,17 +53,17 @@ Result, per job:
 
 With warm caches the build job is no longer the long one; the checks job is, and its time is test execution, not compiling (test compile 5 min). The test step's binaries together run 815 s; `br-sign` `pq_cli_tests` alone is 486 s, `trust_cli_tests` 76 s, `br-osintegrity` `ignore_tests` 55 s. Cause: br-sign key files are PKCS#8 PBES2 with scrypt, and scrypt was not in the workspace's list of crates optimised in debug builds, so one encrypted keygen took 19 s. Fixed in 0cbd878: `scrypt`, `salsa20`, `pbkdf2` at `opt-level = 3` in `[profile.dev.package.*]`, next to argon2/aes. Release builds are unchanged. Locally `pq_cli_tests` went from 252 s to 7.6 s; on the runner (run 50861860931) to 11.6 s and `trust_cli_tests` to 1.5 s, the checks job 22.6 → 12.5 min (tests 19.1 → 9.4 min), with 2446 passed, 0 failed, 22 ignored. `ignore_tests` takes 0.01 s locally; its 55 s on the runner was not investigated.
 
-A full dry run cost about 8 min build + 12.5 min checks (parallel jobs; ~21 runner minutes) + ~3 min release-pack; the conformance step added since then comes on top. A real release builds without sccache (about 28 min) and then runs the conformance tests on a second layout (about 10 min; an estimate from the crate times of run 50829892238 and a 2 min local test run, not measured on a runner), so ~50 runner minutes plus release-pack.
+A full dry run cost about 8 min build + 12.5 min checks (parallel jobs; ~21 runner minutes) + ~3 min release-pack; the conformance step added since then comes on top. A real release builds without sccache (about 28 min) and then runs the conformance tests on a second layout (5 min in the dry run of section 7, with sccache; a release compiles without it), so ~50 runner minutes plus release-pack.
 
 ## 5. Changed after these runs
 
-Checked with local simulations only; the next dry run is their first run on GitHub.
+Ran on GitHub for the first time in the dry run of section 7.
 
 - Run B (`release-pack`) starts by `workflow_dispatch` on `main` for a release, and from a push to `dry-run-sigs/**` for a dry run. The runs above used a push to `release-sigs/**` for both.
 - `ci_sign.py release --run <run A>` goes on after a stop at any point: it uses the signature that is already pushed and the run B that already works on it. New runs are found by their id, not by the PC clock.
 - `run_tests.py` fails when a test program crashes next to a flaky test, and stops a hung run after 45 minutes. Job limits: `checks` 75 minutes, `build` 60.
 - The build job uploads the PDBs of the shipped exes as `symbols`; `ci_sign.py update` downloads them and refuses to sign when one does not match the installer.
-- The passed counts in section 1 include 39 conformance tests that found no built layout and did nothing. They now run in the build job on a layout without the trust chain. They have never run on a GitHub runner, so the next dry run may show runner-only failures; that step does not stop a test run.
+- The passed counts in section 1 include 39 conformance tests that found no built layout and did nothing. They now run in the build job on a layout without the trust chain. Their first run on GitHub had one failure (section 7); that step does not stop a test run, but it stops a release.
 - A release build no longer uses sccache: `checks` writes to the same cache, so a poisoned object could have reached a signed binary. Dry runs keep it.
 
 ## 6. Left for the maintainer
@@ -73,3 +73,25 @@ Checked with local simulations only; the next dry run is their first run on GitH
 - `docs\v1.0.0-plan.md` (working copy, not staged): two new 3.1 items (signed installed stub copy; automated release checks with error logging).
 - Architecture docs (`E:\System Architecture Documentation\BetterRecall\`) are updated when `ci/pipeline` is merged; until then the scripts exist only on that branch.
 - Test branches: `release-sigs/0.7.0-beta-50853131198` deleted. Left: `ci/pipeline` (the work) and `ci/dry-run` (synthetic test commits; delete it once the pipeline is merged).
+
+## 7. Dry run after the review (2026-12-22)
+
+`v070` at 7aee4927 merged into `ci/pipeline`, review fixes in 442396d6. Test keys only.
+
+| Run | What | Result | Runner minutes |
+|---|---|---|---|
+| 51046655675 | release-build, full | green; build 13 min (layout 7.1, conformance 4.9), checks 15 min (clippy 5.4, tests 7.3; compiler cache cold because the debug settings changed): 2555 passed, 0 failed, 22 ignored; conformance 44 passed, **1 failed** | ~29 |
+| 51049934318 | release-pack, from the push to `dry-run-sigs/` | green | ~3 |
+
+`ci_sign.py release --test --run 51046655675` did the round trip from one prompt: attestations (now tied to the commit), both signatures, installer hash and size, 6 PDBs matched.
+
+**Review findings, fixed in 442396d6:** the packing gate accepted a signature from a revoked or retired release key; a trust file missing from `ci\trust-pins.json` went unnoticed; attestations were not tied to the commit; Setup translations were not checked; Clippy and tests compiled with different debug settings.
+
+**Open: this stops a real release.** `worker_exe_real_mode_loads_runtimes_under_hardening` fails on GitHub on both tries. It expects the worker to report `OpenVINO`. A runner has no Intel GPU or NPU, so the worker picks the plain CPU engine, as designed (`device_selection.rs`). OpenVINO itself loaded there (`OpenVINO 2026.4.1 ... devices [CPU]`). The test has to accept `CPU` on such a PC and check that log line instead; a test edit of this kind needs the maintainer's approval.
+
+**Compared with a PC build of the same commit and trust chain** (`build_installer.py --ci-stage layout`):
+
+- Same 1111 files in both layouts, 1095 of them byte-identical.
+- The other 16: our 5 exes, the 10 Visual C++ runtime DLLs (5 in the root, 5 in `worker\`) and the notice line that names the runtime version.
+- Cause: GitHub builds with MSVC 14.52, the PC has 14.44. The exes have the same size, security flags and subsystem; they differ in the C runtime parts linked in.
+- So the installer CI publishes is not the one hand-tested on the PC. Update Visual Studio Build Tools on the PC to 14.52, and hand-test the CI installer before publishing.
