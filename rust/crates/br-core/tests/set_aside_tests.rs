@@ -162,3 +162,15 @@ fn a_file_set_aside_goes_with_its_captures() {
     m.t.store().run_maintenance(&Settings::default(), true).unwrap();
     assert!(m.set_aside().is_empty());
 }
+
+#[test]
+fn making_room_removes_the_file_set_aside_with_its_last_capture() {
+    let _why = br_testwhy::why!("r-s21c R2: a damaged file stayed until the hourly maintenance, so a storage check deleted its captures, gained nothing and went on with newer history; the file goes with the last capture of its month");
+    let mut m = month();
+    m.change(|d| d.fill(7));
+    m.add().unwrap();
+    assert_eq!(40, m.t.store().delete_for_space(40).unwrap());
+    assert_eq!(1, m.set_aside().len(), "one capture of the month is left");
+    assert_eq!(1, m.t.store().delete_for_space(40).unwrap());
+    assert!(m.set_aside().is_empty());
+}

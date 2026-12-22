@@ -271,6 +271,9 @@ impl EncryptedStore {
                 }
                 if total > 0 {
                     self.drop_empty_month_files_locked(&mut st)?;
+                    if let Err(e) = self.drop_finished_set_aside(&st) {
+                        Log::warn_err("damaged keyframe file not deleted", &e.to_string());
+                    }
                     for m in self.kf_months() {
                         let _ = self.release_free_pages_one_locked(&mut st, &m, false)?;
                     }
