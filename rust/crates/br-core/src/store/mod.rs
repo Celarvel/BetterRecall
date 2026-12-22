@@ -65,6 +65,14 @@ impl StoreError {
     pub fn is_not_a_db(&self) -> bool {
         matches!(self, Self::Sqlite(e) if e.is_not_a_db())
     }
+
+    pub fn is_temporary(&self) -> bool {
+        match self {
+            Self::Sqlite(e) => e.is_temporary(),
+            Self::Io(_) | Self::Disposed | Self::NotOpen | Self::Cancelled => true,
+            _ => false,
+        }
+    }
 }
 
 pub(crate) struct TimedMutex<T> {

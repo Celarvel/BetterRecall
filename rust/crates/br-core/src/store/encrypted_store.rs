@@ -1352,20 +1352,24 @@ impl EncryptedStore {
                 st.inflight.insert(rid, lease_now);
                 continue;
             }
-            let mut img: Option<(Vec<u8>, String)> = None;
-            if has_kf
-                && let Some(ref m) = month
-                && let Some(kc) = self.kf_conn(&mut st, m, false)?
-            {
-                let mut stmt = kc.prepare("SELECT data, mime FROM kf WHERE rid=$rid")?;
-                stmt.bind_named("$rid", Value::Int64(rid))?;
-                if stmt.step()? {
-                    img = Some((stmt.get_blob(0)?, stmt.get_string(1)?));
+            let img = match month.as_deref().filter(|_| has_kf) {
+                Some(m) => self.read_job_image(&mut st, m, rid),
+                None => Ok(None),
+            };
+            let (data, mime) = match img {
+                Ok(Some(i)) => i,
+                Ok(None) => {
+                    if let Err(e) = self.fail_locked(&mut st, rid, "keyframe missing") {
+                        Log::warn_err("embedding job without its keyframe", &e.to_string());
+                        st.inflight.insert(rid, lease_now);
+                    }
+                    continue;
                 }
-            }
-            let Some((data, mime)) = img else {
-                self.fail_locked(&mut st, rid, "keyframe missing")?;
-                continue;
+                Err(e) => {
+                    Log::warn_err("keyframe read for embedding, tried again later", &e.to_string());
+                    st.inflight.insert(rid, lease_now);
+                    continue;
+                }
             };
             jobs.push(PendingJob {
                 id,
@@ -1379,6 +1383,42 @@ impl EncryptedStore {
             st.inflight.insert(rid, lease_now);
         }
         Ok(jobs)
+    }
+
+    fn read_job_image(
+        &self,
+        st: &mut WriteState,
+        month: &str,
+        rid: i64,
+    ) -> Result<Option<(Vec<u8>, String)>, StoreError> {
+        let Some(kc) = self.kf_conn(st, month, false)? else {
+            return Ok(None);
+        };
+        let mut stmt = kc.prepare("SELECT data, mime FROM kf WHERE rid=$rid")?;
+        stmt.bind_named("$rid", Value::Int64(rid))?;
+        if !stmt.step()? {
+            return Ok(None);
+        }
+        Ok(Some((stmt.get_blob(0)?, stmt.get_string(1)?)))
+    }
+
+    // PRIVACY: an image that could not be deleted is left to the next maintenance sweep, which removes every image no row owns.
+    fn delete_images_locked(
+        &self,
+        st: &mut WriteState,
+        month: &str,
+        rids: &[i64],
+    ) -> Result<(), StoreError> {
+        let res = self.kf_conn(st, month, false).and_then(|kc| {
+            if let Some(kc) = kc {
+                kc.exec_batch(&format!("DELETE FROM kf WHERE rid IN ({})", in_list(rids)))?;
+            }
+            Ok(())
+        });
+        if res.is_err() {
+            st.orphans_swept = false;
+        }
+        res
     }
 
     fn read_job_rows(
@@ -1546,12 +1586,12 @@ impl EncryptedStore {
             )
         };
         let (rid, state, kind, title, app, text, keep, month, ts, app_lc, site) = row;
-        st.inflight.remove(&rid);
         if state == STATE_FAILED {
             st.w()?.execute(
                 "DELETE FROM jobs WHERE rid=$rid",
                 &[("$rid", Value::Int64(rid))],
             )?;
+            st.inflight.remove(&rid);
             return Ok(());
         }
         if st.space.is_none() {
@@ -1602,15 +1642,13 @@ impl EncryptedStore {
             }
             tx.commit()?;
         }
+        st.inflight.remove(&rid);
         if kind == KIND_SCREEN
             && !keep
             && let Some(ref m) = month
-            && let Some(kc) = self.kf_conn(&mut st, m, false)?
+            && let Err(e) = self.delete_images_locked(&mut st, m, &[rid])
         {
-            kc.execute(
-                "DELETE FROM kf WHERE rid=$rid",
-                &[("$rid", Value::Int64(rid))],
-            )?;
+            Log::warn_err("keyframe delete after embedding", &e.to_string());
         }
         if Self::in_space(&st.space, &info.model_id, &info.revision) {
             self.index.upsert(rid, &v, ts, kind, &app_lc, &site);
@@ -1640,7 +1678,6 @@ impl EncryptedStore {
             )
         };
         let (rid, state, title, app, text) = row;
-        st.inflight.remove(&rid);
         {
             let w = st.w()?;
             let tx = Self::begin_write(w)?;
@@ -1665,6 +1702,7 @@ impl EncryptedStore {
             }
             tx.commit()?;
         }
+        st.inflight.remove(&rid);
         Ok(())
     }
 
@@ -1678,7 +1716,6 @@ impl EncryptedStore {
     }
 
     fn fail_locked(&self, st: &mut WriteState, rid: i64, reason: &str) -> Result<(), StoreError> {
-        st.inflight.remove(&rid);
         let row = {
             let mut stmt = st.w()?.prepare(
                 "SELECT state, kind, keep_keyframe, kf_month FROM captures WHERE rid=$rid",
@@ -1695,29 +1732,34 @@ impl EncryptedStore {
             )
         };
         let (state, kind, keep, month) = row;
-        st.w()?.execute(
-            "DELETE FROM jobs WHERE rid=$rid",
-            &[("$rid", Value::Int64(rid))],
-        )?;
-        if state == STATE_PENDING {
-            st.w()?.execute(
-                "UPDATE captures SET state=2 WHERE rid=$rid",
+        let drop_image = state == STATE_PENDING && kind == KIND_SCREEN && !keep;
+        {
+            let w = st.w()?;
+            let tx = Self::begin_write(w)?;
+            w.execute(
+                "DELETE FROM jobs WHERE rid=$rid",
                 &[("$rid", Value::Int64(rid))],
             )?;
-            if kind == KIND_SCREEN
-                && !keep
-                && let Some(ref m) = month
-                && let Some(kc) = self.kf_conn(st, m, false)?
-            {
-                kc.execute(
-                    "DELETE FROM kf WHERE rid=$rid",
+            if state == STATE_PENDING {
+                w.execute(
+                    "UPDATE captures SET state=2 WHERE rid=$rid",
                     &[("$rid", Value::Int64(rid))],
                 )?;
-                st.w()?.execute(
+            }
+            if drop_image {
+                w.execute(
                     "UPDATE captures SET has_keyframe=0 WHERE rid=$rid",
                     &[("$rid", Value::Int64(rid))],
                 )?;
             }
+            tx.commit()?;
+        }
+        st.inflight.remove(&rid);
+        if drop_image
+            && let Some(ref m) = month
+            && let Err(e) = self.delete_images_locked(st, m, &[rid])
+        {
+            Log::warn_err("keyframe delete after a failed embedding", &e.to_string());
         }
         Log::info(&format!(
             "embedding failed for a row ({})",
@@ -1788,9 +1830,7 @@ impl EncryptedStore {
                 st.inflight.remove(&rid);
             }
             for (m, l) in months {
-                if let Some(kc) = self.kf_conn(st, &m, false)? {
-                    kc.exec_batch(&format!("DELETE FROM kf WHERE rid IN ({})", in_list(&l)))?;
-                }
+                self.delete_images_locked(st, &m, &l)?;
             }
         }
         Ok(total)
@@ -3296,7 +3336,7 @@ impl EncryptedStore {
         {
             let mut stmt = st
                 .w()?
-                .prepare("SELECT rid FROM captures WHERE kf_month=$m")?;
+                .prepare("SELECT rid FROM captures WHERE kf_month=$m AND has_keyframe=1")?;
             stmt.bind_named("$m", Value::Text(month))?;
             while stmt.step()? {
                 rows.insert(stmt.get_i64(0)?);

@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use br_contracts::{DataPaths, NewScreenCapture, PurgeNotice, PurgeScope, RetentionSettings, Settings};
-use br_core::{EncryptedStore, VectorCandidate, VectorFilter, VectorIndex, win32};
+use br_core::{Connection, EncryptedStore, VectorCandidate, VectorFilter, VectorIndex, win32};
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Timelike, Utc};
 
 use common::{
@@ -764,4 +764,72 @@ fn recent_bytes_sums_last_24h_across_months() {
     let vec_bytes = 4 * (768 * 4 + 768 / 8);
     assert_eq!(70_000 + vec_bytes, recent.keyframe_bytes);
     assert!((recent.hours_covered - 4.0).abs() < 0.01, "{}", recent.hours_covered);
+}
+
+fn raw_month_db(t: &TempStore, ts: DateTime<Utc>) -> Connection {
+    let path = DataPaths::keyframes_dir(t.home.path()).join(format!("{}.db", ts.format("%Y-%m")));
+    let c = Connection::open(&path).expect("open month");
+    c.exec_batch("PRAGMA cipher='sqlcipher'").expect("cipher");
+    c.exec_batch("PRAGMA legacy=4").expect("legacy");
+    c.exec_batch(&format!("PRAGMA key=\"x'{}'\"", hex_upper(&t.key))).expect("key");
+    c
+}
+
+#[test]
+fn an_image_that_could_not_be_deleted_goes_with_the_next_maintenance() {
+    let _why = br_testwhy::why!("PRIVACY: fix070-embed: an unkept, failed or dropped image whose delete met a locked keyframe file stayed on disk; the next maintenance removes every image no row owns");
+    let t = TempStore::new();
+    let s = t.store();
+    let ts = Utc::now() - ChronoDuration::minutes(5);
+    let ids: Vec<String> = ["embedded", "failed", "dropped"]
+        .iter()
+        .map(|n| s.add_screen_capture(&screen(ts, "chrome.exe", n, false)).expect("add"))
+        .collect();
+    let kept = s
+        .add_screen_capture(&screen(ts, "chrome.exe", "kept", true))
+        .expect("add");
+    s.run_maintenance(&Settings::default(), true).expect("first sweep");
+    assert_eq!(s.keyframe_count_for_test().expect("cnt"), 4);
+
+    let lock = raw_month_db(&t, ts);
+    lock.exec_batch("BEGIN IMMEDIATE").expect("lock");
+    s.set_embedding(&ids[0], &vec_seeded(1), &vec_info()).expect("the vector itself is saved");
+    s.fail_embedding(&ids[1], "bad image").expect("fail");
+    assert!(s.drop_capture(&ids[2], "nsfw").expect_err("locked").is_temporary());
+    lock.exec_batch("ROLLBACK").expect("unlock");
+    assert_eq!(s.stats().expect("stats").pending_embeddings, 1);
+    assert_eq!(s.keyframe_count_for_test().expect("cnt"), 4);
+
+    s.run_maintenance(&Settings::default(), true).expect("sweep");
+    assert_eq!(s.keyframe_count_for_test().expect("cnt"), 1);
+    s.set_embedding(&kept, &vec_seeded(2), &vec_info()).expect("embed");
+    assert!(s.get_keyframe(&kept).expect("kf").is_some());
+}
+
+#[test]
+fn an_unreadable_keyframe_file_does_not_stop_the_other_captures() {
+    let _why = br_testwhy::why!("fix070-embed: one keyframe file that could not be read made every take of embedding jobs fail, so nothing was indexed; only its captures wait now");
+    let mut t = TempStore::new();
+    let now = Utc::now();
+    let old = now - ChronoDuration::days(40);
+    t.store()
+        .add_screen_capture(&screen(old, "chrome.exe", "old month", true))
+        .expect("add");
+    let good = t
+        .store()
+        .add_screen_capture(&screen(now, "chrome.exe", "this month", true))
+        .expect("add");
+    t.close();
+    let month = DataPaths::keyframes_dir(t.home.path()).join(format!("{}.db", old.format("%Y-%m")));
+    let bytes = fs::read(&month).expect("read");
+    fs::write(&month, vec![0x5Au8; 8192]).expect("spoil");
+    t.reopen();
+    let jobs = t.store().take_pending_embeddings(8).expect("take");
+    assert_eq!(jobs.iter().map(|j| j.id.clone()).collect::<Vec<_>>(), vec![good]);
+    assert_eq!(t.store().stats().expect("stats").pending_embeddings, 2);
+
+    t.close();
+    fs::write(&month, bytes).expect("restore");
+    t.reopen();
+    assert_eq!(t.store().take_pending_embeddings(8).expect("take").len(), 2);
 }
