@@ -11,9 +11,9 @@ use br_contracts::PrivacySettings;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetForegroundWindow, GetWindowDisplayAffinity,
-    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    WDA_NONE, WS_EX_TOOLWINDOW,
+    EnumWindows, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetForegroundWindow, GetWindow,
+    GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, WDA_NONE, WS_EX_TOOLWINDOW,
 };
 use windows::core::BOOL;
 
@@ -105,11 +105,7 @@ impl WindowInspector {
         // SAFETY: GetAncestor validates the HWND internally and returns null for invalid handles.
         let root = unsafe { GetAncestor(h, GA_ROOT) };
         let eff = if root.0.is_null() { hwnd } else { root.0 as isize };
-        let mut pid = 0u32;
-        // SAFETY: GetWindowThreadProcessId validates the HWND and `pid` is a valid stack out-pointer.
-        unsafe {
-            let _ = GetWindowThreadProcessId(HWND(eff as *mut c_void), Some(&mut pid));
-        }
+        let pid = Self::window_pid(eff);
         Some(WindowInfo {
             hwnd: eff,
             pid,
@@ -209,6 +205,49 @@ impl WindowInspector {
             && !is_cloaked(hwnd)
     }
 
+    pub fn titled_owner(hwnd: isize) -> Option<(isize, String)> {
+        let mut cur = hwnd;
+        for _ in 0..8 {
+            // SAFETY: GetWindow validates the HWND internally and returns an error for invalid handles.
+            let owner = unsafe { GetWindow(HWND(cur as *mut c_void), GW_OWNER) }.ok()?.0 as isize;
+            if owner == 0 || owner == cur {
+                return None;
+            }
+            let title = get_window_text(owner);
+            if !title.is_empty() {
+                return Some((owner, title));
+            }
+            cur = owner;
+        }
+        None
+    }
+
+    pub fn sibling_windows(hwnd: isize) -> Vec<isize> {
+        let pid = Self::window_pid(hwnd);
+        if pid == 0 {
+            return Vec::new();
+        }
+        Self::top_level_windows()
+            .into_iter()
+            .filter(|&h| {
+                h != hwnd
+                    && Self::window_pid(h) == pid
+                    // SAFETY: IsWindowVisible validates the HWND internally.
+                    && unsafe { IsWindowVisible(HWND(h as *mut c_void)) }.as_bool()
+                    && !get_window_text(h).is_empty()
+            })
+            .collect()
+    }
+
+    fn window_pid(hwnd: isize) -> u32 {
+        let mut pid = 0u32;
+        // SAFETY: GetWindowThreadProcessId validates the HWND and `pid` is a valid stack out-pointer.
+        unsafe {
+            let _ = GetWindowThreadProcessId(HWND(hwnd as *mut c_void), Some(&mut pid));
+        }
+        pid
+    }
+
     pub fn try_get_bounds(hwnd: isize) -> Option<Rect> {
         let h = HWND(hwnd as *mut c_void);
         let mut rect = RECT::default();
@@ -255,11 +294,7 @@ impl WindowInspector {
             let Some(r) = Self::try_get_bounds(hwnd) else {
                 continue;
             };
-            let mut pid = 0u32;
-            // SAFETY: GetWindowThreadProcessId validates `h` and `pid` is a valid stack out-pointer.
-            unsafe {
-                let _ = GetWindowThreadProcessId(h, Some(&mut pid));
-            }
+            let pid = Self::window_pid(hwnd);
             let exe = Self::process_path(pid);
             let own = pid == own_pid
                 || (!install_dir.is_empty()

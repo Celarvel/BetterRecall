@@ -798,6 +798,59 @@ fn localized_firefox_private_windows_and_more_chromium_browsers_are_recognised()
 }
 
 #[test]
+fn untitled_browser_popups_follow_the_window_that_owns_them() {
+    let _why = br_testwhy::why!("s20 G4: context menus and address bar lists of a private window have no title and were treated as not private, so they stayed unmasked; hides_popup_or_window must ask the owner window");
+    let menu = browser_win("chrome.exe", "");
+    let owned = || Some((77, "News - Google Chrome".to_string()));
+    for (res, hidden) in [(BadgeResult::Private, true), (BadgeResult::NoBadge, false)] {
+        let mut asked = 0;
+        let got = GuardrailPolicy::hides_popup_or_window(
+            &menu,
+            owned,
+            Some(|h| {
+                asked = h;
+                res
+            }),
+        );
+        assert_eq!(hidden, got);
+        assert_eq!(77, asked, "the owner is checked, not the popup");
+    }
+    assert!(!GuardrailPolicy::hides_popup_or_window(
+        &menu,
+        || None,
+        Some(|_| BadgeResult::Private)
+    ));
+
+    let popup = browser_win("firefox.exe", "");
+    let own = |t: &'static str| move || Some((77, t.to_string()));
+    let none = None::<fn(isize) -> BadgeResult>;
+    assert!(GuardrailPolicy::hides_popup_or_window(
+        &popup,
+        own("Seite \u{2014} Mozilla Firefox Privater Modus"),
+        none
+    ));
+    assert!(!GuardrailPolicy::hides_popup_or_window(
+        &popup,
+        own("Seite \u{2014} Mozilla Firefox"),
+        none
+    ));
+}
+
+#[test]
+fn only_windows_without_the_browser_name_count_as_private_extras() {
+    let _why = br_testwhy::why!("s20 G4: picture-in-picture and undocked DevTools of an Incognito window were captured; they count as private while a private window is open, but a normal full-screen window of that browser must not");
+    let private = "New tab - Google Chrome";
+    for extra in ["Picture in picture", "DevTools - example.com/", ""] {
+        assert!(!BrowserBadgeDetector::same_browser_name(extra, private), "{extra}");
+    }
+    assert!(BrowserBadgeDetector::same_browser_name("Video - YouTube - Google Chrome", private));
+    assert!(BrowserBadgeDetector::same_browser_name(
+        "Film - Personal - Microsoft\u{200B} Edge",
+        "Bing - [InPrivate] - Microsoft Edge"
+    ));
+}
+
+#[test]
 fn popup_inherits_check_failed_and_not_checked_from_owner() {
     let _why = br_testwhy::why!("PRIVACY / 37076dd: browser popups inherited only Private from owner window; owner_hides_popup must also inherit CheckFailed and NotChecked (agents.md 5)");
     assert_eq!(

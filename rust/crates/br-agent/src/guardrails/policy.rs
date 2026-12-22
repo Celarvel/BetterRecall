@@ -7,7 +7,9 @@ use std::path::Path;
 
 use br_contracts::{PrivacySettings, full_path};
 
-use crate::guardrails::browser_badge::normalize;
+use crate::guardrails::browser_badge::title_tail;
+use crate::guardrails::window_inspector::WindowInspector;
+use crate::native::get_window_text;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowInfo {
@@ -304,8 +306,7 @@ impl GuardrailPolicy {
 
     // PRIVACY: Firefox has no badge to read; it puts the private mode label, in its own language, after the last dash of the window title. Tor and Mullvad Browser are always private.
     pub fn firefox_title_is_private(title: &str) -> bool {
-        let title = normalize(title).to_lowercase();
-        let tail = title.rsplit(" - ").next().unwrap_or("");
+        let tail = title_tail(title);
         Self::FIREFOX_PRIVATE_WORDS.iter().any(|w| tail.contains(w))
     }
 
@@ -325,14 +326,42 @@ impl GuardrailPolicy {
     where
         F: FnOnce(isize) -> BadgeResult,
     {
-        if Self::is_private_firefox(w) {
+        if Self::is_private_firefox(w)
+            || w.class_name == "MozillaDialogClass"
+                && Self::is_firefox_browser(w.process_name())
+                && WindowInspector::sibling_windows(w.hwnd)
+                    .into_iter()
+                    .any(|h| Self::firefox_title_is_private(&get_window_text(h)))
+        {
             return true;
         }
-        if w.title.is_empty() || !Self::is_chromium_browser(w.process_name()) {
+        Self::hides_popup_or_window(w, || WindowInspector::titled_owner(w.hwnd), badge)
+    }
+
+    // PRIVACY: menus, address bar lists and hover cards have no title, so they are judged by the browser window that owns them.
+    pub fn hides_popup_or_window<F>(
+        w: &WindowInfo,
+        owner: impl FnOnce() -> Option<(isize, String)>,
+        badge: Option<F>,
+    ) -> bool
+    where
+        F: FnOnce(isize) -> BadgeResult,
+    {
+        let firefox = Self::is_firefox_browser(w.process_name());
+        if !firefox && !Self::is_chromium_browser(w.process_name()) {
             return false;
         }
+        let (hwnd, title) = if w.title.is_empty() {
+            let Some(o) = owner() else { return false };
+            o
+        } else {
+            (w.hwnd, w.title.clone())
+        };
+        if firefox {
+            return Self::firefox_title_is_private(&title);
+        }
         let res = match badge {
-            Some(f) => f(w.hwnd),
+            Some(f) => f(hwnd),
             None => BadgeResult::CheckFailed,
         };
         Self::badge_hides(res)

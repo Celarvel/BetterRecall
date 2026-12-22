@@ -184,7 +184,8 @@ pub fn capture_monitor(
             false
         } else if !privacy.browser_badge_detection {
             GuardrailPolicy::is_private_firefox(&w)
-                || !w.title.is_empty() && GuardrailPolicy::is_chromium_browser(w.process_name())
+                || GuardrailPolicy::is_chromium_browser(w.process_name())
+                    && (!w.title.is_empty() || WindowInspector::titled_owner(h).is_some())
         } else {
             GuardrailPolicy::hides_browser_window(
                 &w,
