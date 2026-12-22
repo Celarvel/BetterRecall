@@ -142,10 +142,7 @@ impl McpGate {
         let Ok(bytes) = serde_json::to_vec_pretty(st) else {
             return;
         };
-        let tmp = path.with_extension("json.tmp");
-        if fs::write(&tmp, &bytes).is_ok() {
-            let _ = fs::rename(&tmp, path);
-        }
+        let _ = crate::atomic_file::write_unsynced(path, &bytes);
     }
 
     // PRIVACY: unidentified clients and AskEveryCall tools never get standing approval; every call must be confirmed.

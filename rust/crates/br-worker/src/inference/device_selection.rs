@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use br_contracts::BenchResult;
+use br_contracts::atomic_file::write_unsynced;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -225,18 +226,12 @@ impl DeviceCache {
     }
 
     pub fn write(path: &Path, f: &DeviceCacheFile) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let tmp = PathBuf::from(format!("{}.tmp", path.display()));
         let previous = std::fs::read(path)
             .ok()
             .and_then(|b| serde_json::from_slice::<DeviceCacheFile>(&b).ok());
         let merged = Self::merged_for_write(previous, f);
         let bytes = serde_json::to_vec_pretty(&merged).map_err(std::io::Error::other)?;
-        std::fs::write(&tmp, bytes)?;
-        std::fs::rename(&tmp, path)?;
-        Ok(())
+        write_unsynced(path, &bytes)
     }
 
     pub fn compiled_dir(compiled_root: &Path, model_name: &str, id: &str) -> PathBuf {

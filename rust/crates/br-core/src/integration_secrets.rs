@@ -11,6 +11,7 @@ use std::time::SystemTime;
 
 use zeroize::Zeroize;
 
+use crate::atomic_file;
 use crate::log::Log;
 use crate::win32;
 
@@ -89,11 +90,8 @@ impl IntegrationSecrets {
         bytes.extend_from_slice(&Self::MAGIC);
         bytes.extend_from_slice(&blob);
         let _g = self.gate.lock().unwrap_or_else(|e| e.into_inner());
-        fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
-        let file = self.file(name);
-        let tmp = PathBuf::from(format!("{}.tmp", file.display()));
-        fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
-        win32::move_replace(&tmp, &file).map_err(|e| e.to_string())?;
+        atomic_file::write_secret(&self.file(name), &bytes, false, win32::move_replace)
+            .map_err(|e| e.to_string())?;
         Log::info("integration secret stored");
         Ok(())
     }

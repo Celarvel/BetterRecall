@@ -11,6 +11,7 @@ use std::sync::Mutex;
 use br_contracts::{AiDefaults, AiSettings, DataPaths};
 use zeroize::Zeroize;
 
+use crate::atomic_file;
 use crate::log::Log;
 use crate::win32;
 
@@ -64,12 +65,8 @@ impl ApiKeyStore {
         file_bytes.extend_from_slice(&blob);
         {
             let _g = self.gate.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(parent) = self.file.parent() {
-                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            let tmp = PathBuf::from(format!("{}.tmp", self.file.display()));
-            fs::write(&tmp, &file_bytes).map_err(|e| e.to_string())?;
-            win32::move_replace(&tmp, &self.file).map_err(|e| e.to_string())?;
+            atomic_file::write_secret(&self.file, &file_bytes, false, win32::move_replace)
+                .map_err(|e| e.to_string())?;
         }
         Log::info("cloud describe API key stored");
         Ok(())

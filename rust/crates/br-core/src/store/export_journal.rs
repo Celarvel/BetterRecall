@@ -11,7 +11,6 @@ use std::sync::Mutex;
 use br_contracts::{DataPaths, full_path};
 
 use crate::log::Log;
-use crate::win32;
 
 const SUFFIX: &str = ".partial";
 static GATE: Mutex<()> = Mutex::new(());
@@ -160,16 +159,10 @@ fn write_entries(home: &Path, list: &[String]) -> std::io::Result<()> {
         }
         return Ok(());
     }
-    fs::create_dir_all(home)?;
-    let mut tmp_os = f.as_os_str().to_os_string();
-    tmp_os.push(".tmp");
-    let tmp = PathBuf::from(tmp_os);
     let mut text = String::new();
     for line in list {
         text.push_str(line);
         text.push_str("\r\n");
     }
-    fs::write(&tmp, text.as_bytes())?;
-    win32::move_replace(&tmp, &f)?;
-    Ok(())
+    crate::atomic_file::write_unsynced(&f, text.as_bytes())
 }

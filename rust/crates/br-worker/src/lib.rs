@@ -183,10 +183,7 @@ pub fn bench_once_with(engine: &dyn IWorkerEngine, out: &Path) -> Result<BenchRe
     let _ = std::fs::remove_file(&partial_path);
     let write_partial = |res: &BenchResult| {
         if let Ok(json) = br_contracts::to_json_string(res) {
-            let tmp = PathBuf::from(format!("{}.tmp", partial_path.display()));
-            if std::fs::write(&tmp, json).is_ok() {
-                let _ = std::fs::rename(&tmp, &partial_path);
-            }
+            let _ = br_contracts::atomic_file::write_unsynced(&partial_path, json.as_bytes());
         }
     };
     let result = engine

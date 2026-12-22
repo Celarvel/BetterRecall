@@ -95,12 +95,8 @@ impl LocalApiShared {
         let mut bytes = Vec::with_capacity(4 + blob.len());
         bytes.extend_from_slice(&Self::MAGIC);
         bytes.extend_from_slice(&blob);
-        if let Some(dir) = file.parent() {
-            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        }
-        let tmp = PathBuf::from(format!("{}.tmp", file.display()));
-        fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
-        win32::move_replace(&tmp, file).map_err(|e| e.to_string())?;
+        crate::atomic_file::write_secret(file, &bytes, false, win32::move_replace)
+            .map_err(|e| e.to_string())?;
         *self.hash.lock().unwrap_or_else(|e| e.into_inner()) = Some(Some(hash));
         self.generation.fetch_add(1, Ordering::AcqRel);
         Log::info("local api token regenerated");

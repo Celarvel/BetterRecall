@@ -59,7 +59,7 @@ fn assert_no_temp_files(dir: &Path) {
     for entry in fs::read_dir(dir).expect("read_dir").flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         assert!(
-            !name.starts_with(".betterrecall-tmp-"),
+            !name.ends_with(".tmp"),
             "leftover temp file found: {}",
             entry.path().display()
         );

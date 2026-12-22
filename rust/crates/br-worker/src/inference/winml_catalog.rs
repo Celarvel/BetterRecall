@@ -104,15 +104,10 @@ fn status_sink() -> &'static Mutex<StatusSink> {
 }
 
 fn write_status(path: &std::path::Path, st: &AmdEpStatus) {
-    let write = || -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let tmp = PathBuf::from(format!("{}.tmp", path.display()));
-        std::fs::write(&tmp, serde_json::to_vec(st).map_err(std::io::Error::other)?)?;
-        std::fs::rename(&tmp, path)
-    };
-    if let Err(e) = write() {
+    if let Err(e) = serde_json::to_vec(st)
+        .map_err(std::io::Error::other)
+        .and_then(|json| br_contracts::atomic_file::write_unsynced(path, &json))
+    {
         Log::warn(&format!("amd-ep-status.json write failed: {}", e.kind()));
     }
 }

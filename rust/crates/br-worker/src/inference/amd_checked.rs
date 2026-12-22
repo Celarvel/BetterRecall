@@ -4,8 +4,9 @@
 //! AMD devices that passed the CPU reference check, per model kind (`cache\amd-checked.json`).
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use br_contracts::atomic_file::write_unsynced;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,12 +32,7 @@ impl AmdChecked {
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let tmp = PathBuf::from(format!("{}.tmp", path.display()));
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?)?;
-        std::fs::rename(&tmp, path)
+        write_unsynced(path, &serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?)
     }
 
     pub fn passed(&self, kind: &str, model_hash: &str, device_id: &str) -> bool {

@@ -5300,14 +5300,10 @@ impl AgentHost {
             ));
             return;
         }
-        {
-            let used_path = DataPaths::models_used(&self.opt.home);
-            let mut used = br_contracts::ModelFileList::load(&used_path);
-            if used.components.remove("ocr").is_some()
-                && let Err(e) = used.save(&used_path)
-            {
-                AgentLog::warn(&format!("models-used.json: {e}"));
-            }
+        if let Err(e) = br_contracts::ModelFileList::update(&DataPaths::models_used(&self.opt.home), |used| {
+            used.components.remove("ocr").is_some()
+        }) {
+            AgentLog::warn(&format!("models-used.json: {e}"));
         }
 
         let needed_ids = vec!["ocr".to_string()];
@@ -5341,18 +5337,16 @@ impl AgentHost {
         let refs: Vec<&str> = files.iter().map(String::as_str).collect();
         ocr_only.add("ocr", &refs);
         if crate::host::models::needed_models(&models_dir, &catalog, &ocr_only).is_empty() {
-            let mut current = br_contracts::ModelFileList::load(&needed_path);
-            if let Some(set) = current.components.get_mut("ocr") {
-                for f in files {
-                    set.remove(f);
-                }
+            if let Err(e) = br_contracts::ModelFileList::update(&needed_path, |current| {
+                let Some(set) = current.components.get_mut("ocr") else {
+                    return false;
+                };
+                set.retain(|f| !files.contains(f));
                 if set.is_empty() {
                     current.components.remove("ocr");
                 }
-            }
-            if current.is_empty() {
-                let _ = std::fs::remove_file(&needed_path);
-            } else if let Err(e) = current.save(&needed_path) {
+                true
+            }) {
                 AgentLog::warn(&format!("models-needed.json: {e}"));
             }
         }
@@ -6906,7 +6900,7 @@ impl AgentControl for AgentHost {
             Vec::new()
         };
         if target.eq_ignore_ascii_case("needed") && needed_ids.is_empty() {
-            let _ = std::fs::remove_file(&needed_path);
+            let _ = br_contracts::ModelFileList::update(&needed_path, |l| !std::mem::take(l).is_empty());
             emit(ModelsProgress {
                 phase: "done".to_string(),
                 done_bytes: 0,
@@ -6997,16 +6991,12 @@ impl AgentControl for AgentHost {
             }
         })
         .map_err(|e| AgentError::Other(format!("selection.json: {e}")))?;
-        {
-            let used_path = DataPaths::models_used(&self.opt.home);
-            let mut used = br_contracts::ModelFileList::load(&used_path);
-            let mut changed = false;
-            for id in components.iter().map(|c| c.id.as_str()) {
-                changed |= used.components.remove(id).is_some();
-            }
-            if changed && let Err(e) = used.save(&used_path) {
-                AgentLog::warn(&format!("models-used.json: {e}"));
-            }
+        if let Err(e) = br_contracts::ModelFileList::update(&DataPaths::models_used(&self.opt.home), |used| {
+            let before = used.components.len();
+            used.components.retain(|id, _| !components.iter().any(|c| c.id == *id));
+            used.components.len() != before
+        }) {
+            AgentLog::warn(&format!("models-used.json: {e}"));
         }
         let mut held_done: Option<ModelsProgress> = None;
         let res = {
@@ -7031,7 +7021,7 @@ impl AgentControl for AgentHost {
         if target.eq_ignore_ascii_case("needed")
             && crate::host::models::needed_models(&models_dir, &catalog, &needed_list).is_empty()
         {
-            let _ = std::fs::remove_file(&needed_path);
+            let _ = br_contracts::ModelFileList::update(&needed_path, |l| !std::mem::take(l).is_empty());
         }
         if res.is_ok() {
             if ["lite", "full"].iter().any(|t| target.eq_ignore_ascii_case(t)) {

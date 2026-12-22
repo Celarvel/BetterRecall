@@ -4,7 +4,7 @@
 //! One pick rule for every model kind: the most accurate runnable candidate that meets the
 //! kind's speed target, else the fastest; caps and user values limit it. Plus the cached pick.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -274,11 +274,6 @@ pub fn read_pick_of_part(path: &Path, kind: &str, key: &PickKey, part_hash: &dyn
 }
 
 pub fn write_pick(path: &Path, p: &ModelPick) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = PathBuf::from(format!("{}.tmp", path.display()));
     let bytes = serde_json::to_vec_pretty(p).map_err(std::io::Error::other)?;
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)
+    crate::atomic_file::write_unsynced(path, &bytes)
 }

@@ -18,6 +18,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::atomic_file;
 use crate::crypto::{
     CryptoError, HelloInterop, HelloVerifyResult, SecureKey, UnlockPassword, tpm_seal,
 };
@@ -1311,26 +1312,7 @@ impl KeyVault {
         if sid.trim().is_empty() {
             return;
         }
-        if let Some(parent) = self.owner_file.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let mut tmp_os = self.owner_file.as_os_str().to_os_string();
-        tmp_os.push(".tmp");
-        let tmp = PathBuf::from(tmp_os);
-        let written = (|| -> io::Result<()> {
-            let mut f = OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .share_mode(0)
-                .open(&tmp)?;
-            f.write_all(sid.as_bytes())?;
-            f.sync_all()?;
-            Ok(())
-        })();
-        if written.is_ok() {
-            let _ = win32::move_replace(&tmp, &self.owner_file);
-        }
+        let _ = atomic_file::write_secret(&self.owner_file, sid.as_bytes(), true, win32::move_replace);
     }
 
     fn ensure_owner_sid_written(&self) {
@@ -1437,23 +1419,7 @@ impl KeyVault {
         file.push(mode_byte);
         file.extend_from_slice(&payload);
 
-        if let Some(parent) = self.key_file.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let mut tmp_os = self.key_file.as_os_str().to_os_string();
-        tmp_os.push(".tmp");
-        let tmp = PathBuf::from(tmp_os);
-        {
-            let mut f = OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .share_mode(0)
-                .open(&tmp)?;
-            f.write_all(&file)?;
-            f.sync_all()?;
-        }
-        win32::move_durable(&tmp, &self.key_file)?;
+        atomic_file::write_secret(&self.key_file, &file, true, win32::move_durable)?;
         self.write_owner_sid();
         Ok(())
     }
@@ -1583,23 +1549,7 @@ fn write_pass_throttle(path: &Path, failures: i32, locked_until_ms: i64) -> io::
     b[..4].copy_from_slice(&KeyVault::THROTTLE_MAGIC);
     b[4..8].copy_from_slice(&failures.to_le_bytes());
     b[8..16].copy_from_slice(&locked_until_ms.to_le_bytes());
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let mut tmp_os = path.as_os_str().to_os_string();
-    tmp_os.push(".tmp");
-    let tmp = PathBuf::from(tmp_os);
-    {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .share_mode(0)
-            .open(&tmp)?;
-        f.write_all(&b)?;
-        f.sync_all()?;
-    }
-    win32::move_replace(&tmp, path)
+    atomic_file::write_secret(path, &b, true, win32::move_replace)
 }
 
 fn read_recovery_record(path: &Path) -> Option<RecoveryRecord> {
@@ -1653,23 +1603,7 @@ fn write_recovery_record(path: &Path, r: &RecoveryRecord) -> io::Result<()> {
     b[92..96].copy_from_slice(&r.failures.to_le_bytes());
     b[96..104].copy_from_slice(&r.locked_until_ms.to_le_bytes());
 
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let mut tmp_os = path.as_os_str().to_os_string();
-    tmp_os.push(".tmp");
-    let tmp = PathBuf::from(tmp_os);
-    {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .share_mode(0)
-            .open(&tmp)?;
-        f.write_all(&b)?;
-        f.sync_all()?;
-    }
-    win32::move_durable(&tmp, path)
+    atomic_file::write_secret(path, &b, true, win32::move_durable)
 }
 
 fn unwrap_recovery_record(

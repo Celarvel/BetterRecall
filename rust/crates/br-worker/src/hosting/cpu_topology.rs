@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use br_contracts::atomic_file::write_unsynced;
 use br_contracts::{CpuThreadsBench, DataPaths};
 use windows::Win32::System::SystemInformation::{
     GetSystemCpuSetInformation, SYSTEM_CPU_SET_INFORMATION,
@@ -173,14 +174,8 @@ pub fn read_bench(home: &Path) -> Option<CpuThreadsBench> {
 }
 
 pub fn write_bench(home: &Path, bench: &CpuThreadsBench) -> std::io::Result<()> {
-    let path = DataPaths::cpu_threads_cache(home);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let json = serde_json::to_string(bench).map_err(std::io::Error::other)?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json)?;
-    std::fs::rename(&tmp, &path)
+    let json = serde_json::to_vec(bench).map_err(std::io::Error::other)?;
+    write_unsynced(&DataPaths::cpu_threads_cache(home), &json)
 }
 
 fn efficiency_classes() -> Vec<u8> {

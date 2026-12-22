@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
+use br_contracts::atomic_file::write_unsynced;
 use br_contracts::DataPaths;
 use br_contracts::hw_balance::{
     BalanceDemand, BalanceDevice, BalanceOption, DeviceClass, load_cap, solve,
@@ -92,15 +93,8 @@ impl BalanceStore {
 
     pub fn save(&self, home: &Path) {
         let path = DataPaths::balance_cache(home);
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let tmp = path.with_extension("json.tmp");
-        let Ok(text) = serde_json::to_string_pretty(self) else {
-            return;
-        };
-        if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &path).is_err() {
-            let _ = std::fs::remove_file(&tmp);
+        if let Ok(json) = serde_json::to_vec_pretty(self) {
+            let _ = write_unsynced(&path, &json);
         }
     }
 
