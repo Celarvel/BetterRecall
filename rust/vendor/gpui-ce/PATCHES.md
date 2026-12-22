@@ -31,3 +31,13 @@ Symptom: the Diagnostics card description in Settings ran on one line under the 
 Cause: same cache split as patch 1, but the layout left in `layout` came from a definite measure at a wider width (a flex pass before the buttons took their space), not from an unbounded probe, so patch 1 did not apply.
 
 Fix: `layout` stores the text, runs, font size and whether the style wraps. In prepaint, after patch 1, if the stored layout is still wider than the box, is not truncated and was not wrapped at the box's width (within 1 px), and the style wraps, the text is shaped again at the box's width and that layout is painted.
+
+## 4. Only the image formats BetterRecall uses (0.8.0)
+
+File: `Cargo.toml` (`default` features, `[dependencies.image]`).
+
+Symptom: the UI linked an AVIF encoder and the EXR, TIFF, DDS, HDR, PNM, QOI, TGA, farbfeld, BMP and ICO codecs.
+
+Cause: `image-default-formats` is in gpui-ce's default features, and gpui_ce_components also asks for those defaults, so br-ui cannot turn it off.
+
+Fix: `image-default-formats` is no longer a default feature, and the `image` dependency names GIF, JPEG, PNG and WebP. An image in another format fails to decode with an error.
