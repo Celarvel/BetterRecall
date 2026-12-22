@@ -777,7 +777,7 @@ impl LauncherView {
         if ev.truncated {
             self.drop_viewer(cx);
             self.detail.clear();
-            if !self.query_text.trim().is_empty() {
+            if self.is_shown && !self.query_text.trim().is_empty() {
                 self.run_search(cx);
             }
             cx.notify();
