@@ -234,13 +234,15 @@ impl Drop for RequestGuard<'_> {
 
 #[derive(Default)]
 struct DeviceTurns {
-    busy: HashSet<String>,
-    ocr_waiting: HashMap<String, usize>,
+    busy: bool,
+    high_waiting: usize,
+    low_waiting: usize,
+    low_is_next: bool,
 }
 
 #[derive(Default)]
 struct DeviceGate {
-    turns: Mutex<DeviceTurns>,
+    turns: Mutex<HashMap<String, DeviceTurns>>,
     cv: Condvar,
 }
 
@@ -258,33 +260,40 @@ impl DeviceGate {
         }
     }
 
-    fn enter(&self, key: String, ocr: bool) -> DeviceTurn<'_> {
-        let mut t = self.turns.lock().unwrap_or_else(|e| e.into_inner());
-        if ocr {
-            *t.ocr_waiting.entry(key.clone()).or_default() += 1;
-            while t.busy.contains(&key) {
-                t = self.cv.wait(t).unwrap_or_else(|e| e.into_inner());
-            }
-            if let Some(n) = t.ocr_waiting.get_mut(&key) {
-                *n -= 1;
-                if *n == 0 {
-                    t.ocr_waiting.remove(&key);
-                }
-            }
+    // LOCK: OCR and Whisper (high) go first, but a waiting low user gets in after at most one more high turn; every turn end wakes all waiters.
+    fn enter(&self, key: String, high: bool) -> DeviceTurn<'_> {
+        let mut turns = self.turns.lock().unwrap_or_else(|e| e.into_inner());
+        let t = turns.entry(key.clone()).or_default();
+        if high {
+            t.high_waiting += 1;
         } else {
-            while t.busy.contains(&key) || t.ocr_waiting.contains_key(&key) {
-                t = self.cv.wait(t).unwrap_or_else(|e| e.into_inner());
-            }
+            t.low_waiting += 1;
         }
-        t.busy.insert(key.clone());
+        let mut turns = self
+            .cv
+            .wait_while(turns, |turns| {
+                let t = turns.entry(key.clone()).or_default();
+                t.busy || if high { t.low_is_next } else { t.high_waiting > 0 && !t.low_is_next }
+            })
+            .unwrap_or_else(|e| e.into_inner());
+        let t = turns.entry(key.clone()).or_default();
+        t.busy = true;
+        if high {
+            t.high_waiting -= 1;
+            t.low_is_next = t.low_waiting > 0;
+        } else {
+            t.low_waiting -= 1;
+            t.low_is_next = false;
+        }
+        drop(turns);
         DeviceTurn { gate: self, key }
     }
 }
 
 impl Drop for DeviceTurn<'_> {
     fn drop(&mut self) {
-        let mut t = self.gate.turns.lock().unwrap_or_else(|e| e.into_inner());
-        t.busy.remove(&self.key);
+        let mut turns = self.gate.turns.lock().unwrap_or_else(|e| e.into_inner());
+        turns.entry(self.key.clone()).or_default().busy = false;
         self.gate.cv.notify_all();
     }
 }
@@ -5981,5 +5990,47 @@ mod tests {
         assert_eq!(on_cpu, chosen(&rows, 1000.0), "over the memory budget");
         rows[3].ok = false;
         assert_eq!(on_cpu, chosen(&rows, f64::INFINITY));
+    }
+
+    #[test]
+    fn a_low_user_gets_the_device_after_one_high_turn_s22_w1() {
+        let _why = br_testwhy::why!("s22 W1: OCR and Whisper handed the device turn to each other and the image filter or image embedding never ran; a waiting low user gets in after at most one high turn");
+        let gate = Arc::new(DeviceGate::default());
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let (done, finished) = std::sync::mpsc::channel();
+        let g = Arc::clone(&gate);
+        assert!(
+            std::thread::spawn(move || {
+                let _turn = g.enter("cpu".to_string(), true);
+                std::panic::resume_unwind(Box::new("failed run"));
+            })
+            .join()
+            .is_err()
+        );
+        let first = gate.enter("cpu".to_string(), true);
+        drop(gate.enter("gpu".to_string(), false));
+        for high in [false, true, true, true, false] {
+            let (g, order, done) = (Arc::clone(&gate), Arc::clone(&order), done.clone());
+            std::thread::spawn(move || {
+                let turn = g.enter("cpu".to_string(), high);
+                order.lock().unwrap().push(high);
+                drop(turn);
+                done.send(()).unwrap();
+            });
+        }
+        let started = Instant::now();
+        loop {
+            let ready = gate.turns.lock().unwrap().get("cpu").is_some_and(|t| t.high_waiting == 3 && t.low_waiting == 2);
+            if ready {
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "the waiters did not start");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        drop(first);
+        for _ in 0..5 {
+            finished.recv_timeout(Duration::from_secs(20)).expect("a waiter was never woken");
+        }
+        assert_eq!(vec![true, false, true, false, true], *order.lock().unwrap());
     }
 }
