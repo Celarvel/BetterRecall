@@ -4387,3 +4387,90 @@ fn delete_everything_clears_replays_in_a_folder_used_earlier() {
     assert!(old.join("holiday.mp4").exists());
     assert!(!env.ctx.home.exists());
 }
+
+fn put_sized(path: &Path, size: u64) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    File::create(path).unwrap().set_len(size).unwrap();
+}
+
+fn kept_models(out: &Outcome) -> Option<PathBuf> {
+    match out {
+        Outcome::Uninstalled { models_kept, .. } => models_kept.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn delete_everything_clears_only_our_models_in_a_custom_folder() {
+    let _why = br_testwhy::why!("C10 Delete everything silently left the models in a folder outside the data folder; listed model files go, anything else stays and the folder is named");
+    let cat = Catalog::embedded().unwrap();
+    let fill = |dir: &Path, id: &str| {
+        for f in &cat.component(id).unwrap().files {
+            put_sized(&dir.join(id).join(&f.path), if f.size > 1 << 20 { 0 } else { f.size });
+        }
+    };
+    let setup = |label: &str| {
+        let env = TestEnv::new(label);
+        let dir = env.root.join("my models");
+        let listed: Vec<_> = cat
+            .component("ocr")
+            .unwrap()
+            .files
+            .iter()
+            .filter(|f| f.path != "manifest.json" && f.size > 1 << 20)
+            .map(|f| serde_json::json!({"file": f.path, "size": 0}))
+            .chain(Some(serde_json::json!({"file": "../../outside.txt", "size": 4})))
+            .collect();
+        fill(&dir, "ocr");
+        fs::write(dir.join("ocr").join("manifest.json"), serde_json::json!({"files": listed}).to_string()).unwrap();
+        fs::write(env.root.join("outside.txt"), b"mine").unwrap();
+        fs::write(dir.join(br_fetch::SELECTION_FILE), br#"{"excludeComponents":[],"excludeFiles":{},"includeFiles":{}}"#).unwrap();
+        fs::write(dir.join(br_fetch::DOWNLOAD_LOCK_FILE), b"").unwrap();
+        (env, dir)
+    };
+    let settings = |dir: &Path| serde_json::json!({"inference": {"modelDir": dir.to_string_lossy()}});
+
+    let (env, dir) = setup("c10-clean");
+    let out = uninstall_everything(&env, settings(&dir));
+    assert_eq!(None, kept_models(&out));
+    assert!(!dir.exists(), "only BetterRecall files were in it");
+    assert!(env.root.join("outside.txt").exists());
+
+    let (env, dir) = setup("c10-other-files");
+    fs::write(dir.join("notes.txt"), b"mine").unwrap();
+    let out = uninstall_everything(&env, settings(&dir));
+    assert_eq!(None, kept_models(&out));
+    assert!(dir.join("notes.txt").exists() && !dir.join("ocr").exists());
+    assert!(!dir.join(br_fetch::SELECTION_FILE).exists());
+
+    let (env, dir) = setup("c10-mixed");
+    fs::write(dir.join("ocr").join("mine.txt"), b"mine").unwrap();
+    let out = uninstall_everything(&env, settings(&dir));
+    assert_eq!(Some(dir.clone()), kept_models(&out));
+    assert_eq!(1, fs::read_dir(dir.join("ocr")).unwrap().count());
+
+    let (env, dir) = setup("c10-link");
+    let target = env.root.join("target");
+    fill(&target, "ner");
+    let made = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(dir.join("ner"))
+        .arg(target.join("ner"))
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .output()
+        .unwrap();
+    assert!(made.status.success());
+    let before = fs::read_dir(target.join("ner")).unwrap().count();
+    let out = uninstall_everything(&env, settings(&dir));
+    assert_eq!(Some(dir.clone()), kept_models(&out));
+    assert_eq!(before, fs::read_dir(target.join("ner")).unwrap().count());
+
+    let env = TestEnv::new("c10-not-ours");
+    let dir = env.root.join("my models");
+    for f in ["LICENSE", "manifest.json", "det.onnx.part.txt"] {
+        put_sized(&dir.join("ocr").join(f), 3);
+    }
+    let out = uninstall_everything(&env, settings(&dir));
+    assert_eq!(Some(dir.clone()), kept_models(&out));
+    assert_eq!(3, fs::read_dir(dir.join("ocr")).unwrap().count(), "same names, other files");
+}

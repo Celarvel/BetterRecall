@@ -332,6 +332,96 @@ pub fn remove_old_models(
     Ok(removed)
 }
 
+// PRIVACY: Uninstall runs this in a folder the user picked, which may hold other things. Only files whose name and size the catalog or the model's own manifest lists go; links are never followed. Returns true when a model folder is left.
+pub fn remove_from_shared_folder(models_dir: &Path, catalog: &Catalog) -> bool {
+    if !is_plain_dir(models_dir) {
+        return fs::symlink_metadata(models_dir).is_ok();
+    }
+    for comp in &catalog.components {
+        let dir = models_dir.join(&comp.id);
+        if validate_component_id(&comp.id).is_ok() && is_plain_dir(&dir) {
+            remove_listed_files(&dir, comp);
+            let _ = fs::remove_dir(&dir);
+        }
+    }
+    let left = fs::read_dir(models_dir).is_ok_and(|entries| {
+        entries.flatten().any(|e| {
+            let is_file = e.file_type().is_ok_and(|t| t.is_file());
+            !is_file
+                && (catalog.component(&e.file_name().to_string_lossy()).is_some()
+                    || e.path().join("manifest.json").is_file())
+        })
+    });
+    if !left {
+        remove_own_state_files(models_dir);
+        let _ = fs::remove_dir(models_dir);
+    }
+    left
+}
+
+fn is_plain_dir(p: &Path) -> bool {
+    fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
+}
+
+fn is_own_selection(path: &Path) -> bool {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .is_some_and(|v| v.get("excludeComponents").is_some_and(|e| e.is_array()))
+}
+
+fn remove_listed_files(dir: &Path, comp: &Component) {
+    let manifest = dir.join("manifest.json");
+    let mut listed: Vec<(String, u64)> = fs::read_to_string(&manifest)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v.get("files").and_then(|f| f.as_array().cloned()))
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|f| Some((f.get("file")?.as_str()?.to_string(), f.get("size")?.as_u64()?)))
+        .collect();
+    if !listed.is_empty()
+        && let Ok(m) = fs::symlink_metadata(&manifest)
+    {
+        listed.push(("manifest.json".to_string(), m.len()));
+    }
+    listed.extend(comp.files.iter().map(|f| (f.path.clone(), f.size)));
+    for (rel, size) in listed {
+        if validate_rel_path(&rel).is_err() {
+            continue;
+        }
+        let path = dir.join(&rel);
+        let parents: Vec<&Path> = path.ancestors().skip(1).take_while(|p| *p != dir).collect();
+        if !parents.iter().all(|p| is_plain_dir(p)) {
+            continue;
+        }
+        let len_of = |p: &Path| fs::symlink_metadata(p).ok().filter(|m| m.is_file()).map(|m| m.len());
+        if len_of(&path) == Some(size) {
+            let _ = fs::remove_file(&path);
+        }
+        let part = part_of(&path);
+        if len_of(&part).is_some_and(|n| n <= size) {
+            let _ = fs::remove_file(&part);
+        }
+        for p in parents {
+            let _ = fs::remove_dir(p);
+        }
+    }
+}
+
+fn remove_own_state_files(models_dir: &Path) {
+    let selection = Selection::path(models_dir);
+    if is_own_selection(&selection) {
+        let _ = fs::remove_file(&selection);
+    }
+    for name in [SELECTION_LOCK_FILE, crate::download::DOWNLOAD_LOCK_FILE] {
+        let p = models_dir.join(name);
+        if fs::symlink_metadata(&p).is_ok_and(|m| m.is_file() && m.len() == 0) {
+            let _ = fs::remove_file(&p);
+        }
+    }
+}
+
 fn old_manifest_in_use(dir: &Path, comp: &Component) -> bool {
     let Some(want) = comp.files.iter().find(|f| f.path == "manifest.json") else {
         return false;

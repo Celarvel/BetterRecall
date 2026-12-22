@@ -1509,6 +1509,20 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<Option<PathBuf>, I
                 .eq_ignore_ascii_case(&trim_trailing_seps(&default_models_dir))
         {
             remove_dir_all_if_exists(&custom_models)?;
+        } else if !path_is_under_prefix(&custom_models, &home_prefix) {
+            let left = Catalog::embedded()
+                .map_or(true, |cat| br_fetch::remove_from_shared_folder(&custom_models, &cat));
+            log_line(
+                home,
+                &format!(
+                    "uninstall: models folder outside the data folder {}",
+                    if left { "kept in part or whole" } else { "cleared" }
+                ),
+            );
+            let is_home = trim_trailing_seps(&custom_models).eq_ignore_ascii_case(&trim_trailing_seps(home));
+            if left && !is_home {
+                kept = Some(custom_models);
+            }
         }
     }
 
