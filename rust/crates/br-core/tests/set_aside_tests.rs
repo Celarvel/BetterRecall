@@ -145,14 +145,13 @@ fn a_file_set_aside_goes_with_its_captures() {
 
     let mut m = month();
     m.change(|d| d.fill(7));
-    assert!(m.t.store().purge(&id_scope(&m.first)).is_err(), "the image is left");
     m.add().unwrap();
     assert_eq!(1, m.set_aside().len());
     let later = Utc::now() + Duration::seconds(1);
     m.t.store().delete_images_left_in(m.now, later).unwrap();
     assert_eq!(1, m.set_aside().len(), "a purge made after it was set aside looks at its captures itself");
     m.t.store().delete_images_left_in(m.now, m.now).unwrap();
-    assert!(m.set_aside().is_empty(), "the retry of that purge takes the file");
+    assert!(m.set_aside().is_empty(), "the retry of a purge made before that takes the file");
 
     let mut m = month();
     m.change(|d| d.fill(7));
@@ -193,4 +192,79 @@ fn a_purge_that_could_not_delete_the_file_set_aside_is_not_done() {
     drop(held);
     m.t.store().delete_images_left_in(from, to).unwrap();
     assert!(m.set_aside().is_empty());
+}
+
+#[test]
+fn a_purge_on_a_damaged_month_file_takes_the_file() {
+    let _why = br_testwhy::why!("s22 R1: a purge that met a damaged month file deleted the rows and left the images; the next capture set the file aside and the purged images stayed until the month had no capture left. The purge sets it aside itself and deletes it");
+    for held in [false, true] {
+        let mut m = month();
+        m.change(|d| d.fill(7));
+        let lock = held.then(|| OpenOptions::new().read(true).share_mode(1 | 4).open(&m.file).unwrap());
+        let one = PurgeScope { kind: "id".into(), from: None, to: None, app: None, site: None, id: Some(m.first.clone()) };
+        assert_eq!(1, m.t.store().purge(&one).unwrap(), "held {held}");
+        drop(lock);
+        assert!(!m.file.exists() && m.set_aside().is_empty(), "held {held}");
+        let id = m.add().unwrap();
+        assert!(m.t.store().get_keyframe(&id).unwrap().is_some());
+        assert_eq!(40, m.t.store().stats().unwrap().rows, "the other texts stay");
+    }
+}
+
+#[test]
+fn a_purge_leaves_a_month_file_that_is_not_proven_damaged() {
+    let _why = br_testwhy::why!("s22 R1: a purge deletes a damaged month file as a whole, so it must never do that for one that is only locked, read-only, gone for now or made with another key, or that fails after it was opened: the other images of the month are still good");
+    let one = |id: &str| PurgeScope { kind: "id".into(), from: None, to: None, app: None, site: None, id: Some(id.into()) };
+    for how in ["locked", "read-only", "folder gone", "other key", "table page changed"] {
+        let mut m = month();
+        let second = m.add().unwrap();
+        m.t.close();
+        let dir = m.file.parent().unwrap().to_path_buf();
+        let gone = dir.with_extension("gone");
+        let read_only = |on: bool| {
+            let mut p = fs::metadata(&m.file).unwrap().permissions();
+            p.set_readonly(on);
+            fs::set_permissions(&m.file, p).unwrap();
+        };
+        let before = fs::read(&m.file).unwrap();
+        m.t.reopen();
+        let mut lock = None;
+        match how {
+            "locked" => lock = Some(OpenOptions::new().read(true).share_mode(4).open(&m.file).unwrap()),
+            "read-only" => read_only(true),
+            "folder gone" => fs::rename(&dir, &gone).unwrap(),
+            "other key" => {
+                let other = common::TempHome::new(None);
+                let s = EncryptedStore::open(other.path(), || vec![9u8; 32], None).unwrap();
+                s.add_screen_capture(&screen(m.now, "a.exe", "A", true)).unwrap();
+                s.close();
+                fs::copy(DataPaths::keyframes_dir(other.path()).join(m.file.file_name().unwrap()), &m.file).unwrap();
+            }
+            _ => {
+                let mut d = before.clone();
+                d[2 * 4096 + 100..2 * 4096 + 2000].iter_mut().for_each(|b| *b ^= 0x55);
+                fs::write(&m.file, d).unwrap();
+            }
+        }
+        let res = m.t.store().purge(&one(&m.first));
+        drop(lock);
+        match how {
+            "read-only" => read_only(false),
+            "folder gone" => {
+                let _ = fs::remove_dir_all(&dir);
+                fs::rename(&gone, &dir).unwrap();
+            }
+            _ => {}
+        }
+        assert!(m.file.exists() && m.set_aside().is_empty(), "{how}: {res:?}");
+        assert_eq!(how != "folder gone", res.is_err(), "{how}: {res:?}");
+        if how == "other key" {
+            fs::write(&m.file, &before).unwrap();
+        }
+        if how != "table page changed" {
+            m.t.close();
+            m.t.reopen();
+            assert!(m.t.store().get_keyframe(&second).unwrap().is_some(), "{how}");
+        }
+    }
 }
