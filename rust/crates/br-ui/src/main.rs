@@ -680,6 +680,7 @@ fn main() {
                                     theme::apply_theme_setting(&theme_ui.theme, &theme_ui.catppuccin_accent, cx);
                                     crate::i18n::apply_language_setting(&theme_ui.language, cx);
                                     crate::motion::apply_setting(&theme_ui.motion, cx);
+                                    crate::views::gate_editor::apply_capturable(cap, cx);
                                 });
                                 if let Some(handle) = launcher_window {
                                     let v_opt = lv_slot.borrow().clone();
