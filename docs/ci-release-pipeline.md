@@ -85,7 +85,7 @@ Trust files on CI: the release chain comes from the GitHub release tagged `trust
 - Triggers: `workflow_dispatch` (input `trust: release | test`), and a push to the branch `ci/dry-run` (always `test`). A workflow has to be on the default branch before `workflow_dispatch` can start it, so the push trigger lets the pipeline be tried from a branch before it is merged.
 - `setup` (ubuntu): picks the trust kind; `release` only from `main`, and only when the environment `release-signing` exists with a required reviewer (so a missing environment is never created unprotected by a job that names it). When GitHub does not answer that question, the run stops and prints the API answer.
 - `checks` (windows): i18n check, clippy `-D warnings`, `run_tests.py`; test log uploaded as `test-log`.
-- `build` (windows): GenAI runtime, trust chain, `build_installer.py --ci-stage layout`; uploads `layout-unsigned` (SignPath input), `tools` (br-sign, stub, build stamp) and `symbols` (exes and PDBs).
+- `build` (windows): GenAI runtime, trust chain, `build_installer.py --ci-stage layout`; uploads `layout-unsigned` (SignPath input), `tools` (br-sign, stub, build stamp) and `symbols` (exes and PDBs). After the uploads it rebuilds agent, worker, CLI and MCP without the trust chain into a second layout (only the crates that embed trust compile again) and runs the `br-conformance` tests on it: the harness swaps the UI for a stand-in and has no release signature, which a build with a trust chain refuses. A failure stops a release; a test run goes on.
 - `seal` (windows, needs all three; `checks` may fail only on a test run): environment `release-signing` for release; SignPath signs `layout-unsigned` when configured, else the unsigned layout is used with a warning; `ci_release.py seal`; attestation for `integrity.json`; uploads `seal-layout` (input of run B) and `seal-request` (`integrity.json` + `build-info.json`, for the PC).
 
 `.github/workflows/release-pack.yml` (run B)
@@ -99,11 +99,12 @@ Authenticode per file: SignPath signs only BetterRecall's own unsigned binaries,
 
 Symbols: `Scripts\symbolize_crash.py` maps the `Module.exe+0xOFFSET` lines of a tester's log to functions only with the PDB of that exact build, and a rebuild gets another GUID. `ci_sign.py update` therefore keeps them in `artifacts\release-ci\<v>\symbols\`; for a CI release run `symbolize_crash.py --layout artifacts\release-ci\<v>\symbols <log>`. The folder is never attached to a release.
 
-Artifacts expire after 3 days (`layout-unsigned`, `tools`, `installer-unsigned`) 7 days (`seal-layout`, `seal-request`, `release`, `test-log`) or 14 days (`symbols`): run B and `ci_sign.py update` must happen within a week of run A.
+Artifacts expire after 3 days (`layout-unsigned`, `tools`, `installer-unsigned`) 7 days (`seal-layout`, `seal-request`, `release`, `test-log`, `conformance-log`) or 14 days (`symbols`): run B and `ci_sign.py update` must happen within a week of run A.
 
 ## 6. Tests on CI
 
 - `cargo test --workspace` with `BR_TEST_TMP` and `BR_NATIVE_DIR` set, then the 22 timing tests from `Scripts\timing_tests.txt` with `--test-threads=1`, like `run_tests.py`.
+- The conformance tests (real agent and worker over their pipes) run in the `build` job with `BR_REQUIRE_LAYOUT=1`, which turns a missing layout into a failure. In `checks` there is no layout, so they only count as passed there; `run_tests.py` prints how many did (`NOT RUN`).
 - A hang costs at most 45 minutes: `run_tests.py` stops the run, names the test that was still running and fails. The job limits (75 minutes for `checks`, 60 for `build`) are the backstop.
 - Expected gaps on a GitHub runner (no GPU, NPU, Windows Hello, OCR language packs): those tests already skip or are `#[ignore]`. Tests that still fail on the runner but pass on the PC are listed in the report of the dry run, not edited (test-edit rule 3 needs the maintainer).
 - `cargo clippy --workspace --all-targets -- -D warnings` and `i18n_catalog.py check`.

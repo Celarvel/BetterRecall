@@ -17,6 +17,9 @@ A test program that crashes is listed as CRASHED and always fails the run.
 A pass (one cargo run) that takes longer than BR_TEST_PASS_MINUTES (default 90) is stopped with
 everything it started, the tests that were still running are listed as HUNG, and the run fails.
 
+The conformance tests (br-conformance) need a built layout (BR_LAYOUT_DIR or artifacts\\dev) and skip
+themselves without one; the summary says how many did. BR_REQUIRE_LAYOUT=1 makes them fail instead.
+
 Prints a summary (passed, failed, flaky, crashed, failing test names) and the log path.
 Exit 0 when every test passed, 1 on failures, 2 when a test program crashed, a pass
 was stopped at its time limit or cargo itself failed.
@@ -44,6 +47,7 @@ FAILED_RE = re.compile(r"^test (\S+) \.\.\. FAILED$")
 FAILED_LIST_RE = re.compile(r"^    (\S+)$")
 TARGET_RE = re.compile(r"^\s+(?:Running|Doc-tests) \S")
 TARGET_FAILED_RE = re.compile(r"^error: .* to rerun pass `(.+)`$")
+NO_LAYOUT_RE = re.compile(r"br-conformance: skipped \S+: ")
 SLOW_RE = re.compile(r"^test (\S+) .*has been running for over")
 STARTED_RE = re.compile(r"^test (\S+) .*\.\.\. ?(\S*)")
 BAD_EXIT_RE = re.compile(r"^  process didn't exit successfully: .*\((exit code: [^)]*)\)$")
@@ -72,7 +76,7 @@ def timing_tests() -> list[str]:
 
 
 def base_cmd(args) -> list[str]:
-    cmd = ["cargo", "test", "--color", "never"]
+    cmd = ["cargo", "test", "--color", "never", *(["--release"] if args.release else [])]
     if args.package:
         for p in args.package:
             cmd += ["-p", p]
@@ -86,6 +90,7 @@ def base_cmd(args) -> list[str]:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-p", "--package", action="append", default=[], help="crate to test (repeatable); default: whole workspace")
+    ap.add_argument("--release", action="store_true", help="release build of the tests")
     ap.add_argument("--fail-fast", action="store_true", help="stop at the first failing test binary")
     ap.add_argument("--no-retry", action="store_true", help="do not rerun failed tests one at a time")
     ap.add_argument("--self-test", action="store_true", help="check the output parser and exit")
@@ -111,7 +116,7 @@ def main() -> int:
     if timing:
         passes.append(("timing", base_cmd(args) + ["--"] + timing + ["--test-threads=1"]))
 
-    passed = failed = ignored = 0
+    passed = failed = ignored = no_layout = 0
     failing: list[str] = []
     crashed: list[str] = []
     hung: list[str] = []
@@ -122,6 +127,7 @@ def main() -> int:
             passed += r.passed
             failed += r.failed
             ignored += r.ignored
+            no_layout += r.no_layout
             failing += [n for n in r.failing if n not in failing]
             crashed += r.crashed
             if r.crashed or not r.failing:
@@ -144,6 +150,8 @@ def main() -> int:
             failing = still
 
     print(f"passed {passed}, failed {max(failed, len(failing))}, ignored {ignored}")
+    if no_layout:
+        print(f"NOT RUN {no_layout} conformance tests counted as passed: no built layout (BR_LAYOUT_DIR)")
     for name in flaky:
         print(f"FLAKY {name} (failed in the full run, passed alone)")
     for name in failing:
@@ -169,6 +177,7 @@ class Pass:
     passed: int = 0
     failed: int = 0
     ignored: int = 0
+    no_layout: int = 0
     failing: list[str] = field(default_factory=list)
     crashed: list[str] = field(default_factory=list)
     hung: list[str] = field(default_factory=list)
@@ -241,7 +250,7 @@ def still_running(text: str) -> list[str]:
 
 
 def parse_output(text: str) -> Pass:
-    r = Pass()
+    r = Pass(no_layout=len(NO_LAYOUT_RE.findall(text)))
     in_failures_list = has_result = False
     named: set[str] = set()
     target = ""
@@ -335,6 +344,8 @@ error: 2 targets failed:
     late = flaky + crash.split("engine_tests`\n", 1)[1]
     assert parse_output(late).crashed == [want.replace("br-worker --test engine", "br-agent --test host")], \
         "s20 C3: a crash after the summary line counts as crashed"
+    skips = "br-conformance: skipped a_b: no built layout\ntest a_b ... br-conformance: skipped main: no built layout\nok\n"
+    assert parse_output(skips).no_layout == 2, "s20 D39: conformance tests without a layout are counted"
     head = "     Running tests\\a.rs (a-1.exe)\n\nrunning 3 tests\n"
     where = " in Running tests\\a.rs (a-1.exe)"
     many = head + "test x has been running for over 60 seconds\ntest y has been running for over 60 seconds\ntest x ... ok\n"

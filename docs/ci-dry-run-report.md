@@ -63,6 +63,7 @@ Checked with local simulations only; the next dry run is their first run on GitH
 - `ci_sign.py release --run <run A>` goes on after a stop at any point: it uses the signature that is already pushed and the run B that already works on it. New runs are found by their id, not by the PC clock.
 - `run_tests.py` fails when a test program crashes next to a flaky test, and stops a hung run after 45 minutes. Job limits: `checks` 75 minutes, `build` 60.
 - The build job uploads the PDBs of the shipped exes as `symbols`; `ci_sign.py update` downloads them and refuses to sign when one does not match the installer.
+- The passed counts in section 1 include 39 conformance tests that found no built layout and did nothing. They now run in the build job on a layout without the trust chain. They have never run on a GitHub runner, so the next dry run may show runner-only failures; that step does not stop a test run.
 
 ## 6. Left for the maintainer
 
