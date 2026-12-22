@@ -323,3 +323,37 @@ fn a_blocked_saved_rule_does_not_hold_up_the_others() {
     }
     call(GateCall::DeleteRule { rule: "bad".to_string(), presence_ok: true, dry: false }).unwrap();
 }
+
+#[test]
+fn only_reviewed_file_text_is_saved() {
+    let _why = br_testwhy::why!("s21 D2: a direct edit and a rejected rules file were read again after Windows Hello, so a program that changed the file while the prompt was open got its own steps saved as trusted rules; the text must match the reviewed one, else its changes are shown first");
+    let ps = |name: &str| format!("version = 1\n[[rule]]\nname = \"a\"\ntrigger = {{ manual = true }}\nstep = [{{ powershell = {{ command = \"Write-Output {name}\" }} }}]\n");
+    let rig = Rig::new(TWO_RULES);
+    let saved = || rig.rt.call(GateCall::Get, true).unwrap();
+    let rejected = DataPaths::gate_rejected_dir(rig.dir.path()).join("rules-20261223-010203.toml");
+    let begun: serde_json::Value = serde_json::from_str(&rig.rt.call(GateCall::EditBegin, true).unwrap()).unwrap();
+    let nonce = begun["nonce"].as_str().unwrap().to_string();
+    let edit = std::path::PathBuf::from(begun["path"].as_str().unwrap());
+    fs::create_dir_all(rejected.parent().unwrap()).unwrap();
+    for (file, tag) in [(&edit, "edit"), (&rejected, "rejected")] {
+        let apply = |presence_ok: bool| {
+            let call = match tag {
+                "edit" => GateCall::EditApply { nonce: nonce.clone(), presence_ok },
+                _ => GateCall::AcceptRejected { name: "rules-20261223-010203.toml".to_string(), presence_ok },
+            };
+            rig.rt.call(call, true).map_err(|e| e.to_string())
+        };
+        let shown = |r: Result<String, String>, what: &str| {
+            let e = r.unwrap_err();
+            assert!(e.starts_with("Confirm presence first.\n") && e.contains(what), "{tag}: {e}");
+        };
+        let (first, swapped) = (format!("{tag}-first"), format!("{tag}-swapped"));
+        fs::write(file, ps(&first)).unwrap();
+        shown(apply(tag == "edit"), &first);
+        fs::write(file, ps(&swapped)).unwrap();
+        shown(apply(true), &swapped);
+        assert!(!saved().contains(&swapped), "{tag}: text nobody reviewed was saved");
+        apply(true).unwrap();
+        assert!(saved().contains(&swapped));
+    }
+}

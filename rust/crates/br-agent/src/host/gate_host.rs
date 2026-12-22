@@ -320,6 +320,7 @@ struct Inner {
     rules: Option<RuleSet>,
     watcher: Option<DirWatcher>,
     edits: HashMap<String, PathBuf>,
+    reviewed: HashMap<PathBuf, String>,
     idle: bool,
     lock_state: Option<(bool, bool, bool)>,
     told_passphrase: bool,
@@ -1113,6 +1114,21 @@ impl GateRuntime {
         self.save(set)
     }
 
+    // PRIVACY: another program can change these files at any time, so only the exact text whose changes were shown is saved; other text is shown first.
+    fn apply_file(&self, path: &Path, text: &str, presence_ok: bool, all: bool) -> Result<String, AgentError> {
+        let set = self.checked(text)?;
+        let hash = br_core::rules_hash(text);
+        let needed = all || self.needs_presence(&set);
+        let shown = self.lock().reviewed.insert(path.to_path_buf(), hash.clone());
+        let same = shown.as_ref() == Some(&hash);
+        if (needed && !(presence_ok && same)) || (shown.is_some() && !same) {
+            return Err(self.presence_error(&set, all));
+        }
+        let r = self.save(set)?;
+        self.lock().reviewed.remove(path);
+        Ok(r)
+    }
+
     fn checked(&self, text: &str) -> Result<RuleSet, AgentError> {
         if text.len() > MAX_RULES_BYTES {
             return Err(AgentError::InvalidOperation("This rules file is too large.".to_string()));
@@ -1395,13 +1411,7 @@ impl GateRuntime {
                 let path = self.rejected_path(&name)?;
                 let text = GateGuard::read_rejected(&path)
                     .map_err(|e| AgentError::InvalidOperation(format!("Couldn't read the file: {e}")))?;
-                if !presence_ok {
-                    return Err(match RuleSet::parse(&text) {
-                        Ok(set) => self.protect_error(&set).unwrap_or_else(|| self.presence_error(&set, true)),
-                        Err(_) => AgentError::InvalidOperation(ERR_PRESENCE.to_string()),
-                    });
-                }
-                let r = self.apply(&text, true)?;
+                let r = self.apply_file(&path, &text, presence_ok, true)?;
                 let _ = GateGuard::delete_rejected(&path);
                 Ok(r)
             }
@@ -1436,13 +1446,15 @@ impl GateRuntime {
                 }
                 let text = std::fs::read_to_string(&path)
                     .map_err(|e| AgentError::InvalidOperation(format!("Couldn't read the edit file: {e}")))?;
-                let r = self.apply(&text, presence_ok)?;
+                let r = self.apply_file(&path, &text, presence_ok, false)?;
                 self.lock().edits.remove(&nonce);
                 let _ = std::fs::remove_file(&path);
                 Ok(r)
             }
             GateCall::EditCancel { nonce } => {
-                if let Some(p) = self.lock().edits.remove(&nonce) {
+                let mut g = self.lock();
+                if let Some(p) = g.edits.remove(&nonce) {
+                    g.reviewed.remove(&p);
                     let _ = std::fs::remove_file(p);
                 }
                 Ok("null".to_string())
