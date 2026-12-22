@@ -9,71 +9,152 @@ use br_contracts::{
 use std::sync::OnceLock;
 
 use chrono::Local;
-use fancy_regex::{Captures, Regex};
+use fancy_regex::Regex;
 
 use crate::ai::cloud_describer::{DescribeRedactor, OutgoingImage};
 use crate::cancel::CancelToken;
 use crate::log::Log;
+use crate::text_redaction::{
+    LabelHits, RedactionOptions, char_byte_map, label_spans, merge, string_spans,
+};
 
 pub trait TextRedactor: Send + Sync {
     fn redact(&self, text: &str) -> String;
+
+    fn redact_with(&self, text: &str, hold: &mut dyn FnMut(&str) -> String) -> String;
 }
 
 pub struct BasicTextRedactor;
 
 impl BasicTextRedactor {
     pub const MASK: &'static str = "[redacted]";
+
+    const SHARED: RedactionOptions = RedactionOptions {
+        emails: false,
+        names: false,
+        addresses: false,
+        ..RedactionOptions::ALL
+    };
+
+    // PRIVACY: the last check before text leaves the PC uses every capture pattern whatever the user's switches are, plus URL paths and user info, all e-mails, long digit runs and token shapes.
+    fn spans(text: &str) -> Vec<(usize, usize)> {
+        let p = patterns();
+        let mut hits = Self::shared_spans(text);
+        for c in p.labelled.captures_iter(text).flatten() {
+            if let (Some(label), Some(all)) = (c.get(1), c.get(0)) {
+                hits.push((label.end(), all.end()));
+            }
+        }
+        for c in p.url.captures_iter(text).flatten() {
+            if let Some(head) = c.get(1)
+                && let Some(at) = head.as_str().find("://")
+                && let Some(host_at) = head.as_str()[at + 3..].rfind('@')
+            {
+                let from = head.start() + at + 3;
+                hits.push((from, from + host_at));
+            }
+            if let Some(tail) = c.get(2)
+                && tail.as_str().chars().count() > 1
+            {
+                hits.push((tail.start() + 1, tail.end()));
+            }
+        }
+        let mut hits = merge(&hits, text.len());
+        let emails = RedactionOptions {
+            emails: true,
+            ..RedactionOptions::NONE
+        };
+        Self::add_in_gaps(text, &mut hits, |gap| byte_spans(gap, &string_spans(gap, emails)));
+        Self::add_in_gaps(text, &mut hits, |gap| found(&p.iban, gap));
+        Self::add_in_gaps(text, &mut hits, |gap| {
+            found(&p.digits, gap)
+                .into_iter()
+                .filter(|&(s, e)| {
+                    let m = &gap[s..e];
+                    !is_date(p, m) && m.chars().filter(|c| c.is_numeric()).count() >= 8
+                })
+                .collect()
+        });
+        Self::add_in_gaps(text, &mut hits, |gap| found(&p.token_like, gap));
+        hits
+    }
+
+    fn shared_spans(text: &str) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        let mut at = 0usize;
+        let mut label = LabelHits::default();
+        for raw in text.split_inclusive('\n') {
+            let line = raw.trim_end_matches(['\n', '\r']);
+            if !line.trim().is_empty() {
+                let mut spans = string_spans(line, Self::SHARED);
+                spans.extend(label.next_spans(line));
+                label = label_spans(line, Self::SHARED);
+                spans.extend_from_slice(&label.spans);
+                out.extend(
+                    byte_spans(line, &spans)
+                        .into_iter()
+                        .filter(|&(s, _)| !line[s..].starts_with(Self::MASK))
+                        .map(|(s, e)| (at + s, at + e)),
+                );
+            }
+            at += raw.len();
+        }
+        out
+    }
+
+    fn add_in_gaps(
+        text: &str,
+        hits: &mut Vec<(usize, usize)>,
+        find: impl Fn(&str) -> Vec<(usize, usize)>,
+    ) {
+        let mut more = Vec::new();
+        let mut at = 0usize;
+        for &(s, e) in hits.iter().chain(&[(text.len(), text.len())]) {
+            if s > at {
+                more.extend(find(&text[at..s]).into_iter().map(|(a, b)| (at + a, at + b)));
+            }
+            at = e;
+        }
+        hits.extend(more);
+        *hits = merge(hits, text.len());
+    }
 }
 
 impl TextRedactor for BasicTextRedactor {
     fn redact(&self, text: &str) -> String {
-        if text.is_empty() {
-            return String::new();
-        }
-        let p = patterns();
-        let t = p
-            .labelled
-            .replace_all(text, |c: &Captures| format!("{}{}", &c[1], Self::MASK))
-            .into_owned();
-        let t = p
-            .url
-            .replace_all(&t, |c: &Captures| {
-                let tail = c.get(2).map_or(0, |m| m.as_str().chars().count());
-                let head = match c[1].find("://") {
-                    Some(at) if c[1][at + 3..].contains('@') => {
-                        let host_at = c[1].rfind('@').unwrap_or(at + 3);
-                        format!("{}{}{}", &c[1][..at + 3], Self::MASK, &c[1][host_at..])
-                    }
-                    _ => c[1].to_string(),
-                };
-                if tail > 1 {
-                    format!("{head}/{}", Self::MASK)
-                } else {
-                    head
-                }
-            })
-            .into_owned();
-        let t = p.email.replace_all(&t, Self::MASK).into_owned();
-        let t = p.iban.replace_all(&t, Self::MASK).into_owned();
-        let t = p
-            .digits
-            .replace_all(&t, |c: &Captures| {
-                let m = &c[0];
-                if is_date(p, m) || m.chars().filter(|c| c.is_numeric()).count() < 8 {
-                    m.to_string()
-                } else {
-                    Self::MASK.to_string()
-                }
-            })
-            .into_owned();
-        p.token_like.replace_all(&t, Self::MASK).into_owned()
+        let t = self.redact_with(text, &mut |_| Self::MASK.to_string());
+        patterns().bare_slash.replace_all(&t, "$1").into_owned()
     }
+
+    fn redact_with(&self, text: &str, hold: &mut dyn FnMut(&str) -> String) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut at = 0usize;
+        for (s, e) in Self::spans(text) {
+            out.push_str(&text[at..s]);
+            out.push_str(&hold(&text[s..e]));
+            at = e;
+        }
+        out.push_str(&text[at..]);
+        out
+    }
+}
+
+fn byte_spans(text: &str, spans: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let c2b = char_byte_map(text);
+    spans.iter().map(|&(s, e)| (c2b[s], c2b[e])).collect()
+}
+
+fn found(r: &Regex, text: &str) -> Vec<(usize, usize)> {
+    r.find_iter(text)
+        .flatten()
+        .map(|m| (m.start(), m.end()))
+        .collect()
 }
 
 struct Patterns {
     labelled: Regex,
-    email: Regex,
     url: Regex,
+    bare_slash: Regex,
     iban: Regex,
     digits: Regex,
     date_like: Regex,
@@ -88,8 +169,8 @@ fn patterns() -> &'static Patterns {
             labelled: r(
                 r"(?i)\b((?:pass(?:word|code|phrase)?|pwd|pin|otp|cvv|cvc|token|secret|api[ _-]?key)\s*[:=]\s*)\S+",
             ),
-            email: r(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"),
             url: r(r"(?i)\b((?:https?|ftp)://[^\s/?#]+)([/?#][^\s]*)?"),
+            bare_slash: r(r"(?i)\b((?:https?|ftp)://[^\s/?#]+)/(?=\s|$)"),
             iban: r(r"\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,4})?\b"),
             digits: r(r"\+?\(?\d(?:[\d]|[ \-./()](?=\d))*\d"),
             date_like: r(r"^(?:\d{4}[-./]\d{1,2}[-./]\d{1,2}|\d{1,2}[-./]\d{1,2}[-./]\d{4})$"),
@@ -235,7 +316,7 @@ impl ChatShareGate {
         }
         // PRIVACY: redact window titles and captured text before including them in outbound cloud AI payloads.
         if rank >= 1 {
-            let title = r.redact(&clean(&h.title));
+            let title = checked(r, &h.title);
             if !title.is_empty() {
                 sb.push_str("\n  title: ");
                 sb.push_str(&cut(&title, 200));
@@ -244,7 +325,7 @@ impl ChatShareGate {
                 Some(det) if !det.text.is_empty() && det.text != h.title => det.text.as_str(),
                 _ => h.snippet.as_str(),
             };
-            let body = r.redact(&clean(body_raw));
+            let body = checked(r, body_raw);
             if !body.is_empty() {
                 sb.push_str("\n  text: ");
                 sb.push_str(&cut(&body, Self::SNIPPET_CHARS));
@@ -295,7 +376,7 @@ impl ChatShareGate {
             kind: s.hit.kind,
             app: s.hit.app.clone(),
             title: if rank >= 1 {
-                r.redact(&clean(&s.hit.title))
+                checked(r, &s.hit.title)
             } else {
                 String::new()
             },
@@ -313,6 +394,11 @@ fn kind_name(k: CaptureKind) -> &'static str {
         CaptureKind::Replay => "replay frame",
         CaptureKind::Screen => "screen",
     }
+}
+
+// PRIVACY: checked line by line first, so a password line is masked to its end, then again joined, so a value split over two lines is found.
+fn checked(r: &dyn TextRedactor, s: &str) -> String {
+    r.redact(&clean(&r.redact(s)))
 }
 
 fn clean(s: &str) -> String {

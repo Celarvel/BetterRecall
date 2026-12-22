@@ -24,6 +24,7 @@ pub mod settings_guard;
 pub mod settings_store;
 pub mod sqlite;
 pub mod store;
+pub mod text_redaction;
 pub mod traits;
 pub mod win32;
 
