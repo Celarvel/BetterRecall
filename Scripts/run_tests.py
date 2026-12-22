@@ -33,6 +33,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -118,13 +119,23 @@ def main() -> int:
     failing: list[str] = []
     code = 0
     with open(log_path, "w", encoding="utf-8", errors="replace") as log, \
-            concurrent.futures.ThreadPoolExecutor(1) as pool:
+            concurrent.futures.ThreadPoolExecutor(2) as pool:
         slow_log = io.StringIO()
         slow_cmd = base_cmd(args) + ["--test", slow_binary, "--", *rest, slow_name, "--exact"]
         beside = [pool.submit(run_pass, slow_cmd, env, slow_log, "slow")] if slow else []
-        done = [run_pass(cmd, env, log, label) for label, cmd in passes]
-        done += [b.result() for b in beside]
-        log.write(slow_log.getvalue())
+        in_turn = pool.submit(lambda: [run_pass(cmd, env, log, label) for label, cmd in passes])
+        try:
+            # Short waits: on Windows Ctrl+C does not interrupt a blocking read or wait.
+            while concurrent.futures.wait([in_turn, *beside], timeout=0.3).not_done:
+                pass
+        except KeyboardInterrupt:
+            stop_running()
+            print(f"stopped; log: {log_path}")
+            raise
+        finally:
+            concurrent.futures.wait([in_turn, *beside])
+            log.write(slow_log.getvalue())
+        done = in_turn.result() + [b.result() for b in beside]
         for p, f, i, names, c in done:
             passed += p
             failed += f
@@ -165,6 +176,20 @@ def main() -> int:
     return 0
 
 
+RUNNING: list[subprocess.Popen] = []
+STOPPED = threading.Event()
+
+
+def stop_running() -> None:
+    """Ends the cargo runs started here with their test programs: they have their own hidden console, so Ctrl+C misses them."""
+    STOPPED.set()
+    for proc in list(RUNNING):
+        if proc.poll() is None and os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, creationflags=CREATE_NO_WINDOW)
+        elif proc.poll() is None:
+            proc.kill()
+
+
 def script_checks(log) -> list[str]:
     failing = []
     for name in SCRIPT_CHECKS:
@@ -181,6 +206,8 @@ def run_pass(cmd: list[str], env: dict, log, label: str):
     passed = failed = ignored = 0
     failing: list[str] = []
     in_failures_list = False
+    if STOPPED.is_set():
+        return 0, 0, 0, [], 1
     log.write(f"== {label}: " + " ".join(cmd) + "\n")
     log.flush()
     proc = subprocess.Popen(
@@ -195,6 +222,9 @@ def run_pass(cmd: list[str], env: dict, log, label: str):
         encoding="utf-8",
         errors="replace",
     )
+    RUNNING.append(proc)
+    if STOPPED.is_set():
+        stop_running()
     assert proc.stdout is not None
     for line in proc.stdout:
         log.write(line)
