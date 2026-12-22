@@ -591,6 +591,35 @@ fn store_app_windows_are_judged_by_the_app_inside_the_frame() {
 }
 
 #[test]
+fn unreadable_program_path_fails_closed_only_when_a_rule_needs_it() {
+    let _why = br_testwhy::why!("s20 G17: a window whose program path Windows refuses to give was captured although it was excluded; the listed file name is matched, and a rule that cannot be checked denies an open window");
+    let rules = |names: &[&str], folders: &[&str]| PrivacySettings {
+        deny_processes: names.iter().map(|s| s.to_string()).collect(),
+        deny_path_prefixes: folders.iter().map(|s| s.to_string()).collect(),
+        ..Default::default()
+    };
+    let hit = |exe: &str, p: &PrivacySettings| GuardrailPolicy::match_deny_lists(&win(exe, "Doc"), p);
+    let by_name = rules(&["KeePass.exe", r"C:\Tools\vault.exe"], &[]);
+    assert_eq!(GuardReason::DenyProcess, hit("KeePass.exe", &by_name));
+    assert_eq!(GuardReason::DenyProcess, hit("vault.exe", &by_name), "folder unknown");
+    assert_eq!(GuardReason::None, hit("regedit.exe", &by_name), "elevated tools stay captured");
+    assert_eq!(GuardReason::DenyProcess, hit("", &by_name), "no name at all");
+    let by_folder = rules(&[], &[r"C:\Private"]);
+    assert_eq!(GuardReason::DenyPath, hit("regedit.exe", &by_folder), "folder unknown");
+    assert_eq!(GuardReason::None, hit(r"C:\Windows\regedit.exe", &by_folder));
+    assert_eq!(GuardReason::None, hit("", &rules(&[], &[])));
+
+    let stored = WindowInfo { pid: 0, ..win("notepad", "Doc") };
+    assert_eq!(
+        GuardReason::None,
+        GuardrailPolicy::match_deny_lists(&stored, &by_folder),
+        "a stored capture only has the app name"
+    );
+    let me = std::process::id();
+    assert!(br_agent::native::list_processes().iter().any(|(pid, name)| *pid == me && !name.is_empty()));
+}
+
+#[test]
 fn d1_path_cache_keyed_by_pid_and_creation_time() {
     let _why = br_testwhy::why!("PRIVACY / D1 (8bfca25): Windows PID reuse let a denied app inherit a cached allowed path; cache must key on (pid, creation_time) and skip failed lookups (agents.md 5)");
     use br_agent::guardrails::WindowInspector;

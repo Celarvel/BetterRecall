@@ -22,14 +22,19 @@ pub struct WindowInfo {
 
 impl WindowInfo {
     pub fn process_name(&self) -> &str {
-        if self.exe_path.is_empty() {
-            return "";
-        }
-        Path::new(&self.exe_path)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
+        file_name(&self.exe_path)
     }
+}
+
+fn file_name(path: &str) -> &str {
+    Path::new(path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+}
+
+fn has_folder(path: &str) -> bool {
+    path.contains(['\\', '/'])
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -386,7 +391,22 @@ impl GuardrailPolicy {
         if Self::title_matches(&w.title, &p.deny_title_patterns) {
             return GuardReason::DenyTitle;
         }
+        if w.pid != 0 {
+            return Self::unknown_program(&w.exe_path, p);
+        }
         GuardReason::None
+    }
+
+    // PRIVACY: fail closed for an open window when an app or folder exclusion cannot be checked because its program name or folder is unknown.
+    fn unknown_program(exe_path: &str, p: &PrivacySettings) -> GuardReason {
+        let any = |list: &[String]| list.iter().any(|x| !x.trim().is_empty());
+        if exe_path.is_empty() && any(&p.deny_processes) {
+            GuardReason::DenyProcess
+        } else if !has_folder(exe_path) && any(&p.deny_path_prefixes) {
+            GuardReason::DenyPath
+        } else {
+            GuardReason::None
+        }
     }
 
     pub fn is_denied_exe(exe_path: &str, p: &PrivacySettings) -> bool {
@@ -433,17 +453,19 @@ impl GuardrailPolicy {
         if exe_path.is_empty() {
             return false;
         }
-        let name = Path::new(exe_path)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("");
+        let name = file_name(exe_path);
         for d in deny_processes {
             let entry = d.trim();
             if entry.is_empty() {
                 continue;
             }
-            if entry.contains('\\') || entry.contains('/') {
-                if normalize_path(entry).eq_ignore_ascii_case(&normalize_path(exe_path)) {
+            if has_folder(entry) {
+                let same = if has_folder(exe_path) {
+                    normalize_path(entry).eq_ignore_ascii_case(&normalize_path(exe_path))
+                } else {
+                    file_name(entry).eq_ignore_ascii_case(name)
+                };
+                if same {
                     return true;
                 }
             } else if entry.eq_ignore_ascii_case(name)

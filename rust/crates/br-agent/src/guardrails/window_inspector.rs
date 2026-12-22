@@ -85,6 +85,9 @@ type PathCache = HashMap<(u32, u64), (String, i64)>;
 static PATH_CACHE: LazyLock<Mutex<PathCache>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+static LISTED_NAMES: LazyLock<Mutex<(i64, HashMap<u32, String>)>> =
+    LazyLock::new(|| Mutex::new((i64::MIN / 2, HashMap::new())));
+
 pub(crate) const SHELL_CLASSES: &[&str] = &[
     "Progman",
     "WorkerW",
@@ -166,11 +169,27 @@ impl WindowInspector {
     }
 
     pub fn process_path(pid: u32) -> String {
-        Self::process_path_with(
+        let path = Self::process_path_with(
             pid,
             crate::native::get_process_creation_time,
             crate::native::get_process_image_path,
-        )
+        );
+        if path.is_empty() && pid != 0 {
+            Self::listed_name(pid)
+        } else {
+            path
+        }
+    }
+
+    // PRIVACY: Windows can refuse the path of another account's program; its file name from the process list still lets app exclusions and the private window check work.
+    fn listed_name(pid: u32) -> String {
+        let now = tick_count64();
+        let mut cache = LISTED_NAMES.lock().unwrap_or_else(|e| e.into_inner());
+        let age = now - cache.0;
+        if age >= 2_000 || (age >= 250 && !cache.1.contains_key(&pid)) {
+            *cache = (now, crate::native::list_processes().into_iter().collect());
+        }
+        cache.1.get(&pid).cloned().unwrap_or_default()
     }
 
     pub fn process_path_with<C, P>(pid: u32, creation_of: C, path_of: P) -> String
