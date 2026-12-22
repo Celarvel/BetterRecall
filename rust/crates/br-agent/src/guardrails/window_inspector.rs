@@ -11,11 +11,11 @@ use br_contracts::PrivacySettings;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetForegroundWindow, GetWindow,
-    GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
-    IsWindowVisible, WDA_NONE, WS_EX_TOOLWINDOW,
+    EnumWindows, FindWindowExW, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetForegroundWindow,
+    GetWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, WDA_NONE, WS_EX_TOOLWINDOW,
 };
-use windows::core::BOOL;
+use windows::core::{BOOL, PCWSTR, w};
 
 use crate::guardrails::policy::{BadgeResult, GuardDecision, GuardReason, GuardrailPolicy, WindowInfo};
 use crate::native::{
@@ -105,14 +105,43 @@ impl WindowInspector {
         // SAFETY: GetAncestor validates the HWND internally and returns null for invalid handles.
         let root = unsafe { GetAncestor(h, GA_ROOT) };
         let eff = if root.0.is_null() { hwnd } else { root.0 as isize };
-        let pid = Self::window_pid(eff);
+        let class_name = get_class_name(eff);
+        let pid = Self::app_pid(eff, &class_name);
         Some(WindowInfo {
             hwnd: eff,
             pid,
             exe_path: Self::process_path(pid),
             title: get_window_text(eff),
-            class_name: get_class_name(eff),
+            class_name,
         })
+    }
+
+    pub const STORE_FRAME_CLASS: &'static str = "ApplicationFrameWindow";
+
+    pub fn app_pid(hwnd: isize, class_name: &str) -> u32 {
+        Self::app_pid_with(class_name, Self::window_pid(hwnd), || {
+            // SAFETY: FindWindowExW validates the parent HWND and the class name is a static NUL-terminated string.
+            let core = unsafe {
+                FindWindowExW(
+                    Some(HWND(hwnd as *mut c_void)),
+                    None,
+                    w!("Windows.UI.Core.CoreWindow"),
+                    PCWSTR::null(),
+                )
+            };
+            core.map_or(0, |c| Self::window_pid(c.0 as isize))
+        })
+    }
+
+    // PRIVACY: a Store app's window belongs to ApplicationFrameHost, so exclusions must look at the app that owns the core window inside it.
+    pub fn app_pid_with(class_name: &str, frame_pid: u32, core_pid: impl FnOnce() -> u32) -> u32 {
+        if class_name != Self::STORE_FRAME_CLASS {
+            return frame_pid;
+        }
+        match core_pid() {
+            0 => frame_pid,
+            pid => pid,
+        }
     }
 
     pub fn foreground() -> Option<WindowInfo> {
@@ -294,7 +323,8 @@ impl WindowInspector {
             let Some(r) = Self::try_get_bounds(hwnd) else {
                 continue;
             };
-            let pid = Self::window_pid(hwnd);
+            let cls = get_class_name(hwnd);
+            let pid = Self::app_pid(hwnd, &cls);
             let exe = Self::process_path(pid);
             let own = pid == own_pid
                 || (!install_dir.is_empty()
@@ -310,7 +340,6 @@ impl WindowInspector {
             {
                 any_affinity = true;
             }
-            let cls = get_class_name(hwnd);
             if SHELL_CLASSES.contains(&cls.as_str()) {
                 continue;
             }

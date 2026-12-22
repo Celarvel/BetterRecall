@@ -374,6 +374,15 @@ impl GuardrailPolicy {
         if Self::is_denied_path(&w.exe_path, &p.deny_path_prefixes) {
             return GuardReason::DenyPath;
         }
+        // PRIVACY: exclusions of ApplicationFrameHost made before Store apps were resolved to their own program keep working.
+        if w.class_name == WindowInspector::STORE_FRAME_CLASS
+            && Self::is_denied_exe(
+                &expand_env_vars(r"%SystemRoot%\System32\ApplicationFrameHost.exe"),
+                p,
+            )
+        {
+            return GuardReason::DenyProcess;
+        }
         if Self::title_matches(&w.title, &p.deny_title_patterns) {
             return GuardReason::DenyTitle;
         }

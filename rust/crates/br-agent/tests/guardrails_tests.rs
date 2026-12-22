@@ -564,6 +564,33 @@ fn no_ui_automation_hides_every_titled_browser_window_only() {
 }
 
 #[test]
+fn store_app_windows_are_judged_by_the_app_inside_the_frame() {
+    let _why = br_testwhy::why!("s20 G5: Store app windows were seen as ApplicationFrameHost.exe, so excluding the real program did nothing; the core window's process is used, the frame host when there is none, and old exclusions of the frame host still work");
+    use br_agent::guardrails::WindowInspector;
+    let frame = WindowInspector::STORE_FRAME_CLASS;
+    assert_eq!(20, WindowInspector::app_pid_with(frame, 10, || 20));
+    assert_eq!(10, WindowInspector::app_pid_with(frame, 10, || 0));
+    assert_eq!(10, WindowInspector::app_pid_with("Notepad", 10, || 20));
+
+    let calc = WindowInfo {
+        class_name: frame.to_string(),
+        ..win(r"C:\Program Files\WindowsApps\Calc_1\CalculatorApp.exe", "Calculator")
+    };
+    let deny = |names: &[&str], folders: &[&str]| {
+        let p = PrivacySettings {
+            deny_processes: names.iter().map(|s| s.to_string()).collect(),
+            deny_path_prefixes: folders.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        };
+        GuardrailPolicy::match_deny_lists(&calc, &p)
+    };
+    assert_eq!(GuardReason::None, deny(&[], &[]));
+    assert_eq!(GuardReason::DenyProcess, deny(&["CalculatorApp.exe"], &[]));
+    assert_eq!(GuardReason::DenyPath, deny(&[], &[r"C:\Program Files\WindowsApps\Calc_1"]));
+    assert_eq!(GuardReason::DenyProcess, deny(&["ApplicationFrameHost.exe"], &[]));
+}
+
+#[test]
 fn d1_path_cache_keyed_by_pid_and_creation_time() {
     let _why = br_testwhy::why!("PRIVACY / D1 (8bfca25): Windows PID reuse let a denied app inherit a cached allowed path; cache must key on (pid, creation_time) and skip failed lookups (agents.md 5)");
     use br_agent::guardrails::WindowInspector;
