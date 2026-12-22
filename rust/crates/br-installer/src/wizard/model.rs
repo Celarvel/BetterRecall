@@ -13,8 +13,6 @@ use crate::progress::Step;
 use crate::strings;
 use crate::wizard::ids::{
     IDC_MODELS_FULL, IDC_MODELS_LATER, IDC_MODELS_MINIMAL, IDC_SYSCHECK_FULL, IDC_SYSCHECK_LITE,
-    IDD_FINISH, IDD_LICENCE, IDD_MODELS,
-    IDD_PROGRESS, IDD_READY, IDD_SYSCHECK, IDD_UNINSTALL_CONFIRM,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,19 +29,6 @@ pub enum PageId {
 }
 
 impl PageId {
-    pub fn dialog_id(self) -> u16 {
-        match self {
-            Self::Language | Self::Choose => 0,
-            Self::Licence => IDD_LICENCE,
-            Self::SystemCheck => IDD_SYSCHECK,
-            Self::Models => IDD_MODELS,
-            Self::Ready => IDD_READY,
-            Self::UninstallConfirm => IDD_UNINSTALL_CONFIRM,
-            Self::Progress => IDD_PROGRESS,
-            Self::Finish => IDD_FINISH,
-        }
-    }
-
     pub fn header_for(self, action: Action, upgrade: bool) -> &'static str {
         if upgrade && action == Action::Install {
             match self {
@@ -382,17 +367,6 @@ impl WizardModel {
         }
     }
 
-    pub fn show_flags(buttons: &WizardButtons) -> (u32, u32) {
-        const BACK: u32 = 0x1;
-        const NEXT: u32 = 0x2;
-        const FINISH: u32 = 0x4;
-        let mut show = if buttons.finish { FINISH } else { NEXT };
-        if buttons.back {
-            show |= BACK;
-        }
-        (show, BACK | NEXT | FINISH)
-    }
-
     pub fn edition_for_install(&self) -> Option<Edition> {
         let full_blocked = (self.upgrade || self.installed)
             && self.edition == Edition::Full
@@ -655,51 +629,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn back_arrow_hidden_where_back_is_dead_and_finish_shown_on_end_pages() {
-        let _why = br_testwhy::why!("84fe146 (U34, V28): Aero wizard left a dead Back arrow on Progress/Finish and hid Finish; show_flags hides Back and shows Finish on end pages");
-        let m = WizardModel::new(WizardInit::default());
-        let mask = 0x1 | 0x2 | 0x4;
-        assert_eq!(
-            (0x2, mask),
-            WizardModel::show_flags(&m.buttons_for(PageId::Progress))
-        );
-        assert_eq!(
-            (0x4, mask),
-            WizardModel::show_flags(&m.buttons_for(PageId::Finish))
-        );
-        assert_eq!(
-            (0x2 | 0x1, mask),
-            WizardModel::show_flags(&m.buttons_for(PageId::Ready))
-        );
-    }
-
-    #[test]
-    fn uninstall_warning_sits_below_all_radios() {
-        let _why = br_testwhy::why!("84fe146 (V28): keep-models uninstall warning appeared under wrong radio; warning and confirm checkbox must sit below all 3 radios");
-        let rc = include_str!("../../build.rs");
-        let control = |id: &str| -> (i32, i32, i32) {
-            let line = rc
-                .lines()
-                .find(|l| l.contains(&format!("\"\", {id},")))
-                .unwrap_or_else(|| panic!("control {id}"));
-            let nums: Vec<i32> = line
-                .split(',')
-                .skip(2)
-                .take(4)
-                .map(|v| v.trim().parse().unwrap())
-                .collect();
-            (nums[0], nums[1], nums[1] + nums[3])
-        };
-        let radios = ["1301", "1305", "1302"].map(control);
-        let lowest = radios.iter().map(|r| r.2).max().unwrap();
-        for id in ["1303", "1304"] {
-            let (x, y, _) = control(id);
-            assert_eq!(radios[0].0, x, "{id} left edge");
-            assert!(y > lowest, "{id} below the radios");
-        }
-    }
-
-    #[test]
     fn page_order_matches_action() {
         let _why = br_testwhy::why!("documented: wizard page sequences for Install, Modify, and Uninstall actions (agents.md 3.9)");
         assert_eq!(
@@ -741,7 +670,6 @@ mod tests {
         assert_eq!(pages_for(Action::Uninstall, true), pages_for_action(Action::Uninstall));
         let b = WizardModel::new(WizardInit::default()).buttons_for(PageId::SystemCheck);
         assert!(b.back && b.next && b.cancel && !b.finish);
-        assert_eq!(PageId::SystemCheck.dialog_id(), IDD_SYSCHECK);
         let lines = strings::hw_issue_lines(&[
             crate::hwcheck::HwIssue::FewCores(4),
             crate::hwcheck::HwIssue::LowRam(8 * 1024),
