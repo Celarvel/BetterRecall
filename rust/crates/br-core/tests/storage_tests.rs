@@ -1077,7 +1077,7 @@ fn retention_that_cannot_delete_an_image_still_clears_the_rest() {
 
 #[test]
 fn deleting_for_space_reports_images_it_could_not_delete() {
-    let _why = br_testwhy::why!("r-embed2 E1: rows whose images stayed on disk counted as freed space, so one storage check deleted a whole month; the error comes back and the guard stops after one batch");
+    let _why = br_testwhy::why!("r-embed2 E1: rows whose images stayed on disk counted as freed space, so one storage check deleted a whole month; the error comes back and the guard stops. Changed for r-s21c R1: the rows of that batch stay too, because the guard runs every 30 s and each run deleted one more batch without freeing space");
     let t = TempStore::new();
     let ts = Utc::now() - ChronoDuration::days(1);
     for i in 0..6 {
@@ -1090,11 +1090,12 @@ fn deleting_for_space_reports_images_it_could_not_delete() {
     let res = t.store().delete_for_space(2);
     lock.exec_batch("ROLLBACK").expect("unlock");
     assert!(
-        matches!(res, Err(br_core::StoreError::ImagesLeft { rows: 2, images: 2, .. })),
+        matches!(res, Err(br_core::StoreError::ImagesLeft { rows: 0, images: 2, .. })),
         "{res:?}"
     );
-    assert_eq!(4, t.store().pending_embedding_count().expect("rows left"));
+    assert_eq!(6, t.store().pending_embedding_count().expect("rows left"));
     assert_eq!(2, t.store().delete_for_space(2).expect("free again"));
+    assert_eq!(4, t.store().pending_embedding_count().expect("rows left"));
 }
 
 #[test]
@@ -1160,4 +1161,40 @@ fn a_capture_whose_image_is_missing_is_not_tried_again_for_ever() {
     assert_eq!(0, s.pending_embedding_count().expect("jobs"));
     assert!(s.requeue_set_aside(None, 4).expect("requeue").is_empty());
     assert_eq!(1, s.count_purge(&PurgeScope::for_id(&id)).expect("row"));
+}
+
+#[test]
+fn space_checks_keep_the_history_of_a_month_whose_images_stay() {
+    let _why = br_testwhy::why!("r-s21c R1: with the oldest month file read-only or damaged, every storage check, one per 30 s, deleted 500 captures and freed nothing; images are deleted first and no row goes without them");
+    for damaged in [false, true] {
+        let mut t = TempStore::new();
+        let old = Utc::now() - ChronoDuration::days(40);
+        for i in 0..6 {
+            let ts = if i < 4 { old } else { Utc::now() };
+            t.store()
+                .add_screen_capture(&screen(ts + ChronoDuration::milliseconds(i), "a.exe", "x", true))
+                .expect("add");
+        }
+        t.close();
+        let month = DataPaths::keyframes_dir(t.home.path()).join(format!("{}.db", old.format("%Y-%m")));
+        let bytes = fs::read(&month).expect("read");
+        let mut access = fs::metadata(&month).expect("month").permissions();
+        if damaged {
+            fs::write(&month, vec![7u8; bytes.len()]).expect("damage");
+        } else {
+            access.set_readonly(true);
+            fs::set_permissions(&month, access.clone()).expect("read-only");
+        }
+        t.reopen();
+        let res: Vec<bool> = (0..3).map(|_| t.store().delete_for_space(2).is_err()).collect();
+        let left = t.store().pending_embedding_count().expect("rows");
+        t.close();
+        #[allow(clippy::permissions_set_readonly_false)]
+        access.set_readonly(false);
+        let _ = fs::set_permissions(&month, access);
+        assert_eq!((vec![true; 3], 6), (res, left), "damaged {damaged}");
+        fs::write(&month, bytes).expect("repair");
+        t.reopen();
+        assert_eq!(2, t.store().delete_for_space(2).expect("works again"));
+    }
 }

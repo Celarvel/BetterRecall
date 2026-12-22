@@ -1550,7 +1550,7 @@ impl EncryptedStore {
     }
 
     // PRIVACY: an image that could not be deleted is left to the next maintenance sweep, which removes every image no row owns.
-    fn delete_images_locked(
+    pub(crate) fn delete_images_locked(
         &self,
         st: &mut WriteState,
         month: &str,

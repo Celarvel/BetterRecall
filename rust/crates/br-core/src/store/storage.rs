@@ -4,7 +4,7 @@
 //! Storage policy: change score and window/app switch flag per screen row, progressive thinning,
 //! deletion for space (`storage.overwrite`), legacy month-file rebuild, and live/free byte counts.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -16,7 +16,7 @@ use crate::log::Log;
 use crate::sqlite::{Connection, Value};
 use crate::store::StoreError;
 use crate::store::encrypted_store::{
-    EncryptedStore, WriteState, db_trio, shm_path, take_notice_locked, wal_path,
+    EncryptedStore, WriteState, db_trio, in_list, shm_path, take_notice_locked, wal_path,
 };
 use crate::win32;
 
@@ -251,6 +251,15 @@ impl EncryptedStore {
                     if rids.is_empty() {
                         break;
                     }
+                    // PRIVACY: images go first. If they cannot, the rows stay too: deleting rows alone frees nothing, and the next check would go on with newer history.
+                    for (m, l) in Self::images_by_month(st.w()?, &rids)? {
+                        if let Err(e) = self.delete_images_locked(&mut st, &m, &l) {
+                            let reason = e.to_string();
+                            let e = StoreError::ImagesLeft { rows: total, images: l.len(), reason };
+                            Log::warn_err("storage: no space freed", &e.to_string());
+                            return Err(e);
+                        }
+                    }
                     total += match self.delete_rows_locked(&mut st, &rids) {
                         Err(StoreError::ImagesLeft { rows, images, reason }) => {
                             let e = StoreError::ImagesLeft { rows: total + rows, images, reason };
@@ -274,6 +283,23 @@ impl EncryptedStore {
         };
         self.raise(notice);
         res
+    }
+
+    fn images_by_month(
+        w: &Connection,
+        rids: &[i64],
+    ) -> Result<BTreeMap<String, Vec<i64>>, StoreError> {
+        let mut months: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+        for chunk in rids.chunks(500) {
+            let mut stmt = w.prepare(&format!(
+                "SELECT kf_month, rid FROM captures WHERE rid IN ({}) AND +kf_month IS NOT NULL",
+                in_list(chunk)
+            ))?;
+            while stmt.step()? {
+                months.entry(stmt.get_string(0)?).or_default().push(stmt.get_i64(1)?);
+            }
+        }
+        Ok(months)
     }
 
     fn drop_empty_month_files_locked(&self, st: &mut WriteState) -> Result<(), StoreError> {
