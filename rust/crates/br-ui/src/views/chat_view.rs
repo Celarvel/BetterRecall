@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
+    IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
@@ -49,6 +49,7 @@ pub struct ChatView {
     focus_handle: FocusHandle,
     last_lang: &'static str,
     bars_w: f32,
+    msgs_scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -97,6 +98,7 @@ impl ChatView {
             focus_handle,
             last_lang: crate::i18n::current(),
             bars_w: 0.0,
+            msgs_scroll: ScrollHandle::new(),
             _subscriptions: vec![sub],
         }
     }
@@ -135,8 +137,12 @@ impl ChatView {
     }
 
     pub fn load_detail_if_current(&mut self, ticket: u64, detail: ChatDetail, cx: &mut Context<Self>) -> bool {
+        if !self.m.is_current_open(ticket) {
+            return false;
+        }
         self.stop();
         let loaded = self.m.load_if_current(ticket, detail);
+        self.msgs_scroll.scroll_to_bottom();
         cx.notify();
         loaded
     }
@@ -144,6 +150,7 @@ impl ChatView {
     pub fn load_detail(&mut self, detail: ChatDetail, cx: &mut Context<Self>) {
         self.stop();
         self.m.load(detail);
+        self.msgs_scroll.scroll_to_bottom();
         cx.notify();
     }
 
@@ -181,6 +188,7 @@ impl ChatView {
         }
         self.input
             .update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
+        self.msgs_scroll.scroll_to_bottom();
 
         if !self.agent.is_live() {
             self.m.last_question = Some(trimmed.clone());
@@ -395,6 +403,10 @@ fn local_server_bar(ai: &crate::mock::AiStatus) -> Option<(InfoBarSeverity, &'st
             tr("Questions and captures go to the AI server on this PC. That server is a separate program and can forward them to the internet."),
         )
     })
+}
+
+fn scrolled_to_end(offset_y: Pixels, max_y: Pixels) -> bool {
+    max_y + offset_y <= px(16.0)
 }
 
 impl Render for ChatView {
@@ -644,12 +656,16 @@ impl Render for ChatView {
                 })
                 .collect();
 
+            if scrolled_to_end(self.msgs_scroll.offset().y, self.msgs_scroll.max_offset().y) {
+                self.msgs_scroll.scroll_to_bottom();
+            }
             div()
                 .id("chat-scroll-msgs")
                 .flex_1()
                 .min_h_0()
                 .w_full()
                 .overflow_y_scroll()
+                .track_scroll(&self.msgs_scroll)
                 .child(
                     v_flex()
                         .w_full()
@@ -925,6 +941,14 @@ pub fn ask_block_reason(ai: &crate::mock::AiSettings, status: &crate::mock::AiSt
 mod tests {
     use super::*;
     use crate::mock::{AiStatus, MockAgent, MockOptions};
+
+    #[test]
+    fn answer_is_followed_only_from_the_end() {
+        let _why = br_testwhy::why!("H31: a new answer was not scrolled into view; scrolled_to_end follows it while the user is at the end and leaves the position alone after scrolling up");
+        assert!(scrolled_to_end(px(0.0), px(0.0)));
+        assert!(scrolled_to_end(px(-500.0), px(500.0)));
+        assert!(!scrolled_to_end(px(-400.0), px(500.0)));
+    }
 
     #[test]
     fn local_server_bar_never_promises_data_stays_s20_f8() {
