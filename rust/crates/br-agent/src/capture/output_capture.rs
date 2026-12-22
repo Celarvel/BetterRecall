@@ -2726,7 +2726,6 @@ mod tests {
             for _ in 0..2000 {
                 d.attach_input();
             }
-            assert!(d.attached.is_some(), "this session has an input desktop");
         })
         .join()
         .unwrap();

@@ -7,7 +7,7 @@ use br_agent::worker::WorkerSettingsDiff;
 
 #[test]
 fn worker_side_settings_are_detected() {
-    let _why = br_testwhy::why!("62f7d8f: WorkerSettingsDiff must detect worker-side setting changes for restart and ignore agent-only keys like intervalMs/nsfwThreshold (agents.md 2.3)");
+    let _why = br_testwhy::why!("62f7d8f: WorkerSettingsDiff must detect worker-side setting changes for restart and ignore agent-only keys like nsfwThreshold (agents.md 2.3); A10: the worker picks models by capture.intervalMs, so it counts too");
     let a = Settings::default();
     assert_eq!(None, WorkerSettingsDiff::changed(&a, &Settings::default()));
     let mut b = Settings::default();
@@ -23,9 +23,10 @@ fn worker_side_settings_are_detected() {
     d.index.dim = 512;
     assert_eq!(Some("index.dim"), WorkerSettingsDiff::changed(&a, &d));
     let mut e = Settings::default();
-    e.capture.interval_ms = 5000;
     e.privacy.nsfw_threshold = 0.5;
     assert_eq!(None, WorkerSettingsDiff::changed(&a, &e));
+    e.capture.interval_ms = 5000;
+    assert_eq!(Some("perf.captureIntervalMs"), WorkerSettingsDiff::changed(&a, &e));
 
     let mut f = Settings::default();
     f.privacy.nsfw_level = "balanced".to_string();
