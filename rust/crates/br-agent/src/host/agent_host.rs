@@ -3104,6 +3104,7 @@ impl AgentHost {
         self.thumbs.clear_cache();
         self.clear_audio();
         self.gate.lock_by_user();
+        self.gate_lock_now();
         self.save_holds();
         let s = self.settings();
         if s.ai.bypass_permissions || s.mcp.bypass_permissions {
@@ -3264,6 +3265,7 @@ impl AgentHost {
                         g.cancel_shots();
                     }
                     self.gate.close();
+                    self.gate_lock_now();
                     self.thumbs.clear_cache();
                 }
                 self.sampler.clear();
@@ -3849,6 +3851,13 @@ impl AgentHost {
     fn sync_gate_lock(&self, g: &crate::host::gate_host::GateRuntime, s: &Settings) {
         let stopped = self.gate.is_user_locked() || self.pause.has("keylocked") || self.pause.has("panic");
         g.update_lock(stopped, !self.is_unlocked_for_rules(s), s.ipc.work_while_locked);
+    }
+
+    // LOCK: rules learn of a lock at once; the status tick alone leaves up to a second in which a rule still starts.
+    fn gate_lock_now(&self) {
+        if let Some(g) = self.gate_rt() {
+            self.sync_gate_lock(&g, &self.settings());
+        }
     }
 
     fn gate_tick(&self, s: &Settings, store_open: bool) {
@@ -6593,6 +6602,7 @@ impl AgentControl for AgentHost {
             g.cancel_shots();
         }
         self.gate.lock_by_user();
+        self.gate_lock_now();
         self.save_holds();
         self.thumbs.clear_cache();
         self.sampler.clear();
@@ -7504,6 +7514,48 @@ mod ocr_alert_tests {
         assert!(!is_balloon_quiet_state(UserNotificationState::NotPresent));
         assert!(!is_balloon_quiet_state(UserNotificationState::Unknown));
         assert!(!is_balloon_quiet_state(UserNotificationState::App));
+    }
+}
+
+#[cfg(test)]
+mod gate_lock_tests {
+    use super::*;
+
+    #[test]
+    fn rules_are_held_as_soon_as_betterrecall_locks() {
+        let _why = br_testwhy::why!("s21 D17: Recall Gate learned of a lock or panic on the next status tick, so rules could still start for up to a second after it; lock and panic tell it at once");
+        let home = std::env::var_os("BR_TEST_TMP")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("gate-lock-now-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let settings = r#"{"security":{"keyProtection":"dpapi","requireUnlock":false},"gate":{"enabled":true}}"#;
+        std::fs::write(br_contracts::DataPaths::settings_file(&home), settings).unwrap();
+        let options = br_contracts::CoreHostOptions { home: home.clone(), install_dir: home.clone() };
+        let core = CoreHost::create_with_hello_probe(options, false);
+        core.open_store(&CancelToken::none()).unwrap();
+        let host = AgentHost::new(core.clone(), AgentOptions { install_dir: home.clone(), home: home.clone(), autostart: false });
+        host.gate_init();
+        host.gate_start();
+        let rt = host.gate_rt().unwrap();
+        let toml = "version = 1\n[[rule]]\nname = \"a\"\noutside = true\nmax_running = 8\ntrigger = { manual = true }\nstep = []\n".to_string();
+        rt.call(br_core::GateCall::Set { toml, base: None, presence_ok: true }, true).unwrap();
+        let run = || {
+            let source = br_core::GateSource::Outside;
+            rt.call(br_core::GateCall::Run { rule: "a".to_string(), dry: false, source, payload: None, caller: None }, true).unwrap()
+        };
+        for lock in [|h: &AgentHost| AgentControl::lock(h), |h: &AgentHost| h.panic_lock()] {
+            host.open_read_gate();
+            host.gate_lock_now();
+            assert!(run().contains("runId"));
+            lock(&host);
+            assert_eq!(run(), r#"{"held":true}"#);
+        }
+        rt.stop();
+        host.shutdown();
+        core.shutdown();
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
 
