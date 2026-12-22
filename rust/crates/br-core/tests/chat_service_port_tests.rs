@@ -19,7 +19,7 @@ use br_contracts::{
 use br_core::{
     AiBudget, BasicTextRedactor, CancelToken, ChatDeps, ChatFailure, ChatProvider, ChatService,
     ChatShareGate, CommandProcessor, DescribeError, DescribeRedactor, OutgoingImage,
-    PassThroughRedactor, ProviderErrors, ProviderHttp, ProviderStreamError, ShareGateInput,
+    PassThroughRedactor, ProviderErrors, ProviderHttp, ProviderStreamError, ProviderTurn, ShareGateInput,
     SseReadError, TransportError,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -1380,4 +1380,181 @@ fn chat_verb_gates_gemini_e2e_lock_endpoint_ai_off_and_panic() {
     assert!(evs_401.iter().any(|(_, d, _)| d.as_ref().is_some_and(|v| v["type"] == "error")));
     let audit_after_401 = f.store.read_audit(50).unwrap();
     assert!(audit_after_401.iter().any(|a| a.verb == "chat gemini" && a.result_count == 0));
+}
+
+fn tool_turn(calls: &[(&str, serde_json::Value)]) -> ProviderTurn {
+    let mut t = ScriptProvider::search("", calls.len());
+    for (c, (name, args)) in t.calls.iter_mut().zip(calls) {
+        c.name = (*name).to_string();
+        c.args = args.as_object().unwrap().clone();
+    }
+    t
+}
+
+fn card(evs: &[ChatEvent]) -> Option<&ChatEvent> {
+    evs.iter().find(|e| e.event_type == "approval")
+}
+
+fn add_shot(h: &ChatHarness, min_ago: i64, app: &str, title: &str, text: &str, seed: i32) -> String {
+    let t = *h.now.lock().unwrap() - ChronoDuration::minutes(min_ago);
+    let mut s = screen(t, app, title, true);
+    s.text = Some(text.to_string());
+    let id = h.store.add_screen_capture(&s).unwrap();
+    h.store.set_embedding(&id, &vec_seeded(seed), &vec_info()).unwrap();
+    h.embedder.map.lock().unwrap().insert(title.to_string(), vec_seeded(seed));
+    id
+}
+
+fn period() -> serde_json::Value {
+    json!({ "from": "2026-11-10T11:00:00Z" })
+}
+
+#[test]
+fn a_timeline_card_does_not_allow_text_and_images_later_s21_e1() {
+    let _why = br_testwhy::why!("s21 E1: a card that showed only time and title let a later search send the text and image of the same capture without asking; the card's title, text and image are remembered per capture");
+    let h = ChatHarness::new(Some(Arc::new(FixedRedactor::ok())));
+    h.settings.lock().unwrap().ai.share = AiShare::TEXT_IMAGES.to_string();
+    let id = add_shot(&h, 10, "chrome.exe", "invoice", "amount due forty", 1);
+
+    h.provider.push(tool_turn(&[("app_timeline", period())]));
+    h.provider.push(ScriptProvider::search("invoice", 1));
+    let evs = h.send(None, "what did I do?");
+    let first = card(&evs).expect("timeline card");
+    let item = &first.items.as_ref().unwrap()[0];
+    assert!(item.image.is_none() && !item.text.contains("amount due"));
+
+    let evs = h.approve(first.token.as_deref().unwrap(), &[]);
+    let second = card(&evs).expect("text and image of an approved title need a new card");
+    let item = &second.items.as_ref().unwrap()[0];
+    assert_eq!(id, item.id);
+    assert!(item.image.is_some() && item.text.contains("amount due"));
+    assert!(h.transport.recorded().iter().all(|r| !r.body.contains("amount due")));
+
+    h.provider.push(tool_turn(&[
+        ("app_timeline", period()),
+        ("search_history", json!({ "query": "invoice" })),
+        ("get_images", period()),
+    ]));
+    h.provider.push(ScriptProvider::answer("Forty", "end"));
+    let evs = h.approve(second.token.as_deref().unwrap(), &[]);
+    assert!(card(&evs).is_none(), "everything here was on a card already");
+    assert_eq!("done", evs.last().unwrap().event_type);
+}
+
+#[test]
+fn images_over_the_card_limit_ask_again_s21_e1() {
+    let _why = br_testwhy::why!("s21 E1: with ai.chatMaxImages 1 a card showed one image of two captures and get_images then sent the other one without asking; only the capture with the new image is asked again");
+    let h = ChatHarness::new(Some(Arc::new(FixedRedactor::ok())));
+    {
+        let mut s = h.settings.lock().unwrap();
+        s.ai.share = AiShare::TEXT_IMAGES.to_string();
+        s.ai.chat_max_images = 1;
+    }
+    add_shot(&h, 20, "chrome.exe", "invoice", "first page", 1);
+    add_shot(&h, 10, "chrome.exe", "invoice", "second page", 1);
+
+    h.provider.push(ScriptProvider::search("invoice", 1));
+    let evs = h.send(None, "invoice?");
+    let first = card(&evs).expect("card");
+    let items = first.items.as_ref().unwrap();
+    assert_eq!(2, items.len());
+    let plain = items.iter().find(|i| i.image.is_none()).expect("one item without image").clone();
+
+    let at = |m: i64| (plain.ts + ChronoDuration::minutes(m)).to_rfc3339();
+    h.provider.push(tool_turn(&[("get_images", json!({ "from": at(-2), "to": at(2) }))]));
+    let evs = h.approve(first.token.as_deref().unwrap(), &[]);
+    let second = card(&evs).expect("an image no card showed needs a card");
+    let items = second.items.as_ref().unwrap();
+    assert_eq!(vec![plain.id.as_str()], items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>());
+    assert!(items[0].image.is_some());
+}
+
+#[test]
+fn raising_the_share_level_covers_only_what_a_card_showed_s21_e1() {
+    let _why = br_testwhy::why!("s21 E1: after raising ai.share one approved card for another capture let the text of captures approved at metadata go out without asking");
+    let h = ChatHarness::new(None);
+    h.settings.lock().unwrap().ai.share = AiShare::METADATA.to_string();
+    let a = add_shot(&h, 20, "a.exe", "alpha", "alpha secret plan", 1);
+    let b = add_shot(&h, 10, "b.exe", "beta", "beta body", 2);
+
+    h.provider.push(ScriptProvider::search_in("alpha", "a.exe"));
+    h.provider.push(ScriptProvider::answer("ok", "end"));
+    let evs = h.send(None, "alpha?");
+    let chat = evs[0].chat_id.clone().unwrap();
+    h.approve(card(&evs).unwrap().token.as_deref().unwrap(), &[]);
+
+    h.settings.lock().unwrap().ai.share = AiShare::TEXT.to_string();
+    h.provider.push(ScriptProvider::search_in("beta", "b.exe"));
+    h.provider.push(ScriptProvider::answer("ok", "end"));
+    let evs = h.send(Some(&chat), "beta?");
+    let c = card(&evs).unwrap();
+    assert_eq!(b, c.items.as_ref().unwrap()[0].id);
+    h.approve(c.token.as_deref().unwrap(), &[]);
+
+    h.provider.push(ScriptProvider::search_in("alpha", "a.exe"));
+    let evs = h.send(Some(&chat), "alpha again?");
+    let c = card(&evs).expect("alpha was approved without its text");
+    assert_eq!(a, c.items.as_ref().unwrap()[0].id);
+    assert!(h.transport.recorded().iter().all(|r| !r.body.contains("alpha secret plan")));
+}
+
+#[test]
+fn one_card_row_lists_all_a_step_sends_of_a_capture_s21_e1() {
+    let _why = br_testwhy::why!("s21 E1: when two tools of one step returned the same capture, its card row showed only the first, smaller version while both were sent");
+    let h = ChatHarness::new(Some(Arc::new(FixedRedactor::ok())));
+    h.settings.lock().unwrap().ai.share = AiShare::TEXT_IMAGES.to_string();
+    add_shot(&h, 10, "chrome.exe", "invoice", "amount due forty", 1);
+    h.provider.push(tool_turn(&[
+        ("app_timeline", period()),
+        ("search_history", json!({ "query": "invoice" })),
+    ]));
+    let evs = h.send(None, "invoice?");
+    let items = card(&evs).unwrap().items.clone().unwrap();
+    assert_eq!(1, items.len());
+    assert!(items[0].image.is_some());
+    let lines: Vec<&str> = items[0].text.lines().map(str::trim_start).collect();
+    assert_eq!(4, lines.len(), "{lines:?}");
+    assert!(lines[1].starts_with("title: invoice"));
+    assert!(lines[2].starts_with("text: amount due forty"));
+    assert!(lines[3].starts_with("in front until "));
+}
+
+struct GrowingRedactor(AtomicI32);
+
+impl DescribeRedactor for GrowingRedactor {
+    fn redact(
+        &self,
+        _: &str,
+        mut image: OutgoingImage,
+        _: &CancelToken,
+    ) -> Result<OutgoingImage, DescribeError> {
+        image.width = self.0.load(Ordering::Acquire);
+        image.redacted = true;
+        Ok(image)
+    }
+
+    fn redacts_images(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_larger_image_than_the_card_showed_asks_again_s21_e1() {
+    let _why = br_testwhy::why!("s21 E1: a card that showed a small preview also allowed the full-size screenshot after ai.fullImages was turned on");
+    let red = Arc::new(GrowingRedactor(AtomicI32::new(768)));
+    let h = ChatHarness::new(Some(red.clone()));
+    h.settings.lock().unwrap().ai.share = AiShare::TEXT_IMAGES.to_string();
+    add_shot(&h, 10, "chrome.exe", "invoice", "amount due forty", 1);
+    h.provider.push(ScriptProvider::search("invoice", 1));
+    h.provider.push(ScriptProvider::answer("ok", "end"));
+    let evs = h.send(None, "invoice?");
+    let chat = evs[0].chat_id.clone().unwrap();
+    h.approve(card(&evs).unwrap().token.as_deref().unwrap(), &[]);
+
+    for (width, asks) in [(768, false), (400, false), (1920, true)] {
+        red.0.store(width, Ordering::Release);
+        h.provider.push(ScriptProvider::search("invoice", 1));
+        h.provider.push(ScriptProvider::answer("ok", "end"));
+        assert_eq!(asks, card(&h.send(Some(&chat), "again?")).is_some(), "width {width}");
+    }
 }
