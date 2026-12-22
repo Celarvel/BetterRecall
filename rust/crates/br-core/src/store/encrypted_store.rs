@@ -186,7 +186,7 @@ impl EncryptedStore {
         }
         let key_fn: KeyFn = Arc::new(move || {
             vault
-                .derive("betterrecall-sqlite")
+                .derive(crate::crypto::key_vault::STORE_LABEL)
                 .map_err(StoreError::Crypto)
         });
         Self::open_inner(home, key_fn, index).map_err(|e| {

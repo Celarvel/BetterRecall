@@ -39,18 +39,38 @@ fn hmac_sha512(key: &[u8], parts: &[&[u8]]) -> Zeroizing<[u8; 64]> {
     out
 }
 
+fn first_pages(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    File::open(path)?.take((PAGE * PAGES_CHECKED) as u64).read_to_end(&mut data)?;
+    Ok(data)
+}
+
+fn blank_salt(data: &[u8]) -> bool {
+    data[..SALT].iter().all(|b| *b == data[0])
+}
+
 // PRIVACY: a wrong key and a damaged first page give the same SQLite error. Only a page that this key signed, or a salt that no random source makes, proves that the file is ours and damaged; anything else stays where it is.
 pub(crate) fn proves_damage(path: &Path, key: &[u8]) -> bool {
-    let mut data = Vec::new();
-    let read = File::open(path)
-        .and_then(|f| f.take((PAGE * PAGES_CHECKED) as u64).read_to_end(&mut data));
-    if read.is_err() || data.len() < PAGE || key.len() > 128 {
+    let Ok(data) = first_pages(path) else {
+        return false;
+    };
+    data.len() >= PAGE && (blank_salt(&data) || signed_by(&data, key))
+}
+
+// PRIVACY: reads the file only. SQLite would throw away the write-ahead log of a store that it opens with a wrong key. None means it cannot be told.
+pub(crate) fn key_fits(db: &Path, key: &[u8]) -> Option<bool> {
+    let data = first_pages(db).ok().filter(|d| d.len() >= PAGE)?;
+    if signed_by(&data, key) {
+        return Some(true);
+    }
+    (!blank_salt(&data)).then_some(false)
+}
+
+fn signed_by(data: &[u8], key: &[u8]) -> bool {
+    if key.len() > 128 {
         return false;
     }
     let salt = &data[..SALT];
-    if salt.iter().all(|b| *b == salt[0]) {
-        return true;
-    }
     let mac_salt: Vec<u8> = salt.iter().map(|b| b ^ 0x3a).collect();
     let first = hmac_sha512(key, &[&mac_salt, &1u32.to_be_bytes()]);
     let second = hmac_sha512(key, &[&*first]);

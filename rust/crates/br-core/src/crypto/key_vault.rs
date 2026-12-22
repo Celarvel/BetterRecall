@@ -22,7 +22,10 @@ use crate::crypto::{
     CryptoError, HelloInterop, HelloVerifyResult, SecureKey, UnlockPassword, tpm_seal,
 };
 use crate::log::Log;
+use crate::store::set_aside::key_fits;
 use crate::win32;
+
+pub(crate) const STORE_LABEL: &str = "betterrecall-sqlite";
 
 type SettingsFn = Arc<dyn Fn() -> Settings + Send + Sync>;
 type ClockFn = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
@@ -736,6 +739,19 @@ impl KeyVault {
         let Some(key) = self.recovery_unwrap_counted(now, code)? else {
             return Ok(false);
         };
+
+        // PRIVACY: the code of an earlier data key must not replace the key of the data that is here now, or that data is lost at the next start.
+        let same = match &st.key {
+            Some(loaded) => loaded.derive(STORE_LABEL, 32)? == key.derive(STORE_LABEL, 32)?,
+            None => false,
+        };
+        if !same
+            && !key_fits(&DataPaths::store_db(&self.home), &key.derive(STORE_LABEL, 32)?)
+                .unwrap_or(st.key.is_none())
+        {
+            Log::warn("recovery code refused: it belongs to an earlier data key, not to the data here");
+            return Ok(false);
+        }
 
         let _ = self.refresh_unreadable_locked(&mut st);
         let mut configured = (self.settings)().security.key_protection;
