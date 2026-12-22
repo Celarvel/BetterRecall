@@ -991,20 +991,28 @@ impl EncryptedStore {
     }
 
     pub fn readable_embedding_count(&self) -> Result<i64, StoreError> {
-        let skip: Vec<String> = {
+        let now = self.boot_instant.elapsed().as_millis() as i64;
+        let (skip, bad): (Vec<String>, Vec<i64>) = {
             let st = self.wl.lock();
             st.check_open()?;
-            st.unreadable_months.keys().cloned().collect()
+            (
+                st.unreadable_months.keys().cloned().collect(),
+                st.inflight.iter().filter(|&(_, &at)| at > now).map(|(&rid, _)| rid).collect(),
+            )
         };
-        if skip.is_empty() {
+        if skip.is_empty() && bad.is_empty() {
             return self.pending_embedding_count();
         }
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;
         Ok(r.query_scalar_i64(
             "SELECT count(*) FROM jobs j JOIN captures c ON c.rid = j.rid
-             WHERE c.kf_month IS NULL OR c.kf_month NOT IN (SELECT value FROM json_each($skip))",
-            &[("$skip", Value::Text(&serde_json::to_string(&skip)?))],
+             WHERE (c.kf_month IS NULL OR c.kf_month NOT IN (SELECT value FROM json_each($skip)))
+               AND j.rid NOT IN (SELECT value FROM json_each($bad))",
+            &[
+                ("$skip", Value::Text(&serde_json::to_string(&skip)?)),
+                ("$bad", Value::Text(&serde_json::to_string(&bad)?)),
+            ],
         )?
         .unwrap_or(0))
     }
@@ -1330,6 +1338,8 @@ impl EncryptedStore {
         Ok(id)
     }
 
+    const BAD_IMAGE_LEASES: i64 = 30;
+
     fn is_leased(&self, st: &WriteState, rid: i64, now: i64) -> bool {
         let timeout = self.embedding_lease_timeout_ms.load(Ordering::Relaxed);
         st.inflight.get(&rid).is_some_and(|&at| now - at < timeout)
@@ -1380,6 +1390,8 @@ impl EncryptedStore {
         seen: &mut HashSet<i64>,
         jobs: &mut Vec<PendingJob>,
     ) -> Result<Option<String>, StoreError> {
+        let timeout = self.embedding_lease_timeout_ms.load(Ordering::Relaxed);
+        let mut last_bad: Option<String> = None;
         let limit = (max + st.inflight.len()) as i64;
         let mut rows: Vec<JobRow> = Vec::new();
         Self::read_job_rows(st.w()?, TAKE_PENDING_SQL, limit, skip, &mut rows)?;
@@ -1411,8 +1423,12 @@ impl EncryptedStore {
                 st.inflight.insert(rid, lease_now);
                 continue;
             }
+            let mut whole_file = false;
             let img = match month.as_deref().filter(|_| has_kf) {
-                Some(m) => self.read_job_image(st, m, rid),
+                Some(m) => {
+                    whole_file = self.kf_conn(st, m, false).is_err();
+                    self.read_job_image(st, m, rid)
+                }
                 None => Ok(None),
             };
             let (data, mime) = match img {
@@ -1426,7 +1442,16 @@ impl EncryptedStore {
                 }
                 Err(e) => {
                     let month = month.unwrap_or_default();
-                    st.inflight.insert(rid, lease_now);
+                    if !whole_file && !e.is_busy() {
+                        st.inflight.insert(rid, lease_now + (Self::BAD_IMAGE_LEASES - 1) * timeout);
+                        if last_bad.as_ref() != Some(&month) {
+                            Log::warn_err("an image cannot be read, its embedding waits", &e.to_string());
+                            last_bad = Some(month);
+                            continue;
+                        }
+                    } else {
+                        st.inflight.insert(rid, lease_now);
+                    }
                     if st.unreadable_months.insert(month.clone(), lease_now).is_none() {
                         Log::warn_err(
                             &format!("keyframes of {month} cannot be read, their embeddings wait"),
@@ -1438,6 +1463,9 @@ impl EncryptedStore {
             };
             if let Some(ref m) = month {
                 st.unreadable_months.remove(m);
+                if last_bad.as_ref() == Some(m) {
+                    last_bad = None;
+                }
             }
             jobs.push(PendingJob {
                 id,

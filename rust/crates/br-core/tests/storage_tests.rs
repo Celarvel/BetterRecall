@@ -1096,3 +1096,32 @@ fn deleting_for_space_reports_images_it_could_not_delete() {
     assert_eq!(4, t.store().pending_embedding_count().expect("rows left"));
     assert_eq!(2, t.store().delete_for_space(2).expect("free again"));
 }
+
+#[test]
+fn a_few_damaged_images_do_not_block_the_rest_of_their_month() {
+    let _why = br_testwhy::why!("r-embed2 E2: each damaged image shut out its whole month for a minute and came back too soon, so 3 bad ones among 20 kept all others waiting; only the bad ones wait, a reindex ends without them");
+    let t = TempStore::new();
+    let s = t.store();
+    let ts = Utc::now() - ChronoDuration::days(40);
+    let ids: Vec<String> = (0..20)
+        .map(|i| {
+            s.add_screen_capture(&screen(ts + ChronoDuration::seconds(i), "chrome.exe", "x", true))
+                .expect("add")
+        })
+        .collect();
+    let lock = raw_month_db(&t, ts);
+    lock.exec_batch("UPDATE kf SET data = 7 WHERE rid IN (4, 11, 18)")
+        .expect("damage");
+    drop(lock);
+    let mut got = Vec::new();
+    for _ in 0..6 {
+        for j in s.take_pending_embeddings(4).expect("take") {
+            s.set_embedding(&j.id, &vec_seeded(1), &vec_info()).expect("embed");
+            got.push(j.id);
+        }
+    }
+    assert_eq!(17, got.len());
+    assert!([3, 10, 17].iter().all(|&i| !got.contains(&ids[i])));
+    assert_eq!(0, s.readable_embedding_count().expect("readable"));
+    assert_eq!(3, s.pending_embedding_count().expect("all"));
+}
