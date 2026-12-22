@@ -6,8 +6,9 @@
   dumps of processes holding decrypted data) and the .devbuild marker (the agent would refuse the real data folder).
 - Third-party notices: every pinned NuGet package whose native DLLs ship (Scripts/native_deps.py) and every Rust
   crate the shipped exes link (normal dependencies from cargo metadata) contributes its licence and notice files to
-  LICENSES/third-party/<id>-<version>/, and LICENSES/third-party/README.txt lists each package and crate with the
-  licence its metadata declares. Native pieces in the repo (native/*LICENSE*) are copied too.
+  LICENSES/third-party/NOTICES.txt (each different text once), and LICENSES/third-party/README.txt lists each package
+  and crate with the licence its metadata declares and the numbers of its texts. Native pieces in the repo
+  (native/*LICENSE*) are included too.
 - Visual C++ runtime, app-local: the worker (OpenVINO, ONNX Runtime), the agent and its libvpl.dll import the VC++ 2015-2022
   runtime, which a clean Windows lacks (the worker then cannot start). The DLLs they import are copied from the Visual
   Studio redist folder (VCToolsRedistDir, else the newest Microsoft.VC14*.CRT under Program Files) next to them, in the
@@ -127,6 +128,29 @@ def rust_crates(roots: tuple[str, ...] = RUST_BINARIES) -> dict[tuple[str, str],
     return found
 
 
+NOTICES_FILE = "NOTICES.txt"
+
+
+def merge_notices(staged: Path, lines: list[str]) -> tuple[list[str], str]:
+    """Merges the staged notice files into one text that holds each different file text once. Returns the README lines
+    with the number of its text added to each file line, and the merged text."""
+    texts: dict[str, list[str]] = {}
+    for p in sorted(q for q in staged.rglob("*") if q.is_file()):
+        text = p.read_bytes().decode("utf-8-sig").replace("\r\n", "\n").strip("\n")
+        texts.setdefault(text, []).append(p.relative_to(staged).as_posix())
+    number = {rel: i for i, rels in enumerate(texts.values(), 1) for rel in rels}
+    out = [f"{line}: text {number[line.strip()]}" if line.startswith("    ") else line for line in lines]
+    left = set(number) - {line.strip() for line in lines if line.startswith("    ")}
+    if left:
+        raise SystemExit(f"release layout: notice files missing from the README list: {', '.join(sorted(left))}")
+    bar = "=" * 100
+    parts = ["Licence and notice texts of the third-party components listed in README.txt\n"]
+    for i, (text, rels) in enumerate(texts.items(), 1):
+        used = "\n".join(f"    {rel}" for rel in rels)
+        parts.append(f"{bar}\nText {i}, from:\n{used}\n{bar}\n\n{text}\n")
+    return out, "\n".join(parts)
+
+
 def write_notices(
     layout: Path,
     package_notices,
@@ -138,37 +162,40 @@ def write_notices(
     if dest.exists():
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
-    lines = [
+    head = [
         "Third-party components in this build",
         "",
-        "Each NuGet package and Rust crate below is listed with the licence its package metadata declares. Licence and notice",
-        "files shipped inside a package or crate are copied into the folder named after it. Native components built from",
-        "source have their licence files in native/.",
+        "Each NuGet package and Rust crate below is listed with the licence its package metadata declares, followed by the",
+        f"licence and notice files shipped inside it. The number after a file name is its text in {NOTICES_FILE}; equal texts",
+        "are stored once. Native components built from source are listed at the end.",
         "",
     ]
-    # package_notices(dest) copies each NuGet package's notices and returns its README lines
-    # (native_deps.write_package_notices in a real build).
-    pkg_lines = package_notices(dest)
-    lines += pkg_lines
-    n_pkgs = sum(1 for line in pkg_lines if not line.startswith(" "))
-    if crates:
-        lines += ["", "Rust crates:"]
-        for (cname, ver), (licence, crate_dir, files, url) in sorted(crates.items(), key=lambda kv: (kv[0][0].lower(), kv[0][1])):
-            lines.append(f"{cname} {ver}: {licence}" + (f"; {url}" if url else ""))
-            for f in files:
-                src = crate_dir / f
-                if src.is_file():
-                    target = dest / f"{cname}-{ver}" / Path(f).name
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(src, target)
-                    lines.append(f"    {target.relative_to(dest).as_posix()}")
-    if native_notices:
-        lines += ["", "Native components:"]
-        (dest / "native").mkdir(exist_ok=True)
-        for src in native_notices:
-            shutil.copy2(src, dest / "native" / src.name)
-            lines.append(f"    native/{src.name}")
-    (dest / "README.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    with tempfile.TemporaryDirectory() as tmp:
+        staged = Path(tmp)
+        # package_notices(folder) copies each NuGet package's notices and returns its README lines
+        # (native_deps.write_package_notices in a real build).
+        lines = package_notices(staged)
+        n_pkgs = sum(1 for line in lines if not line.startswith(" "))
+        if crates:
+            lines += ["", "Rust crates:"]
+            for (cname, ver), (licence, crate_dir, files, url) in sorted(crates.items(), key=lambda kv: (kv[0][0].lower(), kv[0][1])):
+                lines.append(f"{cname} {ver}: {licence}" + (f"; {url}" if url else ""))
+                for f in files:
+                    src = crate_dir / f
+                    if src.is_file():
+                        target = staged / f"{cname}-{ver}" / Path(f).name
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(src, target)
+                        lines.append(f"    {target.relative_to(staged).as_posix()}")
+        if native_notices:
+            lines += ["", "Native components:"]
+            (staged / "native").mkdir(exist_ok=True)
+            for src in native_notices:
+                shutil.copy2(src, staged / "native" / src.name)
+                lines.append(f"    native/{src.name}")
+        lines, notices = merge_notices(staged, lines)
+    (dest / NOTICES_FILE).write_text(notices, encoding="utf-8")
+    (dest / "README.txt").write_text("\n".join(head + lines) + "\n", encoding="utf-8")
     return n_pkgs + len(crates or {})
 
 
@@ -281,7 +308,8 @@ def _self_test() -> None:
         assert write_notices(layout, demo_notices, []) == 1
         readme = (layout / THIRD_PARTY / "README.txt").read_text(encoding="utf-8")
         assert "Demo.Pkg 1.0.0: MIT; (c) Demo" in readme, readme
-        assert (layout / THIRD_PARTY / "Demo.Pkg-1.0.0" / "LICENSE.txt").read_text(encoding="utf-8") == "MIT demo"
+        assert "    Demo.Pkg-1.0.0/LICENSE.txt: text 1" in readme.splitlines(), readme
+        assert "MIT demo" in (layout / THIRD_PARTY / NOTICES_FILE).read_text(encoding="utf-8")
         removed = {r.as_posix() for r in prune(layout)}
         assert removed == {"worker/createdump.exe", "worker/onnxruntime.lib", DEV_MARKER, "x.pdb"}, removed
         assert (layout / "worker" / "a.dll").exists()
@@ -342,9 +370,16 @@ def _self_test() -> None:
         assert write_notices(layout, demo_notices, [], crates) == 2
         readme = (layout / THIRD_PARTY / "README.txt").read_text(encoding="utf-8")
         assert "demo-crate 1.2.3: MIT; https://example.test/demo" in readme, readme
-        assert (layout / THIRD_PARTY / "demo-crate-1.2.3" / "LICENSE-MIT").read_text(encoding="utf-8") == "MIT crate"
-        assert (layout / THIRD_PARTY / "demo-crate-1.2.3" / "NOTICE").is_file()
-        assert not (layout / THIRD_PARTY / "demo-crate-1.2.3" / "lib.rs").exists()
+        # M2: one text file instead of about 1050 small ones that every program start had to hash; equal texts once
+        assert sorted(p.name for p in (layout / THIRD_PARTY).rglob("*")) == [NOTICES_FILE, "README.txt"]
+        notices = (layout / THIRD_PARTY / NOTICES_FILE).read_text(encoding="utf-8")
+        assert "MIT crate" in notices and "Notice text" in notices and "// license" not in notices, notices
+        assert "demo-crate-1.2.3/lib.rs" not in readme and "demo-crate-1.2.3/NOTICE: text " in readme, readme
+        (crate_dir / "COPYING").write_bytes(b"MIT crate\r\n")
+        crates[("demo-crate", "1.2.3")][2].append("COPYING")
+        write_notices(layout, demo_notices, [], crates)
+        notices = (layout / THIRD_PARTY / NOTICES_FILE).read_text(encoding="utf-8")
+        assert notices.count("MIT crate") == 1 and "demo-crate-1.2.3/COPYING" in notices, notices
     print("release_layout self-test ok")
 
 
