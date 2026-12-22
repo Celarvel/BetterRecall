@@ -27,6 +27,7 @@ use crate::ai::providers::sse_reader::{SseReadError, SseReader};
 use crate::cancel::{CancelSource, CancelToken};
 use crate::log::Log;
 use crate::store::EncryptedStore;
+use crate::text_redaction::RedactionOptions;
 use crate::traits::{QueryEmbedder, Thumbnailer};
 use crate::win32;
 
@@ -150,6 +151,7 @@ struct Pending {
     turn: Turn,
     calls: Vec<ToolCall>,
     plans: Vec<Option<SharePlan>>,
+    masks: Option<ImageMasks>,
     rank: i32,
     expires: DateTime<Utc>,
     drop_at: Instant,
@@ -165,22 +167,45 @@ struct ApprovalEntry {
 #[derive(Default)]
 struct Shown {
     lines: HashSet<[u8; 32]>,
-    pixels: i64,
+    pixels: HashMap<ImageMasks, i64>,
+}
+
+type ImageMasks = [u8; 32];
+
+// PRIVACY: an image is masked by the switches and the text reader of that moment, so an approval holds only for images made with the same ones.
+fn image_masks(s: &Settings) -> ImageMasks {
+    let o = &s.ocr;
+    let red = RedactionOptions::from_privacy(&s.privacy);
+    let all = format!("{red:?}{:?}", (o.enabled, &o.engine, &o.model, &o.precision, &o.languages));
+    Sha256::digest(all.as_bytes()).into()
 }
 
 impl Shown {
-    fn add(&mut self, h: &SharedHit) {
+    fn add(&mut self, h: &SharedHit, masks: Option<ImageMasks>) {
         self.lines.extend(line_keys(h));
-        self.pixels = self.pixels.max(image_pixels(h));
+        if let Some(m) = masks {
+            let px = self.pixels.entry(m).or_default();
+            *px = (*px).max(image_pixels(h));
+        }
     }
 
-    fn covers(&self, h: &SharedHit) -> bool {
-        image_pixels(h) <= self.pixels && line_keys(h).all(|k| self.lines.contains(&k))
+    fn covers_text(&self, h: &SharedHit) -> bool {
+        line_keys(h).all(|k| self.lines.contains(&k))
+    }
+
+    fn covers_image(&self, h: &SharedHit, masks: Option<ImageMasks>) -> bool {
+        let shown = masks.and_then(|m| self.pixels.get(&m)).copied().unwrap_or(0);
+        image_pixels(h) <= shown
     }
 }
 
+fn head_line(h: &SharedHit) -> &str {
+    let head = h.text.lines().next().unwrap_or_default();
+    head.split_once("] ").map_or(head, |(_, rest)| rest)
+}
+
 fn line_keys(h: &SharedHit) -> impl Iterator<Item = [u8; 32]> + '_ {
-    h.text.lines().skip(1).map(|l| {
+    std::iter::once(head_line(h)).chain(h.text.lines().skip(1)).map(|l| {
         let l = if l.starts_with(SPAN_PREFIX) { SPAN_PREFIX } else { l };
         Sha256::digest(l.as_bytes()).into()
     })
@@ -657,7 +682,7 @@ impl ChatService {
                 for pl in p.plans.iter().flatten() {
                     for h in &pl.hits {
                         if !remove.contains(&h.hit.id) {
-                            reviewed.entry(h.hit.id.clone()).or_default().add(h);
+                            reviewed.entry(h.hit.id.clone()).or_default().add(h, p.masks);
                         } else {
                             denied.insert(h.hit.id.clone());
                             reviewed.remove(&h.hit.id);
@@ -1192,6 +1217,7 @@ impl ChatService {
             let mut plans: Vec<Option<SharePlan>> = Vec::with_capacity(calls.len());
             let mut numbers = SourceNumbers::of(&turn);
             let rank = AiDefaults::share_rank(&ai).max(0);
+            let masks_before = image_masks(&self.settings());
             let purge_gen = self
                 .gate
                 .lock()
@@ -1237,6 +1263,8 @@ impl ChatService {
                 plans.push(Some(plan));
             }
 
+            let masks = Some(image_masks(&self.settings())).filter(|m| *m == masks_before);
+
             if halt.is_cancelled()
                 || outer_ct.is_cancelled()
                 || !AiDefaults::ask_on(&self.settings().ai)
@@ -1270,6 +1298,18 @@ impl ChatService {
                         pl.hits.retain(|h| !ap.denied.contains(&h.hit.id));
                     }
                 }
+                if approved_locked(&st, &turn.chat_id, rank, &turn.endpoint)
+                    && let Some(ap) = st.approved.get(&turn.chat_id)
+                {
+                    for (_, pl) in calls.iter().zip(&mut plans).filter(|(c, _)| c.name == Self::TOOL_NAME) {
+                        for h in pl.iter_mut().flat_map(|pl| &mut pl.hits) {
+                            let seen = ap.reviewed.get(&h.hit.id);
+                            if seen.is_some_and(|s| s.covers_text(h) && !s.covers_image(h, masks)) {
+                                h.image = None;
+                            }
+                        }
+                    }
+                }
             }
 
             let shares_data = plans
@@ -1280,7 +1320,7 @@ impl ChatService {
                 let st = self.gate.lock().unwrap_or_else(|e| e.into_inner());
                 let app = approved_locked(&st, &turn.chat_id, rank, &turn.endpoint);
                 let uns = if app {
-                    unseen_locked(&st, &turn.chat_id, &plans)
+                    unseen_locked(&st, &turn.chat_id, &plans, masks)
                 } else {
                     HashSet::new()
                 };
@@ -1363,6 +1403,7 @@ impl ChatService {
                             turn,
                             calls,
                             plans,
+                            masks,
                             rank,
                             expires,
                             drop_at: Instant::now()
@@ -1686,7 +1727,7 @@ impl ChatService {
             return;
         }
         let cited: HashSet<String> = turn.cited_ids().into_iter().collect();
-        let any_gone = || cited.iter().any(|id| store.get(id).ok().flatten().is_none());
+        let any_gone = || cited.iter().any(|id| matches!(store.get(id), Ok(None)));
         if any_gone() {
             emit(stopped_event("captures this chat quotes were deleted."));
             return;
@@ -1824,11 +1865,12 @@ fn approved_locked(st: &ServiceState, chat_id: &str, rank: i32, endpoint: &str) 
         .is_some_and(|a| a.rank >= rank && a.endpoint == endpoint)
 }
 
-// PRIVACY: a capture counts as reviewed only for the title, text and image size its card showed, so anything more asks again.
+// PRIVACY: a capture counts as reviewed only for the lines and the image size and masks its card showed, so anything more asks again.
 fn unseen_locked(
     st: &ServiceState,
     chat_id: &str,
     plans: &[Option<SharePlan>],
+    masks: Option<ImageMasks>,
 ) -> HashSet<String> {
     let Some(a) = st.approved.get(chat_id) else {
         return HashSet::new();
@@ -1837,7 +1879,10 @@ fn unseen_locked(
         .iter()
         .flatten()
         .flat_map(|pl| &pl.hits)
-        .filter(|h| !h.ref_id.is_empty() && !a.reviewed.get(&h.hit.id).is_some_and(|s| s.covers(h)))
+        .filter(|h| {
+            let seen = a.reviewed.get(&h.hit.id);
+            !h.ref_id.is_empty() && !seen.is_some_and(|s| s.covers_text(h) && s.covers_image(h, masks))
+        })
         .map(|h| h.hit.id.clone())
         .collect()
 }
@@ -1845,6 +1890,10 @@ fn unseen_locked(
 // PRIVACY: the same capture can come from two tools in one step; its one card row lists everything both would send.
 fn merge_shown(into: &mut SharedHit, h: &SharedHit) {
     let mut lines: Vec<&str> = into.text.lines().skip(1).collect();
+    let other_head = format!("  {}", head_line(h));
+    if head_line(h) != head_line(into) && !lines.contains(&other_head.as_str()) {
+        lines.insert(0, &other_head);
+    }
     for l in h.text.lines().skip(1) {
         if !lines.contains(&l) {
             lines.push(l);

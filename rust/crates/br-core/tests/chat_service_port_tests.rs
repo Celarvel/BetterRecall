@@ -1551,12 +1551,16 @@ fn a_larger_image_than_the_card_showed_asks_again_s21_e1() {
     let chat = evs[0].chat_id.clone().unwrap();
     h.approve(card(&evs).unwrap().token.as_deref().unwrap(), &[]);
 
-    for (width, asks) in [(768, false), (400, false), (1920, true)] {
+    let images = |h: &ChatHarness| h.provider.tool_outputs.lock().unwrap().last().unwrap().images.len();
+    for (width, sent) in [(768, 1), (400, 1), (1920, 0)] {
         red.0.store(width, Ordering::Release);
         h.provider.push(ScriptProvider::search("invoice", 1));
         h.provider.push(ScriptProvider::answer("ok", "end"));
-        assert_eq!(asks, card(&h.send(Some(&chat), "again?")).is_some(), "width {width}");
+        assert!(card(&h.send(Some(&chat), "again?")).is_none(), "a search leaves the image out instead");
+        assert_eq!(sent, images(&h), "width {width}");
     }
+    h.provider.push(tool_turn(&[("get_images", period())]));
+    assert!(card(&h.send(Some(&chat), "show me")).is_some());
 }
 
 #[test]
@@ -1637,6 +1641,56 @@ fn a_source_number_means_one_capture_in_the_whole_chat_s21_e3() {
     assert_eq!(vec![(a, Some(21))], nums(&evs), "old chats reused S1 to S20");
 }
 
+fn answer_with_hook_before_the_save(
+    h: &ChatHarness,
+    hook: impl Fn() + Send + Sync + 'static,
+) -> (ChatService, String, Vec<ChatEvent>) {
+    let answered = Arc::new(AtomicI32::new(0));
+    let run_now = answered.clone();
+    let (settings, store) = (h.settings.clone(), h.store.clone());
+    let provider: Arc<dyn ChatProvider> = h.provider.clone();
+    let service = ChatService::new(ChatDeps {
+        settings: Arc::new(move || {
+            if run_now.compare_exchange(1, 2, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                hook();
+            }
+            settings.lock().unwrap().clone()
+        }),
+        store: Arc::new(move || Some(store.clone())),
+        embedder: h.embedder.clone(),
+        thumbnailer: h._thumbs.clone(),
+        api_key: Arc::new(|| None),
+        http: Arc::new(ProviderHttp::with_transport(h.transport.clone(), None, None)),
+        providers: Arc::new(move |_| Ok(provider.clone())),
+        image_redactor: None,
+        text_redactor: ChatDeps::default_text_redactor(),
+        audit: ChatDeps::noop_audit(),
+    });
+    h.provider.push(ScriptProvider::search_in("alpha", "a.exe"));
+    let mut evs = Vec::new();
+    service.send(None, "alpha?", &mut |e| evs.push(e), &CancelToken::none(), None);
+    let chat = evs[0].chat_id.clone().unwrap();
+    let token = card(&evs).unwrap().token.clone().unwrap();
+
+    h.provider.push(ScriptProvider::answer("alpha body", "end"));
+    evs.clear();
+    let on_answer = answered.clone();
+    service.approve(
+        &token,
+        &HashSet::new(),
+        &mut |e| {
+            if e.event_type == "text" {
+                on_answer.store(1, Ordering::Release);
+            }
+            evs.push(e);
+        },
+        &CancelToken::none(),
+        None,
+    );
+    assert_eq!(2, answered.load(Ordering::Acquire), "the hook ran");
+    (service, chat, evs)
+}
+
 #[test]
 fn a_purge_while_the_answer_is_saved_leaves_no_chat_s21() {
     let _why = br_testwhy::why!("s21 E note: finish checked the quoted captures, then waited for a running purge to save the chat, so a chat quoting purged text stayed; they are checked again after the save");
@@ -1644,52 +1698,129 @@ fn a_purge_while_the_answer_is_saved_leaves_no_chat_s21() {
         let h = ChatHarness::new(None);
         h.settings.lock().unwrap().ai.chat_history = history;
         let id = add_shot(&h, 10, "a.exe", "alpha", "alpha body", 1);
-        let answered = Arc::new(AtomicI32::new(0));
-        let purge_now = answered.clone();
-        let (settings, store) = (h.settings.clone(), h.store.clone());
-        let (purge_store, id_gone) = (h.store.clone(), id.clone());
-        let provider: Arc<dyn ChatProvider> = h.provider.clone();
-        let service = ChatService::new(ChatDeps {
-            settings: Arc::new(move || {
-                if purge_now.compare_exchange(1, 2, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-                    assert_eq!(1, purge_store.purge(&PurgeScope::for_id(&id_gone)).unwrap());
-                }
-                settings.lock().unwrap().clone()
-            }),
-            store: Arc::new(move || Some(store.clone())),
-            embedder: h.embedder.clone(),
-            thumbnailer: h._thumbs.clone(),
-            api_key: Arc::new(|| None),
-            http: Arc::new(ProviderHttp::with_transport(h.transport.clone(), None, None)),
-            providers: Arc::new(move |_| Ok(provider.clone())),
-            image_redactor: None,
-            text_redactor: ChatDeps::default_text_redactor(),
-            audit: ChatDeps::noop_audit(),
+        let (store, gone) = (h.store.clone(), id.clone());
+        let (service, chat, evs) = answer_with_hook_before_the_save(&h, move || {
+            assert_eq!(1, store.purge(&PurgeScope::for_id(&gone)).unwrap());
         });
-        h.provider.push(ScriptProvider::search_in("alpha", "a.exe"));
-        let mut evs = Vec::new();
-        service.send(None, "alpha?", &mut |e| evs.push(e), &CancelToken::none(), None);
-        let chat = evs[0].chat_id.clone().unwrap();
-        let token = card(&evs).unwrap().token.clone().unwrap();
-
-        h.provider.push(ScriptProvider::answer("alpha body", "end"));
-        evs.clear();
-        let on_answer = answered.clone();
-        service.approve(
-            &token,
-            &HashSet::new(),
-            &mut |e| {
-                if e.event_type == "text" {
-                    on_answer.store(1, Ordering::Release);
-                }
-                evs.push(e);
-            },
-            &CancelToken::none(),
-            None,
-        );
-        assert_eq!(2, answered.load(Ordering::Acquire), "the purge ran");
         assert!(h.store.get(&id).unwrap().is_none());
         assert!(service.get(&chat).is_none(), "history {history}");
         assert_eq!(Some("stopped"), evs.last().unwrap().code.as_deref());
     }
+}
+
+#[test]
+fn a_read_error_after_the_save_is_not_a_deleted_capture_s21_r4() {
+    let _why = br_testwhy::why!("s21 review R4: the check after the save took a failed store read for a deleted capture and dropped the finished chat");
+    let h = ChatHarness::new(None);
+    add_shot(&h, 10, "a.exe", "alpha", "alpha body", 1);
+    let store = h.store.clone();
+    let (service, chat, evs) = answer_with_hook_before_the_save(&h, move || store.close());
+    assert_eq!("done", evs.last().unwrap().event_type, "{:?}", evs.last());
+    assert_eq!(2, service.get(&chat).unwrap().messages.len());
+}
+
+#[test]
+fn an_image_masked_less_than_on_its_card_is_not_sent_s21_r1() {
+    let _why = br_testwhy::why!("s21 review R1: an image approved with e-mails masked went out again with them readable after privacy.redactEmails was turned off; an approval holds only for the same redaction switches and text reader");
+    let changes: [fn(&mut Settings); 2] =
+        [|s| s.privacy.redact_emails = !s.privacy.redact_emails, |s| s.ocr.engine = "windows".into()];
+    for change in changes {
+        let h = ChatHarness::new(Some(Arc::new(FixedRedactor::ok())));
+        h.settings.lock().unwrap().ai.share = AiShare::TEXT_IMAGES.to_string();
+        add_shot(&h, 10, "chrome.exe", "invoice", "amount due", 1);
+        h.provider.push(ScriptProvider::search("invoice", 1));
+        h.provider.push(ScriptProvider::answer("ok", "end"));
+        let evs = h.send(None, "invoice?");
+        let chat = evs[0].chat_id.clone().unwrap();
+        h.approve(card(&evs).unwrap().token.as_deref().unwrap(), &[]);
+        let images = || h.provider.tool_outputs.lock().unwrap().last().unwrap().images.len();
+        assert_eq!(1, images());
+
+        change(&mut h.settings.lock().unwrap());
+        h.provider.push(ScriptProvider::search("invoice", 1));
+        h.provider.push(ScriptProvider::answer("ok", "end"));
+        assert!(card(&h.send(Some(&chat), "again?")).is_none());
+        assert_eq!(0, images(), "made with other masks than the card showed");
+
+        h.provider.push(tool_turn(&[("get_images", period())]));
+        h.provider.push(ScriptProvider::answer("ok", "end"));
+        let evs = h.send(Some(&chat), "show me");
+        h.approve(card(&evs).expect("get_images asks").token.as_deref().unwrap(), &[]);
+        h.provider.push(ScriptProvider::search("invoice", 1));
+        h.provider.push(ScriptProvider::answer("ok", "end"));
+        assert!(card(&h.send(Some(&chat), "again?")).is_none());
+        assert_eq!(1, images());
+    }
+}
+
+#[test]
+fn a_recordings_app_name_is_shown_before_it_is_sent_s21_r2() {
+    let _why = br_testwhy::why!("s21 review R2: get_transcript shows a recording as 'PC sound' while a search names its app; the app name went out without being on a card");
+    let new = || {
+        let h = ChatHarness::new(None);
+        let t = *h.now.lock().unwrap() - ChronoDuration::minutes(10);
+        let id = h.store.add_audio_capture(&common::audio(t, "budget review", "secretapp.exe")).unwrap();
+        h.store.set_embedding(&id, &vec_seeded(1), &vec_info()).unwrap();
+        h.embedder.map.lock().unwrap().insert("budget".into(), vec_seeded(1));
+        h
+    };
+    let search = ("search_history", json!({ "query": "budget" }));
+
+    let h = new();
+    h.provider.push(tool_turn(&[("get_transcript", period())]));
+    h.provider.push(tool_turn(std::slice::from_ref(&search)));
+    let evs = h.send(None, "what was said?");
+    let first = card(&evs).unwrap();
+    assert!(!first.items.as_ref().unwrap()[0].text.contains("secretapp"));
+    let evs = h.approve(first.token.as_deref().unwrap(), &[]);
+    let second = card(&evs).expect("the app name is new");
+    assert!(second.items.as_ref().unwrap()[0].text.contains("app: secretapp.exe"));
+    assert!(h.transport.recorded().iter().all(|r| !r.body.contains("secretapp")));
+
+    let h = new();
+    h.provider.push(tool_turn(&[("get_transcript", period()), search]));
+    let evs = h.send(None, "what was said?");
+    let items = card(&evs).unwrap().items.as_ref().unwrap();
+    assert_eq!(1, items.len());
+    assert!(items[0].text.contains("app: PC sound") && items[0].text.contains("app: secretapp.exe"));
+}
+
+#[test]
+fn searches_on_one_topic_ask_once_s21_r3() {
+    let _why = br_testwhy::why!("s21 review R3: with 8 results and 3 images every search in another order asked again for images only; a search leaves such images out, and only new text or captures ask");
+    let cards = |share: &str, timeline_first: bool| -> usize {
+        let h = ChatHarness::new(Some(Arc::new(FixedRedactor::ok())));
+        {
+            let mut s = h.settings.lock().unwrap();
+            s.ai.share = share.to_string();
+            s.ai.chat_max_hits = 8;
+        }
+        for i in 0..10 {
+            let (app, title) = if i < 8 { ("chrome.exe", "report") } else { ("code.exe", "main.rs") };
+            add_shot(&h, 40 - i * 4, app, title, &format!("part {i}"), i as i32 + 1);
+        }
+        let mut chat = None;
+        let mut n = 0;
+        for q in 0..3 {
+            h.embedder.map.lock().unwrap().insert("report".into(), vec_seeded(q * 3 + 1));
+            if q == 0 && timeline_first {
+                h.provider.push(tool_turn(&[("app_timeline", period())]));
+            }
+            h.provider.push(ScriptProvider::search_in("report", "chrome.exe"));
+            h.provider.push(ScriptProvider::answer("ok", "end"));
+            let mut evs = h.send(chat.as_deref(), "report?");
+            chat = evs[0].chat_id.clone();
+            while let Some(token) = card(&evs).and_then(|c| c.token.clone()) {
+                n += 1;
+                evs = h.approve(&token, &[]);
+            }
+            assert_eq!("done", evs.last().unwrap().event_type);
+        }
+        n
+    };
+    assert_eq!(1, cards(AiShare::TEXT_IMAGES, false));
+    assert_eq!(1, cards(AiShare::TEXT, false));
+    assert_eq!(1, cards(AiShare::METADATA, false));
+    assert_eq!(2, cards(AiShare::TEXT_IMAGES, true));
+    assert_eq!(2, cards(AiShare::TEXT, true));
 }
