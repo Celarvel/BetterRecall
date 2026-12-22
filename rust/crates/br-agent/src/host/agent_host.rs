@@ -219,6 +219,29 @@ struct AudioSourcesState {
     finishing: Vec<Arc<TranscriptSource>>,
 }
 
+impl AudioSourcesState {
+    // PRIVACY: a source that was switched off is stopped and wiped even when a pause already closed its stream and queued speech is left.
+    fn take_unwanted(&mut self, want_system: bool, want_mic: bool) -> Vec<Arc<TranscriptSource>> {
+        let mut out = Vec::new();
+        if !want_system {
+            out.extend(self.system_audio.take());
+            self.system_retry.succeeded();
+            self.system_no_device = false;
+        }
+        if !want_mic {
+            out.extend(self.mic_audio.take());
+            self.mic_retry.succeeded();
+            self.mic_no_device = false;
+        }
+        let (keep, off): (Vec<_>, Vec<_>) = std::mem::take(&mut self.finishing)
+            .into_iter()
+            .partition(|s| if s.source() == "mic" { want_mic } else { want_system });
+        self.finishing = keep;
+        out.extend(off);
+        out
+    }
+}
+
 struct AutoUpdateHandle {
     stop: Arc<(Mutex<bool>, Condvar)>,
     cts: CancelSource,
@@ -2286,16 +2309,7 @@ impl AgentHost {
                 AgentLog::info("microphone lost, reopening");
                 to_stop.extend(st.mic_audio.take());
             }
-            if !want_system {
-                to_stop.extend(st.system_audio.take());
-                st.system_retry.succeeded();
-                st.system_no_device = false;
-            }
-            if !want_mic {
-                to_stop.extend(st.mic_audio.take());
-                st.mic_retry.succeeded();
-                st.mic_no_device = false;
-            }
+            to_stop.extend(st.take_unwanted(want_system, want_mic));
             if close {
                 to_finish.extend(st.system_audio.take());
                 to_finish.extend(st.mic_audio.take());
@@ -7477,5 +7491,54 @@ mod notify_gate_tests {
             }
         }
         assert_eq!(vec![("agent_host.rs".to_string(), 2)], calls, "notify_raw must only be called from show_balloon");
+    }
+}
+
+#[cfg(test)]
+mod audio_switch_off_tests {
+    use super::*;
+
+    fn finished_with_speech(name: &str) -> Arc<TranscriptSource> {
+        let src = TranscriptSource::new_detached(
+            name,
+            Arc::new(Settings::default),
+            Arc::new(|| false),
+            Arc::new(crate::guardrails::AudioVerdict::allowed),
+            None,
+        );
+        src.enqueue_segment_for_test(crate::audio::SpeechSegment {
+            samples: vec![0.25f32; 16_000],
+            start_qpc_100ns: 7,
+            duration_ms: 1000,
+            app: String::new(),
+        });
+        src.finish();
+        src
+    }
+
+    #[test]
+    fn switching_a_source_off_wipes_speech_left_from_a_pause() {
+        let _why = br_testwhy::why!("PRIVACY / K4 review: a pause moves open sources to the finishing list, and switching the microphone or system audio off then left their queued speech to be transcribed and stored; take_unwanted hands those sources to stop() too");
+        let (system, mic) = (finished_with_speech("system"), finished_with_speech("mic"));
+        let mut st = AudioSourcesState {
+            system_audio: None,
+            mic_audio: None,
+            system_retry: RetryBackoff::new(1000, 60_000),
+            mic_retry: RetryBackoff::new(1000, 60_000),
+            system_no_device: false,
+            mic_no_device: false,
+            device_list_note_logged: false,
+            finishing: vec![system.clone(), mic.clone()],
+        };
+        assert!(st.take_unwanted(true, true).is_empty());
+        for s in st.take_unwanted(true, false) {
+            s.stop();
+        }
+        let wait = Duration::from_millis(1);
+        assert!(mic.recv_timeout(wait).is_err(), "microphone speech is wiped");
+        assert_eq!(1, st.finishing.len());
+        assert!(matches!(system.recv_timeout(wait), Ok(Some(_))), "system speech stays");
+        assert_eq!(1, st.take_unwanted(false, true).len());
+        assert!(st.finishing.is_empty());
     }
 }
