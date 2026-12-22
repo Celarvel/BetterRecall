@@ -30,7 +30,7 @@ use crate::i18n::{tr, trf};
 use crate::mock::{AgentApi, AgentErrorKind, ModelComponent, Settings};
 use crate::views::onboarding_art::{ART_H, ART_W, Art, render_art};
 use crate::views::presence::{
-    HelloPresenceOutcome, PRESENCE_CANCEL_TEXT, PresenceStart, classify_hello_presence,
+    DialogEpoch, HelloPresenceOutcome, PRESENCE_CANCEL_TEXT, PresenceStart, classify_hello_presence,
     decide_presence_start, render_presence_password_dialog,
 };
 use crate::views::protections::{ProtectionContext, protection_lines};
@@ -544,6 +544,7 @@ pub struct OnboardingView {
     finish_to: (Page, Option<String>),
     presence_input: Option<Entity<InputState>>,
     presence_dialog: Option<Option<String>>,
+    presence_epoch: DialogEpoch,
     show_all_pages: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -576,6 +577,7 @@ impl OnboardingView {
             finish_to: (Page::Home, None),
             presence_input: None,
             presence_dialog: None,
+            presence_epoch: DialogEpoch::default(),
             show_all_pages: false,
             _subscriptions: Vec::new(),
         }
@@ -725,6 +727,7 @@ impl OnboardingView {
         self.open_dropdown = None;
         self.finish_busy = false;
         self.presence_dialog = None;
+        self.presence_epoch.close();
         cx.notify();
     }
 
@@ -947,10 +950,13 @@ impl OnboardingView {
             return;
         };
         let pw = input.read(cx).value().to_string();
-        if pw.is_empty() || self.finish_busy {
+        if pw.is_empty() || self.finish_busy || self.presence_dialog.is_none() {
             return;
         }
+        // PRIVACY: Clear the password field before confirming presence so the secret does not remain in UI state.
+        input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
         self.finish_busy = true;
+        let ticket = self.presence_epoch.ticket();
         cx.notify();
         let agent = self.agent.clone();
         cx.spawn_in(window, async move |weak, cx| {
@@ -960,6 +966,7 @@ impl OnboardingView {
             let _ = weak.update_in(cx, |this, _window, cx| {
                 this.finish_busy = false;
                 match res {
+                    _ if !ticket.is_open() => {}
                     Ok(()) => {
                         this.presence_dialog = None;
                         this.save_draft(cx);
@@ -970,6 +977,16 @@ impl OnboardingView {
             });
         })
         .detach();
+    }
+
+    fn cancel_presence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.presence_epoch.close();
+        if let Some(input) = self.presence_input.clone() {
+            input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        }
+        self.presence_dialog = None;
+        self.error = Some(tr(PRESENCE_CANCEL_TEXT).to_string());
+        cx.notify();
     }
 
     fn save_draft(&mut self, cx: &mut Context<Self>) {
@@ -1792,11 +1809,7 @@ impl Render for OnboardingView {
                 err,
                 &t,
                 cx.listener(|this, _, window, cx| this.submit_presence_password(window, cx)),
-                cx.listener(|this, _, _, cx| {
-                    this.presence_dialog = None;
-                    this.error = Some(tr(PRESENCE_CANCEL_TEXT).to_string());
-                    cx.notify();
-                }),
+                cx.listener(|this, _, window, cx| this.cancel_presence(window, cx)),
                 window,
                 cx,
             ))
@@ -1807,18 +1820,20 @@ impl Render for OnboardingView {
             .track_focus(&self.focus_handle)
             .relative()
             .size_full()
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key != "escape" {
+                    return;
+                }
+                if this.presence_dialog.is_some() {
+                    this.cancel_presence(window, cx);
+                    cx.stop_propagation();
                     return;
                 }
                 if this.finish_busy {
                     cx.stop_propagation();
                     return;
                 }
-                if this.presence_dialog.is_some() {
-                    this.presence_dialog = None;
-                    this.error = Some(tr(PRESENCE_CANCEL_TEXT).to_string());
-                } else if this.open_dropdown.is_some() {
+                if this.open_dropdown.is_some() {
                     this.open_dropdown = None;
                 } else {
                     this.done(Page::Home, None, cx);

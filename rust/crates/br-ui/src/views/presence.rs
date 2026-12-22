@@ -5,6 +5,7 @@
 //! and About pages so privacy-weakening saves follow one flow without duplicating UI or logic.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui::{
     AnyElement, AppContext as _, ClickEvent, Context, Entity, IntoElement, ParentElement as _, Styled as _,
@@ -26,6 +27,32 @@ use crate::views::bypass::error_is_one_of;
 
 pub const PRESENCE_CANCEL_TEXT: &str =
     "Not saved: lowering privacy protection needs you to confirm it is you.";
+
+// PRIVACY: A closed dialog cancels its action; every call that follows a presence check tests its ticket first.
+#[derive(Debug, Clone, Default)]
+pub struct DialogEpoch(Arc<AtomicU64>);
+
+#[derive(Debug, Clone)]
+pub struct DialogTicket {
+    epoch: DialogEpoch,
+    at: u64,
+}
+
+impl DialogEpoch {
+    pub fn ticket(&self) -> DialogTicket {
+        DialogTicket { epoch: self.clone(), at: self.0.load(Ordering::SeqCst) }
+    }
+
+    pub fn close(&self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl DialogTicket {
+    pub fn is_open(&self) -> bool {
+        self.epoch.0.load(Ordering::SeqCst) == self.at
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PresenceStart {
@@ -118,8 +145,21 @@ pub type PresenceCall = Arc<dyn Fn(&dyn AgentApi) -> Result<(), AgentError> + Se
 pub struct PresencePrompt {
     input: Entity<InputState>,
     dialog: Option<Option<String>>,
+    epoch: DialogEpoch,
+    hello: bool,
     busy: bool,
-    pending: Option<PresenceCall>,
+    pending: Vec<PresenceCall>,
+}
+
+fn run_calls(agent: &dyn AgentApi, calls: &[PresenceCall]) -> Result<(), String> {
+    let mut first = Ok(());
+    for call in calls {
+        let res = call(agent).map_err(|e| e.message);
+        if first.is_ok() {
+            first = res;
+        }
+    }
+    first
 }
 
 impl PresencePrompt {
@@ -129,8 +169,10 @@ impl PresencePrompt {
         Self {
             input,
             dialog: None,
+            epoch: DialogEpoch::default(),
+            hello: false,
             busy: false,
-            pending: None,
+            pending: Vec::new(),
         }
     }
 
@@ -194,8 +236,11 @@ impl PresencePrompt {
                 Ok(()) => done(this, Ok(()), window, cx),
                 // PRIVACY: Hold privacy-weakening writes pending until presence is confirmed via Hello or password.
                 Err(e) if AgentErrors::is_presence_required(&e.message) => {
-                    get(this).pending = Some(call);
-                    Self::confirm(get, agent, done, this, window, cx);
+                    let p = get(this);
+                    p.pending.push(call);
+                    if !p.hello && p.dialog.is_none() {
+                        Self::confirm(get, agent, done, this, window, cx);
+                    }
                 }
                 Err(e) => done(this, Err(e.message), window, cx),
             });
@@ -216,6 +261,7 @@ impl PresencePrompt {
             cx.notify();
             return;
         }
+        get(view).hello = true;
         cx.spawn_in(window, async move |weak, cx| {
             let res = cx
                 .background_spawn({
@@ -224,6 +270,7 @@ impl PresencePrompt {
                 })
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| {
+                get(this).hello = false;
                 match classify_hello_presence(res, agent.password_status().set) {
                     HelloPresenceOutcome::Confirmed => Self::retry(get, agent, done, window, cx),
                     HelloPresenceOutcome::FallbackToPassword => {
@@ -231,7 +278,7 @@ impl PresencePrompt {
                         cx.notify();
                     }
                     HelloPresenceOutcome::Cancelled(detail) => {
-                        get(this).pending = None;
+                        get(this).pending.clear();
                         done(this, Err(detail.unwrap_or_else(|| tr(PRESENCE_CANCEL_TEXT).to_string())), window, cx);
                     }
                 }
@@ -248,19 +295,16 @@ impl PresencePrompt {
         cx: &mut Context<V>,
     ) {
         cx.spawn_in(window, async move |weak, cx| {
-            let pending = weak
-                .update(cx, |this, _| get(this).pending.take())
-                .ok()
-                .flatten();
-            let Some(call) = pending else {
+            let calls = weak
+                .update(cx, |this, _| std::mem::take(&mut get(this).pending))
+                .unwrap_or_default();
+            if calls.is_empty() {
                 return;
-            };
+            }
             let res = cx
-                .background_spawn(async move { call(agent.as_ref()) })
+                .background_spawn(async move { run_calls(agent.as_ref(), &calls) })
                 .await;
-            let _ = weak.update_in(cx, |this, window, cx| {
-                done(this, res.map_err(|e| e.message), window, cx);
-            });
+            let _ = weak.update_in(cx, |this, window, cx| done(this, res, window, cx));
         })
         .detach();
     }
@@ -279,6 +323,7 @@ impl PresencePrompt {
             return;
         }
         p.busy = true;
+        let ticket = p.epoch.ticket();
         // PRIVACY: Clear the password field before confirming presence so the secret does not remain in UI state.
         p.input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
         cx.notify();
@@ -290,6 +335,9 @@ impl PresencePrompt {
                 })
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| {
+                if !ticket.is_open() {
+                    return;
+                }
                 let p = get(this);
                 p.busy = false;
                 match res {
@@ -315,8 +363,10 @@ impl PresencePrompt {
     ) {
         let p = get(view);
         p.input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        p.epoch.close();
         p.dialog = None;
-        p.pending = None;
+        p.busy = false;
+        p.pending.clear();
         done(view, Err(tr(PRESENCE_CANCEL_TEXT).to_string()), window, cx);
         cx.notify();
     }
@@ -370,7 +420,33 @@ pub fn run_with_presence_retry<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mock::AgentErrorKind;
+    use crate::mock::{AgentErrorKind, MockAgent, MockOptions};
+
+    #[test]
+    fn a_closed_dialog_ends_only_the_tickets_given_before_s20_h7() {
+        let _why = br_testwhy::why!("s20 H7: a password check that finished after Cancel still applied the change or opened the dialog again; every opened dialog has a ticket that Cancel ends");
+        let epoch = DialogEpoch::default();
+        let first = epoch.ticket();
+        assert!(first.is_open() && first.clone().is_open());
+        epoch.close();
+        let second = epoch.ticket();
+        assert!(!first.is_open());
+        assert!(second.is_open());
+    }
+
+    #[test]
+    fn two_switches_waiting_for_one_check_are_both_applied_s20_d15() {
+        let _why = br_testwhy::why!("s20 D15 (in H7): a second Home switch replaced the first one that waited for Windows Hello, so the first was dropped without a word; both wait and both run");
+        let agent = MockAgent::new(MockOptions::default());
+        agent.confirm_presence(None).unwrap();
+        let set = |key: &'static str| -> PresenceCall {
+            Arc::new(move |a| a.set_bool_setting(key, true).map(|_| ()))
+        };
+        let fail: PresenceCall = Arc::new(|_| Err(AgentError::server("no")));
+        assert_eq!(run_calls(&agent, &[set("audio.mic"), set("audio.system")]), Ok(()));
+        assert!(agent.settings().audio.mic && agent.settings().audio.system);
+        assert_eq!(run_calls(&agent, &[fail, set("ui.searchAlwaysOnTop")]), Err("no".to_string()));
+    }
 
     #[test]
     fn hello_failure_keeps_its_reason_but_a_cancel_does_not_s19_c07() {

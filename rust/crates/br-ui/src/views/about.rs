@@ -24,7 +24,7 @@ use crate::mock::{AgentApi, AgentErrors, friendly_error_text};
 use crate::platform;
 use crate::platform::dev_mode::DevModeMachineFlag;
 use crate::views::presence::{
-    HelloPresenceOutcome, PRESENCE_CANCEL_TEXT, PresenceStart, classify_hello_presence,
+    DialogEpoch, DialogTicket, HelloPresenceOutcome, PRESENCE_CANCEL_TEXT, PresenceStart, classify_hello_presence,
     decide_presence_start, render_presence_password_dialog,
 };
 use crate::views::update_page::{SettingsChangedCallback, UpdateView};
@@ -42,6 +42,19 @@ pub enum DevModeFlowOutcome {
     PresenceFailed(String),
     UacDeclined(String),
     Error(String),
+}
+
+// PRIVACY: Developer Mode lowers protection, so a dialog closed before the administrator prompt leaves it off.
+fn finish_enable_if_open(
+    agent: &dyn AgentApi,
+    flag: &dyn DevModeMachineFlag,
+    ticket: &DialogTicket,
+) -> Option<DevModeFlowOutcome> {
+    if !ticket.is_open() {
+        let _ = agent.set_bool_setting("developer.mode", false);
+        return None;
+    }
+    Some(finish_enable_developer_mode_uac(agent, flag))
 }
 
 pub fn finish_enable_developer_mode_uac(
@@ -166,6 +179,7 @@ pub struct AboutView {
     presence_input: Entity<InputState>,
     presence_dialog: Option<Option<String>>,
     dev_dialog_opened_at: Option<Instant>,
+    dev_epoch: DialogEpoch,
     dev_dialog_busy: bool,
     dev_dialog_error: Option<String>,
 }
@@ -206,6 +220,7 @@ impl AboutView {
             presence_input,
             presence_dialog: None,
             dev_dialog_opened_at: None,
+            dev_epoch: DialogEpoch::default(),
             dev_dialog_busy: false,
             dev_dialog_error: None,
         }
@@ -268,6 +283,25 @@ impl AboutView {
         .detach();
     }
 
+    fn close_dev_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dev_epoch.close();
+        self.dev_dialog_opened_at = None;
+        self.dev_dialog_error = None;
+        self.presence_dialog = None;
+        self.presence_input
+            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        cx.notify();
+    }
+
+    fn cancel_presence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dev_epoch.close();
+        self.presence_dialog = None;
+        self.presence_input
+            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        self.dev_dialog_error = Some(tr(PRESENCE_CANCEL_TEXT).to_string());
+        cx.notify();
+    }
+
     fn open_presence_password_dialog(
         &mut self,
         error: Option<String>,
@@ -293,6 +327,7 @@ impl AboutView {
         }
         self.dev_dialog_busy = true;
         self.dev_dialog_error = None;
+        let ticket = self.dev_epoch.ticket();
         cx.notify();
 
         let agent = self.agent.clone();
@@ -308,12 +343,17 @@ impl AboutView {
             match save_res {
                 Ok(_) => {
                     let outcome = cx
-                        .background_spawn(async move {
-                            finish_enable_developer_mode_uac(agent.as_ref(), flag.as_ref())
+                        .background_spawn({
+                            let ticket = ticket.clone();
+                            async move { finish_enable_if_open(agent.as_ref(), flag.as_ref(), &ticket) }
                         })
                         .await;
                     let _ = weak.update_in(cx, |this, window, cx| {
                         this.dev_dialog_busy = false;
+                        let Some(outcome) = outcome.filter(|_| ticket.is_open()) else {
+                            this.disable_developer_mode(window, cx);
+                            return;
+                        };
                         match outcome {
                             DevModeFlowOutcome::Enabled => {
                                 this.dev_dialog_opened_at = None;
@@ -343,6 +383,11 @@ impl AboutView {
                         && AgentErrors::is_presence_required(&err.message) =>
                 {
                     let _ = weak.update_in(cx, |this, window, cx| {
+                        if !ticket.is_open() {
+                            this.dev_dialog_busy = false;
+                            cx.notify();
+                            return;
+                        }
                         match decide_presence_start(this.agent.as_ref()) {
                             PresenceStart::NeedsPassword => {
                                 this.dev_dialog_busy = false;
@@ -359,6 +404,10 @@ impl AboutView {
                                         .await;
                                     let _ = weak.update_in(cx, |this, window, cx| {
                                         this.dev_dialog_busy = false;
+                                        if !ticket.is_open() {
+                                            cx.notify();
+                                            return;
+                                        }
                                         match classify_hello_presence(
                                             confirm_res,
                                             this.agent.password_status().set,
@@ -387,8 +436,10 @@ impl AboutView {
                 Err(e) => {
                     let _ = weak.update_in(cx, |this, _window, cx| {
                         this.dev_dialog_busy = false;
-                        this.dev_dialog_error =
-                            Some(friendly_error_text(e.kind, Some(&e.message)));
+                        if ticket.is_open() {
+                            this.dev_dialog_error =
+                                Some(friendly_error_text(e.kind, Some(&e.message)));
+                        }
                         cx.notify();
                     });
                 }
@@ -535,12 +586,7 @@ impl Render for AboutView {
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
                 if this.presence_dialog.is_some() {
                     if ev.keystroke.key == "escape" {
-                        this.presence_input.update(cx, |i, cx| {
-                            i.set_value(String::new(), window, cx);
-                        });
-                        this.presence_dialog = None;
-                        this.dev_dialog_error = Some(tr(PRESENCE_CANCEL_TEXT).to_string());
-                        cx.notify();
+                        this.cancel_presence(window, cx);
                         cx.stop_propagation();
                     }
                 } else if this.dev_dialog_opened_at.is_some() {
@@ -551,9 +597,7 @@ impl Render for AboutView {
                         turn_on_disabled,
                     ) == DevModeDialogKeyAction::Cancel
                     {
-                        this.dev_dialog_opened_at = None;
-                        this.dev_dialog_error = None;
-                        cx.notify();
+                        this.close_dev_dialog(window, cx);
                         cx.stop_propagation();
                     }
                 } else if ev.keystroke.key == "escape"
@@ -864,12 +908,7 @@ impl Render for AboutView {
                 cx.listener(|this, _, window, cx| {
                     this.enable_developer_mode(true, window, cx);
                 }),
-                cx.listener(|this, _, _, cx| {
-                    this.dev_dialog_opened_at = None;
-                    this.dev_dialog_error = None;
-                    this.presence_dialog = None;
-                    cx.notify();
-                }),
+                cx.listener(|this, _, window, cx| this.close_dev_dialog(window, cx)),
                 &self.dialog_buttons,
             ))
         })
@@ -889,6 +928,7 @@ impl Render for AboutView {
                         i.set_value(String::new(), window, cx);
                     });
                     this.dev_dialog_busy = true;
+                    let ticket = this.dev_epoch.ticket();
                     cx.notify();
                     let agent = this.agent.clone();
                     cx.spawn_in(window, async move |weak, cx| {
@@ -898,6 +938,7 @@ impl Render for AboutView {
                         let _ = weak.update_in(cx, |this, window, cx| {
                             this.dev_dialog_busy = false;
                             match res {
+                                _ if !ticket.is_open() => {}
                                 Ok(()) => {
                                     this.presence_dialog = None;
                                     this.enable_developer_mode(false, window, cx);
@@ -914,14 +955,7 @@ impl Render for AboutView {
                     })
                     .detach();
                 }),
-                cx.listener(|this, _, window, cx| {
-                    this.presence_input.update(cx, |i, cx| {
-                        i.set_value(String::new(), window, cx);
-                    });
-                    this.presence_dialog = None;
-                    this.dev_dialog_error = Some(tr(PRESENCE_CANCEL_TEXT).to_string());
-                    cx.notify();
-                }),
+                cx.listener(|this, _, window, cx| this.cancel_presence(window, cx)),
                 window,
                 cx,
             ))
@@ -1010,6 +1044,28 @@ mod tests {
         assert!(matches!(out, DevModeFlowOutcome::PresenceFailed(_)));
         assert!(!agent.settings().developer.mode);
         assert!(!flag.is_present());
+    }
+
+    #[test]
+    fn about_flow_cancel_before_the_admin_prompt_leaves_it_off_s20_h7() {
+        let _why = br_testwhy::why!("s20 H7: Cancel in the Developer Mode dialog while a check ran did not cancel it; a closed ticket rolls developer.mode back and shows no administrator prompt");
+        use crate::mock::{MockAgent, MockOptions};
+        use crate::platform::dev_mode::MemoryDevModeMachineFlag;
+
+        let agent = MockAgent::new(MockOptions::default());
+        let flag = MemoryDevModeMachineFlag::new(false);
+        agent.confirm_presence(None).unwrap();
+        agent.set_bool_setting("developer.mode", true).unwrap();
+        let epoch = DialogEpoch::default();
+        let ticket = epoch.ticket();
+        epoch.close();
+        assert_eq!(finish_enable_if_open(&agent, &flag, &ticket), None);
+        assert!(!agent.settings().developer.mode);
+        assert!(!flag.is_present());
+        assert_eq!(
+            finish_enable_if_open(&agent, &flag, &epoch.ticket()),
+            Some(DevModeFlowOutcome::Enabled)
+        );
     }
 
     #[test]

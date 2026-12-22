@@ -43,8 +43,8 @@ use crate::theme;
 use crate::views::gate_page::GateView;
 use crate::views::models_page::ModelsView;
 use crate::views::presence::{
-    HelloPresenceOutcome, PRESENCE_CANCEL_TEXT, PresenceCall, PresencePrompt, PresenceStart,
-    classify_hello_presence, decide_presence_start, render_presence_password_dialog,
+    DialogEpoch, DialogTicket, HelloPresenceOutcome, PRESENCE_CANCEL_TEXT, PresenceCall,
+    PresencePrompt, PresenceStart, classify_hello_presence, decide_presence_start, render_presence_password_dialog,
 };
 use crate::views::settings_schema::{
     SEARCH_MAX, SETTINGS_CATEGORIES, SETTINGS_NAV_GROUPS, SearchHit, SettingDescriptor, SettingKind,
@@ -228,6 +228,8 @@ enum SettingsDialog {
     RecoveryRemove { error: Option<String> },
     RecoveryReplace,
 }
+
+const DONE_BEFORE_CLOSE_TEXT: &str = "The change had already been made when the dialog closed.";
 
 const RECOVERY_LOST_TEXT: &str = "BetterRecall locked before you saved the recovery code. Create a new one.";
 
@@ -496,6 +498,7 @@ pub struct SettingsShellView {
     local_api_error: Option<String>,
 
     dialog: Option<SettingsDialog>,
+    dialog_epoch: DialogEpoch,
     effective: Option<crate::mock::EffectiveSettingsReply>,
     perf_estimate: Option<crate::mock::PerformanceEstimateReply>,
     perf_error: Option<String>,
@@ -640,6 +643,7 @@ impl SettingsShellView {
             local_api: LocalApiState::default(),
             local_api_error: None,
             dialog: None,
+            dialog_epoch: DialogEpoch::default(),
             agent_busy: false,
             effective: None,
             perf_estimate: None,
@@ -945,18 +949,53 @@ impl SettingsShellView {
             }
             if self.dialog.as_ref().is_some_and(dialog_drops_on_lock) {
                 self.dialog = None;
+                self.dialog_epoch.close();
             }
-            for input in [
-                &self.pw_current_input,
-                &self.passphrase_input,
-                &self.pw_new_input,
-                &self.pw_again_input,
-            ] {
-                input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
-            }
+            self.clear_secret_inputs(window, cx);
             cx.notify();
         } else if self.active_group == "gate" {
             self.gate_view.update(cx, |v, cx| v.reload(cx));
+        }
+    }
+
+    fn clear_secret_inputs(&self, window: &mut Window, cx: &mut Context<Self>) {
+        for input in [
+            &self.pw_current_input,
+            &self.passphrase_input,
+            &self.pw_new_input,
+            &self.pw_again_input,
+        ] {
+            input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        }
+    }
+
+    // PRIVACY: Escape and Cancel both wipe typed secrets and drop the action that still waits for a check.
+    fn cancel_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dialog_epoch.close();
+        if matches!(self.dialog.take(), Some(SettingsDialog::PresencePrompt { .. })) {
+            self.save_bar = Some((
+                InfoBarSeverity::Warning,
+                tr(PRESENCE_CANCEL_TEXT).to_string(),
+            ));
+        }
+        self.clear_secret_inputs(window, cx);
+        cx.notify();
+    }
+
+    fn dialog_done(&mut self, ticket: &DialogTicket) {
+        if ticket.is_open() {
+            self.dialog = None;
+        } else {
+            self.save_bar = Some((
+                InfoBarSeverity::Informational,
+                tr(DONE_BEFORE_CLOSE_TEXT).to_string(),
+            ));
+        }
+    }
+
+    fn dialog_failed(&mut self, ticket: &DialogTicket, dialog: SettingsDialog) {
+        if ticket.is_open() {
+            self.dialog = Some(dialog);
         }
     }
 
@@ -1653,6 +1692,7 @@ impl SettingsShellView {
             Err(err) if is_passphrase_needed(&err.message) => {
                 self.dialog = Some(SettingsDialog::PassphrasePrompt { error: None });
                 self.passphrase_input.update(cx, |i, cx| {
+                    i.set_value(String::new(), window, cx);
                     i.set_placeholder(tr("Passphrase"), window, cx);
                     i.focus(window, cx);
                 });
@@ -3775,36 +3815,17 @@ impl SettingsShellView {
     }
 
     fn confirm_bypass(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.bypass.busy {
-            return;
-        }
-        let secret = self.bypass.secret(cx);
-        self.bypass.busy = true;
-        cx.notify();
-        let agent = self.agent.clone();
-        cx.spawn_in(window, async move |weak, cx| {
-            let res = cx
-                .background_spawn(async move {
-                    crate::views::bypass::turn_on(
-                        &agent,
-                        crate::views::bypass::AI_KEY,
-                        secret.as_deref(),
-                    )
-                })
-                .await;
-            let _ = weak.update_in(cx, |this, window, cx| {
-                match res {
-                    Ok(fresh) => {
-                        this.bypass.close(window, cx);
-                        this.rebase_on(fresh, window, cx);
-                        (this.on_settings_changed)(window, cx);
-                    }
-                    Err(e) => this.bypass.failed(&e),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        crate::views::bypass::BypassFlow::confirm(
+            |v: &mut Self| &mut v.bypass,
+            self.agent.clone(),
+            |this, fresh, window, cx| {
+                this.rebase_on(fresh, window, cx);
+                (this.on_settings_changed)(window, cx);
+            },
+            self,
+            window,
+            cx,
+        );
     }
 
     fn turn_on_dialog(&self, w: TurnOnWarning, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
@@ -4053,28 +4074,24 @@ impl SettingsShellView {
                             cx.notify();
                             return;
                         }
+                        let ticket = this.dialog_epoch.ticket();
                         this.run_agent_call(
                             move |agent| agent.password_set(is_change.then_some(cur.as_str()), &next),
                             move |this, res, _window, _cx| match res {
                                 Ok(()) => {
-                                    this.dialog = None;
+                                    this.dialog_done(&ticket);
                                     this.pw_status = this.agent.password_status();
                                 }
-                                Err(err) => {
-                                    this.dialog = Some(SettingsDialog::PasswordSet {
-                                        is_change,
-                                        error: Some(err.message),
-                                    });
-                                }
+                                Err(err) => this.dialog_failed(
+                                    &ticket,
+                                    SettingsDialog::PasswordSet { is_change, error: Some(err.message) },
+                                ),
                             },
                             window,
                             cx,
                         );
                     }),
-                    cx.listener(|this, _, _, cx| {
-                        this.dialog = None;
-                        cx.notify();
-                    }),
+                    cx.listener(|this, _, window, cx| this.cancel_dialog(window, cx)),
                 ))
             }
             SettingsDialog::PassphrasePrompt { error } => {
@@ -4116,9 +4133,11 @@ impl SettingsShellView {
                         this.passphrase_input.update(cx, |i, cx| {
                             i.set_value(String::new(), window, cx);
                         });
+                        let ticket = this.dialog_epoch.ticket();
                         this.run_agent_call(
                             move |agent| agent.verify_passphrase(&pass),
-                            |this, res, window, cx| match res {
+                            move |this, res, window, cx| match res {
+                                _ if !ticket.is_open() => {}
                                 Ok(()) => {
                                     this.dialog = None;
                                     this.save_changes(window, cx);
@@ -4136,13 +4155,7 @@ impl SettingsShellView {
                             cx,
                         );
                     }),
-                    cx.listener(|this, _, window, cx| {
-                        this.passphrase_input.update(cx, |i, cx| {
-                            i.set_value(String::new(), window, cx);
-                        });
-                        this.dialog = None;
-                        cx.notify();
-                    }),
+                    cx.listener(|this, _, window, cx| this.cancel_dialog(window, cx)),
                 ))
             }
             SettingsDialog::PresencePrompt { error } => Some(render_presence_password_dialog(
@@ -4159,9 +4172,11 @@ impl SettingsShellView {
                     this.passphrase_input.update(cx, |i, cx| {
                         i.set_value(String::new(), window, cx);
                     });
+                    let ticket = this.dialog_epoch.ticket();
                     this.run_agent_call(
                         move |agent| agent.confirm_presence(Some(&pass)),
-                        |this, res, window, cx| match res {
+                        move |this, res, window, cx| match res {
+                            _ if !ticket.is_open() => {}
                             Ok(()) => {
                                 this.dialog = None;
                                 this.save_changes_inner(false, window, cx);
@@ -4179,17 +4194,7 @@ impl SettingsShellView {
                         cx,
                     );
                 }),
-                cx.listener(|this, _, window, cx| {
-                    this.passphrase_input.update(cx, |i, cx| {
-                        i.set_value(String::new(), window, cx);
-                    });
-                    this.dialog = None;
-                    this.save_bar = Some((
-                        InfoBarSeverity::Warning,
-                        tr(PRESENCE_CANCEL_TEXT).to_string(),
-                    ));
-                    cx.notify();
-                }),
+                cx.listener(|this, _, window, cx| this.cancel_dialog(window, cx)),
                 window,
                 cx,
             )),
@@ -4252,38 +4257,33 @@ impl SettingsShellView {
                             .update(cx, |i, cx| i.set_value(String::new(), window, cx));
                         this.pw_again_input
                             .update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                        let ticket = this.dialog_epoch.ticket();
                         this.run_agent_call(
                             move |agent| agent.passphrase_rescue(&next),
-                            |this, res, window, cx| match res {
+                            move |this, res, window, cx| match res {
                                 Ok(()) => {
-                                    this.dialog = None;
+                                    this.dialog_done(&ticket);
                                     this.save_bar = Some((
                                         InfoBarSeverity::Success,
                                         tr("Your data key is now protected by the passphrase.").to_string(),
                                     ));
                                     this.reload_from_agent(window, cx);
                                 }
-                                Err(err) => {
-                                    this.dialog = Some(SettingsDialog::PassphraseRescue {
+                                Err(err) => this.dialog_failed(
+                                    &ticket,
+                                    SettingsDialog::PassphraseRescue {
                                         error: Some(friendly_error_text(
                                             err.kind,
                                             Some(&err.message),
                                         )),
-                                    });
-                                }
+                                    },
+                                ),
                             },
                             window,
                             cx,
                         );
                     }),
-                    cx.listener(|this, _, window, cx| {
-                        this.pw_new_input
-                            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
-                        this.pw_again_input
-                            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
-                        this.dialog = None;
-                        cx.notify();
-                    }),
+                    cx.listener(|this, _, window, cx| this.cancel_dialog(window, cx)),
                 ))
             }
             SettingsDialog::RecoveryShow { code } => {
@@ -4377,30 +4377,29 @@ impl SettingsShellView {
                     self.agent_busy,
                     t,
                     cx.listener(|this, _, window, cx| {
+                        let ticket = this.dialog_epoch.ticket();
                         this.run_agent_call(
                             |agent| agent.recovery_remove(),
-                            |this, res, _window, _cx| match res {
+                            move |this, res, _window, _cx| match res {
                                 Ok(()) => {
                                     this.recovery.set = false;
-                                    this.dialog = None;
+                                    this.dialog_done(&ticket);
                                 }
-                                Err(err) => {
-                                    this.dialog = Some(SettingsDialog::RecoveryRemove {
+                                Err(err) => this.dialog_failed(
+                                    &ticket,
+                                    SettingsDialog::RecoveryRemove {
                                         error: Some(friendly_error_text(
                                             err.kind,
                                             Some(&err.message),
                                         )),
-                                    });
-                                }
+                                    },
+                                ),
                             },
                             window,
                             cx,
                         );
                     }),
-                    cx.listener(|this, _, _, cx| {
-                        this.dialog = None;
-                        cx.notify();
-                    }),
+                    cx.listener(|this, _, window, cx| this.cancel_dialog(window, cx)),
                 ))
             }
             SettingsDialog::PasswordRemove { error } => {
@@ -4436,10 +4435,7 @@ impl SettingsShellView {
                     false,
                     t,
                     cx.listener(|this, _, window, cx| this.submit_password_remove(window, cx)),
-                    cx.listener(|this, _, _, cx| {
-                        this.dialog = None;
-                        cx.notify();
-                    }),
+                    cx.listener(|this, _, window, cx| this.cancel_dialog(window, cx)),
                 ))
             }
         }
@@ -4454,22 +4450,22 @@ impl SettingsShellView {
             i.set_value(String::new(), window, cx);
         });
         let hello = self.pw_status.hello_available;
+        let ticket = self.dialog_epoch.ticket();
         self.run_agent_call(
             move |agent| remove_password(agent, &cur, hello),
-            |this, res, window, cx| match res {
+            move |this, res, window, cx| match res {
                 Ok(fresh) => {
-                    this.dialog = None;
+                    this.dialog_done(&ticket);
                     this.pw_status = this.agent.password_status();
                     if let Some(fresh) = fresh {
                         this.rebase_on(fresh, window, cx);
                         (this.on_settings_changed)(window, cx);
                     }
                 }
-                Err(err) => {
-                    this.dialog = Some(SettingsDialog::PasswordRemove {
-                        error: Some(err.message),
-                    });
-                }
+                Err(err) => this.dialog_failed(
+                    &ticket,
+                    SettingsDialog::PasswordRemove { error: Some(err.message) },
+                ),
             },
             window,
             cx,
@@ -6096,7 +6092,7 @@ impl Render for SettingsShellView {
                     SettingsKey::Save => this.save_changes(window, cx),
                     SettingsKey::CloseDialog => {
                         if this.dialog.is_some() {
-                            this.dialog = None;
+                            this.cancel_dialog(window, cx);
                         } else if this.bypass.key.is_some() {
                             this.bypass.close(window, cx);
                         } else {

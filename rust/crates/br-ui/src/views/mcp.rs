@@ -760,32 +760,17 @@ impl McpView {
     }
 
     fn confirm_bypass(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.bypass.busy {
-            return;
-        }
-        let secret = self.bypass.secret(cx);
-        self.bypass.busy = true;
-        cx.notify();
-        let agent = self.agent.clone();
-        cx.spawn_in(window, async move |weak, cx| {
-            let res = cx
-                .background_spawn(async move {
-                    bypass::turn_on(&agent, bypass::MCP_KEY, secret.as_deref())
-                })
-                .await;
-            let _ = weak.update_in(cx, |this, window, cx| {
-                match res {
-                    Ok(_) => {
-                        this.bypass.close(window, cx);
-                        this.settings_msg = None;
-                        this.refresh(cx);
-                    }
-                    Err(e) => this.bypass.failed(&e),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        BypassFlow::confirm(
+            |v: &mut Self| &mut v.bypass,
+            self.agent.clone(),
+            |this, _, _, cx| {
+                this.settings_msg = None;
+                this.refresh(cx);
+            },
+            self,
+            window,
+            cx,
+        );
     }
 
     fn remove_approval(&mut self, client: String, window: &mut Window, cx: &mut Context<Self>) {
