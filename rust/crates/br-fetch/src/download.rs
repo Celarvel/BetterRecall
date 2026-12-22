@@ -1171,22 +1171,34 @@ fn variant_group(f: &crate::CatalogFile) -> &str {
     }
 }
 
+fn openvino_twin<'a>(comp: &'a Component, f: &crate::CatalogFile) -> Option<&'a crate::CatalogFile> {
+    f.backend?;
+    let (stem, ext) = f.path.rsplit_once('.')?;
+    let other = match ext {
+        "xml" => "bin",
+        "bin" => "xml",
+        _ => return None,
+    };
+    let path = format!("{stem}.{other}");
+    comp.files.iter().find(|t| t.path == path)
+}
+
 fn files_present(comp_dir: &Path, comp: &Component, selection: &crate::selection::Selection) -> bool {
     let mut found: std::collections::BTreeMap<&str, bool> = std::collections::BTreeMap::new();
-    for f in comp.files.iter().filter(|f| f.path != "LICENSE" && f.path != "manifest.json") {
+    let here = |f: &crate::CatalogFile| match fs::metadata(comp_dir.join(&f.path)) {
+        Ok(m) => m.is_file() && m.len() == f.size,
+        Err(e) => e.kind() != io::ErrorKind::NotFound,
+    };
+    let side = ["LICENSE", "manifest.json", "bench_report.json"];
+    for f in comp.files.iter().filter(|f| !side.contains(&f.path.as_str())) {
         let wanted = selection.wants_file(&comp.id, f);
-        match fs::metadata(comp_dir.join(&f.path)) {
-            Ok(m) if m.is_file() && m.len() == f.size => {
-                found.insert(variant_group(f), true);
+        if here(f) && openvino_twin(comp, f).is_none_or(here) {
+            found.insert(variant_group(f), true);
+        } else if wanted {
+            if !here(f) && comp_dir.join(&f.path).exists() {
+                return false;
             }
-            Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                found.insert(variant_group(f), true);
-            }
-            Ok(_) if wanted => return false,
-            _ if wanted => {
-                found.entry(variant_group(f)).or_insert(false);
-            }
-            _ => {}
+            found.entry(variant_group(f)).or_insert(false);
         }
     }
     found.into_values().all(|ok| ok)

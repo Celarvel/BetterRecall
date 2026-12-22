@@ -1870,3 +1870,44 @@ fn a_page_from_a_proxy_does_not_wipe_a_partial_model_file() {
     get().expect("resumes");
     assert_eq!(server.requests()[1].range.as_deref(), Some("bytes=4000-"));
 }
+
+#[test]
+fn an_openvino_model_needs_both_its_files_and_no_bench_report() {
+    let _why = br_testwhy::why!("sweep21 F4 review R5 R6: with only the .xml of an OpenVINO model left it still counted as Complete, and a Whisper folder without bench_report.json counted as Partial, which paused transcription");
+    let dir = TestDir::new("openvino-pair");
+    let w = b"weights".to_vec();
+    let with = |path: &str, backend: br_fetch::Backend| CatalogFile {
+        backend: Some(backend),
+        ..catalog_file(path, &w)
+    };
+    let comp = Component {
+        id: "comp-a".to_string(),
+        sets: vec!["full".to_string()],
+        bytes: 5 * w.len() as u64,
+        files: vec![
+            catalog_file("manifest.json", &w),
+            catalog_file("bench_report.json", &w),
+            with("text.bin", br_fetch::Backend::Openvino),
+            with("text.onnx", br_fetch::Backend::Onnx),
+            with("text.xml", br_fetch::Backend::Openvino),
+        ],
+    };
+    let catalog = make_test_catalog("http://127.0.0.1:1/", vec![comp]);
+    let c = dir.path().join("comp-a");
+    fs::create_dir_all(&c).unwrap();
+    let state = |files: &[&str]| {
+        for f in ["manifest.json", "text.bin", "text.onnx", "text.xml"] {
+            let _ = fs::remove_file(c.join(f));
+            if f == "manifest.json" || files.contains(&f) {
+                fs::write(c.join(f), &w).unwrap();
+            }
+        }
+        installed_state(dir.path(), &catalog)[0].1
+    };
+    assert_eq!(state(&["text.bin", "text.onnx", "text.xml"]), ComponentState::Complete);
+    assert_eq!(state(&["text.bin", "text.xml"]), ComponentState::Complete);
+    assert_eq!(state(&["text.onnx"]), ComponentState::Complete);
+    assert_eq!(state(&["text.onnx", "text.xml"]), ComponentState::Complete);
+    assert_eq!(state(&["text.xml"]), ComponentState::Partial);
+    assert_eq!(state(&["text.bin"]), ComponentState::Partial);
+}
