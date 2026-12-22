@@ -4277,3 +4277,22 @@ fn install_in_another_folder_is_upgraded_and_removed_there() {
     uninstall(&ctx, &UninstallOpts::default()).expect("uninstall");
     assert!(!other.exists());
 }
+
+#[test]
+fn setup_loads_its_dlls_from_system32_only() {
+    let _why = br_testwhy::why!("0.8.0 M1 build: the linker ignored /DEPENDENTLOAD (LNK4044), so a planted dwmapi.dll next to Setup in Downloads was loaded; /DEPENDENTLOADFLAG:0x800 limits imports to System32");
+    let pe = std::fs::read(env!("CARGO_BIN_EXE_br-installer")).unwrap();
+    let u16_at = |o: usize| u16::from_le_bytes(pe[o..o + 2].try_into().unwrap());
+    let u32_at = |o: usize| u32::from_le_bytes(pe[o..o + 4].try_into().unwrap()) as usize;
+    let coff = u32_at(0x3c) + 4;
+    let optional = coff + 20;
+    assert_eq!(0x20b, u16_at(optional));
+    let load_config = u32_at(optional + 112 + 10 * 8);
+    let sections = optional + u16_at(coff + 16) as usize;
+    let at = (0..u16_at(coff + 2) as usize)
+        .map(|i| sections + i * 40)
+        .find(|&s| (u32_at(s + 12)..u32_at(s + 12) + u32_at(s + 16)).contains(&load_config))
+        .map(|s| load_config - u32_at(s + 12) + u32_at(s + 20))
+        .expect("load config section");
+    assert_eq!(0x800, u16_at(at + 78));
+}
