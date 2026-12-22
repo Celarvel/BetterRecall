@@ -718,3 +718,16 @@ fn the_gate_prompt_shows_the_data_that_goes_along_s21_e13() {
     assert_eq!(2, long.lines().count());
     assert!(long.ends_with("xxx...") && long.len() < plain.len() + 320);
 }
+
+#[test]
+fn a_lock_during_a_read_tool_holds_its_result_back_s21_e11() {
+    let _why = br_testwhy::why!("s21 E11: list_replays, app_timeline, list_apps, get_transcript and capture_neighbors still returned their result when BetterRecall was locked while they read; the lock is checked again before the reply");
+    let f = PortFixture::new();
+    let mut mcp = PortFixture::mcp();
+    f.set_settings(json!({"ipc": {"workWhileLocked": false}, "mcp": {"tools": {"list_replays": true}}}));
+    assert!(f.call(&mut mcp, "tool list_replays {}").0);
+    f.agent.lock_during_replay_list.store(true, Ordering::Release);
+    let (ok, data, err) = f.call(&mut mcp, "tool list_replays {}");
+    assert!(!ok, "{data:?}");
+    assert_eq!(f.p.lock_error(br_core::PipeKind::Mcp), err.as_deref());
+}

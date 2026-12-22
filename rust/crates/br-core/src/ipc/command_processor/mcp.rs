@@ -419,6 +419,14 @@ impl CommandProcessor {
             },
             _ => Err(Self::ERR_TOOL_UNKNOWN.to_string()),
         };
+        // PRIVACY: a lock that came during the read holds the result back, as search and get do.
+        if matches!(
+            def.name,
+            "app_timeline" | "list_apps" | "get_transcript" | "list_replays" | "capture_neighbors"
+        ) && let Some(locked) = self.lock_error(PipeKind::Mcp)
+        {
+            return Reply::err(locked);
+        }
         match res {
             Ok(v) => Reply::ok(CoreJson::to_string(&v).unwrap()),
             Err(msg) => Reply::err(&msg),
