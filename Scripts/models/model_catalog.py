@@ -22,10 +22,12 @@ UA = {"User-Agent": "br-catalog/1"}
 
 # Which components each install mode downloads (docs/rust-port.md, R6; Lite: plan 0.4.2 item 9).
 MINIMAL = ["embeddinggemma-2", "nsfw-filter", "ocr", "ner"]
-FULL_ONLY = ["siglip2-base", "whisper-large-v3-turbo", "silero-vad"]
+FULL_ONLY = ["siglip2-base", "whisper-large-v3-turbo", "whisper-small", "whisper-base", "silero-vad"]
 LITE = ["embeddinggemma-2-lite", "nsfw-filter", "ocr"]
 LITE_ONLY = ["embeddinggemma-2-lite"]
-OPTIONAL = ["whisper-small", "whisper-base"]
+# Still in the Hugging Face repo for older versions, never downloaded by this one: the PaddleOCR recognisers (0.7.1).
+OLD_OCR = ["arabic", "cyrillic", "devanagari", "el", "korean", "main", "ta", "te", "th"]
+EXCLUDE = {f"ocr/{name}" for s in OLD_OCR for name in (f"dict-{s}.txt", f"rec-{s}.onnx")}
 # Components shipped as OpenVINO IR plus an ONNX twin of every graph (0.4.3): each file is tagged
 # with its backend, so Setup and the agent download only the graphs the PC's backends load.
 # 0.4.5 part3: a component with no IR (BetterRecall Embedding 1.0 is ONNX only, read by OpenVINO
@@ -44,14 +46,10 @@ def backend_of(comp: str, rel: str, has_ir: bool) -> str | None:
 
 
 def catalog_order(present: set[str]) -> list[str]:
-    order = MINIMAL + FULL_ONLY
-    at = order.index("whisper-large-v3-turbo") + 1
-    return order[:at] + OPTIONAL + order[at:] + [c for c in LITE_ONLY if c in present]
+    return MINIMAL + FULL_ONLY + [c for c in LITE_ONLY if c in present]
 
 
 def sets_of(comp: str) -> list[str]:
-    if comp in OPTIONAL:
-        return []
     sets = ["lite"] if comp in LITE_ONLY else ["full", "minimal"] if comp in MINIMAL else ["full"]
     if comp in LITE and comp not in LITE_ONLY:
         sets.append("lite")
@@ -63,10 +61,8 @@ def get(url: str) -> bytes:
         return r.read()
 
 
-def main(revision: str | None) -> None:
-    if not revision:
-        revision = json.loads(get(API))["sha"]
-    tree = json.loads(get(f"{API}/tree/{revision}?recursive=true"))
+def build(revision: str, tree: list[dict]) -> dict:
+    tree = [e for e in tree if e["path"] not in EXCLUDE]
     base = f"https://huggingface.co/{REPO}/resolve/{revision}/"
     components = []
     present = {e["path"].split("/", 1)[0] for e in tree if e["type"] == "file"}
@@ -90,7 +86,14 @@ def main(revision: str | None) -> None:
         if not any(f["path"] == "manifest.json" for f in files):
             raise SystemExit(f"{comp}: no manifest.json at {revision}")
         components.append({"id": comp, "sets": sets_of(comp), "bytes": sum(f["size"] for f in files), "files": files})
-    catalog = {"repo": REPO, "revision": revision, "baseUrl": base, "components": components}
+    return {"repo": REPO, "revision": revision, "baseUrl": base, "components": components}
+
+
+def main(revision: str | None) -> None:
+    if not revision:
+        revision = json.loads(get(API))["sha"]
+    catalog = build(revision, json.loads(get(f"{API}/tree/{revision}?recursive=true")))
+    components = catalog["components"]
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps(catalog, indent=2) + "\n", encoding="utf-8", newline="\n")
     for c in components:
@@ -103,10 +106,14 @@ def main(revision: str | None) -> None:
 
 def _self_test() -> None:
     current = json.loads(OUT.read_text(encoding="utf-8"))
-    present = {c["id"] for c in current["components"]}
-    assert catalog_order(present) == [c["id"] for c in current["components"]], catalog_order(present)
-    for c in current["components"]:
-        assert sets_of(c["id"]) == c["sets"], (c["id"], sets_of(c["id"]), c["sets"])
+    tree = [{"type": "file", "path": f"{c['id']}/{f['path']}", "lfs": {"size": f["size"], "oid": f["sha256"]}}
+            for c in current["components"] for f in c["files"]]
+    tree += [{"type": "file", "path": p, "lfs": {"size": 1, "oid": "0"}} for p in EXCLUDE]
+    # F5: the shipped catalog was edited by hand, so a rerun of the generator would have undone the edits
+    made = build(current["revision"], tree)
+    for a, b in zip(made["components"], current["components"]):
+        assert a == b, (b["id"], a["sets"], b["sets"], [f["path"] for f in a["files"] if f not in b["files"]])
+    assert made == current, [c["id"] for c in made["components"]]
     print("model_catalog self-test ok")
 
 
