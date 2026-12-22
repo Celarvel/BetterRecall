@@ -1211,6 +1211,7 @@ impl LauncherView {
                 if seq != this.search_seq {
                     return;
                 }
+                let open_id = this.viewer.as_ref().and_then(|_| this.viewer_item()).map(|i| i.id);
                 match res {
                     Ok(resp) => {
                         let items: Vec<CaptureItem> = resp
@@ -1223,11 +1224,10 @@ impl LauncherView {
                         this.rebuild_flat();
                         let total = this.total_result_count();
                         this.message_text = result_message(total, resp.degraded.as_deref());
-                        if this.flat_results.is_empty() {
-                            this.set_selected_index(None, cx);
-                        } else {
-                            this.set_selected_index(Some(0), cx);
-                        }
+                        let open_at = open_id
+                            .and_then(|id| this.flat_results.iter().position(|i| i.id == id));
+                        this.set_selected_index(open_at.or(Some(0)), cx);
+                        this.sync_viewer_after_removal(open_at, cx);
                         if this.pending_open_menu {
                             this.pending_open_menu = false;
                             if let Some(first) = this.flat_results.first().cloned() {
@@ -1245,6 +1245,7 @@ impl LauncherView {
                     }
                     Err(err) => {
                         this.pending_open_menu = false;
+                        this.drop_viewer(cx);
                         this.clear_results();
                         this.detail.clear();
                         this.message_text = err.message;
