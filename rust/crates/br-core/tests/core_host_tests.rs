@@ -486,4 +486,5 @@ fn purge_all_clears_replays_in_a_folder_used_before_the_setting_changed() {
     host.purge_all(&CancelToken::none());
     host.shutdown();
     assert!(!clip.exists());
+    assert!(!br_contracts::DataPaths::replay_folders_file(h.path()).exists(), "the list of used folders goes with the clips");
 }

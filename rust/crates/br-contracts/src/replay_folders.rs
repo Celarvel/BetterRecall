@@ -30,9 +30,34 @@ pub fn remember(home: &Path, dir: &str) -> io::Result<()> {
         return Ok(());
     }
     list.push(dir.to_string());
+    write(home, &list)
+}
+
+// PRIVACY: Once every clip is deleted, only the current folder and folders that could not be looked into, such as on an unplugged drive, stay in the list.
+pub fn forget_cleared(home: &Path, current: &str) -> io::Result<()> {
+    let _turn = GATE.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut list = known(home);
+    list.retain(|d| same(d, current.trim()) || !looked_into(Path::new(d)));
+    if !list.is_empty() {
+        return write(home, &list);
+    }
+    match fs::remove_file(DataPaths::replay_folders_file(home)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+fn looked_into(dir: &Path) -> bool {
+    match fs::read_dir(dir) {
+        Ok(_) => true,
+        Err(e) => e.kind() == io::ErrorKind::NotFound && dir.ancestors().last().is_some_and(Path::exists),
+    }
+}
+
+fn write(home: &Path, list: &[String]) -> io::Result<()> {
     let file = DataPaths::replay_folders_file(home);
     let tmp = file.with_extension("json.tmp");
-    fs::write(&tmp, serde_json::to_string_pretty(&list).map_err(io::Error::other)?)?;
+    fs::write(&tmp, serde_json::to_string_pretty(list).map_err(io::Error::other)?)?;
     fs::rename(&tmp, &file).inspect_err(|_| {
         let _ = fs::remove_file(&tmp);
     })
@@ -104,6 +129,33 @@ mod tests {
         let found = clips(&home, &new.to_string_lossy());
         assert_eq!(vec![new.join(clip), old.join(clip)], found);
         let _ = fs::remove_dir(&linked);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn cleared_folders_leave_the_list_and_unreachable_ones_stay() {
+        let _why = br_testwhy::why!("R3 the list of used replay folders kept old paths after Delete everything; only the current folder and folders out of reach stay");
+        let base = std::env::var_os("BR_TEST_TMP")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("br-replay-forget-{}", std::process::id()));
+        let [home, old, new, gone] = ["home", "old", "new", "gone"].map(|n| base.join(n));
+        for d in [&home, &old, &new] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let text = |p: &Path| p.to_string_lossy().to_string();
+        let away = r"\\?\Volume{00000000-0000-0000-0000-000000000000}\clips".to_string();
+        for d in [text(&old), text(&new), text(&gone), away.clone()] {
+            remember(&home, &d).unwrap();
+        }
+        forget_cleared(&home, &text(&new)).unwrap();
+        assert_eq!(vec![text(&new), away], known(&home));
+
+        fs::remove_file(DataPaths::replay_folders_file(&home)).unwrap();
+        remember(&home, &text(&old)).unwrap();
+        forget_cleared(&home, "").unwrap();
+        assert!(!DataPaths::replay_folders_file(&home).exists());
+        forget_cleared(&home, "").unwrap();
         let _ = fs::remove_dir_all(&base);
     }
 }

@@ -604,6 +604,11 @@ impl CoreHost {
             Log::error(&format!(
                 "purge all: {undeleted} replay file(s) could not be deleted (in use); deleted at the next start"
             ));
+        } else if let Err(e) = br_contracts::replay_folders::forget_cleared(
+            &self.options.home,
+            &self.settings.current().replay.export_dir,
+        ) {
+            Log::warn_err("replay folder list not cleared", &e.to_string());
         }
 
         if let Some(thumbs) = self.thumbs.lock().unwrap_or_else(|e| e.into_inner()).clone() {
