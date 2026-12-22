@@ -28,7 +28,6 @@ use crate::crypto::KeyVault;
 use crate::log::Log;
 use crate::sqlite::{Connection, SqliteError, Statement, Transaction, Value};
 use crate::store::ids::Ids;
-use crate::store::set_aside::delete_set_aside;
 use crate::store::storage::MonthRebuild;
 use crate::store::vector_index::{BinaryVectorIndex, VectorFilter, VectorIndex};
 use crate::store::{StoreError, TimedMutex, TimedMutexGuard};
@@ -2253,14 +2252,12 @@ impl EncryptedStore {
                 }
             };
             if rows_done || n > 0 {
-                for path in set_aside {
-                    if let Err(e) = delete_set_aside(&path) {
-                        images_left.get_or_insert(StoreError::ImagesLeft {
-                            rows: n,
-                            images: 1,
-                            reason: e.to_string(),
-                        });
-                    }
+                if let Err(e) = self.purge_set_aside_locked(&st, &set_aside) {
+                    images_left.get_or_insert(StoreError::ImagesLeft {
+                        rows: n,
+                        images: 1,
+                        reason: e.to_string(),
+                    });
                 }
             }
             // PRIVACY: install a purge fence and wipe matching search history, audit hashes, chats, and pause spans before releasing the lock; a step that fails does not stop the next one.

@@ -20,6 +20,7 @@ const PAGE: usize = 4096;
 const MAC: usize = 64;
 const SALT: usize = 16;
 const PAGES_CHECKED: usize = 64;
+const LEFT_KEY: &str = "set_aside_left";
 
 fn hmac_sha512(key: &[u8], parts: &[&[u8]]) -> Zeroizing<[u8; 64]> {
     let mut block = Zeroizing::new([0u8; 128]);
@@ -163,7 +164,8 @@ impl EncryptedStore {
         last: &str,
         since_ms: i64,
     ) -> Result<(), StoreError> {
-        let _st = self.wl.lock();
+        let st = self.wl.lock();
+        self.purge_set_aside_locked(&st, &[])?;
         for f in self.files_set_aside() {
             if (first..=last).contains(&f.month.as_str()) && f.at_ms > since_ms {
                 delete_set_aside(&f.path)?;
@@ -172,21 +174,62 @@ impl EncryptedStore {
         Ok(())
     }
 
+    // PRIVACY: a file that a purge could not delete is written down, also for the next start. Until it is gone every retry reports it.
+    pub(crate) fn purge_set_aside_locked(
+        &self,
+        st: &WriteState,
+        paths: &[PathBuf],
+    ) -> Result<(), StoreError> {
+        let w = st.w()?;
+        let mut names: Vec<String> = w
+            .query_scalar_string("SELECT v FROM meta WHERE k=$k", &[("$k", Value::Text(LEFT_KEY))])?
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_default();
+        let known = names.len();
+        names.extend(
+            paths
+                .iter()
+                .filter_map(|p| Some(p.file_name()?.to_string_lossy().into_owned()))
+                .filter(|n| !names.contains(n))
+                .collect::<Vec<_>>(),
+        );
+        if names.is_empty() {
+            return Ok(());
+        }
+        let mut failed = None;
+        names.retain(|n| match delete_set_aside(&self.kf_dir.join(n)) {
+            Ok(()) => false,
+            Err(e) => {
+                Log::warn_err("damaged keyframe file not deleted, tried again later", &e.to_string());
+                failed.get_or_insert(e);
+                true
+            }
+        });
+        if known > 0 || !names.is_empty() {
+            w.execute(
+                "INSERT INTO meta(k, v) VALUES($k, $v) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+                &[("$k", Value::Text(LEFT_KEY)), ("$v", Value::Text(&serde_json::to_string(&names)?))],
+            )?;
+        }
+        failed.map_or(Ok(()), |e| Err(e.into()))
+    }
+
     pub(crate) fn drop_finished_set_aside(&self, st: &WriteState) -> Result<(), StoreError> {
+        let left = self.purge_set_aside_locked(st, &[]);
         for SetAside { month, path, .. } in self.files_set_aside() {
-            let left = st.w()?.query_scalar_i64(
+            let row = st.w()?.query_scalar_i64(
                 "SELECT 1 FROM captures WHERE kf_month=$m LIMIT 1",
                 &[("$m", Value::Text(&month))],
             )?;
-            if left.is_none() {
+            if row.is_none() {
                 delete_set_aside(&path)?;
             }
         }
-        Ok(())
+        left
     }
 }
 
-pub(crate) fn delete_set_aside(path: &Path) -> std::io::Result<()> {
+fn delete_set_aside(path: &Path) -> std::io::Result<()> {
     for p in db_trio(path).iter().rev().filter(|p| p.exists()) {
         fs::remove_file(p)?;
     }

@@ -174,3 +174,23 @@ fn making_room_removes_the_file_set_aside_with_its_last_capture() {
     assert_eq!(1, m.t.store().delete_for_space(40).unwrap());
     assert!(m.set_aside().is_empty());
 }
+
+#[test]
+fn a_purge_that_could_not_delete_the_file_set_aside_is_not_done() {
+    let _why = br_testwhy::why!("r-s21c R4: a panic delete that found the damaged file held by another program said on its retry that everything is deleted while the file was still there; the file is written down and every retry fails until it is gone, also after a restart");
+    let mut m = month();
+    m.change(|d| d.fill(7));
+    m.add().unwrap();
+    let held = OpenOptions::new().read(true).share_mode(1).open(&m.set_aside()[0]).unwrap();
+    let (from, to) = (m.now - Duration::minutes(5), Utc::now() + Duration::seconds(2));
+    let res = m.t.store().purge(&PurgeScope::range(from, to));
+    assert!(matches!(res, Err(br_core::StoreError::ImagesLeft { rows: 41, .. })), "{res:?}");
+    assert!(m.t.store().delete_images_left_in(from, to).is_err());
+    m.t.close();
+    m.t.reopen();
+    assert!(m.t.store().delete_images_left_in(from, to).is_err());
+    assert_eq!(1, m.set_aside().len());
+    drop(held);
+    m.t.store().delete_images_left_in(from, to).unwrap();
+    assert!(m.set_aside().is_empty());
+}
