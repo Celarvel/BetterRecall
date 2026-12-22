@@ -310,6 +310,22 @@ struct EngineInner {
     threads: Mutex<Vec<thread::JoinHandle<()>>>,
     switches: Arc<IntegrationSwitches>,
     replies: Arc<ReplyBox>,
+    hold: Arc<HoldFlags>,
+}
+
+#[derive(Default)]
+struct HoldFlags {
+    paused: AtomicBool,
+    locked: AtomicBool,
+    default_while_locked: AtomicBool,
+}
+
+impl HoldFlags {
+    fn held(&self, while_locked: Option<bool>) -> bool {
+        self.paused.load(Ordering::Acquire)
+            || (self.locked.load(Ordering::Acquire)
+                && !while_locked.unwrap_or(self.default_while_locked.load(Ordering::Acquire)))
+    }
 }
 
 #[derive(Clone)]
@@ -333,6 +349,7 @@ impl GateEngine {
         let live = LiveThreads::new();
         let switches = Arc::new(IntegrationSwitches::from_cfg(&cfg));
         let replies = Arc::new(ReplyBox::default());
+        let hold = Arc::new(HoldFlags::default());
         let mut threads = Vec::with_capacity(1 + ACTION_POOL_THREADS + QUICK_POOL_THREADS);
 
         let lanes = [(&act_rx, ACTION_POOL_THREADS), (&quick_rx, QUICK_POOL_THREADS)];
@@ -342,13 +359,14 @@ impl GateEngine {
             let host_c = host.clone();
             let shutdown_c = shutdown.clone();
             let switches_c = switches.clone();
+            let hold_c = hold.clone();
             let live_c = live.clone();
             live_c.inc();
             match thread::Builder::new()
                 .name("BetterRecall.GateAction".to_string())
                 .spawn(move || {
                     let _guard = ThreadGuard(live_c);
-                    action_worker(rx, tx_back, host_c, shutdown_c, switches_c);
+                    action_worker(rx, tx_back, host_c, shutdown_c, switches_c, hold_c);
                 }) {
                 Ok(h) => threads.push(h),
                 Err(_) => live.dec(),
@@ -397,6 +415,7 @@ impl GateEngine {
                 threads: Mutex::new(threads),
                 switches,
                 replies,
+                hold,
             }),
         }
     }
@@ -475,6 +494,11 @@ impl GateEngine {
             locked,
             default_while_locked,
         });
+        // LOCK: the flags follow the message, so a step a worker hands back reaches a scheduler that already knows it is held.
+        let hold = &self.inner.hold;
+        hold.default_while_locked.store(default_while_locked, Ordering::Release);
+        hold.locked.store(locked, Ordering::Release);
+        hold.paused.store(paused, Ordering::Release);
     }
 
     pub fn wait_reply(&self, run_id: u64, timeout: Duration) -> ReplyOutcome {
@@ -596,6 +620,10 @@ enum SchedMsg {
         token: u64,
         timeout: Duration,
     },
+    ActionHeld {
+        run_id: u64,
+        token: u64,
+    },
     ActionDone {
         run_id: u64,
         token: u64,
@@ -608,6 +636,7 @@ struct ActionJob {
     run_id: u64,
     token: u64,
     rule_name: String,
+    while_locked: Option<bool>,
     cfg: GateConfig,
     timeout: Duration,
     action_cancel: Arc<AtomicBool>,
@@ -857,6 +886,7 @@ fn action_worker(
     host: Arc<dyn GateHost>,
     shutdown: Arc<AtomicBool>,
     switches: Arc<IntegrationSwitches>,
+    hold: Arc<HoldFlags>,
 ) {
     Governance::apply_eco_qos_to_current_thread();
     loop {
@@ -876,6 +906,10 @@ fn action_worker(
                 token: job.token,
                 res: Err("cancelled".to_string()),
             });
+            continue;
+        }
+        if hold.held(job.while_locked) {
+            let _ = tx_back.send(SchedMsg::ActionHeld { run_id: job.run_id, token: job.token });
             continue;
         }
         let deadline = Instant::now() + job.timeout;
@@ -1549,6 +1583,10 @@ impl Scheduler {
                     let due = now_ms().saturating_add(timeout.as_millis() as i64);
                     self.push_timer(due, TimerKind::ActionTimeout { run_id, token });
                 }
+                false
+            }
+            SchedMsg::ActionHeld { run_id, token } => {
+                self.handle_action_held(run_id, token);
                 false
             }
             SchedMsg::ActionDone { run_id, token, res } => {
@@ -3758,10 +3796,12 @@ impl Scheduler {
         };
         // LOCK: the step's clock starts when a worker takes the job; steps that end quickly have their own worker, so long programs and writes to a network folder never hold them up.
         let lane = if kind.is_quick() { &self.quick_tx } else { &self.act_tx };
+        let while_locked = self.rule_index.get(&rule_name).and_then(|&i| self.rules[i].def.while_locked);
         let job = ActionJob {
             run_id,
             token,
             rule_name,
+            while_locked,
             cfg: self.cfg.clone(),
             timeout: Duration::from_millis(eff_ms),
             action_cancel,
@@ -3843,6 +3883,23 @@ impl Scheduler {
         self.remote_http = keep;
         for (run_id, token, reason) in hits {
             self.handle_action_done(run_id, token, Err(reason.to_string()));
+        }
+    }
+
+    // LOCK: a step that waited for a worker while BetterRecall locked starts over at the unlock.
+    fn handle_action_held(&mut self, run_id: u64, token: u64) {
+        let Some(run) = self.runs.get_mut(&run_id) else { return };
+        if !matches!(run.wait, WaitState::WaitingForAction { token: t, .. } if t == token) {
+            return;
+        }
+        run.wait = WaitState::PausedAtStep;
+        let rule = run.rule_name.clone();
+        self.remote_http.remove(&run_id);
+        if !self.run_held(&rule) {
+            if let Some(run) = self.runs.get_mut(&run_id) {
+                run.wait = WaitState::Ready;
+            }
+            self.enqueue_ready(run_id);
         }
     }
 
@@ -5544,6 +5601,31 @@ step = [{ powershell = { command = "if ($args[0] -like '*Start-Process*') { exit
         thread::sleep(Duration::from_millis(1_400));
         assert_eq!(rig.host.notes.lock().unwrap().len(), 1, "a changed trigger drops the waiting run");
         assert_eq!(rig.engine.list()[0].last_result.as_deref(), Some("skipped: trigger changed while waiting"));
+    }
+
+    #[test]
+    fn a_step_waiting_for_a_worker_does_not_start_after_the_lock() {
+        let _why = br_testwhy::why!("s21 D7: the lock was checked only when a step was handed out, so a step of a while_locked = false rule that waited for a free worker started seconds after the lock; the worker checks again and the step runs after the unlock");
+        let ping = |name: &str, on: &str, n: u32, extra: &str| {
+            format!("[[rule]]\nname = \"{name}\"\n{extra}trigger = {{ {on} = true }}\nstep = [{{ program = {{ path = \"C:\\\\Windows\\\\System32\\\\PING.EXE\", args = [\"-n\", \"{n}\", \"127.0.0.1\"] }} }}]\n")
+        };
+        let rig = Rig::new("hold", &format!(
+            "{}{}{}",
+            ping("long1", "active", 4, ""),
+            ping("long2", "active", 4, ""),
+            ping("late", "idle", 1, "while_locked = false\n"),
+        ));
+        rig.engine.set_paused(false, false, true);
+        rig.engine.event(GateEvent::Active);
+        thread::sleep(Duration::from_millis(500));
+        rig.engine.event(GateEvent::Idle);
+        thread::sleep(Duration::from_millis(300));
+        rig.engine.set_paused(false, true, true);
+        assert_eq!((rig.result("long1").as_str(), rig.result("long2").as_str()), ("ok", "ok"));
+        thread::sleep(Duration::from_millis(1_500));
+        assert!(rig.engine.history("late").is_empty(), "the step ran while locked");
+        rig.engine.set_paused(false, false, true);
+        assert_eq!(rig.result("late"), "ok");
     }
 
     #[test]
