@@ -6,7 +6,7 @@
 use std::ffi::{OsString, c_void};
 use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
@@ -81,6 +81,7 @@ use crate::wizard::tour_player::TourPlayer;
 const WM_APP_STEP: u32 = WM_APP + 1;
 const WM_APP_BYTES: u32 = WM_APP + 2;
 const WM_APP_DONE: u32 = WM_APP + 3;
+const WM_APP_CHECKED: u32 = WM_APP + 4;
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
 
 const TOUR_TIMER: usize = 0x7001;
@@ -228,6 +229,25 @@ impl Progress for WizardProgress {
     }
 }
 
+#[derive(Clone)]
+struct RemainingCheck {
+    edition: Edition,
+    mode: ModelMode,
+    models_dir: PathBuf,
+    catalog: Catalog,
+    set: br_fetch::ModelSet,
+    planned: br_fetch::Selection,
+    bytes: Arc<OnceLock<u64>>,
+}
+
+impl RemainingCheck {
+    fn wait(&self) -> u64 {
+        *self.bytes.get_or_init(|| {
+            crate::install::remaining_model_bytes(&self.models_dir, &self.catalog, self.set, &self.planned)
+        })
+    }
+}
+
 struct FluentApp {
     hwnd: HWND,
     ctx: Ctx,
@@ -237,6 +257,7 @@ struct FluentApp {
     catalog: Option<Catalog>,
     dev_catalog: Option<Catalog>,
     planned: PlannedSelections,
+    remaining: Option<RemainingCheck>,
     model: WizardModel,
     page_ids: Vec<PageId>,
     page_index: usize,
@@ -435,6 +456,9 @@ impl FluentApp {
         self.hover = None;
         self.pressed = None;
         self.focus = self.default_focus();
+        if self.page() == PageId::Ready {
+            self.start_remaining_check();
+        }
         if self.page() == PageId::Progress && !self.worker_started {
             self.worker_started = true;
             self.progress_marquee = true;
@@ -499,7 +523,7 @@ impl FluentApp {
         let allow_downgrade = self.allow_downgrade;
         let model_mode = self.model.model_mode;
         let edition = self.model.edition_for_install();
-        let skip_model_download = self.upgrade_remaining_bytes() == Some(0);
+        let remaining = self.current_remaining_check().cloned();
         let delete_data = self.model.delete_data;
         let keep_models = delete_data && self.model.keep_models;
         let hwnd_raw = self.hwnd.0 as isize;
@@ -537,7 +561,7 @@ impl FluentApp {
                     &InstallOpts {
                         allow_downgrade,
                         model_mode,
-                        skip_model_download,
+                        skip_model_download: remaining.is_some_and(|r| r.wait() == 0),
                         edition,
                         catalog: dev_catalog,
                         trust_root: None,
@@ -577,27 +601,54 @@ impl FluentApp {
         self.worker_handle = Some(handle);
     }
 
-    fn upgrade_remaining_bytes(&self) -> Option<u64> {
-        if !self.model.upgrade && !self.model.installed {
-            return None;
+    fn current_remaining_check(&self) -> Option<&RemainingCheck> {
+        self.remaining
+            .as_ref()
+            .filter(|r| r.edition == self.model.edition && r.mode == self.model.model_mode)
+    }
+
+    fn start_remaining_check(&mut self) {
+        if (!self.model.upgrade && !self.model.installed) || self.current_remaining_check().is_some() {
+            return;
         }
-        let set = crate::edition::model_set_for(self.model.model_mode, self.model.edition)?;
-        let cat = self.catalog.as_ref()?;
-        let models_dir = resolve_models_dir(&self.ctx.home);
-        let loaded;
-        let planned = match self.planned_for() {
-            Some(p) => p,
-            None => {
-                loaded = br_fetch::Selection::load(&models_dir);
-                &loaded
-            }
+        self.remaining = None;
+        let (Some(set), Some(catalog)) = (
+            crate::edition::model_set_for(self.model.model_mode, self.model.edition),
+            self.catalog.clone(),
+        ) else {
+            return;
         };
-        Some(crate::install::remaining_model_bytes(&models_dir, cat, set, planned))
+        let models_dir = resolve_models_dir(&self.ctx.home);
+        let planned = match self.planned_for() {
+            Some(p) => p.clone(),
+            None => br_fetch::Selection::load(&models_dir),
+        };
+        let check = RemainingCheck {
+            edition: self.model.edition,
+            mode: self.model.model_mode,
+            models_dir,
+            catalog,
+            set,
+            planned,
+            bytes: Arc::default(),
+        };
+        self.remaining = Some(check.clone());
+        let hwnd_raw = self.hwnd.0 as isize;
+        thread::spawn(move || {
+            check.wait();
+            // SAFETY: PostMessageW is thread-safe and carries no pointers; a closed window only makes it fail.
+            unsafe {
+                let _ = PostMessageW(Some(HWND(hwnd_raw as *mut c_void)), WM_APP_CHECKED, WPARAM(0), LPARAM(0));
+            }
+        });
     }
 
     fn ready_summary(&self) -> String {
-        if let Some(remaining) = self.upgrade_remaining_bytes() {
-            return strings::upgrade_download_summary(remaining);
+        if let Some(check) = self.current_remaining_check() {
+            return match check.bytes.get() {
+                Some(&remaining) => strings::upgrade_download_summary(remaining),
+                None => t(strings::READY_CHECKING_MODELS).to_string(),
+            };
         }
         let cat = self.catalog.as_ref();
         let planned = self.planned_for();
@@ -3033,6 +3084,7 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         catalog,
         dev_catalog,
         planned,
+        remaining: None,
         model,
         page_ids,
         page_index: 0,
@@ -3451,6 +3503,10 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_APP_BYTES => {
             app.on_bytes(wparam.0 as u32);
+            LRESULT(0)
+        }
+        WM_APP_CHECKED => {
+            app.invalidate();
             LRESULT(0)
         }
         WM_APP_DONE => {
