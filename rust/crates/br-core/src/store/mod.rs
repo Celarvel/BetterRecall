@@ -9,6 +9,7 @@ pub mod encrypted_store;
 pub mod export_journal;
 pub mod ids;
 pub mod pause_spans;
+pub(crate) mod set_aside;
 pub mod storage;
 pub mod vector_index;
 
@@ -39,6 +40,12 @@ pub enum StoreError {
     Crypto(#[from] CryptoError),
     #[error(transparent)]
     PurgedWindow(#[from] PurgedWindowError),
+    #[error("{rows} captures deleted, {images} of their images not yet: {reason}")]
+    ImagesLeft {
+        rows: usize,
+        images: usize,
+        reason: String,
+    },
     #[error("Store is disposed.")]
     Disposed,
     #[error("Store is not open.")]
@@ -64,6 +71,22 @@ pub enum StoreError {
 impl StoreError {
     pub fn is_not_a_db(&self) -> bool {
         matches!(self, Self::Sqlite(e) if e.is_not_a_db())
+    }
+
+    pub(crate) fn is_corrupt(&self) -> bool {
+        matches!(self, Self::Sqlite(e) if e.is_corrupt())
+    }
+
+    pub(crate) fn is_busy(&self) -> bool {
+        matches!(self, Self::Sqlite(e) if e.is_busy())
+    }
+
+    pub fn is_temporary(&self) -> bool {
+        match self {
+            Self::Sqlite(e) => e.is_temporary(),
+            Self::ImagesLeft { .. } | Self::Io(_) | Self::Disposed | Self::NotOpen | Self::Cancelled => true,
+            _ => false,
+        }
     }
 }
 

@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use br_contracts::{DataPaths, NewScreenCapture, PurgeNotice, PurgeScope, RetentionSettings, Settings};
-use br_core::{EncryptedStore, VectorCandidate, VectorFilter, VectorIndex, win32};
+use br_core::{Connection, EncryptedStore, VectorCandidate, VectorFilter, VectorIndex, win32};
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Timelike, Utc};
 
 use common::{
@@ -764,4 +764,437 @@ fn recent_bytes_sums_last_24h_across_months() {
     let vec_bytes = 4 * (768 * 4 + 768 / 8);
     assert_eq!(70_000 + vec_bytes, recent.keyframe_bytes);
     assert!((recent.hours_covered - 4.0).abs() < 0.01, "{}", recent.hours_covered);
+}
+
+fn raw_month_db(t: &TempStore, ts: DateTime<Utc>) -> Connection {
+    let path = DataPaths::keyframes_dir(t.home.path()).join(format!("{}.db", ts.format("%Y-%m")));
+    let c = Connection::open(&path).expect("open month");
+    c.exec_batch("PRAGMA cipher='sqlcipher'").expect("cipher");
+    c.exec_batch("PRAGMA legacy=4").expect("legacy");
+    c.exec_batch(&format!("PRAGMA key=\"x'{}'\"", hex_upper(&t.key))).expect("key");
+    c
+}
+
+#[test]
+fn an_image_that_could_not_be_deleted_goes_with_the_next_maintenance() {
+    let _why = br_testwhy::why!("PRIVACY: fix070-embed: an unkept, failed or dropped image whose delete met a locked keyframe file stayed on disk; the next maintenance removes every image no row owns");
+    let t = TempStore::new();
+    let s = t.store();
+    let ts = Utc::now() - ChronoDuration::minutes(5);
+    let ids: Vec<String> = ["embedded", "failed", "dropped"]
+        .iter()
+        .map(|n| s.add_screen_capture(&screen(ts, "chrome.exe", n, false)).expect("add"))
+        .collect();
+    let kept = s
+        .add_screen_capture(&screen(ts, "chrome.exe", "kept", true))
+        .expect("add");
+    s.run_maintenance(&Settings::default(), true).expect("first sweep");
+    assert_eq!(s.keyframe_count_for_test().expect("cnt"), 4);
+
+    let lock = raw_month_db(&t, ts);
+    lock.exec_batch("BEGIN IMMEDIATE").expect("lock");
+    s.set_embedding(&ids[0], &vec_seeded(1), &vec_info()).expect("the vector itself is saved");
+    s.fail_embedding(&ids[1], "bad image").expect("fail");
+    s.drop_capture(&ids[2], "nsfw").expect("the row itself is gone");
+    lock.exec_batch("ROLLBACK").expect("unlock");
+    assert_eq!(s.stats().expect("stats").pending_embeddings, 1);
+    assert_eq!(s.keyframe_count_for_test().expect("cnt"), 4);
+
+    s.run_maintenance(&Settings::default(), true).expect("sweep");
+    assert_eq!(s.keyframe_count_for_test().expect("cnt"), 1);
+    s.set_embedding(&kept, &vec_seeded(2), &vec_info()).expect("embed");
+    assert!(s.get_keyframe(&kept).expect("kf").is_some());
+}
+
+#[test]
+fn an_unreadable_keyframe_file_does_not_stop_the_other_captures() {
+    let _why = br_testwhy::why!("fix070-embed: one keyframe file that could not be read made every take of embedding jobs fail, so nothing was indexed; only its captures wait now");
+    let mut t = TempStore::new();
+    let now = Utc::now();
+    let old = now - ChronoDuration::days(40);
+    t.store()
+        .add_screen_capture(&screen(old, "chrome.exe", "old month", true))
+        .expect("add");
+    let good = t
+        .store()
+        .add_screen_capture(&screen(now, "chrome.exe", "this month", true))
+        .expect("add");
+    t.close();
+    let month = DataPaths::keyframes_dir(t.home.path()).join(format!("{}.db", old.format("%Y-%m")));
+    let bytes = fs::read(&month).expect("read");
+    fs::write(&month, vec![0x5Au8; 8192]).expect("spoil");
+    t.reopen();
+    let jobs = t.store().take_pending_embeddings(8).expect("take");
+    assert_eq!(jobs.iter().map(|j| j.id.clone()).collect::<Vec<_>>(), vec![good]);
+    assert_eq!(t.store().stats().expect("stats").pending_embeddings, 2);
+
+    assert_eq!(t.store().readable_embedding_count().expect("readable"), 1);
+
+    t.close();
+    fs::write(&month, bytes).expect("restore");
+    t.reopen();
+    assert_eq!(t.store().take_pending_embeddings(8).expect("take").len(), 2);
+}
+
+#[test]
+fn many_captures_of_an_unreadable_month_do_not_starve_older_months() {
+    let _why = br_testwhy::why!("fix070-embed F1: jobs are taken newest first, so 60 captures of one unreadable month kept every older month waiting and a reindex never ended; the month is left out of the query for a while");
+    let mut t = TempStore::new();
+    let bad = Utc::now() - ChronoDuration::days(40);
+    let older = Utc::now() - ChronoDuration::days(80);
+    for i in 0..60 {
+        t.store()
+            .add_screen_capture(&screen(bad + ChronoDuration::seconds(i), "chrome.exe", "bad", true))
+            .expect("add");
+    }
+    let mut good: Vec<String> = (0..3)
+        .map(|i| {
+            t.store()
+                .add_screen_capture(&screen(
+                    older + ChronoDuration::seconds(i),
+                    "chrome.exe",
+                    "older",
+                    true,
+                ))
+                .expect("add")
+        })
+        .collect();
+    t.close();
+    let month = DataPaths::keyframes_dir(t.home.path()).join(format!("{}.db", bad.format("%Y-%m")));
+    fs::write(&month, vec![0x5Au8; 8192]).expect("spoil");
+    t.reopen();
+    let mut got: Vec<String> = t
+        .store()
+        .take_pending_embeddings(8)
+        .expect("take")
+        .into_iter()
+        .map(|j| j.id)
+        .collect();
+    good.sort();
+    got.sort();
+    assert_eq!(got, good);
+    for id in &good {
+        t.store().set_embedding(id, &vec_seeded(1), &vec_info()).expect("embed");
+    }
+    assert!(t.store().take_pending_embeddings(8).expect("take").is_empty());
+    assert_eq!(t.store().readable_embedding_count().expect("readable"), 0);
+    assert_eq!(t.store().pending_embedding_count().expect("all"), 60);
+}
+
+#[test]
+fn the_image_sweep_reaches_past_its_first_batch() {
+    let _why = br_testwhy::why!("fix070-embed F4: the image sweep read a whole month under the write lock (1 s at 250,000 rows); it goes in batches now and must still reach the last image");
+    let t = TempStore::new();
+    let s = t.store();
+    s.seed_backlog_for_selftest(1200, t.home.path(), FAKE_WEBP, "image/webp").expect("seed");
+    let lost = s
+        .add_screen_capture(&screen(
+            Utc::now() - ChronoDuration::days(1),
+            "chrome.exe",
+            "lost",
+            true,
+        ))
+        .expect("add");
+    s.delete_row_keep_image_for_test(&lost).expect("del");
+    assert_eq!(s.keyframe_count_for_test().expect("cnt"), 1201);
+    s.run_maintenance(&Settings::default(), false).expect("maint");
+    assert_eq!(s.keyframe_count_for_test().expect("cnt"), 1200);
+}
+
+#[test]
+fn a_screen_settled_without_a_vector_keeps_no_unkept_image() {
+    let _why = br_testwhy::why!("PRIVACY: fix070-embed (90aa3425): with keep images off, screens without text settled without a vector kept their image; settling deletes it, and maintenance removes the ones left behind by older versions");
+    let t = TempStore::new();
+    let s = t.store();
+    s.ensure_embedding_space(&vec_info()).expect("space");
+    let ts = Utc::now() - ChronoDuration::minutes(5);
+    let add = |n: &str, keep: bool| s.add_screen_capture(&screen(ts, "chrome.exe", n, keep)).expect("add");
+    let unkept = add("unkept", false);
+    let kept = add("kept", true);
+    s.settle_without_vector(&unkept).expect("settle");
+    s.settle_without_vector(&kept).expect("settle");
+    assert_eq!(s.keyframe_count_for_test().expect("cnt"), 1);
+    assert!(s.get_keyframe(&unkept).expect("kf").is_none());
+    assert!(s.get_keyframe(&kept).expect("kf").is_some());
+    let row = |id: &str| s.get(id).expect("get").expect("row");
+    assert_eq!(row(&unkept).title, "unkept");
+
+    let old = add("left behind", false);
+    let queued = add("queued again", false);
+    let waiting = add("not checked yet", false);
+    let lock = raw_store_db(&t);
+    lock.exec_batch(&format!(
+        "UPDATE captures SET state=1 WHERE id IN ('{old}', '{queued}');
+         DELETE FROM jobs WHERE rid=(SELECT rid FROM captures WHERE id='{old}');"
+    ))
+    .expect("old version state");
+    drop(lock);
+    assert!(s.get_keyframe(&old).expect("kf").is_some());
+    s.run_maintenance(&Settings::default(), true).expect("maint");
+    assert!(s.get_keyframe(&old).expect("kf").is_none());
+    assert!(s.get_keyframe(&queued).expect("kf").is_some());
+    assert_eq!(s.keyframe_count_for_test().expect("cnt"), 3);
+    let jobs = s.take_pending_embeddings(8).expect("take");
+    assert!(jobs.iter().any(|j| j.id == waiting && j.image.is_some()));
+}
+
+fn raw_store_db(t: &TempStore) -> Connection {
+    let c = Connection::open(&DataPaths::store_db(t.home.path())).expect("open store");
+    c.exec_batch("PRAGMA cipher='sqlcipher'").expect("cipher");
+    c.exec_batch("PRAGMA legacy=4").expect("legacy");
+    c.exec_batch(&format!("PRAGMA key=\"x'{}'\"", hex_upper(&t.key))).expect("key");
+    c
+}
+
+#[test]
+fn set_aside_captures_come_back_one_pass_at_a_time() {
+    let _why = br_testwhy::why!("sweep21 F1: state 2 captures were never queued again; requeue_set_aside hands each one back once per pass, newest first, and only while its image is there");
+    let t = TempStore::new();
+    let s = t.store();
+    let ts = Utc::now() - ChronoDuration::minutes(5);
+    let ids: Vec<String> = (0..5)
+        .map(|i| {
+            let at = ts + ChronoDuration::seconds(i / 2);
+            s.add_screen_capture(&screen(at, "code.exe", &format!("aside{i}"), i != 0)).expect("add")
+        })
+        .collect();
+    s.fail_embedding(&ids[0], "x").expect("unkept: image gone");
+    for id in &ids[1..] {
+        s.set_aside_unchecked(id, "x").expect("aside");
+    }
+    assert_eq!(0, s.pending_new_count().expect("count"));
+    let mut seen = Vec::new();
+    let mut before = None;
+    loop {
+        let rows = s.requeue_set_aside(before, 2).expect("requeue");
+        let Some(last) = rows.last() else { break };
+        before = Some(last.at);
+        for r in rows {
+            s.set_aside_unchecked(&r.id, "again").expect("aside");
+            seen.push(r.id);
+        }
+    }
+    let mut want = ids[1..].to_vec();
+    want.reverse();
+    assert_eq!(want, seen);
+    assert_eq!(1, s.requeue_set_aside(None, 1).expect("requeue").len());
+    assert_eq!(1, s.pending_new_count().expect("count"));
+}
+
+#[test]
+fn an_unkept_image_waits_while_its_capture_is_set_aside() {
+    let _why = br_testwhy::why!("sweep21 F1: setting an unchecked capture aside must keep its image, else the sensitive-image check can never run and the capture is lost");
+    let t = TempStore::new();
+    let s = t.store();
+    let id = s
+        .add_screen_capture(&screen(Utc::now(), "code.exe", "aside", false))
+        .expect("add");
+    s.set_aside_unchecked(&id, "x").expect("aside");
+    s.run_maintenance(&Settings::default(), false).expect("maint");
+    assert_eq!(1, s.keyframe_count_for_test().expect("images"));
+    assert_eq!(1, s.requeue_set_aside(None, 5).expect("requeue").len());
+    s.settle_given_up(&id).expect("settle");
+    assert_eq!(0, s.keyframe_count_for_test().expect("images"));
+}
+
+#[test]
+fn a_purge_that_cannot_delete_an_image_finishes_everything_else() {
+    let _why = br_testwhy::why!("PRIVACY: fix070-embed purge: a keyframe file that was locked ended the purge early, so search history, audit hashes, pause spans and the purge fence were skipped; every step runs, the error names what is left and the sweep removes it");
+    let t = TempStore::new();
+    let s = t.store();
+    let now = Utc::now();
+    let ts = now - ChronoDuration::minutes(5);
+    let id = s.add_screen_capture(&screen(ts, "bank.exe", "secret", true)).expect("add");
+    s.run_maintenance(&Settings::default(), false).expect("first sweep");
+    s.add_history("secret search", ts, 50).expect("history");
+    s.add_pause_span(ts, ts + ChronoDuration::minutes(1), "bank.exe").expect("span");
+    s.append_audit(&br_contracts::AuditEntry {
+        ts,
+        pipe: "ui".to_string(),
+        client_pid: 1,
+        client_image: "x.exe".to_string(),
+        verb: "search".to_string(),
+        result_count: 1,
+        query_sha256: "abc".to_string(),
+    })
+    .expect("audit");
+    let notices = Arc::new(Mutex::new(Vec::<PurgeNotice>::new()));
+    let n2 = notices.clone();
+    s.on_purged(move |n| n2.lock().unwrap().push(n.clone()));
+
+    let lock = raw_month_db(&t, ts);
+    lock.exec_batch("BEGIN IMMEDIATE").expect("lock");
+    let from = now - ChronoDuration::minutes(10);
+    let res = s.purge(&PurgeScope::range(from, now));
+    lock.exec_batch("ROLLBACK").expect("unlock");
+    assert!(s.get(&id).expect("get").is_none());
+    assert!(s.history(10).expect("history").is_empty(), "search history");
+    assert!(s.pause_spans(from, now).expect("spans").is_empty(), "pause spans");
+    let shas = raw_store_db(&t)
+        .query_scalar_i64("SELECT count(*) FROM audit WHERE sha <> ''", &[])
+        .expect("audit");
+    assert_eq!(shas, Some(0), "audit hashes");
+    assert!(
+        s.add_screen_capture(&screen(ts, "bank.exe", "late", true)).is_err(),
+        "purge fence"
+    );
+    assert!(
+        matches!(res, Err(br_core::StoreError::ImagesLeft { rows: 1, images: 1, .. })),
+        "{res:?}"
+    );
+    assert_eq!(notices.lock().unwrap().len(), 1);
+    assert_eq!(s.keyframe_count_for_test().expect("cnt"), 1);
+    s.run_maintenance(&Settings::default(), false).expect("sweep");
+    assert_eq!(s.keyframe_count_for_test().expect("cnt"), 0);
+}
+
+#[test]
+fn retention_that_cannot_delete_an_image_still_clears_the_rest() {
+    let _why = br_testwhy::why!("PRIVACY: fix070-embed purge: one locked keyframe file ended the retention run before old search history and pause spans were removed; the steps after it run and the next run removes the image");
+    let t = TempStore::new();
+    let s = t.store();
+    let now = Utc::now();
+    let mut set = Settings::default();
+    set.retention.days = 30;
+    let old = now - ChronoDuration::days(75);
+    s.add_screen_capture(&screen(old, "chrome.exe", "old", true)).expect("add");
+    s.add_screen_capture(&screen(old, "chrome.exe", "old 2", true)).expect("add");
+    s.add_history("old search", old, 50).expect("history");
+    s.add_pause_span(old, old + ChronoDuration::minutes(1), "x").expect("span");
+    let lock = raw_month_db(&t, old);
+    lock.exec_batch("BEGIN IMMEDIATE").expect("lock");
+    let _ = s.run_maintenance(&set, true);
+    lock.exec_batch("ROLLBACK").expect("unlock");
+    drop(lock);
+    assert!(s.history(10).expect("history").is_empty(), "search history");
+    assert!(
+        s.pause_spans(old - ChronoDuration::days(1), now).expect("spans").is_empty(),
+        "pause spans"
+    );
+    s.run_maintenance(&set, true).expect("next run");
+    assert_eq!(s.keyframe_count_for_test().expect("cnt"), 0);
+}
+
+#[test]
+fn deleting_for_space_reports_images_it_could_not_delete() {
+    let _why = br_testwhy::why!("r-embed2 E1: rows whose images stayed on disk counted as freed space, so one storage check deleted a whole month; the error comes back and the guard stops. Changed for r-s21c R1: the rows of that batch stay too, because the guard runs every 30 s and each run deleted one more batch without freeing space");
+    let t = TempStore::new();
+    let ts = Utc::now() - ChronoDuration::days(1);
+    for i in 0..6 {
+        t.store()
+            .add_screen_capture(&screen(ts + ChronoDuration::seconds(i), "chrome.exe", "x", true))
+            .expect("add");
+    }
+    let lock = raw_month_db(&t, ts);
+    lock.exec_batch("BEGIN IMMEDIATE").expect("lock");
+    let res = t.store().delete_for_space(2);
+    lock.exec_batch("ROLLBACK").expect("unlock");
+    assert!(
+        matches!(res, Err(br_core::StoreError::ImagesLeft { rows: 0, images: 2, .. })),
+        "{res:?}"
+    );
+    assert_eq!(6, t.store().pending_embedding_count().expect("rows left"));
+    assert_eq!(2, t.store().delete_for_space(2).expect("free again"));
+    assert_eq!(4, t.store().pending_embedding_count().expect("rows left"));
+}
+
+#[test]
+fn a_few_damaged_images_do_not_block_the_rest_of_their_month() {
+    let _why = br_testwhy::why!("r-embed2 E2: each damaged image shut out its whole month for a minute and came back too soon, so 3 bad ones among 20 kept all others waiting; only the bad ones wait, a reindex ends without them");
+    let t = TempStore::new();
+    let s = t.store();
+    let ts = Utc::now() - ChronoDuration::days(40);
+    let ids: Vec<String> = (0..20)
+        .map(|i| {
+            s.add_screen_capture(&screen(ts + ChronoDuration::seconds(i), "chrome.exe", "x", true))
+                .expect("add")
+        })
+        .collect();
+    let lock = raw_month_db(&t, ts);
+    lock.exec_batch("UPDATE kf SET data = 7 WHERE rid IN (4, 11, 18)")
+        .expect("damage");
+    drop(lock);
+    let mut got = Vec::new();
+    for _ in 0..6 {
+        for j in s.take_pending_embeddings(4).expect("take") {
+            s.set_embedding(&j.id, &vec_seeded(1), &vec_info()).expect("embed");
+            got.push(j.id);
+        }
+    }
+    assert_eq!(17, got.len());
+    assert!([3, 10, 17].iter().all(|&i| !got.contains(&ids[i])));
+    assert_eq!(0, s.readable_embedding_count().expect("readable"));
+    assert_eq!(3, s.pending_embedding_count().expect("all"));
+}
+
+#[test]
+fn a_busy_image_file_is_waited_for_once_per_purge() {
+    let _why = br_testwhy::why!("r-embed2 E3: every 500 rows of a purge waited 5 s again for the same busy image file while holding the write lock (1600 rows: 28 s); the first failure skips the other images of that month");
+    let t = TempStore::new();
+    let s = t.store();
+    s.seed_backlog_for_selftest(1600, t.home.path(), FAKE_WEBP, "image/webp").expect("seed");
+    let ts = Utc::now() - ChronoDuration::days(1);
+    let lock = raw_month_db(&t, ts);
+    lock.exec_batch("BEGIN IMMEDIATE").expect("lock");
+    let sw = Instant::now();
+    let res = s.purge(&PurgeScope::range(ts - ChronoDuration::days(3), Utc::now()));
+    let took = sw.elapsed();
+    lock.exec_batch("ROLLBACK").expect("unlock");
+    assert!(
+        matches!(res, Err(br_core::StoreError::ImagesLeft { rows: 1600, images: 1600, .. })),
+        "{res:?}"
+    );
+    assert!(took < Duration::from_secs(14), "{took:?}");
+    s.run_maintenance(&Settings::default(), false).expect("sweep");
+    assert_eq!(0, s.keyframe_count_for_test().expect("images"));
+}
+
+#[test]
+fn a_capture_whose_image_is_missing_is_not_tried_again_for_ever() {
+    let _why = br_testwhy::why!("r-embed2 S3: a capture set aside because its image is missing still claimed to have one, so every retry pass queued it again");
+    let t = TempStore::new();
+    let s = t.store();
+    let ts = Utc::now();
+    let id = s.add_screen_capture(&screen(ts, "chrome.exe", "x", true)).expect("add");
+    raw_month_db(&t, ts).exec_batch("DELETE FROM kf").expect("lose the image");
+    assert!(s.take_pending_embeddings(4).expect("take").is_empty());
+    assert_eq!(0, s.pending_embedding_count().expect("jobs"));
+    assert!(s.requeue_set_aside(None, 4).expect("requeue").is_empty());
+    assert_eq!(1, s.count_purge(&PurgeScope::for_id(&id)).expect("row"));
+}
+
+#[test]
+fn space_checks_keep_the_history_of_a_month_whose_images_stay() {
+    let _why = br_testwhy::why!("r-s21c R1: with the oldest month file read-only or damaged, every storage check, one per 30 s, deleted 500 captures and freed nothing; images are deleted first and no row goes without them");
+    for damaged in [false, true] {
+        let mut t = TempStore::new();
+        let old = Utc::now() - ChronoDuration::days(40);
+        for i in 0..6 {
+            let ts = if i < 4 { old } else { Utc::now() };
+            t.store()
+                .add_screen_capture(&screen(ts + ChronoDuration::milliseconds(i), "a.exe", "x", true))
+                .expect("add");
+        }
+        t.close();
+        let month = DataPaths::keyframes_dir(t.home.path()).join(format!("{}.db", old.format("%Y-%m")));
+        let bytes = fs::read(&month).expect("read");
+        let mut access = fs::metadata(&month).expect("month").permissions();
+        if damaged {
+            fs::write(&month, vec![7u8; bytes.len()]).expect("damage");
+        } else {
+            access.set_readonly(true);
+            fs::set_permissions(&month, access.clone()).expect("read-only");
+        }
+        t.reopen();
+        let res: Vec<bool> = (0..3).map(|_| t.store().delete_for_space(2).is_err()).collect();
+        let left = t.store().pending_embedding_count().expect("rows");
+        t.close();
+        #[allow(clippy::permissions_set_readonly_false)]
+        access.set_readonly(false);
+        let _ = fs::set_permissions(&month, access);
+        assert_eq!((vec![true; 3], 6), (res, left), "damaged {damaged}");
+        fs::write(&month, bytes).expect("repair");
+        t.reopen();
+        assert_eq!(2, t.store().delete_for_space(2).expect("works again"));
+    }
 }

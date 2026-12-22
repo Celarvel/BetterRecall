@@ -167,6 +167,9 @@ impl CoreHost {
                 next.clone(),
             );
             if let Some(h) = host.upgrade() {
+                if old.retention != next.retention || old.storage != next.storage || !h.settings.lost_limits().is_empty() {
+                    h.settle_limits();
+                }
                 SettingsGuard::record_change(
                     &h.options.home,
                     &h.vault,
@@ -223,6 +226,11 @@ impl CoreHost {
 
     pub fn purging_all(&self) -> bool {
         self.purging_all.load(Ordering::Acquire)
+    }
+
+    pub fn settle_limits(&self) -> bool {
+        self.store()
+            .is_some_and(|st| crate::retention_memory::settle(&self.settings, &st))
     }
 
     pub fn last_purge_all_undeleted(&self) -> i32 {
@@ -375,7 +383,7 @@ impl CoreHost {
         if ct.is_cancelled() {
             return Err(StoreError::Cancelled);
         }
-        let _gate = self.store_gate.lock().unwrap_or_else(|e| e.into_inner());
+        let gate = self.store_gate.lock().unwrap_or_else(|e| e.into_inner());
         if self.store().is_some() {
             return Ok(true);
         }
@@ -403,6 +411,8 @@ impl CoreHost {
             slot.purged_listener_id = Some(lid);
         }
         Log::info("store opened");
+        drop(gate);
+        self.settle_limits();
         Ok(true)
     }
 
