@@ -17,6 +17,7 @@ use zeroize::Zeroizing;
 use crate::util::AgentLog;
 
 const POLL: Duration = Duration::from_millis(100);
+const START_GRACE: Duration = Duration::from_secs(5);
 const EXIT_WAIT: Duration = Duration::from_secs(2);
 const MAX_ANSWER: u64 = 256;
 
@@ -33,7 +34,7 @@ pub(crate) fn run_ui_prompt(
     install_dir: &Path,
     flag: &str,
     payload: Zeroizing<String>,
-    limit: Duration,
+    shown_for: Duration,
     cancelled: &dyn Fn() -> bool,
 ) -> PromptOutcome {
     let exe = InstallLayout::full(install_dir, InstallLayout::UI_EXE);
@@ -48,7 +49,7 @@ pub(crate) fn run_ui_prompt(
     let mut cmd = Command::new(&exe);
     cmd.arg(flag)
         .current_dir(DataPaths::ensure_run_dir(&DataPaths::home()));
-    ask(cmd, payload, limit, cancelled)
+    ask(cmd, payload, shown_for + START_GRACE, cancelled)
 }
 
 fn ask(
