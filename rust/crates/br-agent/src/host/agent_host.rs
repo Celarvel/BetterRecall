@@ -2000,38 +2000,7 @@ impl AgentHost {
                         sw.elapsed().as_millis(),
                         self.core.keys().protection()
                     ));
-                    self.reconcile_settings_guard();
-                    self.pause.clear("keylocked");
-                    self.pause.clear("storeerror");
-                    self.pause.clear("keylost");
-                    *self
-                        .key_lost_detail
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner()) = None;
-                    let _ = self.core.keys().check_tpm_health();
-                    if !self.pause.has("mcp")
-                        && let Some(st) = self.core.store()
-                        && let Err(e) = st.end_pause_spans(Utc::now())
-                    {
-                        AgentLog::warn_err("ending stale pause spans", &e.to_string());
-                    }
-                    self.queue_vectorless_screens_in_full();
-                    *self
-                        .last_tpm_health_check
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner()) = Some(Utc::now());
-                    let worker = self.worker.clone();
-                    let _ = thread::Builder::new()
-                        .name("BetterRecall.Prewarm".to_string())
-                        .spawn(move || {
-                            let _ = worker.prewarm(&CancelToken::none());
-                        });
-                    self.maintenance();
-                    if let Some(sc) = self.scheduler() {
-                        sc.signal();
-                    }
-                    self.gate_start();
-                    self.raise_status(true);
+                    self.on_store_open();
                     return;
                 }
                 Err(StoreError::Cancelled) => return,
@@ -2060,6 +2029,41 @@ impl AgentHost {
                 }
             }
         }
+    }
+
+    fn on_store_open(&self) {
+        self.reconcile_settings_guard();
+        self.pause.clear("keylocked");
+        self.pause.clear("storeerror");
+        self.pause.clear("keylost");
+        *self
+            .key_lost_detail
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        let _ = self.core.keys().check_tpm_health();
+        if !self.pause.has("mcp")
+            && let Some(st) = self.core.store()
+            && let Err(e) = st.end_pause_spans(Utc::now())
+        {
+            AgentLog::warn_err("ending stale pause spans", &e.to_string());
+        }
+        self.queue_vectorless_screens_in_full();
+        *self
+            .last_tpm_health_check
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Utc::now());
+        let worker = self.worker.clone();
+        let _ = thread::Builder::new()
+            .name("BetterRecall.Prewarm".to_string())
+            .spawn(move || {
+                let _ = worker.prewarm(&CancelToken::none());
+            });
+        self.gate_start();
+        self.maintenance();
+        if let Some(sc) = self.scheduler() {
+            sc.signal();
+        }
+        self.raise_status(true);
     }
 
     fn start_capture(self: &Arc<Self>) {
@@ -3927,14 +3931,8 @@ impl AgentHost {
             || self.pause.has("keylocked"))
             && store_open
         {
-            self.pause.clear("keylost");
-            self.pause.clear("storeerror");
-            self.pause.clear("keylocked");
             AgentLog::info("store open after purge all");
-            self.maintenance();
-            if let Some(sc) = self.scheduler() {
-                sc.signal();
-            }
+            self.on_store_open();
         }
         self.gate_tick(&s, store_open);
         self.raise_status(false);
@@ -6322,20 +6320,9 @@ impl AgentControl for AgentHost {
     fn on_key_recovered(&self) {
         match self.core.open_store_if_loaded(&self.cts.token()) {
             Ok(true) => {
-                self.reconcile_settings_guard();
-                self.gate_start();
-                self.pause.clear("keylost");
-                self.pause.clear("keylocked");
-                self.pause.clear("storeerror");
-                *self
-                    .key_lost_detail
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner()) = None;
                 AgentLog::info("store open after recovery code");
-                self.maintenance();
-                if let Some(sc) = self.scheduler() {
-                    sc.signal();
-                }
+                self.on_store_open();
+                return;
             }
             Ok(false) => {}
             Err(e) => AgentLog::warn_err("store open after recovery code failed", &e.to_string()),
