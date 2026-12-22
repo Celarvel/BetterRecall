@@ -2816,7 +2816,9 @@ impl AgentHost {
         else {
             return;
         };
-        if self.store().is_none() {
+        if self.store().is_none()
+            || (!self.core.settle_limits() && self.core.settings().load_error().is_none())
+        {
             return;
         }
         let d = sg.check();
@@ -4092,6 +4094,7 @@ impl AgentHost {
         let allowed = Self::retention_allowed(Some(self.core.settings()), &mut skip_logged);
         self.retention_skip_logged
             .store(skip_logged, Ordering::Release);
+        let allowed = self.core.settle_limits() && allowed;
         let s = self.settings();
         let allowed = allowed && self.date_trusted(&store, s.retention.days);
         match store.run_maintenance(&s, allowed) {

@@ -38,7 +38,30 @@ pub(crate) struct MonthRebuild {
     pub(crate) rows: i64,
 }
 
+pub(crate) struct HistoryAge {
+    pub(crate) oldest_days: Option<i64>,
+    pub(crate) oldest_unthinned_days: Option<i64>,
+    pub(crate) thinned_days: Option<i64>,
+}
+
 impl EncryptedStore {
+    pub(crate) fn history_age(&self) -> Result<HistoryAge, StoreError> {
+        let st = self.wl.lock();
+        let w = st.w()?;
+        let now = Utc::now().timestamp_millis();
+        let age = |sql: &str, unit: i64| -> Result<Option<i64>, StoreError> {
+            Ok(w.query_scalar_i64(sql, &[])?.map(|t| (now - t.saturating_mul(unit)).max(0) / DAY_MS))
+        };
+        Ok(HistoryAge {
+            oldest_days: age("SELECT min(ts) FROM captures", 1)?,
+            oldest_unthinned_days: age(
+                "SELECT min(ts) FROM captures WHERE kind=0 AND COALESCE(is_switch, 0)=0",
+                1,
+            )?,
+            thinned_days: age("SELECT max(day) FROM thin_days", DAY_MS)?,
+        })
+    }
+
     pub(crate) fn migrate_storage(w: &Connection, cols: &HashSet<String>) -> Result<(), StoreError> {
         if !cols.contains("change_pct") {
             w.exec_batch("ALTER TABLE captures ADD COLUMN change_pct REAL")?;
