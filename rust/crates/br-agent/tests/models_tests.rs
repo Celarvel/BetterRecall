@@ -2032,3 +2032,36 @@ fn rebenchmark_brings_back_every_version_of_installed_models_but_not_siglip() {
     let lite: Vec<&str> = variant_components(&models, &catalog, true).iter().map(|c| c.id.as_str()).collect();
     assert_eq!(vec!["ocr"], lite);
 }
+
+#[test]
+fn the_automatic_edition_download_leaves_a_removed_model_out() {
+    let _why = br_testwhy::why!("R4 finishing an interrupted edition switch on its own brought back a model the user had removed; the automatic download skips removed models");
+    let dir = TempDir::new("edition-removed");
+    let host = make_test_host(&dir);
+    let filter = br_contracts::nsfw::FILTER_COMPONENT;
+    let m = |id: &str| format!(r#"{{"id":"{id}"}}"#).into_bytes();
+    let ids = ["silero-vad", filter];
+    let server = LocalHttpServer::start(ids.iter().map(|id| (format!("/{id}/manifest.json"), m(id))).collect());
+    let comp = |id: &str| Component {
+        id: id.to_string(),
+        sets: vec!["full".to_string()],
+        bytes: m(id).len() as u64,
+        files: vec![catalog_file("manifest.json", &m(id))],
+    };
+    host.set_catalog_for_test(Some(make_test_catalog(&server.base_url(), ids.map(comp).to_vec())));
+    host.set_on_worker_restart_for_test(Some(Arc::new(|_| {})));
+    let models = DataPaths::models_dir(&dir.path().join("home"), &br_contracts::Settings::default());
+    br_fetch::Selection::update(&models, |s| {
+        s.removed_components.insert(filter.to_string());
+    })
+    .unwrap();
+    let has = |id: &str| models.join(id).join("manifest.json").is_file();
+
+    host.models_download("edition", &mut |_| {}, &CancelToken::none()).unwrap();
+    assert!(has("silero-vad") && !has(filter));
+    assert!(br_fetch::Selection::load(&models).removed_components.contains(filter));
+
+    host.models_download("full", &mut |_| {}, &CancelToken::none()).unwrap();
+    assert!(has(filter), "a download the user starts brings it back");
+    host.shutdown();
+}

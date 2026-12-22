@@ -81,6 +81,8 @@ const HK_TIMELINE: i32 = 5;
 const HK_HOME: i32 = 6;
 const HK_LOCK: i32 = 7;
 
+const EDITION_SET_TARGET: &str = "edition";
+
 static STARTED_BY_SETUP: AtomicBool = AtomicBool::new(false);
 
 pub fn mark_started_by_setup() {
@@ -4944,7 +4946,7 @@ impl AgentHost {
     fn download_edition_set(&self, target: &str) {
         let ct = self.cts.token();
         for _ in 0..30 {
-            match self.models_download(target, &mut |_| {}, &CancelToken::none()) {
+            match self.models_download(EDITION_SET_TARGET, &mut |_| {}, &CancelToken::none()) {
                 Ok(()) => {
                     AgentLog::info(&format!("edition {target}: model set fetched"));
                     return;
@@ -6708,8 +6710,10 @@ impl AgentControl for AgentHost {
             None
         };
         let live_settings = self.core.settings().current();
-        let lite_edition = br_contracts::Edition::parse(&live_settings.inference.edition)
-            == br_contracts::Edition::Lite;
+        let edition = br_contracts::Edition::parse(&live_settings.inference.edition);
+        let lite_edition = edition == br_contracts::Edition::Lite;
+        let automatic = target == EDITION_SET_TARGET;
+        let target = if automatic { edition.as_str() } else { target };
         let not_lite = |id: &str| {
             catalog
                 .component(id)
@@ -6775,11 +6779,16 @@ impl AgentControl for AgentHost {
             audio: &audio_ids,
         };
         let variants = target.eq_ignore_ascii_case("variants");
-        let components = if variants {
+        let mut components = if variants {
             crate::host::models::variant_components(&models_dir, &catalog, lite_edition)
         } else {
             crate::host::models::resolve_download(&ctx, target)?
         };
+        // PRIVACY: A model the user removed stays removed when the download starts on its own.
+        if automatic {
+            let removed = br_fetch::Selection::load(&models_dir).removed_components;
+            components.retain(|c| !removed.contains(&c.id));
+        }
         let claim = crate::host::models::claim_download(&ctx)?;
         br_fetch::Selection::update(&models_dir, |sel| {
             for c in &components {
