@@ -86,6 +86,8 @@ Schedule (exactly one of `every`, `at`, `cron`):
 | `at` | `{ at = "09:00", days = ["mon", "fri"] }` | Clock time; `days` optional (mon..sun, full names too). |
 | `cron` | `{ cron = "*/15 9-17 * * 1-5" }` | 5 fields: minute hour day month weekday (0 or 7 = Sunday). `*`, `N`, `A-B`, `*/S`, `A-B/S`, lists with commas. |
 
+When the clock changes for daylight saving: a time in the skipped hour runs right after it. In the repeated hour a cron line with `*` for the hour runs both times; `at` and cron lines with set hours run once.
+
 Filters:
 
 | Key | Notes |

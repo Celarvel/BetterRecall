@@ -3,7 +3,11 @@
 
 //! Duration, time-window, interval, clock-time and 5-field local cron scheduling.
 
-use chrono::{Datelike, Days, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Weekday};
+use chrono::{DateTime, Datelike, Days, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike, Weekday};
+
+const ALL_HOURS: u32 = (1 << 24) - 1;
+const LONGEST_REPEAT: Duration = Duration::hours(3);
+const LONGEST_GAP_MIN: i64 = 24 * 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClockWindow {
@@ -163,13 +167,26 @@ impl CronExpr {
     }
 
     pub fn next_after_ms(&self, after_ms: i64) -> Option<i64> {
-        let dt = Local.timestamp_millis_opt(after_ms).single()?;
-        let base_naive = dt.naive_local();
-        let next_min = base_naive
-            .with_second(0)?
-            .with_nanosecond(0)?
-            + chrono::Duration::minutes(1);
+        self.next_after_in(&Local, after_ms)
+    }
 
+    fn next_after_in<T: TimeZone>(&self, tz: &T, after_ms: i64) -> Option<i64> {
+        let local = tz.timestamp_millis_opt(after_ms).single()?.naive_local();
+        let next_min = local.with_second(0)?.with_nanosecond(0)? + Duration::minutes(1);
+        if self.hours != ALL_HOURS {
+            return self.next_match(after_ms, next_min, |t| first_valid(tz, t));
+        }
+        let first = self.next_match(after_ms, next_min, |t| tz.from_local_datetime(t).earliest());
+        let repeated = self.next_match(after_ms, next_min - LONGEST_REPEAT, |t| tz.from_local_datetime(t).latest());
+        [first, repeated].into_iter().flatten().min()
+    }
+
+    fn next_match<T: TimeZone>(
+        &self,
+        after_ms: i64,
+        next_min: NaiveDateTime,
+        at: impl Fn(&NaiveDateTime) -> Option<DateTime<T>>,
+    ) -> Option<i64> {
         let mut year = next_min.year();
         let max_year = year + 4;
         let mut month = next_min.month();
@@ -248,8 +265,7 @@ impl CronExpr {
                 continue;
             }
             let time = NaiveTime::from_hms_opt(hour, minute, 0)?;
-            let ndt = NaiveDateTime::new(date, time);
-            if let Some(local_dt) = Local.from_local_datetime(&ndt).earliest() {
+            if let Some(local_dt) = at(&NaiveDateTime::new(date, time)) {
                 let ts = local_dt.timestamp_millis();
                 if ts > after_ms {
                     return Some(ts);
@@ -270,6 +286,10 @@ impl CronExpr {
         }
         None
     }
+}
+
+fn first_valid<T: TimeZone>(tz: &T, t: &NaiveDateTime) -> Option<DateTime<T>> {
+    (0..=LONGEST_GAP_MIN).find_map(|m| tz.from_local_datetime(&(*t + Duration::minutes(m))).earliest())
 }
 
 fn parse_cron_field(field: &str, min: u32, max: u32, is_dow: bool) -> Result<u64, String> {
@@ -355,6 +375,10 @@ pub enum ScheduleSpec {
 
 impl ScheduleSpec {
     pub fn next_due_ms(&self, after_ms: i64) -> Option<i64> {
+        self.next_due_in(&Local, after_ms)
+    }
+
+    fn next_due_in<T: TimeZone>(&self, tz: &T, after_ms: i64) -> Option<i64> {
         match self {
             ScheduleSpec::Every { interval_ms, .. } => {
                 let delta = i64::try_from(*interval_ms).ok()?;
@@ -364,8 +388,7 @@ impl ScheduleSpec {
                 after_ms.checked_add(delta)
             }
             ScheduleSpec::At { hour, minute, days } => {
-                let dt = Local.timestamp_millis_opt(after_ms).single()?;
-                let today = dt.date_naive();
+                let today = tz.timestamp_millis_opt(after_ms).single()?.date_naive();
                 let target_time = NaiveTime::from_hms_opt(u32::from(*hour), u32::from(*minute), 0)?;
                 for offset in 0..=14u64 {
                     let date = today.checked_add_days(Days::new(offset))?;
@@ -375,7 +398,7 @@ impl ScheduleSpec {
                         continue;
                     }
                     let ndt = NaiveDateTime::new(date, target_time);
-                    if let Some(local_dt) = Local.from_local_datetime(&ndt).earliest() {
+                    if let Some(local_dt) = first_valid(tz, &ndt) {
                         let ts = local_dt.timestamp_millis();
                         if ts > after_ms {
                             return Some(ts);
@@ -384,7 +407,7 @@ impl ScheduleSpec {
                 }
                 None
             }
-            ScheduleSpec::Cron(cron) => cron.next_after_ms(after_ms),
+            ScheduleSpec::Cron(cron) => cron.next_after_in(tz, after_ms),
         }
     }
 
@@ -397,5 +420,87 @@ impl ScheduleSpec {
             },
             ScheduleSpec::Cron(c) => format!("schedule cron={}", c.raw()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{FixedOffset, MappedLocalTime};
+
+    #[derive(Clone)]
+    struct Eastern2027;
+
+    fn edt() -> FixedOffset {
+        FixedOffset::west_opt(4 * 3600).unwrap()
+    }
+
+    fn est() -> FixedOffset {
+        FixedOffset::west_opt(5 * 3600).unwrap()
+    }
+
+    fn naive(m: u32, d: u32, h: u32, min: u32) -> NaiveDateTime {
+        NaiveDate::from_ymd_opt(2027, m, d).unwrap().and_hms_opt(h, min, 0).unwrap()
+    }
+
+    impl TimeZone for Eastern2027 {
+        type Offset = FixedOffset;
+
+        fn from_offset(_: &FixedOffset) -> Self {
+            Eastern2027
+        }
+
+        fn offset_from_local_date(&self, d: &NaiveDate) -> MappedLocalTime<FixedOffset> {
+            self.offset_from_local_datetime(&d.and_hms_opt(12, 0, 0).unwrap())
+        }
+
+        fn offset_from_local_datetime(&self, t: &NaiveDateTime) -> MappedLocalTime<FixedOffset> {
+            if *t >= naive(3, 14, 2, 0) && *t < naive(3, 14, 3, 0) {
+                MappedLocalTime::None
+            } else if *t >= naive(11, 7, 1, 0) && *t < naive(11, 7, 2, 0) {
+                MappedLocalTime::Ambiguous(edt(), est())
+            } else if *t >= naive(3, 14, 3, 0) && *t < naive(11, 7, 1, 0) {
+                MappedLocalTime::Single(edt())
+            } else {
+                MappedLocalTime::Single(est())
+            }
+        }
+
+        fn offset_from_utc_date(&self, d: &NaiveDate) -> FixedOffset {
+            self.offset_from_utc_datetime(&d.and_hms_opt(12, 0, 0).unwrap())
+        }
+
+        fn offset_from_utc_datetime(&self, t: &NaiveDateTime) -> FixedOffset {
+            if *t >= naive(3, 14, 7, 0) && *t < naive(11, 7, 6, 0) { edt() } else { est() }
+        }
+    }
+
+    fn runs(spec: &ScheduleSpec, from: DateTime<FixedOffset>, n: usize) -> Vec<String> {
+        let mut t = from.timestamp_millis();
+        (0..n)
+            .map(|_| {
+                t = spec.next_due_in(&Eastern2027, t).unwrap();
+                Eastern2027.timestamp_millis_opt(t).unwrap().format("%m-%d %H:%M %z").to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn schedules_keep_running_over_a_clock_change() {
+        let _why = br_testwhy::why!("s20 A15: a rule at 02:30 did not run on the day the clock skips that hour, and */5 * * * * was silent for the repeated autumn hour; a skipped time runs right after the gap and every-hour cron runs in both passes");
+        let on = |t: NaiveDateTime, o: FixedOffset| o.from_local_datetime(&t).unwrap();
+        let cron = |s: &str| ScheduleSpec::Cron(CronExpr::parse(s).unwrap());
+        let at = ScheduleSpec::At { hour: 2, minute: 30, days: None };
+        assert_eq!(runs(&at, on(naive(3, 13, 12, 0), est()), 2), ["03-14 03:00 -0400", "03-15 02:30 -0400"]);
+        assert_eq!(runs(&cron("30 2 * * *"), on(naive(3, 13, 12, 0), est()), 2), ["03-14 03:00 -0400", "03-15 02:30 -0400"]);
+        assert_eq!(runs(&cron("7 * * * *"), on(naive(3, 14, 1, 0), est()), 2), ["03-14 01:07 -0500", "03-14 03:07 -0400"]);
+        assert_eq!(
+            runs(&cron("*/30 * * * *"), on(naive(11, 7, 0, 45), edt()), 5),
+            ["11-07 01:00 -0400", "11-07 01:30 -0400", "11-07 01:00 -0500", "11-07 01:30 -0500", "11-07 02:00 -0500"]
+        );
+        assert_eq!(runs(&cron("30 1 * * *"), on(naive(11, 7, 0, 45), edt()), 2), ["11-07 01:30 -0400", "11-08 01:30 -0500"]);
+        let once = ScheduleSpec::At { hour: 1, minute: 30, days: None };
+        assert_eq!(runs(&once, on(naive(11, 7, 0, 45), edt()), 2), ["11-07 01:30 -0400", "11-08 01:30 -0500"]);
+        assert_eq!(runs(&cron("*/5 * * * *"), on(naive(6, 1, 10, 2), edt()), 2), ["06-01 10:05 -0400", "06-01 10:10 -0400"]);
     }
 }
