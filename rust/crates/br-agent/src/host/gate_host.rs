@@ -1970,9 +1970,11 @@ mod tests {
         let toml = "version = 1\n[[rule]]\nname = \"a\"\ntrigger = { manual = true }\nstep = []\n";
         let set = |rt: &GateRuntime| rt.call(GateCall::Set { toml: toml.to_string(), base: None, presence_ok: true }, true);
         set(&rt).unwrap();
-        let (cleared, late) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(None)));
-        let (purged, was_cleared, late_save) = (rt.clone(), cleared.clone(), late.clone());
+        let [reached, cleared] = [(); 2].map(|()| Arc::new(AtomicBool::new(false)));
+        let late = Arc::new(Mutex::new(None));
+        let (purged, was_reached, was_cleared, late_save) = (rt.clone(), reached.clone(), cleared.clone(), late.clone());
         let _guard = core.on_purged(move |_| {
+            was_reached.store(true, Ordering::Release);
             purged.on_purge_all();
             was_cleared.store(true, Ordering::Release);
             purged.start();
@@ -1981,11 +1983,13 @@ mod tests {
         let rules = DataPaths::gate_rules_file(&home);
         assert!(rules.exists());
 
+        let watcher = rt.lock().watcher.take().unwrap();
+        watcher.stop();
         let saving = rt.rules_file();
         let store = core.store().unwrap();
         let host = core.clone();
         let purge = std::thread::spawn(move || host.purge_all(&br_core::CancelToken::none()));
-        while core.store().is_some() {
+        while !reached.load(Ordering::Acquire) {
             std::thread::sleep(Duration::from_millis(5));
         }
         std::thread::sleep(Duration::from_millis(500));
