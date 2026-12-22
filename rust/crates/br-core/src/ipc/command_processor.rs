@@ -1873,6 +1873,17 @@ impl CommandProcessor {
             );
             self.confirm_guarded(s, weakened);
         }
+        // LOCK: the vault gate can be held across TPM calls, so the re-wrap runs off the pipe thread.
+        if current.security.key_protection != s.security.key_protection {
+            let keys = self.d.keys.clone();
+            if std::thread::Builder::new()
+                .name("BetterRecall.KeyRewrap".to_string())
+                .spawn(move || keys.migrate_approved())
+                .is_err()
+            {
+                self.d.keys.migrate_approved();
+            }
+        }
     }
 
     fn confirm_guarded(&self, s: &Settings, weakened: &[&'static str]) {
