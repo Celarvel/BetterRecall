@@ -241,6 +241,7 @@ impl GateView {
         if let Some(kept) = text_to_keep(editing, &text, &self.editor_loaded, self.editor_base.as_ref()) {
             cx.set_global(KeptRulesText(Some(kept)));
         }
+        self.editor_loaded.clear();
         self.dialog = None;
         self.pending_presence = None;
         self.external_save = false;
@@ -264,6 +265,7 @@ impl GateView {
             self.cancel_presence(None, window, cx);
             return;
         }
+        self.editor_loaded.clear();
         self.dialog = None;
         cx.notify();
     }
@@ -580,6 +582,7 @@ impl GateView {
                 match res {
                     Ok(()) => {
                         drop_kept_text(cx);
+                        this.editor_loaded.clear();
                         this.dialog = None;
                         this.banner = Some((
                             InfoBarSeverity::Success,
@@ -1148,6 +1151,7 @@ impl GateView {
                 match res {
                     Ok(()) => {
                         this.dialog = None;
+                        this.editor_loaded.clear();
                         if matches!(action, PendingGateAction::EditApply(_)) {
                             this.edit_session = None;
                         }
@@ -1341,6 +1345,7 @@ impl GateView {
                     t,
                     cx.listener(|this, _, window, cx| this.save_editor(window, cx)),
                     cx.listener(|this, _, _, cx| {
+                        this.editor_loaded.clear();
                         this.dialog = None;
                         cx.notify();
                     }),
