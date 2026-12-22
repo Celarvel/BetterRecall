@@ -1495,11 +1495,26 @@ impl SettingsShellView {
     }
 
     fn add_typed_entries(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let keys: Vec<&'static str> = self.list_add_inputs.keys().copied().collect();
-        for key in keys {
+        let mut typed: Vec<&'static str> = self
+            .list_add_inputs
+            .iter()
+            .filter(|(_, e)| !e.read(cx).value().trim().is_empty())
+            .map(|(k, _)| *k)
+            .collect();
+        typed.sort_unstable();
+        let (here, elsewhere) = typed_by_page(typed, &self.active_group);
+        for key in &here {
             self.add_string_list_entry(key, window, cx);
+            if let Some(ent) = self.list_add_inputs.get(key) {
+                ent.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+            }
         }
-        self.clear_typed_entries(window, cx);
+        if here.is_empty()
+            && self.editor.changed_keys().is_empty()
+            && let Some(d) = elsewhere.first().and_then(|k| find_descriptor(k))
+        {
+            self.go(SettingsRoute::Setting { sub: d.group, key: d.key }, true, window, cx);
+        }
     }
 
     fn clear_typed_entries(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -5547,6 +5562,11 @@ fn saved_text(old: &crate::mock::Settings, new: &crate::mock::Settings) -> &'sta
     }
 }
 
+// PRIVACY: Save adds only the text typed on the page that is open; a half-typed host or program elsewhere is not a permission.
+fn typed_by_page(typed: Vec<&'static str>, group: &str) -> (Vec<&'static str>, Vec<&'static str>) {
+    typed.into_iter().partition(|k| find_descriptor(k).is_some_and(|d| d.group == group))
+}
+
 fn is_passphrase_needed(message: &str) -> bool {
     message == AgentErrors::PASSPHRASE_NEEDED
         || message == crate::mock::friendly_server_error(Some(AgentErrors::PASSPHRASE_NEEDED))
@@ -6972,8 +6992,20 @@ mod s19_lock_tests {
 
 #[cfg(test)]
 mod passphrase_note_tests {
-    use super::saved_text;
+    use super::{saved_text, typed_by_page};
     use crate::mock::Settings;
+
+    #[test]
+    fn save_adds_typed_text_of_the_open_page_only_s21h_r6() {
+        let _why = br_testwhy::why!("s21h review R6: saving a theme change also added half-typed text left in the program and host lists of other pages; only the open page's boxes are added");
+        let typed = vec!["gate.allowHosts", "ipc.allowClients", "privacy.denyTitlePatterns"];
+        assert_eq!((vec![], typed.clone()), typed_by_page(typed.clone(), "appearance"));
+        assert_eq!((vec![], typed.clone()), typed_by_page(typed.clone(), ""));
+        assert_eq!(
+            (vec!["gate.allowHosts"], vec!["ipc.allowClients", "privacy.denyTitlePatterns"]),
+            typed_by_page(typed, "gate")
+        );
+    }
 
     #[test]
     fn picking_a_passphrase_says_when_it_starts_s21_h() {
