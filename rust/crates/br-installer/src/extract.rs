@@ -10,9 +10,7 @@ use std::path::{Component, Path, PathBuf};
 
 use br_contracts::InstallLayout;
 use windows::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
-use windows::Win32::Storage::FileSystem::{
-    GetDiskFreeSpaceExW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW,
-};
+use windows::Win32::Storage::FileSystem::{GetVolumeNameForVolumeMountPointW, GetVolumePathNameW};
 use windows::Win32::System::Threading::{
     GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -128,25 +126,10 @@ pub(crate) fn check_free_space(
 }
 
 pub fn available_disk_space(path: &Path) -> Result<u64, InstallError> {
-    let existing = nearest_existing(path);
-    let wide: Vec<u16> = existing.as_os_str().encode_wide().chain(Some(0)).collect();
-    let mut free_available = 0u64;
-    // SAFETY: wide is a NUL-terminated UTF-16 path alive across the call and free_available is a valid out-pointer.
-    unsafe {
-        GetDiskFreeSpaceExW(
-            PCWSTR(wide.as_ptr()),
-            Some(&mut free_available),
-            None,
-            None,
-        )
-    }
-    .map_err(|e| {
-        InstallError::io(
-            format!("checking free disk space for {}", existing.display()),
-            io::Error::from_raw_os_error(e.code().0),
-        )
-    })?;
-    Ok(free_available)
+    br_fetch::available_disk_space(path).map_err(|e| match e {
+        br_fetch::FetchError::Io { context, source } => InstallError::io(context, source),
+        other => InstallError::Other(other.to_string()),
+    })
 }
 
 pub fn extract_to_staging(
