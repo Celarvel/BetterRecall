@@ -26,7 +26,9 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_VIRUS_DELETED, ERROR_VIRUS_INFECTED, HANDLE, WAIT_OBJECT_0,
+};
 use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
 use windows::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CreateProcessW, DETACHED_PROCESS,
@@ -971,16 +973,34 @@ impl UpdateManager {
         }
 
         let ver_dir = DataPaths::updates_dir(&self.home).join(&downloaded_ver);
-        let manifest_bytes = fs::read(ver_dir.join(UPDATE_JSON)).map_err(|_| {
-            AgentError::InvalidOperation("Downloaded update manifest is missing.".to_string())
-        })?;
-        let sig_bytes = fs::read(ver_dir.join(UPDATE_SIG_JSON)).map_err(|_| {
-            AgentError::InvalidOperation("Downloaded update signature is missing.".to_string())
-        })?;
+        let mut broken = |msg: &str| {
+            applying_guard.armed = false;
+            self.discard_broken_download(&downloaded_ver, &ver_dir, now, msg)
+        };
+        let manifest_bytes = match fs::read(ver_dir.join(UPDATE_JSON)) {
+            Ok(b) => b,
+            Err(e) => {
+                let msg = "Downloaded update manifest is missing.";
+                return Err(if payload_is_gone(&e) {
+                    broken(msg)
+                } else {
+                    AgentError::InvalidOperation(msg.to_string())
+                });
+            }
+        };
+        let sig_bytes = match fs::read(ver_dir.join(UPDATE_SIG_JSON)) {
+            Ok(b) => b,
+            Err(e) => {
+                let msg = "Downloaded update signature is missing.";
+                return Err(if payload_is_gone(&e) {
+                    broken(msg)
+                } else {
+                    AgentError::InvalidOperation(msg.to_string())
+                });
+            }
+        };
         if manifest_bytes.len() > MAX_MANIFEST_BYTES || sig_bytes.len() > MAX_SIG_BYTES {
-            return Err(AgentError::InvalidOperation(
-                "Downloaded update manifest exceeds size limit.".to_string(),
-            ));
+            return Err(broken("Downloaded update manifest exceeds size limit."));
         }
 
         let trust = self
@@ -988,32 +1008,34 @@ impl UpdateManager {
             .map_err(|e| AgentError::InvalidOperation(format!("Update verification failed: {e}")))?;
         let channel = release_channel(&target_ver);
         let (manifest, _signed_by) =
-            verify_update_manifest(&manifest_bytes, &sig_bytes, &trust, channel).map_err(|e| {
-                AgentError::InvalidOperation(format!("Update verification failed: {e}"))
-            })?;
+            verify_update_manifest(&manifest_bytes, &sig_bytes, &trust, channel)
+                .map_err(|e| broken(&format!("Update verification failed: {e}")))?;
 
-        let manifest_ver = Version::parse(&manifest.version).map_err(|_| {
-            AgentError::InvalidOperation("Update manifest version is invalid.".to_string())
-        })?;
+        let manifest_ver = Version::parse(&manifest.version)
+            .map_err(|_| broken("Update manifest version is invalid."))?;
         if manifest_ver != target_ver || manifest_ver <= running {
-            return Err(AgentError::InvalidOperation(
-                "Update manifest version is not valid for install.".to_string(),
-            ));
+            return Err(broken("Update manifest version is not valid for install."));
         }
         if !is_valid_installer_name(&manifest.installer) || manifest.size > MAX_INSTALLER_BYTES {
-            return Err(AgentError::InvalidOperation(
-                "Update manifest installer metadata is invalid.".to_string(),
-            ));
+            return Err(broken("Update manifest installer metadata is invalid."));
         }
 
         let installer_path = ver_dir.join(&manifest.installer);
-        let mut file = OpenOptions::new()
+        let mut file = match OpenOptions::new()
             .read(true)
             .share_mode(FILE_SHARE_READ.0)
             .open(&installer_path)
-            .map_err(|_| {
-                AgentError::InvalidOperation("Downloaded installer could not be opened.".to_string())
-            })?;
+        {
+            Ok(f) => f,
+            Err(e) => {
+                let msg = "Downloaded installer could not be opened.";
+                return Err(if payload_is_gone(&e) {
+                    broken(msg)
+                } else {
+                    AgentError::InvalidOperation(msg.to_string())
+                });
+            }
+        };
 
         let meta = file.metadata().map_err(|_| {
             AgentError::InvalidOperation("Could not inspect downloaded installer.".to_string())
@@ -1022,9 +1044,8 @@ impl UpdateManager {
             AgentLog::warn(&format!(
                 "update apply refused: installer size mismatch for version={downloaded_ver}"
             ));
-            return Err(AgentError::InvalidOperation(
-                "Downloaded installer failed verification.".to_string(),
-            ));
+            drop(file);
+            return Err(broken("Downloaded installer failed verification."));
         }
 
         let actual_sha = hash_open_file(&mut file).map_err(|_| {
@@ -1034,9 +1055,8 @@ impl UpdateManager {
             AgentLog::warn(&format!(
                 "update apply refused: installer hash mismatch for version={downloaded_ver}"
             ));
-            return Err(AgentError::InvalidOperation(
-                "Downloaded installer failed verification.".to_string(),
-            ));
+            drop(file);
+            return Err(broken("Downloaded installer failed verification."));
         }
 
         let launch_res = if let Some(ref hook) = cfg.launcher {
@@ -1132,11 +1152,43 @@ impl UpdateManager {
         Ok(self.build_status(&cfg, &rt, auto_enabled, now))
     }
 
+    fn discard_broken_download(
+        &self,
+        version: &str,
+        ver_dir: &Path,
+        now: DateTime<Utc>,
+        msg: &str,
+    ) -> AgentError {
+        AgentLog::warn(&format!(
+            "update {version}: the downloaded files are gone or damaged, downloading again later: {msg}"
+        ));
+        let _ = fs::remove_dir_all(ver_dir);
+        let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        rt.persisted.downloaded = None;
+        rt.persisted.record_failure(version, now);
+        rt.settle("error", Some(msg.to_string()));
+        rt.install_error = true;
+        let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
+        AgentError::InvalidOperation(msg.to_string())
+    }
+
+    #[doc(hidden)]
     pub fn auto_step(
         &self,
         now: DateTime<Utc>,
         idle_ms: i64,
         is_busy: bool,
+        auto_enabled: bool,
+        ct: &CancelToken,
+    ) -> AutoStepOutcome {
+        self.auto_step_with(now, &|| (idle_ms, is_busy), auto_enabled, ct)
+    }
+
+    // PRIVACY: `idle_and_busy` is asked again right before the install, because a check or download before it can take minutes.
+    pub fn auto_step_with(
+        &self,
+        now: DateTime<Utc>,
+        idle_and_busy: &dyn Fn() -> (i64, bool),
         auto_enabled: bool,
         ct: &CancelToken,
     ) -> AutoStepOutcome {
@@ -1185,7 +1237,7 @@ impl UpdateManager {
             }
         }
         if !already_downloaded {
-            if is_busy {
+            if idle_and_busy().1 {
                 return AutoStepOutcome::Deferred;
             }
             let mut last_phase = String::new();
@@ -1198,7 +1250,8 @@ impl UpdateManager {
             }
         }
 
-        if idle_ms < AUTO_IDLE_THRESHOLD_MS || is_busy {
+        let (idle_ms, is_busy) = idle_and_busy();
+        if idle_ms < AUTO_IDLE_THRESHOLD_MS || is_busy || ct.is_cancelled() {
             return if already_downloaded {
                 AutoStepOutcome::Deferred
             } else {
@@ -1960,6 +2013,14 @@ fn save_bytes_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     } else {
         win32::move_replace(&tmp, path)
     }
+}
+
+fn payload_is_gone(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::NotFound
+        || matches!(
+            e.raw_os_error().map(|c| c as u32),
+            Some(c) if c == ERROR_VIRUS_INFECTED.0 || c == ERROR_VIRUS_DELETED.0
+        )
 }
 
 fn clean_other_version_dirs(updates_root: &Path, keep_version: &str) {

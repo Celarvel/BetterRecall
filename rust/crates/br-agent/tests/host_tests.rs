@@ -2327,3 +2327,49 @@ fn ui_opens_at_start_for_first_run_and_after_setup_upgrades() {
     assert!(!ui_due_at_start(true, true, true, "0.5.0-beta", "0.5.0-beta"));
     assert!(!ui_due_at_start(true, true, false, "0.4.5-beta", "0.5.0-beta"));
 }
+
+#[test]
+fn a_connection_to_a_locked_session_stays_paused_until_it_is_unlocked() {
+    let _why = br_testwhy::why!("S21-B10 PRIVACY: a remote or console connection that ends on the Windows lock screen cleared the lock pause, so microphone and sound were recorded while the PC was locked; only an unlock event or several checks in a row without a lock end it");
+    use br_agent::host::agent_host::CONNECT_UNLOCKED_CHECKS;
+    use br_agent::native::{
+        WTS_CONSOLE_CONNECT, WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK,
+        WTS_SESSION_UNLOCK,
+    };
+    const WTS_SESSION_LOGON: i32 = 5;
+    let dir = TempDir::new("s21-b10");
+    let agent = common::make_test_host(&dir);
+    let paused = || agent.pause_controller().has("lock");
+
+    agent.on_session_changed(WTS_SESSION_LOCK);
+    agent.on_session_changed(WTS_REMOTE_CONNECT);
+    assert!(paused(), "a connection alone is no unlock");
+    for _ in 0..10 {
+        agent.check_lock_after_connect(Some(true));
+    }
+    assert!(paused());
+    agent.on_session_changed(WTS_SESSION_UNLOCK);
+    assert!(!paused());
+
+    agent.on_session_changed(WTS_REMOTE_DISCONNECT);
+    agent.on_session_changed(WTS_CONSOLE_CONNECT);
+    agent.on_session_changed(WTS_SESSION_LOGON);
+    for _ in 1..CONNECT_UNLOCKED_CHECKS {
+        agent.check_lock_after_connect(Some(false));
+        assert!(paused());
+    }
+    agent.check_lock_after_connect(Some(false));
+    assert!(!paused(), "connected without a lock: no unlock event comes, the checks resume");
+
+    agent.on_session_changed(WTS_CONSOLE_CONNECT);
+    assert!(!paused(), "an unlock before the connect event stays an unlock");
+
+    agent.on_session_changed(WTS_REMOTE_DISCONNECT);
+    agent.on_session_changed(WTS_REMOTE_CONNECT);
+    agent.on_session_changed(WTS_SESSION_LOCK);
+    for _ in 0..10 {
+        agent.check_lock_after_connect(Some(false));
+    }
+    assert!(paused(), "a real lock event is only ended by an unlock event");
+    agent.shutdown();
+}
