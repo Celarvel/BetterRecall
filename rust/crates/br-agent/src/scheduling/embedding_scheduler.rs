@@ -12,6 +12,7 @@ use std::time::Duration;
 use br_contracts::{
     CaptureKind, EmbeddingInfo, IndexQueueStatus, NsfwScores, PendingJob, Settings, WorkerHello,
 };
+use br_core::store::encrypted_store::SetAsideRow;
 use br_core::{CancelSource, CancelToken, EncryptedStore, StoreError};
 use zeroize::Zeroize;
 
@@ -38,6 +39,13 @@ pub trait EmbeddingStore: Send + Sync {
     fn fail_embedding(&self, id: &str, reason: &str) -> Result<(), String>;
     fn settle_without_vector(&self, id: &str) -> Result<(), StoreError>;
     fn drop_capture(&self, id: &str, reason: &str) -> Result<(), StoreError>;
+    fn settle_given_up(&self, id: &str) -> Result<(), StoreError>;
+    fn set_aside_unchecked(&self, id: &str, reason: &str) -> Result<(), StoreError>;
+    fn requeue_set_aside(
+        &self,
+        before: Option<(i64, i64)>,
+        max: usize,
+    ) -> Result<Vec<SetAsideRow>, StoreError>;
 }
 
 impl EmbeddingStore for EncryptedStore {
@@ -77,6 +85,22 @@ impl EmbeddingStore for EncryptedStore {
     fn drop_capture(&self, id: &str, reason: &str) -> Result<(), StoreError> {
         self.drop_capture(id, reason)
     }
+
+    fn settle_given_up(&self, id: &str) -> Result<(), StoreError> {
+        self.settle_given_up(id)
+    }
+
+    fn set_aside_unchecked(&self, id: &str, reason: &str) -> Result<(), StoreError> {
+        self.set_aside_unchecked(id, reason)
+    }
+
+    fn requeue_set_aside(
+        &self,
+        before: Option<(i64, i64)>,
+        max: usize,
+    ) -> Result<Vec<SetAsideRow>, StoreError> {
+        self.requeue_set_aside(before, max)
+    }
 }
 
 struct QueueState {
@@ -91,6 +115,14 @@ struct WakeState {
     hello_seq: i64,
     step_hello_seq: i64,
     backing_off: bool,
+}
+
+struct AsideState {
+    due: i64,
+    wait: Duration,
+    working: bool,
+    before: Option<(i64, i64)>,
+    ids: HashSet<String>,
 }
 
 struct SpaceState {
@@ -117,6 +149,8 @@ struct SchedulerInner {
     wake_cv: Condvar,
     space: Mutex<SpaceState>,
     attempts: Mutex<HashMap<String, i32>>,
+    check_only: Mutex<HashSet<String>>,
+    aside: Mutex<AsideState>,
     store_failures: AtomicU32,
     dim_restart_ticks: AtomicI64,
     space_refused_logged: AtomicBool,
@@ -148,6 +182,9 @@ impl EmbeddingScheduler {
     pub const MAX_QUEUED: usize = 32;
     pub const STORE_RETRY: Duration = Duration::from_secs(5);
     pub const STORE_RETRY_MAX: Duration = Duration::from_secs(60);
+    pub const ASIDE_RETRY: Duration = Duration::from_secs(3600);
+    pub const ASIDE_RETRY_MAX: Duration = Duration::from_secs(24 * 3600);
+    pub const ASIDE_BATCH: usize = 4;
     pub const KEYFRAME_FIRST_RETRY: Duration = Duration::from_millis(300);
 
     pub fn new(
@@ -204,6 +241,14 @@ impl EmbeddingScheduler {
                 space_store_id: None,
             }),
             attempts: Mutex::new(HashMap::new()),
+            check_only: Mutex::new(HashSet::new()),
+            aside: Mutex::new(AsideState {
+                due: i64::MIN,
+                wait: Self::ASIDE_RETRY,
+                working: false,
+                before: None,
+                ids: HashSet::new(),
+            }),
             store_failures: AtomicU32::new(0),
             dim_restart_ticks: AtomicI64::new(i64::MIN / 2),
             space_refused_logged: AtomicBool::new(false),
@@ -358,6 +403,11 @@ impl EmbeddingScheduler {
             }
         }
         self.inner
+            .check_only
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.inner
             .attempts
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -506,6 +556,7 @@ impl EmbeddingScheduler {
             if sp.space.as_ref() != Some(&info) {
                 sp.space = Some(info);
                 sp.space_store_id = None;
+                self.aside_due_now();
             }
         }
         self.inner
@@ -569,6 +620,158 @@ impl EmbeddingScheduler {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(id);
+        self.inner
+            .check_only
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
+        self.aside().ids.remove(id);
+    }
+
+    fn aside(&self) -> std::sync::MutexGuard<'_, AsideState> {
+        self.inner.aside.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[doc(hidden)]
+    pub fn aside_due_now(&self) {
+        let mut a = self.aside();
+        a.due = i64::MIN;
+        a.wait = Self::ASIDE_RETRY;
+    }
+
+    fn aside_worked(&self, id: &str) {
+        let mut a = self.aside();
+        if a.ids.contains(id) {
+            a.due = i64::MIN;
+            a.wait = Self::ASIDE_RETRY;
+            a.working = true;
+        }
+    }
+
+    fn aside_failed(&self, id: &str) {
+        let now = tick_count64();
+        let mut a = self.aside();
+        if a.ids.contains(id) {
+            a.working = false;
+            a.due = now + a.wait.as_millis() as i64;
+            a.wait = (a.wait * 2).min(Self::ASIDE_RETRY_MAX);
+        } else {
+            a.due = a.due.min(now + Self::ASIDE_RETRY.as_millis() as i64);
+        }
+    }
+
+    fn retry_set_aside(&self, store: &Arc<dyn EmbeddingStore>) -> bool {
+        let now = tick_count64();
+        let (before, max) = {
+            let a = self.aside();
+            if now < a.due {
+                return false;
+            }
+            (a.before, if a.working { Self::ASIDE_BATCH } else { 1 })
+        };
+        let rows = match store.requeue_set_aside(before, max) {
+            Ok(rows) => rows,
+            Err(e) => {
+                AgentLog::warn_err("captures set aside", &e.to_string());
+                Vec::new()
+            }
+        };
+        let mut a = self.aside();
+        a.before = rows.last().map(|r| r.at);
+        a.due = now + a.wait.as_millis() as i64;
+        if rows.is_empty() {
+            a.working = false;
+            return false;
+        }
+        AgentLog::info(&format!("{} capture(s) set aside earlier are tried again", rows.len()));
+        a.ids.extend(rows.into_iter().map(|r| r.id));
+        true
+    }
+
+    fn mark_retried(&self, jobs: &mut [PendingJob]) -> usize {
+        let a = self.aside();
+        if a.ids.is_empty() {
+            return 0;
+        }
+        let mut attempts = self.inner.attempts.lock().unwrap_or_else(|e| e.into_inner());
+        let mut n = 0;
+        for j in jobs.iter_mut().filter(|j| a.ids.contains(&j.id)) {
+            j.fresh = false;
+            attempts
+                .entry(j.id.clone())
+                .or_insert(Self::MAX_CRASH_ATTEMPTS - 1);
+            n += 1;
+        }
+        n
+    }
+
+    fn is_check_only(&self, id: &str) -> bool {
+        self.inner
+            .check_only
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(id)
+    }
+
+    fn needs_check(job: &PendingJob, s: &Settings) -> bool {
+        s.privacy.nsfw_filter && job.kind != CaptureKind::Audio
+    }
+
+    // PRIVACY: a capture whose AI step failed becomes visible only after the sensitive-image check alone passed it, or with the filter off; without a check it stays hidden and is tried again later.
+    fn give_up(
+        &self,
+        store: &Arc<dyn EmbeddingStore>,
+        mut job: PendingJob,
+        s: &Settings,
+        why: &str,
+    ) -> Option<Duration> {
+        let hidden = job.fresh || self.aside().ids.contains(&job.id);
+        if !hidden {
+            self.settled(&job.id);
+            let _ = store.fail_embedding(&job.id, why);
+            self.finish_in_flight(&mut job, false);
+            return None;
+        }
+        let unchecked = Self::needs_check(&job, s);
+        if unchecked && !self.is_check_only(&job.id) {
+            self.inner
+                .check_only
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(job.id.clone());
+            let _ = self.requeue(job);
+            return None;
+        }
+        if !unchecked {
+            match store.settle_given_up(&job.id) {
+                Ok(()) => {
+                    self.aside_worked(&job.id);
+                    self.settled(&job.id);
+                    self.finish_in_flight(&mut job, false);
+                    return None;
+                }
+                Err(e) if e.is_temporary() => return Some(self.store_error(job, &e.to_string())),
+                Err(e) => AgentLog::warn_err(&format!("embedding job {}", job.id), &e.to_string()),
+            }
+        }
+        if let Err(e) = store.set_aside_unchecked(&job.id, why) {
+            AgentLog::warn_err(&format!("embedding job {}", job.id), &e.to_string());
+        }
+        self.aside_failed(&job.id);
+        self.settled(&job.id);
+        self.finish_in_flight(&mut job, false);
+        None
+    }
+
+    fn store_error(&self, mut job: PendingJob, msg: &str) -> Duration {
+        let n = self.inner.store_failures.fetch_add(1, Ordering::AcqRel);
+        AgentLog::warn(&format!(
+            "embedding {}: {msg} (kept in the store, will retry)",
+            job.id
+        ));
+        self.finish_in_flight(&mut job, false);
+        self.set_decision("store-error");
+        (Self::STORE_RETRY * (1u32 << n.min(4))).min(Self::STORE_RETRY_MAX)
     }
 
     fn is_backoff_decision(d: &str) -> bool {
@@ -665,13 +868,26 @@ impl EmbeddingScheduler {
         };
         if !have_work {
             let batch = Self::TAKE_BATCH.min(Self::MAX_QUEUED);
-            let jobs = match take(batch) {
+            let mut taken = take(batch);
+            let mut tried = false;
+            if !fake
+                && taken.as_ref().is_ok_and(Vec::is_empty)
+                && self.has_accepted_space()
+                && self.retry_set_aside(&store)
+            {
+                tried = true;
+                taken = take(batch);
+            }
+            let mut jobs = match taken {
                 Ok(j) => j,
                 Err(e) => {
                     AgentLog::warn_err("TakePendingEmbeddings", &e);
                     return Duration::from_secs(10);
                 }
             };
+            if self.mark_retried(&mut jobs) == 0 && tried {
+                self.aside().due = i64::MIN;
+            }
             if jobs.is_empty() {
                 self.set_behind(false);
                 self.set_decision("empty");
@@ -685,7 +901,8 @@ impl EmbeddingScheduler {
             let n = Self::TAKE_BATCH.min(room);
             if n > 0 {
                 match store.take_new_embeddings(n) {
-                    Ok(jobs) => {
+                    Ok(mut jobs) => {
+                        self.mark_retried(&mut jobs);
                         self.set_behind(jobs.iter().filter(|j| j.fresh).count() >= n);
                         self.enqueue_fresh_first(jobs);
                     }
@@ -779,6 +996,7 @@ impl EmbeddingScheduler {
             let outcome = self.process_job(&store, &job, &s, ct);
             match outcome {
                 Ok(()) => {
+                    self.aside_worked(&job.id);
                     self.settled(&job.id);
                     self.finish_in_flight(&mut job, false);
                 }
@@ -823,33 +1041,32 @@ impl EmbeddingScheduler {
                         let secs = 300u64.min(15u64 << (n - 1).min(4) as u32);
                         return Duration::from_secs(secs);
                     } else {
-                        self.settled(&job.id);
-                        let _ = store.fail_embedding(&job.id, e.message());
                         AgentLog::debug(&format!(
                             "embedding failed for {}: {}",
                             job.id,
                             e.message()
                         ));
-                        self.finish_in_flight(&mut job, false);
+                        if let Some(wait) = self.give_up(&store, job, &s, e.message()) {
+                            return wait;
+                        }
                     }
                 }
                 Err(JobErr::Worker(WorkerError::Reply(msg))) => {
-                    self.settled(&job.id);
-                    let _ = store.fail_embedding(&job.id, &msg);
                     AgentLog::debug(&format!("embedding failed for {}: {msg}", job.id));
-                    self.finish_in_flight(&mut job, false);
+                    if let Some(wait) = self.give_up(&store, job, &s, &msg) {
+                        return wait;
+                    }
                 }
                 Err(JobErr::Worker(ref e)) if Self::is_crash(e) => {
                     let n = self.note_attempt(&job.id);
                     if n >= Self::MAX_CRASH_ATTEMPTS {
-                        self.settled(&job.id);
-                        let _ = store.fail_embedding(&job.id, "worker crashed");
                         AgentLog::warn(&format!(
-                            "embedding {}: the worker crashed on it {} times; set aside",
-                            job.id,
-                            Self::MAX_CRASH_ATTEMPTS
+                            "embedding {}: the worker keeps crashing on it; set aside",
+                            job.id
                         ));
-                        self.finish_in_flight(&mut job, false);
+                        if let Some(wait) = self.give_up(&store, job, &s, "worker crashed") {
+                            return wait;
+                        }
                         self.set_decision("poison-job");
                         return Duration::from_secs(15);
                     } else {
@@ -870,21 +1087,12 @@ impl EmbeddingScheduler {
                     self.set_decision("worker-unavailable");
                     return Duration::from_secs(15);
                 }
-                Err(JobErr::Store(msg)) => {
-                    let n = self.inner.store_failures.fetch_add(1, Ordering::AcqRel);
-                    AgentLog::warn(&format!(
-                        "embedding {}: {msg} (kept in the store, will retry)",
-                        job.id
-                    ));
-                    self.finish_in_flight(&mut job, false);
-                    self.set_decision("store-error");
-                    return (Self::STORE_RETRY * (1u32 << n.min(4))).min(Self::STORE_RETRY_MAX);
-                }
+                Err(JobErr::Store(msg)) => return self.store_error(job, &msg),
                 Err(JobErr::Local(msg)) => {
-                    self.settled(&job.id);
-                    let _ = store.fail_embedding(&job.id, &msg);
                     AgentLog::warn_err(&format!("embedding job {}", job.id), &msg);
-                    self.finish_in_flight(&mut job, false);
+                    if let Some(wait) = self.give_up(&store, job, &s, &msg) {
+                        return wait;
+                    }
                 }
             }
         }
@@ -1019,6 +1227,32 @@ impl EmbeddingScheduler {
         Ok(())
     }
 
+    fn filter_drops(
+        &self,
+        store: &Arc<dyn EmbeddingStore>,
+        job: &PendingJob,
+        s: &Settings,
+        ct: &CancelToken,
+    ) -> Result<bool, JobErr> {
+        if !Self::needs_check(job, s) {
+            return Ok(false);
+        }
+        let (Some(img), Some(mime)) = (job.image.as_deref(), job.image_mime.as_deref()) else {
+            return if self.is_check_only(&job.id) {
+                Err(JobErr::Local("no image to check".to_string()))
+            } else {
+                Ok(false)
+            };
+        };
+        let v = self.check_nsfw_only(img, mime, s.privacy.nsfw_threshold, Self::lane_for(job), ct)?;
+        if v.dropped {
+            self.drop_nsfw(store, job)?;
+            AgentLog::info(&nsfw_drop_line(v.scores.as_ref(), s));
+            self.inner.dropped.fetch_add(1, Ordering::AcqRel);
+        }
+        Ok(v.dropped)
+    }
+
     fn process_job(
         &self,
         store: &Arc<dyn EmbeddingStore>,
@@ -1027,6 +1261,13 @@ impl EmbeddingScheduler {
         ct: &CancelToken,
     ) -> Result<(), JobErr> {
         let lane = Self::lane_for(job);
+        if self.is_check_only(&job.id) {
+            if !self.filter_drops(store, job, s, ct)? {
+                store.settle_given_up(&job.id).map_err(JobErr::store)?;
+                self.inner.store_failures.store(0, Ordering::Release);
+            }
+            return Ok(());
+        }
         if self.embeds_image(job, s) {
             let (Some(img), Some(mime)) = (job.image.as_deref(), job.image_mime.as_deref()) else {
                 let _ = store.fail_embedding(&job.id, "no image");
@@ -1068,17 +1309,8 @@ impl EmbeddingScheduler {
             if job.near_dup && job.kind != CaptureKind::Audio && self.is_behind() {
                 self.inner.near_dup_text.fetch_add(1, Ordering::AcqRel);
             }
-            if job.kind != CaptureKind::Audio
-                && s.privacy.nsfw_filter
-                && let (Some(img), Some(mime)) = (job.image.as_deref(), job.image_mime.as_deref())
-            {
-                let v = self.check_nsfw_only(img, mime, s.privacy.nsfw_threshold, lane, ct)?;
-                if v.dropped {
-                    self.drop_nsfw(store, job)?;
-                    AgentLog::info(&nsfw_drop_line(v.scores.as_ref(), s));
-                    self.inner.dropped.fetch_add(1, Ordering::AcqRel);
-                    return Ok(());
-                }
+            if self.filter_drops(store, job, s, ct)? {
+                return Ok(());
             }
             let text = job.text.as_deref().unwrap_or("");
             if text.is_empty() {

@@ -35,6 +35,12 @@ use crate::store::{StoreError, TimedMutex, TimedMutexGuard};
 pub(crate) const STATE_PENDING: i32 = 0;
 pub(crate) const STATE_FAILED: i32 = 2;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetAsideRow {
+    pub id: String,
+    pub at: (i64, i64),
+}
+
 type JobRow = (i64, String, i32, Option<String>, Option<String>, bool, bool, bool);
 
 pub const NEAR_DUP_MAX_CHANGE: f64 = 25.0;
@@ -436,6 +442,9 @@ impl EncryptedStore {
         }
         if !cols.contains("fg_app") {
             w.exec_batch("ALTER TABLE captures ADD COLUMN fg_app TEXT NOT NULL DEFAULT ''")?;
+        }
+        if !cols.contains("gave_up") {
+            w.exec_batch("ALTER TABLE captures ADD COLUMN gave_up INTEGER")?;
         }
         Self::migrate_storage(w, &cols)?;
         w.exec_batch(
@@ -1009,7 +1018,7 @@ impl EncryptedStore {
         let n = w.execute(
             "INSERT OR IGNORE INTO jobs(rid, created)
              SELECT c.rid, $now FROM captures c LEFT JOIN vectors v ON v.rid = c.rid
-             WHERE c.state = 1 AND v.rid IS NULL AND c.kind IN (0, 2) AND c.has_keyframe = 1",
+             WHERE c.state = 1 AND v.rid IS NULL AND c.kind IN (0, 2) AND c.has_keyframe = 1 AND c.gave_up IS NULL",
             &[("$now", Value::Int64(now))],
         )?;
         tx.commit()?;
@@ -1407,7 +1416,7 @@ impl EncryptedStore {
             let (data, mime) = match img {
                 Ok(Some(i)) => i,
                 Ok(None) => {
-                    if let Err(e) = self.fail_locked(st, rid, "keyframe missing") {
+                    if let Err(e) = self.fail_locked(st, rid, "keyframe missing", false) {
                         Log::warn_err("embedding job without its keyframe", &e.to_string());
                         st.inflight.insert(rid, lease_now);
                     }
@@ -1726,6 +1735,14 @@ impl EncryptedStore {
     }
 
     pub fn settle_without_vector(&self, id: &str) -> Result<(), StoreError> {
+        self.settle(id, false)
+    }
+
+    pub fn settle_given_up(&self, id: &str) -> Result<(), StoreError> {
+        self.settle(id, true)
+    }
+
+    fn settle(&self, id: &str, gave_up: bool) -> Result<(), StoreError> {
         let mut st = self.wl.lock();
         st.check_open()?;
         let row = {
@@ -1775,6 +1792,12 @@ impl EncryptedStore {
                     &[("$rid", Value::Int64(rid))],
                 )?;
             }
+            if gave_up {
+                w.execute(
+                    "UPDATE captures SET gave_up=1 WHERE rid=$rid",
+                    &[("$rid", Value::Int64(rid))],
+                )?;
+            }
             tx.commit()?;
         }
         st.inflight.remove(&rid);
@@ -1794,10 +1817,71 @@ impl EncryptedStore {
         let Some(rid) = rid_of(st.w()?, id)? else {
             return Ok(());
         };
-        self.fail_locked(&mut st, rid, reason)
+        self.fail_locked(&mut st, rid, reason, false)
     }
 
-    fn fail_locked(&self, st: &mut WriteState, rid: i64, reason: &str) -> Result<(), StoreError> {
+    // PRIVACY: the sensitive-image check never finished for this screen, so it stays hidden (state 2); its image stays for the next check, also with "keep images" off.
+    pub fn set_aside_unchecked(&self, id: &str, reason: &str) -> Result<(), StoreError> {
+        let mut st = self.wl.lock();
+        st.check_open()?;
+        let Some(rid) = rid_of(st.w()?, id)? else {
+            return Ok(());
+        };
+        self.fail_locked(&mut st, rid, reason, true)
+    }
+
+    pub fn requeue_set_aside(
+        &self,
+        before: Option<(i64, i64)>,
+        max: usize,
+    ) -> Result<Vec<SetAsideRow>, StoreError> {
+        let st = self.wl.lock();
+        st.check_open()?;
+        let w = st.w()?;
+        let (ts, rid) = before.unwrap_or((i64::MAX, i64::MAX));
+        let mut rows = Vec::new();
+        {
+            let mut stmt = w.prepare(
+                "SELECT rid, id, ts FROM captures INDEXED BY ix_captures_state_ts
+                 WHERE state = 2 AND has_keyframe = 1 AND ts <= $ts AND (ts < $ts OR rid < $rid)
+                 ORDER BY ts DESC, rid DESC LIMIT $n",
+            )?;
+            stmt.bind_all(&[
+                ("$ts", Value::Int64(ts)),
+                ("$rid", Value::Int64(rid)),
+                ("$n", Value::Int64(max as i64)),
+            ])?;
+            while stmt.step()? {
+                rows.push(SetAsideRow {
+                    id: stmt.get_string(1)?,
+                    at: (stmt.get_i64(2)?, stmt.get_i64(0)?),
+                });
+            }
+        }
+        if rows.is_empty() {
+            return Ok(rows);
+        }
+        let list = in_list(&rows.iter().map(|r| r.at.1).collect::<Vec<_>>());
+        let tx = Self::begin_write(w)?;
+        w.execute(
+            &format!("UPDATE captures SET state=0 WHERE state=2 AND rid IN ({list})"),
+            &[],
+        )?;
+        w.execute(
+            &format!("INSERT OR IGNORE INTO jobs(rid, created) SELECT rid, $now FROM captures WHERE rid IN ({list})"),
+            &[("$now", Value::Int64(Utc::now().timestamp_millis()))],
+        )?;
+        tx.commit()?;
+        Ok(rows)
+    }
+
+    fn fail_locked(
+        &self,
+        st: &mut WriteState,
+        rid: i64,
+        reason: &str,
+        keep_image: bool,
+    ) -> Result<(), StoreError> {
         let row = {
             let mut stmt = st.w()?.prepare(
                 "SELECT state, kind, keep_keyframe, kf_month FROM captures WHERE rid=$rid",
@@ -1814,7 +1898,7 @@ impl EncryptedStore {
             )
         };
         let (state, kind, keep, month) = row;
-        let drop_image = state == STATE_PENDING && kind == KIND_SCREEN && !keep;
+        let drop_image = state == STATE_PENDING && kind == KIND_SCREEN && !keep && !keep_image;
         {
             let w = st.w()?;
             let tx = Self::begin_write(w)?;
@@ -3454,7 +3538,7 @@ impl EncryptedStore {
         let mut left_behind = Vec::new();
         {
             let mut stmt = st.w()?.prepare(&format!(
-                "SELECT c.rid, c.kind=0 AND c.state<>0 AND c.keep_keyframe=0
+                "SELECT c.rid, c.kind=0 AND c.state=1 AND c.keep_keyframe=0
                         AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.rid=c.rid)
                  FROM captures c WHERE c.rid IN ({}) AND +c.kf_month=$m AND c.has_keyframe=1",
                 in_list(&rids)
@@ -3469,7 +3553,7 @@ impl EncryptedStore {
                 }
             }
         }
-        // PRIVACY: an unkept screen that is indexed and has no job left must not keep its image.
+        // PRIVACY: an unkept screen that is indexed and has no job left must not keep its image; one set aside unchecked keeps it for the check.
         if !left_behind.is_empty() {
             st.w()?.execute(
                 &format!(

@@ -351,6 +351,23 @@ impl EmbeddingStore for FakeStore {
         g.screens.remove(id);
         Ok(())
     }
+
+    fn settle_given_up(&self, id: &str) -> Result<(), StoreError> {
+        self.settle_without_vector(id)
+    }
+
+    fn set_aside_unchecked(&self, id: &str, reason: &str) -> Result<(), StoreError> {
+        let _ = self.fail_embedding(id, reason);
+        Ok(())
+    }
+
+    fn requeue_set_aside(
+        &self,
+        _before: Option<(i64, i64)>,
+        _max: usize,
+    ) -> Result<Vec<br_core::store::encrypted_store::SetAsideRow>, StoreError> {
+        Ok(Vec::new())
+    }
 }
 
 impl StorageStore for FakeStore {

@@ -945,3 +945,54 @@ fn raw_store_db(t: &TempStore) -> Connection {
     c.exec_batch(&format!("PRAGMA key=\"x'{}'\"", hex_upper(&t.key))).expect("key");
     c
 }
+
+#[test]
+fn set_aside_captures_come_back_one_pass_at_a_time() {
+    let _why = br_testwhy::why!("sweep21 F1: state 2 captures were never queued again; requeue_set_aside hands each one back once per pass, newest first, and only while its image is there");
+    let t = TempStore::new();
+    let s = t.store();
+    let ts = Utc::now() - ChronoDuration::minutes(5);
+    let ids: Vec<String> = (0..5)
+        .map(|i| {
+            let at = ts + ChronoDuration::seconds(i / 2);
+            s.add_screen_capture(&screen(at, "code.exe", &format!("aside{i}"), i != 0)).expect("add")
+        })
+        .collect();
+    s.fail_embedding(&ids[0], "x").expect("unkept: image gone");
+    for id in &ids[1..] {
+        s.set_aside_unchecked(id, "x").expect("aside");
+    }
+    assert_eq!(0, s.pending_new_count().expect("count"));
+    let mut seen = Vec::new();
+    let mut before = None;
+    loop {
+        let rows = s.requeue_set_aside(before, 2).expect("requeue");
+        let Some(last) = rows.last() else { break };
+        before = Some(last.at);
+        for r in rows {
+            s.set_aside_unchecked(&r.id, "again").expect("aside");
+            seen.push(r.id);
+        }
+    }
+    let mut want = ids[1..].to_vec();
+    want.reverse();
+    assert_eq!(want, seen);
+    assert_eq!(1, s.requeue_set_aside(None, 1).expect("requeue").len());
+    assert_eq!(1, s.pending_new_count().expect("count"));
+}
+
+#[test]
+fn an_unkept_image_waits_while_its_capture_is_set_aside() {
+    let _why = br_testwhy::why!("sweep21 F1: setting an unchecked capture aside must keep its image, else the sensitive-image check can never run and the capture is lost");
+    let t = TempStore::new();
+    let s = t.store();
+    let id = s
+        .add_screen_capture(&screen(Utc::now(), "code.exe", "aside", false))
+        .expect("add");
+    s.set_aside_unchecked(&id, "x").expect("aside");
+    s.run_maintenance(&Settings::default(), false).expect("maint");
+    assert_eq!(1, s.keyframe_count_for_test().expect("images"));
+    assert_eq!(1, s.requeue_set_aside(None, 5).expect("requeue").len());
+    s.settle_given_up(&id).expect("settle");
+    assert_eq!(0, s.keyframe_count_for_test().expect("images"));
+}
