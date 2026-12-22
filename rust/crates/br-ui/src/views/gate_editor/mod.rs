@@ -25,7 +25,10 @@ use gpui_component::text::{TableData, TextView, TextViewStyle};
 use gpui_component::{Root, TitleBar, h_flex, v_flex};
 use toml_edit::DocumentMut;
 
-use crate::fluent::controls::{DropdownNav, FluentButton, FluentDropdownButton, FluentToggleSwitch, render_content_dialog, render_content_dialog3, render_fluent_text_box};
+use crate::fluent::controls::{
+    DropdownNav, FluentButton, FluentDropdownButton, FluentToggleSwitch, begin_modal_frame, forget_window,
+    note_return_focus, render_content_dialog, render_content_dialog3, render_fluent_text_box, restore_dialog_focus_in,
+};
 use crate::fluent::icons::{LOCK, WARNING, glyph_icon};
 use crate::fluent::title_bar::FluentTitleBar;
 use crate::fluent::tokens::FluentTheme;
@@ -507,6 +510,12 @@ impl GateEditor {
                 cx.notify();
             }
         }));
+        subs.push(cx.on_focus_lost(window, |this, window, cx| {
+            let root = this.focus.clone();
+            restore_dialog_focus_in(&root, window, cx);
+        }));
+        let win = window.window_handle().window_id();
+        subs.push(cx.on_release(move |_, _| forget_window(win)));
         let mut this = Self {
             agent,
             engine,
@@ -1197,6 +1206,8 @@ impl GateEditor {
                 cx.notify();
             } else if self.assist.is_some() {
                 self.close_rule_assist(cx);
+            } else if self.engine.read(cx).has_dialog() {
+                self.engine.update(cx, |v, cx| v.close_dialog(window, cx));
             } else if self.cv.palette.is_some() {
                 self.cv.palette = None;
             } else if self.insert_menu.is_some() {
@@ -1210,9 +1221,24 @@ impl GateEditor {
             cx.notify();
             return;
         }
-        if self.view == EditorView::Visual && self.canvas_focus.is_focused(window) {
-            self.canvas_key(ev, window, cx);
+        if self.view != EditorView::Visual {
+            return;
         }
+        if self.canvas_focus.is_focused(window) {
+            self.canvas_key(ev, window, cx);
+        } else if !self.modal_up(cx) && self.undo_key(ev, window, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    pub(crate) fn undo_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let m = &ev.keystroke.modifiers;
+        match (m.control && !m.alt, m.shift, ev.keystroke.key.as_str()) {
+            (true, false, "z") => self.undo(window, cx),
+            (true, false, "y") | (true, true, "z") => self.redo(window, cx),
+            _ => return false,
+        }
+        true
     }
 
     fn render_rule_list(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
@@ -2176,6 +2202,7 @@ impl GateEditor {
 
 impl Render for GateEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        begin_modal_frame(window);
         let t = FluentTheme::of(cx);
         if self.props.needs_sync() {
             self.sync_props(window, cx);
@@ -2284,6 +2311,11 @@ impl Render for GateEditor {
             .when(self.discard_prompt && !self.close_prompt, |d| d.child(self.render_discard_prompt(&t, cx)))
             .when(self.changed_prompt, |d| d.child(self.render_changed_prompt(&t, cx)))
             .when_some(engine_dialog, |d, el| d.child(el))
+            .child(
+                gpui::canvas(|_, window, cx| note_return_focus(window, cx), |_, _, _, _| {})
+                    .absolute()
+                    .size_0(),
+            )
     }
 }
 

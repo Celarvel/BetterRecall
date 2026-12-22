@@ -1258,7 +1258,7 @@ impl MainShell {
             self.donate_checked = true;
             self.donate_deferred = false;
         } else {
-            crate::fluent::controls::take_return_focus();
+            crate::fluent::controls::take_return_focus(window);
         }
         self.donate_hide = self.agent.settings().ui.donate_hidden;
         self.donate_open = true;
@@ -1282,7 +1282,7 @@ impl MainShell {
             })
             .detach();
         }
-        let back = crate::fluent::controls::take_return_focus().unwrap_or_else(|| self.focus_handle.clone());
+        let back = crate::fluent::controls::take_return_focus(window).unwrap_or_else(|| self.focus_handle.clone());
         window.focus(&back, cx);
         cx.notify();
     }
@@ -1643,9 +1643,9 @@ impl MainShell {
         gpui::canvas(
             move |_, window, cx| {
                 crate::fluent::controls::note_return_focus(window, cx);
-                let now_modal = crate::fluent::controls::modal_shown();
+                let now_modal = crate::fluent::controls::modal_shown(window);
                 let (was_modal, start) = state.get();
-                let faded = !now_modal && was_modal && crate::fluent::controls::take_faded_out();
+                let faded = !now_modal && was_modal && crate::fluent::controls::take_faded_out(window);
                 let start = if now_modal {
                     None
                 } else if was_modal && !reduced && !faded {
@@ -1675,8 +1675,8 @@ impl Render for MainShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::views::frame_stats::tick(self.active_page, window);
         flush_retired_images(Some(window), cx);
-        let had_modal = crate::fluent::controls::modal_shown();
-        crate::fluent::controls::begin_modal_frame();
+        let had_modal = crate::fluent::controls::modal_shown(window);
+        crate::fluent::controls::begin_modal_frame(window);
         if self.recovery_open || self.reset_confirm_open || self.border_dialog.is_some() || self.donate_open {
             crate::fluent::controls::note_dialog();
         }
