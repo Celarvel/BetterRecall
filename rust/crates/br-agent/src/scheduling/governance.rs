@@ -20,6 +20,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Shell::SHQueryUserNotificationState;
 
 use crate::native::filetime_to_u64;
+use crate::scheduling::gpu_apps::{GpuRead, gpu_counters};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
@@ -53,9 +54,20 @@ impl UserNotificationState {
 pub struct GovernanceInputs {
     pub cpu_percent: f64,
     pub gpu_percent: Option<f64>,
+    pub gpu_pending: bool,
     pub on_battery: bool,
     pub notification: UserNotificationState,
     pub user_idle_ms: i64,
+}
+
+impl GovernanceInputs {
+    fn set_gpu(&mut self, read: GpuRead, own_gpu_pids: impl FnOnce() -> Vec<u32>) {
+        match read {
+            GpuRead::Ready(c) => self.gpu_percent = Some(busiest_engine_percent(&c.engines, &own_gpu_pids())),
+            GpuRead::Pending => self.gpu_pending = true,
+            GpuRead::Unavailable => {}
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,6 +119,9 @@ impl Governance {
             && gpu > g.defer_gpu_percent as f64
         {
             return GovernanceDecision::defer("gpu", Duration::from_secs(10));
+        }
+        if !b.never_defer && i.gpu_pending && g.defer_gpu_percent < 100 {
+            return GovernanceDecision::defer("gpu-wait", Duration::from_secs(1));
         }
         let idle = i.user_idle_ms >= Self::IDLE_DRAIN_MS;
         let (batch_size, next_ms) = if b.continuous {
@@ -259,21 +274,17 @@ impl SystemProbe {
         n
     }
 
-    pub fn gpu_percent(exclude_pids: &[u32]) -> Option<f64> {
-        let counters = crate::scheduling::gpu_apps::gpu_counters()?;
-        Some(busiest_engine_percent(&counters.engines, exclude_pids))
-    }
-
     pub fn inputs(&mut self, s: &Settings, own_gpu_pids: impl FnOnce() -> Vec<u32>) -> GovernanceInputs {
         let mut i = GovernanceInputs {
             cpu_percent: self.cpu_percent(),
             gpu_percent: None,
+            gpu_pending: false,
             on_battery: Self::on_battery(),
             notification: Self::notification(),
             user_idle_ms: crate::native::idle_milliseconds(),
         };
         if !s.budget.never_defer && Governance::decide(i, &s.governance, &s.capture, &s.budget).run {
-            i.gpu_percent = Self::gpu_percent(&own_gpu_pids());
+            i.set_gpu(gpu_counters(), own_gpu_pids);
         }
         i
     }
@@ -322,10 +333,33 @@ mod tests {
         GovernanceInputs {
             cpu_percent,
             gpu_percent,
+            gpu_pending: false,
             on_battery,
             notification,
             user_idle_ms,
         }
+    }
+
+    #[test]
+    fn an_unknown_gpu_load_waits_and_missing_counters_do_not_ag1() {
+        let _why = br_testwhy::why!("s22 AG1: with gpuYield off and more than 60 s between captures the first GPU read has no value; it counted as a free GPU and a whole batch ran beside a game; the batch waits 1 s for the second read, a PC without GPU counters still runs at once");
+        let (mut g, c) = (GovernanceSettings::default(), CaptureSettings::default());
+        let (_, b) = performance::table(PerfMode::Normal);
+        let read = |r: GpuRead| {
+            let mut i = inputs(5.0, None, false, UserNotificationState::AcceptsNotifications, 0);
+            i.set_gpu(r, Vec::new);
+            i
+        };
+        let (missing, pending) = (read(GpuRead::Unavailable), read(GpuRead::Pending));
+        let d = Governance::decide(pending, &g, &c, &b);
+        assert!(!d.run);
+        assert_eq!(("gpu-wait", Duration::from_secs(1)), (d.reason, d.next_check));
+        assert!(Governance::decide(missing, &g, &c, &b).run);
+        g.defer_gpu_percent = 100;
+        assert!(Governance::decide(pending, &g, &c, &b).run, "a limit of 100 % never defers");
+        g.defer_gpu_percent = 60;
+        let (_, full) = performance::table(PerfMode::FullSteam);
+        assert!(Governance::decide(pending, &g, &c, &full).run);
     }
 
     #[test]

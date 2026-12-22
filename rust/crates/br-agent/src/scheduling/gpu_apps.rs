@@ -27,6 +27,7 @@ use windows::Win32::System::Performance::{
 use windows::core::PCWSTR;
 
 use crate::native::{get_process_image_path_and_creation, tick_count64, to_wide_z};
+use crate::util::AgentLog;
 
 struct Known {
     name: String,
@@ -51,26 +52,60 @@ struct CounterQuery {
 // SAFETY: PDH query and counter handles are not thread-affine, and every PDH call runs under the SHARED mutex.
 unsafe impl Send for CounterQuery {}
 
+pub(crate) enum GpuRead {
+    Unavailable,
+    Pending,
+    Ready(Arc<GpuCounters>),
+}
+
 enum SharedQuery {
     Closed,
-    Failed,
+    Failed(Instant),
     Open(CounterQuery),
 }
 
 static SHARED: Mutex<SharedQuery> = Mutex::new(SharedQuery::Closed);
+const REOPEN_AFTER: Duration = Duration::from_secs(60);
+const SHORTEST_AVERAGE: Duration = Duration::from_millis(100);
 const SHARED_MAX_AGE: Duration = Duration::from_millis(2_500);
 const LONGEST_AVERAGE: Duration = Duration::from_secs(60);
 
-pub(crate) fn gpu_counters() -> Option<Arc<GpuCounters>> {
+pub(crate) fn gpu_counters() -> GpuRead {
     // LOCK: SHARED is held while PDH collects so two readers never collect twice; no other lock is taken inside.
-    let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
-    match &mut *shared {
-        SharedQuery::Failed => None,
-        SharedQuery::Closed => {
-            *shared = CounterQuery::open().map_or(SharedQuery::Failed, SharedQuery::Open);
-            None
+    let (read, change) = SHARED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .read(Instant::now(), CounterQuery::open);
+    if let Some(line) = change {
+        AgentLog::info(line);
+    }
+    read
+}
+
+impl SharedQuery {
+    fn read(
+        &mut self,
+        now: Instant,
+        open: impl FnOnce() -> Option<CounterQuery>,
+    ) -> (GpuRead, Option<&'static str>) {
+        let failed_before = match self {
+            Self::Open(q) => return (q.read(), None),
+            Self::Failed(at) if now.saturating_duration_since(*at) < REOPEN_AFTER => {
+                return (GpuRead::Unavailable, None);
+            }
+            Self::Failed(_) => true,
+            Self::Closed => false,
+        };
+        if let Some(q) = open() {
+            *self = Self::Open(q);
+            (GpuRead::Pending, failed_before.then_some("GPU counters can be read again"))
+        } else {
+            *self = Self::Failed(now);
+            (
+                GpuRead::Unavailable,
+                (!failed_before).then_some("GPU counters cannot be read, tried again every minute"),
+            )
         }
-        SharedQuery::Open(q) => q.read(),
     }
 }
 
@@ -94,7 +129,7 @@ impl GpuApps {
     }
 
     pub fn scan(&mut self, fullscreen_pid: Option<u32>) -> Vec<GpuProgram> {
-        let Some(counters) = gpu_counters() else {
+        let GpuRead::Ready(counters) = gpu_counters() else {
             return Vec::new();
         };
         let Some(memory) = &counters.memory else {
@@ -211,17 +246,14 @@ impl CounterQuery {
         };
         let engines = add(r"\GPU Engine(*)\Utilization Percentage");
         let memory = add(r"\GPU Process Memory(*)\Dedicated Usage");
-        let Some(engines) = engines else {
+        // SAFETY: q is a valid open PDH query.
+        let Some(engines) = engines.filter(|_| unsafe { PdhCollectQueryData(q) } == 0) else {
             // SAFETY: q was opened by PdhOpenQueryW above and is closed once on this error path.
             unsafe {
                 let _ = PdhCloseQuery(q);
             }
             return None;
         };
-        // SAFETY: q is a valid open PDH query with attached counters.
-        unsafe {
-            let _ = PdhCollectQueryData(q);
-        }
         Some(Self {
             query: q,
             engines,
@@ -231,25 +263,28 @@ impl CounterQuery {
         })
     }
 
-    fn read(&mut self) -> Option<Arc<GpuCounters>> {
-        if self.last.is_some() && self.read_at.elapsed() < SHARED_MAX_AGE {
-            return self.last.clone();
+    fn read(&mut self) -> GpuRead {
+        match &self.last {
+            Some(last) if self.read_at.elapsed() < SHARED_MAX_AGE => return GpuRead::Ready(last.clone()),
+            None if self.read_at.elapsed() < SHORTEST_AVERAGE => return GpuRead::Pending,
+            _ => {}
         }
         // SAFETY: self.query is a valid open PDH query owned by self.
         if unsafe { PdhCollectQueryData(self.query) } != 0 {
-            return None;
+            return GpuRead::Unavailable;
         }
         let average_over = self.read_at.elapsed();
         self.read_at = Instant::now();
         if average_over > LONGEST_AVERAGE {
             self.last = None;
-            return None;
+            return GpuRead::Pending;
         }
-        self.last = Some(Arc::new(GpuCounters {
+        let counters = Arc::new(GpuCounters {
             engines: read_array(self.engines),
             memory: self.memory.map(read_array),
-        }));
-        self.last.clone()
+        });
+        self.last = Some(counters.clone());
+        GpuRead::Ready(counters)
     }
 }
 
@@ -433,10 +468,48 @@ mod tests {
             return;
         };
         q.read_at = gap;
-        assert!(q.read().is_none(), "old average");
+        assert!(matches!(q.read(), GpuRead::Pending), "old average");
         std::thread::sleep(Duration::from_millis(200));
-        assert!(q.read().is_some(), "the next read is current");
+        assert!(matches!(q.read(), GpuRead::Ready(_)), "the next read is current");
         q.read_at = own_wait;
-        assert!(q.read().is_some(), "the scheduler's own waits of up to 30 s are no gap");
+        assert!(matches!(q.read(), GpuRead::Ready(_)), "the scheduler's own waits of up to 30 s are no gap");
+    }
+
+    #[test]
+    fn a_failed_counter_open_is_tried_again_after_a_minute_ag2() {
+        let _why = br_testwhy::why!("s22 AG2: one failed open of the GPU counters, for example at sign-in, ended GPU yield and GPU deferral until the agent restarted; it is tried again after 60 s, with one log line per change");
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let opens = std::cell::Cell::new(0);
+        let fail = || {
+            opens.set(opens.get() + 1);
+            None
+        };
+        let mut shared = SharedQuery::Closed;
+        let (read, line) = shared.read(at(0), fail);
+        assert!(matches!(read, GpuRead::Unavailable), "without counters nothing waits");
+        assert!(line.is_some());
+        assert!(matches!(shared.read(at(59), fail), (GpuRead::Unavailable, None)));
+        assert_eq!(1, opens.get(), "not before a minute");
+        assert!(matches!(shared.read(at(60), fail), (GpuRead::Unavailable, None)), "no second line");
+        assert!(matches!(shared.read(at(119), fail), (GpuRead::Unavailable, None)));
+        assert_eq!(2, opens.get());
+        let Some(q) = CounterQuery::open() else {
+            return;
+        };
+        let (read, line) = shared.read(at(120), || Some(q));
+        assert!(matches!(read, GpuRead::Pending), "the load is not known yet");
+        assert!(line.is_some());
+        assert!(matches!(shared, SharedQuery::Open(_)));
+    }
+
+    #[test]
+    fn two_readers_right_after_a_gap_both_wait_ag1() {
+        let _why = br_testwhy::why!("s22 AG1: a second reader a few milliseconds after the measurement started would get an average over those milliseconds and share it for 2.5 s; it waits like the first one");
+        let Some(mut q) = CounterQuery::open() else {
+            return;
+        };
+        q.read_at = Instant::now();
+        assert!(matches!(q.read(), GpuRead::Pending));
     }
 }

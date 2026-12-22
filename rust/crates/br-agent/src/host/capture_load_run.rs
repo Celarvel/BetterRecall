@@ -362,6 +362,7 @@ impl CaptureLoadRun {
             Arc::new(move || GovernanceInputs {
                 cpu_percent: 1.0,
                 gpu_percent: Some(0.0),
+                gpu_pending: false,
                 on_battery: false,
                 notification: UserNotificationState::AcceptsNotifications,
                 user_idle_ms: 0,

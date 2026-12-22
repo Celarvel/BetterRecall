@@ -38,6 +38,7 @@ fn gov_in(
     GovernanceInputs {
         cpu_percent: cpu,
         gpu_percent: gpu,
+        gpu_pending: false,
         on_battery: battery,
         notification: n,
         user_idle_ms: idle_ms,
