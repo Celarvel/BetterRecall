@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use br_contracts::{DataPaths, PurgeScope, Settings};
 use br_core::EncryptedStore;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Datelike, Duration, TimeZone, Utc};
 use common::{TempStore, screen};
 
 struct Month {
@@ -297,4 +297,41 @@ fn a_purge_leaves_a_month_file_that_is_not_proven_damaged() {
             assert!(m.t.store().get_keyframe(&second).unwrap().is_some(), "{how}");
         }
     }
+}
+
+#[test]
+fn thinning_waits_once_for_a_busy_month_file() {
+    let _why = br_testwhy::why!("s22 R2: thinning waited 5 s for a busy month file on every day of the month, with the write lock held, 39 s for 6 days; a month that failed is skipped for the rest of the run and its images go with a later sweep");
+    let t = TempStore::new();
+    let month = Utc::now() - Duration::days(40);
+    for day in 10..18 {
+        let start = Utc.with_ymd_and_hms(month.year(), month.month(), day, 9, 0, 0).unwrap();
+        for i in 0..6 {
+            let mut c = screen(start + Duration::minutes(i), "a.exe", "A", true);
+            c.change = Some(1.0);
+            let id = t.store().add_screen_capture(&c).unwrap();
+            t.store().settle_without_vector(&id).unwrap();
+        }
+    }
+    let mut set = Settings::default();
+    (set.retention.days, set.retention.progressive_after_days, set.retention.progressive_over_days) = (365, 1, 60);
+
+    let file = DataPaths::keyframes_dir(t.home.path()).join(format!("{}.db", month.format("%Y-%m")));
+    let c = br_core::sqlite::Connection::open(&file).unwrap();
+    c.exec_batch("PRAGMA cipher='sqlcipher'").unwrap();
+    c.exec_batch("PRAGMA legacy=4").unwrap();
+    let hex: String = t.key.iter().map(|b| format!("{b:02X}")).collect();
+    c.exec_batch(&format!("PRAGMA key=\"x'{hex}'\"")).unwrap();
+    c.exec_batch("BEGIN IMMEDIATE").unwrap();
+    let from = std::time::Instant::now();
+    t.store().run_maintenance(&set, true).unwrap();
+    let took = from.elapsed();
+    c.exec_batch("ROLLBACK").unwrap();
+    drop(c);
+    let rows = t.store().stats().unwrap().rows;
+    assert!(rows > 0 && rows <= 40, "every day was thinned: {rows}");
+    assert!(took.as_secs() < 22, "{took:?}");
+    set.retention.progressive_after_days = 0;
+    t.store().run_maintenance(&set, true).unwrap();
+    assert_eq!(rows, t.store().keyframe_count_for_test().unwrap(), "the images left are swept");
 }
