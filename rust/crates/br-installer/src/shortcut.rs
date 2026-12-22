@@ -8,6 +8,7 @@ use std::fs;
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use br_contracts::InstallLayout;
 use windows::Win32::Foundation::{MAX_PATH, RPC_E_CHANGED_MODE, S_FALSE, S_OK};
@@ -117,19 +118,25 @@ fn to_wide_nul(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain(Some(0)).collect()
 }
 
+static COM_USE: Mutex<()> = Mutex::new(());
+
 struct ComGuard {
     should_uninit: bool,
+    // LOCK: One thread at a time. The last CoUninitialize ends COM for the whole process, and the shell aborts when that happens inside IShellLinkW::SetPath on another thread.
+    _turn: MutexGuard<'static, ()>,
 }
 
 impl ComGuard {
     fn init() -> Result<Self, InstallError> {
+        let turn = COM_USE.lock().unwrap_or_else(PoisonError::into_inner);
         // SAFETY: CoInitializeEx takes no pointers and initializes COM in STA mode on this thread.
         let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         if hr == S_OK || hr == S_FALSE {
-            Ok(Self { should_uninit: true })
+            Ok(Self { should_uninit: true, _turn: turn })
         } else if hr == RPC_E_CHANGED_MODE {
             Ok(Self {
                 should_uninit: false,
+                _turn: turn,
             })
         } else {
             Err(InstallError::Other(format!(
