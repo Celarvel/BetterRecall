@@ -455,7 +455,7 @@ impl CommandProcessor {
                 .filter(|m| super::valid_gate_message_name(m))
                 .ok_or("Give the message name (letters, digits, _ . - :, up to 64).")?;
             return Ok(GateOutPrep {
-                detail: mcp_prompt::fill(mcp_prompt::DETAIL_SEND, name),
+                detail: with_payload(mcp_prompt::fill(mcp_prompt::DETAIL_SEND, name), payload.as_ref()),
                 name: name.to_string(),
                 payload,
                 no_ask: false,
@@ -471,7 +471,7 @@ impl CommandProcessor {
             return Err("No such rule.".to_string());
         }
         Ok(GateOutPrep {
-            detail: mcp_prompt::fill(mcp_prompt::DETAIL_RUN, rule),
+            detail: with_payload(mcp_prompt::fill(mcp_prompt::DETAIL_RUN, rule), payload.as_ref()),
             name: rule.to_string(),
             payload,
             no_ask: v.get("mcp").and_then(Value::as_bool).unwrap_or(false),
@@ -1119,6 +1119,27 @@ struct GateOutPrep {
     payload: Option<Value>,
     detail: String,
     no_ask: bool,
+}
+
+const PAYLOAD_PREVIEW_CHARS: usize = 300;
+
+fn with_payload(detail: String, payload: Option<&Value>) -> String {
+    let Some(p) = payload else {
+        return detail;
+    };
+    let text = p.to_string();
+    let mut shown: String = text
+        .chars()
+        .take(PAYLOAD_PREVIEW_CHARS)
+        .map(|c| match c {
+            '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => '?',
+            _ => c,
+        })
+        .collect();
+    if text.chars().count() > PAYLOAD_PREVIEW_CHARS {
+        shown.push_str("...");
+    }
+    format!("{detail}\n{shown}")
 }
 
 const GATE_DIFF_CONTEXT: usize = 2;
