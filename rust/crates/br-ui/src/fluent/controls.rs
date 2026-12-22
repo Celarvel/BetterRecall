@@ -12,8 +12,8 @@ use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Bounds, BoxShadow, ClickEvent,
     Context, Div, ElementId, Entity, FocusHandle, Font, FontWeight,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement as _, PathBuilder, Pixels, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, Styled as _, TextRun, Window, canvas, div,
+    MouseMoveEvent, MouseUpEvent, ParentElement as _, PathBuilder, Pixels, Point, RenderOnce,
+    SharedString, StatefulInteractiveElement as _, Styled as _, TextRun, Window, anchored, canvas, deferred, div,
     point, prelude::FluentBuilder as _, px, Role, Toggled,
 };
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
@@ -1977,6 +1977,32 @@ pub enum MenuFlyoutEntry {
         on_click: MenuActionHandler,
     },
     Separator,
+}
+
+pub fn render_context_menu(
+    scrim_id: &'static str,
+    at: Point<Pixels>,
+    flyout: AnyElement,
+    close: impl Fn(&mut App) + 'static,
+) -> AnyElement {
+    let close = Rc::new(close);
+    let close_right = close.clone();
+    div()
+        .id(scrim_id)
+        .absolute()
+        .inset_0()
+        .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| close(cx))
+        .on_mouse_down(gpui::MouseButton::Right, move |_, _, cx| close_right(cx))
+        .child(
+            deferred(
+                anchored()
+                    .position(at)
+                    .snap_to_window_with_margin(px(8.0))
+                    .child(div().occlude().child(flyout)),
+            )
+            .priority(5),
+        )
+        .into_any_element()
 }
 
 pub fn render_menu_flyout(
