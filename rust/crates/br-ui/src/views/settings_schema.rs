@@ -3034,7 +3034,7 @@ fn size_text(bytes: i64, base: f64, smallest: usize) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut v = bytes.max(0) as f64 / base.powi(smallest as i32);
     let mut unit = smallest;
-    while v >= base && unit < UNITS.len() - 1 {
+    while (v * 10.0).round() >= base * 10.0 && unit < UNITS.len() - 1 {
         v /= base;
         unit += 1;
     }
@@ -3056,7 +3056,7 @@ pub fn format_decimal_size(bytes: i64) -> String {
 
 pub fn transfer_text(done: u64, total: u64, bytes_per_second: f64) -> String {
     let speed = trf("{0} MB/s", &[&crate::i18n::decimal(bytes_per_second.max(0.0) / 1e6, 1)]);
-    let gb = total >= 1_000_000_000;
+    let gb = total >= 999_950_000;
     let part = |bytes: u64| crate::i18n::decimal(bytes as f64 / if gb { 1e9 } else { 1e6 }, 1);
     trf(if gb { "{0} of {1} GB, {2}" } else { "{0} of {1} MB, {2}" }, &[&part(done.min(total)), &part(total), &speed])
 }
@@ -3447,6 +3447,25 @@ mod tests {
         assert!(!allow_purge.is_enabled(&s));
         s.ipc.enabled = true;
         assert!(allow_purge.is_enabled(&s));
+    }
+
+    #[test]
+    fn sizes_pick_the_unit_after_rounding_f17() {
+        let _why = br_testwhy::why!("F17: 999,999,999 bytes read 1000.0 MB, an empty store 0.0 MB and whole sizes got a .0; the unit is picked after rounding and store sizes keep 0 B, whole numbers and TB");
+        const TIB: i64 = 1 << 40;
+        for (bytes, want) in [
+            (0, "0 B"),
+            (1023, "1023 B"),
+            (1536, "1.5 KB"),
+            (20 << 30, "20 GB"),
+            ((1 << 30) - 1, "1 GB"),
+            (TIB + TIB / 2, "1.5 TB"),
+        ] {
+            assert_eq!(format_size(bytes), want);
+        }
+        assert_eq!(format_decimal_size(999_999_999), "1.0 GB");
+        assert_eq!(format_decimal_size(1_500_000_000_000), "1.5 TB");
+        assert_eq!(transfer_text(0, 999_999_999, 0.0), "0.0 of 1.0 GB, 0.0 MB/s");
     }
 
     #[test]
