@@ -80,21 +80,6 @@ pub struct SearchQuery {
     pub mode: SearchMode,
 }
 
-impl SearchQuery {
-    pub fn simple(q: impl Into<String>) -> Self {
-        Self {
-            q: q.into(),
-            limit: 60,
-            from: None,
-            to: None,
-            app: None,
-            site: None,
-            kinds: None,
-            mode: SearchMode::Hybrid,
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct SearchHit {
     pub id: String,

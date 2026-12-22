@@ -1,10 +1,8 @@
 #[allow(dead_code)]
 pub mod client;
 pub mod convert;
-#[allow(dead_code)]
 pub mod pipe;
 pub mod start;
-#[allow(dead_code)]
 pub mod subscription;
 
 #[cfg(test)]

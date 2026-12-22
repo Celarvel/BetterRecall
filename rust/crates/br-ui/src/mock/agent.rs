@@ -962,7 +962,8 @@ impl MockAgent {
             }),
         }
     }
-    #[allow(dead_code)]
+
+    #[cfg(test)]
     pub fn resolved_image_tokens(&self) -> i32 {
         let st = self.state.lock().unwrap();
         resolve_ui_image_tokens(&st.settings, st.last_bench.as_ref())

@@ -67,7 +67,6 @@ pub const STORAGE: &str = "\u{EDA2}";
 pub const DOCUMENT: &str = "\u{E8A5}";
 pub const CLOUD: &str = "\u{E753}";
 pub const DOWNLOAD: &str = "\u{E896}";
-#[allow(dead_code)]
 pub const SYNC: &str = "\u{E777}";
 
 pub const PLAY: &str = "\u{E768}";

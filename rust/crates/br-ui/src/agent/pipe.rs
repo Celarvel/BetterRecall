@@ -125,6 +125,7 @@ impl AgentExitWatch {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).pid
     }
 
+    #[cfg(test)]
     pub fn has_exited(&self) -> bool {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.pid > 0 && st.raised == st.pid
@@ -552,10 +553,6 @@ impl PipeAgent {
         agent
     }
 
-    pub fn ui_exe_dir(&self) -> &Path {
-        &self.ui_exe_dir
-    }
-
     pub fn start(self: &Arc<Self>) {
         if self.started.swap(true, Ordering::AcqRel) {
             return;
@@ -863,10 +860,6 @@ impl AgentApi for PipeAgent {
 
     fn has_status(&self) -> bool {
         self.state.read().unwrap().has_status
-    }
-
-    fn server_pid(&self) -> i32 {
-        self.main_client.server_pid()
     }
 
     fn password_fallback(&self) -> bool {

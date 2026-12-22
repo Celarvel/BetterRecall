@@ -27,6 +27,9 @@ pub enum SubscriptionEvent {
 
 pub type SubscriptionHandler = Arc<dyn Fn(SubscriptionEvent) + Send + Sync>;
 
+const MIN_BACKOFF: Duration = Duration::from_secs(1);
+const MAX_BACKOFF: Duration = Duration::from_secs(5);
+
 struct SleepState {
     stopped: bool,
 }
@@ -34,8 +37,6 @@ struct SleepState {
 pub struct StatusSubscription {
     pipe_name: String,
     trust: PipeTrust,
-    min_backoff: Duration,
-    max_backoff: Duration,
     cancel: Mutex<Option<CancelSource>>,
     sleep_gate: Arc<(Mutex<SleepState>, Condvar)>,
     thread: Mutex<Option<JoinHandle<()>>>,
@@ -46,26 +47,10 @@ impl StatusSubscription {
         Self {
             pipe_name: pipe_name.into(),
             trust,
-            min_backoff: Duration::from_secs(1),
-            max_backoff: Duration::from_secs(5),
             cancel: Mutex::new(None),
             sleep_gate: Arc::new((Mutex::new(SleepState { stopped: false }), Condvar::new())),
             thread: Mutex::new(None),
         }
-    }
-
-    pub fn with_backoff(mut self, min_backoff: Duration, max_backoff: Duration) -> Self {
-        self.min_backoff = min_backoff;
-        self.max_backoff = max_backoff;
-        self
-    }
-
-    pub fn min_backoff(&self) -> Duration {
-        self.min_backoff
-    }
-
-    pub fn max_backoff(&self) -> Duration {
-        self.max_backoff
     }
 
     pub fn start(&self, on_event: SubscriptionHandler) {
@@ -84,8 +69,6 @@ impl StatusSubscription {
 
         let pipe_name = self.pipe_name.clone();
         let trust = self.trust.clone();
-        let min_backoff = self.min_backoff;
-        let max_backoff = self.max_backoff;
         let sleep_gate = self.sleep_gate.clone();
 
         let handle = thread::Builder::new()
@@ -94,8 +77,6 @@ impl StatusSubscription {
                 run_loop(
                     &pipe_name,
                     &trust,
-                    min_backoff,
-                    max_backoff,
                     &ct,
                     &sleep_gate,
                     &*on_event,
@@ -141,13 +122,11 @@ impl Drop for StatusSubscription {
 fn run_loop(
     pipe_name: &str,
     trust: &PipeTrust,
-    min_backoff: Duration,
-    max_backoff: Duration,
     ct: &CancelToken,
     sleep_gate: &(Mutex<SleepState>, Condvar),
     on_event: &dyn Fn(SubscriptionEvent),
 ) {
-    let mut backoff = min_backoff;
+    let mut backoff = MIN_BACKOFF;
     while !ct.is_cancelled() {
         let mut reason = AgentErrorKind::NotRunning;
         match trust.connect(pipe_name, 1000, ct) {
@@ -160,7 +139,7 @@ fn run_loop(
                     && let Ok(Some(ack)) = conn.read_line(ct)
                     && RawAgentResult::parse_line(&ack).ok
                 {
-                    backoff = min_backoff;
+                    backoff = MIN_BACKOFF;
                     on_event(SubscriptionEvent::Connected { server_pid });
                     while !ct.is_cancelled() {
                         match conn.read_line(ct) {
@@ -208,8 +187,8 @@ fn run_loop(
         drop(guard);
 
         let doubled = backoff.saturating_mul(2);
-        backoff = if doubled > max_backoff {
-            max_backoff
+        backoff = if doubled > MAX_BACKOFF {
+            MAX_BACKOFF
         } else {
             doubled
         };

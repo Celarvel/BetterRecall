@@ -288,7 +288,6 @@ pub struct AgentError {
     pub message: String,
 }
 
-#[allow(dead_code)]
 impl AgentError {
     pub fn locked() -> Self {
         Self {
@@ -301,27 +300,6 @@ impl AgentError {
         Self {
             kind: AgentErrorKind::NotRunning,
             message: friendly_error_text(AgentErrorKind::NotRunning, None),
-        }
-    }
-
-    pub fn not_trusted() -> Self {
-        Self {
-            kind: AgentErrorKind::NotTrusted,
-            message: friendly_error_text(AgentErrorKind::NotTrusted, None),
-        }
-    }
-
-    pub fn not_open() -> Self {
-        Self {
-            kind: AgentErrorKind::NotOpen,
-            message: friendly_error_text(AgentErrorKind::NotOpen, None),
-        }
-    }
-
-    pub fn protocol(msg: impl Into<String>) -> Self {
-        Self {
-            kind: AgentErrorKind::Protocol,
-            message: msg.into(),
         }
     }
 
@@ -348,7 +326,6 @@ impl std::fmt::Display for AgentError {
 
 impl std::error::Error for AgentError {}
 
-#[allow(dead_code)]
 pub trait AgentApi: Send + Sync {
     fn is_live(&self) -> bool {
         false
@@ -358,9 +335,6 @@ pub trait AgentApi: Send + Sync {
     }
     fn has_status(&self) -> bool {
         true
-    }
-    fn server_pid(&self) -> i32 {
-        0
     }
     fn password_fallback(&self) -> bool {
         false
