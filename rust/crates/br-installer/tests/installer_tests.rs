@@ -4528,3 +4528,33 @@ fn install_that_cannot_take_the_setup_mutex_leaves_no_staging_folder() {
         let _ = CloseHandle(held);
     }
 }
+
+#[test]
+fn setup_puts_the_old_install_back_after_a_stop_between_the_two_renames() {
+    let _why = br_testwhy::why!("s21 I7: power loss between the two renames of an upgrade left no install folder, the next Setup deleted the only copy and accepted an older version");
+    use br_installer::install::restore_interrupted_install;
+    let env = TestEnv::new("i7-restore");
+    let files: &[(&str, &[u8])] = &[(InstallLayout::AGENT_EXE, b"agent"), ("ui/a.dll", b"dll")];
+    let exe = env.build_installer("s1", b"MZ-STUB", "0.9.0", files);
+    install(&env.ctx, &exe, &InstallOpts::default()).expect("install");
+    let dir = &env.ctx.install_dir;
+    assert!(!restore_interrupted_install(&env.ctx), "an install that is there stays");
+    let old = env.root.join(format!("{OLD_PREFIX}0011223344556677"));
+    fs::rename(dir, &old).unwrap();
+
+    let dll = old.join("ui").join("a.dll");
+    fs::remove_file(&dll).unwrap();
+    assert!(!restore_interrupted_install(&env.ctx), "a partly deleted folder is not put back");
+    fs::write(&dll, b"dll").unwrap();
+
+    assert!(restore_interrupted_install(&env.ctx));
+    assert!(dir.join(InstallLayout::AGENT_EXE).is_file() && !old.exists());
+    let older = env.build_installer("s2", b"MZ-STUB", "0.8.0", files);
+    let err = install(&env.ctx, &older, &InstallOpts::default()).expect_err("older Setup");
+    assert_eq!(err.exit_code(), exit_code::DOWNGRADE);
+
+    fs::rename(dir, &old).unwrap();
+    unregister(&env.ctx).expect("unregister");
+    assert!(!restore_interrupted_install(&env.ctx), "an uninstalled copy is not put back");
+    assert!(old.is_dir() && !dir.exists());
+}

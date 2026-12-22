@@ -295,6 +295,10 @@ pub fn run_main() -> i32 {
         return e.exit_code();
     }
 
+    if args.action == Action::Install {
+        crate::install::restore_interrupted_install(&ctx);
+    }
+
     // PRIVACY: Refuse to modify an install that fails integrity verification before showing UI.
     if args.action == Action::Modify
         && let Some(v1) = br_integrity::embedded_trust_root()

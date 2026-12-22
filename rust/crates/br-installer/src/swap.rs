@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
+use br_contracts::InstallLayout;
 use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
 
 use crate::InstallError;
@@ -98,6 +99,36 @@ pub(crate) fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
 
 pub(crate) fn old_folder_path(parent: &Path) -> PathBuf {
     parent.join(format!("{OLD_PREFIX}{}", random_hex_16()))
+}
+
+// LOCK: Caller must hold SETUP_LOCK and SETUP_MUTEX, so a running Setup between its two renames is never disturbed.
+pub(crate) fn restore_interrupted_swap(ctx: &Ctx) -> bool {
+    let missing = fs::symlink_metadata(&ctx.install_dir).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+    let registered = crate::registry::registered_install_dirs(ctx).contains(&ctx.install_dir);
+    let Some(parent) = ctx.install_dir.parent().filter(|_| missing && registered) else {
+        return false;
+    };
+    let whole: Vec<PathBuf> = old_folders(parent).into_iter().filter(|d| is_whole_install(d)).collect();
+    let [old] = whole.as_slice() else {
+        return false;
+    };
+    let result = rename_with_retry(old, &ctx.install_dir);
+    log_line(
+        &ctx.home,
+        &format!("swap: an earlier Setup stopped halfway; putting {} back: {result:?}", old.display()),
+    );
+    result.is_ok()
+}
+
+fn is_whole_install(dir: &Path) -> bool {
+    const MARKER_AND_SETUP: u64 = 2;
+    fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())
+        && dir.join(InstallLayout::AGENT_EXE).is_file()
+        && dir.join(crate::install::SETUP_EXE).is_file()
+        && crate::read_install_marker(dir).is_some_and(|m| {
+            let expected = m.file_count + MARKER_AND_SETUP;
+            crate::ctx::count_files(dir, expected) >= expected
+        })
 }
 
 pub(crate) fn old_folders(parent: &Path) -> Vec<PathBuf> {

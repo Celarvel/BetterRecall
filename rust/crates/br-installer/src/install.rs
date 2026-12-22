@@ -45,7 +45,7 @@ use crate::running::{
 };
 use crate::shims;
 use crate::shortcut;
-use crate::swap::{old_folder_path, old_folders, rename_with_retry, swap_into_place, sweep_old_folders};
+use crate::swap::{old_folder_path, old_folders, rename_with_retry, restore_interrupted_swap, swap_into_place, sweep_old_folders};
 
 pub const SETUP_EXE: &str = "BetterRecall-Setup.exe";
 
@@ -728,6 +728,16 @@ impl Drop for RestartAgentGuard<'_> {
             start_ui(self.ctx);
         }
     }
+}
+
+pub fn restore_interrupted_install(ctx: &Ctx) -> bool {
+    if ctx.install_dir.exists() {
+        return false;
+    }
+    let (Ok(_lock), Ok(_mutex)) = (acquire_setup_lock(&ctx.home), acquire_setup_mutex(&ctx.home)) else {
+        return false;
+    };
+    restore_interrupted_swap(ctx)
 }
 
 pub fn uninstall(ctx: &Ctx, opts: &UninstallOpts) -> Result<Outcome, InstallError> {
