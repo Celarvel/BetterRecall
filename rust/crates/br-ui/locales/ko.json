@@ -1859,6 +1859,7 @@
  "The chat will send captures to the AI without showing you the approval card first.": "채팅이 승인 카드를 먼저 표시하지 않고 AI에 캡처를 전송합니다.",
  "The confirmation expired. Start again.": "확인 시간이 만료되었습니다. 처음부터 다시 시작하세요.",
  "The current rules file cannot be parsed: {0}": "현재 규칙 파일을 구문 분석할 수 없습니다: {0}",
+ "The drive you are exporting to is full. Nothing was exported.": "내보낼 드라이브가 가득 찼습니다. 아무것도 내보내지 않았습니다.",
  "The export is not encrypted": "내보낸 파일은 암호화되지 않습니다",
  "The first press locks at once; a second press within 10 seconds deletes recent history.": "한 번 누르면 즉시 잠기고, 10초 안에 한 번 더 누르면 최근 기록을 삭제합니다.",
  "The full edition needs {0} or later.": "전체 에디션에는 {0} 이상이 필요합니다.",

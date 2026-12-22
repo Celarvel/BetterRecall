@@ -485,3 +485,16 @@ fn a_cancelled_model_download_asks_the_agent_if_it_still_runs_h20() {
     assert!(agent.models_list().downloading, "{:?}", server.received());
     agent.shutdown();
 }
+
+#[test]
+fn an_export_to_a_full_drive_says_so() {
+    let _why = br_testwhy::why!("r-s21c-071 N5: an export that did not fit on the drive only said that it failed, so the user could not know what to do; the text names the full drive");
+    let shown = |code: i32| {
+        let e = std::io::Error::from_raw_os_error(code);
+        crate::mock::friendly_server_error(Some(br_core::ipc::CommandProcessor::export_io_error(&e)))
+    };
+    for code in [112, 39] {
+        assert_eq!("The drive you are exporting to is full. Nothing was exported.", shown(code), "{code}");
+    }
+    assert!(!shown(5).contains("full"), "access denied is another cause");
+}

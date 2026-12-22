@@ -460,6 +460,7 @@ impl CommandProcessor {
     pub const ERR_NOT_OPEN: &'static str = "Store is not open.";
     pub const ERR_NOT_FOUND: &'static str = "Not found.";
     pub const ERR_INTERNAL: &'static str = "Internal error.";
+    pub const ERR_DRIVE_FULL: &'static str = "Export failed: the drive is full.";
     pub const ERR_RATE: &'static str = "Rate limit exceeded.";
     pub const ERR_TOKEN: &'static str = "Invalid or expired token.";
     pub const ERR_JSON: &'static str = "Invalid JSON.";
@@ -2191,6 +2192,16 @@ impl CommandProcessor {
         None
     }
 
+    pub fn export_io_error(e: &std::io::Error) -> &'static str {
+        const HANDLE_DISK_FULL: i32 = 39;
+        const DISK_FULL: i32 = 112;
+        if matches!(e.raw_os_error(), Some(HANDLE_DISK_FULL | DISK_FULL)) {
+            Self::ERR_DRIVE_FULL
+        } else {
+            "Export failed."
+        }
+    }
+
     fn rate_limited(&self, s: &ClientSession) -> bool {
         if s.kind == PipeKind::Ui {
             return false;
@@ -2592,7 +2603,7 @@ impl CommandProcessor {
             }
             Err(StoreError::Io(e)) => {
                 Log::warn_err("export failed", &e.to_string());
-                Reply::err("Export failed.")
+                Reply::err(Self::export_io_error(&e))
             }
             Err(StoreError::DirectoryNotFound) => {
                 Log::warn("export failed: directory not found");

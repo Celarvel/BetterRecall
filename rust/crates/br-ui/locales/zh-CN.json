@@ -1859,6 +1859,7 @@
  "The chat will send captures to the AI without showing you the approval card first.": "聊天将在不预先显示确认卡片的情况下将捕获发送给 AI。",
  "The confirmation expired. Start again.": "确认已过期，请重新开始。",
  "The current rules file cannot be parsed: {0}": "无法解析当前规则文件：{0}",
+ "The drive you are exporting to is full. Nothing was exported.": "导出目标驱动器已满。未导出任何内容。",
  "The export is not encrypted": "导出文件未加密",
  "The first press locks at once; a second press within 10 seconds deletes recent history.": "按第一下立即锁定；10 秒内按第二下将删除近期历史。",
  "The full edition needs {0} or later.": "完整版需要 {0} 或更高版本。",

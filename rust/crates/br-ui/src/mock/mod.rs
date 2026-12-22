@@ -54,6 +54,7 @@ impl AgentErrors {
     pub const HELLO_DISABLED_BY_POLICY: &'static str = "Windows Hello is disabled by policy.";
     pub const HELLO_MISSING: &'static str =
         "Windows Hello is not available: unlock with the password (config security.unlockMethod).";
+    pub const DRIVE_FULL: &'static str = "Export failed: the drive is full.";
     pub const PURGED_DURING: &'static str = "A purge ran during the export; nothing was written.";
     pub const SETTINGS_UNREADABLE: &'static str =
         "settings.json could not be read. Reset the settings or fix the file first.";
@@ -174,6 +175,9 @@ pub fn friendly_server_error(error: Option<&str>) -> String {
         Some(AgentErrors::SETTINGS_UNREADABLE) => {
             tr("Settings cannot be saved because settings.json could not be read. Reset the settings from the banner at the top of the window, or fix the file and restart BetterRecall.")
                 .to_string()
+        }
+        Some(AgentErrors::DRIVE_FULL) => {
+            tr("The drive you are exporting to is full. Nothing was exported.").to_string()
         }
         Some(AgentErrors::PURGED_DURING) => {
             tr("Your history was purged while this ran, so nothing was saved or written.").to_string()
