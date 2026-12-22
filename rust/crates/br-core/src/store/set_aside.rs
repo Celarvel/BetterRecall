@@ -54,7 +54,10 @@ pub(crate) fn proves_damage(path: &Path, key: &[u8]) -> bool {
     let Ok(data) = first_pages(path) else {
         return false;
     };
-    data.len() >= PAGE && (blank_salt(&data) || signed_by(&data, key))
+    if data.len() < PAGE {
+        return !data.is_empty();
+    }
+    blank_salt(&data) || signed_by(&data, key)
 }
 
 // PRIVACY: reads the file only. SQLite would throw away the write-ahead log of a store that it opens with a wrong key. None means it cannot be told.

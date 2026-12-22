@@ -212,3 +212,15 @@ fn a_write_ahead_log_left_of_a_file_set_aside_is_deleted_too() {
     m.t.store().purge(&PurgeScope::for_app("a.exe")).unwrap();
     assert!(!left.iter().any(|f| f.exists()));
 }
+
+#[test]
+fn a_month_file_cut_below_one_page_does_not_stop_capture() {
+    let _why = br_testwhy::why!("r-s21c R7: a keyframe file shorter than one page can hold no image, but it was not seen as damaged, so every new capture failed until the month ended");
+    for len in [1, 22, 4095] {
+        let mut m = month();
+        m.change(|d| d.truncate(len));
+        let id = m.add().unwrap_or_else(|e| panic!("{len}: {e}"));
+        assert!(m.t.store().get_keyframe(&id).unwrap().is_some(), "{len}");
+        assert_eq!(1, m.set_aside().len(), "{len}");
+    }
+}
