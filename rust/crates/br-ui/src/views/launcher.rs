@@ -49,9 +49,10 @@ use crate::views::templates::{
     decode_wire_image, flush_retired_images, flush_retired_images_later, render_result_card,
     spawn_live_image_fetch, wire_image_to_png,
 };
+use crate::views::tile_window::scroll_to_row;
 use crate::views::unlock::UnlockPanelView;
 use crate::views::viewer::{
-    ViewerCallbacks, ViewerInput, ViewerKey, ViewerState, next_after_removal, opens_viewer,
+    ViewerCallbacks, ViewerInput, ViewerKey, ViewerState, opens_viewer,
     render_capture_viewer, viewer_key, viewer_step,
 };
 
@@ -126,6 +127,7 @@ pub struct LauncherView {
     search_input: Entity<InputState>,
     root_focus: FocusHandle,
     results_focus: FocusHandle,
+    results_scroll: gpui::ScrollHandle,
     history_focus: FocusHandle,
 
     is_shown: bool,
@@ -170,6 +172,41 @@ pub struct LauncherView {
     close_seq: u64,
 
     _subscriptions: Vec<Subscription>,
+}
+
+const CARD_H: f32 = 178.0;
+const CARD_ROW_H: f32 = 182.0;
+const GROUP_HEADER_H: f32 = 48.0;
+
+fn card_place(groups: &[usize], cols: usize, flat_idx: usize) -> Option<(usize, usize, f32)> {
+    let cols = cols.max(1);
+    let mut first = 0usize;
+    let mut y = 0.0f32;
+    for &n in groups {
+        y += GROUP_HEADER_H;
+        if flat_idx < first + n {
+            let local = flat_idx - first;
+            let row = local / cols;
+            return Some((row, local % cols, y + row as f32 * CARD_ROW_H));
+        }
+        y += n.div_ceil(cols) as f32 * CARD_ROW_H;
+        first += n;
+    }
+    None
+}
+
+fn scroll_to_card(groups: &[usize], cols: usize, flat_idx: usize, scroll_y: f32, viewport_h: f32) -> Option<f32> {
+    let (row, _, y) = card_place(groups, cols, flat_idx)?;
+    let head = if row == 0 { GROUP_HEADER_H } else { 0.0 };
+    scroll_to_row(1, scroll_y, viewport_h, y - head, CARD_H + head)
+}
+
+fn selection_after_change(before: &[String], at: usize, now: &[CaptureItem]) -> Option<usize> {
+    let at = at.min(before.len());
+    before[at..]
+        .iter()
+        .chain(before[..at].iter().rev())
+        .find_map(|id| now.iter().position(|i| &i.id == id))
 }
 
 impl LauncherView {
@@ -348,6 +385,7 @@ impl LauncherView {
             search_input,
             root_focus,
             results_focus,
+            results_scroll: gpui::ScrollHandle::new(),
             history_focus,
             is_shown: false,
             shown_at: None,
@@ -522,6 +560,7 @@ impl LauncherView {
             return;
         };
         self.set_selected_index(Some(next), cx);
+        self.scroll_selected_into_view();
         let ahead = match key {
             "left" | "end" => next.checked_sub(1),
             _ => (next + 1 < len).then_some(next + 1),
@@ -769,7 +808,7 @@ impl LauncherView {
         if ev.truncated {
             self.drop_viewer(cx);
             self.detail.clear();
-            if !self.query_text.trim().is_empty() {
+            if self.is_shown && !self.query_text.trim().is_empty() {
                 self.run_search(cx);
             }
             cx.notify();
@@ -779,25 +818,28 @@ impl LauncherView {
         for id in &ev.ids {
             self.thumbs.invalidate_capture(id);
         }
+        let before: Vec<String> = self.flat_results.iter().map(|i| i.id.clone()).collect();
         for g in &mut self.groups {
             g.remove_where(|it| matches(&it.id, it.ts));
         }
         self.groups.retain(|g| g.total() > 0);
         self.rebuild_flat();
+        let kept = self
+            .selected_index
+            .and_then(|i| selection_after_change(&before, i, &self.flat_results));
         let detail_removed = self
             .detail
             .item
             .as_ref()
             .is_some_and(|d| !self.flat_results.iter().any(|r| r.id == d.id));
         if detail_removed {
-            let len = self.flat_results.len();
-            let next_sel = match self.viewer.as_ref() {
-                Some(v) => next_after_removal(v.last_index, len),
-                None => (len > 0).then_some(0),
-            };
-            self.set_selected_index(next_sel, cx);
-            self.sync_viewer_after_removal(next_sel, cx);
-
+            self.set_selected_index(kept, cx);
+            self.sync_viewer_after_removal(kept, cx);
+        } else {
+            self.selected_index = kept;
+            if let (Some(v), Some(i)) = (self.viewer.as_mut(), kept) {
+                v.last_index = i;
+            }
         }
         cx.notify();
     }
@@ -913,6 +955,7 @@ impl LauncherView {
         if self.agent.status().locked {
             self.drop_data();
             self.clear_query(window, cx);
+            self.unlock_view.update(cx, |v, cx| v.refresh(false, window, cx));
             window.focus(&self.root_focus, cx);
             cx.notify();
             return;
@@ -1200,6 +1243,7 @@ impl LauncherView {
                 if seq != this.search_seq {
                     return;
                 }
+                let open_id = this.viewer.as_ref().and_then(|_| this.viewer_item()).map(|i| i.id);
                 match res {
                     Ok(resp) => {
                         let items: Vec<CaptureItem> = resp
@@ -1212,11 +1256,12 @@ impl LauncherView {
                         this.rebuild_flat();
                         let total = this.total_result_count();
                         this.message_text = result_message(total, resp.degraded.as_deref());
-                        if this.flat_results.is_empty() {
-                            this.set_selected_index(None, cx);
-                        } else {
-                            this.set_selected_index(Some(0), cx);
-                        }
+                        let open_at = open_id
+                            .and_then(|id| this.flat_results.iter().position(|i| i.id == id));
+                        this.set_selected_index(open_at.or(Some(0)), cx);
+                        this.sync_viewer_after_removal(open_at, cx);
+                        this.results_scroll.set_offset(gpui::point(px(0.0), px(0.0)));
+                        this.scroll_selected_into_view();
                         if this.pending_open_menu {
                             this.pending_open_menu = false;
                             if let Some(first) = this.flat_results.first().cloned() {
@@ -1234,6 +1279,7 @@ impl LauncherView {
                     }
                     Err(err) => {
                         this.pending_open_menu = false;
+                        this.drop_viewer(cx);
                         this.clear_results();
                         this.detail.clear();
                         this.message_text = err.message;
@@ -1938,25 +1984,39 @@ impl LauncherView {
     }
 
     fn card_anchor_for_index(&self, flat_idx: usize) -> (f32, f32) {
-        let cols = self.grid_columns();
-        let mut cursor = 0usize;
-        let mut y = 109.0f32;
-        for g in &self.groups {
-            let vis = g.visible().len();
-            y += 48.0;
-            if flat_idx < cursor + vis {
-                let local = flat_idx - cursor;
-                let row = local / cols;
-                let col = local % cols;
-                let x = 12.0 + (col as f32) * 268.0;
-                let card_y = y + (row as f32) * 182.0;
-                return (x, card_y);
-            }
-            let rows = vis.div_ceil(cols);
-            y += (rows as f32) * 182.0 + 4.0;
-            cursor += vis;
+        match card_place(&self.group_sizes(), self.grid_columns(), flat_idx) {
+            Some((_, col, y)) => (
+                12.0 + (col as f32) * 268.0,
+                f32::from(self.results_scroll.bounds().origin.y + self.results_scroll.offset().y) + y,
+            ),
+            None => (280.0, 157.0),
         }
-        (280.0, 157.0)
+    }
+
+    fn back_to_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_search(window, cx);
+        if self.agent.status().locked {
+            return;
+        }
+        self.set_selected_index(self.selected_index, cx);
+        if !self.query_text.trim().is_empty() {
+            self.run_search(cx);
+        }
+    }
+
+    fn group_sizes(&self) -> Vec<usize> {
+        self.groups.iter().map(|g| g.visible().len()).collect()
+    }
+
+    fn scroll_selected_into_view(&self) {
+        let Some(idx) = self.selected_index else {
+            return;
+        };
+        let y = -f32::from(self.results_scroll.offset().y);
+        let h = f32::from(self.results_scroll.bounds().size.height);
+        if let Some(ny) = scroll_to_card(&self.group_sizes(), self.grid_columns(), idx, y, h) {
+            self.results_scroll.set_offset(gpui::point(px(0.0), px(-ny)));
+        }
     }
 
     fn open_card_menu(
@@ -2130,6 +2190,7 @@ impl LauncherView {
                     if self.selected_index.is_none() {
                         self.set_selected_index(Some(0), cx);
                     }
+                    self.scroll_selected_into_view();
                     self.focus_region = FocusRegion::Results;
                     window.focus(&self.results_focus, cx);
                     cx.notify();
@@ -2156,18 +2217,21 @@ impl LauncherView {
                 "right" => {
                     let next = (cur + 1).min(count - 1);
                     self.set_selected_index(Some(next), cx);
+                    self.scroll_selected_into_view();
                     cx.notify();
                     cx.stop_propagation();
                 }
                 "left" => {
                     let next = cur.saturating_sub(1);
                     self.set_selected_index(Some(next), cx);
+                    self.scroll_selected_into_view();
                     cx.notify();
                     cx.stop_propagation();
                 }
                 "down" => {
                     let next = self.move_vertical(cur, 1, cols);
                     self.set_selected_index(Some(next), cx);
+                    self.scroll_selected_into_view();
                     cx.notify();
                     cx.stop_propagation();
                 }
@@ -2182,6 +2246,7 @@ impl LauncherView {
                     } else {
                         let next = self.move_vertical(cur, -1, cols);
                         self.set_selected_index(Some(next), cx);
+                        self.scroll_selected_into_view();
                     }
                     cx.notify();
                     cx.stop_propagation();
@@ -2205,6 +2270,8 @@ impl LauncherView {
                     cx.stop_propagation();
                 }
                 key if (shift && key == "f10") || key == "menu" || key == "contextmenu" => {
+                    self.selected_index = Some(cur);
+                    self.scroll_selected_into_view();
                     let (ax, ay) = self.card_anchor_for_index(cur);
                     self.open_card_menu(cur, ax + 268.0, ay, true, window, cx);
                     cx.stop_propagation();
@@ -2444,10 +2511,7 @@ impl LauncherView {
                         }
                         this.chat_view.update(cx, |v, cx| v.focus_input(window, cx));
                     } else {
-                        this.focus_search(window, cx);
-                        if !this.agent.status().locked && !this.query_text.trim().is_empty() {
-                            this.run_search(cx);
-                        }
+                        this.back_to_results(window, cx);
                     }
                     cx.notify();
                 });
@@ -2723,6 +2787,7 @@ impl LauncherView {
             return div()
                 .id("launcher-results-grid")
                 .track_focus(&self.results_focus)
+                .track_scroll(&self.results_scroll)
                 .focus_visible({
                     let ring = focus_visual_shadows_inset(t);
                     move |s| s.shadow(ring.clone()).rounded(px(4.0))
@@ -3191,11 +3256,7 @@ impl LauncherView {
                     "This image will be sent to {0} (model {1}, {2}). The text that comes back is shown here and not saved.",
                     &[&provider_display_name(&preview.provider), &preview.model, &preview.endpoint],
                 );
-                let redact_note = if preview.redacted {
-                    tr("Redaction was applied to this copy.")
-                } else {
-                    tr("Not checked for private text: text recognition is off or not installed, so the image is sent exactly as shown.")
-                };
+                let redact_note = crate::views::detail_pane::redaction_note(preview.redacted);
 
                 let mut preview_box = div()
                     .w_full()
@@ -3743,5 +3804,53 @@ mod search_key_tests {
         assert!(same_search(Some("a"), "a"));
         assert!(!same_search(Some("a"), "b"));
         assert!(!same_search(None, "a"));
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+    use crate::mock::{MockAgent, MockOptions};
+
+    #[test]
+    fn arrow_keys_scroll_the_selected_result_into_view_s21_g14() {
+        let _why = br_testwhy::why!("s21 G14: arrow keys selected results below the visible part of the search window and Shift+F10 opened its menu at the unscrolled place; scroll_to_card and card_place use the real layout");
+        let groups = [3, 3, 7];
+        assert_eq!(Some((0, 0, 48.0)), card_place(&groups, 3, 0));
+        assert_eq!(Some((0, 1, 278.0)), card_place(&groups, 3, 4));
+        assert_eq!(Some((2, 0, 872.0)), card_place(&groups, 3, 12));
+        assert_eq!(None, card_place(&groups, 3, 13));
+        assert_eq!(None, scroll_to_card(&groups, 3, 1, 0.0, 500.0));
+        assert_eq!(Some(550.0), scroll_to_card(&groups, 3, 12, 0.0, 500.0));
+        assert_eq!(Some(230.0), scroll_to_card(&groups, 3, 4, 550.0, 500.0));
+        assert_eq!(Some(0.0), scroll_to_card(&groups, 3, 0, 550.0, 500.0));
+    }
+
+    #[test]
+    fn selection_follows_the_capture_when_others_are_removed_s21_g1() {
+        let _why = br_testwhy::why!("s21 G1 G16: Delete and Copy in the search window hit another capture after an earlier result was removed, and an own delete jumped to result 1; selection_after_change finds the capture by id, else its neighbour");
+        let agent = MockAgent::new(MockOptions::default());
+        let now = agent.now();
+        let items: Vec<CaptureItem> = agent
+            .timeline(now - chrono::Duration::days(7), now, 4)
+            .unwrap()
+            .iter()
+            .map(|m| CaptureItem::from_meta(m, now))
+            .collect();
+        let ids: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
+        assert_eq!(4, ids.len());
+        let without = |gone: &[usize]| -> Vec<CaptureItem> {
+            items
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !gone.contains(i))
+                .map(|(_, it)| it.clone())
+                .collect()
+        };
+        assert_eq!(Some(1), selection_after_change(&ids, 2, &without(&[0])));
+        assert_eq!(Some(2), selection_after_change(&ids, 2, &without(&[2])));
+        assert_eq!(Some(1), selection_after_change(&ids, 2, &without(&[0, 2])));
+        assert_eq!(Some(2), selection_after_change(&ids, 3, &without(&[3])));
+        assert_eq!(None, selection_after_change(&ids, 2, &[]));
     }
 }

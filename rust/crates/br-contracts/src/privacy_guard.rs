@@ -12,6 +12,8 @@ use crate::edition::Edition;
 use crate::mcp_tools::{MCP_TOOLS, mcp_tool};
 use crate::settings::{AiDefaults, AiShare, Settings};
 
+pub const KEY_PROTECTION: &str = "security.keyProtection";
+
 pub const GUARDED_PRIVACY_KEYS: &[&str] = &[
     "security.excludeOwnWindows",
     "security.requireUnlock",
@@ -20,6 +22,7 @@ pub const GUARDED_PRIVACY_KEYS: &[&str] = &[
     "security.unlockTimeoutMin",
     "security.foregroundRelockMin",
     "security.backgroundRelockMin",
+    KEY_PROTECTION,
     "privacy.denyProcesses",
     "privacy.denyPathPrefixes",
     "privacy.denyTitlePatterns",
@@ -81,6 +84,18 @@ pub const GUARDED_PRIVACY_KEYS: &[&str] = &[
     "developer.mode",
     "notifications.muted",
 ];
+
+fn key_protection_rank(mode: &str) -> i32 {
+    match mode {
+        "passphrase" => 2,
+        "auto" | "tpm" => 1,
+        _ => 0,
+    }
+}
+
+pub fn key_protection_weaker(old: &str, new: &str) -> bool {
+    key_protection_rank(new) < key_protection_rank(old)
+}
 
 fn log_level_rank(level: &str) -> i32 {
     match level.to_ascii_lowercase().as_str() {
@@ -160,6 +175,9 @@ pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
     }
     if new.security.background_relock_min > old.security.background_relock_min {
         out.push("security.backgroundRelockMin");
+    }
+    if key_protection_weaker(&old.security.key_protection, &new.security.key_protection) {
+        out.push(KEY_PROTECTION);
     }
 
     if any_removed(&old.privacy.deny_processes, &new.privacy.deny_processes) {
@@ -376,6 +394,7 @@ pub fn extract_guarded_values(s: &Settings) -> BTreeMap<String, Value> {
     map.insert("security.unlockTimeoutMin".to_string(), json!(s.security.unlock_timeout_min));
     map.insert("security.foregroundRelockMin".to_string(), json!(s.security.foreground_relock_min));
     map.insert("security.backgroundRelockMin".to_string(), json!(s.security.background_relock_min));
+    map.insert(KEY_PROTECTION.to_string(), json!(s.security.key_protection));
 
     map.insert("privacy.denyProcesses".to_string(), json!(s.privacy.deny_processes));
     map.insert("privacy.denyPathPrefixes".to_string(), json!(s.privacy.deny_path_prefixes));
@@ -507,6 +526,10 @@ pub fn apply_guarded_key(target: &mut Settings, key: &str, value: &Value) -> boo
                 return false;
             };
             target.security.background_relock_min = v;
+        }
+        KEY_PROTECTION => {
+            let Some(v) = value.as_str() else { return false };
+            target.security.key_protection = v.to_string();
         }
         "privacy.denyProcesses" => {
             let Some(v) = parse_string_vec(value) else { return false };
