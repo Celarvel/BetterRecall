@@ -37,7 +37,7 @@ pub fn remember(home: &Path, dir: &str) -> io::Result<()> {
 pub fn forget_cleared(home: &Path, current: &str) -> io::Result<()> {
     let _turn = GATE.lock().unwrap_or_else(PoisonError::into_inner);
     let mut list = known(home);
-    list.retain(|d| same(d, current.trim()) || !looked_into(Path::new(d)));
+    list.retain(|d| same(d, current.trim()) || out_of_reach(Path::new(d)));
     if !list.is_empty() {
         return write(home, &list);
     }
@@ -47,11 +47,33 @@ pub fn forget_cleared(home: &Path, current: &str) -> io::Result<()> {
     }
 }
 
-fn looked_into(dir: &Path) -> bool {
+// PRIVACY: true when the folder may exist on a drive that is not there now, so what it holds can't be called deleted.
+pub fn out_of_reach(dir: &Path) -> bool {
     match fs::read_dir(dir) {
-        Ok(_) => true,
-        Err(e) => e.kind() == io::ErrorKind::NotFound && dir.ancestors().last().is_some_and(Path::exists),
+        Ok(_) => false,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            !dir.ancestors().last().is_some_and(Path::exists) || dir.ancestors().any(|a| is_link(a) && !a.exists())
+        }
+        Err(_) => true,
     }
+}
+
+pub fn unreached(home: &Path, current: &str) -> Vec<PathBuf> {
+    known(home)
+        .into_iter()
+        .chain([current.trim().to_string()])
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .filter(|d| out_of_reach(d))
+        .collect()
+}
+
+pub fn linked(home: &Path) -> Vec<PathBuf> {
+    known(home).into_iter().map(PathBuf::from).filter(|d| d.is_absolute() && is_link(d)).collect()
+}
+
+fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
 }
 
 fn write(home: &Path, list: &[String]) -> io::Result<()> {

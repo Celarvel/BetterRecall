@@ -519,6 +519,13 @@ pub fn dispatch_silent_for_exe(
                 Err(InstallError::Models(reason.clone()))
             }
         },
+        Outcome::Uninstalled { data_left, .. }
+            if data_left.tpm_key
+                || !data_left.folders.is_empty()
+                || data_left.files.iter().any(|p| !p.starts_with(ctx.home.join("app"))) =>
+        {
+            Err(InstallError::Other(strings::finish_uninstalled_data_left(data_left)))
+        }
         _ => Ok(outcome),
     }
 }

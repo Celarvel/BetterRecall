@@ -525,6 +525,7 @@ pub fn format_finish_outcome(action: Action, outcome: &Outcome) -> FinishMessage
             data_folder_kept,
             models_kept,
             data_kept: Some(home),
+            ..
         } => FinishMessage {
             header,
             summary: if *reboot_required {
@@ -548,6 +549,7 @@ pub fn format_finish_outcome(action: Action, outcome: &Outcome) -> FinishMessage
             data_folder_kept,
             models_kept,
             data_kept: None,
+            data_left,
         } => FinishMessage {
             header,
             summary: if *reboot_required {
@@ -556,17 +558,19 @@ pub fn format_finish_outcome(action: Action, outcome: &Outcome) -> FinishMessage
                 strings::FINISH_UNINSTALLED.to_string()
             },
             detail: [
+                (!data_left.is_empty()).then(|| strings::finish_uninstalled_data_left(data_left) + "\r\n"),
                 data_folder_kept
                     .as_deref()
-                    .map(strings::finish_uninstalled_data_kept),
+                    .map(|h| strings::finish_uninstalled_data_kept(h) + " "),
                 models_kept
                     .as_deref()
                     .map(strings::finish_uninstalled_models_kept),
             ]
             .into_iter()
             .flatten()
-            .collect::<Vec<_>>()
-            .join(" "),
+            .collect::<String>()
+            .trim_end()
+            .to_string(),
         },
         Outcome::NothingToDo => FinishMessage {
             header,
@@ -634,6 +638,11 @@ pub fn format_finish_error(err: &InstallError) -> FinishMessage {
             header: strings::FINISH_HEADER_ERROR,
             summary: strings::error_summary(err),
             detail: strings::HINT_INTEGRITY.to_string(),
+        },
+        InstallError::DataLeft { left, .. } => FinishMessage {
+            header: strings::FINISH_HEADER_ERROR,
+            summary: strings::error_summary(err),
+            detail: left.clone(),
         },
         InstallError::Other(_)
         | InstallError::Usage(_)
@@ -1027,6 +1036,7 @@ mod tests {
                 data_folder_kept: Some(PathBuf::from(r"C:\dev\home")),
                 models_kept: None,
                 data_kept: None,
+                data_left: Default::default(),
             },
         );
         assert!(kept.detail.contains(r"C:\dev\home"));
@@ -1037,6 +1047,7 @@ mod tests {
                 data_folder_kept: None,
                 models_kept: Some(PathBuf::from(r"C:\dev\home\models")),
                 data_kept: None,
+                data_left: Default::default(),
             },
         );
         assert!(models.detail.contains(r"C:\dev\home\models"));
@@ -1048,6 +1059,7 @@ mod tests {
                 data_folder_kept: None,
                 models_kept: None,
                 data_kept: Some(PathBuf::from(r"C:\dev\home")),
+                data_left: Default::default(),
             },
         );
         assert_eq!(
@@ -1061,6 +1073,7 @@ mod tests {
                 data_folder_kept: None,
                 models_kept: Some(PathBuf::from(r"D:\models")),
                 data_kept: Some(PathBuf::from(r"C:\dev\home")),
+                data_left: Default::default(),
             },
         );
         assert_eq!(
