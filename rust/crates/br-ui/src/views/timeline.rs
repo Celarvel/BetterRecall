@@ -1173,6 +1173,7 @@ impl TimelineView {
 
     fn open_delete_dialog(&mut self, scope: PurgeScope, label: String, cx: &mut Context<Self>) {
         self.card_menu = None;
+        self.clear_result();
         let agent = self.agent.clone();
         let seq = self.describe_seq;
         cx.spawn(async move |weak, cx| {
@@ -1205,6 +1206,13 @@ impl TimelineView {
         .detach();
     }
 
+    fn clear_result(&mut self) {
+        self.save_result = None;
+        if let Some(v) = self.viewer.as_mut() {
+            v.result = None;
+        }
+    }
+
     fn show_error(&mut self, message: String) {
         self.save_result = Some((InfoBarSeverity::Error, message));
         if let Some(v) = self.viewer.as_mut() {
@@ -1229,6 +1237,7 @@ impl TimelineView {
         cx: &mut Context<Self>,
     ) {
         self.dialog = None;
+        self.clear_result();
         let agent = self.agent.clone();
         let seq = self.describe_seq;
         let api_scope = scope.clone();
