@@ -19,10 +19,13 @@ use crate::capture::change_map::CapturePolicy;
 use crate::capture::gpu_devices::{AdapterInfo, GpuDeviceCache, GpuDevices, OutputInfo};
 use crate::capture::keyframe_pipeline::KeyframePipeline;
 use crate::capture::monitor_selection::MonitorSelection;
-use crate::capture::output_capture::{BackendKind, DownReason, KeyframeRequest, OutputCapture};
+use crate::capture::output_capture::{
+    BackendKind, DownReason, GrabCheck, KeyframeRequest, OutputCapture,
+};
 use crate::capture::wgc_borderless::{Borderless, BorderlessGate};
 use crate::guardrails::{
-    AudioGate, GuardReason, GuardSnapshot, GuardrailService, WindowInfo, WindowInspector,
+    AudioGate, GrabApproval, GuardReason, GuardSnapshot, GuardrailService, WindowInfo,
+    WindowInspector,
 };
 use crate::native::{MASK_EVERYTHING, Rect, last_input_and_idle_ms, qpc, tick_count64};
 use crate::privacy::{RedactionMasks, RedactionOptions};
@@ -1420,6 +1423,18 @@ impl CaptureService {
         self.request_keyframes_with_snap(snap, force, keyframe, sample, trigger);
     }
 
+    fn grab_check(&self, snap: &GuardSnapshot, monitor: i32, mask_only: bool) -> GrabCheck {
+        let guard = self.guard.clone();
+        let approval = GrabApproval {
+            at_ms: tick_count64(),
+            fg_epoch: snap.fg_epoch,
+            hwnd: snap.foreground.as_ref().map_or(0, |w| w.hwnd),
+            monitor,
+            mask_only,
+        };
+        Arc::new(move || guard.grab_still_allowed(&approval))
+    }
+
     pub fn request_keyframes_with_snap(
         &self,
         snap: GuardSnapshot,
@@ -1432,6 +1447,9 @@ impl CaptureService {
         self.update_guard_held(&snap);
         // PRIVACY: refuse keyframe capture when the guardrail snapshot denies capture, or on any monitor missing a guard entry or showing a denied window.
         if !snap.decision.allow {
+            for o in self.outputs() {
+                o.clear_pending_capture_keyframe();
+            }
             self.skipped_by_guard.fetch_add(1, Ordering::Relaxed);
             let gate_reason = match snap.decision.reason {
                 GuardReason::DenyProcess | GuardReason::DenyPath | GuardReason::DenyTitle => Some("deny_list"),
@@ -1467,6 +1485,7 @@ impl CaptureService {
                 continue;
             };
             if mt.denied_visible {
+                o.clear_pending_capture_keyframe();
                 self.skipped_by_guard.fetch_add(1, Ordering::Relaxed);
                 crate::host::gate_signals::blocked("", "deny_list");
                 self.skip_denied_visible.fetch_add(1, Ordering::Relaxed);
@@ -1523,7 +1542,7 @@ impl CaptureService {
                 bench: false,
                 foreground: snap.foreground.as_ref().is_some_and(|f| is_on_monitor(f, info)),
             };
-            o.set_pending_keyframe(Some(req));
+            o.set_guarded_keyframe(req, self.grab_check(&snap, key, false));
         }
     }
 
@@ -1572,7 +1591,7 @@ impl CaptureService {
             }
             let info = o.info();
             let bounds = Rect::new(info.left, info.top, info.left + info.width, info.top + info.height);
-            o.set_pending_keyframe(Some(KeyframeRequest {
+            let req = KeyframeRequest {
                 ts,
                 app: String::new(),
                 exe_path: String::new(),
@@ -1594,7 +1613,8 @@ impl CaptureService {
                 mask_only: true,
                 bench: false,
                 foreground: false,
-            }));
+            };
+            o.set_guarded_keyframe(req, self.grab_check(snap, key, true));
         }
     }
 
@@ -1918,7 +1938,7 @@ impl CaptureSubsystem for CaptureService {
                 String::new()
             };
             s.push_str(&format!(
-                "  output {} ({}x{}): state {}, backend {}, adapter '{}' (0x{:04X}), display adapter '{}', last error {} 0x{:08X} x{}, frames {}, grabs {}, skipped_no_change {}, access_lost {}, dropped: panic {}, device-changed {}, map-failed {}, rotation {}, bench-orphan {}{borderless_note}\n",
+                "  output {} ({}x{}): state {}, backend {}, adapter '{}' (0x{:04X}), display adapter '{}', last error {} 0x{:08X} x{}, frames {}, grabs {}, skipped_no_change {}, access_lost {}, dropped: panic {}, device-changed {}, map-failed {}, rotation {}, bench-orphan {}, guard-changed {}{borderless_note}\n",
                 i.index,
                 i.width,
                 i.height,
@@ -1938,7 +1958,8 @@ impl CaptureSubsystem for CaptureService {
                 o.drop_device_changed(),
                 o.drop_map_failed(),
                 o.drop_rotation_blocked(),
-                o.drop_bench_orphan()
+                o.drop_bench_orphan(),
+                o.drop_guard()
             ));
         }
         Some(s)

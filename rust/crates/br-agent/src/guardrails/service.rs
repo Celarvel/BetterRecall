@@ -52,6 +52,15 @@ pub struct FgEvent {
 
 const FG_EVENTS_KEEP: usize = 64;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GrabApproval {
+    pub at_ms: i64,
+    pub fg_epoch: i64,
+    pub hwnd: isize,
+    pub monitor: i32,
+    pub mask_only: bool,
+}
+
 pub type ForegroundCallback = Arc<dyn Fn(Option<&WindowInfo>) + Send + Sync>;
 
 struct GuardInner {
@@ -189,6 +198,37 @@ impl GuardrailService {
             self.inner.fg_epoch.load(Ordering::Acquire),
             WindowInspector::foreground_root(),
         )
+    }
+
+    pub const GRAB_MAX_AGE_MS: i64 = 1_000;
+
+    pub fn grab_still_allowed(&self, a: &GrabApproval) -> bool {
+        Self::approval_holds(
+            a,
+            &self.current(2000),
+            self.inner.fg_epoch.load(Ordering::Acquire),
+            WindowInspector::foreground_root(),
+            tick_count64(),
+        )
+    }
+
+    // PRIVACY: a queued screenshot is dropped when the window in front, the guard result or the screen changed after it was approved, or when it waited too long.
+    pub fn approval_holds(
+        a: &GrabApproval,
+        s: &GuardSnapshot,
+        fg_epoch_now: i64,
+        foreground_now: isize,
+        now_ms: i64,
+    ) -> bool {
+        now_ms - a.at_ms <= Self::GRAB_MAX_AGE_MS
+            && a.fg_epoch == fg_epoch_now
+            && a.hwnd == foreground_now
+            && !s.is_closed_sentinel
+            && !s.probes_off
+            && (a.mask_only || s.decision.allow)
+            && s.per_monitor
+                .get(&a.monitor)
+                .is_some_and(|m| !m.denied_visible)
     }
 
     pub fn unscanned_foreground(&self, s: &GuardSnapshot) -> Option<Rect> {

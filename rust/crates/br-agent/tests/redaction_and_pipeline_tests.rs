@@ -2810,6 +2810,59 @@ fn s2_denied_foreground_still_refreshes_the_masks_of_other_monitors() {
 }
 
 #[test]
+fn denied_window_clears_the_queued_screenshot_s20_a1() {
+    let _why = br_testwhy::why!("s20 A1: a queued screenshot stayed armed after the guard denied capture and was stored later; a deny and a denied window on the screen must both clear it");
+    let guard = make_guard();
+    let cs = CaptureService::new(
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard,
+        None,
+        None,
+        false,
+    );
+    let out = Arc::new(OutputCapture::new(
+        OutputInfo {
+            index: 0,
+            device_name: r"\\.\DISPLAY1".to_string(),
+            adapter_luid: 1,
+            vendor_id: 0x8086,
+            adapter_name: "gpu".to_string(),
+            left: 0,
+            top: 0,
+            width: 1920,
+            height: 1080,
+            monitor: 0,
+            refresh_hz: 60,
+        },
+        cs.devices().clone(),
+        Arc::new(|_| {}),
+    ));
+    cs.set_outputs_for_test(vec![out.clone()], false);
+    let per = |denied_visible: bool| {
+        HashMap::from([(
+            0,
+            MonitorTop {
+                monitor: 0,
+                window: None,
+                denied_visible,
+            },
+        )])
+    };
+    let ask = |snap: GuardSnapshot| cs.request_keyframes_with_snap(snap, false, true, false, false);
+
+    ask(fresh_snap(per(false), GuardDecision::ALLOWED));
+    assert!(out.pending_keyframe().is_some());
+    ask(fresh_snap(per(false), GuardDecision::deny(GuardReason::ForegroundChanged)));
+    assert!(out.pending_keyframe().is_none(), "deny");
+
+    ask(fresh_snap(per(false), GuardDecision::ALLOWED));
+    ask(fresh_snap(per(true), GuardDecision::ALLOWED));
+    assert!(out.pending_keyframe().is_none(), "denied window on this screen");
+}
+
+#[test]
 fn s9_describe_does_not_hang_behind_a_worker_start() {
     let _why = br_testwhy::why!("S9 (aafcc58): AgentDescribeRedactor must return STARTING after start_wait instead of hanging indefinitely behind a slow worker boot");
     let reader = SwitchReader::with_answer(|| Ok(card_ocr_result(10, 10, false)));
