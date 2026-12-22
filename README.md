@@ -34,7 +34,7 @@ Screenshots show the real app running on demo data (`--mock`).
 ## Install
 
 1. Download `BetterRecall-Setup-<version>.exe` from [Releases](https://github.com/Celarvel/BetterRecall/releases).
-2. Run it. It installs for your user only (no admin rights) and asks how to get the models: all of them now (about 4 to 6 GB), the minimum set, or later from the Models page. Downloads resume where they stopped.
+2. Run it. It installs for your user only (no admin rights) and asks how to get the models: all of them now (about 3.1 GB, Lite about 1.0 GB), the minimum set (about 1.9 GB, Full only), or later from the Models page. Downloads resume where they stopped.
 3. BetterRecall starts after install and on every sign-in (turn that off in Task Manager > Startup apps). Open search with `Ctrl+Shift+Space`.
 
 Updates are checked against GitHub Releases and verified with the release signature before they install. Uninstall from Windows Settings > Apps; you choose whether your history is kept.
@@ -73,7 +73,7 @@ Estimates for 0.4.0-dev, from the code's defaults and the dev PC's measurements.
 
 **Minimum**
 
-BetterRecall comes in two editions from the same installer (0.4.2). **Lite** does what Windows Recall does: screen snapshots, screen text (OCR), text search over them and the same security. **Full** adds instant replay, sound transcription, search by picture content, the explicit-content filter, name and address redaction and screenshot tools for AI. Setup preselects Lite when its hardware check warns, and you can switch either way later on Settings > Models; the history and keys stay.
+BetterRecall comes in two editions from the same installer (0.4.2). **Lite** does what Windows Recall does: screen snapshots, screen text (OCR), text search over them, the explicit-content filter and the same security. **Full** adds instant replay, sound transcription, search by picture content, name and address redaction and screenshot tools for AI. Setup preselects Lite when its hardware check warns, and you can switch either way later on Settings > Models; the history and keys stay.
 
 | Part | Lite | Full | Why |
 |---|---|---|---|
@@ -82,7 +82,7 @@ BetterRecall comes in two editions from the same installer (0.4.2). **Lite** doe
 | CPU | 4 cores, x64 | 4 cores, x64 | Lite runs its text model and OCR on the CPU (OCR is about 1 s of CPU per screen). Full without an NPU or usable GPU also runs image embeddings and speech on the CPU: it works, but indexing lags behind |
 | RAM | 8 GB | 8 GB | Below 8 GB the benchmark cuts the replay to 60 s and, with long retention, the vectors to 512 dimensions. The replay ring stays in RAM (about 90 MB per monitor at the default 120 s and 6 Mbit/s) |
 | GPU | Any DirectX 11 GPU with a WDDM driver | DirectX 11 GPU with a WDDM driver and a hardware video encoder | Screen capture uses Desktop Duplication. Replay needs a hardware encoder (H.264, HEVC or AV1); with none the benchmark turns replay off |
-| Disk | SSD with about 26 GB free | SSD with about 35 GB free | The app takes about 0.6 GB; the models about 0.5 GB (Lite) or 4 to 6 GB (Full). The history may grow to `storage.maxGb` (20 GB by default), and capture pauses under `storage.minFreeGb` (25 GB by default); lower both on a small disk |
+| Disk | SSD with about 26 GB free | SSD with about 35 GB free | The app takes about 0.6 GB; the model download about 1.0 GB (Lite) or 3.1 GB (Full; 5.4 GB when Setup finds that the NPU needs the second image model). After the benchmark the versions this PC does not use are deleted; Lite then keeps about 0.6 to 0.8 GB. The history may grow to `storage.maxGb` (20 GB by default), and capture pauses under `storage.minFreeGb` (25 GB by default); lower both on a small disk |
 | Security | TPM 2.0 recommended | TPM 2.0 recommended | Without a TPM BetterRecall runs but makes no security guarantee: the data key is protected by Windows (DPAPI) unless you set a passphrase. Without Windows Hello, an unlock password can guard reads |
 
 **Recommended**

@@ -1,0 +1,235 @@
+# BetterRecall 0.7.1-beta: changelog (fixes and problems)
+
+Covers `v071` after 0.7.0-beta. Contains all of 0.7.0 (`docs\releases\CHANGELOG-0.7.0-beta.md`). Fixes only, no new features. Sources: `docs\v0.7.1-plan.md`, the commit log, sweep 20 (code at `d7fcd03`), sweep 21 and sweep 22.
+
+Status is "fixed" unless an entry says otherwise. "Review" marks a correction the second agent asked for. IDs start again in every sweep: D16 of sweep 20 and D16 of sweep 21 are different findings.
+
+## Sweep 20, small, rare or old bugs
+
+What was wrong, file and fix for each ID: `docs\v0.7.1-plan.md` section 1.
+
+### Capture, replay and sound
+
+- **R1** `f455d527`: Sound of a program Windows hides counts as excluded while an exclusion is set.
+- **A2, A11** `da04edc2`: Desktop handles are closed; the agent adds a chosen monitor that was unplugged at first.
+- **K4** `66beaa8a`: Microphone and loopback close after a 10 s pause or lock and reopen on resume.
+- **K4 review** `08c69358`: A source switched off during a pause loses its queued speech.
+- **R3** `aedf5649`: Delete everything and uninstall find clips in folders used earlier.
+- **R3 review** `b010535e`: Delete everything clears the list of used replay folders.
+
+### Agent, worker and models
+
+- **A18, E4** `5aec7b0a`: Failed start thread no longer hangs calls; stopped connections are freed.
+- **A10** `f3f4cf34`: Monitor choice and capture interval changes reach the running worker.
+- **A12** `d6471a72`: The tray icon is tried again when Windows refuses it.
+- **A7, A13, F6, R15** `5b393bef`: AI client pause in tray and hotkey, quit cancels maintenance, benchmarked embedding precision kept, fixed Recall Gate key for the installed CLI.
+- **B15** `7b90b1ba`: A settings.json held by another program at start is read again instead of leaving defaults.
+- **F6 review** `bcd8688c`: Each embedding edition uses the precision its own benchmark picked.
+- **J1** `dc5adb91`: One integrated graphics rule for Setup, agent and worker.
+- **C15** `c2d6bd2b`: SigLIP on the NPU is kept when EmbeddingGemma fails there.
+- **C11** `b91c5bcb`: A failed connection later in a download, 408 and 429 are retried.
+- **R4** `fb3f7395`: The automatic edition download leaves removed models out.
+- **B9 review** `8817e7c7`: Quitting stops a running text index step.
+- **R4 review** `5cae2ace`: A removed Lite model no longer keeps the Full-only models on disk.
+- **C15 review** `a61ecacf`: An EmbeddingGemma NPU failure counts also when it is over the memory budget.
+- **J1 review** `6e0465f4`: RX Vega APUs are integrated and Iris Xe MAX is discrete.
+
+### Store and search
+
+- **B9, F1** `4c7a650d`: Search finds words inside Chinese, Japanese and Thai text and đ typed as d; replay frames no longer offer a re-read.
+- **B9 review** `71d36ce9`: Thai, Lao and Khmer marks stay in the index and the query.
+
+### AI, MCP and command line
+
+- **B5** `ddbf1250`: AI Ask dates without an offset are local time, unreadable dates are an error.
+- **B11, B16** `42a5615c`: Ollama length limit shows the cut-off notice, Local AI probe has a body timeout.
+- **E12** `68cd01c4`: A failed poll keeps the last tool list, a busy pipe is reported, 8 MCP connections are allowed.
+- **C16** `086d8ae6`: An empty client config file counts as missing.
+- **C13** `26ffc3e1`: Ctrl+C at the purge prompt ends the program.
+
+### Recall Gate
+
+- **R7, R6** `6aae4672`: Invalid editor fields are not dropped, unsaved text goes with Delete everything.
+- **R2** `a3b23e01`: Writes to network folders do not hold up quick steps.
+- **R10** `0dd33d3a`: Localhost API accepts the same message names as the pipe.
+- **R7 review** `4e885579`: An invalid field alone no longer brings old rules back.
+
+### App windows
+
+- **D16, H17** `3f38e80b`: Danger zone dates follow the day and an export survives leaving the page.
+- **H20, H26** `d5cc3050`: Model download Cancel and busy states end with the agent.
+- **H6, H22** `4d47013c`: Held keys no longer flip switches or end the first-run pages.
+- **R5** `486ba442`: The approval window takes long rule changes.
+- **R9** `2896ccfc`: Cancel during recording takes the consent back.
+- **D31** `f8f016f9`: Release builds refuse mock mode.
+- **R14** `ace9091d`: Green text on Catppuccin Latte is readable.
+- **D11, D12, D30, D37, H27, R13** `b511115a`: Settings keeps edits made during a save, asks again after a cancelled re-index, sends the password with Enter; one benchmark and queued downloads.
+- **R8** `19e4cf33`: A lock closes the password dialogs of Home, consent and the Gate caller prompt.
+- **H37, D13, R13** `3a493c3a`: Live switches keep one call in flight and send the last value; Enter and Escape work in the Bypass Permissions dialog.
+- **H20 review** `f89fe767`: A cancelled model download keeps the page busy until the agent is done.
+- **D11-a review** `b5ceb8bf`: A save loads the current settings of the agent, not the older reply.
+- **D37-a and D37-b review** `33db3f39`: Cancel clears queued model downloads, an earlier failure stays visible, a refused download waits for the running one.
+- **D22, D23, H35** `564e403b`: Replay player keeps sound at its time, shows the picture after a paused seek, closes without waiting.
+- **H2** `79925fd0`: One file dialog at a time for Browse, Gate import/export and Danger zone export.
+- **D25, H31** `1b36da4b`: Late chat reply no longer stops the running answer, new answers are followed.
+- **D21, D17, H2, D32, D27, D34, H31** `ced91531`: Context menus open at the pointer inside the window; launcher source pane and save guard, Replays Delete key, chat dialogs and errors.
+- **D5, D16, D21, H2, H15** `b260f546`: Timeline shows delete errors, follows the day after midnight, opens its menu at the pointer and handles failed tiles.
+- **D23 review** `75b99f2b`: A pause right after a seek still shows the picture at the new time.
+- **D5 review** `1dc7f864`: A new delete clears the old error bar.
+- **H31 and D25 review** `3f64a149`: Scrolling up is not pulled back to the end, answering a share request drops a chat still opening.
+
+### Setup and OS Integrity
+
+- **B10, B18** `036ab1ca`: Definition updates do not count as Windows updates, hosts file with other bytes is read.
+- **C8** `c6dcaf21`: Ready page checks model files on a worker thread, once per choice.
+- **C9** `ab44a711`: A truncated Setup file is reported as damaged, not opened as Modify.
+- **E16** `dd543750`: The window comes back after an update or Modify when it was open.
+- **C10** `96ee5a20`: Delete everything clears our model files in a custom folder and names what is left.
+- **R11** `425e6db2`: Shortcut COM work runs one thread at a time, installer_tests no longer abort.
+
+## Sweeps 21 and 22, low findings
+
+### Capture and replay
+
+- **A3** `a29e289e`: A screen that could not be stored is tried again after 30 s.
+- **A4** `eddd7890`: Plugging in a monitor no longer shortens or empties the replay with one video per monitor.
+- **notes 1, 3** `6ec4f5bf`: No sample is kept after a lock, and turning replay off frees its reserved memory.
+- **B2-1, B2-2, B2-3** `df4e546d`: An ended video cannot stretch a clip, no old sample after a lock, no damaged pictures after a ring move.
+
+### Updates, lock and agent
+
+- **B3** `3afc8302`: An installer that fails its check is not downloaded again every 15 minutes.
+- **B5** `b85fedf2`: A check during a download keeps the download state.
+- **B6** `2468b984`: A newer download forgets the older one it deletes.
+- **B7** `8b77ddef`: A check or failure stored with a wrong clock no longer stops automatic updates.
+- **B8** `595a8aca`: Partial downloads of versions that are not newer are removed at start.
+- **B9** `74826605`: The lock state is read directly while Windows sends no lock events.
+- **B11** `b0cd06b7`: Alerts wait for the tray icon instead of being lost at sign-in.
+- **B12** `905d213f`: An automatic model download that failed or was offline is tried again and stops at shutdown.
+- **B13** `2acb4c4c`: A loose charger cable no longer restarts the worker at every flip.
+- **B14** `1a9f7155`: A hotkey another program held is tried again each minute.
+- **B15** `6e83b8d0`: The tray keeps the hint to press the panic key again.
+- **B16** `89172fd3`: A long program path no longer cuts the script warning off the notification.
+- **B17** `6f67928f`: Consent turned off again keeps the consent pause.
+- **R3** `dd8575b7`: Any failure after the last byte starts the download backoff.
+- **R4** `3dfa7c7e`: An installer that stays blocked is reported and downloaded again.
+- **R6** `bd8d3b7f`: Without lock events three unlocked readings end the lock pause, not one.
+- **R7** `3ad76d09`: Capture being off skips one retry of the filter model instead of ending the retries.
+
+### Store, export and keys
+
+- **C5** `ab5ff25a`: Delete everything retries a recovery code file in use.
+- **C7** `3cd14a09`: An unfinished export on an unplugged drive stays listed for deletion.
+- **C8** `f31c747b`: The snippet finds words without their accents.
+- **C10** `348cc160`: Captures of the same millisecond have an order as neighbors.
+- **C11** `0692120e`: The tool text says that times without an offset are UTC.
+- **C12** `df86e217`: Wrong unlock passwords are counted while the file is held.
+- **C13** `5910f803`: A write error inside the ZIP is passed on as a file error.
+- `26292229`: Unfinished exports are cleaned up beside the start, not before it.
+- `3747d5ff`: MCP image tools say that a time without an offset is UTC.
+- `8bed062d`: A recovery code of an earlier data key is refused.
+- **R5** `0293f5fa`: Putting lost limits back does not overwrite a limit set meanwhile.
+- **R6** `8715ff32`: A write-ahead log left of a damaged month file is deleted with its captures.
+- **R7** `4db67a87`: A month file cut below one page no longer stops capture.
+- `42afdefd`: An export to a full drive says that the drive is full.
+
+### Recall Gate
+
+- **D7** `4ad2da6c`: A step that waits for a worker does not start after the lock.
+- **D8** `47406a41`: Runs from other programs and MCP follow max_running and on_busy.
+- **D9** `a642c9ca`: Saving rules does not restart interval timers.
+- **D14** `a56a6729`: A message over the action limit is answered with the rate limit error.
+- **D6** `a5d9030b`: A direct edit does not undo rule changes made meanwhile.
+- **D11** `1d2f63e4`: Files that came while a rule was off do not start it.
+- **D15** `1fa39042`: A localhost API request has one time limit.
+- **D16** `2bf0143d`: The localhost API is started again once its port is free.
+- **D17** `4fc90007`: Lock and panic hold the rules at once.
+- **review R3** `d577d0fb`: A rule that locks BetterRecall may start its next steps for a second.
+- **review R8** `3f0ef9c1`: Failed starts of the localhost API count per port.
+- **D3 D8 D17, review R4 R7 R9** `6a1d8719`: Built-in docs describe power levels, busy outside runs, and rules after a lock or panic.
+
+### AI, MCP and command line
+
+- **E9** `b0ad840c`: Changing the local server's API starts a fresh transcript.
+- **E10** `a20cbd2c`: A broken or stalled answer counts in the daily budget.
+- **E12** `303e88d1`: Null arguments count as not given.
+- **E13** `f1c3c830`: The gate_run and gate_emit prompts show the data that goes along.
+- **E15** `0328f105`: Tool calls with the same index stay apart.
+- **E16** `e3f1db94`: The command line says when the connection is lost.
+- **E17** `e2b90ccb`: A failed config write removes the backup it made.
+- **E11** `8abd5b1d`: A lock during a read tool holds its result back.
+
+### Models
+
+- **F4** `e624410a`: A model whose weight files are gone no longer counts as installed.
+- **F5** `fbf15a7f`: An unreadable selection.json is not replaced by an empty one.
+- **F6** `cd677a15`: A model file resumed from an outdated part starts over once.
+- **F7** `d7b7ed98`: A wrong 200 answer no longer empties a partial download.
+- **F4 review R5 R6** `f059ff47`: An OpenVINO model needs both its files, a bench report is optional.
+
+### App windows
+
+- **G7, G8, G9** `87b3a23d`: Descriptions stay with their capture, end with its removal and are asked once.
+- **G6** `e5aaef2e`: Replies that arrive after a lock or a removal are dropped.
+- **G17** `0cd06974`: A large removal clears old results and thumbnails in the search window.
+- **G18** `217832bc`: Half-typed unlock secrets are wiped when the window is hidden.
+- **G4** `8a6bdef1`: A hidden main window loads no history.
+- **G11** `5adf61a1`: Replay player reopens its picture after leaving the page.
+- **G12** `a75fd57a`: Start BetterRecall button comes back and says when the start failed.
+- **G13** `0e937291`: Failed chat open, Bypass switch and Save dialog show their error.
+- **G15** `177871cb`: Home turn-on question closes on leave, hide and lock.
+- **G19** `6d48a5df`: Try again keeps newly typed text.
+- **G20** `f6ac6c16`: Timeline clears old tiles on a day change and keeps loaded detail text while filtering.
+- **review 1 2 5** `7d4f433d`: Replay left at its end restarts with one press, Save dialog error is translated, chat errors clear.
+- **review 4** `26c66b3c`: Running the same search again keeps selection, Show all and scroll position.
+
+### Settings pages
+
+- **H4, H5** `aa4463f8`: The protection list names only what is on.
+- **H6, H7, H17, H18** `a778c910`: Rule editor keeps invalid values, text and secrets where they belong.
+- **H20, H21** `b1c8c92b`: Late delete counts open no dialog, a running export keeps its Cancel.
+- **H14, H15** `7b673ab3`: OS Integrity follows a running check, shortcut hint names the unusable key.
+- **H8, H9, H10, H11, H12, H13, H16, H18, H19, H22** `7437a78a`: Settings keep typed entries and drop unsaved keys, model and keyboard fixes.
+- **H23** `e3458971`: Messages name the settings by their present names, in every language.
+- **review R5** `1bfd06f3`: An invalid rule field opens Properties, its red line goes when it is corrected.
+- **review R6** `a46ca11f`: Save adds typed list text of the open page only.
+- **review R7** `5855a95a`: Leaving or locking also cancels a model change that waits for Windows Hello.
+- **review R8** `f0111cff`: The loaded rules text is dropped on lock and when Edit rules closes.
+- **review R9** `6f68afbb`: A typed webhook secret is cleared when the secret name changes in place.
+- **review R10** `d0232db8`: The German name of speech detection is corrected.
+
+### Setup, integrity and build
+
+- **I4** `add22849`: Trust files of the data folder and the install folder make one chain.
+- **I6** `914e77f6`: Uninstall also removes old and staging folders of earlier Setups.
+- **I10** `7b3122b6`: Setup removes its staging folder also when it stops early.
+- **I7** `d1e7022a`: An install lost between the two renames of an upgrade is put back.
+- **I11** `7690ad80`: An unsigned build never replaces the signed Setup.
+- **R6** `b829a9fd`: Every stuck old folder gets its own clean-up after a restart.
+- **R7** `e1d0b372`: An interrupted upgrade outside the default folder is put back too.
+
+### Sweep 22 (pass after sweep 21)
+
+- **D1** `aa4ffe29`: Delete everything also removes the temp copy a crash left of the rules.
+- **W1** `5d97121e`: A waiting image job gets the device after at most one more OCR or Whisper turn.
+- **B1** `e5721169`: Delete everything waits for a running rule save, so the rules do not come back.
+- **R2** `2ff15d18`: Thinning waits once per run for a busy image file.
+
+## Tests and texts
+
+- `8d28b5bf`: The capture interval test follows the worker setting; the desktop handle test runs without an input desktop (A10, A2 of sweep 20).
+- `4cdb6acf` `868ac61d` `09a66173`: MCP and Recall Gate tests follow the fixes above.
+- `d68a913e` `df4ecf7b`: New texts in all languages.
+- Tests that failed once under full load and passed alone: `delete_files_leaves_nothing_to_flag_at_start`, `attaching_to_the_input_desktop_keeps_one_handle`, `a_response_that_breaks_off_is_an_error`, `lite_keeps_captures_through_a_locked_store`.
+
+## Not done or deferred
+
+- Hand-check builds (`docs\v0.7.1-plan.md` section 2): planned, not started.
+- R11 of sweep 20, second test (`a_crash_with_both_lanes_busy_blames_the_first_op_of_each_lane`): 1500 runs without a failure, cause not found, nothing changed.
+- H8 of sweep 20 was already fixed in 0.7.0. E6 and F9 of sweep 21 were refuted.
+- Findings moved to 0.8.x with the reason: `docs\v0.7.1-plan.md` section 3 and `docs\v0.8.0-plan.md` section 4.
+
+## Checked
+
+- Full test run at `4563e5a3`: 2829 passed, 0 failed; conformance 44 passed, 0 failed. `aa4ffe29`, `e5721169`, `5d97121e`, `2ff15d18` and `87e4871f` came later: run both again on the commit that gets signed.
+- Nothing was tested by hand. The 40 hand checks are in `docs\v0.7.1-plan.md`, after those of 0.7.0.
