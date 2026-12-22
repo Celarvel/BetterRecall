@@ -709,6 +709,67 @@ fn paused_probe_snapshot_is_rejected_by_fresh_for_grab() {
 }
 
 #[test]
+fn localized_firefox_private_windows_and_more_chromium_browsers_are_recognised() {
+    let _why = br_testwhy::why!("s20 G3: private windows of non-English Firefox and of Yandex, Coc Coc, Whale and Comet were captured; Firefox titles are matched in the browser's language and those browsers get the badge check");
+    let p = PrivacySettings::default();
+    let private = [
+        "Seite \u{2014} Mozilla Firefox Privater Modus",
+        "Page \u{2014} Mozilla Firefox \u{2014} Navigation privée",
+        "Trang \u{2014} Mozilla Firefox Duyệt web riêng tư",
+        "Página \u{2014} Mozilla Firefox Navegação privativa",
+        "Página \u{2014} Mozilla Firefox (Navegación privada)",
+        "Страница \u{2014} Mozilla Firefox \u{2014} Приватный просмотр",
+        "ページ \u{2014} Mozilla Firefox プライベートブラウジング",
+        "페이지 \u{2014} Mozilla Firefox 사생활 보호 모드",
+        "页面 \u{2014} Mozilla Firefox 隐私浏览",
+        "Mozilla Firefox Privater Modus",
+        "Check \u{2014} Tor Browser",
+    ];
+    for title in private {
+        let w = win(r"C:\Apps\firefox.exe", title);
+        assert!(GuardrailPolicy::is_private_firefox(&w), "{title}");
+        let d = GuardrailPolicy::evaluate(Some(&w), &p, false, false, BadgeResult::NotBrowser);
+        assert_eq!(GuardReason::PrivateBadge, d.reason, "{title}");
+        assert!(GuardrailPolicy::hides_browser_window::<fn(isize) -> BadgeResult>(&w, None));
+        assert_eq!(
+            AudioGate::Blocked,
+            GuardrailService::static_audio_gate(Some(&w), &p, false, false)
+        );
+    }
+    for title in [
+        "Private equity news \u{2014} Mozilla Firefox",
+        "Navigation privée - Wikipédia \u{2014} Mozilla Firefox",
+        "Mozilla Firefox",
+        "Seite \u{2014} LibreWolf",
+        "",
+    ] {
+        let w = win(r"C:\Apps\firefox.exe", title);
+        assert!(
+            GuardrailPolicy::evaluate(Some(&w), &p, false, false, BadgeResult::NotBrowser).allow,
+            "{title}"
+        );
+        assert!(!GuardrailPolicy::hides_browser_window(&w, Some(|_| BadgeResult::NoBadge)));
+    }
+    assert!(!GuardrailPolicy::is_private_firefox(&win(
+        r"C:\Apps\notepad.exe",
+        "Notes \u{2014} Privat"
+    )));
+    for exe in ["browser.exe", "Whale.exe", "comet.exe", "chrome.exe"] {
+        assert!(GuardrailPolicy::is_chromium_browser(exe), "{exe}");
+        let w = win(&format!(r"C:\Apps\{exe}"), "News");
+        assert!(GuardrailPolicy::evaluate(Some(&w), &p, false, false, BadgeResult::NoBadge).allow);
+    }
+    for name in [
+        "Новая вкладка - Yandex (Инкогнито)",
+        "Nova guia - Google Chrome (Navegação anônima)",
+        "新标签页 - Google Chrome (无痕模式)",
+    ] {
+        assert!(BrowserBadgeDetector::root_name_is_private(Some(name)), "{name}");
+    }
+    assert!(!BrowserBadgeDetector::avatar_name_is_private("Anonymous"));
+}
+
+#[test]
 fn popup_inherits_check_failed_and_not_checked_from_owner() {
     let _why = br_testwhy::why!("PRIVACY / 37076dd: browser popups inherited only Private from owner window; owner_hides_popup must also inherit CheckFailed and NotChecked (agents.md 5)");
     assert_eq!(

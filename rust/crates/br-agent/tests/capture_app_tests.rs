@@ -49,6 +49,19 @@ fn refusal_rules() {
 }
 
 #[test]
+fn private_firefox_window_is_refused() {
+    let _why = br_testwhy::why!("s20 G3: capture_app_now returned a private window of a German Firefox because only Chromium browsers were checked; the localized title must refuse it even with badge detection off");
+    let mut p = PrivacySettings::default();
+    for detection in [true, false] {
+        p.browser_badge_detection = detection;
+        let exe = "C:/Apps/firefox.exe";
+        let title = "Seite \u{2014} Mozilla Firefox Privater Modus";
+        assert!(refusal(exe, title, 4, 0, &p, ok_badge).is_some());
+        assert_eq!(None, refusal(exe, "Seite \u{2014} Mozilla Firefox", 4, 0, &p, ok_badge));
+    }
+}
+
+#[test]
 fn own_windows_by_file_name_not_folder() {
     let _why = br_testwhy::why!("documented: capture_app_now refuses BetterRecall own windows by executable name without blocking unrelated apps in a BetterRecall folder (agents.md 3.2)");
     let p = PrivacySettings::default();

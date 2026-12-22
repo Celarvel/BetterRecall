@@ -7,6 +7,8 @@ use std::path::Path;
 
 use br_contracts::{PrivacySettings, full_path};
 
+use crate::guardrails::browser_badge::normalize;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowInfo {
     pub hwnd: isize,
@@ -134,6 +136,92 @@ impl GuardrailPolicy {
         "chromium.exe",
         "arc.exe",
         "thorium.exe",
+        "browser.exe",
+        "whale.exe",
+        "comet.exe",
+        "iridium.exe",
+        "slimjet.exe",
+        "maxthon.exe",
+        "avastbrowser.exe",
+        "avgbrowser.exe",
+        "ccleanerbrowser.exe",
+        "360chrome.exe",
+        "360chromex.exe",
+        "360se.exe",
+        "qqbrowser.exe",
+        "sogouexplorer.exe",
+        "ulaa.exe",
+    ];
+
+    const FIREFOX_BROWSERS: &'static [&'static str] = &[
+        "firefox.exe",
+        "librewolf.exe",
+        "waterfox.exe",
+        "floorp.exe",
+        "zen.exe",
+        "mullvadbrowser.exe",
+        "palemoon.exe",
+        "basilisk.exe",
+        "seamonkey.exe",
+        "icecat.exe",
+    ];
+
+    const FIREFOX_PRIVATE_WORDS: &'static [&'static str] = &[
+        "tor browser",
+        "mullvad browser",
+        "private",
+        "privat",
+        "privát",
+        "privāt",
+        "privaat",
+        "privé",
+        "privad",
+        "prywatn",
+        "pribat",
+        "pribad",
+        "peribadi",
+        "preifat",
+        "prevez",
+        "ríobháid",
+        "rìobhaid",
+        "anonim",
+        "anonymn",
+        "súkrom",
+        "zaseb",
+        "yksityi",
+        "hulið",
+        "gizli",
+        "məxfi",
+        "maxfiy",
+        "riêng tư",
+        "приват",
+        "прыват",
+        "поверителн",
+        "жекелік",
+        "хусус",
+        "ιδιωτικ",
+        "פרטי",
+        "خاص",
+        "خصوصی",
+        "نجی",
+        "ส่วนตัว",
+        "ឯកជន",
+        "निजी",
+        "खाजगी",
+        "ব্যক্তিগত",
+        "ખાનગી",
+        "ਨਿੱਜੀ",
+        "ಖಾಸಗಿ",
+        "സ്വകാര്യ",
+        "கமுக்க",
+        "ప్రైవేట్",
+        "პირად",
+        "գաղտնի",
+        "隐私",
+        "隱私",
+        "無痕",
+        "プライベート",
+        "사생활",
     ];
 
     pub fn site_from_address(text: Option<&str>) -> String {
@@ -208,6 +296,23 @@ impl GuardrailPolicy {
             .any(|b| b.eq_ignore_ascii_case(process_name))
     }
 
+    pub fn is_firefox_browser(process_name: &str) -> bool {
+        Self::FIREFOX_BROWSERS
+            .iter()
+            .any(|b| b.eq_ignore_ascii_case(process_name))
+    }
+
+    // PRIVACY: Firefox has no badge to read; it puts the private mode label, in its own language, after the last dash of the window title. Tor and Mullvad Browser are always private.
+    pub fn firefox_title_is_private(title: &str) -> bool {
+        let title = normalize(title).to_lowercase();
+        let tail = title.rsplit(" - ").next().unwrap_or("");
+        Self::FIREFOX_PRIVATE_WORDS.iter().any(|w| tail.contains(w))
+    }
+
+    pub fn is_private_firefox(w: &WindowInfo) -> bool {
+        Self::is_firefox_browser(w.process_name()) && Self::firefox_title_is_private(&w.title)
+    }
+
     pub fn badge_hides(r: BadgeResult) -> bool {
         // PRIVACY: fail closed by treating CheckFailed and NotChecked the same as Private so unverified browser windows stay masked.
         matches!(
@@ -220,6 +325,9 @@ impl GuardrailPolicy {
     where
         F: FnOnce(isize) -> BadgeResult,
     {
+        if Self::is_private_firefox(w) {
+            return true;
+        }
         if w.title.is_empty() || !Self::is_chromium_browser(w.process_name()) {
             return false;
         }
@@ -267,6 +375,9 @@ impl GuardrailPolicy {
         }
         if p.honor_display_affinity && any_visible_affinity {
             return GuardDecision::deny(GuardReason::DisplayAffinity);
+        }
+        if p.browser_badge_detection && Self::is_private_firefox(fg) {
+            return GuardDecision::deny(GuardReason::PrivateBadge);
         }
         if p.browser_badge_detection && Self::is_chromium_browser(fg.process_name()) {
             if badge == BadgeResult::Private {

@@ -81,8 +81,9 @@ pub fn refusal(
     if p.honor_display_affinity && affinity != 0 {
         return Some("That window blocks screen capture.");
     }
-    if GuardrailPolicy::is_chromium_browser(info.process_name())
-        && (!p.browser_badge_detection || GuardrailPolicy::badge_hides(badge()))
+    if GuardrailPolicy::is_private_firefox(&info)
+        || GuardrailPolicy::is_chromium_browser(info.process_name())
+            && (!p.browser_badge_detection || GuardrailPolicy::badge_hides(badge()))
     {
         return Some(
             "That browser window may be private, so it is not captured. Use get_app_screenshot for a stored one.",
@@ -167,7 +168,8 @@ pub fn capture_monitor(monitor: u32, privacy: &PrivacySettings, max_width: i32) 
         let private_browser = if denied {
             false
         } else if !privacy.browser_badge_detection {
-            !w.title.is_empty() && GuardrailPolicy::is_chromium_browser(w.process_name())
+            GuardrailPolicy::is_private_firefox(&w)
+                || !w.title.is_empty() && GuardrailPolicy::is_chromium_browser(w.process_name())
         } else {
             GuardrailPolicy::hides_browser_window(
                 &w,

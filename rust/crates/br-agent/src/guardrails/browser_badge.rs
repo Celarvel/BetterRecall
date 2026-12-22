@@ -77,11 +77,50 @@ impl BrowserBadgeDetector {
         "riêng tư",
         "隐身",
         "無痕",
+        "无痕",
         "シークレット",
         "시크릿",
         "инкогнито",
+        "інкогніто",
+        "анонімн",
         "приват",
         "gizli",
+        "inkognit",
+        "incògnit",
+        "anônim",
+        "anónim",
+        "anonymn",
+        "ανώνυμ",
+        "בסתר",
+        "متخف",
+        "ไม่ระบุตัวตน",
+        "samaran",
+    ];
+
+    const TITLE_TAGS: &'static [&'static str] = &[
+        "incógnito",
+        "ẩn danh",
+        "инкогнито",
+        "режим инкогнито",
+        "інкогніто",
+        "режим інкогніто",
+        "gizli",
+        "gizli mod",
+        "anônima",
+        "navegação anônima",
+        "navegação anónima",
+        "navigation privée",
+        "navigazione in incognito",
+        "anonymní",
+        "anonymní režim",
+        "inkognitó",
+        "无痕",
+        "无痕模式",
+        "無痕",
+        "無痕模式",
+        "隐身模式",
+        "シークレット モード",
+        "시크릿 모드",
     ];
 
     pub fn new() -> Result<Self, String> {
@@ -405,6 +444,7 @@ impl BrowserBadgeDetector {
         Self::BADGE_NAMES
             .iter()
             .any(|b| b.eq_ignore_ascii_case(tag))
+            || Self::TITLE_TAGS.contains(&tag.to_lowercase().as_str())
     }
 
     pub fn read_site(&mut self, hwnd: isize) -> String {
@@ -453,7 +493,7 @@ impl BrowserBadgeDetector {
     }
 }
 
-fn normalize(s: &str) -> String {
+pub(crate) fn normalize(s: &str) -> String {
     s.chars()
         .filter(|c| !matches!(c, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}'))
         .map(|c| if c == '\u{2013}' || c == '\u{2014}' { '-' } else { c })
