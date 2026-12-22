@@ -141,7 +141,9 @@ fn a_lost_thinning_value_without_a_copy_stops_thinning() {
     let t = TempStore::new();
     let s = SettingsStore::load(t.home.path());
     let chosen = json!({"retention": {"days": 365, "progressiveAfterDays": 7, "progressiveOverDays": 365}});
+    assert!(settle(&s, t.store()));
     assert_eq!(None, s.try_update(&chosen));
+    t.store().set_meta(br_core::retention_memory::RETENTION_META_KEY, None).unwrap();
     for i in 0..40 {
         let ts = Utc::now() - Duration::days(30) + Duration::seconds(i);
         let mut c = common::screen(ts, "a.exe", "A", true);
