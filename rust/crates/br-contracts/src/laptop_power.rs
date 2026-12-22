@@ -32,11 +32,6 @@ impl LaptopMode {
     }
 }
 
-pub fn is_discrete_adapter(vendor_id: u32, dedicated_bytes: u64, software: bool) -> bool {
-    const VENDOR_MICROSOFT: u32 = 0x1414;
-    !software && vendor_id != VENDOR_MICROSOFT && dedicated_bytes / 1_048_576 > 1024
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PowerState {
     pub power_limited: bool,
@@ -117,6 +112,7 @@ impl PowerPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::is_discrete_adapter;
 
     const AC: PowerState = PowerState {
         power_limited: true,
@@ -143,11 +139,11 @@ mod tests {
         assert!(PowerState::new(true, false, false).power_limited);
         assert!(!PowerState::new(true, true, true).power_limited);
         assert!(!PowerState::new(false, false, false).power_limited);
-        assert!(is_discrete_adapter(0x10DE, 4 << 30, false));
-        assert!(!is_discrete_adapter(0x8086, 128 << 20, false));
-        assert!(!is_discrete_adapter(0x1002, 512 << 20, false));
-        assert!(!is_discrete_adapter(0x1414, 0, false));
-        assert!(!is_discrete_adapter(0x10DE, 4 << 30, true));
+        assert!(is_discrete_adapter("NVIDIA GeForce RTX 3050", 0x10DE, 4 << 30, false));
+        assert!(!is_discrete_adapter("Intel(R) UHD Graphics", 0x8086, 128 << 20, false));
+        assert!(!is_discrete_adapter("AMD Radeon(TM) Graphics", 0x1002, 512 << 20, false));
+        assert!(!is_discrete_adapter("Microsoft Basic Render Driver", 0x1414, 0, false));
+        assert!(!is_discrete_adapter("NVIDIA GeForce RTX 3050", 0x10DE, 4 << 30, true));
     }
 
     #[test]

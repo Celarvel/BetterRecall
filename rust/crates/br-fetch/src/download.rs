@@ -3,6 +3,7 @@
 
 //! Resumable, SHA-256-verified blocking HTTPS downloader built on `ureq` 3 + SChannel (`native-tls`).
 
+use std::cell::Cell;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStrExt;
@@ -32,6 +33,7 @@ const DEFAULT_RETRY_DELAYS: [Duration; 3] = [
     Duration::from_secs(8),
 ];
 const MAX_CONNECTIONS_PER_FILE: usize = 1024;
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StallPolicy {
@@ -298,6 +300,21 @@ impl Downloader {
         progress: &dyn FetchProgress,
         cancel: &dyn Fn() -> bool,
     ) -> Result<(), FetchError> {
+        let online = Cell::new(false);
+        self.download_file_in_run(url, dest, expected_size, expected_sha256, progress, cancel, &online)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn download_file_in_run(
+        &self,
+        url: &str,
+        dest: &Path,
+        expected_size: u64,
+        expected_sha256: &str,
+        progress: &dyn FetchProgress,
+        cancel: &dyn Fn() -> bool,
+        online: &Cell<bool>,
+    ) -> Result<(), FetchError> {
         if !is_allowed_url(url) {
             return Err(FetchError::Http {
                 status: 0,
@@ -317,7 +334,6 @@ impl Downloader {
         }
 
         let part = part_path(dest);
-        let mut received_any_byte = false;
         let mut retried_416 = false;
         let mut attempt = 0usize;
         let mut send_range = true;
@@ -372,7 +388,7 @@ impl Downloader {
             ) {
                 Ok(r) => r,
                 Err(SendErr::Connect) => {
-                    if !received_any_byte && attempt == 0 {
+                    if !online.get() && attempt == 0 {
                         return Err(FetchError::Offline);
                     }
                     if self.backoff(&mut attempt, cancel)? {
@@ -391,6 +407,7 @@ impl Downloader {
                 }
                 Err(SendErr::Fatal(e)) => return Err(e),
             };
+            online.set(true);
 
             let status = resp.status().as_u16();
             if status == 416 && !retried_416 {
@@ -398,8 +415,10 @@ impl Downloader {
                 remove_file_if_exists(&part)?;
                 continue;
             }
-            if (500..600).contains(&status) {
-                if self.backoff(&mut attempt, cancel)? {
+            if (500..600).contains(&status) || matches!(status, 408 | 429) {
+                let wait = retry_after(&resp);
+                drop(resp);
+                if self.backoff_at_least(&mut attempt, wait, cancel)? {
                     continue;
                 }
                 return Err(FetchError::Http {
@@ -500,7 +519,6 @@ impl Downloader {
                             });
                         }
                         watch.on_data(chunk.len() as u64, Instant::now());
-                        received_any_byte = true;
                         hasher.update(&chunk);
                         out.write_all(&chunk).map_err(|e| {
                             FetchError::io(format!("writing {}", part.display()), e)
@@ -551,10 +569,19 @@ impl Downloader {
     }
 
     fn backoff(&self, attempt: &mut usize, cancel: &dyn Fn() -> bool) -> Result<bool, FetchError> {
+        self.backoff_at_least(attempt, Duration::ZERO, cancel)
+    }
+
+    fn backoff_at_least(
+        &self,
+        attempt: &mut usize,
+        at_least: Duration,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<bool, FetchError> {
         let Some(&delay) = self.retry_delays.get(*attempt) else {
             return Ok(false);
         };
-        sleep_cancellable(delay, cancel)?;
+        sleep_cancellable(delay.max(at_least), cancel)?;
         *attempt += 1;
         Ok(true)
     }
@@ -760,6 +787,14 @@ impl Downloader {
             url: current,
         }))
     }
+}
+
+fn retry_after(resp: &ureq::http::Response<ureq::Body>) -> Duration {
+    resp.headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse().ok())
+        .map_or(Duration::ZERO, |s| Duration::from_secs(s).min(MAX_RETRY_AFTER))
 }
 
 fn spawn_body_reader<R: Read + Send + 'static>(mut reader: R) -> mpsc::Receiver<io::Result<Vec<u8>>> {
@@ -994,19 +1029,21 @@ pub fn install_components(
 
     let mut downloaded_files = 0usize;
     let mut bytes_downloaded = 0u64;
+    let online = Cell::new(false);
     for item in pending {
         if cancel() {
             return Err(FetchError::Cancelled);
         }
         let url = join_base_url(&opts.base_url, item.component_id, item.rel_path);
         progress.file(&format!("{}/{}", item.component_id, item.rel_path));
-        opts.downloader.download_file(
+        opts.downloader.download_file_in_run(
             &url,
             &item.dest,
             item.size,
             item.sha256,
             progress,
             cancel,
+            &online,
         )?;
         downloaded_files += 1;
         bytes_downloaded = bytes_downloaded.saturating_add(item.remaining);

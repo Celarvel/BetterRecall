@@ -9,7 +9,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use br_contracts::Edition;
+use br_contracts::{Edition, InstallLayout};
 use br_fetch::Catalog;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -242,10 +242,16 @@ fn strip_flag_prefix(arg: &str) -> Option<&str> {
         .or_else(|| arg.strip_prefix('-'))
 }
 
-pub fn installed_copy_modifies(mut args: CliArgs, exe: Option<&std::path::Path>) -> CliArgs {
+pub fn installed_copy_modifies(mut args: CliArgs, exe: Option<&Path>, install_dirs: &[PathBuf]) -> CliArgs {
+    let installed = |p: &Path| {
+        let real = InstallLayout::real_path(p);
+        install_dirs
+            .iter()
+            .any(|d| path_is_under_prefix(&real, &normalized_dir_prefix(&InstallLayout::real_path(d))))
+    };
     if args.action == Action::Install
         && args.edition.is_none()
-        && exe.is_some_and(|p| crate::read_trailer(p).is_err())
+        && exe.is_some_and(|p| installed(p) && crate::read_trailer(p).is_err())
     {
         args.action = Action::Modify;
     }
@@ -255,7 +261,7 @@ pub fn installed_copy_modifies(mut args: CliArgs, exe: Option<&std::path::Path>)
 pub fn run_main() -> i32 {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     let args = match parse_args(&raw_args) {
-        Ok(a) => installed_copy_modifies(a, std::env::current_exe().ok().as_deref()),
+        Ok(a) => a,
         Err(e) => {
             if !raw_args.iter().any(|a| {
                 strip_flag_prefix(a).is_some_and(|f| f.eq_ignore_ascii_case("s"))
@@ -275,6 +281,19 @@ pub fn run_main() -> i32 {
             return e.exit_code();
         }
     };
+
+    let exe = std::env::current_exe().ok();
+    let mut install_dirs = crate::registry::registered_install_dirs(&ctx);
+    install_dirs.push(ctx.install_dir.clone());
+    let args = installed_copy_modifies(args, exe.as_deref(), &install_dirs);
+    if args.action == Action::Install
+        && !args.silent
+        && let Some(Err(e)) = exe.as_deref().map(crate::read_trailer)
+    {
+        log_line(&ctx.home, &format!("install refused before UI: {e}"));
+        show_message(&e.to_string(), MB_OK | MB_ICONERROR);
+        return e.exit_code();
+    }
 
     // PRIVACY: Refuse to modify an install that fails integrity verification before showing UI.
     if args.action == Action::Modify

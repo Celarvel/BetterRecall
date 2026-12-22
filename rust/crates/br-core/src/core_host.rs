@@ -80,6 +80,11 @@ impl CoreHost {
         }
         ExportJournal::sweep(&opts.home);
         let settings = Arc::new(SettingsStore::load(&opts.home));
+        if let Err(e) =
+            br_contracts::replay_folders::remember(&opts.home, &settings.current().replay.export_dir)
+        {
+            Log::warn_err("replay folder not remembered", &e.to_string());
+        }
         if br_contracts::developer::dev_build() {
             let mut s = settings.current();
             if br_contracts::developer::apply_dev_build(&mut s) {
@@ -599,6 +604,11 @@ impl CoreHost {
             Log::error(&format!(
                 "purge all: {undeleted} replay file(s) could not be deleted (in use); deleted at the next start"
             ));
+        } else if let Err(e) = br_contracts::replay_folders::forget_cleared(
+            &self.options.home,
+            &self.settings.current().replay.export_dir,
+        ) {
+            Log::warn_err("replay folder list not cleared", &e.to_string());
         }
 
         if let Some(thumbs) = self.thumbs.lock().unwrap_or_else(|e| e.into_inner()).clone() {
@@ -642,13 +652,10 @@ impl CoreHost {
             }
         };
         let mut out = files_in(&DataPaths::replays_dir(&self.options.home));
-        let custom = self.settings.current().replay.export_dir;
-        if !custom.trim().is_empty() {
-            out.extend(files_in(Path::new(&custom)).into_iter().filter(|p| {
-                p.file_name()
-                    .is_some_and(|n| DataPaths::is_replay_file_name(&n.to_string_lossy()))
-            }));
-        }
+        out.extend(br_contracts::replay_folders::clips(
+            &self.options.home,
+            &self.settings.current().replay.export_dir,
+        ));
         out
     }
 

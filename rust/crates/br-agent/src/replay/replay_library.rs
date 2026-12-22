@@ -244,6 +244,12 @@ impl ReplayLibrary {
         }
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
+            if parent != self.encrypted_dir()
+                && let Err(e) =
+                    br_contracts::replay_folders::remember(&self.home, &parent.to_string_lossy())
+            {
+                AgentLog::warn_err("replay folder not remembered", &e.to_string());
+            }
         }
 
         let res = (|| -> Result<i32, AgentError> {

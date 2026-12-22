@@ -146,12 +146,14 @@ pub enum TestHookEvent {
     ReleaseSetupMutex,
     CloseRunning,
     StartAgent,
+    StartUi,
     DownloadModels,
 }
 
 struct TestHookState {
     events: Vec<TestHookEvent>,
     stub_start_agent: bool,
+    ui_was_open: bool,
 }
 
 thread_local! {
@@ -171,9 +173,19 @@ impl TestHookGuard {
             *cell.borrow_mut() = Some(TestHookState {
                 events: Vec::new(),
                 stub_start_agent,
+                ui_was_open: false,
             });
         });
         Self { _private: () }
+    }
+
+    #[doc(hidden)]
+    pub fn pretend_ui_was_open(&self) {
+        TEST_HOOKS.with(|cell| {
+            if let Some(s) = cell.borrow_mut().as_mut() {
+                s.ui_was_open = true;
+            }
+        });
     }
 
     #[doc(hidden)]
@@ -213,7 +225,9 @@ fn close_running_hooked(ctx: &Ctx) -> Result<bool, InstallError> {
 
 fn close_running_hooked_report(ctx: &Ctx) -> Result<Closed, InstallError> {
     record_hook(TestHookEvent::CloseRunning);
-    close_running_report(ctx)
+    let mut closed = close_running_report(ctx)?;
+    closed.ui_visible |= TEST_HOOKS.with(|cell| cell.borrow().as_ref().is_some_and(|s| s.ui_was_open));
+    Ok(closed)
 }
 
 fn free_model_files(
@@ -574,15 +588,16 @@ where
         (chosen, _) => chosen,
     };
 
-    let agent_started = {
+    let (agent_started, ui_was_open) = {
         // LOCK: hold setup mutex across agent stop, folder swap, and registration so the agent and MCP relay wait for the swap to finish.
         let _mutex = acquire_setup_mutex(&ctx.home)?;
 
         progress.step(Step::Closing);
-        let agent_was_running = close_running_hooked(ctx)?;
+        let closed = close_running_hooked_report(ctx)?;
         let mut restart_on_exit = RestartAgentGuard {
             ctx,
-            armed: agent_was_running,
+            armed: closed.agent,
+            ui_was_open: closed.ui_visible,
             op: "install",
         };
 
@@ -624,9 +639,12 @@ where
         restart_on_exit.armed = false;
         if ctx.start_after && model_plan.is_none() {
             start_agent(ctx)?;
-            true
+            if closed.ui_visible {
+                start_ui(ctx);
+            }
+            (true, closed.ui_visible)
         } else {
-            false
+            (false, closed.ui_visible)
         }
     };
 
@@ -657,6 +675,9 @@ where
             }
             if ctx.start_after {
                 start_agent(ctx)?;
+                if ui_was_open {
+                    start_ui(ctx);
+                }
             }
         }
         result
@@ -675,6 +696,7 @@ where
 struct RestartAgentGuard<'a> {
     ctx: &'a Ctx,
     armed: bool,
+    ui_was_open: bool,
     op: &'static str,
 }
 
@@ -700,6 +722,8 @@ impl Drop for RestartAgentGuard<'_> {
         );
         if let Err(e) = start_agent(self.ctx) {
             log_line(&self.ctx.home, &format!("agent restart failed: {e}"));
+        } else if self.ui_was_open {
+            start_ui(self.ctx);
         }
     }
 }
@@ -784,6 +808,7 @@ fn uninstall_with_progress_inner(
     let mut restart_on_exit = RestartAgentGuard {
         ctx,
         armed: agent_was_running,
+        ui_was_open: false,
         op: "uninstall",
     };
 
@@ -1084,10 +1109,13 @@ fn modify_with_progress_inner(
                         progress.step(Step::RemovingModels);
                     }
                     let _mutex = acquire_setup_mutex(&ctx.home)?;
-                    let agent_was_running = close_running_hooked(ctx)?;
+                    let closed = close_running_hooked_report(ctx)?;
+                    let agent_was_running = closed.agent;
+                    let ui_was_open = closed.ui_visible || early.get() == Some(true);
                     let mut restart_on_exit = RestartAgentGuard {
                         ctx,
                         armed: (agent_was_running || closed_for_replace) && ctx.start_after,
+                        ui_was_open,
                         op: "modify",
                     };
 
@@ -1116,6 +1144,9 @@ fn modify_with_progress_inner(
                     restart_on_exit.armed = false;
                     if (agent_was_running || closed_for_replace) && ctx.start_after {
                         start_agent(ctx)?;
+                        if ui_was_open {
+                            start_ui(ctx);
+                        }
                     }
                 }
 
@@ -1222,6 +1253,7 @@ fn start_agent(ctx: &Ctx) -> Result<(), InstallError> {
 }
 
 fn start_ui(ctx: &Ctx) {
+    record_hook(TestHookEvent::StartUi);
     let ui = ctx.install_dir.join(InstallLayout::UI_EXE);
     log_line(&ctx.home, &format!("reopening {}", ui.display()));
     if is_start_agent_stubbed() || !ui.is_file() {
@@ -1429,6 +1461,8 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<Option<PathBuf>, I
         DataPaths::settings_file(home),
         home.join("settings.json.bad"),
         home.join("exports.pending"),
+        DataPaths::replay_folders_file(home),
+        DataPaths::replay_folders_file(home).with_extension("json.tmp"),
         home.join("capture-monitors.txt"),
         home.join("capture-monitors.txt.tmp"),
         DataPaths::agent_pid_file(home),
@@ -1475,6 +1509,20 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<Option<PathBuf>, I
                 .eq_ignore_ascii_case(&trim_trailing_seps(&default_models_dir))
         {
             remove_dir_all_if_exists(&custom_models)?;
+        } else if !path_is_under_prefix(&custom_models, &home_prefix) {
+            let left = Catalog::embedded()
+                .map_or(true, |cat| br_fetch::remove_from_shared_folder(&custom_models, &cat));
+            log_line(
+                home,
+                &format!(
+                    "uninstall: models folder outside the data folder {}",
+                    if left { "kept in part or whole" } else { "cleared" }
+                ),
+            );
+            let is_home = trim_trailing_seps(&custom_models).eq_ignore_ascii_case(&trim_trailing_seps(home));
+            if left && !is_home {
+                kept = Some(custom_models);
+            }
         }
     }
 
@@ -1785,27 +1833,15 @@ fn read_custom_models_dir(home: &Path) -> Option<PathBuf> {
 }
 
 fn delete_custom_replays(home: &Path) {
-    let dir = read_settings(home).map(|s| s.replay.export_dir).unwrap_or_default();
-    if dir.trim().is_empty() {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(&dir) else {
-        return;
-    };
+    let current = read_settings(home).map(|s| s.replay.export_dir).unwrap_or_default();
     let (mut gone, mut left) = (0, 0);
-    for path in entries.flatten().map(|e| e.path()) {
-        let ours = path
-            .file_name()
-            .is_some_and(|n| DataPaths::is_replay_file_name(&n.to_string_lossy()));
-        if !ours || !path.is_file() {
-            continue;
-        }
+    for path in br_contracts::replay_folders::clips(home, &current) {
         match fs::remove_file(&path) {
             Ok(()) => gone += 1,
             Err(_) => left += 1,
         }
     }
-    log_line(home, &format!("uninstall: {gone} saved replays deleted from the replay folder, {left} left"));
+    log_line(home, &format!("uninstall: {gone} saved replays deleted from the replay folders, {left} left"));
 }
 
 fn remove_file_if_exists(path: &Path) -> Result<(), InstallError> {

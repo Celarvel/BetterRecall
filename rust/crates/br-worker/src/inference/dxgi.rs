@@ -32,22 +32,39 @@ impl DxgiAdapter {
                 .contains("basic render")
     }
 
-    pub fn is_intel_integrated(&self) -> bool {
-        self.vendor_id == Self::VENDOR_INTEL
-            && self.dedicated_video_memory < 512 * 1024 * 1024
+    pub fn is_integrated(&self) -> bool {
+        br_contracts::is_integrated_gpu(&self.description, self.dedicated_video_memory)
+    }
+
+    pub fn is_discrete(&self) -> bool {
+        !self.is_basic_render()
+            && br_contracts::is_discrete_adapter(
+                &self.description,
+                self.vendor_id,
+                self.dedicated_video_memory,
+                self.is_software(),
+            )
     }
 }
 
 pub struct DxgiAdapters;
 
 impl DxgiAdapters {
+    pub fn first_choices(adapters: &[DxgiAdapter]) -> Vec<&DxgiAdapter> {
+        let discrete: Vec<&DxgiAdapter> = adapters.iter().filter(|a| a.is_discrete()).collect();
+        if !discrete.is_empty() {
+            return discrete;
+        }
+        adapters
+            .iter()
+            .filter(|a| !a.is_software() && !a.is_basic_render() && a.vendor_id != DxgiAdapter::VENDOR_INTEL)
+            .collect()
+    }
+
     pub fn pick(setting: Option<&str>, adapters: &[DxgiAdapter]) -> Option<DxgiAdapter> {
         let s = setting.map(str::trim).unwrap_or("");
         if s.is_empty() || s.eq_ignore_ascii_case("auto") {
-            return adapters
-                .iter()
-                .find(|a| !a.is_software() && !a.is_basic_render() && !a.is_intel_integrated())
-                .cloned();
+            return Self::first_choices(adapters).first().map(|a| (*a).clone());
         }
         let needle = s.to_lowercase();
         adapters

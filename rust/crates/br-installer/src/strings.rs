@@ -109,6 +109,8 @@ pub const UPGRADE_HEADER: &str = "Upgrade BetterRecall";
 pub const UPGRADE_EDITION_NOTE: &str =
     "You can switch between the full edition and Lite. Your data and settings are kept.";
 
+pub const READY_CHECKING_MODELS: &str = "Checking which models to download...";
+
 pub fn upgrade_download_summary(remaining: u64) -> String {
     if remaining == 0 {
         t("Models to download: Nothing to download").to_string()

@@ -608,6 +608,9 @@ impl DevicePolicy {
             .iter()
             .filter(|o| !over_budget(o.mem_mb, budget_mb))
             .collect();
+        if let Some(fb_npu) = Self::npu_fallback(outcomes, primary, fallback, budget_mb) {
+            return Some(fb_npu);
+        }
         Self::choose_among(&fits, primary, fallback).or_else(|| {
             outcomes
                 .iter()
@@ -620,24 +623,40 @@ impl DevicePolicy {
         })
     }
 
+    pub fn npu_fallback_pick(
+        candidates: &[BenchOutcome],
+        primary: &str,
+        fallback: &str,
+        budget_mb: f64,
+    ) -> Option<usize> {
+        let pick = Self::npu_fallback(candidates, primary, fallback, budget_mb)?;
+        candidates.iter().position(|o| std::ptr::eq(o, pick))
+    }
+
+    fn npu_fallback<'a>(
+        outcomes: &'a [BenchOutcome],
+        primary: &str,
+        fallback: &str,
+        budget_mb: f64,
+    ) -> Option<&'a BenchOutcome> {
+        let on_npu = |o: &&BenchOutcome, model: &str| o.model == model && o.device.kind == DeviceKind::Npu;
+        let passes = |model: &str| {
+            outcomes.iter().find(|o| {
+                on_npu(o, model) && o.ok && !br_contracts::model_pick::over_budget(o.mem_mb, budget_mb)
+            })
+        };
+        let primary_failed = outcomes.iter().any(|o| on_npu(&o, primary) && !o.ok);
+        if !primary_failed || passes(primary).is_some() {
+            return None;
+        }
+        passes(fallback)
+    }
+
     fn choose_among<'a>(
         outcomes: &[&'a BenchOutcome],
         primary: &str,
         fallback: &str,
     ) -> Option<&'a BenchOutcome> {
-        let primary_failed_on_npu = outcomes
-            .iter()
-            .any(|o| o.model == primary && o.device.kind == DeviceKind::Npu && !o.ok)
-            && !outcomes
-                .iter()
-                .any(|o| o.model == primary && o.device.kind == DeviceKind::Npu && o.ok);
-        if primary_failed_on_npu
-            && let Some(fb_npu) = outcomes
-                .iter()
-                .find(|o| o.model == fallback && o.device.kind == DeviceKind::Npu && o.ok)
-        {
-            return Some(fb_npu);
-        }
         Self::best(outcomes.iter().copied().filter(|o| o.model == primary && o.ok))
             .or_else(|| Self::best(outcomes.iter().copied().filter(|o| o.model == fallback && o.ok)))
     }

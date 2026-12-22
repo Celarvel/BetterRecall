@@ -4,6 +4,8 @@
 //! Theoretical FP32 TFLOPS (shaders x 2 x boost clock, vendor reference specs) for discrete GPUs,
 //! matched on the DXGI adapter name.
 
+use br_contracts::gpu_adapters::{contains_run, words};
+
 const TABLE: &[(&str, f64)] = &[
     ("gtx 750", 1.04),
     ("gtx 750 ti", 1.39),
@@ -174,26 +176,6 @@ pub fn theoretical_tflops_with_vram(name: &str, dedicated_vram: u64) -> Option<f
     )
 }
 
-fn words(name: &str) -> Vec<String> {
-    let lower = name
-        .to_lowercase()
-        .replace("(r)", " ")
-        .replace("(tm)", " ")
-        .replace(['®', '™'], " ");
-    lower
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
-fn contains_run(hay: &[String], key: &[&str]) -> bool {
-    !key.is_empty()
-        && hay
-            .windows(key.len())
-            .any(|w| w.iter().zip(key).all(|(a, b)| a == b))
-}
-
 pub fn theoretical_tflops(name: &str) -> Option<f64> {
     best_match(name).map(|(_, t)| t)
 }
@@ -210,33 +192,10 @@ fn best_match(name: &str) -> Option<(&'static str, f64)> {
         .map(|(_, key, t)| (key, t))
 }
 
-pub fn is_integrated_name(name: &str) -> bool {
-    let w = words(name);
-    let has = |s: &str| w.iter().any(|x| x == s);
-    let after = |s: &str| w.iter().position(|x| x == s).and_then(|i| w.get(i + 1));
-    if has("adreno") || has("uhd") || has("iris") {
-        return true;
-    }
-    if has("intel") && contains_run(&w, &["hd", "graphics"]) {
-        return true;
-    }
-    if has("arc") {
-        let next = after("arc").map(String::as_str).unwrap_or("");
-        return next == "graphics" || next.starts_with(|c: char| c.is_ascii_digit());
-    }
-    if has("radeon") && !has("rx") && !has("pro") && !has("vii") {
-        let next = after("radeon").map(String::as_str).unwrap_or("");
-        let apu_model = next.len() >= 4
-            && next.starts_with(|c: char| c.is_ascii_digit())
-            && next.ends_with(['m', 's']);
-        return next == "graphics" || next == "vega" || apu_model;
-    }
-    false
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use br_contracts::gpu_adapters::is_integrated_name;
 
     #[test]
     fn longest_key_wins() {

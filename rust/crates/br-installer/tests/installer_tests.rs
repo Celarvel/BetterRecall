@@ -739,11 +739,12 @@ fn installed_setup_copy_without_payload_opens_modify() {
     fs::create_dir_all(&dir).unwrap();
     let exe = dir.join("BetterRecall-Setup.exe");
     fs::write(&exe, b"MZ no payload here").unwrap();
-    let a = installed_copy_modifies(parse_args(Vec::<String>::new()).unwrap(), Some(&exe));
+    let dirs = [dir.clone()];
+    let a = installed_copy_modifies(parse_args(Vec::<String>::new()).unwrap(), Some(&exe), &dirs);
     assert_eq!(a.action, Action::Modify);
-    let u = installed_copy_modifies(parse_args(["/uninstall"]).unwrap(), Some(&exe));
+    let u = installed_copy_modifies(parse_args(["/uninstall"]).unwrap(), Some(&exe), &dirs);
     assert_eq!(u.action, Action::Uninstall);
-    let unknown = installed_copy_modifies(parse_args(Vec::<String>::new()).unwrap(), None);
+    let unknown = installed_copy_modifies(parse_args(Vec::<String>::new()).unwrap(), None, &dirs);
     assert_eq!(unknown.action, Action::Install);
     let _ = fs::remove_dir_all(&dir);
 }
@@ -4276,4 +4277,200 @@ fn install_in_another_folder_is_upgraded_and_removed_there() {
 
     uninstall(&ctx, &UninstallOpts::default()).expect("uninstall");
     assert!(!other.exists());
+}
+
+#[test]
+fn a_damaged_download_outside_the_install_folder_stays_an_install() {
+    let _why = br_testwhy::why!("C9 a truncated Setup download opened the Modify wizard or silently succeeded; only the copy in the install folder defaults to Modify");
+    use br_installer::cli::installed_copy_modifies;
+    let env = TestEnv::new("c9-truncated");
+    let exe = env.root.join("Downloads").join("BetterRecall-Setup.exe");
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    fs::write(&exe, b"MZ cut off").unwrap();
+    let args = installed_copy_modifies(
+        parse_args(["/S"]).unwrap(),
+        Some(&exe),
+        std::slice::from_ref(&env.ctx.install_dir),
+    );
+    assert_eq!(Action::Install, args.action);
+    let err = br_installer::cli::dispatch_silent_for_exe(&env.ctx, &args, &exe).expect_err("damaged file");
+    assert!(matches!(err, InstallError::Payload(_)), "{err:?}");
+}
+
+#[test]
+fn an_open_window_comes_back_after_install_and_modify() {
+    let _why = br_testwhy::why!("E16 the window closed for an update or Modify stayed closed when only the pre-release part of the version changed; Setup reopens it after the agent restart");
+    use br_installer::{TestHookEvent, TestHookGuard};
+    use windows::Win32::System::Threading::CreateEventW;
+    let env = TestEnv::new("e16-window");
+    let mut ctx = env.ctx.clone();
+    ctx.start_after = true;
+    let exe = env.build_installer("setup", b"MZ-STUB", "0.7.1-beta", &[(InstallLayout::AGENT_EXE, b"agent")]);
+    let (_server, catalog) = start_tiny_model_server();
+    let with_models = InstallOpts {
+        model_mode: ModelMode::Minimal,
+        catalog: Some(catalog.clone()),
+        ..Default::default()
+    };
+    let starts = |g: &TestHookGuard| {
+        let mut e = g.events();
+        e.retain(|e| matches!(e, TestHookEvent::StartAgent | TestHookEvent::StartUi));
+        e
+    };
+    let agent_then_window = vec![TestHookEvent::StartAgent, TestHookEvent::StartUi];
+
+    for opts in [InstallOpts::default(), with_models] {
+        let guard = TestHookGuard::install(true);
+        install(&ctx, &exe, &opts).expect("install, window closed");
+        assert_eq!(vec![TestHookEvent::StartAgent], starts(&guard));
+        drop(guard);
+        let guard = TestHookGuard::install(true);
+        guard.pretend_ui_was_open();
+        install(&ctx, &exe, &opts).expect("install, window open");
+        assert_eq!(agent_then_window, starts(&guard));
+    }
+
+    let models_dir = resolve_models_dir(&ctx.home);
+    fs::remove_dir_all(models_dir.join("comp-min")).unwrap();
+    fs::create_dir_all(models_dir.join("comp-full")).unwrap();
+    br_installer::write_model_mode(&ctx, ModelMode::Full).unwrap();
+    let ev_name: Vec<u16> = PipeNames::agent_quit_event_for(&ctx.home).encode_utf16().chain(Some(0)).collect();
+    // SAFETY: ev_name is a NUL-terminated UTF-16 event name alive across the call.
+    let ev = unsafe { CreateEventW(None, true, false, PCWSTR(ev_name.as_ptr())) }.expect("quit event");
+    let guard = TestHookGuard::install(true);
+    guard.pretend_ui_was_open();
+    modify_with_progress(
+        &ctx,
+        &ModifyOpts {
+            model_mode: ModelMode::Minimal,
+            catalog: Some(catalog),
+            trust_root: None,
+        },
+        &br_installer::NoProgress,
+    )
+    .expect("modify");
+    // SAFETY: ev is an owned event handle from CreateEventW above and is not used after closing.
+    unsafe {
+        let _ = CloseHandle(ev);
+    }
+    assert_eq!(agent_then_window, starts(&guard));
+}
+
+fn uninstall_everything(env: &TestEnv, settings: serde_json::Value) -> Outcome {
+    fs::create_dir_all(&env.ctx.home).unwrap();
+    fs::write(DataPaths::settings_file(&env.ctx.home), settings.to_string()).unwrap();
+    let exe = env.build_installer("setup", b"MZ-STUB", "0.7.1-beta", &[(InstallLayout::AGENT_EXE, b"agent")]);
+    install(&env.ctx, &exe, &InstallOpts::default()).expect("install");
+    uninstall(
+        &env.ctx,
+        &UninstallOpts {
+            delete_data: true,
+            ..Default::default()
+        },
+    )
+    .expect("uninstall")
+}
+
+#[test]
+fn delete_everything_clears_replays_in_a_folder_used_earlier() {
+    let _why = br_testwhy::why!("R3 uninstall with data removal missed clips in a replay folder used before the setting changed; it reads the remembered folders");
+    let env = TestEnv::new("r3-old-replays");
+    let (old, new) = (env.root.join("old"), env.root.join("new"));
+    for d in [&old, &new, &env.ctx.home] {
+        fs::create_dir_all(d).unwrap();
+    }
+    br_contracts::replay_folders::remember(&env.ctx.home, &old.to_string_lossy()).unwrap();
+    fs::write(old.join("20261212T101112345Z.mp4"), b"clip").unwrap();
+    fs::write(old.join("holiday.mp4"), b"mine").unwrap();
+    uninstall_everything(&env, serde_json::json!({"replay": {"exportDir": new.to_string_lossy()}}));
+    assert!(!old.join("20261212T101112345Z.mp4").exists());
+    assert!(old.join("holiday.mp4").exists());
+    assert!(!env.ctx.home.exists());
+}
+
+fn put_sized(path: &Path, size: u64) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    File::create(path).unwrap().set_len(size).unwrap();
+}
+
+fn kept_models(out: &Outcome) -> Option<PathBuf> {
+    match out {
+        Outcome::Uninstalled { models_kept, .. } => models_kept.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn delete_everything_clears_only_our_models_in_a_custom_folder() {
+    let _why = br_testwhy::why!("C10 Delete everything silently left the models in a folder outside the data folder; listed model files go, anything else stays and the folder is named");
+    let cat = Catalog::embedded().unwrap();
+    let fill = |dir: &Path, id: &str| {
+        for f in &cat.component(id).unwrap().files {
+            put_sized(&dir.join(id).join(&f.path), if f.size > 1 << 20 { 0 } else { f.size });
+        }
+    };
+    let setup = |label: &str| {
+        let env = TestEnv::new(label);
+        let dir = env.root.join("my models");
+        let listed: Vec<_> = cat
+            .component("ocr")
+            .unwrap()
+            .files
+            .iter()
+            .filter(|f| f.path != "manifest.json" && f.size > 1 << 20)
+            .map(|f| serde_json::json!({"file": f.path, "size": 0}))
+            .chain(Some(serde_json::json!({"file": "../../outside.txt", "size": 4})))
+            .collect();
+        fill(&dir, "ocr");
+        fs::write(dir.join("ocr").join("manifest.json"), serde_json::json!({"files": listed}).to_string()).unwrap();
+        fs::write(env.root.join("outside.txt"), b"mine").unwrap();
+        fs::write(dir.join(br_fetch::SELECTION_FILE), br#"{"excludeComponents":[],"excludeFiles":{},"includeFiles":{}}"#).unwrap();
+        fs::write(dir.join(br_fetch::DOWNLOAD_LOCK_FILE), b"").unwrap();
+        (env, dir)
+    };
+    let settings = |dir: &Path| serde_json::json!({"inference": {"modelDir": dir.to_string_lossy()}});
+
+    let (env, dir) = setup("c10-clean");
+    let out = uninstall_everything(&env, settings(&dir));
+    assert_eq!(None, kept_models(&out));
+    assert!(!dir.exists(), "only BetterRecall files were in it");
+    assert!(env.root.join("outside.txt").exists());
+
+    let (env, dir) = setup("c10-other-files");
+    fs::write(dir.join("notes.txt"), b"mine").unwrap();
+    let out = uninstall_everything(&env, settings(&dir));
+    assert_eq!(None, kept_models(&out));
+    assert!(dir.join("notes.txt").exists() && !dir.join("ocr").exists());
+    assert!(!dir.join(br_fetch::SELECTION_FILE).exists());
+
+    let (env, dir) = setup("c10-mixed");
+    fs::write(dir.join("ocr").join("mine.txt"), b"mine").unwrap();
+    let out = uninstall_everything(&env, settings(&dir));
+    assert_eq!(Some(dir.clone()), kept_models(&out));
+    assert_eq!(1, fs::read_dir(dir.join("ocr")).unwrap().count());
+
+    let (env, dir) = setup("c10-link");
+    let target = env.root.join("target");
+    fill(&target, "ner");
+    let made = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(dir.join("ner"))
+        .arg(target.join("ner"))
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .output()
+        .unwrap();
+    assert!(made.status.success());
+    let before = fs::read_dir(target.join("ner")).unwrap().count();
+    let out = uninstall_everything(&env, settings(&dir));
+    assert_eq!(Some(dir.clone()), kept_models(&out));
+    assert_eq!(before, fs::read_dir(target.join("ner")).unwrap().count());
+
+    let env = TestEnv::new("c10-not-ours");
+    let dir = env.root.join("my models");
+    for f in ["LICENSE", "manifest.json", "det.onnx.part.txt"] {
+        put_sized(&dir.join("ocr").join(f), 3);
+    }
+    let out = uninstall_everything(&env, settings(&dir));
+    assert_eq!(Some(dir.clone()), kept_models(&out));
+    assert_eq!(3, fs::read_dir(dir.join("ocr")).unwrap().count(), "same names, other files");
 }

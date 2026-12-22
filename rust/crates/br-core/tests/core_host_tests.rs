@@ -454,3 +454,37 @@ fn on_purged_guard_unregisters_listener_on_drop_s3_13() {
     assert_eq!(1, count2.load(Ordering::Acquire));
     host.shutdown();
 }
+
+#[test]
+fn purge_all_clears_replays_in_a_folder_used_before_the_setting_changed() {
+    let _why = br_testwhy::why!("R3 Delete everything missed plain replays in a folder used before the replay folder setting changed; the host remembers the folder at start");
+    let h = TempHome::new(Some("dpapi"));
+    let old = h.path().join("Old clips");
+    fs::create_dir_all(&old).unwrap();
+    let clip = old.join("20261212T101112345Z.mp4");
+    fs::write(&clip, [1u8]).unwrap();
+    let start = || {
+        CoreHost::create_with_hello_probe(
+            CoreHostOptions {
+                home: h.path().to_path_buf(),
+                install_dir: h.path().to_path_buf(),
+            },
+            false,
+        )
+    };
+    let set_dir = |host: &CoreHost, dir: &str| {
+        let patch = serde_json::json!({"replay": {"encryptExports": false, "exportDir": dir}});
+        assert_eq!(None, host.settings().try_update(&patch));
+    };
+    let host = start();
+    set_dir(&host, &old.to_string_lossy());
+    host.shutdown();
+    drop(host);
+    let host = start();
+    set_dir(&host, "");
+    host.open_store(&CancelToken::none()).expect("open store");
+    host.purge_all(&CancelToken::none());
+    host.shutdown();
+    assert!(!clip.exists());
+    assert!(!br_contracts::DataPaths::replay_folders_file(h.path()).exists(), "the list of used folders goes with the clips");
+}

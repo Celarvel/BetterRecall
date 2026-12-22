@@ -2143,3 +2143,92 @@ fn rebenchmark_brings_back_every_version_of_installed_models_but_not_siglip() {
     let lite: Vec<&str> = variant_components(&models, &catalog, true).iter().map(|c| c.id.as_str()).collect();
     assert_eq!(vec!["ocr"], lite);
 }
+
+#[test]
+fn the_automatic_edition_download_leaves_a_removed_model_out() {
+    let _why = br_testwhy::why!("R4 finishing an interrupted edition switch on its own brought back a model the user had removed; the automatic download skips removed models");
+    let dir = TempDir::new("edition-removed");
+    let host = make_test_host(&dir);
+    let filter = br_contracts::nsfw::FILTER_COMPONENT;
+    let m = |id: &str| format!(r#"{{"id":"{id}"}}"#).into_bytes();
+    let ids = ["silero-vad", filter];
+    let server = LocalHttpServer::start(ids.iter().map(|id| (format!("/{id}/manifest.json"), m(id))).collect());
+    let comp = |id: &str| Component {
+        id: id.to_string(),
+        sets: vec!["full".to_string()],
+        bytes: m(id).len() as u64,
+        files: vec![catalog_file("manifest.json", &m(id))],
+    };
+    host.set_catalog_for_test(Some(make_test_catalog(&server.base_url(), ids.map(comp).to_vec())));
+    host.set_on_worker_restart_for_test(Some(Arc::new(|_| {})));
+    let models = DataPaths::models_dir(&dir.path().join("home"), &br_contracts::Settings::default());
+    br_fetch::Selection::update(&models, |s| {
+        s.removed_components.insert(filter.to_string());
+    })
+    .unwrap();
+    let has = |id: &str| models.join(id).join("manifest.json").is_file();
+
+    host.models_download("edition", &mut |_| {}, &CancelToken::none()).unwrap();
+    assert!(has("silero-vad") && !has(filter));
+    assert!(br_fetch::Selection::load(&models).removed_components.contains(filter));
+
+    host.models_download("full", &mut |_| {}, &CancelToken::none()).unwrap();
+    assert!(has(filter), "a download the user starts brings it back");
+    host.shutdown();
+}
+
+#[test]
+fn a_removed_lite_model_does_not_keep_the_full_only_models() {
+    let _why = br_testwhy::why!("R4 after an automatic Lite download that left a removed model out, the Full-only models stayed on disk for good; a removed model counts as done when stale models are looked for");
+    let dir = TempDir::new("edition-removed-prune");
+    let host = make_test_host(&dir);
+    host.apply_setup_edition("lite");
+    let filter = br_contracts::nsfw::FILTER_COMPONENT;
+    let lite_embedder = br_fetch::LITE_EMBEDDER;
+    let m = |id: &str| format!(r#"{{"id":"{id}"}}"#).into_bytes();
+    let parts = [
+        ("embeddinggemma-2", "full"),
+        ("siglip2-base", "full"),
+        (filter, "lite"),
+        (lite_embedder, "lite"),
+    ];
+    let server =
+        LocalHttpServer::start(parts.iter().map(|(id, _)| (format!("/{id}/manifest.json"), m(id))).collect());
+    let comp = |(id, set): (&str, &str)| Component {
+        id: id.to_string(),
+        sets: vec![set.to_string()],
+        bytes: m(id).len() as u64,
+        files: vec![catalog_file("manifest.json", &m(id))],
+    };
+    let catalog = make_test_catalog(&server.base_url(), parts.map(comp).to_vec());
+    host.set_catalog_for_test(Some(catalog.clone()));
+    host.set_on_worker_restart_for_test(Some(Arc::new(|_| {})));
+    let models = DataPaths::models_dir(&dir.path().join("home"), &br_contracts::Settings::default());
+    for id in ["embeddinggemma-2", "siglip2-base"] {
+        fs::create_dir_all(models.join(id)).unwrap();
+        fs::write(models.join(id).join("manifest.json"), m(id)).unwrap();
+    }
+    let remove = |id: &str| {
+        br_fetch::Selection::update(&models, |s| {
+            s.removed_components.insert(id.to_string());
+        })
+        .unwrap();
+    };
+    let has = |id: &str| models.join(id).join("manifest.json").is_file();
+    remove(filter);
+    remove(lite_embedder);
+    assert_eq!(
+        vec!["siglip2-base".to_string()],
+        br_agent::host::models::stale_components(&models, &catalog, br_contracts::Edition::Lite),
+        "the Full search model stays until the Lite one is there"
+    );
+    br_fetch::Selection::update(&models, |s| {
+        s.removed_components.remove(lite_embedder);
+    })
+    .unwrap();
+
+    host.models_download("edition", &mut |_| {}, &CancelToken::none()).unwrap();
+    assert!(has(lite_embedder) && !has(filter));
+    assert!(!has("siglip2-base") && !has("embeddinggemma-2"));
+    host.shutdown();
+}

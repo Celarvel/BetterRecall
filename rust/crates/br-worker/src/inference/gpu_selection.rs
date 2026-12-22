@@ -43,7 +43,7 @@ impl GpuSelection {
             .iter()
             .filter(|d| d.kind == DeviceKind::Gpu && d.ep == "OpenVINO")
             .collect();
-        let wanted = Some(a.is_intel_integrated());
+        let wanted = Some(a.is_integrated());
         ov.iter()
             .find(|d| d.integrated == wanted)
             .copied()

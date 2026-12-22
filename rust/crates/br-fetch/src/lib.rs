@@ -17,5 +17,5 @@ pub use download::{
 };
 pub use error::FetchError;
 pub use selection::{
-    Backend, HardwareProfile, SELECTION_FILE, Selection, prune_unwanted, remove_old_models,
+    Backend, HardwareProfile, SELECTION_FILE, Selection, prune_unwanted, remove_from_shared_folder, remove_old_models,
 };
