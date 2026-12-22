@@ -53,6 +53,7 @@ pub struct LineBuffer {
     buf: Vec<u8>,
     start: usize,
     end: usize,
+    partial: Vec<u8>,
 }
 
 impl LineBuffer {
@@ -61,6 +62,7 @@ impl LineBuffer {
             buf: vec![0u8; capacity.max(1)],
             start: 0,
             end: 0,
+            partial: Vec::new(),
         }
     }
 
@@ -69,12 +71,18 @@ impl LineBuffer {
         max_bytes: impl Fn(&[u8]) -> usize,
         mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
     ) -> Result<Option<String>, LineError> {
-        let mut acc = Vec::new();
+        let mut acc = std::mem::take(&mut self.partial);
         loop {
             if self.start == self.end {
                 self.start = 0;
                 self.end = 0;
-                self.end = read(&mut self.buf)?;
+                self.end = match read(&mut self.buf) {
+                    Ok(n) => n,
+                    Err(e) => {
+                        self.partial = acc;
+                        return Err(e.into());
+                    }
+                };
                 if self.end == 0 {
                     return Ok((!acc.is_empty()).then(|| decode_line(&acc)));
                 }
@@ -317,5 +325,27 @@ mod tests {
         assert_eq!(Some("one".to_string()), read(Ok(b"one\n")).unwrap());
         assert!(read(Err(io::ErrorKind::TimedOut.into())).is_err());
         assert_eq!(Some("two".to_string()), read(Ok(b"two\n")).unwrap());
+    }
+
+    #[test]
+    fn a_failed_read_keeps_the_half_line() {
+        let _why = br_testwhy::why!("0.8.0 L15 review R1: a read error dropped the bytes of a line that had already arrived, so the next line came out cut");
+        let mut lines = LineBuffer::new(64);
+        let mut input = [Some(&b"part-"[..]), None, Some(&b"rest\nnext\n"[..])].into_iter();
+        let mut read = || {
+            lines.read_line(
+                |_| 64,
+                |buf| match input.next().flatten() {
+                    Some(b) => {
+                        buf[..b.len()].copy_from_slice(b);
+                        Ok(b.len())
+                    }
+                    None => Err(io::ErrorKind::TimedOut.into()),
+                },
+            )
+        };
+        assert!(read().is_err());
+        assert_eq!(Some("part-rest".to_string()), read().unwrap());
+        assert_eq!(Some("next".to_string()), read().unwrap());
     }
 }
