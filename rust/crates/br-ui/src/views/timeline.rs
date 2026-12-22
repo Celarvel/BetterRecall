@@ -513,7 +513,7 @@ impl TimelineView {
     }
 
     fn viewer_copy_text(&mut self, cx: &mut Context<Self>) {
-        let text = self.detail.detail_text.clone();
+        let text = self.detail.text().to_string();
         if text.trim().is_empty() {
             return;
         }
@@ -1003,12 +1003,12 @@ impl TimelineView {
                 this.detail.is_busy = false;
                 match res {
                     Ok(detail) => {
-                        this.detail.detail_text = detail.text;
+                        this.detail.set_text(detail.text);
                         this.detail.fg_app = detail.fg_app;
                         this.detail.error_message = None;
                     }
                     Err(err) => {
-                        this.detail.detail_text.clear();
+                        this.detail.set_text(String::new());
                         this.detail.error_message = Some(err.message);
                     }
                 }
@@ -1026,8 +1026,8 @@ impl TimelineView {
         let title = item.title.clone();
         let fallback_snippet = item.snippet.clone();
         let cached_detail = (self.detail.item.as_ref().is_some_and(|cur| cur.id == id)
-            && !self.detail.detail_text.is_empty())
-        .then(|| self.detail.detail_text.clone());
+            && !self.detail.text().is_empty())
+        .then(|| self.detail.text().to_string());
         let assets_dir = self.assets_dir.clone();
         let agent = self.agent.clone();
 

@@ -23,7 +23,7 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption};
 use crate::i18n::{tr, trf};
 use crate::mock::{CaptureItem, format_date_time_upper_g, format_duration};
-use crate::views::detail_pane::{DetailCallbacks, DetailState, ocr_paragraphs};
+use crate::views::detail_pane::{DetailCallbacks, DetailState};
 use crate::views::templates::CaptureImageSource;
 
 pub const VIEWER_MARGIN: f32 = 24.0;
@@ -619,12 +619,8 @@ fn render_details(
         .filter(|b| b.capture_id == item.id)
         .cloned();
 
-    let text = &detail.detail_text;
-    let paragraphs = if item.is_audio() || text.trim() == item.display_title().trim() {
-        Vec::new()
-    } else {
-        ocr_paragraphs(text)
-    };
+    let text = detail.text();
+    let paragraphs = detail.shown_paragraphs(item);
     let transcript = (item.is_audio() && !text.is_empty()).then(|| text.clone());
     let copy_text = cb.on_copy_text.clone();
     let close_result = cb.on_close_result.clone();
@@ -707,8 +703,8 @@ fn render_details(
                                             .on_click(move |_, window, cx| copy_text(window, cx)),
                                     ),
                             )
-                            .children(paragraphs.into_iter().map(|p| {
-                                body(p).w_full().text_color(t.text_primary)
+                            .children(paragraphs.iter().map(|p| {
+                                body(p.clone()).w_full().text_color(t.text_primary)
                             })),
                     )
                 })

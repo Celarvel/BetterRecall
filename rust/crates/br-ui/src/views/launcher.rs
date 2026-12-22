@@ -580,7 +580,7 @@ impl LauncherView {
                 }
             }
             ViewerKey::CopyText => {
-                let text = self.detail.detail_text.clone();
+                let text = self.detail.text().to_string();
                 if !text.trim().is_empty() {
                     self.message_text = match platform::clipboard::copy_text_excluded(&text) {
                         Ok(()) => tr("Copied. It stays out of clipboard history.").to_string(),
@@ -1292,12 +1292,12 @@ impl LauncherView {
                 this.detail.is_busy = false;
                 match res {
                     Ok(d) => {
-                        this.detail.detail_text = d.text;
+                        this.detail.set_text(d.text);
                         this.detail.fg_app = d.fg_app;
                         this.detail.error_message = None;
                     }
                     Err(e) => {
-                        this.detail.detail_text.clear();
+                        this.detail.set_text(String::new());
                         this.detail.error_message = Some(e.message);
                     }
                 }
