@@ -56,6 +56,7 @@ impl TempDir {
         let id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
         let pid = std::process::id();
         let path = root.join(format!("br-agent-{prefix}-{pid}-{id}"));
+        let _ = fs::remove_dir_all(&path);
         let _ = fs::create_dir_all(&path);
         Self { path }
     }
@@ -151,8 +152,8 @@ pub fn new_audio_capture(text: &str) -> NewAudioCapture {
 }
 
 pub struct RealStore {
-    pub dir: TempDir,
     pub store: Arc<EncryptedStore>,
+    pub dir: TempDir,
 }
 
 impl RealStore {

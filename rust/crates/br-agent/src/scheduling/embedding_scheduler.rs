@@ -848,7 +848,10 @@ impl EmbeddingScheduler {
                 if !wake_now {
                     let w = self.inner.wake.lock().unwrap_or_else(|e| e.into_inner());
                     if !w.signaled && !ct.is_cancelled() {
-                        let _ = self.inner.wake_cv.wait_timeout(w, wait);
+                        let _ = self
+                            .inner
+                            .wake_cv
+                            .wait_timeout_while(w, wait, |w| !w.signaled && !ct.is_cancelled());
                     }
                 }
             }
