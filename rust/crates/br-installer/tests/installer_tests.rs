@@ -739,11 +739,12 @@ fn installed_setup_copy_without_payload_opens_modify() {
     fs::create_dir_all(&dir).unwrap();
     let exe = dir.join("BetterRecall-Setup.exe");
     fs::write(&exe, b"MZ no payload here").unwrap();
-    let a = installed_copy_modifies(parse_args(Vec::<String>::new()).unwrap(), Some(&exe));
+    let dirs = [dir.clone()];
+    let a = installed_copy_modifies(parse_args(Vec::<String>::new()).unwrap(), Some(&exe), &dirs);
     assert_eq!(a.action, Action::Modify);
-    let u = installed_copy_modifies(parse_args(["/uninstall"]).unwrap(), Some(&exe));
+    let u = installed_copy_modifies(parse_args(["/uninstall"]).unwrap(), Some(&exe), &dirs);
     assert_eq!(u.action, Action::Uninstall);
-    let unknown = installed_copy_modifies(parse_args(Vec::<String>::new()).unwrap(), None);
+    let unknown = installed_copy_modifies(parse_args(Vec::<String>::new()).unwrap(), None, &dirs);
     assert_eq!(unknown.action, Action::Install);
     let _ = fs::remove_dir_all(&dir);
 }
@@ -4276,4 +4277,22 @@ fn install_in_another_folder_is_upgraded_and_removed_there() {
 
     uninstall(&ctx, &UninstallOpts::default()).expect("uninstall");
     assert!(!other.exists());
+}
+
+#[test]
+fn a_damaged_download_outside_the_install_folder_stays_an_install() {
+    let _why = br_testwhy::why!("C9 a truncated Setup download opened the Modify wizard or silently succeeded; only the copy in the install folder defaults to Modify");
+    use br_installer::cli::installed_copy_modifies;
+    let env = TestEnv::new("c9-truncated");
+    let exe = env.root.join("Downloads").join("BetterRecall-Setup.exe");
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    fs::write(&exe, b"MZ cut off").unwrap();
+    let args = installed_copy_modifies(
+        parse_args(["/S"]).unwrap(),
+        Some(&exe),
+        std::slice::from_ref(&env.ctx.install_dir),
+    );
+    assert_eq!(Action::Install, args.action);
+    let err = br_installer::cli::dispatch_silent_for_exe(&env.ctx, &args, &exe).expect_err("damaged file");
+    assert!(matches!(err, InstallError::Payload(_)), "{err:?}");
 }
