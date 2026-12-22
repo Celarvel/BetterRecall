@@ -1341,3 +1341,25 @@ fn an_empty_config_file_counts_as_a_missing_one_c16() {
         assert_eq!(blank.starts_with(b"\xEF\xBB\xBF"), fs::read(&cfg).unwrap().starts_with(b"\xEF\xBB\xBF"));
     }
 }
+
+#[test]
+fn a_failed_write_leaves_no_new_backup_s21_e17() {
+    let _why = br_testwhy::why!("s21 E17: when a client's config could not be replaced, Add failed but left a new .bak-betterrecall file; a backup made by the failed call is removed, an older one stays");
+    use std::os::windows::fs::OpenOptionsExt;
+    let tmp = new_test_dir("failed-write");
+    let env = env_in(tmp.path());
+    let config = env.home.join(".cursor").join("mcp.json");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, "{}").unwrap();
+    let bak = config.with_file_name("mcp.json.bak-betterrecall");
+    let held = fs::OpenOptions::new().read(true).share_mode(3).open(&config).unwrap();
+    assert!(matches!(add(&env, "cursor", &sample_relay(), None), Err(ClientError::Io { .. })));
+    assert!(!bak.exists());
+
+    fs::write(&bak, "older").unwrap();
+    assert!(add(&env, "cursor", &sample_relay(), None).is_err());
+    assert_eq!("older", fs::read_to_string(&bak).unwrap());
+    drop(held);
+    assert_no_temp_files(config.parent().unwrap());
+    assert!(add(&env, "cursor", &sample_relay(), None).is_ok());
+}

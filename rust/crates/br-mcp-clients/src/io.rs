@@ -116,6 +116,14 @@ pub(crate) fn write_text_file(
         }
     }
 
+    let made = backup.written.clone();
+    let undo = |e: ClientError| {
+        if let Some(bak) = &made {
+            let _ = fs::remove_file(bak);
+        }
+        e
+    };
+
     let normalized = normalize_newlines(body, style.crlf);
     let mut bytes = Vec::with_capacity(normalized.len() + if style.has_bom { 3 } else { 0 });
     if style.has_bom {
@@ -123,23 +131,23 @@ pub(crate) fn write_text_file(
     }
     bytes.extend_from_slice(normalized.as_bytes());
 
-    let (tmp_path, mut file) = create_temp_file(parent)?;
+    let (tmp_path, mut file) = create_temp_file(parent).map_err(undo)?;
     let write_res = file.write_all(&bytes).and_then(|()| file.sync_all());
     drop(file);
     if let Err(source) = write_res {
         let _ = fs::remove_file(&tmp_path);
-        return Err(ClientError::Io {
+        return Err(undo(ClientError::Io {
             path: strip_verbatim_prefix(tmp_path),
             source,
-        });
+        }));
     }
 
     if let Err(source) = fs::rename(&tmp_path, &target) {
         let _ = fs::remove_file(&tmp_path);
-        return Err(ClientError::Io {
+        return Err(undo(ClientError::Io {
             path: strip_verbatim_prefix(target),
             source,
-        });
+        }));
     }
 
     Ok(backup)
