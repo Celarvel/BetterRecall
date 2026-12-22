@@ -404,6 +404,23 @@ impl CaptureItem {
         }
     }
 
+    pub fn name_lines(&self) -> String {
+        const MAX_TITLE: usize = 120;
+        let full = self.display_title().split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut name: String = full.chars().take(MAX_TITLE).collect();
+        if name.len() < full.len() {
+            name.push('…');
+        }
+        let when = format_date_time_upper_g(self.ts);
+        let app = app_name(&self.app);
+        let below = if self.title.trim().is_empty() || app.is_empty() {
+            when
+        } else {
+            format!("{app} · {when}")
+        };
+        if name.is_empty() { below } else { format!("{name}\n{below}") }
+    }
+
     pub fn badge_text(&self) -> &str {
         if !self.site.is_empty() {
             &self.site
