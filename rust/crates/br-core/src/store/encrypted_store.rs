@@ -2338,6 +2338,7 @@ impl EncryptedStore {
             let mut failed = None;
             let mut images_left = None;
             let mut rows_done = true;
+            self.set_damaged_months_aside(&mut st, &rids)?;
             let set_aside = self.set_aside_with(&st, &rids)?;
             let before = st.deleted.len();
             let n = match self.delete_rows_locked(&mut st, &rids) {

@@ -1690,7 +1690,8 @@ fn purge_clears_vector_index_and_raises_notice_on_keyframe_db_failure_s3_6() {
     assert!(kf_path.exists());
 
     t.close();
-    fs::write(&kf_path, b"not a sqlite database").expect("corrupt month db");
+    let other: Vec<u8> = (0..8192u32).map(|i| (i * 31 % 251) as u8).collect();
+    fs::write(&kf_path, other).expect("month db that cannot be judged");
     t.reopen();
 
     assert_eq!(
@@ -1705,7 +1706,7 @@ fn purge_clears_vector_index_and_raises_notice_on_keyframe_db_failure_s3_6() {
     t.store().on_purged(move |n| n_cb.lock().unwrap().push(n.clone()));
 
     let res = t.store().purge(&PurgeScope::for_app("chrome.exe"));
-    assert!(res.is_err(), "corrupt month DB must cause purge to return Err");
+    assert!(res.is_err(), "a month DB that cannot be opened must cause purge to return Err");
 
     assert!(t.store().get(&id).expect("get").is_none());
     assert!(
