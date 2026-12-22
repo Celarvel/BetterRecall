@@ -2144,10 +2144,19 @@ impl EncryptedStore {
         st: &mut WriteState,
         rids: &[i64],
     ) -> Result<usize, StoreError> {
+        self.delete_rows_skipping_locked(st, rids, &mut HashSet::new())
+    }
+
+    // LOCK: `stuck` holds the months whose image file failed once; a delete in slices waits only once for each.
+    fn delete_rows_skipping_locked(
+        &self,
+        st: &mut WriteState,
+        rids: &[i64],
+        stuck: &mut HashSet<String>,
+    ) -> Result<usize, StoreError> {
         let mut total = 0usize;
         let mut images = 0usize;
         let mut reason = None;
-        let mut stuck: HashSet<String> = HashSet::new();
         for chunk in rids.chunks(500) {
             let list = in_list(chunk);
             Self::delete_chats_citing_locked(st.w()?, chunk)?;
@@ -2189,6 +2198,8 @@ impl EncryptedStore {
             for (m, l) in months {
                 if stuck.contains(&m) {
                     images += l.len();
+                    reason.get_or_insert_with(|| "image file in use".to_string());
+                    st.orphans_swept = false;
                 } else if let Err(e) = self.delete_images_locked(st, &m, &l) {
                     images += l.len();
                     reason.get_or_insert(e.to_string());
@@ -2211,8 +2222,9 @@ impl EncryptedStore {
         &self,
         st: &mut WriteState,
         rids: &[i64],
+        stuck: &mut HashSet<String>,
     ) -> Result<usize, StoreError> {
-        match self.delete_rows_locked(st, rids) {
+        match self.delete_rows_skipping_locked(st, rids, stuck) {
             Err(e @ StoreError::ImagesLeft { rows, .. }) => {
                 Log::warn_err("deleted rows", &e.to_string());
                 Ok(rows)
@@ -2338,6 +2350,7 @@ impl EncryptedStore {
             let mut failed = None;
             let mut images_left = None;
             let mut rows_done = true;
+            self.set_damaged_months_aside(&mut st, &rids)?;
             let set_aside = self.set_aside_with(&st, &rids)?;
             let before = st.deleted.len();
             let n = match self.delete_rows_locked(&mut st, &rids) {
@@ -3566,6 +3579,7 @@ impl EncryptedStore {
         // PRIVACY: a step that fails does not keep the later ones from removing what is due; the first error is returned at the end.
         let mut failed: Option<StoreError> = None;
         let mut expired = 0usize;
+        let mut stuck = HashSet::new();
         while retention
             && match self.maintenance_slice(cancel, |st| {
                 let mut rids = Vec::new();
@@ -3581,7 +3595,7 @@ impl EncryptedStore {
                 if rids.is_empty() {
                     return Ok(false);
                 }
-                expired += self.delete_expired_locked(st, &rids)?;
+                expired += self.delete_expired_locked(st, &rids, &mut stuck)?;
                 Ok(true)
             }) {
                 Err(e) if stops_maintenance(&e) => return Err(e),
@@ -3663,7 +3677,7 @@ impl EncryptedStore {
         {
             for d in first_day..=last_day {
                 match self.maintenance_slice(cancel, |st| {
-                    self.thin_day_locked(st, &settings.retention, now, cutoff, d)
+                    self.thin_day_locked(st, &settings.retention, now, cutoff, d, &mut stuck)
                 }) {
                     Ok(n) => thinned += n,
                     Err(e) if stops_maintenance(&e) => return Err(e),
