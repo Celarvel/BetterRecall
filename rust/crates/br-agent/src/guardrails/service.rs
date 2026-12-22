@@ -79,6 +79,12 @@ impl DeniedTrail {
 
     pub fn scanned(&mut self, denied: &[(isize, Rect)], now_ms: i64) {
         for w in &mut self.windows {
+            if w.live
+                && !denied.iter().any(|&(h, _)| h == w.hwnd)
+                && let Some(last) = w.seen.iter_mut().max_by_key(|(_, at)| *at)
+            {
+                last.1 = now_ms;
+            }
             w.live = false;
         }
         for &(hwnd, r) in denied {

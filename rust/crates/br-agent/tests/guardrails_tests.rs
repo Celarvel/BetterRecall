@@ -516,8 +516,13 @@ fn denied_window_stays_masked_where_it_was_for_half_a_second() {
 
     assert_eq!(vec![b], t.refresh(1_800, |_| None), "closing animation");
     t.scanned(&[], 1_900);
-    assert_eq!(vec![b], t.refresh(2_200, |_| Some(b)));
-    assert!(t.refresh(2_201, |_| Some(b)).is_empty(), "gone for KEEP_MS");
+    t.scanned(&[], 2_100);
+    assert_eq!(
+        vec![b],
+        t.refresh(2_400, |_| Some(b)),
+        "kept from the scan that missed it, however old the last look was"
+    );
+    assert!(t.refresh(2_401, |_| Some(b)).is_empty(), "gone for KEEP_MS");
 }
 
 #[test]
