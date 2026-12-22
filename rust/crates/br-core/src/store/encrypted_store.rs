@@ -5,7 +5,7 @@
 //! SQLCipher scheme (`legacy=4`) and a raw 256-bit key, WAL, `secure_delete=ON`.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -29,12 +29,30 @@ use crate::crypto::KeyVault;
 use crate::log::Log;
 use crate::sqlite::{Connection, SqliteError, Statement, Transaction, Value};
 use crate::store::ids::Ids;
+use crate::store::side_index::OCR_ROWS;
 use crate::store::storage::MonthRebuild;
 use crate::store::vector_index::{BinaryVectorIndex, VectorFilter, VectorIndex};
 use crate::store::{StoreError, TimedMutex, TimedMutexGuard};
+use crate::win32;
 
 pub(crate) const STATE_PENDING: i32 = 0;
 pub(crate) const STATE_FAILED: i32 = 2;
+
+enum ScopeValue {
+    Int(i64),
+    Text(String),
+}
+
+impl ScopeValue {
+    fn as_value(&self) -> Value<'_> {
+        match self {
+            Self::Int(v) => Value::Int64(*v),
+            Self::Text(v) => Value::Text(v),
+        }
+    }
+}
+
+type ScopePart = (&'static str, Vec<(&'static str, ScopeValue)>);
 
 type JobRow = (i64, String, i32, Option<String>, Option<String>, bool, bool, bool);
 
@@ -49,8 +67,8 @@ const TAKE_PENDING_SQL: &str = "SELECT j.rid, c.id, c.kind, c.text, c.kf_month, 
      WHERE c.state = 0 ORDER BY c.ts DESC LIMIT $n";
 
 const TAKE_BACKLOG_SQL: &str = "SELECT j.rid, c.id, c.kind, c.text, c.kf_month, c.has_keyframe, 0, c.change_pct, c.is_switch
-     FROM jobs j JOIN captures c ON c.rid = j.rid
-     WHERE c.state <> 0 ORDER BY c.ts DESC LIMIT $n";
+     FROM jobs j CROSS JOIN captures c ON c.rid = j.rid
+     WHERE c.state <> 0 ORDER BY j.rid DESC LIMIT $n";
 
 const PENDING_NEW_COUNT_SQL: &str =
     "SELECT count(*) FROM captures c CROSS JOIN jobs j ON j.rid = c.rid WHERE c.state = 0";
@@ -71,6 +89,11 @@ const FTS_REBUILD_ROWS: usize = 64;
 const MARK_WORD_BASE: u32 = 0xF0000;
 const FTS_REBUILD_SLICE: Duration = Duration::from_millis(25);
 const FTS_REBUILD_PAUSE: Duration = Duration::from_millis(5);
+pub(crate) const BULK_DELETE_ROWS: usize = 1000;
+const BULK_SLICE_ROWS: usize = 500;
+const RETENTION_SLICE_ROWS: usize = 250;
+const TRUNCATE_BATCH_ROWS: i64 = 500;
+const ORPHAN_SLICE_ROWS: i64 = 2000;
 
 pub(crate) type KeyFn = Arc<dyn Fn() -> Result<Zeroizing<Vec<u8>>, StoreError> + Send + Sync>;
 pub(crate) type PurgeListener = Arc<dyn Fn(&PurgeNotice) + Send + Sync>;
@@ -105,6 +128,7 @@ pub(crate) struct WriteState {
     pub(crate) rebuild: Option<MonthRebuild>,
     pub(crate) rebuild_pauses: usize,
     pub(crate) orphans_swept: bool,
+    pub(crate) bulk_left: BTreeSet<i64>,
     pub(crate) mono_ms: MonoClockFn,
     pub(crate) after_rebuild_batch: Option<RebuildHook>,
 }
@@ -139,6 +163,10 @@ pub struct EncryptedStore {
     pub(crate) vacuum_ram_budget_bytes: AtomicI64,
     pub(crate) legacy_rebuild_min_free_bytes: AtomicI64,
     pub(crate) rebuild_batch_rows: AtomicUsize,
+    // LOCK: taken before wl and held for a whole purge; the purge gives wl back between slices.
+    purge_gate: Mutex<()>,
+    rows: AtomicI64,
+    vectors: AtomicI64,
     listeners: Mutex<Vec<(u64, PurgeListener)>>,
     next_listener_id: AtomicU64,
     last_timings: Mutex<Option<String>>,
@@ -218,6 +246,7 @@ impl EncryptedStore {
                 rebuild: None,
                 rebuild_pauses: 0,
                 orphans_swept: false,
+                bulk_left: BTreeSet::new(),
                 mono_ms: default_mono,
                 after_rebuild_batch: None,
             }),
@@ -229,6 +258,9 @@ impl EncryptedStore {
             vacuum_ram_budget_bytes: AtomicI64::new(128 * 1024 * 1024),
             legacy_rebuild_min_free_bytes: AtomicI64::new(64 * 1024 * 1024),
             rebuild_batch_rows: AtomicUsize::new(32),
+            purge_gate: Mutex::new(()),
+            rows: AtomicI64::new(0),
+            vectors: AtomicI64::new(0),
             listeners: Mutex::new(Vec::new()),
             next_listener_id: AtomicU64::new(1),
             last_timings: Mutex::new(None),
@@ -413,8 +445,13 @@ impl EncryptedStore {
         rv.exec_batch("PRAGMA cache_size=-16384")?;
 
         let space = read_space(&w)?;
+        let (rows, vectors) = Self::count_rows(&w)?;
+        self.rows.store(rows, Ordering::Relaxed);
+        self.vectors.store(vectors, Ordering::Relaxed);
+        let clean = Self::take_keyframes_clean(&w)?;
         let mut st = self.wl.lock();
         st.space = space;
+        st.orphans_swept = clean;
         st.w = Some(w);
         *self.rl.lock().expect("rl") = Some(r);
         *self.vl.lock().expect("vl") = Some(rv);
@@ -456,6 +493,7 @@ impl EncryptedStore {
         Self::migrate_fts(w)?;
         Self::migrate_replay_ocr_rev(w)?;
         Self::migrate_fts_split(w)?;
+        Self::migrate_side_index(w)?;
         Ok(())
     }
 
@@ -587,7 +625,7 @@ impl EncryptedStore {
         Ok(())
     }
 
-    fn migrate_fts(w: &Connection) -> Result<(), StoreError> {
+    pub(crate) fn migrate_fts(w: &Connection) -> Result<(), StoreError> {
         if w.query_scalar_string("SELECT v FROM meta WHERE k='fts_secure_delete'", &[])?
             .is_some()
         {
@@ -707,36 +745,7 @@ impl EncryptedStore {
         };
         let w = st.w()?;
         let sw = Instant::now();
-        let compat_tr = space
-            .text_revision
-            .as_deref()
-            .filter(|s| !s.is_empty());
-        let mut stmt = if let Some(tr) = compat_tr {
-            let mut s = w.prepare(
-                "SELECT v.rid, v.dim, v.bin, c.ts, c.kind, c.app_lc, c.site
-                 FROM vectors v JOIN captures c ON c.rid = v.rid
-                 WHERE c.state = 1
-                   AND ((v.model_id = $m AND v.revision = $r) OR (v.revision = $tr AND v.dim = $d))",
-            )?;
-            s.bind_all(&[
-                ("$m", Value::Text(&space.model_id)),
-                ("$r", Value::Text(&space.revision)),
-                ("$tr", Value::Text(tr)),
-                ("$d", Value::Int(space.dim)),
-            ])?;
-            s
-        } else {
-            let mut s = w.prepare(
-                "SELECT v.rid, v.dim, v.bin, c.ts, c.kind, c.app_lc, c.site
-                 FROM vectors v JOIN captures c ON c.rid = v.rid
-                 WHERE c.state = 1 AND v.model_id = $m AND v.revision = $r",
-            )?;
-            s.bind_all(&[
-                ("$m", Value::Text(&space.model_id)),
-                ("$r", Value::Text(&space.revision)),
-            ])?;
-            s
-        };
+        let mut stmt = w.prepare(&Self::index_rows_sql(w, space)?)?;
         let mut n = 0usize;
         let mut words = Vec::new();
         while stmt.step()? {
@@ -772,6 +781,9 @@ impl EncryptedStore {
         if info.dim <= 0 || info.dim > 8192 {
             return Err(StoreError::InvalidArgument("Bad dim.".to_string()));
         }
+        while self.shorten_vectors_ahead(info)? {
+            thread::sleep(FTS_REBUILD_PAUSE);
+        }
         let mut st = self.wl.lock();
         st.check_open()?;
         let old = st.space.clone();
@@ -780,7 +792,8 @@ impl EncryptedStore {
             && old_space.revision == info.revision
         {
             if info.dim < old_space.dim {
-                Self::truncate_vectors(st.w()?, info.dim as usize)?;
+                while Self::truncate_vectors(st.w()?, info.dim)? > 0 {}
+                Log::info(&format!("vectors shortened to {}-d", info.dim));
             }
             if info.dim > old_space.dim {
                 Self::queue_short_vectors(st.w()?, info)?;
@@ -803,7 +816,7 @@ impl EncryptedStore {
             let other = st
                 .w()?
                 .query_scalar_i64(
-                    "SELECT count(*) FROM vectors WHERE model_id<>$m OR revision<>$r",
+                    "SELECT count(*) FROM vecidx WHERE space IN (SELECT id FROM vecspaces WHERE model_id<>$m OR revision<>$r)",
                     &[
                         ("$m", Value::Text(&info.model_id)),
                         ("$r", Value::Text(&info.revision)),
@@ -857,7 +870,7 @@ impl EncryptedStore {
             }
             w.execute(
                 "INSERT OR IGNORE INTO jobs(rid, created)
-                 SELECT c.rid, $now FROM captures c LEFT JOIN vectors v ON v.rid = c.rid
+                 SELECT c.rid, $now FROM captures c LEFT JOIN vecidx v ON v.rid = c.rid
                  WHERE c.state = 1
                    AND v.rid IS NULL
                    AND ((c.kind IN (0, 2) AND c.has_keyframe = 1) OR (c.kind = 1 AND c.text IS NOT NULL AND c.text <> ''))",
@@ -892,9 +905,9 @@ impl EncryptedStore {
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;
         Ok(r.query_scalar_i64(
-            "SELECT count(*) FROM captures c JOIN vectors v ON v.rid = c.rid
-             WHERE c.state = 1
-               AND (v.model_id <> $m OR v.revision <> $r)
+            "SELECT count(*) FROM vecidx v INDEXED BY ix_vecidx_space CROSS JOIN captures c ON c.rid = v.rid
+             WHERE v.space IN (SELECT id FROM vecspaces WHERE model_id <> $m OR revision <> $r)
+               AND +c.state = 1
                AND ((c.kind IN (0, 2) AND c.has_keyframe = 1) OR (c.kind = 1 AND c.text IS NOT NULL AND c.text <> ''))",
             &[
                 ("$m", Value::Text(&info.model_id)),
@@ -910,18 +923,20 @@ impl EncryptedStore {
             st.check_open()?;
         }
         let cond = if to_siglip {
-            "v.rid IS NULL OR lower(v.model_id) NOT LIKE '%siglip2%'"
+            "v.rid IS NULL OR lower(s.model_id) NOT LIKE '%siglip2%'"
         } else {
-            "v.rid IS NULL OR lower(v.model_id) LIKE '%siglip2%'"
+            "v.rid IS NULL OR lower(s.model_id) LIKE '%siglip2%'"
         };
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;
         let img_sql = format!(
-            "SELECT count(*) FROM captures c LEFT JOIN vectors v ON v.rid = c.rid
+            "SELECT count(*) FROM captures c INDEXED BY ix_captures_ocr
+             LEFT JOIN vecidx v ON v.rid = c.rid LEFT JOIN vecspaces s ON s.id = v.space
              WHERE c.state = 1 AND c.kind IN (0, 2) AND c.has_keyframe = 1 AND ({cond})"
         );
         let txt_sql = format!(
-            "SELECT count(*) FROM captures c LEFT JOIN vectors v ON v.rid = c.rid
+            "SELECT count(*) FROM captures c
+             LEFT JOIN vecidx v ON v.rid = c.rid LEFT JOIN vecspaces s ON s.id = v.space
              WHERE c.state = 1 AND c.kind = 1 AND c.text IS NOT NULL AND c.text <> '' AND ({cond})"
         );
         let images = r.query_scalar_i64(&img_sql, &[])?.unwrap_or(0);
@@ -940,9 +955,9 @@ impl EncryptedStore {
         let tx = Self::begin_write(w)?;
         let n = w.execute(
             "INSERT OR IGNORE INTO jobs(rid, created)
-             SELECT c.rid, $now FROM captures c LEFT JOIN vectors v ON v.rid = c.rid
+             SELECT c.rid, $now FROM captures c LEFT JOIN vecidx v ON v.rid = c.rid
              WHERE c.state = 1
-               AND (v.rid IS NULL OR v.model_id <> $m OR v.revision <> $r)
+               AND (v.rid IS NULL OR v.space IN (SELECT id FROM vecspaces WHERE model_id <> $m OR revision <> $r))
                AND ((c.kind IN (0, 2) AND c.has_keyframe = 1) OR (c.kind = 1 AND c.text IS NOT NULL AND c.text <> ''))",
             &[
                 ("$now", Value::Int64(now)),
@@ -957,17 +972,7 @@ impl EncryptedStore {
     pub fn count_stale_ocr(&self, cur: &str) -> Result<i64, StoreError> {
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;
-        Ok(r.query_scalar_i64(
-            "SELECT count(*) FROM captures
-             WHERE kind IN (0, 2) AND state = 1 AND has_keyframe = 1
-               AND (ocr_rev IS NULL OR (ocr_rev <> $cur AND ocr_rev <> $unread AND ocr_rev <> $win))",
-            &[
-                ("$cur", Value::Text(cur)),
-                ("$unread", Value::Text(br_contracts::ocr_models::UNREAD_OCR_REV)),
-                ("$win", Value::Text(br_contracts::ocr_models::WINDOWS_OCR_REV)),
-            ],
-        )?
-        .unwrap_or(0))
+        Self::count_stale_ocr_rows(r, cur)
     }
 
     pub fn stale_ocr_batch(&self, cur: &str, limit: usize) -> Result<Vec<StaleOcrRow>, StoreError> {
@@ -976,28 +981,7 @@ impl EncryptedStore {
         }
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;
-        let mut stmt = r.prepare(
-            "SELECT rid, id, title, app FROM captures
-             WHERE kind IN (0, 2) AND state = 1 AND has_keyframe = 1
-               AND (ocr_rev IS NULL OR (ocr_rev <> $cur AND ocr_rev <> $unread AND ocr_rev <> $win))
-             ORDER BY rid ASC LIMIT $limit",
-        )?;
-        stmt.bind_all(&[
-            ("$cur", Value::Text(cur)),
-            ("$unread", Value::Text(br_contracts::ocr_models::UNREAD_OCR_REV)),
-            ("$win", Value::Text(br_contracts::ocr_models::WINDOWS_OCR_REV)),
-            ("$limit", Value::Int64(limit as i64)),
-        ])?;
-        let mut out = Vec::new();
-        while stmt.step()? {
-            out.push(StaleOcrRow {
-                rid: stmt.get_i64(0)?,
-                id: stmt.get_string(1)?,
-                title: stmt.get_string(2)?,
-                app: stmt.get_string(3)?,
-            });
-        }
-        Ok(out)
+        Self::stale_ocr_rows(r, cur, limit)
     }
 
     pub fn replace_capture_text(
@@ -1102,18 +1086,37 @@ impl EncryptedStore {
     }
 
     pub fn queue_vectorless_screens(&self) -> Result<usize, StoreError> {
-        let st = self.wl.lock();
-        st.check_open()?;
+        let mut rids = Vec::new();
+        {
+            let rl = self.rl.lock().expect("rl");
+            let r = rl.as_ref().ok_or(StoreError::Disposed)?;
+            let mut stmt = r.prepare(&format!(
+                "SELECT rid FROM {OCR_ROWS}
+                   AND NOT EXISTS(SELECT 1 FROM vecidx v WHERE v.rid = captures.rid)
+                   AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.rid = captures.rid)"
+            ))?;
+            while stmt.step()? {
+                rids.push(stmt.get_i64(0)?);
+            }
+        }
         let now = Utc::now().timestamp_millis();
-        let w = st.w()?;
-        let tx = Self::begin_write(w)?;
-        let n = w.execute(
-            "INSERT OR IGNORE INTO jobs(rid, created)
-             SELECT c.rid, $now FROM captures c LEFT JOIN vectors v ON v.rid = c.rid
-             WHERE c.state = 1 AND v.rid IS NULL AND c.kind IN (0, 2) AND c.has_keyframe = 1",
-            &[("$now", Value::Int64(now))],
-        )?;
-        tx.commit()?;
+        let mut n = 0;
+        for chunk in rids.chunks(500) {
+            let st = self.wl.lock();
+            let w = st.w()?;
+            let tx = Self::begin_write(w)?;
+            n += w.execute(
+                &format!(
+                    "INSERT OR IGNORE INTO jobs(rid, created)
+                     SELECT c.rid, $now FROM captures c
+                     WHERE c.rid IN ({}) AND +c.state = 1 AND c.kind IN (0, 2) AND c.has_keyframe = 1
+                       AND NOT EXISTS(SELECT 1 FROM vecidx v WHERE v.rid = c.rid)",
+                    in_list(chunk)
+                ),
+                &[("$now", Value::Int64(now))],
+            )?;
+            tx.commit()?;
+        }
         Ok(n)
     }
 
@@ -1122,8 +1125,9 @@ impl EncryptedStore {
         let tx = Self::begin_write(w)?;
         let n = w.execute(
             "INSERT OR IGNORE INTO jobs(rid, created)
-             SELECT c.rid, $now FROM captures c JOIN vectors v ON v.rid = c.rid
-             WHERE c.state = 1 AND v.model_id = $m AND v.revision = $r AND v.dim < $d
+             SELECT c.rid, $now FROM vecidx v CROSS JOIN captures c ON c.rid = v.rid
+             WHERE +c.state = 1 AND v.dim < $d
+               AND v.space = (SELECT id FROM vecspaces WHERE model_id = $m AND revision = $r)
                AND ((c.kind IN (0, 2) AND c.has_keyframe = 1) OR (c.kind = 1 AND c.text IS NOT NULL AND c.text <> ''))",
             &[
                 ("$now", Value::Int64(now)),
@@ -1140,25 +1144,38 @@ impl EncryptedStore {
         Ok(())
     }
 
-    fn truncate_vectors(w: &Connection, dim: usize) -> Result<(), StoreError> {
+    // LOCK: rows are shortened in batches with wl free in between; the rest, written meanwhile, is done under the lock when the new size is saved. A stopped run goes on at the next start, since the saved size is still the old one.
+    fn shorten_vectors_ahead(&self, info: &EmbeddingInfo) -> Result<bool, StoreError> {
+        let st = self.wl.lock();
+        st.check_open()?;
+        let shorter = st.space.as_ref().is_some_and(|s| {
+            s.model_id == info.model_id && s.revision == info.revision && info.dim < s.dim
+        });
+        Ok(shorter && Self::truncate_vectors(st.w()?, info.dim)? as i64 == TRUNCATE_BATCH_ROWS)
+    }
+
+    fn truncate_vectors(w: &Connection, dim: i32) -> Result<usize, StoreError> {
         let mut rows = Vec::new();
         {
-            let mut stmt = w.prepare("SELECT rid, vec FROM vectors WHERE dim > $d")?;
-            stmt.bind_named("$d", Value::Int(dim as i32))?;
+            let mut stmt = w.prepare("SELECT rid, vec FROM vectors WHERE dim > $d LIMIT $n")?;
+            stmt.bind_all(&[("$d", Value::Int(dim)), ("$n", Value::Int64(TRUNCATE_BATCH_ROWS))])?;
             while stmt.step()? {
                 rows.push((stmt.get_i64(0)?, stmt.get_blob(1)?));
             }
         }
+        if rows.is_empty() {
+            return Ok(0);
+        }
         let tx = Self::begin_write(w)?;
         for (rid, vec_bytes) in &rows {
             let floats = to_floats(vec_bytes);
-            let v = normalize(&floats[..dim.min(floats.len())]);
+            let v = normalize(&floats[..(dim as usize).min(floats.len())]);
             let vb = to_bytes(&v);
             let bb = BinaryVectorIndex::sign_bits_bytes(&v);
             w.execute(
                 "UPDATE vectors SET dim=$d, vec=$v, bin=$b WHERE rid=$rid",
                 &[
-                    ("$d", Value::Int(dim as i32)),
+                    ("$d", Value::Int(dim)),
                     ("$v", Value::Blob(&vb)),
                     ("$b", Value::Blob(&bb)),
                     ("$rid", Value::Int64(*rid)),
@@ -1166,8 +1183,7 @@ impl EncryptedStore {
             )?;
         }
         tx.commit()?;
-        Log::info(&format!("truncated {} vectors to {dim}-d", rows.len()));
-        Ok(())
+        Ok(rows.len())
     }
 
     pub fn add_screen_capture(&self, c: &NewScreenCapture) -> Result<String, StoreError> {
@@ -1362,6 +1378,7 @@ impl EncryptedStore {
                 }
             }
             let n = self.delete_rows_locked(&mut st, &rids)?;
+            Self::migrate_fts(st.w()?)?;
             if n > 0 {
                 Log::info(&format!("replay deleted: {n} replay frames removed"));
             }
@@ -1411,6 +1428,7 @@ impl EncryptedStore {
             )?;
         }
         tx.commit()?;
+        self.rows.fetch_add(1, Ordering::Relaxed);
         Ok(id)
     }
 
@@ -1582,6 +1600,7 @@ impl EncryptedStore {
             drop(ins_job);
             drop(ins_cap);
             tx.commit()?;
+            self.rows.fetch_add(count as i64, Ordering::Relaxed);
         }
         let mime = if image_mime.is_empty() {
             "image/webp"
@@ -1680,6 +1699,9 @@ impl EncryptedStore {
         {
             let w = st.w()?;
             let tx = Self::begin_write(w)?;
+            let had_vector = w
+                .query_scalar_i64("SELECT 1 FROM vecidx WHERE rid=$rid", &[("$rid", Value::Int64(rid))])?
+                .is_some();
             w.execute(
                 "INSERT INTO vectors(rid, model_id, revision, dim, vec, bin) VALUES($rid, $m, $r, $d, $v, $b)
                  ON CONFLICT(rid) DO UPDATE SET model_id=excluded.model_id, revision=excluded.revision, dim=excluded.dim, vec=excluded.vec, bin=excluded.bin",
@@ -1710,6 +1732,8 @@ impl EncryptedStore {
                 )?;
             }
             tx.commit()?;
+            self.rows.fetch_add(i64::from(state == STATE_PENDING), Ordering::Relaxed);
+            self.vectors.fetch_add(i64::from(!had_vector), Ordering::Relaxed);
         }
         if kind == KIND_SCREEN
             && !keep
@@ -1765,6 +1789,7 @@ impl EncryptedStore {
                 Self::write_fts(w, rid, &title, &app, text.as_deref())?;
             }
             tx.commit()?;
+            self.rows.fetch_add(i64::from(state == STATE_PENDING), Ordering::Relaxed);
         }
         Ok(())
     }
@@ -1850,16 +1875,20 @@ impl EncryptedStore {
         rids: &[i64],
     ) -> Result<usize, StoreError> {
         let mut total = 0usize;
+        // PRIVACY: stays false when a step below fails, so the sweep looks for keyframes that were left behind.
+        let swept = std::mem::replace(&mut st.orphans_swept, false);
         for chunk in rids.chunks(500) {
             let list = in_list(chunk);
             Self::delete_chats_citing_locked(st.w()?, chunk)?;
             let mut chunk_deleted = Vec::new();
+            let mut visible = 0i64;
             {
                 let mut stmt = st.w()?.prepare(&format!(
-                    "SELECT id, ts FROM captures WHERE rid IN ({list})"
+                    "SELECT id, ts, state FROM captures WHERE rid IN ({list})"
                 ))?;
                 while stmt.step()? {
                     chunk_deleted.push((stmt.get_string(0)?, stmt.get_i64(1)?));
+                    visible += i64::from(stmt.get_i32(2)? == 1);
                 }
             }
             let mut months: HashMap<String, Vec<i64>> = HashMap::new();
@@ -1877,16 +1906,19 @@ impl EncryptedStore {
                 let w = st.w()?;
                 let tx = Self::begin_write(w)?;
                 w.exec_batch(&format!("DELETE FROM fts WHERE rowid IN ({list})"))?;
-                w.exec_batch(&format!("DELETE FROM vectors WHERE rid IN ({list})"))?;
+                let vectors = w.execute(&format!("DELETE FROM vectors WHERE rid IN ({list})"), &[])?;
                 w.exec_batch(&format!("DELETE FROM jobs WHERE rid IN ({list})"))?;
                 w.exec_batch(&format!("DELETE FROM replay_frames WHERE rid IN ({list})"))?;
                 total += w.execute(&format!("DELETE FROM captures WHERE rid IN ({list})"), &[])?;
                 tx.commit()?;
+                self.rows.fetch_sub(visible, Ordering::Relaxed);
+                self.vectors.fetch_sub(vectors as i64, Ordering::Relaxed);
             }
             st.deleted.extend(chunk_deleted);
             for &rid in chunk {
                 self.index.remove(rid);
                 st.inflight.remove(&rid);
+                st.bulk_left.remove(&rid);
             }
             for (m, l) in months {
                 if let Some(kc) = self.kf_conn(st, &m, false)? {
@@ -1894,35 +1926,64 @@ impl EncryptedStore {
                 }
             }
         }
+        st.orphans_swept = swept;
         Ok(total)
     }
 
-    fn select_scope(w: &Connection, scope: &PurgeScope) -> Result<Vec<i64>, StoreError> {
-        let kind_lc = scope.kind.to_lowercase();
-        let mut rids = Vec::new();
-        match kind_lc.as_str() {
+    // PRIVACY: with secure-delete off, deleted words stay in the text index until migrate_fts has run optimize. The missing flag makes every purge, the next maintenance and the next open do that before anything reports success.
+    pub(crate) fn fts_bulk_delete_on(&self, w: &Connection) -> Result<(), StoreError> {
+        if w.query_scalar_string("SELECT v FROM meta WHERE k='fts_secure_delete'", &[])?
+            .is_none()
+        {
+            return Ok(());
+        }
+        let need = Self::file_size(&DataPaths::store_db(&self.home));
+        if win32::free_disk_bytes(&self.home).is_none_or(|free| free < need) {
+            return Ok(());
+        }
+        let tx = Self::begin_write(w)?;
+        w.exec_batch("DELETE FROM meta WHERE k='fts_secure_delete'")?;
+        w.exec_batch("INSERT INTO fts(fts, rank) VALUES('secure-delete', 0)")?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn delete_bulk(&self) -> Result<usize, StoreError> {
+        let mut total = 0;
+        loop {
+            {
+                let mut st = self.enter_write_priority();
+                st.check_open()?;
+                let slice: Vec<i64> = st.bulk_left.iter().copied().take(BULK_SLICE_ROWS).collect();
+                if slice.is_empty() {
+                    return Ok(total);
+                }
+                self.fts_bulk_delete_on(st.w()?)?;
+                total += self.delete_rows_locked(&mut st, &slice)?;
+            }
+            thread::sleep(FTS_REBUILD_PAUSE);
+        }
+    }
+
+    fn scope_parts(c: &Connection, scope: &PurgeScope) -> Result<Vec<ScopePart>, StoreError> {
+        let one = |sql: &'static str, params: Vec<(&'static str, ScopeValue)>| Ok(vec![(sql, params)]);
+        match scope.kind.to_lowercase().as_str() {
             "last" | "range" => {
                 let (Some(from), Some(to)) = (scope.from, scope.to) else {
                     return Err(StoreError::InvalidArgument(
                         "Range needs from and to.".to_string(),
                     ));
                 };
-                let upper = upper_bound_ms(scope, from, to);
-                let mut stmt =
-                    w.prepare("SELECT rid FROM captures WHERE ts >= $from AND ts <= $to")?;
-                stmt.bind_all(&[
-                    ("$from", Value::Int64(from.timestamp_millis())),
-                    ("$to", Value::Int64(upper)),
-                ])?;
-                while stmt.step()? {
-                    rids.push(stmt.get_i64(0)?);
-                }
+                one(
+                    "ts >= $from AND ts <= $to",
+                    vec![
+                        ("$from", ScopeValue::Int(from.timestamp_millis())),
+                        ("$to", ScopeValue::Int(upper_bound_ms(scope, from, to))),
+                    ],
+                )
             }
             "app" => {
-                let Some(ref app) = scope.app else {
-                    return Err(StoreError::InvalidArgument("App needed.".to_string()));
-                };
-                let app_lc = app.trim().to_lowercase();
+                let app_lc = scope.app.as_deref().unwrap_or("").trim().to_lowercase();
                 if app_lc.is_empty() {
                     return Err(StoreError::InvalidArgument("App needed.".to_string()));
                 }
@@ -1931,130 +1992,163 @@ impl EncryptedStore {
                 } else {
                     format!("{app_lc}.exe")
                 };
+                let mut parts = vec![(
+                    "app_lc IN ($app, $app2)",
+                    vec![
+                        ("$app", ScopeValue::Text(app_lc.clone())),
+                        ("$app2", ScopeValue::Text(app2.clone())),
+                    ],
+                )];
                 // PRIVACY: SQLite lower() changes ASCII letters only, so the front app of audio is compared in Rust.
-                let mut stmt = w.prepare(
-                    "SELECT rid, app_lc IN ($app, $app2), fg_app FROM captures
-                     WHERE app_lc IN ($app, $app2) OR (kind = 1 AND fg_app <> '')",
+                let mut stmt = c.prepare(
+                    "SELECT DISTINCT fg_app FROM captures INDEXED BY ix_captures_fg_app WHERE kind = 1 AND fg_app <> ''",
                 )?;
-                stmt.bind_all(&[
-                    ("$app", Value::Text(&app_lc)),
-                    ("$app2", Value::Text(&app2)),
-                ])?;
                 while stmt.step()? {
-                    let mut hit = stmt.get_i64(1)? != 0;
-                    if !hit {
-                        let fg = stmt.get_string(2)?.to_lowercase();
-                        hit = fg == app_lc || fg == app2;
-                    }
-                    if hit {
-                        rids.push(stmt.get_i64(0)?);
+                    let fg = stmt.get_string(0)?;
+                    let fg_lc = fg.to_lowercase();
+                    if fg_lc == app_lc || fg_lc == app2 {
+                        parts.push((
+                            "kind = 1 AND fg_app <> '' AND fg_app = $fg AND app_lc NOT IN ($app, $app2)",
+                            vec![
+                                ("$fg", ScopeValue::Text(fg)),
+                                ("$app", ScopeValue::Text(app_lc.clone())),
+                                ("$app2", ScopeValue::Text(app2.clone())),
+                            ],
+                        ));
                     }
                 }
+                Ok(parts)
             }
             "site" => {
-                let Some(ref site) = scope.site else {
-                    return Err(StoreError::InvalidArgument("Site needed.".to_string()));
-                };
+                let site = scope.site.as_deref().unwrap_or("");
                 if site.trim().is_empty() {
                     return Err(StoreError::InvalidArgument("Site needed.".to_string()));
                 }
-                let norm = Self::normalize_site(Some(site));
-                let mut stmt = w.prepare("SELECT rid FROM captures WHERE site = $site")?;
-                stmt.bind_named("$site", Value::Text(&norm))?;
-                while stmt.step()? {
-                    rids.push(stmt.get_i64(0)?);
-                }
+                one(
+                    "site = $site",
+                    vec![("$site", ScopeValue::Text(Self::normalize_site(Some(site))))],
+                )
             }
             "id" => {
-                let Some(ref id) = scope.id else {
-                    return Err(StoreError::InvalidArgument("Id needed.".to_string()));
-                };
-                let trimmed = id.trim();
-                if trimmed.is_empty() {
+                let id = scope.id.as_deref().unwrap_or("").trim();
+                if id.is_empty() {
                     return Err(StoreError::InvalidArgument("Id needed.".to_string()));
                 }
-                let mut stmt = w.prepare("SELECT rid FROM captures WHERE id = $id")?;
-                stmt.bind_named("$id", Value::Text(trimmed))?;
-                while stmt.step()? {
-                    rids.push(stmt.get_i64(0)?);
-                }
+                one("id = $id", vec![("$id", ScopeValue::Text(id.to_string()))])
             }
-            "all" => {
-                let mut stmt = w.prepare("SELECT rid FROM captures WHERE 1=1")?;
-                while stmt.step()? {
-                    rids.push(stmt.get_i64(0)?);
-                }
+            "all" => one("1=1", Vec::new()),
+            _ => Err(StoreError::InvalidArgument(
+                "Unknown purge scope.".to_string(),
+            )),
+        }
+    }
+
+    fn select_scope(w: &Connection, scope: &PurgeScope) -> Result<Vec<i64>, StoreError> {
+        let mut rids = Vec::new();
+        for (cond, params) in Self::scope_parts(w, scope)? {
+            let mut stmt = w.prepare(&format!("SELECT rid FROM captures WHERE {cond}"))?;
+            for (name, v) in &params {
+                stmt.bind_named(name, v.as_value())?;
             }
-            _ => {
-                return Err(StoreError::InvalidArgument(
-                    "Unknown purge scope.".to_string(),
-                ));
+            while stmt.step()? {
+                rids.push(stmt.get_i64(0)?);
             }
         }
         Ok(rids)
     }
 
     pub fn count_purge(&self, scope: &PurgeScope) -> Result<usize, StoreError> {
-        let st = self.wl.lock();
-        st.check_open()?;
-        Ok(Self::select_scope(st.w()?, scope)?.len())
+        let rl = self.rl.lock().expect("rl");
+        let r = rl.as_ref().ok_or(StoreError::Disposed)?;
+        let mut n = 0;
+        for (cond, params) in Self::scope_parts(r, scope)? {
+            let params: Vec<(&str, Value<'_>)> =
+                params.iter().map(|(name, v)| (*name, v.as_value())).collect();
+            n += r
+                .query_scalar_i64(&format!("SELECT count(*) FROM captures WHERE {cond}"), &params)?
+                .unwrap_or(0);
+        }
+        Ok(n as usize)
+    }
+
+    // PRIVACY: install a purge fence and wipe matching search history, audit hashes, chats, and pause spans before the write lock is given back for the first time.
+    fn fence_and_wipe_traces_locked(st: &mut WriteState, scope: &PurgeScope) -> Result<(), StoreError> {
+        fence_locked(st, scope);
+        if matches!(scope.kind.as_str(), "last" | "range")
+            && let (Some(from), Some(to)) = (scope.from, scope.to)
+        {
+            let upper = upper_bound_ms(scope, from, to);
+            let from_ms = from.timestamp_millis();
+            st.w()?.execute(
+                "DELETE FROM search_history WHERE ts >= $from AND ts <= $to",
+                &[
+                    ("$from", Value::Int64(from_ms)),
+                    ("$to", Value::Int64(upper)),
+                ],
+            )?;
+            st.w()?.execute(
+                "UPDATE audit SET sha = '' WHERE verb = 'search' AND ts >= $from AND ts <= $to",
+                &[("$from", Value::Int64(from_ms)), ("$to", Value::Int64(upper))],
+            )?;
+            Self::delete_chats_in_window_locked(st.w()?, from_ms, upper)?;
+            Self::delete_pause_spans_locked(st.w()?, from_ms, upper)?;
+        }
+        if matches!(scope.kind.as_str(), "app" | "site") {
+            delete_history_containing_locked(st.w()?, &Self::history_needles(scope))?;
+        }
+        Ok(())
     }
 
     pub fn purge(&self, scope: &PurgeScope) -> Result<usize, StoreError> {
-        // LOCK: drop write lock before calling self.raise(notice) so purge listeners cannot deadlock on wl.
-        let (res, notice) = {
-            let mut st = self.enter_write_priority();
-            st.check_open()?;
-            let rids = Self::select_scope(st.w()?, scope)?;
-            let res = (|| -> Result<usize, StoreError> {
-                let n = self.delete_rows_locked(&mut st, &rids)?;
-                // PRIVACY: install a purge fence and wipe matching search history, audit hashes, chats, and pause spans before releasing the lock.
-                fence_locked(&mut st, scope);
-                if matches!(scope.kind.as_str(), "last" | "range")
-                    && let (Some(from), Some(to)) = (scope.from, scope.to)
-                {
-                    let upper = upper_bound_ms(scope, from, to);
-                    let from_ms = from.timestamp_millis();
-                    st.w()?.execute(
-                        "DELETE FROM search_history WHERE ts >= $from AND ts <= $to",
-                        &[
-                            ("$from", Value::Int64(from_ms)),
-                            ("$to", Value::Int64(upper)),
-                        ],
-                    )?;
-                    st.w()?.execute(
-                        "UPDATE audit SET sha = '' WHERE verb = 'search' AND ts >= $from AND ts <= $to",
-                        &[("$from", Value::Int64(from_ms)), ("$to", Value::Int64(upper))],
-                    )?;
-                    Self::delete_chats_in_window_locked(st.w()?, from_ms, upper)?;
-                    Self::delete_pause_spans_locked(st.w()?, from_ms, upper)?;
+        let gate = self.purge_gate.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st = self.enter_write_priority();
+        st.check_open()?;
+        let rids = Self::select_scope(st.w()?, scope)?;
+        let deleted = if rids.len() > BULK_DELETE_ROWS {
+            match Self::fence_and_wipe_traces_locked(&mut st, scope) {
+                Ok(()) => {
+                    // PRIVACY: SQLite hands a deleted rid out again; delete_rows_locked takes every deleted rid out of bulk_left, so a new capture with that rid stays.
+                    st.bulk_left = rids.into_iter().collect();
+                    drop(st);
+                    let res = self.delete_bulk();
+                    st = self.enter_write_priority();
+                    st.bulk_left.clear();
+                    res
                 }
-                if matches!(scope.kind.as_str(), "app" | "site") {
-                    delete_history_containing_locked(st.w()?, &Self::history_needles(scope))?;
-                }
-                checkpoint_locked(&st);
-                Log::info(&format!("purge ({}) removed {n} rows", scope.kind));
+                Err(e) => Err(e),
+            }
+        } else {
+            self.delete_rows_locked(&mut st, &rids).and_then(|n| {
+                Self::fence_and_wipe_traces_locked(&mut st, scope)?;
                 Ok(n)
-            })();
-            let notice = if res.is_ok() || !st.deleted.is_empty() {
-                let window = matches!(scope.kind.as_str(), "last" | "range");
-                let notice_scope = if matches!(scope.kind.as_str(), "app" | "site") {
-                    Some(scope.kind.clone())
-                } else {
-                    None
-                };
-                take_notice_locked(
-                    &mut st,
-                    "purge",
-                    if window { scope.from } else { None },
-                    if window { scope.to } else { None },
-                    notice_scope,
-                )
+            })
+        };
+        let res = deleted.and_then(|n| {
+            Self::migrate_fts(st.w()?)?;
+            checkpoint_locked(&st);
+            Log::info(&format!("purge ({}) removed {n} rows", scope.kind));
+            Ok(n)
+        });
+        let notice = if res.is_ok() || !st.deleted.is_empty() {
+            let window = matches!(scope.kind.as_str(), "last" | "range");
+            let notice_scope = if matches!(scope.kind.as_str(), "app" | "site") {
+                Some(scope.kind.clone())
             } else {
                 None
             };
-            (res, notice)
+            take_notice_locked(
+                &mut st,
+                "purge",
+                if window { scope.from } else { None },
+                if window { scope.to } else { None },
+                notice_scope,
+            )
+        } else {
+            None
         };
+        // LOCK: drop write lock before calling self.raise(notice) so purge listeners cannot deadlock on wl.
+        drop(st);
+        drop(gate);
         self.raise(notice);
         res
     }
@@ -2135,7 +2229,7 @@ impl EncryptedStore {
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;
         let mut stmt = r.prepare(
             "SELECT c.id, c.ts, c.kind, c.app, c.title, c.monitor, c.duration_ms, c.has_keyframe, v.rid, c.site
-             FROM captures c LEFT JOIN vectors v ON v.rid = c.rid
+             FROM captures c LEFT JOIN vecidx v ON v.rid = c.rid
              WHERE c.state = 1 AND c.ts >= $from AND c.ts < $to AND c.kind <> 2 ORDER BY c.ts DESC LIMIT $n",
         )?;
         stmt.bind_all(&[
@@ -2325,12 +2419,12 @@ impl EncryptedStore {
         };
         let before = side(
             "SELECT c.id, c.ts, c.kind, c.app, c.title, c.monitor, c.duration_ms, c.has_keyframe, v.rid, c.site
-             FROM captures c LEFT JOIN vectors v ON v.rid = c.rid
+             FROM captures c LEFT JOIN vecidx v ON v.rid = c.rid
              WHERE c.state = 1 AND c.kind <> 2 AND c.id <> $id AND c.ts <= $ts ORDER BY c.ts DESC LIMIT $n",
         )?;
         let after = side(
             "SELECT c.id, c.ts, c.kind, c.app, c.title, c.monitor, c.duration_ms, c.has_keyframe, v.rid, c.site
-             FROM captures c LEFT JOIN vectors v ON v.rid = c.rid
+             FROM captures c LEFT JOIN vecidx v ON v.rid = c.rid
              WHERE c.state = 1 AND c.kind <> 2 AND c.id <> $id AND c.ts > $ts ORDER BY c.ts ASC LIMIT $n",
         )?;
         Ok(Some((before, after)))
@@ -2743,9 +2837,26 @@ impl EncryptedStore {
             return Ok(ranked);
         }
 
+        let app_id = app_lc.map_or(-1, |a| self.index.app_id(a));
+        let site_id = site.map_or(-1, |s| self.index.site_id(s));
+        let known = self
+            .index
+            .matches(&ranked, VectorFilter::new(from, to, kind_mask, app_id, site_id));
+        let mut keep = HashSet::new();
+        let mut unknown = Vec::new();
+        for (&rid, hit) in ranked.iter().zip(known) {
+            match hit {
+                Some(true) => {
+                    keep.insert(rid);
+                }
+                Some(false) => {}
+                None => unknown.push(rid),
+            }
+        }
+
         let mut sql = format!(
             "SELECT rid FROM captures WHERE rid IN ({})",
-            in_list(&ranked)
+            in_list(&unknown)
         );
         let mut params: Vec<(&str, Value<'_>)> = Vec::new();
         if from != i64::MIN {
@@ -2783,8 +2894,7 @@ impl EncryptedStore {
             sql.push_str(" AND +site = $site");
             params.push(("$site", Value::Text(s)));
         }
-        let mut keep = HashSet::new();
-        {
+        if !unknown.is_empty() {
             let mut stmt = r.prepare(&sql)?;
             stmt.bind_all(&params)?;
             while stmt.step()? {
@@ -2903,11 +3013,11 @@ impl EncryptedStore {
             Ok(list)
         };
         let apps = read_facets(
-            "SELECT max(app), count(*) AS n FROM captures WHERE state = 1 AND ts >= $from AND ts < $to AND app <> ''
+            "SELECT max(app), count(*) AS n FROM captures INDEXED BY ix_captures_facets WHERE state = 1 AND ts >= $from AND ts < $to AND app <> ''
              GROUP BY app_lc ORDER BY n DESC, 1 LIMIT $n",
         )?;
         let sites = read_facets(
-            "SELECT site, count(*) AS n FROM captures WHERE state = 1 AND ts >= $from AND ts < $to AND site <> ''
+            "SELECT site, count(*) AS n FROM captures INDEXED BY ix_captures_facets WHERE state = 1 AND ts >= $from AND ts < $to AND site <> ''
              GROUP BY site ORDER BY n DESC, 1 LIMIT $n",
         )?;
         Ok(FacetsReply { apps, sites })
@@ -3153,9 +3263,8 @@ impl EncryptedStore {
     pub fn stats(&self) -> Result<StoreStats, StoreError> {
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;
-        let rows = r
-            .query_scalar_i64("SELECT count(*) FROM captures WHERE state=1", &[])?
-            .unwrap_or(0);
+        let rows = self.rows.load(Ordering::Relaxed);
+        let vectors = self.vectors.load(Ordering::Relaxed);
         let oldest = r.query_scalar_i64("SELECT min(ts) FROM captures WHERE state=1", &[])?;
         let newest = r.query_scalar_i64("SELECT max(ts) FROM captures WHERE state=1", &[])?;
         let pending = r
@@ -3163,9 +3272,6 @@ impl EncryptedStore {
             .unwrap_or(0);
         let pending_new = r
             .query_scalar_i64(PENDING_NEW_COUNT_SQL, &[])?
-            .unwrap_or(0);
-        let vectors = r
-            .query_scalar_i64("SELECT count(*) FROM vectors", &[])?
             .unwrap_or(0);
         let db = DataPaths::store_db(&self.home);
         let kf_bytes = self.keyframe_bytes();
@@ -3228,6 +3334,16 @@ impl EncryptedStore {
             (now - ChronoDuration::days(i64::from(settings.retention.days))).timestamp_millis();
         let cutoff_month = Self::month_str(cutoff);
 
+        let bulk = retention
+            && self.maintenance_slice(cancel, |st| {
+                Ok(st.w()?.query_scalar_i64(
+                    "SELECT count(*) FROM (SELECT 1 FROM captures WHERE ts < $c LIMIT $n)",
+                    &[
+                        ("$c", Value::Int64(cutoff)),
+                        ("$n", Value::Int64(BULK_DELETE_ROWS as i64 + 1)),
+                    ],
+                )? > Some(BULK_DELETE_ROWS as i64))
+            })?;
         let mut expired = 0usize;
         while retention
             && self.maintenance_slice(cancel, |st| {
@@ -3235,8 +3351,11 @@ impl EncryptedStore {
                 {
                     let mut stmt = st
                         .w()?
-                        .prepare("SELECT rid FROM captures WHERE ts < $c LIMIT 5000")?;
-                    stmt.bind_named("$c", Value::Int64(cutoff))?;
+                        .prepare("SELECT rid FROM captures WHERE ts < $c LIMIT $n")?;
+                    stmt.bind_all(&[
+                        ("$c", Value::Int64(cutoff)),
+                        ("$n", Value::Int64(RETENTION_SLICE_ROWS as i64)),
+                    ])?;
                     while stmt.step()? {
                         rids.push(stmt.get_i64(0)?);
                     }
@@ -3244,10 +3363,15 @@ impl EncryptedStore {
                 if rids.is_empty() {
                     return Ok(false);
                 }
+                if bulk {
+                    self.fts_bulk_delete_on(st.w()?)?;
+                }
                 expired += self.delete_rows_locked(st, &rids)?;
                 Ok(true)
             })?
-        {}
+        {
+            thread::sleep(FTS_REBUILD_PAUSE);
+        }
         if retention {
             self.maintenance_slice(cancel, |st| {
                 st.w()?.execute(
@@ -3284,15 +3408,19 @@ impl EncryptedStore {
             })?;
         }
 
+        // PRIVACY: the mark for a clean stop is set only after this sweep; see take_keyframes_clean.
         let need_orphans = self.maintenance_slice(cancel, |st| Ok(!st.orphans_swept))?;
         if need_orphans {
             let mut orphans = 0usize;
             let months = self.maintenance_slice(cancel, |_| Ok(self.kf_months()))?;
             for m in months {
-                self.maintenance_slice(cancel, |st| {
-                    orphans += self.delete_orphan_keyframes_locked(st, &m)?;
-                    Ok(())
-                })?;
+                let mut after = i64::MIN;
+                while self.maintenance_slice(cancel, |st| {
+                    let (last, n) = self.delete_orphan_keyframes_locked(st, &m, after)?;
+                    orphans += n;
+                    after = last.unwrap_or(after);
+                    Ok(last.is_some())
+                })? {}
             }
             self.maintenance_slice(cancel, |st| {
                 st.orphans_swept = true;
@@ -3304,7 +3432,12 @@ impl EncryptedStore {
         }
 
         let mut thinned = 0usize;
+        let r = &settings.retention;
+        let thin_rule = format!("{}|{}|{}", r.days, r.progressive_after_days, r.progressive_over_days);
         if retention
+            && self.maintenance_slice(cancel, |st| {
+                Self::thinning_due_locked(st.w()?, &thin_rule, now.timestamp_millis())
+            })?
             && let Some((first_day, last_day)) = self.maintenance_slice(cancel, |st| {
                 Self::thin_days_locked(st.w()?, &settings.retention, now, cutoff)
             })?
@@ -3315,7 +3448,11 @@ impl EncryptedStore {
                     Ok(())
                 })?;
             }
+            self.maintenance_slice(cancel, |st| {
+                Self::thinning_done_locked(st.w()?, &thin_rule, now.timestamp_millis())
+            })?;
         }
+        self.maintenance_slice(cancel, |st| Self::migrate_fts(st.w()?))?;
         if thinned > 0 {
             Log::info(&format!("maintenance: {thinned} rows thinned"));
         }
@@ -3398,41 +3535,53 @@ impl EncryptedStore {
         &self,
         st: &mut WriteState,
         month: &str,
-    ) -> Result<usize, StoreError> {
+        after: i64,
+    ) -> Result<(Option<i64>, usize), StoreError> {
+        let mut found = Vec::new();
+        if let Some(kc) = self.kf_conn(st, month, false)? {
+            let mut stmt = kc.prepare("SELECT rid FROM kf WHERE rid > $a ORDER BY rid LIMIT $n")?;
+            stmt.bind_all(&[("$a", Value::Int64(after)), ("$n", Value::Int64(ORPHAN_SLICE_ROWS))])?;
+            while stmt.step()? {
+                found.push(stmt.get_i64(0)?);
+            }
+        }
+        let Some(&last) = found.last() else {
+            return Ok((None, 0));
+        };
         let mut rows = HashSet::new();
         {
             let mut stmt = st
                 .w()?
-                .prepare("SELECT rid FROM captures WHERE kf_month=$m")?;
-            stmt.bind_named("$m", Value::Text(month))?;
+                .prepare("SELECT rid FROM captures WHERE kf_month=$m AND rid > $a AND rid <= $z")?;
+            stmt.bind_all(&[
+                ("$m", Value::Text(month)),
+                ("$a", Value::Int64(after)),
+                ("$z", Value::Int64(last)),
+            ])?;
             while stmt.step()? {
                 rows.insert(stmt.get_i64(0)?);
             }
         }
-        let Some(kc) = self.kf_conn(st, month, false)? else {
-            return Ok(0);
-        };
-        let mut orphans = Vec::new();
-        {
-            let mut stmt = kc.prepare("SELECT rid FROM kf")?;
-            while stmt.step()? {
-                let rid = stmt.get_i64(0)?;
-                if !rows.contains(&rid) {
-                    orphans.push(rid);
-                }
+        found.retain(|rid| !rows.contains(rid));
+        if let Some(kc) = self.kf_conn(st, month, false)? {
+            for chunk in found.chunks(500) {
+                kc.exec_batch(&format!("DELETE FROM kf WHERE rid IN ({})", in_list(chunk)))?;
             }
         }
-        for chunk in orphans.chunks(500) {
-            kc.exec_batch(&format!("DELETE FROM kf WHERE rid IN ({})", in_list(chunk)))?;
-        }
-        Ok(orphans.len())
+        Ok((Some(last), found.len()))
+    }
+
+    pub fn take_backlog_query_plan_for_test(&self) -> Result<String, StoreError> {
+        self.query_plan_for_test(TAKE_BACKLOG_SQL)
     }
 
     pub fn take_pending_query_plan_for_test(&self) -> Result<String, StoreError> {
+        self.query_plan_for_test(TAKE_PENDING_SQL)
+    }
+
+    fn query_plan_for_test(&self, sql: &str) -> Result<String, StoreError> {
         let st = self.wl.lock();
-        let mut stmt = st
-            .w()?
-            .prepare(&format!("EXPLAIN QUERY PLAN {TAKE_PENDING_SQL}"))?;
+        let mut stmt = st.w()?.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
         let mut out = String::new();
         while stmt.step()? {
             out.push_str(&stmt.get_string(3)?);
@@ -3455,7 +3604,8 @@ impl EncryptedStore {
     }
 
     pub fn delete_row_keep_image_for_test(&self, id: &str) -> Result<(), StoreError> {
-        let st = self.wl.lock();
+        let mut st = self.wl.lock();
+        st.orphans_swept = false;
         let w = st.w()?;
         let Some(rid) = rid_of(w, id)? else {
             return Ok(());
@@ -3472,6 +3622,9 @@ impl EncryptedStore {
             "DELETE FROM captures WHERE rid=$r",
             &[("$r", Value::Int64(rid))],
         )?;
+        let (rows, vectors) = Self::count_rows(w)?;
+        self.rows.store(rows, Ordering::Relaxed);
+        self.vectors.store(vectors, Ordering::Relaxed);
         self.index.remove(rid);
         Ok(())
     }
@@ -3530,7 +3683,9 @@ impl EncryptedStore {
         )?;
         let mut fts_stmt =
             w.prepare("INSERT INTO fts(rowid, title, app, text) VALUES($rid, $t, $a, NULL)")?;
+        let mut added = 0;
         for (ts, app, title, vector) in rows {
+            added += 1;
             let v = normalize(&vector);
             let t = ts.timestamp_millis();
             let id = Ids::new('s', ts);
@@ -3573,6 +3728,8 @@ impl EncryptedStore {
             }
         }
         tx.commit()?;
+        self.rows.fetch_add(added, Ordering::Relaxed);
+        self.vectors.fetch_add(added, Ordering::Relaxed);
         Ok(())
     }
 
@@ -3619,6 +3776,8 @@ impl EncryptedStore {
     }
 
     pub fn close(&self) {
+        // LOCK: purge_gate comes before wl, so a purge that gives wl back between slices finishes before the store closes.
+        let _gate = self.purge_gate.lock().unwrap_or_else(|e| e.into_inner());
         // LOCK: always acquire wl before rl; never acquire rl before wl.
         let mut st = self.wl.lock();
         let mut rl = self.rl.lock().expect("rl");
@@ -3634,9 +3793,16 @@ impl EncryptedStore {
             let _ = w.exec_batch("PRAGMA wal_checkpoint(TRUNCATE)");
         }
         Self::abort_rebuild_locked(st, None);
+        let mut clean = st.orphans_swept;
         for (_, c) in st.kf.drain() {
-            let _ = c.exec_batch("PRAGMA wal_checkpoint(TRUNCATE)");
+            clean &= c.exec_batch("PRAGMA wal_checkpoint(TRUNCATE)").is_ok();
             drop(c);
+        }
+        if clean
+            && let Some(ref w) = st.w
+            && Self::mark_keyframes_clean(w).is_ok()
+        {
+            let _ = w.exec_batch("PRAGMA wal_checkpoint(TRUNCATE)");
         }
         {
             let mut vl = self.vl.lock().expect("vl");

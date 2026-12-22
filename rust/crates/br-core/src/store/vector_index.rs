@@ -68,6 +68,9 @@ pub trait VectorIndex: Send + Sync {
     fn site_id(&self, _site: &str) -> i32 {
         -2
     }
+    fn matches(&self, rids: &[i64], _filter: VectorFilter) -> Vec<Option<bool>> {
+        vec![None; rids.len()]
+    }
     fn memory_bytes(&self) -> usize {
         0
     }
@@ -115,6 +118,16 @@ impl Segment {
         self.app.resize(cap, 0);
         self.site.resize(cap, 0);
         self.alive.resize(cap, false);
+    }
+
+    #[inline]
+    fn passes(&self, i: usize, f: VectorFilter) -> bool {
+        let t = self.ts[i];
+        t >= f.from_ms
+            && t < f.to_ms
+            && (i32::from(self.kind[i]) & f.kind_mask) != 0
+            && (f.app_id == -1 || self.app[i] == f.app_id)
+            && (f.site_id == -1 || self.site[i] == f.site_id)
     }
 
     fn wipe(&mut self) {
@@ -442,6 +455,16 @@ impl VectorIndex for BinaryVectorIndex {
         st.next_site = 0;
     }
 
+    fn matches(&self, rids: &[i64], f: VectorFilter) -> Vec<Option<bool>> {
+        let st = self.lock.read().expect("vector index read lock");
+        rids.iter()
+            .map(|rid| {
+                let &(dim, slot) = st.where_map.get(rid)?;
+                Some(st.segments.get(&dim)?.passes(slot, f))
+            })
+            .collect()
+    }
+
     fn memory_bytes(&self) -> usize {
         Self::memory_bytes(self)
     }
@@ -496,20 +519,7 @@ fn scan_segment(
     };
     let scale = (768 * 1024) / dim.max(1) as i64;
     for i in 0..seg.count {
-        if !seg.alive[i] {
-            continue;
-        }
-        let t = seg.ts[i];
-        if t < f.from_ms || t >= f.to_ms {
-            continue;
-        }
-        if (i32::from(seg.kind[i]) & f.kind_mask) == 0 {
-            continue;
-        }
-        if f.app_id >= 0 && seg.app[i] != f.app_id {
-            continue;
-        }
-        if f.site_id >= 0 && seg.site[i] != f.site_id {
+        if !seg.alive[i] || !seg.passes(i, f) {
             continue;
         }
         let row = &seg.bits[i * w..i * w + w];

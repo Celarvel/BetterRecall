@@ -20,7 +20,7 @@ use windows::Win32::Security::Cryptography::{
     NCryptOpenKey, NCryptOpenStorageProvider, NCryptSetProperty,
 };
 use windows::Win32::Storage::FileSystem::{
-    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    GetDiskFreeSpaceExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
     REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW,
 };
 use windows::Win32::System::Memory::{
@@ -537,6 +537,14 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
 }
 
 pub const SECURITY_MANDATORY_MEDIUM_RID: i32 = 0x2000;
+
+pub fn free_disk_bytes(dir: &Path) -> Option<i64> {
+    let path: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut free = 0u64;
+    // SAFETY: path is NUL-terminated UTF-16 alive for the call, free is a writable u64, and Win32 keeps neither pointer.
+    unsafe { GetDiskFreeSpaceExW(PCWSTR(path.as_ptr()), Some(&mut free), None, None) }.ok()?;
+    Some(free.min(i64::MAX as u64) as i64)
+}
 
 pub fn tick_count64() -> i64 {
     // SAFETY: GetTickCount64 has no preconditions and returns monotonic milliseconds.
