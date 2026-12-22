@@ -6,8 +6,10 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use br_contracts::{
     DataPaths, Settings, extract_guarded_values, restore_weakened_keys_trusting,
@@ -27,6 +29,8 @@ pub const GUARD_KEY_LABEL: &str = "betterrecall-settings-guard";
 pub const GUARD_META_KEY: &str = "settings_guard";
 
 const GUARD_VERSION: u32 = 1;
+const READ_RETRIES: usize = 5;
+const READ_RETRY_WAIT: Duration = Duration::from_millis(50);
 
 static BASELINE_WRITE: Mutex<()> = Mutex::new(());
 
@@ -160,10 +164,12 @@ impl SettingsGuard {
         // LOCK: Held from reading the baseline to writing it, so a save at the same moment is not overwritten by an older copy. Dropped before replace(), whose listener takes it.
         let guard = BASELINE_WRITE.lock().unwrap_or_else(|e| e.into_inner());
 
+        // PRIVACY: A guard file held open by another program must not end the check; the database copy is used then, and only without one is the check skipped.
+        let mut unreadable: Option<String> = None;
         let file_cand = if !path.exists() {
             Candidate::Missing
         } else {
-            match fs::read_to_string(&path) {
+            match read_guard_file(&path) {
                 Ok(raw) => match verify_guard_json(&raw, &subkey) {
                     Ok(gf) => Candidate::Valid(gf, raw),
                     Err(why) => {
@@ -171,9 +177,14 @@ impl SettingsGuard {
                         Candidate::Bad
                     }
                 },
+                Err(e) if e.kind() == ErrorKind::InvalidData => {
+                    Log::warn("settings-guard.json invalid (not text)");
+                    Candidate::Bad
+                }
                 Err(e) => {
                     Log::warn_err("settings-guard.json could not be read", &e.to_string());
-                    return GuardCheckOutcome::Skipped(e.to_string());
+                    unreadable = Some(e.to_string());
+                    Candidate::Missing
                 }
             }
         };
@@ -196,9 +207,16 @@ impl SettingsGuard {
             },
         };
 
+        if let Some(why) = &unreadable
+            && !matches!(meta_cand, Candidate::Valid(_, _))
+        {
+            return GuardCheckOutcome::Skipped(why.clone());
+        }
+
         let guard_tampered = matches!(file_cand, Candidate::Bad)
             || matches!(meta_cand, Candidate::Bad)
-            || (matches!(file_cand, Candidate::Missing)
+            || (unreadable.is_none()
+                && matches!(file_cand, Candidate::Missing)
                 && matches!(meta_cand, Candidate::Valid(_, _)));
 
         let current = settings_store.current();
@@ -243,7 +261,8 @@ impl SettingsGuard {
                 }
             };
 
-        if let Some(ref raw) = rewrite_file
+        if unreadable.is_none()
+            && let Some(ref raw) = rewrite_file
             && let Err(e) = atomic_file::write(&path, raw.as_bytes())
         {
             Log::warn_err("settings-guard.json rewrite from meta failed", &e.to_string());
@@ -330,6 +349,19 @@ impl SettingsGuard {
             GuardCheckOutcome::GuardTampered
         } else {
             GuardCheckOutcome::Unchanged
+        }
+    }
+}
+
+fn read_guard_file(path: &Path) -> std::io::Result<String> {
+    let mut tries = 0;
+    loop {
+        match fs::read_to_string(path) {
+            Err(e) if tries < READ_RETRIES && e.kind() != ErrorKind::InvalidData => {
+                tries += 1;
+                std::thread::sleep(READ_RETRY_WAIT);
+            }
+            other => return other,
         }
     }
 }
@@ -564,6 +596,45 @@ mod tests {
     fn hold_without_delete_share(path: &Path) -> fs::File {
         use std::os::windows::fs::OpenOptionsExt;
         fs::OpenOptions::new().read(true).share_mode(1).open(path).unwrap()
+    }
+
+    #[test]
+    fn locked_guard_file_does_not_skip_the_check() {
+        let _why = br_testwhy::why!("s20 L10: a settings-guard.json held open without sharing, or made unreadable as text, ended the check, so a privacy setting weakened outside the app stayed weakened without a notice; the database copy is used now");
+        for locked in [true, false] {
+            let home = temp_home(if locked { "l10_locked" } else { "l10_bytes" });
+            let kv = vault_with_key(&home);
+            let db = open_store(&home, &kv);
+            let store = SettingsStore::load(&home);
+            assert_eq!(
+                SettingsGuard::check_and_reconcile(&home, &kv, &store, Some(&db)),
+                GuardCheckOutcome::FirstUseWritten
+            );
+            let mut weak = store.current();
+            weak.security.exclude_own_windows = false;
+            fs::write(DataPaths::settings_file(&home), serde_json::to_string_pretty(&weak).unwrap()).unwrap();
+
+            let guard_file = DataPaths::settings_guard_file(&home);
+            let held = if locked {
+                use std::os::windows::fs::OpenOptionsExt;
+                Some(fs::OpenOptions::new().read(true).share_mode(0).open(&guard_file).unwrap())
+            } else {
+                fs::write(&guard_file, [0xFF, 0xFE, 0x00]).unwrap();
+                None
+            };
+            let reloaded = SettingsStore::load(&home);
+            match SettingsGuard::check_and_reconcile(&home, &kv, &reloaded, Some(&db)) {
+                GuardCheckOutcome::Restored { keys, guard_tampered, .. } => {
+                    assert!(keys.contains(&"security.excludeOwnWindows"));
+                    assert_eq!(!locked, guard_tampered);
+                }
+                other => panic!("expected Restored, got {other:?}"),
+            }
+            assert!(reloaded.current().security.exclude_own_windows);
+            drop(held);
+            drop(db);
+            let _ = fs::remove_dir_all(&home);
+        }
     }
 
     #[test]
