@@ -269,6 +269,14 @@ impl AutoUpdateHandle {
     }
 }
 
+fn first_time_for<T>(done: &mut Weak<T>, now: &Arc<T>) -> bool {
+    let first = !std::ptr::eq(done.as_ptr(), Arc::as_ptr(now));
+    if first {
+        *done = Arc::downgrade(now);
+    }
+    first
+}
+
 pub const QUIT_LOOP_LIMIT_MS: i64 = 15_000;
 
 pub const fn quit_watchdog_due(requested_at_ms: i64, loop_ended: bool, now_ms: i64) -> bool {
@@ -425,6 +433,8 @@ pub struct AgentHost {
     model_fetches_started: AtomicBool,
     hotkeys_failed: Mutex<Option<Vec<String>>>,
     key_lost_detail: Mutex<Option<String>>,
+    // LOCK: held during the whole store-open step list so two threads never run it together; taken before every other lock.
+    store_open_done: Mutex<Weak<EncryptedStore>>,
     privacy_guard_notice: Mutex<Option<(bool, Vec<String>)>>,
     setup_lowered: AtomicBool,
     last_tpm_health_check: Mutex<Option<DateTime<Utc>>>,
@@ -818,6 +828,7 @@ impl AgentHost {
             model_fetches_started: AtomicBool::new(false),
             hotkeys_failed: Mutex::new(None),
             key_lost_detail: Mutex::new(None),
+            store_open_done: Mutex::new(Weak::new()),
             privacy_guard_notice: Mutex::new(None),
             setup_lowered: AtomicBool::new(false),
             last_tpm_health_check: Mutex::new(None),
@@ -2023,7 +2034,15 @@ impl AgentHost {
     }
 
     fn on_store_open(&self) {
-        self.reconcile_settings_guard();
+        let mut done = self.store_open_done.lock().unwrap_or_else(|e| e.into_inner());
+        self.store_open_steps(&mut done);
+    }
+
+    fn store_open_steps(&self, done: &mut Weak<EncryptedStore>) -> bool {
+        let first = self.store().is_none_or(|store| first_time_for(done, &store));
+        if first {
+            self.reconcile_settings_guard();
+        }
         self.pause.clear("keylocked");
         self.pause.clear("storeerror");
         self.pause.clear("keylost");
@@ -2031,6 +2050,10 @@ impl AgentHost {
             .key_lost_detail
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = None;
+        if !first {
+            self.raise_status(true);
+            return false;
+        }
         let _ = self.core.keys().check_tpm_health();
         if !self.pause.has("mcp")
             && let Some(st) = self.core.store()
@@ -2055,6 +2078,7 @@ impl AgentHost {
             sc.signal();
         }
         self.raise_status(true);
+        true
     }
 
     fn start_capture(self: &Arc<Self>) {
@@ -3921,9 +3945,11 @@ impl AgentHost {
             || self.pause.has("storeerror")
             || self.pause.has("keylocked"))
             && store_open
+            && let Some(mut done) =
+                crate::util::try_lock_recover(&self.store_open_done, "store_open_done")
+            && self.store_open_steps(&mut done)
         {
-            AgentLog::info("store open after purge all");
-            self.on_store_open();
+            AgentLog::info("store open, found by the status check");
         }
         self.gate_tick(&s, store_open);
         self.raise_status(false);
@@ -7549,5 +7575,23 @@ mod audio_switch_off_tests {
         assert!(matches!(system.recv_timeout(wait), Ok(Some(_))), "system speech stays");
         assert_eq!(1, st.take_unwanted(false, true).len());
         assert!(st.finishing.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_store_open_steps_run_once_per_opened_store_a14() {
+        let _why = br_testwhy::why!("0.8.0 A14 review: the recovery code, the open loop and the status check could each run the store-open steps for the same store; they run once per store instance and again for the new store after purge all");
+        let mut done = Weak::new();
+        let first = Arc::new(1);
+        assert!(first_time_for(&mut done, &first));
+        assert!(!first_time_for(&mut done, &first));
+        drop(first);
+        let reopened = Arc::new(1);
+        assert!(first_time_for(&mut done, &reopened));
+        assert!(!first_time_for(&mut done, &reopened));
     }
 }
