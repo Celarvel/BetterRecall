@@ -35,23 +35,24 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{FONT_TEXT, body, body_strong, caption};
 use crate::i18n::{tr, trf, trn};
 use crate::mock::{
-    AgentApi, AgentErrorKind, CaptureItem, DescribePreview, FacetsReply, FreshPurge, KindFilter,
-    PURGE_CONFIRM_ROUNDS, PurgeScope, purge_confirm_fresh,
+    AgentApi, AgentError, AgentErrorKind, CaptureItem, DescribePreview, FacetsReply, KindFilter, PurgeScope,
     ResultGroup, SearchQuery, TimeRange, app_name, friendly_error_text, provider_display_name,
     status_full_parts,
 };
 use crate::platform;
+use crate::views::capture_actions::{
+    CaptureHost, DeleteAsk, HostParts, confirm_delete, confirm_describe, copy_item, fetch_viewer_info,
+    render_viewer, request_delete, request_describe, save_item, viewer_key_action,
+};
 use crate::views::chat_view::ChatView;
-use crate::views::detail_pane::{DescribeBanner, DetailCallbacks, DetailState, render_detail_pane};
+use crate::views::detail_pane::{DetailCallbacks, DetailState, render_detail_pane};
 use crate::views::templates::{
-    CaptureImageSource, LiveImage, SharedImage, ThumbnailCache, capture_png_bytes,
-    decode_wire_image, flush_retired_images, flush_retired_images_later, render_result_card,
-    spawn_live_image_fetch, wire_image_to_png,
+    CaptureImageSource, LiveImage, SharedImage, ThumbnailCache, flush_retired_images, flush_retired_images_later, render_result_card,
+    spawn_live_image_fetch,
 };
 use crate::views::unlock::UnlockPanelView;
 use crate::views::viewer::{
-    ViewerCallbacks, ViewerInput, ViewerKey, ViewerState, next_after_removal, opens_viewer,
-    render_capture_viewer, viewer_key, viewer_step,
+    ViewerKey, ViewerState, next_after_removal, opens_viewer, viewer_key, viewer_step,
 };
 
 pub type ShowMainCallback = Rc<dyn Fn(Page, Option<String>, &mut Window, &mut App)>;
@@ -68,13 +69,6 @@ enum ActiveDropdown {
     Site,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DeleteScope {
-    One,
-    App,
-    Site,
-}
-
 #[derive(Debug, Clone)]
 struct CardMenuState {
     item: CaptureItem,
@@ -87,12 +81,7 @@ struct CardMenuState {
 
 #[derive(Debug, Clone)]
 enum ModalDialog {
-    Delete {
-        item: CaptureItem,
-        scope: DeleteScope,
-        rows: usize,
-        round: u8,
-    },
+    Delete(DeleteAsk),
     Describe {
         preview: DescribePreview,
         image: Option<SharedImage>,
@@ -416,7 +405,7 @@ impl LauncherView {
         window.focus(&state.focus, cx);
         self.viewer = Some(state);
         self.pin_viewer_keyframes(cx);
-        self.fetch_viewer_info(cx);
+        fetch_viewer_info(self, cx);
         cx.notify();
     }
 
@@ -432,52 +421,6 @@ impl LauncherView {
         if self.thumbs.release_keyframes_outside(&keep) {
             flush_retired_images_later(cx);
         }
-    }
-
-    fn fetch_viewer_info(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.detail.item.as_ref().map(|i| i.id.clone()) else {
-            return;
-        };
-        let Some(v) = self.viewer.as_mut() else {
-            return;
-        };
-        v.info_seq = v.info_seq.wrapping_add(1);
-        v.info = None;
-        let seq = v.info_seq;
-        let agent = self.agent.clone();
-        cx.spawn(async move |weak, cx| {
-            let res = cx
-                .background_spawn(async move { agent.capture_info(&id) })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                if let Some(v) = this.viewer.as_mut()
-                    && v.info_seq == seq
-                {
-                    v.info = res.ok().flatten();
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn close_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.viewer.take().is_none() {
-            return;
-        }
-        let keep: std::collections::HashSet<String> = self
-            .detail
-            .item
-            .iter()
-            .map(|i| ThumbnailCache::keyframe_key(&i.id))
-            .collect();
-        self.thumbs.set_pinned(std::collections::HashSet::new());
-        if self.thumbs.release_keyframes_outside(&keep) {
-            flush_retired_images_later(cx);
-        }
-        self.focus_region = FocusRegion::Results;
-        window.focus(&self.results_focus, cx);
-        cx.notify();
     }
 
     // PRIVACY: an open result that was removed lets go of its pinned keyframe too.
@@ -506,192 +449,6 @@ impl LauncherView {
             self.focus_region = FocusRegion::Results;
             window.focus(&self.results_focus, cx);
         }
-    }
-
-    fn viewer_go(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        let len = self.flat_results.len();
-        let Some(cur) = self.selected_index else {
-            return;
-        };
-        let Some(next) = viewer_step(cur, len, key) else {
-            return;
-        };
-        self.set_selected_index(Some(next), cx);
-        let ahead = match key {
-            "left" | "end" => next.checked_sub(1),
-            _ => (next + 1 < len).then_some(next + 1),
-        };
-        let prefetch = ahead
-            .and_then(|i| self.flat_results.get(i))
-            .filter(|i| i.has_image())
-            .map(|i| i.id.clone());
-        if let Some(ref id) = prefetch {
-            self.schedule_keyframe_fetch(id.clone(), cx);
-        }
-        if let Some(v) = self.viewer.as_mut() {
-            v.prefetched = prefetch;
-            v.last_index = next;
-            v.result = None;
-            window.focus(&v.focus, cx);
-        }
-        self.pin_viewer_keyframes(cx);
-        self.fetch_viewer_info(cx);
-        cx.notify();
-    }
-
-    fn viewer_item(&self) -> Option<CaptureItem> {
-        self.selected_index.and_then(|i| self.flat_results.get(i).cloned())
-    }
-
-    fn mirror_to_viewer(&mut self) {
-        let msg = self.message_text.clone();
-        if let Some(v) = self.viewer.as_mut()
-            && !msg.is_empty()
-        {
-            v.result = Some((InfoBarSeverity::Informational, msg));
-        }
-    }
-
-    fn viewer_key_action(&mut self, k: ViewerKey, window: &mut Window, cx: &mut Context<Self>) {
-        match k {
-            ViewerKey::Escape => self.close_viewer(window, cx),
-            ViewerKey::Step(key) => self.viewer_go(key, window, cx),
-            ViewerKey::ToggleFull => {
-                if let Some(v) = self.viewer.as_mut() {
-                    let on = !v.full_window;
-                    v.set_full_window(on);
-                    cx.notify();
-                }
-            }
-            ViewerKey::ToggleDetails => {
-                if let Some(v) = self.viewer.as_mut() {
-                    v.details_open = !v.details_open;
-                    cx.notify();
-                }
-            }
-            ViewerKey::CopyImage => {
-                if let Some(item) = self.viewer_item() {
-                    self.copy_item(&item, cx);
-                }
-            }
-            ViewerKey::CopyText => {
-                let text = self.detail.text().to_string();
-                if !text.trim().is_empty() {
-                    self.message_text = match platform::clipboard::copy_text_excluded(&text) {
-                        Ok(()) => tr("Copied. It stays out of clipboard history.").to_string(),
-                        Err(e) => trf("Copy failed: {0}", &[&e]),
-                    };
-                    self.mirror_to_viewer();
-                    cx.notify();
-                }
-            }
-            ViewerKey::Save => {
-                if let Some(item) = self.viewer_item() {
-                    self.save_as_item(&item, cx);
-                }
-            }
-            ViewerKey::Delete => {
-                if let Some(item) = self.viewer_item() {
-                    self.request_delete(item, DeleteScope::One, cx);
-                }
-            }
-            ViewerKey::OsFullscreen | ViewerKey::Swallow => {}
-        }
-    }
-
-    fn render_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let state = self.viewer.as_ref()?;
-        let t = FluentTheme::of(cx);
-        let is_live = self.agent.is_live();
-        let image = self
-            .detail
-            .item
-            .as_ref()
-            .filter(|i| i.has_image())
-            .and_then(|i| {
-                self.thumbs.resolve_keyframe_nonblocking(
-                    is_live,
-                    self.assets_dir.as_deref(),
-                    &i.id,
-                    &i.app,
-                    &i.title,
-                )
-            });
-        let image_failed = image.is_none()
-            && is_live
-            && self
-                .detail
-                .item
-                .as_ref()
-                .is_some_and(|i| self.thumbs.keyframe_failed(&i.id));
-        let pos = (
-            self.selected_index.map(|i| i + 1).unwrap_or(0),
-            self.flat_results.len(),
-        );
-        let weak = cx.entity().downgrade();
-        let act = |f: fn(&mut Self, &mut Window, &mut Context<Self>)| -> crate::views::viewer::ViewerAction {
-            let weak = weak.clone();
-            Rc::new(move |window: &mut Window, cx: &mut App| {
-                let _ = weak.update(cx, |this, cx| f(this, window, cx));
-            })
-        };
-        let show_main = self.show_main_cb.clone();
-        let weak_replay = weak.clone();
-        let weak_desc = weak.clone();
-        let weak_close_desc = weak.clone();
-        let cb = ViewerCallbacks {
-            on_close: act(|this, window, cx| this.close_viewer(window, cx)),
-            on_prev: act(|this, window, cx| this.viewer_go("left", window, cx)),
-            on_next: act(|this, window, cx| this.viewer_go("right", window, cx)),
-            on_toggle_full: act(|this, window, cx| this.viewer_key_action(ViewerKey::ToggleFull, window, cx)),
-            on_toggle_details: act(|this, window, cx| {
-                this.viewer_key_action(ViewerKey::ToggleDetails, window, cx)
-            }),
-            on_toggle_actual: act(|this, _window, cx| {
-                if let Some(v) = this.viewer.as_mut() {
-                    v.actual_size = !v.actual_size;
-                    cx.notify();
-                }
-            }),
-            on_copy_image: act(|this, window, cx| this.viewer_key_action(ViewerKey::CopyImage, window, cx)),
-            on_copy_text: act(|this, window, cx| this.viewer_key_action(ViewerKey::CopyText, window, cx)),
-            on_save: act(|this, window, cx| this.viewer_key_action(ViewerKey::Save, window, cx)),
-            on_delete: act(|this, window, cx| this.viewer_key_action(ViewerKey::Delete, window, cx)),
-            on_close_result: act(|this, _window, cx| {
-                if let Some(v) = this.viewer.as_mut() {
-                    v.result = None;
-                    cx.notify();
-                }
-            }),
-            detail: DetailCallbacks {
-                on_open_replay: Rc::new(move |replay_id, offset_ms, window, cx| {
-                    let _ = weak_replay.update(cx, |this, cx| this.close_viewer(window, cx));
-                    show_main(Page::Replays, Some(format!("{replay_id}@{offset_ms}")), window, cx);
-                    let _ = weak_replay.update(cx, |this, cx| this.hide_launcher(window, cx));
-                }),
-                on_describe: Rc::new(move |capture_id, _window, cx| {
-                    let _ = weak_desc.update(cx, |this, cx| this.request_describe(capture_id, cx));
-                }),
-                on_close_describe: Rc::new(move |_, _window, cx| {
-                    let _ = weak_close_desc.update(cx, |this, cx| {
-                        this.detail.describe_banner = None;
-                        cx.notify();
-                    });
-                }),
-            },
-        };
-        let input = ViewerInput {
-            state,
-            detail: &self.detail,
-            image,
-            image_failed,
-            pos,
-            ai_enabled: self.agent.settings().ai.enabled,
-            viewport: (self.last_viewport_w, self.last_viewport_h),
-            scale: window.scale_factor(),
-            can_save: true,
-        };
-        Some(render_capture_viewer(input, &t, cb))
     }
 
     pub fn set_main_visible_probe(&mut self, probe: Rc<std::cell::Cell<bool>>) {
@@ -814,7 +571,7 @@ impl LauncherView {
                     v.last_index = i;
                 }
                 self.pin_viewer_keyframes(cx);
-                self.fetch_viewer_info(cx);
+                fetch_viewer_info(self, cx);
             }
             None => self.drop_viewer(cx),
         }
@@ -1485,454 +1242,6 @@ impl LauncherView {
         }
     }
 
-    fn copy_item(&mut self, item: &CaptureItem, cx: &mut Context<Self>) {
-        let is_live = self.agent.is_live();
-        let has_image = item.has_image();
-        let id = item.id.clone();
-        let app = item.app.clone();
-        let title = item.title.clone();
-        let fallback_title = item.display_title().to_string();
-        let assets_dir = self.assets_dir.clone();
-        let agent = self.agent.clone();
-        let copy_seq = self.search_seq;
-
-        cx.spawn(async move |weak, cx| {
-            enum CopyPayload {
-                Image(Option<Vec<u8>>),
-                Text(String),
-            }
-            let payload = cx
-                .background_spawn(async move {
-                    if has_image {
-                        let png = if is_live {
-                            agent
-                                .keyframe(&id)
-                                .ok()
-                                .flatten()
-                                .and_then(|raw| wire_image_to_png(&raw))
-                        } else {
-                            Some(capture_png_bytes(
-                                assets_dir.as_deref(),
-                                &id,
-                                &app,
-                                &title,
-                            ))
-                        };
-                        CopyPayload::Image(png)
-                    } else {
-                        let text = agent
-                            .get_capture(&id)
-                            .ok()
-                            .map(|d| d.text)
-                            .filter(|t| !t.is_empty())
-                            .unwrap_or(fallback_title);
-                        CopyPayload::Text(text)
-                    }
-                })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                if this.agent.status().locked || this.search_seq != copy_seq {
-                    this.message_text = if this.agent.status().locked {
-                        tr("BetterRecall locked before it was done, so nothing was written.")
-                    } else {
-                        tr("The results changed before the copy finished, so nothing was copied.")
-                    }
-                    .to_string();
-                    this.mirror_to_viewer();
-                    cx.notify();
-                    return;
-                }
-                let res = match payload {
-                    CopyPayload::Image(Some(png)) => platform::clipboard::copy_png_excluded(&png),
-                    CopyPayload::Image(None) => {
-                        Err(tr("No image available for this capture.").to_string())
-                    }
-                    CopyPayload::Text(text) => platform::clipboard::copy_text_excluded(&text),
-                };
-                this.message_text = match res {
-                    Ok(()) => tr("Copied. It stays out of clipboard history.").to_string(),
-                    Err(e) => trf("Copy failed: {0}", &[&e]),
-                };
-                this.mirror_to_viewer();
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn save_as_item(&mut self, item: &CaptureItem, cx: &mut Context<Self>) {
-        let stamp = item
-            .ts
-            .with_timezone(&Local)
-            .format("%Y-%m-%d %H%M%S")
-            .to_string();
-        let ext = if item.has_image() { "png" } else { "txt" };
-        let file_name = format!("BetterRecall {stamp}.{ext}");
-        if self.agent.is_live() {
-            self.save_as_item_live(item, file_name, ext, cx);
-            return;
-        }
-
-        let target_dir = std::env::var_os("USERPROFILE")
-            .map(PathBuf::from)
-            .map(|p| p.join("Downloads"))
-            .filter(|p| p.is_dir())
-            .unwrap_or_else(std::env::temp_dir);
-        let full_path = target_dir.join(&file_name);
-
-        let is_live = self.agent.is_live();
-        let has_image = item.has_image();
-        let id = item.id.clone();
-        let app = item.app.clone();
-        let title = item.title.clone();
-        let fallback_title = item.display_title().to_string();
-        let assets_dir = self.assets_dir.clone();
-        let agent = self.agent.clone();
-
-        cx.spawn(async move |weak, cx| {
-            let write_res: Result<(), String> = cx
-                .background_spawn(async move {
-                    if agent.status().locked {
-                        return Err(tr("BetterRecall locked before it was done, so nothing was written.").to_string());
-                    }
-                    if has_image {
-                        let png = if is_live {
-                            agent
-                                .keyframe(&id)
-                                .map_err(|e| e.message)?
-                                .and_then(|raw| wire_image_to_png(&raw))
-                                .ok_or_else(|| tr("Image unavailable.").to_string())?
-                        } else {
-                            capture_png_bytes(assets_dir.as_deref(), &id, &app, &title)
-                        };
-                        std::fs::write(&full_path, png).map_err(|e| e.to_string())
-                    } else {
-                        let text = agent
-                            .get_capture(&id)
-                            .map(|d| d.text)
-                            .unwrap_or(fallback_title);
-                        std::fs::write(&full_path, text).map_err(|e| e.to_string())
-                    }
-                })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                this.message_text = match write_res {
-                    Ok(()) => trf("Saved {0}. The file is not encrypted.", &[&file_name]),
-                    Err(e) if is_live => e,
-                    Err(_) => tr("Something went wrong in the agent.").to_string(),
-                };
-                this.mirror_to_viewer();
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn save_as_item_live(
-        &mut self,
-        item: &CaptureItem,
-        file_name: String,
-        ext: &'static str,
-        cx: &mut Context<Self>,
-    ) {
-        let start_dir = std::env::var_os("USERPROFILE")
-            .map(PathBuf::from)
-            .map(|p| p.join("Downloads"))
-            .filter(|p| p.is_dir())
-            .unwrap_or_else(std::env::temp_dir);
-        let Some(hold) = crate::platform::claim_file_dialog() else {
-            return;
-        };
-        let picked = cx.prompt_for_new_path(&start_dir, Some(&file_name));
-        self.save_picker_open = true;
-        let has_image = item.has_image();
-        let id = item.id.clone();
-        let agent = self.agent.clone();
-
-        cx.spawn(async move |weak, cx| {
-            let picked = picked.await;
-            drop(hold);
-            let _ = weak.update(cx, |this, _| this.save_picker_open = false);
-            let mut path = match picked {
-                Ok(Ok(Some(p))) => p,
-                _ => return,
-            };
-            if path.extension().is_none() {
-                path.set_extension(ext);
-            }
-            let shown_name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| file_name.clone());
-            let write_res: Result<(), String> = cx
-                .background_spawn(async move {
-                    let unlocked = |agent: &Arc<dyn AgentApi>| {
-                        if agent.status().locked {
-                            Err(tr("BetterRecall locked before it was done, so nothing was written.").to_string())
-                        } else {
-                            Ok(())
-                        }
-                    };
-                    if has_image {
-                        let raw = agent
-                            .keyframe(&id)
-                            .map_err(|e| friendly_error_text(e.kind, Some(&e.message)))?;
-                        let png = raw
-                            .and_then(|raw| wire_image_to_png(&raw))
-                            .ok_or_else(|| tr("Something went wrong in the agent.").to_string())?;
-                        unlocked(&agent)?;
-                        std::fs::write(&path, png).map_err(|e| e.to_string())
-                    } else {
-                        let detail = agent
-                            .get_capture(&id)
-                            .map_err(|e| friendly_error_text(e.kind, Some(&e.message)))?;
-                        unlocked(&agent)?;
-                        std::fs::write(&path, detail.text).map_err(|e| e.to_string())
-                    }
-                })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                this.message_text = match write_res {
-                    Ok(()) => trf("Saved {0}. The file is not encrypted.", &[&shown_name]),
-                    Err(e) => e,
-                };
-                this.mirror_to_viewer();
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn purge_scope_for(item: &CaptureItem, scope: DeleteScope) -> PurgeScope {
-        match scope {
-            DeleteScope::One => PurgeScope::Id(item.id.clone()),
-            DeleteScope::App => PurgeScope::App(item.app.clone()),
-            DeleteScope::Site => PurgeScope::Site(item.site.clone()),
-        }
-    }
-
-    // PRIVACY: A delete question that arrives after a lock or hide, or after the user moved to another capture, is dropped.
-    fn delete_reply_stale(&self, seq: u64, item: &CaptureItem, scope: DeleteScope) -> bool {
-        seq != self.describe_seq
-            || self.agent.status().locked
-            || (scope == DeleteScope::One
-                && self
-                    .selected_index
-                    .and_then(|i| self.flat_results.get(i))
-                    .is_some_and(|cur| cur.id != item.id))
-    }
-
-    fn request_delete(&mut self, item: CaptureItem, scope: DeleteScope, cx: &mut Context<Self>) {
-        let api_scope = Self::purge_scope_for(&item, scope);
-        let agent = self.agent.clone();
-        let seq = self.describe_seq;
-        cx.spawn(async move |weak, cx| {
-            let res = cx
-                .background_spawn(async move { agent.purge_preview(api_scope) })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                if this.delete_reply_stale(seq, &item, scope) {
-                    return;
-                }
-                match res {
-                    Ok(reply) => {
-                        let rows = reply.rows.unwrap_or(0);
-                        if rows == 0 {
-                            this.message_text = tr("That item no longer exists.").to_string();
-                        } else {
-                            this.modal_dialog = Some(ModalDialog::Delete {
-                                item,
-                                scope,
-                                rows,
-                                round: 1,
-                            });
-                        }
-                    }
-                    Err(e) => {
-                        this.message_text = e.message;
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn confirm_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ModalDialog::Delete {
-            item,
-            scope,
-            rows,
-            round,
-        }) = self.modal_dialog.take()
-        else {
-            return;
-        };
-
-        let agent = self.agent.clone();
-        let seq = self.describe_seq;
-        let api_scope = Self::purge_scope_for(&item, scope);
-        cx.spawn_in(window, async move |weak, cx| {
-            let fresh = cx
-                .background_spawn(async move { purge_confirm_fresh(&*agent, api_scope, rows) })
-                .await;
-            let _ = weak.update_in(cx, |this, window, cx| {
-                let res = match fresh {
-                    FreshPurge::Done(r) => r,
-                    FreshPurge::More(_) if this.delete_reply_stale(seq, &item, scope) => return,
-                    FreshPurge::More(more) => {
-                        if round < PURGE_CONFIRM_ROUNDS {
-                            this.modal_dialog = Some(ModalDialog::Delete {
-                                item,
-                                scope,
-                                rows: more,
-                                round: round + 1,
-                            });
-                        } else {
-                            this.message_text = tr(
-                                "More captures keep arriving. Pause capture and try again.",
-                            )
-                            .to_string();
-                            this.mirror_to_viewer();
-                        }
-                        cx.notify();
-                        return;
-                    }
-                };
-                match res {
-                    Ok(purged) => {
-                        let selected_id = this
-                            .selected_index
-                            .and_then(|i| this.flat_results.get(i))
-                            .map(|it| it.id.clone());
-                        let prev_idx = this.selected_index.unwrap_or(0);
-
-                        for g in &mut this.groups {
-                            g.remove_where(|it| match scope {
-                                DeleteScope::One => it.id == item.id,
-                                DeleteScope::App => it.app.eq_ignore_ascii_case(&item.app),
-                                DeleteScope::Site => it.site.eq_ignore_ascii_case(&item.site),
-                            });
-                        }
-                        this.groups.retain(|g| g.total() > 0);
-                        this.rebuild_flat();
-                        this.thumbs.clear();
-
-                        let next_sel = selected_id
-                            .and_then(|id| this.flat_results.iter().position(|i| i.id == id))
-                            .or_else(|| {
-                                if this.flat_results.is_empty() {
-                                    None
-                                } else {
-                                    Some(prev_idx.min(this.flat_results.len() - 1))
-                                }
-                            });
-                        this.set_selected_index(next_sel, cx);
-                        this.sync_viewer_after_removal(next_sel, cx);
-                        this.load_facets(cx);
-                        this.message_text = trf("Deleted {0} captures.", &[&purged]);
-
-                        if let Some(v) = this.viewer.as_ref() {
-                            window.focus(&v.focus, cx);
-                        } else if this.flat_results.is_empty() {
-                            this.focus_search(window, cx);
-                        } else {
-                            this.focus_region = FocusRegion::Results;
-                            window.focus(&this.results_focus, cx);
-                        }
-                    }
-                    Err(e) => {
-                        this.message_text = e.message;
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn request_describe(&mut self, capture_id: String, cx: &mut Context<Self>) {
-        let agent = self.agent.clone();
-        let seq = self.describe_seq;
-        cx.spawn(async move |weak, cx| {
-            let res = cx
-                .background_spawn(async move {
-                    agent
-                        .describe_preview(&capture_id)
-                        .map_err(|e| (e, capture_id))
-                        .map(|preview| {
-                            let image = preview
-                                .bytes
-                                .as_deref()
-                                .and_then(decode_wire_image)
-                                .map(|(img, _)| img);
-                            (preview, image)
-                        })
-                })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                match res {
-                    Ok((preview, image)) => {
-                        if seq != this.describe_seq || this.agent.status().locked {
-                            this.agent.describe_cancel(&preview.token);
-                            return;
-                        }
-                        this.modal_dialog = Some(ModalDialog::Describe { preview, image });
-                    }
-                    Err((err, id)) => {
-                        this.detail.describe_banner = Some(DescribeBanner {
-                            capture_id: id,
-                            severity: InfoBarSeverity::Warning,
-                            title: String::new(),
-                            message: err.message,
-                        });
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn confirm_describe(&mut self, cx: &mut Context<Self>) {
-        let Some(ModalDialog::Describe { preview, .. }) = self.modal_dialog.take() else {
-            return;
-        };
-        self.detail.describe_busy = true;
-        cx.notify();
-        let agent = self.agent.clone();
-        let capture_id = preview.capture_id.clone();
-        let token = preview.token.clone();
-        cx.spawn(async move |weak, cx| {
-            let res = cx
-                .background_spawn(async move { agent.describe_send(&token) })
-                .await;
-            let _ = weak.update(cx, |this, cx| {
-                this.detail.describe_busy = false;
-                match res {
-                    Ok(res) => {
-                        this.detail.describe_banner = Some(DescribeBanner {
-                            capture_id,
-                            severity: InfoBarSeverity::Informational,
-                            title: trf("Description ({0})", &[&res.model]),
-                            message: res.text,
-                        });
-                    }
-                    Err(err) => {
-                        this.detail.describe_banner = Some(DescribeBanner {
-                            capture_id,
-                            severity: InfoBarSeverity::Warning,
-                            title: String::new(),
-                            message: err.message,
-                        });
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     fn grid_columns(&self) -> usize {
         let detail_w = if self.last_viewport_w < 900.0 {
             280.0
@@ -2002,11 +1311,11 @@ impl LauncherView {
         };
         let item = menu.item;
         match action_idx {
-            0 => self.copy_item(&item, cx),
-            1 => self.save_as_item(&item, cx),
-            2 => self.request_delete(item, DeleteScope::One, cx),
-            3 if !item.app.is_empty() => self.request_delete(item, DeleteScope::App, cx),
-            3 | 4 if item.has_site() => self.request_delete(item, DeleteScope::Site, cx),
+            0 => copy_item(self, &item, cx),
+            1 => save_item(self, &item, cx),
+            2 => request_delete(self, DeleteAsk::one(&item), cx),
+            3 if !item.app.is_empty() => request_delete(self, DeleteAsk::app(&item), cx),
+            3 | 4 if item.has_site() => request_delete(self, DeleteAsk::site(&item), cx),
             _ => {}
         }
     }
@@ -2041,7 +1350,7 @@ impl LauncherView {
         if self.viewer.is_some() {
             if let Some(k) = viewer_key(key, ctrl, shift, alt) {
                 if !(ev.is_held && k == ViewerKey::Save) {
-                    self.viewer_key_action(k, window, cx);
+                    viewer_key_action(self, k, window, cx);
                 }
                 cx.stop_propagation();
             }
@@ -2202,13 +1511,13 @@ impl LauncherView {
                 }
                 "delete" => {
                     if let Some(item) = self.flat_results.get(cur).cloned() {
-                        self.request_delete(item, DeleteScope::One, cx);
+                        request_delete(self, DeleteAsk::one(&item), cx);
                     }
                     cx.stop_propagation();
                 }
                 "c" if ctrl => {
                     if let Some(item) = self.flat_results.get(cur).cloned() {
-                        self.copy_item(&item, cx);
+                        copy_item(self, &item, cx);
                     }
                     cx.stop_propagation();
                 }
@@ -3109,30 +2418,21 @@ impl LauncherView {
     fn render_modal_overlay(&mut self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let dialog = self.modal_dialog.clone()?;
         match dialog {
-            ModalDialog::Delete {
-                item, scope, rows, ..
-            } => {
-                let (title_text, body_text) = match scope {
-                    DeleteScope::One => (
+            ModalDialog::Delete(ask) => {
+                let (title_text, body_text) = match ask.scope {
+                    PurgeScope::Id(_) => (
                         tr("Delete this capture?"),
                         format!(
                             "{}\n\n{}",
-                            item.name_lines(),
+                            ask.label,
                             tr("It is removed from the store and from search. This cannot be undone."),
                         ),
                     ),
-                    DeleteScope::App => (
+                    _ => (
                         tr("Delete all of them?"),
                         trf(
                             "{0} captures from {1} will be deleted from the store and from search. This cannot be undone.",
-                            &[&rows, &app_name(&item.app)],
-                        ),
-                    ),
-                    DeleteScope::Site => (
-                        tr("Delete all of them?"),
-                        trf(
-                            "{0} captures from {1} will be deleted from the store and from search. This cannot be undone.",
-                            &[&rows, &item.site],
+                            &[&ask.rows, &ask.label],
                         ),
                     ),
                 };
@@ -3147,8 +2447,9 @@ impl LauncherView {
                         true,
                         false,
                         t,
-                        cx.listener(|this, _, window, cx| {
-                            this.confirm_delete(window, cx);
+                        cx.listener(move |this, _, window, cx| {
+                            this.modal_dialog = None;
+                            confirm_delete(this, ask.clone(), window, cx);
                         }),
                         cx.listener(|this, _, _, cx| {
                             this.modal_dialog = None;
@@ -3212,8 +2513,9 @@ impl LauncherView {
                         false,
                         false,
                         t,
-                        cx.listener(|this, _, _, cx| {
-                            this.confirm_describe(cx);
+                        cx.listener(move |this, _, _, cx| {
+                            this.modal_dialog = None;
+                            confirm_describe(this, &preview, cx);
                         }),
                         cx.listener(|this, _, _, cx| {
                             this.close_modal_dialog();
@@ -3228,13 +2530,186 @@ impl LauncherView {
     }
 }
 
+impl CaptureHost for LauncherView {
+    fn parts(&mut self) -> HostParts<'_> {
+        HostParts {
+            agent: &self.agent,
+            assets_dir: &self.assets_dir,
+            detail: &mut self.detail,
+            viewer: &mut self.viewer,
+            thumbs: &mut self.thumbs,
+            save_picker_open: &mut self.save_picker_open,
+            epoch: self.describe_seq,
+        }
+    }
+
+    fn show_result(&mut self, severity: InfoBarSeverity, message: String) {
+        if let Some(v) = self.viewer.as_mut() {
+            v.result = Some((severity, message.clone()));
+        }
+        self.message_text = message;
+    }
+
+    fn results_rev(&self) -> u64 {
+        self.search_seq
+    }
+
+    fn save_target(&self, item: &CaptureItem) -> (PathBuf, String) {
+        let dir = std::env::var_os("USERPROFILE")
+            .map(|p| PathBuf::from(p).join("Downloads"))
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(std::env::temp_dir);
+        let stamp = item.ts.with_timezone(&Local).format("%Y-%m-%d %H%M%S");
+        let ext = if item.has_image() { "png" } else { "txt" };
+        (dir, format!("BetterRecall {stamp}.{ext}"))
+    }
+
+    fn moved_off(&self, id: &str) -> bool {
+        self.selected_index
+            .and_then(|i| self.flat_results.get(i))
+            .is_some_and(|cur| cur.id != id)
+    }
+
+    fn ask_delete(&mut self, ask: DeleteAsk) {
+        self.modal_dialog = Some(ModalDialog::Delete(ask));
+    }
+
+    fn after_delete(
+        &mut self,
+        ask: &DeleteAsk,
+        res: Result<usize, AgentError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let purged = match res {
+            Ok(n) => n,
+            Err(e) => return self.show_result(InfoBarSeverity::Error, e.message),
+        };
+        let selected_id = self.viewer_item().map(|it| it.id);
+        let prev_idx = self.selected_index.unwrap_or(0);
+        for g in &mut self.groups {
+            g.remove_where(|it| match &ask.scope {
+                PurgeScope::Id(id) => it.id == *id,
+                PurgeScope::App(app) => it.app.eq_ignore_ascii_case(app),
+                PurgeScope::Site(site) => it.site.eq_ignore_ascii_case(site),
+                _ => false,
+            });
+        }
+        self.groups.retain(|g| g.total() > 0);
+        self.rebuild_flat();
+        self.thumbs.clear();
+
+        let next_sel = selected_id
+            .and_then(|id| self.flat_results.iter().position(|i| i.id == id))
+            .or_else(|| self.flat_results.len().checked_sub(1).map(|last| prev_idx.min(last)));
+        self.set_selected_index(next_sel, cx);
+        self.sync_viewer_after_removal(next_sel, cx);
+        self.load_facets(cx);
+        self.message_text = trf("Deleted {0} captures.", &[&purged]);
+
+        if let Some(v) = self.viewer.as_ref() {
+            window.focus(&v.focus, cx);
+        } else if self.flat_results.is_empty() {
+            self.focus_search(window, cx);
+        } else {
+            self.focus_region = FocusRegion::Results;
+            window.focus(&self.results_focus, cx);
+        }
+    }
+
+    fn ask_describe(&mut self, preview: DescribePreview, image: Option<SharedImage>) {
+        self.modal_dialog = Some(ModalDialog::Describe { preview, image });
+    }
+
+    fn viewer_item(&self) -> Option<CaptureItem> {
+        self.selected_index.and_then(|i| self.flat_results.get(i).cloned())
+    }
+
+    fn viewer_pos(&self) -> (usize, usize) {
+        (self.selected_index.map_or(0, |i| i + 1), self.flat_results.len())
+    }
+
+    fn viewer_can_save(&self, _item: &CaptureItem) -> bool {
+        true
+    }
+
+    fn viewer_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_viewer(window, cx);
+    }
+
+    fn viewer_go(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let len = self.flat_results.len();
+        let Some(cur) = self.selected_index else {
+            return;
+        };
+        let Some(next) = viewer_step(cur, len, key) else {
+            return;
+        };
+        self.set_selected_index(Some(next), cx);
+        let ahead = match key {
+            "left" | "end" => next.checked_sub(1),
+            _ => (next + 1 < len).then_some(next + 1),
+        };
+        let prefetch = ahead
+            .and_then(|i| self.flat_results.get(i))
+            .filter(|i| i.has_image())
+            .map(|i| i.id.clone());
+        if let Some(ref id) = prefetch {
+            self.schedule_keyframe_fetch(id.clone(), cx);
+        }
+        if let Some(v) = self.viewer.as_mut() {
+            v.prefetched = prefetch;
+            v.last_index = next;
+            v.result = None;
+            window.focus(&v.focus, cx);
+        }
+        self.pin_viewer_keyframes(cx);
+        fetch_viewer_info(self, cx);
+        cx.notify();
+    }
+
+    fn viewer_toggle_full(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(v) = self.viewer.as_mut() {
+            v.set_full_window(!v.full_window);
+            cx.notify();
+        }
+    }
+
+    fn close_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.viewer.take().is_none() {
+            return;
+        }
+        let keep: std::collections::HashSet<String> = self
+            .detail
+            .item
+            .iter()
+            .map(|i| ThumbnailCache::keyframe_key(&i.id))
+            .collect();
+        self.thumbs.set_pinned(std::collections::HashSet::new());
+        if self.thumbs.release_keyframes_outside(&keep) {
+            flush_retired_images_later(cx);
+        }
+        self.focus_region = FocusRegion::Results;
+        window.focus(&self.results_focus, cx);
+        cx.notify();
+    }
+
+    fn open_replay_at(this: &gpui::WeakEntity<Self>, target: String, window: &mut Window, cx: &mut App) {
+        let Ok(show_main) = this.read_with(cx, |this, _| this.show_main_cb.clone()) else {
+            return;
+        };
+        show_main(Page::Replays, Some(target), window, cx);
+        let _ = this.update(cx, |this, cx| this.hide_launcher(window, cx));
+    }
+}
+
 impl Render for LauncherView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         flush_retired_images(Some(window), cx);
         crate::fluent::controls::begin_modal_frame(window);
         match (self.modal_dialog.is_some(), self.dialog_return_focus.is_some()) {
             (true, false) => {
-                let deletes = matches!(self.modal_dialog, Some(ModalDialog::Delete { .. }));
+                let deletes = matches!(self.modal_dialog, Some(ModalDialog::Delete(_)));
                 self.dialog_return_focus = Some((window.focused(cx), deletes));
             }
             (false, true) => {
@@ -3349,7 +2824,7 @@ impl Render for LauncherView {
                 }),
                 on_describe: Rc::new(move |capture_id, _window, cx| {
                     let _ = entity_desc.update(cx, |this, cx| {
-                        this.request_describe(capture_id, cx);
+                        request_describe(this, capture_id, cx);
                     });
                 }),
                 on_close_describe: Rc::new(move |_, _window, cx| {
@@ -3405,7 +2880,7 @@ impl Render for LauncherView {
         let footer_bar = (!locked).then(|| self.render_footer_bar(&t, cx));
         let dropdown_overlay = self.render_dropdown_overlay(&t, cx);
         let menu_overlay = self.render_card_menu_overlay(&t, cx);
-        let viewer_overlay = if locked { None } else { self.render_viewer(window, cx) };
+        let viewer_overlay = if locked { None } else { render_viewer(self, (self.last_viewport_w, self.last_viewport_h), window, cx) };
         let modal_overlay = self.render_modal_overlay(&t, cx);
 
         let bar_avail_w = (self.last_viewport_w - 32.0).max(240.0);

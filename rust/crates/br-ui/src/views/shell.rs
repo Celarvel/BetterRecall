@@ -49,6 +49,7 @@ use crate::views::help::{HelpEvent, HelpView};
 use crate::views::home::{HomeAgentCall, HomeCallbacks, home_banners, render_home_page};
 use crate::views::templates::{flush_retired_images, flush_retired_images_later};
 use crate::views::mcp::McpView;
+use crate::views::capture_actions::CaptureHost as _;
 use crate::views::player::PlayerView;
 use crate::views::replays::ReplaysView;
 use crate::views::settings::SettingsShellView;
