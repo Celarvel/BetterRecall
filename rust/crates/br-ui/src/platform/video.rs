@@ -757,6 +757,7 @@ fn decode_loop(
     let mut sound = audio_timeline(audio.as_ref(), mono_base_ms);
     let mut still_at: Option<i64> = None;
     let mut still_last: Option<IMFSample> = None;
+    let mut needs_frame = true;
     let mut mono_start = Instant::now();
 
     if mono_base_ms > 0
@@ -825,8 +826,12 @@ fn decode_loop(
                     if let Some(ref a) = audio {
                         a.set_playing(false);
                     }
+                    if needs_frame {
+                        still_at = Some(mono_base_ms);
+                    }
                 }
                 PlayAction::Restart => {
+                    needs_frame = true;
                     if let Some(ref mut s) = sound {
                         s.restart(0);
                     }
@@ -854,6 +859,7 @@ fn decode_loop(
                     if let Some(ref mut s) = sound {
                         s.restart(clamped);
                     }
+                    needs_frame = true;
                     still_at = Some(clamped);
                     still_last = None;
                     mono_base_ms = clamped;
@@ -902,6 +908,7 @@ fn decode_loop(
                         a.set_playing(play);
                     }
                     sound = audio_timeline(a.as_ref(), target);
+                    needs_frame = true;
                     still_at = Some(target);
                     still_last = None;
                     audio = a;
@@ -1037,6 +1044,7 @@ fn decode_loop(
             if let Some(at) = still_at.take() {
                 if let Some(image) = still_last.take().and_then(|s| convert_sample(&s, video_fmt)) {
                     show_still(shared, image, at);
+                    needs_frame = false;
                 }
                 continue;
             }
@@ -1082,6 +1090,7 @@ fn decode_loop(
                     still_last = None;
                     if let Some(image) = convert_sample(&sample, video_fmt) {
                         show_still(shared, image, at);
+                        needs_frame = false;
                     }
                 }
                 continue;
@@ -1116,6 +1125,7 @@ fn decode_loop(
                         }
                     }
                     q.push_back(DecodedFrame { image, pts_ms });
+                    needs_frame = false;
                     let qlen = q.len();
                     if let Ok(mut snap) = shared.snapshot.lock() {
                         snap.queue_len = qlen;
