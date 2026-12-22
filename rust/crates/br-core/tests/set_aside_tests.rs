@@ -268,3 +268,33 @@ fn a_purge_leaves_a_month_file_that_is_not_proven_damaged() {
         }
     }
 }
+
+#[test]
+fn a_purge_keeps_a_good_month_file_with_the_log_of_another_file() {
+    let _why = br_testwhy::why!("s22 review F1: a good month file with the -wal of another file next to it, as after copying it back from a backup, reads as \"not a database\"; it counted as damaged and a purge of one capture deleted the images of the whole month");
+    let mut m = month();
+    let second = m.add().unwrap();
+    m.t.close();
+    let good = fs::read(&m.file).unwrap();
+    let wal = PathBuf::from(format!("{}-wal", m.file.display()));
+    let other = common::TempHome::new(None);
+    let s = EncryptedStore::open(other.path(), || vec![9u8; 32], None).unwrap();
+    s.add_screen_capture(&screen(m.now, "a.exe", "A", true)).unwrap();
+    let foreign = DataPaths::keyframes_dir(other.path()).join(wal.file_name().unwrap());
+    fs::copy(&foreign, &wal).unwrap();
+    s.close();
+    assert!(fs::metadata(&wal).unwrap().len() > 4096);
+    m.t.reopen();
+    let one = PurgeScope { kind: "id".into(), from: None, to: None, app: None, site: None, id: Some(m.first.clone()) };
+    let res = m.t.store().purge(&one);
+    assert!(matches!(res, Err(br_core::StoreError::ImagesLeft { rows: 1, .. })), "{res:?}");
+    assert!(m.set_aside().is_empty());
+    m.t.close();
+    assert_eq!(good, fs::read(&m.file).unwrap());
+    let _ = fs::remove_file(&wal);
+    let _ = fs::remove_file(m.file.with_extension("db-shm"));
+    m.t.reopen();
+    assert!(m.t.store().get_keyframe(&second).unwrap().is_some(), "the other images are still there");
+    m.t.store().run_maintenance(&Settings::default(), true).unwrap();
+    assert_eq!(40, m.t.store().keyframe_count_for_test().unwrap(), "the purged image goes with the next sweep");
+}

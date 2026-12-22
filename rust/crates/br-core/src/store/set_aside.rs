@@ -40,18 +40,29 @@ fn hmac_sha512(key: &[u8], parts: &[&[u8]]) -> Zeroizing<[u8; 64]> {
     out
 }
 
+fn first_pages(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    File::open(path)?.take((PAGE * PAGES_CHECKED) as u64).read_to_end(&mut data)?;
+    Ok(data)
+}
+
+fn blank_salt(data: &[u8]) -> bool {
+    data[..SALT].iter().all(|b| *b == data[0])
+}
+
 // PRIVACY: a wrong key and a damaged first page give the same SQLite error. Only a page that this key signed, or a salt that no random source makes, proves that the file is ours and damaged; anything else stays where it is.
 pub(crate) fn proves_damage(path: &Path, key: &[u8]) -> bool {
-    let mut data = Vec::new();
-    let read = File::open(path)
-        .and_then(|f| f.take((PAGE * PAGES_CHECKED) as u64).read_to_end(&mut data));
-    if read.is_err() || data.len() < PAGE || key.len() > 128 {
+    let Ok(data) = first_pages(path) else {
+        return false;
+    };
+    data.len() >= PAGE && (blank_salt(&data) || signed_by(&data, key))
+}
+
+fn signed_by(data: &[u8], key: &[u8]) -> bool {
+    if key.len() > 128 {
         return false;
     }
     let salt = &data[..SALT];
-    if salt.iter().all(|b| *b == salt[0]) {
-        return true;
-    }
     let mac_salt: Vec<u8> = salt.iter().map(|b| b ^ 0x3a).collect();
     let first = hmac_sha512(key, &[&mac_salt, &1u32.to_be_bytes()]);
     let second = hmac_sha512(key, &[&*first]);
@@ -75,6 +86,13 @@ impl EncryptedStore {
     pub(crate) fn month_is_damaged(&self, path: &Path, e: &StoreError) -> bool {
         e.is_corrupt()
             || (e.is_not_a_db() && (self.key_fn)().is_ok_and(|key| proves_damage(path, &key)))
+    }
+
+    // PRIVACY: "not a database" with a first page that our key signed comes from a write-ahead log that belongs to another file, for example after a month file was copied back from a backup. The images are fine.
+    fn first_page_is_good(&self, path: &Path) -> bool {
+        (self.key_fn)().is_ok_and(|key| {
+            first_pages(path).is_ok_and(|d| d.len() >= PAGE && signed_by(&d[..PAGE], &key))
+        })
     }
 
     pub(crate) fn set_month_aside(&self, st: &mut WriteState, month: &str) -> Result<(), StoreError> {
@@ -134,6 +152,7 @@ impl EncryptedStore {
             // PRIVACY: only a file that cannot be opened. After an error of a single statement other images may still be readable.
             if let Some(e) = self.kf_conn(st, &m, false).err()
                 && self.month_is_damaged(&self.kf_path(&m), &e)
+                && !(e.is_not_a_db() && self.first_page_is_good(&self.kf_path(&m)))
             {
                 let _ = self.set_month_aside(st, &m);
             }
