@@ -3155,7 +3155,9 @@ impl AgentApi for MockAgent {
         }
         let placeholders = ai.rule_placeholders || ai.provider != "local";
         let red = br_core::ai::rule_assist::redact_for_send(
+            name,
             rule,
+            request,
             placeholders,
             &br_core::ai::BasicTextRedactor,
         );
@@ -3165,7 +3167,7 @@ impl AgentApi for MockAgent {
             docs_version: br_core::ai::rule_assist::docs_version(),
             rule: red.text.clone(),
             redacted: red.count,
-            message: br_core::ai::rule_assist::user_message(name, &red.text, request),
+            message: br_core::ai::rule_assist::user_message(&red),
         })
     }
 

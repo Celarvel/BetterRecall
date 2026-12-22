@@ -3,15 +3,17 @@
 
 //! AI Rule Assist: system prompt, secret placeholders for a Recall Gate rule before it goes to the AI provider, and putting them back in the answer.
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
 use crate::ai::chat_share::TextRedactor;
+use crate::text_redaction::merge;
 
 pub const GATE_DOCS: &str = include_str!("../../../../../docs/recall-gate/code.mcp.md");
 
-pub const SYSTEM_PROMPT: &str = "You edit Recall Gate rules for BetterRecall. Reply with the complete rule as Recall Gate TOML for the schema in the docs below and nothing else: no prose, no code fences. Never weaken or remove gate.protectSystem, never change BetterRecall settings, never add steps the request did not ask for. Keep every placeholder such as <secret-1> exactly as it is; never invent new placeholders. If the request is unclear or cannot be done with the schema, reply with one line starting with QUESTION: and ask instead of guessing.";
+pub const SYSTEM_PROMPT: &str = "You edit Recall Gate rules for BetterRecall. Reply with the complete rule as Recall Gate TOML for the schema in the docs below and nothing else: no prose, no code fences. Never weaken or remove gate.protectSystem, never change BetterRecall settings, never add steps the request did not ask for. Keep every placeholder such as <secret-1>, and the folder %USERPROFILE%, exactly as it is, also inside a longer value; never invent new placeholders. If the request is unclear or cannot be done with the schema, reply with one line starting with QUESTION: and ask instead of guessing.";
 
 pub const SYSTEM_PROMPT_SUMMARY: &str = "Write only Recall Gate TOML for the given schema, keep placeholders unchanged, never weaken gate.protectSystem or touch settings, ask instead of guessing.";
 
@@ -23,13 +25,32 @@ const PATTERN_KEYS: [&str; 9] = [
     "match", "contains", "matches",
 ];
 
+const USER_FOLDER: &str = "%USERPROFILE%";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Quote {
+    Basic,
+    Literal,
+    Bare,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Redacted {
     pub text: String,
     #[serde(skip)]
+    pub name: String,
+    #[serde(skip)]
+    pub request: String,
+    #[serde(skip)]
     pub secrets: BTreeMap<usize, String>,
     pub count: usize,
+    #[serde(skip)]
+    quotes: BTreeMap<usize, Quote>,
+    #[serde(skip)]
+    folder: Option<String>,
+    #[serde(skip)]
+    outside_rule: BTreeSet<usize>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -50,33 +71,117 @@ fn user_folder() -> Option<String> {
     std::env::var("USERPROFILE").ok().filter(|p| p.len() > 3)
 }
 
-fn replace_ci(hay: &str, needle: &str, with: &str) -> String {
-    if needle.is_empty() {
-        return hay.to_string();
+fn starts_with_part(text: &str, part: &str) -> Option<usize> {
+    let mut chars = text.chars();
+    let mut len = 0;
+    for p in part.chars() {
+        let c = chars.next()?;
+        if c != p && !c.to_lowercase().eq(p.to_lowercase()) {
+            return None;
+        }
+        len += c.len_utf8();
     }
-    let lower_hay = hay.to_ascii_lowercase();
-    let lower_needle = needle.to_ascii_lowercase();
-    let mut out = String::with_capacity(hay.len());
-    let mut i = 0;
-    while let Some(pos) = lower_hay[i..].find(&lower_needle) {
-        let at = i + pos;
-        out.push_str(&hay[i..at]);
-        out.push_str(with);
-        i = at + needle.len();
+    Some(len)
+}
+
+fn folder_len(text: &str, folder: &str) -> Option<usize> {
+    let mut len = 0;
+    for (i, part) in folder.split(['\\', '/']).filter(|p| !p.is_empty()).enumerate() {
+        if i > 0 {
+            let rest = &text[len..];
+            let gap = rest.len() - rest.trim_start_matches(['\\', '/']).len();
+            if gap == 0 {
+                return None;
+            }
+            len += gap;
+        }
+        len += starts_with_part(&text[len..], part)?;
     }
-    out.push_str(&hay[i..]);
+    (len > 0).then_some(len)
+}
+
+fn folder_spans(text: &str, folder: &str) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for (i, _) in text.char_indices() {
+        if out.last().is_none_or(|&(_, e)| i >= e)
+            && let Some(len) = folder_len(&text[i..], folder)
+        {
+            out.push((i, i + len));
+        }
+    }
     out
 }
 
-pub fn hide_user_folder(text: &str, folder: Option<&str>) -> String {
-    let Some(folder) = folder.filter(|f| f.is_ascii()) else {
-        return text.to_string();
-    };
-    let doubled = folder.replace('\\', "\\\\");
-    let forward = folder.replace('\\', "/");
-    let t = replace_ci(text, &doubled, "%USERPROFILE%");
-    let t = replace_ci(&t, folder, "%USERPROFILE%");
-    replace_ci(&t, &forward, "%USERPROFILE%")
+fn folder_text(folder: &str, basic: bool, next: &str) -> String {
+    let folder = folder.trim_end_matches(['\\', '/']);
+    if next.starts_with('/') {
+        folder.replace('\\', "/")
+    } else if basic {
+        folder.replace('\\', "\\\\")
+    } else {
+        folder.to_string()
+    }
+}
+
+fn placeholder(text: &str) -> Option<(usize, usize)> {
+    let after = text.strip_prefix("<secret-")?;
+    let digits = after.len() - after.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    (digits > 0 && after[digits..].starts_with('>'))
+        .then(|| (after[..digits].parse().unwrap_or(0), 8 + digits + 1))
+}
+
+fn url_spans(text: &str) -> Vec<(usize, usize)> {
+    let whole = text
+        .find("://")
+        .filter(|&at| at > 0 && text[..at].chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)));
+    let mut out = Vec::new();
+    for (at, _) in text.match_indices("://") {
+        let from = at + 3;
+        let end = if whole == Some(at) {
+            text.len()
+        } else {
+            text[from..]
+                .find(|c: char| c.is_whitespace() || "\"'<>`\\".contains(c))
+                .map_or(text.len(), |n| from + n)
+        };
+        let url = &text[from..end];
+        let host_end = url.find(['/', '?', '#']).unwrap_or(url.len());
+        if let Some(user) = url[..host_end].rfind('@') {
+            out.push((from, from + user));
+        }
+        let Some(q) = url.find('?') else {
+            continue;
+        };
+        let query = url[q + 1..].split('#').next().unwrap_or("");
+        let mut pos = from + q + 1;
+        for kv in query.split('&') {
+            if let Some(eq) = kv.find('=') {
+                out.push((pos + eq + 1, pos + kv.len()));
+            }
+            pos += kv.len() + 1;
+        }
+    }
+    out
+}
+
+fn keep_escapes_whole(raw: &str, spans: &mut [(usize, usize)]) {
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        if bytes[i] != b'\\' {
+            i += 1;
+            continue;
+        }
+        for (s, e) in spans.iter_mut() {
+            if *s == i + 1 {
+                *s = i;
+            }
+            if *e == i + 1 {
+                *e = i;
+            }
+        }
+        i += 2;
+    }
 }
 
 pub fn token_shaped(s: &str) -> bool {
@@ -95,57 +200,90 @@ pub fn token_shaped(s: &str) -> bool {
     digits >= 2 && letters >= 4
 }
 
-struct Ctx {
-    secrets: BTreeMap<usize, String>,
+struct Ctx<'a> {
+    held: Redacted,
+    structure: bool,
+    text: Option<&'a dyn TextRedactor>,
 }
 
-impl Ctx {
-    fn hold(&mut self, value: &str) -> String {
-        if let Some((n, _)) = self.secrets.iter().find(|(_, v)| v.as_str() == value) {
+impl Ctx<'_> {
+    fn hold(&mut self, value: &str, quote: Quote) -> String {
+        let plain = quote != Quote::Bare && !value.contains(['\\', '"', '\'', '\n']);
+        let same = self.held.secrets.iter().find(|(n, v)| {
+            v.as_str() == value
+                && self.held.quotes.get(n).is_some_and(|&q| q == quote || (plain && q != Quote::Bare))
+        });
+        if let Some((n, _)) = same {
             return format!("<secret-{n}>");
         }
-        let n = self.secrets.len() + 1;
-        self.secrets.insert(n, value.to_string());
+        let n = self.held.secrets.len() + 1;
+        self.held.secrets.insert(n, value.to_string());
+        self.held.quotes.insert(n, quote);
         format!("<secret-{n}>")
     }
 
-    fn url(&mut self, s: &str) -> String {
-        let Some(scheme_end) = s.find("://") else {
-            return s.to_string();
-        };
-        let (head, rest) = s.split_at(scheme_end + 3);
-        let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-        let (authority, tail) = rest.split_at(auth_end);
-        let authority = match authority.rsplit_once('@') {
-            Some((user, host)) => format!("{}@{host}", self.hold(user)),
-            None => authority.to_string(),
-        };
-        let (path, query) = match tail.split_once('?') {
-            Some((p, q)) => (p, Some(q)),
-            None => (tail, None),
-        };
-        let mut out = format!("{head}{authority}{path}");
-        if let Some(q) = query {
-            let (q, frag) = match q.split_once('#') {
-                Some((q, f)) => (q, Some(f)),
-                None => (q, None),
-            };
-            let parts: Vec<String> = q
-                .split('&')
-                .map(|kv| match kv.split_once('=') {
-                    Some((k, v)) if !v.is_empty() => format!("{k}={}", self.hold(v)),
-                    _ => kv.to_string(),
-                })
-                .collect();
-            out.push('?');
-            out.push_str(&parts.join("&"));
-            if let Some(f) = frag {
-                out.push('#');
-                out.push_str(f);
+    // PRIVACY: everything the text redactor finds is swapped for a numbered placeholder here, so no part of the message leaves the PC unchecked and nothing is lost in the answer.
+    fn mask(&mut self, raw: &str, quote: Quote) -> String {
+        let basic = quote == Quote::Basic;
+        let mut held: Vec<(usize, usize)> = raw
+            .match_indices("<secret-")
+            .filter_map(|(at, _)| placeholder(&raw[at..]).map(|(_, len)| (at, at + len)))
+            .collect();
+        if self.structure {
+            held.extend(url_spans(raw));
+        }
+        if let Some(t) = self.text {
+            held.extend(t.spans(raw));
+        }
+        let mut shown = Vec::new();
+        if let Some(folder) = &self.held.folder {
+            held.extend(raw.match_indices(USER_FOLDER).map(|(at, m)| (at, at + m.len())));
+            for (s, e) in folder_spans(raw, folder) {
+                let back = folder_text(folder, basic, &raw[e..]);
+                if back.to_lowercase() == raw[s..e].to_lowercase() && !held.iter().any(|&(a, b)| a < e && b > s) {
+                    shown.push((s, e));
+                } else {
+                    held.push((s, e));
+                }
             }
         }
+        if basic {
+            keep_escapes_whole(raw, &mut held);
+        }
+        let mut all: Vec<(usize, usize, bool)> = merge(&held, raw.len()).into_iter().map(|(s, e)| (s, e, true)).collect();
+        all.extend(shown.into_iter().map(|(s, e)| (s, e, false)));
+        all.sort_unstable();
+        let mut out = String::with_capacity(raw.len());
+        let mut at = 0;
+        for (s, e, hide) in all {
+            out.push_str(&raw[at..s]);
+            if hide {
+                out.push_str(&self.hold(&raw[s..e], quote));
+            } else {
+                out.push_str(USER_FOLDER);
+            }
+            at = e;
+        }
+        out.push_str(&raw[at..]);
         out
     }
+
+    fn secret_key(&self, key: &str) -> bool {
+        self.text.is_some_and(|t| {
+            let label = format!("{}: ", key.replace(['_', '-'], " "));
+            t.spans(&format!("{label}x7Kq9")).iter().any(|&(_, e)| e > label.len())
+        })
+    }
+
+    fn bare(&mut self, token: &str, key: Option<&str>) -> String {
+        let found = self.text.is_some_and(|t| !t.spans(token).is_empty())
+            || (!matches!(token, "true" | "false") && key.is_some_and(|k| self.secret_key(k)));
+        if found { self.hold(token, Quote::Bare) } else { token.to_string() }
+    }
+}
+
+fn last_key(key: &str) -> &str {
+    key.rsplit('.').next().unwrap_or("").trim()
 }
 
 enum Frame {
@@ -183,20 +321,28 @@ impl Scan {
         };
     }
 
-    fn value(&self, raw: &str, ctx: &mut Ctx) -> String {
-        let key = self.value_key.clone().unwrap_or_default();
-        let last = key.rsplit('.').next().unwrap_or("").trim().to_string();
-        if raw.trim().is_empty() || raw.starts_with("<secret-") {
+    fn value(&self, raw: &str, quote: Quote, ctx: &mut Ctx) -> String {
+        let key = self.value_key.as_deref().unwrap_or("");
+        let last = last_key(key);
+        let whole = ctx.structure
+            && (self.in_headers(key) || PATTERN_KEYS.contains(&last) || token_shaped(raw));
+        if raw.trim().is_empty() {
             raw.to_string()
-        } else if self.in_headers(&key) || PATTERN_KEYS.contains(&last.as_str()) {
-            ctx.hold(raw)
-        } else if raw.contains("://") {
-            ctx.url(raw)
-        } else if token_shaped(raw) {
-            ctx.hold(raw)
+        } else if whole || ctx.secret_key(last) {
+            ctx.hold(raw, quote)
         } else {
-            raw.to_string()
+            ctx.mask(raw, quote)
         }
+    }
+
+    fn comment(&mut self, mut i: usize, ctx: &mut Ctx) -> usize {
+        let from = i;
+        while i < self.chars.len() && self.chars[i] != '\n' {
+            i += 1;
+        }
+        let text: String = self.chars[from..i].iter().collect();
+        self.out.push_str(&ctx.mask(&text, Quote::Literal));
+        i
     }
 
     fn string(&mut self, i: usize, ctx: &mut Ctx) -> usize {
@@ -225,15 +371,15 @@ impl Scan {
             j += 1;
         }
         let quote: String = std::iter::repeat_n(c, open).collect();
-        if self.expecting_key() {
+        let kind = if c == '"' { Quote::Basic } else { Quote::Literal };
+        let shown = if self.expecting_key() {
             self.pending.push_str(&raw);
-            self.out.push_str(&quote);
-            self.out.push_str(&raw);
+            ctx.mask(&raw, kind)
         } else {
-            let v = self.value(&raw, ctx);
-            self.out.push_str(&quote);
-            self.out.push_str(&v);
-        }
+            self.value(&raw, kind, ctx)
+        };
+        self.out.push_str(&quote);
+        self.out.push_str(&shown);
         if closed {
             self.out.push_str(&quote);
             j + open
@@ -248,10 +394,7 @@ impl Scan {
             let c = self.chars[i];
             match c {
                 '#' => {
-                    while i < self.chars.len() && self.chars[i] != '\n' {
-                        self.out.push(self.chars[i]);
-                        i += 1;
-                    }
+                    i = self.comment(i, ctx);
                     continue;
                 }
                 '"' | '\'' => {
@@ -260,20 +403,11 @@ impl Scan {
                 }
                 '[' if self.stack.is_empty() && self.value_key.is_none() && self.pending.trim().is_empty() => {
                     let mut name = String::new();
-                    while i < self.chars.len() && self.chars[i] != '\n' {
-                        let d = self.chars[i];
-                        self.out.push(d);
-                        if d == '#' {
-                            i += 1;
-                            while i < self.chars.len() && self.chars[i] != '\n' {
-                                self.out.push(self.chars[i]);
-                                i += 1;
-                            }
-                            break;
-                        }
-                        name.push(d);
+                    while i < self.chars.len() && !matches!(self.chars[i], '\n' | '#') {
+                        name.push(self.chars[i]);
                         i += 1;
                     }
+                    self.out.push_str(&ctx.mask(&name, Quote::Literal));
                     self.table = name.trim().trim_matches(|c| c == '[' || c == ']').trim().replace('"', "").to_ascii_lowercase();
                     continue;
                 }
@@ -308,11 +442,20 @@ impl Scan {
                     self.value_key = None;
                     self.pending.clear();
                 }
-                _ => {
-                    if self.expecting_key() && (c.is_ascii_alphanumeric() || "_-.".contains(c)) {
-                        self.pending.push(c);
-                    }
+                _ if is_bare(c) => {
+                    let len = self.chars[i..].iter().take_while(|&&c| is_bare(c)).count();
+                    let token: String = self.chars[i..i + len].iter().collect();
+                    let shown = if self.expecting_key() {
+                        self.pending.push_str(&token);
+                        ctx.bare(&token, None)
+                    } else {
+                        ctx.bare(&token, self.value_key.as_deref().map(last_key))
+                    };
+                    self.out.push_str(&shown);
+                    i += len;
+                    continue;
                 }
+                _ => {}
             }
             self.out.push(c);
             i += 1;
@@ -320,9 +463,30 @@ impl Scan {
     }
 }
 
+fn is_bare(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "_-.+:".contains(c)
+}
+
 pub fn redact_rule(rule: &str, folder: Option<&str>, text: Option<&dyn TextRedactor>) -> Redacted {
+    redact_all("", rule, "", folder, true, text)
+}
+
+fn redact_all(
+    name: &str,
+    rule: &str,
+    request: &str,
+    folder: Option<&str>,
+    structure: bool,
+    text: Option<&dyn TextRedactor>,
+) -> Redacted {
+    let folder = folder.filter(|f| [name, rule, request].iter().any(|t| !folder_spans(t, f).is_empty()));
     let mut ctx = Ctx {
-        secrets: BTreeMap::new(),
+        held: Redacted {
+            folder: folder.map(str::to_string),
+            ..Default::default()
+        },
+        structure,
+        text,
     };
     let mut scan = Scan {
         chars: rule.chars().collect(),
@@ -333,62 +497,143 @@ pub fn redact_rule(rule: &str, folder: Option<&str>, text: Option<&dyn TextRedac
         value_key: None,
     };
     scan.run(&mut ctx);
-    let joined = hide_user_folder(&scan.out, folder);
-    let joined = match text {
-        Some(r) => r.redact(&joined),
-        None => joined,
-    };
-    Redacted {
-        count: ctx.secrets.len(),
-        text: joined,
-        secrets: ctx.secrets,
+    let in_rule = ctx.held.secrets.len();
+    let name = ctx.mask(name, Quote::Literal);
+    let request = ctx.mask(request, Quote::Literal);
+    let mut red = ctx.held;
+    red.text = scan.out;
+    red.name = name;
+    red.request = request;
+    red.count = red.secrets.len();
+    red.outside_rule = (in_rule + 1..=red.count).collect();
+    red
+}
+
+pub fn redact_for_send(
+    name: &str,
+    rule: &str,
+    request: &str,
+    placeholders: bool,
+    text: &dyn TextRedactor,
+) -> Redacted {
+    let folder = if placeholders { user_folder() } else { None };
+    redact_all(name, rule, request, folder.as_deref(), placeholders, Some(text))
+}
+
+#[derive(Clone, Copy)]
+enum Place {
+    Plain,
+    Comment,
+    Text(&'static str),
+}
+
+impl Place {
+    fn step(&mut self, rest: &str, c: char) -> usize {
+        match *self {
+            Place::Plain if c == '#' => *self = Place::Comment,
+            Place::Plain => {
+                if let Some(mark) = ["\"\"\"", "'''", "\"", "'"].into_iter().find(|m| rest.starts_with(m)) {
+                    *self = Place::Text(mark);
+                    return mark.len();
+                }
+            }
+            Place::Comment if c == '\n' => *self = Place::Plain,
+            Place::Comment => {}
+            Place::Text(mark) => {
+                if c == '\\' && self.is_basic() && rest[1..].starts_with(['\\', '"']) {
+                    return 2;
+                }
+                if rest.starts_with(mark) {
+                    *self = Place::Plain;
+                    return mark.len();
+                }
+                if c == '\n' && mark.len() == 1 {
+                    *self = Place::Plain;
+                }
+            }
+        }
+        c.len_utf8()
+    }
+
+    fn is_basic(self) -> bool {
+        matches!(self, Place::Text(m) if m.starts_with('"'))
     }
 }
 
-pub fn redact_for_send(rule: &str, placeholders: bool, text: &dyn TextRedactor) -> Redacted {
-    if !placeholders {
-        return Redacted {
-            text: text.redact(rule),
-            ..Default::default()
-        };
+fn requote(value: &str, from: Option<Quote>, to: Place) -> Cow<'_, str> {
+    match (from, to) {
+        (Some(Quote::Literal), Place::Text(mark)) if to.is_basic() => {
+            let v = value.replace('\\', "\\\\").replace('"', "\\\"");
+            Cow::Owned(if mark.len() == 1 { v.replace('\r', "\\r").replace('\n', "\\n") } else { v })
+        }
+        (Some(Quote::Basic), Place::Text(_)) if !to.is_basic() => {
+            match serde_json::from_str::<String>(&format!("\"{value}\"")) {
+                Ok(v) if !v.contains('\'') => Cow::Owned(v),
+                _ => Cow::Borrowed(value),
+            }
+        }
+        _ => Cow::Borrowed(value),
     }
-    redact_rule(rule, user_folder().as_deref(), Some(text))
 }
 
 pub fn restore(answer: &str, secrets: &BTreeMap<usize, String>) -> Restored {
-    let mut out = String::with_capacity(answer.len());
-    let mut used = std::collections::BTreeSet::new();
-    let mut invented = Vec::new();
-    let mut rest = answer;
-    while let Some(at) = rest.find("<secret-") {
-        out.push_str(&rest[..at]);
-        let after = &rest[at + 8..];
-        let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
-        if !digits.is_empty() && after[digits.len()..].starts_with('>') {
-            let n: usize = digits.parse().unwrap_or(0);
-            match secrets.get(&n) {
-                Some(v) => {
-                    out.push_str(v);
-                    used.insert(n);
-                }
-                None => {
+    Redacted {
+        secrets: secrets.clone(),
+        ..Default::default()
+    }
+    .restore(answer)
+}
+
+impl Redacted {
+    pub fn restore(&self, answer: &str) -> Restored {
+        let mut out = String::with_capacity(answer.len());
+        let mut used = BTreeSet::new();
+        let mut invented = Vec::new();
+        let mut place = Place::Plain;
+        let mut rest = answer;
+        while let Some(c) = rest.chars().next() {
+            if let Some((n, len)) = placeholder(rest) {
+                rest = &rest[len..];
+                let Some(v) = self.secrets.get(&n) else {
                     if !invented.contains(&n) {
                         invented.push(n);
                     }
+                    continue;
+                };
+                used.insert(n);
+                let from = self.quotes.get(&n).copied();
+                if from == Some(Quote::Bare)
+                    && let Place::Text(mark) = place
+                    && out.ends_with(mark)
+                    && let Some(after) = rest.strip_prefix(mark)
+                {
+                    out.truncate(out.len() - mark.len());
+                    rest = after;
+                    place = Place::Plain;
                 }
+                out.push_str(&requote(v, from, place));
+            } else if let Some(folder) = &self.folder
+                && let Some(after) = rest.strip_prefix(USER_FOLDER)
+            {
+                out.push_str(&folder_text(folder, place.is_basic(), after));
+                rest = after;
+            } else {
+                let len = place.step(rest, c);
+                out.push_str(&rest[..len]);
+                rest = &rest[len..];
             }
-            rest = &after[digits.len() + 1..];
-        } else {
-            out.push_str("<secret-");
-            rest = after;
         }
-    }
-    out.push_str(rest);
-    let dropped = secrets.keys().copied().filter(|n| !used.contains(n)).collect();
-    Restored {
-        text: out,
-        dropped,
-        invented,
+        let dropped = self
+            .secrets
+            .keys()
+            .copied()
+            .filter(|n| !used.contains(n) && !self.outside_rule.contains(n))
+            .collect();
+        Restored {
+            text: out,
+            dropped,
+            invented,
+        }
     }
 }
 
@@ -401,10 +646,13 @@ pub fn strip_fences(answer: &str) -> String {
     inner.trim_end().strip_suffix("```").unwrap_or(inner).trim_end().to_string()
 }
 
-pub fn user_message(rule_name: &str, redacted_rule: &str, request: &str) -> String {
+pub fn user_message(red: &Redacted) -> String {
     format!(
-        "Docs version: {}\nRule name: {rule_name}\n\nCurrent rule:\n{redacted_rule}\n\nRequest:\n{request}",
-        docs_version()
+        "Docs version: {}\nRule name: {}\n\nCurrent rule:\n{}\n\nRequest:\n{}",
+        docs_version(),
+        red.name,
+        red.text,
+        red.request
     )
 }
 

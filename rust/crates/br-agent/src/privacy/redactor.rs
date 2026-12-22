@@ -3,11 +3,10 @@
 
 //! Sensitive text and pixel-box redaction over OCR lines (`Privacy\Redactor.cs`).
 
-use std::collections::HashSet;
-use std::sync::OnceLock;
+use br_contracts::OcrLine;
+use br_core::text_redaction::{self, char_byte_map, count_digits};
 
-use br_contracts::{OcrLine, PrivacySettings};
-use fancy_regex::Regex;
+pub use br_core::text_redaction::RedactionOptions;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PixelBox {
@@ -47,75 +46,6 @@ impl PixelBox {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct RedactionOptions {
-    pub passwords: bool,
-    pub cards: bool,
-    pub ids: bool,
-    pub birth_dates: bool,
-    pub emails: bool,
-    pub phones: bool,
-    pub names: bool,
-    pub addresses: bool,
-}
-
-impl RedactionOptions {
-    pub const NONE: Self = Self {
-        passwords: false,
-        cards: false,
-        ids: false,
-        birth_dates: false,
-        emails: false,
-        phones: false,
-        names: false,
-        addresses: false,
-    };
-
-    pub const ALL: Self = Self {
-        passwords: true,
-        cards: true,
-        ids: true,
-        birth_dates: true,
-        emails: true,
-        phones: true,
-        names: true,
-        addresses: true,
-    };
-
-    pub fn from_privacy(p: &PrivacySettings) -> Self {
-        Self {
-            passwords: p.redact_passwords,
-            cards: p.redact_cards,
-            ids: p.redact_ids,
-            birth_dates: p.redact_birth_dates,
-            emails: p.redact_emails,
-            phones: p.redact_phones,
-            names: p.redact_names,
-            addresses: p.redact_addresses,
-        }
-    }
-
-    pub const fn any_text(self) -> bool {
-        self.passwords
-            || self.cards
-            || self.ids
-            || self.birth_dates
-            || self.emails
-            || self.phones
-            || self.names
-            || self.addresses
-    }
-
-    pub const fn entities(self) -> bool {
-        self.names || self.addresses
-    }
-
-    // PRIVACY: Request NER whenever any text redaction option is enabled because NER also emits card, ID, email, phone, and password spans.
-    pub const fn ner_wanted(self) -> bool {
-        self.any_text()
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RedactionResult {
     pub boxes: Vec<PixelBox>,
@@ -148,8 +78,8 @@ impl Redactor {
     ) -> RedactionResult {
         let ordered = Self::reading_order(lines);
         let mut spans: Vec<Vec<(usize, usize)>> = vec![Vec::new(); ordered.len()];
-        let pat = patterns();
-        let birth_near = Self::birth_label_near(&ordered, pat, o);
+        let birth_near = Self::birth_label_near(&ordered, o);
+        let mut after_label = vec![false; ordered.len()];
 
         for i in 0..ordered.len() {
             let l = &ordered[i];
@@ -159,78 +89,14 @@ impl Redactor {
 
             spans[i].extend(Self::string_spans(t, o));
 
-            if o.passwords {
-                for m in pat.password_label.find_iter(t).flatten() {
-                    let s = skip_separators(t, &c2b, byte_to_char(&c2b, m.end()));
-                    let rest = &t[c2b[s]..];
-                    let only_punct = pat.only_punct.is_match(rest.trim()).unwrap_or(false);
-                    let assigned = t[m.end()..]
-                        .trim_start()
-                        .starts_with([':', '=', '\u{FF1A}']);
-                    let starts_line = pat.only_punct.is_match(t[..m.start()].trim()).unwrap_or(false);
-                    let ends_line = rest.trim().is_empty();
-                    if (!only_punct && !assigned) || (only_punct && !starts_line && !(assigned && ends_line)) {
-                        continue;
-                    }
-                    if !only_punct {
-                        spans[i].push((s, char_len));
-                    } else if !rest.contains('?')
-                        && let Some(j) = Self::following(&ordered, i)
-                    {
-                        let next_len = ordered[j].text.chars().count();
-                        spans[j].push((0, next_len));
-                    }
-                }
-            }
-
-            if o.ids {
-                for m in pat.id_label.find_iter(t).flatten() {
-                    let s = skip_separators(t, &c2b, byte_to_char(&c2b, m.end()));
-                    let v = pat.id_value.find_from_pos(t, c2b[s]).ok().flatten();
-                    if let Some(mv) = v
-                        && count_digits(mv.as_str()) >= 5
-                    {
-                        spans[i].push((byte_to_char(&c2b, mv.start()), byte_to_char(&c2b, mv.end())));
-                    } else if s >= char_len
-                        && let Some(j) = Self::following(&ordered, i)
-                    {
-                        let nt = ordered[j].text.as_str();
-                        if let Ok(Some(nv)) = pat.id_value.find(nt)
-                            && count_digits(nv.as_str()) >= 5
-                        {
-                            let nc2b = char_byte_map(nt);
-                            spans[j].push((
-                                byte_to_char(&nc2b, nv.start()),
-                                byte_to_char(&nc2b, nv.end()),
-                            ));
-                        }
-                    }
-                }
-            }
-
-            if o.birth_dates
-                && let Ok(Some(bm)) = pat.birth_label.find(t)
+            let hits = text_redaction::label_spans(t, o);
+            if hits.wants_next()
+                && let Some(j) = Self::following(&ordered, i)
             {
-                let after = byte_to_char(&c2b, bm.end());
-                let mut found = false;
-                for d in Self::dates(t, after) {
-                    spans[i].push(d);
-                    found = true;
-                }
-                if !found {
-                    for d in Self::dates(t, 0) {
-                        spans[i].push(d);
-                        found = true;
-                    }
-                }
-                if !found
-                    && let Some(j) = Self::following(&ordered, i)
-                {
-                    for d in Self::dates(&ordered[j].text, 0) {
-                        spans[j].push(d);
-                    }
-                }
+                spans[j].extend(hits.next_spans(&ordered[j].text));
+                after_label[j] |= hits.next_all;
             }
+            spans[i].extend(hits.spans);
 
             if o.ner_wanted()
                 && let Some(ref ents) = l.entities
@@ -272,12 +138,21 @@ impl Redactor {
             }
         }
 
+        if o.cards {
+            for (from, to) in Self::split_cards(&ordered) {
+                for k in from..to {
+                    spans[k].push((0, ordered[k].text.chars().count()));
+                }
+            }
+        }
+
         let mut boxes = Vec::new();
         // PRIVACY: Always mask UIA secret-field boxes in pixels even when OCR detected no text inside them.
         if o.passwords {
             boxes.extend(secret_fields.iter().copied().filter(|f| f.w > 0 && f.h > 0));
         }
         let mut text = String::new();
+        let mut hidden: Vec<String> = Vec::new();
         let mut count = 0usize;
         for (i, l) in ordered.iter().enumerate() {
             let char_len = l.text.chars().count();
@@ -285,6 +160,10 @@ impl Redactor {
             count += merged.len();
             for &(s, e) in &merged {
                 boxes.push(Self::span_box(l, s, e));
+            }
+            let c2b = char_byte_map(&l.text);
+            if !after_label[i] {
+                hidden.extend(merged.iter().map(|&(s, e)| l.text[c2b[s]..c2b[e]].to_string()));
             }
             let kept = Self::remove(&l.text, &merged);
             if kept.is_empty() {
@@ -296,9 +175,12 @@ impl Redactor {
             text.push_str(&kept);
         }
 
-        // PRIVACY: Redact window titles too so secrets in browser tabs or document titles do not leak into capture metadata.
+        // PRIVACY: Redact window titles too so secrets in browser tabs or document titles do not leak into capture metadata; a value removed from the text is also removed from the title.
         let title_char_len = title.chars().count();
-        let title_spans = Self::merge(&Self::string_spans(title, o), title_char_len);
+        let mut title_spans = Self::string_spans(title, o);
+        title_spans.extend(text_redaction::label_spans(title, o).spans);
+        title_spans.extend(hidden.iter().flat_map(|v| text_redaction::value_spans(title, v)));
+        let title_spans = Self::merge(&title_spans, title_char_len);
         let redacted_title = Self::remove(title, &title_spans);
         RedactionResult {
             boxes,
@@ -309,77 +191,39 @@ impl Redactor {
     }
 
     pub fn string_spans(t: &str, o: RedactionOptions) -> Vec<(usize, usize)> {
-        if t.is_empty() {
-            return Vec::new();
-        }
-        let pat = patterns();
-        let c2b = char_byte_map(t);
-        let mut out = Vec::new();
-        let mut taken: Vec<(usize, usize)> = Vec::new();
+        text_redaction::string_spans(t, o)
+    }
 
-        if o.cards {
-            for m in pat.card_candidate.find_iter(t).flatten() {
-                let base = byte_to_char(&c2b, m.start());
-                for (off, len) in Self::card_spans(m.as_str()) {
-                    let sp = (base + off, base + off + len);
-                    taken.push(sp);
-                    out.push(sp);
-                }
-            }
-        }
-        if o.ids {
-            for m in pat.iban_candidate.find_iter(t).flatten() {
-                if let Some(len) = Self::iban_span(m.as_str()) {
-                    let base = byte_to_char(&c2b, m.start());
-                    let sp = (base, base + len);
-                    taken.push(sp);
-                    out.push(sp);
-                }
-            }
-            for m in pat.ssn.find_iter(t).flatten() {
-                let sp = (byte_to_char(&c2b, m.start()), byte_to_char(&c2b, m.end()));
-                taken.push(sp);
-                out.push(sp);
-            }
-        }
-        if o.passwords {
-            for m in pat.secret_token.find_iter(t).flatten() {
-                out.push((byte_to_char(&c2b, m.start()), byte_to_char(&c2b, m.end())));
-            }
-        }
-        if o.emails {
-            for m in pat.email.find_iter(t).flatten() {
-                let sp = (byte_to_char(&c2b, m.start()), byte_to_char(&c2b, m.end()));
-                taken.push(sp);
-                out.push(sp);
-            }
-        }
-        if o.phones {
-            let keyword = pat.phone_label.is_match(t).unwrap_or(false);
-            for m in pat.phone_candidate.find_iter(t).flatten() {
-                let v = m.as_str().trim_end_matches([' ', '.', '-']);
-                let d = count_digits(v);
-                if !(9..=15).contains(&d) {
-                    continue;
-                }
-                let start_c = byte_to_char(&c2b, m.start());
-                let end_c = start_c + v.chars().count();
-                if taken.iter().any(|&(a, b)| a < end_c && start_c < b) {
-                    continue;
-                }
-                if pat.date_regexes().iter().any(|r| r.is_match(v).unwrap_or(false)) {
-                    continue;
-                }
-                let shaped = v.starts_with('+')
-                    || v.starts_with('(')
-                    || v.starts_with('0')
-                    || pat.nanp_phone.is_match(v).unwrap_or(false);
-                if shaped || keyword {
-                    out.push((start_c, end_c));
-                }
-            }
-        }
-        out
+    pub fn transcript_spans(t: &str, o: RedactionOptions) -> Vec<(usize, usize)> {
+        text_redaction::transcript_spans(t, o)
+    }
+
+    pub fn merge(spans: &[(usize, usize)], len: usize) -> Vec<(usize, usize)> {
+        text_redaction::merge(spans, len)
+    }
+
+    pub fn remove(text: &str, spans: &[(usize, usize)]) -> String {
+        text_redaction::remove(text, spans)
+    }
+
+    pub fn card_span(candidate: &str) -> Option<(usize, usize)> {
+        text_redaction::card_span(candidate)
+    }
+
+    pub fn card_spans(candidate: &str) -> Vec<(usize, usize)> {
+        text_redaction::card_spans(candidate)
+    }
+
+    pub fn luhn(digits: &str) -> bool {
+        text_redaction::luhn(digits)
+    }
+
+    pub fn iban_span(candidate: &str) -> Option<usize> {
+        text_redaction::iban_span(candidate)
+    }
+
+    pub fn dates(t: &str, from_char: usize) -> Vec<(usize, usize)> {
+        text_redaction::dates(t, from_char)
     }
 
     pub fn regex_entity_kinds(lines: &[OcrLine]) -> Vec<&'static str> {
@@ -393,46 +237,6 @@ impl Redactor {
             .filter(|(_, o)| lines.iter().any(|l| !Self::string_spans(&l.text, *o).is_empty()))
             .map(|(k, _)| *k)
             .collect()
-    }
-
-    pub fn transcript_spans(t: &str, o: RedactionOptions) -> Vec<(usize, usize)> {
-        let mut spans = Self::string_spans(t, o);
-        if t.is_empty() {
-            return spans;
-        }
-        let pat = patterns();
-        let c2b = char_byte_map(t);
-        let char_len = c2b.len() - 1;
-        let chars: Vec<char> = t.chars().collect();
-
-        if o.passwords {
-            for m in pat.password_label.find_iter(t).flatten() {
-                let s = skip_separators(t, &c2b, byte_to_char(&c2b, m.end()));
-                let e = sentence_end(&chars, s);
-                if e > s {
-                    spans.push((s, e));
-                }
-            }
-        }
-        if o.ids {
-            for m in pat.id_label.find_iter(t).flatten() {
-                let label_end = byte_to_char(&c2b, m.end());
-                let s = skip_separators(t, &c2b, label_end);
-                if let Ok(Some(v)) = pat.id_value.find_from_pos(t, c2b[s]) {
-                    let vs = byte_to_char(&c2b, v.start());
-                    let ve = byte_to_char(&c2b, v.end());
-                    if vs.saturating_sub(label_end) <= 40 && count_digits(v.as_str()) >= 5 {
-                        spans.push((vs, ve));
-                    }
-                }
-            }
-        }
-        if o.birth_dates
-            && let Ok(Some(bm)) = pat.birth_label.find(t)
-        {
-            spans.extend(Self::dates(t, byte_to_char(&c2b, bm.end())));
-        }
-        Self::merge(&spans, char_len)
     }
 
     pub fn reading_order(lines: &[OcrLine]) -> Vec<OcrLine> {
@@ -467,13 +271,53 @@ impl Redactor {
         out
     }
 
-    fn birth_label_near(ordered: &[OcrLine], pat: &Patterns, o: RedactionOptions) -> Vec<bool> {
+    // PRIVACY: a card number typed into separate boxes or printed on two rows is read as several lines, so neighbouring digit-only lines are joined before the card check.
+    fn split_cards(ordered: &[OcrLine]) -> Vec<(usize, usize)> {
+        let near = |a: &OcrLine, b: &OcrLine| {
+            let overlap = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
+            let same_row = overlap * 2 >= a.h.min(b.h)
+                && b.x >= a.x + a.w - 2
+                && b.x - (a.x + a.w) <= 12 * a.h;
+            let gap = b.y - (a.y + a.h);
+            same_row || (overlap * 2 < a.h.min(b.h) && gap <= 2 * a.h)
+        };
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < ordered.len() {
+            let mut digits = 0;
+            let mut parts: Vec<&str> = Vec::new();
+            let mut end = None;
+            for k in i..ordered.len() {
+                let Some(n) = text_redaction::card_part(&ordered[k].text) else {
+                    break;
+                };
+                digits += n;
+                if digits > 19 || (k > i && !near(&ordered[k - 1], &ordered[k])) {
+                    break;
+                }
+                parts.push(&ordered[k].text);
+                if parts.len() > 1 && text_redaction::split_card(&parts) {
+                    end = Some(k + 1);
+                }
+            }
+            match end {
+                Some(e) => {
+                    out.push((i, e));
+                    i = e;
+                }
+                None => i += 1,
+            }
+        }
+        out
+    }
+
+    fn birth_label_near(ordered: &[OcrLine], o: RedactionOptions) -> Vec<bool> {
         let mut near = vec![false; ordered.len()];
         if !o.birth_dates {
             return near;
         }
         for (i, l) in ordered.iter().enumerate() {
-            if matches!(pat.birth_label.find(&l.text), Ok(Some(_))) {
+            if text_redaction::has_birth_label(&l.text) {
                 near[i] = true;
                 if let Some(j) = Self::following(ordered, i) {
                     near[j] = true;
@@ -545,193 +389,6 @@ impl Redactor {
         )
     }
 
-    pub fn merge(spans: &[(usize, usize)], len: usize) -> Vec<(usize, usize)> {
-        let mut sorted: Vec<(usize, usize)> = spans
-            .iter()
-            .map(|&(s, e)| (s.min(len), e.min(len)))
-            .filter(|&(s, e)| e > s)
-            .collect();
-        sorted.sort_by_key(|&(s, _)| s);
-        let mut out: Vec<(usize, usize)> = Vec::new();
-        for (s, e) in sorted {
-            if let Some(last) = out.last_mut()
-                && s <= last.1
-            {
-                last.1 = last.1.max(e);
-            } else {
-                out.push((s, e));
-            }
-        }
-        out
-    }
-
-    pub fn remove(text: &str, spans: &[(usize, usize)]) -> String {
-        if spans.is_empty() {
-            return text.trim().to_string();
-        }
-        let c2b = char_byte_map(text);
-        let mut sb = String::with_capacity(text.len());
-        let mut at = 0usize;
-        for &(s, e) in spans {
-            sb.push_str(&text[c2b[at]..c2b[s]]);
-            sb.push(' ');
-            at = e;
-        }
-        sb.push_str(&text[c2b[at]..]);
-        patterns()
-            .multi_space
-            .replace_all(&sb, " ")
-            .trim()
-            .to_string()
-    }
-
-    pub fn card_span(candidate: &str) -> Option<(usize, usize)> {
-        if is_card(candidate) {
-            return Some((0, candidate.chars().count()));
-        }
-        let chars: Vec<char> = candidate.chars().collect();
-        let mut groups: Vec<(usize, usize)> = Vec::new();
-        let mut i = 0;
-        while i < chars.len() {
-            if !chars[i].is_ascii_digit() {
-                i += 1;
-                continue;
-            }
-            let s = i;
-            while i < chars.len() && chars[i].is_ascii_digit() {
-                i += 1;
-            }
-            groups.push((s, i));
-        }
-        let c2b = char_byte_map(candidate);
-        let mut best: Option<(usize, usize)> = None;
-        let mut best_digits = 0usize;
-        for a in 0..groups.len() {
-            let mut n = 0usize;
-            for b in a..groups.len() {
-                n += groups[b].1 - groups[b].0;
-                if n > 19 {
-                    break;
-                }
-                if n < 13 || n <= best_digits || (a == 0 && b == groups.len() - 1) {
-                    continue;
-                }
-                let sub = &candidate[c2b[groups[a].0]..c2b[groups[b].1]];
-                if is_card(sub) {
-                    best = Some((groups[a].0, groups[b].1 - groups[a].0));
-                    best_digits = n;
-                }
-            }
-        }
-        best
-    }
-
-    pub fn card_spans(candidate: &str) -> Vec<(usize, usize)> {
-        let chars: Vec<char> = candidate.chars().collect();
-        if chars.first().is_some_and(char::is_ascii_digit)
-            && chars.last().is_some_and(char::is_ascii_digit)
-            && is_card(candidate)
-        {
-            return vec![(0, chars.len())];
-        }
-        let mut groups: Vec<(usize, usize)> = Vec::new();
-        let mut i = 0;
-        while i < chars.len() {
-            if !chars[i].is_ascii_digit() {
-                i += 1;
-                continue;
-            }
-            let s = i;
-            while i < chars.len() && chars[i].is_ascii_digit() {
-                i += 1;
-            }
-            groups.push((s, i));
-        }
-        let c2b = char_byte_map(candidate);
-        let mut out = Vec::new();
-        let mut a = 0;
-        while a < groups.len() {
-            let mut n = 0usize;
-            let mut found: Option<usize> = None;
-            for b in a..groups.len() {
-                n += groups[b].1 - groups[b].0;
-                if n > 19 {
-                    break;
-                }
-                if n >= 13 && is_card(&candidate[c2b[groups[a].0]..c2b[groups[b].1]]) {
-                    found = Some(b);
-                }
-            }
-            match found {
-                Some(b) => {
-                    out.push((groups[a].0, groups[b].1 - groups[a].0));
-                    a = b + 1;
-                }
-                None => a += 1,
-            }
-        }
-        out
-    }
-
-    pub fn luhn(digits: &str) -> bool {
-        let bytes = digits.as_bytes();
-        let mut sum = 0i32;
-        let mut dbl = false;
-        for &ch in bytes.iter().rev() {
-            let mut d = (ch - b'0') as i32;
-            if dbl {
-                d *= 2;
-                if d > 9 {
-                    d -= 9;
-                }
-            }
-            sum += d;
-            dbl = !dbl;
-        }
-        sum % 10 == 0
-    }
-
-    pub fn iban_span(candidate: &str) -> Option<usize> {
-        let bytes = candidate.as_bytes();
-        if bytes.len() < 2 {
-            return None;
-        }
-        let cc = std::str::from_utf8(&bytes[..2]).ok()?;
-        if !iban_countries().contains(cc) {
-            return None;
-        }
-        for end in (1..=bytes.len()).rev() {
-            if bytes[end - 1] == b' ' || (end < bytes.len() && bytes[end] != b' ') {
-                continue;
-            }
-            let compact: String = candidate[..end].chars().filter(|&c| c != ' ').collect();
-            if compact.len() < 15 {
-                return None;
-            }
-            if compact.len() > 34 {
-                continue;
-            }
-            if mod97(&compact) == 1 {
-                return Some(end);
-            }
-        }
-        None
-    }
-
-    pub fn dates(t: &str, from_char: usize) -> Vec<(usize, usize)> {
-        let pat = patterns();
-        let c2b = char_byte_map(t);
-        let mut out = Vec::new();
-        for r in pat.date_regexes() {
-            for m in r.find_iter(t).flatten() {
-                let s = byte_to_char(&c2b, m.start());
-                if s >= from_char {
-                    out.push((s, byte_to_char(&c2b, m.end())));
-                }
-            }
-        }
-        out
-    }
 }
 
 fn entity_spans(
@@ -807,45 +464,6 @@ fn entity_spans(
     }
 }
 
-fn char_byte_map(s: &str) -> Vec<usize> {
-    let mut v: Vec<usize> = s.char_indices().map(|(b, _)| b).collect();
-    v.push(s.len());
-    v
-}
-
-fn byte_to_char(c2b: &[usize], byte_idx: usize) -> usize {
-    c2b.binary_search(&byte_idx)
-        .unwrap_or_else(|pos| pos.min(c2b.len().saturating_sub(1)))
-}
-
-fn skip_separators(t: &str, c2b: &[usize], mut i: usize) -> usize {
-    let char_len = c2b.len() - 1;
-    while i < char_len {
-        let ch = t[c2b[i]..].chars().next().unwrap_or('\0');
-        if ch.is_whitespace() || matches!(ch, ':' | '=' | '：' | '-' | '–' | '.' | '#') {
-            i += 1;
-        } else {
-            break;
-        }
-    }
-    i
-}
-
-fn sentence_end(chars: &[char], i: usize) -> usize {
-    for k in i..chars.len() {
-        if matches!(chars[k], '.' | '!' | '?')
-            && (k + 1 == chars.len() || chars[k + 1].is_whitespace())
-        {
-            return k + 1;
-        }
-    }
-    chars.len()
-}
-
-fn count_digits(s: &str) -> usize {
-    s.bytes().filter(u8::is_ascii_digit).count()
-}
-
 fn char_box(l: &OcrLine, c: usize, char_len: usize) -> Option<PixelBox> {
     if c >= char_len {
         return None;
@@ -871,110 +489,6 @@ fn cuts_by_char(l: &OcrLine) -> Option<std::borrow::Cow<'_, [i32]>> {
     }
     out.push(l.cuts[u]);
     Some(std::borrow::Cow::Owned(out))
-}
-
-fn is_card(s: &str) -> bool {
-    let digits: String = s.chars().filter(char::is_ascii_digit).collect();
-    let b = digits.as_bytes();
-    (13..=19).contains(&b.len()) && (b'2'..=b'6').contains(&b[0]) && Redactor::luhn(&digits)
-}
-
-fn mod97(iban: &str) -> i32 {
-    let mut r = 0i32;
-    let split = iban.char_indices().nth(4).map_or(iban.len(), |(i, _)| i);
-    for ch in iban[split..].chars().chain(iban[..split].chars()) {
-        if ch.is_ascii_digit() {
-            r = (r * 10 + (ch as i32 - '0' as i32)) % 97;
-        } else if ch.is_ascii_uppercase() {
-            let v = ch as i32 - 'A' as i32 + 10;
-            r = (r * 100 + v) % 97;
-        } else {
-            return -1;
-        }
-    }
-    r
-}
-
-fn iban_countries() -> &'static HashSet<&'static str> {
-    static SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
-    SET.get_or_init(|| {
-        [
-            "AD", "AE", "AL", "AT", "AZ", "BA", "BE", "BG", "BH", "BI", "BR", "BY", "CH", "CR",
-            "CY", "CZ", "DE", "DJ", "DK", "DO", "EE", "EG", "ES", "FI", "FK", "FO", "FR", "GB",
-            "GE", "GI", "GL", "GR", "GT", "HN", "HR", "HU", "IE", "IL", "IQ", "IS", "IT", "JO",
-            "KW", "KZ", "LB", "LC", "LI", "LT", "LU", "LV", "LY", "MC", "MD", "ME", "MK", "MN",
-            "MR", "MT", "MU", "NI", "NL", "NO", "OM", "PK", "PL", "PS", "PT", "QA", "RO", "RS",
-            "RU", "SA", "SC", "SD", "SE", "SI", "SK", "SM", "SO", "ST", "SV", "TL", "TN", "TR",
-            "UA", "VA", "VG", "XK", "YE",
-        ]
-        .into_iter()
-        .collect()
-    })
-}
-
-struct Patterns {
-    card_candidate: Regex,
-    iban_candidate: Regex,
-    ssn: Regex,
-    email: Regex,
-    phone_candidate: Regex,
-    nanp_phone: Regex,
-    secret_token: Regex,
-    password_label: Regex,
-    id_label: Regex,
-    id_value: Regex,
-    birth_label: Regex,
-    phone_label: Regex,
-    date_numeric: Regex,
-    date_iso: Regex,
-    date_day_month: Regex,
-    date_month_day: Regex,
-    date_cjk: Regex,
-    date_vi: Regex,
-    multi_space: Regex,
-    only_punct: Regex,
-}
-
-impl Patterns {
-    fn date_regexes(&self) -> [&Regex; 6] {
-        [
-            &self.date_numeric,
-            &self.date_iso,
-            &self.date_day_month,
-            &self.date_month_day,
-            &self.date_cjk,
-            &self.date_vi,
-        ]
-    }
-}
-
-fn patterns() -> &'static Patterns {
-    static P: OnceLock<Patterns> = OnceLock::new();
-    P.get_or_init(|| {
-        let r = |s: &str| Regex::new(s).expect("static redactor regex");
-        Patterns {
-            card_candidate: r(r"(?<!\d)\d(?:[ \-]?\d){12,}(?!\d)"),
-            iban_candidate: r(r"(?<![A-Za-z0-9])[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]){11,32}"),
-            ssn: r(r"(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)"),
-            email: r(r"[\p{L}\p{N}._%+\-]+@[\p{L}\p{N}\-]+(?:\.[\p{L}\p{N}\-]+)*\.\p{L}{2,}"),
-            phone_candidate: r(r"(?<![\p{L}\p{N}])(?:\+|00)?\(?\d[\d ().\-]{6,}\d(?![\p{L}\p{N}])"),
-            nanp_phone: r(r"^\(?\d{3}\)?[ .\-]\d{3}[ .\-]\d{4}$"),
-            secret_token: r(r"(?:sk-[A-Za-z0-9_\-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|xox[abprs]-[A-Za-z0-9\-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_\-]{35}|eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,})"),
-            password_label: r(r"(?i)(?<![\p{L}\p{N}])(?:password|passwort|passwd|pwd|passcode|pass phrase|passphrase|pin code|pin(?=\s*[:=：])|m[ậa]t kh[ẩa]u|kennwort|mot de passe|contrase[ñn]a|senha|wachtwoord|has[łl]o|пароль|parola|l[öo]senord|adgangskode|passord|salasana|heslo|jelsz[óo]|κωδικός|[şs]ifre|api[ _\-]?key|secret key|client secret|access token|auth token|api token|bearer|private key|recovery (?:code|phrase|key)|seed phrase|mnemonic|one-time code|verification code|otp|cvv|cvc|cvv2|security code|m[ãa] otp|m[ãa] x[áa]c (?:nh[ậa]n|th[ựu]c))(?![\p{L}\p{N}])|パスワード|暗証番号|密码|密碼|口令|비밀번호|암호|รหัสผ่าน|كلمة (?:المرور|السر)|סיסמה|पासवर्ड"),
-            id_label: r(r"(?i)(?<![\p{L}\p{N}])(?:ssn|social security(?: number| no\.?)?|national (?:id|insurance)(?: number| no\.?)?|id (?:number|no\.?|card)|identity (?:card|number)|passport(?: number| no\.?)?|driver'?s licen[cs]e(?: number)?|driving licen[cs]e|tax id|taxpayer id(?:entification number)?|cccd|cmnd|c[ăa]n c[ưu][ớo]c(?: c[ôo]ng d[âa]n)?|s[ốo] đ[ịi]nh danh|m[ãa] s[ốo] thu[ếe]|personalausweis(?:nummer)?|ausweisnummer|steuer-?id|steuernummer|sozialversicherungsnummer|num[ée]ro de s[ée]curit[ée] sociale|dni|nie|nif|cpf|codice fiscale|pesel|bsn|burgerservicenummer|personnummer|cpr|henkil[öo]tunnus|aadhaar|nric|mykad)(?![\p{L}\p{N}])|身份证(?:号码?)?|身份證(?:號碼?)?|マイナンバー|個人番号|주민등록번호|여권번호|เลขประจำตัวประชาชน"),
-            id_value: r(r"(?i)[A-Z0-9](?:[A-Z0-9.\-/]|(?<=\d) (?=\d)){3,}[A-Z0-9]"),
-            birth_label: r(r"(?i)(?<![\p{L}\p{N}])(?:date of birth|birth ?date|birthday|born|dob|d\.o\.b\.?|ng[àa]y sinh|sinh ng[àa]y|geburtsdatum|geboren|geb\.|date de naissance|n[ée]e? le|fecha de nacimiento|data de nascimento|data di nascita|дата рождения|data urodzenia|geboortedatum|f[öo]delsedatum|f[øo]dselsdato|syntym[äa]aika|datum narozen[íi]|sz[üu]let[ée]si (?:id[őo]|d[áa]tum)|do[ğg]um tarihi)(?![\p{L}\p{N}])|生年月日|出生日期|出生年月|生日|생년월일|วันเกิด|تاريخ الميلاد|תאריך לידה|जन्म तिथि"),
-            phone_label: r(r"(?i)(?<![\p{L}\p{N}])(?:phone|tel|telephone|mobile|cell|fax|đi[ệe]n tho[ạa]i|s[đd]t|đt|telefon|t[ée]l[ée]phone|tel[ée]fono|telefone|телефон|電話|电话|手机|전화|휴대폰)(?![\p{L}\p{N}])"),
-            date_numeric: r(r"(?<!\d)\d{1,2}[./\-]\d{1,2}[./\-](?:\d{4}|\d{2})(?!\d)"),
-            date_iso: r(r"(?<!\d)\d{4}[./\-]\d{1,2}[./\-]\d{1,2}(?!\d)"),
-            date_day_month: r(r"(?<!\d)\d{1,2}\.?\s+\p{L}{3,12}\.?,?\s+\d{4}(?!\d)"),
-            date_month_day: r(r"(?<![\p{L}])\p{L}{3,12}\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}(?!\d)"),
-            date_cjk: r(r"\d{4}\s*[年년]\s*\d{1,2}\s*[月월]\s*\d{1,2}\s*[日일]"),
-            date_vi: r(r"(?i)(?:ng[àa]y\s+)?\d{1,2}\s+th[áa]ng\s+\d{1,2},?\s+(?:n[ăa]m\s+)?\d{4}"),
-            multi_space: r(r" {2,}"),
-            only_punct: r(r"^\p{P}*$"),
-        }
-    })
 }
 
 #[cfg(test)]

@@ -4,7 +4,8 @@
 //! Local AI probe parsing and AI Rule Assist placeholders (0.7.0 s9, s14).
 
 use br_core::ai::local_ai::{base_of, leaves_pc, parse_ollama_tags, parse_openai_models};
-use br_core::ai::rule_assist::{redact_rule, restore, strip_fences};
+use br_core::ai::BasicTextRedactor;
+use br_core::ai::rule_assist::{redact_for_send, redact_rule, restore, strip_fences, user_message};
 
 #[test]
 fn openai_and_ollama_model_lists_parse_with_vision_and_cloud_flags() {
@@ -57,6 +58,70 @@ fn inline_table_and_multiline_values_are_hidden() {
     }
     let back = restore(&r.text, &r.secrets);
     assert_eq!(back.text, rule);
+}
+
+#[test]
+fn rule_assist_gives_back_every_value_it_hid() {
+    let _why = br_testwhy::why!("s20 F3: the text check for AI Rule Assist replaced URL paths, token and secret values, e-mails and long numbers by [redacted] for good, ate the closing quote and broke the rule; everything it finds becomes a numbered placeholder that restore puts back");
+    let rule = "# ask alice@example.com, password: blau rot\r\n[[rule]] # id 20261221103000\r\nname = \"Door 20261221103000\"\r\nenabled = true\r\nid = 20261221103000\r\nretry = 3\r\n[rule.trigger]\r\nwebhook = { name = \"a\", secret = \"phone\" }\r\n[[rule.step]]\r\nhttp = { url = \"http://127.0.0.1:8123/api/webhook/front-door\", headers = { Authorization = \"Bearer zz\" } }\r\n[[rule.step]]\r\nhttp = { url = 'http://me:pw@192.168.1.20:8080/x?a=1&b=two', token = 'x y', body = \"mail bob@example.com \\\"now\\\" \\\\ 0912345678\" }\r\n[[rule.step]]\r\nprogram = { path = 'C:\\Tools\\a.exe', args = [\"--key\", \"AKIAIOSFODNN7EXAMPLE\", \"\"\"two\r\npassword: \"q\" w\r\n\"\"\"] }\r\n";
+    for placeholders in [true, false] {
+        let r = redact_for_send("Mail carol@example.com", rule, "use dave@example.com and http://10.0.0.5/secret", placeholders, &BasicTextRedactor);
+        let sent = user_message(&r);
+        for hidden in ["alice@", "blau", "20261221103000", "\"phone\"", "front-door", "192.168.1.20", "me:pw", "x y", "bob@", "0912345678", "AKIAIOSFODNN7EXAMPLE", "\"q\" w", "carol@", "dave@", "10.0.0.5/s"] {
+            assert!(!sent.contains(hidden), "{hidden} leaked: {sent}");
+        }
+        assert!(!sent.contains("[redacted]"), "{sent}");
+        for kept in ["http://127.0.0.1:8123/<secret-", "retry = 3", "enabled = true", "C:\\Tools\\a.exe", "name = \"Door <secret-"] {
+            assert!(sent.contains(kept), "{kept} missing: {sent}");
+        }
+        let back = r.restore(&r.text);
+        assert_eq!(rule, back.text);
+        assert!(back.dropped.is_empty() && back.invented.is_empty(), "{back:?}");
+        assert_eq!("use dave@example.com and http://10.0.0.5/secret", r.restore(&r.request).text);
+    }
+}
+
+#[test]
+fn restored_values_fit_the_quotes_the_ai_used() {
+    let _why = br_testwhy::why!("s20 F3/F4: a value put back into another kind of TOML string kept its old backslashes and quotes, and an unquoted number placeholder came back in quotes; restore writes the value for the string it lands in");
+    let r = redact_for_send("", "a = 'password: C:\\x \"y\"'\nb = \"password: C:\\\\z\"\nc = 1234567890\n", "", true, &BasicTextRedactor);
+    assert_eq!("a = 'password: <secret-1>'\nb = \"password: <secret-2>\"\nc = <secret-3>\n", r.text);
+    let back = r.restore("a = \"<secret-1>\"\nb = '<secret-2>' # it's\nc = \"<secret-3>\"\nd = \"n <secret-3>\"");
+    assert_eq!("a = \"C:\\\\x \\\"y\\\"\"\nb = 'C:\\z' # it's\nc = 1234567890\nd = \"n 1234567890\"", back.text);
+}
+
+#[test]
+fn user_folder_is_hidden_and_comes_back_for_every_name() {
+    let _why = br_testwhy::why!("s20 B8/F4: a user folder with non-ASCII letters was sent to the AI provider, and %USERPROFILE% stayed in program and write paths, which then failed as not absolute; the folder is matched in any case and slash style and the real path is put back");
+    let folder = "C:\\Users\\L\u{ea} Minh";
+    let rule = "a = \"C:\\\\Users\\\\L\u{ea} Minh\\\\a.ps1\"\nb = 'C:\\Users\\L\u{ea} Minh\\b.ps1'\nc = \"C:/Users/L\u{ea} Minh/c.ps1\"\nd = \"C:\\\\Users/L\u{ea} Minh\"\ne = \"%USERPROFILE%\\\\e\" # C:\\Users\\L\u{ea} Minh\\n\n";
+    let r = redact_rule(rule, Some(folder), None);
+    assert!(!r.text.contains("Minh"), "{}", r.text);
+    assert!(r.text.contains("a = \"%USERPROFILE%\\\\a.ps1\""), "{}", r.text);
+    assert!(r.text.contains("c = \"%USERPROFILE%/c.ps1\""), "{}", r.text);
+    let back = r.restore(&r.text);
+    assert_eq!(rule, back.text);
+    assert!(back.dropped.is_empty());
+    assert_eq!("x = '%USERPROFILE%'", redact_rule("y = 1", Some(folder), None).restore("x = '%USERPROFILE%'").text);
+
+    let moved = r.restore("a = '%USERPROFILE%\\a.ps1'\nb = \"%USERPROFILE%\\\\b.ps1\"");
+    assert_eq!("a = 'C:\\Users\\L\u{ea} Minh\\a.ps1'\nb = \"C:\\\\Users\\\\L\u{ea} Minh\\\\b.ps1\"", moved.text);
+
+    let other_case = redact_rule("a = 'c:\\users\\l\u{ca} MINH\\a.ps1'", Some(folder), None);
+    assert_eq!("a = '%USERPROFILE%\\a.ps1'", other_case.text);
+    assert_eq!("a = 'C:\\Users\\L\u{ea} Minh\\a.ps1'", other_case.restore(&other_case.text).text);
+}
+
+#[test]
+fn values_from_the_request_are_put_back_but_never_reported_missing() {
+    let _why = br_testwhy::why!("s20 F3: an address typed in the AI Rule Assist request was sent as [redacted], so the AI could not use it; it is a placeholder that comes back in the answer, and leaving it out is not a dropped value");
+    let r = redact_for_send("Door", "a = \"bob@example.com\"", "mail alice@example.com and bob@example.com", true, &BasicTextRedactor);
+    assert_eq!("mail <secret-2> and <secret-1>", r.request);
+    assert_eq!(2, r.count);
+    let back = r.restore("a = \"<secret-1>\"");
+    assert!(back.dropped.is_empty(), "{back:?}");
+    assert_eq!("a = \"alice@example.com\"", r.restore("a = \"<secret-2>\"").text);
+    assert_eq!(vec![1], r.restore("a = \"<secret-2>\"").dropped);
 }
 
 #[test]

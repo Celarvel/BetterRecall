@@ -3277,7 +3277,13 @@ impl AgentHost {
                 let thumb = if let Some(app) = req.app.as_deref() {
                     crate::host::capture_app::capture_app_max(app, &s.privacy, req.max_px as i32)?
                 } else if let Some(mon) = req.monitor {
-                    crate::host::capture_app::capture_monitor(mon, &s.privacy, req.max_px as i32)?
+                    let denied = self.guard().map(|g| g.denied_rects()).unwrap_or_default();
+                    crate::host::capture_app::capture_monitor(
+                        mon,
+                        &s.privacy,
+                        req.max_px as i32,
+                        &denied,
+                    )?
                 } else {
                     return Err("screenshot needs app or monitor.".to_string());
                 };
