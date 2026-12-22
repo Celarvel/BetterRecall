@@ -86,11 +86,17 @@ pub struct PipeStream {
 
 impl PipeStream {
     pub unsafe fn from_raw_handle(handle: HANDLE) -> io::Result<Self> {
+        let close_event = EventHandle::new_manual().inspect_err(|_| {
+            // SAFETY: the caller handed over the only owner of handle, and no stream exists to close it.
+            unsafe {
+                let _ = CloseHandle(handle);
+            }
+        })?;
         Ok(Self {
             inner: Arc::new(PipeInner {
                 handle,
                 closed: AtomicBool::new(false),
-                close_event: EventHandle::new_manual()?,
+                close_event,
             }),
         })
     }
