@@ -55,9 +55,16 @@ With warm caches the build job is no longer the long one; the checks job is, and
 
 A full release dry run now costs about 8 min build + 12.5 min checks (parallel jobs; ~21 runner minutes) + ~3 min release-pack.
 
-## 5. Left for the maintainer
+## 5. Changed after these runs
 
-- Section 8 of `docs\ci-release-pipeline.md`: environments `release-signing` (reviewer) and `release-pack` (no reviewer, `release-sigs/**`), `ci_sign.py pins`, SignPath application and the two artifact configurations in `ci\signpath\`, merge.
+Checked with local simulations only; the next dry run is their first run on GitHub.
+
+- Run B (`release-pack`) starts by `workflow_dispatch` on `main` for a release, and from a push to `dry-run-sigs/**` for a dry run. The runs above used a push to `release-sigs/**` for both.
+- `ci_sign.py release --run <run A>` goes on after a stop at any point: it uses the signature that is already pushed and the run B that already works on it. New runs are found by their id, not by the PC clock.
+
+## 6. Left for the maintainer
+
+- Section 8 of `docs\ci-release-pipeline.md`: environments `release-signing` (reviewer) and `release-pack` (no reviewer, `main` only), `ci_sign.py pins`, SignPath application and the two artifact configurations in `ci\signpath\`, merge.
 - `Scripts\Scripts.md` needs lines for `Scripts\ci_release.py` and `Scripts\ci_sign.py` (not edited: it has uncommitted changes in the main checkout).
 - `docs\v1.0.0-plan.md` (working copy, not staged): two new 3.1 items (signed installed stub copy; automated release checks with error logging).
 - Architecture docs (`E:\System Architecture Documentation\BetterRecall\`) are updated when `ci/pipeline` is merged; until then the scripts exist only on that branch.

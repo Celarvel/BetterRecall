@@ -1,6 +1,6 @@
 # Run A of the release pipeline (docs/ci-release-pipeline.md): tests, the release layout and its unsigned
 # integrity.json. No private key is ever here; the maintainer signs integrity.json on his PC with
-# Scripts/ci_sign.py seal, which pushes release-sigs/<version>-<run> and so starts release-pack.yml.
+# Scripts/ci_sign.py seal, which pushes release-sigs/<version>-<run> and starts release-pack.yml on main.
 # Started by hand only (Actions > release-build > Run workflow). A push to ci/dry-run runs it with the
 # throwaway test trust chain (ci/test-trust) and without the checks job (CI minutes: 2000 a month), so
 # pipeline changes can be tried before they reach main. A push whose commit message holds "[ci checks]"

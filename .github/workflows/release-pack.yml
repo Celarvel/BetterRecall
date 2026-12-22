@@ -1,21 +1,32 @@
-# Run B of the release pipeline (docs/ci-release-pipeline.md). Starts when Scripts/ci_sign.py seal pushes
-# release-sigs/<version>-<run>: one commit on top of the commit release-build built, adding only
-# ci/release-request/integrity.sig.json (made with the release key on the maintainer's PC) and
-# ci-request.json. Packs the installer from release-build's sealed layout, has SignPath sign it (release,
-# once configured) and writes the unsigned update.json, which the maintainer signs with ci_sign.py update.
+# Run B of the release pipeline (docs/ci-release-pipeline.md). Scripts/ci_sign.py seal pushes the branch
+# release-sigs/<version>-<run> (one commit on top of the commit release-build built, adding only
+# ci/release-request/integrity.sig.json, made with the release key on the maintainer's PC, and
+# ci-request.json) and then starts this workflow on main with that branch as input, so the checks below are
+# always the ones on main and never a copy from the pushed branch. Packs the installer from release-build's
+# sealed layout, has SignPath sign it (release, once configured) and writes the unsigned update.json, which
+# the maintainer signs with ci_sign.py update.
 # With a release trust chain the pack job runs in the environment release-pack: no reviewer, because the
 # gate is the release-key signature itself (verified against the pinned trust chain before anything is
-# packed); the environment only holds the SignPath secrets and allows release-sigs/** branches only.
+# packed); the environment holds the SignPath secrets and allows the branch main only.
+# Dry runs (test trust chain) push dry-run-sigs/<version>-<run> instead, which starts the pushed copy of
+# this file: that works before the workflow is on main, and it can never reach the release-pack environment.
 name: release-pack
+run-name: release-pack ${{ inputs.sig_branch || github.ref_name }}
 
 on:
+  workflow_dispatch:
+    inputs:
+      sig_branch:
+        description: Signature branch pushed by ci_sign.py (release-sigs/<version>-<run>)
+        type: string
+        required: true
   push:
-    branches: ['release-sigs/**']
+    branches: ['dry-run-sigs/**']
 
 permissions: {}
 
 concurrency:
-  group: release-pack-${{ github.ref }}
+  group: release-pack-${{ inputs.sig_branch || github.ref_name }}
   cancel-in-progress: false
 
 env:
@@ -33,9 +44,31 @@ jobs:
       version: ${{ steps.req.outputs.version }}
       trust_kind: ${{ steps.req.outputs.trust_kind }}
       integrity_sha256: ${{ steps.req.outputs.integrity_sha256 }}
+      sig_commit: ${{ steps.req.outputs.sig_commit }}
+    env:
+      SIG_BRANCH: ${{ inputs.sig_branch || github.ref_name }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check where this run comes from
+        env:
+          SOURCE: ${{ github.event_name }}:${{ github.ref }}
+        run: |
+          case "$SOURCE" in
+            workflow_dispatch:refs/heads/main) prefix=release-sigs ;;
+            push:refs/heads/dry-run-sigs/*) prefix=dry-run-sigs ;;
+            *) echo "::error::release-pack runs from main only (this is $SOURCE)"; exit 1 ;;
+          esac
+          if ! [[ "$SIG_BRANCH" =~ ^$prefix/[0-9A-Za-z.-]+$ ]]; then
+            echo "::error::a $SOURCE run takes a $prefix/<version>-<run> branch only"; exit 1
+          fi
+      - name: Check out this workflow's own commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
+      - name: Check out the signature branch (data only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/${{ env.SIG_BRANCH }}
+          path: sig
           persist-credentials: false
           fetch-depth: 2
       - id: req
@@ -45,16 +78,35 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          parents=$(git rev-list --parents -n 1 HEAD | wc -w)
+          parents=$(git -C sig rev-list --parents -n 1 HEAD | wc -w)
           if [ "$parents" -ne 2 ]; then echo "::error::the signature commit must have exactly one parent"; exit 1; fi
-          parent=$(git rev-parse HEAD^)
-          changed=$(git diff --name-only HEAD^ HEAD | sort | tr '\n' ' ')
+          parent=$(git -C sig rev-parse HEAD^)
+          changed=$(git -C sig diff --name-only HEAD^ HEAD | sort | tr '\n' ' ')
           if [ "$changed" != "ci/release-request/ci-request.json ci/release-request/integrity.sig.json " ]; then
             echo "::error::the signature commit may only add ci/release-request/{ci-request,integrity.sig}.json (changed: $changed)"; exit 1
           fi
-          python3 Scripts/ci_release.py check-request --file ci/release-request/ci-request.json --parent "$parent"
+          echo "sig_commit=$(git -C sig rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          python3 Scripts/ci_release.py check-request --file sig/ci/release-request/ci-request.json --parent "$parent"
           run_id=$(grep '^run_id=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2)
           kind=$(grep '^trust_kind=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2)
+          version=$(grep '^version=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2)
+          if [ "$kind" = release ]; then want="release-sigs/$version-$run_id"; else want="dry-run-sigs/$version-$run_id"; fi
+          if [ "$SIG_BRANCH" != "$want" ]; then
+            echo "::error::a $kind signature for this run belongs on $want, not on $SIG_BRANCH"; exit 1
+          fi
+          if [ "$kind" = release ]; then
+            onmain=$(gh api "repos/$REPO/compare/$parent...main" --jq .status) || onmain="unknown ($onmain)"
+            case "$onmain" in
+              ahead|identical) ;;
+              *) echo "::error::the built commit $parent is not on main (compare: $onmain)"; exit 1 ;;
+            esac
+            branches=$(gh api "repos/$REPO/environments/release-pack/deployment-branch-policies" \
+              --jq '[.branch_policies[] | "\(.type // "branch"):\(.name)"] | join(" ")') || branches="unknown ($branches)"
+            if [ "$branches" != "branch:main" ]; then
+              echo "::error::environment release-pack must allow the branch main and nothing else (docs/ci-release-pipeline.md section 8; now: ${branches:-none})"
+              exit 1
+            fi
+          fi
           gh api "repos/$REPO/actions/runs/$run_id" > run.json
           gh api "repos/$REPO/actions/runs/$run_id/jobs" > jobs.json
           python3 - "$parent" "$kind" run.json jobs.json <<'PY'
@@ -102,8 +154,10 @@ jobs:
       VERSION: ${{ needs.request.outputs.version }}
       SIGNPATH_ON: ${{ needs.request.outputs.trust_kind == 'release' && vars.SIGNPATH_ORGANIZATION_ID != '' && vars.SIGNPATH_INSTALLER_CONFIG != '' }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out the signature commit (the built commit plus two JSON files, checked above)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.request.outputs.sig_commit }}
           persist-credentials: false
       - name: Paths
         run: '"OUT=$env:RUNNER_TEMP\out" >> $env:GITHUB_ENV'

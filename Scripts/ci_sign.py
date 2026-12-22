@@ -6,17 +6,21 @@ r"""PC side of the CI release pipeline (docs\ci-release-pipeline.md): the releas
   python Scripts/ci_sign.py update --run <release-pack run id> [--vault DIR] [--br-sign EXE]
   python Scripts/ci_sign.py pins [--vault DIR] [--check]
   python Scripts/ci_sign.py release [--run <release-build run id>] [--test] [--vault DIR] [--br-sign EXE]
+  python Scripts/ci_sign.py --self-test
 
 seal    downloads the small "seal-request" artifact of a release-build run (integrity.json + build-info.json),
         checks the run (workflow file, success, commit) and the GitHub attestation, signs integrity.json with
-        the release key and pushes the signature as one commit on top of the built commit to the branch
-        release-sigs/<version>-<run id>. That push starts release-pack.
+        the release key, pushes the signature as one commit on top of the built commit to the branch
+        release-sigs/<version>-<run id> and starts release-pack on main for it. A run with the test trust
+        chain goes to dry-run-sigs/<version>-<run id> instead, and that push starts release-pack. A valid
+        signature that is already on GitHub is used again, so a run that stopped halfway can be repeated.
 update  downloads the "release" artifact of a release-pack run into artifacts\release-ci\<version>\, checks
         the run, the attestations and that update.json names the installer's hash, then signs update.json
         (update.pq.sig.json + update.sig.json). The folder then holds what docs\release-procedure.md publishes.
 release the whole round with one passphrase prompt: starts release-build on main (or continues --run),
         waits for it (approve its seal job on GitHub), does seal, waits for release-pack, does update. The
-        passphrase stays in this process's memory until the end and is never written anywhere.
+        passphrase stays in this process's memory until the end and is never written anywhere. After any stop,
+        `release --run <release-build run id>` goes on from where it was.
 Every run writes artifacts\ci-sign\ci-sign-<command>-<time>.log (all checks, results and the error that
 stopped it; never the passphrase).
 pins    writes ci\trust-pins.json (SHA-256 of the public trust files in the vault); --check also compares
@@ -54,6 +58,8 @@ PINS = ROOT / "ci" / "trust-pins.json"
 REQUEST_DIR = "ci/release-request"
 TMP = ROOT / "artifacts" / "ci-sign"
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+SIG_PREFIX = {"release": "release-sigs", "test": "dry-run-sigs"}
+NETWORK_TRIES = 40
 
 
 def sh(cmd: list[str], capture: bool = True, cwd: Path | None = None) -> str:
@@ -154,6 +160,82 @@ def setup_key(a: argparse.Namespace, version: str, kind: str) -> tuple[Path, Pat
     return _KEY["br_sign"], key, pq, classic, _KEY["pw"]
 
 
+def workflow_runs(workflow: str, branch: str, event: str) -> list[dict]:
+    runs = json.loads(sh(["gh", "api", f"repos/{REPO}/actions/runs"
+                                       f"?branch={branch}&event={event}&per_page=50"])).get("workflow_runs", [])
+    return [r for r in runs if r.get("path", "").split("@")[0] == workflow]
+
+
+def pack_runs(kind: str, branch: str) -> list[dict]:
+    where = ("main", "workflow_dispatch") if kind == "release" else (branch, "push")
+    return [r for r in workflow_runs(PACK_WORKFLOW, *where) if r.get("display_title") == f"release-pack {branch}"]
+
+
+def newest(runs: list[dict]) -> dict:
+    return max(runs, key=lambda r: r["id"], default={"id": 0})
+
+
+def wait_new_run(list_runs, after: int, what: str, tries: int = 40) -> str:
+    for _ in range(tries):
+        run = newest(list_runs())
+        if run["id"] > after:
+            return str(run["id"])
+        time.sleep(15)
+    raise SystemExit(f"ci_sign: GitHub shows no new {what} run after {tries * 15 // 60} minutes")
+
+
+def wait_run(run_id: str) -> None:
+    print(f"waiting for run {run_id}: https://github.com/{REPO}/actions/runs/{run_id}", flush=True)
+    failures = 0
+    while True:
+        subprocess.run(["gh", "run", "watch", run_id, "--repo", REPO, "--interval", "30"],
+                       env={k: v for k, v in os.environ.items() if k != rk.PASS_ENV})
+        try:
+            status = json.loads(sh(["gh", "api", f"repos/{REPO}/actions/runs/{run_id}"])).get("status")
+            failures = 0
+        except SystemExit as e:
+            failures += 1
+            if failures >= NETWORK_TRIES:
+                raise
+            status = f"unknown ({e.code})"
+        if status == "completed":
+            return
+        print(f"run {run_id} is {status}; still waiting", flush=True)
+        time.sleep(30)
+
+
+def pushed_signature(branch: str, head: str, request: dict) -> str | None:
+    line = sh(["git", "ls-remote", "origin", f"refs/heads/{branch}"], cwd=ROOT)
+    if not line:
+        return None
+    commit = line.split()[0]
+    sh(["git", "fetch", "--quiet", "origin", f"refs/heads/{branch}"], cwd=ROOT)
+    names = [f"{REQUEST_DIR}/ci-request.json", f"{REQUEST_DIR}/integrity.sig.json"]
+    parents = sh(["git", "rev-list", "--parents", "-n", "1", commit], cwd=ROOT).split()[1:]
+    if parents != [head] or sorted(sh(["git", "diff", "--name-only", head, commit], cwd=ROOT).split()) != names \
+            or json.loads(sh(["git", "show", f"{commit}:{names[0]}"], cwd=ROOT)) != request:
+        raise SystemExit(f"ci_sign: {branch} is already on GitHub but does not hold the signature request of this "
+                         f"run; look at it, delete the branch and run this again")
+    return commit
+
+
+def start_pack(kind: str, branch: str, before: list[dict], pushed_now: bool) -> str:
+    last = newest(before)
+    if not pushed_now and last["id"]:
+        if last.get("status") != "completed" or last.get("conclusion") == "success":
+            print(f"release-pack run {last['id']} already works on {branch}")
+            return str(last["id"])
+        if kind == "test":
+            raise SystemExit(f"ci_sign: release-pack run {last['id']} is {last.get('conclusion')}; run "
+                             f"`gh run rerun {last['id']} --repo {REPO}`, then this command again")
+    if kind == "release":
+        sh(["gh", "workflow", "run", Path(PACK_WORKFLOW).name, "--repo", REPO, "--ref", "main",
+            "-f", f"sig_branch={branch}"])
+    run_id = wait_new_run(lambda: pack_runs(kind, branch), last["id"], f"release-pack ({branch})")
+    print(f"release-pack run {run_id} started for {branch}")
+    return run_id
+
+
 def cmd_seal(a: argparse.Namespace) -> str:
     run = run_info(a.run, BUILD_WORKFLOW)
     head = run["head_sha"]
@@ -177,13 +259,22 @@ def cmd_seal(a: argparse.Namespace) -> str:
     print(f"run {a.run}: {run.get('event')} on {run.get('head_branch')} at {head}")
     print(f"version {version}, trust {kind.upper()}, {len(manifest.get('files', []))} files in integrity.json")
     br_sign, key, pq, _, pw = setup_key(a, version, kind)
-    rk.run([str(br_sign), "sign-file", str(integrity), "--kind", "integrity", "--key", str(key),
-            "--trust", str(pq), "--version", version], pw)
-    sh([str(br_sign), "verify-file", str(integrity), "--kind", "integrity", "--trust", str(pq),
-        "--version", version], capture=False)
     request = {"format": 1, "version": version, "buildRunId": a.run, "buildCommit": head,
                "trustKind": kind, "integritySha256": info["integritySha256"]}
-    branch = f"release-sigs/{version}-{a.run}"
+    branch = f"{SIG_PREFIX[kind]}/{version}-{a.run}"
+    verify = [str(br_sign), "verify-file", str(integrity), "--kind", "integrity", "--trust", str(pq),
+              "--version", version]
+    before = pack_runs(kind, branch)
+    commit = pushed_signature(branch, head, request)
+    if commit:
+        (d / "integrity.sig.json").write_text(
+            sh(["git", "show", f"{commit}:{REQUEST_DIR}/integrity.sig.json"], cwd=ROOT) + "\n", encoding="utf-8")
+        sh(verify, capture=False)
+        print(f"{branch} ({commit}) already holds this run's signature; using it")
+        return start_pack(kind, branch, before, pushed_now=False)
+    rk.run([str(br_sign), "sign-file", str(integrity), "--kind", "integrity", "--key", str(key),
+            "--trust", str(pq), "--version", version], pw)
+    sh(verify, capture=False)
     wt = TMP / f"wt-{a.run}"
     if wt.exists():
         sh(["git", "worktree", "remove", "--force", str(wt)], cwd=ROOT)
@@ -198,23 +289,31 @@ def cmd_seal(a: argparse.Namespace) -> str:
         sh(["git", "commit", "--quiet", "-m", f"release-sigs: integrity signature for {version} (run {a.run})"], cwd=wt)
         commit = sh(["git", "rev-parse", "HEAD"], cwd=wt)
         if getattr(a, "no_push", False):
-            print(f"signature commit {commit} (not pushed; --no-push). Push with:\n"
-                  f"  git push origin {commit}:refs/heads/{branch}")
-            return branch
+            print(f"signature commit {commit} (not pushed; --no-push). Push it with:\n"
+                  f"  git push origin {commit}:refs/heads/{branch}\n"
+                  f"then run this command again without --no-push to start release-pack.")
+            return ""
         sh(["git", "push", "--quiet", "origin", f"{commit}:refs/heads/{branch}"], cwd=wt)
-        print(f"pushed {branch} ({commit}); release-pack starts on it.")
-        return branch
+        print(f"pushed {branch} ({commit})")
     finally:
         sh(["git", "worktree", "remove", "--force", str(wt)], cwd=ROOT)
+    return start_pack(kind, branch, before, pushed_now=True)
 
 
 def cmd_update(a: argparse.Namespace) -> None:
     run = run_info(a.run, PACK_WORKFLOW)
-    if not run.get("head_branch", "").startswith("release-sigs/"):
-        raise SystemExit(f"ci_sign: run {a.run} ran on {run.get('head_branch')}, not a release-sigs branch")
+    source = "release" if (run.get("event"), run.get("head_branch")) == ("workflow_dispatch", "main") else "test"
+    if source == "test" and not run.get("head_branch", "").startswith(SIG_PREFIX["test"] + "/"):
+        raise SystemExit(f"ci_sign: run {a.run} is a {run.get('event')} on {run.get('head_branch')}; release-pack "
+                         f"runs count from main (release) or a {SIG_PREFIX['test']}/ branch (dry run) only")
     staging = download(a.run, "release", TMP / f"release-{a.run}")
     info = json.loads((staging / "build-info.json").read_text(encoding="utf-8"))
     version, kind = info["version"], info["trustKind"]
+    if kind != source:
+        raise SystemExit(f"ci_sign: run {a.run} packed a {kind} build but is a {source} run")
+    build_run = getattr(a, "build_run", "")
+    if build_run and str(info.get("buildRunId")) != build_run:
+        raise SystemExit(f"ci_sign: run {a.run} packed build run {info.get('buildRunId')}, not {build_run}")
     setup = staging / f"BetterRecall-Setup-{version}.exe"
     update = staging / "update.json"
     for p in (setup, update):
@@ -245,27 +344,6 @@ def cmd_update(a: argparse.Namespace) -> None:
         print("TEST trust chain: this build is for pipeline checks only and must never be published.")
 
 
-def wait_run(run_id: str) -> None:
-    print(f"waiting for run {run_id}: https://github.com/{REPO}/actions/runs/{run_id}", flush=True)
-    subprocess.run(["gh", "run", "watch", run_id, "--repo", REPO, "--interval", "30"],
-                   env={k: v for k, v in os.environ.items() if k != rk.PASS_ENV})
-
-
-def find_run(workflow: str, branch: str, event: str, after: float, timeout: int = 900) -> str:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        runs = json.loads(sh(["gh", "api", f"repos/{REPO}/actions/runs"
-                                           f"?branch={branch}&event={event}&per_page=20"])).get("workflow_runs", [])
-        for r in runs:
-            if r.get("path") != workflow:
-                continue
-            created = dt.datetime.strptime(r["created_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
-            if created.timestamp() >= after - 5:
-                return str(r["id"])
-        time.sleep(15)
-    raise SystemExit(f"ci_sign: no {workflow} run on {branch} appeared within {timeout} s")
-
-
 def cmd_release(a: argparse.Namespace) -> None:
     import build_installer as bi
     kind = "test" if a.test else "release"
@@ -276,18 +354,19 @@ def cmd_release(a: argparse.Namespace) -> None:
     else:
         if a.test:
             raise SystemExit("ci_sign: --test needs --run (test builds start from a push to ci/dry-run)")
-        start = time.time()
+        def builds() -> list[dict]:
+            return workflow_runs(BUILD_WORKFLOW, "main", "workflow_dispatch")
+        last = newest(builds())["id"]
         sh(["gh", "workflow", "run", Path(BUILD_WORKFLOW).name, "--repo", REPO, "--ref", "main",
             "-f", "trust=release"])
-        run_a = find_run(BUILD_WORKFLOW, "main", "workflow_dispatch", start, timeout=120)
+        run_a = wait_new_run(builds, last, "release-build")
         print("release-build started; approve its seal job (environment release-signing) when GitHub asks.")
+    print(f"if this stops, go on with: python Scripts/ci_sign.py release --run {run_a}{' --test' if a.test else ''}")
     wait_run(run_a)
     a.run = run_a
-    start = time.time()
-    branch = cmd_seal(a)
-    run_b = find_run(PACK_WORKFLOW, branch, "push", start)
+    run_b = cmd_seal(a)
     wait_run(run_b)
-    a.run = run_b
+    a.run, a.build_run = run_b, run_a
     cmd_update(a)
     _KEY.clear()
 
@@ -351,9 +430,92 @@ def logged(fn, a: argparse.Namespace) -> None:
             print(f"log: {path}")
 
 
+def _self_test() -> None:
+    import types
+    g = globals()
+    saved = {k: g[k] for k in ("sh", "subprocess", "time")}
+    calls: list[str] = []
+    answers: dict[str, list] = {}
+
+    def fake_sh(cmd, capture=True, cwd=None):
+        line = " ".join(map(str, cmd))
+        calls.append(line)
+        for key, queue in answers.items():
+            if key in line and queue:
+                got = queue.pop(0) if len(queue) > 1 else queue[0]
+                if isinstance(got, SystemExit):
+                    raise got
+                return got if isinstance(got, str) else json.dumps(got)
+        return ""
+
+    def refused(fn, *args, **kw) -> str:
+        try:
+            fn(*args, **kw)
+        except SystemExit as e:
+            return str(e.code)
+        raise AssertionError(f"{fn.__name__} accepted {args} {kw}")
+
+    g["sh"] = fake_sh
+    g["subprocess"] = types.SimpleNamespace(run=lambda *a, **k: types.SimpleNamespace(returncode=1))
+    g["time"] = types.SimpleNamespace(sleep=lambda s: None)
+    try:
+        answers["runs/7"] = [{"status": "in_progress"}, SystemExit("no network"), {"status": "completed"}]
+        wait_run("7")
+        assert len(calls) == 3, "s20 C4: wait_run went on although the run was still in progress"
+
+        def run(run_id, title, **kw):
+            return {"id": run_id, "path": PACK_WORKFLOW, "display_title": f"release-pack {title}", **kw}
+
+        rel, dry = "release-sigs/1.0.0-5", "dry-run-sigs/1.0.0-5"
+        old = run(10, rel, status="completed", conclusion="failure")
+        new = run(12, rel, status="queued")
+        answers.clear()
+        answers["event=workflow_dispatch"] = [{"workflow_runs": [run(13, "release-sigs/1.0.0-9"), old]},
+                                              {"workflow_runs": [new, old]}]
+        calls.clear()
+        assert start_pack("release", rel, [old], pushed_now=False) == "12", \
+            "s20 C4: a new run is the one with a larger id, whatever the PC clock says"
+        assert calls[0].startswith("gh workflow run release-pack.yml") and "--ref main" in calls[0] \
+            and f"sig_branch={rel}" in calls[0], "s20 C2: release-pack starts from main with the branch as input"
+        calls.clear()
+        done = run(12, rel, status="completed", conclusion="success")
+        assert start_pack("release", rel, [done, old], pushed_now=False) == "12" and not calls, \
+            "s20 C4: a second try uses the release-pack run that already did the work"
+        answers.clear()
+        answers["event=push"] = [{"workflow_runs": [run(20, dry)]}]
+        assert start_pack("test", dry, [], pushed_now=True) == "20"
+        assert not any("workflow run" in c for c in calls), "a dry run starts from its push only"
+
+        head, commit = "a" * 40, "b" * 40
+        request = {"format": 1, "buildRunId": "5"}
+        assert pushed_signature(rel, head, request) is None
+        good = {"ls-remote": [f"{commit}\trefs/heads/{rel}"], "rev-list": [f"{commit} {head}"],
+                "git diff": [f"{REQUEST_DIR}/ci-request.json\n{REQUEST_DIR}/integrity.sig.json"],
+                "git show": [json.dumps(request)]}
+        answers.update({k: list(v) for k, v in good.items()})
+        assert pushed_signature(rel, head, request) == commit, "s20 C4: a pushed signature is used again"
+        for key, bad in (("rev-list", f"{commit} {'c' * 40}"), ("git diff", "rust/evil.rs"), ("git show", "{}")):
+            answers.update({k: list(v) for k, v in good.items()})
+            answers[key] = [bad]
+            assert "does not hold" in refused(pushed_signature, rel, head, request), key
+
+        def pack_run(event, branch):
+            return {"path": PACK_WORKFLOW, "status": "completed", "conclusion": "success", "event": event,
+                    "head_branch": branch, "repository": {"full_name": REPO}, "head_repository": {"full_name": REPO}}
+        for event, branch in (("push", rel), ("workflow_dispatch", "evil"), ("push", "main")):
+            answers.clear()
+            answers["runs/30"] = [pack_run(event, branch)]
+            assert "count from main" in refused(cmd_update, argparse.Namespace(run="30")), \
+                "s20 C2: a release-pack run from a pushed branch is never signed as a release"
+    finally:
+        g.update(saved)
+    print("ci_sign self-test ok")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    ap.add_argument("--self-test", action="store_true")
+    sub = ap.add_subparsers(dest="cmd")
     for name in ("seal", "update"):
         p = sub.add_parser(name)
         p.add_argument("--run", required=True)
@@ -370,6 +532,11 @@ def main() -> None:
     p.add_argument("--vault", default="")
     p.add_argument("--check", action="store_true")
     a = ap.parse_args()
+    if a.self_test:
+        _self_test()
+        return
+    if not a.cmd:
+        ap.error("missing command")
     if getattr(a, "br_sign", None) == "":
         a.br_sign = None
     logged({"seal": cmd_seal, "update": cmd_update, "release": cmd_release, "pins": cmd_pins}[a.cmd], a)
