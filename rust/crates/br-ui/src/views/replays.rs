@@ -145,12 +145,18 @@ impl ReplaysView {
     pub fn set_link(&mut self, link: Option<String>, cx: &mut Context<Self>) {
         self.pending_link = link.as_deref().and_then(parse_replay_link);
         self.away = false;
+        if matches!(self.dialog, Some(ReplayDialog::InAppPlayer { .. })) {
+            self.in_app_player.update(cx, |p, cx| p.on_enter(cx));
+        }
         self.load(cx);
         cx.notify();
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.away = false;
+        if matches!(self.dialog, Some(ReplayDialog::InAppPlayer { .. })) {
+            self.in_app_player.update(cx, |p, cx| p.on_enter(cx));
+        }
         self.load(cx);
         cx.notify();
     }

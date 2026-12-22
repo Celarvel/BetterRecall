@@ -223,7 +223,12 @@ impl PlayerView {
     }
 
     pub fn on_enter(&mut self, cx: &mut Context<Self>) {
-        self.parked = false;
+        if std::mem::take(&mut self.parked)
+            && let Some(ref player) = self.player
+        {
+            player.seek_ms(self.snapshot.position_ms);
+            cx.notify();
+        }
         if self.player.is_none()
             && self.mock_play.is_none()
             && let Some(path) = self.video_path.clone()
