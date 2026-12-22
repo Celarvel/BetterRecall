@@ -9,7 +9,7 @@ pub const NSFW_LEVELS: [&str; 3] = ["fast", "balanced", "strongest"];
 
 pub const NSFW_PRECISIONS: [&str; 4] = ["auto", "fp32", "fp16", "int8"];
 
-pub const THRESHOLD_MIN: f64 = 0.5;
+pub const THRESHOLD_MIN: f64 = 0.3;
 pub const THRESHOLD_MAX: f64 = 0.95;
 
 pub const FILTER_COMPONENT: &str = "nsfw-filter";
