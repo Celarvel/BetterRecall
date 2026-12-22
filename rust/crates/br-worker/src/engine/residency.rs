@@ -51,9 +51,9 @@ impl Residency {
         match slot {
             Slot::TextTower => 450,
             Slot::VisionTower => 650,
-            Slot::Ocr => 250,
+            Slot::Ocr => 400,
             Slot::Ner => 180,
-            Slot::Nsfw => 90,
+            Slot::Nsfw => 150,
             Slot::Whisper => 850,
             Slot::Vad => 10,
         }

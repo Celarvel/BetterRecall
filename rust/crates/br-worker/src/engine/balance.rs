@@ -13,6 +13,7 @@ use br_contracts::hw_balance::{
 use br_contracts::model_pick::{KIND_EMBEDDER, KIND_NER, KIND_NSFW, KIND_OCR, KIND_WHISPER};
 use serde::{Deserialize, Serialize};
 
+use crate::engine::residency::{Residency, Slot};
 use crate::hosting::{CpuTopology, Log, WorkerSettings};
 use crate::inference::dxgi::DxgiAdapters;
 use crate::inference::device_selection::BenchOutcome;
@@ -215,14 +216,15 @@ pub fn row(
 }
 
 pub fn estimate_mb(kind: &str) -> f64 {
-    match kind {
-        KIND_EMBEDDER => 1100.0,
-        KIND_OCR => 400.0,
-        KIND_NER => 180.0,
-        KIND_NSFW => 150.0,
-        KIND_WHISPER => 850.0,
-        _ => 200.0,
-    }
+    let slots: &[Slot] = match kind {
+        KIND_EMBEDDER => &[Slot::TextTower, Slot::VisionTower],
+        KIND_OCR => &[Slot::Ocr],
+        KIND_NER => &[Slot::Ner],
+        KIND_NSFW => &[Slot::Nsfw],
+        KIND_WHISPER => &[Slot::Whisper],
+        _ => return 200.0,
+    };
+    slots.iter().map(|&s| f64::from(Residency::estimate_mb(s))).sum()
 }
 
 fn placeholder(kind: &str) -> BalanceOption {
