@@ -78,7 +78,7 @@ impl CoreHost {
         if !Log::initialized() {
             Log::init(DataPaths::logs_dir(&opts.home), "core");
         }
-        ExportJournal::sweep(&opts.home);
+        ExportJournal::sweep_in_background(&opts.home);
         let settings = Arc::new(SettingsStore::load(&opts.home));
         if let Err(e) =
             br_contracts::replay_folders::remember(&opts.home, &settings.current().replay.export_dir)
