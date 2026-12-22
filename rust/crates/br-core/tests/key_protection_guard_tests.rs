@@ -1,0 +1,436 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Celarvel
+
+//! Tests that an edit of settings.json alone never weakens the protection of the data key.
+
+mod common;
+
+use std::fs;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use br_contracts::{CoreHostOptions, DataPaths};
+use br_core::crypto::TpmProvider;
+use br_core::{
+    CancelToken, CommandProcessor, CoreHost, GUARD_KEY_LABEL, GUARD_META_KEY, GuardCheckOutcome,
+    KeyVault, SettingsGuard, win32,
+};
+use common::TempHome;
+use common::ports::{PortFixture, PortFixtureOpts};
+use serde_json::{Value, json};
+
+const KEY: &str = "security.keyProtection";
+const PASS: &str = "correct horse battery";
+
+#[derive(Default)]
+struct FakeTpm {
+    dead: AtomicBool,
+}
+
+impl FakeTpm {
+    fn run(&self, data: &[u8]) -> Result<Vec<u8>, i32> {
+        if self.dead.load(Ordering::SeqCst) {
+            return Err(win32::NTE_BAD_KEYSET);
+        }
+        Ok(data.iter().map(|b| b ^ 0x5A).collect())
+    }
+}
+
+impl TpmProvider for FakeTpm {
+    fn provider_available(&self) -> bool {
+        !self.dead.load(Ordering::SeqCst)
+    }
+    fn ensure_key(&self, _name: &str) -> Result<(), i32> {
+        self.run(&[]).map(|_| ())
+    }
+    fn encrypt(&self, _name: &str, plain: &[u8]) -> Result<Vec<u8>, i32> {
+        self.run(plain)
+    }
+    fn decrypt(&self, _name: &str, wrapped: &[u8]) -> Result<Vec<u8>, i32> {
+        self.run(wrapped)
+    }
+    fn delete_key(&self, _name: &str) -> Result<(), i32> {
+        Ok(())
+    }
+}
+
+fn start(h: &TempHome, tpm: &Arc<FakeTpm>) -> Arc<CoreHost> {
+    let host = CoreHost::create_with_hello_probe(
+        CoreHostOptions {
+            home: h.path().to_path_buf(),
+            install_dir: h.path().to_path_buf(),
+        },
+        false,
+    );
+    host.keys().set_tpm_provider_for_test(tpm.clone());
+    host.keys().set_keylost_retry_delay_for_test(Duration::ZERO);
+    host.keys().set_argon_params_for_test(8192, 1, 1);
+    host
+}
+
+fn open(host: &Arc<CoreHost>) {
+    if host.keys().needs_passphrase() {
+        assert!(host.keys().unlock_with_passphrase(PASS), "the passphrase must still open the key");
+    }
+    host.open_store(&CancelToken::none()).expect("open store");
+}
+
+fn reconcile(host: &CoreHost) -> GuardCheckOutcome {
+    SettingsGuard::check_and_reconcile(
+        host.home(),
+        host.keys(),
+        host.settings(),
+        host.store().as_deref(),
+    )
+}
+
+fn started(h: &TempHome, tpm: &Arc<FakeTpm>) -> (Arc<CoreHost>, GuardCheckOutcome) {
+    let host = start(h, tpm);
+    open(&host);
+    let outcome = reconcile(&host);
+    (host, outcome)
+}
+
+fn first_start(h: &TempHome, tpm: &Arc<FakeTpm>) -> Arc<CoreHost> {
+    let (host, outcome) = started(h, tpm);
+    assert_eq!(GuardCheckOutcome::FirstUseWritten, outcome);
+    host
+}
+
+fn edit(h: &TempHome, mode: &str) {
+    let path = DataPaths::settings_file(h.path());
+    if mode == "deleted" {
+        return fs::remove_file(path).unwrap();
+    }
+    let mut v: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    v["security"]["keyProtection"] = json!(mode);
+    fs::write(&path, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+}
+
+fn on_disk(h: &TempHome) -> String {
+    let raw = fs::read_to_string(DataPaths::settings_file(h.path())).unwrap();
+    let v: Value = serde_json::from_str(&raw).unwrap();
+    v["security"]["keyProtection"].as_str().unwrap().to_string()
+}
+
+fn wrap(h: &TempHome) -> &'static str {
+    match fs::read(DataPaths::key_file(h.path())).unwrap()[4] {
+        1 | 4 => "tpm",
+        2 => "passphrase",
+        3 => "dpapi",
+        other => panic!("unknown wrap {other}"),
+    }
+}
+
+fn restored_key(outcome: &GuardCheckOutcome) -> bool {
+    matches!(outcome, GuardCheckOutcome::Restored { keys, .. } if keys.contains(&KEY))
+}
+
+fn stop(host: Arc<CoreHost>) {
+    host.shutdown();
+    drop(host);
+}
+
+fn sign_baseline(host: &CoreHost, change: impl FnOnce(&mut serde_json::Map<String, Value>)) {
+    let path = DataPaths::settings_guard_file(host.home());
+    let mut v: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    change(v["values"].as_object_mut().unwrap());
+    let payload = format!("{}:{}", v["seq"], serde_json::to_string(&v["values"]).unwrap());
+    let sub = host.keys().derive(GUARD_KEY_LABEL).unwrap();
+    let mac: String = win32::hmac_sha256(&sub, payload.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    v["mac"] = json!(mac);
+    let body = serde_json::to_string_pretty(&v).unwrap();
+    fs::write(&path, &body).unwrap();
+    host.store().unwrap().set_meta(GUARD_META_KEY, Some(&body)).unwrap();
+}
+
+fn wait_wrap(h: &TempHome, want: &str) {
+    let t = Instant::now();
+    while wrap(h) != want {
+        assert!(t.elapsed() < Duration::from_secs(10), "key is still wrapped with {}", wrap(h));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_settings_edit_never_removes_the_passphrase() {
+    let _why = br_testwhy::why!("keyprot-070: settings.json edited from passphrase to dpapi re-wrapped the data key at the next passphrase unlock, with no restore and no notice; the vault refuses a weaker wrap at load and the guard puts the setting back");
+    for lite in [false, true] {
+        for mode in ["dpapi", "tpm", "auto", "deleted"] {
+            let h = TempHome::new(Some("passphrase"));
+            if lite {
+                fs::write(
+                    DataPaths::settings_file(h.path()),
+                    r#"{"security":{"keyProtection":"passphrase"},"inference":{"edition":"lite"}}"#,
+                )
+                .unwrap();
+            }
+            let tpm = Arc::new(FakeTpm::default());
+            stop(first_start(&h, &tpm));
+            edit(&h, mode);
+
+            let host = start(&h, &tpm);
+            assert!(host.keys().needs_passphrase());
+            assert!(host.keys().unlock_with_passphrase(PASS));
+            assert_eq!("passphrase", wrap(&h), "{mode}: re-wrapped at unlock");
+            open(&host);
+            let outcome = reconcile(&host);
+            assert!(restored_key(&outcome), "{mode}: {outcome:?}");
+            assert_eq!("passphrase", on_disk(&h), "{mode}");
+            stop(host);
+            assert_eq!("passphrase", wrap(&h), "{mode}");
+
+            let host = start(&h, &tpm);
+            assert!(!host.keys().try_load_silent().unwrap(), "{mode}: key loads without passphrase");
+            open(&host);
+            assert_eq!(GuardCheckOutcome::Unchanged, reconcile(&host), "{mode}");
+            stop(host);
+        }
+    }
+}
+
+#[test]
+fn a_settings_edit_never_moves_the_key_from_tpm_to_dpapi() {
+    let _why = br_testwhy::why!("keyprot-070: settings.json edited from tpm or auto to dpapi re-wrapped the data key silently at load; the vault refuses a weaker wrap at load and the guard puts the setting back");
+    for before in ["tpm", "auto"] {
+        let h = TempHome::new(Some(before));
+        let tpm = Arc::new(FakeTpm::default());
+        stop(first_start(&h, &tpm));
+        assert_eq!("tpm", wrap(&h));
+        edit(&h, "dpapi");
+        let (host, outcome) = started(&h, &tpm);
+        assert!(restored_key(&outcome), "{before}: {outcome:?}");
+        assert_eq!("tpm", wrap(&h), "{before}");
+        assert_eq!(before, on_disk(&h));
+        stop(host);
+        assert_eq!("tpm", wrap(&h), "{before}");
+    }
+}
+
+#[test]
+fn a_baseline_without_the_key_takes_the_wrap_as_the_truth() {
+    let _why = br_testwhy::why!("keyprot-070: baselines signed by 0.7.0 and older do not hold security.keyProtection; the wrap of the key file decides then, an edit is put back and an unchanged setting gives no notice");
+    for (first, edited, want_wrap, want_setting) in [
+        ("passphrase", Some("dpapi"), "passphrase", "passphrase"),
+        ("passphrase", Some("tpm"), "passphrase", "passphrase"),
+        ("passphrase", Some("deleted"), "passphrase", "passphrase"),
+        ("tpm", Some("dpapi"), "tpm", "auto"),
+        ("passphrase", None, "passphrase", "passphrase"),
+        ("dpapi", None, "dpapi", "dpapi"),
+        ("tpm", None, "tpm", "tpm"),
+        ("auto", None, "tpm", "auto"),
+    ] {
+        let h = TempHome::new(Some(first));
+        let tpm = Arc::new(FakeTpm::default());
+        let host = first_start(&h, &tpm);
+        sign_baseline(&host, |v| {
+            v.remove(KEY);
+        });
+        stop(host);
+        if let Some(mode) = edited {
+            edit(&h, mode);
+        }
+        let (host, outcome) = started(&h, &tpm);
+        assert_eq!(edited.is_some(), restored_key(&outcome), "{first} {edited:?}: {outcome:?}");
+        assert_eq!(want_setting, on_disk(&h), "{first} {edited:?}");
+        assert_eq!(want_wrap, wrap(&h), "{first} {edited:?}");
+        assert_eq!(GuardCheckOutcome::Unchanged, reconcile(&host), "{first} {edited:?}");
+        stop(host);
+    }
+}
+
+#[test]
+fn without_a_valid_baseline_the_setting_still_follows_the_wrap() {
+    let _why = br_testwhy::why!("keyprot-070: with no baseline or only broken ones a weaker keyProtection from an edit would be signed later and then count as approved; it is put back to the wrap first");
+    for broken in [false, true] {
+        let h = TempHome::new(Some("passphrase"));
+        let tpm = Arc::new(FakeTpm::default());
+        let host = first_start(&h, &tpm);
+        let junk = broken.then_some("junk");
+        host.store().unwrap().set_meta(GUARD_META_KEY, junk).unwrap();
+        stop(host);
+        let guard = DataPaths::settings_guard_file(h.path());
+        match junk {
+            Some(j) => fs::write(&guard, j).unwrap(),
+            None => fs::remove_file(&guard).unwrap(),
+        }
+        edit(&h, "dpapi");
+        let (host, outcome) = started(&h, &tpm);
+        assert!(
+            matches!(&outcome, GuardCheckOutcome::Restored { keys, guard_tampered, .. }
+                if keys == &[KEY] && *guard_tampered == broken),
+            "{outcome:?}"
+        );
+        assert_eq!("passphrase", on_disk(&h));
+        assert_eq!("passphrase", wrap(&h));
+        let next = if broken { GuardCheckOutcome::BadMac } else { GuardCheckOutcome::Unchanged };
+        assert_eq!(next, reconcile(&host));
+        stop(host);
+    }
+}
+
+#[test]
+fn an_older_guard_file_does_not_approve_a_weaker_wrap() {
+    let _why = br_testwhy::why!("keyprot-070: an old settings-guard.json that still holds dpapi must not approve a re-wrap after the user moved to a passphrase; the newer database copy decides");
+    let h = TempHome::new(Some("dpapi"));
+    let tpm = Arc::new(FakeTpm::default());
+    let host = first_start(&h, &tpm);
+    let guard = DataPaths::settings_guard_file(h.path());
+    let old = fs::read(&guard).unwrap();
+    assert_eq!(
+        None,
+        host.settings().try_update(&json!({"security": {"keyProtection": "passphrase"}}))
+    );
+    assert!(host.keys().unlock_with_passphrase(PASS));
+    stop(host);
+    fs::write(&guard, old).unwrap();
+    edit(&h, "dpapi");
+    let (host, outcome) = started(&h, &tpm);
+    assert!(restored_key(&outcome), "{outcome:?}");
+    assert_eq!("passphrase", wrap(&h));
+    assert_eq!("passphrase", on_disk(&h));
+    stop(host);
+}
+
+#[test]
+fn an_edit_that_strengthens_the_key_still_works() {
+    let _why = br_testwhy::why!("keyprot-070: refusing weaker wraps must not stop an edit from dpapi to tpm or passphrase");
+    let h = TempHome::new(Some("dpapi"));
+    let tpm = Arc::new(FakeTpm::default());
+    stop(first_start(&h, &tpm));
+    edit(&h, "tpm");
+    let (host, outcome) = started(&h, &tpm);
+    assert_eq!(GuardCheckOutcome::UpdatedStronger, outcome);
+    assert_eq!("tpm", wrap(&h));
+    stop(host);
+    edit(&h, "passphrase");
+    let (host, outcome) = started(&h, &tpm);
+    assert_eq!(GuardCheckOutcome::UpdatedStronger, outcome);
+    assert_eq!("tpm", wrap(&h));
+    assert!(host.keys().unlock_with_passphrase(PASS));
+    assert_eq!("passphrase", wrap(&h));
+    stop(host);
+}
+
+#[test]
+fn an_approved_change_is_finished_after_a_crash() {
+    let _why = br_testwhy::why!("keyprot-070: a crash after the app saved and signed a weaker keyProtection but before the re-wrap must not leave the change half done; the guard check finishes it when the signed baseline agrees");
+    for (first, next) in [("passphrase", "dpapi"), ("passphrase", "tpm"), ("tpm", "dpapi")] {
+        let h = TempHome::new(Some(first));
+        let tpm = Arc::new(FakeTpm::default());
+        let host = first_start(&h, &tpm);
+        sign_baseline(&host, |v| {
+            v.insert(KEY.to_string(), json!(next));
+        });
+        stop(host);
+        edit(&h, next);
+        let host = start(&h, &tpm);
+        open(&host);
+        assert_eq!(first, wrap(&h), "{first} {next}: re-wrapped before the check");
+        assert_eq!(GuardCheckOutcome::Unchanged, reconcile(&host), "{first} {next}");
+        assert_eq!(next, wrap(&h), "{first} {next}");
+        stop(host);
+        let host = start(&h, &tpm);
+        assert!(host.keys().try_load_silent().unwrap());
+        stop(host);
+    }
+}
+
+#[test]
+fn an_approved_auto_over_a_passphrase_does_not_open_the_way_to_tpm() {
+    let _why = br_testwhy::why!("keyprot-070: auto and tpm rank the same, so an edit from an approved auto to tpm would have re-wrapped a passphrase key; the wrap is compared too");
+    let h = TempHome::new(Some("passphrase"));
+    let tpm = Arc::new(FakeTpm::default());
+    let host = first_start(&h, &tpm);
+    assert_eq!(None, host.settings().try_update(&json!({"security": {"keyProtection": "auto"}})));
+    stop(host);
+    let (host, outcome) = started(&h, &tpm);
+    assert_eq!(GuardCheckOutcome::Unchanged, outcome);
+    assert_eq!("passphrase", wrap(&h));
+    stop(host);
+    edit(&h, "tpm");
+    let (host, outcome) = started(&h, &tpm);
+    assert!(restored_key(&outcome), "{outcome:?}");
+    assert_eq!("passphrase", wrap(&h));
+    assert_eq!("passphrase", on_disk(&h));
+    stop(host);
+}
+
+#[test]
+fn the_recovery_code_keeps_the_wrap_and_still_falls_back_without_a_tpm() {
+    let _why = br_testwhy::why!("keyprot-070: unlocking with the recovery code re-wrapped the key to whatever settings.json said; it keeps a passphrase or TPM wrap, and still falls back to dpapi when the TPM key is gone");
+    for (first, edited, dead, want) in [
+        ("passphrase", "dpapi", false, "passphrase"),
+        ("passphrase", "auto", false, "passphrase"),
+        ("tpm", "dpapi", false, "tpm"),
+        ("auto", "auto", true, "dpapi"),
+        ("auto", "dpapi", true, "dpapi"),
+    ] {
+        let h = TempHome::new(Some(first));
+        let tpm = Arc::new(FakeTpm::default());
+        let host = first_start(&h, &tpm);
+        let code = host.keys().create_recovery_code().unwrap();
+        stop(host);
+        if edited != first {
+            edit(&h, edited);
+        }
+        tpm.dead.store(dead, Ordering::SeqCst);
+        let host = start(&h, &tpm);
+        if dead {
+            assert!(host.keys().try_load_silent().is_err(), "the TPM key is gone");
+        }
+        assert!(host.keys().unlock_with_recovery_code(&code).unwrap());
+        assert_eq!(want, wrap(&h), "{first} {edited} dead={dead}");
+        open(&host);
+        let outcome = reconcile(&host);
+        assert_eq!(edited != first, restored_key(&outcome), "{first} {edited}: {outcome:?}");
+        assert_eq!(first, on_disk(&h), "{first} {edited} dead={dead}");
+        assert_eq!(want, wrap(&h), "{first} {edited} dead={dead}");
+        stop(host);
+    }
+}
+
+#[test]
+fn the_app_still_changes_the_protection_in_both_directions() {
+    let _why = br_testwhy::why!("keyprot-070: only a change made in the app, after the passphrase and a presence check, may weaken the wrap");
+    let f = PortFixture::with_opts(PortFixtureOpts {
+        key_protection: "passphrase",
+        load_silent: false,
+        ..Default::default()
+    });
+    f.vault.set_argon_params_for_test(8192, 1, 1);
+    let mut ui = PortFixture::ui();
+    f.agent.unlocked.store(true, Ordering::Release);
+    assert!(f.vault.unlock_with_passphrase(PASS));
+    let to_dpapi = r#"settings set {"security":{"keyProtection":"dpapi"}}"#;
+
+    let (ok, _, err) = f.call(&mut ui, to_dpapi);
+    assert!(!ok);
+    assert_eq!(CommandProcessor::ERR_PASSPHRASE_NEEDED, err.unwrap());
+    let verify = format!("passphrase verify {}", json!({ "passphrase": PASS }));
+    let (ok, _, err) = f.call(&mut ui, &verify);
+    assert!(ok, "{err:?}");
+    let (ok, _, err) = f.call(&mut ui, to_dpapi);
+    assert!(!ok);
+    let msg = err.unwrap();
+    assert!(msg.starts_with(CommandProcessor::ERR_PRESENCE_REQUIRED) && msg.contains(KEY), "{msg}");
+    assert_eq!("passphrase", wrap(&f.home));
+    let (ok, _, err) = f.call(&mut ui, "confirm-presence");
+    assert!(ok, "{err:?}");
+    let (ok, _, err) = f.call(&mut ui, to_dpapi);
+    assert!(ok, "{err:?}");
+    wait_wrap(&f.home, "dpapi");
+
+    let (ok, _, err) =
+        f.call(&mut ui, r#"settings set {"security":{"keyProtection":"passphrase"}}"#);
+    assert!(ok, "{err:?}");
+    f.agent.unlocked.store(false, Ordering::Release);
+    f.agent.unlock_result.store(true, Ordering::Release);
+    let (ok, _, err) = f.call(&mut ui, &format!("unlock {PASS}"));
+    assert!(ok, "{err:?}");
+    assert_eq!(KeyVault::MODE_PASSPHRASE, wrap(&f.home));
+}
