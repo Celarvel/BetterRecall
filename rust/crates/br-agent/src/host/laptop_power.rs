@@ -10,7 +10,6 @@ use std::sync::{Mutex, OnceLock};
 use br_contracts::{LaptopMode, PowerPlan, PowerState, Settings};
 
 use crate::host::hardware_probe::HardwareProbe;
-use crate::scheduling::SystemProbe;
 use crate::util::AgentLog;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -48,11 +47,11 @@ impl LaptopPower {
         })
     }
 
-    pub fn state_now(&self) -> PowerState {
+    pub fn state_of(&self, on_battery: bool) -> PowerState {
         let limited = self.power_limited();
         PowerState {
             power_limited: limited,
-            on_battery: limited && SystemProbe::on_battery(),
+            on_battery: limited && on_battery,
         }
     }
 
@@ -93,9 +92,9 @@ impl LaptopPower {
             || s.ocr.device == "auto"
     }
 
-    pub fn tick(&self, s: &Settings) -> (PowerPlan, PowerTick) {
+    pub fn tick(&self, s: &Settings, on_battery: bool) -> (PowerPlan, PowerTick) {
         let mode = LaptopMode::parse(&s.inference.laptop_mode);
-        let state = self.state_now();
+        let state = self.state_of(on_battery);
         let plan = PowerPlan::of(mode, state);
         let t = self.update(mode, state, s);
         if t.log {
@@ -147,6 +146,18 @@ mod tests {
         assert!(!LaptopPower::transition(Some((from, AC)), (m, BATTERY), true).restart_worker);
         let desk = PowerState::default();
         assert!(!LaptopPower::transition(Some((m, desk)), (m, desk), true).restart_worker);
+    }
+
+    #[test]
+    fn the_tick_follows_the_debounced_power_state_it_is_given() {
+        let _why = br_testwhy::why!("S21-B13: laptop mode igpuOnAcOnly read the charger directly, so a loose cable restarted the worker at every flip; it now follows the performance context, which waits 30 s");
+        let mut s = Settings::default();
+        s.inference.laptop_mode = "igpuOnAcOnly".into();
+        let p = LaptopPower { limited: OnceLock::from(true), last: Mutex::default() };
+        assert!(!p.tick(&s, false).1.restart_worker);
+        assert_eq!(PowerTick::default(), p.tick(&s, false).1);
+        assert!(p.tick(&s, true).1.restart_worker);
+        assert!(p.tick(&s, false).1.restart_worker);
     }
 
     #[test]

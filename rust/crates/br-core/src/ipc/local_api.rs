@@ -33,6 +33,7 @@ const AUTH_WINDOW: Duration = Duration::from_secs(60);
 const REQUESTS_PER_MINUTE: usize = 120;
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+const REQUEST_LIMIT: Duration = Duration::from_secs(10);
 const KEEPALIVE_TICKS: u32 = 15;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -258,11 +259,13 @@ fn accept_loop(listener: TcpListener, ctx: Arc<Ctx>) {
 }
 
 fn serve_conn(ctx: &Ctx, mut stream: TcpStream, peer: SocketAddr, accepted: DateTime<Utc>) {
-    let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
     let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
     let _ = stream.set_nodelay(true);
-    let req = match read_request(&mut stream) {
-        Ok(r) => r,
+    let req = match read_request(&mut stream, REQUEST_LIMIT) {
+        Ok(r) => {
+            let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
+            r
+        }
         Err((code, msg)) => {
             respond(&mut stream, code, &Envelope::error(msg), "");
             return;
@@ -574,7 +577,18 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
 }
 
-fn read_request(stream: &mut TcpStream) -> Result<Request, (u16, &'static str)> {
+// LOCK: the whole request has one time limit, so a client that sends a byte now and then cannot hold a connection.
+fn read_part(stream: &mut TcpStream, buf: &mut [u8], end: Instant) -> Result<usize, (u16, &'static str)> {
+    let late = (408, "The request timed out.");
+    let left = end.saturating_duration_since(Instant::now()).min(READ_TIMEOUT);
+    if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
+        return Err(late);
+    }
+    stream.read(buf).map_err(|_| late)
+}
+
+fn read_request(stream: &mut TcpStream, limit: Duration) -> Result<Request, (u16, &'static str)> {
+    let end = Instant::now() + limit;
     let mut buf: Vec<u8> = Vec::with_capacity(1024);
     let mut tmp = [0u8; 2048];
     let header_end = loop {
@@ -584,9 +598,7 @@ fn read_request(stream: &mut TcpStream) -> Result<Request, (u16, &'static str)> 
         if buf.len() > MAX_HEADER {
             return Err((431, "Request headers are too large."));
         }
-        let n = stream
-            .read(&mut tmp)
-            .map_err(|_| (408, "The request timed out."))?;
+        let n = read_part(stream, &mut tmp, end)?;
         if n == 0 {
             return Err((400, "Incomplete request."));
         }
@@ -627,9 +639,7 @@ fn read_request(stream: &mut TcpStream) -> Result<Request, (u16, &'static str)> 
     }
     let mut body = buf[header_end..].to_vec();
     while body.len() < len {
-        let n = stream
-            .read(&mut tmp)
-            .map_err(|_| (408, "The request timed out."))?;
+        let n = read_part(stream, &mut tmp, end)?;
         if n == 0 {
             return Err((400, "Incomplete body."));
         }
@@ -815,4 +825,33 @@ pub fn pick_port() -> u16 {
         .and_then(|l| l.local_addr())
         .map(|a| a.port())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dripping_client_is_cut_off() {
+        let _why = br_testwhy::why!("s21 D15: the 5 s limit counted per read, so a program without a token that sent one byte every few seconds held a connection for hours and 16 of them blocked the API; the whole request has one limit");
+        let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        let drip = thread::spawn(move || {
+            for b in b"GET /status HTTP/1.1\r\nHost: x\r\n".iter().cycle().take(40) {
+                if client.write_all(&[*b]).is_err() {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            let _ = client.write_all(b"\r\n\r\n");
+        });
+        let started = Instant::now();
+        let res = read_request(&mut server, Duration::from_secs(1));
+        let took = started.elapsed();
+        drop(server);
+        drip.join().unwrap();
+        assert_eq!(res.err().map(|e| e.0), Some(408));
+        assert!(took < Duration::from_secs(3), "{took:?}");
+    }
 }
