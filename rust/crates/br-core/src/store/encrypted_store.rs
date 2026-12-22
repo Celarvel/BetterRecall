@@ -1857,9 +1857,16 @@ impl EncryptedStore {
             let Some(rid) = rid_of(st.w()?, id)? else {
                 return Ok(());
             };
-            let res = self.delete_rows_locked(&mut st, &[rid]).map(|_| {
+            let res = match self.delete_rows_locked(&mut st, &[rid]) {
+                Err(e) if matches!(st.w().and_then(|w| rid_of(w, id)), Ok(None)) => {
+                    Log::warn_err("keyframe delete of a dropped capture", &e.to_string());
+                    Ok(())
+                }
+                r => r.map(|_| ()),
+            };
+            if res.is_ok() {
                 Log::info(&format!("capture dropped ({})", safe_reason(reason)));
-            });
+            }
             let notice = take_notice_locked(&mut st, "drop", None, None, None);
             (res, notice)
         };

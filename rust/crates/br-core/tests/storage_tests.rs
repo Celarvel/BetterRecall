@@ -795,7 +795,7 @@ fn an_image_that_could_not_be_deleted_goes_with_the_next_maintenance() {
     lock.exec_batch("BEGIN IMMEDIATE").expect("lock");
     s.set_embedding(&ids[0], &vec_seeded(1), &vec_info()).expect("the vector itself is saved");
     s.fail_embedding(&ids[1], "bad image").expect("fail");
-    assert!(s.drop_capture(&ids[2], "nsfw").expect_err("locked").is_temporary());
+    s.drop_capture(&ids[2], "nsfw").expect("the row itself is gone");
     lock.exec_batch("ROLLBACK").expect("unlock");
     assert_eq!(s.stats().expect("stats").pending_embeddings, 1);
     assert_eq!(s.keyframe_count_for_test().expect("cnt"), 4);
