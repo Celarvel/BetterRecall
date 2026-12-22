@@ -48,6 +48,7 @@ use crate::host::hotkey_parser::HotkeyParser;
 use crate::host::message_window::{MenuStateSnapshot, MessageWindow, TrayCommand};
 use crate::host::os_integrity::OsIntegrityService;
 use crate::host::panic_press::{PanicPresses, PressAction};
+use crate::host::retention_clock::{RETENTION_CLOCK_META_KEY, RetentionClock};
 use crate::host::shell::{StartupRegistration, UiLauncher};
 use crate::host::storage_guard::{StorageGuard, StorageStore};
 use crate::host::update::{
@@ -386,6 +387,7 @@ pub struct AgentHost {
     capture_started: AtomicBool,
     late_isolation_done: AtomicBool,
     retention_skip_logged: AtomicBool,
+    retention_clock: Mutex<RetentionClock>,
     hotkeys_failed: Mutex<Option<Vec<String>>>,
     key_lost_detail: Mutex<Option<String>>,
     privacy_guard_notice: Mutex<Option<(bool, Vec<String>)>>,
@@ -771,6 +773,7 @@ impl AgentHost {
             capture_started: AtomicBool::new(false),
             late_isolation_done: AtomicBool::new(false),
             retention_skip_logged: AtomicBool::new(false),
+            retention_clock: Mutex::new(RetentionClock::default()),
             hotkeys_failed: Mutex::new(None),
             key_lost_detail: Mutex::new(None),
             privacy_guard_notice: Mutex::new(None),
@@ -3890,7 +3893,9 @@ impl AgentHost {
         let allowed = Self::retention_allowed(Some(self.core.settings()), &mut skip_logged);
         self.retention_skip_logged
             .store(skip_logged, Ordering::Release);
-        match store.run_maintenance(&self.settings(), allowed) {
+        let s = self.settings();
+        let allowed = allowed && self.date_trusted(&store, s.retention.days);
+        match store.run_maintenance(&s, allowed) {
             Ok(()) => {
                 AgentLog::info(&format!(
                     "maintenance done in {} ms",
@@ -3900,6 +3905,27 @@ impl AgentHost {
             }
             Err(e) => AgentLog::warn_err("maintenance", &e.to_string()),
         }
+    }
+
+    fn date_trusted(&self, store: &EncryptedStore, retention_days: i32) -> bool {
+        let mut clock = self.retention_clock.lock().unwrap_or_else(|e| e.into_inner());
+        let saved = store.get_meta(RETENTION_CLOCK_META_KEY).ok().flatten();
+        clock.load(saved.as_deref());
+        let newest = if saved.is_none() {
+            store.stats().ok().and_then(|s| s.newest).map(|t| t.timestamp_millis())
+        } else {
+            None
+        };
+        let ok = clock.allow(
+            Utc::now().timestamp_millis(),
+            tick_count64(),
+            retention_days,
+            newest,
+        );
+        if let Err(e) = store.set_meta(RETENTION_CLOCK_META_KEY, Some(&clock.to_json())) {
+            AgentLog::warn_err("maintenance: clock state not saved", &e.to_string());
+        }
+        ok
     }
 
     pub fn retention_allowed(settings: Option<&SettingsStore>, skip_logged: &mut bool) -> bool {
