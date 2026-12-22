@@ -415,107 +415,6 @@ fn ctc_and_cuts_handle_surrogate_pairs_monotonically() {
 }
 
 #[test]
-fn coverage_flags_boxes_with_too_few_characters() {
-    let _why = br_testwhy::why!("documented: 473cd2b OCR coverage check flags wide text boxes with too few decoded characters so script retry triggers (agents.md 3.3)");
-    assert!(!OcrMath::coverage_ok(", :  ", 300, 24));
-    assert!(OcrMath::coverage_ok("Hello world", 300, 24));
-    assert!(OcrMath::coverage_ok("abcdefgh", 300, 24));
-    assert!(!OcrMath::coverage_ok("abcdefg", 300, 24));
-    assert!(!OcrMath::coverage_ok("a b c d e f g", 300, 24));
-    assert!(!OcrMath::coverage_ok("\u{53ec}", 97, 28));
-    assert!(OcrMath::coverage_ok("a", 56, 24));
-    assert!(OcrMath::coverage_ok("", 0, 0));
-}
-
-#[test]
-fn own_script_reads_are_trusted_and_others_are_not() {
-    let _why = br_testwhy::why!("31f9831: secondary script recognisers overwrote clean reads of other scripts; in_own_script must trust only reads matching the recogniser's own script");
-    assert!(OcrMath::in_own_script("\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}, 14:30", "cyrillic"));
-    assert!(!OcrMath::in_own_script("Tieng Viet co dau", "cyrillic"));
-    assert!(!OcrMath::in_own_script("2026", "korean"));
-    assert!(!OcrMath::in_own_script("\u{39f}\u{395}\u{3a9}", "korean"), "Greek is not Korean");
-    assert!(OcrMath::in_own_script("anything", "main"));
-    assert!(OcrMath::in_own_script("\u{41d}\u{430}\u{441}\u{442}\u{440}\u{43e}\u{439}\u{43a}\u{438} Windows", "cyrillic"));
-    assert!(OcrMath::in_own_script("\u{5927}\u{97d3}\u{6c11}\u{570b} \u{d55c}\u{ad6d}", "korean"));
-    assert!(!OcrMath::in_own_script("Hello w\u{43e}rld", "cyrillic"));
-    assert!(OcrMath::in_own_script("anything", "rec-vi"));
-}
-
-#[test]
-fn latin_lookalikes_of_cyrillic_are_suspect_and_camel_case_is_not() {
-    let _why = br_testwhy::why!("31f9831: Latin OCR misread Cyrillic as mixed-case lookalikes; lookalike_suspect must flag Cyrillic lookalikes without flagging camelCase brands");
-    assert!(OcrMath::lookalike_suspect("Poccna, MockBa"));
-    assert!(!OcrMath::lookalike_suspect("JavaScript, TypeScript"));
-    assert!(OcrMath::lookalike_suspect("MacBook"));
-    assert!(!OcrMath::lookalike_suspect("McDonald's"));
-    assert!(!OcrMath::lookalike_suspect("Privacy settings and screen recording"));
-    assert!(!OcrMath::lookalike_suspect("OK PDF"));
-    assert!(!OcrMath::lookalike_suspect("eBay sale today"));
-    assert!(!OcrMath::lookalike_suspect("iPhone und MacBook"));
-}
-
-#[test]
-fn weakness_spots_other_scripts_from_the_first_read() {
-    let _why = br_testwhy::why!("31f9831: foreign scripts were missed on the first OCR pass; weakness must classify punctuation/empty/Greek/lookalike reads as Foreign");
-    use br_worker::models::ocr::Weakness;
-    assert_eq!(Weakness::Foreign, OcrMath::weakness(Some((", :  ", 0.9)), 300, 28));
-    assert_eq!(Weakness::Foreign, OcrMath::weakness(Some(("", 0.0)), 125, 36));
-    assert_eq!(Weakness::Foreign, OcrMath::weakness(None, 125, 36));
-    assert_eq!(Weakness::Foreign, OcrMath::weakness(Some(("\u{3bb}\u{3bb}\u{3b7}\u{3bd}\u{3b9}", 0.86)), 200, 28));
-    assert_eq!(Weakness::Foreign, OcrMath::weakness(Some(("n5000 35630803", 0.67)), 230, 32));
-    assert_eq!(Weakness::Foreign, OcrMath::weakness(Some(("Poccna, MockBa", 0.95)), 170, 30));
-    assert_eq!(Weakness::None, OcrMath::weakness(Some(("Privacy settings and screen recording", 1.0)), 330, 30));
-    assert_eq!(Weakness::None, OcrMath::weakness(Some(("2026-12-03 14:30", 0.98)), 160, 30));
-    assert_eq!(Weakness::None, OcrMath::weakness(Some(("300", 0.99)), 40, 20));
-    assert_eq!(Weakness::Weak, OcrMath::weakness(Some(("300", 0.6)), 40, 20));
-    assert_eq!(Weakness::None, OcrMath::weakness(None, 30, 30));
-    assert_eq!(Weakness::Weak, OcrMath::weakness(Some(("Settings", 0.8)), 80, 24));
-}
-
-#[test]
-fn main_keeps_a_bonus_only_for_clean_reads() {
-    let _why = br_testwhy::why!("31f9831: main recogniser bonus beat valid foreign-script retries; main_score must grant bonus only to clean reads and halve empty/punctuation reads");
-    let s = |t: &str, c: f32| OcrMath::main_score(Some((t, c)), 300, 28, 0.05);
-    assert!((s("Hello world wide", 0.9) - 0.95).abs() < 1e-6);
-    assert!((s(", :  ", 0.9) - 0.45).abs() < 1e-6, "no letters, too few characters: halved");
-    assert!((s("Poccna, MockBa", 0.9) - 0.9).abs() < 1e-6, "look-alike: no bonus");
-    assert_eq!(-1.0, OcrMath::main_score(None, 300, 28, 0.05));
-    assert!((OcrMath::main_score(Some(("2026-12-03", 0.98)), 160, 30, 0.05) - 1.03).abs() < 1e-6, "digits keep their score");
-    assert_eq!(None, OcrMath::alt_score("Hello world wide", 0.99, "cyrillic", 300, 28));
-    assert_eq!(Some(0.99), OcrMath::alt_score("\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442} \u{43c}\u{438}\u{440}", 0.99, "cyrillic", 200, 28));
-}
-
-#[test]
-fn script_hint_names_the_recogniser_for_the_first_foreign_letter() {
-    let _why = br_testwhy::why!("documented: 473cd2b OcrMath::script_hint maps Unicode script ranges (Cyrillic, Greek, Hangul, Arabic, Devanagari, Thai, Tamil, Telugu) to recogniser names");
-    assert_eq!(Some("cyrillic"), OcrMath::script_hint("abc Привет"));
-    assert_eq!(Some("el"), OcrMath::script_hint("Eλληνι"));
-    assert_eq!(Some("korean"), OcrMath::script_hint("한국어"));
-    assert_eq!(Some("arabic"), OcrMath::script_hint("مرحبا"));
-    assert_eq!(Some("devanagari"), OcrMath::script_hint("नमस्ते"));
-    assert_eq!(Some("th"), OcrMath::script_hint("สวัสดี"));
-    assert_eq!(Some("ta"), OcrMath::script_hint("வணக்கம்"));
-    assert_eq!(Some("te"), OcrMath::script_hint("నమస్కారం"));
-    assert_eq!(None, OcrMath::script_hint("plain, 中文 and Tiếng Việt"));
-}
-
-#[test]
-fn retry_order_puts_hint_then_recent_winners_then_rotates_the_rest() {
-    let _why = br_testwhy::why!("documented: 473cd2b OcrMath::retry_order prioritizes script hint, then recent winners, then round-robin rotation within max retries");
-    let names: Vec<String> = ["korean", "cyrillic", "arabic", "devanagari", "th"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    assert_eq!(vec![1, 0, 2], OcrMath::retry_order(&names, Some("cyrillic"), &[], 0, 3));
-    assert_eq!(vec![1, 4, 0], OcrMath::retry_order(&names, Some("cyrillic"), &[4, 2], 0, 3));
-    let eight: Vec<String> = (0..8).map(|i| format!("r{i}")).collect();
-    assert_eq!(vec![0, 1, 5], OcrMath::retry_order(&eight, None, &[0, 1, 2], 5, 3));
-    assert_eq!(vec![3, 4, 0], OcrMath::retry_order(&names, None, &[], 3, 3));
-    assert_eq!(vec![2, 3, 4, 0, 1], OcrMath::retry_order(&names, Some("missing"), &[9], 2, 9));
-    assert!(OcrMath::retry_order(&[], Some("el"), &[0], 0, 3).is_empty());
-}
-
-#[test]
 fn windows_lacks_language_only_when_paddle_reads_it() {
     let _why = br_testwhy::why!("documented: 473cd2b RealEngine::windows_lacks_language flags missing Windows OCR pack only for languages supported by ONNX OCR");
     let codes: Vec<String> = vec!["vi-VN".into(), "en-US".into()];
@@ -676,7 +575,7 @@ fn gpu_detector_compiles_one_canvas_shape_for_two_screen_sizes() {
             }
         }),
     });
-    let mut ocr = PaddleOcr::new(backend, gpu, &manifest, &rec_spec, None, None).unwrap();
+    let mut ocr = PaddleOcr::new(backend, gpu, &manifest, &rec_spec[0], None, None).unwrap();
     for (w, h) in [(1920, 1080), (2560, 1440)] {
         let lines = ocr
             .read(&RgbImage {
@@ -1093,7 +992,7 @@ fn c12_non_finite_detector_or_recogniser_output_fails_device() {
             }),
         });
 
-        let mut ocr = PaddleOcr::new(backend, cpu, &manifest, &rec_spec, None, Some(false)).unwrap();
+        let mut ocr = PaddleOcr::new(backend, cpu, &manifest, &rec_spec[0], None, Some(false)).unwrap();
         let err = ocr
             .read(&RgbImage {
                 width: 32,
@@ -2391,7 +2290,7 @@ fn dict_with_trailing_newline_matches_manifest_classes() {
     };
     let loaded = Arc::new(std::sync::Mutex::new(Vec::new()));
     let backend = recording_backend(loaded);
-    let ocr = PaddleOcr::new(backend, dev_cpu(), &manifest, &[rec], None, Some(false));
+    let ocr = PaddleOcr::new(backend, dev_cpu(), &manifest, &rec, None, Some(false));
     assert!(ocr.is_ok(), "trailing newline dict must match classes = entries + 2");
 }
 
@@ -2939,146 +2838,6 @@ fn ocr_falls_back_to_other_br_model_when_chosen_absent() {
         .map(|set| set.iter().cloned().collect())
         .unwrap_or_default();
     assert!(need.contains(&"rec-br-lite.int8.onnx".to_string()), "got {need:?}");
-}
-
-#[test]
-fn ocr_request_limits_override_consts() {
-    let _why = br_testwhy::why!("documented: F2 (0eacca9) PaddleOcr::read_with_limits honors per-mode retry limit overrides (0 skips secondary script recogniser calls) (agents.md 3.3)");
-    let dir = ScopedDir::new("ocr-req-limits");
-    let ocr_dir = ModelCatalog::dir(&dir.path().join("models"), ModelCatalog::OCR);
-    let dict_en = "a\nb\nc\nd\ne\nf\n";
-    let dict_ar = "\u{0627}\n\u{0628}\n\u{062A}\n";
-    let files = vec![
-        write_stub_file(&ocr_dir, "det.onnx", b"stub-det"),
-        write_stub_file(&ocr_dir, "rec-en.onnx", b"stub-main"),
-        write_stub_file(&ocr_dir, "dict-en.txt", dict_en.as_bytes()),
-        write_stub_file(&ocr_dir, "rec-ar.onnx", b"stub-ar"),
-        write_stub_file(&ocr_dir, "dict-ar.txt", dict_ar.as_bytes()),
-    ];
-    let manifest = ModelManifest {
-        name: ModelCatalog::OCR.to_string(),
-        id: "synthetic/ocr".to_string(),
-        revision: "syn-limits".to_string(),
-        dir: ocr_dir.clone(),
-        ocr: Some(OcrSpec {
-            det: OcrDetSpec {
-                file: "det.onnx".to_string(),
-                input: "x".to_string(),
-                thresh: 0.2,
-                box_thresh: 0.45,
-                unclip: 1.0,
-                mean: vec![0.5, 0.5, 0.5],
-                std: vec![0.5, 0.5, 0.5],
-                max_side: 320,
-            },
-            rec: vec![
-                OcrRecSpec {
-                    name: "main".to_string(),
-                    file: "rec-en.onnx".to_string(),
-                    dict: "dict-en.txt".to_string(),
-                    input: "x".to_string(),
-                    height: 48,
-                    languages: vec!["en".to_string()],
-                    classes: 8,
-                    replaces_main: false,
-                    model: String::new(),
-                },
-                OcrRecSpec {
-                    name: "ar".to_string(),
-                    file: "rec-ar.onnx".to_string(),
-                    dict: "dict-ar.txt".to_string(),
-                    input: "x".to_string(),
-                    height: 48,
-                    languages: vec!["ar".to_string()],
-                    classes: 5,
-                    replaces_main: false,
-                    model: String::new(),
-                },
-            ],
-        }),
-        files,
-        ..ModelManifest::default()
-    };
-    let ar_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let ar_c = Arc::clone(&ar_calls);
-    let backend: Arc<dyn IInferenceBackend> = Arc::new(MockBackend {
-        name: "Mock",
-        is_ov: false,
-        devices: vec![dev_cpu()],
-        loader: Box::new(move |model_path, device, _| {
-            let file = model_path.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
-            let d = device.clone();
-            if file == "det.onnx" {
-                return Ok(Box::new(FnSession {
-                    device: d,
-                    inputs: vec![spec("x", TensorType::Float32, &[1, 3, -1, -1])],
-                    outputs: vec![spec("out", TensorType::Float32, &[1, 1, -1, -1])],
-                    handler: Box::new(|inputs| {
-                        let h = inputs[0].shape[2] as i32;
-                        let w = inputs[0].shape[3] as i32;
-                        let mut prob = vec![0.0f32; (w * h) as usize];
-                        for bx in 0..4 {
-                            let x0 = 4 + bx * 50;
-                            paint_box(&mut prob, w, x0, 4, x0 + 40, (h - 4).max(8), 0.9);
-                        }
-                        let mut map = HashMap::new();
-                        map.insert("out".into(), HostTensor::f("out", prob, &[1, 1, h as i64, w as i64]));
-                        Ok(map)
-                    }),
-                }));
-            }
-            if file == "rec-ar.onnx" {
-                let ar_c = Arc::clone(&ar_c);
-                return Ok(Box::new(FnSession {
-                    device: d,
-                    inputs: vec![spec("x", TensorType::Float32, &[1, 3, 48, -1])],
-                    outputs: vec![spec("out", TensorType::Float32, &[1, -1, 5])],
-                    handler: Box::new(move |inputs| {
-                        ar_c.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                        let n = inputs[0].shape[0];
-                        let t = 8i64;
-                        let mut logits = vec![-10.0f32; (n * t * 5) as usize];
-                        for bi in 0..n {
-                            for ti in 0..t {
-                                let cls = if ti % 2 == 0 { 1 } else { 0 };
-                                logits[((bi * t + ti) * 5 + cls as i64) as usize] = 10.0;
-                            }
-                        }
-                        let mut map = HashMap::new();
-                        map.insert("out".into(), HostTensor::f("out", logits, &[n, t, 5]));
-                        Ok(map)
-                    }),
-                }));
-            }
-            Ok(Box::new(FnSession {
-                device: d,
-                inputs: vec![spec("x", TensorType::Float32, &[1, 3, 48, -1])],
-                outputs: vec![spec("out", TensorType::Float32, &[1, -1, 8])],
-                handler: Box::new(|inputs| {
-                    let n = inputs[0].shape[0];
-                    let t = 8i64;
-                    let mut logits = vec![-10.0f32; (n * t * 8) as usize];
-                    for bi in 0..n {
-                        for ti in 0..t {
-                            let cls = if ti == 0 { 1 } else { 0 };
-                            logits[((bi * t + ti) * 8 + cls as i64) as usize] = 10.0;
-                        }
-                    }
-                    let mut map = HashMap::new();
-                    map.insert("out".into(), HostTensor::f("out", logits, &[n, t, 8]));
-                    Ok(map)
-                }),
-            }))
-        }),
-    });
-    let mut ocr = PaddleOcr::new(backend, dev_cpu(), &manifest, manifest.ocr.as_ref().unwrap().rec.as_slice(), None, Some(false)).unwrap();
-    let img = RgbImage {
-        width: 240,
-        height: 48,
-        rgb: vec![200u8; 240 * 48 * 3],
-    };
-    let _ = ocr.read_with_limits(&img, Some(0), Some(0)).unwrap();
-    assert_eq!(0, ar_calls.load(std::sync::atomic::Ordering::Acquire));
 }
 
 #[test]

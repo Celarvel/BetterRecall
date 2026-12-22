@@ -3493,7 +3493,7 @@ impl RealState {
             }
             fn read(&mut self, img: &RgbImage) -> Result<String, String> {
                 self.st
-                    .ocr_onnx_with_limits(img, Some(0), Some(0))
+                    .ocr_onnx(img)
                     .map(joined)
                     .map_err(|e| e.wire_message())
             }
@@ -4041,7 +4041,7 @@ impl RealState {
                 crate::models::needs::need(&m, &[chosen.file(p)]);
             }
         }
-        match self.try_build_ocr(&m, spec, &recs, &cands, chosen, active_model) {
+        match self.try_build_ocr(&m, spec, &recs[0], &cands, chosen, active_model) {
             Ok((o, npu_failed, used)) => {
                 let used: Vec<&str> = used.iter().map(String::as_str).collect();
                 self.record_used(&m, &used);
@@ -4073,7 +4073,7 @@ impl RealState {
         &self,
         m: &ModelManifest,
         spec: &OcrSpec,
-        recs: &[OcrRecSpec],
+        rec: &OcrRecSpec,
         cands: &[BackendCandidate],
         chosen: OcrModel,
         active_model: OcrModel,
@@ -4083,8 +4083,8 @@ impl RealState {
         let mut npu_failed = false;
         for c in cands {
             let started = Instant::now();
-            let mut recs_c = recs.to_vec();
-            if let Some(i) = recs_c.iter().position(|r| !r.model.is_empty()) {
+            let mut rec = rec.clone();
+            if !rec.model.is_empty() {
                 let class = ocr_device_class(&c.device);
                 let (want, pick) = if self.s.ocr_precision_best {
                     let order: &[OcrPrecision] = match class {
@@ -4119,7 +4119,7 @@ impl RealState {
                     (want, pick)
                 };
                 match pick {
-                    Some(f) => recs_c[i].file = f.to_string(),
+                    Some(f) => rec.file = f.to_string(),
                     None => {
                         Log::info(&format!(
                             "ocr: {} {} has no file for {}; next device",
@@ -4134,14 +4134,12 @@ impl RealState {
                     }
                 }
             }
-            let used: Vec<String> = std::iter::once(spec.det.file.clone())
-                .chain(recs_c.iter().flat_map(|r| [r.file.clone(), r.dict.clone()]))
-                .collect();
+            let used = vec![spec.det.file.clone(), rec.file.clone(), rec.dict.clone()];
             match PaddleOcr::new(
                 Arc::clone(&c.backend),
                 c.device.clone(),
                 m,
-                &recs_c,
+                &rec,
                 c.cache_dir.as_deref(),
                 None,
             )
@@ -4151,12 +4149,12 @@ impl RealState {
             }) {
                 Ok(o) => {
                     let label = NsfwDevicePlan::label(&c.device);
-                    let loaded_recs = o.loaded_recognisers().join(", ");
-                    let main_file = recs_c.first().map(|r| r.file.as_str()).unwrap_or("");
                     Log::info(&format!(
-                        "ocr on {label} ({} {}): [{loaded_recs}] main {main_file}, load {} ms",
+                        "ocr on {label} ({} {}): [{}] main {}, load {} ms",
                         c.device.ep,
                         c.device.id,
+                        rec.name,
+                        rec.file,
                         started.elapsed().as_millis()
                     ));
                     return Ok((o, npu_failed, used));
@@ -4188,22 +4186,13 @@ impl RealState {
         ))
     }
 
-    fn ocr_onnx_with_limits(
-        &mut self,
-        rgb: &RgbImage,
-        retry_boxes: Option<u32>,
-        max_explore: Option<u32>,
-    ) -> Result<Vec<OcrLine>, WorkerError> {
+    fn ocr_onnx(&mut self, rgb: &RgbImage) -> Result<Vec<OcrLine>, WorkerError> {
         self.ensure_ocr()?;
         self.residency.touch(Slot::Ocr, Instant::now());
         let dev = self.ocr.as_ref().expect("ocr").device.clone();
         let dev_label = NsfwDevicePlan::label(&dev);
         let res = run_usage("ocr", ModelCatalog::OCR, &dev_label, || {
-            self.ocr.as_mut().expect("ocr").read_with_limits(
-                rgb,
-                retry_boxes,
-                max_explore,
-            )
+            self.ocr.as_mut().expect("ocr").read(rgb)
         });
         match res {
             Ok(lines) => {
@@ -4640,8 +4629,6 @@ impl RealEngine {
         &'g self,
         mut st: MutexGuard<'g, RealState>,
         rgb: &RgbImage,
-        retry_boxes: Option<u32>,
-        max_explore: Option<u32>,
     ) -> (MutexGuard<'g, RealState>, Result<Vec<OcrLine>, WorkerError>) {
         if let Err(e) = st.ensure_ocr() {
             return (st, Err(e));
@@ -4656,9 +4643,7 @@ impl RealEngine {
         let dev_label = NsfwDevicePlan::label(&dev);
         let res = {
             let _turn = self.devices.enter(DeviceGate::key(&dev), true);
-            run_usage("ocr", ModelCatalog::OCR, &dev_label, || {
-                ocr.read_with_limits(rgb, retry_boxes, max_explore)
-            })
+            run_usage("ocr", ModelCatalog::OCR, &dev_label, || ocr.read(rgb))
         };
         let mut st = self.state.lock().expect("real engine lock");
         st.out.retain(|s| *s != Slot::Ocr);
@@ -5353,16 +5338,6 @@ impl IWorkerEngine for RealEngine {
     }
 
     fn ocr(&self, image: &ImageInput<'_>, entities: bool) -> Result<OcrResult, WorkerError> {
-        self.ocr_with_limits(image, entities, None, None)
-    }
-
-    fn ocr_with_limits(
-        &self,
-        image: &ImageInput<'_>,
-        entities: bool,
-        retry_boxes: Option<u32>,
-        max_explore: Option<u32>,
-    ) -> Result<OcrResult, WorkerError> {
         let _req = self.idle.begin_request();
         let started = Instant::now();
         let mut paddle_id = None;
@@ -5424,7 +5399,7 @@ impl IWorkerEngine for RealEngine {
                         }
                     }
                     OcrRoute::Paddle => {
-                        let (guard, read) = self.paddle_read(st, rgb, retry_boxes, max_explore);
+                        let (guard, read) = self.paddle_read(st, rgb);
                         st = guard;
                         match read {
                             Ok(l) => {

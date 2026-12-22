@@ -968,15 +968,13 @@ impl ReindexRunner {
                 }
             };
 
-            let ocr_res = reader.read_in_with_limits(
+            let ocr_res = reader.read_in(
                 &bgra,
                 w,
                 h,
                 w * 4,
                 red.ner_wanted(),
                 WorkerLane::Backlog,
-                Some(s.budget.ocr_retry_boxes),
-                Some(s.budget.ocr_max_explore),
                 ct,
             );
             // PRIVACY: Zeroize decoded BGRA pixels as soon as worker OCR returns.
