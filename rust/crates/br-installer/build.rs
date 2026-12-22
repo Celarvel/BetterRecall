@@ -34,7 +34,7 @@ fn main() {
     assert!(status.success(), "rc.exe failed on {}", rc_path.display());
 
     println!("cargo:rustc-link-arg-bins=/MANIFEST:NO");
-    println!("cargo:rustc-link-arg-bins=/DEPENDENTLOAD:0x800");
+    println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
     println!("cargo:rustc-link-arg-bins={}", res_path.display());
 }
 
