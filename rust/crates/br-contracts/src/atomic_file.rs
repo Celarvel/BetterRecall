@@ -3,6 +3,7 @@
 
 //! Atomic file replacement that retries while another program holds the target, and the lock for files two processes change.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::windows::ffi::OsStrExt;
@@ -17,6 +18,7 @@ use windows::core::PCWSTR;
 
 const RETRIES: u64 = 8;
 const RETRY_DELAY_MS: u64 = 25;
+const LEFTOVER_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 const LOCK_TRIES: u32 = 80;
 
 pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -50,6 +52,33 @@ pub fn temp_path(path: &Path) -> PathBuf {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
     with_suffix(path, &format!(".{}-{n}.tmp", std::process::id()))
+}
+
+pub fn sweep_temps(files: &[PathBuf]) -> usize {
+    let dirs: BTreeSet<&Path> = files.iter().filter_map(|f| f.parent()).collect();
+    let mut removed = 0;
+    for dir in dirs {
+        if !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+            continue;
+        }
+        for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let ours = temp_target(&e.path()).is_some_and(|t| files.contains(&t));
+            let left_over = |m: fs::Metadata| {
+                m.is_file() && m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|age| age > LEFTOVER_AGE))
+            };
+            if ours && e.metadata().is_ok_and(left_over) && fs::remove_file(e.path()).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    removed
+}
+
+fn temp_target(tmp: &Path) -> Option<PathBuf> {
+    let (file, id) = tmp.file_name()?.to_str()?.strip_suffix(".tmp")?.rsplit_once('.')?;
+    let (pid, n) = id.split_once('-')?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    (digits(pid) && digits(n)).then(|| tmp.with_file_name(file))
 }
 
 pub fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -142,6 +171,32 @@ mod tests {
         assert!(write_unsynced(&blocked, b"{}").is_err());
         assert!(write(&blocked, b"{}").is_err());
         assert_eq!(1, fs::read_dir(&dir).unwrap().count());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sweep_removes_only_old_temps_of_known_files_dedup080_f2() {
+        let _why = br_testwhy::why!("dedup080 F2: temp files with unique names piled up after crashes; the sweep at agent start removes day-old ones of known files and nothing else");
+        let dir = std::env::temp_dir().join(format!("br-atomic-sweep-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let known = [dir.join("a.json")];
+        let old = std::time::SystemTime::now() - LEFTOVER_AGE * 2;
+        let make = |name: &str, aged: bool| {
+            let f = File::create(dir.join(name)).unwrap();
+            if aged {
+                f.set_modified(old).unwrap();
+            }
+        };
+        let kept = ["a.json", "b.json.12-0.tmp", "a.json.12.tmp", "a.json.x-0.tmp", "a.json.12-.tmp", "a.json.tmp"];
+        for name in kept.iter().chain(&["a.json.12-0.tmp"]) {
+            make(name, true);
+        }
+        make("a.json.12-1.tmp", false);
+        fs::create_dir(dir.join("a.json.12-2.tmp")).unwrap();
+        assert_eq!(1, sweep_temps(&known));
+        assert!(!dir.join("a.json.12-0.tmp").exists());
+        assert!(kept.iter().chain(&["a.json.12-1.tmp", "a.json.12-2.tmp"]).all(|n| dir.join(n).exists()));
         let _ = fs::remove_dir_all(&dir);
     }
 

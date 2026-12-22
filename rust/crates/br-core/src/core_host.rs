@@ -79,6 +79,10 @@ impl CoreHost {
             Log::init(DataPaths::logs_dir(&opts.home), "core");
         }
         ExportJournal::sweep(&opts.home);
+        let temps = crate::atomic_file::sweep_home(&opts.home);
+        if temps > 0 {
+            Log::info(&format!("{temps} leftover temp file(s) deleted"));
+        }
         let settings = Arc::new(SettingsStore::load(&opts.home));
         if let Err(e) =
             br_contracts::replay_folders::remember(&opts.home, &settings.current().replay.export_dir)
