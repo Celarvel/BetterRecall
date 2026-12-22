@@ -2,7 +2,7 @@
 // Copyright (c) Celarvel
 
 //! Minimal dynamic FFI binding for `libSkiaSharp.dll` (SkiaSharp 3.119.1 C API):
-//! lossy WebP encoding, 4:2:0 JPEG encoding (alpha ignored), Skia decoding to BGRA8888,
+//! lossy WebP encoding, 4:2:0 or 4:4:4 JPEG encoding (alpha ignored), Skia decoding to BGRA8888,
 //! and pixmap scaling (Linear / Mipmap Linear).
 
 use std::ffi::{c_float, c_int, c_void};
@@ -18,6 +18,7 @@ const SK_ALPHA_TYPE_OPAQUE: c_int = 1;
 const SK_ALPHA_TYPE_PREMUL: c_int = 2;
 
 const SK_JPEG_DOWNSAMPLE_420: c_int = 0;
+const SK_JPEG_DOWNSAMPLE_444: c_int = 2;
 const SK_JPEG_ALPHA_IGNORE: c_int = 0;
 const SK_WEBP_COMPRESSION_LOSSY: c_int = 0;
 
@@ -243,6 +244,7 @@ impl Skia {
         height: i32,
         stride: i32,
         quality: i32,
+        full_chroma: bool,
     ) -> Result<Vec<u8>, String> {
         // SAFETY: caller upholds `bgra` is valid for `height * stride` readable bytes; `ws` and `pm` passed to the closure are live Skia objects.
         unsafe {
@@ -255,7 +257,11 @@ impl Skia {
                 |a, ws, pm| {
                     let opts = SkJpegEncoderOptions {
                         quality,
-                        downsample: SK_JPEG_DOWNSAMPLE_420,
+                        downsample: if full_chroma {
+                            SK_JPEG_DOWNSAMPLE_444
+                        } else {
+                            SK_JPEG_DOWNSAMPLE_420
+                        },
                         alpha_option: SK_JPEG_ALPHA_IGNORE,
                         xmp_metadata: std::ptr::null(),
                         icc_profile: std::ptr::null(),

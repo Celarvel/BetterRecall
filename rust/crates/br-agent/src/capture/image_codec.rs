@@ -22,6 +22,7 @@ pub struct ImageCodec;
 
 impl ImageCodec {
     pub const AVIF_QUALITY_OFFSET: i32 = 25;
+    pub const JPEG_FULL_CHROMA: &str = "jpeg-444";
 
     pub fn avif_speed() -> i32 {
         AVIF_SPEED.load(Ordering::Relaxed)
@@ -49,7 +50,7 @@ impl ImageCodec {
 
     pub fn mime(format: &str) -> &'static str {
         match format {
-            "jpeg" => "image/jpeg",
+            "jpeg" | Self::JPEG_FULL_CHROMA => "image/jpeg",
             "avif" => "image/avif",
             "jxl" => "image/jxl",
             "png" => "image/png",
@@ -144,7 +145,11 @@ impl ImageCodec {
                 Jxl::encode(bgra, width, height, stride, quality, Self::jxl_effort())
             },
             // SAFETY: caller upholds `bgra` is valid for `height * stride` readable bytes.
-            "jpeg" => unsafe { Skia::encode_jpeg(bgra, width, height, stride, quality) },
+            "jpeg" => unsafe { Skia::encode_jpeg(bgra, width, height, stride, quality, false) },
+            // SAFETY: caller upholds `bgra` is valid for `height * stride` readable bytes.
+            Self::JPEG_FULL_CHROMA => unsafe {
+                Skia::encode_jpeg(bgra, width, height, stride, quality, true)
+            },
             // SAFETY: caller upholds `bgra` is valid for `height * stride` readable bytes.
             "png" => unsafe { encode_png_bgra(bgra, width, height, stride) },
             // SAFETY: caller upholds `bgra` is valid for `height * stride` readable bytes.
