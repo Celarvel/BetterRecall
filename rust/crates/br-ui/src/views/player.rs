@@ -72,6 +72,10 @@ pub struct PlayerView {
     ticking: bool,
 }
 
+fn player_needs_tick(stats: bool, parked: bool, idle: bool) -> bool {
+    !idle || (stats && !parked)
+}
+
 fn reopen_at(s: &PlayerSnapshot) -> i64 {
     if s.eof { 0 } else { s.position_ms }
 }
@@ -119,7 +123,7 @@ impl PlayerView {
 
     fn needs_tick(&self) -> bool {
         match (&self.player, &self.mock_play) {
-            (Some(p), _) => self.show_stats || self.stats_to_stderr || !p.is_idle(&self.snapshot),
+            (Some(p), _) => player_needs_tick(self.show_stats || self.stats_to_stderr, self.parked, p.is_idle(&self.snapshot)),
             (None, Some(mock)) => mock.playing,
             (None, None) => false,
         }
@@ -261,6 +265,7 @@ impl PlayerView {
             && let Some(ref player) = self.player
         {
             player.seek_ms(reopen_at(&self.snapshot));
+            self.start_ticking(cx);
             cx.notify();
         }
         if self.player.is_none()
@@ -913,5 +918,14 @@ mod tests {
         s.position_ms = 9_000;
         s.eof = true;
         assert_eq!(0, reopen_at(&s));
+    }
+
+    #[test]
+    fn statistics_do_not_keep_the_timer_of_a_left_clip_s22_u4() {
+        let _why = br_testwhy::why!("s22 U4: with the statistics shown the 16 ms timer ran on after the page was left or the window went to the tray; a parked clip ticks only until it is idle");
+        assert!(player_needs_tick(true, false, true));
+        assert!(player_needs_tick(true, true, false));
+        assert!(!player_needs_tick(true, true, true));
+        assert!(!player_needs_tick(false, false, true));
     }
 }

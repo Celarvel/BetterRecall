@@ -30,10 +30,12 @@ impl StartFlag {
         Some(self.run.get())
     }
 
-    fn end(&self, run: u64) {
-        if self.run.get() == run {
-            self.busy.set(false);
-        }
+    fn end(&self, run: u64) -> bool {
+        self.run.get() == run && self.busy.replace(false)
+    }
+
+    fn finish(&self, run: u64, started: bool, now: AgentErrorKind) -> bool {
+        self.end(run) && (!started || now == AgentErrorKind::NotRunning)
     }
 }
 
@@ -72,12 +74,10 @@ pub fn start<V: 'static>(
             .await;
         if ok {
             cx.background_executor().timer(START_RETRY_AFTER).await;
-            if agent.connection_state() != AgentErrorKind::NotRunning {
-                return;
-            }
         }
-        STARTING.with(|s| s.end(run));
-        let _ = weak.update(cx, |this, _| on_failed(this));
+        if STARTING.with(|s| s.finish(run, ok, agent.connection_state())) {
+            let _ = weak.update(cx, |this, _| on_failed(this));
+        }
         cx.update(|cx| cx.refresh_windows());
     })
     .detach();
@@ -86,6 +86,7 @@ pub fn start<V: 'static>(
 #[cfg(test)]
 mod tests {
     use super::StartFlag;
+    use crate::mock::AgentErrorKind::{None as Connected, NotRunning, NotTrusted};
 
     #[test]
     fn one_start_at_a_time_for_both_windows_h23() {
@@ -98,6 +99,28 @@ mod tests {
         flag.end(first);
         assert!(flag.busy.get());
         flag.end(second);
+        assert!(!flag.busy.get());
+    }
+
+    #[test]
+    fn every_start_ends_and_only_a_failed_one_says_so_s22_u2_u3() {
+        let _why = br_testwhy::why!("s22 U2 U3 (s21 G12 lost in a merge): an agent that is not trusted kept the Start button away for good, and an agent that started and then ended was reported as not started; finish always ends its run and reports a failure only while that run is still starting");
+        let flag = StartFlag::default();
+        let run = flag.begin().unwrap();
+        assert!(!flag.finish(run, true, NotTrusted));
+        assert!(!flag.busy.get());
+
+        let run = flag.begin().unwrap();
+        flag.busy.set(false);
+        assert!(!flag.finish(run, true, NotRunning));
+
+        let newer = flag.begin().unwrap();
+        assert!(!flag.finish(run, true, NotRunning));
+        assert!(flag.busy.get());
+        assert!(flag.finish(newer, true, NotRunning));
+
+        let run = flag.begin().unwrap();
+        assert!(flag.finish(run, false, Connected));
         assert!(!flag.busy.get());
     }
 }
