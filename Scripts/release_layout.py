@@ -24,6 +24,8 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # native_deps, dev_build (also under python -I)
+from common import read_cargo_version  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 DEV_MARKER = ".devbuild"  # InstallLayout.DevBuildMarker
 JUNK_NAMES = {"createdump.exe", DEV_MARKER}
@@ -250,12 +252,6 @@ def copy_vc_runtime(layout: Path, src: Path) -> list[Path]:
 RELEASE_NOTES = "RELEASE-NOTES.md"  # br-ui release_notes.rs reads it next to BetterRecall.UI.exe (0.4.6 S9)
 
 
-def workspace_version(cargo_toml: Path | None = None) -> str:
-    import tomllib
-    data = tomllib.loads((cargo_toml or ROOT / "rust" / "Cargo.toml").read_text(encoding="utf-8"))
-    return data["workspace"]["package"]["version"]
-
-
 def copy_release_notes(layout: Path, version: str, root: Path = ROOT) -> Path:
     """docs/releases/v{version}-release-notes.md -> <layout>/RELEASE-NOTES.md; a release build without notes fails."""
     src = root / "docs" / "releases" / f"v{version}-release-notes.md"
@@ -270,7 +266,7 @@ def finish(layout: Path, version: str | None = None) -> None:
     """Release layout: own licences, release notes, third-party notices, junk removed."""
     for f in ("LICENSE", "LICENSING.md"):
         shutil.copy2(ROOT / f, layout / f)
-    copy_release_notes(layout, version or workspace_version())
+    copy_release_notes(layout, version or read_cargo_version())
     lic = layout / "LICENSES"
     if lic.exists():
         shutil.rmtree(lic)
@@ -324,7 +320,7 @@ def _self_test() -> None:
             raise AssertionError("missing release notes must fail")
         except SystemExit:
             pass
-        assert workspace_version()
+        assert read_cargo_version()
         # VC++ runtime copied next to the root and worker binaries (T2)
         crt = t / "crt"
         crt.mkdir()

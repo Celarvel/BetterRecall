@@ -8,11 +8,12 @@ listed. Uploading stays a manual step.
     python Scripts/models/stage_ner.py [--src-full DIR] [--src-int8 DIR] [--out DIR]
 """
 import argparse
-import hashlib
 import json
 import shutil
 import sys
 from pathlib import Path
+
+from common import sha256
 
 # (which source arg, source filename, shipped name, expected size or None, expected sha256 or None)
 FULL_PIN = (
@@ -36,14 +37,6 @@ FILES = [
     ("full", "config.json", "config.json", None, None),
     ("full", "LICENSE", "LICENSE", None, None),
 ]
-
-
-def sha256(p: Path) -> str:
-    h = hashlib.sha256()
-    with open(p, "rb") as f:
-        for b in iter(lambda: f.read(1 << 20), b""):
-            h.update(b)
-    return h.hexdigest()
 
 
 def main() -> int:

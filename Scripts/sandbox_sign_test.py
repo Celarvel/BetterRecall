@@ -16,8 +16,12 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from common import sha256_file  # noqa: E402
 
 SANDBOX_USER = "WDAGUtilityAccount"
 SETUP_EXE = "BetterRecall-Setup.exe"
@@ -40,14 +44,6 @@ def find_signtool(kits_bin: Path) -> Path:
     if cands:
         return cands[-1]
     raise RuntimeError(f"signtool.exe not found under {kits_bin}")
-
-
-def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        while chunk := f.read(1024 * 1024):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def create_self_signed_cert() -> str:

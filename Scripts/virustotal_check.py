@@ -26,20 +26,15 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from common import sha256_file  # noqa: E402
+
 API = "https://www.virustotal.com/api/v3"
 PE_SUFFIXES = {".exe", ".dll"}
 # Engines whose verdict blocks a release on its own (the "major engines" of the release procedure).
 MAJOR = {"Microsoft", "Kaspersky", "BitDefender", "ESET-NOD32", "Avast", "AVG", "Sophos", "Symantec", "TrendMicro",
          "McAfee", "CrowdStrike", "SentinelOne", "Malwarebytes", "Google"}
 UPLOAD_LIMIT = 32 * 1024 * 1024   # larger files need an upload URL first
-
-
-def sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 class QuotaError(Exception):
@@ -203,7 +198,7 @@ def _self_test() -> None:
         calls = 0
         fake_report = {
             "data": {
-                "id": sha256(inst),
+                "id": sha256_file(inst),
                 "attributes": {
                     "last_analysis_stats": {"malicious": 0, "suspicious": 0},
                     "last_analysis_results": {"Microsoft": {"category": "undetected", "result": None}},
@@ -306,7 +301,7 @@ def main(argv: list[str] | None = None) -> int:
     cache: dict[str, dict | None] = {}
     for path in files:
         try:
-            digest = sha256(path)
+            digest = sha256_file(path)
             if digest in cache:
                 report = cache[digest]
             else:

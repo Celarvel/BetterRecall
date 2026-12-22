@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_env  # noqa: E402
 import native_deps  # noqa: E402
 import release_layout  # noqa: E402
+from common import crt_static_target_dir, run, strip_trust_root_env  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 VSWHERE_DIR = r"C:\Program Files (x86)\Microsoft Visual Studio\Installer"
@@ -68,12 +69,6 @@ def start_agent(out: Path) -> None:
     flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     subprocess.Popen([str(exe), "--no-autostart"], cwd=out, env=env, creationflags=flags, close_fds=True)
     print(f"started {exe} with BETTERRECALL_HOME={home}")
-
-
-def strip_trust_root_env(env: dict[str, str]) -> dict[str, str]:
-    """Return a copy of `env` with ambient trust/release-key vars removed (case-insensitive for Windows)."""
-    targets = {"BR_TRUST_ROOT", "BR_RELEASE_PUBKEY", "BETTERRECALLRELEASEPUBKEY"}
-    return {k: v for k, v in env.items() if k.upper() not in targets}
 
 
 def clean_layout_dir(out: Path, has_only_filter: bool) -> None:
@@ -120,12 +115,6 @@ def _self_test() -> None:
         clean_layout_dir(layout, has_only_filter=False)
         assert not layout.exists()
     print("dev_build self-test ok")
-
-
-def crt_static_target_dir(env: dict[str, str]) -> Path:
-    """Own target dir for static-CRT builds (RUSTFLAGS differ, so sharing would rebuild everything each time)."""
-    base = Path(env["CARGO_TARGET_DIR"]) if env.get("CARGO_TARGET_DIR") else (ROOT / "artifacts" / "cargo")
-    return base.resolve() / "crt-static"
 
 
 def ui_build_env(env: dict[str, str], trust_root: Path | None) -> dict[str, str]:
@@ -187,13 +176,6 @@ def build_rust(projects: list[str], dest_root: Path, config: str, env: dict[str,
         (dest_root / "icons").mkdir(exist_ok=True)
         for ico in TRAY_ICONS:
             shutil.copy2(ROOT / "assets" / "icons" / ico, dest_root / "icons" / ico)
-
-
-def run(cmd: list[str], env: dict, cwd: Path = ROOT) -> None:
-    print(">", " ".join(cmd), flush=True)
-    r = subprocess.run(cmd, cwd=cwd, env=env)
-    if r.returncode != 0:
-        sys.exit(f"failed ({r.returncode}): {' '.join(cmd)}")
 
 
 def main() -> None:

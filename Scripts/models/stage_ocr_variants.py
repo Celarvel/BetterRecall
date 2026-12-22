@@ -8,12 +8,13 @@ their files added. Uploading stays a manual step.
     python Scripts/models/stage_ocr_variants.py [--src K:/cache/vi-train] [--base MANIFEST] [--out DIR]
 """
 import argparse
-import hashlib
 import json
 import os
 import shutil
 import sys
 from pathlib import Path
+
+from common import sha256
 
 # (source under --src, shipped name, size, sha256)
 FILES = [
@@ -38,14 +39,6 @@ SOURCE = {
 }
 LANGS = ["zh", "en", "ja", "latin", "vi"]
 CLASSES = 18798
-
-
-def sha256(p: Path) -> str:
-    h = hashlib.sha256()
-    with open(p, "rb") as f:
-        for b in iter(lambda: f.read(1 << 20), b""):
-            h.update(b)
-    return h.hexdigest()
 
 
 def main() -> int:
