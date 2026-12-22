@@ -1649,11 +1649,8 @@ fn cmd_verify_file(args: &[String]) -> Result<(), String> {
         };
         let sig_p = dir.join(name);
         let sig = fs::read(&sig_p).map_err(|e| format!("reading '{}': {e}", sig_p.display()))?;
-        let purpose = match a.kind {
-            FileKind::Integrity => Purpose::Startup,
-            FileKind::Update => Purpose::Update {
-                channel: channel_of(&ver).to_string(),
-            },
+        let purpose = Purpose::Update {
+            channel: channel_of(&ver).to_string(),
         };
         let by = br_integrity::verify_manifest_signature(&bytes, &sig, &trust, purpose)
             .map_err(|e| format!("{}: {e}", sig_p.display()))?;

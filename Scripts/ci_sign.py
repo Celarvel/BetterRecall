@@ -112,10 +112,10 @@ def download(run_id: str, name: str, dest: Path) -> Path:
     return dest
 
 
-def attest(path: Path, workflow: str) -> None:
-    sh(["gh", "attestation", "verify", str(path), "--repo", REPO,
-        "--signer-workflow", f"{REPO}/{workflow}"])
-    print(f"attestation ok: {path.name} built by {workflow}")
+def attest(path: Path, workflow: str, commit: str) -> None:
+    sh(["gh", "attestation", "verify", str(path), "--repo", REPO, "--signer-workflow", f"{REPO}/{workflow}",
+        "--source-digest", commit, "--deny-self-hosted-runners"])
+    print(f"attestation ok: {path.name} built by {workflow} at {commit}")
 
 
 def vault_chains(vault: Path) -> tuple[Path, Path, Path]:
@@ -143,9 +143,10 @@ def check_vault_kind(kind: str, pq: Path, classic: Path) -> None:
     if kind == "release":
         pins = json.loads(PINS.read_text(encoding="utf-8"))
         for chain, d in (("trust", classic), ("trust-pq", pq)):
-            for name, want in pins.get(chain, {}).items():
-                if sha256_file(d / name) != want:
-                    raise SystemExit(f"ci_sign: vault {chain}/{name} differs from ci/trust-pins.json")
+            have = {p.name: sha256_file(p) for p in d.glob("trust-*.json")}
+            if have != pins.get(chain, {}):
+                raise SystemExit(f"ci_sign: ci/trust-pins.json does not match the vault's {chain} files; run "
+                                 f"`python Scripts/ci_sign.py pins --check`, commit it on main and build again")
 
 
 _KEY: dict = {}
@@ -248,7 +249,7 @@ def cmd_seal(a: argparse.Namespace) -> str:
     head = run["head_sha"]
     d = download(a.run, "seal-request", TMP / f"seal-{a.run}")
     integrity, build_info = d / "integrity.json", d / "build-info.json"
-    attest(integrity, BUILD_WORKFLOW)
+    attest(integrity, BUILD_WORKFLOW, head)
     info = json.loads(build_info.read_text(encoding="utf-8"))
     manifest = json.loads(integrity.read_bytes())
     if info.get("buildCommit") != head or str(info.get("buildRunId")) != a.run:
@@ -338,7 +339,7 @@ def cmd_update(a: argparse.Namespace) -> None:
     setup = staging / f"BetterRecall-Setup-{version}.exe"
     update = staging / "update.json"
     for p in (setup, update):
-        attest(p, PACK_WORKFLOW)
+        attest(p, PACK_WORKFLOW, run["head_sha"])
     upd = json.loads(update.read_bytes())
     digest = sha256_file(setup)
     if upd.get("version") != version or upd.get("sha256") != digest or upd.get("size") != setup.stat().st_size \
@@ -548,6 +549,22 @@ def _self_test() -> None:
                 "s20 C2: a release-pack run from a pushed branch is never signed as a release"
     finally:
         g.update(saved)
+    import tempfile
+    with tempfile.TemporaryDirectory(dir=os.environ.get("BR_TEST_TMP") or None) as td:
+        pq, classic, pins = Path(td, "trust-pq"), Path(td, "trust"), Path(td, "pins.json")
+        for d in (pq, classic):
+            d.mkdir()
+            (d / "trust-1.json").write_text("one", encoding="utf-8")
+        g["PINS"], real = pins, PINS
+        try:
+            pins.write_text(json.dumps({d.name: {p.name: sha256_file(p) for p in d.iterdir()} for d in (pq, classic)}),
+                            encoding="utf-8")
+            check_vault_kind("release", pq, classic)
+            (pq / "trust-2.json").write_text("two", encoding="utf-8")
+            assert "does not match" in refused(check_vault_kind, "release", pq, classic), \
+                "CI review 2026-12-22: a trust file missing from the pins (a revoked key) went unnoticed"
+        finally:
+            g["PINS"] = real
     print("ci_sign self-test ok")
 
 

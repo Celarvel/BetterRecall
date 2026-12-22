@@ -52,7 +52,7 @@ The signature commit sits on top of the exact commit run A built, so run B's che
 | `br-sign manifest <layout> --version V --unsigned` | writes `integrity.json` only (same bytes as the signed path) | none |
 | `br-sign update --installer X --version V --out D --unsigned` | writes `update.json` only | none |
 | `br-sign sign-file <file> --kind integrity\|update --key K --trust T --version V [--classic-trust C] [--out D]` | signs the exact bytes of an existing `integrity.json` / `update.json`: `integrity.sig.json`, or `update.pq.sig.json` + `update.sig.json`; same active-key and channel checks as today | release key |
-| `br-sign verify-file <file> --kind integrity\|update --trust T [--classic-trust C]` | checks a signature file against the trust chain | none |
+| `br-sign verify-file <file> --kind integrity\|update --trust T [--classic-trust C]` | checks a signature file against the trust chain; the key must be active, allowed on the version's channel, and the trust file not expired | none |
 
 The existing `manifest` and `update` keep their behaviour; they call the same hash and sign halves.
 
@@ -84,7 +84,7 @@ Trust files on CI: the release chain comes from the GitHub release tagged `trust
 `.github/workflows/release-build.yml` (run A)
 - Triggers: `workflow_dispatch` (input `trust: release | test`), and a push to the branch `ci/dry-run` (always `test`). A workflow has to be on the default branch before `workflow_dispatch` can start it, so the push trigger lets the pipeline be tried from a branch before it is merged.
 - `setup` (ubuntu): picks the trust kind; `release` only from `main`, and only when the environment `release-signing` exists with a required reviewer (so a missing environment is never created unprotected by a job that names it). When GitHub does not answer that question, the run stops and prints the API answer.
-- `checks` (windows): i18n check, clippy `-D warnings`, `run_tests.py`; test log uploaded as `test-log`.
+- `checks` (windows): i18n check (UI and Setup), clippy `-D warnings`, `run_tests.py`; test log uploaded as `test-log`.
 - `build` (windows): GenAI runtime, trust chain, `build_installer.py --ci-stage layout`; uploads `layout-unsigned` (SignPath input), `tools` (br-sign, stub, build stamp) and `symbols` (exes and PDBs). After the uploads it rebuilds agent, worker, CLI and MCP without the trust chain into a second layout (only the crates that embed trust compile again) and runs the `br-conformance` tests on it: the harness swaps the UI for a stand-in and has no release signature, which a build with a trust chain refuses. A failure stops a release; a test run goes on.
 - `seal` (windows, needs all three; `checks` may fail only on a test run): environment `release-signing` for release; SignPath signs `layout-unsigned` when configured, else the unsigned layout is used with a warning; `ci_release.py seal`; attestation for `integrity.json`; uploads `seal-layout` (input of run B) and `seal-request` (`integrity.json` + `build-info.json`, for the PC).
 
@@ -124,7 +124,7 @@ Nothing from the dry run is published or kept as a release asset. The test branc
 
 1. Read the workflows and scripts (SignPath's reviewers will too).
 2. Create the environments (Settings > Environments): `release-signing` with required reviewer = maintainer, "Prevent self-review" **off** (single maintainer), deployment branches: `main`; `release-pack` with no reviewer, deployment branches and tags: "Selected branches and tags", `main` only (run B stops when it finds anything else).
-3. Commit the real public trust pins: `python Scripts\ci_sign.py pins` writes `ci\trust-pins.json` from the `trust` release.
+3. Commit the real public trust pins: `python Scripts\ci_sign.py pins --check` writes `ci\trust-pins.json` from the vault and compares it with the `trust` release. Repeat after every new trust file (renewal, rotation, revocation): CI knows a revoked key only from this file, and `ci_sign.py` refuses to sign while it differs from the vault.
 4. Merge `ci/pipeline` into `main` when happy, then remove the `ci/dry-run` push trigger (or keep it for future pipeline changes).
 5. Apply to SignPath Foundation; when approved, add environment secrets `SIGNPATH_API_TOKEN` and variables `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_POLICY_SLUG` (both environments), `SIGNPATH_LAYOUT_CONFIG`, `SIGNPATH_INSTALLER_CONFIG`. The Authenticode steps turn on by themselves when the variables exist.
 6. Branch ruleset (later, SignPath source policies): protect `main` (no force push, PR required).

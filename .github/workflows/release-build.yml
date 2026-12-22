@@ -77,6 +77,9 @@ jobs:
     timeout-minutes: 75
     permissions:
       contents: read
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -117,7 +120,10 @@ jobs:
           python Scripts/models/stage_genai_runtime.py --cache "${{ runner.temp }}\genai-cache"
           python Scripts/ci_release.py test-dlls --out "$env:BR_NATIVE_DIR"
       - name: i18n catalog
-        run: python -X utf8 Scripts/i18n_catalog.py check
+        run: |
+          python -X utf8 Scripts/i18n_catalog.py check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -X utf8 Scripts/i18n_catalog.py setup-check
       - name: Clippy
         working-directory: rust
         run: cargo clippy --workspace --all-targets -- -D warnings
