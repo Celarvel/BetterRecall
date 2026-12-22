@@ -661,3 +661,38 @@ fn remove_known_driver_dumps_cleans_only_kernel_errors_txt() {
         Err(IntegrityError::Unlisted(ref p)) if p.eq_ignore_ascii_case("worker\\other.errors.txt")
     ));
 }
+
+#[test]
+fn trust_gap_is_closed_by_files_of_the_install_folder() {
+    let _why = br_testwhy::why!("s21 I4: after the cache was cleared the agent stored only the fetched trust-3, the shipped trust-2 was read as a separate chain, and a revoked key stayed accepted; both folders now make one verified chain");
+    let t = TempDir::new("i4-gap");
+    let home = t.path.join("home");
+    let install = t.path.join("install");
+    let a = KeyPair::generate();
+    let mut chain = TestChain::new(&[(&a, "Alice (@alice)")], FAR);
+    let v1 = root_of(&chain);
+    chain.next(FAR, |_| {});
+    chain.next(FAR, |tf| set_status(tf, &a.id, KeyStatus::Revoked));
+    create_signed_layout(&install, "0.4.2", &[("app.exe", b"a")], &a);
+    chain.write(&install, 1, 2);
+    let stored = br_contracts::DataPaths::trust_dir(&home);
+    chain.write(&stored, 3, 3);
+    let version = || {
+        br_integrity::load_startup_trust_with_root(&v1, &home, &install, SystemTime::now())
+            .expect("v1 verifies")
+            .trust
+            .version
+    };
+    assert_eq!(version(), 3);
+    match check_install_in(&install, &home, Some(&v1), SystemTime::now()) {
+        CheckOutcome::Ok(by) => assert!(by.revoked_warning),
+        o => panic!("expected Ok, got {o:?}"),
+    }
+
+    fs::write(stored.join("trust-2.json"), b"{}").unwrap();
+    assert_eq!(version(), 3, "a damaged copy in one folder does not hide the good one in the other");
+
+    let forged = fs::read_to_string(stored.join("trust-3.json")).unwrap().replace("2099-01-01", "2098-01-01");
+    fs::write(stored.join("trust-3.json"), forged).unwrap();
+    assert_eq!(version(), 2, "a file that fails verification is never used");
+}
