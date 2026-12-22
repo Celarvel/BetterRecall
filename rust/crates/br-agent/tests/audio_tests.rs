@@ -2804,7 +2804,7 @@ fn a_transcript_survives_a_locked_store_and_a_clear_still_drops_it() {
         )
         .unwrap();
         let st_cb = store.clone();
-        let delay = if clear { 60_000 } else { 100 };
+        let delay = if clear { 300 } else { 100 };
         let tr = Arc::new(
             Transcriber::new(
                 backend,
@@ -2831,7 +2831,7 @@ fn a_transcript_survives_a_locked_store_and_a_clear_still_drops_it() {
             assert!(until(|| left(i32::MAX - 1), Duration::from_secs(10)));
             src.clear();
             store.left.store(0, Ordering::Release);
-            thread::sleep(Duration::from_millis(500));
+            thread::sleep(Duration::from_secs(1));
             assert!(real.inner.lock().unwrap().audio.is_empty());
         } else {
             assert!(until(

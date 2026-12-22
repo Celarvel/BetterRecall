@@ -2227,7 +2227,7 @@ impl Transcriber {
                 "transcribe {}: store: {msg} Transcript kept, tried again",
                 src.source()
             ));
-            // PRIVACY: a transcript cleared by a panic, purge or lock while it waited is not stored.
+            // PRIVACY: a transcript cleared by a panic or purge while it waited is not stored.
             let until = Instant::now() + (self.retry_delay)(attempt);
             while Instant::now() < until && src.clear_gen() == h.clear_gen {
                 if ct.wait_timeout(Duration::from_millis(100)) {
