@@ -19,13 +19,19 @@ python Scripts/release_keys.py sign [-- build args]
 
 Dev builds are unsigned and need no passphrase: `python Scripts/build_installer.py --dev` writes `BetterRecall-Setup-<version>-dev.exe` to `artifacts/release-dev`. Binaries built with `BR_DEV_BUILD=1` count as having the Developer Mode machine flag, and the agent turns on Developer Mode, sets the log level to Debug and turns off hiding BetterRecall's own windows from capture at every start. `--dev` refuses `--trust`, `--key` and `--sign`, and `release_keys.py sign` refuses `--dev`. Never publish a dev build.
 
-Output in `artifacts\release\`: `BetterRecall-Setup-<version>.exe`, its notices file, `update.json` and `update.sig.json`.
+Output in `artifacts\release\`: `BetterRecall-Setup-<version>.exe`, its notices file, `update.json` and two signatures of it:
+
+- `update.pq.sig.json`: hybrid signature (ECDSA P-256 + ML-DSA-65). Versions from 0.4.5 on need it.
+- `update.sig.json`: P-256 only, for 0.4.4 and older.
+
+An unsigned build without `--dev` has its own folder from 0.7.1 on, `artifacts\release-unsigned\`, so it never replaces the signed Setup. `build_installer.py` refuses an unsigned build into a folder that holds `update*.json`, and it refuses `--payload-version` for a signed build. In 0.7.0 and older, an unsigned build still writes to `artifacts\release\`: build the signed release last.
 
 ## 3. Test
 
 1. Windows Sandbox install test: `python Scripts/sandbox_installer_test.py` (fresh install, upgrade from the previous release, Modify, uninstall with and without data).
 2. With `--sign`: `Scripts\sandbox_sign_test.py` in the sandbox. It signs a copy of the unsigned installer with a throwaway certificate and checks the trailer and stub; it does not cover the layout signing of `build_installer.py --sign` or the agent's integrity check on signed binaries, so also run the installer sandbox test on the signed build.
 3. Start the installed app in the sandbox, run a search, save a replay, open every settings page.
+4. Silent uninstall: do not judge it by the exit code of `QuietUninstallString`. Setup starts from the install folder, restarts itself from the temp folder and returns 0 at once, so Windows and winget always see 0, also when the uninstall fails. The real code is visible only when Setup is started from another folder: `BetterRecall-Setup-<version>.exe /uninstall /S`. `QuietUninstallString` keeps the data; with `/deletedata` added, code 1 also means that data is left. In a test, wait until the install folder is gone and check the folders yourself.
 
 ### Hand test on the dev machine (required from 0.6.1)
 
@@ -78,7 +84,7 @@ Unsigned builds are flagged more often by heuristic engines; that is one reason 
 ## 5. Publish
 
 1. Tag `v<version>` on the release commit and push the tag.
-2. Create the GitHub release from the tag. Attach the installer, its notices file, `update.json` and `update.sig.json`. The agent's update check only accepts releases under `https://github.com/Celarvel/BetterRecall/releases/`.
+2. Create the GitHub release from the tag. Attach the installer, its notices file, `update.json`, `update.pq.sig.json` and `update.sig.json`. Without `update.pq.sig.json`, versions from 0.4.5 on do not see the release. The agent's update check only accepts releases under `https://github.com/Celarvel/BetterRecall/releases/`.
 3. Release notes: what changed, known issues, the VirusTotal links, and any documented detections. Since 0.4.3 they live in two files under `docs/releases/`: `v<version>-release-notes.md` (new features and changes, upgrade notes, known issues, downloads and checks) and `CHANGELOG-<version>.md` (every fix and every problem found, by area, with sweep IDs and commits). The GitHub release text is the release notes file; attach or link the changelog.
 
 ## 6. After release
