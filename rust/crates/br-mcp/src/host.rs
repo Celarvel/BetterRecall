@@ -37,6 +37,7 @@ impl McpPipe {
     pub const UPDATED: &'static str = "BetterRecall was updated while this MCP session ran: restart your MCP client (or its BetterRecall server) to reconnect.";
     pub const NOT_RUNNING: &'static str =
         "BetterRecall not running, or MCP is off (setting mcp.enabled).";
+    pub const BUSY: &'static str = "BetterRecall is busy with other requests. Try again in a moment.";
     pub const NO_RESPONSE: &'static str = "No response from BetterRecall.";
 
     pub fn new(
@@ -77,6 +78,9 @@ impl McpPipe {
             if self.is_stale() {
                 self.stale.store(true, Ordering::Release);
                 return PipeAnswer::err(Self::UPDATED);
+            }
+            if PipeClient::server_listening(&self.pipe_name) {
+                return PipeAnswer::err(Self::BUSY);
             }
             return PipeAnswer::err(Self::NOT_RUNNING);
         }

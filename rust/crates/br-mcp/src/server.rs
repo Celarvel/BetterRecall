@@ -270,10 +270,11 @@ where
             .flatten()
             .filter(|v| v.get("enabled").is_some_and(Value::is_array))
             .and_then(|v| serde_json::from_value::<McpToolsState>(v).ok());
-        // PRIVACY: if the agent cannot report enabled tools, expose default-on tools only and never opt-in ones.
-        match parsed {
-            Some(st) => st.enabled,
-            None => MCP_TOOLS
+        // PRIVACY: if the agent has never reported the enabled tools, expose default-on tools only and never opt-in ones.
+        match (parsed, &self.listed) {
+            (Some(st), _) => st.enabled,
+            (None, Some(last)) => last.clone(),
+            (None, None) => MCP_TOOLS
                 .iter()
                 .filter(|d| d.default_on)
                 .map(|d| d.name.to_string())
