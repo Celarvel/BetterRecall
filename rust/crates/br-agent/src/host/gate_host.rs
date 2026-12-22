@@ -812,16 +812,15 @@ impl GateRuntime {
     // LOCK: runs on the RecallGateWatch thread and never holds `inner` while it reads folders, so a slow network folder cannot stall lock or pause.
     fn file_scan(&self) {
         let folders: Vec<String> = {
-            let g = self.lock();
+            let mut g = self.lock();
+            let g = &mut *g;
             let now = Instant::now();
-            match (&g.engine, &g.rules) {
-                (Some(_), Some(r)) => r
-                    .file_folders()
-                    .into_iter()
-                    .filter(|f| g.files.retry_at.get(f).is_none_or(|t| *t <= now))
-                    .collect(),
-                _ => return,
-            }
+            let (Some(_), Some(r)) = (&g.engine, &g.rules) else { return };
+            let used = r.file_folders();
+            g.files.seen.retain(|f, _| used.contains(f));
+            used.into_iter()
+                .filter(|f| g.files.retry_at.get(f).is_none_or(|t| *t <= now))
+                .collect()
         };
         let profile = std::env::var("USERPROFILE").unwrap_or_default();
         let s = self.core.settings().current();

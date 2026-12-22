@@ -157,3 +157,32 @@ fn a_direct_edit_does_not_undo_changes_made_meanwhile() {
     apply().unwrap();
     assert!(!rig.rt.call(GateCall::Get, true).unwrap().contains("enabled = false"));
 }
+
+#[test]
+fn files_that_came_while_a_rule_was_off_do_not_start_it() {
+    let _why = br_testwhy::why!("s21 D11: with another file rule still on, the file list of a switched off rule's folder was kept, so switching it on again ran it for every file that came meanwhile; lists of folders no rule uses are dropped");
+    let rule = |name: &str| format!("[[rule]]\nname = \"{name}\"\non_busy = \"queue\"\ntrigger = {{ file = {{ folder = \"@DIR@\\\\{name}\" }} }}\nstep = [{{ notify = {{ text = \"{{{{ payload.name }}}}\" }} }}]\n");
+    let rig = Rig::new(&format!("{}{}", rule("one"), rule("two")));
+    let watched = rig.dir.path().join("watched");
+    for d in ["one", "two"] {
+        fs::create_dir_all(watched.join(d)).unwrap();
+    }
+    let tick = |ms: u64| {
+        let end = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < end {
+            rig.rt.file_tick();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let enable = |on: bool| rig.rt.call(GateCall::Enable { rule: "one".to_string(), on, presence_ok: true }, true).unwrap();
+    tick(2_500);
+    enable(false);
+    fs::write(watched.join("one").join("old.txt"), "x").unwrap();
+    tick(2_500);
+    enable(true);
+    tick(2_500);
+    fs::write(watched.join("one").join("new.txt"), "x").unwrap();
+    tick(2_500);
+    assert!(until(|| rig.saw("new.txt"), Duration::from_secs(5)));
+    assert!(!rig.saw("old.txt"));
+}
