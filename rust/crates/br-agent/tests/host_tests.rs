@@ -2235,6 +2235,7 @@ fn a_connection_to_a_locked_session_stays_paused_until_it_is_unlocked() {
         WTS_SESSION_UNLOCK,
     };
     const WTS_SESSION_LOGON: i32 = 5;
+    let later = || br_agent::native::tick_count64() + 10_000;
     let dir = TempDir::new("s21-b10");
     let agent = common::make_test_host(&dir);
     let paused = || agent.pause_controller().has("lock");
@@ -2243,7 +2244,7 @@ fn a_connection_to_a_locked_session_stays_paused_until_it_is_unlocked() {
     agent.on_session_changed(WTS_REMOTE_CONNECT);
     assert!(paused(), "a connection alone is no unlock");
     for _ in 0..10 {
-        agent.check_lock_after_connect(Some(true));
+        agent.check_lock_after_connect(Some(true), later());
     }
     assert!(paused());
     agent.on_session_changed(WTS_SESSION_UNLOCK);
@@ -2253,10 +2254,10 @@ fn a_connection_to_a_locked_session_stays_paused_until_it_is_unlocked() {
     agent.on_session_changed(WTS_CONSOLE_CONNECT);
     agent.on_session_changed(WTS_SESSION_LOGON);
     for _ in 1..CONNECT_UNLOCKED_CHECKS {
-        agent.check_lock_after_connect(Some(false));
+        agent.check_lock_after_connect(Some(false), later());
         assert!(paused());
     }
-    agent.check_lock_after_connect(Some(false));
+    agent.check_lock_after_connect(Some(false), later());
     assert!(!paused(), "connected without a lock: no unlock event comes, the checks resume");
 
     agent.on_session_changed(WTS_CONSOLE_CONNECT);
@@ -2266,8 +2267,34 @@ fn a_connection_to_a_locked_session_stays_paused_until_it_is_unlocked() {
     agent.on_session_changed(WTS_REMOTE_CONNECT);
     agent.on_session_changed(WTS_SESSION_LOCK);
     for _ in 0..10 {
-        agent.check_lock_after_connect(Some(false));
+        agent.check_lock_after_connect(Some(false), later());
     }
     assert!(paused(), "a real lock event is only ended by an unlock event");
+    agent.shutdown();
+}
+
+#[test]
+fn an_unknown_lock_state_or_a_late_burst_of_checks_is_no_unlock() {
+    let _why = br_testwhy::why!("S21-B R2/R5 PRIVACY: after a connection three failed lock queries counted as unlocked, and three checks queued behind a busy window thread ran back to back; only unlocked readings count, and never within 2 s of the connection");
+    use br_agent::native::{WTS_REMOTE_CONNECT, WTS_SESSION_LOCK, tick_count64};
+    let dir = TempDir::new("s21-b10-r");
+    let agent = common::make_test_host(&dir);
+    let paused = || agent.pause_controller().has("lock");
+    agent.on_session_changed(WTS_SESSION_LOCK);
+    let connected = tick_count64();
+    agent.on_session_changed(WTS_REMOTE_CONNECT);
+    let late = connected + 60_000;
+    for _ in 0..10 {
+        agent.check_lock_after_connect(None, late);
+    }
+    assert!(paused(), "unknown is not unlocked");
+    for _ in 0..10 {
+        agent.check_lock_after_connect(Some(false), connected + 1_900);
+    }
+    assert!(paused(), "a burst right after the connection");
+    agent.check_lock_after_connect(None, late);
+    assert!(paused());
+    agent.check_lock_after_connect(Some(false), late);
+    assert!(!paused());
     agent.shutdown();
 }
