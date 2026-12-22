@@ -100,6 +100,13 @@ impl EncryptedStore {
             || (e.is_not_a_db() && (self.key_fn)().is_ok_and(|key| proves_damage(path, &key)))
     }
 
+    // PRIVACY: "not a database" with a first page that our key signed comes from a write-ahead log that belongs to another file, for example after a month file was copied back from a backup. The images are fine.
+    fn first_page_is_good(&self, path: &Path) -> bool {
+        (self.key_fn)().is_ok_and(|key| {
+            first_pages(path).is_ok_and(|d| d.len() >= PAGE && signed_by(&d[..PAGE], &key))
+        })
+    }
+
     pub(crate) fn set_month_aside(&self, st: &mut WriteState, month: &str) -> Result<(), StoreError> {
         st.kf.remove(month);
         if st.rebuild.as_ref().is_some_and(|r| r.month == month) {
@@ -158,6 +165,7 @@ impl EncryptedStore {
             // PRIVACY: only a file that cannot be opened. After an error of a single statement other images may still be readable.
             if let Some(e) = self.kf_conn(st, &m, false).err()
                 && self.month_is_damaged(&self.kf_path(&m), &e)
+                && !(e.is_not_a_db() && self.first_page_is_good(&self.kf_path(&m)))
             {
                 let _ = self.set_month_aside(st, &m);
             }
