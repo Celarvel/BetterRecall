@@ -1068,6 +1068,7 @@ mod tests {
         assert_eq!("BetterRecall Embedding 1.0", c.title);
         assert!(c.update_pending);
 
+        std::fs::write(comp_dir.join("model.onnx"), [0u8; 64]).unwrap();
         let list = list_models(&base, &embedding_catalog(old), false, &none);
         let c = &list.components[0];
         assert_eq!("complete", c.state);

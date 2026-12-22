@@ -621,3 +621,32 @@ fn a_quoted_rule_name_stays_one_name() {
         assert_eq!(want, run_gate(words, &[]).0);
     }
 }
+
+#[test]
+fn a_lost_connection_is_said_s21_e16() {
+    let _why = br_testwhy::why!("s21 E16: when BetterRecall restarted during a command the CLI ended with exit code 1 and no text, so nobody could tell whether a purge ran");
+    let preview = "{\"ok\":true,\"data\":{\"confirm\":\"t\",\"rows\":1}}";
+    for (args, replies, said) in [
+        (vec!["ipc", "status"], vec![], "not known whether"),
+        (vec!["ipc", "purge", "last", "60", "--yes"], vec![], "Nothing was deleted"),
+        (vec!["ipc", "purge", "last", "60", "--yes"], vec![preview], "not known whether"),
+    ] {
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run_cli(
+            &s(&args),
+            CliEnv {
+                connect: || (PipeConnectResult::Ok, Some(FakeConn::with_replies(replies))),
+                not_answering: || ("", 3),
+                interactive: false,
+                read_answer: || None,
+                stdout: &mut out,
+                stderr: &mut err,
+                _marker: PhantomData,
+            },
+        );
+        assert_eq!(1, code);
+        let err = String::from_utf8(err).unwrap();
+        assert!(err.contains(said), "{args:?}: {err}");
+    }
+}

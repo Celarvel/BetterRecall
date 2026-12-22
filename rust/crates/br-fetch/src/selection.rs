@@ -70,10 +70,25 @@ impl Selection {
     }
 
     pub fn load(models_dir: &Path) -> Self {
-        fs::read_to_string(Self::path(models_dir))
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default()
+        Self::read(models_dir).unwrap_or_default()
+    }
+
+    fn read(models_dir: &Path) -> io::Result<Self> {
+        let path = Self::path(models_dir);
+        let mut tries = 0;
+        loop {
+            match fs::read_to_string(&path) {
+                Ok(t) => return Ok(serde_json::from_str(&t).unwrap_or_default()),
+                Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData) => {
+                    return Ok(Self::default());
+                }
+                Err(_) if tries < 10 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                Err(e) => return Err(io::Error::new(e.kind(), format!("{SELECTION_FILE}: {e}"))),
+            }
+        }
     }
 
     pub fn save(&self, models_dir: &Path) -> io::Result<()> {
@@ -90,7 +105,7 @@ impl Selection {
     pub fn update(models_dir: &Path, change: impl FnOnce(&mut Self)) -> io::Result<Self> {
         fs::create_dir_all(models_dir)?;
         let _lock = SelectionLock::acquire(models_dir)?;
-        let mut sel = Self::load(models_dir);
+        let mut sel = Self::read(models_dir)?;
         let before = sel.clone();
         change(&mut sel);
         if sel != before {
