@@ -2,7 +2,7 @@
 
 Covers `v070` after 0.6.1-beta (tag `v0.6.1-beta`, `a458659`). 0.6.2 was merged into this release (plan sections 10-17). Sources: `docs\v0.7.0-plan.md`, the commit log, the Optiplex visual checks of the 0.7.0 dev build (rounds 1-3, low-end i5-7500, HD 630, LTSC) and sweep 19 (limited, 4 read-only sweepers on `7d3f616`: A gate runtime, B core IPC/MCP, C UI, D installer/notify/capture/seams; 24 findings, 1 high, 8 medium; confirmed by reading, D3 plausible; no tester run).
 
-Status is "fixed" unless an entry says otherwise. Plan section numbers are shown as s1..s23.
+Status is "fixed" unless an entry says otherwise. Plan section numbers are shown as s1..s23; `s20`, `s21` and `s22` inside commit subjects mean the sweep.
 
 ## Features (for reference)
 
@@ -209,6 +209,86 @@ Status is "fixed" unless an entry says otherwise. Plan section numbers are shown
 - **Setup: install in another folder.** Setup looked only in the default folder, so an install elsewhere got a second copy. The registered folder is used when it holds BetterRecall and nothing else (`ctx.rs::use_registered_dir`).
 - Setup's last page drew its tick dark on the blue circle; it is white now.
 
+## Sweep 21 (full code base, 2026-12-23)
+
+Read-only pass over the whole app in 9 areas (A to I); every finding checked by a second agent, every fix reviewed by a third. High and medium findings are fixed here, low ones in 0.7.1 (`docs\v0.7.1-plan.md` section 3). Table by severity: `docs\v0.7.0-plan.md` section 24. `R1 (sweep 22)` comes from the pass after it.
+
+### Capture, replay and sound
+
+- **A1** (high, privacy) `ced47a0b`: A hidden window that closed during a capture outage showed up in the replay. Fix: a hidden window that closes while screen capture is down stays black until a new picture arrives.
+- **A2** (medium) `063bbd19`: A still screen was stored again and again with text recognition off. Fix: a still screen is no longer stored again and again while text recognition is off.
+- **A5** (medium, privacy) `f468ec6d`: Sound of an excluded app was blocked up to 2 s late. Fix: sound of an excluded app is blocked from its start, not from the next session listing. Left: the first 2 s of a brand-new sound can still reach a replay.
+
+### Indexing and images
+
+- **A7, F1** (high, data loss) `b354bed6` `0dddcfb2` `6ebb2c7e` `ea8b47c9`: A store error or a failing model hid a capture for good. Fix: failed embedding writes keep the job, undeleted images go with the next sweep, one bad keyframe file no longer stops indexing; a temporary store error no longer fails a capture, a transcript, a replay frame or a reindex; a capture whose AI step is given up no longer vanishes; old captures no longer crash the worker one by one.
+- **P4** (medium, privacy) `78b0072a`: A screen settled without a vector kept its image although images are not kept. Fix: a screen settled without a vector no longer keeps its image when images are not kept.
+
+### Updates and lock
+
+- **B1** (medium) `51d6b16a` `563858c9`: A missing or damaged download blocked updates until the next version. Fix: a downloaded update that is gone or damaged is reported and downloaded again; a clock far ahead no longer deletes a good download or blocks updates.
+- **B2** (medium) `70657fa3`: An update started although the user had paused, locked or come back. Fix: no silent install when the user paused, locked or came back during the download.
+- **B10** (medium, privacy) `722921fe` `b317ab25`: A remote connection to a locked PC ended the lock pause. Fix: a remote or console connection to a locked PC no longer ends the lock pause; an unknown lock state or a burst of checks after a connection is no unlock.
+
+### Store, search and delete
+
+- **C1** (high, data loss) `49c688e5` `4726e2e7`: A lost or damaged `settings.json` cut the history to 30 days. Fix: a lost or damaged settings.json no longer shortens the history; a lost thinning value without a remembered copy turns thinning off.
+- **C2** (medium) `9da60a5b`: Filtered searches missed words that appear in more than 4,000 captures. Fix: filters are part of the text query and equal ranks are newest first.
+- **C3** (medium, privacy) `4a0e91f5`: Sound that runs into the deleted time stayed. Fix: deleting a time window takes sound that runs into it.
+- **C4** (medium) `bbfe9dfd` `6dce8700` `8736a055`: A damaged month file stopped capture. Fix: a damaged month file no longer stops capture; a damaged file set aside goes with the last capture of its month; a purge is not reported as done while a damaged file it covers is still there.
+- **R1 (sweep 22)** (medium, privacy) `87e4871f`: Deleting captures of a damaged month left their images on disk. Fix: a purge on a damaged image file takes the file with it.
+- **C-R1** (high, data loss) `42be33c4` `4ba42305`: Making room deleted captures without freeing space. Fix: one storage check no longer deletes a month whose images cannot be deleted; making room never deletes captures whose images cannot be deleted.
+
+### Recall Gate
+
+- **A6** (low to medium, privacy) `a73c84fe`: A monitor screenshot missed windows that opened while it was taken. Fix: a monitor screenshot also hides windows that appeared while it was taken.
+- **D1** (medium, privacy) `12e270f4` `9148ca98`: Waiting rule runs kept screen text after a panic or a delete. Fix: panic and purge drop every waiting rule run that carries captured data; a purge leaves runs without data alone, a harmless edit needs no prompt.
+- **D2** (medium, security) `2a84bdb2`: A rules file could change between review and save. Fix: only the reviewed text of an edited or rejected rules file is saved.
+- **D3** (medium) `870e67d7`: Battery level rules never ran. Fix: battery level rules get the level and fire when it is crossed.
+- **D4** (medium) `bed64e62`: One blocked rule stopped changes to all rules. Fix: a rule that protection blocks no longer refuses changes to other rules.
+- **D5, D12** (medium) `f14c3aa9`: False "changed outside" notice, lost changes. Fix: saving rules and checking the rules file share one mutex.
+
+### AI Ask, MCP and models
+
+- **E1** (medium to high, privacy) `a1eaed59` `1542fafd`: Ask sent more of a capture than the approval card showed. Fix: Ask sends only what an approval card showed of each capture; approvals cover the image masks and the header; a search leaves unapproved images out.
+- **E2** (medium) `66961d01`: The last model call asked for an approval that had no effect. Fix: the last model call of a question runs no search and asks for no approval.
+- **E3** (medium) `a3b95603`: Source numbers started again at every search. Fix: source numbers run through the whole chat and show on the source buttons.
+- **E note** (rare, privacy) `d18c7aeb`: A delete during a running answer left a chat that quotes deleted text. Fix: a purge while an answer is being saved leaves no chat behind.
+- **E4** (medium) `179fb61b`: The Claude Code command failed with another data folder. Fix: the Claude Code command names the server before -e.
+- **F2** (medium, rare) `7c6ef4da`: A model switch kept the old text revision. Fix: a model switch inside one worker run no longer keeps the old text revision.
+- **F3** (medium) `4da54ab3`: A download gave up after 4 dropped connections. Fix: a model download that makes progress gets its retries back.
+
+### Windows and themes
+
+- **G1, G16** (high) `5e9df7b6` `9cd6bea8`: Delete, Copy and Save acted on another capture. Fix: search window keeps the selected capture when others are removed; after Ask is turned off the search window shows the selected result again.
+- **G2, G3, G4, G5** (medium to low) `04a51ed4` `48349e9d` `b572928c`: New recovery code not known; viewer on a wrong capture; removed captures loaded again. Fix: search window knows a recovery code created after it was opened; new search results no longer leave the open viewer on another or no capture; removed captures are not loaded again into the image cache or the hidden search window.
+- **G10** (medium, privacy) `e95952f7`: No "not checked for private text" note in Timeline and Ask. Fix: describe in Timeline and Ask says whether the image was checked for private text.
+- **G14, part** (medium) `94a17a3a`: Arrow keys did not keep the result in view. Fix: search window scrolls the selected result into view, keyboard menu opens beside it.
+- **H1, H2** (medium, privacy text) `86a7453d` `35b7444d` `3b20db8c`: Cloud AI warning incomplete, or missing after Local AI. Fix: cloud AI warning names Describe, AI Ask and AI Rule Assist, and also asks when Local AI is switched to a cloud provider; turn-on dialogs scroll their text and always show their buttons; AI Rule Assist shows the exact message before the first cloud send and when the user folder was hidden.
+- **H3** (medium) `8bdd36c8`: Unreadable text in some Catppuccin flavors and with some accents. Fix: text on accents, accent text, success and error text read in every Catppuccin flavor; Dark picks readable text for the Windows accent.
+
+### Setup, uninstall and keys
+
+- **I1, I2, I5** (medium, privacy) `f55f9a83` `b6b5b1b2` `9c003a8d` `33a84fe3`: Delete everything stopped at an open file, or left data without saying so. Fix: Delete everything goes on after an open file and names what is left; Delete everything names linked folders it cannot look into and never the user's own files; Delete everything reports a TPM key it could not delete; a shortcut or registry error no longer hides the data that is left.
+- **I3** (medium) `0dd17f90`: An app opened during the model download made the install fail. Fix: an app opened during the model download is closed and restarted.
+- (medium, security) `2c230407`: Setup could load `dwmapi.dll` and others from its own folder. Fix: Setup loads its DLLs from System32 only, the linker option had a wrong name.
+- **G1 (guard review)** (medium, security) `f24ea59e` `44fc55b2`: Editing `settings.json` could weaken the key protection. Fix: a settings.json edit alone no longer weakens the data key protection; Automatic replaces a passphrase wrap again, no false notice after the upgrade.
+
+### Found by the reviews of these fixes
+
+- `ee4a2e6a`: Captures of an unreadable keyframe month no longer starve older months or an endless reindex.
+- `c827be92`: The orphan image sweep goes in batches and keeps a sweep request made while it runs.
+- `18bd6c81`: A dropped capture whose image delete failed counts as dropped, the sweep removes the image.
+- `b36fad21`: Search frames are stored after the save lock is released.
+- `819e915b`: A filtered capture signals rules once, after it is dropped.
+- `98c0afd6`: A purge or retention run that cannot delete an image finishes every other step and says what is left.
+- `bd7350ee`: A few damaged images no longer block their whole month.
+- `0101c2cd`: A purge waits once for a busy image file, not every 500 rows.
+- `0e6a6af3`: A panic delete whose rows are gone retries only the images, with growing waits.
+- `c36eeecd`: A capture whose image is missing is not queued for ever.
+- `a2a03d6e`: A stray wake-up no longer ends a scheduler wait.
+- `ec8e333a`: A stray wake-up no longer ends the worker start wait.
+
 ## Tests and harness
 
 - Conformance harness raced on worker start (`wait_for_worker_warm` returned on device "starting") and on agent exit (UI driver killed with exit 0, next call panicked); now waits for a real device and respawns the driver once. `7fa02cd`
@@ -221,10 +301,12 @@ Status is "fixed" unless an entry says otherwise. Plan section numbers are shown
 - s17: interpreter prompt wording and per-script pinning exist; the separate notification switch for caller prompts is not in the notifications catalog (caller notices go under Recall Gate).
 - s20: showing BetterRecall state to Home Assistant as entities (optional in the plan) is not built.
 - s23: the catalog has no separate switches for MCP approvals or update available.
+- Low findings of sweep 21, the rule text in a temp file after a crash and a rule save during Delete everything: fixed in 0.7.1 (`docs\v0.7.1-plan.md` section 3).
 - Recall Gate built-in docs (`docs/recall-gate/*.md`) are English only.
 
 ## Checked
 
 - Sweep 19 findings confirmed by reading the code; no tester run.
+- Sweep 21: full test run at `bda8cd46`: 2676 passed, 0 failed, 23 ignored; conformance 44 passed, 0 failed. `87e4871f` (R1 of sweep 22) came later: run both again on the commit that gets signed. Nothing from sweep 21 was tested by hand; the hand checks are in `docs\v0.7.0-plan.md` section 25.
 - Setup upgrade mode, Full/Lite switch and downgrade refusal: not hand-tested yet. The new Setup pages: hand test round 2.
 - Not checked: (filled in after the hand test).
