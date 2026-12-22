@@ -4296,3 +4296,62 @@ fn a_damaged_download_outside_the_install_folder_stays_an_install() {
     let err = br_installer::cli::dispatch_silent_for_exe(&env.ctx, &args, &exe).expect_err("damaged file");
     assert!(matches!(err, InstallError::Payload(_)), "{err:?}");
 }
+
+#[test]
+fn an_open_window_comes_back_after_install_and_modify() {
+    let _why = br_testwhy::why!("E16 the window closed for an update or Modify stayed closed when only the pre-release part of the version changed; Setup reopens it after the agent restart");
+    use br_installer::{TestHookEvent, TestHookGuard};
+    use windows::Win32::System::Threading::CreateEventW;
+    let env = TestEnv::new("e16-window");
+    let mut ctx = env.ctx.clone();
+    ctx.start_after = true;
+    let exe = env.build_installer("setup", b"MZ-STUB", "0.7.1-beta", &[(InstallLayout::AGENT_EXE, b"agent")]);
+    let (_server, catalog) = start_tiny_model_server();
+    let with_models = InstallOpts {
+        model_mode: ModelMode::Minimal,
+        catalog: Some(catalog.clone()),
+        ..Default::default()
+    };
+    let starts = |g: &TestHookGuard| {
+        let mut e = g.events();
+        e.retain(|e| matches!(e, TestHookEvent::StartAgent | TestHookEvent::StartUi));
+        e
+    };
+    let agent_then_window = vec![TestHookEvent::StartAgent, TestHookEvent::StartUi];
+
+    for opts in [InstallOpts::default(), with_models] {
+        let guard = TestHookGuard::install(true);
+        install(&ctx, &exe, &opts).expect("install, window closed");
+        assert_eq!(vec![TestHookEvent::StartAgent], starts(&guard));
+        drop(guard);
+        let guard = TestHookGuard::install(true);
+        guard.pretend_ui_was_open();
+        install(&ctx, &exe, &opts).expect("install, window open");
+        assert_eq!(agent_then_window, starts(&guard));
+    }
+
+    let models_dir = resolve_models_dir(&ctx.home);
+    fs::remove_dir_all(models_dir.join("comp-min")).unwrap();
+    fs::create_dir_all(models_dir.join("comp-full")).unwrap();
+    br_installer::write_model_mode(&ctx, ModelMode::Full).unwrap();
+    let ev_name: Vec<u16> = PipeNames::agent_quit_event_for(&ctx.home).encode_utf16().chain(Some(0)).collect();
+    // SAFETY: ev_name is a NUL-terminated UTF-16 event name alive across the call.
+    let ev = unsafe { CreateEventW(None, true, false, PCWSTR(ev_name.as_ptr())) }.expect("quit event");
+    let guard = TestHookGuard::install(true);
+    guard.pretend_ui_was_open();
+    modify_with_progress(
+        &ctx,
+        &ModifyOpts {
+            model_mode: ModelMode::Minimal,
+            catalog: Some(catalog),
+            trust_root: None,
+        },
+        &br_installer::NoProgress,
+    )
+    .expect("modify");
+    // SAFETY: ev is an owned event handle from CreateEventW above and is not used after closing.
+    unsafe {
+        let _ = CloseHandle(ev);
+    }
+    assert_eq!(agent_then_window, starts(&guard));
+}

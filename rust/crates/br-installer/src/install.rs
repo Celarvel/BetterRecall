@@ -146,12 +146,14 @@ pub enum TestHookEvent {
     ReleaseSetupMutex,
     CloseRunning,
     StartAgent,
+    StartUi,
     DownloadModels,
 }
 
 struct TestHookState {
     events: Vec<TestHookEvent>,
     stub_start_agent: bool,
+    ui_was_open: bool,
 }
 
 thread_local! {
@@ -171,9 +173,19 @@ impl TestHookGuard {
             *cell.borrow_mut() = Some(TestHookState {
                 events: Vec::new(),
                 stub_start_agent,
+                ui_was_open: false,
             });
         });
         Self { _private: () }
+    }
+
+    #[doc(hidden)]
+    pub fn pretend_ui_was_open(&self) {
+        TEST_HOOKS.with(|cell| {
+            if let Some(s) = cell.borrow_mut().as_mut() {
+                s.ui_was_open = true;
+            }
+        });
     }
 
     #[doc(hidden)]
@@ -213,7 +225,9 @@ fn close_running_hooked(ctx: &Ctx) -> Result<bool, InstallError> {
 
 fn close_running_hooked_report(ctx: &Ctx) -> Result<Closed, InstallError> {
     record_hook(TestHookEvent::CloseRunning);
-    close_running_report(ctx)
+    let mut closed = close_running_report(ctx)?;
+    closed.ui_visible |= TEST_HOOKS.with(|cell| cell.borrow().as_ref().is_some_and(|s| s.ui_was_open));
+    Ok(closed)
 }
 
 fn free_model_files(
@@ -574,15 +588,16 @@ where
         (chosen, _) => chosen,
     };
 
-    let agent_started = {
+    let (agent_started, ui_was_open) = {
         // LOCK: hold setup mutex across agent stop, folder swap, and registration so the agent and MCP relay wait for the swap to finish.
         let _mutex = acquire_setup_mutex(&ctx.home)?;
 
         progress.step(Step::Closing);
-        let agent_was_running = close_running_hooked(ctx)?;
+        let closed = close_running_hooked_report(ctx)?;
         let mut restart_on_exit = RestartAgentGuard {
             ctx,
-            armed: agent_was_running,
+            armed: closed.agent,
+            ui_was_open: closed.ui_visible,
             op: "install",
         };
 
@@ -624,9 +639,12 @@ where
         restart_on_exit.armed = false;
         if ctx.start_after && model_plan.is_none() {
             start_agent(ctx)?;
-            true
+            if closed.ui_visible {
+                start_ui(ctx);
+            }
+            (true, closed.ui_visible)
         } else {
-            false
+            (false, closed.ui_visible)
         }
     };
 
@@ -657,6 +675,9 @@ where
             }
             if ctx.start_after {
                 start_agent(ctx)?;
+                if ui_was_open {
+                    start_ui(ctx);
+                }
             }
         }
         result
@@ -675,6 +696,7 @@ where
 struct RestartAgentGuard<'a> {
     ctx: &'a Ctx,
     armed: bool,
+    ui_was_open: bool,
     op: &'static str,
 }
 
@@ -700,6 +722,8 @@ impl Drop for RestartAgentGuard<'_> {
         );
         if let Err(e) = start_agent(self.ctx) {
             log_line(&self.ctx.home, &format!("agent restart failed: {e}"));
+        } else if self.ui_was_open {
+            start_ui(self.ctx);
         }
     }
 }
@@ -784,6 +808,7 @@ fn uninstall_with_progress_inner(
     let mut restart_on_exit = RestartAgentGuard {
         ctx,
         armed: agent_was_running,
+        ui_was_open: false,
         op: "uninstall",
     };
 
@@ -1084,10 +1109,13 @@ fn modify_with_progress_inner(
                         progress.step(Step::RemovingModels);
                     }
                     let _mutex = acquire_setup_mutex(&ctx.home)?;
-                    let agent_was_running = close_running_hooked(ctx)?;
+                    let closed = close_running_hooked_report(ctx)?;
+                    let agent_was_running = closed.agent;
+                    let ui_was_open = closed.ui_visible || early.get() == Some(true);
                     let mut restart_on_exit = RestartAgentGuard {
                         ctx,
                         armed: (agent_was_running || closed_for_replace) && ctx.start_after,
+                        ui_was_open,
                         op: "modify",
                     };
 
@@ -1116,6 +1144,9 @@ fn modify_with_progress_inner(
                     restart_on_exit.armed = false;
                     if (agent_was_running || closed_for_replace) && ctx.start_after {
                         start_agent(ctx)?;
+                        if ui_was_open {
+                            start_ui(ctx);
+                        }
                     }
                 }
 
@@ -1222,6 +1253,7 @@ fn start_agent(ctx: &Ctx) -> Result<(), InstallError> {
 }
 
 fn start_ui(ctx: &Ctx) {
+    record_hook(TestHookEvent::StartUi);
     let ui = ctx.install_dir.join(InstallLayout::UI_EXE);
     log_line(&ctx.home, &format!("reopening {}", ui.display()));
     if is_start_agent_stubbed() || !ui.is_file() {
