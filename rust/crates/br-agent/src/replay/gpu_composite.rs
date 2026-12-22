@@ -129,14 +129,6 @@ impl GpuComposite {
         })
     }
 
-    pub fn width(&self) -> i32 {
-        self.width
-    }
-
-    pub fn height(&self) -> i32 {
-        self.height
-    }
-
     // LOCK: Caller must hold self.dev.gate to serialize D3D11 immediate-context copies.
     pub fn copy_in(&self, src: &ID3D11Texture2D, src_rect: Rect, dst_x: i32, dst_y: i32) -> bool {
         let dst = Rect::new(

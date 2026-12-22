@@ -108,11 +108,6 @@ pub fn begin_worker() -> u64 {
     NEXT_WORKER_CONN.fetch_add(1, Ordering::AcqRel).saturating_add(1)
 }
 
-pub fn note_worker(f: Option<&WorkerFallbacks>) {
-    let Some(f) = f else { return };
-    with(|s| apply_worker(s, s.worker_conn, f));
-}
-
 pub fn note_worker_from(conn: u64, f: Option<&WorkerFallbacks>) {
     let Some(f) = f else { return };
     with(|s| apply_worker(s, conn, f));

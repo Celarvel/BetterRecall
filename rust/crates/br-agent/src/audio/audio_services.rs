@@ -275,7 +275,6 @@ pub struct AudioReplayEncoder {
     seconds: i32,
     paused: Arc<AtomicBool>,
     frames_captured: Arc<AtomicI64>,
-    muted_packets: Arc<AtomicI64>,
     silent_packets: Arc<AtomicI64>,
     disposed: AtomicBool,
 }
@@ -303,13 +302,11 @@ impl AudioReplayEncoder {
 
         let paused = Arc::new(AtomicBool::new(false));
         let frames_captured = Arc::new(AtomicI64::new(0));
-        let muted_packets = Arc::new(AtomicI64::new(0));
         let silent_packets = Arc::new(AtomicI64::new(0));
 
         let aac_cb = aac.clone();
         let paused_cb = paused.clone();
         let frames_cb = frames_captured.clone();
-        let muted_cb = muted_packets.clone();
         let silent_cb = silent_packets.clone();
 
         let handler: PcmHandler = Arc::new(move |data, frames, qpc, silent| {
@@ -318,9 +315,6 @@ impl AudioReplayEncoder {
             }
             frames_cb.fetch_add(frames as i64, Ordering::Relaxed);
             let is_muted = muted();
-            if is_muted {
-                muted_cb.fetch_add(1, Ordering::Relaxed);
-            }
             let quiet = Self::quiet(silent, is_muted, data);
             if quiet {
                 silent_cb.fetch_add(1, Ordering::Relaxed);
@@ -338,7 +332,6 @@ impl AudioReplayEncoder {
             seconds,
             paused,
             frames_captured,
-            muted_packets,
             silent_packets,
             disposed: AtomicBool::new(false),
         })
@@ -360,20 +353,12 @@ impl AudioReplayEncoder {
         self.paused.store(paused, Ordering::Release);
     }
 
-    pub fn paused(&self) -> bool {
-        self.paused.load(Ordering::Acquire)
-    }
-
     pub fn frames_captured(&self) -> i64 {
         self.frames_captured.load(Ordering::Acquire)
     }
 
     pub fn gaps(&self) -> i64 {
         self.aac.gaps()
-    }
-
-    pub fn muted_packets(&self) -> i64 {
-        self.muted_packets.load(Ordering::Acquire)
     }
 
     pub fn silent_packets(&self) -> i64 {
@@ -425,10 +410,6 @@ impl AudioGuardTimeline {
 
     pub fn new() -> Self {
         Self::default()
-    }
-
-    pub fn count(&self) -> usize {
-        self.entries.len()
     }
 
     pub fn note(&mut self, qpc_100ns: i64, v: AudioVerdict) {
@@ -1461,11 +1442,8 @@ pub struct Transcriber {
     retried: AtomicI64,
     gave_up: AtomicI64,
     blocked: AtomicI64,
-    blocked_spans: AtomicI64,
-    blocked_ms: AtomicI64,
     fake_logged: AtomicBool,
     filler: AtomicI64,
-    short: AtomicI64,
 }
 
 pub const FILLER_OUTPUTS: &[&str] = &[
@@ -1533,11 +1511,8 @@ impl Transcriber {
             retried: AtomicI64::new(0),
             gave_up: AtomicI64::new(0),
             blocked: AtomicI64::new(0),
-            blocked_spans: AtomicI64::new(0),
-            blocked_ms: AtomicI64::new(0),
             fake_logged: AtomicBool::new(false),
             filler: AtomicI64::new(0),
-            short: AtomicI64::new(0),
         }
     }
 
@@ -1564,14 +1539,6 @@ impl Transcriber {
 
     pub fn gave_up(&self) -> i64 {
         self.gave_up.load(Ordering::Acquire)
-    }
-
-    pub fn blocked_spans(&self) -> i64 {
-        self.blocked_spans.load(Ordering::Acquire)
-    }
-
-    pub fn blocked_ms(&self) -> i64 {
-        self.blocked_ms.load(Ordering::Acquire)
     }
 
     pub fn split_by_guard(seg: &mut SpeechSegment, spans: &[GuardSpan]) -> GuardSplit {
@@ -1675,10 +1642,6 @@ impl Transcriber {
 
     pub fn filler(&self) -> i64 {
         self.filler.load(Ordering::Acquire)
-    }
-
-    pub fn short(&self) -> i64 {
-        self.short.load(Ordering::Acquire)
     }
 
     pub fn join_pieces(pieces: &[&SpeechSegment]) -> Vec<f32> {
@@ -1950,9 +1913,6 @@ impl Transcriber {
                 pieces.push((seg, None));
                 continue;
             }
-            self.blocked_spans
-                .fetch_add(split.blocked_spans, Ordering::AcqRel);
-            self.blocked_ms.fetch_add(split.blocked_ms, Ordering::AcqRel);
             AgentLog::debug(&format!(
                 "transcribe {}: {} ms kept out of a segment by the guard, {} piece(s) kept",
                 src.source(),
@@ -2006,14 +1966,12 @@ impl Transcriber {
                 .map(|p| p.0.samples.len() as i64 * 1000 / 16_000)
                 .sum();
             if Self::too_short_to_send(sent_ms.clamp(0, i32::MAX as i64) as i32) {
-                self.short.fetch_add(1, Ordering::AcqRel);
                 AgentLog::debug(&format!(
                     "transcribe {}: segment under {} ms, not sent",
                     src.source(),
                     Self::MIN_TRANSCRIBE_MS
                 ));
             } else if pieces[i..j].iter().all(|p| Self::is_silent(&p.0.samples)) {
-                self.short.fetch_add(1, Ordering::AcqRel);
                 AgentLog::debug(&format!(
                     "transcribe {}: no sound in the window, not sent",
                     src.source()

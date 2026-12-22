@@ -65,10 +65,6 @@ impl PowerWatch {
         self
     }
 
-    pub fn mode(&self) -> LaptopMode {
-        self.mode
-    }
-
     pub fn state(&self) -> PowerState {
         if !self.power_limited {
             return PowerState::default();

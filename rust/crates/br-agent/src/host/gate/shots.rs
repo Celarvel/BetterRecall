@@ -53,13 +53,6 @@ impl ShotFormat {
             Self::Jpg => "image/jpeg",
         }
     }
-
-    pub fn ext(self) -> &'static str {
-        match self {
-            Self::Png => "png",
-            Self::Jpg => "jpg",
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -215,13 +208,6 @@ impl ReplyBox {
             Some(ReplySlot::Image(_)) => Err("reply was already sent for this run".to_string()),
             _ => Err("reply needs a caller: start the rule with gate run from another program".to_string()),
         }
-    }
-
-    pub fn has_caller(&self, run_id: u64) -> bool {
-        matches!(
-            self.slots.lock().unwrap_or_else(|e| e.into_inner()).get(&run_id),
-            Some(ReplySlot::Pending)
-        )
     }
 
     pub fn finish(&self, run_id: u64) {

@@ -35,8 +35,6 @@ const READ_ONLY_LINES: &[&str] = &[
     "update status",
 ];
 
-pub type ClassifiedCallback = Arc<dyn Fn(AgentErrorKind) + Send + Sync>;
-
 #[derive(Debug, Clone)]
 pub enum PipeTrust {
     InstalledAgent(PathBuf),
@@ -129,10 +127,6 @@ impl RawAgentResult {
         }
     }
 
-    pub fn is_locked(&self) -> bool {
-        self.kind == AgentErrorKind::Locked
-    }
-
     pub fn from_envelope(ok: bool, data: Option<Value>, error: Option<String>) -> Self {
         if ok {
             return Self::success(data.unwrap_or(Value::Null));
@@ -179,7 +173,6 @@ pub struct AgentClient {
     connect_timeout_ms: u32,
     conn: Mutex<Option<PipeClient>>,
     server_pid: AtomicI32,
-    on_classified: Option<ClassifiedCallback>,
 }
 
 impl AgentClient {
@@ -198,17 +191,7 @@ impl AgentClient {
             connect_timeout_ms,
             conn: Mutex::new(None),
             server_pid: AtomicI32::new(0),
-            on_classified: None,
         }
-    }
-
-    pub fn with_classified_cb(mut self, cb: ClassifiedCallback) -> Self {
-        self.on_classified = Some(cb);
-        self
-    }
-
-    pub fn pipe_name(&self) -> &str {
-        &self.pipe_name
     }
 
     pub fn server_pid(&self) -> i32 {
@@ -246,14 +229,6 @@ impl AgentClient {
     }
 
     pub fn send(&self, line: &str, ct: &CancelToken) -> RawAgentResult {
-        let result = self.send_unclassified(line, ct);
-        if let Some(cb) = &self.on_classified {
-            cb(result.kind);
-        }
-        result
-    }
-
-    pub(crate) fn send_unclassified(&self, line: &str, ct: &CancelToken) -> RawAgentResult {
         if line.len() > LineProtocol::MAX_UI_REQUEST_BYTES {
             return RawAgentResult::fail(
                 AgentErrorKind::Server,
@@ -366,102 +341,71 @@ impl AgentClient {
         mut on_line: impl FnMut(&RawAgentResult) -> bool,
     ) -> RawAgentResult {
         if line.len() > LineProtocol::MAX_UI_REQUEST_BYTES {
-            let r = RawAgentResult::fail(
+            return RawAgentResult::fail(
                 AgentErrorKind::Server,
                 Some(LineProtocol::TOO_LONG_UI_ERROR.to_string()),
             );
-            if let Some(cb) = &self.on_classified {
-                cb(r.kind);
-            }
-            return r;
         }
 
-        let result = {
-            let mut guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-            let reused = guard.is_some();
-            if guard.is_none() {
-                match self
-                    .trust
-                    .connect(&self.pipe_name, self.connect_timeout_ms, ct)
-                {
-                    Ok(c) => {
-                        self.server_pid.store(c.server_pid(), Ordering::Release);
-                        *guard = Some(c);
-                    }
-                    Err(kind) => {
-                        let r = RawAgentResult::fail(kind, None);
-                        drop(guard);
-                        if let Some(cb) = &self.on_classified {
-                            cb(r.kind);
-                        }
-                        return r;
-                    }
-                }
-            }
-
-            let write_res = guard.as_mut().unwrap().write_line(line, ct);
-            if let Err(LineError::Io(_)) = write_res
-                && reused
-                && !ct.is_cancelled()
+        let mut guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let reused = guard.is_some();
+        if guard.is_none() {
+            match self
+                .trust
+                .connect(&self.pipe_name, self.connect_timeout_ms, ct)
             {
-                Self::drop_conn(&mut guard);
-                match self
-                    .trust
-                    .connect(&self.pipe_name, self.connect_timeout_ms, ct)
-                {
-                    Ok(c) => {
-                        self.server_pid.store(c.server_pid(), Ordering::Release);
-                        *guard = Some(c);
-                        if guard.as_mut().unwrap().write_line(line, ct).is_err() {
-                            Self::drop_conn(&mut guard);
-                            let r = RawAgentResult::fail(AgentErrorKind::NotRunning, None);
-                            drop(guard);
-                            if let Some(cb) = &self.on_classified {
-                                cb(r.kind);
-                            }
-                            return r;
-                        }
-                    }
-                    Err(kind) => {
-                        let r = RawAgentResult::fail(kind, None);
-                        drop(guard);
-                        if let Some(cb) = &self.on_classified {
-                            cb(r.kind);
-                        }
-                        return r;
-                    }
+                Ok(c) => {
+                    self.server_pid.store(c.server_pid(), Ordering::Release);
+                    *guard = Some(c);
                 }
-            } else if write_res.is_err() {
-                Self::drop_conn(&mut guard);
-                let r = RawAgentResult::fail(AgentErrorKind::NotRunning, None);
-                drop(guard);
-                if let Some(cb) = &self.on_classified {
-                    cb(r.kind);
-                }
-                return r;
-            }
-
-            loop {
-                match guard.as_mut().unwrap().read_line(ct) {
-                    Ok(Some(resp)) => {
-                        let parsed = RawAgentResult::parse_line(&resp);
-                        let done = !parsed.ok || on_line(&parsed);
-                        if done {
-                            break parsed;
-                        }
-                    }
-                    Ok(None) | Err(_) => {
-                        Self::drop_conn(&mut guard);
-                        break RawAgentResult::fail(AgentErrorKind::NotRunning, None);
-                    }
+                Err(kind) => {
+                    return RawAgentResult::fail(kind, None);
                 }
             }
-        };
-
-        if let Some(cb) = &self.on_classified {
-            cb(result.kind);
         }
-        result
+
+        let write_res = guard.as_mut().unwrap().write_line(line, ct);
+        if let Err(LineError::Io(_)) = write_res
+            && reused
+            && !ct.is_cancelled()
+        {
+            Self::drop_conn(&mut guard);
+            match self
+                .trust
+                .connect(&self.pipe_name, self.connect_timeout_ms, ct)
+            {
+                Ok(c) => {
+                    self.server_pid.store(c.server_pid(), Ordering::Release);
+                    *guard = Some(c);
+                    if guard.as_mut().unwrap().write_line(line, ct).is_err() {
+                        Self::drop_conn(&mut guard);
+                        return RawAgentResult::fail(AgentErrorKind::NotRunning, None);
+                    }
+                }
+                Err(kind) => {
+                    return RawAgentResult::fail(kind, None);
+                }
+            }
+        } else if write_res.is_err() {
+            Self::drop_conn(&mut guard);
+            return RawAgentResult::fail(AgentErrorKind::NotRunning, None);
+        }
+
+        loop {
+            match guard.as_mut().unwrap().read_line(ct) {
+                Ok(Some(resp)) => {
+                    let parsed = RawAgentResult::parse_line(&resp);
+                    let done = !parsed.ok || on_line(&parsed);
+                    if done {
+                        break parsed;
+                    }
+                }
+                Ok(None) | Err(_) => {
+                    Self::drop_conn(&mut guard);
+                    break RawAgentResult::fail(AgentErrorKind::NotRunning, None);
+                }
+            }
+        }
     }
 
     pub fn close(&self) {
@@ -480,7 +424,6 @@ pub struct OneShotClient {
     create: Box<dyn Fn() -> AgentClient + Send + Sync>,
     fallback: Option<Arc<AgentClient>>,
     server_pid: AtomicI32,
-    on_classified: Option<ClassifiedCallback>,
 }
 
 impl OneShotClient {
@@ -492,13 +435,7 @@ impl OneShotClient {
             create: Box::new(create),
             fallback,
             server_pid: AtomicI32::new(0),
-            on_classified: None,
         }
-    }
-
-    pub fn with_classified_cb(mut self, cb: ClassifiedCallback) -> Self {
-        self.on_classified = Some(cb);
-        self
     }
 
     pub fn server_pid(&self) -> i32 {
@@ -507,7 +444,7 @@ impl OneShotClient {
 
     pub fn send(&self, line: &str, ct: &CancelToken) -> RawAgentResult {
         let c = (self.create)();
-        let r = c.send_unclassified(line, ct);
+        let r = c.send(line, ct);
         let pid = c.server_pid();
         if pid > 0 {
             self.server_pid.store(pid, Ordering::Release);
@@ -528,9 +465,6 @@ impl OneShotClient {
             return r;
         }
 
-        if let Some(cb) = &self.on_classified {
-            cb(r.kind);
-        }
         r
     }
 }
@@ -560,58 +494,6 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
         Self { client }
     }
 
-    pub fn version(&self, ct: &CancelToken) -> Result<c::VersionReply, AgentError> {
-        self.client
-            .send("version", ct)
-            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
-    }
-
-    pub fn status(&self, ct: &CancelToken) -> Result<ui::AgentStatus, AgentError> {
-        self.client.send("status", ct).into_typed(|d| {
-            let st: c::AgentStatus = serde_json::from_value(d.clone()).map_err(|_| ())?;
-            Ok(convert::to_ui_status(st))
-        })
-    }
-
-    pub fn search(
-        &self,
-        q: &ui::SearchQuery,
-        ct: &CancelToken,
-    ) -> Result<ui::SearchResponse, AgentError> {
-        let line = convert::build_search_line(q);
-        self.client.send(&line, ct).into_typed(|d| {
-            let resp: c::SearchResponse = serde_json::from_value(d.clone()).map_err(|_| ())?;
-            Ok(convert::to_ui_search_response(resp))
-        })
-    }
-
-    pub fn get(&self, id: &str, ct: &CancelToken) -> Result<ui::CaptureDetail, AgentError> {
-        let line = format!("get {id}");
-        self.client.send(&line, ct).into_typed(|d| {
-            let det: c::CaptureDetail = serde_json::from_value(d.clone()).map_err(|_| ())?;
-            Ok(convert::to_ui_capture_detail(det))
-        })
-    }
-
-    pub fn thumb(
-        &self,
-        id: &str,
-        width: i32,
-        ct: &CancelToken,
-    ) -> Result<c::ThumbData, AgentError> {
-        let line = format!("thumb {id} {}", width.clamp(64, 1280));
-        self.client
-            .send(&line, ct)
-            .into_typed(convert::parse_thumb_data)
-    }
-
-    pub fn keyframe(&self, id: &str, ct: &CancelToken) -> Result<c::ThumbData, AgentError> {
-        let line = format!("keyframe {id}");
-        self.client
-            .send(&line, ct)
-            .into_typed(convert::parse_thumb_data)
-    }
-
     pub fn timeline(
         &self,
         from: DateTime<Utc>,
@@ -638,79 +520,6 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
                 .into_iter()
                 .map(convert::to_ui_capture_meta)
                 .collect())
-        })
-    }
-
-    pub fn unlock(
-        &self,
-        passphrase: Option<&str>,
-        ct: &CancelToken,
-    ) -> Result<c::UnlockReply, AgentError> {
-        let line = match passphrase {
-            Some(p) if !p.is_empty() => format!("unlock {p}"),
-            _ => "unlock".to_string(),
-        };
-        self.client
-            .send(&line, ct)
-            .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
-    }
-
-    pub fn lock(&self, ct: &CancelToken) -> Result<(), AgentError> {
-        self.client.send("lock", ct).into_unit()
-    }
-
-    pub fn consent(&self, ct: &CancelToken) -> Result<(), AgentError> {
-        self.client.send("consent", ct).into_unit()
-    }
-
-    pub fn pause(&self, seconds: Option<u32>, ct: &CancelToken) -> Result<(), AgentError> {
-        let line = match seconds {
-            Some(s) => format!("pause {s}"),
-            None => "pause".to_string(),
-        };
-        self.client.send(&line, ct).into_unit()
-    }
-
-    pub fn resume(&self, ct: &CancelToken) -> Result<(), AgentError> {
-        self.client.send("resume", ct).into_unit()
-    }
-
-    pub fn panic(&self, ct: &CancelToken) -> Result<(), AgentError> {
-        self.client.send("panic", ct).into_unit()
-    }
-
-    pub fn settings_get(&self, ct: &CancelToken) -> Result<ui::Settings, AgentError> {
-        self.client.send("settings get", ct).into_typed(|d| {
-            if !d.is_object() {
-                return Err(());
-            }
-            convert::parse_settings(d).map_err(|_| ())
-        })
-    }
-
-    pub fn settings_reset(&self, ct: &CancelToken) -> Result<ui::Settings, AgentError> {
-        self.client.send("settings reset", ct).into_typed(|d| {
-            if !d.is_object() {
-                return Err(());
-            }
-            convert::parse_settings(d).map_err(|_| ())
-        })
-    }
-
-    pub fn settings_set(
-        &self,
-        partial: &Value,
-        ct: &CancelToken,
-    ) -> Result<ui::Settings, AgentError> {
-        let line = format!(
-            "settings set {}",
-            serde_json::to_string(partial).unwrap_or_default()
-        );
-        self.client.send(&line, ct).into_typed(|d| {
-            if !d.is_object() {
-                return Err(());
-            }
-            convert::parse_settings(d).map_err(|_| ())
         })
     }
 
@@ -979,13 +788,6 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
         })
     }
 
-    pub fn password_status(&self, ct: &CancelToken) -> Result<ui::PasswordStatus, AgentError> {
-        self.client.send("password", ct).into_typed(|d| {
-            let ps: c::PasswordStatus = serde_json::from_value(d.clone()).map_err(|_| ())?;
-            Ok(convert::to_ui_password_status(ps))
-        })
-    }
-
     pub fn password_set(
         &self,
         current: Option<&str>,
@@ -1217,13 +1019,6 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
             .into_typed(|d| serde_json::from_value(d.clone()).map_err(|_| ()))
     }
 
-    pub fn ai_status(&self, ct: &CancelToken) -> Result<ui::AiStatus, AgentError> {
-        self.client.send("ai", ct).into_typed(|d| {
-            let ai: c::AiStatus = serde_json::from_value(d.clone()).map_err(|_| ())?;
-            Ok(convert::to_ui_ai_status(ai))
-        })
-    }
-
     pub fn ai_set_key(&self, key: &str, ct: &CancelToken) -> Result<ui::AiStatus, AgentError> {
         let line = format!("ai setkey {}", convert::one_line(key));
         self.client.send(&line, ct).into_typed(|d| {
@@ -1366,20 +1161,6 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
 
     pub fn chat_clear(&self, ct: &CancelToken) -> Result<(), AgentError> {
         self.client.send("chat clear", ct).into_unit()
-    }
-
-    pub fn models_list(&self, ct: &CancelToken) -> Result<ui::ModelsList, AgentError> {
-        self.client.send("models list", ct).into_typed(|d| {
-            let m: c::ModelsList = serde_json::from_value(d.clone()).map_err(|_| ())?;
-            Ok(convert::to_ui_models_list(m))
-        })
-    }
-
-    pub fn update_status(&self, ct: &CancelToken) -> Result<ui::UpdateStatus, AgentError> {
-        self.client.send("update status", ct).into_typed(|d| {
-            let u: c::UpdateStatus = serde_json::from_value(d.clone()).map_err(|_| ())?;
-            Ok(convert::to_ui_update_status(u))
-        })
     }
 
     pub fn update_check(&self, ct: &CancelToken) -> Result<ui::UpdateStatus, AgentError> {

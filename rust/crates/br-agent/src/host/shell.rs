@@ -83,10 +83,6 @@ impl StartupRegistration {
         }
     }
 
-    pub fn is_registered() -> bool {
-        reg_get_string(HKEY_CURRENT_USER, Self::RUN_KEY, Self::VALUE_NAME).is_some()
-    }
-
     pub fn read_setup_value(name: &str) -> Option<String> {
         Some(reg_get_string(HKEY_CURRENT_USER, Self::APP_KEY, name)?.trim().to_string())
     }

@@ -249,6 +249,17 @@ pub fn add_ready(
     id
 }
 
+pub fn insert_synthetic(
+    store: &EncryptedStore,
+    rows: impl IntoIterator<Item = (DateTime<Utc>, String, String, Vec<f32>)>,
+    info: &EmbeddingInfo,
+) {
+    for (ts, app, title, vector) in rows {
+        let id = store.add_screen_capture(&screen(ts, &app, &title, false)).expect("add");
+        store.set_embedding(&id, &vector, info).expect("embed");
+    }
+}
+
 pub fn find(
     s: &EncryptedStore,
     q: &str,

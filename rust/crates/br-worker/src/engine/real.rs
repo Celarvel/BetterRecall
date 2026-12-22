@@ -522,20 +522,6 @@ impl RealEngine {
         }
     }
 
-    #[doc(hidden)]
-    pub fn has_nsfw_for_test(&self) -> bool {
-        self.state.lock().expect("real engine lock").nsfw.is_some()
-    }
-
-    #[doc(hidden)]
-    pub fn has_vision_sessions_for_test(&self) -> bool {
-        let st = self.state.lock().expect("real engine lock");
-        let Some(ref e) = st.embedder else {
-            return false;
-        };
-        e.session_keys().iter().any(|k| k.contains("vision"))
-    }
-
     pub fn preload(&self) -> Preload {
         self.state.lock().expect("real engine lock").preload
     }

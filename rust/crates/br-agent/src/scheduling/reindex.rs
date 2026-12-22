@@ -448,15 +448,6 @@ impl ReindexRunner {
         self.signal();
     }
 
-    pub fn on_store_opened(&self) {
-        {
-            let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.offers_dirty = true;
-            st.checked_persisted = false;
-        }
-        self.signal();
-    }
-
     pub fn status(&self) -> Option<ReindexStatus> {
         self.inner
             .state

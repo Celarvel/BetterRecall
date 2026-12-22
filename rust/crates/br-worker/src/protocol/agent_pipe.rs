@@ -39,9 +39,6 @@ unsafe impl Send for PipeHandle {}
 unsafe impl Sync for PipeHandle {}
 
 impl PipeHandle {
-    pub fn raw(&self) -> HANDLE {
-        self.0
-    }
 }
 
 impl Drop for PipeHandle {

@@ -194,7 +194,10 @@ fn update_status_is_read_only_and_retries_after_agent_restart_s8_13() {
     });
     let c = server.client();
     assert!(c.send("status", &none()).ok);
-    let r = WireAgentApi::new(&c).update_status(&none()).expect("retried");
+    let r = c
+        .send("update status", &none())
+        .into_typed(|d| serde_json::from_value::<br_contracts::UpdateStatus>(d.clone()).map_err(|_| ()))
+        .expect("retried");
     assert_eq!(r.current_version, "0.3.0-dev");
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
@@ -235,8 +238,6 @@ fn one_shot_falls_back_to_the_main_connection_when_the_pipe_is_busy() {
     let _why = br_testwhy::why!("documented: OneShotClient falls back to the main pipe only for read-only verbs when a fresh pipe fails, never mutating verbs (agents.md 3.6)");
     let server = FakeLineServer::new(|_| ok(r#"{"count":0,"truncated":false,"tookMs":1,"results":[]}"#));
     let main = Arc::new(server.client());
-    let classified = Arc::new(Mutex::new(Vec::new()));
-    let cl = classified.clone();
     let busy = OneShotClient::new(
         || {
             AgentClient::with_timeout(
@@ -246,17 +247,15 @@ fn one_shot_falls_back_to_the_main_connection_when_the_pipe_is_busy() {
             )
         },
         Some(main),
-    )
-    .with_classified_cb(Arc::new(move |k| cl.lock().unwrap().push(k)));
+    );
     assert!(busy.send("search {}", &none()).ok);
-    assert!(classified.lock().unwrap().is_empty());
     assert_eq!(busy.send("pause", &none()).kind, AgentErrorKind::NotRunning);
     assert!(!server.received().iter().any(|l| l == "pause"));
 }
 
 #[test]
 fn status_reply_parses_into_the_ui_status() {
-    let _why = br_testwhy::why!("documented: WireAgentApi::status parses the agent's JSON AgentStatus envelope including pauseReason, queue, store, and warnings (agents.md 2.2)");
+    let _why = br_testwhy::why!("documented: the app parses the agent's JSON AgentStatus envelope including pauseReason, queue, store, and warnings (agents.md 2.2)");
     let status: br_contracts::AgentStatus = serde_json::from_value(serde_json::json!({
         "capturing": false,
         "paused": true,
@@ -274,7 +273,10 @@ fn status_reply_parses_into_the_ui_status() {
     let line = Envelope::ok(&status).unwrap();
     let server = FakeLineServer::new(move |_| Some(line.clone()));
     let c = server.client();
-    let st = WireAgentApi::new(&c).status(&none()).expect("status");
+    let st = c
+        .send("status", &none())
+        .into_typed(|d| serde_json::from_value(d.clone()).map(crate::agent::convert::to_ui_status).map_err(|_| ()))
+        .expect("status");
     assert!(st.paused);
     assert_eq!(st.pause_reason.as_deref(), Some("keylost"));
     assert_eq!(st.queue.pending, 3);

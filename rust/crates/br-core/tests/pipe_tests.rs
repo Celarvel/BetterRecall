@@ -22,6 +22,70 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use common::a3::{FakeAgent, FakeEmbedder, FakeThumbs, test_pipe_name};
 use common::{TempHome, TempStore};
 
+unsafe fn read_kernel_sddl(handle: windows::Win32::Foundation::HANDLE) -> Option<String> {
+    use std::ffi::{OsString, c_void};
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::Security::Authorization::{
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
+        SE_KERNEL_OBJECT,
+    };
+    use windows::Win32::Security::{
+        DACL_SECURITY_INFORMATION, LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+        PSECURITY_DESCRIPTOR,
+    };
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows::core::PWSTR;
+
+    let info = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION;
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: caller guarantees handle is a valid kernel handle; sd receives a LocalAlloc security descriptor freed below.
+    let status = unsafe {
+        GetSecurityInfo(
+            handle,
+            SE_KERNEL_OBJECT,
+            info,
+            None,
+            None,
+            None,
+            None,
+            Some(&mut sd),
+        )
+    };
+    if status.0 != 0 || sd.0.is_null() {
+        return None;
+    }
+    let mut out_str = PWSTR::null();
+    // SAFETY: sd is a valid security descriptor from GetSecurityInfo and out_str receives a LocalAlloc wide string.
+    let ok = unsafe {
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd,
+            SDDL_REVISION_1,
+            info,
+            &mut out_str,
+            None,
+        )
+    };
+    // SAFETY: sd was allocated by GetSecurityInfo and is freed once here.
+    unsafe {
+        let _ = LocalFree(Some(HLOCAL(sd.0)));
+    }
+    if ok.is_err() || out_str.0.is_null() {
+        return None;
+    }
+    // SAFETY: out_str is a non-null LocalAlloc NUL-terminated UTF-16 string from ConvertSecurityDescriptorToStringSecurityDescriptorW, freed here.
+    let result = unsafe {
+        let mut len = 0usize;
+        while *out_str.0.add(len) != 0 {
+            len += 1;
+        }
+        let slice = std::slice::from_raw_parts(out_str.0, len);
+        let s = OsString::from_wide(slice).to_string_lossy().into_owned();
+        let _ = LocalFree(Some(HLOCAL(out_str.0.cast::<c_void>())));
+        s
+    };
+    Some(result)
+}
+
 struct PipeFixture {
     _store_tmp: TempStore,
     store: Arc<br_core::EncryptedStore>,
@@ -231,7 +295,7 @@ fn security_descriptor_has_deny_network_user_only_and_medium_label() {
     );
     let inst = probe.create_instance(true).expect("create instance");
     // SAFETY: inst holds an open named pipe handle owned for the duration of read_sddl.
-    let sddl = unsafe { PipeServer::read_sddl(inst.raw_handle()) }.expect("read_sddl");
+    let sddl = unsafe { read_kernel_sddl(inst.raw_handle()) }.expect("read_sddl");
     let sid = PipeNames::user_sid().unwrap();
     assert!(sddl.contains(&format!("O:{sid}")), "sddl={sddl}");
     assert!(sddl.contains("(D;;FA;;;NU)"), "sddl={sddl}");

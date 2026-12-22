@@ -104,7 +104,6 @@ pub struct CaptureService {
     replay_text_behind_ms: AtomicI64,
     guard_held: Mutex<Vec<i32>>,
     bench_hold: AtomicBool,
-    last_guard_reason: Mutex<GuardReason>,
     lock_memory: AtomicBool,
     timer_stop: Arc<(Mutex<bool>, Condvar)>,
     timer_thread: Mutex<Option<JoinHandle<()>>>,
@@ -289,7 +288,6 @@ impl CaptureService {
             replay_text_behind_ms: AtomicI64::new(0),
             guard_held: Mutex::new(Vec::new()),
             bench_hold: AtomicBool::new(false),
-            last_guard_reason: Mutex::new(GuardReason::None),
             lock_memory: AtomicBool::new(opts.lock_memory),
             timer_stop: Arc::new((Mutex::new(false), Condvar::new())),
             timer_thread: Mutex::new(None),
@@ -611,13 +609,6 @@ impl CaptureService {
         } else {
             format!(" ({})", parts.join(", "))
         }
-    }
-
-    pub fn last_guard_reason(&self) -> GuardReason {
-        *self
-            .last_guard_reason
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
     }
 
     fn guard_key(layout_gen: i32, index: i32) -> i32 {
@@ -1474,19 +1465,11 @@ impl CaptureService {
                 crate::host::gate_signals::blocked(app, reason);
             }
             self.guard_skips[snap.decision.reason.index()].fetch_add(1, Ordering::Relaxed);
-            *self
-                .last_guard_reason
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) = snap.decision.reason;
             if (keyframe || sample) && Self::refresh_masks_while_denied(snap.decision.reason) {
                 self.request_mask_refresh(&snap, &s);
             }
             return;
         }
-        *self
-            .last_guard_reason
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = GuardReason::None;
         let ts = Utc::now();
         let st = self.outputs.lock().unwrap_or_else(|e| e.into_inner());
         for o in &st.outputs {

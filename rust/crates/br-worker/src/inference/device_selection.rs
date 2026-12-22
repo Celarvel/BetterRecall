@@ -55,14 +55,6 @@ impl DeviceCacheKey {
         }
     }
 
-    pub fn setting_of_with_precision(
-        device: &str,
-        gpu_adapter: &str,
-        embedding_precision: &str,
-    ) -> String {
-        Self::setting_of_with_precision_and_model(device, gpu_adapter, embedding_precision, "auto")
-    }
-
     pub fn setting_of_with_precision_and_model(
         device: &str,
         gpu_adapter: &str,

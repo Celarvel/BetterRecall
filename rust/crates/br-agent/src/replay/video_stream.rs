@@ -63,10 +63,6 @@ impl VideoStream {
         &self.ring
     }
 
-    pub fn fps(&self) -> i32 {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).fps
-    }
-
     pub fn last_key_pts(&self) -> i64 {
         self.state
             .lock()
@@ -79,13 +75,6 @@ impl VideoStream {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .dropped_before_key
-    }
-
-    pub fn current_session(&self) -> i32 {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .current_session
     }
 
     pub fn begin_session(&self, codec: VideoCodec, width: i32, height: i32, fps: i32) -> i32 {

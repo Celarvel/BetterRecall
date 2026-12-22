@@ -22,10 +22,6 @@ impl EncoderWatchdog {
         }
     }
 
-    pub fn stall_ms(&self) -> i64 {
-        self.stall_ms
-    }
-
     pub fn attempt(&mut self, now_ms: i64) {
         if self.last_attempt_ms == i64::MIN || now_ms - self.last_attempt_ms > self.stall_ms {
             self.last_progress_ms = self.last_progress_ms.max(now_ms);

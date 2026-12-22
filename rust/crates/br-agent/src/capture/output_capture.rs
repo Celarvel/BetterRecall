@@ -781,10 +781,6 @@ impl OutputCapture {
         self.shared.src_h.load(Ordering::Acquire)
     }
 
-    pub fn rotation(&self) -> i32 {
-        self.shared.rotation.load(Ordering::Acquire)
-    }
-
     pub fn feed_generation(&self) -> i32 {
         self.shared.feed_generation.load(Ordering::Acquire)
     }

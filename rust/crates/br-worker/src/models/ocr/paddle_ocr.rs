@@ -63,14 +63,6 @@ impl Graph {
         })
     }
 
-    fn count(&self) -> usize {
-        if self.dynamic.is_some() {
-            1
-        } else {
-            self.by_shape.len()
-        }
-    }
-
     fn session(&mut self, shape: &[i64]) -> Result<&dyn IInferenceSession, WorkerError> {
         if let Some(ref s) = self.dynamic {
             return Ok(s.as_ref());
@@ -182,10 +174,6 @@ impl PaddleOcr {
             device,
             per_shape,
         })
-    }
-
-    pub fn compiled_graphs(&self) -> usize {
-        self.det_graph.count() + self.rec.graph.count()
     }
 
     pub fn load_dict(path: &Path) -> std::io::Result<Vec<String>> {

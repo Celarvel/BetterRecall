@@ -39,11 +39,6 @@ pub fn attached_monitors() -> Vec<i32> {
     (0..unsafe { GetSystemMetrics(SM_CMONITORS) }).collect()
 }
 
-pub fn monitor_count() -> i32 {
-    // SAFETY: GetSystemMetrics takes a plain integer index and has no pointer preconditions.
-    unsafe { GetSystemMetrics(SM_CMONITORS) }.max(1)
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Rect {
     pub left: i32,

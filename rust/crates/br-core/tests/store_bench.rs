@@ -11,7 +11,7 @@ use br_contracts::{SearchMode, SearchRequest};
 use br_core::{Ids, VectorFilter};
 use chrono::{Duration as ChronoDuration, Utc};
 
-use common::{TempStore, vec_info, vec_near, vec_seeded};
+use common::{TempStore, insert_synthetic, vec_info, vec_near, vec_seeded};
 
 #[test]
 #[ignore = "benchmark, minutes"]
@@ -50,7 +50,7 @@ fn search_latency_at_250k_rows() {
                 (ts, app, title, v)
             })
             .collect();
-        t.store().insert_synthetic(rows, &info).expect("insert_synthetic");
+        insert_synthetic(t.store(), rows, &info);
     }
     let _insert_ms = t_ins.elapsed().as_millis();
 
@@ -139,7 +139,7 @@ fn stats_cost_at_30k_rows() {
                 (ts, "chrome.exe".to_string(), format!("Window title #{i}"), vec_seeded(i as i32))
             })
             .collect();
-        t.store().insert_synthetic(rows, &info).expect("insert_synthetic");
+        insert_synthetic(t.store(), rows, &info);
     }
     t.reopen();
     let mut ms = Vec::new();

@@ -108,13 +108,6 @@ pub fn match_input(specs: &[TensorSpec], t: &HostTensor) -> Option<usize> {
 }
 
 impl TensorSpec {
-    pub fn is_static(&self) -> bool {
-        self.shape.iter().all(|&d| d > 0)
-    }
-
-    pub fn elements(&self) -> i64 {
-        self.shape.iter().fold(1i64, |a, &b| a * b.max(1))
-    }
 }
 
 #[derive(Debug, Clone)]

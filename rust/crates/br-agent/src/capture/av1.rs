@@ -30,13 +30,6 @@ impl<'a> BitReader<'a> {
         Ok(self.read(1)? == 1)
     }
 
-    pub fn skip(&mut self, n: usize) -> Result<(), String> {
-        for _ in 0..n {
-            self.read(1)?;
-        }
-        Ok(())
-    }
-
     pub fn ue(&mut self) -> Result<u32, String> {
         let mut zeros = 0usize;
         while self.read(1)? == 0 {

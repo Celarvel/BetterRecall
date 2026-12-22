@@ -15,7 +15,7 @@ use br_core::{CaptureExporter, ExportJournal, StoreError};
 use chrono::{Duration as ChronoDuration, Utc};
 use zip::ZipArchive;
 
-use common::{FAKE_WEBP, TempHome, TempStore, audio, screen, vec_info, vec_seeded};
+use common::{FAKE_WEBP, TempHome, TempStore, audio, insert_synthetic, screen, vec_info, vec_seeded};
 
 const IMAGE: &[u8] = b"RIFF\x00\x00\x00\x00WEBPVP8 sweep4-image-bytes";
 
@@ -151,7 +151,7 @@ fn paging_covers_more_rows_than_one_timeline_page() {
             vec_seeded((i % 50) as i32),
         )
     });
-    t.store().insert_synthetic(rows, &info).expect("insert");
+    insert_synthetic(t.store(), rows, &info);
     let r = CaptureExporter::count(
         t.store(),
         &ExportRequest {

@@ -32,7 +32,6 @@ struct AacInner {
     in_pts: i64,
     silence: Vec<u8>,
     gaps: i64,
-    frames_in: i64,
     disposed: bool,
 }
 
@@ -148,7 +147,6 @@ impl AacEncoder {
                 in_pts: 0,
                 silence: vec![0u8; (Self::SAMPLE_RATE / 50 * 4) as usize],
                 gaps: 0,
-                frames_in: 0,
                 disposed: false,
             }),
         })
@@ -156,21 +154,6 @@ impl AacEncoder {
 
     pub fn gaps(&self) -> i64 {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).gaps
-    }
-
-    pub fn frames_in(&self) -> i64 {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .frames_in
-    }
-
-    pub fn runs(&self) -> i64 {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .timeline
-            .runs()
     }
 
     pub fn push(&self, pcm: &[u8], qpc: i64, silent: bool) {
@@ -279,7 +262,6 @@ fn feed(g: &mut AacInner, pcm: &[u8]) {
     // SAFETY: `g.mft` and `sample` are valid COM objects and access is serialized by `AacEncoder::inner`.
     if unsafe { g.mft.ProcessInput(0, &sample, 0) }.is_ok() {
         g.in_pts += dur;
-        g.frames_in += frames;
         drain(g);
     }
 }

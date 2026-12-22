@@ -411,7 +411,6 @@ struct PipelineInner {
     ocr_unavailable: AtomicI64,
     ocr_timeouts: AtomicI64,
     redact_dropped: AtomicI64,
-    redacted_spans: AtomicI64,
     sample_ocr_reads: AtomicI64,
     sample_ocr_skipped: AtomicI64,
     hold: Mutex<HashMap<i32, VecDeque<HeldFrame>>>,
@@ -936,7 +935,6 @@ impl KeyframePipeline {
             ocr_unavailable: AtomicI64::new(0),
             ocr_timeouts: AtomicI64::new(0),
             redact_dropped: AtomicI64::new(0),
-            redacted_spans: AtomicI64::new(0),
             sample_ocr_reads: AtomicI64::new(0),
             sample_ocr_skipped: AtomicI64::new(0),
             hold: Mutex::new(HashMap::new()),
@@ -1017,10 +1015,6 @@ impl KeyframePipeline {
 
     pub fn set_ocr_installed(&self, installed: bool) {
         self.inner.ocr_installed.store(installed, Ordering::Release);
-    }
-
-    pub fn ocr_installed(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.inner.ocr_installed)
     }
 
     pub fn set_budget(&self, budget: &br_contracts::PerfBudget) {
@@ -1292,15 +1286,6 @@ impl KeyframePipeline {
         self.inner.channel_cv.notify_one();
     }
 
-    pub fn context_changed(&self, monitor: i32, context: &str) -> bool {
-        self.inner
-            .dedup
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&monitor)
-            .is_some_and(|d| d.context_differs(context))
-    }
-
     pub fn ocr_wait(&self) -> Duration {
         Duration::from_millis(self.inner.ocr_wait_ms.load(Ordering::Acquire))
     }
@@ -1368,10 +1353,6 @@ impl KeyframePipeline {
 
     pub fn redact_dropped(&self) -> i64 {
         self.inner.redact_dropped.load(Ordering::Acquire)
-    }
-
-    pub fn redacted_spans(&self) -> i64 {
-        self.inner.redacted_spans.load(Ordering::Acquire)
     }
 
     pub fn sample_ocr_reads(&self) -> i64 {
@@ -2221,9 +2202,6 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
             RedactionMasks::to_desktop(&r.boxes, grab.width, grab.height, req.bounds),
         );
     }
-    inner
-        .redacted_spans
-        .fetch_add(r.spans as i64, Ordering::AcqRel);
     let text = if ocr.is_some() { Some(r.text) } else { None };
     let ocr_rev = if let Some(o) = ocr.as_ref().filter(|o| o.engine == "onnx") {
         o.model
