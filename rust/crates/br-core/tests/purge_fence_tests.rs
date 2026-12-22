@@ -389,6 +389,30 @@ fn purge_app_removes_audio_heard_while_it_was_in_front() {
 }
 
 #[test]
+fn purge_app_matches_front_apps_with_non_ascii_capitals_s20_b13() {
+    let _why = br_testwhy::why!("s20 B13: audio heard in front of an app such as \u{c9}cran.exe or \u{416}.exe stayed after deleting that app, because SQLite lower() changes ASCII letters only; the name is compared in Rust now");
+    let t = TempStore::new();
+    let ts = Utc::now() - ChronoDuration::minutes(5);
+    let gone: Vec<String> = ["\u{c9}cran.exe", "\u{c9}cran", "\u{e9}cran.exe"]
+        .iter()
+        .map(|fg| t.store().add_audio_capture(&heard(ts, "spotify", fg)).expect("add"))
+        .collect();
+    let kept: Vec<String> = ["\u{416}.exe", ""]
+        .iter()
+        .map(|fg| t.store().add_audio_capture(&heard(ts, "spotify", fg)).expect("add"))
+        .collect();
+    let scope = PurgeScope::for_app("\u{c9}cran.exe");
+    assert_eq!(3, t.store().count_purge(&scope).expect("count"));
+    assert_eq!(3, t.store().purge(&scope).expect("purge"));
+    for id in &gone {
+        assert!(t.store().get(id).expect("get").is_none());
+    }
+    for id in &kept {
+        assert!(t.store().get(id).expect("get").is_some());
+    }
+}
+
+#[test]
 fn fence_refuses_audio_whose_fg_app_was_purged() {
     let _why = br_testwhy::why!("documented: app purge fence refuses late audio rows whose fg_app matches the purged app (agents.md 3.4, 0cd8c6b)");
     let t = TempStore::new();

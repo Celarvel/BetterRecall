@@ -1830,16 +1830,24 @@ impl EncryptedStore {
                 } else {
                     format!("{app_lc}.exe")
                 };
+                // PRIVACY: SQLite lower() changes ASCII letters only, so the front app of audio is compared in Rust.
                 let mut stmt = w.prepare(
-                    "SELECT rid FROM captures WHERE (app_lc = $app OR app_lc = $app2)
-                     OR (kind = 1 AND lower(fg_app) IN ($app, $app2))",
+                    "SELECT rid, app_lc IN ($app, $app2), fg_app FROM captures
+                     WHERE app_lc IN ($app, $app2) OR (kind = 1 AND fg_app <> '')",
                 )?;
                 stmt.bind_all(&[
                     ("$app", Value::Text(&app_lc)),
                     ("$app2", Value::Text(&app2)),
                 ])?;
                 while stmt.step()? {
-                    rids.push(stmt.get_i64(0)?);
+                    let mut hit = stmt.get_i64(1)? != 0;
+                    if !hit {
+                        let fg = stmt.get_string(2)?.to_lowercase();
+                        hit = fg == app_lc || fg == app2;
+                    }
+                    if hit {
+                        rids.push(stmt.get_i64(0)?);
+                    }
                 }
             }
             "site" => {
