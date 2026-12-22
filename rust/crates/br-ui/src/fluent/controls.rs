@@ -16,7 +16,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, TextRun, Window, canvas, div,
     point, prelude::FluentBuilder as _, px, Role, Toggled,
 };
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_component::{h_flex, v_flex};
 
 use crate::motion;
@@ -3844,6 +3844,36 @@ pub fn render_fluent_text_box(
                 } else {
                     t.text_control_border_bottom_rest
                 }),
+        )
+}
+
+pub fn render_fluent_text_area(
+    id: impl Into<ElementId>,
+    state: &Entity<TextareaState>,
+    height_px: f32,
+    window: &Window,
+    cx: &App,
+) -> gpui::Stateful<Div> {
+    let t = FluentTheme::of(cx);
+    let focused = gpui::Focusable::focus_handle(state.read(cx), cx).is_focused(window);
+    div()
+        .id(id)
+        .w_full()
+        .h(px(height_px))
+        .rounded(px(4.0))
+        .overflow_hidden()
+        .bg(if focused { t.control_fill_input_active } else { t.control_fill_default })
+        .border_1()
+        .border_color(if focused { t.text_control_border_bottom_focused } else { t.text_control_border_default })
+        .p(px(4.0))
+        .child(
+            Textarea::new(state)
+                .appearance(false)
+                .bordered(false)
+                .h(px(height_px - 10.0))
+                .font_family("Cascadia Mono")
+                .text_size(px(13.0))
+                .text_color(t.text_primary),
         )
 }
 
