@@ -564,9 +564,16 @@ impl GateView {
     fn editor_errors(&mut self, e: &AgentError) -> Vec<String> {
         if AgentErrors::is_rules_changed(&e.message) {
             self.editor_base = None;
-            return vec![tr("The rules were changed somewhere else since you opened them. Save again to replace them with yours, or cancel to keep them.").to_string()];
+            return vec![Self::save_error_text(e)];
         }
         split_error_lines(&friendly_error_text(e.kind, Some(&e.message)))
+    }
+
+    fn save_error_text(e: &AgentError) -> String {
+        if AgentErrors::is_rules_changed(&e.message) {
+            return tr("The rules were changed somewhere else since you opened them. Save again to replace them with yours, or cancel to keep them.").to_string();
+        }
+        friendly_error_text(e.kind, Some(&e.message))
     }
 
     fn external_failure(e: &AgentError) -> ExternalSave {
@@ -821,10 +828,7 @@ impl GateView {
                         this.review_then_presence(&e.message, window, cx);
                     }
                     Err(e) => {
-                        this.banner = Some((
-                            InfoBarSeverity::Error,
-                            friendly_error_text(e.kind, Some(&e.message)),
-                        ));
+                        this.banner = Some((InfoBarSeverity::Error, Self::save_error_text(&e)));
                     }
                 }
                 cx.notify();
@@ -1088,7 +1092,7 @@ impl GateView {
                     }
                 })
                 .await;
-            let _ = weak.update_in(cx, |this, _window, cx| {
+            let _ = weak.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 if this.external_save && matches!(action, PendingGateAction::SetToml { .. }) {
                     this.external_save = false;
@@ -1127,16 +1131,22 @@ impl GateView {
                         }
                         this.reload_after_change(cx);
                     }
+                    // PRIVACY: the file changed after its review, so the new changes are shown before anything is saved.
+                    Err(e)
+                        if matches!(action, PendingGateAction::EditApply(_) | PendingGateAction::AcceptRejected(_))
+                            && AgentErrors::is_presence_required(&e.message)
+                            && !review_lines(&e.message).is_empty() =>
+                    {
+                        this.pending_presence = Some(action);
+                        this.review_then_presence(&e.message, window, cx);
+                    }
                     Err(e) => {
                         if let PendingGateAction::SetToml { .. } = action {
                             let errors = this.editor_errors(&e);
                             this.dialog = Some(GateDialog::Editor { errors, saving: false });
                         } else {
                             this.dialog = None;
-                            this.banner = Some((
-                                InfoBarSeverity::Error,
-                                friendly_error_text(e.kind, Some(&e.message)),
-                            ));
+                            this.banner = Some((InfoBarSeverity::Error, Self::save_error_text(&e)));
                         }
                     }
                 }
