@@ -4726,3 +4726,46 @@ fn delete_everything_never_tells_the_user_to_delete_a_folder_with_his_own_files(
     assert!(!detail.contains("delete it yourself") && !detail.contains("Videos"), "{detail}");
     assert!(videos.join("holiday.mp4").is_file() && frames.join("mine.txt").is_file());
 }
+
+#[test]
+fn delete_everything_reports_a_tpm_key_it_could_not_delete() {
+    let _why = br_testwhy::why!("s21 R2: a failed delete of the TPM key was only written to setup.log, which is deleted next, and a TPM that could not be opened counted as no key; PCs without a TPM key still report success");
+    use br_installer::TestHookGuard;
+    use br_installer::tpm::KeyDelete;
+    use br_installer::wizard::model::format_finish_outcome;
+    const NOT_READY: i32 = 0x8009_0030_u32 as i32;
+    let with_tpm_key: &[u8] = b"BRK1\x01\x00\x00";
+    let sealed: &[u8] = b"BRK1\x04\x00\x00";
+    for (key_file, deleted, key_left) in [
+        (Some(with_tpm_key), KeyDelete::Deleted, false),
+        (Some(with_tpm_key), KeyDelete::NoKey, false),
+        (Some(with_tpm_key), KeyDelete::Unreachable(NOT_READY), true),
+        (Some(with_tpm_key), KeyDelete::Failed(5), true),
+        (Some(sealed), KeyDelete::Unreachable(NOT_READY), false),
+        (Some(sealed), KeyDelete::Failed(5), true),
+        (None, KeyDelete::Unreachable(NOT_READY), false),
+    ] {
+        let env = TestEnv::new("r2-tpm");
+        if let Some(bytes) = key_file {
+            let path = DataPaths::key_file(&env.ctx.home);
+            write_file(&path);
+            fs::write(&path, bytes).unwrap();
+        }
+        install_plain(&env);
+        let hooks = TestHookGuard::install(true);
+        hooks.pretend_tpm_delete(deleted);
+        let args = parse_args(["/S", "/uninstall", "/deletedata"]).expect("args");
+        let silent = br_installer::cli::dispatch_silent_for_exe(&env.ctx, &args, Path::new("unused.exe"));
+        assert_eq!(silent.is_err(), key_left, "{deleted:?}: {silent:?}");
+        if let Err(e) = silent {
+            assert_eq!(e.exit_code(), exit_code::OTHER);
+        }
+        assert!(!env.ctx.home.exists());
+    }
+    let mut out = deleted_except(Vec::new());
+    assert_eq!(format_finish_outcome(Action::Uninstall, &out).detail, "");
+    if let Outcome::Uninstalled { data_left, .. } = &mut out {
+        data_left.tpm_key = true;
+    }
+    assert!(format_finish_outcome(Action::Uninstall, &out).detail.contains("TPM"));
+}

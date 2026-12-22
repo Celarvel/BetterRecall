@@ -239,6 +239,9 @@ pub fn finish_uninstalled_data_left(left: &DataLeft) -> String {
         lines.extend(left.folders.iter().map(|f| f.display().to_string()));
         parts.push(lines.join("\r\n"));
     }
+    if left.tpm_key {
+        parts.push(t("BetterRecall's encryption key could not be deleted from this PC's security chip (TPM).").to_string());
+    }
     parts.join("\r\n")
 }
 

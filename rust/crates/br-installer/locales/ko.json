@@ -14,6 +14,7 @@
  "BetterRecall needs Windows 10 version 2004 (build {0}) or later. This PC runs build {1}.": "BetterRecall에는 Windows 10 버전 2004(빌드 {0}) 이상이 필요합니다. 이 PC는 빌드 {1}입니다.",
  "BetterRecall {0} is already installed, which is newer than this installer ({1}). Use the newer installer, or uninstall BetterRecall first (your data is kept).": "이 설치 프로그램({1})보다 최신 버전인 BetterRecall {0}이(가) 이미 설치되어 있습니다. 최신 설치 프로그램을 사용하거나 먼저 BetterRecall을 제거하세요(데이터는 유지됩니다).",
  "BetterRecall {0} is installed, which is newer than this Setup ({1}).": "이 설치 프로그램({1})보다 최신 버전인 BetterRecall {0}이(가) 설치되어 있습니다.",
+ "BetterRecall's encryption key could not be deleted from this PC's security chip (TPM).": "이 PC의 보안 칩(TPM)에서 BetterRecall 암호화 키를 삭제하지 못했습니다.",
  "BetterRecall's files were changed or are damaged. Download BetterRecall Setup again and reinstall.": "BetterRecall 파일이 변경되었거나 손상되었습니다. BetterRecall 설치 프로그램을 다시 다운로드하여 재설치하세요.",
  "Cancel": "취소",
  "Cancelling...": "취소 중...",

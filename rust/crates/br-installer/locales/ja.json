@@ -14,6 +14,7 @@
  "BetterRecall needs Windows 10 version 2004 (build {0}) or later. This PC runs build {1}.": "BetterRecall には Windows 10 バージョン 2004 (ビルド {0}) 以降が必要です。この PC はビルド {1} です。",
  "BetterRecall {0} is already installed, which is newer than this installer ({1}). Use the newer installer, or uninstall BetterRecall first (your data is kept).": "このインストーラー ({1}) より新しい BetterRecall {0} が既にインストールされています。新しいインストーラーを使用するか、先に BetterRecall をアンインストールしてください (データは残ります)。",
  "BetterRecall {0} is installed, which is newer than this Setup ({1}).": "このセットアップ ({1}) より新しい BetterRecall {0} がインストールされています。",
+ "BetterRecall's encryption key could not be deleted from this PC's security chip (TPM).": "この PC のセキュリティ チップ (TPM) から BetterRecall の暗号化キーを削除できませんでした。",
  "BetterRecall's files were changed or are damaged. Download BetterRecall Setup again and reinstall.": "BetterRecall のファイルが変更されたか、破損しています。BetterRecall セットアップをもう一度ダウンロードして、再インストールしてください。",
  "Cancel": "キャンセル",
  "Cancelling...": "キャンセルしています...",

@@ -46,6 +46,7 @@ use crate::running::{
 use crate::shims;
 use crate::shortcut;
 use crate::swap::{old_folder_path, rename_with_retry, swap_into_place};
+use crate::tpm::KeyDelete;
 
 pub const SETUP_EXE: &str = "BetterRecall-Setup.exe";
 
@@ -124,11 +125,12 @@ pub struct UninstallOpts {
 pub struct DataLeft {
     pub files: Vec<PathBuf>,
     pub folders: Vec<PathBuf>,
+    pub tpm_key: bool,
 }
 
 impl DataLeft {
     pub fn is_empty(&self) -> bool {
-        self.files.is_empty() && self.folders.is_empty()
+        self.files.is_empty() && self.folders.is_empty() && !self.tpm_key
     }
 }
 
@@ -169,6 +171,7 @@ struct TestHookState {
     events: Vec<TestHookEvent>,
     stub_start_agent: bool,
     ui_was_open: bool,
+    tpm_delete: KeyDelete,
 }
 
 thread_local! {
@@ -189,6 +192,7 @@ impl TestHookGuard {
                 events: Vec::new(),
                 stub_start_agent,
                 ui_was_open: false,
+                tpm_delete: KeyDelete::NoKey,
             });
         });
         Self { _private: () }
@@ -199,6 +203,15 @@ impl TestHookGuard {
         TEST_HOOKS.with(|cell| {
             if let Some(s) = cell.borrow_mut().as_mut() {
                 s.ui_was_open = true;
+            }
+        });
+    }
+
+    #[doc(hidden)]
+    pub fn pretend_tpm_delete(&self, result: KeyDelete) {
+        TEST_HOOKS.with(|cell| {
+            if let Some(s) = cell.borrow_mut().as_mut() {
+                s.tpm_delete = result;
             }
         });
     }
@@ -905,17 +918,16 @@ fn uninstall_with_progress_inner(
     let mut data_left = DataLeft::default();
     if opts.delete_data {
         progress.step(Step::DeletingData);
+        let key_used = crate::tpm::key_file_uses_tpm_key(&ctx.home);
         (models_kept, data_left) = delete_home_data(&ctx.home, opts.keep_models)?;
         record_hook(TestHookEvent::DeleteTpmKey);
-        if ctx.reg_prefix.is_empty() {
-            match crate::tpm::delete_key_for(&ctx.home) {
-                Ok(found) => log_line(&ctx.home, &format!("uninstall: TPM key removed={found}")),
-                Err(hr) => log_line(
-                    &ctx.home,
-                    &format!("uninstall: TPM key not removed (0x{hr:08X})"),
-                ),
-            }
-        }
+        let deleted = if ctx.reg_prefix.is_empty() {
+            crate::tpm::delete_key_for(&ctx.home)
+        } else {
+            TEST_HOOKS.with(|cell| cell.borrow().as_ref().map_or(KeyDelete::NoKey, |s| s.tpm_delete))
+        };
+        log_line(&ctx.home, &format!("uninstall: TPM key: {deleted:X?} (used={key_used})"));
+        data_left.tpm_key = deleted.key_left(key_used);
     }
 
     log_line(
@@ -1582,7 +1594,7 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<(Option<PathBuf>, 
         let _ = fs::remove_dir(home.join("app"));
     }
 
-    Ok((kept, DataLeft { files: left, folders }))
+    Ok((kept, DataLeft { files: left, folders, tpm_key: false }))
 }
 
 fn is_link(path: &Path) -> bool {

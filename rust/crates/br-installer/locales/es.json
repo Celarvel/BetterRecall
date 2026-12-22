@@ -14,6 +14,7 @@
  "BetterRecall needs Windows 10 version 2004 (build {0}) or later. This PC runs build {1}.": "BetterRecall requiere Windows 10 versión 2004 (compilación {0}) o posterior. Este PC tiene la compilación {1}.",
  "BetterRecall {0} is already installed, which is newer than this installer ({1}). Use the newer installer, or uninstall BetterRecall first (your data is kept).": "Ya está instalado BetterRecall {0}, que es más reciente que este instalador ({1}). Usa el instalador más reciente o desinstala antes BetterRecall (tus datos se conservan).",
  "BetterRecall {0} is installed, which is newer than this Setup ({1}).": "Está instalado BetterRecall {0}, que es más reciente que este instalador ({1}).",
+ "BetterRecall's encryption key could not be deleted from this PC's security chip (TPM).": "No se pudo eliminar la clave de cifrado de BetterRecall del chip de seguridad (TPM) de este PC.",
  "BetterRecall's files were changed or are damaged. Download BetterRecall Setup again and reinstall.": "Los archivos de BetterRecall se modificaron o están dañados. Descarga de nuevo el instalador de BetterRecall y vuelve a instalar.",
  "Cancel": "Cancelar",
  "Cancelling...": "Cancelando...",

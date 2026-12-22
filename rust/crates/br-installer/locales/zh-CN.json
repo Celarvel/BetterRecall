@@ -14,6 +14,7 @@
  "BetterRecall needs Windows 10 version 2004 (build {0}) or later. This PC runs build {1}.": "BetterRecall 需要 Windows 10 版本 2004（内部版本 {0}）或更高版本。此电脑的内部版本为 {1}。",
  "BetterRecall {0} is already installed, which is newer than this installer ({1}). Use the newer installer, or uninstall BetterRecall first (your data is kept).": "已安装 BetterRecall {0}，其版本高于此安装程序（{1}）。请使用较新版本的安装程序，或先卸载 BetterRecall（你的数据会保留）。",
  "BetterRecall {0} is installed, which is newer than this Setup ({1}).": "已安装 BetterRecall {0}，其版本高于此安装程序（{1}）。",
+ "BetterRecall's encryption key could not be deleted from this PC's security chip (TPM).": "无法从此电脑的安全芯片 (TPM) 中删除 BetterRecall 的加密密钥。",
  "BetterRecall's files were changed or are damaged. Download BetterRecall Setup again and reinstall.": "BetterRecall 的文件已被更改或已损坏。请重新下载 BetterRecall 安装程序并重新安装。",
  "Cancel": "取消",
  "Cancelling...": "正在取消...",
