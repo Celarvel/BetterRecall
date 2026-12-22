@@ -80,6 +80,8 @@ impl PacketSource for RingSnapshot {
     }
 }
 
+const LATE_TRACK_100NS: i64 = 20_000_000;
+
 pub struct Fmp4Writer;
 
 impl Fmp4Writer {
@@ -117,7 +119,7 @@ impl Fmp4Writer {
             return Err("No tracks.".to_string());
         }
 
-        let mut start = i64::MIN;
+        let mut firsts: Vec<i64> = Vec::new();
         for t in tracks {
             if t.kind != TrackKind::Video || t.samples.packets().is_empty() {
                 continue;
@@ -125,18 +127,24 @@ impl Fmp4Writer {
             let fm = Self::effective_formats(t);
             for pkt in t.samples.packets() {
                 if fm.contains_key(&pkt.format) {
-                    start = start.max(pkt.pts);
+                    firsts.push(pkt.pts);
                     break;
                 }
             }
         }
-        if start == i64::MIN {
-            start = tracks
+        let start = match firsts.iter().min() {
+            Some(&oldest) => firsts
+                .iter()
+                .copied()
+                .filter(|&p| p - oldest <= LATE_TRACK_100NS)
+                .max()
+                .unwrap_or(oldest),
+            None => tracks
                 .iter()
                 .filter_map(|t| t.samples.packets().first().map(|p| p.pts))
                 .min()
-                .unwrap_or(0);
-        }
+                .unwrap_or(0),
+        };
 
         let mut plans: Vec<TrackPlan<'_>> = Vec::new();
         for (i, t) in tracks.iter().enumerate() {
@@ -208,6 +216,10 @@ impl Fmp4Writer {
         if plans.is_empty() {
             return Err("Nothing to write.".to_string());
         }
+        plans.sort_by_key(|p| {
+            p.track.kind == TrackKind::Video
+                && p.track.samples.packets()[p.indices[0]].pts - start > LATE_TRACK_100NS
+        });
         for (i, p) in plans.iter_mut().enumerate() {
             p.track_id = (i + 1) as u32;
         }
@@ -247,6 +259,23 @@ impl Fmp4Writer {
                 }
                 b2
             } else {
+                let mut last = b.last().copied().unwrap_or(i64::MIN);
+                let mut tail: Vec<i64> = plans
+                    .iter()
+                    .filter(|p| p.track.kind == TrackKind::Video)
+                    .flat_map(|p| {
+                        let pk = p.track.samples.packets();
+                        p.indices.iter().filter(|&&i| pk[i].key).map(|&i| pk[i].pts)
+                    })
+                    .filter(|&pts| pts > last)
+                    .collect();
+                tail.sort_unstable();
+                for pts in tail {
+                    if pts - last >= 10_000_000 {
+                        b.push(pts);
+                        last = pts;
+                    }
+                }
                 b
             }
         };

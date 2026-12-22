@@ -109,7 +109,14 @@ pub(crate) fn count_items_in_hour(items: &[CaptureItem], selected_hour: Option<u
     }
 }
 
-pub(crate) fn append_page(items: &mut Vec<CaptureItem>, incoming: Vec<CaptureItem>) {
+pub(crate) fn drop_removed(page: &mut Vec<CaptureItem>, removed: &[br_contracts::RemovedEvent]) {
+    for e in removed {
+        let matches = crate::agent::removed_match(e);
+        page.retain(|i| !matches(&i.id, i.ts));
+    }
+}
+
+fn append_page(items: &mut Vec<CaptureItem>, incoming: Vec<CaptureItem>) {
     let Some(oldest) = items.last().map(|i| i.ts) else {
         items.extend(incoming);
         return;
@@ -198,6 +205,7 @@ pub struct TimelineView {
     day_seq: u64,
     detail_seq: u64,
     grid_scroll: gpui::ScrollHandle,
+    removed_while_loading: Vec<br_contracts::RemovedEvent>,
     save_picker_open: bool,
     save_result: Option<(InfoBarSeverity, String)>,
     pauses: Vec<br_contracts::PauseSpan>,
@@ -282,6 +290,7 @@ impl TimelineView {
             day_seq: 0,
             detail_seq: 0,
             grid_scroll: gpui::ScrollHandle::new(),
+            removed_while_loading: Vec::new(),
             save_picker_open: false,
             save_result: None,
             focus_handle,
@@ -631,7 +640,7 @@ impl TimelineView {
                 }),
                 on_close_describe: Rc::new(move |_, _window, cx| {
                     let _ = weak_close_desc.update(cx, |this, cx| {
-                        this.detail.describe_banner = None;
+                        this.detail.close_describe();
                         cx.notify();
                     });
                 }),
@@ -715,12 +724,21 @@ impl TimelineView {
 
     // PRIVACY: evict purged captures and cached thumbnails from memory as soon as the agent reports a removal.
     pub fn on_removed(&mut self, ev: &br_contracts::RemovedEvent, cx: &mut Context<Self>) {
+        self.detail.forget_removed(ev);
+        if matches!(&self.dialog, Some(TimelineDialog::DescribeConfirm { preview, .. }) if crate::agent::removal_may_hold(ev, &preview.capture_id))
+        {
+            self.close_dialog();
+            flush_retired_images_later(cx);
+        }
         if ev.truncated {
             if let Some(v) = self.viewer.as_mut() {
                 v.close_requested = true;
             }
             self.reload_day(cx);
             return;
+        }
+        if self.busy || self.loading_more {
+            self.removed_while_loading.push(ev.clone());
         }
         let matches = crate::agent::removed_match(ev);
         for id in &ev.ids {
@@ -744,7 +762,7 @@ impl TimelineView {
         self.all_items.retain(|it| !matches(&it.id, it.ts));
         self.items_rev = self.items_rev.wrapping_add(1);
         self.hour_counts = compute_hour_counts(&self.filter.apply(&self.all_items));
-        self.apply_hour_filter(cx);
+        self.apply_hour_filter(false, cx);
         cx.notify();
     }
 
@@ -785,12 +803,19 @@ impl TimelineView {
         self.detail.clear();
         self.grid_scroll.set_offset(point(px(0.0), px(0.0)));
         self.scroll_velocity.reset();
+        self.all_items.clear();
+        self.items_rev = self.items_rev.wrapping_add(1);
+        self.visible.clear();
+        self.pauses.clear();
+        self.period_total = 0;
+        self.hour_counts = [0; 24];
         self.load_day(cx);
         cx.notify();
     }
 
     fn load_day(&mut self, cx: &mut Context<Self>) {
         self.day_seq = self.day_seq.wrapping_add(1);
+        self.removed_while_loading.clear();
         let seq = self.day_seq;
         self.error_message = None;
         self.card_menu = None;
@@ -871,18 +896,16 @@ impl TimelineView {
             Ok(metas) => {
                 let now = self.agent.now();
                 let full = metas.len() >= PAGE_ITEMS;
-                let page: Vec<CaptureItem> =
+                let next_to = metas.last().map(|m| m.ts + chrono::Duration::milliseconds(1));
+                let mut page: Vec<CaptureItem> =
                     metas.iter().map(|m| CaptureItem::from_meta(m, now)).collect();
+                drop_removed(&mut page, &self.removed_while_loading);
                 if first {
                     self.all_items = page;
                 } else {
                     append_page(&mut self.all_items, page);
                 }
                 self.items_rev = self.items_rev.wrapping_add(1);
-                let next_to = self
-                    .all_items
-                    .last()
-                    .map(|i| i.ts + chrono::Duration::milliseconds(1));
                 let more = full
                     && self.all_items.len() < MAX_DAY_ITEMS
                     && next_to.is_some_and(|t| t < page_to);
@@ -891,7 +914,7 @@ impl TimelineView {
                 self.load_more_failed = false;
                 self.hour_counts = compute_hour_counts(&self.filter.apply(&self.all_items));
                 if first {
-                    self.apply_hour_filter(cx);
+                    self.apply_hour_filter(true, cx);
                 } else {
                     self.refresh_visible();
                 }
@@ -938,12 +961,14 @@ impl TimelineView {
         pause_marker_text(&self.pauses, self.day, self.selected_hour)
     }
 
-    fn apply_hour_filter(&mut self, cx: &mut Context<Self>) {
+    fn apply_hour_filter(&mut self, reload: bool, cx: &mut Context<Self>) {
         self.visible = filter_items_by_hour(&self.filter.apply(&self.all_items), self.selected_hour);
         self.period_total = count_items_in_hour(&self.all_items, self.selected_hour);
         if let Some(ref sel_id) = self.selected_id.clone() {
             if let Some(item) = self.visible.iter().find(|i| &i.id == sel_id).cloned() {
-                self.load_detail_for(item, cx);
+                if reload || self.detail.item.as_ref().is_none_or(|d| d.id != item.id) {
+                    self.load_detail_for(item, cx);
+                }
             } else {
                 self.selected_id = None;
                 self.detail.clear();
@@ -957,7 +982,7 @@ impl TimelineView {
             self.slider_hour = h.min(23);
         }
         self.card_menu = None;
-        self.apply_hour_filter(cx);
+        self.apply_hour_filter(false, cx);
         cx.notify();
     }
 
@@ -1189,6 +1214,7 @@ impl TimelineView {
                     Ok(preview) => {
                         let count = preview.rows.unwrap_or(1);
                         let (title_s, body_s) = delete_texts(&scope, &label, count);
+                        this.close_dialog();
                         this.dialog = Some(TimelineDialog::DeleteConfirm {
                             title: title_s,
                             body: body_s,
@@ -1252,6 +1278,7 @@ impl TimelineView {
                     FreshPurge::More(more) => {
                         if round < PURGE_CONFIRM_ROUNDS {
                             let (title, body) = delete_texts(&scope, &label, more);
+                            this.close_dialog();
                             this.dialog = Some(TimelineDialog::DeleteConfirm {
                                 title,
                                 body,
@@ -1284,6 +1311,11 @@ impl TimelineView {
     fn open_describe_dialog(&mut self, capture_id: &str, cx: &mut Context<Self>) {
         self.card_menu = None;
         let id = capture_id.to_string();
+        if !self.detail.start_describe(&id) {
+            return;
+        }
+        cx.notify();
+        let asked = id.clone();
         let agent = self.agent.clone();
         let seq = self.describe_seq;
         cx.spawn(async move |weak, cx| {
@@ -1305,19 +1337,22 @@ impl TimelineView {
             let _ = weak.update(cx, |this, cx| {
                 match res {
                     Ok((preview, image)) => {
-                        if seq != this.describe_seq || this.locked || this.agent.status().locked {
+                        let wanted = this.detail.end_describe(&asked, None);
+                        if !wanted || seq != this.describe_seq || this.locked || this.agent.status().locked {
                             this.agent.describe_cancel(&preview.token);
                             return;
                         }
+                        this.close_dialog();
                         this.dialog = Some(TimelineDialog::DescribeConfirm { preview, image });
                     }
                     Err((err, id)) => {
-                        this.detail.describe_banner = Some(DescribeBanner {
+                        let banner = DescribeBanner {
                             capture_id: id,
                             severity: InfoBarSeverity::Error,
                             title: tr("Describe failed").to_string(),
                             message: err.message,
-                        });
+                        };
+                        this.detail.end_describe(&asked, Some(banner));
                     }
                 }
                 cx.notify();
@@ -1329,21 +1364,20 @@ impl TimelineView {
     fn confirm_describe(&mut self, preview: &DescribePreview, cx: &mut Context<Self>) {
         self.dialog = None;
         flush_retired_images_later(cx);
-        self.detail.describe_busy = true;
         cx.notify();
         let capture_id = preview.capture_id.clone();
         let token = preview.token.clone();
+        self.detail.start_describe(&capture_id);
         let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
             let res = cx
                 .background_spawn(async move { agent.describe_send(&token) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
-                this.detail.describe_busy = false;
-                match res {
+                let banner = match res {
                     Ok(res) => {
-                        this.detail.describe_banner = Some(DescribeBanner {
-                            capture_id,
+                        DescribeBanner {
+                            capture_id: capture_id.clone(),
                             severity: InfoBarSeverity::Informational,
                             title: format!(
                                 "{} ({})",
@@ -1351,17 +1385,18 @@ impl TimelineView {
                                 res.model
                             ),
                             message: res.text,
-                        });
+                        }
                     }
                     Err(err) => {
-                        this.detail.describe_banner = Some(DescribeBanner {
-                            capture_id,
+                        DescribeBanner {
+                            capture_id: capture_id.clone(),
                             severity: InfoBarSeverity::Error,
                             title: tr("Describe failed").to_string(),
                             message: err.message,
-                        });
+                        }
                     }
-                }
+                };
+                this.detail.end_describe(&capture_id, Some(banner));
                 cx.notify();
             });
         })
@@ -1443,7 +1478,7 @@ impl TimelineView {
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
         self.hour_counts = compute_hour_counts(&self.filter.apply(&self.all_items));
-        self.apply_hour_filter(cx);
+        self.apply_hour_filter(false, cx);
         cx.notify();
     }
 
@@ -1709,6 +1744,9 @@ impl TimelineView {
             };
         }
         let count = self.visible.len();
+        if count == 0 && self.busy {
+            return String::new();
+        }
         if count == 0 {
             if self.pending_count > 0 {
                 trf(
@@ -1885,9 +1923,14 @@ impl TimelineView {
                             .child(src.into_img_element(ObjectFit::Contain).size_full()),
                     );
                 }
-                info = info.child(
-                    caption(trf("Endpoint: {0}", &[&preview.endpoint])).text_color(t.text_secondary),
-                );
+                info = info
+                    .child(
+                        caption(crate::views::detail_pane::redaction_note(preview.redacted))
+                            .text_color(t.text_secondary),
+                    )
+                    .child(
+                        caption(trf("Endpoint: {0}", &[&preview.endpoint])).text_color(t.text_secondary),
+                    );
                 Some(render_content_dialog(
                     "tl-desc-dlg",
                     tr("Describe this capture with cloud AI?"),
@@ -2590,7 +2633,7 @@ impl Render for TimelineView {
                 let weak = cx.entity().downgrade();
                 move |_, _window, cx| {
                     let _ = weak.update(cx, |this, cx| {
-                        this.detail.describe_banner = None;
+                        this.detail.close_describe();
                         cx.notify();
                     });
                 }
@@ -2724,7 +2767,7 @@ impl Render for TimelineView {
                         let weak = cx.entity().downgrade();
                         move |_, _window, cx| {
                             let _ = weak.update(cx, |this, cx| {
-                                this.detail.describe_banner = None;
+                                this.detail.close_describe();
                                 cx.notify();
                             });
                         }
@@ -2882,6 +2925,25 @@ mod tests {
         assert_eq!(day_on_enter(d(21), d(21), d(22)), d(22));
         assert_eq!(day_on_enter(d(15), d(21), d(22)), d(15));
         assert_eq!(day_on_enter(d(21), d(22), d(22)), d(21));
+    }
+
+    #[test]
+    fn day_reply_leaves_out_captures_removed_while_it_loaded_s21_g6() {
+        let _why = br_testwhy::why!("s21 G6: a capture removed while the day was loading came back with the reply; take_page filters the page by the removals that arrived meanwhile");
+        let kept = mock_item();
+        let mut gone = mock_item();
+        gone.id = "gone".into();
+        let ev = br_contracts::RemovedEvent {
+            event: "removed".into(),
+            reason: "purge".into(),
+            ids: vec!["gone".into()],
+            from: None,
+            to: None,
+            truncated: false,
+        };
+        let mut page = vec![gone, kept.clone()];
+        drop_removed(&mut page, &[ev]);
+        assert_eq!(vec![kept.id], page.into_iter().map(|i| i.id).collect::<Vec<_>>());
     }
 
     #[test]

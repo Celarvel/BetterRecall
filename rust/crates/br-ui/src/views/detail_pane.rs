@@ -39,6 +39,8 @@ pub struct DetailState {
     pub is_busy: bool,
     pub describe_busy: bool,
     pub describe_banner: Option<DescribeBanner>,
+    describing: Vec<String>,
+    described: Vec<DescribeBanner>,
 }
 
 impl DetailState {
@@ -50,6 +52,59 @@ impl DetailState {
         self.is_busy = false;
         self.describe_busy = false;
         self.describe_banner = None;
+        self.describing.clear();
+        self.described.clear();
+    }
+
+    fn shows(&self, id: &str) -> bool {
+        self.item.as_ref().is_some_and(|i| i.id == id)
+    }
+
+    pub fn start_describe(&mut self, id: &str) -> bool {
+        if self.describing.iter().any(|d| d == id) {
+            return false;
+        }
+        self.describing.push(id.to_string());
+        if self.shows(id) {
+            self.describe_busy = true;
+        }
+        true
+    }
+
+    pub fn end_describe(&mut self, id: &str, banner: Option<DescribeBanner>) -> bool {
+        let Some(pos) = self.describing.iter().position(|d| d == id) else {
+            return false;
+        };
+        self.describing.remove(pos);
+        let shown = self.shows(id);
+        if shown {
+            self.describe_busy = false;
+        }
+        if let Some(b) = banner {
+            if shown {
+                self.describe_banner = Some(b.clone());
+            }
+            self.described.retain(|d| d.capture_id != id);
+            self.described.push(b);
+        }
+        true
+    }
+
+    pub fn close_describe(&mut self) {
+        if let Some(b) = self.describe_banner.take() {
+            self.described.retain(|d| d.capture_id != b.capture_id);
+        }
+    }
+
+    // PRIVACY: descriptions of removed captures go away with them, also those still on their way.
+    pub fn forget_removed(&mut self, e: &br_contracts::RemovedEvent) {
+        let shown = self.item.as_ref().map(|i| i.id.clone());
+        let gone = |id: &String| {
+            e.ids.contains(id)
+                || (crate::agent::removed_beyond_ids(e) && shown.as_ref() != Some(id))
+        };
+        self.describing.retain(|d| !gone(d));
+        self.described.retain(|d| !gone(&d.capture_id));
     }
 
     pub fn set_item(
@@ -64,13 +119,23 @@ impl DetailState {
             .zip(item.as_ref())
             .is_some_and(|(a, b)| a.id == b.id);
         if !same_id {
-            self.describe_banner = None;
+            let id = item.as_ref().map(|i| i.id.as_str()).unwrap_or_default();
+            self.describe_banner = self.described.iter().find(|d| d.capture_id == id).cloned();
+            self.describe_busy = self.describing.iter().any(|d| d == id);
             self.fg_app.clear();
         }
         self.item = item;
         self.detail_text = detail_text;
         self.error_message = error_message;
         self.is_busy = false;
+    }
+}
+
+pub fn redaction_note(redacted: bool) -> &'static str {
+    if redacted {
+        tr("Redaction was applied to this copy.")
+    } else {
+        tr("Not checked for private text: text recognition is off or not installed, so the image is sent exactly as shown.")
     }
 }
 
@@ -381,5 +446,102 @@ mod ocr_text_tests {
     fn only_junk_gives_nothing() {
         let _why = br_testwhy::why!("78601f7: OCR containing only UI icon/glyph noise must produce no paragraphs instead of showing garbage lines (agents.md 5)");
         assert!(ocr_paragraphs("\u{25A1}\n<\n>\nX").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod describe_tests {
+    use super::*;
+    use crate::mock::{AgentApi as _, MockAgent, MockOptions};
+
+    fn items() -> Vec<CaptureItem> {
+        let agent = MockAgent::new(MockOptions::default());
+        let now = agent.now();
+        let metas = agent.timeline(now - chrono::Duration::days(7), now, 2).unwrap();
+        metas.iter().map(|m| CaptureItem::from_meta(m, now)).collect()
+    }
+
+    fn answer(id: &str) -> DescribeBanner {
+        DescribeBanner {
+            capture_id: id.to_string(),
+            severity: InfoBarSeverity::Informational,
+            title: String::new(),
+            message: format!("about {id}"),
+        }
+    }
+
+    fn removed(ids: &[&str], truncated: bool) -> br_contracts::RemovedEvent {
+        br_contracts::RemovedEvent {
+            event: "removed".into(),
+            reason: "purge".into(),
+            ids: ids.iter().map(|i| i.to_string()).collect(),
+            from: None,
+            to: None,
+            truncated,
+        }
+    }
+
+    #[test]
+    fn description_waits_for_the_capture_it_belongs_to_s21_g9() {
+        let _why = br_testwhy::why!("s21 G8 G9: moving to another capture lost a paid description and left the busy ring there, and a second click asked twice; DetailState keeps busy and answer per capture id");
+        let it = items();
+        let (a, b) = (it[0].id.clone(), it[1].id.clone());
+        let mut d = DetailState::default();
+        d.set_item(Some(it[0].clone()), String::new(), None);
+        assert!(d.start_describe(&a));
+        assert!(!d.start_describe(&a), "a second click must not ask again");
+        assert!(d.describe_busy);
+        d.set_item(Some(it[1].clone()), String::new(), None);
+        assert!(!d.describe_busy, "the ring belongs to the first capture");
+        assert!(d.end_describe(&a, Some(answer(&a))));
+        assert!(d.describe_banner.is_none());
+        d.set_item(Some(it[0].clone()), String::new(), None);
+        assert_eq!(Some(&a), d.describe_banner.as_ref().map(|x| &x.capture_id));
+        d.close_describe();
+        d.set_item(Some(it[1].clone()), String::new(), None);
+        d.set_item(Some(it[0].clone()), String::new(), None);
+        assert!(d.describe_banner.is_none(), "a closed answer stays closed");
+        assert!(!d.end_describe(&b, Some(answer(&b))), "nothing was asked for the second capture");
+    }
+
+    #[test]
+    fn description_of_a_removed_capture_is_dropped_s21_g7() {
+        let _why = br_testwhy::why!("s21 G7: the Describe question and answer outlived a purge of the capture; forget_removed drops them, also when the answer comes later, and removal_may_hold closes the question");
+        let it = items();
+        let (a, b) = (it[0].id.clone(), it[1].id.clone());
+        let mut d = DetailState::default();
+        d.set_item(Some(it[1].clone()), String::new(), None);
+        assert!(d.start_describe(&a) && d.start_describe(&b));
+        d.forget_removed(&removed(&[&a], false));
+        assert!(!d.end_describe(&a, Some(answer(&a))));
+        assert!(d.end_describe(&b, Some(answer(&b))));
+        assert!(d.start_describe(&a));
+        d.forget_removed(&removed(&[], true));
+        assert!(!d.end_describe(&a, None));
+        assert!(d.start_describe(&a));
+        d.clear();
+        assert!(!d.end_describe(&a, Some(answer(&a))), "nothing may come back after lock or hide");
+        assert!(crate::agent::removal_may_hold(&removed(&[&a], false), &a));
+        assert!(!crate::agent::removal_may_hold(&removed(&[&b], false), &a));
+        assert!(crate::agent::removal_may_hold(&removed(&[], true), &a));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn describe_question_says_whether_private_text_was_checked_s21_g10() {
+        let _why = br_testwhy::why!("s21 G10: Describe from Timeline and Ask did not say that the image was not checked for private text; all three questions show redaction_note");
+        assert_eq!(tr("Redaction was applied to this copy."), redaction_note(true));
+        assert!(redaction_note(false).starts_with(tr("Not checked for private text: text recognition is off or not installed, so the image is sent exactly as shown.")));
+        for (name, src) in [
+            ("timeline", include_str!("timeline.rs")),
+            ("chat", include_str!("chat.rs")),
+            ("launcher", include_str!("launcher.rs")),
+        ] {
+            assert!(src.contains("redaction_note(preview.redacted)"), "{name} describe question has no redaction note");
+        }
     }
 }

@@ -10,7 +10,7 @@ use br_contracts::NewReplayFrame;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use zeroize::Zeroize;
 
-use crate::capture::keyframe_pipeline::{ReplaySample, ReplaySampleSink};
+use crate::capture::keyframe_pipeline::{KeyframePipeline, ReplaySample, ReplaySampleSink};
 
 #[derive(Debug, Clone)]
 pub struct Sample {
@@ -30,6 +30,7 @@ pub struct Sample {
 struct SamplerInner {
     ring: Vec<Sample>,
     last: HashMap<i32, DateTime<Utc>>,
+    cleared_at: Option<DateTime<Utc>>,
 }
 
 type ClockFn = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
@@ -46,6 +47,11 @@ impl Default for ReplaySampler {
 }
 
 impl ReplaySampler {
+    pub const IN_FLIGHT_SECONDS: i64 = KeyframePipeline::HOLD_MAX_AGE_MS / 1000
+        + 2 * KeyframePipeline::OCR_TIMEOUT.as_secs() as i64
+            * KeyframePipeline::MAX_OCR_TIMEOUT_FACTOR as i64
+        + 60;
+
     pub fn new() -> Self {
         Self::with_clock(Arc::new(Utc::now))
     }
@@ -55,6 +61,7 @@ impl ReplaySampler {
             inner: Mutex::new(SamplerInner {
                 ring: Vec::new(),
                 last: HashMap::new(),
+                cleared_at: None,
             }),
             now,
         }
@@ -110,8 +117,15 @@ impl ReplaySampler {
         (self.now)() - t >= threshold
     }
 
-    pub fn add(&self, s: Sample, keep_seconds: i32) {
+    pub fn add(&self, mut s: Sample, keep_seconds: i32) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        // PRIVACY: a sample grabbed before the last clear was still being read then, so it is dropped; the limit keeps samples coming after the clock was set back.
+        if g.cleared_at.is_some_and(|at| {
+            s.ts <= at && at - s.ts < ChronoDuration::seconds(Self::IN_FLIGHT_SECONDS)
+        }) {
+            s.bytes.zeroize();
+            return;
+        }
         let mon = s.monitor;
         let ts = s.ts;
         g.ring.push(s);
@@ -216,6 +230,7 @@ impl ReplaySampler {
             out.push((s.bytes, orig_len));
         }
         g.last.clear();
+        g.cleared_at = Some((self.now)());
         out
     }
 

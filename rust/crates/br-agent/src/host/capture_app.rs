@@ -141,13 +141,49 @@ pub fn capture_monitor(
     monitor: u32,
     privacy: &PrivacySettings,
     max_width: i32,
-    recently_denied: &[Rect],
+    recently_denied: impl Fn() -> Vec<Rect>,
 ) -> Result<ThumbData, String> {
     let monitors = list_monitors();
     let idx = monitor.checked_sub(1).ok_or("Monitor must be 1 or greater.")? as usize;
     let rect = *monitors
         .get(idx)
         .ok_or_else(|| format!("Monitor {monitor} was not found."))?;
+    let mut detector: Option<BrowserBadgeDetector> = None;
+    let (px, width, height) = grab_masked(
+        rect,
+        || monitor_masks(rect, privacy, &recently_denied(), &mut detector),
+        || grab_rect(rect),
+    )?;
+    encode_captured(px, width, height, max_width)
+}
+
+// PRIVACY: a window that opened or moved while the first scan ran is only found by the second one, so the picture is masked with both and either can refuse it.
+fn grab_masked(
+    rect: RECT,
+    mut scan: impl FnMut() -> Result<Vec<RECT>, String>,
+    grab: impl FnOnce() -> Result<(Vec<u8>, i32, i32), String>,
+) -> Result<(Vec<u8>, i32, i32), String> {
+    let mut masks = scan()?;
+    let (mut px, width, height) = grab()?;
+    match scan() {
+        Ok(after) => masks.extend(after),
+        Err(e) => {
+            px.zeroize();
+            return Err(e);
+        }
+    }
+    for m in masks {
+        mask_rect(&mut px, width, height, rect, m);
+    }
+    Ok((px, width, height))
+}
+
+fn monitor_masks(
+    rect: RECT,
+    privacy: &PrivacySettings,
+    recently_denied: &[Rect],
+    detector: &mut Option<BrowserBadgeDetector>,
+) -> Result<Vec<RECT>, String> {
     // PRIVACY: a denied window that was just closed or moved can still be on screen, so its last places are masked too.
     let mut masks: Vec<RECT> = recently_denied
         .iter()
@@ -158,7 +194,6 @@ pub fn capture_monitor(
             bottom: r.bottom,
         })
         .collect();
-    let mut detector: Option<BrowserBadgeDetector> = None;
     // PRIVACY: refuse monitor capture on display-affinity-protected windows and mask own, excluded, and private windows including untitled ones.
     for h in WindowInspector::top_level_windows() {
         let hw = HWND(h as *mut c_void);
@@ -214,11 +249,7 @@ pub fn capture_monitor(
             masks.push(wr);
         }
     }
-    let (mut px, width, height) = grab_rect(rect)?;
-    for m in masks {
-        mask_rect(&mut px, width, height, rect, m);
-    }
-    encode_captured(px, width, height, max_width)
+    Ok(masks)
 }
 
 fn mask_rect(px: &mut [u8], width: i32, height: i32, mon: RECT, win: RECT) {
@@ -393,5 +424,42 @@ fn grab(hwnd: HWND) -> Result<(Vec<u8>, i32, i32), String> {
         let _ = DeleteDC(mem);
         ReleaseDC(None, screen);
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MON: RECT = RECT { left: 0, top: 0, right: 8, bottom: 1 };
+
+    fn span(left: i32, right: i32) -> RECT {
+        RECT { left, top: 0, right, bottom: 1 }
+    }
+
+    fn white() -> Result<(Vec<u8>, i32, i32), String> {
+        Ok((vec![255; 8 * 4], 8, 1))
+    }
+
+    #[test]
+    fn a_window_that_appears_during_the_scan_is_masked() {
+        let _why = br_testwhy::why!("S21-A6: a hidden window that opened or moved between the window scan and the monitor screenshot was left visible; a second scan after the screenshot masks it too");
+        let mut scans = vec![Ok(vec![span(5, 7)]), Ok(vec![span(0, 2)])];
+        let (px, _, _) = grab_masked(MON, || scans.pop().unwrap(), white).unwrap();
+        let black: Vec<bool> = px.chunks(4).map(|p| p[0] == 0).collect();
+        assert_eq!(
+            vec![true, true, false, false, false, true, true, false],
+            black
+        );
+    }
+
+    #[test]
+    fn a_protected_window_found_after_the_screenshot_refuses_it() {
+        let _why = br_testwhy::why!("S21-A6: a window that blocks capture and appeared during the scan did not stop the monitor screenshot; either scan can refuse it");
+        let mut scans = vec![Err("blocked".to_string()), Ok(Vec::new())];
+        assert_eq!(
+            Err("blocked".to_string()),
+            grab_masked(MON, || scans.pop().unwrap(), white)
+        );
     }
 }

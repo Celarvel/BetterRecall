@@ -15,16 +15,16 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use br_agent::capture::{AdapterInfo, GpuDevices, OutputInfo};
+use br_agent::capture::{AdapterInfo, GpuDevices, KeyframePipeline, OutputInfo};
 use br_agent::host::{AgentHost, AgentOptions};
 use br_agent::native::Rect;
 use br_agent::replay::{
     AnnexB, Av1, CanvasBlit, CanvasLayout, CursorDrawParams, CursorPainter, CursorShape, CursorState,
     DirtyMapper, EncoderPlan, EncoderWatchdog, Fmp4Writer, FramePacer, MonitorPlacement, MuxTrack,
-    Nv12Mut, Nv12Ref, PacketRing, ReplayBlobCipher, ReplayBlobWriter, ReplayEngine,
+    Nv12Mut, Nv12Ref, PacketRing, ReplayBlobCipher, ReplayBlobWriter, ReplayEngine, ReplayMux,
     ReplayEngineConfig, ReplayLibrary,
     ReplayRate, ReplaySampler, ReplayScaling, Sample, TrackKind, VideoCodec, VideoStream,
-    dirty_to_dest,
+    PacketSource, dirty_to_dest, stream_for,
 };
 use br_contracts::{CoreHostOptions, DataPaths, PurgeNotice, Settings};
 use br_core::{AgentControl, AgentError, CancelSource, CancelToken, CoreHost, ExportJournal};
@@ -2641,4 +2641,209 @@ fn duration_not_cached_on_transient_open_failure_s1_16() {
     let third = lib.find(&id).expect("clip listed");
     assert_eq!(5000, third.duration_ms);
     assert_eq!(2, cipher.calls.load(Ordering::Acquire));
+}
+
+fn av1_ring(seq: &[u8], from_s: i64, to_s: i64) -> PacketRing {
+    let r = PacketRing::new(1 << 20, Duration::ZERO, false).unwrap();
+    for i in from_s * 10..to_s * 10 {
+        let key = i % 10 == 0;
+        r.write(&make_av1_frame(seq, key, i as u8), 1000 * SEC + i * SEC / 10, key, 0);
+    }
+    r
+}
+
+fn av1_track<'a>(seq: &[u8], samples: &'a dyn PacketSource, width: i32) -> MuxTrack<'a> {
+    MuxTrack {
+        kind: TrackKind::Video,
+        codec: "av01".to_string(),
+        video_codec: Some(VideoCodec::Av1),
+        width,
+        height: 720,
+        sample_rate: 0,
+        channels: 0,
+        config: Av1::build_av1c(seq).unwrap(),
+        default_duration_100ns: SEC / 10,
+        samples,
+        formats: None,
+        fps: 0,
+    }
+}
+
+fn samples_per_fragment(data: &[u8]) -> Vec<u32> {
+    Mp4Box::parse(data, 0, data.len())
+        .iter()
+        .filter(|b| b.ty == "moof")
+        .map(|b| {
+            let p = b.child("traf").child("trun").offset + 12;
+            u32::from_be_bytes(data[p..p + 4].try_into().unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn a_new_monitor_does_not_shorten_the_clip_of_the_others_s21_a4() {
+    let _why = br_testwhy::why!("S21-A4: a clip began at the first picture of the newest stream, so 5 s after a monitor was plugged in a 60 s clip had 5 s of every monitor; it begins at the oldest stream, which also stays the first track, and every fragment stays short");
+    let seq = av1_seq_header_obu();
+    let (old, new) = (av1_ring(&seq, 0, 60), av1_ring(&seq, 55, 60));
+    let (old_s, new_s) = (old.snapshot(0), new.snapshot(0));
+    let mut data = Vec::new();
+    let tracks = [av1_track(&seq, &new_s, 640), av1_track(&seq, &old_s, 1280)];
+    assert_eq!(60_000, Fmp4Writer::write(&mut data, &tracks).unwrap());
+    let per_fragment = samples_per_fragment(&data);
+    assert_eq!(650, per_fragment.iter().sum::<u32>());
+    assert!(per_fragment.iter().all(|&n| n <= 20), "{per_fragment:?}");
+    let boxes = Mp4Box::parse(&data, 0, data.len());
+    let trak = boxes[1].children.iter().find(|b| b.ty == "trak").unwrap();
+    let tkhd = trak.child("tkhd").offset + trak.child("tkhd").size;
+    let width = u32::from_be_bytes(data[tkhd - 8..tkhd - 4].try_into().unwrap()) >> 16;
+    assert_eq!(1280, width, "the player shows the first track");
+}
+
+#[test]
+fn a_monitor_that_stopped_early_does_not_make_one_huge_fragment_s21_a4() {
+    let _why = br_testwhy::why!("S21-A4: fragments followed only the first video track, so the rest of the clip after its last picture went into one fragment held in memory");
+    let seq = av1_seq_header_obu();
+    let (short, long) = (av1_ring(&seq, 0, 5), av1_ring(&seq, 0, 60));
+    let (short_s, long_s) = (short.snapshot(0), long.snapshot(0));
+    let mut data = Vec::new();
+    let tracks = [av1_track(&seq, &short_s, 640), av1_track(&seq, &long_s, 1280)];
+    assert_eq!(60_000, Fmp4Writer::write(&mut data, &tracks).unwrap());
+    let per_fragment = samples_per_fragment(&data);
+    assert!(per_fragment.iter().all(|&n| n <= 20), "{per_fragment:?}");
+}
+
+#[test]
+fn a_bitrate_change_keeps_the_replay_s21_a4() {
+    let _why = br_testwhy::why!("S21-A4: a third monitor lowers the bitrate to fit the memory budget, and the new ring size threw away every recorded second; the pictures move to a ring of the new size");
+    let window = Duration::from_secs(30);
+    let seq = av1_seq_header_obu();
+    let old = Arc::new(VideoStream::new("mon:1", 4 << 20, window, false).unwrap());
+    let session = old.begin_session(VideoCodec::Av1, 1280, 720, 10);
+    for i in 0..200i64 {
+        old.on_packet(session, &make_av1_frame(&seq, i % 10 == 0, i as u8), 1000 * SEC + i * SEC / 10, i % 10 == 0);
+    }
+    let same = stream_for(Some(&old), "mon:1", 4 << 20, window, false).unwrap();
+    assert!(Arc::ptr_eq(&old, &same));
+    let small = stream_for(Some(&old), "mon:1", 2 << 20, window, false).unwrap();
+    assert_eq!(2 << 20, small.ring().capacity(), "the memory budget holds");
+    assert_eq!(200, small.ring().count());
+    let (a, b) = (old.ring().snapshot(0), small.ring().snapshot(0));
+    assert!(a.packets().iter().zip(b.packets()).all(|(x, y)| {
+        (x.pts, x.key, x.format) == (y.pts, y.key, y.format) && a.data(*x) == b.data(*y)
+    }));
+    assert!(small.to_mux_track(&b).is_some(), "old pictures keep their format");
+    assert_eq!(session + 1, small.begin_session(VideoCodec::Av1, 1280, 720, 10));
+    let other = stream_for(Some(&old), "mon:1", 4 << 20, Duration::from_secs(60), false).unwrap();
+    assert_eq!(0, other.ring().count(), "another length starts empty as before");
+
+    let full = VideoStream::new("mon:1", 4 << 20, window, false).unwrap();
+    for i in 0..30i64 {
+        full.ring().write(&vec![i as u8; 100_000], 1000 * SEC + i * SEC / 10, i % 5 == 0, 1);
+    }
+    let cut = full.resized(2 << 20).unwrap();
+    assert_eq!(full.ring().newest_pts(), cut.ring().newest_pts());
+    assert!(cut.ring().live_bytes() <= 2 << 20 && cut.ring().count() >= 18);
+}
+
+#[test]
+fn a_video_that_ended_before_the_clip_is_left_out_s21_b2_1() {
+    let _why = br_testwhy::why!("S21-A B2-1: right after a long pause one monitor still had only old pictures, and a 30 s clip became 607 s long; a video that ended before the wanted time is left out when another one is current");
+    let seq = av1_seq_header_obu();
+    let now = br_agent::capture::OutputCapture::qpc_100ns(br_agent::native::qpc());
+    let stream = |key: &str, ended_s: i64| {
+        let v = Arc::new(VideoStream::new(key, 1 << 20, Duration::from_secs(30), false).unwrap());
+        let s = v.begin_session(VideoCodec::Av1, 1280, 720, 10);
+        for i in 0..100i64 {
+            let pts = now - (ended_s + 10) * SEC + i * SEC / 10;
+            v.on_packet(s, &make_av1_frame(&seq, i % 10 == 0, i as u8), pts, i % 10 == 0);
+        }
+        v
+    };
+    let (stale, current) = (stream("mon:1", 600), stream("mon:2", 0));
+    let mut out = Vec::new();
+    let ms = ReplayMux::save(&mut out, &[stale.clone(), current], None, 30).unwrap();
+    assert!((9_000..=11_000).contains(&ms), "{ms} ms");
+    out.clear();
+    assert!(ReplayMux::save(&mut out, &[stale], None, 30).is_ok(), "old pictures alone are still saved");
+}
+
+#[test]
+fn a_picture_lost_in_the_ring_move_takes_its_group_with_it_s21_b2_3() {
+    let _why = br_testwhy::why!("S21-A B2-3: a picture that did not fit while the replay moved to a new ring left its followers behind, damaged until the next keyframe; the move goes on at the next keyframe");
+    let old = PacketRing::new(4 << 20, Duration::from_secs(30), false).unwrap();
+    for (i, len) in [(0i64, 100), (1, 1_500_000), (2, 100), (3, 100), (4, 100)] {
+        old.write(&packet(len, i as u8), i * SEC, i != 2 && i != 4, 0);
+    }
+    let moved = old.resized(1 << 20).unwrap();
+    let left: Vec<i64> = moved.snapshot(-1).packets().iter().map(|p| p.pts / SEC).collect();
+    assert_eq!(vec![0, 3, 4], left);
+}
+
+#[test]
+fn a_sample_in_flight_at_lock_is_not_kept_s21() {
+    let _why = br_testwhy::why!("S21-A note 1: a replay sample still being read when Windows locked was added after the samples were cleared; samples grabbed before the clear are dropped");
+    let clock = Arc::new(Mutex::new(Utc::now()));
+    let clock_cb = clock.clone();
+    let r = ReplaySampler::with_clock(Arc::new(move || *clock_cb.lock().unwrap()));
+    let start = *clock.lock().unwrap();
+    let sample = |ts| Sample {
+        ts,
+        monitor: 0,
+        app: String::new(),
+        title: String::new(),
+        site: String::new(),
+        width: 8,
+        height: 8,
+        bytes: vec![1; 8],
+        mime: "image/webp".to_string(),
+        grabbed: None,
+        masks_age_ms: None,
+    };
+    *clock.lock().unwrap() = start + ChronoDuration::seconds(5);
+    r.clear();
+    r.add(sample(start), 600);
+    assert_eq!(0, r.count());
+    let longest_hold = KeyframePipeline::HOLD_MAX_AGE_MS / 1000 + 240;
+    r.add(sample(start + ChronoDuration::seconds(5 - longest_hold)), 600);
+    assert_eq!(0, r.count(), "a held frame read long after the lock");
+    r.add(sample(start + ChronoDuration::seconds(6)), 600);
+    assert_eq!(1, r.count());
+    *clock.lock().unwrap() = start - ChronoDuration::hours(1);
+    r.add(sample(start - ChronoDuration::hours(1)), 600);
+    assert_eq!(2, r.count(), "samples go on after the clock was set back");
+}
+
+#[test]
+fn turning_replay_off_gives_the_memory_floor_back_s21() {
+    let _why = br_testwhy::why!("S21-A note 3: the memory kept in RAM for the replay stayed reserved after replay was turned off, until a restart");
+    use br_agent::security::MemoryIsolation;
+    use windows::Win32::System::Memory::GetProcessWorkingSetSizeEx;
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    let floor = || {
+        let (mut min, mut max, mut flags) = (0usize, 0usize, 0u32);
+        // SAFETY: the pseudo-handle is always valid and the three out-pointers are live stack values.
+        let _ = unsafe { GetProcessWorkingSetSizeEx(GetCurrentProcess(), &mut min, &mut max, &mut flags) };
+        min
+    };
+    let cfg = |enabled| ReplayEngineConfig {
+        enabled,
+        layout: "composited".to_string(),
+        fps: 30,
+        kbps: 6000,
+        seconds: 120,
+        encoder: "auto".to_string(),
+        encoder_adapter: "auto".to_string(),
+        resolution: "native".to_string(),
+        scale_percent: 100,
+        lock_memory: true,
+        uncapped: false,
+    };
+    let eng = ReplayEngine::new(Arc::new(br_agent::capture::GpuDeviceCache::new()), Arc::new(Vec::new), Arc::new(Vec::new));
+    eng.configure(cfg(true));
+    eng.start();
+    assert!(MemoryIsolation::set_working_set_floor(120 << 20));
+    let high = floor();
+    eng.configure(cfg(false));
+    assert!(until(|| floor() < high - (64 << 20), Duration::from_secs(5)));
+    eng.stop();
 }
