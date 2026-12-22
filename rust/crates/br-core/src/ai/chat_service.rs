@@ -12,7 +12,7 @@ use br_contracts::{
     AiDefaults, AiShare, CaptureKind, ChatDetail, ChatEvent, ChatMessage, ChatRecord, ChatSource,
     ChatSummary, SearchHit, SearchMode, SearchRequest, Settings, ThumbData,
 };
-use chrono::{DateTime, Duration as ChronoDuration, Local, NaiveDate, NaiveTime, TimeZone, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Local, NaiveDate, Utc};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
@@ -1833,16 +1833,11 @@ fn parse_chat_date(s: &str, end: bool) -> Option<DateTime<Utc>> {
     if s.len() == 10
         && let Ok(day) = NaiveDate::parse_from_str(s, "%Y-%m-%d")
     {
-        let time = if end {
-            NaiveTime::from_hms_opt(23, 59, 59)?
+        return Some(if end {
+            br_contracts::local_range_end(day.and_hms_opt(23, 59, 59)?)
         } else {
-            NaiveTime::from_hms_opt(0, 0, 0)?
-        };
-        let naive = day.and_time(time);
-        return Local
-            .from_local_datetime(&naive)
-            .earliest()
-            .map(|dt| dt.with_timezone(&Utc));
+            br_contracts::local_range_start(day.and_hms_opt(0, 0, 0)?)
+        });
     }
     DateTime::parse_from_rfc3339(s)
         .ok()

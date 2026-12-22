@@ -147,8 +147,7 @@ fn first_valid_day_start(
     day: NaiveDate,
     resolve: impl Fn(chrono::NaiveDateTime) -> Option<DateTime<Utc>>,
 ) -> Option<DateTime<Utc>> {
-    let midnight = day.and_hms_opt(0, 0, 0)?;
-    (0..24 * 60).find_map(|m| resolve(midnight + chrono::Duration::minutes(m)))
+    br_contracts::first_valid_local(day.and_hms_opt(0, 0, 0)?, resolve)
 }
 
 pub(crate) fn local_day_utc_bounds(day: NaiveDate) -> (DateTime<Utc>, DateTime<Utc>) {
@@ -158,7 +157,8 @@ pub(crate) fn local_day_utc_bounds(day: NaiveDate) -> (DateTime<Utc>, DateTime<U
             .earliest()
             .map(|d| d.with_timezone(&Utc))
     };
-    let start = first_valid_day_start(day, resolve).unwrap_or_else(Utc::now);
+    let start = first_valid_day_start(day, resolve)
+        .unwrap_or_else(|| day.and_time(chrono::NaiveTime::MIN).and_utc());
     let end = first_valid_day_start(day + chrono::Duration::days(1), resolve)
         .unwrap_or_else(|| start + chrono::Duration::days(1));
     (start, end)

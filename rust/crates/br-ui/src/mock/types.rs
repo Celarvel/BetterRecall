@@ -242,8 +242,7 @@ impl TimeRange {
                 let midnight = local
                     .date_naive()
                     .and_hms_opt(0, 0, 0)
-                    .and_then(|dt| dt.and_local_timezone(Local).earliest())
-                    .map(|dt| dt.with_timezone(&Utc))
+                    .map(br_contracts::local_range_start)
                     .unwrap_or_else(|| now - chrono::Duration::hours(24));
                 (Some(midnight), None)
             }

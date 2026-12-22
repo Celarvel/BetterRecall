@@ -14,6 +14,7 @@ pub mod hw_balance;
 pub mod json;
 pub mod laptop_power;
 pub mod layout;
+pub mod local_time;
 pub mod logfiles;
 pub mod mcp_tools;
 pub mod model_files;
@@ -50,6 +51,7 @@ pub use laptop_power::{
     LAPTOP_MODES, LaptopMode, PowerPlan, PowerState, is_discrete_adapter,
 };
 pub use layout::{DataPaths, InstallLayout, PipeNames, full_path};
+pub use local_time::{first_valid_local, local_range_end, local_range_start};
 pub use model_files::ModelFileList;
 pub use models::{
     AMD_EP_DOWNLOADED, AMD_EP_DOWNLOADING, AMD_EP_FAILED, AMD_EP_READY, AMD_EP_UNAVAILABLE,
