@@ -144,3 +144,16 @@ fn rules_with_any_printable_name_can_be_switched_and_changed() {
         assert!(RuleSet::parse(&format!("version = 1\n{}", rule(&bad, ""))).is_ok());
     }
 }
+
+#[test]
+fn a_direct_edit_does_not_undo_changes_made_meanwhile() {
+    let _why = br_testwhy::why!("s21 D6: applying a direct edit switched a rule on again that was switched off elsewhere after the edit began, without a word; the first apply is refused like an editor save, the next one replaces the rules");
+    let rig = Rig::new("[[rule]]\nname = \"a\"\ntrigger = { manual = true }\nstep = []\n");
+    let begun: serde_json::Value = serde_json::from_str(&rig.rt.call(GateCall::EditBegin, true).unwrap()).unwrap();
+    let apply = || rig.rt.call(GateCall::EditApply { nonce: begun["nonce"].as_str().unwrap().to_string(), presence_ok: true }, true);
+    rig.rt.call(GateCall::Enable { rule: "a".to_string(), on: false, presence_ok: true }, true).unwrap();
+    assert_eq!(apply().unwrap_err().to_string(), br_core::ERR_RULES_CHANGED);
+    assert!(rig.rt.call(GateCall::Get, true).unwrap().contains("enabled = false"));
+    apply().unwrap();
+    assert!(!rig.rt.call(GateCall::Get, true).unwrap().contains("enabled = false"));
+}

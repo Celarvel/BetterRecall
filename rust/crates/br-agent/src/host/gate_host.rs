@@ -320,6 +320,7 @@ struct Inner {
     rules: Option<RuleSet>,
     watcher: Option<DirWatcher>,
     edits: HashMap<String, PathBuf>,
+    edit_bases: HashMap<String, String>,
     idle: bool,
     lock_state: Option<(bool, bool, bool)>,
     told_passphrase: bool,
@@ -1362,9 +1363,13 @@ impl GateRuntime {
                     .map_err(|e| AgentError::InvalidOperation(format!("Couldn't create the edit folder: {e}")))?;
                 let nonce = new_nonce();
                 let path = dir.join(format!("rules-{nonce}.toml"));
-                std::fs::write(&path, self.current_text())
+                let text = self.current_text();
+                std::fs::write(&path, &text)
                     .map_err(|e| AgentError::InvalidOperation(format!("Couldn't create the edit file: {e}")))?;
-                self.lock().edits.insert(nonce.clone(), path.clone());
+                let mut g = self.lock();
+                g.edits.insert(nonce.clone(), path.clone());
+                g.edit_bases.insert(nonce.clone(), br_core::rules_hash(&text));
+                drop(g);
                 ser(json!({ "nonce": nonce, "path": path.to_string_lossy() }))
             }
             GateCall::EditApply { nonce, presence_ok } => {
@@ -1374,6 +1379,9 @@ impl GateRuntime {
                     .get(&nonce)
                     .cloned()
                     .ok_or_else(|| AgentError::InvalidOperation("That edit has ended.".to_string()))?;
+                let now = self.current_text();
+                let base = self.lock().edit_bases.insert(nonce.clone(), br_core::rules_hash(&now));
+                same_base(base.as_deref(), &now)?;
                 let meta = std::fs::metadata(&path)
                     .map_err(|e| AgentError::InvalidOperation(format!("Couldn't read the edit file: {e}")))?;
                 if meta.len() as usize > MAX_RULES_BYTES {
@@ -1382,11 +1390,15 @@ impl GateRuntime {
                 let text = std::fs::read_to_string(&path)
                     .map_err(|e| AgentError::InvalidOperation(format!("Couldn't read the edit file: {e}")))?;
                 let r = self.apply(&text, presence_ok)?;
-                self.lock().edits.remove(&nonce);
+                let mut g = self.lock();
+                g.edits.remove(&nonce);
+                g.edit_bases.remove(&nonce);
+                drop(g);
                 let _ = std::fs::remove_file(&path);
                 Ok(r)
             }
             GateCall::EditCancel { nonce } => {
+                self.lock().edit_bases.remove(&nonce);
                 if let Some(p) = self.lock().edits.remove(&nonce) {
                     let _ = std::fs::remove_file(p);
                 }

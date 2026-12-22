@@ -564,9 +564,16 @@ impl GateView {
     fn editor_errors(&mut self, e: &AgentError) -> Vec<String> {
         if AgentErrors::is_rules_changed(&e.message) {
             self.editor_base = None;
-            return vec![tr("The rules were changed somewhere else since you opened them. Save again to replace them with yours, or cancel to keep them.").to_string()];
+            return vec![Self::save_error_text(e)];
         }
         split_error_lines(&friendly_error_text(e.kind, Some(&e.message)))
+    }
+
+    fn save_error_text(e: &AgentError) -> String {
+        if AgentErrors::is_rules_changed(&e.message) {
+            return tr("The rules were changed somewhere else since you opened them. Save again to replace them with yours, or cancel to keep them.").to_string();
+        }
+        friendly_error_text(e.kind, Some(&e.message))
     }
 
     fn external_failure(e: &AgentError) -> ExternalSave {
@@ -821,10 +828,7 @@ impl GateView {
                         this.review_then_presence(&e.message, window, cx);
                     }
                     Err(e) => {
-                        this.banner = Some((
-                            InfoBarSeverity::Error,
-                            friendly_error_text(e.kind, Some(&e.message)),
-                        ));
+                        this.banner = Some((InfoBarSeverity::Error, Self::save_error_text(&e)));
                     }
                 }
                 cx.notify();
@@ -1133,10 +1137,7 @@ impl GateView {
                             this.dialog = Some(GateDialog::Editor { errors, saving: false });
                         } else {
                             this.dialog = None;
-                            this.banner = Some((
-                                InfoBarSeverity::Error,
-                                friendly_error_text(e.kind, Some(&e.message)),
-                            ));
+                            this.banner = Some((InfoBarSeverity::Error, Self::save_error_text(&e)));
                         }
                     }
                 }
