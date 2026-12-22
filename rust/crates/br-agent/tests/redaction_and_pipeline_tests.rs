@@ -1668,6 +1668,47 @@ fn window_title_loses_what_the_text_loses() {
     assert_eq!("Sign in - Example", title(&login, o, "Sign in - Example"));
 }
 
+#[test]
+fn napas_troy_and_split_card_numbers_are_removed() {
+    let _why = br_testwhy::why!("s20 G10: Napas (9704) and Troy (9792) cards and numbers shown in separate boxes or on two rows stayed readable; both prefixes are accepted and neighbouring digit-only lines are joined before the card check");
+    let o = RedactionOptions::from_privacy(&PrivacySettings::default());
+    for line in ["9704 3612 3456 7895", "9792000012345677", "9704361234567890120"] {
+        let r = Redactor::apply(&[ocr_line(line, 0, 0, 20, None)], &[], o, "");
+        assert_eq!("", r.text, "{line}");
+    }
+    let order = "9812 3612 3456 7894";
+    assert_eq!(order, Redactor::apply(&[ocr_line(order, 0, 0, 20, None)], &[], o, "").text);
+
+    let fields: Vec<OcrLine> = ["4111", "1111", "1111", "1111"]
+        .iter()
+        .enumerate()
+        .map(|(i, t)| ocr_line(t, i as i32 * 80, 0, 20, None))
+        .collect();
+    let r = Redactor::apply(&fields, &[], o, "");
+    assert_eq!("", r.text);
+    assert_eq!(4, r.boxes.len());
+
+    let rows = [
+        ocr_line("BANK", 0, 0, 20, None),
+        ocr_line("4111 1111", 0, 30, 20, None),
+        ocr_line("1111 1111", 0, 60, 20, None),
+        ocr_line("12/29", 0, 90, 20, None),
+    ];
+    assert_eq!("BANK\n12/29", Redactor::apply(&rows, &[], o, "").text);
+
+    let table: Vec<OcrLine> = ["2021", "2022", "2023", "2024", "4111", "1111", "1111", "1112"]
+        .iter()
+        .enumerate()
+        .map(|(i, t)| ocr_line(t, (i as i32 % 4) * 80, (i as i32 / 4) * 30, 20, None))
+        .collect();
+    assert_eq!(8, Redactor::apply(&table, &[], o, "").text.lines().count(), "plain numbers stay");
+    let mut far = fields;
+    far[1].x = 2_000;
+    far[2].x = 2_080;
+    far[3].x = 2_160;
+    assert_eq!(4, Redactor::apply(&far, &[], o, "").text.lines().count(), "not neighbours");
+}
+
 fn make_guard() -> Arc<GuardrailService> {
     GuardrailService::new(
         Settings::default,

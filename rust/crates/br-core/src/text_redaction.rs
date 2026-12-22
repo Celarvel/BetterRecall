@@ -533,7 +533,33 @@ pub fn count_digits(s: &str) -> usize {
 fn is_card(s: &str) -> bool {
     let digits: String = s.chars().filter(char::is_ascii_digit).collect();
     let b = digits.as_bytes();
-    (13..=19).contains(&b.len()) && (b'2'..=b'6').contains(&b[0]) && luhn(&digits)
+    (13..=19).contains(&b.len())
+        && ((b'2'..=b'6').contains(&b[0])
+            || digits.starts_with("9704")
+            || digits.starts_with("9792"))
+        && luhn(&digits)
+}
+
+pub fn card_part(t: &str) -> Option<usize> {
+    let t = t.trim();
+    let n = count_digits(t);
+    (n >= 3 && t.chars().all(|c| c.is_ascii_digit() || matches!(c, ' ' | '-'))).then_some(n)
+}
+
+pub fn split_card(parts: &[&str]) -> bool {
+    let sizes: Option<Vec<usize>> = parts
+        .iter()
+        .flat_map(|p| p.split([' ', '-']).filter(|g| !g.is_empty()))
+        .map(card_part)
+        .collect();
+    let grouped = sizes.is_some_and(|s| {
+        matches!(
+            s.as_slice(),
+            [4, 4, 4, 4] | [4, 4, 4, 4, 3] | [4, 6, 5] | [8, 8] | [4, 6, 4] | [6, 13]
+        )
+    });
+    let digits: String = parts.concat().chars().filter(char::is_ascii_digit).collect();
+    grouped && is_card(&digits) && !digits.starts_with("20") && !digits.starts_with("21")
 }
 
 fn mod97(iban: &str) -> i32 {

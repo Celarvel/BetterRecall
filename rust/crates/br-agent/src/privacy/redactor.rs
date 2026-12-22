@@ -138,6 +138,14 @@ impl Redactor {
             }
         }
 
+        if o.cards {
+            for (from, to) in Self::split_cards(&ordered) {
+                for k in from..to {
+                    spans[k].push((0, ordered[k].text.chars().count()));
+                }
+            }
+        }
+
         let mut boxes = Vec::new();
         // PRIVACY: Always mask UIA secret-field boxes in pixels even when OCR detected no text inside them.
         if o.passwords {
@@ -259,6 +267,46 @@ impl Redactor {
         for mut row in rows {
             row.sort_by_key(|l| l.x);
             out.extend(row);
+        }
+        out
+    }
+
+    // PRIVACY: a card number typed into separate boxes or printed on two rows is read as several lines, so neighbouring digit-only lines are joined before the card check.
+    fn split_cards(ordered: &[OcrLine]) -> Vec<(usize, usize)> {
+        let near = |a: &OcrLine, b: &OcrLine| {
+            let overlap = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
+            let same_row = overlap * 2 >= a.h.min(b.h)
+                && b.x >= a.x + a.w - 2
+                && b.x - (a.x + a.w) <= 12 * a.h;
+            let gap = b.y - (a.y + a.h);
+            same_row || (overlap * 2 < a.h.min(b.h) && gap <= 2 * a.h)
+        };
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < ordered.len() {
+            let mut digits = 0;
+            let mut parts: Vec<&str> = Vec::new();
+            let mut end = None;
+            for k in i..ordered.len() {
+                let Some(n) = text_redaction::card_part(&ordered[k].text) else {
+                    break;
+                };
+                digits += n;
+                if digits > 19 || (k > i && !near(&ordered[k - 1], &ordered[k])) {
+                    break;
+                }
+                parts.push(&ordered[k].text);
+                if parts.len() > 1 && text_redaction::split_card(&parts) {
+                    end = Some(k + 1);
+                }
+            }
+            match end {
+                Some(e) => {
+                    out.push((i, e));
+                    i = e;
+                }
+                None => i += 1,
+            }
         }
         out
     }
