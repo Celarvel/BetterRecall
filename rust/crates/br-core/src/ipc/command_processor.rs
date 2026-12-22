@@ -4092,6 +4092,7 @@ impl CommandProcessor {
                         "docsVersion": crate::ai::rule_assist::docs_version(),
                         "rule": red.text,
                         "redacted": red.count,
+                        "userFolderHidden": red.hides_user_folder(),
                         "message": crate::ai::rule_assist::user_message(&red),
                     })
                     .to_string(),

@@ -25,11 +25,17 @@ pub fn hex_argb(v: u32) -> Hsla {
 }
 
 pub fn text_on(fill: Hsla) -> Hsla {
-    if luminance(fill) > 0.5 {
-        hex_argb(0xFF000000)
-    } else {
-        hex_argb(0xFFFFFFFF)
+    text_on_fill(fill, hex_argb(0xFFFFFFFF))
+}
+
+pub const MIN_CONTRAST: f32 = 4.5;
+
+pub fn text_on_fill(fill: Hsla, preferred: Hsla) -> Hsla {
+    if contrast_ratio(fill, preferred) >= MIN_CONTRAST {
+        return preferred;
     }
+    let (black, white) = (hex_argb(0xFF000000), hex_argb(0xFFFFFFFF));
+    if contrast_ratio(fill, black) > contrast_ratio(fill, white) { black } else { white }
 }
 
 pub fn luminance(c: Hsla) -> f32 {
@@ -860,6 +866,22 @@ mod tests {
         let dark = FluentTheme::dark(accent);
         assert_eq!(dark.accent_fill_default, accent.base);
         assert_eq!(dark.text_on_accent_primary, hex_argb(0xFF000000));
+    }
+
+    #[test]
+    fn dark_text_reads_on_every_windows_accent_h3() {
+        let _why = br_testwhy::why!("s21 H3: the Dark theme put white text on every Windows accent up to a luminance of 0.5, 2.3:1 on orange; white stays while it reads, else the better of black and white");
+        for (accent, white) in [
+            (0xFF0078D4, true), (0xFF107C10, true), (0xFFC42B1C, true), (0xFF744DA9, true),
+            (0xFFFF8C00, false), (0xFFF7630C, false), (0xFF00B7C3, false), (0xFF00CC6A, false),
+            (0xFFFFB900, false), (0xFFEA005E, true), (0xFF7A7574, true), (0xFF0099BC, false),
+        ] {
+            let base = hex_argb(accent);
+            let t = FluentTheme::dark(AccentPalette { base, ..AccentPalette::default() });
+            let ratio = contrast_ratio(t.accent_fill_default, t.text_on_accent_primary);
+            assert!(ratio >= 4.5, "{accent:08X}: {ratio}");
+            assert_eq!(t.text_on_accent_primary == hex_argb(0xFFFFFFFF), white, "{accent:08X}");
+        }
     }
 
     #[test]

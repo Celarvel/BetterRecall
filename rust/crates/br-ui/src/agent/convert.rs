@@ -493,6 +493,7 @@ pub fn to_ui_chat_source(s: c::ChatSource) -> ui::ChatSource {
         site: s.site,
         replay_id: s.replay_id,
         replay_offset_ms: s.replay_offset_ms,
+        num: s.num,
     }
 }
 

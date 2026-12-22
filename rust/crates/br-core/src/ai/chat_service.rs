@@ -27,6 +27,7 @@ use crate::ai::providers::sse_reader::{SseReadError, SseReader};
 use crate::cancel::{CancelSource, CancelToken};
 use crate::log::Log;
 use crate::store::EncryptedStore;
+use crate::text_redaction::RedactionOptions;
 use crate::traits::{QueryEmbedder, Thumbnailer};
 use crate::win32;
 
@@ -61,6 +62,8 @@ impl ChatDeps {
         Arc::new(|_, _, _| {})
     }
 }
+
+const SPAN_PREFIX: &str = "  in front until ";
 
 struct Turn {
     chat_id: String,
@@ -100,6 +103,40 @@ impl Turn {
     }
 }
 
+#[derive(Default)]
+struct SourceNumbers {
+    by_id: HashMap<String, i32>,
+    last: i32,
+}
+
+impl SourceNumbers {
+    fn of(turn: &Turn) -> Self {
+        let mut n = Self::default();
+        for s in turn.messages.iter().filter_map(|m| m.sources.as_ref()).flatten().chain(&turn.sources) {
+            n.last = n.last.max(s.num.unwrap_or(ChatShareGate::MAX_HITS));
+            if let Some(num) = s.num {
+                n.by_id.insert(s.id.clone(), num);
+            }
+        }
+        n
+    }
+
+    fn apply(&mut self, plan: &mut SharePlan) {
+        for h in plan.hits.iter_mut().filter(|h| !h.ref_id.is_empty()) {
+            let last = &mut self.last;
+            let num = *self.by_id.entry(h.hit.id.clone()).or_insert_with(|| {
+                *last += 1;
+                *last
+            });
+            let new = format!("S{num}");
+            if let Some(rest) = h.text.strip_prefix(&format!("[{}]", h.ref_id)) {
+                h.text = format!("[{new}]{rest}");
+            }
+            h.ref_id = new;
+        }
+    }
+}
+
 struct RunningEntry {
     id: u64,
     chat_id: String,
@@ -114,6 +151,7 @@ struct Pending {
     turn: Turn,
     calls: Vec<ToolCall>,
     plans: Vec<Option<SharePlan>>,
+    masks: Option<ImageMasks>,
     rank: i32,
     expires: DateTime<Utc>,
     drop_at: Instant,
@@ -122,8 +160,61 @@ struct Pending {
 struct ApprovalEntry {
     rank: i32,
     endpoint: String,
-    reviewed: HashSet<String>,
+    reviewed: HashMap<String, Shown>,
     denied: HashSet<String>,
+}
+
+#[derive(Default)]
+struct Shown {
+    lines: HashSet<[u8; 32]>,
+    pixels: HashMap<ImageMasks, i64>,
+}
+
+type ImageMasks = [u8; 32];
+
+// PRIVACY: an image is masked by the switches and the text reader of that moment, so an approval holds only for images made with the same ones.
+fn image_masks(s: &Settings) -> ImageMasks {
+    let o = &s.ocr;
+    let red = RedactionOptions::from_privacy(&s.privacy);
+    let all = format!("{red:?}{:?}", (o.enabled, &o.engine, &o.model, &o.precision, &o.languages));
+    Sha256::digest(all.as_bytes()).into()
+}
+
+impl Shown {
+    fn add(&mut self, h: &SharedHit, masks: Option<ImageMasks>) {
+        self.lines.extend(line_keys(h));
+        if let Some(m) = masks {
+            let px = self.pixels.entry(m).or_default();
+            *px = (*px).max(image_pixels(h));
+        }
+    }
+
+    fn covers_text(&self, h: &SharedHit) -> bool {
+        line_keys(h).all(|k| self.lines.contains(&k))
+    }
+
+    fn covers_image(&self, h: &SharedHit, masks: Option<ImageMasks>) -> bool {
+        let shown = masks.and_then(|m| self.pixels.get(&m)).copied().unwrap_or(0);
+        image_pixels(h) <= shown
+    }
+}
+
+fn head_line(h: &SharedHit) -> &str {
+    let head = h.text.lines().next().unwrap_or_default();
+    head.split_once("] ").map_or(head, |(_, rest)| rest)
+}
+
+fn line_keys(h: &SharedHit) -> impl Iterator<Item = [u8; 32]> + '_ {
+    std::iter::once(head_line(h)).chain(h.text.lines().skip(1)).map(|l| {
+        let l = if l.starts_with(SPAN_PREFIX) { SPAN_PREFIX } else { l };
+        Sha256::digest(l.as_bytes()).into()
+    })
+}
+
+fn image_pixels(h: &SharedHit) -> i64 {
+    h.image
+        .as_ref()
+        .map_or(0, |i| (i64::from(i.width) * i64::from(i.height)).max(1))
 }
 
 struct ServiceState {
@@ -149,6 +240,7 @@ impl ChatService {
     pub const TOOL_NAME: &'static str = "search_history";
     pub const MAX_ROUNDS: i32 = 5;
     pub const MAX_CALLS_PER_ROUND: usize = 3;
+    const LAST_ROUND: &'static str = " No more tool calls are possible for this question: answer now from what you have.";
     pub const MAX_QUESTION_CHARS: usize = 4000;
     pub const MAX_ANSWER_TOKENS: i32 = 4096;
     pub const APPROVAL_LIFETIME_SECS: i64 = 600;
@@ -585,12 +677,12 @@ impl ChatService {
                     let a = st.approved.remove(&p.turn.chat_id).unwrap();
                     (a.reviewed, a.denied, a.rank)
                 } else {
-                    (HashSet::new(), HashSet::new(), -1)
+                    (HashMap::new(), HashSet::new(), -1)
                 };
                 for pl in p.plans.iter().flatten() {
                     for h in &pl.hits {
                         if !remove.contains(&h.hit.id) {
-                            reviewed.insert(h.hit.id.clone());
+                            reviewed.entry(h.hit.id.clone()).or_default().add(h, p.masks);
                         } else {
                             denied.insert(h.hit.id.clone());
                             reviewed.remove(&h.hit.id);
@@ -916,11 +1008,15 @@ impl ChatService {
                 });
             }
 
+            let mut system = self.system_prompt(&ai.share);
+            if turn.rounds >= Self::MAX_ROUNDS {
+                system.push_str(Self::LAST_ROUND);
+            }
             let request = ChatRequest {
                 endpoint: turn.endpoint.clone(),
                 model: turn.model.clone(),
                 api_key: key.clone(),
-                system: self.system_prompt(&ai.share),
+                system,
                 transcript: turn.transcript.clone(),
                 tool: Self::tool_spec(),
                 extra_tools: self.extra_tool_specs(&ai),
@@ -1114,8 +1210,14 @@ impl ChatService {
             }
 
             let calls = result.calls;
+            if turn.rounds >= Self::MAX_ROUNDS {
+                append_results(&mut turn, provider.as_ref(), &calls, Some(&[]));
+                continue;
+            }
             let mut plans: Vec<Option<SharePlan>> = Vec::with_capacity(calls.len());
+            let mut numbers = SourceNumbers::of(&turn);
             let rank = AiDefaults::share_rank(&ai).max(0);
+            let masks_before = image_masks(&self.settings());
             let purge_gen = self
                 .gate
                 .lock()
@@ -1131,7 +1233,9 @@ impl ChatService {
                     continue;
                 }
                 if call.name != Self::TOOL_NAME {
-                    plans.push(Some(self.period_tool_plan(&store, call, &ai, ct)));
+                    let mut plan = self.period_tool_plan(&store, call, &ai, ct);
+                    numbers.apply(&mut plan);
+                    plans.push(Some(plan));
                     continue;
                 }
                 let q = arg_str(&call.args, "query");
@@ -1144,7 +1248,7 @@ impl ChatService {
                 let detail_fn = |id: &str| store.get(id).ok().flatten();
                 let thumb_fn =
                     |id: &str, w: i32, tok: &CancelToken| self.chat_image(&store, id, w, &ai, tok);
-                let plan = ChatShareGate::build(ShareGateInput {
+                let mut plan = ChatShareGate::build(ShareGateInput {
                     hits: &hits,
                     share: &ai.share,
                     max_hits: ai.chat_max_hits,
@@ -1155,8 +1259,11 @@ impl ChatService {
                     text_redactor: self.d.text_redactor.as_ref(),
                     ct,
                 });
+                numbers.apply(&mut plan);
                 plans.push(Some(plan));
             }
+
+            let masks = Some(image_masks(&self.settings())).filter(|m| *m == masks_before);
 
             if halt.is_cancelled()
                 || outer_ct.is_cancelled()
@@ -1191,6 +1298,18 @@ impl ChatService {
                         pl.hits.retain(|h| !ap.denied.contains(&h.hit.id));
                     }
                 }
+                if approved_locked(&st, &turn.chat_id, rank, &turn.endpoint)
+                    && let Some(ap) = st.approved.get(&turn.chat_id)
+                {
+                    for (_, pl) in calls.iter().zip(&mut plans).filter(|(c, _)| c.name == Self::TOOL_NAME) {
+                        for h in pl.iter_mut().flat_map(|pl| &mut pl.hits) {
+                            let seen = ap.reviewed.get(&h.hit.id);
+                            if seen.is_some_and(|s| s.covers_text(h) && !s.covers_image(h, masks)) {
+                                h.image = None;
+                            }
+                        }
+                    }
+                }
             }
 
             let shares_data = plans
@@ -1201,7 +1320,7 @@ impl ChatService {
                 let st = self.gate.lock().unwrap_or_else(|e| e.into_inner());
                 let app = approved_locked(&st, &turn.chat_id, rank, &turn.endpoint);
                 let uns = if app {
-                    unseen_locked(&st, &turn, &plans)
+                    unseen_locked(&st, &turn.chat_id, &plans, masks)
                 } else {
                     HashSet::new()
                 };
@@ -1227,17 +1346,20 @@ impl ChatService {
                 win32::fill_random(&mut token_bytes);
                 let token = hex_lower(&token_bytes);
 
-                let mut seen_ids = HashSet::new();
-                let mut items = Vec::new();
-                for pl in plans.iter().flatten() {
-                    for h in pl.hits.iter().filter(|h| !h.ref_id.is_empty()) {
-                        if (!approved || unseen.contains(&h.hit.id))
-                            && seen_ids.insert(h.hit.id.clone())
-                        {
-                            items.push(ChatShareGate::item(h, rank, self.d.text_redactor.as_ref()));
-                        }
+                let mut listed: Vec<SharedHit> = Vec::new();
+                for h in plans.iter().flatten().flat_map(|pl| &pl.hits) {
+                    if h.ref_id.is_empty() || (approved && !unseen.contains(&h.hit.id)) {
+                        continue;
+                    }
+                    match listed.iter_mut().find(|l| l.hit.id == h.hit.id) {
+                        Some(l) => merge_shown(l, h),
+                        None => listed.push(h.clone()),
                     }
                 }
+                let items = listed
+                    .iter()
+                    .map(|h| ChatShareGate::item(h, rank, self.d.text_redactor.as_ref()))
+                    .collect();
                 let mut notes = Vec::new();
                 if approved {
                     notes.push(Self::MORE_CAPTURES_NOTE);
@@ -1281,6 +1403,7 @@ impl ChatService {
                             turn,
                             calls,
                             plans,
+                            masks,
                             rank,
                             expires,
                             drop_at: Instant::now()
@@ -1524,7 +1647,7 @@ impl ChatService {
             if let Some((a, b)) = span_ends.get(&h.hit.id) {
                 let mins = (*b - *a).num_minutes();
                 h.text.push_str(&format!(
-                    "\n  in front until {} ({mins} min)",
+                    "\n{SPAN_PREFIX}{} ({mins} min)",
                     b.with_timezone(&chrono::Local).format("%H:%M")
                 ));
             }
@@ -1603,12 +1726,11 @@ impl ChatService {
             emit(self.stopped_event(&turn));
             return;
         }
-        let mut seen = HashSet::new();
-        for id in turn.cited_ids() {
-            if seen.insert(id.clone()) && store.get(&id).ok().flatten().is_none() {
-                emit(stopped_event("captures this chat quotes were deleted."));
-                return;
-            }
+        let cited: HashSet<String> = turn.cited_ids().into_iter().collect();
+        let any_gone = || cited.iter().any(|id| matches!(store.get(id), Ok(None)));
+        if any_gone() {
+            emit(stopped_event("captures this chat quotes were deleted."));
+            return;
         }
         let answer = turn.text.trim().to_string();
         let seq = turn.messages.last().map_or(0, |m| m.seq + 1);
@@ -1639,9 +1761,14 @@ impl ChatService {
                     false
                 }
             };
+        // PRIVACY: a purge can finish between the check above and the save, so the quoted captures are checked again.
+        if any_gone() {
+            turn.purged.store(true, Ordering::Release);
+        }
         let deleted = {
             let mut st = self.gate.lock().unwrap_or_else(|e| e.into_inner());
-            let deleted = deleted_locked(&st, &turn.chat_id);
+            let deleted =
+                deleted_locked(&st, &turn.chat_id) || turn.purged.load(Ordering::Acquire);
             if saved || deleted {
                 st.memory.remove(&turn.chat_id);
             } else {
@@ -1738,19 +1865,47 @@ fn approved_locked(st: &ServiceState, chat_id: &str, rank: i32, endpoint: &str) 
         .is_some_and(|a| a.rank >= rank && a.endpoint == endpoint)
 }
 
-fn unseen_locked(st: &ServiceState, turn: &Turn, plans: &[Option<SharePlan>]) -> HashSet<String> {
-    let mut unseen = HashSet::new();
-    let Some(a) = st.approved.get(&turn.chat_id) else {
-        return unseen;
+// PRIVACY: a capture counts as reviewed only for the lines and the image size and masks its card showed, so anything more asks again.
+fn unseen_locked(
+    st: &ServiceState,
+    chat_id: &str,
+    plans: &[Option<SharePlan>],
+    masks: Option<ImageMasks>,
+) -> HashSet<String> {
+    let Some(a) = st.approved.get(chat_id) else {
+        return HashSet::new();
     };
-    for pl in plans.iter().flatten() {
-        for h in pl.hits.iter().filter(|h| !h.ref_id.is_empty()) {
-            if !a.reviewed.contains(&h.hit.id) && turn.sources.iter().all(|s| s.id != h.hit.id) {
-                unseen.insert(h.hit.id.clone());
-            }
+    plans
+        .iter()
+        .flatten()
+        .flat_map(|pl| &pl.hits)
+        .filter(|h| {
+            let seen = a.reviewed.get(&h.hit.id);
+            !h.ref_id.is_empty() && !seen.is_some_and(|s| s.covers_text(h) && s.covers_image(h, masks))
+        })
+        .map(|h| h.hit.id.clone())
+        .collect()
+}
+
+// PRIVACY: the same capture can come from two tools in one step; its one card row lists everything both would send.
+fn merge_shown(into: &mut SharedHit, h: &SharedHit) {
+    let mut lines: Vec<&str> = into.text.lines().skip(1).collect();
+    let other_head = format!("  {}", head_line(h));
+    if head_line(h) != head_line(into) && !lines.contains(&other_head.as_str()) {
+        lines.insert(0, &other_head);
+    }
+    for l in h.text.lines().skip(1) {
+        if !lines.contains(&l) {
+            lines.push(l);
         }
     }
-    unseen
+    lines.sort_by_key(|l| l.starts_with(SPAN_PREFIX));
+    let head = into.text.lines().next().unwrap_or_default();
+    let text = std::iter::once(head).chain(lines).collect::<Vec<_>>().join("\n");
+    into.text = text;
+    if image_pixels(h) > image_pixels(into) {
+        into.image.clone_from(&h.image);
+    }
 }
 
 fn deleted_locked(st: &ServiceState, chat_id: &str) -> bool {
@@ -1804,7 +1959,10 @@ fn append_results(
                     images.push(img.clone());
                 }
                 if !h.ref_id.is_empty() && turn.sources.iter().all(|s| s.id != h.hit.id) {
-                    turn.sources.push(ChatShareGate::source(&h.hit));
+                    turn.sources.push(ChatSource {
+                        num: h.ref_id[1..].parse().ok(),
+                        ..ChatShareGate::source(&h.hit)
+                    });
                 }
             }
             ChatShareGate::tool_text(pl, false)
