@@ -618,6 +618,7 @@ impl PipelineInner {
         }
         let n = expired.len();
         for mut f in expired {
+            crate::host::gate_signals::blocked(&f.p.grab.request.app, "no_ocr");
             if let Some(ref mut m) = f.p.map {
                 m.clear();
             }
@@ -2146,6 +2147,7 @@ fn retry_held_frame(
                         .store(now + KeyframePipeline::HOLD_RETRY_WAIT_MS, Ordering::Release);
                 } else {
                     let monitor = held.p.grab.monitor;
+                    crate::host::gate_signals::blocked(&held.p.grab.request.app, "no_ocr");
                     if let Some(ref mut m) = held.p.map {
                         m.clear();
                     }

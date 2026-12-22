@@ -23,7 +23,7 @@ use br_agent::guardrails::{
     BadgeResult, GuardDecision, GuardReason, GuardSnapshot, GuardrailService, MonitorTop,
     WindowInfo, WindowInspector,
 };
-use br_agent::host::{AgentHost, AgentOptions, PauseController};
+use br_agent::host::{AgentHost, AgentOptions, PauseController, gate_signals};
 use br_agent::native::{Rect, tick_count64};
 use br_agent::privacy::{
     AgentDescribeRedactor, PixelBox, RedactionMasks, RedactionOptions, Redactor,
@@ -4316,6 +4316,45 @@ fn held_keyframe_is_never_stored_without_a_read() {
     assert_eq!(0, pipe.held_count());
     assert!(store.inner.lock().unwrap().screens.is_empty());
     pipe.stop();
+}
+
+#[test]
+fn held_keyframe_dropped_by_age_sends_the_no_ocr_signal() {
+    let _why = br_testwhy::why!("s20 K14: a held keyframe dropped because no read came in time sent no 'no_ocr' signal, so a Recall Gate rule on blocked captures did not run; the age drop sends it now");
+    let app = "k14-age-drop.exe";
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Cancelled));
+    reader.set_worker_free(false);
+    let now = Arc::new(AtomicI64::new(10_000));
+    let now_cb = now.clone();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    pipe.set_clock_for_test(Arc::new(move || now_cb.load(Ordering::Acquire)));
+    pipe.set_hold_limits_for_test(3, 1_000);
+    gate_signals::set_wanted(gate_signals::WANT_BLOCKED);
+
+    let mut g = white_grab(0, 64, 32, None, 1, None);
+    g.request.app = app.to_string();
+    pipe.post(g);
+    assert!(until(|| pipe.held_count() == 1, Duration::from_secs(5)));
+    now.fetch_add(1_000, Ordering::AcqRel);
+    assert!(until(|| pipe.hold_dropped_age() == 1, Duration::from_secs(5)));
+    let hits = gate_signals::drain()
+        .into_iter()
+        .filter(|s| matches!(s, gate_signals::Signal::Blocked { app: a, reason: "no_ocr", .. } if a == app))
+        .count();
+    gate_signals::set_wanted(0);
+    pipe.stop();
+    assert_eq!(1, hits);
 }
 
 #[test]
