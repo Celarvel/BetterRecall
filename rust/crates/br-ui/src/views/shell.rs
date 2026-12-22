@@ -82,6 +82,11 @@ fn is_data_page(page: Page) -> bool {
     )
 }
 
+// PRIVACY: a hidden window loads no history; showing it goes through navigate, which loads the page.
+fn reload_now(shown: bool, page: Page) -> bool {
+    shown || !matches!(page, Page::Timeline | Page::Chat | Page::Replays | Page::Audit)
+}
+
 pub type HideMainFn = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type HideMainHook = Rc<std::cell::RefCell<Option<HideMainFn>>>;
 
@@ -113,6 +118,7 @@ pub struct MainShell {
     gate_callers_hidden: Vec<String>,
     caller_answering: Option<String>,
     caller_presence: PresencePrompt,
+    shown: bool,
     start_busy: bool,
     start_gen: u64,
     reset_confirm_open: bool,
@@ -570,6 +576,7 @@ impl MainShell {
             gate_callers_hidden: Vec::new(),
             caller_answering: None,
             caller_presence,
+            shown: show_main,
             start_busy: false,
             start_gen: 0,
             reset_confirm_open: false,
@@ -639,6 +646,9 @@ impl MainShell {
     }
 
     fn reload_active_data_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !reload_now(self.shown, self.active_page) {
+            return;
+        }
         match self.active_page {
             Page::Timeline => self.timeline_view.update(cx, |v, cx| v.reload(cx)),
             Page::Chat => self.chat_view.update(cx, |v, cx| v.reload(cx)),
@@ -702,6 +712,7 @@ impl MainShell {
 
     pub fn on_hidden(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.intro_after_unlock = false;
+        self.shown = false;
         match self.active_page {
             Page::Player => {
                 self.player_view.update(cx, |p, cx| {
@@ -1403,7 +1414,7 @@ impl MainShell {
     }
 
     pub fn on_removed(&mut self, ev: &br_contracts::RemovedEvent, cx: &mut Context<Self>) {
-        if self.active_page == Page::Timeline {
+        if self.active_page == Page::Timeline && self.shown {
             self.timeline_view.update(cx, |v, cx| v.on_removed(ev, cx));
         }
         self.chat_view.update(cx, |v, cx| v.on_removed(ev, cx));
@@ -1421,6 +1432,7 @@ impl MainShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.shown = true;
         if self.show_intro_wizard {
             return;
         }
@@ -3360,6 +3372,17 @@ mod warning_banner_tests {
 
     fn banners(codes: &[String]) -> Vec<WarningBanner> {
         warning_banners(codes, BUILD_24H2)
+    }
+
+    #[test]
+    fn hidden_main_window_loads_no_history_s21_g4() {
+        let _why = br_testwhy::why!("s21 G4: every unlock or large purge loaded the whole day again into a main window hidden in the tray; reload_now skips history pages until the window is shown");
+        for page in [Page::Timeline, Page::Chat, Page::Replays, Page::Audit] {
+            assert!(!reload_now(false, page));
+            assert!(reload_now(true, page));
+        }
+        assert!(reload_now(false, Page::Bench));
+        assert!(reload_now(false, Page::Settings));
     }
 
     #[test]
