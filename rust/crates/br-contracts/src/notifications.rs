@@ -44,7 +44,7 @@ const fn n(
 pub const NOTIFICATIONS: &[NotificationDef] = &[
     n(Notification::CapturePaused, "capturePaused", "Capture paused", "Capture paused because the disk is almost full or the storage limit was reached."),
     n(Notification::CaptureStalled, "captureStalled", "Screen capture stopped", "Windows stopped giving BetterRecall screen images."),
-    n(Notification::ReplaySaved, "replaySaved", "Replay saved", "An instant replay was saved. Instant replay > Notify when saved must also be on."),
+    n(Notification::ReplaySaved, "replaySaved", "Replay saved", "An instant replay was saved. Instant replay > Notify after saving must also be on."),
     n(Notification::ReplayFailed, "replayFailed", "Replay not saved", "An instant replay could not be saved."),
     n(Notification::Privacy, "privacy", "Privacy restored or changed", "Privacy settings were changed outside BetterRecall and restored, or privacy protection was lowered."),
     n(Notification::OcrDropped, "ocrDropped", "New screens dropped", "Text recognition keeps failing, so new screens are not saved."),

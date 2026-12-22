@@ -4,6 +4,7 @@
 #![windows_subsystem = "windows"]
 
 mod agent;
+mod agent_text;
 mod approval_prompt;
 mod args;
 mod fluent;

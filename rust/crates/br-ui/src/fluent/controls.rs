@@ -35,7 +35,7 @@ type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type ToggleHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 type SliderValueHandler = Rc<dyn Fn(f32, &mut Window, &mut App)>;
 
-fn keyed_focus_handle(
+pub fn keyed_focus_handle(
     window: &mut Window,
     cx: &mut App,
     id: &ElementId,
@@ -49,6 +49,20 @@ fn keyed_focus_handle(
         )
         .read(cx)
         .clone()
+}
+
+pub fn keyboard_target(
+    el: gpui::Stateful<Div>,
+    focus: &FocusHandle,
+    role: gpui::Role,
+    label: impl Into<SharedString>,
+    t: &FluentTheme,
+) -> gpui::Stateful<Div> {
+    let shadows = focus_visual_shadows_inset(t);
+    el.role(role)
+        .aria_label(label)
+        .track_focus(focus)
+        .focus_visible(move |s| s.shadow(shadows.clone()))
 }
 
 pub fn focus_visual_shadows(t: &FluentTheme) -> Vec<BoxShadow> {
@@ -2452,6 +2466,37 @@ pub fn render_content_dialog(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub fn render_content_dialog_scroll(
+    id_prefix: &'static str,
+    title_text: impl Into<SharedString>,
+    body_el: AnyElement,
+    primary_label: impl Into<SharedString>,
+    close_label: impl Into<SharedString>,
+    danger: bool,
+    t: &FluentTheme,
+    on_primary: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    render_content_dialog_with(
+        id_prefix,
+        title_text,
+        body_el,
+        primary_label,
+        close_label,
+        danger,
+        false,
+        t,
+        on_primary,
+        on_close,
+        true,
+        None,
+        None,
+        true,
+        DialogSize::Scroll,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn render_content_dialog_wide(
     id_prefix: &'static str,
     title_text: impl Into<SharedString>,
@@ -2599,6 +2644,7 @@ pub fn trap_tab<E: gpui::InteractiveElement>(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DialogSize {
     Content,
+    Scroll,
     Wide,
 }
 
@@ -2692,11 +2738,24 @@ fn render_content_dialog_with(
         .border_color(t.surface_stroke_default)
         .overflow_hidden()
         .shadow(flyout_shadows(t));
+    let scrolls = size == DialogSize::Scroll;
+    let body_el = if scrolls {
+        div()
+            .id((id_prefix, 7usize))
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(body_el)
+            .into_any_element()
+    } else {
+        body_el
+    };
     let content = v_flex()
         .w_full()
         .bg(t.solid_bg_tertiary)
         .gap(px(12.0))
-        .child(subtitle(title_text).text_color(t.text_primary))
+        .child(subtitle(title_text).text_color(t.text_primary).when(scrolls, |d| d.flex_none()))
         .child(body_el);
     let buttons = h_flex()
         .w_full()
@@ -2705,12 +2764,14 @@ fn render_content_dialog_with(
         .border_color(t.card_stroke_default)
         .gap(px(8.0));
     let card = match size {
-        DialogSize::Content => card
+        DialogSize::Content | DialogSize::Scroll => card
             .min_w(px(340.0))
             .max_w(px(548.0))
-            .child(content.p(px(24.0)))
+            .when(scrolls, |c| c.max_h(gpui::relative(0.95)))
+            .child(content.when(scrolls, |c| c.flex_1().min_h_0()).p(px(24.0)))
             .child(
                 buttons
+                    .when(scrolls, |b| b.flex_none())
                     .p(px(24.0))
                     .child(div().flex_1().min_w_0().child(primary_btn))
                     .children(secondary_btn.map(|b| div().flex_1().min_w_0().child(b)))
