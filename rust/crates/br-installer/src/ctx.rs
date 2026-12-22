@@ -4,8 +4,8 @@
 //! Installer target locations (`install_dir`, `home`, HKCU registry prefix, Start menu folder).
 
 use std::env;
-use std::ffi::OsString;
-use std::os::windows::ffi::OsStringExt;
+use std::ffi::{OsStr, OsString};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use br_contracts::{DataPaths, InstallLayout, full_path};
@@ -160,7 +160,7 @@ fn count_files(dir: &Path, stop_above: u64) -> u64 {
     count
 }
 
-fn known_folder(id: &GUID) -> Option<PathBuf> {
+pub(crate) fn known_folder(id: &GUID) -> Option<PathBuf> {
     // SAFETY: id is a valid GUID; on Ok SHGetKnownFolderPath returns a non-null, NUL-terminated UTF-16
     //  buffer that we copy into OsString before freeing once with CoTaskMemFree.
     unsafe {
@@ -174,6 +174,10 @@ fn known_folder(id: &GUID) -> Option<PathBuf> {
         CoTaskMemFree(Some(pwstr.0.cast()));
         Some(PathBuf::from(s))
     }
+}
+
+pub(crate) fn to_wide_nul(s: impl AsRef<OsStr>) -> Vec<u16> {
+    s.as_ref().encode_wide().chain(Some(0)).collect()
 }
 
 fn local_app_data() -> PathBuf {

@@ -5,10 +5,8 @@
 
 use std::cmp::Ordering;
 use std::env;
-use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
@@ -20,15 +18,12 @@ use br_fetch::{
 };
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows::Win32::Storage::FileSystem::{MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW};
-use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Threading::CreateMutexW;
-use windows::Win32::UI::Shell::{
-    FOLDERID_LocalAppData, FOLDERID_Profile, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
-};
-use windows::core::{GUID, PCWSTR};
+use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, FOLDERID_Profile};
+use windows::core::PCWSTR;
 
 use crate::InstallError;
-use crate::ctx::Ctx;
+use crate::ctx::{Ctx, known_folder, to_wide_nul};
 use crate::edition::{installed_edition, model_set_for};
 use crate::extract::{
     available_disk_space, extract_to_staging_with_progress_and_spaces, read_install_marker,
@@ -1873,21 +1868,6 @@ fn trim_trailing_seps(path: &Path) -> String {
         .to_string()
 }
 
-fn known_folder(id: &GUID) -> Option<PathBuf> {
-    // SAFETY: id is a valid KNOWNFOLDERID GUID; SHGetKnownFolderPath returns a NUL-terminated UTF-16 buffer freed by CoTaskMemFree below.
-    unsafe {
-        let pwstr = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
-        let mut len = 0usize;
-        while *pwstr.0.add(len) != 0 {
-            len += 1;
-        }
-        let slice = std::slice::from_raw_parts(pwstr.0, len);
-        let s = OsString::from_wide(slice);
-        CoTaskMemFree(Some(pwstr.0.cast()));
-        Some(PathBuf::from(s))
-    }
-}
-
 pub fn compare_versions(a: &str, b: &str) -> Ordering {
     let pa = ParsedVersion::parse(a);
     let pb = ParsedVersion::parse(b);
@@ -2113,7 +2093,7 @@ fn schedule_delete_on_reboot(ctx: &Ctx, path: &Path) -> bool {
     if !ctx.reg_prefix.is_empty() {
         return false;
     }
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let wide = to_wide_nul(path);
     // SAFETY: wide is a NUL-terminated UTF-16 path alive across the call and destination is null for delete-on-reboot.
     let res = unsafe { MoveFileExW(PCWSTR(wide.as_ptr()), PCWSTR::null(), MOVEFILE_DELAY_UNTIL_REBOOT) };
     if let Err(e) = res {
@@ -2132,38 +2112,21 @@ fn schedule_delete_on_reboot(ctx: &Ctx, path: &Path) -> bool {
 
 // LOCK: single-instance SetupLock prevents two installers from modifying the same data folder at once.
 fn acquire_setup_lock(home: &Path) -> Result<OwnedMutex, InstallError> {
-    let name = PipeNames::setup_lock_for(home);
-    let wide: Vec<u16> = OsString::from(&name).encode_wide().chain(Some(0)).collect();
-    // SAFETY: wide is a NUL-terminated UTF-16 mutex name alive across the call.
-    let handle = unsafe { CreateMutexW(None, false, PCWSTR(wide.as_ptr())) }.map_err(|e| {
-        InstallError::io(
-            format!("creating setup lock '{name}'"),
-            io::Error::from_raw_os_error(e.code().0),
-        )
-    })?;
-    // SAFETY: GetLastError reads thread-local Win32 error state set by CreateMutexW immediately above.
-    let last = unsafe { GetLastError() };
-    if last == ERROR_ALREADY_EXISTS {
-        // SAFETY: handle is an owned mutex handle from CreateMutexW above and is not used after closing.
-        unsafe {
-            let _ = CloseHandle(handle);
-        }
-        log_line(home, "setup already running (mutex held)");
-        return Err(InstallError::AlreadyRunning);
-    }
-    Ok(OwnedMutex {
-        handle,
-        is_setup_mutex: false,
-    })
+    acquire_named_mutex(home, &PipeNames::setup_lock_for(home), "setup lock", false)
 }
 
 fn acquire_setup_mutex(home: &Path) -> Result<OwnedMutex, InstallError> {
-    let name = PipeNames::setup_mutex_for(home);
-    let wide: Vec<u16> = OsString::from(&name).encode_wide().chain(Some(0)).collect();
+    let mutex = acquire_named_mutex(home, &PipeNames::setup_mutex_for(home), "setup mutex", true)?;
+    record_hook(TestHookEvent::AcquireSetupMutex);
+    Ok(mutex)
+}
+
+fn acquire_named_mutex(home: &Path, name: &str, what: &str, is_setup_mutex: bool) -> Result<OwnedMutex, InstallError> {
+    let wide = to_wide_nul(name);
     // SAFETY: wide is a NUL-terminated UTF-16 mutex name alive across the call.
     let handle = unsafe { CreateMutexW(None, false, PCWSTR(wide.as_ptr())) }.map_err(|e| {
         InstallError::io(
-            format!("creating setup mutex '{name}'"),
+            format!("creating {what} '{name}'"),
             io::Error::from_raw_os_error(e.code().0),
         )
     })?;
@@ -2177,11 +2140,7 @@ fn acquire_setup_mutex(home: &Path) -> Result<OwnedMutex, InstallError> {
         log_line(home, "setup already running (mutex held)");
         return Err(InstallError::AlreadyRunning);
     }
-    record_hook(TestHookEvent::AcquireSetupMutex);
-    Ok(OwnedMutex {
-        handle,
-        is_setup_mutex: true,
-    })
+    Ok(OwnedMutex { handle, is_setup_mutex })
 }
 
 #[derive(serde::Serialize)]

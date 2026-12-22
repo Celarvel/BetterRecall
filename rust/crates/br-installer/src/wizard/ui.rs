@@ -3,8 +3,7 @@
 
 //! Owner-drawn Fluent Setup wizard window (plan 0.7.0 section 1).
 
-use std::ffi::{OsString, c_void};
-use std::os::windows::ffi::OsStrExt;
+use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -46,7 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, w};
 
 use crate::cli::{Action, CliArgs, load_dev_catalog};
-use crate::ctx::Ctx;
+use crate::ctx::{Ctx, to_wide_nul};
 use crate::edition::{
     effective_build, installed_edition, resolve_edition, unsupported_windows_message,
 };
@@ -3547,10 +3546,6 @@ fn make_int_resource(id: u16) -> PCWSTR {
 
 fn loword(v: usize) -> u16 {
     (v & 0xFFFF) as u16
-}
-
-fn to_wide_nul(s: &str) -> Vec<u16> {
-    OsString::from(s).encode_wide().chain(Some(0)).collect()
 }
 
 #[cfg(test)]

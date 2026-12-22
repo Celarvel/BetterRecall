@@ -6,7 +6,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -20,7 +20,7 @@ use windows::Win32::UI::Shell::{IShellLinkW, SLGP_RAWPATH, ShellLink};
 use windows::core::{Interface, PCWSTR};
 
 use crate::InstallError;
-use crate::ctx::Ctx;
+use crate::ctx::{Ctx, to_wide_nul};
 
 pub const SHORTCUT_NAME: &str = "BetterRecall.lnk";
 
@@ -39,7 +39,7 @@ pub fn create_shortcut(ctx: &Ctx) -> Result<PathBuf, InstallError> {
     let lnk_path = shortcut_path(ctx);
     let target = ctx.install_dir.join(InstallLayout::AGENT_EXE);
     let target_w = to_wide_nul(&target);
-    let dir_w = to_wide_nul(&br_contracts::DataPaths::ensure_run_dir(&ctx.home));
+    let dir_w = to_wide_nul(br_contracts::DataPaths::ensure_run_dir(&ctx.home));
     let desc_w: Vec<u16> = "BetterRecall".encode_utf16().chain(Some(0)).collect();
     let lnk_w = to_wide_nul(&lnk_path);
 
@@ -112,10 +112,6 @@ pub fn read_shortcut_target(lnk_path: &Path) -> Result<PathBuf, InstallError> {
     }
     let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     Ok(PathBuf::from(OsString::from_wide(&buf[..end])))
-}
-
-fn to_wide_nul(path: &Path) -> Vec<u16> {
-    path.as_os_str().encode_wide().chain(Some(0)).collect()
 }
 
 static COM_USE: Mutex<()> = Mutex::new(());
