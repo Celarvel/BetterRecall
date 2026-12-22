@@ -281,6 +281,11 @@ fn parse_field(text: &str, kind: FieldKind) -> Result<Option<Value>, String> {
     }
 }
 
+fn rule_flag_value(key: &str, on: bool) -> Option<Value> {
+    let clear_when_off = matches!(key, "outside" | "mcp" | "public_name");
+    if clear_when_off && !on { None } else { Some(on.into()) }
+}
+
 fn needs_lines(text: &str) -> bool {
     text.contains(['\n', '\r'])
 }
@@ -606,8 +611,7 @@ impl GateEditor {
 
     fn set_rule_flag(&mut self, key: &'static str, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(g) = self.graph.as_mut() {
-            let clear_when_off = matches!(key, "while_locked" | "outside" | "mcp" | "public_name");
-            g.set(key, if clear_when_off && !on { None } else { Some(on.into()) });
+            g.set(key, rule_flag_value(key, on));
         }
         self.commit_graph(window, cx);
     }
@@ -673,7 +677,8 @@ impl GateEditor {
                 }
                 col = col.child(chips);
                 let enabled = g.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
-                let locked = g.get("while_locked").and_then(|v| v.as_bool()).unwrap_or(false);
+                let locked_follows = g.get("while_locked").is_none();
+                let locked = graph::runs_while_locked(g.get("while_locked"), self.agent.settings().ipc.work_while_locked);
                 let outside = g.get("outside").and_then(|v| v.as_bool()).unwrap_or(false);
                 let mcp = g.get("mcp").and_then(|v| v.as_bool()).unwrap_or(false);
                 let public_name = g.get("public_name").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -697,10 +702,20 @@ impl GateEditor {
                                     }),
                             )
                             .child(
-                                FluentToggleSwitch::new("gate-prop-locked", locked)
-                                    .header(tr("Run while BetterRecall is locked"))
-                                    .on_toggle(move |on, window, cx| {
-                                        e2.update(cx, |this, cx| this.set_rule_flag("while_locked", on, window, cx));
+                                v_flex()
+                                    .gap(px(2.0))
+                                    .child(
+                                        FluentToggleSwitch::new("gate-prop-locked", locked)
+                                            .header(tr("Run while BetterRecall is locked"))
+                                            .on_toggle(move |on, window, cx| {
+                                                e2.update(cx, |this, cx| this.set_rule_flag("while_locked", on, window, cx));
+                                            }),
+                                    )
+                                    .when(locked_follows, |d| {
+                                        d.child(
+                                            caption(tr("Follows \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" in Settings."))
+                                                .text_color(t.text_secondary),
+                                        )
                                     }),
                             )
                             .child(
@@ -846,5 +861,17 @@ mod tests {
         };
         assert_eq!(Some("Get-Process\nGet-Date"), v.as_str());
         assert!(matches!(field_edit("[1]", "[1", FieldKind::Raw), Some(Err(_))));
+    }
+
+    #[test]
+    fn run_while_locked_shows_and_writes_what_the_rule_does_s20_d2() {
+        let _why = br_testwhy::why!("s20 D2: the visual editor showed a rule without while_locked as off although it follows the setting and runs, and switching it off removed the key; the missing key now shows the setting and off writes false");
+        assert!(graph::runs_while_locked(None, true));
+        assert!(!graph::runs_while_locked(None, false));
+        let off: Value = false.into();
+        assert!(!graph::runs_while_locked(Some(&off), true));
+        assert_eq!(Some(false), rule_flag_value("while_locked", false).and_then(|v| v.as_bool()));
+        assert_eq!(Some(true), rule_flag_value("while_locked", true).and_then(|v| v.as_bool()));
+        assert!(rule_flag_value("outside", false).is_none());
     }
 }

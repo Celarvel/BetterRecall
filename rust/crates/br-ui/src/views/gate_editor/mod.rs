@@ -900,12 +900,13 @@ impl GateEditor {
             return Vec::new();
         };
         let n = graph::rule_names(doc).len();
+        let locked_default = self.agent.settings().ipc.work_while_locked;
         (0..n)
             .map(|i| match graph::read_rule(doc, i) {
                 Ok(g) => RuleRow {
                     name: g.name(),
                     enabled: g.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true),
-                    while_locked: g.get("while_locked").and_then(|v| v.as_bool()).unwrap_or(false),
+                    while_locked: graph::runs_while_locked(g.get("while_locked"), locked_default),
                     powerful: g.is_powerful(),
                 },
                 Err(_) => RuleRow {

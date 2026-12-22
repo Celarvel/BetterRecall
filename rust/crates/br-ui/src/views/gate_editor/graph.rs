@@ -162,6 +162,10 @@ fn steps_from_value(v: &Value) -> Result<Vec<StepNode>, String> {
         .collect()
 }
 
+pub fn runs_while_locked(own: Option<&Value>, default: bool) -> bool {
+    own.and_then(Value::as_bool).unwrap_or(default)
+}
+
 pub fn read_rule(doc: &DocumentMut, idx: usize) -> Result<RuleGraph, String> {
     let tbl = doc
         .get("rule")
