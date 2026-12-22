@@ -62,7 +62,14 @@ fn assert_restored(h: &AgentHarness) {
 }
 
 fn privacy_log(h: &AgentHarness) -> String {
-    std::fs::read_to_string(DataPaths::privacy_log_file(&h.home)).expect("read privacy.log")
+    let start = Instant::now();
+    loop {
+        let log = std::fs::read_to_string(DataPaths::privacy_log_file(&h.home)).unwrap_or_default();
+        if log.contains("event=settings_restored") || start.elapsed() > Duration::from_secs(10) {
+            return log;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[test]
