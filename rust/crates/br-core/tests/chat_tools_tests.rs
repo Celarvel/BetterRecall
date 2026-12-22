@@ -266,3 +266,33 @@ fn lite_chat_has_no_transcript_tool() {
     );
     assert!(!format!("{evs:?}").contains("budget review"));
 }
+
+#[test]
+fn search_dates_without_an_offset_limit_the_search_b5() {
+    let _why = br_testwhy::why!("0.7.1 B5: from and to without a UTC offset were dropped, so the AI searched all time; they are local time now, and a date that cannot be read is answered with an error instead of a search");
+    let asks_to_share = |from: &str, to: &str| {
+        let (_t, store, _) = transcript_store();
+        let (svc, _) = service(
+            store,
+            AiShare::TEXT,
+            false,
+            vec![
+                call_sse("search_history", &format!("{{\"query\":\"budget review\",\"from\":\"{from}\",\"to\":\"{to}\"}}")),
+                answer_sse("Ok."),
+            ],
+        );
+        let mut evs = Vec::new();
+        svc.send(None, "budget?", &mut |e| evs.push(e), &CancelToken::none(), None);
+        let asks = evs.iter().any(|e| e.event_type == "approval");
+        assert!(asks || evs.iter().any(|e| e.event_type == "done"), "{evs:?}");
+        asks
+    };
+    let at = |minutes: i64, f: &str| (chrono::Local::now() - ChronoDuration::minutes(minutes)).format(f).to_string();
+    for f in ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M"] {
+        assert!(asks_to_share(&at(60, f), &at(5, f)), "{f} around the capture");
+        assert!(!asks_to_share(&at(20, f), &at(5, f)), "{f} after the capture");
+    }
+    assert!(asks_to_share("", ""));
+    assert!(!asks_to_share("last week", ""));
+    assert!(!asks_to_share("", "tomorrow"));
+}

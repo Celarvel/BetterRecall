@@ -12,7 +12,7 @@ use br_contracts::{
     AiDefaults, AiShare, CaptureKind, ChatDetail, ChatEvent, ChatMessage, ChatRecord, ChatSource,
     ChatSummary, SearchHit, SearchMode, SearchRequest, Settings, ThumbData,
 };
-use chrono::{DateTime, Duration as ChronoDuration, Local, NaiveDate, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Local, NaiveDate, NaiveDateTime, Utc};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
@@ -1134,6 +1134,10 @@ impl ChatService {
                     plans.push(Some(self.period_tool_plan(&store, call, &ai, ct)));
                     continue;
                 }
+                if bad_chat_dates(&call.args) {
+                    plans.push(Some(note_plan(&ai.share, Self::BAD_DATES_NOTE)));
+                    continue;
+                }
                 let q = arg_str(&call.args, "query");
                 emit(ChatEvent {
                     event_type: "search".to_string(),
@@ -1312,6 +1316,7 @@ impl ChatService {
 
     const PERIOD_MAX_HOURS: i64 = 24;
     const IMAGES_PER_CALL: usize = 20;
+    const BAD_DATES_NOTE: &str = "Nothing was searched: from or to is not a date. Use ISO 8601, for example 2026-01-31 or 2026-01-31T14:00:00.";
     const EXTRA_TOOLS: [&'static str; 3] = ["app_timeline", "get_transcript", "get_images"];
 
     fn is_known_tool(name: &str) -> bool {
@@ -1392,16 +1397,7 @@ impl ChatService {
         ai: &br_contracts::AiSettings,
         ct: &CancelToken,
     ) -> SharePlan {
-        let empty = |note: &str| SharePlan {
-            share: ai.share.clone(),
-            hits: vec![SharedHit {
-                ref_id: String::new(),
-                hit: SearchHit::default(),
-                text: note.to_string(),
-                image: None,
-            }],
-            images_unavailable: false,
-        };
+        let empty = |note: &str| note_plan(&ai.share, note);
         let from = parse_chat_date(&arg_str(&call.args, "from"), false);
         let to = match arg_str(&call.args, "to").as_str() {
             "" => Some(self.now()),
@@ -1890,6 +1886,29 @@ fn arg_str(o: &Map<String, Value>, name: &str) -> String {
         .unwrap_or_default()
 }
 
+fn note_plan(share: &str, note: &str) -> SharePlan {
+    SharePlan {
+        share: share.to_string(),
+        hits: vec![SharedHit {
+            ref_id: String::new(),
+            hit: SearchHit::default(),
+            text: note.to_string(),
+            image: None,
+        }],
+        images_unavailable: false,
+    }
+}
+
+fn bad_chat_dates(args: &Map<String, Value>) -> bool {
+    ["from", "to"].into_iter().any(|name| {
+        args.get(name).is_some_and(|v| match v {
+            Value::Null => false,
+            Value::String(s) => !s.trim().is_empty() && parse_chat_date(s.trim(), false).is_none(),
+            _ => true,
+        })
+    })
+}
+
 fn parse_chat_date(s: &str, end: bool) -> Option<DateTime<Utc>> {
     if s.is_empty() {
         return None;
@@ -1903,9 +1922,18 @@ fn parse_chat_date(s: &str, end: bool) -> Option<DateTime<Utc>> {
             br_contracts::local_range_start(day.and_hms_opt(0, 0, 0)?)
         });
     }
-    DateTime::parse_from_rfc3339(s)
-        .ok()
-        .map(|dt| dt.with_timezone(&Utc))
+    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
+        return Some(dt.with_timezone(&Utc));
+    }
+    let local = s.replacen(' ', "T", 1);
+    let t = ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M"]
+        .into_iter()
+        .find_map(|f| NaiveDateTime::parse_from_str(&local, f).ok())?;
+    Some(if end {
+        br_contracts::local_range_end(t)
+    } else {
+        br_contracts::local_range_start(t)
+    })
 }
 
 fn cut_chars(s: &str, n: usize) -> String {
