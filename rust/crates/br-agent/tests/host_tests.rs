@@ -2428,3 +2428,14 @@ fn a_hotkey_another_program_held_is_tried_again() {
     assert_eq!(tried, ["panic", "panic"]);
     agent.shutdown();
 }
+
+#[test]
+fn consent_turned_off_again_keeps_the_consent_pause() {
+    let _why = br_testwhy::why!("S21-B17: turning consent on and off quickly let the late window call of the first change clear the pause of the second; it reads the setting again first");
+    let dir = TempDir::new("s21-b17");
+    let agent = common::make_test_host(&dir);
+    agent.pause_controller().set("consent", None);
+    agent.clear_consent_pause();
+    assert!(agent.pause_controller().has("consent"), "no consent in the settings");
+    agent.shutdown();
+}

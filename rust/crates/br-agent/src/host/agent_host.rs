@@ -2849,7 +2849,7 @@ impl AgentHost {
                 }
                 let need_start_capture = next.capture.consented && !old_consented;
                 if need_start_capture {
-                    me.pause.clear("consent");
+                    me.clear_consent_pause();
                 }
                 let monitors_changed = old_monitors != next.capture.monitors;
                 if monitors_changed && let Some(c) = me.capture() {
@@ -2939,6 +2939,14 @@ impl AgentHost {
         }
         if old.update.auto != s.update.auto {
             self.sync_auto_updater();
+        }
+    }
+
+    // PRIVACY: Runs later on the window thread, so consent may be off again by then.
+    #[doc(hidden)]
+    pub fn clear_consent_pause(&self) {
+        if self.core.settings().current().capture.consented {
+            self.pause.clear("consent");
         }
     }
 
