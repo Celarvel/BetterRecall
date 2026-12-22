@@ -1057,6 +1057,34 @@ fn monitor_selection_follows_monitor_ids_across_a_hot_plug() {
 }
 
 #[test]
+fn a_monitor_missing_at_the_first_pin_is_added_when_it_comes_back() {
+    let _why = br_testwhy::why!("A11: a chosen monitor that was unplugged when the choice was first pinned was never captured after it came back; an incomplete pin is completed once all its pinned monitors and a new one match the chosen numbers");
+    let id = |o: &OutputInfo| o.device_name.clone();
+    let names = |v: &[OutputInfo]| v.iter().map(|o| o.device_name.clone()).collect::<Vec<_>>();
+    let (sel, pin) = MonitorSelection::resolve(&[0, 1], &[out_info(0, "A")], id, None);
+    assert_eq!(vec!["A"], names(&sel));
+    let pin = pin.unwrap();
+
+    let (sel, none) = MonitorSelection::resolve(&[0, 1], &[out_info(0, "B")], id, Some(&pin));
+    assert!(sel.is_empty() && none.is_none(), "B alone may be a monitor nobody chose");
+
+    let both = [out_info(0, "A"), out_info(1, "B"), out_info(2, "C")];
+    let (sel, full) = MonitorSelection::resolve(&[0, 1], &both, id, Some(&pin));
+    assert_eq!(vec!["A", "B"], names(&sel));
+    let full = full.expect("completed pin");
+    assert_eq!(vec!["A", "B"], full.ids);
+
+    let renumbered = [out_info(0, "C"), out_info(1, "A"), out_info(2, "B")];
+    let (sel, none) = MonitorSelection::resolve(&[0, 1], &renumbered, id, Some(&full));
+    assert_eq!(vec!["A", "B"], names(&sel));
+    assert!(none.is_none());
+
+    let (_, empty) = MonitorSelection::resolve(&[0], &[], id, None);
+    let (sel, _) = MonitorSelection::resolve(&[0], &both, id, empty.as_ref());
+    assert_eq!(vec!["A"], names(&sel), "a pin made while no monitor was on heals");
+}
+
+#[test]
 fn monitor_selection_empty_means_all_and_old_values_read_as_indices() {
     let _why = br_testwhy::why!("documented: empty capture.monitors selects all displays and legacy index-only selections resolve by index before pinning (a6a1160, agents.md 3.2)");
     let outs = [out_info(0, "A"), out_info(1, "B")];

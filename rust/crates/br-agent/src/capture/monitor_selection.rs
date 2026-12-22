@@ -41,10 +41,25 @@ impl MonitorSelection {
         if setting.is_empty() {
             return (outputs.to_vec(), None);
         }
+        let chosen: Vec<OutputInfo> = outputs
+            .iter()
+            .filter(|o| setting.contains(&o.index))
+            .cloned()
+            .collect();
         if let Some(pin) = pinned
             && pin.indices == setting
         {
             let ids: HashSet<String> = pin.ids.iter().map(|s| s.to_ascii_lowercase()).collect();
+            if pin.ids.len() < setting.len() && chosen.len() > pin.ids.len() {
+                let now: Vec<String> = chosen.iter().map(&id_of).collect();
+                if ids.iter().all(|id| now.iter().any(|n| n.eq_ignore_ascii_case(id))) {
+                    let pin = MonitorPin {
+                        indices: setting.to_vec(),
+                        ids: now,
+                    };
+                    return (chosen, Some(pin));
+                }
+            }
             let sel = outputs
                 .iter()
                 .filter(|o| ids.contains(&id_of(o).to_ascii_lowercase()))
@@ -52,11 +67,6 @@ impl MonitorSelection {
                 .collect();
             return (sel, None);
         }
-        let chosen: Vec<OutputInfo> = outputs
-            .iter()
-            .filter(|o| setting.contains(&o.index))
-            .cloned()
-            .collect();
         let pin = MonitorPin {
             indices: setting.to_vec(),
             ids: chosen.iter().map(&id_of).collect(),
