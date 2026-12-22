@@ -38,8 +38,11 @@ pub fn is_integrated_name(name: &str) -> bool {
     let w = words(name);
     let has = |s: &str| w.iter().any(|x| x == s);
     let after = |s: &str| w.iter().position(|x| x == s).and_then(|i| w.get(i + 1));
-    if has("adreno") || has("uhd") || has("iris") {
+    if has("adreno") || has("uhd") {
         return true;
+    }
+    if has("iris") {
+        return !contains_run(&w, &["xe", "max"]);
     }
     if has("intel") && contains_run(&w, &["hd", "graphics"]) {
         return true;
@@ -47,6 +50,9 @@ pub fn is_integrated_name(name: &str) -> bool {
     if has("arc") {
         let next = after("arc").map(String::as_str).unwrap_or("");
         return next == "graphics" || next.starts_with(|c: char| c.is_ascii_digit());
+    }
+    if has("radeon") && contains_run(&w, &["rx", "vega"]) {
+        return after("vega").is_some_and(|n| ["3", "6", "8", "10", "11"].contains(&n.as_str()));
     }
     if has("radeon") && !has("rx") && !has("pro") && !has("vii") {
         let next = after("radeon").map(String::as_str).unwrap_or("");
@@ -72,11 +78,18 @@ mod tests {
             ("AMD Radeon(TM) Graphics", 0x1002, GB / 2),
             ("Intel(R) Arc(TM) 140V GPU (16GB)", 0x8086, 2 * GB),
             ("Some new integrated GPU", 0x1002, GB),
+            ("AMD Radeon(TM) RX Vega 10 Graphics", 0x1002, 2 * GB),
+            ("AMD Radeon(TM) RX Vega 11 Graphics", 0x1002, 2 * GB),
+            ("Intel(R) Iris(R) Xe Graphics", 0x8086, 2 * GB),
         ] {
             assert!(is_integrated_gpu(name, bytes), "{name}");
             assert!(!is_discrete_adapter(name, vendor, bytes, false), "{name}");
         }
         assert!(is_discrete_adapter("AMD Radeon RX 6600", 0x1002, 8 * GB, false));
         assert!(is_discrete_adapter("Intel(R) Arc(TM) A770 Graphics", 0x8086, 16 * GB, false));
+        assert!(is_discrete_adapter("Radeon RX Vega 56", 0x1002, 8 * GB, false));
+        assert!(is_discrete_adapter("Radeon RX Vega 64", 0x1002, 8 * GB, false));
+        assert!(is_discrete_adapter("Radeon RX Vega M GH Graphics", 0x1002, 4 * GB, false));
+        assert!(is_discrete_adapter("Intel(R) Iris(R) Xe MAX Graphics", 0x8086, 4 * GB, false));
     }
 }
