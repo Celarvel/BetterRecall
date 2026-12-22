@@ -1041,20 +1041,28 @@ impl EncryptedStore {
     }
 
     pub fn readable_embedding_count(&self) -> Result<i64, StoreError> {
-        let skip: Vec<String> = {
+        let now = self.boot_instant.elapsed().as_millis() as i64;
+        let (skip, bad): (Vec<String>, Vec<i64>) = {
             let st = self.wl.lock();
             st.check_open()?;
-            st.unreadable_months.keys().cloned().collect()
+            (
+                st.unreadable_months.keys().cloned().collect(),
+                st.inflight.iter().filter(|&(_, &at)| at > now).map(|(&rid, _)| rid).collect(),
+            )
         };
-        if skip.is_empty() {
+        if skip.is_empty() && bad.is_empty() {
             return self.pending_embedding_count();
         }
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;
         Ok(r.query_scalar_i64(
             "SELECT count(*) FROM jobs j JOIN captures c ON c.rid = j.rid
-             WHERE c.kf_month IS NULL OR c.kf_month NOT IN (SELECT value FROM json_each($skip))",
-            &[("$skip", Value::Text(&serde_json::to_string(&skip)?))],
+             WHERE (c.kf_month IS NULL OR c.kf_month NOT IN (SELECT value FROM json_each($skip)))
+               AND j.rid NOT IN (SELECT value FROM json_each($bad))",
+            &[
+                ("$skip", Value::Text(&serde_json::to_string(&skip)?)),
+                ("$bad", Value::Text(&serde_json::to_string(&bad)?)),
+            ],
         )?
         .unwrap_or(0))
     }
@@ -1376,6 +1384,8 @@ impl EncryptedStore {
         Ok(id)
     }
 
+    const BAD_IMAGE_LEASES: i64 = 30;
+
     fn is_leased(&self, st: &WriteState, rid: i64, now: i64) -> bool {
         let timeout = self.embedding_lease_timeout_ms.load(Ordering::Relaxed);
         st.inflight.get(&rid).is_some_and(|&at| now - at < timeout)
@@ -1426,6 +1436,8 @@ impl EncryptedStore {
         seen: &mut HashSet<i64>,
         jobs: &mut Vec<PendingJob>,
     ) -> Result<Option<String>, StoreError> {
+        let timeout = self.embedding_lease_timeout_ms.load(Ordering::Relaxed);
+        let mut last_bad: Option<String> = None;
         let limit = (max + st.inflight.len()) as i64;
         let mut rows: Vec<JobRow> = Vec::new();
         Self::read_job_rows(st.w()?, TAKE_PENDING_SQL, limit, skip, &mut rows)?;
@@ -1457,8 +1469,12 @@ impl EncryptedStore {
                 st.inflight.insert(rid, lease_now);
                 continue;
             }
+            let mut whole_file = false;
             let img = match month.as_deref().filter(|_| has_kf) {
-                Some(m) => self.read_job_image(st, m, rid),
+                Some(m) => {
+                    whole_file = self.kf_conn(st, m, false).is_err();
+                    self.read_job_image(st, m, rid)
+                }
                 None => Ok(None),
             };
             let (data, mime) = match img {
@@ -1467,12 +1483,26 @@ impl EncryptedStore {
                     if let Err(e) = self.fail_locked(st, rid, "keyframe missing", false) {
                         Log::warn_err("embedding job without its keyframe", &e.to_string());
                         st.inflight.insert(rid, lease_now);
+                    } else {
+                        st.w()?.execute(
+                            "UPDATE captures SET has_keyframe=0 WHERE rid=$rid",
+                            &[("$rid", Value::Int64(rid))],
+                        )?;
                     }
                     continue;
                 }
                 Err(e) => {
                     let month = month.unwrap_or_default();
-                    st.inflight.insert(rid, lease_now);
+                    if !whole_file && !e.is_busy() {
+                        st.inflight.insert(rid, lease_now + (Self::BAD_IMAGE_LEASES - 1) * timeout);
+                        if last_bad.as_ref() != Some(&month) {
+                            Log::warn_err("an image cannot be read, its embedding waits", &e.to_string());
+                            last_bad = Some(month);
+                            continue;
+                        }
+                    } else {
+                        st.inflight.insert(rid, lease_now);
+                    }
                     if st.unreadable_months.insert(month.clone(), lease_now).is_none() {
                         Log::warn_err(
                             &format!("keyframes of {month} cannot be read, their embeddings wait"),
@@ -1484,6 +1514,9 @@ impl EncryptedStore {
             };
             if let Some(ref m) = month {
                 st.unreadable_months.remove(m);
+                if last_bad.as_ref() == Some(m) {
+                    last_bad = None;
+                }
             }
             jobs.push(PendingJob {
                 id,
@@ -2014,6 +2047,7 @@ impl EncryptedStore {
         let mut total = 0usize;
         let mut images = 0usize;
         let mut reason = None;
+        let mut stuck: HashSet<String> = HashSet::new();
         for chunk in rids.chunks(500) {
             let list = in_list(chunk);
             Self::delete_chats_citing_locked(st.w()?, chunk)?;
@@ -2053,9 +2087,12 @@ impl EncryptedStore {
                 st.inflight.remove(&rid);
             }
             for (m, l) in months {
-                if let Err(e) = self.delete_images_locked(st, &m, &l) {
+                if stuck.contains(&m) {
+                    images += l.len();
+                } else if let Err(e) = self.delete_images_locked(st, &m, &l) {
                     images += l.len();
                     reason.get_or_insert(e.to_string());
+                    stuck.insert(m);
                 }
             }
         }
@@ -2202,6 +2239,7 @@ impl EncryptedStore {
             let mut images_left = None;
             let mut rows_done = true;
             let set_aside = self.set_aside_with(&st, &rids)?;
+            let before = st.deleted.len();
             let n = match self.delete_rows_locked(&mut st, &rids) {
                 Ok(n) => n,
                 Err(e @ StoreError::ImagesLeft { rows, .. }) => {
@@ -2211,10 +2249,10 @@ impl EncryptedStore {
                 Err(e) => {
                     rows_done = false;
                     failed = Some(e);
-                    0
+                    st.deleted.len().saturating_sub(before)
                 }
             };
-            if rows_done {
+            if rows_done || n > 0 {
                 for path in set_aside {
                     if let Err(e) = delete_set_aside(&path) {
                         images_left.get_or_insert(StoreError::ImagesLeft {
@@ -3618,7 +3656,7 @@ impl EncryptedStore {
         let first = Self::month_str(from.timestamp_millis());
         let last = Self::month_str(to.timestamp_millis());
         // PRIVACY: called while images of a purge are left; a damaged file set aside since then may hold them.
-        self.delete_set_aside_in(&first, &last)?;
+        self.delete_set_aside_since(&first, &last, to.timestamp_millis())?;
         let months = self.kf_months().into_iter().filter(|m| (&first..=&last).contains(&m));
         self.sweep_orphan_keyframes(None, months.collect())
     }

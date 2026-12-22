@@ -1074,3 +1074,90 @@ fn retention_that_cannot_delete_an_image_still_clears_the_rest() {
     s.run_maintenance(&set, true).expect("next run");
     assert_eq!(s.keyframe_count_for_test().expect("cnt"), 0);
 }
+
+#[test]
+fn deleting_for_space_reports_images_it_could_not_delete() {
+    let _why = br_testwhy::why!("r-embed2 E1: rows whose images stayed on disk counted as freed space, so one storage check deleted a whole month; the error comes back and the guard stops after one batch");
+    let t = TempStore::new();
+    let ts = Utc::now() - ChronoDuration::days(1);
+    for i in 0..6 {
+        t.store()
+            .add_screen_capture(&screen(ts + ChronoDuration::seconds(i), "chrome.exe", "x", true))
+            .expect("add");
+    }
+    let lock = raw_month_db(&t, ts);
+    lock.exec_batch("BEGIN IMMEDIATE").expect("lock");
+    let res = t.store().delete_for_space(2);
+    lock.exec_batch("ROLLBACK").expect("unlock");
+    assert!(
+        matches!(res, Err(br_core::StoreError::ImagesLeft { rows: 2, images: 2, .. })),
+        "{res:?}"
+    );
+    assert_eq!(4, t.store().pending_embedding_count().expect("rows left"));
+    assert_eq!(2, t.store().delete_for_space(2).expect("free again"));
+}
+
+#[test]
+fn a_few_damaged_images_do_not_block_the_rest_of_their_month() {
+    let _why = br_testwhy::why!("r-embed2 E2: each damaged image shut out its whole month for a minute and came back too soon, so 3 bad ones among 20 kept all others waiting; only the bad ones wait, a reindex ends without them");
+    let t = TempStore::new();
+    let s = t.store();
+    let ts = Utc::now() - ChronoDuration::days(40);
+    let ids: Vec<String> = (0..20)
+        .map(|i| {
+            s.add_screen_capture(&screen(ts + ChronoDuration::seconds(i), "chrome.exe", "x", true))
+                .expect("add")
+        })
+        .collect();
+    let lock = raw_month_db(&t, ts);
+    lock.exec_batch("UPDATE kf SET data = 7 WHERE rid IN (4, 11, 18)")
+        .expect("damage");
+    drop(lock);
+    let mut got = Vec::new();
+    for _ in 0..6 {
+        for j in s.take_pending_embeddings(4).expect("take") {
+            s.set_embedding(&j.id, &vec_seeded(1), &vec_info()).expect("embed");
+            got.push(j.id);
+        }
+    }
+    assert_eq!(17, got.len());
+    assert!([3, 10, 17].iter().all(|&i| !got.contains(&ids[i])));
+    assert_eq!(0, s.readable_embedding_count().expect("readable"));
+    assert_eq!(3, s.pending_embedding_count().expect("all"));
+}
+
+#[test]
+fn a_busy_image_file_is_waited_for_once_per_purge() {
+    let _why = br_testwhy::why!("r-embed2 E3: every 500 rows of a purge waited 5 s again for the same busy image file while holding the write lock (1600 rows: 28 s); the first failure skips the other images of that month");
+    let t = TempStore::new();
+    let s = t.store();
+    s.seed_backlog_for_selftest(1600, t.home.path(), FAKE_WEBP, "image/webp").expect("seed");
+    let ts = Utc::now() - ChronoDuration::days(1);
+    let lock = raw_month_db(&t, ts);
+    lock.exec_batch("BEGIN IMMEDIATE").expect("lock");
+    let sw = Instant::now();
+    let res = s.purge(&PurgeScope::range(ts - ChronoDuration::days(3), Utc::now()));
+    let took = sw.elapsed();
+    lock.exec_batch("ROLLBACK").expect("unlock");
+    assert!(
+        matches!(res, Err(br_core::StoreError::ImagesLeft { rows: 1600, images: 1600, .. })),
+        "{res:?}"
+    );
+    assert!(took < Duration::from_secs(14), "{took:?}");
+    s.run_maintenance(&Settings::default(), false).expect("sweep");
+    assert_eq!(0, s.keyframe_count_for_test().expect("images"));
+}
+
+#[test]
+fn a_capture_whose_image_is_missing_is_not_tried_again_for_ever() {
+    let _why = br_testwhy::why!("r-embed2 S3: a capture set aside because its image is missing still claimed to have one, so every retry pass queued it again");
+    let t = TempStore::new();
+    let s = t.store();
+    let ts = Utc::now();
+    let id = s.add_screen_capture(&screen(ts, "chrome.exe", "x", true)).expect("add");
+    raw_month_db(&t, ts).exec_batch("DELETE FROM kf").expect("lose the image");
+    assert!(s.take_pending_embeddings(4).expect("take").is_empty());
+    assert_eq!(0, s.pending_embedding_count().expect("jobs"));
+    assert!(s.requeue_set_aside(None, 4).expect("requeue").is_empty());
+    assert_eq!(1, s.count_purge(&PurgeScope::for_id(&id)).expect("row"));
+}

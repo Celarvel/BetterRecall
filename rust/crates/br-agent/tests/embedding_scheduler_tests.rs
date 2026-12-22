@@ -2646,6 +2646,7 @@ fn captures_given_up_by_an_older_version_come_back_through_the_filter() {
     }
     assert_eq!(0, rs.pending());
     let (sched, sup) = flaky_sched(rs.store.clone(), Settings::default());
+    step_until(&sched, || rs.store.stats().unwrap().rows == 8);
     unkept(&rs, 1, "newcase", 60);
     step_until(&sched, || rs.store.stats().unwrap().rows == 9);
     for i in 0..9 {
@@ -2711,6 +2712,25 @@ fn a_model_switch_during_a_worker_run_leaves_old_text_vectors_stale() {
     assert_eq!("siglip2", sup.hello().unwrap().model);
     assert_eq!(0, rs.pending());
     assert_eq!(3, rs.store.count_stale_vectors().unwrap());
+    sched.stop();
+    sup.dispose();
+}
+
+#[test]
+fn one_crash_on_an_old_capture_sends_the_other_old_ones_to_the_check() {
+    let _why = br_testwhy::why!("r-embed2 S1: with a driver that crashes on every image each old capture cost a worker crash (31 captures: 34 starts); after the first crash the others only take the sensitive-image check until a vector is saved");
+    let rs = RealStore::new("aside-storm");
+    for i in 0..31u8 {
+        let mut c = new_screen_capture(vec![1, 2, i]);
+        c.title = format!("stormcase{i}");
+        c.keep_keyframe = true;
+        let id = rs.store.add_screen_capture(&c).expect("add");
+        rs.store.fail_embedding(&id, "worker crashed").expect("fail");
+    }
+    let (sched, sup, launcher) = crashing_sched(&rs, Settings::default(), |r| r.op == "embed_image");
+    step_until(&sched, || rs.store.stats().unwrap().rows == 31);
+    assert!(launcher.starts() <= 3, "{} worker starts", launcher.starts());
+    assert_eq!(1, found(&rs, "stormcase30"));
     sched.stop();
     sup.dispose();
 }

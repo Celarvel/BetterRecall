@@ -121,6 +121,8 @@ struct AsideState {
     due: i64,
     wait: Duration,
     working: bool,
+    saved: bool,
+    crashes: u32,
     before: Option<(i64, i64)>,
     ids: HashSet<String>,
 }
@@ -246,6 +248,8 @@ impl EmbeddingScheduler {
                 due: i64::MIN,
                 wait: Self::ASIDE_RETRY,
                 working: false,
+                saved: false,
+                crashes: 0,
                 before: None,
                 ids: HashSet::new(),
             }),
@@ -637,6 +641,21 @@ impl EmbeddingScheduler {
         let mut a = self.aside();
         a.due = i64::MIN;
         a.wait = Self::ASIDE_RETRY;
+        a.saved = false;
+        a.crashes = 0;
+    }
+
+    fn vector_saved(&self) {
+        let mut a = self.aside();
+        a.saved = true;
+        a.crashes = 0;
+    }
+
+    fn aside_crashed(&self, id: &str) {
+        let mut a = self.aside();
+        if a.ids.contains(id) {
+            a.crashes += 1;
+        }
     }
 
     fn aside_worked(&self, id: &str) {
@@ -694,12 +713,20 @@ impl EmbeddingScheduler {
             return 0;
         }
         let mut attempts = self.inner.attempts.lock().unwrap_or_else(|e| e.into_inner());
+        let check_only = a.crashes >= if a.saved { 2 } else { 1 };
         let mut n = 0;
         for j in jobs.iter_mut().filter(|j| a.ids.contains(&j.id)) {
             j.fresh = false;
             attempts
                 .entry(j.id.clone())
                 .or_insert(Self::MAX_CRASH_ATTEMPTS - 1);
+            if check_only {
+                self.inner
+                    .check_only
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(j.id.clone());
+            }
             n += 1;
         }
         n
@@ -821,7 +848,10 @@ impl EmbeddingScheduler {
                 if !wake_now {
                     let w = self.inner.wake.lock().unwrap_or_else(|e| e.into_inner());
                     if !w.signaled && !ct.is_cancelled() {
-                        let _ = self.inner.wake_cv.wait_timeout(w, wait);
+                        let _ = self
+                            .inner
+                            .wake_cv
+                            .wait_timeout_while(w, wait, |w| !w.signaled && !ct.is_cancelled());
                     }
                 }
             }
@@ -872,7 +902,6 @@ impl EmbeddingScheduler {
             let mut tried = false;
             if !fake
                 && taken.as_ref().is_ok_and(Vec::is_empty)
-                && self.has_accepted_space()
                 && self.retry_set_aside(&store)
             {
                 tried = true;
@@ -1046,6 +1075,7 @@ impl EmbeddingScheduler {
                             job.id,
                             e.message()
                         ));
+                        self.aside_crashed(&job.id);
                         if let Some(wait) = self.give_up(&store, job, &s, e.message()) {
                             return wait;
                         }
@@ -1064,6 +1094,7 @@ impl EmbeddingScheduler {
                             "embedding {}: the worker keeps crashing on it; set aside",
                             job.id
                         ));
+                        self.aside_crashed(&job.id);
                         if let Some(wait) = self.give_up(&store, job, &s, "worker crashed") {
                             return wait;
                         }
@@ -1303,6 +1334,7 @@ impl EmbeddingScheduler {
             store
                 .set_embedding(&job.id, &vec, &space)
                 .map_err(JobErr::store)?;
+            self.vector_saved();
             self.inner.store_failures.store(0, Ordering::Release);
             self.inner.processed.fetch_add(1, Ordering::AcqRel);
         } else {
@@ -1331,6 +1363,7 @@ impl EmbeddingScheduler {
             store
                 .set_embedding(&job.id, &t.vector, &space)
                 .map_err(JobErr::store)?;
+            self.vector_saved();
             self.inner.store_failures.store(0, Ordering::Release);
             self.inner.processed.fetch_add(1, Ordering::AcqRel);
         }

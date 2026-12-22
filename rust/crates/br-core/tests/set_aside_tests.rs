@@ -148,6 +148,9 @@ fn a_file_set_aside_goes_with_its_captures() {
     assert!(m.t.store().purge(&id_scope(&m.first)).is_err(), "the image is left");
     m.add().unwrap();
     assert_eq!(1, m.set_aside().len());
+    let later = Utc::now() + Duration::seconds(1);
+    m.t.store().delete_images_left_in(m.now, later).unwrap();
+    assert_eq!(1, m.set_aside().len(), "a purge made after it was set aside looks at its captures itself");
     m.t.store().delete_images_left_in(m.now, m.now).unwrap();
     assert!(m.set_aside().is_empty(), "the retry of that purge takes the file");
 

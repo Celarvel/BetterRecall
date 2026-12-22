@@ -62,6 +62,13 @@ pub(crate) fn proves_damage(path: &Path, key: &[u8]) -> bool {
     })
 }
 
+struct SetAside {
+    month: String,
+    last: i64,
+    at_ms: i64,
+    path: PathBuf,
+}
+
 impl EncryptedStore {
     pub(crate) fn month_is_damaged(&self, path: &Path, e: &StoreError) -> bool {
         e.is_corrupt()
@@ -105,7 +112,7 @@ impl EncryptedStore {
         Ok(())
     }
 
-    fn files_set_aside(&self) -> Vec<(String, i64, PathBuf)> {
+    fn files_set_aside(&self) -> Vec<SetAside> {
         let Ok(entries) = fs::read_dir(&self.kf_dir) else {
             return Vec::new();
         };
@@ -114,8 +121,13 @@ impl EncryptedStore {
             .filter_map(|e| {
                 let name = e.file_name().into_string().ok()?;
                 let (month, rest) = name.strip_suffix(".db")?.split_once(".damaged-")?;
-                let last = rest.split_once('-')?.0.parse().ok()?;
-                Some((month.to_string(), last, e.path()))
+                let (last, at_ms) = rest.split_once('-')?;
+                Some(SetAside {
+                    month: month.to_string(),
+                    last: last.parse().ok()?,
+                    at_ms: at_ms.parse().ok()?,
+                    path: e.path(),
+                })
             })
             .collect()
     }
@@ -127,7 +139,7 @@ impl EncryptedStore {
         rids: &[i64],
     ) -> Result<Vec<PathBuf>, StoreError> {
         let mut out = Vec::new();
-        for (month, last, path) in self.files_set_aside() {
+        for SetAside { month, last, path, .. } in self.files_set_aside() {
             for chunk in rids.chunks(500) {
                 let hit = st.w()?.query_scalar_i64(
                     &format!(
@@ -145,18 +157,23 @@ impl EncryptedStore {
         Ok(out)
     }
 
-    pub(crate) fn delete_set_aside_in(&self, first: &str, last: &str) -> Result<(), StoreError> {
+    pub(crate) fn delete_set_aside_since(
+        &self,
+        first: &str,
+        last: &str,
+        since_ms: i64,
+    ) -> Result<(), StoreError> {
         let _st = self.wl.lock();
-        for (month, _, path) in self.files_set_aside() {
-            if (first..=last).contains(&month.as_str()) {
-                delete_set_aside(&path)?;
+        for f in self.files_set_aside() {
+            if (first..=last).contains(&f.month.as_str()) && f.at_ms > since_ms {
+                delete_set_aside(&f.path)?;
             }
         }
         Ok(())
     }
 
     pub(crate) fn drop_finished_set_aside(&self, st: &WriteState) -> Result<(), StoreError> {
-        for (month, _, path) in self.files_set_aside() {
+        for SetAside { month, path, .. } in self.files_set_aside() {
             let left = st.w()?.query_scalar_i64(
                 "SELECT 1 FROM captures WHERE kf_month=$m LIMIT 1",
                 &[("$m", Value::Text(&month))],

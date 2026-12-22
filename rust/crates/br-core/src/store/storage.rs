@@ -251,7 +251,14 @@ impl EncryptedStore {
                     if rids.is_empty() {
                         break;
                     }
-                    total += self.delete_expired_locked(&mut st, &rids)?;
+                    total += match self.delete_rows_locked(&mut st, &rids) {
+                        Err(StoreError::ImagesLeft { rows, images, reason }) => {
+                            let e = StoreError::ImagesLeft { rows: total + rows, images, reason };
+                            Log::warn_err("storage: no space freed", &e.to_string());
+                            return Err(e);
+                        }
+                        r => r?,
+                    };
                 }
                 if total > 0 {
                     self.drop_empty_month_files_locked(&mut st)?;
@@ -559,10 +566,8 @@ impl EncryptedStore {
         for m in self.kf_months() {
             let p = self.kf_path(&m);
             files += Self::file_size(&p) + Self::file_size(&wal_path(&p));
-            match self.kf_conn(&mut st, &m, false) {
-                Ok(Some(c)) => free += free_bytes(c),
-                Ok(None) => {}
-                Err(e) => Log::warn_err(&format!("keyframes of {m} cannot be read"), &e.to_string()),
+            if let Ok(Some(c)) = self.kf_conn(&mut st, &m, false) {
+                free += free_bytes(c);
             }
         }
         Ok(StorageUse {
