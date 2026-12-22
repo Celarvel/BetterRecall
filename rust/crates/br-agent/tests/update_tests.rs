@@ -2515,3 +2515,22 @@ fn a_clock_that_was_ahead_does_not_stop_updates() {
     assert_eq!(launches.lock().unwrap().len(), 1);
     host.shutdown();
 }
+
+#[test]
+fn start_removes_the_folders_of_versions_that_are_not_newer() {
+    let _why = br_testwhy::why!("S21-B8: a cancelled download left its partial installer of hundreds of MB on disk after the user updated by hand; cleanup_on_start removed only the finished download");
+    let (dir, host, _server, _key, _launches) = ready_updater("upd-old-dirs", b"old-dirs");
+    let root = DataPaths::updates_dir(&dir.path().join("home"));
+    for name in ["0.1.9", "0.2.0", "0.3.0", "trust"] {
+        fs::create_dir_all(root.join(name)).unwrap();
+        fs::write(root.join(name).join("Setup.exe.part"), b"part").unwrap();
+    }
+    host.updater().cleanup_on_start();
+    let left = |n: &str| root.join(n).join("Setup.exe.part").exists();
+    assert_eq!(
+        (left("0.1.9"), left("0.2.0"), left("0.3.0"), left("trust")),
+        (false, false, true, true),
+        "a newer partial download resumes, the trust files stay"
+    );
+    host.shutdown();
+}

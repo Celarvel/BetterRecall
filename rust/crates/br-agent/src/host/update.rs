@@ -382,6 +382,7 @@ impl UpdateManager {
         let Ok(running) = Version::parse(&cfg.current_version) else {
             return;
         };
+        clean_old_version_dirs(&DataPaths::updates_dir(&self.home), &running);
         let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(dl_ver_str) = rt.persisted.downloaded.clone() {
             let is_newer = Version::parse(&dl_ver_str).is_ok_and(|v| v > running);
@@ -2054,6 +2055,19 @@ fn clean_other_version_dirs(updates_root: &Path, keep_version: &str) {
             continue;
         }
         let _ = fs::remove_dir_all(entry.path());
+    }
+}
+
+fn clean_old_version_dirs(updates_root: &Path, running: &Version) {
+    let Ok(entries) = fs::read_dir(updates_root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|t| t.is_dir())
+            && Version::parse(&entry.file_name().to_string_lossy()).is_ok_and(|v| v <= *running)
+        {
+            let _ = fs::remove_dir_all(entry.path());
+        }
     }
 }
 
