@@ -242,10 +242,6 @@ impl AiDefaults {
         a.provider == Self::LOCAL
     }
 
-    pub fn ends_guarantee(a: &AiSettings) -> bool {
-        a.enabled && !Self::is_local(a)
-    }
-
     pub fn sends_images(a: &AiSettings) -> bool {
         !Self::is_local(a) || a.local_vision
     }

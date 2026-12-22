@@ -167,34 +167,6 @@ fn update_item(u: &UpdateStatus) -> StatusItem {
     StatusItem { glyph: SYNC, title, detail, tone, target: (Page::Settings, Some("about")) }
 }
 
-fn guarantee_item(s: &Settings) -> StatusItem {
-    use crate::views::notices::DataExit;
-    let exits = crate::views::notices::data_exits(s);
-    let on = |e: DataExit| exits.contains(&e);
-    let (detail, tone, group) = if on(DataExit::CloudAi) {
-        (tr("Off: cloud AI is on").to_string(), Tone::Caution, "ai")
-    } else if on(DataExit::Screenshots) {
-        (tr("Off: Recall Gate can send screenshots to the internet").to_string(), Tone::Caution, "gate")
-    } else if on(DataExit::GateHosts) {
-        (tr("Off: Recall Gate can reach the internet").to_string(), Tone::Caution, "integrations")
-    } else if on(DataExit::Integrations) {
-        (tr("Off: integrations can reach the network").to_string(), Tone::Caution, "integrations")
-    } else if on(DataExit::LocalApi) {
-        (tr("Off: the localhost API is on").to_string(), Tone::Caution, "integrations")
-    } else if s.update.auto {
-        (tr("On, except updates and model downloads").to_string(), Tone::Good, "privacy")
-    } else {
-        (tr("On, except model downloads").to_string(), Tone::Good, "privacy")
-    };
-    StatusItem {
-        glyph: SHIELD,
-        title: tr("No-network guarantee").to_string(),
-        detail,
-        tone,
-        target: (Page::Settings, Some(group)),
-    }
-}
-
 fn gate_item(s: &Settings) -> StatusItem {
     StatusItem {
         glyph: CODE_PROMPT,
@@ -315,7 +287,6 @@ pub fn render_home_page(
     };
     let mut status_items = vec![capture_item, update_item(&agent.update_status())];
     if !is_offline && !is_connecting {
-        status_items.push(guarantee_item(&settings));
         status_items.push(gate_item(&settings));
         status_items.push(fallback_item(st.fallbacks.len()));
     }

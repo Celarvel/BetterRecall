@@ -1894,7 +1894,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         label: "AI Features",
         description: Some("Turns on AI Ask and the Describe button for captures with an image."),
         min: None, max: None, choices: &[],
-        warning: Some("With a cloud provider, turning this on ends BetterRecall's no-network guarantee: BetterRecall can then send a capture image to the AI provider when you press Send. Local AI keeps the guarantee."),
+        warning: Some("With a cloud provider, turning this on ends BetterRecall's no-network guarantee: BetterRecall can then send a capture image to the AI provider when you press Send. Local AI keeps the guarantee, unless its model runs in the cloud."),
         enabled_when: None,
     },
     SettingDescriptor {

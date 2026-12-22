@@ -470,6 +470,9 @@ impl MainShell {
             window,
             |this, _, ev: &AboutEvent, window, cx| match ev {
                 AboutEvent::ShowDonate => this.open_donate(false, window, cx),
+                AboutEvent::OpenSettings(group) => {
+                    this.navigate(Page::Settings, Some(group.to_string()), window, cx);
+                }
             },
         ));
         subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {

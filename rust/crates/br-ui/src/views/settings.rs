@@ -233,7 +233,7 @@ const DONE_BEFORE_CLOSE_TEXT: &str = "The change had already been made when the 
 
 const RECOVERY_LOST_TEXT: &str = "BetterRecall locked before you saved the recovery code. Create a new one.";
 
-pub const LOCAL_AI_ENABLE_TEXT: &str = "Local AI sends your questions and, if you allow it, redacted capture images to an AI server on this PC. BetterRecall itself sends nothing off this PC, so its no-network guarantee stays on.\n\n\
+pub const LOCAL_AI_ENABLE_TEXT: &str = "Local AI sends your questions and, if you allow it, redacted capture images to an AI server on this PC. BetterRecall itself sends nothing off this PC, so its no-network guarantee stays on, unless you pick a model known to run in the cloud.\n\n\
      - The server is a separate program. Its own network use is outside BetterRecall's promise.\n\
      - A server on localhost is not always local: Ollama's cloud models and proxies such as LiteLLM listen on localhost and forward what you send to the internet. Ollama on port 11434 is the default here.\n\
      - The same redaction, previews, approvals and audit entries apply as for cloud providers.";
@@ -4977,6 +4977,16 @@ impl SettingsShellView {
                 && let Some(bar) = self.guarantee_banner(
                     "settings-ai-guarantee-off",
                     tr("No-network guarantee off: cloud describe is on."),
+                    settings_bar_w,
+                    cx,
+                )
+            {
+                cards.push(bar);
+            }
+            if crate::mock::local_ai_in_cloud(&self.editor.working.ai)
+                && let Some(bar) = self.guarantee_banner(
+                    "settings-local-ai-guarantee-off",
+                    tr("No-network guarantee off: the Local AI model runs in the cloud."),
                     settings_bar_w,
                     cx,
                 )

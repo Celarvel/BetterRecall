@@ -4,6 +4,7 @@
 
 use chrono::{DateTime, Duration, Utc};
 
+use crate::i18n::tr;
 use crate::mock::Settings;
 
 pub const SNOOZE_DAYS: i64 = 30;
@@ -11,6 +12,7 @@ pub const SNOOZE_DAYS: i64 = 30;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DataExit {
     CloudAi,
+    LocalCloudModel,
     GateHosts,
     Integrations,
     LocalApi,
@@ -20,6 +22,7 @@ pub enum DataExit {
 pub fn data_exits(s: &Settings) -> Vec<DataExit> {
     [
         (DataExit::CloudAi, crate::mock::ai_ends_guarantee(&s.ai)),
+        (DataExit::LocalCloudModel, crate::mock::local_ai_in_cloud(&s.ai)),
         (DataExit::GateHosts, gate_reaches_internet(s)),
         (DataExit::Integrations, integrations_reach_network(s)),
         (DataExit::LocalApi, local_api_on(s)),
@@ -40,6 +43,7 @@ pub fn guarantee_notice_id(s: &Settings) -> Option<String> {
         .into_iter()
         .map(|e| match e {
             DataExit::CloudAi => 'c',
+            DataExit::LocalCloudModel => 'm',
             DataExit::GateHosts => 'g',
             DataExit::Integrations => 'i',
             DataExit::LocalApi => 'l',
@@ -47,6 +51,41 @@ pub fn guarantee_notice_id(s: &Settings) -> Option<String> {
         })
         .collect();
     (!reasons.is_empty()).then(|| format!("nonet{reasons}"))
+}
+
+pub struct GuaranteeStatus {
+    pub on: bool,
+    pub lines: Vec<&'static str>,
+    pub group: &'static str,
+}
+
+pub fn guarantee_status(s: &Settings) -> GuaranteeStatus {
+    let exits = data_exits(s);
+    let shots = exits.contains(&DataExit::Screenshots);
+    let off: Vec<(&'static str, &'static str)> = exits
+        .iter()
+        .filter(|e| !(shots && **e == DataExit::GateHosts))
+        .map(|e| match e {
+            DataExit::CloudAi => (tr("Off: cloud AI is on"), "ai"),
+            DataExit::LocalCloudModel => (tr("Off: the Local AI model runs in the cloud"), "ai"),
+            DataExit::Screenshots => (tr("Off: Recall Gate can send screenshots to the internet"), "gate"),
+            DataExit::GateHosts => (tr("Off: Recall Gate can reach the internet"), "integrations"),
+            DataExit::Integrations => (tr("Off: integrations can reach the network"), "integrations"),
+            DataExit::LocalApi => (tr("Off: the localhost API is on"), "integrations"),
+        })
+        .collect();
+    match off.first() {
+        Some((_, group)) => GuaranteeStatus { on: false, group, lines: off.iter().map(|(l, _)| *l).collect() },
+        None => GuaranteeStatus {
+            on: true,
+            group: "privacy",
+            lines: vec![if s.update.auto {
+                tr("On, except updates and model downloads")
+            } else {
+                tr("On, except model downloads")
+            }],
+        },
+    }
 }
 
 pub fn gate_reaches_internet(s: &Settings) -> bool {
@@ -97,4 +136,27 @@ pub fn snooze(snoozed: &str, id: &str, now: DateTime<Utc>) -> String {
         joined = out.join(",");
     }
     joined
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_local_ai_cloud_model_ends_the_guarantee_s20_r12() {
+        let _why = br_testwhy::why!("s20 R12: the no-network guarantee read On while Local AI used a model that runs in the cloud; known cloud models now turn it off with their own banner id, models on this PC keep it");
+        let mut s = Settings::default();
+        s.ai.enabled = true;
+        s.ai.provider = "local".to_string();
+        s.ai.model = "qwen3:8b".to_string();
+        assert!(guarantee_status(&s).on);
+        assert_eq!(guarantee_notice_id(&s), None);
+        s.ai.model = "gpt-oss:120b-cloud".to_string();
+        let st = guarantee_status(&s);
+        assert!(!st.on);
+        assert_eq!(st.group, "ai");
+        assert_eq!(guarantee_notice_id(&s).as_deref(), Some("nonetm"));
+        s.ai.enabled = false;
+        assert!(guarantee_status(&s).on);
+    }
 }

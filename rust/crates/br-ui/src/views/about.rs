@@ -20,7 +20,7 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption};
 use crate::i18n::{tr, trf};
 use crate::links;
-use crate::mock::{AgentApi, AgentErrors, friendly_error_text};
+use crate::mock::{AgentApi, AgentErrorKind, AgentErrors, friendly_error_text};
 use crate::platform;
 use crate::platform::dev_mode::DevModeMachineFlag;
 use crate::views::presence::{
@@ -162,6 +162,7 @@ pub fn dev_mode_dialog_key_action(
 
 pub enum AboutEvent {
     ShowDonate,
+    OpenSettings(&'static str),
 }
 
 impl EventEmitter<AboutEvent> for AboutView {}
@@ -568,6 +569,45 @@ impl Render for AboutView {
             )
         };
 
+        let conn = self.agent.connection_state();
+        let guarantee = if matches!(conn, AgentErrorKind::NotRunning | AgentErrorKind::NotTrusted) {
+            Err(friendly_error_text(conn, None))
+        } else if !self.agent.has_status() {
+            Err(tr("Connecting to BetterRecall…").to_string())
+        } else {
+            Ok(crate::views::notices::guarantee_status(&settings))
+        };
+        let guarantee_card = fluent_card(&t).px(px(16.0)).py(px(12.0)).child(
+            h_flex()
+                .w_full()
+                .gap(px(16.0))
+                .items_center()
+                .justify_between()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(2.0))
+                        .child(body_strong(tr("No-network guarantee")).text_color(t.text_primary))
+                        .map(|col| match &guarantee {
+                            Ok(g) => {
+                                let color = if g.on { t.text_secondary } else { t.system_caution };
+                                col.children(g.lines.iter().map(|l| caption(*l).text_color(color)))
+                            }
+                            Err(text) => col.child(caption(text.clone()).text_color(t.text_secondary)),
+                        }),
+                )
+                .when_some(guarantee.as_ref().ok().map(|g| g.group), |row, group| {
+                    row.child(
+                        FluentButton::new("about-guarantee")
+                            .label(tr("Open"))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(AboutEvent::OpenSettings(group));
+                            })),
+                    )
+                }),
+        );
+
         let bug_report_url =
             links::build_bug_report_url(env!("CARGO_PKG_VERSION"), &self.windows_build);
         let update_dialog = if self.update_view.read(cx).has_dialog() {
@@ -681,6 +721,7 @@ impl Render for AboutView {
                                     .child(self.update_view.clone()),
                             ),
                         )
+                        .child(guarantee_card)
                         .child(link_row(
                             "about-website",
                             "Celarvel",

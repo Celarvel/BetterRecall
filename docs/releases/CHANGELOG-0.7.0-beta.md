@@ -194,6 +194,11 @@ Status is "fixed" unless an entry says otherwise. Plan section numbers are shown
 - `9e0174e4`: Escape works in every dialog of the Recall Gate page (it was bound to the scroll area beside the dialog). Escape in the "Rules keep running while BetterRecall is locked" notice changes nothing, and the notice comes back later.
 - `9e0174e4`: "Review rule actions" fits inside the dialog, and the Recall Gate dialogs get shorter in a low window.
 
+### No-network guarantee status
+
+- Home no longer has the "No-network guarantee" button (asked for in hand test round 1). Settings > About has a card with the state, every reason it is off, and a button to the matching settings (`notices.rs::guarantee_status`).
+- **R12**: Local AI with a model known to run in the cloud (for example `gpt-oss:120b-cloud`) turns the guarantee off: banner in Settings > AI Features (id letter `m`) and the About card. A model on this PC keeps the guarantee.
+
 ## Tests and harness
 
 - Conformance harness raced on worker start (`wait_for_worker_warm` returned on device "starting") and on agent exit (UI driver killed with exit 0, next call panicked); now waits for a real device and respawns the driver once. `7fa02cd`
