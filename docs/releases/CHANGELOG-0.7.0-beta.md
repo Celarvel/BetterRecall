@@ -190,6 +190,9 @@ Status is "fixed" unless an entry says otherwise. Plan section numbers are shown
 - `318cb9d8`: The History, Edit rules and Changed rules file dialogs fit inside the dialog; the run time is no longer cut.
 - `318cb9d8`: Catppuccin Latte warning text ("Powerful") is darker: 2.3:1 before, at least 4.5:1 now.
 - `318cb9d8`: "Rules saved." goes away after undo or redo in the rule editor.
+- `9e0174e4`: Leaving the page or locking while a password check runs cancels it. Before, Bypass Permissions was turned on although the dialog was gone (MCP pages, Settings).
+- `9e0174e4`: Escape works in every dialog of the Recall Gate page (it was bound to the scroll area beside the dialog). Escape in the "Rules keep running while BetterRecall is locked" notice changes nothing, and the notice comes back later.
+- `9e0174e4`: "Review rule actions" fits inside the dialog, and the Recall Gate dialogs get shorter in a low window.
 
 ## Tests and harness
 
