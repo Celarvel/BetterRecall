@@ -18,7 +18,7 @@ use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::controls::{
     FluentButton, FluentInfoBar, FluentProgressRing, InfoBarSeverity, MenuFlyoutEntry,
-    flyout_shadows, menu_action, render_content_dialog, render_menu_flyout,
+    flyout_shadows, menu_action, render_content_dialog, render_context_menu, render_menu_flyout,
 };
 use crate::fluent::icons::{DELETE, PLAY, VIDEO, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
@@ -616,23 +616,13 @@ impl ReplaysView {
         ];
 
         let flyout = render_menu_flyout(entries, None, false, false, t);
-        let left_x = f32::from(menu.anchor.x).max(8.0);
-        let top_y = f32::from(menu.anchor.y).max(8.0);
-        Some(
-            div()
-                .id("replay-menu-backdrop")
-                .absolute()
-                .inset_0()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.row_menu = None;
-                        cx.notify();
-                    }),
-                )
-                .child(div().absolute().left(px(left_x)).top(px(top_y)).child(flyout))
-                .into_any_element(),
-        )
+        let weak = cx.entity().downgrade();
+        Some(render_context_menu("replay-menu-backdrop", menu.anchor, flyout, move |cx| {
+            let _ = weak.update(cx, |this, cx| {
+                this.row_menu = None;
+                cx.notify();
+            });
+        }))
     }
 
     fn render_dialog(
@@ -1026,7 +1016,8 @@ impl Render for ReplaysView {
                         .hover(move |s| s.bg(hover_bg))
                         .on_mouse_down(
                             MouseButton::Right,
-                            cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                            cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                                window.focus(&this.focus_handle, cx);
                                 this.row_menu = Some(ReplayMenuState {
                                     clip: clip_ctx.clone(),
                                     anchor: ev.position,
@@ -1122,6 +1113,12 @@ impl Render for ReplaysView {
                         cx.notify();
                         cx.stop_propagation();
                     }
+                } else if ev.keystroke.key.as_str() == "delete"
+                    && this.dialog.is_none()
+                    && let Some(menu) = this.row_menu.take()
+                {
+                    this.start_delete_flow(menu.clip, cx);
+                    cx.stop_propagation();
                 }
             }))
             .child(

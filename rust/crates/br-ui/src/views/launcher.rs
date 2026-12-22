@@ -27,7 +27,7 @@ use crate::args::Page;
 use crate::fluent::controls::{
     DropdownNav, FluentButton, FluentDropdownButton, FluentHyperlinkButton, FluentInfoBar, FluentProgressRing,
     FluentToggleButton, InfoBarSeverity, MenuActionHandler, MenuFlyoutEntry,
-    focus_visual_shadows_inset, render_content_dialog, render_dropdown_popup, render_menu_flyout,
+    focus_visual_shadows_inset, render_content_dialog, render_dropdown_popup, render_context_menu, render_menu_flyout,
 };
 use crate::fluent::icons::{
     CHAT, COPY, DELETE, DISMISS, GLOBE, HISTORY, SAVE_AS, SEARCH, glyph_icon,
@@ -784,6 +784,18 @@ impl LauncherView {
         }
         self.groups.retain(|g| g.total() > 0);
         self.rebuild_flat();
+        if self.ask_mode {
+            if self
+                .detail
+                .item
+                .as_ref()
+                .is_some_and(|d| ev.reason == "all" || matches(&d.id, d.ts))
+            {
+                self.load_detail(None, cx);
+            }
+            cx.notify();
+            return;
+        }
         let detail_removed = self
             .detail
             .item
@@ -1638,6 +1650,9 @@ impl LauncherView {
             .map(|p| p.join("Downloads"))
             .filter(|p| p.is_dir())
             .unwrap_or_else(std::env::temp_dir);
+        let Some(hold) = crate::platform::claim_file_dialog() else {
+            return;
+        };
         let picked = cx.prompt_for_new_path(&start_dir, Some(&file_name));
         self.save_picker_open = true;
         let has_image = item.has_image();
@@ -1646,6 +1661,7 @@ impl LauncherView {
 
         cx.spawn(async move |weak, cx| {
             let picked = picked.await;
+            drop(hold);
             let _ = weak.update(cx, |this, _| this.save_picker_open = false);
             let mut path = match picked {
                 Ok(Ok(Some(p))) => p,
@@ -2034,7 +2050,9 @@ impl LauncherView {
 
         if self.viewer.is_some() {
             if let Some(k) = viewer_key(key, ctrl, shift, alt) {
-                self.viewer_key_action(k, window, cx);
+                if !(ev.is_held && k == ViewerKey::Save) {
+                    self.viewer_key_action(k, window, cx);
+                }
                 cx.stop_propagation();
             }
             return;
@@ -3080,11 +3098,6 @@ impl LauncherView {
             });
         }
 
-        let est_w = 280.0f32;
-        let est_h = if menu.compact { 172.0f32 } else { 212.0f32 };
-        let clamped_x = menu.x.clamp(8.0, (self.last_viewport_w - est_w - 8.0).max(8.0));
-        let clamped_y = menu.y.clamp(8.0, (self.last_viewport_h - est_h - 8.0).max(8.0));
-
         let flyout = render_menu_flyout(
             entries,
             menu.highlighted,
@@ -3093,34 +3106,14 @@ impl LauncherView {
             t,
         );
 
-        Some(
-            div()
-                .id("launcher-menu-scrim")
-                .absolute()
-                .inset_0()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.card_menu = None;
-                        cx.notify();
-                    }),
-                )
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(|this, _, _, cx| {
-                        this.card_menu = None;
-                        cx.notify();
-                    }),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(clamped_x))
-                        .top(px(clamped_y))
-                        .child(flyout),
-                )
-                .into_any_element(),
-        )
+        let weak = cx.entity().downgrade();
+        let at = gpui::point(px(menu.x), px(menu.y));
+        Some(render_context_menu("launcher-menu-scrim", at, flyout, move |cx| {
+            let _ = weak.update(cx, |this, cx| {
+                this.card_menu = None;
+                cx.notify();
+            });
+        }))
     }
 
     fn render_modal_overlay(&mut self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {

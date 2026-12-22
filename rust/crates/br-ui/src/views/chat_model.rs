@@ -50,6 +50,7 @@ impl ChatModel {
     }
 
     pub fn begin_send(&mut self, question: &str) {
+        self.open_ticket += 1;
         self.warning = None;
         self.clear_error();
         self.last_question = Some(question.to_string());
@@ -194,13 +195,23 @@ impl ChatModel {
         self.turn_open = false;
     }
 
+    pub fn answer_approval(&mut self) {
+        self.open_ticket += 1;
+        self.clear_approval();
+        self.busy = true;
+    }
+
     pub fn begin_open(&mut self) -> u64 {
         self.open_ticket += 1;
         self.open_ticket
     }
 
+    pub fn is_current_open(&self, ticket: u64) -> bool {
+        ticket == self.open_ticket
+    }
+
     pub fn load_if_current(&mut self, ticket: u64, d: ChatDetail) -> bool {
-        if ticket != self.open_ticket {
+        if !self.is_current_open(ticket) {
             return false;
         }
         self.load(d);
@@ -353,5 +364,21 @@ mod tests {
         m.reset();
         assert!(!m.handle_at(generation, &ev_with("text", serde_json::json!({"text": "late"}))));
         assert!(m.messages.is_empty());
+    }
+
+    #[test]
+    fn asking_again_drops_a_chat_that_is_still_opening() {
+        let _why = br_testwhy::why!("D25: a chat that loaded late stopped the running answer; a newer open, a new question or an answered share request makes the older ticket stale");
+        let mut m = ChatModel::default();
+        let first = m.begin_open();
+        let second = m.begin_open();
+        assert!(!m.is_current_open(first));
+        assert!(m.is_current_open(second));
+        m.begin_send("q");
+        assert!(!m.is_current_open(second));
+        let third = m.begin_open();
+        m.answer_approval();
+        assert!(!m.is_current_open(third));
+        assert!(m.busy);
     }
 }

@@ -623,9 +623,14 @@ impl DangerZoneView {
             .map(|p| p.join("Documents"))
             .filter(|p| p.is_dir())
             .unwrap_or_else(std::env::temp_dir);
+        let Some(hold) = crate::platform::claim_file_dialog() else {
+            return;
+        };
         let picked = cx.prompt_for_new_path(&start_dir, Some(&suggested_name));
         cx.spawn(async move |weak, cx| {
-            let mut path = match picked.await {
+            let picked = picked.await;
+            drop(hold);
+            let mut path = match picked {
                 Ok(Ok(Some(p))) => p,
                 _ => return,
             };

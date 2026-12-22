@@ -20,7 +20,7 @@ use gpui_component::{h_flex, v_flex};
 use crate::args::Page;
 use crate::fluent::controls::{
     FluentButton, MenuFlyoutEntry, render_content_dialog, render_fluent_text_box,
-    render_menu_flyout,
+    render_context_menu, render_menu_flyout,
 };
 use crate::fluent::icons::{ADD, DELETE, DISMISS, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
@@ -46,6 +46,13 @@ fn is_not_found(err: &AgentError) -> bool {
             || err.message == friendly_server_error(Some(AgentErrors::NOT_FOUND)))
 }
 
+#[derive(Debug, Clone, Copy)]
+enum ListError {
+    Delete,
+    Rename,
+    Load,
+}
+
 #[derive(Debug, Clone)]
 enum ChatDialog {
     Rename { id: String },
@@ -57,8 +64,7 @@ enum ChatDialog {
 #[derive(Debug, Clone)]
 struct ChatContextMenu {
     summary: ChatSummary,
-    x: f32,
-    y: f32,
+    at: gpui::Point<gpui::Pixels>,
 }
 
 const CHAT_DETAIL_OVERLAY_W: f32 = 900.0;
@@ -78,7 +84,7 @@ pub struct ChatPageView {
     describe_seq: u64,
     rename_input: Entity<InputState>,
     focus_handle: FocusHandle,
-    delete_error: Option<String>,
+    list_error: Option<(ListError, String)>,
 }
 
 impl ChatPageView {
@@ -143,7 +149,7 @@ impl ChatPageView {
             describe_seq: 0,
             rename_input,
             focus_handle,
-            delete_error: None,
+            list_error: None,
         };
         view.reload_list(cx);
         view
@@ -191,11 +197,11 @@ impl ChatPageView {
         work: impl FnOnce() -> Result<(), crate::mock::AgentError> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        self.delete_error = None;
+        self.list_error = None;
         cx.spawn(async move |weak, cx| {
             let res = cx.background_spawn(async move { work() }).await;
             let _ = weak.update(cx, |this, cx| {
-                this.delete_error = res.err().map(|e| e.message);
+                this.list_error = res.err().map(|e| (ListError::Delete, e.message));
                 this.reload_list(cx);
                 cx.notify();
             });
@@ -218,14 +224,23 @@ impl ChatPageView {
     }
 
     fn apply_list(&mut self, res: Result<Vec<ChatSummary>, crate::mock::AgentError>, cx: &mut Context<Self>) {
-        let Ok(list) = res else {
-            if !self.agent.is_live() {
-                self.saved.clear();
-                self.selected_id = None;
+        let list = match res {
+            Ok(list) => list,
+            Err(err) => {
+                if !self.agent.is_live() {
+                    self.saved.clear();
+                    self.selected_id = None;
+                }
+                if self.list_error.is_none() {
+                    self.list_error = Some((ListError::Load, err.message));
+                }
                 cx.notify();
+                return;
             }
-            return;
         };
+        if matches!(self.list_error, Some((ListError::Load, _))) {
+            self.list_error = None;
+        }
         self.saved = list;
         let active = self.chat_view.read(cx).chat_id().map(str::to_string);
         self.selected_id = active.filter(|id| self.saved.iter().any(|c| &c.id == id));
@@ -245,6 +260,9 @@ impl ChatPageView {
             return;
         }
         let ticket = self.chat_view.update(cx, |v, _| v.begin_open());
+        if self.chat_view.read(cx).chat_id() == Some(id) {
+            return;
+        }
         let agent = self.agent.clone();
         let id = id.to_string();
         cx.spawn_in(window, async move |weak, cx| {
@@ -506,17 +524,22 @@ impl ChatPageView {
                         let id = id.clone();
                         cx.spawn(async move |weak, cx| {
                             let (rid, rnext) = (id.clone(), next.clone());
-                            let ok = cx
-                                .background_spawn(async move { agent.chat_rename(&rid, &rnext).is_ok() })
+                            let res = cx
+                                .background_spawn(async move { agent.chat_rename(&rid, &rnext) })
                                 .await;
-                            if ok {
-                                let _ = weak.update(cx, |this, cx| {
-                                    if this.chat_view.read(cx).chat_id() == Some(id.as_str()) {
-                                        this.chat_view.update(cx, |v, cx| v.set_title(next, cx));
+                            let _ = weak.update(cx, |this, cx| {
+                                match res {
+                                    Ok(_) => {
+                                        this.list_error = None;
+                                        if this.chat_view.read(cx).chat_id() == Some(id.as_str()) {
+                                            this.chat_view.update(cx, |v, cx| v.set_title(next, cx));
+                                        }
+                                        this.reload_list(cx);
                                     }
-                                    this.reload_list(cx);
-                                });
-                            }
+                                    Err(err) => this.list_error = Some((ListError::Rename, err.message)),
+                                }
+                                cx.notify();
+                            });
                         })
                         .detach();
                     }),
@@ -679,8 +702,7 @@ impl Render for ChatPageView {
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                             this.context_menu = Some(ChatContextMenu {
                                 summary: summary_ctx.clone(),
-                                x: f32::from(ev.position.x),
-                                y: f32::from(ev.position.y),
+                                at: ev.position,
                             });
                             cx.notify();
                         }),
@@ -902,24 +924,14 @@ impl Render for ChatPageView {
                     }),
                 },
             ];
-            div()
-                .id("chat-ctx-backdrop")
-                .absolute()
-                .inset_0()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.context_menu = None;
-                        cx.notify();
-                    }),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px((cm.x - 260.0).max(8.0)))
-                        .top(px((cm.y - 48.0).max(8.0)))
-                        .child(render_menu_flyout(entries, None, false, false, &t)),
-                )
+            let weak = cx.entity().downgrade();
+            let flyout = render_menu_flyout(entries, None, false, false, &t);
+            render_context_menu("chat-ctx-backdrop", cm.at, flyout, move |cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.context_menu = None;
+                    cx.notify();
+                });
+            })
         });
 
         let dialog_overlay = self.render_dialog(&t, window, cx);
@@ -955,6 +967,7 @@ impl Render for ChatPageView {
                             cx.stop_propagation();
                         }
                     }
+                    "f2" | "delete" if this.dialog.is_some() => {}
                     "f2" => {
                         if let Some(sel_id) = this.selected_id.clone()
                             && let Some(sum) =
@@ -981,19 +994,23 @@ impl Render for ChatPageView {
                     .size_full()
                     .min_h_0()
                     .children(bypass_banner)
-                    .when_some(self.delete_error.clone(), |col, err| {
+                    .when_some(self.list_error.clone(), |col, (kind, err)| {
                         let weak = cx.entity().downgrade();
                         col.child(
                             div().px(px(16.0)).pt(px(12.0)).child(
                                 FluentInfoBar::new(
                                     "chat-delete-err-bar",
                                     InfoBarSeverity::Error,
-                                    tr("Could not delete"),
+                                    match kind {
+                                        ListError::Delete => tr("Could not delete"),
+                                        ListError::Rename => tr("Could not rename"),
+                                        ListError::Load => tr("Could not load chats"),
+                                    },
                                     err,
                                 )
                                 .on_close(move |_, _, cx| {
                                     let _ = weak.update(cx, |this, cx| {
-                                        this.delete_error = None;
+                                        this.list_error = None;
                                         cx.notify();
                                     });
                                 }),

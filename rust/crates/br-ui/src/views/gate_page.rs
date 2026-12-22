@@ -623,6 +623,9 @@ impl GateView {
             self.finish_import(sample, window, cx);
             return;
         }
+        let Some(hold) = crate::platform::claim_file_dialog() else {
+            return;
+        };
         let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
@@ -630,7 +633,9 @@ impl GateView {
             prompt: Some(tr("Import rules (.toml)").into()),
         });
         cx.spawn_in(window, async move |weak, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
+            let picked = picked.await;
+            drop(hold);
+            let Ok(Ok(Some(paths))) = picked else {
                 return;
             };
             let Some(path) = paths.into_iter().next() else {
@@ -713,10 +718,15 @@ impl GateView {
         let start_dir = std::env::var_os("USERPROFILE")
             .map(|h| std::path::PathBuf::from(h).join("Documents"))
             .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let Some(hold) = crate::platform::claim_file_dialog() else {
+            return;
+        };
         let picked = cx.prompt_for_new_path(&start_dir, Some("rules.toml"));
         let agent = self.agent.clone();
         cx.spawn_in(window, async move |weak, cx| {
-            let Ok(Ok(Some(dest))) = picked.await else {
+            let picked = picked.await;
+            drop(hold);
+            let Ok(Ok(Some(dest))) = picked else {
                 return;
             };
             let res = cx

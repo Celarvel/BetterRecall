@@ -8,6 +8,7 @@ pub mod clipboard;
 pub mod dev_mode;
 #[cfg(windows)]
 pub mod events;
+pub mod file_dialog;
 pub mod hotkey_probe;
 #[cfg(windows)]
 pub mod shell;
@@ -16,6 +17,7 @@ pub mod video;
 #[cfg(windows)]
 pub mod window;
 
+pub use file_dialog::claim_file_dialog;
 #[cfg(windows)]
 pub use window::{
     apply_display_affinity, exclude_before_hide, center_launcher_on_cursor_monitor, clamp_hwnd_to_work_area, clamp_initial_size_on_cursor_monitor, client_area_animation_enabled, set_window_transitions,

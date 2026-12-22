@@ -6,14 +6,14 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use gpui::RenderImage;
 use image::{Frame, ImageBuffer, Rgba};
 use smallvec::smallvec;
 use windows::Win32::Media::MediaFoundation::{
-    IMFMediaType, IMFSourceReader, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
+    IMFMediaType, IMFSample, IMFSourceReader, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
     MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
     MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_MINIMUM_DISPLAY_APERTURE,
     MF_MT_SUBTYPE, MF_PD_DURATION, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
@@ -125,7 +125,6 @@ struct SharedState {
 pub struct MediaPlayer {
     shared: Arc<SharedState>,
     cmd_tx: mpsc::Sender<DecodeCmd>,
-    thread: Option<JoinHandle<()>>,
 }
 
 impl MediaPlayer {
@@ -144,23 +143,16 @@ impl MediaPlayer {
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let bg_shared = Arc::clone(&shared);
 
-        let thread = match thread::Builder::new()
+        if let Err(e) = thread::Builder::new()
             .name("br-ui-mf-decode".into())
             .spawn(move || {
                 run_decode_thread(path, start_offset_ms as i64, bg_shared, cmd_rx);
-            }) {
-            Ok(handle) => Some(handle),
-            Err(e) => {
-                set_error(&shared, crate::i18n::trf("Failed to start decode thread: {0}", &[&e]));
-                None
-            }
-        };
-
-        Self {
-            shared,
-            cmd_tx,
-            thread,
+            })
+        {
+            set_error(&shared, crate::i18n::trf("Failed to start decode thread: {0}", &[&e]));
         }
+
+        Self { shared, cmd_tx }
     }
 
     pub fn play(&self) {
@@ -240,9 +232,6 @@ impl Drop for MediaPlayer {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
         let _ = self.cmd_tx.send(DecodeCmd::Stop);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
     }
 }
 
@@ -650,6 +639,107 @@ fn rgb32_to_render_image(src: &[u8], fmt: VideoFormat) -> Option<Arc<RenderImage
     Some(Arc::new(RenderImage::new(smallvec![frame])))
 }
 
+struct AudioTimeline {
+    rate: u64,
+    align: usize,
+    base_ms: i64,
+    frames: i64,
+    silence: usize,
+    held: Vec<u8>,
+    eof: bool,
+}
+
+impl AudioTimeline {
+    fn new(sample_rate: u32, block_align: u16, base_ms: i64) -> Self {
+        Self {
+            rate: u64::from(sample_rate.max(1)),
+            align: usize::from(block_align.max(1)),
+            base_ms,
+            frames: 0,
+            silence: 0,
+            held: Vec::new(),
+            eof: false,
+        }
+    }
+
+    fn restart(&mut self, base_ms: i64) {
+        self.base_ms = base_ms;
+        self.frames = 0;
+        self.silence = 0;
+        self.held.clear();
+        self.eof = false;
+    }
+
+    fn accept(&mut self, ts_100ns: i64, bytes: &[u8]) {
+        let rel_100ns = i128::from(ts_100ns) - i128::from(self.base_ms) * 10_000;
+        let start = (rel_100ns * i128::from(self.rate) / 10_000_000) as i64;
+        let gap = start - self.frames;
+        let tolerance = (self.rate / 50) as i64;
+        let mut skip = 0usize;
+        if gap > tolerance {
+            self.silence = gap as usize;
+            self.frames += gap;
+        } else if gap < -tolerance {
+            skip = (gap.unsigned_abs() as usize).saturating_mul(self.align).min(bytes.len());
+        }
+        self.held.extend_from_slice(&bytes[skip..]);
+        self.frames += ((bytes.len() - skip) / self.align) as i64;
+    }
+
+    fn next_chunk(&mut self) -> Option<Vec<u8>> {
+        let max_frames = (self.rate / 4) as usize;
+        if self.silence > 0 {
+            let n = self.silence.min(max_frames);
+            self.silence -= n;
+            return Some(vec![0u8; n * self.align]);
+        }
+        if !self.held.is_empty() {
+            return Some(std::mem::take(&mut self.held));
+        }
+        if self.eof {
+            self.frames += max_frames as i64;
+            return Some(vec![0u8; max_frames * self.align]);
+        }
+        None
+    }
+}
+
+fn audio_timeline(audio: Option<&WasapiPlayer>, base_ms: i64) -> Option<AudioTimeline> {
+    audio.map(|a| AudioTimeline::new(a.format.sample_rate, a.format.block_align, base_ms))
+}
+
+fn convert_sample(sample: &IMFSample, fmt: VideoFormat) -> Option<Arc<RenderImage>> {
+    // SAFETY: sample is a valid IMFSample COM interface returned by ReadSample.
+    let buffer = unsafe { sample.ConvertToContiguousBuffer() }.ok()?;
+    let mut ptr = std::ptr::null_mut();
+    let mut cur_len = 0u32;
+    // SAFETY: buffer is a valid IMFMediaBuffer; Lock pins ptr for cur_len readable bytes until Unlock below.
+    unsafe { buffer.Lock(&mut ptr, None, Some(&mut cur_len)) }.ok()?;
+    // SAFETY: buffer.Lock succeeded, guaranteeing ptr is readable for cur_len bytes until buffer.Unlock is called.
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, cur_len as usize) };
+    let rendered = if fmt.nv12 {
+        nv12_to_render_image(bytes, fmt)
+    } else {
+        rgb32_to_render_image(bytes, fmt)
+    };
+    // SAFETY: pairs with buffer.Lock above; bytes is no longer used after conversion finishes.
+    unsafe {
+        let _ = buffer.Unlock();
+    }
+    rendered
+}
+
+fn show_still(shared: &SharedState, image: Arc<RenderImage>, at_ms: i64) {
+    // LOCK: lock order is frames before snapshot (never take frames while holding snapshot).
+    if let Ok(mut q) = shared.frames.lock() {
+        q.clear();
+        q.push_back(DecodedFrame { image, pts_ms: at_ms });
+        if let Ok(mut snap) = shared.snapshot.lock() {
+            snap.queue_len = 1;
+        }
+    }
+}
+
 fn decode_loop(
     path: &Path,
     start_offset_ms: i64,
@@ -663,8 +753,11 @@ fn decode_loop(
     let mut eof = false;
     let mut eof_at = Instant::now();
     let mut released: Option<bool> = None;
-    let mut audio_eof = audio.is_none();
     let mut mono_base_ms = clamp_offset_ms(start_offset_ms, duration_ms);
+    let mut sound = audio_timeline(audio.as_ref(), mono_base_ms);
+    let mut still_at: Option<i64> = None;
+    let mut still_last: Option<IMFSample> = None;
+    let mut needs_frame = true;
     let mut mono_start = Instant::now();
 
     if mono_base_ms > 0
@@ -733,9 +826,15 @@ fn decode_loop(
                     if let Some(ref a) = audio {
                         a.set_playing(false);
                     }
+                    if needs_frame {
+                        still_at = Some(mono_base_ms);
+                    }
                 }
                 PlayAction::Restart => {
-                    audio_eof = audio.is_none();
+                    needs_frame = true;
+                    if let Some(ref mut s) = sound {
+                        s.restart(0);
+                    }
                     mono_base_ms = 0;
                     mono_start = Instant::now();
                     if let Some(ref r) = reader {
@@ -757,7 +856,12 @@ fn decode_loop(
                     if let Some(ref r) = reader {
                         let _ = seek_reader(r, clamped);
                     }
-                    audio_eof = audio.is_none();
+                    if let Some(ref mut s) = sound {
+                        s.restart(clamped);
+                    }
+                    needs_frame = true;
+                    still_at = Some(clamped);
+                    still_last = None;
                     mono_base_ms = clamped;
                     mono_start = Instant::now();
                     if let Some(ref a) = audio {
@@ -776,7 +880,7 @@ fn decode_loop(
                         q.clear();
                     }
                     audio = None;
-                    audio_eof = true;
+                    sound = None;
                     reader = None;
                     if let Ok(mut snap) = shared.snapshot.lock() {
                         snap.released = true;
@@ -803,7 +907,10 @@ fn decode_loop(
                         a.flush(target);
                         a.set_playing(play);
                     }
-                    audio_eof = a.is_none();
+                    sound = audio_timeline(a.as_ref(), target);
+                    needs_frame = true;
+                    still_at = Some(target);
+                    still_last = None;
                     audio = a;
                     reader = Some(r);
                     mono_base_ms = target;
@@ -824,6 +931,10 @@ fn decode_loop(
                 PlayState::Released { eof: e } => Some(e),
                 _ => None,
             };
+            if next != PlayState::Paused {
+                still_at = None;
+                still_last = None;
+            }
         }
         if shared.stop.load(Ordering::Relaxed) {
             break;
@@ -840,7 +951,7 @@ fn decode_loop(
             }
             mono_start = Instant::now();
             audio = None;
-            audio_eof = true;
+            sound = None;
             if let Some(ref r) = reader {
                 deselect_audio_stream(r);
             }
@@ -864,7 +975,7 @@ fn decode_loop(
         if released.is_some() {
             continue;
         }
-        if !playing || eof {
+        if eof || (!playing && still_at.is_none()) {
             thread::sleep(Duration::from_millis(12));
             continue;
         }
@@ -874,11 +985,18 @@ fn decode_loop(
         };
 
         let vq_len = shared.frames.lock().map(|q| q.len()).unwrap_or(0);
-        let audio_low = !audio_eof
+        let audio_low = still_at.is_none()
             && audio.as_ref().is_some_and(|a| {
                 let target = a.format.sample_rate as usize * a.format.block_align as usize / 4;
                 a.queued_bytes() < target
             });
+        if audio_low
+            && let (Some(a), Some(s)) = (&audio, &mut sound)
+            && let Some(chunk) = s.next_chunk()
+        {
+            a.push_bytes(&chunk);
+            continue;
+        }
         let is_video = if audio_low {
             false
         } else if vq_len < MAX_QUEUED_FRAMES {
@@ -918,7 +1036,16 @@ fn decode_loop(
 
         if (flags & (MF_SOURCE_READERF_ENDOFSTREAM.0 as u32)) != 0 {
             if !is_video {
-                audio_eof = true;
+                if let Some(ref mut s) = sound {
+                    s.eof = true;
+                }
+                continue;
+            }
+            if let Some(at) = still_at.take() {
+                if let Some(image) = still_last.take().and_then(|s| convert_sample(&s, video_fmt)) {
+                    show_still(shared, image, at);
+                    needs_frame = false;
+                }
                 continue;
             }
             if audio.is_none() {
@@ -953,21 +1080,21 @@ fn decode_loop(
             continue;
         };
 
-        // SAFETY: sample is a valid IMFSample COM interface returned by ReadSample above.
-        let Ok(buffer) = (unsafe { sample.ConvertToContiguousBuffer() }) else {
-            continue;
-        };
-        let mut ptr = std::ptr::null_mut();
-        let mut cur_len = 0u32;
-        // SAFETY: buffer is a valid IMFMediaBuffer; Lock pins ptr for cur_len readable bytes until Unlock below.
-        if unsafe { buffer.Lock(&mut ptr, None, Some(&mut cur_len)) }.is_err() {
-            continue;
-        }
-        // SAFETY: buffer.Lock succeeded, guaranteeing ptr is readable for cur_len bytes until buffer.Unlock is called.
-        let bytes = unsafe { std::slice::from_raw_parts(ptr, cur_len as usize) };
-
         if is_video {
             let pts_ms = ts_100ns / 10_000;
+            if let Some(at) = still_at {
+                if pts_ms < at {
+                    still_last = Some(sample);
+                } else {
+                    still_at = None;
+                    still_last = None;
+                    if let Some(image) = convert_sample(&sample, video_fmt) {
+                        show_still(shared, image, at);
+                        needs_frame = false;
+                    }
+                }
+                continue;
+            }
             fps_decoded_count += 1;
             let elapsed = fps_window_start.elapsed().as_secs_f32();
             if elapsed >= 0.5 {
@@ -981,27 +1108,13 @@ fn decode_loop(
 
             let now_ms = current_clock_ms(audio.as_ref(), mono_base_ms, mono_start, playing);
             if pts_ms + 50 < now_ms {
-                // SAFETY: pairs with buffer.Lock above; bytes is no longer used after this unlock.
-                unsafe {
-                    let _ = buffer.Unlock();
-                }
                 if let Ok(mut snap) = shared.snapshot.lock() {
                     snap.dropped_frames += 1;
                 }
                 continue;
             }
 
-            let rendered = if video_fmt.nv12 {
-                nv12_to_render_image(bytes, video_fmt)
-            } else {
-                rgb32_to_render_image(bytes, video_fmt)
-            };
-            // SAFETY: pairs with buffer.Lock above; bytes is no longer used after conversion finishes.
-            unsafe {
-                let _ = buffer.Unlock();
-            }
-
-            if let Some(image) = rendered {
+            if let Some(image) = convert_sample(&sample, video_fmt) {
                 consecutive_convert_errors = 0;
                 // LOCK: lock order is frames before snapshot (never take frames while holding snapshot).
                 if let Ok(mut q) = shared.frames.lock() {
@@ -1012,6 +1125,7 @@ fn decode_loop(
                         }
                     }
                     q.push_back(DecodedFrame { image, pts_ms });
+                    needs_frame = false;
                     let qlen = q.len();
                     if let Ok(mut snap) = shared.snapshot.lock() {
                         snap.queue_len = qlen;
@@ -1027,10 +1141,22 @@ fn decode_loop(
                 }
             }
         } else {
-            if let Some(ref a) = audio {
-                a.push_bytes(bytes);
+            // SAFETY: sample is a valid IMFSample COM interface returned by ReadSample above.
+            let Ok(buffer) = (unsafe { sample.ConvertToContiguousBuffer() }) else {
+                continue;
+            };
+            let mut ptr = std::ptr::null_mut();
+            let mut cur_len = 0u32;
+            // SAFETY: buffer is a valid IMFMediaBuffer; Lock pins ptr for cur_len readable bytes until Unlock below.
+            if unsafe { buffer.Lock(&mut ptr, None, Some(&mut cur_len)) }.is_err() {
+                continue;
             }
-            // SAFETY: pairs with buffer.Lock above; bytes is no longer used after push_bytes copies it.
+            // SAFETY: buffer.Lock succeeded, guaranteeing ptr is readable for cur_len bytes until buffer.Unlock is called.
+            let bytes = unsafe { std::slice::from_raw_parts(ptr, cur_len as usize) };
+            if let Some(ref mut s) = sound {
+                s.accept(ts_100ns, bytes);
+            }
+            // SAFETY: pairs with buffer.Lock above; bytes is no longer used after accept copies it.
             unsafe {
                 let _ = buffer.Unlock();
             }
@@ -1075,6 +1201,49 @@ mod tests {
         assert_eq!(clamp_offset_ms(-100, 0), 0);
         assert_eq!(clamp_offset_ms(7_500, 0), 7_500);
         assert_eq!(clamp_offset_ms(7_500, -1), 7_500);
+    }
+}
+
+#[cfg(test)]
+mod audio_timeline_tests {
+    use super::*;
+
+    fn drain(t: &mut AudioTimeline) -> Vec<u8> {
+        let mut out = Vec::new();
+        while let Some(c) = t.next_chunk() {
+            out.extend(c);
+        }
+        out
+    }
+
+    #[test]
+    fn sound_plays_at_its_sample_time() {
+        let _why = br_testwhy::why!("D22: replay sound was played one sample after another, so a late start or a gap moved it to the wrong time; AudioTimeline fills gaps with silence and cuts sound from before the seek target");
+        let mut t = AudioTimeline::new(1000, 2, 5_000);
+        t.accept(55_000_000, &[7; 200]);
+        let out = drain(&mut t);
+        assert_eq!(out.len(), (500 + 100) * 2);
+        assert!(out[..1000].iter().all(|b| *b == 0) && out[1000..].iter().all(|b| *b == 7));
+        t.accept(56_000_000, &[8; 200]);
+        assert_eq!(drain(&mut t), vec![8; 200]);
+
+        t.restart(5_000);
+        t.accept(49_500_000, &[7; 200]);
+        assert_eq!(drain(&mut t).len(), 100);
+        t.accept(50_500_000, &[8; 200]);
+        assert_eq!(drain(&mut t), vec![8; 200]);
+    }
+
+    #[test]
+    fn silence_follows_the_end_of_the_sound() {
+        let _why = br_testwhy::why!("D22: the audio clock stopped where the sound ended and the picture froze; AudioTimeline gives silence after the audio stream ended");
+        let mut t = AudioTimeline::new(1000, 2, 0);
+        t.accept(0, &[7; 200]);
+        assert_eq!(t.next_chunk().unwrap(), vec![7; 200]);
+        assert!(t.next_chunk().is_none());
+        t.eof = true;
+        assert_eq!(t.next_chunk().unwrap(), vec![0; 500]);
+        assert_eq!(t.next_chunk().unwrap(), vec![0; 500]);
     }
 }
 
