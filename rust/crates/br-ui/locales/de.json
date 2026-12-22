@@ -1743,7 +1743,7 @@
  "Source: github.com/Celarvel/BetterRecall": "Quelle: github.com/Celarvel/BetterRecall",
  "Source: huggingface.co/{0} (revision {1})": "Quelle: huggingface.co/{0} (Revision {1})",
  "Space": "Space",
- "Speech detection for transcription": "Spracherkennung für die Transkription",
+ "Speech detection for transcription": "Erkennung von Sprache für die Transkription",
  "Speech from apps, calls and videos becomes searchable text.": "Sprache aus Apps, Anrufen und Videos wird durchsuchbarer Text.",
  "Speech model": "Sprachmodell",
  "Speech to text": "Sprache zu Text",
