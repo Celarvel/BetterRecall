@@ -70,7 +70,7 @@ impl ExportJournal {
             return;
         };
         let full = full_path(partial).unwrap_or_else(|_| partial.to_path_buf());
-        if full.exists() {
+        if full.exists() || folder_missing(&full) {
             return;
         }
         let full_str = full.to_string_lossy().into_owned();
@@ -124,6 +124,8 @@ impl ExportJournal {
                             left.push(p);
                         }
                     }
+                } else if folder_missing(&path) {
+                    left.push(p);
                 }
             }
             if let Err(e) = write_entries(home, &left) {
@@ -137,6 +139,11 @@ impl ExportJournal {
         }
         n
     }
+}
+
+// PRIVACY: the file may still be on a drive that is unplugged; it stays listed until its folder is seen again.
+fn folder_missing(path: &Path) -> bool {
+    path.parent().is_some_and(|p| !p.exists())
 }
 
 fn read_entries(home: &Path) -> Vec<String> {
