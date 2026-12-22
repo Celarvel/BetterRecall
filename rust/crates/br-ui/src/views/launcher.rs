@@ -727,6 +727,9 @@ impl LauncherView {
 
     pub fn on_reconnected(&mut self, cx: &mut Context<Self>) {
         self.start_busy = false;
+        if self.message_text == tr("Could not start BetterRecall.") {
+            self.message_text.clear();
+        }
         self.thumbs.clear_live();
         if self.is_shown && !self.agent.status().locked {
             self.load_side_data(cx);
@@ -3502,12 +3505,12 @@ impl Render for LauncherView {
                                 }
                                 cx.background_executor().timer(START_RETRY_AFTER).await;
                                 let _ = weak.update(cx, |this, cx| {
-                                    if this.start_busy
-                                        && this.start_gen == gen_at_start
-                                        && this.agent.connection_state()
-                                            == AgentErrorKind::NotRunning
-                                    {
+                                    if this.start_busy && this.start_gen == gen_at_start {
                                         this.start_busy = false;
+                                        if this.agent.connection_state() == AgentErrorKind::NotRunning {
+                                            this.message_text =
+                                                tr("Could not start BetterRecall.").to_string();
+                                        }
                                         cx.notify();
                                     }
                                 });

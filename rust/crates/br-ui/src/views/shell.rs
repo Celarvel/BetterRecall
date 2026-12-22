@@ -839,6 +839,9 @@ impl MainShell {
 
     pub fn on_reconnected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.start_busy = false;
+        if self.action_bar.as_ref().is_some_and(|(_, m)| m == tr("Could not start BetterRecall.")) {
+            self.action_bar = None;
+        }
         self.refresh_gate_callers(cx);
         if self.agent.status().locked && is_data_page(self.active_page) && !self.danger_wipe_mode {
             self.unlock_view
@@ -2059,12 +2062,14 @@ impl Render for MainShell {
                                     .timer(std::time::Duration::from_secs(20))
                                     .await;
                                 let _ = weak.update(cx, |this, cx| {
-                                    if this.start_busy
-                                        && this.start_gen == gen_at_start
-                                        && this.agent.connection_state()
-                                            == AgentErrorKind::NotRunning
-                                    {
+                                    if this.start_busy && this.start_gen == gen_at_start {
                                         this.start_busy = false;
+                                        if this.agent.connection_state() == AgentErrorKind::NotRunning {
+                                            this.action_bar = Some((
+                                                InfoBarSeverity::Warning,
+                                                tr("Could not start BetterRecall.").to_string(),
+                                            ));
+                                        }
                                         cx.notify();
                                     }
                                 });
