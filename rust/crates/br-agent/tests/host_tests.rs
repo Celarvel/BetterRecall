@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use br_contracts::{
-    CoreHostOptions, DataPaths, EmbeddingInfo, InstallLayout, PipeNames, PurgeNotice, Settings,
-    StorageSettings, StorageUse,
+    CoreHostOptions, DataPaths, EmbeddingInfo, InstallLayout, PipeNames, PurgeNotice, PurgeScope,
+    Settings, StorageSettings, StorageUse,
 };
 use br_core::{AgentControl, CancelToken, CoreHost, SettingsStore};
 use chrono::{DateTime, Duration as ChronoDuration, FixedOffset, TimeZone, Utc};
@@ -1044,6 +1044,53 @@ fn pause_panic_and_user_lock_survive_a_restart() {
     core.open_store(&CancelToken::none()).unwrap();
     core.purge_all(&CancelToken::none());
     assert!(!file.exists(), "Delete everything removes the file");
+    agent.shutdown();
+    core.shutdown();
+}
+
+#[test]
+fn a_panic_delete_that_failed_is_said_and_done_later() {
+    let _why = br_testwhy::why!("s20 A3: with the store closed or the delete failing, panic still said the last minutes were deleted; the text now says they are not, and the delete is owed until it went through, also across a restart");
+    let said = AgentHost::panic_result_text("Locked", 5, false, 0);
+    assert!(said.contains("not deleted yet"), "{said}");
+    assert_eq!("Locked, last 5 min deleted.", AgentHost::panic_result_text("Locked", 5, true, 0));
+    assert!(AgentHost::panic_result_text("Locked", 5, true, 2).ends_with("2 saved replays from that time were kept."));
+
+    let dir = TempDir::new("owed_purge");
+    fs::write(
+        DataPaths::settings_file(dir.path()),
+        r#"{"security":{"keyProtection":"dpapi"},"privacy":{"panicPurgeMinutes":5}}"#,
+    )
+    .unwrap();
+    let (core, agent) = dpapi_host(dir.path());
+    core.open_store(&CancelToken::none()).unwrap();
+    let store = core.store().unwrap();
+    let mut old = new_screen_capture(vec![1]);
+    old.ts = Utc::now() - ChronoDuration::minutes(20);
+    let kept = store.add_screen_capture(&old).unwrap();
+    let recent = store.add_screen_capture(&new_screen_capture(vec![2])).unwrap();
+    let there = |core: &CoreHost, id: &str| core.store().unwrap().count_purge(&PurgeScope::for_id(id)).unwrap() == 1;
+    assert!(there(&core, &kept) && there(&core, &recent));
+    drop(store);
+    agent.shutdown();
+    core.shutdown();
+    drop((agent, core));
+
+    let (core, agent) = dpapi_host(dir.path());
+    agent.panic();
+    agent.shutdown();
+    core.shutdown();
+    drop((agent, core));
+
+    let (core, agent) = dpapi_host(dir.path());
+    agent.open_read_gate();
+    agent.retry_owed_purges();
+    assert!(DataPaths::holds_file(dir.path()).exists(), "still owed while the store is closed");
+    core.open_store(&CancelToken::none()).unwrap();
+    assert!(there(&core, &recent));
+    agent.retry_owed_purges();
+    assert!(there(&core, &kept) && !there(&core, &recent));
+    assert!(!DataPaths::holds_file(dir.path()).exists());
     agent.shutdown();
     core.shutdown();
 }

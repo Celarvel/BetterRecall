@@ -2959,6 +2959,7 @@ impl CommandProcessor {
                     );
                 }
                 self.audit(s, "purge", n as i32, "");
+                self.tell_replays_kept(&scope2, n);
                 return Reply::ok(
                     CoreJson::to_string(&PurgeResult {
                         purged: n as i32,
@@ -3113,6 +3114,24 @@ impl CommandProcessor {
             })
             .unwrap(),
         )
+    }
+
+    fn tell_replays_kept(&self, scope: &PurgeScope, purged: usize) {
+        let text = match (scope.kind.as_str(), scope.from, scope.to) {
+            ("last" | "range", Some(from), Some(to)) => {
+                let clips = self.d.agent.list_replays();
+                match clips.iter().filter(|c| c.overlaps(from, to)).count() {
+                    0 => return,
+                    1 => "1 saved replay from that time was kept. You can delete it on the Replays page.".to_string(),
+                    n => format!("{n} saved replays from that time were kept. You can delete them on the Replays page."),
+                }
+            }
+            ("app" | "site", ..) if purged > 0 && !self.d.agent.list_replays().is_empty() => {
+                "Saved replays were not changed. If one shows what you deleted, delete it on the Replays page.".to_string()
+            }
+            _ => return,
+        };
+        self.d.agent.notify_privacy("Saved replays kept", &text);
     }
 
     fn unlock(&self, s: &ClientSession, rest: &str, ct: &CancelToken) -> Reply {

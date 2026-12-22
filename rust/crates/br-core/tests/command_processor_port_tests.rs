@@ -14,13 +14,13 @@ use std::time::Duration;
 
 use br_contracts::{
     CaptureDetail, CaptureKind, CoreHostOptions, Envelope, ExportRequest, NewReplayFrame,
-    PurgeNotice, ThumbData,
+    PurgeNotice, ReplayClip, ThumbData,
 };
 use br_core::{
     AgentError, CancelSource, CancelToken, CommandProcessor, CoreHost, EmbedError, PipeKind,
     SettingsStore, Thumbnailer,
 };
-use chrono::{Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::{Value, json};
 use zip::ZipArchive;
 
@@ -644,6 +644,56 @@ fn purge_two_step_tokens_usage_expiry_single_use_and_d13_overflow() {
     let tok_c3 = p_c3["confirm"].as_str().unwrap().to_string();
     assert!(f.call(&mut ui_s, &format!("purge confirm {tok_c3}")).0);
     assert!(f.store.get(&id_c3).unwrap().is_none());
+}
+
+#[test]
+fn a_range_or_app_delete_says_which_saved_replays_stay() {
+    let _why = br_testwhy::why!("s20 G15: deleting a time range or an app left saved replay clips of that time without a word; the clips stay, and BetterRecall says so");
+    let f = PortFixture::new();
+    let mut ui_s = PortFixture::ui();
+    let t = *f.now.lock().unwrap();
+    f.store.add_screen_capture(&screen(t, "b.exe", "c", false)).unwrap();
+    let clip = |ts: DateTime<Utc>, duration_ms| ReplayClip {
+        id: format!("c{}", ts.timestamp()),
+        ts,
+        duration_ms,
+        bytes: 1,
+        encrypted: true,
+        path: String::new(),
+    };
+    let told = |f: &PortFixture| -> Vec<String> {
+        let mut calls = f.agent.calls.lock().unwrap();
+        calls.drain(..).filter(|c| c.starts_with("notify_privacy")).collect()
+    };
+    let mut purge = |what: &str| {
+        let (ok, p, err) = f.call(&mut ui_s, &format!("purge {what}"));
+        assert!(ok, "{err:?}");
+        let tok = p.unwrap()["confirm"].as_str().unwrap().to_string();
+        assert!(f.call(&mut ui_s, &format!("purge confirm {tok}")).0);
+    };
+    let iso = |t: DateTime<Utc>| t.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let range = format!(
+        "range {} {}",
+        iso(t - ChronoDuration::minutes(30)),
+        iso(t - ChronoDuration::minutes(10))
+    );
+    *f.agent.replays.lock().unwrap() = vec![
+        clip(t - ChronoDuration::minutes(40), 120_000),
+        clip(t - ChronoDuration::minutes(9), 120_000),
+        clip(t - ChronoDuration::minutes(5), 120_000),
+    ];
+    purge(&range);
+    let said = told(&f);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("1 saved replay from that time was kept"), "{said:?}");
+
+    purge("app b.exe");
+    let said = told(&f);
+    assert!(said.len() == 1 && said[0].contains("Saved replays were not changed"), "{said:?}");
+
+    f.agent.replays.lock().unwrap().clear();
+    purge(&range);
+    assert!(told(&f).is_empty());
 }
 
 #[test]

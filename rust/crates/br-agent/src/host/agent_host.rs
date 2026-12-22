@@ -397,6 +397,7 @@ pub struct AgentHost {
     mcp_identity: crate::host::mcp_approval::McpIdentity,
     mcp_prompter: crate::host::mcp_approval::McpPrompter,
     mcp_paused_by: Mutex<String>,
+    owed_purges: Mutex<Vec<(i64, i64)>>,
     holds: crate::host::hold_file::HoldFile,
     last_status_key: Mutex<String>,
     last_reindex_push: Mutex<ReindexPushState>,
@@ -719,7 +720,7 @@ impl AgentHost {
 
         let pause = Arc::new(PauseController::new());
         let holds = crate::host::hold_file::HoldFile::new(&opt.home);
-        let mcp_paused_by = holds.restore(&gate, &pause, Utc::now());
+        let kept = holds.restore(&gate, &pause, Utc::now());
 
         let host = Arc::new(Self {
             core,
@@ -782,7 +783,8 @@ impl AgentHost {
             os_integrity,
             mcp_identity,
             mcp_prompter: crate::host::mcp_approval::McpPrompter::default(),
-            mcp_paused_by: Mutex::new(mcp_paused_by),
+            mcp_paused_by: Mutex::new(kept.paused_by),
+            owed_purges: Mutex::new(kept.owed_purges),
             holds,
             last_status_key: Mutex::new(String::new()),
             last_reindex_push: Mutex::new(ReindexPushState::default()),
@@ -868,8 +870,14 @@ impl AgentHost {
     }
 
     fn save_holds(&self) {
-        let by = self.mcp_paused_by.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        self.holds.save(&self.gate, &self.pause, &by);
+        self.holds.save(&self.gate, &self.pause, || crate::host::hold_file::HoldExtra {
+            paused_by: if self.pause.has("mcp") {
+                self.mcp_paused_by.lock().unwrap_or_else(|e| e.into_inner()).clone()
+            } else {
+                String::new()
+            },
+            owed_purges: self.owed_purges.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+        });
     }
 
     pub fn held_by_user(&self) -> bool {
@@ -1638,7 +1646,10 @@ impl AgentHost {
             "BetterRecall.StorageTimer",
             Duration::from_secs(5),
             Duration::from_secs(30),
-            |h| h.storage_check(),
+            |h| {
+                h.retry_owed_purges();
+                h.storage_check();
+            },
         ));
         list.push(self.spawn_timer(
             "BetterRecall.DiagTimer",
@@ -2832,13 +2843,13 @@ impl AgentHost {
                     me.panic_arm_timeout(now);
                 }
                 PressAction::Purge => {
-                    let purged = me.panic_purge(minutes);
+                    let (purged, text) = me.panic_purge(minutes, "Locked");
                     me.panic_presses
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .purge_done();
                     AgentLog::info(&format!("panic purge: {purged} rows"));
-                    me.panic_notify(&format!("Locked, last {minutes} min deleted."));
+                    me.panic_notify(&text);
                     me.raise_status(true);
                     me.panic_tip_restore();
                 }
@@ -2931,23 +2942,86 @@ impl AgentHost {
         self.raise_status(true);
     }
 
-    fn panic_purge(&self, minutes: i32) -> usize {
+    fn panic_purge(&self, minutes: i32, done: &str) -> (usize, String) {
         if minutes <= 0 {
-            return 0;
+            return (0, format!("{done}."));
         }
         if let Some(g) = self.gate_rt() {
             g.cancel_shots();
         }
-        let Some(st) = self.store() else {
-            return 0;
+        let scope = PurgeScope::last(ChronoDuration::minutes(minutes as i64));
+        let (Some(from), Some(to)) = (scope.from, scope.to) else {
+            return (0, format!("{done}."));
         };
-        match st.purge(&PurgeScope::last(ChronoDuration::minutes(minutes as i64))) {
-            Ok(n) => n,
-            Err(e) => {
-                AgentLog::warn_err("panic purge", &e.to_string());
-                0
+        let res = match self.store() {
+            Some(st) => st.purge(&scope).map_err(|e| e.to_string()),
+            None => Err("the store is not open".to_string()),
+        };
+        if let Err(ref e) = res {
+            AgentLog::warn_err("panic purge failed, tried again until it works", e);
+            self.owed_purges
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((from.timestamp_millis(), to.timestamp_millis()));
+            self.save_holds();
+        }
+        let kept = self
+            .replays()
+            .list()
+            .iter()
+            .filter(|c| c.overlaps(from, to))
+            .count();
+        let text = Self::panic_result_text(done, minutes, res.is_ok(), kept);
+        (res.unwrap_or(0), text)
+    }
+
+    pub fn panic_result_text(done: &str, minutes: i32, deleted: bool, kept_replays: usize) -> String {
+        let mut text = if deleted {
+            format!("{done}, last {minutes} min deleted.")
+        } else {
+            format!("{done}, but the last {minutes} min are not deleted yet. BetterRecall deletes them as soon as it can.")
+        };
+        match kept_replays {
+            0 => {}
+            1 => text.push_str(" 1 saved replay from that time was kept."),
+            n => text.push_str(&format!(" {n} saved replays from that time were kept.")),
+        }
+        text
+    }
+
+    // PRIVACY: A panic delete that failed or found the store closed stays owed, also across a restart, until it went through.
+    pub fn retry_owed_purges(&self) {
+        let owed = self.owed_purges.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let (false, Some(st)) = (owed.is_empty(), self.store()) else {
+            return;
+        };
+        let mut done = Vec::new();
+        for (from, to) in owed {
+            let (Some(f), Some(t)) = (
+                DateTime::from_timestamp_millis(from),
+                DateTime::from_timestamp_millis(to),
+            ) else {
+                done.push((from, to));
+                continue;
+            };
+            match st.purge(&PurgeScope::range(f, t)) {
+                Ok(n) => {
+                    AgentLog::info(&format!("panic purge caught up: {n} rows"));
+                    done.push((from, to));
+                }
+                Err(e) => AgentLog::debug(&format!("panic purge still failing: {e}")),
             }
         }
+        if done.is_empty() {
+            return;
+        }
+        self.owed_purges
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|r| !done.contains(r));
+        self.save_holds();
+        self.panic_notify("The minutes before the panic key was used are deleted now.");
+        self.raise_status(true);
     }
 
     fn on_tray_command(self: &Arc<Self>, cmd: TrayCommand) {
@@ -3067,6 +3141,7 @@ impl AgentHost {
                 rx.on_space_changed();
             }
             self.replays().on_purge_all();
+            self.owed_purges.lock().unwrap_or_else(|e| e.into_inner()).clear();
             if let Some(g) = self.gate_rt() {
                 g.on_purge_all();
             }
@@ -6343,16 +6418,11 @@ impl AgentControl for AgentHost {
         let sw = Instant::now();
         self.panic_lock();
         let minutes = self.settings().privacy.panic_purge_minutes.max(0);
-        let purged = self.panic_purge(minutes);
+        let (purged, text) = self.panic_purge(minutes, "Memory flushed");
         AgentLog::info(&format!(
             "panic flush in {} ms, purged {purged} rows",
             sw.elapsed().as_millis()
         ));
-        let text = if minutes > 0 {
-            format!("Memory flushed, last {minutes} min deleted.")
-        } else {
-            "Memory flushed.".to_string()
-        };
         self.panic_notify(&text);
         self.raise_status(true);
     }

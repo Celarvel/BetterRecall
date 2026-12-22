@@ -25,8 +25,17 @@ const READ_RETRIES: usize = 5;
 struct Holds {
     locked: bool,
     pauses: BTreeMap<String, Option<i64>>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    paused_by: String,
+    #[serde(flatten)]
+    extra: HoldExtra,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct HoldExtra {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub paused_by: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub owed_purges: Vec<(i64, i64)>,
 }
 
 pub struct HoldFile {
@@ -43,16 +52,16 @@ impl HoldFile {
     }
 
     // PRIVACY: A file that exists but cannot be read counts as paused and locked, so damage never starts capture or opens the history.
-    pub fn restore(&self, gate: &ReadGate, pause: &PauseController, now: DateTime<Utc>) -> String {
+    pub fn restore(&self, gate: &ReadGate, pause: &PauseController, now: DateTime<Utc>) -> HoldExtra {
         let holds = match self.read() {
-            Ok(None) => return String::new(),
+            Ok(None) => return HoldExtra::default(),
             Ok(Some(h)) => h,
             Err(e) => {
                 AgentLog::warn_err("holds.json unreadable, starting paused and locked", &e.to_string());
                 Holds {
                     locked: true,
                     pauses: BTreeMap::from([("user".to_string(), None)]),
-                    paused_by: String::new(),
+                    extra: HoldExtra::default(),
                 }
             }
         };
@@ -72,10 +81,10 @@ impl HoldFile {
             holds.locked,
             kept.join(", ")
         ));
-        holds.paused_by
+        holds.extra
     }
 
-    pub fn save(&self, gate: &ReadGate, pause: &PauseController, paused_by: &str) {
+    pub fn save(&self, gate: &ReadGate, pause: &PauseController, extra: impl FnOnce() -> HoldExtra) {
         // LOCK: write covers reading the state and replacing the file, so the last change is the one on disk.
         let _g = self.write.lock().unwrap_or_else(|e| e.into_inner());
         let holds = Holds {
@@ -85,13 +94,9 @@ impl HoldFile {
                 .into_iter()
                 .map(|(r, until)| (r, until.map(|u| u.timestamp_millis())))
                 .collect(),
-            paused_by: if pause.has("mcp") {
-                paused_by.to_string()
-            } else {
-                String::new()
-            },
+            extra: extra(),
         };
-        let res = if !holds.locked && holds.pauses.is_empty() {
+        let res = if !holds.locked && holds.pauses.is_empty() && holds.extra.owed_purges.is_empty() {
             match fs::remove_file(&self.path) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
                 _ => Ok(()),
