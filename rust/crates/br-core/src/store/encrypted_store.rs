@@ -4,6 +4,7 @@
 //! Encrypted store: `store.db` plus `keyframes\YYYY-MM.db`, SQLite3MultipleCiphers with the
 //! SQLCipher scheme (`legacy=4`) and a raw 256-bit key, WAL, `secure_delete=ON`.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
@@ -66,6 +67,9 @@ const FTS_FILTERED_CANDIDATES: usize = 4000;
 const VECTOR_SCAN_TOP: usize = 400;
 const VECTOR_KEEP: usize = 200;
 const SNIPPET_MAX: usize = 300;
+const FTS_REBUILD_ROWS: usize = 64;
+const FTS_REBUILD_SLICE: Duration = Duration::from_millis(25);
+const FTS_REBUILD_PAUSE: Duration = Duration::from_millis(5);
 
 pub(crate) type KeyFn = Arc<dyn Fn() -> Result<Zeroizing<Vec<u8>>, StoreError> + Send + Sync>;
 pub(crate) type PurgeListener = Arc<dyn Fn(&PurgeNotice) + Send + Sync>;
@@ -449,6 +453,136 @@ impl EncryptedStore {
         Self::migrate_chats(w)?;
         Self::migrate_pause_spans(w)?;
         Self::migrate_fts(w)?;
+        Self::migrate_replay_ocr_rev(w)?;
+        Self::migrate_fts_split(w)?;
+        Ok(())
+    }
+
+    // PRIVACY: fts_queue holds row numbers only. The triggers live in the file, so rows an older version writes are queued for this index too.
+    fn migrate_fts_split(w: &Connection) -> Result<(), StoreError> {
+        w.exec_batch(
+            "CREATE TABLE IF NOT EXISTS fts_queue(rid INTEGER PRIMARY KEY);
+             CREATE TRIGGER IF NOT EXISTS captures_fts_added AFTER INSERT ON captures WHEN new.state = 1
+             BEGIN INSERT OR IGNORE INTO fts_queue(rid) VALUES(new.rid); END;
+             CREATE TRIGGER IF NOT EXISTS captures_fts_changed AFTER UPDATE OF state, text ON captures WHEN new.state = 1
+             BEGIN INSERT OR IGNORE INTO fts_queue(rid) VALUES(new.rid); END;",
+        )?;
+        if w.query_scalar_string("SELECT v FROM meta WHERE k='fts_split'", &[])?
+            .is_some()
+        {
+            return Ok(());
+        }
+        let tx = Self::begin_write(w)?;
+        w.exec_batch("INSERT OR IGNORE INTO fts_queue(rid) SELECT rid FROM captures WHERE state = 1")?;
+        w.exec_batch("INSERT OR REPLACE INTO meta(k, v) VALUES('fts_split', '1')")?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn write_fts(
+        w: &Connection,
+        rid: i64,
+        title: &str,
+        app: &str,
+        text: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let text = text.map(fts_text);
+        w.execute("DELETE FROM fts WHERE rowid=$rid", &[("$rid", Value::Int64(rid))])?;
+        w.execute(
+            "INSERT INTO fts(rowid, title, app, text) VALUES($rid, $t, $a, $x)",
+            &[
+                ("$rid", Value::Int64(rid)),
+                ("$t", Value::Text(&fts_text(title))),
+                ("$a", Value::Text(&fts_text(app))),
+                ("$x", text.as_deref().into()),
+            ],
+        )?;
+        w.execute("DELETE FROM fts_queue WHERE rid=$rid", &[("$rid", Value::Int64(rid))])?;
+        Ok(())
+    }
+
+    pub fn text_index_backlog(&self) -> Result<i64, StoreError> {
+        let rl = self.rl.lock().expect("rl");
+        let r = rl.as_ref().ok_or(StoreError::Disposed)?;
+        Ok(r.query_scalar_i64("SELECT count(*) FROM fts_queue", &[])?.unwrap_or(0))
+    }
+
+    pub fn rebuild_text_index(&self, budget: Duration) -> Result<bool, StoreError> {
+        if self.text_index_backlog()? == 0 {
+            return Ok(true);
+        }
+        let started = Instant::now();
+        loop {
+            if self.maintenance_slice(None, |st| Self::rebuild_fts_batch_locked(st.w()?))? {
+                Log::info("text index: all captures use the current word splitting");
+                return Ok(true);
+            }
+            if started.elapsed() >= budget {
+                return Ok(false);
+            }
+            thread::sleep(FTS_REBUILD_PAUSE);
+        }
+    }
+
+    // LOCK: The writer lock is held for about FTS_REBUILD_SLICE per batch so capture never waits long.
+    fn rebuild_fts_batch_locked(w: &Connection) -> Result<bool, StoreError> {
+        let started = Instant::now();
+        let mut rows = Vec::new();
+        {
+            let mut stmt = w.prepare(
+                "SELECT q.rid, c.title, c.app, c.text FROM fts_queue q
+                 LEFT JOIN captures c ON c.rid = q.rid AND c.state = 1
+                 ORDER BY q.rid DESC LIMIT $n",
+            )?;
+            stmt.bind_named("$n", Value::Int64(FTS_REBUILD_ROWS as i64))?;
+            while stmt.step()? {
+                rows.push((
+                    stmt.get_i64(0)?,
+                    stmt.get_opt_string(1)?,
+                    stmt.get_opt_string(2)?,
+                    stmt.get_opt_string(3)?,
+                ));
+            }
+        }
+        let last_batch = rows.len() < FTS_REBUILD_ROWS;
+        let total = rows.len();
+        let mut done = 0usize;
+        let tx = Self::begin_write(w)?;
+        for (rid, title, app, text) in rows {
+            let title = title.unwrap_or_default();
+            let app = app.unwrap_or_default();
+            let changed = [Some(title.as_str()), Some(app.as_str()), text.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|s| matches!(fts_text(s), Cow::Owned(_)));
+            if changed {
+                Self::write_fts(w, rid, &title, &app, text.as_deref())?;
+            } else {
+                w.execute("DELETE FROM fts_queue WHERE rid=$rid", &[("$rid", Value::Int64(rid))])?;
+            }
+            done += 1;
+            if started.elapsed() >= FTS_REBUILD_SLICE {
+                break;
+            }
+        }
+        tx.commit()?;
+        Ok(last_batch && done == total)
+    }
+
+    fn migrate_replay_ocr_rev(w: &Connection) -> Result<(), StoreError> {
+        if w.query_scalar_string("SELECT v FROM meta WHERE k='replay_ocr_rev'", &[])?
+            .is_some()
+        {
+            return Ok(());
+        }
+        let tx = Self::begin_write(w)?;
+        w.execute(
+            "UPDATE captures SET ocr_rev=$rev
+             WHERE rid IN (SELECT rid FROM replay_frames) AND kind = 2 AND ocr_rev IS NULL",
+            &[("$rev", Value::Text(br_contracts::ocr_models::UNREAD_OCR_REV))],
+        )?;
+        w.exec_batch("INSERT OR REPLACE INTO meta(k, v) VALUES('replay_ocr_rev', '1')")?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -900,19 +1034,7 @@ impl EncryptedStore {
                 ],
             )?;
             if state == 1 {
-                w.execute(
-                    "DELETE FROM fts WHERE rowid=$rid",
-                    &[("$rid", Value::Int64(rid))],
-                )?;
-                w.execute(
-                    "INSERT INTO fts(rowid, title, app, text) VALUES($rid, $t, $a, $x)",
-                    &[
-                        ("$rid", Value::Int64(rid)),
-                        ("$t", Value::Text(&title)),
-                        ("$a", Value::Text(&app)),
-                        ("$x", text_opt.into()),
-                    ],
-                )?;
+                Self::write_fts(w, rid, &title, &app, text_opt)?;
             }
             if requeue_embedding {
                 w.execute(
@@ -1160,9 +1282,10 @@ impl EncryptedStore {
             let tx = Self::begin_write(w)?;
             let rid = w
                 .query_scalar_i64(
-                    "INSERT INTO captures(id, ts, kind, app, app_lc, exe, title, monitor, width, height, dhash, duration_ms, state, has_keyframe, keep_keyframe, kf_month, site)
-                     VALUES($id, $ts, 2, $app, $applc, '', $title, $mon, $w, $h, 0, 0, 0, 1, 1, $month, $site) RETURNING rid",
+                    "INSERT INTO captures(id, ts, kind, app, app_lc, exe, title, monitor, width, height, dhash, duration_ms, state, has_keyframe, keep_keyframe, kf_month, site, ocr_rev)
+                     VALUES($id, $ts, 2, $app, $applc, '', $title, $mon, $w, $h, 0, 0, 0, 1, 1, $month, $site, $rev) RETURNING rid",
                     &[
+                        ("$rev", Value::Text(br_contracts::ocr_models::UNREAD_OCR_REV)),
                         ("$site", Value::Text(&site)),
                         ("$id", Value::Text(&id)),
                         ("$ts", Value::Int64(ts)),
@@ -1279,14 +1402,7 @@ impl EncryptedStore {
                 ],
             )?
             .ok_or_else(|| StoreError::InvalidArgument("INSERT RETURNING rid failed".to_string()))?;
-        w.execute(
-            "INSERT INTO fts(rowid, title, app, text) VALUES($rid, '', $app, $text)",
-            &[
-                ("$rid", Value::Int64(rid)),
-                ("$app", Value::Text(&c.app)),
-                ("$text", Value::Text(&c.text)),
-            ],
-        )?;
+        Self::write_fts(w, rid, "", &c.app, Some(&c.text))?;
         if !c.text.trim().is_empty() {
             w.execute(
                 "INSERT INTO jobs(rid, created) VALUES($rid, $now)",
@@ -1584,15 +1700,7 @@ impl EncryptedStore {
                     "UPDATE captures SET state=1 WHERE rid=$rid",
                     &[("$rid", Value::Int64(rid))],
                 )?;
-                w.execute(
-                    "INSERT INTO fts(rowid, title, app, text) VALUES($rid, $t, $a, $x)",
-                    &[
-                        ("$rid", Value::Int64(rid)),
-                        ("$t", Value::Text(&title)),
-                        ("$a", Value::Text(&app)),
-                        ("$x", text.as_deref().into()),
-                    ],
-                )?;
+                Self::write_fts(w, rid, &title, &app, text.as_deref())?;
             }
             if kind == KIND_SCREEN && !keep {
                 w.execute(
@@ -1653,15 +1761,7 @@ impl EncryptedStore {
                     "UPDATE captures SET state=1 WHERE rid=$rid",
                     &[("$rid", Value::Int64(rid))],
                 )?;
-                w.execute(
-                    "INSERT INTO fts(rowid, title, app, text) VALUES($rid, $t, $a, $x)",
-                    &[
-                        ("$rid", Value::Int64(rid)),
-                        ("$t", Value::Text(&title)),
-                        ("$a", Value::Text(&app)),
-                        ("$x", text.as_deref().into()),
-                    ],
-                )?;
+                Self::write_fts(w, rid, &title, &app, text.as_deref())?;
             }
             tx.commit()?;
         }
@@ -2388,12 +2488,12 @@ impl EncryptedStore {
             if i > 0 {
                 sb.push_str(" OR ");
             }
-            sb.push('"');
-            sb.push_str(&tok.replace('"', "\"\""));
-            sb.push('"');
-            if i == tokens.len() - 1 && tok.chars().count() >= 2 {
-                sb.push('*');
+            let star = if i == tokens.len() - 1 && tok.chars().count() >= 2 { "*" } else { "" };
+            let split = fts_text(tok);
+            if let Cow::Owned(ref s) = split {
+                sb.push_str(&format!("\"{s}\"{star} OR "));
             }
+            sb.push_str(&format!("\"{tok}\"{star}"));
         }
         Some(sb)
     }
@@ -3858,6 +3958,39 @@ fn normalize(v: &[f32]) -> Vec<f32> {
         }
     }
     r
+}
+
+fn is_unspaced_script(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x0E00..=0x0EFF
+            | 0x1780..=0x17FF
+            | 0x3005..=0x3007
+            | 0x3041..=0x30FF
+            | 0x31F0..=0x31FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0xFF66..=0xFF9F
+            | 0x20000..=0x3FFFF
+    )
+}
+
+fn fts_text(s: &str) -> Cow<'_, str> {
+    if !s.chars().any(|c| matches!(c, 'đ' | 'Đ') || is_unspaced_script(c)) {
+        return Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    let mut prev: Option<bool> = None;
+    for c in s.chars() {
+        let alone = is_unspaced_script(c);
+        if prev.is_some_and(|p| p || alone) {
+            out.push(' ');
+        }
+        out.push(if matches!(c, 'đ' | 'Đ') { 'd' } else { c });
+        prev = Some(alone);
+    }
+    Cow::Owned(out)
 }
 
 fn is_token_char(c: char) -> bool {
