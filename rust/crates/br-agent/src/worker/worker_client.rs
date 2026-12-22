@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use br_contracts::{
     BenchResult, BinaryFrame, CpuThreadsBench, NsfwScores, OcrResult, TranscribeResult,
-    WorkerRequest,
+    WorkerRequest, WorkerResponse,
 };
 use br_core::{CancelToken, EmbedError, QueryEmbedder};
 use zeroize::Zeroize;
@@ -474,41 +474,22 @@ impl WorkerClient {
     }
 
     pub fn bench(&self, ct: &CancelToken) -> Result<BenchResult, WorkerError> {
-        let conn = self.supervisor.ensure(ct)?;
-        let bench_req = WorkerRequest {
-            id: 0,
-            op: "bench".to_string(),
-            ..Default::default()
-        };
-        let reply = match conn.send(bench_req, &[], ct, false) {
-            Ok(r) => r,
-            Err(WorkerError::Cancelled) if ct.is_cancelled() => {
-                self.supervisor.abort(&conn, "bench cancelled");
-                return Err(WorkerError::Cancelled);
-            }
-            Err(e) => return Err(e),
-        };
-        if !reply.header.ok {
-            return Err(WorkerError::Reply(
-                reply
-                    .header
-                    .error
-                    .unwrap_or_else(|| "Internal error.".to_string()),
-            ));
-        }
-        self.supervisor.mark_healthy();
-        self.supervisor.note_embedder(&reply.header);
-        reply
-            .header
+        let header = self.run_bench("bench", ct)?;
+        self.supervisor.note_embedder(&header);
+        header
             .bench
             .ok_or_else(|| WorkerError::Transport("Internal error.".to_string()))
     }
 
     pub fn bench_threads(&self, ct: &CancelToken) -> Result<Option<CpuThreadsBench>, WorkerError> {
+        Ok(self.run_bench("benchThreads", ct)?.cpu_threads)
+    }
+
+    fn run_bench(&self, op: &str, ct: &CancelToken) -> Result<WorkerResponse, WorkerError> {
         let conn = self.supervisor.ensure(ct)?;
         let req = WorkerRequest {
             id: 0,
-            op: "benchThreads".to_string(),
+            op: op.to_string(),
             ..Default::default()
         };
         let reply = match conn.send(req, &[], ct, false) {
@@ -528,7 +509,7 @@ impl WorkerClient {
             ));
         }
         self.supervisor.mark_healthy();
-        Ok(reply.header.cpu_threads)
+        Ok(reply.header)
     }
 }
 

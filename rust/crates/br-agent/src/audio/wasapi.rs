@@ -237,13 +237,7 @@ impl CaptureStream for WasapiCapture {
             .take()
             && h.thread().id() != thread::current().id()
         {
-            let deadline = std::time::Instant::now() + Duration::from_secs(2);
-            while !h.is_finished() && std::time::Instant::now() < deadline {
-                thread::sleep(Duration::from_millis(5));
-            }
-            if h.is_finished() {
-                let _ = h.join();
-            }
+            crate::util::join_within(h, Duration::from_secs(2));
         }
     }
 }

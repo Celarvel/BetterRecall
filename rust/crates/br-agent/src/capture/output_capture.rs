@@ -1469,10 +1469,12 @@ impl CaptureWorker {
         thread::sleep(Duration::from_millis(500));
     }
 
-    fn find_dxgi_output(&self, luid: i64) -> Option<IDXGIOutput> {
+    fn find_dxgi_output(&self, luid: i64) -> Result<IDXGIOutput, CaptureFailure> {
         // SAFETY: CreateDXGIFactory1 has no pointer preconditions.
-        let factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }.ok()?;
-        let adapter = GpuDevices::find_adapter(&factory, luid)?;
+        let factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }
+            .map_err(|e| CaptureFailure::from_error(&e))?;
+        let adapter = GpuDevices::find_adapter(&factory, luid)
+            .ok_or_else(|| CaptureFailure::new(DownReason::AdapterGone, "adapter gone"))?;
         let mut i = 0u32;
         // SAFETY: `adapter` is a live IDXGIAdapter1 returned by `find_adapter`.
         while let Ok(o) = unsafe { adapter.EnumOutputs(i) } {
@@ -1486,11 +1488,11 @@ impl CaptureWorker {
                     .unwrap_or(od.DeviceName.len());
                 let name = String::from_utf16_lossy(&od.DeviceName[..len]);
                 if output_matches_dxgi(&self.shared.info, &name, od.Monitor.0 as isize) {
-                    return Some(o);
+                    return Ok(o);
                 }
             }
         }
-        None
+        Err(CaptureFailure::new(DownReason::OutputGone, "output gone"))
     }
 
     fn duplicate_on(
@@ -1511,33 +1513,7 @@ impl CaptureWorker {
         };
         let output = match pre_output {
             Some(o) => o,
-            None => {
-                // SAFETY: CreateDXGIFactory1 has no pointer preconditions.
-                let factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }
-                    .map_err(|e| CaptureFailure::from_error(&e))?;
-                let adapter = GpuDevices::find_adapter(&factory, luid)
-                    .ok_or_else(|| CaptureFailure::new(DownReason::AdapterGone, "adapter gone"))?;
-                let mut found: Option<IDXGIOutput> = None;
-                let mut i = 0u32;
-                // SAFETY: `adapter` is a live IDXGIAdapter1 returned by `find_adapter`.
-                while let Ok(o) = unsafe { adapter.EnumOutputs(i) } {
-                    i += 1;
-                    // SAFETY: `o` is a live IDXGIOutput returned by EnumOutputs.
-                    if let Ok(od) = unsafe { o.GetDesc() } {
-                        let len = od
-                            .DeviceName
-                            .iter()
-                            .position(|&c| c == 0)
-                            .unwrap_or(od.DeviceName.len());
-                        let name = String::from_utf16_lossy(&od.DeviceName[..len]);
-                        if output_matches_dxgi(&self.shared.info, &name, od.Monitor.0 as isize) {
-                            found = Some(o);
-                            break;
-                        }
-                    }
-                }
-                found.ok_or_else(|| CaptureFailure::new(DownReason::OutputGone, "output gone"))?
-            }
+            None => self.find_dxgi_output(luid)?,
         };
         let dup = if let Ok(o5) = output.cast::<IDXGIOutput5>() {
             // SAFETY: `o5` and `dev.device` are live DXGI/D3D11 interfaces and the format slice is valid.
@@ -1656,7 +1632,7 @@ impl CaptureWorker {
             let cand_metas: Vec<AdapterCandidate> =
                 cands.iter().map(|(c, _)| c.clone()).collect();
             let order = candidate_adapters(&self.shared.info, &cand_metas, &[first]);
-            let orig_out = self.find_dxgi_output(self.shared.info.adapter_luid);
+            let orig_out = self.find_dxgi_output(self.shared.info.adapter_luid).ok();
             for luid in order {
                 let pre = cands
                     .iter()

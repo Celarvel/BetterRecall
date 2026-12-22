@@ -262,18 +262,9 @@ impl AutoUpdateHandle {
         }
         if let Some(h) = self.thread.take()
             && h.thread().id() != thread::current().id()
+            && !crate::util::join_within(h, Duration::from_secs(2))
         {
-            let start = Instant::now();
-            let mut finished = h.is_finished();
-            while !finished && start.elapsed() < Duration::from_secs(2) {
-                thread::sleep(Duration::from_millis(25));
-                finished = h.is_finished();
-            }
-            if finished {
-                let _ = h.join();
-            } else {
-                AgentLog::warn("auto-update thread still busy; shutdown continues");
-            }
+            AgentLog::warn("auto-update thread still busy; shutdown continues");
         }
     }
 }
