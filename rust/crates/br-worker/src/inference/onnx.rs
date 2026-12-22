@@ -539,6 +539,8 @@ impl IInferenceSession for OrtSession {
     }
 }
 
+type ShapedFloats<'v> = (Vec<i64>, Cow<'v, [f32]>);
+
 impl OrtSession {
     fn infer<T>(
         &self,
@@ -629,7 +631,7 @@ impl OrtSession {
         read(&outputs)
     }
 
-    fn floats_of<'v>(&self, val: &'v ValueRef<'_>) -> Result<Option<(Vec<i64>, Cow<'v, [f32]>)>, WorkerError> {
+    fn floats_of<'v>(&self, val: &'v ValueRef<'_>) -> Result<Option<ShapedFloats<'v>>, WorkerError> {
         Ok(match val.dtype() {
             ValueType::Tensor {
                 ty: TensorElementType::Float32,
