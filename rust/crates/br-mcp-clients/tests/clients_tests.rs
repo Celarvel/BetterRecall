@@ -1311,3 +1311,33 @@ fn d6_claude_desktop_both_configs_removed_and_newest_used() {
     assert_eq!(&removed.path, other);
     assert!(!fs::read_to_string(other).unwrap().contains("betterrecall"));
 }
+
+#[test]
+fn an_empty_config_file_counts_as_a_missing_one_c16() {
+    let _why = br_testwhy::why!("0.7.1 C16: adding BetterRecall to a client whose JSON config is an empty file failed with 'root JSON value must be an object'; blank text is treated as no file, and the first backup is still made");
+    for blank in [&b""[..], b" \r\n\t", b"\xEF\xBB\xBF", b"\xEF\xBB\xBF\r\n"] {
+        let tmp = new_test_dir("br-mcp-blank-");
+        let env = env_in(tmp.path());
+        let relay = sample_relay();
+        let dir = env.home.join(".cursor");
+        fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("mcp.json");
+        fs::write(&cfg, blank).unwrap();
+        let state = || {
+            br_mcp_clients::list(&env, &relay, None)
+                .into_iter()
+                .find(|c| c.id == "cursor")
+                .unwrap()
+                .state
+        };
+        assert!(matches!(state(), EntryState::Absent), "{blank:?}");
+        let gone = remove(&env, "cursor").expect("remove");
+        assert_eq!(ChangeKind::NotPresent, gone.kind);
+        assert_eq!(blank, fs::read(&cfg).unwrap());
+        let added = add(&env, "cursor", &relay, None).expect("add");
+        assert_eq!(ChangeKind::Added, added.kind);
+        assert_eq!(blank, fs::read(added.backup.expect("backup")).unwrap());
+        assert!(matches!(state(), EntryState::Present { matches: true, .. }));
+        assert_eq!(blank.starts_with(b"\xEF\xBB\xBF"), fs::read(&cfg).unwrap().starts_with(b"\xEF\xBB\xBF"));
+    }
+}
