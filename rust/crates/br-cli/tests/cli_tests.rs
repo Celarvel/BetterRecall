@@ -568,3 +568,56 @@ fn mcp_clients_add_remove_snippet_and_unknown_id() {
     assert!(out.is_empty());
     assert_eq!(String::from_utf8(err).unwrap().trim(), USAGE);
 }
+
+fn run_gate(words: &[&str], stream: &[&str]) -> (String, String) {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let sent_c = Arc::clone(&sent);
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let mut args = s(&["ipc"]);
+    args.extend(s(words));
+    let code = run_cli(
+        &args,
+        CliEnv {
+            connect: || {
+                let mut conn = FakeConn::with_replies_and_sent(vec![r#"{"ok":true,"data":{}}"#], sent_c);
+                conn.stream_lines.extend(stream.iter().map(|l| Ok(Some((*l).to_string()))));
+                (PipeConnectResult::Ok, Some(conn))
+            },
+            not_answering: || (AgentPresence::ERR_NOT_RUNNING, 2),
+            interactive: false,
+            read_answer: || None,
+            stdout: &mut out,
+            stderr: &mut err,
+            _marker: PhantomData,
+        },
+    );
+    assert_eq!(0, code);
+    let line = sent.lock().unwrap()[0].clone();
+    (line, String::from_utf8(out).unwrap())
+}
+
+#[test]
+fn gate_subscribe_streams_events() {
+    let _why = br_testwhy::why!("s20 E3: 'betterrecall ipc gate subscribe' printed the acknowledgement and exited, because only lines starting with 'subscribe' were read as a stream");
+    for words in [&["gate", "subscribe"][..], &["Gate  subscribe"][..]] {
+        let (_, out) = run_gate(words, &[r#"{"event":"started"}"#, r#"{"event":"finished"}"#]);
+        assert_eq!(3, out.lines().count(), "{out}");
+    }
+    let (_, out) = run_gate(&["gate", "status"], &["never read"]);
+    assert_eq!(1, out.lines().count(), "{out}");
+}
+
+#[test]
+fn a_quoted_rule_name_stays_one_name() {
+    let _why = br_testwhy::why!("s20 B14: the shell strips the quotes of gate run \"Lamp 1\", so the pipe read rule 'Lamp' with the payload '1'; the CLI sends a name with spaces as a JSON string");
+    for (words, want) in [
+        (&["gate", "run", "Lamp 1", "{\"a\":1}"][..], r#"gate run "Lamp 1" {"a":1}"#),
+        (&["gate", "run", "Lamp {\"a\": 1}"][..], r#"gate run Lamp {"a": 1}"#),
+        (&["gate", "run", "Lamp"][..], "gate run Lamp"),
+        (&["gate", "run", "Lamp", "1"][..], "gate run Lamp 1"),
+        (&["gate", "history", "Lamp 1"][..], "gate history Lamp 1"),
+    ] {
+        assert_eq!(want, run_gate(words, &[]).0);
+    }
+}
