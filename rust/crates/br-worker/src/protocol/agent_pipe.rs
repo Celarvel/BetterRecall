@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+pub use br_contracts::atomic_file::win32_to_io;
 use br_contracts::{BinaryFrame, FrameError, InstallLayout, PipeNames, full_path, open_pipe};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_BROKEN_PIPE, ERROR_HANDLE_EOF, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED,
@@ -402,11 +403,3 @@ fn is_eof_win32(e: &windows::core::Error) -> bool {
         || c == ERROR_HANDLE_EOF.to_hresult()
 }
 
-pub fn win32_to_io(e: windows::core::Error) -> io::Error {
-    let raw = e.code().0 as u32;
-    if (raw & 0xFFFF_0000) == 0x8007_0000 {
-        io::Error::from_raw_os_error((raw & 0xFFFF) as i32)
-    } else {
-        io::Error::other(e.to_string())
-    }
-}

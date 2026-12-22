@@ -9,10 +9,14 @@ use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, FixedOffset};
 
-pub fn is_over_limit(path: &Path, max_bytes: u64, inclusive: bool) -> bool {
+pub fn is_over_limit(path: &Path, max_bytes: u64) -> bool {
     fs::metadata(path)
-        .map(|m| m.is_file() && if inclusive { m.len() >= max_bytes } else { m.len() > max_bytes })
+        .map(|m| m.is_file() && m.len() > max_bytes)
         .unwrap_or(false)
+}
+
+pub fn live_metadata(e: &fs::DirEntry) -> Option<fs::Metadata> {
+    e.file_type().ok()?.is_file().then(|| fs::metadata(e.path()).ok())?
 }
 
 pub fn pick_log_path(
@@ -62,10 +66,7 @@ pub fn prune_logs(dir: &Path, prefix: &str, current: Option<&Path>, keep: usize)
             if !lower.starts_with(&prefix_dash) || !lower.ends_with(".log") {
                 return None;
             }
-            let meta = e.metadata().ok()?;
-            if !meta.is_file() {
-                return None;
-            }
+            let meta = live_metadata(&e)?;
             let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
             let is_current = current_name
                 .as_deref()
@@ -121,10 +122,7 @@ pub fn prune_log_dir(
             if !name.ends_with(".log") {
                 return None;
             }
-            let meta = e.metadata().ok()?;
-            if !meta.is_file() {
-                return None;
-            }
+            let meta = live_metadata(&e)?;
             if is_kept_log(&e.path(), &name, meta.len()) {
                 return None;
             }

@@ -186,3 +186,30 @@ fn core_log_rotates_at_10mib_and_prunes_beyond_14_files() {
     assert!(fs::read_to_string(&first_rot).unwrap().contains("first-rotated"));
     assert_eq!(Log::KEEP_FILES, list_names().len());
 }
+
+#[test]
+fn an_open_log_survives_pruning_and_a_deleted_one_is_reopened_dedup080_f1() {
+    let _why = br_testwhy::why!("dedup080 F1: pruning ranked files by the stale folder entry, deleted a log another process had open, and later lines went into the deleted file; prune reads the file itself and LogSink reopens");
+    use br_contracts::logfiles::{MAX_AGE, MAX_TOTAL_BYTES, prune_log_dir};
+    use std::io::Write;
+    let dir = ScopedDir::new("open-log");
+    let live = dir.path().join("worker-20261222.log");
+    fs::write(&live, "old\n").unwrap();
+    let old = SystemTime::now() - Duration::from_secs(5 * 24 * 3600);
+    OpenOptions::new().write(true).open(&live).unwrap().set_modified(old).unwrap();
+    let mut held = OpenOptions::new().append(true).open(&live).unwrap();
+    held.write_all(b"new\n").unwrap();
+    assert_eq!(0, prune_log_dir(dir.path(), None, SystemTime::now(), MAX_AGE, MAX_TOTAL_BYTES));
+    assert!(live.exists());
+
+    let mut sink = LogSink::new();
+    sink.init(Some(dir.path().to_path_buf()), "core".to_string());
+    sink.write(LogLevel::Info, "before", None);
+    let log = || {
+        fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.path())
+            .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("core-"))
+    };
+    fs::remove_file(log().expect("log written")).unwrap();
+    sink.write(LogLevel::Info, "after", None);
+    assert!(fs::read_to_string(log().expect("log reopened")).unwrap().contains("after"));
+}

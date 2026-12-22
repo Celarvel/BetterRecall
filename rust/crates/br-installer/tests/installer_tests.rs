@@ -3736,6 +3736,25 @@ fn partial_component_space_check_subtracts_existing_and_part_s7_8() {
 }
 
 #[test]
+fn delete_home_data_removes_leftover_temp_files_f13() {
+    let _why = br_testwhy::why!("F13: temp files have unique names (<file>.<pid>-<n>.tmp), so the fixed delete list missed leftovers; delete-data removes every .tmp that starts with a listed file name");
+    let env = TestEnv::new("f13-temps");
+    fs::create_dir_all(&env.ctx.home).unwrap();
+    let ours = ["settings.json.41-0.tmp", "mcp-approvals.json.41-7.tmp", "capture-monitors.txt.tmp"]
+        .map(|n| env.ctx.home.join(n));
+    let foreign = env.ctx.home.join("notes.tmp");
+    for f in ours.iter().chain([&foreign]) {
+        fs::write(f, b"x").unwrap();
+    }
+    let exe = env.build_installer("setup", b"MZ-STUB", "0.3.0-dev", &[(InstallLayout::AGENT_EXE, b"agent")]);
+    install(&env.ctx, &exe, &InstallOpts::default()).expect("install");
+    let opts = UninstallOpts { delete_data: true, keep_models: false, trust_root: None };
+    uninstall(&env.ctx, &opts).expect("uninstall delete_data");
+    assert!(ours.iter().all(|f| !f.exists()));
+    assert!(foreign.exists());
+}
+
+#[test]
 fn delete_home_data_removes_capture_monitors_txt_s7_9() {
     let _why = br_testwhy::why!("bddd1bf (S7-9): delete-data left capture-monitors.txt behind; include capture-monitors.txt and .tmp in delete allowlist");
     let env = TestEnv::new("s7-9-monitors");

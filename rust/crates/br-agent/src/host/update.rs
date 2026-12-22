@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use br_contracts::{DataPaths, UpdateProgress, UpdateStatus};
-use br_core::{AgentError, CancelToken, CommandProcessor, win32};
+use br_core::{AgentError, CancelToken, CommandProcessor, atomic_file};
 use br_fetch::{Downloader, FetchError, FetchProgress, StallPolicy};
 use br_integrity::{
     TrustRoot, UPDATE_JSON, UPDATE_SIG_JSON, UpdateManifest, VerifiedTrust,
@@ -1470,8 +1470,8 @@ impl UpdateManager {
                 Ok(next_trust) => {
                     let json_path = trust_dir.join(format!("trust-{next_ver}.json"));
                     let sig_path = trust_dir.join(format!("trust-{next_ver}.sig.json"));
-                    if let Err(e) = save_bytes_atomic(&json_path, &trust_bytes)
-                        .and_then(|()| save_bytes_atomic(&sig_path, &sig_bytes))
+                    if let Err(e) = atomic_file::write(&json_path, &trust_bytes)
+                        .and_then(|()| atomic_file::write(&sig_path, &sig_bytes))
                     {
                         AgentLog::warn(&format!(
                             "trust v{next_ver} verified but could not be stored: {e}; keeping v{}",
@@ -1923,7 +1923,7 @@ fn load_part_meta(path: &Path) -> Option<PartMeta> {
 fn save_part_meta(path: &Path, meta: &PartMeta) -> io::Result<()> {
     let bytes =
         serde_json::to_vec(meta).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    save_bytes_atomic(path, &bytes)
+    atomic_file::write(path, &bytes)
 }
 
 fn updates_state_path(home: &Path) -> PathBuf {
@@ -1940,26 +1940,7 @@ fn load_state(path: &Path) -> PersistedState {
 fn save_state(path: &Path, state: &PersistedState) -> io::Result<()> {
     let bytes = serde_json::to_vec(state)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    save_bytes_atomic(path, &bytes)
-}
-
-fn save_bytes_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let mut tmp_os = path.as_os_str().to_os_string();
-    tmp_os.push(".tmp");
-    let tmp = PathBuf::from(tmp_os);
-    {
-        let mut f = File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-    }
-    if path.exists() {
-        win32::replace_file(&tmp, path)
-    } else {
-        win32::move_replace(&tmp, path)
-    }
+    atomic_file::write(path, &bytes)
 }
 
 fn clean_other_version_dirs(updates_root: &Path, keep_version: &str) {

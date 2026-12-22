@@ -112,14 +112,11 @@ pub fn read_logs(logs_dir: &Path) -> Vec<(&'static str, String, String)> {
         .filter_map(|e| e.ok())
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            let meta = e.metadata().ok()?;
-            (meta.is_file() && name.to_ascii_lowercase().ends_with(".log")).then(|| {
-                (
-                    meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH),
-                    name,
-                    e.path(),
-                )
-            })
+            if !name.to_ascii_lowercase().ends_with(".log") {
+                return None;
+            }
+            let modified = br_contracts::logfiles::live_metadata(&e)?.modified();
+            Some((modified.unwrap_or(std::time::SystemTime::UNIX_EPOCH), name, e.path()))
         })
         .collect();
     files.sort();

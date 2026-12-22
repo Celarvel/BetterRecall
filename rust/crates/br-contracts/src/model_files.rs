@@ -10,6 +10,8 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::atomic_file;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ModelFileList {
@@ -28,15 +30,25 @@ impl ModelFileList {
         self.components.is_empty()
     }
 
-    pub fn save(&self, path: &Path) -> io::Result<()> {
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
+    // LOCK: The agent and the worker both change these lists; reload, change and save under one lock file, or one of them loses the other's entry.
+    pub fn update(path: &Path, change: impl Fn(&mut Self) -> bool) -> io::Result<()> {
+        if !change(&mut Self::load(path)) {
+            return Ok(());
         }
-        let mut tmp = path.as_os_str().to_os_string();
-        tmp.push(".tmp");
-        let text = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
-        fs::write(&tmp, text)?;
-        fs::rename(&tmp, path)
+        let _turn = atomic_file::lock(path)?;
+        let mut list = Self::load(path);
+        if !change(&mut list) {
+            return Ok(());
+        }
+        if list.is_empty() {
+            return fs::remove_file(path);
+        }
+        list.save(path)
+    }
+
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        let json = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
+        atomic_file::write_unsynced(path, &json)
     }
 
     pub fn add(&mut self, component: &str, files: &[&str]) -> bool {
@@ -63,19 +75,11 @@ impl ModelFileList {
     }
 
     pub fn record(path: &Path, component: &str, files: &[&str]) -> io::Result<()> {
-        let mut list = Self::load(path);
-        if list.add(component, files) {
-            list.save(path)?;
-        }
-        Ok(())
+        Self::update(path, |list| list.add(component, files))
     }
 
     pub fn record_set(path: &Path, component: &str, files: &[&str]) -> io::Result<()> {
-        let mut list = Self::load(path);
-        if list.set(component, files) {
-            list.save(path)?;
-        }
-        Ok(())
+        Self::update(path, |list| list.set(component, files))
     }
 }
 
@@ -108,6 +112,28 @@ mod tests {
         let l = ModelFileList::load(&path);
         assert!(l.components["siglip2-base"].is_empty());
         assert_eq!(l.components["ocr"].len(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_records_keep_every_entry_f13() {
+        let _why = br_testwhy::why!("F13: agent and worker changed models-needed/used.json without a lock and lost each other's entries; ModelFileList::update reloads and saves under a lock file");
+        let dir = std::env::temp_dir().join(format!("br-mfl-lock-{}", std::process::id()));
+        let path = dir.join("models-used.json");
+        let _ = fs::remove_dir_all(&dir);
+        std::thread::scope(|s| {
+            for t in 0..4 {
+                let path = &path;
+                s.spawn(move || {
+                    for i in 0..10 {
+                        ModelFileList::record(path, &format!("c{t}-{i}"), &["a.onnx"]).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(40, ModelFileList::load(&path).components.len());
+        ModelFileList::update(&path, |l| !std::mem::take(l).is_empty()).unwrap();
+        assert!(!path.exists(), "an emptied list leaves no file");
         let _ = fs::remove_dir_all(&dir);
     }
 }

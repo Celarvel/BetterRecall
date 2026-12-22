@@ -22,7 +22,6 @@ use windows::Win32::Security::Cryptography::{
 };
 use windows::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
-    REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW,
 };
 use windows::Win32::System::Memory::{
     MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualLock,
@@ -30,6 +29,8 @@ use windows::Win32::System::Memory::{
 };
 use windows::core::{PCWSTR, w};
 use zeroize::Zeroize;
+
+pub use br_contracts::atomic_file::{replace_file, win32_to_io};
 
 pub fn move_durable(source: &Path, target: &Path) -> io::Result<()> {
     let src_w: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -50,23 +51,6 @@ pub fn move_durable(source: &Path, target: &Path) -> io::Result<()> {
             format!("Rename failed (error {code})."),
         )
     })
-}
-
-pub fn replace_file(source: &Path, target: &Path) -> io::Result<()> {
-    let src_w: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
-    let dst_w: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
-    // SAFETY: src_w and dst_w are NUL-terminated UTF-16 paths valid for the duration of ReplaceFileW.
-    unsafe {
-        ReplaceFileW(
-            PCWSTR(dst_w.as_ptr()),
-            PCWSTR(src_w.as_ptr()),
-            PCWSTR::null(),
-            REPLACEFILE_IGNORE_MERGE_ERRORS,
-            None,
-            None,
-        )
-    }
-    .map_err(win32_to_io)
 }
 
 pub fn move_replace(source: &Path, target: &Path) -> io::Result<()> {
@@ -585,14 +569,5 @@ pub fn mutex_exists(name: &str) -> bool {
             true
         }
         Err(e) => e.code() == ERROR_ACCESS_DENIED.to_hresult(),
-    }
-}
-
-pub fn win32_to_io(e: windows::core::Error) -> io::Error {
-    let raw = e.code().0 as u32;
-    if (raw & 0xFFFF_0000) == 0x8007_0000 {
-        io::Error::from_raw_os_error((raw & 0xFFFF) as i32)
-    } else {
-        io::Error::other(e.to_string())
     }
 }

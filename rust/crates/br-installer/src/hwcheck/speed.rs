@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
+use br_contracts::atomic_file::with_suffix;
 use br_contracts::{BenchDevice, BenchResult, DataPaths, InstallLayout};
 
 pub const KEYFRAMES_PER_SECOND: f64 = 0.15;
@@ -137,8 +138,12 @@ pub fn run_bench(
     std::fs::create_dir_all(&dir).map_err(|e| format!("creating {}: {e}", dir.display()))?;
     let out = dir.join("setup-bench.json");
     let partial = dir.join("setup-bench.partial.json");
+    let drop_partial = || {
+        let _ = std::fs::remove_file(&partial);
+        let _ = std::fs::remove_file(with_suffix(&partial, ".tmp"));
+    };
     let _ = std::fs::remove_file(&out);
-    let _ = std::fs::remove_file(&partial);
+    drop_partial();
     let mut child = spawn(worker, &out, home)?;
     let started = Instant::now();
     let status = loop {
@@ -148,27 +153,27 @@ pub fn run_bench(
                 let _ = child.kill();
                 let _ = child.wait();
                 if let Some(res) = read_passing_partial(&partial) {
-                    let _ = std::fs::remove_file(&partial);
+                    drop_partial();
                     crate::log::log_line(
                         home,
                         &format!("hwcheck stage 2: partial result after {} s", timeout.as_secs()),
                     );
                     return Ok(res);
                 }
-                let _ = std::fs::remove_file(&partial);
+                drop_partial();
                 return Err(format!("no result within {} s", timeout.as_secs()));
             }
             Ok(None) if cancel() => {
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = std::fs::remove_file(&partial);
+                drop_partial();
                 return Err("skipped by the user".to_string());
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(250)),
             Err(e) => return Err(format!("waiting for the worker: {e}")),
         }
     };
-    let _ = std::fs::remove_file(&partial);
+    drop_partial();
     if !status.success() {
         return Err(format!("worker exited with {status}"));
     }
@@ -378,6 +383,29 @@ mod tests {
         assert_eq!(1, res.devices.len());
         assert!((res.devices[0].image_ms - 120.0).abs() < 1e-6);
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_killed_bench_leaves_no_temp_file_dedup080_f3() {
+        let _why = br_testwhy::why!("dedup080 F3: Setup kills the bench worker, which left its temp copy of the partial result in cache; the temp name is fixed and run_bench removes it");
+        let root = std::env::var_os("BR_TEST_TMP")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("br-speed-temp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let script = root.join("fake-worker.cmd");
+        std::fs::write(&script, "@echo off\r\n> \"%~dp2setup-bench.partial.json.tmp\" echo {\r\nping -n 6 127.0.0.1 >nul 2>&1\r\n").unwrap();
+        let tmp = home.join("cache").join("setup-bench.partial.json.tmp");
+        let seen = std::cell::Cell::new(false);
+        let cancel = || {
+            seen.set(tmp.exists());
+            seen.get()
+        };
+        assert!(run_bench(&script, &home, Duration::from_secs(5), &cancel).is_err());
+        assert!(seen.get() && !tmp.exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 

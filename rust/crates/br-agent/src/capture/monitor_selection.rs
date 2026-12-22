@@ -124,8 +124,7 @@ impl MonitorSelection {
             content.push_str(id);
         }
         content.push('\n');
-        let tmp = p.with_extension("txt.tmp");
-        if let Err(e) = fs::write(&tmp, content).and_then(|()| fs::rename(&tmp, p)) {
+        if let Err(e) = br_core::atomic_file::write_unsynced(p, content.as_bytes()) {
             AgentLog::warn_err("capture monitor ids not saved", &e.to_string());
         }
     }

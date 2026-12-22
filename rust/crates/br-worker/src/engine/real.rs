@@ -1125,15 +1125,10 @@ impl RealState {
             "writtenUtc": Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true),
         });
         let path = DataPaths::amd_ep_cache(&self.home);
-        let write = || -> std::io::Result<()> {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let tmp = PathBuf::from(format!("{}.tmp", path.display()));
-            std::fs::write(&tmp, serde_json::to_vec_pretty(&doc).map_err(std::io::Error::other)?)?;
-            std::fs::rename(&tmp, &path)
-        };
-        if let Err(e) = write() {
+        if let Err(e) = serde_json::to_vec_pretty(&doc)
+            .map_err(std::io::Error::other)
+            .and_then(|json| br_contracts::atomic_file::write_unsynced(&path, &json))
+        {
             Log::warn(&format!("amd-ep.json write failed: {}", e.kind()));
         }
     }

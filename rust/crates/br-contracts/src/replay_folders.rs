@@ -8,7 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use crate::DataPaths;
+use crate::{DataPaths, atomic_file};
 
 static GATE: Mutex<()> = Mutex::new(());
 
@@ -56,11 +56,7 @@ fn looked_into(dir: &Path) -> bool {
 
 fn write(home: &Path, list: &[String]) -> io::Result<()> {
     let file = DataPaths::replay_folders_file(home);
-    let tmp = file.with_extension("json.tmp");
-    fs::write(&tmp, serde_json::to_string_pretty(list).map_err(io::Error::other)?)?;
-    fs::rename(&tmp, &file).inspect_err(|_| {
-        let _ = fs::remove_file(&tmp);
-    })
+    atomic_file::write_unsynced(&file, &serde_json::to_vec_pretty(list).map_err(io::Error::other)?)
 }
 
 // PRIVACY: These files get deleted. Only plain files with a name BetterRecall gives its clips match, and a folder from the list that has become a link is left alone.

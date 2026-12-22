@@ -3,15 +3,14 @@
 
 //! File I/O helpers: UTF-8 BOM and CRLF/LF preservation, backup creation, and atomic replacement.
 
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+
+use br_contracts::atomic_file::{RETRIES, temp_path, write_with};
 
 use crate::ClientError;
 
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
-static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct FileStyle {
@@ -123,24 +122,12 @@ pub(crate) fn write_text_file(
     }
     bytes.extend_from_slice(normalized.as_bytes());
 
-    let (tmp_path, mut file) = create_temp_file(parent)?;
-    let write_res = file.write_all(&bytes).and_then(|()| file.sync_all());
-    drop(file);
-    if let Err(source) = write_res {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(ClientError::Io {
-            path: strip_verbatim_prefix(tmp_path),
+    write_with(&target, &temp_path(&target), &bytes, true, RETRIES, |tmp, path| fs::rename(tmp, path)).map_err(
+        |source| ClientError::Io {
+            path: strip_verbatim_prefix(target.clone()),
             source,
-        });
-    }
-
-    if let Err(source) = fs::rename(&tmp_path, &target) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(ClientError::Io {
-            path: strip_verbatim_prefix(target),
-            source,
-        });
-    }
+        },
+    )?;
 
     Ok(backup)
 }
@@ -152,33 +139,4 @@ fn normalize_newlines(text: &str, crlf: bool) -> String {
     } else {
         text.replace("\r\n", "\n")
     }
-}
-
-fn create_temp_file(dir: &Path) -> Result<(PathBuf, fs::File), ClientError> {
-    let pid = std::process::id();
-    for _ in 0..64 {
-        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let candidate = dir.join(format!(".betterrecall-tmp-{pid}-{seq}"));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
-            Ok(file) => return Ok((candidate, file)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(source) => {
-                return Err(ClientError::Io {
-                    path: candidate,
-                    source,
-                });
-            }
-        }
-    }
-    Err(ClientError::Io {
-        path: dir.to_path_buf(),
-        source: std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            "could not allocate unique temporary file",
-        ),
-    })
 }

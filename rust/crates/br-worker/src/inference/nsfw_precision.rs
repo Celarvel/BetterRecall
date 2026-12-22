@@ -3,9 +3,10 @@
 
 //! Precision selection and `cache\nsfw.json` cache for Celarvel NSFW Filter 1.0 (X1c).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use br_contracts::NsfwBenchRow;
+use br_contracts::atomic_file::write_unsynced;
 use serde::{Deserialize, Serialize};
 
 use crate::inference::DeviceKind;
@@ -216,14 +217,7 @@ impl NsfwCache {
     }
 
     pub fn write(path: &Path, f: &NsfwCacheFile) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let tmp = PathBuf::from(format!("{}.tmp", path.display()));
-        let bytes = serde_json::to_vec_pretty(f).map_err(std::io::Error::other)?;
-        std::fs::write(&tmp, bytes)?;
-        std::fs::rename(&tmp, path)?;
-        Ok(())
+        write_unsynced(path, &serde_json::to_vec_pretty(f).map_err(std::io::Error::other)?)
     }
 }
 

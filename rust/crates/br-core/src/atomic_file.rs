@@ -1,62 +1,52 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Atomic file replacement that retries while another program holds the target.
+//! Atomic file replacement, and the variant for key and secret files that leaves no second temp file behind after a crash.
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
-use std::os::windows::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::Duration;
+use std::io;
+use std::path::Path;
 
-use crate::win32;
+use br_contracts::DataPaths;
+use br_contracts::atomic_file::{sweep_temps, with_suffix, write_with};
+pub use br_contracts::atomic_file::{write, write_unsynced};
 
-const RETRIES: u64 = 8;
-const RETRY_DELAY_MS: u64 = 25;
+use crate::ExportJournal;
+use crate::ipc::mcp_gate::McpGate;
 
-pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let mut tmp_os = path.as_os_str().to_os_string();
-    tmp_os.push(".tmp");
-    let tmp = PathBuf::from(tmp_os);
-    let res = retry(|| write_tmp(&tmp, bytes)).and_then(|()| {
-        retry(|| {
-            if path.exists() {
-                win32::replace_file(&tmp, path)
-            } else {
-                win32::move_replace(&tmp, path)
-            }
-        })
-    });
-    if res.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    res
+pub fn sweep_home(home: &Path) -> usize {
+    let updates = DataPaths::updates_dir(home);
+    sweep_temps(&[
+        DataPaths::settings_file(home),
+        DataPaths::replay_folders_file(home),
+        DataPaths::holds_file(home),
+        ExportJournal::path_for(home),
+        home.join(McpGate::FILE),
+        home.join("capture-monitors.txt"),
+        DataPaths::settings_guard_file(home),
+        DataPaths::gate_guard_file(home),
+        DataPaths::gate_rules_file(home),
+        DataPaths::device_cache(home),
+        DataPaths::balance_cache(home),
+        DataPaths::nsfw_cache(home),
+        DataPaths::ocr_cache(home),
+        DataPaths::whisper_cache(home),
+        DataPaths::ner_cache(home),
+        DataPaths::amd_ep_cache(home),
+        DataPaths::amd_ep_status(home),
+        DataPaths::amd_checked(home),
+        DataPaths::cpu_threads_cache(home),
+        DataPaths::models_needed(home),
+        DataPaths::models_used(home),
+        updates.join("last-install.json"),
+        updates.join("state.json"),
+    ])
 }
 
-fn write_tmp(tmp: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .share_mode(0)
-        .open(tmp)?;
-    f.write_all(bytes)?;
-    f.sync_all()
-}
-
-fn retry(mut step: impl FnMut() -> io::Result<()>) -> io::Result<()> {
-    let mut attempt = 0;
-    loop {
-        match step() {
-            Err(e) if attempt < RETRIES && e.kind() != io::ErrorKind::StorageFull => {
-                attempt += 1;
-                thread::sleep(Duration::from_millis(RETRY_DELAY_MS * attempt));
-            }
-            res => return res,
-        }
-    }
+pub fn write_secret(
+    path: &Path,
+    bytes: &[u8],
+    fsync: bool,
+    publish: fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    write_with(path, &with_suffix(path, ".tmp"), bytes, fsync, 0, publish)
 }

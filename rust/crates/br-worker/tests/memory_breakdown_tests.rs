@@ -492,7 +492,7 @@ fn breakdown_cold_then_warm() {
 
     let home = ScopedDir::new("mem-breakdown");
     let logs = std::env::var_os("BR_MEM_LOGS").map(PathBuf::from).unwrap_or_else(|| home.path().join("logs"));
-    br_worker::hosting::Log::init(Some(logs), "debug");
+    br_worker::hosting::init_log(logs, "debug");
     let s = build_settings(&models_dir, &device, &ocr_device);
     let screens = build_screens();
     let ner_screens = build_ner_screens();

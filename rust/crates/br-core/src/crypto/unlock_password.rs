@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
-use std::os::windows::fs::OpenOptionsExt;
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -11,6 +10,7 @@ use br_contracts::DataPaths;
 use chrono::{DateTime, Duration, Utc};
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::atomic_file;
 use crate::crypto::{CryptoError, KeyVault};
 use crate::log::Log;
 use crate::settings_guard::ct_eq;
@@ -266,23 +266,7 @@ impl UnlockPassword {
         b[64..68].copy_from_slice(&r.failures.to_le_bytes());
         b[68..76].copy_from_slice(&r.locked_until_ms.to_le_bytes());
 
-        if let Some(parent) = self.file.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let mut tmp_os = self.file.as_os_str().to_os_string();
-        tmp_os.push(".tmp");
-        let tmp = PathBuf::from(tmp_os);
-        {
-            let mut f = OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .share_mode(0)
-                .open(&tmp)?;
-            f.write_all(&b)?;
-            f.sync_all()?;
-        }
-        win32::move_replace(&tmp, &self.file)
+        atomic_file::write_secret(&self.file, &b, true, win32::move_replace)
     }
 }
 

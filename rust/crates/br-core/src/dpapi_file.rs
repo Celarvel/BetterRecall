@@ -39,7 +39,8 @@ impl DpapiFile {
         drop(plain);
         let bytes = [&self.magic[..], &blob].concat();
         let _g = gate();
-        atomic_file::write(&self.path, &bytes).map_err(|e| e.to_string())
+        atomic_file::write_secret(&self.path, &bytes, true, win32::move_replace)
+            .map_err(|e| e.to_string())
     }
 
     pub fn clear(&self) -> io::Result<bool> {

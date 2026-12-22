@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
-use br_contracts::{DataPaths, Edition, InstallLayout, PipeNames, Settings, full_path, strip_jsonc};
+use br_contracts::{DataPaths, Edition, InstallLayout, PipeNames, Settings, atomic_file, full_path, strip_jsonc};
 use br_fetch::{
     Catalog, ComponentState, FetchError, FetchProgress, InstallOptions, ModelSet,
     install_components, remove_components_from_catalog,
@@ -1457,17 +1457,21 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<Option<PathBuf>, I
         home.join("settings.json.bad"),
         home.join("exports.pending"),
         DataPaths::replay_folders_file(home),
-        DataPaths::replay_folders_file(home).with_extension("json.tmp"),
         home.join("capture-monitors.txt"),
-        home.join("capture-monitors.txt.tmp"),
         DataPaths::agent_pid_file(home),
         home.join("mcp-approvals.json"),
-        home.join("mcp-approvals.json.tmp"),
         DataPaths::developer_mode_used_file(home),
         DataPaths::holds_file(home),
     ];
-    for file in files {
-        remove_file_if_exists(&file)?;
+    for file in &files {
+        remove_file_if_exists(file)?;
+    }
+    for e in fs::read_dir(home).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let ours = |f: &PathBuf| f.file_name().is_some_and(|n| name.starts_with(&*n.to_string_lossy()));
+        if name.ends_with(".tmp") && files.iter().any(ours) {
+            remove_file_if_exists(&e.path())?;
+        }
     }
 
     let updates_dir = DataPaths::updates_dir(home);
@@ -2152,28 +2156,14 @@ struct LastInstallReport<'a> {
 }
 
 pub fn report_last_install(home: &Path, version: &str, exit_code: i32) {
-    let updates_dir = DataPaths::updates_dir(home);
-    if fs::create_dir_all(&updates_dir).is_err() {
-        return;
-    }
-    let target = updates_dir.join("last-install.json");
-    let tmp = updates_dir.join(format!("last-install-{}.tmp", std::process::id()));
     let report = LastInstallReport {
         version,
         exit_code,
         utc: crate::log::utc_now(),
     };
-    let Ok(json) = serde_json::to_string(&report) else {
-        return;
-    };
-    if fs::write(&tmp, json.as_bytes()).is_err() {
-        return;
+    if let Ok(json) = serde_json::to_vec(&report) {
+        let _ = atomic_file::write_unsynced(&DataPaths::updates_dir(home).join("last-install.json"), &json);
     }
-    if fs::rename(&tmp, &target).is_err() {
-        let _ = fs::remove_file(&target);
-        let _ = fs::rename(&tmp, &target);
-    }
-    let _ = fs::remove_file(&tmp);
 }
 
 struct OwnedMutex {

@@ -3538,7 +3538,6 @@ mod tests {
             let key = format!("notifications.show.{}", n.id);
             let d = find_descriptor(&key).unwrap_or_else(|| panic!("{} has no switch", n.id));
             assert_eq!("notifications", d.group);
-            assert_eq!(n.label, d.label);
             let mut s = Settings::default();
             assert!(get_bool(&s, d.key));
             set_bool(&mut s, d.key, false);

@@ -19,11 +19,12 @@ pub use zero::ZeroOnDrop;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use br_contracts::atomic_file::{RETRIES, with_suffix, write_with};
 use br_contracts::{BenchResult, DataPaths};
 
 use crate::args::WorkerArgs;
 use crate::engine::{EngineFactory, IWorkerEngine};
-use crate::hosting::{Log, ProcessHardening, WorkerSettings};
+use crate::hosting::{Log, ProcessHardening, WorkerSettings, init_log};
 use crate::protocol::{AgentPipe, LoopExit, RequestHandler, WorkerLoop};
 
 pub fn run_with_mta_init<T>(
@@ -52,7 +53,7 @@ pub fn run() -> i32 {
     let home = parsed.home.clone();
     let _ = std::env::set_current_dir(DataPaths::ensure_run_dir(&home));
 
-    Log::init(Some(DataPaths::logs_dir(&home)), "info");
+    init_log(DataPaths::logs_dir(&home), "info");
     let settings = if parsed.settings_from_stdin {
         let mut stdin = std::io::stdin().lock();
         let from_agent = match WorkerSettings::read_agent_input(&mut stdin) {
@@ -73,7 +74,7 @@ pub fn run() -> i32 {
         WorkerSettings::load(&home)
     };
 
-    Log::init(Some(DataPaths::logs_dir(&home)), &settings.log_level);
+    init_log(DataPaths::logs_dir(&home), &settings.log_level);
     if Log::debug_enabled() {
         spawn_usage_thread();
     }
@@ -183,10 +184,10 @@ pub fn bench_once_with(engine: &dyn IWorkerEngine, out: &Path) -> Result<BenchRe
     let _ = std::fs::remove_file(&partial_path);
     let write_partial = |res: &BenchResult| {
         if let Ok(json) = br_contracts::to_json_string(res) {
-            let tmp = PathBuf::from(format!("{}.tmp", partial_path.display()));
-            if std::fs::write(&tmp, json).is_ok() {
-                let _ = std::fs::rename(&tmp, &partial_path);
-            }
+            let tmp = with_suffix(&partial_path, ".tmp");
+            let _ = write_with(&partial_path, &tmp, json.as_bytes(), false, RETRIES, |tmp, path| {
+                std::fs::rename(tmp, path)
+            });
         }
     };
     let result = engine
@@ -203,7 +204,7 @@ fn bench_once(args: &[String]) -> i32 {
         return 2;
     };
     let _ = std::env::set_current_dir(DataPaths::ensure_run_dir(&home));
-    Log::init(Some(DataPaths::logs_dir(&home)), "info");
+    init_log(DataPaths::logs_dir(&home), "info");
     let settings = WorkerSettings::load(&home);
     ProcessHardening::apply(
         settings.memory_isolation,
