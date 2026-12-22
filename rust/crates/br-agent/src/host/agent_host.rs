@@ -6501,7 +6501,7 @@ impl AgentControl for AgentHost {
             .capture()
             .ok_or_else(|| AgentError::InvalidOperation("Replay is not running.".to_string()))?;
         // LOCK: Serialize replay saves via save_lock so concurrent saves do not collide on export scratch or clip IDs.
-        let _guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
         let replays = self.replays();
         let ts = Utc::now();
         let id = replays.unique_id(ts);
@@ -6531,6 +6531,8 @@ impl AgentControl for AgentHost {
                 None,
             );
         }
+        // LOCK: storing the search frames can wait for a busy store, so save_lock is released first.
+        drop(guard);
         self.index_replay_frames(&id, ts, duration_ms);
         Ok(ReplayClip {
             id,
