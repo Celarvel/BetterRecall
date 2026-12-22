@@ -2004,6 +2004,19 @@ impl Scheduler {
             self.publish_snapshot();
             return Ok(0);
         }
+        if source != "ui" && !dry && self.active_runs_for_rule(rule) >= self.rules[idx].def.max_running {
+            match self.rules[idx].def.on_busy {
+                OnBusy::Drop => return Err("rule is busy".to_string()),
+                OnBusy::Queue => {
+                    if self.rules[idx].queue.len() >= MAX_RULE_QUEUE {
+                        return Err("rule queue is full".to_string());
+                    }
+                    self.rules[idx].queue.push_back(QueuedTrigger { fire, parent_call: None, call_chain: None });
+                    return Ok(0);
+                }
+                OnBusy::Replace => self.cancel_rule_runs(rule, "cancelled: replaced"),
+            }
+        }
         if self.active_top_runs() >= GateLimits::MAX_RUNS {
             return Err("maximum concurrent runs reached".to_string());
         }
@@ -2292,17 +2305,7 @@ impl Scheduler {
                     }
                     return;
                 }
-                OnBusy::Replace => {
-                    let existing: Vec<u64> = self
-                        .runs
-                        .iter()
-                        .filter(|(_, r)| !r.internal && r.rule_name == rule_name)
-                        .map(|(id, _)| *id)
-                        .collect();
-                    for id in existing {
-                        self.cancel_run_inner(id, "cancelled: replaced", false);
-                    }
-                }
+                OnBusy::Replace => self.cancel_rule_runs(&rule_name, "cancelled: replaced"),
             }
         }
         if self.active_top_runs() >= GateLimits::MAX_RUNS {
@@ -2310,6 +2313,18 @@ impl Scheduler {
             return;
         }
         self.start_run(idx, fire, false, None, None);
+    }
+
+    fn cancel_rule_runs(&mut self, rule_name: &str, reason: &str) {
+        let existing: Vec<u64> = self
+            .runs
+            .iter()
+            .filter(|(_, r)| !r.internal && r.rule_name == rule_name)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in existing {
+            self.cancel_run_inner(id, reason, false);
+        }
     }
 
     fn process_due_timers(&mut self) {
@@ -5626,6 +5641,28 @@ step = [{ powershell = { command = "if ($args[0] -like '*Start-Process*') { exit
         assert!(rig.engine.history("late").is_empty(), "the step ran while locked");
         rig.engine.set_paused(false, false, true);
         assert_eq!(rig.result("late"), "ok");
+    }
+
+    #[test]
+    fn outside_runs_keep_to_max_running() {
+        let _why = br_testwhy::why!("s21 D8: gate run from other programs and MCP ignored max_running and on_busy, so a caller that retried started the same rule several times at once; drop answers busy, queue waits, replace stops the running one");
+        let rule = |name: &str, busy: &str| {
+            format!("[[rule]]\nname = \"{name}\"\noutside = true\non_busy = \"{busy}\"\ntrigger = {{ manual = true }}\nstep = [{{ sleep = \"1s\" }}]\n")
+        };
+        let rig = Rig::new("busy", &["drop", "queue", "replace"].map(|b| rule(b, b)).concat());
+        let run = |rule: &str| rig.engine.run(rule, false, "outside", None);
+        let running = |rule: &str| rig.engine.list().iter().find(|r| r.name == rule).map(|r| r.running);
+        for name in ["drop", "queue", "replace"] {
+            assert!(run(name).unwrap() > 0);
+        }
+        assert_eq!(run("drop"), Err("rule is busy".to_string()));
+        assert_eq!(run("queue"), Ok(0));
+        assert!(run("replace").unwrap() > 0);
+        assert_eq!(rig.result("replace"), "cancelled: replaced");
+        assert_eq!((running("drop"), running("queue"), running("replace")), (Some(1), Some(1), Some(1)));
+        assert!(rig.engine.run("drop", false, "ui", None).unwrap() > 0, "Run in the window still starts it");
+        thread::sleep(Duration::from_millis(2_600));
+        assert_eq!(rig.engine.history("queue").len(), 2, "the queued run follows");
     }
 
     #[test]
