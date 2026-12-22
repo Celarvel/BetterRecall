@@ -114,14 +114,14 @@ impl DiagnosticsView {
                         false,
                         trf(
                             "Saved {0} ({1} KB, {2} log files).",
-                            &[&shown, &bytes.div_ceil(1024), &files],
+                            &[&shown, &crate::views::settings_schema::size_in(bytes, 1024.0, 1, 0), &files],
                         ),
                     ),
                     Ok(((bytes, files), true)) => (
                         false,
                         trf(
                             "Saved {0} ({1} KB, {2} log files). BetterRecall is not running, so the file was made without its system report.",
-                            &[&shown, &bytes.div_ceil(1024), &files],
+                            &[&shown, &crate::views::settings_schema::size_in(bytes, 1024.0, 1, 0), &files],
                         ),
                     ),
                     Err(e) => (true, trf("Could not export the logs: {0}", &[&e])),

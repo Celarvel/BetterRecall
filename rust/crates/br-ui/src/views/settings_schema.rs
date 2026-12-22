@@ -3043,13 +3043,18 @@ fn size_text(bytes: i64, base: f64, smallest: usize) -> String {
     format!("{} {}", crate::i18n::decimal(tenths / 10.0, usize::from(!whole)), UNITS[unit])
 }
 
+pub fn size_in(bytes: u64, base: f64, power: i32, decimals: usize) -> String {
+    let v = bytes as f64 / base.powi(power);
+    crate::i18n::decimal(if decimals == 0 { v.ceil() } else { v }, decimals)
+}
+
 pub fn format_size(bytes: i64) -> String {
     size_text(bytes, 1024.0, 0)
 }
 
 pub fn format_decimal_size(bytes: i64) -> String {
     if (1..100_000).contains(&bytes) {
-        return format!("{} KB", (bytes + 999) / 1000);
+        return format!("{} KB", size_in(bytes as u64, 1000.0, 1, 0));
     }
     size_text(bytes, 1000.0, 2)
 }
@@ -3057,7 +3062,7 @@ pub fn format_decimal_size(bytes: i64) -> String {
 pub fn transfer_text(done: u64, total: u64, bytes_per_second: f64) -> String {
     let speed = trf("{0} MB/s", &[&crate::i18n::decimal(bytes_per_second.max(0.0) / 1e6, 1)]);
     let gb = total >= 999_950_000;
-    let part = |bytes: u64| crate::i18n::decimal(bytes as f64 / if gb { 1e9 } else { 1e6 }, 1);
+    let part = |bytes: u64| size_in(bytes, 1000.0, if gb { 3 } else { 2 }, 1);
     trf(if gb { "{0} of {1} GB, {2}" } else { "{0} of {1} MB, {2}" }, &[&part(done.min(total)), &part(total), &speed])
 }
 
