@@ -28,46 +28,36 @@ pub enum Notification {
 pub struct NotificationDef {
     pub kind: Notification,
     pub id: &'static str,
-    pub label: &'static str,
-    pub description: &'static str,
 }
 
-const fn n(
-    kind: Notification,
-    id: &'static str,
-    label: &'static str,
-    description: &'static str,
-) -> NotificationDef {
-    NotificationDef { kind, id, label, description }
+const fn n(kind: Notification, id: &'static str) -> NotificationDef {
+    NotificationDef { kind, id }
 }
 
 pub const NOTIFICATIONS: &[NotificationDef] = &[
-    n(Notification::CapturePaused, "capturePaused", "Capture paused", "Capture paused because the disk is almost full or the storage limit was reached."),
-    n(Notification::CaptureStalled, "captureStalled", "Screen capture stopped", "Windows stopped giving BetterRecall screen images."),
-    n(Notification::ReplaySaved, "replaySaved", "Replay saved", "An instant replay was saved. Instant replay > Notify when saved must also be on."),
-    n(Notification::ReplayFailed, "replayFailed", "Replay not saved", "An instant replay could not be saved."),
-    n(Notification::Privacy, "privacy", "Privacy restored or changed", "Privacy settings were changed outside BetterRecall and restored, or privacy protection was lowered."),
-    n(Notification::OcrDropped, "ocrDropped", "New screens dropped", "Text recognition keeps failing, so new screens are not saved."),
-    n(Notification::FallbackCapture, "fallbackCapture", "Fallback: screen capture", "Windows screen capture stands in for desktop duplication."),
-    n(Notification::FallbackOcr, "fallbackOcr", "Fallback: text recognition", "Windows OCR stands in for BetterRecall OCR."),
-    n(Notification::FallbackWhisper, "fallbackWhisper", "Fallback: speech to text", "The speech model won't load, so audio is not turned into text."),
-    n(Notification::FallbackDevice, "fallbackDevice", "Fallback: graphics device", "An AI model kept failing on a device and now runs on another one."),
-    n(Notification::FallbackOther, "fallbackOther", "Fallback: other", "Another part of BetterRecall keeps failing and runs on a fallback."),
-    n(Notification::RecallGate, "recallGate", "Recall Gate", "Rule notify steps, rules restored or set aside, blocked steps and rules waiting for unlock."),
-    n(Notification::Panic, "panic", "Panic shortcut", "What the panic shortcut did."),
-    n(Notification::DeveloperMode, "developerMode", "Developer Mode", "Developer Mode was turned on or off."),
+    n(Notification::CapturePaused, "capturePaused"),
+    n(Notification::CaptureStalled, "captureStalled"),
+    n(Notification::ReplaySaved, "replaySaved"),
+    n(Notification::ReplayFailed, "replayFailed"),
+    n(Notification::Privacy, "privacy"),
+    n(Notification::OcrDropped, "ocrDropped"),
+    n(Notification::FallbackCapture, "fallbackCapture"),
+    n(Notification::FallbackOcr, "fallbackOcr"),
+    n(Notification::FallbackWhisper, "fallbackWhisper"),
+    n(Notification::FallbackDevice, "fallbackDevice"),
+    n(Notification::FallbackOther, "fallbackOther"),
+    n(Notification::RecallGate, "recallGate"),
+    n(Notification::Panic, "panic"),
+    n(Notification::DeveloperMode, "developerMode"),
 ];
 
 impl Notification {
-    pub fn def(self) -> &'static NotificationDef {
+    pub fn id(self) -> &'static str {
         NOTIFICATIONS
             .iter()
             .find(|d| d.kind == self)
             .unwrap_or(&NOTIFICATIONS[NOTIFICATIONS.len() - 1])
-    }
-
-    pub fn id(self) -> &'static str {
-        self.def().id
+            .id
     }
 
     pub fn for_fallback(component: &str) -> Self {
@@ -79,10 +69,6 @@ impl Notification {
             _ => Self::FallbackOther,
         }
     }
-}
-
-pub fn notification_def(id: &str) -> Option<&'static NotificationDef> {
-    NOTIFICATIONS.iter().find(|d| d.id == id)
 }
 
 pub const MUTED_MAX: usize = 64;
