@@ -286,6 +286,7 @@ impl GateGuard {
         set_last_write(sha256_bytes(b""));
         for path in [
             DataPaths::gate_rules_file(home),
+            DataPaths::gate_rules_file(home).with_extension("toml.tmp"),
             DataPaths::gate_guard_file(home),
         ] {
             if path.exists()
@@ -639,6 +640,21 @@ mod tests {
         write_all();
         GateGuard::delete_files(&home);
         assert!(left.iter().all(|f| !f.exists()));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn delete_everything_removes_the_temp_copy_of_the_rules() {
+        let _why = br_testwhy::why!("s22 D1: a crash while the rules were saved left rules.toml.tmp with the rule text, and Delete everything kept it; delete_files removes it");
+        let home = temp_home("temp_copy");
+        let gate = DataPaths::gate_dir(&home);
+        fs::create_dir_all(&gate).unwrap();
+        for name in ["rules.toml", "rules.toml.tmp", "other.txt"] {
+            fs::write(gate.join(name), "[[rule]]\n").unwrap();
+        }
+        GateGuard::delete_files(&home);
+        let left: Vec<_> = fs::read_dir(&gate).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left, ["other.txt"]);
         let _ = fs::remove_dir_all(&home);
     }
 
