@@ -1,11 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Prompt windows of their own process: the answers that allow something wait until the user can have seen the window.
+//! Prompt windows of their own process: one runner, and answers that allow something wait until the user can have seen the window.
 
+use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
-use gpui::{Context, Window};
+use gpui::{
+    App, AppContext as _, Bounds, Context, FocusHandle, QuitMode, Render, Window, WindowBounds,
+    WindowDecorations, WindowOptions, WindowsWindowBackground, px, size,
+};
+use gpui_component::Root;
+
+use crate::{motion, platform, theme};
 
 const ALLOW_DELAY: Duration = Duration::from_millis(500);
 
@@ -29,15 +36,117 @@ impl AllowDelay {
     }
 }
 
-pub fn watch<V: 'static>(field: fn(&mut V) -> &mut AllowDelay, view: &mut V, window: &mut Window, cx: &mut Context<V>) {
-    changed(field, view, window, cx);
-    cx.observe_window_activation(window, move |view, window, cx| changed(field, view, window, cx))
-        .detach();
+pub struct Prompt {
+    pub name: &'static str,
+    pub refuse: &'static str,
+    pub width: f32,
+    pub height: f32,
+    pub timeout: Duration,
+    pub theme: String,
+    pub accent: String,
 }
 
-fn changed<V: 'static>(field: fn(&mut V) -> &mut AllowDelay, view: &mut V, window: &mut Window, cx: &mut Context<V>) {
+pub trait PromptWindow: Render {
+    fn allow_delay(&mut self) -> &mut AllowDelay;
+    fn refuse_focus(&self) -> FocusHandle;
+}
+
+struct Answered;
+impl gpui::Global for Answered {}
+
+pub fn answer(choice: &str, cx: &mut App) {
+    if cx.try_global::<Answered>().is_some() {
+        return;
+    }
+    cx.set_global(Answered);
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{choice}");
+    let _ = out.flush();
+    cx.quit();
+}
+
+pub fn read_request<T>(name: &str, max: u64, parse: impl FnOnce(&str) -> Result<T, String>) -> T {
+    let mut input = String::new();
+    // PRIVACY: cap stdin size and exit non-zero without printing an answer on malformed input.
+    let read = std::io::stdin().lock().take(max).read_to_string(&mut input);
+    match read.map_err(|e| e.to_string()).and_then(|_| parse(&input)) {
+        Ok(request) => request,
+        Err(e) => {
+            eprintln!("br-ui: {name}: {e}");
+            std::process::exit(2);
+        }
+    }
+}
+
+pub fn run<V: PromptWindow>(prompt: Prompt, build: impl FnOnce(&mut Context<V>) -> V + 'static) -> ! {
+    gpui_platform::application()
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx: &mut App| {
+            gpui_component::init(cx);
+            theme::apply_system_theme(cx);
+            if !prompt.theme.is_empty() {
+                theme::apply_theme_setting(&prompt.theme, &prompt.accent, cx);
+            }
+            motion::init(motion::MotionMode::System, cx);
+            let refuse = prompt.refuse;
+            let display = platform::display_for_cursor(cx);
+            let bounds = Bounds::centered(display, size(px(prompt.width), px(prompt.height)), cx);
+            let opts = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: None,
+                window_decorations: Some(WindowDecorations::Client),
+                windows_window_background: WindowsWindowBackground::MicaBackdrop,
+                display_id: display,
+                is_resizable: false,
+                is_minimizable: false,
+                show: false,
+                focus: true,
+                ..Default::default()
+            };
+            let opened = cx.open_window(opts, move |window, cx| {
+                window.set_window_title("BetterRecall");
+                if let Some(hwnd) = platform::hwnd_from_window(window) {
+                    platform::apply_display_affinity(hwnd, false);
+                    platform::set_launcher_topmost(hwnd, true);
+                }
+                theme::follow_app_theme(window, cx);
+                motion::apply_to_window(window, cx);
+                window.on_window_should_close(cx, move |_, cx| {
+                    answer(refuse, cx);
+                    true
+                });
+                let view = cx.new(build);
+                view.update(cx, |v, cx| watch(v, window, cx));
+                let focus = view.read(cx).refuse_focus();
+                if let Some(hwnd) = platform::hwnd_from_window(window) {
+                    platform::show_hwnd(hwnd);
+                }
+                window.focus(&focus, cx);
+                window.activate();
+                cx.new(|cx| Root::new(view, window, cx))
+            });
+            if opened.is_err() {
+                eprintln!("br-ui: {}: window did not open", prompt.name);
+                std::process::exit(3);
+            }
+            // PRIVACY: fail closed by refusing when the time limit expires.
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(prompt.timeout).await;
+                cx.update(|cx| answer(refuse, cx));
+            })
+            .detach();
+        });
+    std::process::exit(0)
+}
+
+fn watch<V: PromptWindow>(view: &mut V, window: &mut Window, cx: &mut Context<V>) {
+    changed(view, window, cx);
+    cx.observe_window_activation(window, changed).detach();
+}
+
+fn changed<V: PromptWindow>(view: &mut V, window: &mut Window, cx: &mut Context<V>) {
     let active = window.is_window_active();
-    field(view).window_active(active, Instant::now());
+    view.allow_delay().window_active(active, Instant::now());
     cx.notify();
     if active {
         cx.spawn(async move |view, cx| {

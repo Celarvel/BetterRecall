@@ -3,18 +3,15 @@
 
 //! Sweep 12 V27: the MCP approval prompt in Fluent style (`BetterRecall.UI.exe --approval-prompt`).
 
-use std::io::{Read, Write};
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext as _, Bounds, Context, FocusHandle, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, QuitMode, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, WindowBounds, WindowDecorations, WindowOptions, WindowsWindowBackground,
-    div, px, size,
+    Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use br_contracts::mcp_prompt::PromptText;
-use gpui_component::{Root, h_flex, v_flex};
+use gpui_component::{h_flex, v_flex};
 use serde::Deserialize;
 
 use crate::fluent::controls::FluentButton;
@@ -22,8 +19,8 @@ use crate::fluent::title_bar::{FLUENT_TITLE_BAR_HEIGHT, FluentTitleBar};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption, subtitle};
 use crate::i18n::{self, tr, trf};
-use crate::prompt_guard::{self, AllowDelay};
-use crate::{motion, platform, theme};
+use crate::motion;
+use crate::prompt_guard::{self, AllowDelay, Prompt, PromptWindow, answer};
 
 pub const FLAG: &str = "--approval-prompt";
 
@@ -179,20 +176,6 @@ pub fn window_height(spec: &PromptSpec) -> f32 {
     (content + buttons).clamp(260.0, 640.0)
 }
 
-fn answer(id: &str, cx: &mut App) {
-    if cx.try_global::<Answered>().is_some() {
-        return;
-    }
-    cx.set_global(Answered);
-    let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "{id}");
-    let _ = out.flush();
-    cx.quit();
-}
-
-struct Answered;
-impl gpui::Global for Answered {}
-
 struct PromptView {
     spec: PromptSpec,
     deny_focus: FocusHandle,
@@ -206,6 +189,16 @@ impl PromptView {
             deny_focus: cx.focus_handle().tab_stop(true),
             allow: AllowDelay::default(),
         }
+    }
+}
+
+impl PromptWindow for PromptView {
+    fn allow_delay(&mut self) -> &mut AllowDelay {
+        &mut self.allow
+    }
+
+    fn refuse_focus(&self) -> FocusHandle {
+        self.deny_focus.clone()
     }
 }
 
@@ -291,78 +284,20 @@ impl Render for PromptView {
 }
 
 pub fn run() -> ! {
-    let mut input = String::new();
-    // PRIVACY: cap stdin size and exit non-zero without printing approval on malformed input.
-    let read = std::io::stdin().lock().take(MAX_INPUT).read_to_string(&mut input);
-    let spec = match read.map_err(|e| e.to_string()).and_then(|_| parse_spec(&input)) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("br-ui: approval prompt: {e}");
-            std::process::exit(2);
-        }
-    };
+    let name = "approval prompt";
+    let spec = prompt_guard::read_request(name, MAX_INPUT, parse_spec);
     i18n::set_current(i18n::resolve(&spec.language));
     let spec = translated(spec, |t| tr(t).to_string());
-    let height = window_height(&spec);
-    let timeout = Duration::from_millis(spec.timeout_ms);
-    gpui_platform::application()
-        .with_quit_mode(QuitMode::Explicit)
-        .run(move |cx: &mut App| {
-            gpui_component::init(cx);
-            theme::apply_system_theme(cx);
-            if !spec.theme.is_empty() {
-                theme::apply_theme_setting(&spec.theme, &spec.accent, cx);
-            }
-            motion::init(motion::MotionMode::System, cx);
-            let display = platform::display_for_cursor(cx);
-            let bounds = Bounds::centered(display, size(px(WIDTH), px(height)), cx);
-            let opts = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: None,
-                window_decorations: Some(WindowDecorations::Client),
-                windows_window_background: WindowsWindowBackground::MicaBackdrop,
-                display_id: display,
-                is_resizable: false,
-                is_minimizable: false,
-                show: false,
-                focus: true,
-                ..Default::default()
-            };
-            let spec_for_view = spec.clone();
-            let opened = cx.open_window(opts, move |window, cx| {
-                window.set_window_title("BetterRecall");
-                if let Some(hwnd) = platform::hwnd_from_window(window) {
-                    platform::apply_display_affinity(hwnd, false);
-                    platform::set_launcher_topmost(hwnd, true);
-                }
-                theme::follow_app_theme(window, cx);
-                motion::apply_to_window(window, cx);
-                window.on_window_should_close(cx, |_, cx| {
-                    answer("deny", cx);
-                    true
-                });
-                let view = cx.new(|cx| PromptView::new(spec_for_view, cx));
-                view.update(cx, |v, cx| prompt_guard::watch(|v: &mut PromptView| &mut v.allow, v, window, cx));
-                let focus = view.read(cx).deny_focus.clone();
-                if let Some(hwnd) = platform::hwnd_from_window(window) {
-                    platform::show_hwnd(hwnd);
-                }
-                window.focus(&focus, cx);
-                window.activate();
-                cx.new(|cx| Root::new(view, window, cx))
-            });
-            if opened.is_err() {
-                eprintln!("br-ui: approval prompt: window did not open");
-                std::process::exit(3);
-            }
-            // PRIVACY: fail closed by answering deny when the approval timeout expires.
-            cx.spawn(async move |cx| {
-                cx.background_executor().timer(timeout).await;
-                cx.update(|cx| answer("deny", cx));
-            })
-            .detach();
-        });
-    std::process::exit(0)
+    let prompt = Prompt {
+        name,
+        refuse: "deny",
+        width: WIDTH,
+        height: window_height(&spec),
+        timeout: Duration::from_millis(spec.timeout_ms),
+        theme: spec.theme.clone(),
+        accent: spec.accent.clone(),
+    };
+    prompt_guard::run(prompt, move |cx| PromptView::new(spec, cx))
 }
 
 #[cfg(test)]
