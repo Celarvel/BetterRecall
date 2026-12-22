@@ -85,6 +85,7 @@ pub struct ChatPageView {
     rename_input: Entity<InputState>,
     focus_handle: FocusHandle,
     list_error: Option<(ListError, String)>,
+    list_seq: u64,
 }
 
 impl ChatPageView {
@@ -150,6 +151,7 @@ impl ChatPageView {
             rename_input,
             focus_handle,
             list_error: None,
+            list_seq: 0,
         };
         view.reload_list(cx);
         view
@@ -180,6 +182,7 @@ impl ChatPageView {
     pub fn on_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.on_leave(window, cx);
         self.saved = Vec::new();
+        self.list_seq = self.list_seq.wrapping_add(1);
         self.thumbs.clear();
         flush_retired_images_later(cx);
         cx.notify();
@@ -215,10 +218,16 @@ impl ChatPageView {
             self.apply_list(res, cx);
             return;
         }
+        self.list_seq = self.list_seq.wrapping_add(1);
+        let seq = self.list_seq;
         let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
             let res = cx.background_spawn(async move { agent.chats() }).await;
-            let _ = weak.update(cx, |this, cx| this.apply_list(res, cx));
+            let _ = weak.update(cx, |this, cx| {
+                if seq == this.list_seq {
+                    this.apply_list(res, cx);
+                }
+            });
         })
         .detach();
     }

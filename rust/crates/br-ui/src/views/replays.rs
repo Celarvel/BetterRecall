@@ -86,6 +86,7 @@ pub struct ReplaysView {
     row_menu: Option<ReplayMenuState>,
     dialog: Option<ReplayDialog>,
     in_app_player: Entity<PlayerView>,
+    load_seq: u64,
     export_cancel: Option<(u64, br_core::CancelSource)>,
     export_seq: u64,
     away: bool,
@@ -127,6 +128,7 @@ impl ReplaysView {
             row_menu: None,
             dialog: None,
             in_app_player,
+            load_seq: 0,
             export_cancel: None,
             export_seq: 0,
             away: false,
@@ -168,6 +170,7 @@ impl ReplaysView {
         self.banner = None;
         self.busy = false;
         self.locked = true;
+        self.load_seq = self.load_seq.wrapping_add(1);
         self.replays = Vec::new();
         cx.notify();
     }
@@ -180,6 +183,8 @@ impl ReplaysView {
 
     fn load(&mut self, cx: &mut Context<Self>) {
         self.row_menu = None;
+        self.load_seq = self.load_seq.wrapping_add(1);
+        let seq = self.load_seq;
         let st = self.agent.status();
         if st.locked {
             self.busy = false;
@@ -193,6 +198,9 @@ impl ReplaysView {
         cx.spawn(async move |weak, cx| {
             let res = cx.background_spawn(async move { agent.replays() }).await;
             let _ = weak.update(cx, |this, cx| {
+                if seq != this.load_seq {
+                    return;
+                }
                 this.busy = false;
                 match res {
                     Ok(list) => {

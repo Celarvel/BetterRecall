@@ -817,6 +817,9 @@ impl LauncherView {
             self.sync_viewer_after_removal(next_sel, cx);
 
         }
+        if self.is_busy && !self.query_text.trim().is_empty() {
+            self.run_search(cx);
+        }
         cx.notify();
     }
 

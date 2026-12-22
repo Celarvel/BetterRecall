@@ -109,7 +109,14 @@ pub(crate) fn count_items_in_hour(items: &[CaptureItem], selected_hour: Option<u
     }
 }
 
-pub(crate) fn append_page(items: &mut Vec<CaptureItem>, incoming: Vec<CaptureItem>) {
+pub(crate) fn drop_removed(page: &mut Vec<CaptureItem>, removed: &[br_contracts::RemovedEvent]) {
+    for e in removed {
+        let matches = crate::agent::removed_match(e);
+        page.retain(|i| !matches(&i.id, i.ts));
+    }
+}
+
+fn append_page(items: &mut Vec<CaptureItem>, incoming: Vec<CaptureItem>) {
     let Some(oldest) = items.last().map(|i| i.ts) else {
         items.extend(incoming);
         return;
@@ -198,6 +205,7 @@ pub struct TimelineView {
     day_seq: u64,
     detail_seq: u64,
     grid_scroll: gpui::ScrollHandle,
+    removed_while_loading: Vec<br_contracts::RemovedEvent>,
     save_picker_open: bool,
     save_result: Option<(InfoBarSeverity, String)>,
     pauses: Vec<br_contracts::PauseSpan>,
@@ -282,6 +290,7 @@ impl TimelineView {
             day_seq: 0,
             detail_seq: 0,
             grid_scroll: gpui::ScrollHandle::new(),
+            removed_while_loading: Vec::new(),
             save_picker_open: false,
             save_result: None,
             focus_handle,
@@ -728,6 +737,9 @@ impl TimelineView {
             self.reload_day(cx);
             return;
         }
+        if self.busy || self.loading_more {
+            self.removed_while_loading.push(ev.clone());
+        }
         let matches = crate::agent::removed_match(ev);
         for id in &ev.ids {
             self.thumbs.invalidate_capture(id);
@@ -797,6 +809,7 @@ impl TimelineView {
 
     fn load_day(&mut self, cx: &mut Context<Self>) {
         self.day_seq = self.day_seq.wrapping_add(1);
+        self.removed_while_loading.clear();
         let seq = self.day_seq;
         self.error_message = None;
         self.card_menu = None;
@@ -877,18 +890,16 @@ impl TimelineView {
             Ok(metas) => {
                 let now = self.agent.now();
                 let full = metas.len() >= PAGE_ITEMS;
-                let page: Vec<CaptureItem> =
+                let next_to = metas.last().map(|m| m.ts + chrono::Duration::milliseconds(1));
+                let mut page: Vec<CaptureItem> =
                     metas.iter().map(|m| CaptureItem::from_meta(m, now)).collect();
+                drop_removed(&mut page, &self.removed_while_loading);
                 if first {
                     self.all_items = page;
                 } else {
                     append_page(&mut self.all_items, page);
                 }
                 self.items_rev = self.items_rev.wrapping_add(1);
-                let next_to = self
-                    .all_items
-                    .last()
-                    .map(|i| i.ts + chrono::Duration::milliseconds(1));
                 let more = full
                     && self.all_items.len() < MAX_DAY_ITEMS
                     && next_to.is_some_and(|t| t < page_to);
@@ -2898,6 +2909,25 @@ mod tests {
         assert_eq!(day_on_enter(d(21), d(21), d(22)), d(22));
         assert_eq!(day_on_enter(d(15), d(21), d(22)), d(15));
         assert_eq!(day_on_enter(d(21), d(22), d(22)), d(21));
+    }
+
+    #[test]
+    fn day_reply_leaves_out_captures_removed_while_it_loaded_s21_g6() {
+        let _why = br_testwhy::why!("s21 G6: a capture removed while the day was loading came back with the reply; take_page filters the page by the removals that arrived meanwhile");
+        let kept = mock_item();
+        let mut gone = mock_item();
+        gone.id = "gone".into();
+        let ev = br_contracts::RemovedEvent {
+            event: "removed".into(),
+            reason: "purge".into(),
+            ids: vec!["gone".into()],
+            from: None,
+            to: None,
+            truncated: false,
+        };
+        let mut page = vec![gone, kept.clone()];
+        drop_removed(&mut page, &[ev]);
+        assert_eq!(vec![kept.id], page.into_iter().map(|i| i.id).collect::<Vec<_>>());
     }
 
     #[test]
