@@ -135,8 +135,8 @@ impl GpuDevice {
 
 pub struct GpuDevices;
 
-pub fn is_integrated_adapter(dedicated_vram_bytes: u64, software: bool) -> bool {
-    !software && dedicated_vram_bytes / 1_048_576 <= 1024
+pub fn is_integrated_adapter(name: &str, dedicated_vram_bytes: u64, software: bool) -> bool {
+    !software && br_contracts::is_integrated_gpu(name, dedicated_vram_bytes)
 }
 
 impl GpuDevices {
@@ -168,12 +168,13 @@ impl GpuDevices {
             if let Ok(d) = unsafe { adapter.GetDesc1() } {
                 let vram = (d.DedicatedVideoMemory / 1_048_576) as i64;
                 let software = (d.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32)) != 0;
+                let name = wide_z_to_string(&d.Description);
                 list.push(AdapterInfo {
                     luid: Self::luid_to_i64(d.AdapterLuid),
                     vendor_id: d.VendorId,
-                    name: wide_z_to_string(&d.Description),
                     software,
-                    integrated: is_integrated_adapter(d.DedicatedVideoMemory as u64, software),
+                    integrated: is_integrated_adapter(&name, d.DedicatedVideoMemory as u64, software),
+                    name,
                     vram_mb: vram,
                     device_id: d.DeviceId,
                 });
@@ -269,7 +270,8 @@ impl GpuDevices {
             };
             let luid = Self::luid_to_i64(ad.AdapterLuid);
             let software = (ad.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32)) != 0;
-            let integrated = is_integrated_adapter(ad.DedicatedVideoMemory as u64, software);
+            let name = wide_z_to_string(&ad.Description);
+            let integrated = is_integrated_adapter(&name, ad.DedicatedVideoMemory as u64, software);
             let mut matched: Option<IDXGIOutput> = None;
             let mut o = 0u32;
             // SAFETY: `adapter` is a live IDXGIAdapter1.
@@ -291,7 +293,7 @@ impl GpuDevices {
             out.push((
                 AdapterCandidate {
                     luid,
-                    name: wide_z_to_string(&ad.Description),
+                    name,
                     vendor_id: ad.VendorId,
                     software,
                     integrated,
@@ -567,11 +569,11 @@ mod tests {
     fn apu_carve_outs_up_to_1_gb_are_integrated_bc4() {
         let _why = br_testwhy::why!("Bc4 (f88a64a): encoder order and bench recommender disagreed on iGPU for 512-1024 MB adapters; integrated threshold must be <= 1 GB dedicated");
         const MB: u64 = 1_048_576;
-        assert!(is_integrated_adapter(128 * MB, false));
-        assert!(is_integrated_adapter(512 * MB, false));
-        assert!(is_integrated_adapter(1024 * MB, false));
-        assert!(!is_integrated_adapter(2048 * MB, false));
-        assert!(!is_integrated_adapter(0, true));
+        assert!(is_integrated_adapter("Intel(R) UHD Graphics", 128 * MB, false));
+        assert!(is_integrated_adapter("AMD Radeon(TM) Graphics", 512 * MB, false));
+        assert!(is_integrated_adapter("AMD Radeon(TM) Graphics", 1024 * MB, false));
+        assert!(!is_integrated_adapter("NVIDIA GeForce GTX 1050", 2048 * MB, false));
+        assert!(!is_integrated_adapter("Microsoft Basic Render Driver", 0, true));
     }
 
     #[test]

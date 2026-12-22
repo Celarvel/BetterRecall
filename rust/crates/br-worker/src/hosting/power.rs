@@ -31,7 +31,7 @@ impl PowerWatch {
         let has_battery = has_battery();
         let discrete = DxgiAdapters::enumerate().iter().any(|a| {
             !a.is_basic_render()
-                && is_discrete_adapter(a.vendor_id, a.dedicated_video_memory, a.is_software())
+                && is_discrete_adapter(&a.description, a.vendor_id, a.dedicated_video_memory, a.is_software())
         });
         let w = Self::with_source(mode, has_battery && !discrete, Box::new(on_battery));
         Log::info(&format!(

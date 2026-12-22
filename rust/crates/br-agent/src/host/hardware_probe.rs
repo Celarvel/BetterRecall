@@ -114,7 +114,13 @@ impl HardwareProbe {
                 continue;
             };
             let software = (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0;
+            let end = desc
+                .Description
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(desc.Description.len());
             if br_contracts::is_discrete_adapter(
+                &String::from_utf16_lossy(&desc.Description[..end]),
                 desc.VendorId,
                 desc.DedicatedVideoMemory as u64,
                 software,
@@ -231,7 +237,7 @@ impl HardwareProbe {
             };
             let vram_mb = (desc.DedicatedVideoMemory / (1024 * 1024)) as i64;
             let integrated =
-                crate::capture::gpu_devices::is_integrated_adapter(desc.DedicatedVideoMemory as u64, false);
+                crate::capture::gpu_devices::is_integrated_adapter(&name, desc.DedicatedVideoMemory as u64, false);
             let luid = ((desc.AdapterLuid.HighPart as i64) << 32)
                 | (desc.AdapterLuid.LowPart as i64);
             // SAFETY: adapter is a live IDXGIAdapter1 and IDXGIDevice::IID is a valid static interface GUID.

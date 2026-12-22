@@ -26,7 +26,6 @@ pub const WEAK_GPU_TFLOPS: f64 = WORKLOAD_TFLOPS / (RUNTIME_EFFICIENCY * GPU_SHA
 
 const VENDOR_MICROSOFT: u32 = 0x1414;
 const DXGI_ADAPTER_FLAG_SOFTWARE: u32 = 2;
-const INTEGRATED_MAX_VRAM: u64 = 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct GpuInfo {
@@ -37,7 +36,7 @@ pub struct GpuInfo {
 
 impl GpuInfo {
     pub fn is_integrated(&self) -> bool {
-        self.dedicated_vram < INTEGRATED_MAX_VRAM || gpu_table::is_integrated_name(&self.name)
+        br_contracts::is_integrated_gpu(&self.name, self.dedicated_vram)
     }
 }
 

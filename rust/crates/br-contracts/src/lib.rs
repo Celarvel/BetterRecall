@@ -10,6 +10,7 @@ pub mod edition;
 pub mod embedding_models;
 pub mod framing;
 pub mod gate_names;
+pub mod gpu_adapters;
 pub mod gpu_yield;
 pub mod hw_balance;
 pub mod json;
@@ -43,6 +44,7 @@ pub use framing::{
     BinaryFrame, Envelope, ErrorReply, Frame, FrameError, LineError, LineProtocol, LineReader,
     LineTooLongError, PipeEnvelope,
 };
+pub use gpu_adapters::{is_discrete_adapter, is_integrated_gpu};
 pub use gpu_yield::{
     GPU_YIELD_MODES, GpuProgram, GpuReply, GpuYieldMode, GpuYieldStatus, YieldHold,
 };
@@ -51,7 +53,7 @@ pub use json::{
     parse_jsonc_object, strip_jsonc, to_json_string, to_pretty_json_string, utc_timestamp,
 };
 pub use laptop_power::{
-    LAPTOP_MODES, LaptopMode, PowerPlan, PowerState, is_discrete_adapter,
+    LAPTOP_MODES, LaptopMode, PowerPlan, PowerState,
 };
 pub use layout::{DataPaths, InstallLayout, PipeNames, full_path};
 pub use local_time::{first_valid_local, local_range_end, local_range_start};

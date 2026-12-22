@@ -240,9 +240,8 @@ fn placeholder(kind: &str) -> BalanceOption {
 }
 
 pub fn discrete_gpu_mb() -> f64 {
-    DxgiAdapters::enumerate()
+    DxgiAdapters::first_choices(&DxgiAdapters::enumerate())
         .iter()
-        .filter(|a| !a.is_software() && !a.is_basic_render() && !a.is_intel_integrated())
         .map(|a| a.dedicated_video_memory as f64 / (1024.0 * 1024.0))
         .fold(0.0, f64::max)
 }

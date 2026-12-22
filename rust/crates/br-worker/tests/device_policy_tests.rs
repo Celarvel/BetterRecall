@@ -1795,3 +1795,17 @@ fn graph_inputs_match_by_name_then_by_unique_rank_and_type() {
     ];
     assert_eq!(None, match_input(&ambiguous, &embeds));
 }
+
+#[test]
+fn auto_skips_amd_and_large_intel_integrated_graphics() {
+    let _why = br_testwhy::why!("J1 the worker knew only small Intel integrated graphics, so Automatic picked an AMD APU over the graphics card; it uses the shared rule and falls back to the old choice");
+    let apu = adapter(0, "AMD Radeon 780M Graphics", 4u64 << 30, 0, 0x1002);
+    let small_apu = adapter(0, "AMD Radeon(TM) Graphics", 512u64 << 20, 0, 0x1002);
+    let lunar = adapter(1, "Intel(R) Arc(TM) 140V GPU (16GB)", 2u64 << 30, 0, 0x8086);
+    let rtx = adapter(2, "NVIDIA GeForce RTX 4060 Laptop GPU", 8u64 << 30, 0, 0x10DE);
+    let index = |list: &[DxgiAdapter]| DxgiAdapters::pick(Some("auto"), list).map(|a| a.index);
+    assert_eq!(Some(2), index(&[apu.clone(), lunar.clone(), rtx.clone()]));
+    assert_eq!(Some(2), index(&[small_apu, rtx]));
+    assert_eq!(Some(0), index(&[apu]), "only integrated graphics: as before");
+    assert_eq!(None, index(&[lunar]));
+}
