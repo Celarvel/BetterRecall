@@ -1008,6 +1008,10 @@ impl GateView {
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| {
                 this.presence_busy = false;
+                if this.pending_presence.is_none() {
+                    cx.notify();
+                    return;
+                }
                 match res {
                     Ok(()) => {
                         this.dialog = None;
