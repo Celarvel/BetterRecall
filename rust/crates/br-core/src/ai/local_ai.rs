@@ -3,6 +3,7 @@
 
 //! Local AI server probe: loopback port detection, OpenAI `/v1/models` listing, Ollama native fallback (`/api/tags`, `/api/version`), vision and cloud-model flags.
 
+use std::io::{ErrorKind, Read};
 use std::time::Duration;
 
 use br_contracts::{AiDefaults, is_loopback_endpoint};
@@ -147,6 +148,15 @@ fn server_from_headers(headers: &[(String, String)]) -> String {
 
 type ProbeResponse = (u16, Vec<(String, String)>, String);
 
+fn read_probe_body(body: Box<dyn Read + Send>, ct: &CancelToken) -> Result<String, ProbeError> {
+    match ProviderHttp::read_capped_cancelable(body, MAX_BODY, PROBE_TIMEOUT, ct) {
+        Ok(s) => Ok(s),
+        Err(_) if ct.is_cancelled() => Err(ProbeError::Cancelled),
+        Err(e) if e.kind() == ErrorKind::TimedOut => Err(ProbeError::Timeout),
+        Err(_) => Ok(String::new()),
+    }
+}
+
 fn get(
     transport: &dyn HttpTransport,
     url: &str,
@@ -159,13 +169,13 @@ fn get(
         body: Vec::new(),
         content_type: None,
     };
-    let mut resp = match transport.send(req, PROBE_TIMEOUT, ct) {
+    let resp = match transport.send(req, PROBE_TIMEOUT, ct) {
         Ok(r) => r,
         Err(TransportError::Offline(_)) => return Err(ProbeError::NotRunning),
         Err(TransportError::Timeout) => return Err(ProbeError::Timeout),
         Err(TransportError::Cancelled) => return Err(ProbeError::Cancelled),
     };
-    let body = ProviderHttp::read_capped(&mut resp.body, MAX_BODY).unwrap_or_default();
+    let body = read_probe_body(resp.body, ct)?;
     Ok((resp.status, resp.headers, body))
 }
 
@@ -196,8 +206,8 @@ pub fn probe(
         req_models.headers.push(("Authorization".to_string(), format!("Bearer {k}")));
     }
     let openai = match transport.send(req_models, PROBE_TIMEOUT, ct) {
-        Ok(mut r) => {
-            let body = ProviderHttp::read_capped(&mut r.body, MAX_BODY).unwrap_or_default();
+        Ok(r) => {
+            let body = read_probe_body(r.body, ct)?;
             Some((r.status, r.headers, body))
         }
         Err(TransportError::Offline(_)) => return Err(ProbeError::NotRunning),
