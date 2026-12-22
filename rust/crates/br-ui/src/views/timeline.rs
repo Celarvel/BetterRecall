@@ -22,7 +22,7 @@ use crate::args::Page;
 use crate::fluent::controls::{
     DropdownNav, FluentButton, FluentCalendarDatePicker, FluentDropdownButton, FluentInfoBar, FluentSlider,
     FluentToggleButton, InfoBarSeverity, MenuFlyoutEntry, menu_action, render_calendar_popup,
-    render_content_dialog, render_dropdown_popup, render_fluent_text_box, render_menu_flyout,
+    render_content_dialog, render_dropdown_popup, render_fluent_text_box, render_context_menu, render_menu_flyout,
 };
 use crate::views::timeline_filter::{
     TimelineFilter, TypeFilter, facet_options, filtered_count_text,
@@ -143,6 +143,10 @@ fn save_display_name(path: &std::path::Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
+fn day_on_enter(shown: NaiveDate, last_today: NaiveDate, today: NaiveDate) -> NaiveDate {
+    if shown == last_today { today } else { shown }
+}
+
 fn first_valid_day_start(
     day: NaiveDate,
     resolve: impl Fn(chrono::NaiveDateTime) -> Option<DateTime<Utc>>,
@@ -171,6 +175,7 @@ pub struct TimelineView {
     on_navigate: TimelineNavigateCb,
     on_unlock: Option<UnlockRequestCb>,
     day: NaiveDate,
+    last_today: NaiveDate,
     cal_open: bool,
     cal_year: i32,
     cal_month: u32,
@@ -240,6 +245,7 @@ impl TimelineView {
             on_navigate,
             on_unlock: None,
             day: today,
+            last_today: today,
             cal_open: false,
             cal_year: today.year(),
             cal_month: today.month(),
@@ -646,6 +652,19 @@ impl TimelineView {
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
+        let today = self.agent.now().with_timezone(&Local).date_naive();
+        let day = day_on_enter(self.day, self.last_today, today);
+        self.last_today = today;
+        if day != self.day {
+            self.day = day;
+            self.cal_year = day.year();
+            self.cal_month = day.month();
+            self.selected_hour = None;
+        }
+        self.reload_day(cx);
+    }
+
+    fn reload_day(&mut self, cx: &mut Context<Self>) {
         self.close_dialog();
         self.thumbs.clear_live();
         flush_retired_images_later(cx);
@@ -700,7 +719,7 @@ impl TimelineView {
             if let Some(v) = self.viewer.as_mut() {
                 v.close_requested = true;
             }
-            self.reload(cx);
+            self.reload_day(cx);
             return;
         }
         let matches = crate::agent::removed_match(ev);
@@ -757,6 +776,7 @@ impl TimelineView {
             return;
         }
         self.day = day;
+        self.last_today = today;
         self.cal_year = day.year();
         self.cal_month = day.month();
         clear_timeline_popups(&mut self.cal_open, &mut self.filter_open, &mut self.card_menu);
@@ -1177,14 +1197,19 @@ impl TimelineView {
                             round: 1,
                         });
                     }
-                    Err(err) => {
-                        this.error_message = Some(err.message);
-                    }
+                    Err(err) => this.show_error(err.message),
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn show_error(&mut self, message: String) {
+        self.save_result = Some((InfoBarSeverity::Error, message));
+        if let Some(v) = self.viewer.as_mut() {
+            v.result = self.save_result.clone();
+        }
     }
 
     // PRIVACY: A delete question that arrives after a lock, or after the user moved to another capture, is dropped.
@@ -1238,7 +1263,7 @@ impl TimelineView {
                     }
                 };
                 if let Err(err) = res {
-                    this.error_message = Some(err.message);
+                    this.show_error(err.message);
                 }
                 this.load_day(cx);
                 cx.notify();
@@ -1786,30 +1811,13 @@ impl TimelineView {
             menu.keyboard,
             t,
         );
-        let left_x = f32::from(menu.anchor.x).max(8.0);
-        let top_y = f32::from(menu.anchor.y).max(8.0);
-
-        Some(
-            div()
-                .id("timeline-menu-backdrop")
-                .absolute()
-                .inset_0()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.card_menu = None;
-                        cx.notify();
-                    }),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(left_x))
-                        .top(px(top_y))
-                        .child(flyout),
-                )
-                .into_any_element(),
-        )
+        let weak = cx.entity().downgrade();
+        Some(render_context_menu("timeline-menu-backdrop", menu.anchor, flyout, move |cx| {
+            let _ = weak.update(cx, |this, cx| {
+                this.card_menu = None;
+                cx.notify();
+            });
+        }))
     }
 
     fn render_dialog(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1928,6 +1936,7 @@ impl TimelineView {
                 .thumbs
                 .resolve_thumb_nonblocking(true, None, &item.id, &item.app, &item.title)
                 .is_none()
+                && !self.thumbs.thumb_failed(&item.id)
             {
                 missing.push(((idx / cols).abs_diff(centre), item.id.clone()));
             }
@@ -1980,7 +1989,9 @@ impl TimelineView {
 
         if self.viewer.is_some() {
             if let Some(k) = viewer_key(key, ctrl, shift, ev.keystroke.modifiers.alt) {
-                self.viewer_key_action(k, window, cx);
+                if !(ev.is_held && k == ViewerKey::Save) {
+                    self.viewer_key_action(k, window, cx);
+                }
                 cx.stop_propagation();
             }
             return;
@@ -2054,7 +2065,9 @@ impl TimelineView {
                 && let Some(item) = self.visible.get(idx).cloned()
                 && item.has_image()
             {
-                self.save_item_copy(&item, cx);
+                if !ev.is_held {
+                    self.save_item_copy(&item, cx);
+                }
                 cx.stop_propagation();
             }
             return;
@@ -2075,9 +2088,10 @@ impl TimelineView {
                 let cols = self.grid_cols.max(1);
                 let col = idx % cols;
                 let row = idx / cols;
+                let grid = self.grid_scroll.bounds().origin;
                 let anchor = point(
-                    px(32.0 + col as f32 * 236.0),
-                    px(220.0 + (row.min(2)) as f32 * 184.0),
+                    grid.x + px(8.0 + col as f32 * 236.0),
+                    grid.y + self.grid_scroll.offset().y + px(40.0 + row as f32 * TILE_ROW_H),
                 );
                 self.open_card_menu(idx, anchor, true, cx);
                 cx.stop_propagation();
@@ -2850,6 +2864,15 @@ mod tests {
         let now = agent.now();
         let meta = agent.timeline(now - chrono::Duration::days(7), now, 1).unwrap().remove(0);
         CaptureItem::from_meta(&meta, now)
+    }
+
+    #[test]
+    fn today_follows_the_calendar_and_a_picked_day_stays() {
+        let _why = br_testwhy::why!("D16: Timeline kept the day the UI was started on; day_on_enter moves a page that showed today to the new today");
+        let d = |n| NaiveDate::from_ymd_opt(2026, 12, n).unwrap();
+        assert_eq!(day_on_enter(d(21), d(21), d(22)), d(22));
+        assert_eq!(day_on_enter(d(15), d(21), d(22)), d(15));
+        assert_eq!(day_on_enter(d(21), d(22), d(22)), d(21));
     }
 
     #[test]

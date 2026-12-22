@@ -23,7 +23,7 @@ use crate::fluent::icons::{MICROPHONE, MORE, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{FONT_TEXT, caption};
 use crate::i18n::tr;
-use crate::mock::{AgentApi, CaptureItem, demo_image_filename_for_title, render_fallback_bgra};
+use crate::mock::{AgentApi, AgentErrorKind, CaptureItem, demo_image_filename_for_title, render_fallback_bgra};
 
 pub struct AtlasImage(Arc<RenderImage>);
 
@@ -139,7 +139,14 @@ impl ThumbnailCache {
     }
 
     pub fn keyframe_failed(&self, id: &str) -> bool {
-        let key = Self::keyframe_key(id);
+        self.failed(Self::keyframe_key(id))
+    }
+
+    pub fn thumb_failed(&self, id: &str) -> bool {
+        self.failed(Self::thumb_key(id))
+    }
+
+    fn failed(&self, key: String) -> bool {
         !self.live_pending.contains(&key)
             && matches!(self.live_entries.get(&key), Some((None, _)))
     }
@@ -772,6 +779,15 @@ pub enum LiveImage {
     Keyframe,
 }
 
+const FETCH_RETRY_DELAYS_MS: [u64; 4] = [500, 1000, 2000, 4000];
+
+fn fetch_retry_delay(kind: AgentErrorKind, tries: usize) -> Option<std::time::Duration> {
+    if !matches!(kind, AgentErrorKind::Busy | AgentErrorKind::NotRunning) {
+        return None;
+    }
+    FETCH_RETRY_DELAYS_MS.get(tries).map(|ms| std::time::Duration::from_millis(*ms))
+}
+
 pub fn spawn_live_image_fetch<V: 'static>(
     agent: &Arc<dyn AgentApi>,
     thumbs: &mut ThumbnailCache,
@@ -797,15 +813,36 @@ pub fn spawn_live_image_fetch<V: 'static>(
         LiveImage::Keyframe => format!("k:{id}"),
     };
     cx.spawn(async move |weak, cx| {
-        let decoded = cx
-            .background_spawn(async move {
-                let bytes = match kind {
-                    LiveImage::Thumb => agent.thumb(&id, 320).ok().flatten()?,
-                    LiveImage::Keyframe => agent.keyframe(&id).ok().flatten()?,
-                };
-                decode_wire_image(&bytes)
-            })
-            .await;
+        let mut tries = 0usize;
+        let decoded = loop {
+            let (agent, id) = (agent.clone(), id.clone());
+            let res = cx
+                .background_spawn(async move {
+                    let bytes = match kind {
+                        LiveImage::Thumb => agent.thumb(&id, 320),
+                        LiveImage::Keyframe => agent.keyframe(&id),
+                    };
+                    bytes
+                        .map(|b| b.and_then(|b| decode_wire_image(&b)))
+                        .map_err(|e| e.kind)
+                })
+                .await;
+            let delay = match res {
+                Ok(decoded) => break decoded,
+                Err(kind) => fetch_retry_delay(kind, tries),
+            };
+            let Some(delay) = delay else {
+                break None;
+            };
+            tries += 1;
+            cx.background_executor().timer(delay).await;
+            if !weak
+                .update(cx, |this, _| cache(this).live_generation() == generation)
+                .unwrap_or(false)
+            {
+                return;
+            }
+        };
         let _ = weak.update(cx, |this, cx| {
             cache(this).finish_live_fetch(key, generation, decoded);
             flush_retired_images_later(cx);
@@ -1019,6 +1056,22 @@ mod tests {
         assert!(cache.has_live("t:a"));
         assert!(!cache.has_live("k:a"));
         assert_eq!(cache.live_bytes(), 10);
+    }
+
+    #[test]
+    fn only_a_busy_or_missing_agent_is_asked_again_for_a_picture() {
+        let _why = br_testwhy::why!("H15: one busy reply left a picture unavailable and failed tiles blocked the fetch slots; fetch_retry_delay retries only busy and connection errors, thumb_failed lets the grid skip the rest");
+        assert!(fetch_retry_delay(AgentErrorKind::Busy, 0).is_some());
+        assert!(fetch_retry_delay(AgentErrorKind::NotRunning, 3).is_some());
+        assert!(fetch_retry_delay(AgentErrorKind::Busy, 4).is_none());
+        assert!(fetch_retry_delay(AgentErrorKind::Server, 0).is_none());
+        assert!(fetch_retry_delay(AgentErrorKind::Locked, 0).is_none());
+        let mut cache = ThumbnailCache::default();
+        assert!(cache.claim_thumb_fetch("a"));
+        assert!(!cache.thumb_failed("a"));
+        let g = cache.live_generation();
+        cache.finish_live_fetch_bounded(ThumbnailCache::thumb_key("a"), g, None, 1 << 30);
+        assert!(cache.thumb_failed("a"));
     }
 
     #[test]
