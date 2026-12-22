@@ -9,14 +9,15 @@ use std::fs;
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use br_contracts::{AiDefaults, DataPaths};
-use br_core::{ApiKeyStore, CloudDescriber, CommandProcessor};
+use br_core::{ApiKeyStore, CancelToken, CloudDescriber, CommandProcessor, TransportError};
 use chrono::{Duration as ChronoDuration, Utc};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use common::a3::FakeHttpServer;
+use common::a3::{FakeHttpServer, MockTransport};
 use common::ports::{FixedRedactor, PortFixture, PortFixtureOpts};
 use common::{audio, screen, vec_info, vec_seeded};
 
@@ -263,6 +264,56 @@ fn describe_gates_preview_expiry_settings_changed_locked_purged_and_cross_connec
     assert_eq!("Unchanged ok", res_ok.unwrap()["text"]);
     assert_eq!(1, srv.requests().len());
     assert!(srv2.requests().is_empty());
+}
+
+#[test]
+fn lock_panic_and_ai_off_stop_a_describe_upload_s20_b7() {
+    let _why = br_testwhy::why!("s20 B7: cloud describe had no link to Lock, panic or turning AI off, so the screenshot kept uploading for up to 90 s; each of them now cancels the request in flight");
+    for how in ["lock", "panic", "ai off"] {
+        let (up_tx, up_rx) = std::sync::mpsc::channel::<()>();
+        let transport = Arc::new(MockTransport::new(move |_, _, ct: &CancelToken| {
+            let _ = up_tx.send(());
+            if ct.wait_timeout(Duration::from_secs(10)) {
+                Err(TransportError::Cancelled)
+            } else {
+                Err(TransportError::Timeout)
+            }
+        }));
+        let f = PortFixture::with_opts(PortFixtureOpts {
+            describer: Some(Arc::new(CloudDescriber::with_transport(transport))),
+            ..PortFixtureOpts::default()
+        });
+        let mut ui = PortFixture::ui();
+        let id = f
+            .store
+            .add_screen_capture(&screen(Utc::now(), "chrome.exe", "invoice", true))
+            .unwrap();
+        f.store.set_embedding(&id, &vec_seeded(1), &vec_info()).unwrap();
+        f.set_settings(json!({ "ai": { "enabled": true, "provider": "gemini" } }));
+        assert!(f.call(&mut ui, "ai setkey AIzaSy-test-key").0);
+        let (ok, prev, err) = f.call(&mut ui, &format!("describe preview {id}"));
+        assert!(ok, "{how}: {err:?}");
+        let tok = prev.unwrap()["token"].as_str().unwrap().to_string();
+
+        let p = f.p.clone();
+        let agent = f.agent.clone();
+        let settings = f.settings.clone();
+        let stopper = std::thread::spawn(move || {
+            up_rx.recv_timeout(Duration::from_secs(10)).expect("upload started");
+            match how {
+                "lock" => {
+                    p.handle(&mut PortFixture::ui(), "lock", &CancelToken::none());
+                }
+                "panic" => agent.raise_panic(),
+                _ => assert!(settings.try_update(&json!({ "ai": { "enabled": false } })).is_none()),
+            }
+        });
+        let (ok, _, err) = f.call(&mut ui, &format!("describe send {tok}"));
+        stopper.join().unwrap();
+        assert!(!ok, "{how}");
+        let want = if how == "ai off" { CommandProcessor::ERR_AI_OFF } else { CommandProcessor::ERR_LOCKED };
+        assert_eq!(want, err.unwrap(), "{how}");
+    }
 }
 
 #[test]

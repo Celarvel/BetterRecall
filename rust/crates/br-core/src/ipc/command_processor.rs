@@ -406,6 +406,7 @@ pub struct CommandProcessor {
     removed_listeners: Arc<Mutex<Vec<(u64, RemovedHandler)>>>,
     next_removed_id: AtomicU64,
     lock_cts: Arc<Mutex<CancelSource>>,
+    ai_cts: Arc<Mutex<CancelSource>>,
     unlocked_with_passphrase: AtomicBool,
     active_exports: AtomicUsize,
     ui_status_streams: AtomicUsize,
@@ -649,6 +650,9 @@ impl CommandProcessor {
 
         let lock_cts_status = lock_cts.clone();
         let lock_cts_panic = lock_cts.clone();
+        let ai_cts = Arc::new(Mutex::new(CancelSource::new()));
+        let ai_cts_status = ai_cts.clone();
+        let ai_cts_panic = ai_cts.clone();
         let describe_tickets: DescribeTickets = Arc::new(Mutex::new(HashMap::new()));
         let tickets_status = describe_tickets.clone();
         let tickets_panic = describe_tickets.clone();
@@ -714,6 +718,7 @@ impl CommandProcessor {
                     pipe_epoch_status.fetch_add(1, Ordering::AcqRel);
                 }
                 clear_describe_tickets(&tickets_status, &epoch_status);
+                cancel_lock_cts(&ai_cts_status);
                 if let Some(ref c) = chat_for_status {
                     c.stop_all();
                     c.forget_approvals();
@@ -739,6 +744,7 @@ impl CommandProcessor {
             pipe_epoch_panic.fetch_add(1, Ordering::AcqRel);
             gate_sub_panic.fetch_add(1, Ordering::AcqRel);
             cancel_lock_cts(&lock_cts_panic);
+            cancel_lock_cts(&ai_cts_panic);
             clear_describe_tickets(&tickets_panic, &epoch_panic);
             gate_panic.clear_temporary();
             gate_callers_panic.clear();
@@ -754,7 +760,11 @@ impl CommandProcessor {
 
         if let Some(ref c) = chat {
             let chat_for_settings = c.clone();
+            let ai_cts_settings = ai_cts.clone();
             guards.push(deps.settings.on_changed_guarded(move |s| {
+                if !s.ai.enabled {
+                    cancel_lock_cts(&ai_cts_settings);
+                }
                 if !AiDefaults::ask_on(&s.ai) {
                     chat_for_settings.stop_all();
                 }
@@ -785,6 +795,7 @@ impl CommandProcessor {
             removed_listeners: Arc::new(Mutex::new(Vec::new())),
             next_removed_id: AtomicU64::new(1),
             lock_cts,
+            ai_cts,
             unlocked_with_passphrase: AtomicBool::new(false),
             active_exports: AtomicUsize::new(0),
             ui_status_streams: AtomicUsize::new(0),
@@ -1162,6 +1173,12 @@ impl CommandProcessor {
             return true;
         }
         if parts.len() >= 2 && parts[0].eq_ignore_ascii_case("search") {
+            return true;
+        }
+        if parts.len() >= 3
+            && parts[0].eq_ignore_ascii_case("ai")
+            && parts[1].eq_ignore_ascii_case("ruleassist-send")
+        {
             return true;
         }
         if parts.len() == 3
@@ -1712,6 +1729,16 @@ impl CommandProcessor {
             && (!self.uses_password() || !self.d.password.as_ref().is_some_and(|p| p.is_set()))
     }
 
+    // PRIVACY: describe and Rule Assist take this token before their lock and AI checks, so a lock, panic or AI off that follows always stops the upload.
+    fn ai_request(&self, ct: &CancelToken) -> CancelSource {
+        let stop = self
+            .ai_cts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .token();
+        CancelSource::linked2(ct, &stop)
+    }
+
     fn lock_token(&self, kind: PipeKind) -> CancelToken {
         if self.is_locked(kind) {
             return CancelToken::cancelled();
@@ -1732,6 +1759,7 @@ impl CommandProcessor {
             .store(false, Ordering::Release);
         self.pipe_lock_epoch.fetch_add(1, Ordering::AcqRel);
         cancel_lock_cts(&self.lock_cts);
+        cancel_lock_cts(&self.ai_cts);
         clear_describe_tickets(&self.describe_tickets, &self.describe_epoch);
         self.mcp_gate.clear_temporary();
         self.gate_callers.clear();
@@ -4058,6 +4086,7 @@ impl CommandProcessor {
                 )
             }
             "ruleassist-send" if !tail.is_empty() => {
+                let stop = self.ai_request(ct);
                 let ai = self.live().ai;
                 let (name, red, request) = match self.rule_assist_prep(&ai, tail) {
                     Ok(x) => x,
@@ -4075,7 +4104,8 @@ impl CommandProcessor {
                     return Reply::err(Self::ERR_AI_OFF);
                 };
                 let message = crate::ai::rule_assist::user_message(&name, &red.text, &request);
-                let answer = chat.complete_once(&crate::ai::rule_assist::system_text(), &message, ct);
+                let answer =
+                    chat.complete_once(&crate::ai::rule_assist::system_text(), &message, &stop.token());
                 let provider = ai.provider.clone();
                 match answer {
                     Ok(text) => {
@@ -4156,6 +4186,7 @@ impl CommandProcessor {
         if args.len() != 2 {
             return Reply::err(Self::USAGE_DESCRIBE);
         }
+        let stop = self.ai_request(ct);
         let ai = self.live().ai;
         let (Some(ai_key), Some(describer)) = (self.d.ai_key.as_ref(), self.d.describer.as_ref())
         else {
@@ -4321,7 +4352,7 @@ impl CommandProcessor {
                 if let Some(over) = AiBudget::check(&AiBudget::usage(&store, &ai, now)) {
                     return Reply::err(&over.message);
                 }
-                match describer.describe(&ai, key.as_deref(), &ticket.image, ct) {
+                match describer.describe(&ai, key.as_deref(), &ticket.image, &stop.token()) {
                     Ok(result) => {
                         let _ = store.add_ai_usage(&AiBudget::today(now), 1, 0);
                         self.audit(s, &verb, 1, &sha);
@@ -4342,6 +4373,13 @@ impl CommandProcessor {
                     Err(DescribeError::Cancelled) => {
                         if ct.is_cancelled() {
                             Reply::err_close(Self::ERR_INTERNAL)
+                        } else if stop.is_cancelled() {
+                            self.audit(s, &verb, 0, &sha);
+                            Reply::err(if self.live().ai.enabled {
+                                self.lock_error_for(s).unwrap_or(Self::ERR_LOCKED)
+                            } else {
+                                Self::ERR_AI_OFF
+                            })
                         } else {
                             self.audit(s, &verb, 0, &sha);
                             Reply::err(Self::ERR_PROVIDER_TIMEOUT)
