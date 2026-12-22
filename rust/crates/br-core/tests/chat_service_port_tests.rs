@@ -1590,3 +1590,49 @@ fn the_last_model_call_never_asks_to_share_s21_e2() {
     h.provider.push(ScriptProvider::search_in("alpha", "a.exe"));
     assert!(card(&h.send(Some(&chat), "go on")).is_some());
 }
+
+#[test]
+fn a_source_number_means_one_capture_in_the_whole_chat_s21_e3() {
+    let _why = br_testwhy::why!("s21 E3: every search started again at S1, so two different captures were both [S1] in one answer and the sources had no number to match; numbers run through the chat and are saved with each source");
+    let h = ChatHarness::new(None);
+    let a = add_shot(&h, 20, "a.exe", "alpha", "alpha body", 1);
+    let b = add_shot(&h, 10, "b.exe", "beta", "beta body", 2);
+    let c = add_shot(&h, 5, "c.exe", "gamma", "gamma body", 3);
+    let search = |q: &str, app: &str| ("search_history", json!({ "query": q, "app": app }));
+    let sent = |i: usize| h.provider.tool_outputs.lock().unwrap()[i].text.clone();
+
+    h.provider.push(tool_turn(&[search("alpha", "a.exe"), search("beta", "b.exe")]));
+    h.provider.push(ScriptProvider::answer("A [S1] B [S2]", "end"));
+    let evs = h.send(None, "both?");
+    let chat = evs[0].chat_id.clone().unwrap();
+    let c1 = card(&evs).unwrap();
+    let shown: Vec<&str> = c1.items.as_ref().unwrap().iter().map(|i| &i.text[..4]).collect();
+    assert_eq!(vec!["[S1]", "[S2]"], shown);
+    let evs = h.approve(c1.token.as_deref().unwrap(), &[]);
+    let nums = |evs: &[ChatEvent]| -> Vec<(String, Option<i32>)> {
+        let e = evs.iter().find(|e| e.event_type == "sources").unwrap();
+        e.sources.iter().flatten().map(|s| (s.id.clone(), s.num)).collect()
+    };
+    assert_eq!(vec![(a.clone(), Some(1)), (b.clone(), Some(2))], nums(&evs));
+    assert!(sent(0).contains("\n[S1] ") && sent(1).contains("\n[S2] "));
+
+    h.provider.push(tool_turn(&[search("gamma", "c.exe"), search("beta", "b.exe")]));
+    h.provider.push(ScriptProvider::answer("C [S3] B [S2]", "end"));
+    let evs = h.send(Some(&chat), "and gamma?");
+    let evs = h.approve(card(&evs).unwrap().token.as_deref().unwrap(), &[]);
+    assert_eq!(vec![(c, Some(3)), (b, Some(2))], nums(&evs));
+    assert!(sent(2).contains("\n[S3] ") && sent(3).contains("\n[S2] "));
+
+    let mut old = h.store.get_chat(&chat).unwrap().unwrap();
+    for s in old.messages.iter_mut().filter_map(|m| m.sources.as_mut()).flatten() {
+        s.num = None;
+    }
+    old.id = "old".to_string();
+    h.store.save_chat(&old).unwrap();
+    assert_eq!(4, h.service.get("old").unwrap().messages.len());
+    h.provider.push(tool_turn(&[search("alpha", "a.exe")]));
+    h.provider.push(ScriptProvider::answer("A [S21]", "end"));
+    let evs = h.send(Some("old"), "alpha?");
+    let evs = h.approve(card(&evs).unwrap().token.as_deref().unwrap(), &[]);
+    assert_eq!(vec![(a, Some(21))], nums(&evs), "old chats reused S1 to S20");
+}

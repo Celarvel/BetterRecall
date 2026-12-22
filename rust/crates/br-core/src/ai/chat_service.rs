@@ -102,6 +102,40 @@ impl Turn {
     }
 }
 
+#[derive(Default)]
+struct SourceNumbers {
+    by_id: HashMap<String, i32>,
+    last: i32,
+}
+
+impl SourceNumbers {
+    fn of(turn: &Turn) -> Self {
+        let mut n = Self::default();
+        for s in turn.messages.iter().filter_map(|m| m.sources.as_ref()).flatten().chain(&turn.sources) {
+            n.last = n.last.max(s.num.unwrap_or(ChatShareGate::MAX_HITS));
+            if let Some(num) = s.num {
+                n.by_id.insert(s.id.clone(), num);
+            }
+        }
+        n
+    }
+
+    fn apply(&mut self, plan: &mut SharePlan) {
+        for h in plan.hits.iter_mut().filter(|h| !h.ref_id.is_empty()) {
+            let last = &mut self.last;
+            let num = *self.by_id.entry(h.hit.id.clone()).or_insert_with(|| {
+                *last += 1;
+                *last
+            });
+            let new = format!("S{num}");
+            if let Some(rest) = h.text.strip_prefix(&format!("[{}]", h.ref_id)) {
+                h.text = format!("[{new}]{rest}");
+            }
+            h.ref_id = new;
+        }
+    }
+}
+
 struct RunningEntry {
     id: u64,
     chat_id: String,
@@ -1156,6 +1190,7 @@ impl ChatService {
                 continue;
             }
             let mut plans: Vec<Option<SharePlan>> = Vec::with_capacity(calls.len());
+            let mut numbers = SourceNumbers::of(&turn);
             let rank = AiDefaults::share_rank(&ai).max(0);
             let purge_gen = self
                 .gate
@@ -1172,7 +1207,9 @@ impl ChatService {
                     continue;
                 }
                 if call.name != Self::TOOL_NAME {
-                    plans.push(Some(self.period_tool_plan(&store, call, &ai, ct)));
+                    let mut plan = self.period_tool_plan(&store, call, &ai, ct);
+                    numbers.apply(&mut plan);
+                    plans.push(Some(plan));
                     continue;
                 }
                 let q = arg_str(&call.args, "query");
@@ -1185,7 +1222,7 @@ impl ChatService {
                 let detail_fn = |id: &str| store.get(id).ok().flatten();
                 let thumb_fn =
                     |id: &str, w: i32, tok: &CancelToken| self.chat_image(&store, id, w, &ai, tok);
-                let plan = ChatShareGate::build(ShareGateInput {
+                let mut plan = ChatShareGate::build(ShareGateInput {
                     hits: &hits,
                     share: &ai.share,
                     max_hits: ai.chat_max_hits,
@@ -1196,6 +1233,7 @@ impl ChatService {
                     text_redactor: self.d.text_redactor.as_ref(),
                     ct,
                 });
+                numbers.apply(&mut plan);
                 plans.push(Some(plan));
             }
 
@@ -1868,7 +1906,10 @@ fn append_results(
                     images.push(img.clone());
                 }
                 if !h.ref_id.is_empty() && turn.sources.iter().all(|s| s.id != h.hit.id) {
-                    turn.sources.push(ChatShareGate::source(&h.hit));
+                    turn.sources.push(ChatSource {
+                        num: h.ref_id[1..].parse().ok(),
+                        ..ChatShareGate::source(&h.hit)
+                    });
                 }
             }
             ChatShareGate::tool_text(pl, false)
