@@ -62,7 +62,7 @@ pub enum GateCall {
     List,
     Get,
     Export,
-    Set { toml: String, presence_ok: bool },
+    Set { toml: String, base: Option<String>, presence_ok: bool },
     Import { toml: String, presence_ok: bool },
     Run { rule: String, dry: bool, source: GateSource, payload: Option<serde_json::Value>, caller: Option<String> },
     Enable { rule: String, on: bool, presence_ok: bool },

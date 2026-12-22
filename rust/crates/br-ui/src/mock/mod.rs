@@ -77,6 +77,10 @@ impl AgentErrors {
             || error.starts_with(Self::GATE_PRESENCE_REQUIRED)
     }
 
+    pub fn is_rules_changed(error: &str) -> bool {
+        error == br_core::ERR_RULES_CHANGED
+    }
+
     pub fn invalid_key(error: Option<&str>) -> Option<&str> {
         let e = error?;
         let key = e.strip_prefix("Invalid ")?.strip_suffix('.')?;
@@ -581,7 +585,7 @@ pub trait AgentApi: Send + Sync {
     fn gate_export(&self) -> Result<String, AgentError> {
         Err(AgentError::server("Not supported."))
     }
-    fn gate_set(&self, _toml: &str) -> Result<(), AgentError> {
+    fn gate_set(&self, _toml: &str, _base: Option<&str>) -> Result<(), AgentError> {
         Err(AgentError::server("Not supported."))
     }
     fn gate_import(&self, _toml: &str) -> Result<(), AgentError> {

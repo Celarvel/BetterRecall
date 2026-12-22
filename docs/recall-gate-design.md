@@ -148,7 +148,7 @@ Presence for powerful edits: any save, import or apply that adds or enables a ru
 
 ## 7. Agent verbs (UI pipe only)
 
-`gate list` (rules, on/off, last run, last result, locked-run flag), `gate get` (TOML text), `gate set <toml>` (validate + guarded write; errors with line/column), `gate import <toml>`, `gate export`, `gate run <rule>`, `gate dry-run <rule>`, `gate enable|disable <rule>`, `gate history <rule>`, `gate rejected` / `gate accept-rejected` (presence), `gate edit-begin` / `gate edit-apply <nonce>` (presence). Status adds `gate {rules, running, paused}`. Run history: last 50 per rule, in the encrypted store.
+`gate list` (rules, on/off, last run, last result, locked-run flag), `gate get` (TOML text), `gate set <toml>` (validate + guarded write; errors with line/column; the payload is the TOML as a JSON string, or `{"toml", "base"}` where `base` is the SHA-256 of the rules the edit started from, and the agent refuses when the rules changed since), `gate import <toml>`, `gate export`, `gate run <rule>`, `gate dry-run <rule>`, `gate enable|disable <rule>`, `gate history <rule>`, `gate rejected` / `gate accept-rejected` (presence), `gate edit-begin` / `gate edit-apply <nonce>` (presence). Status adds `gate {rules, running, paused}`. Run history: last 50 per rule, in the encrypted store.
 
 ## 8. UI
 

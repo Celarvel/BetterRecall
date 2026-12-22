@@ -47,7 +47,8 @@ pub use crypto::{
     Win32DpapiProvider, Win32HelloProvider, Win32TpmProvider,
 };
 pub use gate_guard::{
-    GATE_GUARD_KEY_LABEL, GATE_GUARD_META_KEY, GATE_RULES_META_KEY, GateGuard, GateStartOutcome,
+    ERR_RULES_CHANGED, GATE_GUARD_KEY_LABEL, GATE_GUARD_META_KEY, GATE_RULES_META_KEY, GateGuard,
+    GateStartOutcome, rules_hash,
 };
 pub use ipc::{
     AgentPresence, AuditThrottle, CliPurge, CliPurgeOptions, ClientSession, ClientsChangedFn,

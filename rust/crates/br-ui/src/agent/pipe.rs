@@ -1676,14 +1676,14 @@ impl AgentApi for PipeAgent {
         WireAgentApi::new(&*self.main_client).gate_toml("export", &ct)
     }
 
-    fn gate_set(&self, toml: &str) -> Result<(), AgentError> {
+    fn gate_set(&self, toml: &str, base: Option<&str>) -> Result<(), AgentError> {
         let ct = self.ct();
-        WireAgentApi::new(&*self.main_client).gate_write("set", toml, &ct)
+        WireAgentApi::new(&*self.main_client).gate_write("set", toml, base, &ct)
     }
 
     fn gate_import(&self, toml: &str) -> Result<(), AgentError> {
         let ct = self.ct();
-        WireAgentApi::new(&*self.main_client).gate_write("import", toml, &ct)
+        WireAgentApi::new(&*self.main_client).gate_write("import", toml, None, &ct)
     }
 
     fn gate_run(&self, rule: &str, dry: bool) -> Result<u64, AgentError> {

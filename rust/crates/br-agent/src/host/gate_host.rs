@@ -1173,9 +1173,11 @@ impl GateRuntime {
         match call {
             GateCall::List | GateCall::OutsideList => ser(self.list_json()),
             GateCall::Get | GateCall::Export => ser(json!({ "toml": self.current_text() })),
-            GateCall::Set { toml, presence_ok } | GateCall::Import { toml, presence_ok } => {
+            GateCall::Set { toml, base, presence_ok } => {
+                same_base(base.as_deref(), &self.current_text())?;
                 self.apply(&toml, presence_ok)
             }
+            GateCall::Import { toml, presence_ok } => self.apply(&toml, presence_ok),
             GateCall::Run { rule, dry, source, payload, caller } => {
                 let (engine, wants_reply) = {
                     let g = self.lock();
@@ -1381,6 +1383,15 @@ impl GateRuntime {
 }
 
 const ERR_NO_RULE: &str = "No such rule.";
+
+fn same_base(base: Option<&str>, current: &str) -> Result<(), AgentError> {
+    match base {
+        Some(b) if !b.eq_ignore_ascii_case(&br_core::rules_hash(current)) => {
+            Err(AgentError::InvalidOperation(br_core::ERR_RULES_CHANGED.to_string()))
+        }
+        _ => Ok(()),
+    }
+}
 
 fn rules_doc(text: &str) -> Result<toml_edit::DocumentMut, String> {
     let text = if text.trim().is_empty() { "version = 1\n" } else { text };
@@ -1727,6 +1738,18 @@ pub fn ask_shot_prompt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rules_changed_elsewhere_are_not_overwritten_s20_e6() {
+        let _why = br_testwhy::why!("s20 E6: saving in the editor undid a rule switched off elsewhere in the meantime; gate set names the rules it started from and is refused when they changed, clients that name none keep working");
+        let opened = br_core::rules_hash("version = 1\n");
+        assert!(same_base(Some(&opened), "version = 1\n").is_ok());
+        assert!(same_base(None, "anything").is_ok());
+        let Err(AgentError::InvalidOperation(msg)) = same_base(Some(&opened), "version = 1\n# new\n") else {
+            panic!("changed rules are refused");
+        };
+        assert_eq!(br_core::ERR_RULES_CHANGED, msg);
+    }
 
     #[test]
     fn non_ascii_write_folder_does_not_panic() {

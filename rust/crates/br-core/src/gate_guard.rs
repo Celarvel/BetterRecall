@@ -372,6 +372,12 @@ fn set_last_write(digest: [u8; 32]) {
     *g = Some(digest);
 }
 
+pub const ERR_RULES_CHANGED: &str = "The rules changed since you opened them.";
+
+pub fn rules_hash(text: &str) -> String {
+    hex_lower(&sha256_bytes(text.as_bytes()))
+}
+
 fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }

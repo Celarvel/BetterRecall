@@ -313,6 +313,7 @@ pub struct GateEditor {
     load_error: Option<String>,
     pub(crate) text: String,
     saved_text: String,
+    base: String,
     pub(crate) doc: Option<DocumentMut>,
     parse_error: Option<(String, Option<std::ops::Range<usize>>)>,
     pub(crate) selected_rule: Option<usize>,
@@ -332,6 +333,7 @@ pub struct GateEditor {
     status: Option<String>,
     close_prompt: bool,
     discard_prompt: bool,
+    changed_prompt: bool,
     close_after_save: bool,
     saving_text: Option<String>,
     insert_menu: Option<InsertMenu>,
@@ -498,6 +500,8 @@ impl GateEditor {
             if window.is_window_active() {
                 if this.load_locked && !this.loaded && !this.unlocking {
                     this.load(window, cx);
+                } else {
+                    this.follow_outside_changes(window, cx);
                 }
             } else if this.node_menu.take().is_some() {
                 cx.notify();
@@ -516,6 +520,7 @@ impl GateEditor {
             load_error: None,
             text: String::new(),
             saved_text: String::new(),
+            base: String::new(),
             doc: None,
             parse_error: None,
             selected_rule: None,
@@ -535,6 +540,7 @@ impl GateEditor {
             status: None,
             close_prompt: false,
             discard_prompt: false,
+            changed_prompt: false,
             close_after_save: false,
             saving_text: None,
             insert_menu: None,
@@ -567,22 +573,11 @@ impl GateEditor {
                 }
                 match res {
                     Ok(toml) => {
-                        let toml = if toml.trim().is_empty() { "version = 1\n".to_string() } else { toml };
                         this.loaded = true;
                         this.load_error = None;
                         this.load_locked = false;
                         this.unlock_view = None;
-                        this.saved_text = toml.clone();
-                        this.text = toml;
-                        this.undo.clear();
-                        this.redo.clear();
-                        this.reparse(cx);
-                        this.code_stale = true;
-                        let name = this.initial_rule.take();
-                        let idx = name
-                            .and_then(|n| this.doc.as_ref().and_then(|d| graph::rule_index(d, &n)))
-                            .or_else(|| this.rule_count().gt(&0).then_some(0));
-                        this.select_rule(idx, window, cx);
+                        this.show_rules(toml, window, cx);
                         let h = this.canvas_focus.clone();
                         window.focus(&h, cx);
                     }
@@ -590,6 +585,83 @@ impl GateEditor {
                         this.load_locked = e.kind == AgentErrorKind::Locked;
                         this.load_error = Some(friendly_error_text(e.kind, Some(&e.message)));
                     }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn show_rules(&mut self, toml: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.base = br_core::rules_hash(&toml);
+        let toml = if toml.trim().is_empty() { "version = 1\n".to_string() } else { toml };
+        self.saved_text = toml.clone();
+        self.text = toml;
+        self.undo.clear();
+        self.redo.clear();
+        self.reparse(cx);
+        self.code_stale = true;
+        let name = self.initial_rule.take();
+        let idx = name
+            .and_then(|n| self.doc.as_ref().and_then(|d| graph::rule_index(d, &n)))
+            .or_else(|| self.rule_count().gt(&0).then_some(0));
+        self.select_rule(idx, window, cx);
+        self.text_changed(window, cx);
+    }
+
+    fn follow_outside_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_follow(cx) || self.is_dirty() {
+            return;
+        }
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let Ok(toml) = cx.background_spawn(async move { agent.gate_get() }).await else {
+                return;
+            };
+            let _ = weak.update_in(cx, |this, window, cx| {
+                if br_core::rules_hash(&toml) == this.base {
+                    this.initial_rule = None;
+                    return;
+                }
+                if !this.can_follow(cx) {
+                    return;
+                }
+                this.commit_props(window, cx);
+                if !this.is_dirty() {
+                    this.reload_rules(toml, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn can_follow(&self, cx: &App) -> bool {
+        self.loaded && !self.saving && !self.modal_up(cx)
+    }
+
+    fn reload_rules(&mut self, toml: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.initial_rule.is_none() {
+            self.initial_rule = self.selected_rule_name();
+        }
+        self.errors.clear();
+        self.show_rules(toml, window, cx);
+        self.status = Some(tr("Loaded the rules as they are now.").to_string());
+        cx.notify();
+    }
+
+    fn selected_rule_name(&self) -> Option<String> {
+        let names = graph::rule_names(self.doc.as_ref()?);
+        names.get(self.selected_rule?).cloned()
+    }
+
+    fn drop_and_reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx.background_spawn(async move { agent.gate_get() }).await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                match res {
+                    Ok(toml) => this.reload_rules(toml, window, cx),
+                    Err(e) => this.errors = vec![friendly_error_text(e.kind, Some(&e.message))],
                 }
                 cx.notify();
             });
@@ -767,6 +839,9 @@ impl GateEditor {
         let idx = self.doc.as_ref().and_then(|d| graph::rule_index(d, name));
         if idx.is_some() {
             self.select_rule(idx, window, cx);
+        } else {
+            self.initial_rule = Some(name.to_string());
+            self.follow_outside_changes(window, cx);
         }
     }
 
@@ -977,6 +1052,10 @@ impl GateEditor {
     }
 
     pub(crate) fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_over(Some(self.base.clone()), window, cx);
+    }
+
+    fn save_over(&mut self, base: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if self.saving || !self.loaded {
             return;
         }
@@ -992,7 +1071,7 @@ impl GateEditor {
         self.status = None;
         let text = self.text.clone();
         self.saving_text = Some(text.clone());
-        self.engine.update(cx, |v, cx| v.save_external(text, window, cx));
+        self.engine.update(cx, |v, cx| v.save_external(text, base, window, cx));
         cx.notify();
     }
 
@@ -1002,6 +1081,7 @@ impl GateEditor {
         match ev {
             ExternalSave::Saved => {
                 self.saved_text = sent.unwrap_or_else(|| self.text.clone());
+                self.base = br_core::rules_hash(&self.saved_text);
                 self.errors.clear();
                 self.status = Some(tr("Rules saved.").to_string());
                 if self.close_after_save && self.is_dirty() {
@@ -1019,6 +1099,7 @@ impl GateEditor {
                     return;
                 }
             }
+            ExternalSave::Changed => self.changed_prompt = true,
             ExternalSave::Failed(lines) => {
                 self.errors = lines;
                 self.close_after_save = false;
@@ -1034,6 +1115,7 @@ impl GateEditor {
     pub(crate) fn modal_up(&self, cx: &gpui::App) -> bool {
         self.close_prompt
             || self.discard_prompt
+            || self.changed_prompt
             || self.assist.is_some()
             || self.unlock_view.is_some()
             || self.engine.read(cx).has_dialog()
@@ -2005,6 +2087,7 @@ impl GateEditor {
             tr("Save"),
             tr("Don't save"),
             tr("Cancel"),
+            false,
             self.parse_error.is_some(),
             t,
             move |_, window, cx| {
@@ -2025,6 +2108,46 @@ impl GateEditor {
             move |_, _, cx| {
                 ent_cancel.update(cx, |this, cx| {
                     this.close_prompt = false;
+                    cx.notify();
+                });
+            },
+        )
+    }
+}
+
+impl GateEditor {
+    fn render_changed_prompt(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let ent_save = cx.entity();
+        let ent_reload = cx.entity();
+        let ent_cancel = cx.entity();
+        render_content_dialog3(
+            "gate-ed-changed",
+            tr("The rules were changed somewhere else"),
+            body(tr("Your changes start from older rules. Reload shows the rules as they are now and drops your changes. Save anyway replaces them with yours.")).into_any_element(),
+            tr("Save anyway"),
+            tr("Reload"),
+            tr("Cancel"),
+            true,
+            false,
+            t,
+            move |_, window, cx| {
+                ent_save.update(cx, |this, cx| {
+                    this.changed_prompt = false;
+                    this.save_over(None, window, cx);
+                });
+            },
+            move |_, window, cx| {
+                ent_reload.update(cx, |this, cx| {
+                    this.changed_prompt = false;
+                    this.close_after_save = false;
+                    this.drop_and_reload(window, cx);
+                    cx.notify();
+                });
+            },
+            move |_, _, cx| {
+                ent_cancel.update(cx, |this, cx| {
+                    this.changed_prompt = false;
+                    this.close_after_save = false;
                     cx.notify();
                 });
             },
@@ -2140,6 +2263,7 @@ impl Render for GateEditor {
             .when_some(assist_dialog, |d, el| d.child(el))
             .when(self.close_prompt, |d| d.child(self.render_close_prompt(&t, cx)))
             .when(self.discard_prompt && !self.close_prompt, |d| d.child(self.render_discard_prompt(&t, cx)))
+            .when(self.changed_prompt, |d| d.child(self.render_changed_prompt(&t, cx)))
             .when_some(engine_dialog, |d, el| d.child(el))
     }
 }
