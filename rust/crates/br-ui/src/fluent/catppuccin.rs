@@ -214,8 +214,9 @@ impl FluentTheme {
         t.focus_stroke_outer = text;
         t.focus_stroke_inner = crust;
 
-        t.system_success = green;
-        t.system_caution = if light { mix(yellow, opaque(0x000000), 0.4) } else { yellow };
+        let darker = |c| if light { mix(c, opaque(0x000000), 0.4) } else { c };
+        t.system_success = darker(green);
+        t.system_caution = darker(yellow);
         t.system_critical = readable(red);
         t.system_neutral = overlay1;
         t.system_attention = acc;
@@ -296,6 +297,18 @@ mod tests {
         for fg in [t.accent_text_primary, t.system_critical, t.system_caution, t.text_secondary] {
             let ratio = contrast_ratio(card, fg);
             assert!(ratio >= 4.5, "{ratio} for {fg:?}");
+        }
+    }
+
+    #[test]
+    fn latte_success_text_reads_on_cards_r14() {
+        let _why = br_testwhy::why!("R14: green text on Catppuccin Latte (Reads images, saved password line) had the low contrast the yellow had; it is mixed with 40 % black too");
+        use crate::fluent::tokens::{contrast_ratio, mix};
+        let t = FluentTheme::catppuccin(Flavor::Latte, "mauve");
+        let card = mix(t.nav_content_bg, Hsla { alpha: 1.0, ..t.card_bg_default }, t.card_bg_default.alpha);
+        for bg in [t.nav_content_bg, card] {
+            let ratio = contrast_ratio(bg, t.system_success);
+            assert!(ratio >= 4.5, "{ratio} on {bg:?}");
         }
     }
 
