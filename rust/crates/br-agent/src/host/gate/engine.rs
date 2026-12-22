@@ -212,7 +212,7 @@ pub enum HeldDrop {
 
 impl HeldDrop {
     // PRIVACY: None = the source of the data cannot be told; a purge by the user drops that too.
-    fn from_deleted(&self, desc: &str, payload: &Value) -> Option<bool> {
+    fn is_deleted(&self, desc: &str, payload: &Value) -> Option<bool> {
         let HeldDrop::Purge { ids, from, to, .. } = self else {
             return Some(true);
         };
@@ -235,7 +235,7 @@ impl HeldDrop {
 
     fn hits_firing(&self, fire: &Firing) -> bool {
         let outside = desc_tainted(&fire.desc) || max_taint(&fire.taint) > Taint::Clean;
-        outside && self.from_deleted(&fire.desc, &fire.payload).unwrap_or(self.unknown())
+        outside && self.is_deleted(&fire.desc, &fire.payload).unwrap_or(self.unknown())
     }
 
     fn hits_run(&self, run: &RunState) -> bool {
@@ -251,7 +251,7 @@ impl HeldDrop {
         if !outside {
             return false;
         }
-        match self.from_deleted(&run.trigger_desc, &run.payload) {
+        match self.is_deleted(&run.trigger_desc, &run.payload) {
             Some(true) => true,
             Some(false) => read_more && self.unknown(),
             None => self.unknown(),
