@@ -1996,6 +1996,7 @@ impl EncryptedStore {
         let mut total = 0usize;
         let mut images = 0usize;
         let mut reason = None;
+        let mut stuck: HashSet<String> = HashSet::new();
         for chunk in rids.chunks(500) {
             let list = in_list(chunk);
             Self::delete_chats_citing_locked(st.w()?, chunk)?;
@@ -2035,9 +2036,12 @@ impl EncryptedStore {
                 st.inflight.remove(&rid);
             }
             for (m, l) in months {
-                if let Err(e) = self.delete_images_locked(st, &m, &l) {
+                if stuck.contains(&m) {
+                    images += l.len();
+                } else if let Err(e) = self.delete_images_locked(st, &m, &l) {
                     images += l.len();
                     reason.get_or_insert(e.to_string());
+                    stuck.insert(m);
                 }
             }
         }
@@ -2178,6 +2182,7 @@ impl EncryptedStore {
             let mut failed = None;
             let mut images_left = None;
             let mut rows_done = true;
+            let before = st.deleted.len();
             let n = match self.delete_rows_locked(&mut st, &rids) {
                 Ok(n) => n,
                 Err(e @ StoreError::ImagesLeft { rows, .. }) => {
@@ -2187,7 +2192,7 @@ impl EncryptedStore {
                 Err(e) => {
                     rows_done = false;
                     failed = Some(e);
-                    0
+                    st.deleted.len().saturating_sub(before)
                 }
             };
             // PRIVACY: install a purge fence and wipe matching search history, audit hashes, chats, and pause spans before releasing the lock; a step that fails does not stop the next one.

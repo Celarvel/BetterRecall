@@ -1125,3 +1125,25 @@ fn a_few_damaged_images_do_not_block_the_rest_of_their_month() {
     assert_eq!(0, s.readable_embedding_count().expect("readable"));
     assert_eq!(3, s.pending_embedding_count().expect("all"));
 }
+
+#[test]
+fn a_busy_image_file_is_waited_for_once_per_purge() {
+    let _why = br_testwhy::why!("r-embed2 E3: every 500 rows of a purge waited 5 s again for the same busy image file while holding the write lock (1600 rows: 28 s); the first failure skips the other images of that month");
+    let t = TempStore::new();
+    let s = t.store();
+    s.seed_backlog_for_selftest(1600, t.home.path(), FAKE_WEBP, "image/webp").expect("seed");
+    let ts = Utc::now() - ChronoDuration::days(1);
+    let lock = raw_month_db(&t, ts);
+    lock.exec_batch("BEGIN IMMEDIATE").expect("lock");
+    let sw = Instant::now();
+    let res = s.purge(&PurgeScope::range(ts - ChronoDuration::days(3), Utc::now()));
+    let took = sw.elapsed();
+    lock.exec_batch("ROLLBACK").expect("unlock");
+    assert!(
+        matches!(res, Err(br_core::StoreError::ImagesLeft { rows: 1600, images: 1600, .. })),
+        "{res:?}"
+    );
+    assert!(took < Duration::from_secs(14), "{took:?}");
+    s.run_maintenance(&Settings::default(), false).expect("sweep");
+    assert_eq!(0, s.keyframe_count_for_test().expect("images"));
+}
