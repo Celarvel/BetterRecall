@@ -4,7 +4,6 @@
 //! Recall Gate runtime in the agent: engine start/stop, guarded rules file, watcher, events, `gate` verb.
 
 use std::collections::HashMap;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
@@ -295,16 +294,11 @@ impl DirWatcher {
             let _ = SetEvent(self.stop);
         }
         if let Some(t) = self.thread.take() {
-            let deadline = Instant::now() + WATCH_STOP_WAIT;
-            while !t.is_finished() && Instant::now() < deadline {
-                thread::sleep(Duration::from_millis(10));
-            }
             // LOCK: a network folder that does not answer can hold the thread; it keeps the handles and ends on its own.
-            if !t.is_finished() {
+            if !crate::util::join_within(t, WATCH_STOP_WAIT) {
                 AgentLog::warn("recall gate folder watch is still busy, not waiting");
                 return;
             }
-            let _ = t.join();
         }
         // SAFETY: the watcher thread has exited, so nothing else uses the handles.
         unsafe {
@@ -1732,29 +1726,18 @@ pub fn ask_shot_prompt(
     language: &str,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<bool, String> {
-    use std::io::{BufRead, BufReader, Write};
-    use std::process::{Command, Stdio};
     use std::sync::atomic::Ordering;
-    use std::sync::mpsc;
-    use zeroize::Zeroize;
+    use zeroize::{Zeroize, Zeroizing};
+
+    use super::ui_prompt::{PromptOutcome, run_ui_prompt};
 
     let _guard = SHOT_PROMPT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let start_epoch = shots::epoch();
     if cancel.load(Ordering::Acquire) || shots::locked() || img.epoch != start_epoch {
         return Err(shots::ERR_SHOT_CANCELLED.to_string());
     }
-    let exe = br_contracts::InstallLayout::full(install_dir, br_contracts::InstallLayout::UI_EXE);
-    if !exe.is_file()
-        || !br_core::install_integrity::verify_install_file(
-            install_dir,
-            br_contracts::InstallLayout::UI_EXE,
-        )
-    {
-        AgentLog::warn("gate screenshot: UI exe missing or failed integrity check; blocking send");
-        return Err(shots::ERR_SHOT_BLOCKED.to_string());
-    }
     let mut b64 = br_contracts::dotnet_base64::encode(&img.bytes);
-    let mut payload = json!({
+    let payload = Zeroizing::new(json!({
         "rule": rule,
         "destKind": dest.kind(),
         "destTarget": dest.target(),
@@ -1769,90 +1752,17 @@ pub fn ask_shot_prompt(
         "accent": accent,
         "language": language,
     })
-    .to_string();
+    .to_string());
     b64.zeroize();
 
-    let mut cmd = Command::new(&exe);
-    cmd.arg("--shot-prompt")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .current_dir(DataPaths::ensure_run_dir(&DataPaths::home()));
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            payload.zeroize();
-            AgentLog::warn_err("gate screenshot prompt start", &e.to_string());
-            return Err(shots::ERR_SHOT_BLOCKED.to_string());
-        }
-    };
-    // SAFETY: AllowSetForegroundWindow takes only a PID value with no pointer preconditions.
-    unsafe {
-        let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(child.id());
-    }
-    let sent = child
-        .stdin
-        .take()
-        .is_some_and(|mut stdin| stdin.write_all(payload.as_bytes()).is_ok());
-    payload.zeroize();
-    let Some(stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(shots::ERR_SHOT_BLOCKED.to_string());
-    };
-    if !sent {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(shots::ERR_SHOT_BLOCKED.to_string());
-    }
-    let (tx, rx) = mpsc::channel::<String>();
-    if thread::Builder::new()
-        .name("BetterRecall.ShotPrompt".to_string())
-        .spawn(move || {
-            let mut line = String::new();
-            if BufReader::new(stdout.take(64)).read_line(&mut line).is_ok() && !line.is_empty() {
-                let _ = tx.send(line);
-            }
-        })
-        .is_err()
-    {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(shots::ERR_SHOT_BLOCKED.to_string());
-    }
-    let started = Instant::now();
+    let cancelled =
+        || cancel.load(Ordering::Acquire) || shots::locked() || shots::epoch() != start_epoch;
     let limit = Duration::from_millis(shots::CONFIRM_TIMEOUT_MS);
-    loop {
-        if cancel.load(Ordering::Acquire) || shots::locked() || shots::epoch() != start_epoch {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(shots::ERR_SHOT_CANCELLED.to_string());
-        }
-        match rx.recv_timeout(Duration::from_millis(100)) {
-            Ok(line) => {
-                let _ = child.wait();
-                if cancel.load(Ordering::Acquire) || shots::locked() || shots::epoch() != start_epoch {
-                    return Err(shots::ERR_SHOT_CANCELLED.to_string());
-                }
-                return if line.trim() == "send" {
-                    Ok(true)
-                } else {
-                    Err(shots::ERR_SHOT_BLOCKED.to_string())
-                };
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                // PRIVACY: fail closed to Block when the 60-second confirmation timeout expires.
-                if started.elapsed() >= limit {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(shots::ERR_SHOT_BLOCKED.to_string());
-                }
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                let _ = child.wait();
-                return Err(shots::ERR_SHOT_BLOCKED.to_string());
-            }
-        }
+    match run_ui_prompt(install_dir, "--shot-prompt", payload, limit, &cancelled) {
+        PromptOutcome::Answer(line) if line.trim() == "send" => Ok(true),
+        PromptOutcome::Cancelled => Err(shots::ERR_SHOT_CANCELLED.to_string()),
+        // PRIVACY: no clear "send" within the time limit blocks the screenshot.
+        _ => Err(shots::ERR_SHOT_BLOCKED.to_string()),
     }
 }
 
