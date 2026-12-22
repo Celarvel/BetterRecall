@@ -900,3 +900,48 @@ fn the_image_sweep_reaches_past_its_first_batch() {
     s.run_maintenance(&Settings::default(), false).expect("maint");
     assert_eq!(s.keyframe_count_for_test().expect("cnt"), 1200);
 }
+
+#[test]
+fn a_screen_settled_without_a_vector_keeps_no_unkept_image() {
+    let _why = br_testwhy::why!("PRIVACY: fix070-embed (90aa3425): with keep images off, screens without text settled without a vector kept their image; settling deletes it, and maintenance removes the ones left behind by older versions");
+    let t = TempStore::new();
+    let s = t.store();
+    s.ensure_embedding_space(&vec_info()).expect("space");
+    let ts = Utc::now() - ChronoDuration::minutes(5);
+    let add = |n: &str, keep: bool| s.add_screen_capture(&screen(ts, "chrome.exe", n, keep)).expect("add");
+    let unkept = add("unkept", false);
+    let kept = add("kept", true);
+    s.settle_without_vector(&unkept).expect("settle");
+    s.settle_without_vector(&kept).expect("settle");
+    assert_eq!(s.keyframe_count_for_test().expect("cnt"), 1);
+    assert!(s.get_keyframe(&unkept).expect("kf").is_none());
+    assert!(s.get_keyframe(&kept).expect("kf").is_some());
+    let row = |id: &str| s.get(id).expect("get").expect("row");
+    assert_eq!(row(&unkept).title, "unkept");
+
+    let old = add("left behind", false);
+    let queued = add("queued again", false);
+    let waiting = add("not checked yet", false);
+    let lock = raw_store_db(&t);
+    lock.exec_batch(&format!(
+        "UPDATE captures SET state=1 WHERE id IN ('{old}', '{queued}');
+         DELETE FROM jobs WHERE rid=(SELECT rid FROM captures WHERE id='{old}');"
+    ))
+    .expect("old version state");
+    drop(lock);
+    assert!(s.get_keyframe(&old).expect("kf").is_some());
+    s.run_maintenance(&Settings::default(), true).expect("maint");
+    assert!(s.get_keyframe(&old).expect("kf").is_none());
+    assert!(s.get_keyframe(&queued).expect("kf").is_some());
+    assert_eq!(s.keyframe_count_for_test().expect("cnt"), 3);
+    let jobs = s.take_pending_embeddings(8).expect("take");
+    assert!(jobs.iter().any(|j| j.id == waiting && j.image.is_some()));
+}
+
+fn raw_store_db(t: &TempStore) -> Connection {
+    let c = Connection::open(&DataPaths::store_db(t.home.path())).expect("open store");
+    c.exec_batch("PRAGMA cipher='sqlcipher'").expect("cipher");
+    c.exec_batch("PRAGMA legacy=4").expect("legacy");
+    c.exec_batch(&format!("PRAGMA key=\"x'{}'\"", hex_upper(&t.key))).expect("key");
+    c
+}

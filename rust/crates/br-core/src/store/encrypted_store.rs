@@ -1730,7 +1730,7 @@ impl EncryptedStore {
         st.check_open()?;
         let row = {
             let mut stmt = st.w()?.prepare(
-                "SELECT rid, state, title, app, text FROM captures WHERE id=$id",
+                "SELECT rid, state, title, app, text, kind, keep_keyframe, kf_month FROM captures WHERE id=$id",
             )?;
             stmt.bind_named("$id", Value::Text(id))?;
             if !stmt.step()? {
@@ -1742,9 +1742,11 @@ impl EncryptedStore {
                 stmt.get_string(2)?,
                 stmt.get_string(3)?,
                 stmt.get_opt_string(4)?,
+                stmt.get_i32(5)? == KIND_SCREEN && stmt.get_i32(6)? == 0,
+                stmt.get_opt_string(7)?,
             )
         };
-        let (rid, state, title, app, text) = row;
+        let (rid, state, title, app, text, drop_image, month) = row;
         {
             let w = st.w()?;
             let tx = Self::begin_write(w)?;
@@ -1767,9 +1769,22 @@ impl EncryptedStore {
                     ],
                 )?;
             }
+            if drop_image {
+                w.execute(
+                    "UPDATE captures SET has_keyframe=0 WHERE rid=$rid",
+                    &[("$rid", Value::Int64(rid))],
+                )?;
+            }
             tx.commit()?;
         }
         st.inflight.remove(&rid);
+        // PRIVACY: with "keep images" off the image goes once the screen is indexed, also when it has no text to embed.
+        if drop_image
+            && let Some(ref m) = month
+            && let Err(e) = self.delete_images_locked(&mut st, m, &[rid])
+        {
+            Log::warn_err("keyframe delete without a vector", &e.to_string());
+        }
         Ok(())
     }
 
@@ -3429,15 +3444,33 @@ impl EncryptedStore {
             return Ok(None);
         };
         let mut owned = HashSet::new();
+        let mut left_behind = Vec::new();
         {
             let mut stmt = st.w()?.prepare(&format!(
-                "SELECT rid FROM captures WHERE rid IN ({}) AND +kf_month=$m AND has_keyframe=1",
+                "SELECT c.rid, c.kind=0 AND c.state<>0 AND c.keep_keyframe=0
+                        AND NOT EXISTS(SELECT 1 FROM jobs j WHERE j.rid=c.rid)
+                 FROM captures c WHERE c.rid IN ({}) AND +c.kf_month=$m AND c.has_keyframe=1",
                 in_list(&rids)
             ))?;
             stmt.bind_named("$m", Value::Text(month))?;
             while stmt.step()? {
-                owned.insert(stmt.get_i64(0)?);
+                let rid = stmt.get_i64(0)?;
+                if stmt.get_i32(1)? == 1 {
+                    left_behind.push(rid);
+                } else {
+                    owned.insert(rid);
+                }
             }
+        }
+        // PRIVACY: an unkept screen that is indexed and has no job left must not keep its image.
+        if !left_behind.is_empty() {
+            st.w()?.execute(
+                &format!(
+                    "UPDATE captures SET has_keyframe=0 WHERE rid IN ({})",
+                    in_list(&left_behind)
+                ),
+                &[],
+            )?;
         }
         rids.retain(|r| !owned.contains(r));
         if !rids.is_empty() {

@@ -1830,7 +1830,7 @@ fn settle_without_vector_keeps_the_row_and_requeues_on_space_change() {
     let ts = Utc::now() - ChronoDuration::minutes(5);
     let id = t
         .store()
-        .add_screen_capture(&screen(ts, "photos.exe", "holiday", false))
+        .add_screen_capture(&screen(ts, "photos.exe", "holiday", true))
         .expect("add");
     let _ = t.store().take_pending_embeddings(10).expect("take");
     t.store().settle_without_vector(&id).expect("settle");
@@ -1861,7 +1861,7 @@ fn vectorless_screens_are_queued_without_a_space_change() {
     let ts = Utc::now() - ChronoDuration::minutes(5);
     let bare = t
         .store()
-        .add_screen_capture(&screen(ts, "photos.exe", "black", false))
+        .add_screen_capture(&screen(ts, "photos.exe", "black", true))
         .expect("add");
     let done = t
         .store()
