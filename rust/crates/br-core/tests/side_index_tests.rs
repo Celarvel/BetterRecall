@@ -581,3 +581,27 @@ fn a_store_of_the_first_side_table_version_opens_r5() {
     t.reopen();
     assert_side_table_matches(&t, 1, "new version");
 }
+
+#[test]
+fn thinning_that_failed_is_tried_again_at_the_next_run_s22_m1() {
+    let _why = br_testwhy::why!("s22 M1: since the merge of sweep 21 a day that could not be thinned no longer ends the maintenance run, but the run was still written down as done, so nothing was thinned for 24 hours; the mark is written only when no day failed");
+    let t = TempStore::new();
+    let day = Utc::now() - ChronoDuration::days(20);
+    insert_synthetic(
+        t.store(),
+        (0..200).map(|i| (day + ChronoDuration::seconds(i64::from(i)), "a.exe".to_string(), "Same".to_string(), vec_seeded(i))),
+        &vec_info(),
+    );
+    let mut set = Settings::default();
+    set.retention.days = 365;
+    set.retention.progressive_after_days = 5;
+    set.retention.progressive_over_days = 20;
+    stop_at(&t, "Same");
+    assert!(t.store().run_maintenance(&set, true).is_err());
+    assert_eq!(200, t.store().stats().expect("stats").rows);
+    raw_conn(&t).exec_batch("DROP TRIGGER stop").expect("drop");
+    t.store().run_maintenance(&set, true).expect("maintenance");
+    let left = t.store().stats().expect("stats").rows;
+    assert!(left < 200);
+    assert_eq!(1, count(&t, "SELECT count(*) FROM meta WHERE k = 'thin_done'"));
+}

@@ -3914,6 +3914,7 @@ impl EncryptedStore {
                 Self::thin_days_locked(st.w()?, &settings.retention, now, cutoff)
             })?
         {
+            let mut complete = true;
             for d in first_day..=last_day {
                 match self.maintenance_slice(cancel, |st| {
                     self.thin_day_locked(st, &settings.retention, now, cutoff, d)
@@ -3922,13 +3923,18 @@ impl EncryptedStore {
                     Err(e) if stops_maintenance(&e) => return Err(e),
                     Err(e) => {
                         keep_first::<(), _>(&mut failed, Err(e));
+                        complete = false;
                         break;
                     }
                 }
             }
-            self.maintenance_slice(cancel, |st| {
-                Self::thinning_done_locked(st.w()?, &thin_rule, now.timestamp_millis())
-            })?;
+            if complete {
+                self.maintenance_slice(cancel, |st| {
+                    let w = st.w()?;
+                    keep_first(&mut failed, Self::thinning_done_locked(w, &thin_rule, now.timestamp_millis()));
+                    Ok(())
+                })?;
+            }
         }
         self.maintenance_slice(cancel, |st| Self::migrate_fts(st.w()?))?;
         if thinned > 0 {
