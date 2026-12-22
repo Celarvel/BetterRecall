@@ -3,7 +3,7 @@
 
 //! Composition root and `br_core::AgentControl` implementation (`AgentHost.cs`).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
@@ -414,6 +414,7 @@ pub struct AgentHost {
     mcp_prompter: crate::host::mcp_approval::McpPrompter,
     mcp_paused_by: Mutex<String>,
     owed_purges: Mutex<Vec<(i64, i64)>>,
+    owed_images: Mutex<HashMap<(i64, i64), (u32, i64)>>,
     holds: crate::host::hold_file::HoldFile,
     last_status_key: Mutex<String>,
     last_reindex_push: Mutex<ReindexPushState>,
@@ -805,6 +806,7 @@ impl AgentHost {
             mcp_prompter: crate::host::mcp_approval::McpPrompter::default(),
             mcp_paused_by: Mutex::new(kept.paused_by),
             owed_purges: Mutex::new(kept.owed_purges),
+            owed_images: Mutex::new(HashMap::new()),
             holds,
             last_status_key: Mutex::new(String::new()),
             last_reindex_push: Mutex::new(ReindexPushState::default()),
@@ -3060,6 +3062,9 @@ impl AgentHost {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .push((from.timestamp_millis(), to.timestamp_millis()));
+            if matches!(e, StoreError::ImagesLeft { .. }) {
+                self.note_owed_images((from.timestamp_millis(), to.timestamp_millis()));
+            }
             self.save_holds();
         }
         let kept = self
@@ -3090,6 +3095,15 @@ impl AgentHost {
         text
     }
 
+    fn note_owed_images(&self, range: (i64, i64)) {
+        let mut g = self.owed_images.lock().unwrap_or_else(|e| e.into_inner());
+        let e = g.entry(range).or_insert((0, i64::MIN));
+        e.0 += 1;
+        if e.0 > 2 {
+            e.1 = tick_count64() + (30_000i64 << (e.0 - 2).min(6)).min(1_800_000);
+        }
+    }
+
     // PRIVACY: A panic delete that failed or found the store closed stays owed, also across a restart, until it went through.
     pub fn retry_owed_purges(&self) {
         let owed = self.owed_purges.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -3105,13 +3119,26 @@ impl AgentHost {
                 done.push((from, to));
                 continue;
             };
-            // PRIVACY: the minutes count as deleted only when the images a purge could not remove are gone too.
-            let res = match st.purge(&PurgeScope::range(f, t)) {
-                Ok(n) | Err(StoreError::ImagesLeft { rows: n, .. }) => {
-                    st.delete_images_left_in(f, t).map(|_| n)
-                }
-                Err(e) => Err(e),
+            // PRIVACY: the minutes count as deleted only when the images a purge could not remove are gone too; once the rows are gone only the images are tried again.
+            let waits = self
+                .owed_images
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&(from, to))
+                .map(|w| w.1);
+            let rows = match waits {
+                Some(due) if tick_count64() < due => continue,
+                Some(_) => Ok(0),
+                None => match st.purge(&PurgeScope::range(f, t)) {
+                    Err(StoreError::ImagesLeft { rows, .. }) => Ok(rows),
+                    r => r,
+                },
             };
+            let res = rows.and_then(|n| {
+                st.delete_images_left_in(f, t)
+                    .map(|_| n)
+                    .inspect_err(|_| self.note_owed_images((from, to)))
+            });
             match res {
                 Ok(n) => {
                     AgentLog::info(&format!("panic purge caught up: {n} rows"));
@@ -3127,6 +3154,10 @@ impl AgentHost {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|r| !done.contains(r));
+        self.owed_images
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|r, _| !done.contains(r));
         self.save_holds();
         self.panic_notify("The minutes before the panic key was used are deleted now.");
         self.raise_status(true);
@@ -3250,6 +3281,7 @@ impl AgentHost {
             }
             self.replays().on_purge_all();
             self.owed_purges.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            self.owed_images.lock().unwrap_or_else(|e| e.into_inner()).clear();
             self.save_holds();
             if let Some(g) = self.gate_rt() {
                 g.on_purge_all();

@@ -5,7 +5,7 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI32, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -2249,6 +2249,11 @@ fn a_panic_delete_stays_owed_until_its_images_are_gone() {
 
     let (core, agent) = dpapi_host(dir.path());
     core.open_store(&CancelToken::none()).unwrap();
+    let notices = Arc::new(AtomicUsize::new(0));
+    let seen = notices.clone();
+    let _guard = core.on_purged(move |_| {
+        seen.fetch_add(1, Ordering::AcqRel);
+    });
     agent.panic();
     let store = core.store().unwrap();
     assert_eq!(0, store.count_purge(&PurgeScope::for_id(&id)).unwrap());
@@ -2261,6 +2266,7 @@ fn a_panic_delete_stays_owed_until_its_images_are_gone() {
     assert!(owed());
     agent.retry_owed_purges();
     assert!(owed(), "no row left, but the image is");
+    assert_eq!(1, notices.load(Ordering::Acquire), "r-embed2 E4: the retry has no rows to report");
     fs::write(&month, bytes).unwrap();
     assert_eq!(1, store.keyframe_count_for_test().unwrap());
     agent.retry_owed_purges();
