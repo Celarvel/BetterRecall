@@ -46,6 +46,7 @@ const MAX_DRAIN_PER_PASS: usize = 64;
 const MAX_STEPS_PER_RUN: u32 = 10_000;
 const MAX_STEP_RECORDS: usize = 200;
 const MAX_ERROR_CHARS: usize = 300;
+const OWN_LOCK_GRACE: Duration = Duration::from_secs(1);
 const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(2);
 
 type OldRuleMeta = (Option<i64>, Option<i64>, Option<String>, bool);
@@ -704,6 +705,7 @@ struct ActionJob {
     token: u64,
     rule_name: String,
     while_locked: Option<bool>,
+    own_lock: Option<Instant>,
     cfg: GateConfig,
     timeout: Duration,
     action_cancel: Arc<AtomicBool>,
@@ -975,7 +977,7 @@ fn action_worker(
             });
             continue;
         }
-        if hold.held(job.while_locked) {
+        if hold.held(job.while_locked) && !in_grace(job.own_lock) {
             let _ = tx_back.send(SchedMsg::ActionHeld { run_id: job.run_id, token: job.token });
             continue;
         }
@@ -1350,6 +1352,7 @@ struct RunState {
     taint: RunTaint,
     images: HashMap<String, Arc<ShotImage>>,
     reply_run: Option<(u64, String)>,
+    own_lock: Option<Instant>,
 }
 
 struct Scheduler {
@@ -1972,6 +1975,11 @@ impl Scheduler {
     // PRIVACY: panic and purge drop every trigger and run that still carries captured data: debounce, held, queued and parked ones.
     fn drop_held_data(&mut self, what: &HeldDrop, again: bool) {
         let all = matches!(what, HeldDrop::Panic) && !again;
+        if matches!(what, HeldDrop::Panic) {
+            for run in self.runs.values_mut() {
+                run.own_lock = None;
+            }
+        }
         let mut dropped = 0usize;
         let mut calls = Vec::new();
         for rt in &mut self.rules {
@@ -2702,6 +2710,7 @@ impl Scheduler {
             taint: RunTaint { payload: payload_taint, ..RunTaint::default() },
             images: HashMap::new(),
             reply_run: None,
+            own_lock: None,
         };
         if !dry {
             self.public_event(rule_idx, json!({ "event": "started", "runId": run_id, "ts": start_ms }));
@@ -2799,6 +2808,7 @@ impl Scheduler {
             taint,
             images,
             reply_run,
+            own_lock: None,
         };
         self.runs.insert(branch_id, run);
         self.enqueue_ready(branch_id);
@@ -2924,7 +2934,7 @@ impl Scheduler {
         let held = self
             .runs
             .get(&run_id)
-            .is_some_and(|r| self.run_held(&r.rule_name));
+            .is_some_and(|r| self.run_held(&r.rule_name) && !in_grace(r.own_lock));
         if held && !dry && is_pause_gated_action(&step.action) {
             if let Some(run) = self.runs.get_mut(&run_id) {
                 run.wait = WaitState::PausedAtStep;
@@ -3924,13 +3934,13 @@ impl Scheduler {
             .unwrap_or(DEFAULT_ACTION_TIMEOUT_MS)
             .clamp(GateLimits::MIN_TIMER_MS, MAX_ACTION_TIMEOUT_MS);
         let action_cancel = Arc::new(AtomicBool::new(false));
-        let (rule_name, run_cancel) = match self.runs.get_mut(&run_id) {
+        let (rule_name, own_lock, run_cancel) = match self.runs.get_mut(&run_id) {
             Some(run) => {
                 run.wait = WaitState::WaitingForAction {
                     token,
                     action_cancel: action_cancel.clone(),
                 };
-                (run.rule_name.clone(), run.cancel.clone())
+                (run.rule_name.clone(), run.own_lock, run.cancel.clone())
             }
             None => return StepControl::Parked,
         };
@@ -3942,6 +3952,7 @@ impl Scheduler {
             token,
             rule_name,
             while_locked,
+            own_lock,
             cfg: self.cfg.clone(),
             timeout: Duration::from_millis(eff_ms),
             action_cancel,
@@ -4066,9 +4077,12 @@ impl Scheduler {
             } else {
                 roots_taint(&step_roots(&s.action), r, &self.tainted_vars)
             };
-            Some((step_label(&s.action), s.id.clone(), taint))
+            let locks = matches!(&s.action, ActionDef::Ipc { line }
+                if line.literal_prefix().split_whitespace().next().is_some_and(|v| v.eq_ignore_ascii_case("lock")));
+            let runs_on = self.rule_index.get(&r.rule_name).is_some_and(|&i| self.rules[i].def.while_locked == Some(true));
+            Some((step_label(&s.action), s.id.clone(), taint, locks && runs_on))
         });
-        let Some((label, step_id, taint)) = step_info else {
+        let Some((label, step_id, taint, locked_itself)) = step_info else {
             return;
         };
         match res {
@@ -4093,6 +4107,9 @@ impl Scheduler {
                     }
                     run.last_value = val;
                     run.taint.last = taint;
+                    if locked_itself {
+                        run.own_lock = Some(Instant::now() + OWN_LOCK_GRACE);
+                    }
                     push_step_record(run, label, "ok".to_string());
                     if let Some(frame) = run.stack.last_mut() {
                         frame.idx += 1;
@@ -4817,6 +4834,11 @@ fn protect_blocked(host: &dyn GateHost, rule: &str, reason: &str) -> Result<Valu
     Err(format!("blocked by Recall Gate protection: it {reason}"))
 }
 
+// LOCK: a rule with while_locked = true that locks BetterRecall itself may start its next steps for a moment, as long as no panic came.
+fn in_grace(until: Option<Instant>) -> bool {
+    until.is_some_and(|t| Instant::now() < t)
+}
+
 fn is_shot_action(action: &ActionDef) -> bool {
     matches!(
         action,
@@ -5489,10 +5511,14 @@ mod tests {
     struct FakeHost {
         notes: Mutex<Vec<String>>,
         vars: Mutex<String>,
+        on_ipc: Mutex<Option<GateEngine>>,
     }
 
     impl GateHost for FakeHost {
         fn ipc(&self, _rule: &str, line: &str, _relock_ok: bool) -> Result<String, String> {
+            if let Some(engine) = &*self.on_ipc.lock().unwrap() {
+                engine.set_paused(true, true, true);
+            }
             Ok(json!({ "line": line, "text": "'; Start-Process calc; '" }).to_string())
         }
         fn notify(&self, _title: &str, text: &str) {
@@ -5765,6 +5791,27 @@ step = [{ powershell = { command = "if ($args[0] -like '*Start-Process*') { exit
         assert!(rig.engine.history("late").is_empty(), "the step ran while locked");
         rig.engine.set_paused(false, false, true);
         assert_eq!(rig.result("late"), "ok");
+    }
+
+    #[test]
+    fn a_rule_that_locks_finishes_its_next_steps() {
+        let _why = br_testwhy::why!("s21 review R3: since a lock holds rules at once, steps after ipc = \"lock\" waited for the unlock even with while_locked = true; the run that locked may start steps for one more second, other runs and later steps wait");
+        let rule = |name: &str, wl: bool, rest: &str| {
+            format!("[[rule]]\nname = \"{name}\"\nwhile_locked = {wl}\ntrigger = {{ active = true }}\nstep = [{{ ipc = \"lock\" }}, {rest}]\n")
+        };
+        let note = |t: &str| format!("{{ notify = {{ text = \"{t}\" }} }}");
+        let rig = Rig::new("ownlock", &format!(
+            "{}{}",
+            rule("yes", true, &format!("{}, {{ sleep = \"2s\" }}, {}", note("next"), note("later"))),
+            rule("no", false, &note("no")),
+        ));
+        *rig.host.on_ipc.lock().unwrap() = Some(rig.engine.clone());
+        rig.engine.event(GateEvent::Active);
+        thread::sleep(Duration::from_millis(3_000));
+        assert_eq!(rig.host.notes.lock().unwrap().as_slice(), ["next"]);
+        *rig.host.on_ipc.lock().unwrap() = None;
+        rig.engine.set_paused(false, false, true);
+        assert_eq!((rig.result("yes").as_str(), rig.result("no").as_str()), ("ok", "ok"));
     }
 
     #[test]
