@@ -945,3 +945,81 @@ fn raw_store_db(t: &TempStore) -> Connection {
     c.exec_batch(&format!("PRAGMA key=\"x'{}'\"", hex_upper(&t.key))).expect("key");
     c
 }
+
+#[test]
+fn a_purge_that_cannot_delete_an_image_finishes_everything_else() {
+    let _why = br_testwhy::why!("PRIVACY: fix070-embed purge: a keyframe file that was locked ended the purge early, so search history, audit hashes, pause spans and the purge fence were skipped; every step runs, the error names what is left and the sweep removes it");
+    let t = TempStore::new();
+    let s = t.store();
+    let now = Utc::now();
+    let ts = now - ChronoDuration::minutes(5);
+    let id = s.add_screen_capture(&screen(ts, "bank.exe", "secret", true)).expect("add");
+    s.run_maintenance(&Settings::default(), false).expect("first sweep");
+    s.add_history("secret search", ts, 50).expect("history");
+    s.add_pause_span(ts, ts + ChronoDuration::minutes(1), "bank.exe").expect("span");
+    s.append_audit(&br_contracts::AuditEntry {
+        ts,
+        pipe: "ui".to_string(),
+        client_pid: 1,
+        client_image: "x.exe".to_string(),
+        verb: "search".to_string(),
+        result_count: 1,
+        query_sha256: "abc".to_string(),
+    })
+    .expect("audit");
+    let notices = Arc::new(Mutex::new(Vec::<PurgeNotice>::new()));
+    let n2 = notices.clone();
+    s.on_purged(move |n| n2.lock().unwrap().push(n.clone()));
+
+    let lock = raw_month_db(&t, ts);
+    lock.exec_batch("BEGIN IMMEDIATE").expect("lock");
+    let from = now - ChronoDuration::minutes(10);
+    let res = s.purge(&PurgeScope::range(from, now));
+    lock.exec_batch("ROLLBACK").expect("unlock");
+    assert!(s.get(&id).expect("get").is_none());
+    assert!(s.history(10).expect("history").is_empty(), "search history");
+    assert!(s.pause_spans(from, now).expect("spans").is_empty(), "pause spans");
+    let shas = raw_store_db(&t)
+        .query_scalar_i64("SELECT count(*) FROM audit WHERE sha <> ''", &[])
+        .expect("audit");
+    assert_eq!(shas, Some(0), "audit hashes");
+    assert!(
+        s.add_screen_capture(&screen(ts, "bank.exe", "late", true)).is_err(),
+        "purge fence"
+    );
+    assert!(
+        matches!(res, Err(br_core::StoreError::ImagesLeft { rows: 1, images: 1, .. })),
+        "{res:?}"
+    );
+    assert_eq!(notices.lock().unwrap().len(), 1);
+    assert_eq!(s.keyframe_count_for_test().expect("cnt"), 1);
+    s.run_maintenance(&Settings::default(), false).expect("sweep");
+    assert_eq!(s.keyframe_count_for_test().expect("cnt"), 0);
+}
+
+#[test]
+fn retention_that_cannot_delete_an_image_still_clears_the_rest() {
+    let _why = br_testwhy::why!("PRIVACY: fix070-embed purge: one locked keyframe file ended the retention run before old search history and pause spans were removed; the steps after it run and the next run removes the image");
+    let t = TempStore::new();
+    let s = t.store();
+    let now = Utc::now();
+    let mut set = Settings::default();
+    set.retention.days = 30;
+    let old = now - ChronoDuration::days(75);
+    s.add_screen_capture(&screen(old, "chrome.exe", "old", true)).expect("add");
+    s.add_screen_capture(&screen(old, "chrome.exe", "old 2", true)).expect("add");
+    s.add_history("old search", old, 50).expect("history");
+    s.add_pause_span(old, old + ChronoDuration::minutes(1), "x").expect("span");
+    let lock = raw_month_db(&t, old);
+    lock.exec_batch("BEGIN IMMEDIATE").expect("lock");
+    let _ = s.run_maintenance(&set, true);
+    lock.exec_batch("ROLLBACK").expect("unlock");
+    drop(lock);
+    assert!(s.history(10).expect("history").is_empty(), "search history");
+    assert!(
+        s.pause_spans(old - ChronoDuration::days(1), now).expect("spans").is_empty(),
+        "pause spans"
+    );
+    s.run_maintenance(&set, true).expect("next run");
+    assert_eq!(s.keyframe_count_for_test().expect("cnt"), 0);
+}

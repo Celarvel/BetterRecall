@@ -1259,15 +1259,17 @@ impl EncryptedStore {
                     rids.push(stmt.get_i64(0)?);
                 }
             }
-            let n = self.delete_rows_locked(&mut st, &rids)?;
-            if n > 0 {
+            let n = self.delete_rows_locked(&mut st, &rids);
+            if let Ok(n) = n
+                && n > 0
+            {
                 Log::info(&format!("replay deleted: {n} replay frames removed"));
             }
             let notice = take_notice_locked(&mut st, "replay", None, None, None);
             (n, notice)
         };
         self.raise(notice);
-        Ok(n)
+        n
     }
 
     pub fn add_audio_capture(&self, c: &NewAudioCapture) -> Result<String, StoreError> {
@@ -1858,7 +1860,7 @@ impl EncryptedStore {
                 return Ok(());
             };
             let res = match self.delete_rows_locked(&mut st, &[rid]) {
-                Err(e) if matches!(st.w().and_then(|w| rid_of(w, id)), Ok(None)) => {
+                Err(e @ StoreError::ImagesLeft { .. }) => {
                     Log::warn_err("keyframe delete of a dropped capture", &e.to_string());
                     Ok(())
                 }
@@ -1880,6 +1882,8 @@ impl EncryptedStore {
         rids: &[i64],
     ) -> Result<usize, StoreError> {
         let mut total = 0usize;
+        let mut images = 0usize;
+        let mut reason = None;
         for chunk in rids.chunks(500) {
             let list = in_list(chunk);
             Self::delete_chats_citing_locked(st.w()?, chunk)?;
@@ -1919,10 +1923,35 @@ impl EncryptedStore {
                 st.inflight.remove(&rid);
             }
             for (m, l) in months {
-                self.delete_images_locked(st, &m, &l)?;
+                if let Err(e) = self.delete_images_locked(st, &m, &l) {
+                    images += l.len();
+                    reason.get_or_insert(e.to_string());
+                }
             }
         }
-        Ok(total)
+        match reason {
+            Some(reason) => Err(StoreError::ImagesLeft {
+                rows: total,
+                images,
+                reason,
+            }),
+            None => Ok(total),
+        }
+    }
+
+    // PRIVACY: for rows the store deletes on its own; images left behind are logged and go with the next orphan sweep.
+    pub(crate) fn delete_expired_locked(
+        &self,
+        st: &mut WriteState,
+        rids: &[i64],
+    ) -> Result<usize, StoreError> {
+        match self.delete_rows_locked(st, rids) {
+            Err(e @ StoreError::ImagesLeft { rows, .. }) => {
+                Log::warn_err("deleted rows", &e.to_string());
+                Ok(rows)
+            }
+            r => r,
+        }
     }
 
     fn select_scope(w: &Connection, scope: &PurgeScope) -> Result<Vec<i64>, StoreError> {
@@ -2034,37 +2063,62 @@ impl EncryptedStore {
             let mut st = self.enter_write_priority();
             st.check_open()?;
             let rids = Self::select_scope(st.w()?, scope)?;
-            let res = (|| -> Result<usize, StoreError> {
-                let n = self.delete_rows_locked(&mut st, &rids)?;
-                // PRIVACY: install a purge fence and wipe matching search history, audit hashes, chats, and pause spans before releasing the lock.
-                fence_locked(&mut st, scope);
+            let mut failed = None;
+            let mut images_left = None;
+            let mut rows_done = true;
+            let n = match self.delete_rows_locked(&mut st, &rids) {
+                Ok(n) => n,
+                Err(e @ StoreError::ImagesLeft { rows, .. }) => {
+                    images_left = Some(e);
+                    rows
+                }
+                Err(e) => {
+                    rows_done = false;
+                    failed = Some(e);
+                    0
+                }
+            };
+            // PRIVACY: install a purge fence and wipe matching search history, audit hashes, chats, and pause spans before releasing the lock; a step that fails does not stop the next one.
+            fence_locked(&mut st, scope);
+            if !failed.as_ref().is_some_and(StoreError::is_busy) {
                 if matches!(scope.kind.as_str(), "last" | "range")
                     && let (Some(from), Some(to)) = (scope.from, scope.to)
                 {
                     let upper = upper_bound_ms(scope, from, to);
                     let from_ms = from.timestamp_millis();
-                    st.w()?.execute(
-                        "DELETE FROM search_history WHERE ts >= $from AND ts <= $to",
-                        &[
-                            ("$from", Value::Int64(from_ms)),
-                            ("$to", Value::Int64(upper)),
-                        ],
-                    )?;
-                    st.w()?.execute(
-                        "UPDATE audit SET sha = '' WHERE verb = 'search' AND ts >= $from AND ts <= $to",
-                        &[("$from", Value::Int64(from_ms)), ("$to", Value::Int64(upper))],
-                    )?;
-                    Self::delete_chats_in_window_locked(st.w()?, from_ms, upper)?;
-                    Self::delete_pause_spans_locked(st.w()?, from_ms, upper)?;
+                    let w = st.w()?;
+                    let window = [("$from", Value::Int64(from_ms)), ("$to", Value::Int64(upper))];
+                    keep_first(
+                        &mut failed,
+                        w.execute(
+                            "DELETE FROM search_history WHERE ts >= $from AND ts <= $to",
+                            &window,
+                        ),
+                    );
+                    keep_first(
+                        &mut failed,
+                        w.execute(
+                            "UPDATE audit SET sha = '' WHERE verb = 'search' AND ts >= $from AND ts <= $to",
+                            &window,
+                        ),
+                    );
+                    keep_first(&mut failed, Self::delete_chats_in_window_locked(w, from_ms, upper));
+                    keep_first(&mut failed, Self::delete_pause_spans_locked(w, from_ms, upper));
                 }
                 if matches!(scope.kind.as_str(), "app" | "site") {
-                    delete_history_containing_locked(st.w()?, &Self::history_needles(scope))?;
+                    keep_first(
+                        &mut failed,
+                        delete_history_containing_locked(st.w()?, &Self::history_needles(scope)),
+                    );
                 }
                 checkpoint_locked(&st);
-                Log::info(&format!("purge ({}) removed {n} rows", scope.kind));
-                Ok(n)
-            })();
-            let notice = if res.is_ok() || !st.deleted.is_empty() {
+            }
+            Log::info(&format!("purge ({}) removed {n} rows", scope.kind));
+            let res = match failed.or(images_left) {
+                Some(e) => Err(e),
+                None => Ok(n),
+            };
+            let notice = if rows_done || !st.deleted.is_empty() {
                 let window = matches!(scope.kind.as_str(), "last" | "range");
                 let notice_scope = if matches!(scope.kind.as_str(), "app" | "site") {
                     Some(scope.kind.clone())
@@ -3250,9 +3304,11 @@ impl EncryptedStore {
             (now - ChronoDuration::days(i64::from(settings.retention.days))).timestamp_millis();
         let cutoff_month = Self::month_str(cutoff);
 
+        // PRIVACY: a step that fails does not keep the later ones from removing what is due; the first error is returned at the end.
+        let mut failed: Option<StoreError> = None;
         let mut expired = 0usize;
         while retention
-            && self.maintenance_slice(cancel, |st| {
+            && match self.maintenance_slice(cancel, |st| {
                 let mut rids = Vec::new();
                 {
                     let mut stmt = st
@@ -3266,25 +3322,31 @@ impl EncryptedStore {
                 if rids.is_empty() {
                     return Ok(false);
                 }
-                expired += self.delete_rows_locked(st, &rids)?;
+                expired += self.delete_expired_locked(st, &rids)?;
                 Ok(true)
-            })?
+            }) {
+                Err(e) if stops_maintenance(&e) => return Err(e),
+                Err(e) => {
+                    keep_first::<(), _>(&mut failed, Err(e));
+                    false
+                }
+                Ok(more) => more,
+            }
         {}
         if retention {
             self.maintenance_slice(cancel, |st| {
-                st.w()?.execute(
-                    "DELETE FROM audit WHERE ts < $c",
-                    &[("$c", Value::Int64(cutoff))],
-                )?;
-                st.w()?.execute(
-                    "DELETE FROM search_history WHERE ts < $c",
-                    &[("$c", Value::Int64(cutoff))],
-                )?;
-                Self::delete_chats_older_locked(st.w()?, cutoff)?;
-                st.w()?.execute(
-                    "DELETE FROM pause_spans WHERE end < $c",
-                    &[("$c", Value::Int64(cutoff))],
-                )?;
+                let w = st.w()?;
+                let c = [("$c", Value::Int64(cutoff))];
+                keep_first(&mut failed, w.execute("DELETE FROM audit WHERE ts < $c", &c));
+                keep_first(
+                    &mut failed,
+                    w.execute("DELETE FROM search_history WHERE ts < $c", &c),
+                );
+                keep_first(&mut failed, Self::delete_chats_older_locked(w, cutoff));
+                keep_first(
+                    &mut failed,
+                    w.execute("DELETE FROM pause_spans WHERE end < $c", &c),
+                );
                 Ok(())
             })?;
         }
@@ -3310,11 +3372,18 @@ impl EncryptedStore {
         let need_orphans = self
             .maintenance_slice(cancel, |st| Ok(!std::mem::replace(&mut st.orphans_swept, true)))?;
         if need_orphans {
-            let orphans = match self.sweep_orphan_keyframes(cancel) {
+            let swept = self
+                .maintenance_slice(cancel, |_| Ok(self.kf_months()))
+                .and_then(|months| self.sweep_orphan_keyframes(cancel, months));
+            let orphans = match swept {
                 Ok(n) => n,
                 Err(e) => {
                     self.wl.lock().orphans_swept = false;
-                    return Err(e);
+                    if stops_maintenance(&e) {
+                        return Err(e);
+                    }
+                    keep_first::<(), _>(&mut failed, Err(e));
+                    0
                 }
             };
             if orphans > 0 {
@@ -3329,10 +3398,16 @@ impl EncryptedStore {
             })?
         {
             for d in first_day..=last_day {
-                self.maintenance_slice(cancel, |st| {
-                    thinned += self.thin_day_locked(st, &settings.retention, now, cutoff, d)?;
-                    Ok(())
-                })?;
+                match self.maintenance_slice(cancel, |st| {
+                    self.thin_day_locked(st, &settings.retention, now, cutoff, d)
+                }) {
+                    Ok(n) => thinned += n,
+                    Err(e) if stops_maintenance(&e) => return Err(e),
+                    Err(e) => {
+                        keep_first::<(), _>(&mut failed, Err(e));
+                        break;
+                    }
+                }
             }
         }
         if thinned > 0 {
@@ -3341,9 +3416,19 @@ impl EncryptedStore {
 
         let months = self.maintenance_slice(cancel, |_| Ok(self.kf_months()))?;
         for m in months {
-            while self.maintenance_slice(cancel, |st| {
-                self.release_free_pages_one_locked(st, &m, true)
-            })? {}
+            loop {
+                match self.maintenance_slice(cancel, |st| {
+                    self.release_free_pages_one_locked(st, &m, true)
+                }) {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(e) if stops_maintenance(&e) => return Err(e),
+                    Err(e) => {
+                        keep_first::<(), _>(&mut failed, Err(e));
+                        break;
+                    }
+                }
+            }
         }
 
         self.maintenance_slice(cancel, |st| {
@@ -3375,7 +3460,7 @@ impl EncryptedStore {
             "maintenance: {expired} rows expired in {} ms",
             sw.elapsed().as_millis()
         ));
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 
     fn maintenance_slice<T>(
@@ -3413,18 +3498,44 @@ impl EncryptedStore {
         guard
     }
 
-    fn sweep_orphan_keyframes(&self, cancel: Option<&AtomicBool>) -> Result<usize, StoreError> {
+    pub fn delete_images_left_in(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> Result<usize, StoreError> {
+        let first = Self::month_str(from.timestamp_millis());
+        let last = Self::month_str(to.timestamp_millis());
+        let months = self.kf_months().into_iter().filter(|m| (&first..=&last).contains(&m));
+        self.sweep_orphan_keyframes(None, months.collect())
+    }
+
+    fn sweep_orphan_keyframes(
+        &self,
+        cancel: Option<&AtomicBool>,
+        months: Vec<String>,
+    ) -> Result<usize, StoreError> {
         let mut orphans = 0usize;
-        for m in self.maintenance_slice(cancel, |_| Ok(self.kf_months()))? {
+        let mut failed = None;
+        for m in months {
             let mut after = i64::MIN;
-            while let Some((last, n)) = self
-                .maintenance_slice(cancel, |st| self.delete_orphan_keyframes_locked(st, &m, after))?
-            {
-                orphans += n;
-                after = last;
+            loop {
+                match self
+                    .maintenance_slice(cancel, |st| self.delete_orphan_keyframes_locked(st, &m, after))
+                {
+                    Ok(Some((last, n))) => {
+                        orphans += n;
+                        after = last;
+                    }
+                    Ok(None) => break,
+                    Err(e) if stops_maintenance(&e) => return Err(e),
+                    Err(e) => {
+                        keep_first::<(), _>(&mut failed, Err(e));
+                        break;
+                    }
+                }
             }
         }
-        Ok(orphans)
+        failed.map_or(Ok(orphans), Err)
     }
 
     fn delete_orphan_keyframes_locked(
@@ -3744,6 +3855,18 @@ pub(crate) fn in_list(rids: &[i64]) -> String {
         let _ = write!(&mut out, "{r}");
     }
     out
+}
+
+fn keep_first<T, E: Into<StoreError>>(first: &mut Option<StoreError>, res: Result<T, E>) {
+    if let Err(e) = res {
+        let e = e.into();
+        Log::warn_err("store cleanup step", &e.to_string());
+        first.get_or_insert(e);
+    }
+}
+
+fn stops_maintenance(e: &StoreError) -> bool {
+    matches!(e, StoreError::Cancelled | StoreError::Disposed)
 }
 
 pub(crate) fn checkpoint_locked(st: &WriteState) {

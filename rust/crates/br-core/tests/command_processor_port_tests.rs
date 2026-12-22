@@ -1661,3 +1661,33 @@ fn gate_run_locked_needs_presence_like_work_while_locked() {
     let (_, _, err) = f.call(&mut ui_s, "gate run-locked backup");
     assert_eq!(Some("Not supported."), err.as_deref());
 }
+
+#[test]
+fn a_delete_that_leaves_an_image_says_so() {
+    let _why = br_testwhy::why!("PRIVACY: fix070-embed purge: when an image could not be deleted the reply was only Internal error and the audit entry was skipped; the reply counts what is left and a notification says it is tried again");
+    let f = PortFixture::new();
+    let mut ui_s = PortFixture::ui();
+    let t = *f.now.lock().unwrap();
+    f.store.add_screen_capture(&screen(t, "b.exe", "c", true)).unwrap();
+    let path = br_contracts::DataPaths::keyframes_dir(f._t.home.path())
+        .join(format!("{}.db", t.format("%Y-%m")));
+    let lock = br_core::Connection::open(&path).unwrap();
+    lock.exec_batch("PRAGMA cipher='sqlcipher'").unwrap();
+    lock.exec_batch("PRAGMA legacy=4").unwrap();
+    lock.exec_batch(&format!("PRAGMA key=\"x'{}'\"", common::hex_upper(&f._t.key))).unwrap();
+    lock.exec_batch("BEGIN IMMEDIATE").unwrap();
+    let (ok, p, err) = f.call(&mut ui_s, "purge app b.exe");
+    assert!(ok, "{err:?}");
+    let tok = p.unwrap()["confirm"].as_str().unwrap().to_string();
+    let (ok, p, err) = f.call(&mut ui_s, &format!("purge confirm {tok}"));
+    lock.exec_batch("ROLLBACK").unwrap();
+    assert!(ok, "{err:?}");
+    let p = p.unwrap();
+    assert_eq!((json!(1), json!(1)), (p["purged"].clone(), p["undeleted"].clone()));
+    let calls = f.agent.calls.lock().unwrap();
+    assert!(
+        calls.iter().any(|c| c.starts_with("notify_privacy Some images are not deleted yet")
+            && c.contains("tries again")),
+        "{calls:?}"
+    );
+}

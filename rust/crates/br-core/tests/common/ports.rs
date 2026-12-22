@@ -63,7 +63,7 @@ impl Default for PortFixtureOpts {
 }
 
 pub struct PortFixture {
-    _t: TempStore,
+    pub _t: TempStore,
     pub store: Arc<EncryptedStore>,
     pub home: TempHome,
     pub settings: Arc<SettingsStore>,
