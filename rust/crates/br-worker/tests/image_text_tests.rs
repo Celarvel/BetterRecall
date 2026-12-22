@@ -95,6 +95,23 @@ fn tokenizer_adds_bos_eos_and_truncates() {
 }
 
 #[test]
+fn a_cut_encoding_is_the_start_of_the_full_one() {
+    let _why = br_testwhy::why!("C17 the tokenizer encoded whole texts before cutting them to max_len; it stops early and must still give the first ids of the full encoding");
+    let spec = TokenizerSpec {
+        add_bos: false,
+        add_eos: false,
+        ..TokenizerSpec::default()
+    };
+    let tok = GemmaTokenizer::from_file(&data_path("sp.model"), spec).expect("load sp.model");
+    let text = "  title: none |  text: 12 quarterly   figures\n\nxin ch\u{e0}o \u{4e2d}\u{6587} \u{1f600} caf\u{e9}\u{2581}\u{2581}end ";
+    let full = tok.encode(text, 10_000);
+    assert!(full.len() > 20, "{}", full.len());
+    for n in 0..=full.len() + 1 {
+        assert_eq!(full[..n.min(full.len())], tok.encode(text, n), "max_len {n}");
+    }
+}
+
+#[test]
 fn resize_matches_pillow_within_one_level() {
     let _why = br_testwhy::why!("documented: image pipeline resize matches Pillow reference within 1 pixel level so vision embeddings stay aligned (agents.md 3.3)");
     #[derive(Deserialize)]

@@ -98,6 +98,18 @@ impl PrefixTrie {
             }
         }
     }
+
+    fn longest_match(&self, bytes: &[u8]) -> Option<(usize, u32)> {
+        let mut best = None;
+        self.lookup_prefixes(bytes, |len, id, _| best = Some((len, id)));
+        best
+    }
+}
+
+fn next_word_break(text: &str) -> Option<usize> {
+    const SPACE: char = '\u{2581}';
+    let word = text.find(|c| c != SPACE)?;
+    text[word..].find(SPACE).map(|i| word + i)
 }
 
 struct CharsMap {
@@ -192,7 +204,8 @@ pub struct GemmaTokenizer {
     escape_whitespaces: bool,
     vocab: HashMap<String, (u32, f32)>,
     trie: PrefixTrie,
-    user_defined: Vec<(String, u32)>,
+    user_defined: PrefixTrie,
+    bpe_breaks_before_space: bool,
     byte_ids: [Option<u32>; 256],
 }
 
@@ -206,7 +219,8 @@ impl GemmaTokenizer {
     fn from_proto(model: ProtoModel, spec: TokenizerSpec) -> Self {
         let mut vocab = HashMap::new();
         let mut trie = PrefixTrie::new();
-        let mut user_defined = Vec::new();
+        let mut user_defined = PrefixTrie::new();
+        let mut bpe_breaks_before_space = true;
         let mut byte_ids = [None; 256];
         let mut min_score = 0.0f32;
         let mut has_normal = false;
@@ -219,12 +233,15 @@ impl GemmaTokenizer {
                         min_score = score;
                         has_normal = true;
                     }
-                    trie.insert(&piece, id, score as f64);
+                    if model.model_type == ModelType::Unigram {
+                        trie.insert(&piece, id, score as f64);
+                    }
+                    bpe_breaks_before_space &= next_word_break(&piece).is_none();
                     vocab.insert(piece, (id, score));
                 }
                 PieceType::UserDefined => {
-                    if !piece.is_empty() {
-                        user_defined.push((piece, id));
+                    if !piece.is_empty() && user_defined.longest_match(piece.as_bytes()).is_none_or(|(len, _)| len != piece.len()) {
+                        user_defined.insert(&piece, id, 0.0);
                     }
                 }
                 PieceType::Byte => {
@@ -237,7 +254,6 @@ impl GemmaTokenizer {
                 PieceType::Unknown | PieceType::Control | PieceType::Unused => {}
             }
         }
-        user_defined.sort_by_key(|e| std::cmp::Reverse(e.0.len()));
 
         let charsmap = if model.precompiled_charsmap.is_empty() {
             None
@@ -261,6 +277,7 @@ impl GemmaTokenizer {
             vocab,
             trie,
             user_defined,
+            bpe_breaks_before_space,
             byte_ids,
         }
     }
@@ -277,8 +294,8 @@ impl GemmaTokenizer {
         } else {
             text
         };
-        let body = self.encode_raw(input);
         let extra = usize::from(self.spec.add_bos) + usize::from(self.spec.add_eos);
+        let body = self.encode_raw(input, max_len.saturating_sub(extra));
         let take = body.len().min(max_len.saturating_sub(extra));
         let mut ids = Vec::with_capacity(take + extra);
         if self.spec.add_bos {
@@ -293,37 +310,22 @@ impl GemmaTokenizer {
         ids
     }
 
-    fn encode_raw(&self, text: &str) -> Vec<u32> {
+    fn encode_raw(&self, text: &str, limit: usize) -> Vec<u32> {
         let norm = self.normalize(text);
-        if norm.is_empty() {
-            return Vec::new();
-        }
-        if self.user_defined.is_empty() {
-            return self.encode_segment(&norm);
-        }
         let mut out = Vec::new();
         let mut start = 0;
         let mut pos = 0;
-        while pos < norm.len() {
-            if let Some((piece, id)) = self
-                .user_defined
-                .iter()
-                .find(|(p, _)| norm[pos..].starts_with(p.as_str()))
-            {
-                if pos > start {
-                    out.extend(self.encode_segment(&norm[start..pos]));
-                }
-                out.push(*id);
-                pos += piece.len();
+        while pos < norm.len() && out.len() < limit {
+            if let Some((len, id)) = self.user_defined.longest_match(&norm.as_bytes()[pos..]) {
+                self.encode_segment(&norm[start..pos], limit, &mut out);
+                out.push(id);
+                pos += len;
                 start = pos;
             } else {
-                let ch = norm[pos..].chars().next().unwrap();
-                pos += ch.len_utf8();
+                pos += norm[pos..].chars().next().map_or(1, char::len_utf8);
             }
         }
-        if pos > start {
-            out.extend(self.encode_segment(&norm[start..pos]));
-        }
+        self.encode_segment(&norm[start..pos], limit, &mut out);
         out
     }
 
@@ -373,10 +375,18 @@ impl GemmaTokenizer {
         }
     }
 
-    fn encode_segment(&self, seg: &str) -> Vec<u32> {
-        match self.model_type {
-            ModelType::Bpe => self.encode_bpe(seg),
-            ModelType::Unigram => self.encode_unigram(seg),
+    fn encode_segment(&self, mut seg: &str, limit: usize, out: &mut Vec<u32>) {
+        while !seg.is_empty() && out.len() < limit {
+            let cut = match self.model_type {
+                ModelType::Bpe if self.bpe_breaks_before_space => next_word_break(seg).unwrap_or(seg.len()),
+                _ => seg.len(),
+            };
+            let (word, rest) = seg.split_at(cut);
+            out.extend(match self.model_type {
+                ModelType::Bpe => self.encode_bpe(word),
+                ModelType::Unigram => self.encode_unigram(word),
+            });
+            seg = rest;
         }
     }
 
