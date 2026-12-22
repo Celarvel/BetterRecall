@@ -1768,3 +1768,38 @@ fn a_component_that_lost_its_weights_is_partial_but_one_variant_is_enough() {
     fs::remove_file(c.join("tokenizer.json")).unwrap();
     assert_eq!(state(), ComponentState::Partial, "no tokenizer");
 }
+
+#[test]
+fn a_selection_file_held_by_another_program_is_not_replaced_by_an_empty_one() {
+    let _why = br_testwhy::why!("sweep21 F5: a failed read of selection.json counted as an empty selection and was saved, so models the user removed could come back by themselves");
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = TestDir::new("held-selection");
+    Selection::update(dir.path(), |s| {
+        s.removed_components.insert("first".to_string());
+    })
+    .unwrap();
+    let hold = |mode: u32| {
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(mode)
+            .open(Selection::path(dir.path()))
+            .unwrap()
+    };
+    let add = |id: &str| {
+        Selection::update(dir.path(), |s| {
+            s.removed_components.insert(id.to_string());
+        })
+    };
+    let held = hold(4);
+    assert!(add("second").is_err());
+    drop(held);
+    let held = hold(4);
+    let release = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(80));
+        drop(held);
+    });
+    add("third").expect("a short hold is waited out");
+    release.join().unwrap();
+    let left = Selection::load(dir.path()).removed_components;
+    assert_eq!(left.into_iter().collect::<Vec<_>>(), ["first", "third"]);
+}
