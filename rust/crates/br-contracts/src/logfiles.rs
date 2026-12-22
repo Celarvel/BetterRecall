@@ -11,7 +11,7 @@ use chrono::{DateTime, FixedOffset};
 
 pub fn is_over_limit(path: &Path, max_bytes: u64) -> bool {
     fs::metadata(path)
-        .map(|m| m.is_file() && m.len() > max_bytes)
+        .map(|m| m.is_file() && m.len() >= max_bytes)
         .unwrap_or(false)
 }
 

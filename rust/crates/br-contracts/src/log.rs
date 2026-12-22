@@ -305,7 +305,7 @@ fn is_full_or_deleted(f: &File) -> bool {
         )
     }
     .is_ok()
-        && (info.DeletePending || info.NumberOfLinks == 0 || info.EndOfFile as u64 > Log::MAX_FILE_BYTES)
+        && (info.DeletePending || info.NumberOfLinks == 0 || info.EndOfFile as u64 >= Log::MAX_FILE_BYTES)
 }
 
 fn system_time(t: DateTime<FixedOffset>) -> std::time::SystemTime {
