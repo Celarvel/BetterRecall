@@ -162,6 +162,8 @@ pub enum GateEvent {
     Power {
         on_battery: bool,
         percent: Option<u8>,
+        before: Option<u8>,
+        switched: bool,
     },
     Started,
     AppProcess {
@@ -195,6 +197,68 @@ pub enum GateEvent {
         name: String,
         event: &'static str,
     },
+}
+
+#[derive(Debug, Clone)]
+pub enum HeldDrop {
+    Panic,
+    Purge {
+        ids: HashSet<String>,
+        from: Option<i64>,
+        to: Option<i64>,
+        by_user: bool,
+    },
+}
+
+impl HeldDrop {
+    // PRIVACY: None = the source of the data cannot be told; a purge by the user drops that too.
+    fn is_deleted(&self, desc: &str, payload: &Value) -> Option<bool> {
+        let HeldDrop::Purge { ids, from, to, .. } = self else {
+            return Some(true);
+        };
+        let ts = payload.get("ts").and_then(Value::as_i64);
+        let in_window = matches!((from, to, ts), (Some(f), Some(t), Some(ts)) if ts >= *f && ts <= *t);
+        if desc.starts_with("capture:") {
+            let id = payload.get("id").and_then(Value::as_str);
+            return id.map(|id| in_window || ids.contains(id));
+        }
+        if desc.starts_with("transcript:") {
+            return (in_window || from.is_some()).then_some(in_window);
+        }
+        let never_captured = desc.starts_with("home_assistant:")
+            || matches!(desc, "app_open" | "app_exit" | "file")
+            || (desc.starts_with("manual:") && payload.get("payload").is_none());
+        never_captured.then_some(false)
+    }
+
+    fn unknown(&self) -> bool {
+        matches!(self, HeldDrop::Panic | HeldDrop::Purge { by_user: true, .. })
+    }
+
+    fn hits_firing(&self, fire: &Firing) -> bool {
+        let outside = desc_tainted(&fire.desc) || max_taint(&fire.taint) > Taint::Clean;
+        outside && self.is_deleted(&fire.desc, &fire.payload).unwrap_or(self.unknown())
+    }
+
+    fn hits_run(&self, run: &RunState) -> bool {
+        let read_more = (run.tainted && !desc_tainted(&run.trigger_desc))
+            || !run.images.is_empty()
+            || run.taint.last > Taint::Clean
+            || max_taint(&run.taint.steps) > Taint::Clean;
+        let outside = read_more
+            || run.tainted
+            || max_taint(&run.taint.payload) > Taint::Clean
+            || max_taint(&run.taint.locals) > Taint::Clean
+            || run.stack.iter().any(|f| f.for_each.as_ref().is_some_and(|e| e.taint > Taint::Clean));
+        if !outside {
+            return false;
+        }
+        match self.is_deleted(&run.trigger_desc, &run.payload) {
+            Some(true) => true,
+            Some(false) => read_more && self.unknown(),
+            None => self.unknown(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -461,8 +525,8 @@ impl GateEngine {
             .map_err(|_| "gate engine did not respond".to_string())
     }
 
-    pub fn drop_held(&self) {
-        self.send(SchedMsg::DropHeld);
+    pub fn drop_held(&self, what: HeldDrop) {
+        self.send(SchedMsg::DropHeld { what, again: false });
     }
 
     pub fn set_paused(&self, paused: bool, locked: bool, default_while_locked: bool) {
@@ -572,7 +636,10 @@ enum SchedMsg {
         payload: Option<Value>,
         reply: mpsc::SyncSender<usize>,
     },
-    DropHeld,
+    DropHeld {
+        what: HeldDrop,
+        again: bool,
+    },
     ManualRun {
         rule: String,
         dry: bool,
@@ -1474,17 +1541,8 @@ impl Scheduler {
                 let _ = reply.send(heard);
                 false
             }
-            SchedMsg::DropHeld => {
-                let mut dropped = 0usize;
-                for rt in &mut self.rules {
-                    dropped += rt.queue.len() + usize::from(rt.missed_while_paused.is_some());
-                    rt.queue.retain(|q| q.parent_call.is_some());
-                    rt.missed_while_paused = None;
-                }
-                if dropped > 0 {
-                    self.host.log(GateLogLevel::Info, &format!("gate dropped {dropped} held runs"));
-                }
-                self.publish_snapshot();
+            SchedMsg::DropHeld { what, again } => {
+                self.drop_held_data(&what, again);
                 false
             }
             SchedMsg::ManualRun {
@@ -1830,6 +1888,62 @@ impl Scheduler {
             self.host.missed_while_paused(&self.rules[idx].def.name);
         }
         self.rules[idx].missed_while_paused = Some(fire);
+    }
+
+    // PRIVACY: panic and purge drop every trigger and run that still carries captured data: debounce, held, queued and parked ones.
+    fn drop_held_data(&mut self, what: &HeldDrop, again: bool) {
+        let all = matches!(what, HeldDrop::Panic) && !again;
+        let mut dropped = 0usize;
+        let mut calls = Vec::new();
+        for rt in &mut self.rules {
+            for q in std::mem::take(&mut rt.queue) {
+                let hit = what.hits_firing(&q.fire);
+                match q.parent_call {
+                    Some(call) if hit => calls.push(call),
+                    None if all || hit => {}
+                    _ => {
+                        rt.queue.push_back(q);
+                        continue;
+                    }
+                }
+                dropped += 1;
+            }
+            for slot in [&mut rt.missed_while_paused, &mut rt.debounce_pending] {
+                if slot.as_ref().is_some_and(|f| all || what.hits_firing(f)) {
+                    *slot = None;
+                    dropped += 1;
+                }
+            }
+        }
+        for (caller_id, caller_token) in calls {
+            let stopped = (Value::Null, Taint::Clean);
+            self.on_call_child_done(caller_id, caller_token, false, "cancelled: stopped".to_string(), stopped);
+        }
+        let mut runs: Vec<u64> = Vec::new();
+        for run in self.runs.values().filter(|r| what.hits_run(r)) {
+            let mut top = run;
+            while let Some(parent) = top.parent_parallel.and_then(|(id, ..)| self.runs.get(&id)) {
+                top = parent;
+            }
+            if !runs.contains(&top.run_id) {
+                runs.push(top.run_id);
+            }
+        }
+        dropped += runs.len();
+        for id in runs {
+            self.cancel_run_inner(id, "cancelled: stopped", false);
+        }
+        if dropped > 0 {
+            self.host.log(GateLogLevel::Info, &format!("gate dropped {dropped} held runs"));
+        }
+        for idx in 0..self.rules.len() {
+            self.drain_rule_queue(idx);
+        }
+        // LOCK: a message a run sent just before this one is still in the channel behind it, so a second pass follows.
+        if !again {
+            let _ = self.sched_tx.send(SchedMsg::DropHeld { what: what.clone(), again: true });
+        }
+        self.publish_snapshot();
     }
 
     fn drop_rule_queue(&mut self, idx: usize, reason: &str) {
@@ -4832,6 +4946,8 @@ fn event_matches(ev: &GateEvent, kind: &TriggerKind) -> bool {
             GateEvent::Power {
                 on_battery,
                 percent,
+                before,
+                switched,
             },
             TriggerKind::Power {
                 on_battery: want_batt,
@@ -4843,12 +4959,8 @@ fn event_matches(ev: &GateEvent, kind: &TriggerKind) -> bool {
             {
                 return false;
             }
-            if let Some(b) = below
-                && !percent.is_some_and(|p| p < *b)
-            {
-                return false;
-            }
-            true
+            let Some(b) = below else { return *switched };
+            percent.is_some_and(|p| p < *b) && (*switched || before.is_some_and(|p| p >= *b))
         }
         (GateEvent::Started, TriggerKind::Started) => true,
         (
@@ -4957,6 +5069,7 @@ fn event_to_payload(ev: &GateEvent) -> Value {
         GateEvent::Power {
             on_battery,
             percent,
+            ..
         } => json!({
             "on_battery": on_battery,
             "percent": percent,
@@ -5503,6 +5616,26 @@ step = [{ powershell = { command = "if ($args[0] -like '*Start-Process*') { exit
         thread::sleep(Duration::from_millis(1_400));
         assert_eq!(rig.host.notes.lock().unwrap().len(), 1, "a changed trigger drops the waiting run");
         assert_eq!(rig.engine.list()[0].last_result.as_deref(), Some("skipped: trigger changed while waiting"));
+    }
+
+    #[test]
+    fn battery_level_rules_fire_once_when_the_level_is_crossed() {
+        let _why = br_testwhy::why!("s21 D3: the agent sent power events without a battery level and only on plug or unplug, so power = { on_battery = true, below = 20 } never fired; the level is sent, and a rule fires when it falls below its value or the power source changes below it");
+        let kind = |on_battery, below| TriggerKind::Power { on_battery, below };
+        let fires = |k: &TriggerKind, on_battery, switched, before, now| {
+            crate::host::AgentHost::power_event(on_battery, switched, before, now).is_some_and(|e| event_matches(&e, k))
+        };
+        let low = kind(Some(true), Some(20));
+        let falling: Vec<u8> = (16..=22).rev().collect();
+        let hits: Vec<u8> = falling.windows(2).filter(|w| fires(&low, true, false, Some(w[0]), Some(w[1]))).map(|w| w[1]).collect();
+        assert_eq!(hits, [19]);
+        assert!(fires(&low, true, false, Some(50), Some(8)), "a big drop during sleep counts");
+        assert!(fires(&low, true, true, Some(15), Some(15)), "unplugged below the level");
+        assert!(!fires(&low, false, true, Some(15), Some(15)) && !fires(&low, true, true, Some(80), Some(80)));
+        assert!(!fires(&low, true, false, None, Some(15)) && !fires(&low, true, true, Some(15), None));
+        let source = kind(Some(true), None);
+        assert!(fires(&source, true, true, Some(80), Some(80)) && fires(&source, true, true, None, None));
+        assert!(!fires(&source, true, false, Some(80), Some(79)), "a rule without a level fires on the switch only");
     }
 
     #[test]

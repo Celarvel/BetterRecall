@@ -1497,7 +1497,7 @@ fn wait_with_timeout<T, E>(
                 return;
             }
             let (g2, _) = cv
-                .wait_timeout(g, timeout)
+                .wait_timeout_while(g, timeout, |done| !*done)
                 .unwrap_or_else(|e| e.into_inner());
             if !*g2 {
                 child_bg.cancel();

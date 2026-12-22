@@ -1078,7 +1078,7 @@ impl GateView {
                     }
                 })
                 .await;
-            let _ = weak.update_in(cx, |this, _window, cx| {
+            let _ = weak.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 if this.external_save && matches!(action, PendingGateAction::SetToml { .. }) {
                     this.external_save = false;
@@ -1116,6 +1116,15 @@ impl GateView {
                             this.banner = Some((InfoBarSeverity::Success, m));
                         }
                         this.reload_after_change(cx);
+                    }
+                    // PRIVACY: the file changed after its review, so the new changes are shown before anything is saved.
+                    Err(e)
+                        if matches!(action, PendingGateAction::EditApply(_) | PendingGateAction::AcceptRejected(_))
+                            && AgentErrors::is_presence_required(&e.message)
+                            && !review_lines(&e.message).is_empty() =>
+                    {
+                        this.pending_presence = Some(action);
+                        this.review_then_presence(&e.message, window, cx);
                     }
                     Err(e) => {
                         if let PendingGateAction::SetToml { .. } = action {
