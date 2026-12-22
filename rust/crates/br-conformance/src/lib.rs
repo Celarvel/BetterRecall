@@ -5,4 +5,5 @@
 //! the real exes over their pipes.
 
 pub mod agent;
+pub mod layout;
 pub mod worker;

@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use br_conformance::worker::{ChildGuard, StagedInstall, WorkerFiles, layout_dir, write_settings};
+use br_conformance::layout::{WORKER_EXE, layout_dir};
+use br_conformance::worker::{ChildGuard, StagedInstall, WorkerFiles, write_settings};
 use br_contracts::DataPaths;
 
 const FAKE_AGENT: &str = env!("CARGO_BIN_EXE_br-fake-agent");
@@ -51,7 +52,7 @@ fn real_published_worker_exe_under_fake_agent() {
     check_real_home();
     let worker_dir = match env_dir("BR_REAL_WORKER_DIR") {
         Some(d) => d,
-        None => match layout_dir() {
+        None => match layout_dir(WORKER_EXE) {
             Ok(l) => l.join("worker"),
             Err(why) => {
                 eprintln!("skipped: BR_REAL_WORKER_DIR is not set and {why}");
