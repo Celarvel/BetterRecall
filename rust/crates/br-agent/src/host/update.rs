@@ -26,7 +26,9 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_VIRUS_DELETED, ERROR_VIRUS_INFECTED, HANDLE, WAIT_OBJECT_0,
+};
 use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
 use windows::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CreateProcessW, DETACHED_PROCESS,
@@ -59,6 +61,7 @@ pub const AUTO_WAKE_INTERVAL: Duration = Duration::from_secs(15 * 60);
 pub const AUTO_CHECK_AGE_HOURS: i64 = 12;
 pub const AUTO_IDLE_THRESHOLD_MS: i64 = 10 * 60 * 1000;
 
+const MAX_DENIED_IN_A_ROW: u32 = 3;
 const PROGRESS_MIN_INTERVAL: Duration = Duration::from_millis(250);
 const HASH_BUF_LEN: usize = 1024 * 1024;
 const STATE_FILE_NAME: &str = "state.json";
@@ -233,6 +236,7 @@ struct RuntimeState {
     state: String,
     error: Option<String>,
     install_error: bool,
+    denied_in_a_row: u32,
     persisted: PersistedState,
 }
 
@@ -350,6 +354,7 @@ impl UpdateManager {
                 state: initial_state,
                 error: initial_error,
                 install_error: initial_install_error,
+                denied_in_a_row: 0,
                 persisted,
             })),
             update_downloading,
@@ -380,6 +385,7 @@ impl UpdateManager {
         let Ok(running) = Version::parse(&cfg.current_version) else {
             return;
         };
+        clean_old_version_dirs(&DataPaths::updates_dir(&self.home), &running);
         let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(dl_ver_str) = rt.persisted.downloaded.clone() {
             let is_newer = Version::parse(&dl_ver_str).is_ok_and(|v| v > running);
@@ -479,7 +485,8 @@ impl UpdateManager {
             let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
         }
 
-        let is_applying = rt.state == "applying";
+        let is_running =
+            rt.state == "applying" || self.update_downloading.load(Ordering::Acquire);
         let keep_install_error = |rt: &RuntimeState, latest: Option<&str>| {
             rt.state == "error"
                 && rt.install_error
@@ -496,7 +503,7 @@ impl UpdateManager {
                 ));
                 rt.persisted.last_check = Some(now);
                 rt.persisted.latest = None;
-                if !is_applying {
+                if !is_running {
                     let next_state = if rt.persisted.downloaded.is_some() {
                         "ready"
                     } else {
@@ -524,7 +531,7 @@ impl UpdateManager {
                     installer_bytes: None,
                     signed_by: None,
                 });
-                if !is_applying && !keep_install_error(&rt, Some(&ver_str)) {
+                if !is_running && !keep_install_error(&rt, Some(&ver_str)) {
                     rt.settle("idle", None);
                 }
                 let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
@@ -543,7 +550,7 @@ impl UpdateManager {
                     installer_bytes: Some(rel.manifest.size),
                     signed_by: (!rel.signed_by.is_empty()).then_some(rel.signed_by),
                 });
-                if !is_applying && !keep_install_error(&rt, Some(&ver_str)) {
+                if !is_running && !keep_install_error(&rt, Some(&ver_str)) {
                     let next_state = if rt.persisted.downloaded.as_deref() == Some(ver_str.as_str()) {
                         "ready"
                     } else {
@@ -555,13 +562,13 @@ impl UpdateManager {
             }
             CheckOutcome::Rejected(reason) => {
                 AgentLog::warn(&format!("update check rejected: {reason}"));
-                if !is_applying {
+                if !is_running {
                     rt.settle("error", Some(reason));
                 }
             }
             CheckOutcome::Offline => {
                 AgentLog::warn("update check failed: offline");
-                if !is_applying {
+                if !is_running {
                     rt.settle("error", Some(OFFLINE_ERROR.to_string()));
                 }
             }
@@ -746,6 +753,13 @@ impl UpdateManager {
         }
 
         clean_other_version_dirs(&updates_root, &ver_str);
+        {
+            let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            if rt.persisted.downloaded.as_ref().is_some_and(|d| *d != ver_str) {
+                rt.persisted.downloaded = None;
+                let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
+            }
+        }
 
         let ver_dir = updates_root.join(&ver_str);
         if let Err(e) = fs::create_dir_all(&ver_dir) {
@@ -841,6 +855,7 @@ impl UpdateManager {
                         installer_bytes: Some(rel.manifest.size),
                         signed_by: (!rel.signed_by.is_empty()).then_some(rel.signed_by),
                     });
+                    rt.denied_in_a_row = 0;
                     rt.persisted.downloaded = Some(ver_str.clone());
                     rt.settle("ready", None);
                     let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
@@ -877,9 +892,15 @@ impl UpdateManager {
                 });
             }
             Err(e) => {
-                if matches!(e, FetchError::Verify { .. }) {
+                let bad_bytes = matches!(e, FetchError::Verify { .. });
+                if bad_bytes {
                     let _ = fs::remove_file(&part_path);
                     let _ = fs::remove_file(&meta_path);
+                }
+                if bad_bytes || sink.snapshot().0 >= rel.manifest.size {
+                    let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                    rt.persisted.record_failure(&ver_str, now);
+                    let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
                 }
                 let msg = sanitize_fetch_error(&e);
                 AgentLog::warn(&format!(
@@ -971,49 +992,70 @@ impl UpdateManager {
         }
 
         let ver_dir = DataPaths::updates_dir(&self.home).join(&downloaded_ver);
-        let manifest_bytes = fs::read(ver_dir.join(UPDATE_JSON)).map_err(|_| {
-            AgentError::InvalidOperation("Downloaded update manifest is missing.".to_string())
-        })?;
-        let sig_bytes = fs::read(ver_dir.join(UPDATE_SIG_JSON)).map_err(|_| {
-            AgentError::InvalidOperation("Downloaded update signature is missing.".to_string())
-        })?;
+        let guard = RefCell::new(&mut applying_guard);
+        let broken = |msg: &str| {
+            guard.borrow_mut().armed = false;
+            self.discard_broken_download(&downloaded_ver, &ver_dir, now, msg)
+        };
+        let unreadable = |e: &io::Error, msg: &str| {
+            if payload_is_gone(e) {
+                return broken(msg);
+            }
+            if e.kind() == io::ErrorKind::PermissionDenied {
+                let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                rt.denied_in_a_row += 1;
+                if rt.denied_in_a_row >= MAX_DENIED_IN_A_ROW {
+                    drop(rt);
+                    return broken(msg);
+                }
+                guard.borrow_mut().armed = false;
+                rt.settle("error", Some(msg.to_string()));
+            }
+            AgentError::InvalidOperation(msg.to_string())
+        };
+        let manifest_bytes = match fs::read(ver_dir.join(UPDATE_JSON)) {
+            Ok(b) => b,
+            Err(e) => return Err(unreadable(&e, "Downloaded update manifest is missing.")),
+        };
+        let sig_bytes = match fs::read(ver_dir.join(UPDATE_SIG_JSON)) {
+            Ok(b) => b,
+            Err(e) => return Err(unreadable(&e, "Downloaded update signature is missing.")),
+        };
         if manifest_bytes.len() > MAX_MANIFEST_BYTES || sig_bytes.len() > MAX_SIG_BYTES {
-            return Err(AgentError::InvalidOperation(
-                "Downloaded update manifest exceeds size limit.".to_string(),
-            ));
+            return Err(broken("Downloaded update manifest exceeds size limit."));
         }
 
         let trust = self
             .load_current_trust(v1, system_time_from_utc(now))
             .map_err(|e| AgentError::InvalidOperation(format!("Update verification failed: {e}")))?;
-        let channel = release_channel(&target_ver);
-        let (manifest, _signed_by) =
-            verify_update_manifest(&manifest_bytes, &sig_bytes, &trust, channel).map_err(|e| {
-                AgentError::InvalidOperation(format!("Update verification failed: {e}"))
-            })?;
-
-        let manifest_ver = Version::parse(&manifest.version).map_err(|_| {
-            AgentError::InvalidOperation("Update manifest version is invalid.".to_string())
-        })?;
-        if manifest_ver != target_ver || manifest_ver <= running {
+        if trust.expired {
             return Err(AgentError::InvalidOperation(
-                "Update manifest version is not valid for install.".to_string(),
+                "Update verification failed: trust file has expired".to_string(),
             ));
         }
+        let channel = release_channel(&target_ver);
+        let (manifest, _signed_by) =
+            verify_update_manifest(&manifest_bytes, &sig_bytes, &trust, channel)
+                .map_err(|e| broken(&format!("Update verification failed: {e}")))?;
+
+        let manifest_ver = Version::parse(&manifest.version)
+            .map_err(|_| broken("Update manifest version is invalid."))?;
+        if manifest_ver != target_ver || manifest_ver <= running {
+            return Err(broken("Update manifest version is not valid for install."));
+        }
         if !is_valid_installer_name(&manifest.installer) || manifest.size > MAX_INSTALLER_BYTES {
-            return Err(AgentError::InvalidOperation(
-                "Update manifest installer metadata is invalid.".to_string(),
-            ));
+            return Err(broken("Update manifest installer metadata is invalid."));
         }
 
         let installer_path = ver_dir.join(&manifest.installer);
-        let mut file = OpenOptions::new()
+        let mut file = match OpenOptions::new()
             .read(true)
             .share_mode(FILE_SHARE_READ.0)
             .open(&installer_path)
-            .map_err(|_| {
-                AgentError::InvalidOperation("Downloaded installer could not be opened.".to_string())
-            })?;
+        {
+            Ok(f) => f,
+            Err(e) => return Err(unreadable(&e, "Downloaded installer could not be opened.")),
+        };
 
         let meta = file.metadata().map_err(|_| {
             AgentError::InvalidOperation("Could not inspect downloaded installer.".to_string())
@@ -1022,9 +1064,8 @@ impl UpdateManager {
             AgentLog::warn(&format!(
                 "update apply refused: installer size mismatch for version={downloaded_ver}"
             ));
-            return Err(AgentError::InvalidOperation(
-                "Downloaded installer failed verification.".to_string(),
-            ));
+            drop(file);
+            return Err(broken("Downloaded installer failed verification."));
         }
 
         let actual_sha = hash_open_file(&mut file).map_err(|_| {
@@ -1034,11 +1075,14 @@ impl UpdateManager {
             AgentLog::warn(&format!(
                 "update apply refused: installer hash mismatch for version={downloaded_ver}"
             ));
-            return Err(AgentError::InvalidOperation(
-                "Downloaded installer failed verification.".to_string(),
-            ));
+            drop(file);
+            return Err(broken("Downloaded installer failed verification."));
         }
 
+        self.runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .denied_in_a_row = 0;
         let launch_res = if let Some(ref hook) = cfg.launcher {
             hook(&installer_path, &["/S".to_string()])
         } else {
@@ -1132,11 +1176,44 @@ impl UpdateManager {
         Ok(self.build_status(&cfg, &rt, auto_enabled, now))
     }
 
+    fn discard_broken_download(
+        &self,
+        version: &str,
+        ver_dir: &Path,
+        now: DateTime<Utc>,
+        msg: &str,
+    ) -> AgentError {
+        AgentLog::warn(&format!(
+            "update {version}: the downloaded files are gone or damaged, downloading again later: {msg}"
+        ));
+        let _ = fs::remove_dir_all(ver_dir);
+        let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        rt.denied_in_a_row = 0;
+        rt.persisted.downloaded = None;
+        rt.persisted.record_failure(version, now);
+        rt.settle("error", Some(msg.to_string()));
+        rt.install_error = true;
+        let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
+        AgentError::InvalidOperation(msg.to_string())
+    }
+
+    #[doc(hidden)]
     pub fn auto_step(
         &self,
         now: DateTime<Utc>,
         idle_ms: i64,
         is_busy: bool,
+        auto_enabled: bool,
+        ct: &CancelToken,
+    ) -> AutoStepOutcome {
+        self.auto_step_with(now, &|| (idle_ms, is_busy), auto_enabled, ct)
+    }
+
+    // PRIVACY: `idle_and_busy` is asked again right before the install, because a check or download before it can take minutes.
+    pub fn auto_step_with(
+        &self,
+        now: DateTime<Utc>,
+        idle_and_busy: &dyn Fn() -> (i64, bool),
         auto_enabled: bool,
         ct: &CancelToken,
     ) -> AutoStepOutcome {
@@ -1155,7 +1232,7 @@ impl UpdateManager {
             let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
             match rt.persisted.last_check {
                 None => true,
-                Some(last) => now.signed_duration_since(last) >= ChronoDuration::hours(AUTO_CHECK_AGE_HOURS),
+                Some(last) => last > now || now.signed_duration_since(last) >= ChronoDuration::hours(AUTO_CHECK_AGE_HOURS),
             }
         };
 
@@ -1179,13 +1256,13 @@ impl UpdateManager {
                 && let Some(failed_at) = rt.persisted.failed_at
             {
                 let backoff = failure_backoff(rt.persisted.failed_count);
-                if now < failed_at + backoff {
+                if failed_at <= now && now < failed_at + backoff {
                     return AutoStepOutcome::Deferred;
                 }
             }
         }
         if !already_downloaded {
-            if is_busy {
+            if idle_and_busy().1 {
                 return AutoStepOutcome::Deferred;
             }
             let mut last_phase = String::new();
@@ -1198,7 +1275,8 @@ impl UpdateManager {
             }
         }
 
-        if idle_ms < AUTO_IDLE_THRESHOLD_MS || is_busy {
+        let (idle_ms, is_busy) = idle_and_busy();
+        if idle_ms < AUTO_IDLE_THRESHOLD_MS || is_busy || ct.is_cancelled() {
             return if already_downloaded {
                 AutoStepOutcome::Deferred
             } else {
@@ -1962,6 +2040,14 @@ fn save_bytes_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     }
 }
 
+fn payload_is_gone(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::NotFound
+        || matches!(
+            e.raw_os_error().map(|c| c as u32),
+            Some(c) if c == ERROR_VIRUS_INFECTED.0 || c == ERROR_VIRUS_DELETED.0
+        )
+}
+
 fn clean_other_version_dirs(updates_root: &Path, keep_version: &str) {
     let Ok(entries) = fs::read_dir(updates_root) else {
         return;
@@ -1982,6 +2068,19 @@ fn clean_other_version_dirs(updates_root: &Path, keep_version: &str) {
             continue;
         }
         let _ = fs::remove_dir_all(entry.path());
+    }
+}
+
+fn clean_old_version_dirs(updates_root: &Path, running: &Version) {
+    let Ok(entries) = fs::read_dir(updates_root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|t| t.is_dir())
+            && Version::parse(&entry.file_name().to_string_lossy()).is_ok_and(|v| v <= *running)
+        {
+            let _ = fs::remove_dir_all(entry.path());
+        }
     }
 }
 
