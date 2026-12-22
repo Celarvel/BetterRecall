@@ -3191,6 +3191,14 @@ impl SettingsShellView {
         }
     }
 
+    fn local_model_leaves_pc(&self) -> bool {
+        let model = self.editor.working.ai.model.trim();
+        self.local_probe
+            .as_ref()
+            .and_then(|p| p.models.iter().find(|m| m.id == model))
+            .map_or_else(|| crate::mock::model_leaves_pc(model), |m| m.leaves_pc)
+    }
+
     fn apply_local_probe(&mut self, p: crate::mock::LocalAiProbe) {
         if matches!(p.api.as_str(), "openai" | "ollama") {
             self.editor.set_choice("ai.localApi", p.api.clone());
@@ -3415,16 +3423,12 @@ impl SettingsShellView {
                 !self.editor.working.ai.local_vision && picked.as_ref().is_some_and(|m| !m.vision),
                 |row| row.child(caption(tr("Text only")).text_color(t.text_secondary)),
             )
-            .when(
-                picked.as_ref().is_some_and(|m| m.leaves_pc)
-                    || (picked.is_none() && crate::mock::model_leaves_pc(&cur_model)),
-                |row| {
-                    row.child(
-                        caption(tr("Leaves this PC: your local server forwards what you send to it over the internet."))
-                            .text_color(t.system_caution),
-                    )
-                },
-            );
+            .when(self.local_model_leaves_pc(), |row| {
+                row.child(
+                    caption(tr("Leaves this PC: your local server forwards what you send to it over the internet."))
+                        .text_color(t.system_caution),
+                )
+            });
 
         fluent_card(t)
             .px(px(16.0))
@@ -4956,13 +4960,13 @@ impl SettingsShellView {
                 cards.push(bar);
             }
             let local = self.editor.working.ai.provider == "local";
-            if local && crate::mock::model_leaves_pc(&self.editor.working.ai.model) {
+            if local && self.local_model_leaves_pc() {
                 cards.push(
                     FluentInfoBar::new(
                         "settings-local-ai-cloud-model",
                         InfoBarSeverity::Warning,
                         tr("This model is not on this PC"),
-                        tr("The model name points to a cloud model. Your local server forwards what you send to it over the internet."),
+                        tr("Leaves this PC: your local server forwards what you send to it over the internet."),
                     )
                     .closable(false)
                     .available_width(settings_bar_w)

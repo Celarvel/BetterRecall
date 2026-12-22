@@ -1600,12 +1600,7 @@ impl AiSettings {
         if !trimmed.is_empty() {
             return trimmed.to_string();
         }
-        match self.provider.as_str() {
-            "openai-compatible" => "https://api.openai.com/v1".to_string(),
-            "local" => "http://127.0.0.1:11434/v1".to_string(),
-            "claude" => "https://api.anthropic.com".to_string(),
-            _ => "https://generativelanguage.googleapis.com".to_string(),
-        }
+        br_contracts::AiDefaults::endpoint(&self.provider).to_string()
     }
 
     pub fn effective_model(&self) -> String {
@@ -1613,12 +1608,7 @@ impl AiSettings {
         if !trimmed.is_empty() {
             return trimmed.to_string();
         }
-        match self.provider.as_str() {
-            "openai-compatible" => "gpt-6-luna".to_string(),
-            "local" => String::new(),
-            "claude" => "claude-opus-5-5".to_string(),
-            _ => "gemini-3.8-flash".to_string(),
-        }
+        br_contracts::AiDefaults::model(&self.provider).to_string()
     }
 }
 
@@ -2255,8 +2245,7 @@ pub fn ai_ends_guarantee(a: &AiSettings) -> bool {
 }
 
 pub fn model_leaves_pc(model: &str) -> bool {
-    let m = model.trim().to_ascii_lowercase();
-    m.ends_with("-cloud") || m.ends_with(":cloud") || m.contains("-cloud:") || m.starts_with("openrouter/")
+    br_contracts::AiDefaults::local_model_leaves_pc(model, "")
 }
 
 pub fn provider_display_name(provider: &str) -> &str {

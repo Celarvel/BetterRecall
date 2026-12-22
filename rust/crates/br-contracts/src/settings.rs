@@ -267,6 +267,24 @@ impl AiDefaults {
         a.rule_placeholders || !Self::is_local(a)
     }
 
+    // PRIVACY: Local servers can forward to a cloud; vendor prefixes count unless the name is an open-weight model a local server really runs.
+    pub fn local_model_leaves_pc(model: &str, owned_by: &str) -> bool {
+        let m = model.trim().to_ascii_lowercase();
+        let o = owned_by.trim().to_ascii_lowercase();
+        let open_weights = o != "openai" && (m.contains("gpt-oss") || m.contains("gemma"));
+        m.ends_with("-cloud")
+            || m.ends_with(":cloud")
+            || m.contains("-cloud:")
+            || m.starts_with("openrouter/")
+            || o.contains("openrouter")
+            || o.contains("litellm")
+            || (o != "ollama"
+                && !open_weights
+                && ["openai/", "anthropic/", "gemini/", "google/", "azure/", "bedrock/"]
+                    .iter()
+                    .any(|p| m.starts_with(p)))
+    }
+
     pub fn endpoint(provider: &str) -> &'static str {
         match provider {
             Self::OPEN_AI => "https://api.openai.com/v1",
@@ -1644,6 +1662,22 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cloud_routes_of_a_local_server_are_recognized_s20_f7() {
+        let _why = br_testwhy::why!("s20 F7: the UI copy of the cloud model check missed LiteLLM vendor prefixes; one shared check, and open-weight models a local server really runs are not flagged");
+        let leaves = AiDefaults::local_model_leaves_pc;
+        for m in ["gpt-oss:120b-cloud", "x:cloud", "openrouter/auto", "anthropic/claude-x", "openai/gpt-x", "gemini/pro", "azure/x", "bedrock/x"] {
+            assert!(leaves(m, ""), "{m}");
+        }
+        assert!(leaves("my-alias", "litellm"));
+        assert!(leaves("openai/gpt-oss-120b", "openai"));
+        for m in ["qwen3:8b", "openai/gpt-oss-20b", "google/gemma-3-4b"] {
+            assert!(!leaves(m, ""), "{m}");
+            assert!(!leaves(m, "organization_owner"), "{m}");
+        }
+        assert!(!leaves("google/anything", "ollama"));
+    }
 
     #[test]
     fn home_assistant_url_is_validated_in_core() {

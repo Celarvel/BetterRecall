@@ -67,17 +67,7 @@ pub fn base_of(endpoint: &str) -> String {
 }
 
 pub fn leaves_pc(model: &str, owned_by: &str) -> bool {
-    let m = model.trim().to_ascii_lowercase();
-    let o = owned_by.trim().to_ascii_lowercase();
-    m.ends_with("-cloud")
-        || m.ends_with(":cloud")
-        || m.contains("-cloud:")
-        || m.starts_with("openrouter/")
-        || o.contains("openrouter")
-        || o.contains("litellm")
-        || ["openai/", "anthropic/", "gemini/", "google/", "azure/", "bedrock/"]
-            .iter()
-            .any(|p| m.starts_with(p) && o != "ollama")
+    AiDefaults::local_model_leaves_pc(model, owned_by)
 }
 
 pub fn name_says_vision(model: &str) -> bool {
