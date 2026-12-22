@@ -57,7 +57,7 @@ impl Rig {
         rt.start();
         let folder = watched.to_string_lossy().replace('\\', "\\\\");
         let toml = format!("version = 1\n{}", rules.replace("@DIR@", &folder));
-        rt.call(GateCall::Set { toml, presence_ok: true }, true).unwrap();
+        rt.call(GateCall::Set { toml, base: None, presence_ok: true }, true).unwrap();
         rt.update_lock(false, false, true);
         Rig { rt, core, notes, dir, _one: one }
     }
