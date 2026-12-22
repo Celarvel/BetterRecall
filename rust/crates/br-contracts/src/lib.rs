@@ -31,6 +31,7 @@ pub mod panic_report;
 pub mod ocr_models;
 pub mod performance;
 pub mod privacy_guard;
+pub mod replay_folders;
 pub mod settings;
 pub mod text;
 pub mod usage;

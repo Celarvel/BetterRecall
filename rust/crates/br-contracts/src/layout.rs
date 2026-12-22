@@ -282,6 +282,10 @@ impl DataPaths {
         home.join("replays")
     }
 
+    pub fn replay_folders_file(home: &Path) -> PathBuf {
+        home.join("replay-folders.json")
+    }
+
     pub fn key_file(home: &Path) -> PathBuf {
         home.join("keys").join("datakey.bin")
     }

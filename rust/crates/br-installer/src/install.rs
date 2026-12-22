@@ -1461,6 +1461,8 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<Option<PathBuf>, I
         DataPaths::settings_file(home),
         home.join("settings.json.bad"),
         home.join("exports.pending"),
+        DataPaths::replay_folders_file(home),
+        DataPaths::replay_folders_file(home).with_extension("json.tmp"),
         home.join("capture-monitors.txt"),
         home.join("capture-monitors.txt.tmp"),
         DataPaths::agent_pid_file(home),
@@ -1817,27 +1819,15 @@ fn read_custom_models_dir(home: &Path) -> Option<PathBuf> {
 }
 
 fn delete_custom_replays(home: &Path) {
-    let dir = read_settings(home).map(|s| s.replay.export_dir).unwrap_or_default();
-    if dir.trim().is_empty() {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(&dir) else {
-        return;
-    };
+    let current = read_settings(home).map(|s| s.replay.export_dir).unwrap_or_default();
     let (mut gone, mut left) = (0, 0);
-    for path in entries.flatten().map(|e| e.path()) {
-        let ours = path
-            .file_name()
-            .is_some_and(|n| DataPaths::is_replay_file_name(&n.to_string_lossy()));
-        if !ours || !path.is_file() {
-            continue;
-        }
+    for path in br_contracts::replay_folders::clips(home, &current) {
         match fs::remove_file(&path) {
             Ok(()) => gone += 1,
             Err(_) => left += 1,
         }
     }
-    log_line(home, &format!("uninstall: {gone} saved replays deleted from the replay folder, {left} left"));
+    log_line(home, &format!("uninstall: {gone} saved replays deleted from the replay folders, {left} left"));
 }
 
 fn remove_file_if_exists(path: &Path) -> Result<(), InstallError> {

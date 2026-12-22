@@ -4355,3 +4355,35 @@ fn an_open_window_comes_back_after_install_and_modify() {
     }
     assert_eq!(agent_then_window, starts(&guard));
 }
+
+fn uninstall_everything(env: &TestEnv, settings: serde_json::Value) -> Outcome {
+    fs::create_dir_all(&env.ctx.home).unwrap();
+    fs::write(DataPaths::settings_file(&env.ctx.home), settings.to_string()).unwrap();
+    let exe = env.build_installer("setup", b"MZ-STUB", "0.7.1-beta", &[(InstallLayout::AGENT_EXE, b"agent")]);
+    install(&env.ctx, &exe, &InstallOpts::default()).expect("install");
+    uninstall(
+        &env.ctx,
+        &UninstallOpts {
+            delete_data: true,
+            ..Default::default()
+        },
+    )
+    .expect("uninstall")
+}
+
+#[test]
+fn delete_everything_clears_replays_in_a_folder_used_earlier() {
+    let _why = br_testwhy::why!("R3 uninstall with data removal missed clips in a replay folder used before the setting changed; it reads the remembered folders");
+    let env = TestEnv::new("r3-old-replays");
+    let (old, new) = (env.root.join("old"), env.root.join("new"));
+    for d in [&old, &new, &env.ctx.home] {
+        fs::create_dir_all(d).unwrap();
+    }
+    br_contracts::replay_folders::remember(&env.ctx.home, &old.to_string_lossy()).unwrap();
+    fs::write(old.join("20261212T101112345Z.mp4"), b"clip").unwrap();
+    fs::write(old.join("holiday.mp4"), b"mine").unwrap();
+    uninstall_everything(&env, serde_json::json!({"replay": {"exportDir": new.to_string_lossy()}}));
+    assert!(!old.join("20261212T101112345Z.mp4").exists());
+    assert!(old.join("holiday.mp4").exists());
+    assert!(!env.ctx.home.exists());
+}
