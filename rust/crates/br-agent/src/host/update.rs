@@ -1336,27 +1336,14 @@ impl UpdateManager {
         now: SystemTime,
     ) -> Result<VerifiedTrust, br_integrity::IntegrityError> {
         let trust_dir = v1.local_trust_dir(&self.home);
-        let from_home = br_integrity::load_trust_from_dir(
-            v1,
-            Some(&trust_dir),
-            now,
-            &mut |ver, reason| {
-                AgentLog::warn(&format!("ignored stored trust v{ver}: {reason}"));
-            },
-        )?;
+        let mut on_error = |ver: u64, reason: &str| {
+            AgentLog::warn(&format!("ignored stored trust v{ver}: {reason}"));
+        };
         let effective = match &self.install_dir {
             Some(dir) if dir.is_dir() => {
-                let from_install = br_integrity::load_trust_from_dir(
-                    v1,
-                    Some(dir),
-                    now,
-                    &mut |ver, reason| {
-                        AgentLog::warn(&format!("ignored install-dir trust v{ver}: {reason}"));
-                    },
-                )?;
-                br_trust::newer_of(Some(from_home), from_install)
+                br_integrity::load_trust_from_dirs(v1, &trust_dir, dir, now, &mut on_error)?
             }
-            _ => from_home,
+            _ => br_integrity::load_trust_from_dir(v1, Some(&trust_dir), now, &mut on_error)?,
         };
         self.refresh_installed_key_revoked(&effective);
         Ok(effective)

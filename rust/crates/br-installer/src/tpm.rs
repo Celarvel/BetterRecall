@@ -14,14 +14,38 @@ use windows::core::PCWSTR;
 
 const NTE_BAD_KEYSET: i32 = 0x8009_0016_u32 as i32;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyDelete {
+    Deleted,
+    NoKey,
+    Unreachable(i32),
+    Failed(i32),
+}
+
+impl KeyDelete {
+    // PRIVACY: a TPM that can't be asked counts as a failure only when this data folder used a TPM key, so PCs without one report success.
+    pub fn key_left(self, key_used: bool) -> bool {
+        match self {
+            Self::Deleted | Self::NoKey => false,
+            Self::Unreachable(_) => key_used,
+            Self::Failed(_) => true,
+        }
+    }
+}
+
+pub fn key_file_uses_tpm_key(home: &Path) -> bool {
+    const RSA_KEY_IN_TPM: &[u8] = b"BRK1\x01";
+    std::fs::read(br_contracts::DataPaths::key_file(home)).is_ok_and(|file| file.starts_with(RSA_KEY_IN_TPM))
+}
+
 // PRIVACY: Deletes only the SHA-256-scoped TPM wrapping key for this home folder so other keys stay untouched.
-pub fn delete_key_for(home: &Path) -> Result<bool, i32> {
+pub fn delete_key_for(home: &Path) -> KeyDelete {
     let name = tpm_key_name_for(home);
     let name_w: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
     let mut prov = NCRYPT_PROV_HANDLE::default();
     // SAFETY: prov is a valid out-parameter, MS_PLATFORM_CRYPTO_PROVIDER is static UTF-16, and prov is freed below.
-    if unsafe { NCryptOpenStorageProvider(&mut prov, MS_PLATFORM_CRYPTO_PROVIDER, 0) }.is_err() {
-        return Ok(false);
+    if let Err(e) = unsafe { NCryptOpenStorageProvider(&mut prov, MS_PLATFORM_CRYPTO_PROVIDER, 0) } {
+        return KeyDelete::Unreachable(e.code().0);
     }
     let mut key = NCRYPT_KEY_HANDLE::default();
     // SAFETY: prov is an open provider handle, key is a valid out-parameter, and name_w is NUL-terminated UTF-16.
@@ -35,12 +59,13 @@ pub fn delete_key_for(home: &Path) -> Result<bool, i32> {
         )
     };
     let result = match opened {
-        Err(e) if e.code().0 == NTE_BAD_KEYSET => Ok(false),
-        Err(e) => Err(e.code().0),
+        Err(e) if e.code().0 == NTE_BAD_KEYSET => KeyDelete::NoKey,
+        Err(e) => KeyDelete::Unreachable(e.code().0),
         // SAFETY: NCryptOpenKey succeeded so key is valid; NCryptDeleteKey deletes the key and frees the handle.
-        Ok(()) => unsafe { NCryptDeleteKey(key, 0) }
-            .map(|()| true)
-            .map_err(|e| e.code().0),
+        Ok(()) => match unsafe { NCryptDeleteKey(key, 0) } {
+            Ok(()) => KeyDelete::Deleted,
+            Err(e) => KeyDelete::Failed(e.code().0),
+        },
     };
     // SAFETY: prov was opened by NCryptOpenStorageProvider above and is freed once here.
     unsafe {

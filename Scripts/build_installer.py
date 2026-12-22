@@ -438,6 +438,16 @@ def _self_test() -> None:
         (d / "trust-1.json").write_text('{"version":1}', encoding="utf-8")
         assert trust_format(d) == 1
 
+    # s21 I11: an unsigned test build replaced the signed Setup next to its update.json under the same name.
+    assert len({default_out_dir(d, s) for d, s in ((True, False), (False, True), (False, False))}) == 3
+    assert default_out_dir(False, True) == ROOT / "artifacts" / "release"
+    with tempfile.TemporaryDirectory(dir=os.environ.get("BR_TEST_TMP") or None) as td:
+        d = Path(td)
+        assert out_dir_problem(d, False, "0.0.1") == "" and out_dir_problem(d, True, "") == ""
+        assert out_dir_problem(d, True, "0.0.1"), "s21 I11: a signed build took a test version"
+        (d / "update.json").write_text("{}", encoding="utf-8")
+        assert out_dir_problem(d, False, "") and out_dir_problem(d, True, "") == ""
+
     good = {"components": [{"id": "a", "bytes": 3, "files": [
         {"path": "x", "size": 1, "sha256": "ab" * 32}, {"path": "y", "size": 2, "sha256": "cd" * 32}]}]}
     assert catalog_problems(good) == []
@@ -451,8 +461,16 @@ def _without_passphrase(env: dict[str, str]) -> dict[str, str]:
     return {k: v for k, v in env.items() if k.upper() != "BR_SIGN_PASSPHRASE"}
 
 
-def default_out_dir(dev: bool) -> Path:
-    return ROOT / "artifacts" / ("release-dev" if dev else "release")
+def default_out_dir(dev: bool, signed: bool) -> Path:
+    return ROOT / "artifacts" / ("release-dev" if dev else "release" if signed else "release-unsigned")
+
+
+def out_dir_problem(out_dir: Path, signed: bool, payload_version: str) -> str:
+    if signed and payload_version:
+        return "--payload-version is for unsigned test builds only"
+    if not signed and any(out_dir.glob("update*.json")):
+        return f"{out_dir} holds a signed release (update.json); an unsigned build must not replace its Setup, use another --out"
+    return ""
 
 
 GENAI_LAYOUT_DLLS = ("openvino_genai_c.dll", "openvino_genai.dll", "openvino_tokenizers.dll")
@@ -471,7 +489,7 @@ def main() -> None:
         help="omit /tr and /td timestamp flags when --sign is used (offline sandbox tests)",
     )
     ap.add_argument("--payload-version", default="", help="override version written to setup.json (test only)")
-    ap.add_argument("--out", default="", help="output folder (default: artifacts/release, artifacts/release-dev with --dev)")
+    ap.add_argument("--out", default="", help="output folder (default: artifacts/release, artifacts/release-unsigned without --trust, artifacts/release-dev with --dev)")
     ap.add_argument("--dev", action="store_true",
                     help="unsigned dev build: Developer Mode on, Debug logs, own windows captured; "
                          "-dev file names")
@@ -529,7 +547,10 @@ def main() -> None:
     app_version = check_version(read_cargo_version())
     payload_version = a.payload_version.strip() or app_version
 
-    out_dir = Path(a.out).resolve() if a.out else default_out_dir(a.dev)
+    out_dir = Path(a.out).resolve() if a.out else default_out_dir(a.dev, signed)
+    problem = out_dir_problem(out_dir, signed, a.payload_version.strip())
+    if problem:
+        raise SystemExit(f"build_installer: {problem}")
     layout_dir = out_dir / "layout"
     out_dir.mkdir(parents=True, exist_ok=True)
 

@@ -272,7 +272,7 @@ pub fn run_main() -> i32 {
         }
     };
 
-    let ctx = match build_ctx(&args) {
+    let mut ctx = match build_ctx(&args) {
         Ok(c) => c,
         Err(e) => {
             if !args.silent {
@@ -293,6 +293,10 @@ pub fn run_main() -> i32 {
         log_line(&ctx.home, &format!("install refused before UI: {e}"));
         show_message(&e.to_string(), MB_OK | MB_ICONERROR);
         return e.exit_code();
+    }
+
+    if args.action == Action::Install && crate::install::restore_interrupted_install(&ctx) {
+        ctx.use_registered_dir();
     }
 
     // PRIVACY: Refuse to modify an install that fails integrity verification before showing UI.
@@ -515,6 +519,13 @@ pub fn dispatch_silent_for_exe(
                 Err(InstallError::Models(reason.clone()))
             }
         },
+        Outcome::Uninstalled { data_left, .. }
+            if data_left.tpm_key
+                || !data_left.folders.is_empty()
+                || data_left.files.iter().any(|p| !p.starts_with(ctx.home.join("app"))) =>
+        {
+            Err(InstallError::Other(strings::finish_uninstalled_data_left(data_left)))
+        }
         _ => Ok(outcome),
     }
 }

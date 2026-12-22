@@ -138,8 +138,13 @@ pub fn registered_install_dirs(ctx: &Ctx) -> Vec<PathBuf> {
         .collect()
 }
 
-pub fn write_run_once_cleanup(ctx: &Ctx, command: &str) -> Result<(), InstallError> {
-    write_reg_sz(&ctx.reg_key(RUNONCE_SUBKEY), CLEANUP_VALUE_NAME, command)
+pub fn cleanup_value_name(folder_name: &str) -> String {
+    let id = folder_name.strip_prefix(crate::swap::OLD_PREFIX).unwrap_or(folder_name);
+    format!("{CLEANUP_VALUE_NAME}.{id}")
+}
+
+pub fn write_run_once_cleanup(ctx: &Ctx, folder_name: &str, command: &str) -> Result<(), InstallError> {
+    write_reg_sz(&ctx.reg_key(RUNONCE_SUBKEY), &cleanup_value_name(folder_name), command)
 }
 
 pub fn delete_key_if_empty(subkey: &str) -> Result<(), InstallError> {

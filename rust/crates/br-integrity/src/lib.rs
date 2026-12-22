@@ -393,12 +393,41 @@ pub fn load_trust_from_dir(
 
     let stored = match extra_dir {
         Some(dir) if dir.is_dir() => {
-            load_extra_chain(v1, &v1_sig, &embedded.trust, dir, now, on_stored_error)
+            load_extra_chain(v1, &v1_sig, &embedded.trust, &[dir], now, on_stored_error)
         }
         _ => None,
     };
 
     Ok(br_trust::newer_of(stored, embedded))
+}
+
+pub fn load_trust_from_dirs(
+    v1: &TrustRoot,
+    home_dir: &Path,
+    install_dir: &Path,
+    now: SystemTime,
+    on_stored_error: &mut dyn FnMut(u64, &str),
+) -> Result<VerifiedTrust, IntegrityError> {
+    let from_home = load_trust_from_dir(v1, Some(home_dir), now, on_stored_error)?;
+    let from_install = load_trust_from_dir(v1, Some(install_dir), now, on_stored_error)?;
+    let best = br_trust::newer_of(Some(from_home), from_install);
+
+    let dirs: Vec<&Path> = [home_dir, install_dir].into_iter().filter(|d| d.is_dir()).collect();
+    let newer_on_disk = dirs
+        .iter()
+        .filter_map(|d| collect_trust_versions(d, 2).ok())
+        .flatten()
+        .any(|(ver, _)| ver > best.trust.version);
+    if !newer_on_disk {
+        return Ok(best);
+    }
+    let v1_sig = SigFile::from_bytes(&v1.sig_bytes).map_err(|e| {
+        IntegrityError::BadSignature(format!("embedded trust-1.sig.json invalid: {e}"))
+    })?;
+    let v1_trust = br_trust::verify_chain(&v1.trust_bytes, &v1_sig, &[], now)
+        .map_err(|e| IntegrityError::BadSignature(format!("embedded trust-1.json invalid: {e}")))?;
+    let merged = load_extra_chain(v1, &v1_sig, &v1_trust.trust, &dirs, now, &mut |_, _| {});
+    Ok(br_trust::newer_of(merged, best))
 }
 
 pub fn load_trust_dir(dir: &Path, now: SystemTime) -> Result<VerifiedTrust, IntegrityError> {
@@ -443,28 +472,26 @@ pub fn load_startup_trust_with_root(
     install_dir: &Path,
     now: SystemTime,
 ) -> Result<VerifiedTrust, IntegrityError> {
-    let from_home = load_startup_trust(v1, home, now)?;
-    let from_install = load_trust_from_dir(v1, Some(install_dir), now, &mut |ver, reason| {
+    load_trust_from_dirs(v1, &v1.local_trust_dir(home), install_dir, now, &mut |ver, reason| {
         append_trust_log(home, ver, reason);
-    })?;
-    Ok(br_trust::newer_of(Some(from_home), from_install))
+    })
 }
 
 fn load_extra_chain(
     v1: &TrustRoot,
     v1_sig: &SigFile,
     v1_trust: &TrustFile,
-    dir: &Path,
+    dirs: &[&Path],
     now: SystemTime,
     on_stored_error: &mut dyn FnMut(u64, &str),
 ) -> Option<VerifiedTrust> {
-    let mut versions = match collect_trust_versions(dir, 2) {
-        Ok(v) => v,
-        Err(e) => {
-            on_stored_error(0, &e.to_string());
-            return None;
+    let mut versions = Vec::new();
+    for dir in dirs {
+        match collect_trust_versions(dir, 2) {
+            Ok(found) => versions.extend(found),
+            Err(e) => on_stored_error(0, &e.to_string()),
         }
-    };
+    }
     if versions.is_empty() {
         return None;
     }
@@ -472,8 +499,15 @@ fn load_extra_chain(
 
     let mut loaded: Vec<(u64, Vec<u8>, SigFile)> = Vec::with_capacity(versions.len());
     let mut prev = v1_trust.clone();
+    let mut failed = false;
     for (ver, path) in &versions {
+        if *ver == prev.version {
+            continue;
+        }
         if *ver != prev.version + 1 {
+            if failed {
+                break;
+            }
             on_stored_error(*ver, "trust file version is not the next version in sequence");
             break;
         }
@@ -481,27 +515,31 @@ fn load_extra_chain(
             Ok(b) => b,
             Err(e) => {
                 on_stored_error(*ver, &format!("could not read trust-{ver}.json: {e}"));
-                break;
+                failed = true;
+                continue;
             }
         };
         let sig_name = format!("trust-{ver}.sig.json");
-        let sig = match fs::read(dir.join(&sig_name))
+        let sig = match fs::read(path.with_file_name(&sig_name))
             .map_err(|e| format!("could not read {sig_name}: {e}"))
             .and_then(|b| SigFile::from_bytes(&b).map_err(|e| e.to_string()))
         {
             Ok(s) => s,
             Err(e) => {
                 on_stored_error(*ver, &e);
-                break;
+                failed = true;
+                continue;
             }
         };
         match br_trust::verify_next(&prev, &trust_bytes, &sig) {
             Ok(next) => prev = next,
             Err(step_err) => {
                 on_stored_error(*ver, &step_err.to_string());
-                break;
+                failed = true;
+                continue;
             }
         }
+        failed = false;
         loaded.push((*ver, trust_bytes, sig));
     }
     if loaded.is_empty() {

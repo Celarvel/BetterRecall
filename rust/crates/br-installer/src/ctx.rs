@@ -143,7 +143,7 @@ impl Ctx {
     }
 }
 
-fn count_files(dir: &Path, stop_above: u64) -> u64 {
+pub(crate) fn count_files(dir: &Path, stop_above: u64) -> u64 {
     let mut count = 0;
     let mut dirs = vec![dir.to_path_buf()];
     while let Some(d) = dirs.pop() {
