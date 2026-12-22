@@ -5146,10 +5146,21 @@ impl AgentHost {
         Some(target)
     }
 
+    fn models_download_to_end(&self, target: &str) -> Result<(), AgentError> {
+        let mut last = None;
+        self.models_download(target, &mut |p| last = Some(p), &self.cts.token())?;
+        match last {
+            Some(p) if p.phase != "done" => {
+                Err(AgentError::Other(p.error.unwrap_or(p.phase)))
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn download_edition_set(&self, target: &str) {
         let ct = self.cts.token();
         for _ in 0..30 {
-            match self.models_download(EDITION_SET_TARGET, &mut |_| {}, &CancelToken::none()) {
+            match self.models_download_to_end(EDITION_SET_TARGET) {
                 Ok(()) => {
                     AgentLog::info(&format!("edition {target}: model set fetched"));
                     return;
@@ -5222,7 +5233,7 @@ impl AgentHost {
         ));
         let mut all_ok = true;
         for id in targets {
-            match self.models_download(id, &mut |_| {}, &self.cts.token()) {
+            match self.models_download_to_end(id) {
                 Ok(()) => AgentLog::info(&format!("models: {id} fetched")),
                 Err(e) => {
                     AgentLog::warn(&format!("models: {id} not fetched: {e}"));
@@ -5246,13 +5257,9 @@ impl AgentHost {
         if ct.is_cancelled() || !self.nsfw_fetch_wanted() || self.fetch_nsfw_models() {
             return;
         }
-        for mins in [1u64, 5, 15] {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(mins * 60);
-            while std::time::Instant::now() < deadline {
-                if ct.is_cancelled() {
-                    return;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(250));
+        for mins in [1u64, 5, 15, 60].into_iter().chain(std::iter::repeat(360)) {
+            if ct.wait_timeout(Duration::from_secs(mins * 60)) {
+                return;
             }
             if !self.core.settings().current().capture.enabled || !self.nsfw_fetch_wanted() {
                 return;
@@ -5286,7 +5293,7 @@ impl AgentHost {
             return;
         }
         AgentLog::info(&format!("models: fetching OCR recognisers: {}", missing.join(", ")));
-        match self.models_download("ocr", &mut |_| {}, &CancelToken::none()) {
+        match self.models_download_to_end("ocr") {
             Ok(()) => AgentLog::info("models: OCR recognisers fetched"),
             Err(e) => AgentLog::warn(&format!("models: OCR recognisers not fetched: {e}")),
         }
@@ -5747,7 +5754,7 @@ impl AgentHost {
         drop(gate);
         if !missing.is_empty() && ocr_dir.join("manifest.json").is_file() {
             AgentLog::info(&format!("models: fetching chosen OCR files: {}", missing.join(", ")));
-            match self.models_download("ocr", &mut |_| {}, &CancelToken::none()) {
+            match self.models_download_to_end("ocr") {
                 Ok(()) => AgentLog::info("models: chosen OCR files fetched"),
                 Err(e) => AgentLog::warn(&format!("models: chosen OCR files not fetched: {e}")),
             }
