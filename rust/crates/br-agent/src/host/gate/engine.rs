@@ -162,6 +162,8 @@ pub enum GateEvent {
     Power {
         on_battery: bool,
         percent: Option<u8>,
+        before: Option<u8>,
+        switched: bool,
     },
     Started,
     AppProcess {
@@ -4942,6 +4944,8 @@ fn event_matches(ev: &GateEvent, kind: &TriggerKind) -> bool {
             GateEvent::Power {
                 on_battery,
                 percent,
+                before,
+                switched,
             },
             TriggerKind::Power {
                 on_battery: want_batt,
@@ -4953,12 +4957,8 @@ fn event_matches(ev: &GateEvent, kind: &TriggerKind) -> bool {
             {
                 return false;
             }
-            if let Some(b) = below
-                && !percent.is_some_and(|p| p < *b)
-            {
-                return false;
-            }
-            true
+            let Some(b) = below else { return *switched };
+            percent.is_some_and(|p| p < *b) && (*switched || before.is_some_and(|p| p >= *b))
         }
         (GateEvent::Started, TriggerKind::Started) => true,
         (
@@ -5067,6 +5067,7 @@ fn event_to_payload(ev: &GateEvent) -> Value {
         GateEvent::Power {
             on_battery,
             percent,
+            ..
         } => json!({
             "on_battery": on_battery,
             "percent": percent,
@@ -5613,6 +5614,26 @@ step = [{ powershell = { command = "if ($args[0] -like '*Start-Process*') { exit
         thread::sleep(Duration::from_millis(1_400));
         assert_eq!(rig.host.notes.lock().unwrap().len(), 1, "a changed trigger drops the waiting run");
         assert_eq!(rig.engine.list()[0].last_result.as_deref(), Some("skipped: trigger changed while waiting"));
+    }
+
+    #[test]
+    fn battery_level_rules_fire_once_when_the_level_is_crossed() {
+        let _why = br_testwhy::why!("s21 D3: the agent sent power events without a battery level and only on plug or unplug, so power = { on_battery = true, below = 20 } never fired; the level is sent, and a rule fires when it falls below its value or the power source changes below it");
+        let kind = |on_battery, below| TriggerKind::Power { on_battery, below };
+        let fires = |k: &TriggerKind, on_battery, switched, before, now| {
+            crate::host::AgentHost::power_event(on_battery, switched, before, now).is_some_and(|e| event_matches(&e, k))
+        };
+        let low = kind(Some(true), Some(20));
+        let falling: Vec<u8> = (16..=22).rev().collect();
+        let hits: Vec<u8> = falling.windows(2).filter(|w| fires(&low, true, false, Some(w[0]), Some(w[1]))).map(|w| w[1]).collect();
+        assert_eq!(hits, [19]);
+        assert!(fires(&low, true, false, Some(50), Some(8)), "a big drop during sleep counts");
+        assert!(fires(&low, true, true, Some(15), Some(15)), "unplugged below the level");
+        assert!(!fires(&low, false, true, Some(15), Some(15)) && !fires(&low, true, true, Some(80), Some(80)));
+        assert!(!fires(&low, true, false, None, Some(15)) && !fires(&low, true, true, Some(15), None));
+        let source = kind(Some(true), None);
+        assert!(fires(&source, true, true, Some(80), Some(80)) && fires(&source, true, true, None, None));
+        assert!(!fires(&source, true, false, Some(80), Some(79)), "a rule without a level fires on the switch only");
     }
 
     #[test]
