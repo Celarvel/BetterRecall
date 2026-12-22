@@ -1041,6 +1041,28 @@ impl IInferenceSession for OvSession {
     fn run(&self, feed: &[HostTensor]) -> Result<HashMap<String, HostTensor>, WorkerError> {
         // LOCK: OvSession::state serializes input binding, inference, and output reads on the single ov_infer_request_t.
         let st = self.state.lock().expect("ov session lock");
+        self.infer(&st, feed)?;
+        let mut result = HashMap::new();
+        for (i, out_spec) in self.outputs.iter().enumerate() {
+            let ht = self.output(&st, i, |shape, floats| Ok(HostTensor::f(&out_spec.name, floats.into_vec(), shape)))?;
+            result.insert(out_spec.name.clone(), ht);
+        }
+        Ok(result)
+    }
+
+    fn run_with(&self, feed: &[HostTensor], read: super::OutputReader<'_>) -> Result<(), WorkerError> {
+        // LOCK: OvSession::state is held while the lent output slice is read, so no other run can overwrite it.
+        let st = self.state.lock().expect("ov session lock");
+        self.infer(&st, feed)?;
+        self.output(&st, 0, |shape, floats| match floats {
+            OvFloats::Lent(v) => read(shape, v),
+            OvFloats::Owned(v) => read(shape, &crate::ZeroOnDrop::new(v)),
+        })
+    }
+}
+
+impl OvSession {
+    fn infer(&self, st: &OvSessionState, feed: &[HostTensor]) -> Result<(), WorkerError> {
         let api = &st.core.api;
         let mut created: Vec<TensorGuard> = Vec::with_capacity(feed.len());
 
@@ -1065,25 +1087,45 @@ impl IInferenceSession for OvSession {
                 api.last_error(infer_st)
             )));
         }
+        Ok(())
+    }
 
-        let mut result = HashMap::new();
-        for (i, out_spec) in self.outputs.iter().enumerate() {
-            let mut out_tensor: *mut c_void = std::ptr::null_mut();
-            api.check(
-                // SAFETY: st.request is locked, i is a valid output port index, and out_tensor is wrapped in TensorGuard.
-                unsafe { (api.ov_infer_request_get_output_tensor_by_index)(st.request, i, &mut out_tensor) },
-                "output",
-            )
-            .map_err(|e| WorkerError::DeviceFailed(format!("{} {e}", self.device.label())))?;
-            let guard = TensorGuard {
-                ptr: out_tensor,
-                api: api.clone(),
-            };
-            let ht = read_float(api, &out_spec.name, guard.ptr)
-                .map_err(|e| WorkerError::DeviceFailed(format!("{} {e}", self.device.label())))?;
-            result.insert(out_spec.name.clone(), ht);
+    fn output<T>(
+        &self,
+        st: &OvSessionState,
+        i: usize,
+        read: impl FnOnce(&[i64], OvFloats<'_>) -> Result<T, WorkerError>,
+    ) -> Result<T, WorkerError> {
+        let api = &st.core.api;
+        let fail = |e: String| WorkerError::DeviceFailed(format!("{} {e}", self.device.label()));
+        let name = &self.outputs.get(i).ok_or_else(|| fail(format!("has no output {i}")))?.name;
+        let mut out_tensor: *mut c_void = std::ptr::null_mut();
+        api.check(
+            // SAFETY: st.request is locked, i is a valid output port index, and out_tensor is wrapped in TensorGuard.
+            unsafe { (api.ov_infer_request_get_output_tensor_by_index)(st.request, i, &mut out_tensor) },
+            "output",
+        )
+        .map_err(fail)?;
+        let guard = TensorGuard {
+            ptr: out_tensor,
+            api: api.clone(),
+        };
+        let (dims, floats) = read_float(api, name, &guard).map_err(fail)?;
+        read(&dims, floats)
+    }
+}
+
+enum OvFloats<'a> {
+    Lent(&'a [f32]),
+    Owned(Vec<f32>),
+}
+
+impl OvFloats<'_> {
+    fn into_vec(self) -> Vec<f32> {
+        match self {
+            Self::Lent(v) => v.to_vec(),
+            Self::Owned(v) => v,
         }
-        Ok(result)
     }
 }
 
@@ -1205,7 +1247,8 @@ fn need_slice<'a, T>(opt: Option<&'a [T]>, n: usize, name: &str) -> Result<&'a [
     Ok(&s[..n])
 }
 
-fn read_float(api: &OvApi, name: &str, tensor: *mut c_void) -> Result<HostTensor, String> {
+fn read_float<'a>(api: &OvApi, name: &str, guard: &'a TensorGuard) -> Result<(Vec<i64>, OvFloats<'a>), String> {
+    let tensor = guard.ptr;
     let mut shape = OvShape {
         rank: 0,
         dims: std::ptr::null_mut(),
@@ -1230,30 +1273,25 @@ fn read_float(api: &OvApi, name: &str, tensor: *mut c_void) -> Result<HostTensor
     // SAFETY: tensor is a live OpenVINO output tensor handle and data_ptr receives its backing buffer pointer.
     api.check(unsafe { (api.ov_tensor_data)(tensor, &mut data_ptr) }, "output data")?;
 
-    let mut floats = vec![0.0f32; size];
-    match et {
+    let floats = match et {
         ET_F32 => {
-            // SAFETY: tensor element type is ET_F32 and size matches its element count, so data_ptr holds size valid f32s.
-            let src = unsafe { ov_slice(data_ptr.cast::<f32>(), size) };
-            floats.copy_from_slice(src);
+            // SAFETY: tensor element type is ET_F32 and size matches its element count, so data_ptr holds size valid f32s;
+            //  the slice borrows guard, which keeps the tensor alive, and the caller holds the session lock while it reads.
+            OvFloats::Lent(unsafe { ov_slice(data_ptr.cast::<f32>(), size) })
         }
         ET_F16 => {
             // SAFETY: tensor element type is ET_F16 and size matches its element count, so data_ptr holds size valid u16s.
             let src = unsafe { ov_slice(data_ptr.cast::<u16>(), size) };
-            for (d, &s) in floats.iter_mut().zip(src.iter()) {
-                *d = f16::from_bits(s).to_f32();
-            }
+            OvFloats::Owned(src.iter().map(|&s| f16::from_bits(s).to_f32()).collect())
         }
         ET_BF16 => {
             // SAFETY: tensor element type is ET_BF16 and size matches its element count, so data_ptr holds size valid u16s.
             let src = unsafe { ov_slice(data_ptr.cast::<u16>(), size) };
-            for (d, &s) in floats.iter_mut().zip(src.iter()) {
-                *d = f32::from_bits((s as u32) << 16);
-            }
+            OvFloats::Owned(src.iter().map(|&s| f32::from_bits((s as u32) << 16)).collect())
         }
         _ => return Err(format!("output {name} is not floating point")),
-    }
-    Ok(HostTensor::f(name, floats, &dims))
+    };
+    Ok((dims, floats))
 }
 
 fn model_ports(api: &OvApi, model: *mut c_void, input: bool) -> Result<Vec<TensorSpec>, String> {

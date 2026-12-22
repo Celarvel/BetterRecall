@@ -171,7 +171,16 @@ pub trait IInferenceSession: Send + Sync {
     fn outputs(&self) -> &[TensorSpec];
 
     fn run(&self, inputs: &[HostTensor]) -> Result<HashMap<String, HostTensor>, WorkerError>;
+
+    fn run_with(&self, inputs: &[HostTensor], read: OutputReader<'_>) -> Result<(), WorkerError> {
+        let out = self.run(inputs)?;
+        let floats = out.values().next().and_then(|t| Some((t.shape.as_slice(), t.floats.as_deref()?)));
+        let (shape, floats) = floats.ok_or_else(|| WorkerError::DeviceFailed("output missing".into()))?;
+        read(shape, floats)
+    }
 }
+
+pub type OutputReader<'a> = &'a mut dyn FnMut(&[i64], &[f32]) -> Result<(), WorkerError>;
 
 pub trait IInferenceBackend: Send + Sync {
     fn name(&self) -> &str;

@@ -664,64 +664,52 @@ fn recognise_with(
             std::mem::take(&mut *tensor),
             &rec_shape,
         )]);
-        let outp = rec_session.run(&*rec_inputs)?;
-        let t = outp
-            .values()
-            .next()
-            .ok_or_else(|| WorkerError::DeviceFailed("ocr recogniser output missing".into()))?;
-        let floats = t
-            .floats
-            .as_deref()
-            .ok_or_else(|| WorkerError::DeviceFailed("ocr recogniser output shape".into()))?;
-        if t.shape.len() != 3 || t.shape[0] != n as i64 {
-            return Err(WorkerError::DeviceFailed(
-                "ocr recogniser output shape".into(),
-            ));
-        }
-        let steps = t.shape[1] as usize;
-        let classes = t.shape[2] as usize;
-        if classes != r.table.len() {
-            return Err(WorkerError::DeviceFailed(format!(
-                "ocr {}: {classes} classes, dictionary {}",
-                r.spec.name,
-                r.table.len()
-            )));
-        }
-        let row_elems = steps * classes;
-        for (k, &orig_idx) in chunk.iter().enumerate() {
-            let start = k * row_elems;
-            let probs = floats
-                .get(start..start + row_elems)
-                .ok_or_else(|| WorkerError::DeviceFailed("ocr recogniser output shape".into()))?;
-            if !PaddleOcr::all_finite(probs) {
+        rec_session.run_with(&*rec_inputs, &mut |shape, floats| {
+            if shape.len() != 3 || shape[0] != n as i64 {
+                return Err(WorkerError::DeviceFailed(
+                    "ocr recogniser output shape".into(),
+                ));
+            }
+            let steps = shape[1] as usize;
+            let classes = shape[2] as usize;
+            if classes != r.table.len() {
                 return Err(WorkerError::DeviceFailed(format!(
-                    "{} ocr recogniser output not finite",
-                    device.label()
+                    "ocr {}: {classes} classes, dictionary {}",
+                    r.spec.name,
+                    r.table.len()
                 )));
             }
-            let ctc = OcrMath::ctc(probs, steps, classes, &r.table);
-            if ctc.text.is_empty() {
-                continue;
+            let row_elems = steps * classes;
+            for (k, &orig_idx) in chunk.iter().enumerate() {
+                let start = k * row_elems;
+                let probs = floats
+                    .get(start..start + row_elems)
+                    .ok_or_else(|| WorkerError::DeviceFailed("ocr recogniser output shape".into()))?;
+                let ctc = OcrMath::ctc(probs, steps, classes, &r.table);
+                if !ctc.confidence.is_finite() {
+                    return Err(WorkerError::DeviceFailed(format!(
+                        "{} ocr recogniser output not finite",
+                        device.label()
+                    )));
+                }
+                if ctc.text.is_empty() {
+                    continue;
+                }
+                let b = boxes[orig_idx];
+                let cuts = OcrMath::cuts(&ctc, steps, width, resized[k].width, b.x, b.w);
+                result[orig_idx] = Some(OcrLine {
+                    text: ctc.text,
+                    x: b.x,
+                    y: b.y,
+                    w: b.w,
+                    h: b.h,
+                    confidence: ctc.confidence,
+                    cuts,
+                    entities: None,
+                });
             }
-            if !ctc.confidence.is_finite() {
-                return Err(WorkerError::DeviceFailed(format!(
-                    "{} ocr recogniser output not finite",
-                    device.label()
-                )));
-            }
-            let b = boxes[orig_idx];
-            let cuts = OcrMath::cuts(&ctc, steps, width, resized[k].width, b.x, b.w);
-            result[orig_idx] = Some(OcrLine {
-                text: ctc.text,
-                x: b.x,
-                y: b.y,
-                w: b.w,
-                h: b.h,
-                confidence: ctc.confidence,
-                cuts,
-                entities: None,
-            });
-        }
+            Ok(())
+        })?;
     }
     Ok(result)
 }

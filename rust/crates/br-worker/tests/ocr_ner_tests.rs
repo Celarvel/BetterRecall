@@ -343,6 +343,38 @@ fn ctc_decode_collapses_repeats_and_splits_on_blanks() {
 }
 
 #[test]
+fn ctc_reports_a_non_finite_value_at_any_position() {
+    let _why = br_testwhy::why!("K1 the finite check of the recogniser output moved into the CTC pass; a NaN or infinity at any class or step must make the confidence non-finite so the device fallback starts");
+    let classes = 37;
+    let table: Vec<String> = (0..classes).map(|i| if i == 0 { String::new() } else { "a".to_string() }).collect();
+    let good: Vec<f32> = (0..3 * classes).map(|i| ((i * 7) % 31) as f32 / 40.0).collect();
+    assert!(OcrMath::ctc(&good, 3, classes, &table).confidence.is_finite());
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        for i in 0..good.len() {
+            let mut probs = good.clone();
+            probs[i] = bad;
+            assert!(!OcrMath::ctc(&probs, 3, classes, &table).confidence.is_finite(), "{bad} at {i}");
+        }
+    }
+}
+
+#[test]
+fn ctc_takes_the_first_of_equal_maxima_in_every_column() {
+    let _why = br_testwhy::why!("K1 the CTC search compares 16 values at a time; it must pick the same class as a plain scan, the first one on a tie");
+    let classes = 37;
+    let table: Vec<String> = (0..classes).map(|i| char::from_u32(0x100 + i as u32).unwrap().to_string()).collect();
+    for i in 1..classes {
+        for j in i..classes {
+            let mut probs = vec![0.1f32; classes];
+            probs[i] = 0.9;
+            probs[j] = 0.9;
+            let r = OcrMath::ctc(&probs, 1, classes, &table);
+            assert_eq!((table[i].as_str(), 0.9), (r.text.as_str(), r.confidence), "{i} {j}");
+        }
+    }
+}
+
+#[test]
 fn cuts_cover_text_monotonically_inside_the_crop() {
     let _why = br_testwhy::why!("documented: OCR per-character cuts span crop x..x+w monotonically with text.len()+1 entries for PII redaction bounding boxes (agents.md 3.3)");
     let ctc = CtcResult {

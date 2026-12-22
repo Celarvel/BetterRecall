@@ -290,6 +290,25 @@ impl OcrMath {
         Ok(t)
     }
 
+    fn peak(row: &[f32]) -> (usize, f32) {
+        const LANES: usize = 16;
+        const EXPONENT: u32 = 0x7F80_0000;
+        let mut top = [f32::NEG_INFINITY; LANES];
+        let mut bad = [0u32; LANES];
+        let (blocks, rest) = row.as_chunks::<LANES>();
+        for block in blocks.iter().map(|b| b.as_slice()).chain([rest]) {
+            for ((top, bad), &v) in top.iter_mut().zip(&mut bad).zip(block) {
+                *top = if v > *top { v } else { *top };
+                *bad |= u32::from(v.to_bits() & EXPONENT == EXPONENT);
+            }
+        }
+        if bad.iter().any(|&b| b != 0) {
+            return (0, f32::NAN);
+        }
+        let top = top.into_iter().fold(f32::NEG_INFINITY, f32::max);
+        (row.iter().position(|&v| v == top).unwrap_or(0), top)
+    }
+
     pub fn ctc(probs: &[f32], steps: usize, classes: usize, table: &[String]) -> CtcResult {
         if classes == 0 {
             return CtcResult {
@@ -307,17 +326,12 @@ impl OcrMath {
         let mut kept = 0usize;
         let mut prev = 0usize;
         let mut last_units = 0usize;
+        let mut finite = true;
 
         for t in 0..safe_steps {
             let row = &probs[t * classes..(t + 1) * classes];
-            let mut best = 0usize;
-            let mut bp = row[0];
-            for (k, &val) in row.iter().enumerate().skip(1) {
-                if val > bp {
-                    bp = val;
-                    best = k;
-                }
-            }
+            let (best, bp) = Self::peak(row);
+            finite &= bp.is_finite();
             if best != 0 && best == prev && last_units > 0 {
                 let len = ends.len();
                 let from = len.saturating_sub(last_units);
@@ -338,7 +352,9 @@ impl OcrMath {
         }
         CtcResult {
             text,
-            confidence: if kept == 0 {
+            confidence: if !finite {
+                f32::NAN
+            } else if kept == 0 {
                 0.0
             } else {
                 (sum / kept as f64) as f32
