@@ -1336,17 +1336,20 @@ impl FluentProgressRing {
     }
 }
 
-fn ring_svg(size_px: f32, stroke_px: f32) -> (SharedString, SharedString) {
-    let mid = size_px * 0.5;
-    let radius = ((size_px - stroke_px) * 0.5).max(1.0);
+const RING_PAD: f32 = (std::f32::consts::SQRT_2 - 1.0) * 0.5;
+
+fn ring_svg(size: f32, stroke: f32, pad: f32) -> (SharedString, String) {
+    let mid = size * 0.5 + pad;
+    let radius = ((size - stroke) * 0.5).max(1.0);
     let end = 220.0_f32.to_radians();
+    let full = size + pad * 2.0;
     let art = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {size_px} {size_px}\"><path d=\"M{} {mid}A{radius} {radius} 0 1 1 {} {}\" fill=\"none\" stroke=\"#000\" stroke-width=\"{stroke_px}\"/></svg>",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {full} {full}\"><path d=\"M{} {mid}A{radius} {radius} 0 1 1 {} {}\" fill=\"none\" stroke=\"#000\" stroke-width=\"{stroke}\"/></svg>",
         mid + radius,
         mid + radius * end.cos(),
         mid + radius * end.sin(),
     );
-    (format!("fluent-ring-{size_px}-{stroke_px}").into(), art.into())
+    (format!("fluent-ring-{size}-{stroke}").into(), art)
 }
 
 impl RenderOnce for FluentProgressRing {
@@ -1357,10 +1360,7 @@ impl RenderOnce for FluentProgressRing {
         let stroke_px = self.stroke_px;
         let reduced = motion::is_reduced(cx);
 
-        let (path, art) = ring_svg(size_px, stroke_px);
-
         let paint_arc = move |angle_deg: f32| {
-            let (path, art) = (path.clone(), art.clone());
             canvas(
                 |_, _, _| {},
                 move |bounds, _, window, cx| {
@@ -1371,7 +1371,19 @@ impl RenderOnce for FluentProgressRing {
                         .translate(center.scale(scale))
                         .rotate(gpui::radians(angle_deg.to_radians()))
                         .translate(center.scale(-scale));
-                    let _ = window.paint_svg(bounds, path.clone(), Some(art.as_bytes()), turn, color.into(), cx);
+                    let size = f32::from(bounds.size.width) * scale;
+                    let pad = (size * RING_PAD).ceil() + 1.0;
+                    let (path, art) = ring_svg(size, stroke_px * scale, pad);
+                    window.with_content_mask(Some(gpui::ContentMask { bounds, fade_out: Default::default() }), |window| {
+                        let _ = window.paint_svg(
+                            bounds.dilate(px(pad / scale)),
+                            path,
+                            Some(art.as_bytes()),
+                            turn,
+                            color.into(),
+                            cx,
+                        );
+                    });
                 },
             )
             .w(px(size_px))
