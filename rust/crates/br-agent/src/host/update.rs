@@ -61,6 +61,7 @@ pub const AUTO_WAKE_INTERVAL: Duration = Duration::from_secs(15 * 60);
 pub const AUTO_CHECK_AGE_HOURS: i64 = 12;
 pub const AUTO_IDLE_THRESHOLD_MS: i64 = 10 * 60 * 1000;
 
+const MAX_DENIED_IN_A_ROW: u32 = 3;
 const PROGRESS_MIN_INTERVAL: Duration = Duration::from_millis(250);
 const HASH_BUF_LEN: usize = 1024 * 1024;
 const STATE_FILE_NAME: &str = "state.json";
@@ -235,6 +236,7 @@ struct RuntimeState {
     state: String,
     error: Option<String>,
     install_error: bool,
+    denied_in_a_row: u32,
     persisted: PersistedState,
 }
 
@@ -352,6 +354,7 @@ impl UpdateManager {
                 state: initial_state,
                 error: initial_error,
                 install_error: initial_install_error,
+                denied_in_a_row: 0,
                 persisted,
             })),
             update_downloading,
@@ -852,6 +855,7 @@ impl UpdateManager {
                         installer_bytes: Some(rel.manifest.size),
                         signed_by: (!rel.signed_by.is_empty()).then_some(rel.signed_by),
                     });
+                    rt.denied_in_a_row = 0;
                     rt.persisted.downloaded = Some(ver_str.clone());
                     rt.settle("ready", None);
                     let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
@@ -988,31 +992,34 @@ impl UpdateManager {
         }
 
         let ver_dir = DataPaths::updates_dir(&self.home).join(&downloaded_ver);
-        let mut broken = |msg: &str| {
-            applying_guard.armed = false;
+        let guard = RefCell::new(&mut applying_guard);
+        let broken = |msg: &str| {
+            guard.borrow_mut().armed = false;
             self.discard_broken_download(&downloaded_ver, &ver_dir, now, msg)
+        };
+        let unreadable = |e: &io::Error, msg: &str| {
+            if payload_is_gone(e) {
+                return broken(msg);
+            }
+            if e.kind() == io::ErrorKind::PermissionDenied {
+                let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                rt.denied_in_a_row += 1;
+                if rt.denied_in_a_row >= MAX_DENIED_IN_A_ROW {
+                    drop(rt);
+                    return broken(msg);
+                }
+                guard.borrow_mut().armed = false;
+                rt.settle("error", Some(msg.to_string()));
+            }
+            AgentError::InvalidOperation(msg.to_string())
         };
         let manifest_bytes = match fs::read(ver_dir.join(UPDATE_JSON)) {
             Ok(b) => b,
-            Err(e) => {
-                let msg = "Downloaded update manifest is missing.";
-                return Err(if payload_is_gone(&e) {
-                    broken(msg)
-                } else {
-                    AgentError::InvalidOperation(msg.to_string())
-                });
-            }
+            Err(e) => return Err(unreadable(&e, "Downloaded update manifest is missing.")),
         };
         let sig_bytes = match fs::read(ver_dir.join(UPDATE_SIG_JSON)) {
             Ok(b) => b,
-            Err(e) => {
-                let msg = "Downloaded update signature is missing.";
-                return Err(if payload_is_gone(&e) {
-                    broken(msg)
-                } else {
-                    AgentError::InvalidOperation(msg.to_string())
-                });
-            }
+            Err(e) => return Err(unreadable(&e, "Downloaded update signature is missing.")),
         };
         if manifest_bytes.len() > MAX_MANIFEST_BYTES || sig_bytes.len() > MAX_SIG_BYTES {
             return Err(broken("Downloaded update manifest exceeds size limit."));
@@ -1047,14 +1054,7 @@ impl UpdateManager {
             .open(&installer_path)
         {
             Ok(f) => f,
-            Err(e) => {
-                let msg = "Downloaded installer could not be opened.";
-                return Err(if payload_is_gone(&e) {
-                    broken(msg)
-                } else {
-                    AgentError::InvalidOperation(msg.to_string())
-                });
-            }
+            Err(e) => return Err(unreadable(&e, "Downloaded installer could not be opened.")),
         };
 
         let meta = file.metadata().map_err(|_| {
@@ -1079,6 +1079,10 @@ impl UpdateManager {
             return Err(broken("Downloaded installer failed verification."));
         }
 
+        self.runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .denied_in_a_row = 0;
         let launch_res = if let Some(ref hook) = cfg.launcher {
             hook(&installer_path, &["/S".to_string()])
         } else {
@@ -1184,6 +1188,7 @@ impl UpdateManager {
         ));
         let _ = fs::remove_dir_all(ver_dir);
         let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        rt.denied_in_a_row = 0;
         rt.persisted.downloaded = None;
         rt.persisted.record_failure(version, now);
         rt.settle("error", Some(msg.to_string()));

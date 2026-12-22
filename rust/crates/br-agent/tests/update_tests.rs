@@ -2599,3 +2599,34 @@ fn a_complete_download_that_cannot_be_kept_waits_before_the_next_try() {
     assert_eq!(launches.lock().unwrap().len(), 1);
     host.shutdown();
 }
+
+#[test]
+fn an_installer_that_stays_blocked_is_reported_and_then_downloaded_again() {
+    let _why = br_testwhy::why!("S21-B R4: an installer Windows keeps answering with access denied blocked that version for good, with state 'ready' and no error; the error is shown at once and the third refusal in a row discards the download");
+    let (dir, host, _server, _key, launches) = ready_updater("upd-denied", b"denied");
+    let t0 = Utc.with_ymd_and_hms(2026, 11, 22, 12, 0, 0).unwrap();
+    let step = |minutes: i64, idle: i64| {
+        let now = t0 + chrono::Duration::minutes(minutes);
+        host.updater().auto_step(now, idle, false, true, &CancelToken::none())
+    };
+    assert_eq!(step(0, 0), AutoStepOutcome::Downloaded);
+    let exe = DataPaths::updates_dir(&dir.path().join("home")).join("0.3.0").join("Setup.exe");
+    fs::remove_file(&exe).unwrap();
+    fs::create_dir(&exe).unwrap();
+    assert_eq!(
+        fs::File::open(&exe).unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied,
+        "a folder stands in for a blocked file"
+    );
+    for minutes in [15, 30] {
+        assert_eq!(step(minutes, IDLE), AutoStepOutcome::Failed);
+        let st = host.update_status().unwrap();
+        assert_eq!((st.state.as_str(), st.error.is_some()), ("error", true));
+        assert_eq!(st.downloaded_version.as_deref(), Some("0.3.0"), "kept at first");
+    }
+    assert_eq!(step(45, IDLE), AutoStepOutcome::Failed);
+    assert_eq!(host.update_status().unwrap().downloaded_version, None);
+    assert_eq!(step(120, IDLE), AutoStepOutcome::Applied);
+    assert_eq!(launches.lock().unwrap().len(), 1);
+    host.shutdown();
+}
