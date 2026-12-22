@@ -20,7 +20,7 @@ pkcs8 = { version = "0.10", features = ["encryption", "pem", "std"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 serde_json = "1.0"
 sha2 = "0.11"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "2", default-features = false, features = ["deflate", "zstd"] }
 
 [dev-dependencies]
 br-testwhy = { path = "../br-testwhy" }

@@ -1127,6 +1127,8 @@ fn cmd_verify(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+const PAYLOAD_ZSTD_LEVEL: i64 = 19;
+
 type PartResult = Result<Vec<u8>, String>;
 
 fn compress_parts(files: &[(String, PathBuf, u64)], opts: SimpleFileOptions) -> Result<Vec<Vec<u8>>, String> {
@@ -1251,7 +1253,9 @@ fn cmd_pack(args: &[String]) -> Result<(), String> {
         let zip_file = File::create(&tmp_zip)
             .map_err(|e| format!("creating temp zip '{}': {e}", tmp_zip.display()))?;
         let mut writer = ZipWriter::new(zip_file);
-        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let opts = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Zstd)
+            .compression_level(Some(PAYLOAD_ZSTD_LEVEL));
 
         let manifest_json = serde_json::to_string(&manifest)
             .map_err(|e| format!("serializing {SETUP_JSON}: {e}"))?;
