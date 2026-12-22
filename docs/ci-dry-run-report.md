@@ -40,7 +40,7 @@ Measured from run 50829892238's log: the release build's critical path is br-ui 
 
 Caching in place:
 - `checks`: Swatinem/rust-cache (dependencies) + sccache (content-hashed, also the workspace and vendored gpui-ce crates).
-- `build`: sccache only. It hashes every compiler input (sources, flags, env the build scripts read), so a changed file can never reuse a stale object; a whole-target-dir cache was rejected because cargo decides freshness by file times, which a fresh checkout resets, and a wrong guess would ship stale code in a signed build. Binary crates (br-ui, br-agent, ...) and linking are never cached by sccache, so a release that changes br-ui still pays its ~6.5 min.
+- `build`: sccache only, and since the sweep 20 fixes only for test builds (section 5). It hashes every compiler input (sources, flags, env the build scripts read), so a changed file can never reuse a stale object; a whole-target-dir cache was rejected because cargo decides freshness by file times, which a fresh checkout resets, and a wrong guess would ship stale code in a signed build. Binary crates (br-ui, br-agent, ...) and linking are never cached by sccache, so a run that changes br-ui still pays its ~6.5 min.
 - Downloads (GenAI zip, NuGet packages; both SHA-checked) cached.
 
 Result, per job:
@@ -53,7 +53,7 @@ Result, per job:
 
 With warm caches the build job is no longer the long one; the checks job is, and its time is test execution, not compiling (test compile 5 min). The test step's binaries together run 815 s; `br-sign` `pq_cli_tests` alone is 486 s, `trust_cli_tests` 76 s, `br-osintegrity` `ignore_tests` 55 s. Cause: br-sign key files are PKCS#8 PBES2 with scrypt, and scrypt was not in the workspace's list of crates optimised in debug builds, so one encrypted keygen took 19 s. Fixed in 0cbd878: `scrypt`, `salsa20`, `pbkdf2` at `opt-level = 3` in `[profile.dev.package.*]`, next to argon2/aes. Release builds are unchanged. Locally `pq_cli_tests` went from 252 s to 7.6 s; on the runner (run 50861860931) to 11.6 s and `trust_cli_tests` to 1.5 s, the checks job 22.6 → 12.5 min (tests 19.1 → 9.4 min), with 2446 passed, 0 failed, 22 ignored. `ignore_tests` takes 0.01 s locally; its 55 s on the runner was not investigated.
 
-A full release dry run now costs about 8 min build + 12.5 min checks (parallel jobs; ~21 runner minutes) + ~3 min release-pack.
+A full dry run now costs about 8 min build + 12.5 min checks (parallel jobs; ~21 runner minutes) + ~3 min release-pack. A real release builds without sccache: about 28 min build, so ~40 runner minutes plus release-pack.
 
 ## 5. Changed after these runs
 
@@ -64,6 +64,7 @@ Checked with local simulations only; the next dry run is their first run on GitH
 - `run_tests.py` fails when a test program crashes next to a flaky test, and stops a hung run after 45 minutes. Job limits: `checks` 75 minutes, `build` 60.
 - The build job uploads the PDBs of the shipped exes as `symbols`; `ci_sign.py update` downloads them and refuses to sign when one does not match the installer.
 - The passed counts in section 1 include 39 conformance tests that found no built layout and did nothing. They now run in the build job on a layout without the trust chain. They have never run on a GitHub runner, so the next dry run may show runner-only failures; that step does not stop a test run.
+- A release build no longer uses sccache: `checks` writes to the same cache, so a poisoned object could have reached a signed binary. Dry runs keep it.
 
 ## 6. Left for the maintainer
 
@@ -71,5 +72,4 @@ Checked with local simulations only; the next dry run is their first run on GitH
 - `Scripts\Scripts.md` needs lines for `Scripts\ci_release.py` and `Scripts\ci_sign.py` (not edited: it has uncommitted changes in the main checkout).
 - `docs\v1.0.0-plan.md` (working copy, not staged): two new 3.1 items (signed installed stub copy; automated release checks with error logging).
 - Architecture docs (`E:\System Architecture Documentation\BetterRecall\`) are updated when `ci/pipeline` is merged; until then the scripts exist only on that branch.
-- SignPath question (plan section 9): whether a release build may use sccache. If not, run release builds with `RUSTC_WRAPPER` unset (one line in `release-build.yml`).
 - Test branches: `release-sigs/0.7.0-beta-50853131198` deleted. Left: `ci/pipeline` (the work) and `ci/dry-run` (synthetic test commits; delete it once the pipeline is merged).

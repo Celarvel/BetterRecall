@@ -159,11 +159,13 @@ jobs:
       - name: Toolchain
         working-directory: rust
         run: rustup show active-toolchain
-      - name: sccache (content-hashed compiler cache)
+      - name: sccache (content-hashed compiler cache; test builds only, a release compiles everything itself)
+        if: env.TRUST_KIND != 'release'
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: v0.22.0
       - name: sccache on
+        if: env.TRUST_KIND != 'release'
         run: |
           "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
           "RUSTC_WRAPPER=sccache" >> $env:GITHUB_ENV
@@ -185,7 +187,7 @@ jobs:
         if: always()
         run: Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free -AutoSize
       - name: sccache stats
-        if: always()
+        if: always() && env.TRUST_KIND != 'release'
         run: sccache --show-stats
       - id: layout
         name: Upload the layout (SignPath input)
