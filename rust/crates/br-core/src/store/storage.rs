@@ -178,7 +178,7 @@ impl EncryptedStore {
             .take(drop as usize)
             .map(|x| x.rid)
             .collect();
-        self.delete_rows_locked(st, &rids)
+        self.delete_expired_locked(st, &rids)
     }
 
     fn space_order_locked(w: &Connection, max: usize) -> Result<Vec<i64>, StoreError> {
@@ -228,7 +228,7 @@ impl EncryptedStore {
                     if rids.is_empty() {
                         break;
                     }
-                    total += self.delete_rows_locked(&mut st, &rids)?;
+                    total += self.delete_expired_locked(&mut st, &rids)?;
                 }
                 if total > 0 {
                     self.drop_empty_month_files_locked(&mut st)?;

@@ -3051,11 +3051,11 @@ impl AgentHost {
             return (0, format!("{done}."));
         };
         let res = match self.store() {
-            Some(st) => st.purge(&scope).map_err(|e| e.to_string()),
-            None => Err("the store is not open".to_string()),
+            Some(st) => st.purge(&scope),
+            None => Err(StoreError::NotOpen),
         };
         if let Err(ref e) = res {
-            AgentLog::warn_err("panic purge failed, tried again until it works", e);
+            AgentLog::warn_err("panic purge failed, tried again until it works", &e.to_string());
             self.owed_purges
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -3069,7 +3069,11 @@ impl AgentHost {
             .filter(|c| c.overlaps(from, to))
             .count();
         let text = Self::panic_result_text(done, minutes, res.is_ok(), kept);
-        (res.unwrap_or(0), text)
+        let rows = match res {
+            Ok(n) | Err(StoreError::ImagesLeft { rows: n, .. }) => n,
+            Err(_) => 0,
+        };
+        (rows, text)
     }
 
     pub fn panic_result_text(done: &str, minutes: i32, deleted: bool, kept_replays: usize) -> String {
@@ -3101,7 +3105,14 @@ impl AgentHost {
                 done.push((from, to));
                 continue;
             };
-            match st.purge(&PurgeScope::range(f, t)) {
+            // PRIVACY: the minutes count as deleted only when the images a purge could not remove are gone too.
+            let res = match st.purge(&PurgeScope::range(f, t)) {
+                Ok(n) | Err(StoreError::ImagesLeft { rows: n, .. }) => {
+                    st.delete_images_left_in(f, t).map(|_| n)
+                }
+                Err(e) => Err(e),
+            };
+            match res {
                 Ok(n) => {
                     AgentLog::info(&format!("panic purge caught up: {n} rows"));
                     done.push((from, to));
@@ -6558,6 +6569,12 @@ impl AgentControl for AgentHost {
             && let Err(e) = st.delete_replay_frames(id)
         {
             AgentLog::warn_err("replay frames delete", &e.to_string());
+            if let StoreError::ImagesLeft { images, .. } = e {
+                self.notify_privacy(
+                    "Some images are not deleted yet",
+                    &br_core::CommandProcessor::images_left_text(images),
+                );
+            }
         }
         Ok(())
     }

@@ -56,6 +56,10 @@ impl SqliteError {
         self.code() == Some(SQLITE_NOTADB)
     }
 
+    pub fn is_busy(&self) -> bool {
+        self.code().is_some_and(|c| c & 0xff == SQLITE_BUSY)
+    }
+
     pub fn is_temporary(&self) -> bool {
         self.code().is_some_and(|c| {
             matches!(
