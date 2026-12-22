@@ -2416,3 +2416,21 @@ fn the_snippet_finds_words_without_their_accents() {
     let korean = format!("{} 횐 end", "x ".repeat(300));
     assert_eq!("Mail", EncryptedStore::screen_snippet("Mail", Some(&korean), &EncryptedStore::tokens("회")));
 }
+
+#[test]
+fn neighbors_of_the_same_millisecond_have_an_order() {
+    let _why = br_testwhy::why!("sweep21 C10: two captures of the same millisecond each named the other as the one before, so a client stepping back went in a circle; the row number decides");
+    let t = TempStore::new();
+    let now = Utc::now();
+    let a = add_ready(t.store(), now, "A", &vec_seeded(1), "a.exe", true);
+    let b = add_ready(t.store(), now, "B", &vec_seeded(2), "a.exe", true);
+    let c = add_ready(t.store(), now + ChronoDuration::seconds(1), "C", &vec_seeded(3), "a.exe", true);
+    let around = |id: &str| {
+        let (x, y) = t.store().neighbors(id, 5).unwrap().unwrap();
+        let ids = |v: Vec<br_contracts::CaptureMeta>| v.into_iter().map(|m| m.id).collect::<Vec<_>>();
+        (ids(x), ids(y))
+    };
+    assert_eq!((vec![], vec![b.clone(), c.clone()]), around(&a));
+    assert_eq!((vec![a.clone()], vec![c.clone()]), around(&b));
+    assert_eq!((vec![b, a], vec![]), around(&c));
+}

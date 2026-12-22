@@ -2303,18 +2303,18 @@ impl EncryptedStore {
         let n = n.clamp(1, 100);
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;
-        let mut stmt = r.prepare("SELECT ts FROM captures WHERE id=$id AND state=1")?;
+        let mut stmt = r.prepare("SELECT ts, rid FROM captures WHERE id=$id AND state=1")?;
         stmt.bind_named("$id", Value::Text(id))?;
         if !stmt.step()? {
             return Ok(None);
         }
-        let ts = stmt.get_i64(0)?;
+        let (ts, rid) = (stmt.get_i64(0)?, stmt.get_i64(1)?);
         drop(stmt);
         let side = |sql: &str| -> Result<Vec<CaptureMeta>, StoreError> {
             let mut stmt = r.prepare(sql)?;
             stmt.bind_all(&[
                 ("$ts", Value::Int64(ts)),
-                ("$id", Value::Text(id)),
+                ("$rid", Value::Int64(rid)),
                 ("$n", Value::Int(n)),
             ])?;
             let mut list = Vec::new();
@@ -2326,12 +2326,12 @@ impl EncryptedStore {
         let before = side(
             "SELECT c.id, c.ts, c.kind, c.app, c.title, c.monitor, c.duration_ms, c.has_keyframe, v.rid, c.site
              FROM captures c LEFT JOIN vectors v ON v.rid = c.rid
-             WHERE c.state = 1 AND c.kind <> 2 AND c.id <> $id AND c.ts <= $ts ORDER BY c.ts DESC LIMIT $n",
+             WHERE c.state = 1 AND c.kind <> 2 AND c.ts <= $ts AND (c.ts < $ts OR c.rid < $rid) ORDER BY c.ts DESC, c.rid DESC LIMIT $n",
         )?;
         let after = side(
             "SELECT c.id, c.ts, c.kind, c.app, c.title, c.monitor, c.duration_ms, c.has_keyframe, v.rid, c.site
              FROM captures c LEFT JOIN vectors v ON v.rid = c.rid
-             WHERE c.state = 1 AND c.kind <> 2 AND c.id <> $id AND c.ts > $ts ORDER BY c.ts ASC LIMIT $n",
+             WHERE c.state = 1 AND c.kind <> 2 AND c.ts >= $ts AND (c.ts > $ts OR c.rid > $rid) ORDER BY c.ts ASC, c.rid ASC LIMIT $n",
         )?;
         Ok(Some((before, after)))
     }
