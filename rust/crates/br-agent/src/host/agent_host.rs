@@ -389,6 +389,7 @@ pub struct AgentHost {
     hotkeys_failed: Mutex<Option<Vec<String>>>,
     key_lost_detail: Mutex<Option<String>>,
     privacy_guard_notice: Mutex<Option<(bool, Vec<String>)>>,
+    setup_lowered: AtomicBool,
     last_tpm_health_check: Mutex<Option<DateTime<Utc>>>,
     os_integrity: Arc<OsIntegrityService>,
     mcp_identity: crate::host::mcp_approval::McpIdentity,
@@ -768,6 +769,7 @@ impl AgentHost {
             hotkeys_failed: Mutex::new(None),
             key_lost_detail: Mutex::new(None),
             privacy_guard_notice: Mutex::new(None),
+            setup_lowered: AtomicBool::new(false),
             last_tpm_health_check: Mutex::new(None),
             os_integrity,
             mcp_identity,
@@ -1886,6 +1888,7 @@ impl AgentHost {
                         sw.elapsed().as_millis(),
                         self.core.keys().protection()
                     ));
+                    self.reconcile_settings_guard();
                     self.pause.clear("keylocked");
                     self.pause.clear("storeerror");
                     self.pause.clear("keylost");
@@ -1894,7 +1897,6 @@ impl AgentHost {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner()) = None;
                     let _ = self.core.keys().check_tpm_health();
-                    self.reconcile_settings_guard();
                     if let Some(st) = self.core.store()
                         && let Err(e) = st.end_pause_spans(Utc::now())
                     {
@@ -2525,6 +2527,9 @@ impl AgentHost {
                 .unwrap_or_else(|e| e.into_inner());
             std::mem::replace(&mut *snap, stored.clone())
         };
+        if old.capture.consented && !s.capture.consented {
+            self.pause.set("consent", None);
+        }
         AgentLog::set_level(&s.log.level);
         for l in crate::host::diag_log::config_changes(&old, &s) {
             AgentLog::info(&l);
@@ -3213,8 +3218,10 @@ impl AgentHost {
         ctx.has_battery = has_battery;
         ctx.on_battery = has_battery && applied_on_battery;
         if self.core.settings().set_perf_context(ctx.clone()) {
-            let stored = self.core.settings().current();
-            let mode = br_contracts::performance::active_mode(&stored.performance, &ctx);
+            let mode = br_contracts::performance::active_mode(
+                &self.core.settings().current().performance,
+                &ctx,
+            );
             if let Some(g) = self.gate_rt() {
                 g.event(crate::host::gate::GateEvent::Power {
                     on_battery: ctx.has_battery && ctx.on_battery,
@@ -3230,7 +3237,21 @@ impl AgentHost {
                 },
                 mode.as_str()
             ));
-            self.on_settings_changed(stored);
+            self.reapply_settings();
+        }
+    }
+
+    // LOCK: Goes through the settings store's ordered notifier, so an older copy cannot replace a newer one in on_settings_changed.
+    fn reapply_settings(self: &Arc<Self>) {
+        let listening = self
+            .settings_guard
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some();
+        if listening {
+            self.core.settings().renotify();
+        } else {
+            self.on_settings_changed(self.core.settings().current());
         }
     }
 
@@ -3975,6 +3996,12 @@ impl AgentHost {
             return;
         }
         use br_core::{GuardCheckOutcome, SettingsGuard};
+        if self.setup_lowered.swap(false, Ordering::AcqRel) {
+            self.notify_privacy(
+                "BetterRecall privacy changed",
+                "BetterRecall Lite was chosen in Setup. Lite does not remove names and addresses from captured text.",
+            );
+        }
         let db = self.store();
         match SettingsGuard::check_and_reconcile(
             &self.opt.home,
@@ -4532,9 +4559,24 @@ impl AgentHost {
             return true;
         }
         let patch = serde_json::json!({ "inference": { "edition": edition } });
+        let before = self.core.settings().current();
         if let Some(err) = self.core.settings().try_update(&patch) {
             AgentLog::warn_err("setup edition", &err);
             return false;
+        }
+        // PRIVACY: Lite drops name and address redaction. The choice made in Setup stands, but it is written to privacy.log and shown once the baseline is checked.
+        let weakened = br_contracts::weakened_keys(&before, &self.core.settings().current());
+        if !weakened.is_empty() && DataPaths::settings_guard_file(&self.opt.home).exists() {
+            self.core.settings().approve_weaker(&weakened);
+            self.setup_lowered.store(true, Ordering::Release);
+            if let Err(e) = br_core::privacy_log::append(
+                &self.opt.home,
+                Utc::now(),
+                "settings_weakened",
+                &weakened,
+            ) {
+                AgentLog::warn_err("privacy.log append failed", &e.to_string());
+            }
         }
         *self
             .settings_snapshot
@@ -5171,7 +5213,7 @@ impl AgentHost {
                 .unwrap_or_else(|e| e.into_inner())
                 .upgrade()
         {
-            me.on_settings_changed(self.core.settings().current());
+            me.reapply_settings();
         }
     }
 
@@ -5885,6 +5927,7 @@ impl AgentControl for AgentHost {
     fn on_key_recovered(&self) {
         match self.core.open_store_if_loaded(&self.cts.token()) {
             Ok(true) => {
+                self.reconcile_settings_guard();
                 self.gate_start();
                 self.pause.clear("keylost");
                 self.pause.clear("keylocked");
@@ -5894,7 +5937,6 @@ impl AgentControl for AgentHost {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner()) = None;
                 AgentLog::info("store open after recovery code");
-                self.reconcile_settings_guard();
                 self.maintenance();
                 if let Some(sc) = self.scheduler() {
                     sc.signal();

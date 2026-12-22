@@ -1824,33 +1824,41 @@ impl CommandProcessor {
             if !current.mcp.bypass_permissions && s.mcp.bypass_permissions {
                 self.audit(session, "mcp bypassPermissions on", 1, "");
             }
-            if let Some(ref home) = self.d.home {
-                let db = (self.d.store)();
-                if let Err(e) =
+            if let Some(ref home) = self.d.home
+                && let Err(e) =
                     crate::privacy_log::append(home, self.now(), "settings_weakened", weakened)
-                {
-                    Log::warn_err("privacy.log append failed", &e.to_string());
-                }
-                if let Err(e) = crate::settings_guard::SettingsGuard::write(
-                    home,
-                    &self.d.keys,
-                    db.as_deref(),
-                    s,
-                ) {
-                    Log::warn_err("settings-guard write failed", &e);
-                }
+            {
+                Log::warn_err("privacy.log append failed", &e.to_string());
             }
             self.d.agent.notify_privacy(
                 "BetterRecall privacy changed",
                 &format!("Privacy protection was lowered: {keys_str}"),
             );
-        } else if let Some(ref home) = self.d.home {
-            let db = (self.d.store)();
-            crate::settings_guard::SettingsGuard::update_if_valid(
-                home,
-                &self.d.keys,
-                db.as_deref(),
-                s,
+            self.confirm_guarded(s, weakened);
+        }
+    }
+
+    fn confirm_guarded(&self, s: &Settings, weakened: &[&'static str]) {
+        let Some(ref home) = self.d.home else {
+            return;
+        };
+        let db = (self.d.store)();
+        if let Err(e) = crate::settings_guard::SettingsGuard::confirm(
+            home,
+            &self.d.keys,
+            db.as_deref(),
+            s,
+            weakened,
+        ) {
+            self.d.settings.approve_weaker(weakened);
+            if !self.d.keys.key_loaded() {
+                Log::info("settings-guard: key not loaded, approved change recorded later");
+                return;
+            }
+            Log::warn_err("settings-guard write failed", &e);
+            self.d.agent.notify_privacy(
+                "BetterRecall privacy changed",
+                "This change is active, but its signed copy could not be saved. BetterRecall may undo it at the next start. Check for free disk space, then change the setting again.",
             );
         }
     }
@@ -4452,6 +4460,10 @@ impl CommandProcessor {
             Log::info("consent without presence: no Hello or password on this PC");
         }
         self.d.agent.consent();
+        let now = self.settings();
+        if now.capture.consented {
+            self.confirm_guarded(&now, &["capture.consented"]);
+        }
         self.audit(s, "settings privacy consent", 1, "");
         if let Some(ref home) = self.d.home
             && let Err(e) = crate::privacy_log::append(home, self.now(), "consent", &[])

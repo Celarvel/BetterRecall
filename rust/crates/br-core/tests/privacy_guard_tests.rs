@@ -286,6 +286,51 @@ fn purge_all_removes_the_settings_guard_so_the_new_key_writes_a_fresh_one() {
 }
 
 #[test]
+fn every_settings_write_refreshes_the_guard_baseline() {
+    let _why = br_testwhy::why!("s20 E9: settings changed by MCP or panic left the old, weaker value in the guard, so an edit back to it was not found; the settings store listener refreshes the baseline for every write");
+    let h = TempHome::new(Some("dpapi"));
+    let open = || {
+        let host = CoreHost::create_with_hello_probe(
+            CoreHostOptions {
+                home: h.path().to_path_buf(),
+                install_dir: h.path().to_path_buf(),
+            },
+            false,
+        );
+        host.open_store(&CancelToken::none()).expect("open store");
+        host
+    };
+    let reconcile = |host: &CoreHost| {
+        SettingsGuard::check_and_reconcile(
+            host.home(),
+            host.keys(),
+            host.settings(),
+            host.store().as_deref(),
+        )
+    };
+    let host = open();
+    assert_eq!(GuardCheckOutcome::FirstUseWritten, reconcile(&host));
+    assert_eq!(None, host.settings().try_update(&json!({"privacy": {"redactEmails": true}})));
+    let mut edited = host.settings().current();
+    host.shutdown();
+    drop(host);
+
+    edited.privacy.redact_emails = false;
+    std::fs::write(
+        DataPaths::settings_file(h.path()),
+        serde_json::to_string_pretty(&edited).unwrap(),
+    )
+    .unwrap();
+    let host = open();
+    match reconcile(&host) {
+        GuardCheckOutcome::Restored { keys, .. } => assert_eq!(keys, vec!["privacy.redactEmails"]),
+        other => panic!("expected Restored, got {other:?}"),
+    }
+    assert!(host.settings().current().privacy.redact_emails);
+    host.shutdown();
+}
+
+#[test]
 fn background_relock_and_ai_endpoint_need_presence() {
     let _why = br_testwhy::why!("F-3 (e37291d): security.backgroundRelockMin and ai.endpoint were unguarded; weakening either via settings set must require fresh confirm-presence (agents.md 5)");
     let f = PortFixture::new();
