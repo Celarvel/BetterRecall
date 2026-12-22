@@ -89,7 +89,7 @@ pub fn nsfw_bench_line(row: &br_contracts::NsfwBenchRow, mark: Option<bool>) -> 
     };
     let precision = row.precision.to_ascii_uppercase();
     let base = if row.ok {
-        trf("{0} {1}: {2} ms", &[&device, &precision, &format!("{:.1}", row.ms)])
+        trf("{0} {1}: {2} ms", &[&device, &precision, &crate::i18n::decimal(row.ms, 1)])
     } else {
         trf("{0} {1}: failed", &[&device, &precision])
     };
@@ -356,7 +356,7 @@ pub fn whisper_bench_line(row: &br_contracts::WhisperBenchRow) -> String {
     let line = if row.ok {
         trf(
             "{0} on {1}: {2} s for 10 s of audio",
-            &[&name, &row.device, &format!("{:.1}", row.rtf * br_contracts::whisper_models::BENCH_CLIP_S)],
+            &[&name, &row.device, &crate::i18n::decimal(row.rtf * br_contracts::whisper_models::BENCH_CLIP_S, 1)],
         )
     } else {
         trf("{0} on {1}: failed", &[&name, &row.device])

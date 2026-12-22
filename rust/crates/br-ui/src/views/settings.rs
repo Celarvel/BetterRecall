@@ -2498,8 +2498,8 @@ impl SettingsShellView {
                                                 &[
                                                     &name,
                                                     &crate::views::engine_choice::ep_label(&dev.ep),
-                                                    &format!("{:.1}", dev.image_ms),
-                                                    &format!("{:.1}", dev.text_ms),
+                                                    &crate::i18n::decimal(dev.image_ms, 1),
+                                                    &crate::i18n::decimal(dev.text_ms, 1),
                                                     &format!("{:.4}", dev.cosine),
                                                 ],
                                             )
