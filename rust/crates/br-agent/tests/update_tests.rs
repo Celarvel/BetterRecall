@@ -2580,3 +2580,22 @@ fn a_clock_far_ahead_keeps_the_download_and_does_not_block_updates() {
     assert!(launches.lock().unwrap().is_empty());
     host.shutdown();
 }
+
+#[test]
+fn a_complete_download_that_cannot_be_kept_waits_before_the_next_try() {
+    let _why = br_testwhy::why!("S21-B R3: when antivirus blocked the finished partial file, the rename failed with a disk error that counted as no failure, so the whole installer was downloaded again every 15 minutes; every error after the last byte starts the backoff");
+    let (dir, host, _server, _key, launches) = ready_updater("upd-rename-backoff", b"complete-bytes");
+    let blocked = DataPaths::updates_dir(&dir.path().join("home")).join("0.3.0").join("Setup.exe");
+    fs::create_dir_all(blocked.join("in-the-way")).unwrap();
+    let t0 = Utc.with_ymd_and_hms(2026, 11, 22, 12, 0, 0).unwrap();
+    let step = |minutes: i64| {
+        let now = t0 + chrono::Duration::minutes(minutes);
+        host.updater().auto_step(now, IDLE, false, true, &CancelToken::none())
+    };
+    assert_eq!(step(0), AutoStepOutcome::Failed);
+    assert_eq!(step(15), AutoStepOutcome::Deferred);
+    fs::remove_dir_all(&blocked).unwrap();
+    assert_eq!(step(61), AutoStepOutcome::Applied);
+    assert_eq!(launches.lock().unwrap().len(), 1);
+    host.shutdown();
+}
