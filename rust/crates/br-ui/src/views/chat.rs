@@ -51,6 +51,7 @@ enum ListError {
     Delete,
     Rename,
     Load,
+    Bypass,
 }
 
 #[derive(Debug, Clone)]
@@ -85,18 +86,25 @@ pub struct ChatPageView {
     rename_input: Entity<InputState>,
     focus_handle: FocusHandle,
     list_error: Option<(ListError, String)>,
+    list_seq: u64,
 }
 
 impl ChatPageView {
     fn turn_off_bypass(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.list_error = None;
         let agent = self.agent.clone();
         cx.spawn_in(window, async move |weak, cx| {
-            let _ = cx
+            let res = cx
                 .background_spawn(async move {
                     agent.set_bool_setting(crate::views::bypass::AI_KEY, false)
                 })
                 .await;
-            let _ = weak.update(cx, |_, cx| cx.notify());
+            let _ = weak.update(cx, |this, cx| {
+                if let Err(err) = res {
+                    this.list_error = Some((ListError::Bypass, err.message));
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -150,6 +158,7 @@ impl ChatPageView {
             rename_input,
             focus_handle,
             list_error: None,
+            list_seq: 0,
         };
         view.reload_list(cx);
         view
@@ -170,6 +179,7 @@ impl ChatPageView {
         self.detail_open = false;
         self.release_detail_keyframe();
         self.selected_id = None;
+        self.list_error = None;
         self.context_menu = None;
         self.close_dialog();
         self.describe_seq = self.describe_seq.wrapping_add(1);
@@ -180,6 +190,7 @@ impl ChatPageView {
     pub fn on_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.on_leave(window, cx);
         self.saved = Vec::new();
+        self.list_seq = self.list_seq.wrapping_add(1);
         self.thumbs.clear();
         flush_retired_images_later(cx);
         cx.notify();
@@ -215,10 +226,16 @@ impl ChatPageView {
             self.apply_list(res, cx);
             return;
         }
+        self.list_seq = self.list_seq.wrapping_add(1);
+        let seq = self.list_seq;
         let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
             let res = cx.background_spawn(async move { agent.chats() }).await;
-            let _ = weak.update(cx, |this, cx| this.apply_list(res, cx));
+            let _ = weak.update(cx, |this, cx| {
+                if seq == this.list_seq {
+                    this.apply_list(res, cx);
+                }
+            });
         })
         .detach();
     }
@@ -287,7 +304,7 @@ impl ChatPageView {
                         }
                         this.reload_list(cx);
                     }
-                    Err(_) => {}
+                    Err(err) => this.list_error = Some((ListError::Load, err.message)),
                 }
                 cx.notify();
             });
@@ -297,6 +314,12 @@ impl ChatPageView {
 
     pub fn on_removed(&mut self, e: &br_contracts::RemovedEvent, cx: &mut Context<Self>) {
         let matches = crate::agent::removed_match(e);
+        self.detail.forget_removed(e);
+        if matches!(&self.dialog, Some(ChatDialog::DescribeConfirm { preview, .. }) if crate::agent::removal_may_hold(e, &preview.capture_id))
+        {
+            self.close_dialog();
+            flush_retired_images_later(cx);
+        }
         if self.detail.item.as_ref().is_some_and(|d| {
             e.truncated || e.reason == "all" || matches(&d.id, d.ts)
         }) {
@@ -311,7 +334,9 @@ impl ChatPageView {
     }
 
     fn open_describe(&mut self, capture_id: String, cx: &mut Context<Self>) {
-        self.detail.describe_busy = true;
+        if !self.detail.start_describe(&capture_id) {
+            return;
+        }
         cx.notify();
         let agent = self.agent.clone();
         let seq = self.describe_seq;
@@ -330,25 +355,27 @@ impl ChatPageView {
                 })
                 .await;
             let _ = weak.update(cx, |this, cx| {
-                this.detail.describe_busy = false;
                 match res {
                     Ok((preview, image)) => {
-                        if seq != this.describe_seq || this.agent.status().locked {
+                        let wanted = this.detail.end_describe(&capture_id, None);
+                        if !wanted || seq != this.describe_seq || this.agent.status().locked {
                             this.agent.describe_cancel(&preview.token);
                             return;
                         }
+                        this.close_dialog();
                         this.dialog = Some(ChatDialog::DescribeConfirm {
                             preview: Box::new(preview),
                             image,
                         })
                     }
                     Err(err) => {
-                        this.detail.describe_banner = Some(DescribeBanner {
-                            capture_id,
+                        let banner = DescribeBanner {
+                            capture_id: capture_id.clone(),
                             severity: InfoBarSeverity::Warning,
                             title: String::new(),
                             message: err.message,
-                        })
+                        };
+                        this.detail.end_describe(&capture_id, Some(banner));
                     }
                 }
                 cx.notify();
@@ -360,19 +387,14 @@ impl ChatPageView {
     fn confirm_describe(&mut self, preview: DescribePreview, cx: &mut Context<Self>) {
         self.dialog = None;
         flush_retired_images_later(cx);
-        self.detail.describe_busy = true;
+        self.detail.start_describe(&preview.capture_id);
         cx.notify();
         let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
             let token = preview.token.clone();
             let res = cx.background_spawn(async move { agent.describe_send(&token) }).await;
             let _ = weak.update(cx, |this, cx| {
-                this.detail.describe_busy = false;
-                if this.detail.item.as_ref().map(|i| i.id.as_str()) != Some(preview.capture_id.as_str()) {
-                    cx.notify();
-                    return;
-                }
-                this.detail.describe_banner = Some(match res {
+                let banner = match res {
                     Ok(r) => DescribeBanner {
                         capture_id: preview.capture_id.clone(),
                         severity: InfoBarSeverity::Informational,
@@ -385,7 +407,8 @@ impl ChatPageView {
                         title: String::new(),
                         message: err.message,
                     },
-                });
+                };
+                this.detail.end_describe(&preview.capture_id, Some(banner));
                 cx.notify();
             });
         })
@@ -629,9 +652,14 @@ impl ChatPageView {
                             ),
                     );
                 }
-                info = info.child(
-                    caption(trf("Endpoint: {0}", &[&preview.endpoint])).text_color(t.text_secondary),
-                );
+                info = info
+                    .child(
+                        caption(crate::views::detail_pane::redaction_note(preview.redacted))
+                            .text_color(t.text_secondary),
+                    )
+                    .child(
+                        caption(trf("Endpoint: {0}", &[&preview.endpoint])).text_color(t.text_secondary),
+                    );
                 Some(render_content_dialog(
                     "chat-desc-dlg",
                     tr("Describe this capture with cloud AI?"),
@@ -851,7 +879,7 @@ impl Render for ChatPageView {
                 }),
                 on_close_describe: Rc::new(move |_, _window, cx| {
                     let _ = weak_close.update(cx, |this, cx| {
-                        this.detail.describe_banner = None;
+                        this.detail.close_describe();
                         cx.notify();
                     });
                 }),
@@ -1005,6 +1033,7 @@ impl Render for ChatPageView {
                                         ListError::Delete => tr("Could not delete"),
                                         ListError::Rename => tr("Could not rename"),
                                         ListError::Load => tr("Could not load chats"),
+                                        ListError::Bypass => "",
                                     },
                                     err,
                                 )

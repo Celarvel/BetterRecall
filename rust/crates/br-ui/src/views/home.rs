@@ -40,6 +40,10 @@ thread_local! {
     static PENDING_WARNING: RefCell<Option<TurnOnWarning>> = const { RefCell::new(None) };
 }
 
+pub fn clear_pending_warning() {
+    PENDING_WARNING.with(|p| *p.borrow_mut() = None);
+}
+
 const TILES: [(&str, &str, Option<Page>); 10] = [
     (SEARCH, "Search", None),
     (HISTORY, "Timeline", Some(Page::Timeline)),
