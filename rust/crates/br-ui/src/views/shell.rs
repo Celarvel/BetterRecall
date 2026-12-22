@@ -723,6 +723,7 @@ impl MainShell {
             _ => {}
         }
         self.explicit_unlock_overlay = false;
+        self.unlock_view.update(cx, |v, cx| v.wipe_inputs(window, cx));
         self.reset_confirm_open = false;
         cx.notify();
     }

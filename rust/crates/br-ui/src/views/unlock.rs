@@ -178,6 +178,19 @@ impl UnlockPanelView {
         view
     }
 
+    // PRIVACY: a half-typed password or recovery code does not outlive the hidden window.
+    pub fn wipe_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for inp in [
+            &self.pass_input,
+            &self.pass_confirm_input,
+            &self.new_input,
+            &self.confirm_input,
+            &self.code_input,
+        ] {
+            inp.update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
+        }
+    }
+
     pub fn refresh(&mut self, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.agent.is_live() {
             let agent = self.agent.clone();

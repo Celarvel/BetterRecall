@@ -1035,6 +1035,7 @@ impl LauncherView {
         window.set_visible(false);
         platform::schedule_hover_check(window, cx);
         self.chat_view.update(cx, |v, cx| v.reset(window, cx));
+        self.unlock_view.update(cx, |v, cx| v.wipe_inputs(window, cx));
         self.drop_data();
         flush_retired_images_later(cx);
         if let Some(ref cb) = self.on_visibility_changed {
