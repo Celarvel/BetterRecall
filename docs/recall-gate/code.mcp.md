@@ -25,7 +25,7 @@ One TOML file. Rule = trigger + steps (in order). gate_set takes ONE `[[rule]]` 
 ## Trigger: exactly 1 source + filters
 - `schedule = { every = "5m" }` (1s..366d) | `{ at = "09:00", days = ["mon","fri"] }` | `{ cron = "*/15 9-17 * * 1-5" }` (5 fields, 0/7=Sun, `*` `N` `A-B` `*/S` `A-B/S` commas). Exactly one of every/at/cron.
 - `capture = true` | `{ app, title_contains, text_contains, text_matches (regex, ci, ≤256, linear-time: no look-around/backrefs), kind, entity (str|[str]: email, phone, card always (own patterns); person, address, iban, ... need NER) }`. payload `{ id, ts, delay_ms, kind, app, title, text, entities }` (text redacted; entities only when a rule asks).
-- `app_switch = true` | `{ app, title_contains }`. payload `{ app, title }`.
+- `app_switch = true` | `{ app, title_contains }`. payload `{ app, title }`; title redacted, "" for private/excluded windows.
 - `idle` `active` `locked` `unlocked` `paused` `resumed` `started` `manual` = `true`. No payload.
 - `power = { on_battery = bool, below = 0..100 }`. payload `{ on_battery, percent }`.
 - `app_open` / `app_exit` = `true` | `{ path (glob, ci), signer }`. payload `{ path, pid }`. 2 s poll.
@@ -35,7 +35,7 @@ One TOML file. Rule = trigger + steps (in order). gate_set takes ONE `[[rule]]` 
 - `dropped` = `true` | `{ reason: str|[duplicate|behind_queue|encode_budget] }`. payload `{ ts, reason }`. same reason ≤1/5s.
 - Delayed (not real-time, seconds..minutes): transcript, capture text/entity, blocked no_ocr/nsfw, model. Editor shows "Delayed" badge.
 - `message = "name"` | `{ name, from: rules|outside|mcp|any }` (def `rules`). payload = sender's (`{ source, payload }` for outside/mcp; never hits `wait_for`/`cancel_on`).
-- `file = { folder, pattern, on: created|changed|deleted|[...] }`. folder in `gate.writeFolders` or `gate.watchFolders`, plain path. payload `{ folder, path, name, event }`. 2 s poll, top-level files only.
+- `file = { folder, pattern, on: created|changed|deleted|[...] }`. folder in `gate.writeFolders` or `gate.watchFolders`, plain path. payload `{ folder, path, name, event }`. 2 s poll, top-level files only, folder > 20,000 files = no events.
 - `home_assistant = { entity "domain.name" (req), from, to }` (state text, ci). needs integrations.homeAssistant + URL + token. payload `{ ts, entity, from, to }`, no attributes; attribute-only changes ignored. One WebSocket link while a rule uses it, auto reconnect; HA off closes it.
 - Filters: `when = "expr"` (event in `payload`); `cancel_on = "msg"` | `{ message, where }`.
 

@@ -1437,11 +1437,13 @@ impl AgentHost {
         }
         if let Some(rt) = self.gate_rt() {
             let rt = Arc::downgrade(&rt);
+            let me = Arc::downgrade(self);
+            let g_weak = Arc::downgrade(&guard);
             guard.on_foreground_changed(Arc::new(move |info| {
-                if let (Some(rt), Some(w)) = (rt.upgrade(), info) {
+                if let (Some(rt), Some(w), Some(h), Some(g)) = (rt.upgrade(), info, me.upgrade(), g_weak.upgrade()) {
                     rt.event(crate::host::gate::GateEvent::AppSwitch {
                         app: w.process_name().to_string(),
-                        title: w.title.clone(),
+                        title: crate::host::gate_host::app_switch_title(&g.current(2_000), w, &h.settings().privacy),
                     });
                 }
             }));
@@ -3563,7 +3565,7 @@ impl AgentHost {
         }
         g.idle_tick();
         g.process_tick();
-        g.file_tick(s);
+        g.file_tick();
         g.model_tick(self.pause.current().0.is_some());
         g.signal_tick();
         g.ha_tick();
