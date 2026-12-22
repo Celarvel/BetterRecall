@@ -2969,8 +2969,10 @@ impl CommandProcessor {
                 } else {
                     None
                 };
-                let Ok(n) = st.purge(&scope2) else {
-                    return Reply::err(Self::ERR_INTERNAL);
+                let (n, pending) = match st.purge(&scope2) {
+                    Ok(n) => (n, None),
+                    Err(e @ StoreError::PurgePending) => (0, Some(e.to_string())),
+                    Err(_) => return Reply::err(Self::ERR_INTERNAL),
                 };
                 if let Some(queries) = audit_queries
                     && !queries.is_empty()
@@ -2993,6 +2995,9 @@ impl CommandProcessor {
                         if window { scope2.from } else { None },
                         if window { scope2.to } else { None },
                     );
+                }
+                if let Some(text) = pending {
+                    return Reply::err(&text);
                 }
                 self.audit(s, "purge", n as i32, "");
                 self.tell_replays_kept(&scope2, n);

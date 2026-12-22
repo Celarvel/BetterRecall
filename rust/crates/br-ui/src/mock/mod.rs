@@ -54,6 +54,8 @@ impl AgentErrors {
     pub const HELLO_DISABLED_BY_POLICY: &'static str = "Windows Hello is disabled by policy.";
     pub const HELLO_MISSING: &'static str =
         "Windows Hello is not available: unlock with the password (config security.unlockMethod).";
+    pub const PURGE_PENDING: &'static str =
+        "Not everything is deleted yet. BetterRecall deletes the rest as soon as it can.";
     pub const PURGED_DURING: &'static str = "A purge ran during the export; nothing was written.";
     pub const SETTINGS_UNREADABLE: &'static str =
         "settings.json could not be read. Reset the settings or fix the file first.";
@@ -212,6 +214,9 @@ pub fn friendly_server_error(error: Option<&str>) -> String {
         Some(AgentErrors::NO_IMAGE) => tr("This capture has no image to describe.").to_string(),
         Some(AgentErrors::PROVIDER_UNREACHABLE) => {
             tr("The provider could not be reached. Check the endpoint and your connection.").to_string()
+        }
+        Some(AgentErrors::PURGE_PENDING) => {
+            tr("Not everything is deleted yet. BetterRecall deletes the rest as soon as it can.").to_string()
         }
         Some(AgentErrors::PROVIDER_TIMEOUT) => {
             tr("The provider did not answer in time.").to_string()

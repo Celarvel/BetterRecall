@@ -11,7 +11,7 @@ use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -164,6 +164,7 @@ pub struct EncryptedStore {
     pub(crate) rebuild_batch_rows: AtomicUsize,
     // LOCK: taken before wl and held for a whole purge; the purge gives wl back between slices.
     purge_gate: Mutex<()>,
+    closing_for_purge_all: AtomicBool,
     rows: AtomicI64,
     vectors: AtomicI64,
     listeners: Mutex<Vec<(u64, PurgeListener)>>,
@@ -257,6 +258,7 @@ impl EncryptedStore {
             legacy_rebuild_min_free_bytes: AtomicI64::new(64 * 1024 * 1024),
             rebuild_batch_rows: AtomicUsize::new(32),
             purge_gate: Mutex::new(()),
+            closing_for_purge_all: AtomicBool::new(false),
             rows: AtomicI64::new(0),
             vectors: AtomicI64::new(0),
             listeners: Mutex::new(Vec::new()),
@@ -266,7 +268,7 @@ impl EncryptedStore {
             boot_instant,
         };
         store.open_main()?;
-        store.finish_stopped_purge();
+        store.finish_stopped_purge(None);
         Ok(store)
     }
 
@@ -1970,13 +1972,17 @@ impl EncryptedStore {
         Ok(())
     }
 
-    fn delete_bulk(&self) -> Result<usize, StoreError> {
+    fn delete_bulk(&self, batch: i64) -> Result<usize, StoreError> {
         let mut total = 0;
         loop {
             {
                 let mut st = self.enter_write_priority();
                 st.check_open()?;
-                let slice = Self::purge_left(st.w()?, BULK_SLICE_ROWS)?;
+                // PRIVACY: Delete all removes the files next, and purge_left still holds these rows should it fail.
+                if self.closing_for_purge_all.load(Ordering::Acquire) {
+                    return Ok(total + Self::count_purge_left(st.w()?, batch)?);
+                }
+                let slice = Self::purge_left(st.w()?, Some(batch), i64::MIN, BULK_SLICE_ROWS)?;
                 if slice.is_empty() {
                     return Ok(total);
                 }
@@ -1988,22 +1994,49 @@ impl EncryptedStore {
         }
     }
 
-    // PRIVACY: a purge stopped by a crash or an error goes on at the next open, before anyone can read the rows that are left.
-    fn finish_stopped_purge(&self) {
-        let res = (|| -> Result<usize, StoreError> {
-            if !Self::has_purge_left(self.wl.lock().w()?)? {
-                return Ok(0);
+    // PRIVACY: a purge stopped by a crash or an error goes on at the next open and in every maintenance run. A slice that fails does not hold up the others.
+    fn finish_stopped_purge(&self, cancel: Option<&AtomicBool>) {
+        let mut after = i64::MIN;
+        let mut total = 0;
+        let mut failed = None;
+        loop {
+            // LOCK: purge_gate comes before wl; a running purge is not waited for, since the next maintenance run comes back here.
+            let gate = match self.purge_gate.try_lock() {
+                Ok(g) => g,
+                Err(TryLockError::Poisoned(e)) => e.into_inner(),
+                Err(TryLockError::WouldBlock) => break,
+            };
+            let mut slice = Vec::new();
+            let res = self.maintenance_slice(cancel, |st| {
+                slice = Self::purge_left(st.w()?, None, after, BULK_SLICE_ROWS)?;
+                if !slice.is_empty() {
+                    self.fts_bulk_delete_on(st.w()?)?;
+                    total += self.delete_rows_locked(st, &slice)?;
+                    Self::forget_purge_left(st.w()?, &slice)?;
+                }
+                Ok(())
+            });
+            if let Err(e) = res {
+                failed = Some(e);
             }
-            let n = self.delete_bulk()?;
-            let st = self.wl.lock();
-            Self::migrate_fts(st.w()?)?;
-            checkpoint_locked(&st);
-            Ok(n)
-        })();
-        match res {
-            Ok(0) => {}
-            Ok(n) => Log::info(&format!("purge finished after a stop: {n} rows removed")),
-            Err(e) => Log::error_err("stopped purge not finished", &e.to_string()),
+            let Some(&last) = slice.last() else {
+                break;
+            };
+            after = last;
+            drop(gate);
+            thread::sleep(FTS_REBUILD_PAUSE);
+        }
+        if total > 0 {
+            Log::info(&format!("stopped purge: {total} more rows removed"));
+            let words = self.maintenance_slice(cancel, |st| {
+                Self::migrate_fts(st.w()?)?;
+                checkpoint_locked(st);
+                Ok(())
+            });
+            failed = words.err().or(failed);
+        }
+        if let Some(e) = failed.filter(|e| !matches!(e, StoreError::Cancelled)) {
+            Log::error_err("stopped purge not finished", &e.to_string());
         }
     }
 
@@ -2147,14 +2180,18 @@ impl EncryptedStore {
         st.check_open()?;
         let rids = Self::select_scope(st.w()?, scope)?;
         let deleted = if rids.len() > BULK_DELETE_ROWS {
-            let begun = Self::keep_purge_left(st.w()?, &rids)
-                .and_then(|()| Self::fence_and_wipe_traces_locked(&mut st, scope));
+            // PRIVACY: the rows are written down last, so an error up to here leaves nothing that is deleted later without a word.
+            let begun = Self::fence_and_wipe_traces_locked(&mut st, scope)
+                .and_then(|()| Self::keep_purge_left(st.w()?, &rids));
             match begun {
-                Ok(()) => {
+                Ok(batch) => {
                     drop(st);
-                    let res = self.delete_bulk();
+                    let res = self.delete_bulk(batch);
                     st = self.enter_write_priority();
-                    res
+                    res.map_err(|e| {
+                        Log::error_err("purge stopped, goes on in the next maintenance", &e.to_string());
+                        StoreError::PurgePending
+                    })
                 }
                 Err(e) => Err(e),
             }
@@ -2165,6 +2202,9 @@ impl EncryptedStore {
             })
         };
         let res = deleted.and_then(|n| {
+            if self.closing_for_purge_all.load(Ordering::Acquire) {
+                return Ok(n);
+            }
             Self::migrate_fts(st.w()?)?;
             checkpoint_locked(&st);
             Log::info(&format!("purge ({}) removed {n} rows", scope.kind));
@@ -3374,6 +3414,7 @@ impl EncryptedStore {
         retention: bool,
         cancel: Option<&AtomicBool>,
     ) -> Result<(), StoreError> {
+        self.finish_stopped_purge(cancel);
         let sw = Instant::now();
         let now = Utc::now();
         let cutoff =
@@ -3799,7 +3840,8 @@ impl EncryptedStore {
             newest: None,
             scope: None,
         }));
-        // LOCK: purge_gate comes before wl, so a purge that gives wl back between slices finishes first and does not fail on a closed store.
+        // LOCK: purge_gate comes before wl; the flag makes a running bulk purge stop at its next slice and report its rows as deleted, so this wait is short.
+        self.closing_for_purge_all.store(true, Ordering::Release);
         let _gate = self.purge_gate.lock().unwrap_or_else(|e| e.into_inner());
         // LOCK: always acquire wl before rl; never acquire rl before wl.
         let mut st = self.wl.lock();

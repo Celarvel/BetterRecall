@@ -13,6 +13,7 @@ use crate::store::encrypted_store::{EncryptedStore, StaleOcrRow, in_list};
 use crate::win32;
 
 const KF_CLEAN_KEY: &str = "kf_clean";
+const SIDE_VERSION: &str = "2";
 const SHORTEN_KEY: &str = "shorten_to";
 const SQLITE_FULL: i32 = 13;
 const MB: i64 = 1024 * 1024;
@@ -29,6 +30,8 @@ pub(crate) const OCR_ROWS: &str =
 
 // PRIVACY: vecidx holds sign bits, app and site names. The triggers live in the file, so every delete in vectors, also one by an older version, removes the row here in the same transaction.
 const SIDE_SCHEMA: &str = "
+    DROP TRIGGER IF EXISTS vectors_side_changed;
+    DROP TABLE IF EXISTS purge_left;
     CREATE TABLE IF NOT EXISTS vecspaces(
       id INTEGER PRIMARY KEY, model_id TEXT NOT NULL, revision TEXT NOT NULL, UNIQUE(model_id, revision));
     CREATE TABLE IF NOT EXISTS vecidx(
@@ -65,7 +68,7 @@ const SIDE_SCHEMA: &str = "
     CREATE TRIGGER IF NOT EXISTS vectors_side_deleted AFTER DELETE ON vectors BEGIN
       DELETE FROM vecidx WHERE rid = old.rid;
     END;
-    CREATE TABLE IF NOT EXISTS purge_left(rid INTEGER PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS purge_left(rid INTEGER PRIMARY KEY, batch INTEGER NOT NULL);
     CREATE TRIGGER IF NOT EXISTS captures_purge_left AFTER DELETE ON captures BEGIN
       DELETE FROM purge_left WHERE rid = old.rid;
     END;
@@ -79,7 +82,8 @@ const SIDE_SCHEMA: &str = "
 impl EncryptedStore {
     pub(crate) fn migrate_side_index(&self, w: &Connection) -> Result<(), StoreError> {
         if w.query_scalar_string("SELECT v FROM meta WHERE k='vecidx'", &[])?
-            .is_some()
+            .as_deref()
+            == Some(SIDE_VERSION)
         {
             // PRIVACY: a full disk must not keep an updated store closed, so a failed repair is tried again at the next open.
             if let Err(e) = Self::repair_side_rows(w) {
@@ -100,7 +104,7 @@ impl EncryptedStore {
     }
 
     fn side_index_bytes(captures: i64, vectors: i64) -> i64 {
-        2 * (captures * 150 + vectors * 400) + 8 * MB
+        2 * (captures * 80 + vectors * 200) + 4 * MB
     }
 
     pub fn check_migration_space(free: Option<i64>, need: i64) -> Result<(), StoreError> {
@@ -115,7 +119,10 @@ impl EncryptedStore {
         w.exec_batch(SIDE_SCHEMA)?;
         w.exec_batch("DELETE FROM vecidx")?;
         w.exec_batch(FILL_SIDE_ROWS)?;
-        w.exec_batch("INSERT OR REPLACE INTO meta(k, v) VALUES('vecidx', '1')")?;
+        w.execute(
+            "INSERT OR REPLACE INTO meta(k, v) VALUES('vecidx', $v)",
+            &[("$v", Value::Text(SIDE_VERSION))],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -129,6 +136,7 @@ impl EncryptedStore {
             return Ok(());
         }
         let tx = Self::begin_write(w)?;
+        w.exec_batch("DELETE FROM vectors WHERE NOT EXISTS(SELECT 1 FROM captures c WHERE c.rid = vectors.rid)")?;
         w.exec_batch("DELETE FROM vecidx WHERE NOT EXISTS(SELECT 1 FROM vectors v WHERE v.rid = vecidx.rid)")?;
         w.exec_batch(FILL_SIDE_ROWS)?;
         tx.commit()?;
@@ -140,25 +148,45 @@ impl EncryptedStore {
         Ok(w.query_scalar_i64("SELECT 1 FROM purge_left LIMIT 1", &[])?.is_some())
     }
 
-    pub(crate) fn purge_left(w: &Connection, limit: usize) -> Result<Vec<i64>, StoreError> {
+    pub(crate) fn purge_left(
+        w: &Connection,
+        batch: Option<i64>,
+        after: i64,
+        limit: usize,
+    ) -> Result<Vec<i64>, StoreError> {
         Self::space_ids(
             w,
-            "SELECT rid FROM purge_left ORDER BY rid LIMIT $n",
-            &[("$n", Value::Int64(limit as i64))],
+            "SELECT rid FROM purge_left WHERE rid > $a AND ($b IS NULL OR batch = $b) ORDER BY rid LIMIT $n",
+            &[
+                ("$a", Value::Int64(after)),
+                ("$b", batch.map_or(Value::Null, Value::Int64)),
+                ("$n", Value::Int64(limit as i64)),
+            ],
         )
     }
 
+    pub(crate) fn count_purge_left(w: &Connection, batch: i64) -> Result<usize, StoreError> {
+        let n = w.query_scalar_i64(
+            "SELECT count(*) FROM purge_left WHERE batch = $b",
+            &[("$b", Value::Int64(batch))],
+        )?;
+        Ok(n.unwrap_or(0) as usize)
+    }
+
     // PRIVACY: SQLite hands a deleted rid out again; the trigger on captures takes every deleted rid out of purge_left, so a new capture with that rid stays.
-    pub(crate) fn keep_purge_left(w: &Connection, rids: &[i64]) -> Result<(), StoreError> {
+    pub(crate) fn keep_purge_left(w: &Connection, rids: &[i64]) -> Result<i64, StoreError> {
         let tx = Self::begin_write(w)?;
+        let batch = w
+            .query_scalar_i64("SELECT coalesce(max(batch), 0) + 1 FROM purge_left", &[])?
+            .unwrap_or(1);
         for chunk in rids.chunks(500) {
             w.exec_batch(&format!(
-                "INSERT OR IGNORE INTO purge_left(rid) SELECT rid FROM captures WHERE rid IN ({})",
+                "INSERT OR REPLACE INTO purge_left(rid, batch) SELECT rid, {batch} FROM captures WHERE rid IN ({})",
                 in_list(chunk)
             ))?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(batch)
     }
 
     pub(crate) fn forget_purge_left(w: &Connection, rids: &[i64]) -> Result<(), StoreError> {

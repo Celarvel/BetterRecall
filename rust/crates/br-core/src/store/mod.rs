@@ -46,6 +46,8 @@ pub enum StoreError {
     NotOpen,
     #[error("Not enough free disk space to update the store. Free up at least {0} MB.")]
     NoSpace(i64),
+    #[error("Not everything is deleted yet. BetterRecall deletes the rest as soon as it can.")]
+    PurgePending,
     #[error("{0}")]
     KeyLost(String),
     #[error("{0}")]

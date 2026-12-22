@@ -494,3 +494,90 @@ fn a_restored_store_file_is_swept_l5() {
     t.store().run_maintenance(&set, false).expect("sweep");
     assert_eq!(1, keyframes(&t, &month));
 }
+
+fn stop_at(t: &TempStore, title: &str) {
+    raw_conn(t)
+        .exec_batch(&format!(
+            "CREATE TRIGGER stop BEFORE DELETE ON captures WHEN old.title = '{title}' BEGIN SELECT RAISE(ABORT, 'stop'); END"
+        ))
+        .expect("trigger");
+}
+
+#[test]
+fn rows_left_by_one_purge_do_not_touch_the_next_r1() {
+    let _why = br_testwhy::why!("0.8.0 review R1: rows left by a failed purge were deleted first by the next purge, which then failed at the same row with nothing deleted, or reported more rows than its preview; each purge now works through its own rows only");
+    let t = TempStore::new();
+    let s = t.store();
+    let a = Utc::now() - ChronoDuration::hours(9);
+    let b = Utc::now() - ChronoDuration::hours(5);
+    synthetic(s, 1500, a, "A");
+    synthetic(s, 1200, b, "B");
+    stop_at(&t, "A 700");
+    let first = s.purge(&range(a, a + ChronoDuration::hours(2)));
+    assert!(matches!(first, Err(StoreError::PurgePending)), "{first:?}");
+    assert_eq!(1000, count(&t, "SELECT count(*) FROM purge_left"));
+    assert_eq!(1200, s.purge(&range(b, b + ChronoDuration::hours(2))).expect("second"));
+    assert_eq!(1000, count(&t, "SELECT count(*) FROM purge_left"));
+    assert_side_table_matches(&t, 1000, "second purge");
+}
+
+#[test]
+fn maintenance_finishes_a_stopped_purge_r2() {
+    let _why = br_testwhy::why!("0.8.0 review R2: rows of a failed purge waited for the next start; maintenance now deletes them, and one row that still fails does not hold up the others");
+    let t = TempStore::new();
+    let s = t.store();
+    let from = Utc::now() - ChronoDuration::hours(9);
+    synthetic(s, 1500, from, TOKEN);
+    stop_at(&t, &format!("{TOKEN} 100"));
+    assert!(s.purge(&range(from, from + ChronoDuration::hours(2))).is_err());
+    assert_eq!(1500, s.stats().expect("stats").rows);
+    let set = Settings::default();
+    s.run_maintenance(&set, false).expect("maintenance");
+    assert_eq!(500, s.stats().expect("stats").rows);
+    raw_conn(&t).exec_batch("DROP TRIGGER stop").expect("drop");
+    s.run_maintenance(&set, false).expect("maintenance");
+    assert_side_table_matches(&t, 0, "maintenance");
+    assert!(!token_in_text_index(&t));
+}
+
+#[test]
+fn a_purge_that_fails_before_its_first_row_leaves_nothing_behind_r2() {
+    let _why = br_testwhy::why!("0.8.0 review R2: when the traces of a purge could not be deleted its rows stayed visible and were deleted later without a word; the rows are now saved only after the traces are gone");
+    let t = TempStore::new();
+    let s = t.store();
+    let from = Utc::now() - ChronoDuration::hours(9);
+    synthetic(s, 1100, from, "Row");
+    s.add_history("query", from + ChronoDuration::minutes(1), 10).expect("history");
+    raw_conn(&t)
+        .exec_batch("CREATE TRIGGER stop BEFORE DELETE ON search_history BEGIN SELECT RAISE(ABORT, 'stop'); END")
+        .expect("trigger");
+    let res = s.purge(&range(from, from + ChronoDuration::hours(2)));
+    assert!(matches!(res, Err(StoreError::Sqlite(_))), "{res:?}");
+    assert_eq!(0, count(&t, "SELECT count(*) FROM purge_left"));
+    assert_eq!(1100, s.stats().expect("stats").rows);
+}
+
+#[test]
+fn a_vector_without_a_capture_is_repaired_once_r4() {
+    let _why = br_testwhy::why!("0.8.0 review R4: a vector without a capture never gets a side row, so the row counts differed for good and every open repaired again; the repair deletes such vectors");
+    let mut t = TempStore::new();
+    add_ready(t.store(), Utc::now(), "Kept", &vec_seeded(1), "a.exe", true);
+    raw_conn(&t)
+        .exec_batch("INSERT INTO vectors SELECT 999, model_id, revision, dim, vec, bin FROM vectors LIMIT 1")
+        .expect("lone vector");
+    t.reopen();
+    assert_side_table_matches(&t, 1, "repair");
+}
+
+#[test]
+fn a_store_of_the_first_side_table_version_opens_r5() {
+    let _why = br_testwhy::why!("0.8.0 review R5: a development store with the first version of the side table has no purge_left table and did not open; the version in meta changed, so the tables are made again");
+    let mut t = TempStore::new();
+    add_ready(t.store(), Utc::now(), "Kept", &vec_seeded(1), "a.exe", true);
+    t.close();
+    raw_conn(&t)
+        .exec_batch("DROP TRIGGER captures_purge_left; DROP TABLE purge_left; UPDATE meta SET v = '1' WHERE k = 'vecidx'")
+        .expect("first version");
+    t.reopen();
+    assert_side_table_matches(&t, 1, "new version");
+}
