@@ -497,6 +497,7 @@ fn chat_source_of(m: &CaptureMeta) -> ChatSource {
         site: m.site.clone(),
         replay_id: m.replay_id.clone(),
         replay_offset_ms: m.replay_offset_ms,
+        num: None,
     }
 }
 

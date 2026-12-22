@@ -755,6 +755,7 @@ pub struct ChatSource {
     pub site: String,
     pub replay_id: Option<String>,
     pub replay_offset_ms: Option<i32>,
+    pub num: Option<i32>,
 }
 
 #[derive(Debug, Clone)]
