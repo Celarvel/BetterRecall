@@ -22,7 +22,7 @@ use gpui_component::{h_flex, v_flex};
 use crate::args::Page;
 use crate::fluent::controls::{
     FluentButton, FluentDropdownButton, FluentHyperlinkButton, FluentInfoBar, FluentToggleSwitch,
-    InfoBarSeverity, MenuFlyoutEntry, fluent_card, render_content_dialog, render_content_dialog_async, render_dropdown_popup,
+    InfoBarSeverity, MenuFlyoutEntry, fluent_card, render_content_dialog, render_content_dialog_scroll, render_content_dialog_async, render_dropdown_popup,
     render_fluent_number_box, render_fluent_text_box, render_menu_flyout,
 };
 use crate::fluent::breadcrumb::FluentBreadcrumb;
@@ -383,14 +383,13 @@ pub fn render_turn_on_dialog(
     on_ok: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
     on_cancel: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    render_content_dialog(
+    render_content_dialog_scroll(
         w.id(),
         w.title(),
         body(w.message()).text_color(t.text_primary).into_any_element(),
         w.primary(),
         tr("Cancel"),
         true,
-        false,
         t,
         on_ok,
         on_cancel,
@@ -3901,14 +3900,13 @@ impl SettingsShellView {
             SettingsDialog::ConfirmCloudProvider { provider } => {
                 let w = TurnOnWarning::Cloud { provider_label: provider_display_name(provider).to_string() };
                 let provider = provider.clone();
-                Some(render_content_dialog(
+                Some(render_content_dialog_scroll(
                     "settings-ai-provider-confirm",
                     w.title(),
                     body(w.message()).text_color(t.text_primary).into_any_element(),
                     tr("Switch and end guarantee"),
                     tr("Cancel"),
                     true,
-                    false,
                     t,
                     cx.listener(move |this, _, _, cx| {
                         this.dialog = None;
