@@ -3,8 +3,7 @@
 
 //! Owner-drawn Fluent Setup wizard window (plan 0.7.0 section 1).
 
-use std::ffi::{OsString, c_void};
-use std::os::windows::ffi::OsStrExt;
+use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -46,7 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{PCWSTR, w};
 
 use crate::cli::{Action, CliArgs, load_dev_catalog};
-use crate::ctx::Ctx;
+use crate::ctx::{Ctx, to_wide_nul};
 use crate::edition::{
     effective_build, installed_edition, resolve_edition, unsupported_windows_message,
 };
@@ -3549,6 +3548,109 @@ fn loword(v: usize) -> u16 {
     (v & 0xFFFF) as u16
 }
 
-fn to_wide_nul(s: &str) -> Vec<u16> {
-    OsString::from(s).encode_wide().chain(Some(0)).collect()
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(action: Action, page: PageId) -> FluentApp {
+        let model = WizardModel::new(WizardInit { action, ..Default::default() });
+        let root = std::env::temp_dir().join("br-j6-scene");
+        FluentApp {
+            hwnd: HWND::default(),
+            ctx: Ctx::for_test(&root, r"Software\BetterRecallTests\j6-scene"),
+            exe: PathBuf::new(),
+            allow_downgrade: false,
+            licence_text: String::new(),
+            catalog: None,
+            dev_catalog: None,
+            planned: PlannedSelections::default(),
+            remaining: None,
+            model,
+            page_ids: vec![page, page],
+            page_index: 1,
+            system_check: false,
+            first_language: 0,
+            lang_open: false,
+            lang_hot: 0,
+            picked_dark: None,
+            gate: Arc::new(CancelGate::new()),
+            bytes_done: Arc::new(AtomicU64::new(0)),
+            bytes_total: Arc::new(AtomicU64::new(0)),
+            download_start: None,
+            worker_started: false,
+            worker_handle: None,
+            finish_message: None,
+            exit_code: 0,
+            hw_issues: Vec::new(),
+            windows_build: 26100,
+            installed_version: None,
+            incoming_version: None,
+            speed: Arc::new(std::sync::Mutex::new(None)),
+            tour: None,
+            progress_status: String::new(),
+            progress_detail: String::new(),
+            progress_pos: 0,
+            progress_marquee: false,
+            marquee_phase: 0.0,
+            marquee_timer_on: false,
+            tour_timer_on: false,
+            cancel_pending: false,
+            dpi: 96,
+            palette: fluent::palette(ThemeKind::Light, None, false),
+            reduced_motion: true,
+            fonts: Some(Fonts::new(1.0, 26100)),
+            canvas: None,
+            scene: Scene::default(),
+            wrapped: None,
+            scroll_y: 0,
+            drag_thumb: None,
+            hover: None,
+            pressed: None,
+            focus: None,
+            show_focus: false,
+            tracking_mouse: false,
+        }
+    }
+
+    fn scene(app: &mut FluentApp) -> Scene {
+        app.build_scene(720, 540, &mut Painter::default())
+    }
+
+    #[test]
+    fn back_arrow_hidden_where_back_is_dead_and_finish_shown_on_end_pages() {
+        let _why = br_testwhy::why!("84fe146 (U34, V28): the wizard left a dead Back button on Progress/Finish and hid Finish; the footer draws no Back there and draws Finish on the end page (J6: now checks the owner-drawn footer)");
+        let shown = |page| {
+            let s = scene(&mut app(Action::Install, page));
+            [ControlId::Back, ControlId::Next, ControlId::Finish]
+                .map(|id| s.controls.iter().any(|c| c.id == id))
+        };
+        assert_eq!([false, false, false], shown(PageId::Progress));
+        assert_eq!([false, false, true], shown(PageId::Finish));
+        assert_eq!([true, true, false], shown(PageId::Ready));
+    }
+
+    #[test]
+    fn uninstall_warning_sits_below_all_radios() {
+        let _why = br_testwhy::why!("84fe146 (V28): keep-models uninstall warning appeared under wrong radio; warning and confirm checkbox must sit below all 3 radios (J6: now checks the owner-drawn page)");
+        for keep_models in [false, true] {
+            let mut a = app(Action::Uninstall, PageId::UninstallConfirm);
+            a.model.delete_data = true;
+            a.model.keep_models = keep_models;
+            let warn = wide(if keep_models {
+                strings::UNINSTALL_WARNING_KEEP_MODELS
+            } else {
+                strings::UNINSTALL_WARNING
+            });
+            let mut painter = Painter::default();
+            let s = a.build_scene(720, 540, &mut painter);
+            let rect = |id| s.controls.iter().find(|c| c.id == id).expect("control").rect;
+            let radios = [ControlId::UninstallKeep, ControlId::UninstallKeepModels, ControlId::UninstallDelete].map(rect);
+            let lowest = radios.iter().map(|r| r.y + r.h).fold(0.0, f32::max);
+            let text = painter.text_rect(&warn).expect("warning text");
+            let check = rect(ControlId::UninstallUnderstand);
+            assert!(text.top as f32 > lowest, "warning below the radios");
+            assert!(check.y >= text.bottom as f32, "confirm box below the warning");
+            assert_eq!(radios[0].x, check.x, "left edge");
+        }
+    }
 }

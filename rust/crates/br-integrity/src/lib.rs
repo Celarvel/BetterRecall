@@ -11,8 +11,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
 use std::time::SystemTime;
 
 use br_contracts::DataPaths;
@@ -44,6 +44,7 @@ pub fn exit_code_for(err: &IntegrityError) -> i32 {
 }
 
 const HASH_BUF_LEN: usize = 1024 * 1024;
+const MAX_HASH_THREADS: usize = 4;
 const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 
 #[cfg(br_release)]
@@ -680,15 +681,8 @@ pub fn check_dir_with_exempt(
         }
     }
 
-    let mut buf = vec![0u8; HASH_BUF_LEN];
-    for idx in present_indices {
-        let entry = &manifest.files[idx];
-        let full = root.join(&entry.path);
-        let actual = hash_file(&full, &entry.path, &mut buf)?;
-        if actual != entry.sha256 {
-            return Err(IntegrityError::Changed(entry.path.clone()));
-        }
-    }
+    let present: Vec<&ManifestFile> = present_indices.iter().map(|&i| &manifest.files[i]).collect();
+    check_hashes(root, &present)?;
 
     let listed: HashSet<String> = manifest
         .files
@@ -982,6 +976,46 @@ fn read_required_file(path: &Path, label: &str) -> Result<Vec<u8>, IntegrityErro
             source: e,
         }),
     }
+}
+
+fn check_hashes(root: &Path, entries: &[&ManifestFile]) -> Result<(), IntegrityError> {
+    let mut order: Vec<usize> = (0..entries.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(entries[i].size));
+    let results: Vec<OnceLock<Result<(), IntegrityError>>> =
+        entries.iter().map(|_| OnceLock::new()).collect();
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut buf = vec![0u8; HASH_BUF_LEN];
+        while let Some(&i) = order.get(next.fetch_add(1, AtomicOrdering::Relaxed)) {
+            let entry = entries[i];
+            let result = hash_file(&root.join(&entry.path), &entry.path, &mut buf).and_then(|actual| {
+                if actual == entry.sha256 {
+                    Ok(())
+                } else {
+                    Err(IntegrityError::Changed(entry.path.clone()))
+                }
+            });
+            let _ = results[i].set(result);
+        }
+    };
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(MAX_HASH_THREADS)
+        .min(entries.len());
+    std::thread::scope(|scope| {
+        for _ in 1..threads {
+            let _ = std::thread::Builder::new()
+                .name("br-integrity-hash".to_string())
+                .spawn_scoped(scope, work);
+        }
+        work();
+    });
+    for (entry, result) in entries.iter().zip(results) {
+        result
+            .into_inner()
+            .unwrap_or_else(|| Err(IntegrityError::Changed(entry.path.clone())))?;
+    }
+    Ok(())
 }
 
 fn hash_file(path: &Path, rel: &str, buf: &mut [u8]) -> Result<String, IntegrityError> {

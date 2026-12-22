@@ -695,6 +695,11 @@ impl Painter {
         self.texts.push(op);
     }
 
+    #[cfg(test)]
+    pub fn text_rect(&self, text: &[u16]) -> Option<RECT> {
+        self.texts.iter().find(|t| t.text == text).map(|t| t.rect)
+    }
+
     pub fn drop_texts_under(&mut self, r: RectF) {
         let r = r.to_rect();
         self.texts.retain(|t| {

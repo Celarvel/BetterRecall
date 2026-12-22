@@ -3,7 +3,6 @@
 
 //! Owner-drawn Fluent Setup wizard (plan 0.7.0 section 1).
 
-pub mod dark;
 pub mod fluent;
 pub mod ids;
 pub mod model;

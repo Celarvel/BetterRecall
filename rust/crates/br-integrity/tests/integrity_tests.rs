@@ -661,3 +661,35 @@ fn remove_known_driver_dumps_cleans_only_kernel_errors_txt() {
         Err(IntegrityError::Unlisted(ref p)) if p.eq_ignore_ascii_case("worker\\other.errors.txt")
     ));
 }
+
+#[test]
+fn check_dir_finds_a_change_in_every_file_with_parallel_hashing() {
+    let _why = br_testwhy::why!("F9: files are hashed on several threads; every file must still be hashed and the first bad path in the list reported");
+    let dir = TempDir::new("parallel-hash");
+    let key = KeyPair::generate();
+    let names: Vec<String> = (0..24).map(|i| format!("f{i:02}.bin")).collect();
+    let data: Vec<Vec<u8>> = (0..24usize).map(|i| vec![i as u8; 1 + (i * 7919) % 50_000]).collect();
+    let files: Vec<(&str, &[u8])> = names.iter().map(String::as_str).zip(data.iter().map(Vec::as_slice)).collect();
+    create_signed_layout(&dir.path, "1.0.0", &files, &key);
+    let (_chain, trust) = single_key_trust(&key);
+    assert!(check_dir(&dir.path, &trust, Purpose::Startup).is_ok());
+    for (name, bytes) in names.iter().zip(&data) {
+        let mut bad = bytes.clone();
+        *bad.last_mut().unwrap() ^= 1;
+        fs::write(dir.path.join(name), &bad).unwrap();
+        match check_dir(&dir.path, &trust, Purpose::Startup) {
+            Err(IntegrityError::Changed(p)) => assert_eq!(&p, name),
+            other => panic!("{name}: {other:?}"),
+        }
+        fs::write(dir.path.join(name), bytes).unwrap();
+    }
+    for i in [20, 3, 11] {
+        let mut bad = data[i].clone();
+        bad[0] ^= 1;
+        fs::write(dir.path.join(&names[i]), &bad).unwrap();
+    }
+    assert!(matches!(
+        check_dir(&dir.path, &trust, Purpose::Startup),
+        Err(IntegrityError::Changed(p)) if p == names[3]
+    ));
+}

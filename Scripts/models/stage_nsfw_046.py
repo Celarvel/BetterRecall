@@ -12,12 +12,13 @@ Usage:
     python Scripts/models/stage_nsfw_046.py [--cnn-src DIR] [--emb10 DIR] [--emb11 DIR] [--out DIR] [--check]
 """
 import argparse
-import hashlib
 import json
 import re
 import shutil
 import sys
 from pathlib import Path
+
+from common import sha256
 
 CNN_FILES = [
     ("model.onnx", "model.fp32.onnx"),
@@ -28,14 +29,6 @@ CNN_FILES = [
 
 EMB11_SOURCE = "https://huggingface.co/Celarvel/BetterRecall-Embedding-1.1"
 CNN_SOURCE = "https://huggingface.co/Celarvel/Celarvel-NSFW-Filter-1.0"
-
-
-def sha256(p: Path) -> str:
-    h = hashlib.sha256()
-    with open(p, "rb") as f:
-        for b in iter(lambda: f.read(1 << 20), b""):
-            h.update(b)
-    return h.hexdigest()
 
 
 def parse_card_hashes(readme: Path) -> dict[str, str]:

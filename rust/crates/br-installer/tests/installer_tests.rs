@@ -225,6 +225,31 @@ fn unsafe_zip_entries_fail_and_clean_staging() {
 }
 
 #[test]
+fn m1_zstd_payload_extracts() {
+    let _why = br_testwhy::why!("M1: br-sign packs the payload with zstd (25 % smaller download); a Setup built without the zip zstd feature could not read its own payload");
+    let env = TestEnv::new("m1-zstd");
+    let stub = env.root.join("stub.exe");
+    let zip = env.root.join("p.zip");
+    let exe = env.root.join("setup.exe");
+    fs::write(&stub, b"MZ-STUB").expect("write stub");
+    let agent: Vec<u8> = (0..300_000u32).flat_map(|i| (i / 7).to_le_bytes()).collect();
+    let mut writer = ZipWriter::new(File::create(&zip).expect("create zip"));
+    let opts = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Zstd)
+        .compression_level(Some(19));
+    let manifest = SetupManifest { version: "0.8.0-beta".to_string(), files: 1, bytes: agent.len() as u64 };
+    writer.start_file(SETUP_JSON, opts).expect("start setup.json");
+    writer.write_all(serde_json::to_string(&manifest).unwrap().as_bytes()).expect("write setup.json");
+    writer.start_file(InstallLayout::AGENT_EXE, opts).expect("start agent");
+    writer.write_all(&agent).expect("write agent");
+    writer.finish().expect("finish zip");
+    let trailer = append_payload(&stub, &zip, &exe).expect("append");
+
+    let staged = extract_to_staging(&env.ctx, &exe, &trailer).expect("extract zstd payload");
+    assert_eq!(fs::read(staged.dir.join(InstallLayout::AGENT_EXE)).expect("read agent"), agent);
+}
+
+#[test]
 fn fresh_install_places_files_marker_and_stub() {
     let _why = br_testwhy::why!("documented: install writes payload files, .install marker (version, SHA-256, count), and exact stub exe (agents.md 3.9)");
     let env = TestEnv::new("fresh");

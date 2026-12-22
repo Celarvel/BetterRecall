@@ -6,7 +6,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
 use br_contracts::edition::SETUP_EDITION_VALUE;
@@ -22,7 +22,7 @@ use windows::Win32::System::Registry::{
 use windows::core::{PCWSTR, PWSTR};
 
 use crate::InstallError;
-use crate::ctx::Ctx;
+use crate::ctx::{Ctx, to_wide_nul};
 use crate::install::{ModelMode, SETUP_EXE};
 use crate::running::{normalized_dir_prefix, path_is_under_prefix};
 
@@ -462,43 +462,20 @@ fn open_key_opt(
 }
 
 fn set_reg_sz(hkey: HKEY, name: &str, value: &str) -> Result<(), InstallError> {
-    let wide_name = to_wide_nul(name);
-    let wide_val = to_wide_nul(value);
-    // SAFETY: wide_val is an initialized contiguous Vec<u16> of wide_val.len() * 2 bytes, read-only for the slice lifetime.
-    let bytes = unsafe {
-        std::slice::from_raw_parts(wide_val.as_ptr().cast::<u8>(), wide_val.len() * 2)
-    };
-    // SAFETY: hkey is open with write access, wide_name is NUL-terminated UTF-16, and bytes is the NUL-terminated UTF-16 value.
-    let err = unsafe {
-        RegSetValueExW(
-            hkey,
-            PCWSTR(wide_name.as_ptr()),
-            Some(0),
-            REG_SZ,
-            Some(bytes),
-        )
-    };
-    if err.is_err() {
-        return Err(reg_err(format!("writing registry string '{name}'"), err));
-    }
-    Ok(())
+    let bytes: Vec<u8> = to_wide_nul(value).into_iter().flat_map(u16::to_le_bytes).collect();
+    set_reg_value(hkey, name, REG_SZ, &bytes, "string")
 }
 
 fn set_reg_dword(hkey: HKEY, name: &str, value: u32) -> Result<(), InstallError> {
+    set_reg_value(hkey, name, REG_DWORD, &value.to_le_bytes(), "DWORD")
+}
+
+fn set_reg_value(hkey: HKEY, name: &str, kind: REG_VALUE_TYPE, bytes: &[u8], what: &str) -> Result<(), InstallError> {
     let wide_name = to_wide_nul(name);
-    let bytes = value.to_le_bytes();
-    // SAFETY: hkey is open with write access, wide_name is NUL-terminated UTF-16, and bytes holds the 4-byte DWORD.
-    let err = unsafe {
-        RegSetValueExW(
-            hkey,
-            PCWSTR(wide_name.as_ptr()),
-            Some(0),
-            REG_DWORD,
-            Some(&bytes),
-        )
-    };
+    // SAFETY: hkey is open with write access, wide_name is NUL-terminated UTF-16, and bytes holds the whole value of this kind.
+    let err = unsafe { RegSetValueExW(hkey, PCWSTR(wide_name.as_ptr()), Some(0), kind, Some(bytes)) };
     if err.is_err() {
-        return Err(reg_err(format!("writing registry DWORD '{name}'"), err));
+        return Err(reg_err(format!("writing registry {what} '{name}'"), err));
     }
     Ok(())
 }
@@ -563,10 +540,6 @@ fn delete_value_opt(hkey: HKEY, name: &str) -> Result<(), InstallError> {
     } else {
         Err(reg_err(format!("deleting registry value '{name}'"), err))
     }
-}
-
-fn to_wide_nul(s: &str) -> Vec<u16> {
-    OsString::from(s).encode_wide().chain(Some(0)).collect()
 }
 
 fn reg_err(context: String, err: WIN32_ERROR) -> InstallError {

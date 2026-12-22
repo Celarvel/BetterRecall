@@ -5,34 +5,16 @@
 //! installs, and which model set goes with it.
 
 use std::fs;
-use std::mem::size_of;
 
 use br_contracts::edition::{InstallChoice, MIN_BUILD_FULL, MIN_BUILD_LITE, install_choice};
+pub use br_contracts::edition::windows_build;
 use br_contracts::{DataPaths, Edition, strip_jsonc};
 use br_fetch::ModelSet;
-use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 
 use crate::InstallError;
 use crate::ctx::Ctx;
 use crate::install::ModelMode;
 use crate::registry;
-
-#[link(name = "ntdll")]
-unsafe extern "system" {
-    fn RtlGetVersion(lp_version_information: *mut OSVERSIONINFOW) -> i32;
-}
-
-pub fn windows_build() -> u32 {
-    let mut info = OSVERSIONINFOW {
-        dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: info is a valid stack OSVERSIONINFOW with dwOSVersionInfoSize initialized to its byte size.
-    if unsafe { RtlGetVersion(&mut info) } != 0 {
-        return 0;
-    }
-    info.dwBuildNumber
-}
 
 pub fn effective_build(dev_override: Option<u32>) -> u32 {
     dev_override.unwrap_or_else(windows_build)

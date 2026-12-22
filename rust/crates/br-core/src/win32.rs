@@ -3,6 +3,7 @@
 
 //! Win32, DPAPI, memory-locking, and NCrypt TPM bindings used by stage A1.
 
+pub use br_contracts::edition::windows_build;
 use std::ffi::c_void;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
@@ -657,28 +658,4 @@ pub unsafe fn read_kernel_sddl(handle: windows::Win32::Foundation::HANDLE) -> Op
         s
     };
     Some(result)
-}
-
-#[link(name = "ntdll")]
-unsafe extern "system" {
-    fn RtlGetVersion(
-        lp_version_information: *mut windows::Win32::System::SystemInformation::OSVERSIONINFOW,
-    ) -> i32;
-}
-
-pub fn windows_build() -> u32 {
-    static BUILD: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *BUILD.get_or_init(|| {
-        let mut info = windows::Win32::System::SystemInformation::OSVERSIONINFOW {
-            dwOSVersionInfoSize: size_of::<windows::Win32::System::SystemInformation::OSVERSIONINFOW>()
-                as u32,
-            ..Default::default()
-        };
-        // SAFETY: info is a valid stack OSVERSIONINFOW with dwOSVersionInfoSize initialized to its exact size.
-        if unsafe { RtlGetVersion(&mut info) } == 0 {
-            info.dwBuildNumber
-        } else {
-            0
-        }
-    })
 }

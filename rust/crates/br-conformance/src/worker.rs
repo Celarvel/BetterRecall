@@ -2,16 +2,15 @@
 // Copyright (c) Celarvel
 
 //! Worker harness (port of tests/BetterRecall.Worker.Tests/TestEnv.cs and the layout fixture in
-//! EndToEndTests.cs): scratch folders under `BR_TEST_TMP`, synthetic model installs, staging the
+//! EndToEndTests.cs): synthetic model installs, staging the
 //! built worker next to a stand-in `BetterRecall.Agent.exe`, and the agent end of the worker pipe
 
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus};
-use std::sync::Once;
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use br_contracts::{
     BinaryFrame, DataPaths, FrameError, InstallLayout, PipeNames, Settings, WorkerRequest,
@@ -28,71 +27,12 @@ use windows::Win32::System::Pipes::{
 };
 use windows::core::PCWSTR;
 
-pub const LAYOUT_ENV: &str = "BR_LAYOUT_DIR";
-
-pub fn repo_root() -> PathBuf {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("..");
-    br_contracts::full_path(&p).unwrap_or(p)
-}
-
-pub fn layout_dir() -> Result<PathBuf, String> {
-    let (dir, from) = match std::env::var_os(LAYOUT_ENV).filter(|v| !v.is_empty()) {
-        Some(v) => (PathBuf::from(v), LAYOUT_ENV.to_string()),
-        None => (
-            repo_root().join("artifacts").join("dev"),
-            "the default".to_string(),
-        ),
-    };
-    let worker = InstallLayout::full(&dir, InstallLayout::WORKER_EXE);
-    if worker.is_file() {
-        assert_layout_version(&dir, &worker);
-        Ok(dir)
-    } else {
-        Err(format!(
-            "no built layout: {} ({from}) has no {}; set {LAYOUT_ENV}",
-            dir.display(),
-            InstallLayout::WORKER_EXE
-        ))
-    }
-}
-
-pub fn exe_product_version(exe: &Path) -> Option<String> {
-    let bytes = std::fs::read(exe).ok()?;
-    let key: Vec<u8> = "ProductVersion\0"
-        .encode_utf16()
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    let at = bytes.windows(key.len()).rposition(|w| w == key.as_slice())? + key.len();
-    let value: Vec<u16> = bytes[at..]
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|c| u16::from_le_bytes(*c))
-        .skip_while(|&u| u == 0)
-        .take_while(|&u| u != 0)
-        .collect();
-    (!value.is_empty()).then(|| String::from_utf16_lossy(&value))
-}
-
-pub fn assert_layout_version(layout: &Path, exe: &Path) {
-    let want = env!("CARGO_PKG_VERSION");
-    let got = exe_product_version(exe);
-    assert!(
-        got.as_deref() == Some(want),
-        "stale layout: {} is version {} but the tests are {want}; rebuild it with python Scripts/dev_build.py \
-         (or point {LAYOUT_ENV} at a fresh build)",
-        layout.display(),
-        got.as_deref().unwrap_or("unknown"),
-    );
-}
+pub use crate::layout::{TempDir, is_test_dir_name, repo_root, scoped};
 
 #[macro_export]
 macro_rules! require_layout {
     () => {
-        match $crate::worker::layout_dir() {
+        match $crate::layout::layout_dir($crate::layout::WORKER_EXE) {
             Ok(d) => d,
             Err(why) => {
                 eprintln!("skipped: {why}");
@@ -100,77 +40,6 @@ macro_rules! require_layout {
             }
         }
     };
-}
-
-pub fn test_root() -> PathBuf {
-    let base = std::env::var_os("BR_TEST_TMP")
-        .filter(|v| !v.to_string_lossy().trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("betterrecall-worker")
-}
-
-pub fn new_dir(tag: &str) -> PathBuf {
-    static SWEEP: Once = Once::new();
-    SWEEP.call_once(|| sweep_stale(Duration::from_secs(30 * 60)));
-    let name = PipeNames::new_worker();
-    let hex = &name[name.len() - 12..];
-    let d = test_root().join(format!("{tag}-{hex}"));
-    fs::create_dir_all(&d).expect("create test dir");
-    d
-}
-
-pub fn scoped(tag: &str) -> ScopedDir {
-    ScopedDir { path: new_dir(tag) }
-}
-
-pub struct ScopedDir {
-    path: PathBuf,
-}
-
-impl ScopedDir {
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for ScopedDir {
-    fn drop(&mut self) {
-        try_delete(&self.path);
-    }
-}
-
-pub fn is_test_dir_name(name: &str) -> bool {
-    match name.rfind('-') {
-        Some(dash) if dash > 0 => {
-            let tail = &name[dash + 1..];
-            tail.len() == 12 && tail.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        }
-        _ => false,
-    }
-}
-
-fn try_delete(d: &Path) {
-    if d.exists() {
-        let _ = fs::remove_dir_all(d);
-    }
-}
-
-fn sweep_stale(age: Duration) {
-    let Ok(entries) = fs::read_dir(test_root()) else {
-        return;
-    };
-    let cutoff = SystemTime::now() - age;
-    for e in entries.flatten() {
-        let name = e.file_name();
-        let old = e
-            .metadata()
-            .and_then(|m| m.modified())
-            .is_ok_and(|t| t <= cutoff);
-        if e.path().is_dir() && is_test_dir_name(&name.to_string_lossy()) && old {
-            try_delete(&e.path());
-        }
-    }
 }
 
 pub fn test_data_dir() -> PathBuf {
@@ -307,7 +176,7 @@ pub enum WorkerFiles {
 }
 
 pub struct StagedInstall {
-    scratch: ScopedDir,
+    scratch: TempDir,
     install: PathBuf,
 }
 

@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -29,7 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, PCWSTR, PWSTR};
 
 use crate::InstallError;
-use crate::ctx::Ctx;
+use crate::ctx::{Ctx, to_wide_nul};
 use crate::log::log_line;
 
 const AGENT_QUIT_WAIT: Duration = Duration::from_secs(10);
@@ -273,25 +273,17 @@ fn signal_named_event(name: &str) -> bool {
 fn named_event_exists(name: &str) -> bool {
     let wide = to_wide_nul(name);
     // SAFETY: wide is a NUL-terminated UTF-16 event name alive across the call.
-    let Ok(handle) =
-        (unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(wide.as_ptr())) })
-    else {
-        return false;
-    };
-    let _guard = OwnedHandle(handle);
-    true
+    unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(wide.as_ptr())) }
+        .map(OwnedHandle)
+        .is_ok()
 }
 
 fn named_mutex_exists(name: &str) -> bool {
     let wide = to_wide_nul(name);
     // SAFETY: wide is a NUL-terminated UTF-16 mutex name alive across the call.
-    let Ok(handle) =
-        (unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(wide.as_ptr())) })
-    else {
-        return false;
-    };
-    let _guard = OwnedHandle(handle);
-    true
+    unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(wide.as_ptr())) }
+        .map(OwnedHandle)
+        .is_ok()
 }
 
 fn wait_until_gone<F: Fn() -> bool>(timeout: Duration, still_present: F) {
@@ -378,10 +370,6 @@ fn terminate_pid(pid: u32, home: &Path) {
             let _ = WaitForSingleObject(handle, TERMINATE_WAIT_MS);
         }
     }
-}
-
-fn to_wide_nul(s: &str) -> Vec<u16> {
-    OsString::from(s).encode_wide().chain(Some(0)).collect()
 }
 
 struct OwnedHandle(HANDLE);

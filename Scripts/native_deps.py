@@ -202,7 +202,7 @@ def write_package_notices(dest: Path, allow_download: bool = True) -> list[str]:
     genai = sorted(p.name for p in GENAI_DIR.glob("*.dll")) if GENAI_DIR.is_dir() else []
     if genai:
         lines.append("OpenVINO GenAI and OpenVINO Tokenizers (Intel, same release as OpenVINO): Apache-2.0; "
-                     "licence text as in the OpenVINO.runtime.win folder; " + ", ".join(genai))
+                     "licence texts as listed under OpenVINO.runtime.win; " + ", ".join(genai))
     return lines
 
 

@@ -12,7 +12,7 @@ use br_contracts::{AgentStatus, DataPaths, PipeNames, Settings, UnlockReply};
 use br_core::PipeConnectResult;
 use serde_json::json;
 
-use super::env::{new_dir, random_hex, try_delete_tree};
+use crate::layout::{new_dir, random_hex, try_delete_tree};
 use super::install::Install;
 use super::mcp::McpProcessClient;
 use super::pipe::PipeClient;

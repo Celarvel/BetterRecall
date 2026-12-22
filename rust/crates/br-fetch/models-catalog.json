@@ -356,7 +356,9 @@
     },
     {
       "id": "whisper-small",
-      "sets": ["full"],
+      "sets": [
+        "full"
+      ],
       "bytes": 255131983,
       "files": [
         {
@@ -453,7 +455,9 @@
     },
     {
       "id": "whisper-base",
-      "sets": ["full"],
+      "sets": [
+        "full"
+      ],
       "bytes": 83058981,
       "files": [
         {

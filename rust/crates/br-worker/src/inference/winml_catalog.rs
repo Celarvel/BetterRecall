@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use br_contracts::AmdEpStatus;
+use br_contracts::edition::windows_build;
 
 use serde::{Deserialize, Serialize};
 
@@ -228,28 +229,6 @@ impl Drop for Catalog {
         // SAFETY: Catalog exclusively owns self.handle and self.release lives in the static LIB OnceLock.
         unsafe { (self.release)(self.handle) };
     }
-}
-
-pub fn windows_build() -> u32 {
-    use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
-    type RtlGetVersion = unsafe extern "system" fn(*mut OSVERSIONINFOW) -> i32;
-    // SAFETY: ntdll.dll is always loaded in every Windows process.
-    let Ok(ntdll) = (unsafe { libloading::Library::new("ntdll.dll") }) else {
-        return 0;
-    };
-    // SAFETY: RtlGetVersion is a standard ntdll.dll export matching the RtlGetVersion signature.
-    let Ok(get) = (unsafe { ntdll.get::<RtlGetVersion>(b"RtlGetVersion") }) else {
-        return 0;
-    };
-    let mut info = OSVERSIONINFOW {
-        dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: info is a valid stack OSVERSIONINFOW with dwOSVersionInfoSize initialized to its exact size.
-    if unsafe { get(&mut info) } < 0 {
-        return 0;
-    }
-    info.dwBuildNumber
 }
 
 pub fn enumerate() -> Result<Vec<CatalogProvider>, String> {

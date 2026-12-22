@@ -18,16 +18,22 @@ Tests named in Scripts/timing_tests.txt are skipped in the main pass and run aft
 time, since they need exact timing. Failed tests are rerun alone once; a test that passes alone
 is reported as FLAKY (congestion), not FAILED. Use --no-retry to turn that off.
 
+The test in SLOW_TEST only sleeps for most of its minute, so it runs beside the main pass. A run of the
+whole workspace also checks the scripts in SCRIPT_CHECKS with --self-test.
+
 Prints a summary (passed, failed, flaky, failing test names) and the log path.
 Exit 0 when every test passed, 1 on failures, 2 when cargo itself failed.
 """
 
 import argparse
+import concurrent.futures
 import datetime
+import io
 import os
 import re
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -43,6 +49,9 @@ BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
 RESULT_RE = re.compile(r"^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored")
 FAILED_RE = re.compile(r"^test (\S+) \.\.\. FAILED$")
 FAILED_LIST_RE = re.compile(r"^    (\S+)$")
+
+SLOW_TEST = ("br-conformance", "agent_presence_guard", "weakening_setting_needs_fresh_presence_and_confirm_presence_lifts_it")
+SCRIPT_CHECKS = ("models/model_catalog.py", "release_layout.py", "native_deps.py", "dev_build.py", "build_installer.py")
 
 
 def build_env(slot: str = "dev", debug_info: bool = False) -> dict:
@@ -96,9 +105,11 @@ def main() -> int:
     Path(env["BR_TEST_TMP"]).mkdir(parents=True, exist_ok=True)
     log_path = LOG_DIR / f"tests-{datetime.datetime.now():%Y%m%d-%H%M%S}.log"
 
+    slow_crate, slow_binary, slow_name = SLOW_TEST
+    slow = not filtered and (not args.package or slow_crate in args.package)
     passes = []
     main_rest = list(rest)
-    for t in timing:
+    for t in timing + [slow_name] * slow:
         main_rest += ["--skip", t]
     passes.append(("main", base_cmd(args) + (["--"] + main_rest if main_rest else [])))
     if timing:
@@ -107,9 +118,25 @@ def main() -> int:
     passed = failed = ignored = 0
     failing: list[str] = []
     code = 0
-    with open(log_path, "w", encoding="utf-8", errors="replace") as log:
-        for label, cmd in passes:
-            p, f, i, names, c = run_pass(cmd, env, log, label)
+    with open(log_path, "w", encoding="utf-8", errors="replace") as log, \
+            concurrent.futures.ThreadPoolExecutor(2) as pool:
+        slow_log = io.StringIO()
+        slow_cmd = base_cmd(args) + ["--test", slow_binary, "--", *rest, slow_name, "--exact"]
+        beside = [pool.submit(run_pass, slow_cmd, env, slow_log, "slow")] if slow else []
+        in_turn = pool.submit(lambda: [run_pass(cmd, env, log, label) for label, cmd in passes])
+        try:
+            # Short waits: on Windows Ctrl+C does not interrupt a blocking read or wait.
+            while concurrent.futures.wait([in_turn, *beside], timeout=0.3).not_done:
+                pass
+        except KeyboardInterrupt:
+            stop_running()
+            print(f"stopped; log: {log_path}")
+            raise
+        finally:
+            concurrent.futures.wait([in_turn, *beside])
+            log.write(slow_log.getvalue())
+        done = in_turn.result() + [b.result() for b in beside]
+        for p, f, i, names, c in done:
             passed += p
             failed += f
             ignored += i
@@ -129,6 +156,11 @@ def main() -> int:
             failed -= len(flaky)
             passed += len(flaky)
             failing = still
+        if not args.package and not filtered:
+            bad = script_checks(log)
+            passed += len(SCRIPT_CHECKS) - len(bad)
+            failed += len(bad)
+            failing += bad
 
     print(f"passed {passed}, failed {max(failed, len(failing))}, ignored {ignored}")
     for name in flaky:
@@ -144,11 +176,38 @@ def main() -> int:
     return 0
 
 
+RUNNING: list[subprocess.Popen] = []
+STOPPED = threading.Event()
+
+
+def stop_running() -> None:
+    """Ends the cargo runs started here with their test programs: they have their own hidden console, so Ctrl+C misses them."""
+    STOPPED.set()
+    for proc in list(RUNNING):
+        if proc.poll() is None and os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, creationflags=CREATE_NO_WINDOW)
+        elif proc.poll() is None:
+            proc.kill()
+
+
+def script_checks(log) -> list[str]:
+    failing = []
+    for name in SCRIPT_CHECKS:
+        r = subprocess.run([sys.executable, str(ROOT / "Scripts" / name), "--self-test"], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW if os.name == "nt" else 0)
+        log.write(f"== {name} --self-test: exit {r.returncode}\n{r.stdout}{r.stderr}")
+        if r.returncode != 0:
+            failing.append(f"Scripts/{name}")
+    return failing
+
+
 def run_pass(cmd: list[str], env: dict, log, label: str):
     flags = CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 0
     passed = failed = ignored = 0
     failing: list[str] = []
     in_failures_list = False
+    if STOPPED.is_set():
+        return 0, 0, 0, [], 1
     log.write(f"== {label}: " + " ".join(cmd) + "\n")
     log.flush()
     proc = subprocess.Popen(
@@ -163,6 +222,9 @@ def run_pass(cmd: list[str], env: dict, log, label: str):
         encoding="utf-8",
         errors="replace",
     )
+    RUNNING.append(proc)
+    if STOPPED.is_set():
+        stop_running()
     assert proc.stdout is not None
     for line in proc.stdout:
         log.write(line)

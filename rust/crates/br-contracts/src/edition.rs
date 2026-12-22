@@ -3,12 +3,33 @@
 
 //! Lite/Full edition and the Windows build floor of each feature (plan 0.4.2 item 9).
 
+use std::sync::OnceLock;
+
+use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
+
 pub const MIN_BUILD_LITE: u32 = 19041;
 pub const MIN_BUILD_FULL: u32 = 22000;
 
 pub const SETUP_EDITION_VALUE: &str = "SetupEdition";
 
 pub const EDITIONS: &[&str] = &["full", "lite"];
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn RtlGetVersion(lp_version_information: *mut OSVERSIONINFOW) -> i32;
+}
+
+pub fn windows_build() -> u32 {
+    static BUILD: OnceLock<u32> = OnceLock::new();
+    *BUILD.get_or_init(|| {
+        let mut info = OSVERSIONINFOW {
+            dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: info is a valid stack OSVERSIONINFOW with dwOSVersionInfoSize initialized to its exact size.
+        if unsafe { RtlGetVersion(&mut info) } == 0 { info.dwBuildNumber } else { 0 }
+    })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Edition {

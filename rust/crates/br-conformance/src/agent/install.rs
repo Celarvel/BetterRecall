@@ -13,7 +13,7 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Threading::{CreateMutexW, INFINITE, ReleaseMutex, WaitForSingleObject};
 use windows::core::PCWSTR;
 
-use super::env::{test_root, try_delete_tree};
+use crate::layout::{layout_dir, test_root, try_delete_tree};
 
 #[derive(Debug)]
 pub struct Install {
@@ -27,12 +27,12 @@ impl Install {
         static INSTALL: OnceLock<Option<Install>> = OnceLock::new();
         INSTALL
             .get_or_init(|| {
-                let Some(layout) = layout_dir() else {
-                    eprintln!(
-                        "br-conformance: skipped, no install layout (set BR_LAYOUT_DIR to a built layout, \
-                         or build <repo>\\artifacts\\dev)"
-                    );
-                    return None;
+                let layout = match layout_dir(InstallLayout::AGENT_EXE) {
+                    Ok(l) => l,
+                    Err(why) => {
+                        eprintln!("br-conformance: skipped, {why}");
+                        return None;
+                    }
                 };
                 Some(stage(&layout, Path::new(driver_exe)))
             })
@@ -54,29 +54,6 @@ impl Install {
     pub fn worker_exe(&self) -> PathBuf {
         InstallLayout::full(&self.install_dir, InstallLayout::WORKER_EXE)
     }
-}
-
-pub fn layout_dir() -> Option<PathBuf> {
-    if let Ok(v) = std::env::var("BR_LAYOUT_DIR")
-        && !v.trim().is_empty()
-    {
-        let p = PathBuf::from(v.trim());
-        assert!(
-            p.join(InstallLayout::AGENT_EXE).is_file(),
-            "BR_LAYOUT_DIR '{}' has no {}",
-            p.display(),
-            InstallLayout::AGENT_EXE
-        );
-        crate::worker::assert_layout_version(&p, &p.join(InstallLayout::AGENT_EXE));
-        return Some(p);
-    }
-    let dev = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\..\artifacts\dev");
-    let agent = dev.join(InstallLayout::AGENT_EXE);
-    if !agent.is_file() {
-        return None;
-    }
-    crate::worker::assert_layout_version(&dev, &agent);
-    Some(dev)
 }
 
 fn full_worker() -> bool {

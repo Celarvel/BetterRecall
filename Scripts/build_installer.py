@@ -24,11 +24,11 @@ import shutil
 import struct
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_env as shared_env  # noqa: E402
+from common import crt_static_target_dir, read_cargo_version, run, sha256_file, strip_trust_root_env  # noqa: E402
 import dev_build  # noqa: E402
 import release_layout  # noqa: E402
 
@@ -36,7 +36,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SETUP_EXE = "BetterRecall-Setup.exe"
 VCRUNTIME_DLLS = {"vcruntime140.dll", "vcruntime140_1.dll"}
 # Everything a build reads (0.4.3 re-sign only): a change here means the layout must be rebuilt.
-BUILD_INPUTS = ["rust", "native", "assets", "Scripts/build_installer.py", "Scripts/dev_build.py",
+BUILD_INPUTS = ["rust", "native", "assets", "Scripts/build_installer.py", "Scripts/common.py", "Scripts/dev_build.py",
                 "Scripts/release_layout.py", "Scripts/native_deps.py", "LICENSE", "LICENSING.md", "LICENSES",
                 "docs/releases"]
 BUILD_STAMP = "build-stamp.json"
@@ -96,15 +96,6 @@ def read_build_stamp(out_dir: Path) -> dict:
         return json.loads((out_dir / BUILD_STAMP).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-
-
-def read_cargo_version(cargo_path: Path | None = None) -> str:
-    path = cargo_path or (ROOT / "rust" / "Cargo.toml")
-    data = tomllib.loads(path.read_text(encoding="utf-8"))
-    ver = data.get("workspace", {}).get("package", {}).get("version")
-    if not isinstance(ver, str) or not ver.strip():
-        raise SystemExit(f"build_installer: [workspace.package] version not found in {path}")
-    return ver.strip()
 
 
 def check_version(ver: str) -> str:
@@ -273,21 +264,6 @@ def assert_exes_embed_trust(paths: list[Path], trust_dir: Path) -> None:
         )
 
 
-def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        while chunk := f.read(1024 * 1024):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def run(cmd: list[str], env: dict[str, str], cwd: Path = ROOT) -> None:
-    print(">", " ".join(cmd), flush=True)
-    r = subprocess.run(cmd, cwd=cwd, env=env)
-    if r.returncode != 0:
-        raise SystemExit(f"build_installer: command failed ({r.returncode}): {' '.join(cmd)}")
-
-
 DEFAULT_TIMESTAMP_URL = "http://timestamp.acs.microsoft.com"
 
 
@@ -384,11 +360,6 @@ def sign_layout_binaries(
     return signed_files
 
 
-def crt_static_target_dir(env: dict[str, str]) -> Path:
-    base = Path(env["CARGO_TARGET_DIR"]) if env.get("CARGO_TARGET_DIR") else (ROOT / "artifacts" / "cargo")
-    return base.resolve() / "crt-static"
-
-
 def _make_synthetic_pe(dll_names: list[str]) -> bytes:
     """Builds a minimal PE32+ image with one .rdata section containing an import table."""
     buf = bytearray(0x400)
@@ -442,7 +413,7 @@ def _self_test() -> None:
     assert pe_checksum_and_security_dir(b"not a pe") is None
 
     # 5. Unsigned builds strip ambient trust/release-key vars (S7-12).
-    cleaned = _strip_trust_root_env({
+    cleaned = strip_trust_root_env({
         "PATH": "x",
         "BR_TRUST_ROOT": "trust-dir",
         "BR_RELEASE_PUBKEY": "a.pem",
@@ -478,11 +449,6 @@ def _self_test() -> None:
 
 def _without_passphrase(env: dict[str, str]) -> dict[str, str]:
     return {k: v for k, v in env.items() if k.upper() != "BR_SIGN_PASSPHRASE"}
-
-
-def _strip_trust_root_env(env: dict[str, str]) -> dict[str, str]:
-    targets = {"BR_TRUST_ROOT", "BR_RELEASE_PUBKEY", "BETTERRECALLRELEASEPUBKEY", DEV_ENV}
-    return {k: v for k, v in env.items() if k.upper() not in targets}
 
 
 def default_out_dir(dev: bool) -> Path:
@@ -567,7 +533,7 @@ def main() -> None:
     layout_dir = out_dir / "layout"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    env = _strip_trust_root_env(os.environ.copy())
+    env = strip_trust_root_env(os.environ.copy(), DEV_ENV)
     if a.dev:
         env[DEV_ENV] = "1"
         env["CARGO_TARGET_DIR"] = str(shared_env.target_dir(env=env))
@@ -598,7 +564,7 @@ def main() -> None:
 
         if not shutil.which("cargo"):
             raise SystemExit("build_installer: cargo not found on PATH")
-        static_env = _strip_trust_root_env(build_env.copy())
+        static_env = strip_trust_root_env(build_env.copy(), DEV_ENV)
         if a.dev:
             static_env[DEV_ENV] = "1"
         existing_flags = static_env.get("RUSTFLAGS", "").strip()

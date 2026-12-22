@@ -43,6 +43,7 @@ def find_signtool(kits_bin: Path) -> Path:
 
 
 def sha256_file(path: Path) -> str:
+    """Local copy of common.sha256_file: this script is copied alone into the sandbox (docs/release-signing.md)."""
     h = hashlib.sha256()
     with path.open("rb") as f:
         while chunk := f.read(1024 * 1024):
