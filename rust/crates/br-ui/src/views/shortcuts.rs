@@ -231,7 +231,7 @@ impl ShortcutsView {
                 k,
                 "control" | "alt" | "shift" | "platform" | "meta" | "super"
             ) {
-                rec.message = tr("Add Ctrl, Alt or Win.").to_string();
+                rec.message = no_combo_hint(&ks.modifiers).to_string();
                 rec.can_save = false;
                 cx.notify();
             }
@@ -318,6 +318,14 @@ impl ShortcutsView {
                 cx.notify();
             }),
         ))
+    }
+}
+
+fn no_combo_hint(m: &gpui::Modifiers) -> &'static str {
+    if m.control || m.alt || m.platform {
+        tr("This key can't be used. Press another one.")
+    } else {
+        tr("Add Ctrl, Alt or Win.")
     }
 }
 
@@ -471,5 +479,17 @@ mod tests {
         assert!(!shortcut_shown("replay", false));
         assert!(shortcut_shown("replay", true));
         assert!(shortcut_shown("search", false));
+    }
+}
+
+#[cfg(test)]
+mod hint_tests {
+    use super::no_combo_hint;
+
+    #[test]
+    fn unusable_key_gets_its_own_hint_h15() {
+        let _why = br_testwhy::why!("s21 H15: Ctrl+Enter answered Add Ctrl, Alt or Win although Ctrl was held; a held modifier now says that the key can't be used");
+        assert!(no_combo_hint(&gpui::Modifiers { control: true, ..Default::default() }).contains("can't be used"));
+        assert_eq!(no_combo_hint(&gpui::Modifiers { shift: true, ..Default::default() }), "Add Ctrl, Alt or Win.");
     }
 }

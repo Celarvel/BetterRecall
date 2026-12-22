@@ -257,6 +257,10 @@ impl PresencePrompt {
         self.dialog.is_some()
     }
 
+    pub fn is_waiting(&self) -> bool {
+        self.hello || self.is_open()
+    }
+
     pub fn subscribe_enter<V: 'static>(
         &self,
         get: fn(&mut V) -> &mut PresencePrompt,
@@ -385,7 +389,9 @@ impl PresencePrompt {
             cx.notify();
             return;
         }
-        get(view).hello = true;
+        let p = get(view);
+        p.hello = true;
+        let ticket = p.epoch.ticket();
         cx.spawn_in(window, async move |weak, cx| {
             let res = cx
                 .background_spawn({
@@ -394,6 +400,10 @@ impl PresencePrompt {
                 })
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| {
+                // PRIVACY: a Windows Hello check that ends after the change was cancelled confirms nothing.
+                if !ticket.is_open() {
+                    return;
+                }
                 get(this).hello = false;
                 match classify_hello_presence(res, agent.password_status().set) {
                     HelloPresenceOutcome::Confirmed => Self::retry(get, agent, done, window, cx),
@@ -499,6 +509,7 @@ impl PresencePrompt {
         p.input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
         p.epoch.close();
         p.dialog = None;
+        p.hello = false;
         p.busy = false;
         p.drop_pending();
         done(view, Err(tr(PRESENCE_CANCEL_TEXT).to_string()), window, cx);

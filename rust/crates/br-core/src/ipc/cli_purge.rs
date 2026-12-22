@@ -25,6 +25,10 @@ impl CliPurge {
     pub const HINT_YES: &'static str =
         "Not confirmed. Run it in a console to answer the prompt, or add --yes.";
 
+    pub const LOST: &'static str =
+        "BetterRecall closed the connection. It is not known whether the command ran.";
+    const LOST_PREVIEW: &'static str = "BetterRecall closed the connection. Nothing was deleted.";
+
     pub fn applies<S: AsRef<str>>(words: &[S]) -> bool {
         words.len() >= 2
             && words[0].as_ref().eq_ignore_ascii_case("purge")
@@ -45,6 +49,7 @@ impl CliPurge {
         W2: Write,
     {
         let Some(preview) = (opts.request)(opts.preview_line) else {
+            let _ = writeln!(opts.prompt, "{}", Self::LOST_PREVIEW);
             return 1;
         };
         let _ = writeln!(opts.output, "{preview}");
@@ -97,6 +102,7 @@ impl CliPurge {
 
         let confirm_line = format!("purge confirm {token}");
         let Some(done) = (opts.request)(&confirm_line) else {
+            let _ = writeln!(opts.prompt, "{}", Self::LOST);
             return 1;
         };
         let _ = writeln!(opts.output, "{done}");

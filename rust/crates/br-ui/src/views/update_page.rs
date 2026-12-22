@@ -32,6 +32,10 @@ use crate::views::templates::TransferRate;
 
 pub type SettingsChangedCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
+fn says_up_to_date(st: &UpdateStatus) -> bool {
+    !st.available && st.last_check.is_some() && st.state != "error"
+}
+
 pub(crate) fn busy_poll_delay(polls: u32) -> std::time::Duration {
     std::time::Duration::from_secs(if polls < 30 { 1 } else { 5 })
 }
@@ -208,7 +212,7 @@ impl UpdateView {
         if st.state == "error"
             && let Some(err) = st.error.as_deref().filter(|e| !e.trim().is_empty())
         {
-            self.result_banner = Some((InfoBarSeverity::Error, err.to_string()));
+            self.result_banner = Some((InfoBarSeverity::Error, crate::agent_text::agent_text(err).to_string()));
         }
         self.status = st;
         cx.notify();
@@ -328,7 +332,7 @@ impl UpdateView {
                 } else if phase == "failed" {
                     (
                         InfoBarSeverity::Error,
-                        trf("Update failed: {0}", &[&final_error.unwrap_or(e.message)]),
+                        trf("Update failed: {0}", &[&crate::agent_text::agent_text(final_error.as_deref().unwrap_or(&e.message))]),
                     )
                 } else {
                     (InfoBarSeverity::Error, e.message)
@@ -516,7 +520,7 @@ impl Render for UpdateView {
                 .filter(|&b| b > 0)
                 .map(|b| trf("Download size: {0}", &[&format_decimal_size(b)]));
             (trf("Version {0} is available", &[&ver]), det)
-        } else if st.last_check.is_some() {
+        } else if says_up_to_date(st) {
             (tr("BetterRecall is up to date.").to_string(), None)
         } else {
             (String::new(), None)
@@ -835,5 +839,23 @@ mod tests {
         assert!(!notes_url_allowed("https://github.com/Celarvel/BetterRecall/releases/tag/v1 x"));
         assert!(!notes_url_allowed(""));
         assert!(notes_url_allowed("https://github.com/Celarvel/BetterRecall/releases/tag/v0.4.6"));
+    }
+}
+
+#[cfg(test)]
+mod headline_tests {
+    use super::says_up_to_date;
+
+    #[test]
+    fn failed_check_does_not_say_up_to_date_h13() {
+        let _why = br_testwhy::why!("s21 H13: after a failed check the page showed the error and still said BetterRecall is up to date because an older check had worked");
+        use crate::mock::{AgentApi, MockAgent, MockOptions};
+        let mut st = MockAgent::new(MockOptions::default()).update_status();
+        st.available = false;
+        st.last_check = Some(chrono::Utc::now());
+        st.state = "idle".to_string();
+        assert!(says_up_to_date(&st));
+        st.state = "error".to_string();
+        assert!(!says_up_to_date(&st));
     }
 }

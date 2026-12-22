@@ -239,6 +239,9 @@ impl GateEditor {
             MenuCmd::Edit => {
                 if menu.target == MenuTarget::Rule {
                     self.select(Some(Selection::Trigger), window, cx);
+                    if self.selection != Some(Selection::Trigger) {
+                        return;
+                    }
                 }
                 self.set_pane_visible(Pane::Props, true);
                 self.panes.last_shown = Some(Pane::Props);
@@ -289,7 +292,9 @@ impl GateEditor {
     }
 
     fn duplicate_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_props(window, cx);
+        if self.hold_invalid(window, cx) {
+            return;
+        }
         let (Some(doc), Some(idx)) = (self.doc.as_mut(), self.selected_rule) else {
             return;
         };

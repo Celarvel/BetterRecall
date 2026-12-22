@@ -1022,3 +1022,33 @@ fn ureq_send_and_describe_body_honour_cancel_and_timeout_s4_6() {
         "expected Timeout, got {to_res:?}"
     );
 }
+
+#[test]
+fn open_ai_calls_with_the_same_index_stay_apart_s21_e15() {
+    let _why = br_testwhy::why!("s21 E15: some local servers give every tool call index 0 or none, so two calls were joined into one with broken arguments; a new id with a name starts a new call");
+    for index in ["\"index\":0,", ""] {
+        let part = |id: &str, name: &str, args: &str| {
+            let f = if name.is_empty() { String::new() } else { format!("\"name\":\"{name}\",") };
+            let id = if id.is_empty() { String::new() } else { format!("\"id\":\"{id}\",") };
+            format!("data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{{index}{id}\"function\":{{{f}\"arguments\":{args:?}}}}}]}}}}]}}\n\n")
+        };
+        let sse = [
+            part("a", "search_history", "{\"query\":"),
+            part("", "", "\"one\"}"),
+            part("b", "search_history", "{\"query\":"),
+            part("b", "", "\"two\"}"),
+            "data: [DONE]\n\n".to_string(),
+        ]
+        .concat();
+        let turn = OpenAiChat
+            .read_stream(&mut Cursor::new(sse.into_bytes()), &mut |_| {}, &CancelToken::none())
+            .unwrap();
+        let got: Vec<(&str, &str)> = turn
+            .calls
+            .iter()
+            .map(|c| (c.id.as_str(), c.args["query"].as_str().unwrap()))
+            .collect();
+        assert_eq!(vec![("a", "one"), ("b", "two")], got);
+        assert_eq!(2, turn.assistant["tool_calls"].as_array().unwrap().len());
+    }
+}

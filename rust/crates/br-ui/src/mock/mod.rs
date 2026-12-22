@@ -200,10 +200,10 @@ pub fn friendly_server_error(error: Option<&str>) -> String {
                 .to_string()
         }
         Some(AgentErrors::AI_OFF) => {
-            tr("Cloud describe is off. Turn it on in Settings > Inference & Performance > Cloud describe.").to_string()
+            tr("AI Features is off. Turn it on in Settings > Inference & Performance > AI Features.").to_string()
         }
         Some(AgentErrors::NO_API_KEY) => {
-            tr("No API key is set for this provider. Add one in Settings > Inference & Performance > Cloud describe.")
+            tr("No API key is set for this provider. Add one in Settings > Inference & Performance > AI Features.")
                 .to_string()
         }
         Some(AgentErrors::API_KEY_RULE) => {

@@ -400,7 +400,11 @@ where
         let Some(name) = p.get("name").and_then(Value::as_str) else {
             return error_reply(id, -32602, "Invalid params");
         };
-        let args = p.get("arguments").and_then(Value::as_object);
+        let given: Option<Map<String, Value>> = p.get("arguments").and_then(Value::as_object).map(|a| {
+            let set = a.iter().filter(|(_, v)| !v.is_null());
+            set.map(|(k, v)| (k.clone(), v.clone())).collect()
+        });
+        let args = given.as_ref();
         let structured = self.supports_structured(modern);
 
         let mut search_page: Option<SearchPage> = None;
