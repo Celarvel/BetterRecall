@@ -30,8 +30,8 @@ struct ManagerState {
     mcp: Option<Arc<PipeServer>>,
     local_api: Option<Arc<LocalApiServer>>,
     picking_port: bool,
-    api_retry: bool,
-    api_fails: u32,
+    api_retry: Option<i32>,
+    api_fails: (i32, u32),
     public_ipc: Option<IpcSettings>,
     stopped: bool,
     settings_guard: Option<ListenerGuard>,
@@ -75,8 +75,8 @@ impl PipeManager {
                     mcp: None,
                     local_api: None,
                     picking_port: false,
-                    api_retry: false,
-                    api_fails: 0,
+                    api_retry: None,
+                    api_fails: (0, 0),
                     public_ipc: None,
                     stopped: false,
                     settings_guard: None,
@@ -409,18 +409,24 @@ fn apply_settings(inner: &Arc<ManagerInner>) {
         {
             api_stop = st.local_api.take();
         }
+        if !want_api {
+            st.api_retry = None;
+        }
+        if !want_api || st.api_fails.0 != port {
+            st.api_fails = (port, 0);
+        }
         if want_api && st.local_api.is_none() {
             if port == 0 {
                 if !st.picking_port {
                     st.picking_port = spawn_port_pick(inner);
                 }
             } else {
-                st.local_api = try_create_api(inner, port, st.api_fails == 0);
+                st.local_api = try_create_api(inner, port, st.api_fails.1 == 0);
                 if st.local_api.is_some() {
-                    st.api_fails = 0;
-                } else if !st.api_retry {
-                    st.api_retry = spawn_api_retry(inner, st.api_fails);
-                    st.api_fails += 1;
+                    st.api_fails.1 = 0;
+                } else if st.api_retry != Some(port) {
+                    st.api_retry = spawn_api_retry(inner, port, st.api_fails.1).then_some(port);
+                    st.api_fails.1 += 1;
                 }
             }
         }
@@ -435,7 +441,7 @@ fn apply_settings(inner: &Arc<ManagerInner>) {
 }
 
 // LOCK: another program can hold the port for a while; the thread keeps only a weak link and ends after one try.
-fn spawn_api_retry(inner: &Arc<ManagerInner>, fails: u32) -> bool {
+fn spawn_api_retry(inner: &Arc<ManagerInner>, port: i32, fails: u32) -> bool {
     let weak = Arc::downgrade(inner);
     let wait = std::time::Duration::from_secs((5u64 << fails.min(6)).min(300));
     let spawned = std::thread::Builder::new()
@@ -443,7 +449,12 @@ fn spawn_api_retry(inner: &Arc<ManagerInner>, fails: u32) -> bool {
         .spawn(move || {
             std::thread::sleep(wait);
             if let Some(inner) = weak.upgrade() {
-                inner.gate.lock().unwrap_or_else(|e| e.into_inner()).api_retry = false;
+                {
+                    let mut st = inner.gate.lock().unwrap_or_else(|e| e.into_inner());
+                    if st.api_retry == Some(port) {
+                        st.api_retry = None;
+                    }
+                }
                 apply_settings(&inner);
             }
         });
