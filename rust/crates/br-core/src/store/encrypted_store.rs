@@ -60,6 +60,7 @@ pub(crate) const KIND_REPLAY: i32 = 2;
 
 pub(crate) const ALL_KINDS: i32 = 7;
 
+const SWEEP_BATCH: usize = 500;
 const RRF_K: usize = 60;
 const FTS_CANDIDATES: usize = 200;
 const FTS_FILTERED_CANDIDATES: usize = 4000;
@@ -3283,20 +3284,17 @@ impl EncryptedStore {
             })?;
         }
 
-        let need_orphans = self.maintenance_slice(cancel, |st| Ok(!st.orphans_swept))?;
+        // PRIVACY: the flag is set before the first month, so an image delete that fails during the sweep asks for another one.
+        let need_orphans = self
+            .maintenance_slice(cancel, |st| Ok(!std::mem::replace(&mut st.orphans_swept, true)))?;
         if need_orphans {
-            let mut orphans = 0usize;
-            let months = self.maintenance_slice(cancel, |_| Ok(self.kf_months()))?;
-            for m in months {
-                self.maintenance_slice(cancel, |st| {
-                    orphans += self.delete_orphan_keyframes_locked(st, &m)?;
-                    Ok(())
-                })?;
-            }
-            self.maintenance_slice(cancel, |st| {
-                st.orphans_swept = true;
-                Ok(())
-            })?;
+            let orphans = match self.sweep_orphan_keyframes(cancel) {
+                Ok(n) => n,
+                Err(e) => {
+                    self.wl.lock().orphans_swept = false;
+                    return Err(e);
+                }
+            };
             if orphans > 0 {
                 Log::info(&format!("maintenance: {orphans} orphan keyframes deleted"));
             }
@@ -3393,38 +3391,59 @@ impl EncryptedStore {
         guard
     }
 
+    fn sweep_orphan_keyframes(&self, cancel: Option<&AtomicBool>) -> Result<usize, StoreError> {
+        let mut orphans = 0usize;
+        for m in self.maintenance_slice(cancel, |_| Ok(self.kf_months()))? {
+            let mut after = i64::MIN;
+            while let Some((last, n)) = self
+                .maintenance_slice(cancel, |st| self.delete_orphan_keyframes_locked(st, &m, after))?
+            {
+                orphans += n;
+                after = last;
+            }
+        }
+        Ok(orphans)
+    }
+
     fn delete_orphan_keyframes_locked(
         &self,
         st: &mut WriteState,
         month: &str,
-    ) -> Result<usize, StoreError> {
-        let mut rows = HashSet::new();
+        after: i64,
+    ) -> Result<Option<(i64, usize)>, StoreError> {
+        let mut rids = Vec::with_capacity(SWEEP_BATCH);
         {
-            let mut stmt = st
-                .w()?
-                .prepare("SELECT rid FROM captures WHERE kf_month=$m AND has_keyframe=1")?;
+            let Some(kc) = self.kf_conn(st, month, false)? else {
+                return Ok(None);
+            };
+            let mut stmt = kc.prepare("SELECT rid FROM kf WHERE rid>$a ORDER BY rid LIMIT $n")?;
+            stmt.bind_all(&[
+                ("$a", Value::Int64(after)),
+                ("$n", Value::Int64(SWEEP_BATCH as i64)),
+            ])?;
+            while stmt.step()? {
+                rids.push(stmt.get_i64(0)?);
+            }
+        }
+        let Some(&last) = rids.last() else {
+            return Ok(None);
+        };
+        let mut owned = HashSet::new();
+        {
+            let mut stmt = st.w()?.prepare(&format!(
+                "SELECT rid FROM captures WHERE rid IN ({}) AND +kf_month=$m AND has_keyframe=1",
+                in_list(&rids)
+            ))?;
             stmt.bind_named("$m", Value::Text(month))?;
             while stmt.step()? {
-                rows.insert(stmt.get_i64(0)?);
+                owned.insert(stmt.get_i64(0)?);
             }
         }
-        let Some(kc) = self.kf_conn(st, month, false)? else {
-            return Ok(0);
-        };
-        let mut orphans = Vec::new();
-        {
-            let mut stmt = kc.prepare("SELECT rid FROM kf")?;
-            while stmt.step()? {
-                let rid = stmt.get_i64(0)?;
-                if !rows.contains(&rid) {
-                    orphans.push(rid);
-                }
-            }
+        rids.retain(|r| !owned.contains(r));
+        if !rids.is_empty() {
+            self.delete_images_locked(st, month, &rids)?;
         }
-        for chunk in orphans.chunks(500) {
-            kc.exec_batch(&format!("DELETE FROM kf WHERE rid IN ({})", in_list(chunk)))?;
-        }
-        Ok(orphans.len())
+        Ok(Some((last, rids.len())))
     }
 
     pub fn take_pending_query_plan_for_test(&self) -> Result<String, StoreError> {

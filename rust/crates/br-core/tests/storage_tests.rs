@@ -880,3 +880,23 @@ fn many_captures_of_an_unreadable_month_do_not_starve_older_months() {
     assert_eq!(t.store().readable_embedding_count().expect("readable"), 0);
     assert_eq!(t.store().pending_embedding_count().expect("all"), 60);
 }
+
+#[test]
+fn the_image_sweep_reaches_past_its_first_batch() {
+    let _why = br_testwhy::why!("fix070-embed F4: the image sweep read a whole month under the write lock (1 s at 250,000 rows); it goes in batches now and must still reach the last image");
+    let t = TempStore::new();
+    let s = t.store();
+    s.seed_backlog_for_selftest(1200, t.home.path(), FAKE_WEBP, "image/webp").expect("seed");
+    let lost = s
+        .add_screen_capture(&screen(
+            Utc::now() - ChronoDuration::days(1),
+            "chrome.exe",
+            "lost",
+            true,
+        ))
+        .expect("add");
+    s.delete_row_keep_image_for_test(&lost).expect("del");
+    assert_eq!(s.keyframe_count_for_test().expect("cnt"), 1201);
+    s.run_maintenance(&Settings::default(), false).expect("maint");
+    assert_eq!(s.keyframe_count_for_test().expect("cnt"), 1200);
+}
