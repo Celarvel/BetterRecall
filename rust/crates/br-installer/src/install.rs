@@ -31,7 +31,7 @@ use crate::InstallError;
 use crate::ctx::Ctx;
 use crate::edition::{installed_edition, model_set_for};
 use crate::extract::{
-    available_disk_space, extract_to_staging_with_progress_and_spaces, read_install_marker,
+    StagingGuard, available_disk_space, extract_to_staging_with_progress_and_spaces, read_install_marker,
     sweep_stale_staging,
 };
 use crate::log::log_line;
@@ -540,6 +540,7 @@ where
         model_free_space,
         progress,
     )?;
+    let _staging = StagingGuard::new(&staged.dir, &ctx.home);
     let version = staged.manifest.version.clone();
 
     if let Err(e) = copy_stub_exe(exe, stub_len(&trailer), &staged.dir) {

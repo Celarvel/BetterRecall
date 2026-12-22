@@ -4511,3 +4511,20 @@ fn uninstall_removes_old_and_staging_folders_of_earlier_setups() {
     assert!(!old.exists() && !staging.exists());
     assert!(other.join("a.exe").is_file());
 }
+
+#[test]
+fn install_that_cannot_take_the_setup_mutex_leaves_no_staging_folder() {
+    let _why = br_testwhy::why!("s21 I10: an error between extraction and the swap returned without removing the staging folder, up to a full install in size");
+    let env = TestEnv::new("i10-staging");
+    let exe = env.build_installer("setup", b"MZ-STUB", "0.3.0-dev", &[(InstallLayout::AGENT_EXE, b"agent")]);
+    let name: Vec<u16> = PipeNames::setup_mutex_for(&env.ctx.home).encode_utf16().chain(Some(0)).collect();
+    // SAFETY: name is a NUL-terminated UTF-16 mutex name alive across the call.
+    let held = unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) }.expect("setup mutex");
+    let err = install(&env.ctx, &exe, &InstallOpts::default()).expect_err("mutex is held");
+    assert_eq!(err.exit_code(), exit_code::ALREADY_RUNNING);
+    assert!(!has_prefix_dir(&env.root, STAGING_PREFIX));
+    // SAFETY: held is the handle from CreateMutexW above and is closed once.
+    unsafe {
+        let _ = CloseHandle(held);
+    }
+}
