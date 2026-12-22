@@ -951,6 +951,8 @@ impl SettingsShellView {
                 self.dialog = None;
                 self.dialog_epoch.close();
             }
+            self.bypass.close(window, cx);
+            cx.defer_in(window, |this, window, cx| this.cancel_outside_presence(window, cx));
             self.clear_secret_inputs(window, cx);
             cx.notify();
         } else if self.active_group == "gate" {
@@ -980,6 +982,18 @@ impl SettingsShellView {
         }
         self.clear_secret_inputs(window, cx);
         cx.notify();
+    }
+
+    fn cancel_outside_presence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.outside_presence.is_open() {
+            PresencePrompt::cancel(
+                |v: &mut Self| &mut v.outside_presence,
+                Self::outside_presence_done,
+                window,
+                cx,
+                self,
+            );
+        }
     }
 
     fn dialog_done(&mut self, ticket: &DialogTicket) {
@@ -6078,6 +6092,7 @@ impl Render for SettingsShellView {
                     gpui::Focusable::focus_handle(search, cx).is_focused(window);
                 let st = SettingsKeyState {
                     dialog: this.dialog.is_some()
+                        || this.outside_presence.is_open()
                         || this.bypass.key.is_some()
                         || this.gate_view.read(cx).has_dialog(),
                     dropdown: this.open_dropdown.is_some(),
@@ -6093,6 +6108,8 @@ impl Render for SettingsShellView {
                     SettingsKey::CloseDialog => {
                         if this.dialog.is_some() {
                             this.cancel_dialog(window, cx);
+                        } else if this.outside_presence.is_open() {
+                            this.cancel_outside_presence(window, cx);
                         } else if this.bypass.key.is_some() {
                             this.bypass.close(window, cx);
                         } else {
