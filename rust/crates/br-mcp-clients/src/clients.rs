@@ -450,9 +450,9 @@ pub(crate) fn add_client(
     }
 
     let existing = read_text_file(&path)?;
-    let (existed, style, body_opt) = match &existing {
-        Some(tf) => (true, tf.style, Some(tf.body.as_str())),
-        None => (false, FileStyle::default(), None),
+    let (read, style, body_opt) = match &existing {
+        Some(tf) => (Some(tf.raw.as_slice()), tf.style, Some(tf.body.as_str())),
+        None => (None, FileStyle::default(), None),
     };
 
     let edited = match w.format {
@@ -482,7 +482,7 @@ pub(crate) fn add_client(
         });
     };
 
-    let note = write_text_file(&path, &new_text, style, existed)?;
+    let note = write_text_file(&path, &new_text, style, read)?;
     Ok(Change {
         kind,
         path,
@@ -544,7 +544,7 @@ pub(crate) fn remove_client_file(w: &WritableSpec, path: &Path) -> Result<Change
         });
     };
 
-    let note = write_text_file(&path, &new_text, existing.style, true)?;
+    let note = write_text_file(&path, &new_text, existing.style, Some(&existing.raw))?;
     Ok(Change {
         kind,
         path,

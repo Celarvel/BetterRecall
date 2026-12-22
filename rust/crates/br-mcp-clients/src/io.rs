@@ -21,6 +21,7 @@ pub(crate) struct FileStyle {
 pub(crate) struct TextFile {
     pub body: String,
     pub style: FileStyle,
+    pub raw: Vec<u8>,
 }
 
 pub(crate) fn backup_path(path: &Path) -> PathBuf {
@@ -56,6 +57,7 @@ pub(crate) fn read_text_file(path: &Path) -> Result<Option<TextFile>, ClientErro
     Ok(Some(TextFile {
         body: text.to_string(),
         style: FileStyle { has_bom, crlf },
+        raw,
     }))
 }
 
@@ -80,8 +82,9 @@ pub(crate) fn write_text_file(
     path: &Path,
     body: &str,
     style: FileStyle,
-    existed: bool,
+    read: Option<&[u8]>,
 ) -> Result<BackupNote, ClientError> {
+    let existed = read.is_some();
     let target = if existed {
         fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
     } else {
@@ -122,12 +125,23 @@ pub(crate) fn write_text_file(
     }
     bytes.extend_from_slice(normalized.as_bytes());
 
-    write_with(&target, &temp_path(&target), &bytes, true, RETRIES, |tmp, path| fs::rename(tmp, path)).map_err(
-        |source| ClientError::Io {
+    let publish = |tmp: &Path, path: &Path| {
+        let now = match fs::read(path) {
+            Ok(b) => Some(b),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        if now.as_deref() != read {
+            return Err(std::io::Error::other("another program changed the file, try again"));
+        }
+        fs::rename(tmp, path)
+    };
+    write_with(&target, &temp_path(&target), &bytes, true, RETRIES, publish).map_err(|source| {
+        ClientError::Io {
             path: strip_verbatim_prefix(target.clone()),
             source,
-        },
-    )?;
+        }
+    })?;
 
     Ok(backup)
 }
