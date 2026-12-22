@@ -384,6 +384,8 @@ pub struct AgentHost {
     storage_gate: Mutex<()>,
     session_locked: AtomicBool,
     capture_started: AtomicBool,
+    early_isolation_done: AtomicBool,
+    late_isolation_due: AtomicBool,
     late_isolation_done: AtomicBool,
     retention_skip_logged: AtomicBool,
     hotkeys_failed: Mutex<Option<Vec<String>>>,
@@ -763,6 +765,8 @@ impl AgentHost {
             storage_gate: Mutex::new(()),
             session_locked: AtomicBool::new(false),
             capture_started: AtomicBool::new(false),
+            early_isolation_done: AtomicBool::new(false),
+            late_isolation_due: AtomicBool::new(false),
             late_isolation_done: AtomicBool::new(false),
             retention_skip_logged: AtomicBool::new(false),
             hotkeys_failed: Mutex::new(None),
@@ -1080,7 +1084,7 @@ impl AgentHost {
                 .name("nsfw-models".into())
                 .spawn(move || me.run_nsfw_model_fetch());
         }
-        if s.security.memory_isolation {
+        if s.security.memory_isolation && !self.early_isolation_done.swap(true, Ordering::AcqRel) {
             MemoryIsolation::apply_early(&self.opt.install_dir);
         }
         if self.settings().budget.agent_eco_qos {
@@ -1956,16 +1960,7 @@ impl AgentHost {
         let s = self.settings();
         let lock_mem = s.security.memory_isolation;
         if lock_mem {
-            let outputs = if s.replay.enabled && s.replay.layout.eq_ignore_ascii_case("perMonitor") {
-                crate::capture::gpu_devices::GpuDevices::outputs().len() as i32
-            } else {
-                1
-            };
-            MemoryIsolation::set_working_set_floor(crate::replay::ReplayEngine::reserve_bytes(
-                &s,
-                outputs,
-                &self.core.settings().perf_context(),
-            ));
+            self.raise_working_set_floor(&s);
         }
         if let Some(guard) = self.guard() {
             let me_pg = Arc::downgrade(self);
@@ -2042,16 +2037,48 @@ impl AgentHost {
                 }
                 drop(g2);
                 let Some(h) = me.upgrade() else { return };
-                if h.settings().security.memory_isolation
-                    && !h.late_isolation_done.swap(true, Ordering::AcqRel)
-                {
-                    if let Err(e) = EncryptedStore::warm_native_callbacks() {
-                        AgentLog::warn_err("sqlite callback warm-up", &e.to_string());
-                    }
-                    let acg = std::env::var("BETTERRECALL_NO_ACG").as_deref() != Ok("1");
-                    MemoryIsolation::apply_late(acg);
-                }
+                h.late_isolation_due.store(true, Ordering::Release);
+                h.apply_late_isolation();
             });
+    }
+
+    fn raise_working_set_floor(&self, s: &Settings) {
+        let outputs = if s.replay.enabled && s.replay.layout.eq_ignore_ascii_case("perMonitor") {
+            crate::capture::gpu_devices::GpuDevices::outputs().len() as i32
+        } else {
+            1
+        };
+        MemoryIsolation::set_working_set_floor(crate::replay::ReplayEngine::reserve_bytes(
+            s,
+            outputs,
+            &self.core.settings().perf_context(),
+        ));
+    }
+
+    fn apply_late_isolation(&self) {
+        if !self.late_isolation_due.load(Ordering::Acquire)
+            || !self.settings().security.memory_isolation
+            || self.late_isolation_done.swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        if let Err(e) = EncryptedStore::warm_native_callbacks() {
+            AgentLog::warn_err("sqlite callback warm-up", &e.to_string());
+        }
+        let acg = std::env::var("BETTERRECALL_NO_ACG").as_deref() != Ok("1");
+        MemoryIsolation::apply_late(acg);
+    }
+
+    fn turn_on_memory_isolation(&self, s: &Settings) {
+        if !self.early_isolation_done.swap(true, Ordering::AcqRel) {
+            MemoryIsolation::apply_early(&self.opt.install_dir);
+        }
+        let capture = self.capture.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(cap) = capture {
+            self.raise_working_set_floor(s);
+            cap.set_lock_memory(true);
+        }
+        self.apply_late_isolation();
     }
 
     fn sync_audio_sources_async(self: &Arc<Self>) {
@@ -2530,6 +2557,9 @@ impl AgentHost {
         AgentLog::set_level(&s.log.level);
         for l in crate::host::diag_log::config_changes(&old, &s) {
             AgentLog::info(&l);
+        }
+        if s.security.memory_isolation && !old.security.memory_isolation {
+            self.turn_on_memory_isolation(&s);
         }
         self.record_settings_needs(&s);
         let active_mode = br_contracts::performance::active_mode(&stored.performance, &ctx);
