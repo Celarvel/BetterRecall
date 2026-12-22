@@ -506,7 +506,7 @@ impl AgentHost {
             && s.ocr.enabled
             && ocr_failure_drops_keyframes(&s)
             && self.keyframes().is_some_and(|k| k.ocr_failing());
-        let show = {
+        let show = self.can_notify() && {
             let mut st = self
                 .ocr_drop_balloon
                 .lock()
@@ -530,7 +530,16 @@ impl AgentHost {
         self.flush_held_notifications();
     }
 
-    fn check_fallbacks(&self) {
+    fn can_notify(&self) -> bool {
+        self.window
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|w| w.can_notify())
+    }
+
+    #[doc(hidden)]
+    pub fn check_fallbacks(&self) {
         let paused = self.pause.current().0.is_some();
         let enabled = self.settings().capture.enabled;
         if !enabled {
@@ -550,6 +559,9 @@ impl AgentHost {
         let fb_gen = super::fallbacks::generation();
         if self.fallback_gen_seen.swap(fb_gen, Ordering::AcqRel) != fb_gen {
             self.raise_status(true);
+        }
+        if !self.can_notify() {
+            return;
         }
         let due = super::fallbacks::due_notifications(Instant::now());
         if due.is_empty() {
@@ -589,7 +601,7 @@ impl AgentHost {
             self.capture().is_some_and(|c| c.capture_stalled()),
         )
         .1;
-        let show = {
+        let show = self.can_notify() && {
             let mut st = self
                 .capture_stall_balloon
                 .lock()

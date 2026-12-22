@@ -2391,3 +2391,17 @@ fn a_lock_without_an_event_from_windows_still_pauses() {
     assert!(!paused());
     agent.shutdown();
 }
+
+#[test]
+fn a_fallback_alert_waits_for_the_tray_icon() {
+    let _why = br_testwhy::why!("S21-B11: capture, text recognition and fallback alerts were marked as shown while the tray icon did not exist yet at sign-in, so the user never saw them; they stay due until a notification can be shown");
+    use br_agent::host::fallbacks;
+    let dir = TempDir::new("s21-b11");
+    let agent = common::make_test_host(&dir);
+    fallbacks::set("s21-b11-test", "test", None, 3);
+    agent.check_fallbacks();
+    let due = fallbacks::due_notifications(Instant::now());
+    fallbacks::clear("s21-b11-test");
+    assert!(due.iter().any(|f| f.component == "s21-b11-test"), "still due without a tray icon");
+    agent.shutdown();
+}
