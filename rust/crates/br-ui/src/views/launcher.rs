@@ -125,6 +125,14 @@ impl SearchSlot {
         self.running = false;
         std::mem::take(&mut self.again)
     }
+
+    fn forget(&mut self) {
+        self.again = false;
+    }
+}
+
+fn search_wanted(query: &str, ask_mode: bool) -> bool {
+    !ask_mode && !query.trim().is_empty()
 }
 
 pub struct LauncherView {
@@ -998,6 +1006,7 @@ impl LauncherView {
             self.run_search(cx);
         } else {
             self.pending_open_menu = false;
+            self.forget_search();
             self.clear_results();
             self.detail.clear();
             self.message_text.clear();
@@ -1097,11 +1106,9 @@ impl LauncherView {
         self.card_menu = None;
         self.close_modal_dialog();
         self.describe_seq = self.describe_seq.wrapping_add(1);
-        self.search_seq = self.search_seq.wrapping_add(1);
+        self.forget_search();
         self.facets_seq = self.facets_seq.wrapping_add(1);
         self.detail_seq = self.detail_seq.wrapping_add(1);
-        self.search_key = None;
-        self.search_slot.again = false;
         self.clear_results();
         self.history.clear();
         self.history_selected = None;
@@ -1112,6 +1119,12 @@ impl LauncherView {
         self.detail.clear();
         self.thumbs.clear();
         self.message_text.clear();
+    }
+
+    fn forget_search(&mut self) {
+        self.search_seq = self.search_seq.wrapping_add(1);
+        self.search_slot.forget();
+        self.search_key = None;
         self.is_busy = false;
     }
 
@@ -1249,21 +1262,22 @@ impl LauncherView {
     }
 
     fn expect_search(&mut self, cx: &mut Context<Self>) -> bool {
-        self.search_seq = self.search_seq.wrapping_add(1);
-        self.search_slot.again = false;
+        self.forget_search();
         let empty = self.query_text.trim().is_empty();
         if empty {
-            self.search_key = None;
             self.clear_results();
             self.detail.clear();
             self.message_text = tr("Type to search. Arrow keys move, Esc hides.").to_string();
         }
-        self.is_busy = !empty;
+        self.is_busy = search_wanted(&self.query_text, self.ask_mode);
         cx.notify();
-        !empty
+        self.is_busy
     }
 
     fn start_search(&mut self, cx: &mut Context<Self>) {
+        if !search_wanted(&self.query_text, self.ask_mode) {
+            return;
+        }
         self.search_key = Some(self.current_search_key());
         if !self.search_slot.claim() {
             return;
@@ -2505,10 +2519,8 @@ impl LauncherView {
                             .padding(px(0.0), px(0.0), px(0.0), px(0.0))
                             .content(glyph_icon(DISMISS, 11.0).text_color(t.text_secondary))
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.query_text.clear();
-                                this.search_input.update(cx, |inp, cx| {
-                                    inp.set_value(String::new(), window, cx);
-                                });
+                                this.forget_search();
+                                this.clear_query(window, cx);
                                 this.clear_results();
                                 this.detail.clear();
                                 this.message_text.clear();
@@ -2544,6 +2556,7 @@ impl LauncherView {
                     this.active_dropdown = None;
                     this.card_menu = None;
                     if next {
+                        this.forget_search();
                         this.detail.clear();
                         let ai_on = this.agent.settings().ai.enabled;
                         let q = this.query_text.trim().to_string();
@@ -3863,6 +3876,19 @@ mod search_key_tests {
         assert!(slot.claim());
         assert!(!slot.finish());
         assert!(slot.claim());
+    }
+
+    #[test]
+    fn a_cleared_box_starts_no_search_d36() {
+        let _why = br_testwhy::why!("D36: the X button and Ask emptied the box while a newer text waited, so an empty search went to the agent and 'Invalid q.' showed; clearing forgets the waiting text, and an empty box or Ask mode never searches");
+        let mut slot = super::SearchSlot::default();
+        assert!(slot.claim());
+        assert!(!slot.claim());
+        slot.forget();
+        assert!(!slot.finish());
+        assert!(super::search_wanted("report", false));
+        assert!(!super::search_wanted("  ", false));
+        assert!(!super::search_wanted("report", true));
     }
 
     #[test]
