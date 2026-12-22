@@ -1836,3 +1836,37 @@ fn a_part_left_from_an_older_model_file_is_fetched_again_from_the_start() {
     assert!(matches!(err, FetchError::Verify { .. }));
     assert_eq!(hits(), 4);
 }
+
+#[test]
+fn a_page_from_a_proxy_does_not_wipe_a_partial_model_file() {
+    let _why = br_testwhy::why!("sweep21 F7: a 200 answer that was not the file (a proxy page) emptied the .part before its length was looked at, so gigabytes had to be fetched again");
+    let dir = TestDir::new("proxy-page");
+    let payload: Vec<u8> = (0..9_000).map(|i| (i % 251) as u8).collect();
+    let server = LocalHttpServer::start(HashMap::from([(
+        "/model.bin".to_string(),
+        b"<html>Please sign in</html>".to_vec(),
+    )]));
+    server.config.lock().unwrap().ignore_range = true;
+    let dl = Downloader::new().with_retry_delays(vec![]);
+    let part = dir.path().join("model.bin.part");
+    fs::write(&part, &payload[..4_000]).unwrap();
+    let get = || {
+        dl.download_file(
+            &server.url("/model.bin"),
+            &dir.path().join("model.bin"),
+            payload.len() as u64,
+            &sha256_hex(&payload),
+            &NoFetchProgress,
+            &|| false,
+        )
+    };
+    assert!(matches!(get().expect_err("a page"), FetchError::Verify { .. }));
+    assert_eq!(fs::metadata(&part).unwrap().len(), 4_000);
+    {
+        let mut cfg = server.config.lock().unwrap();
+        cfg.files.insert("/model.bin".to_string(), payload.clone());
+        cfg.ignore_range = false;
+    }
+    get().expect("resumes");
+    assert_eq!(server.requests()[1].range.as_deref(), Some("bytes=4000-"));
+}

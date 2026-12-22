@@ -462,6 +462,21 @@ impl Downloader {
                 }
             }
 
+            if status == 200
+                && resume_from > 0
+                && !resp.headers().contains_key("content-encoding")
+                && resp
+                    .headers()
+                    .get("content-length")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.trim().parse::<u64>().ok())
+                    .is_some_and(|n| n != expected_size)
+            {
+                return Err(FetchError::Verify {
+                    path: dest.to_path_buf(),
+                });
+            }
+
             let appending = status == 206 && range_header.is_some();
             let mut hasher = Sha256::new();
             let mut written: u64 = 0;
