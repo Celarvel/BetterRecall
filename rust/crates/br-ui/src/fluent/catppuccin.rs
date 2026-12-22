@@ -5,7 +5,7 @@
 
 use gpui::Hsla;
 
-use super::tokens::{AccentPalette, FluentTheme, danger_states, hex_argb, with_opacity};
+use super::tokens::{AccentPalette, FluentTheme, danger_states, hex_argb, mix, with_opacity};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Flavor {
@@ -160,9 +160,10 @@ impl FluentTheme {
         t.text_tertiary = subtext0;
         t.text_disabled = overlay0;
         t.text_inverse = on_accent;
-        t.accent_text_primary = acc;
-        t.accent_text_secondary = acc;
-        t.accent_text_tertiary = acc;
+        let readable = |c| if light { mix(c, text, 0.15) } else { c };
+        t.accent_text_primary = readable(acc);
+        t.accent_text_secondary = readable(acc);
+        t.accent_text_tertiary = readable(acc);
         t.accent_text_disabled = overlay0;
         t.text_on_accent_primary = on_accent;
         t.text_on_accent_secondary = with_opacity(on_accent, 0.7);
@@ -187,7 +188,7 @@ impl FluentTheme {
         t.accent_fill_disabled = with_opacity(overlay0, 0.5);
         t.accent_selected_text_bg = with_opacity(acc, 0.35);
 
-        t.card_bg_default = if light { with_opacity(crust, 0.35) } else { with_opacity(surface0, 0.5) };
+        t.card_bg_default = if light { with_opacity(crust, 0.7) } else { with_opacity(surface0, 0.5) };
         t.layer_fill_default = base;
         t.solid_bg_base = base;
         t.solid_bg_secondary = mantle;
@@ -215,7 +216,7 @@ impl FluentTheme {
 
         t.system_success = green;
         t.system_caution = yellow;
-        t.system_critical = red;
+        t.system_critical = readable(red);
         t.system_neutral = overlay1;
         t.system_attention = acc;
         let tint = if light { 0.14 } else { 0.18 };
@@ -284,6 +285,18 @@ mod tests {
         assert_eq!(t.variant, ThemeVariant::Light);
         assert_eq!(t.accent_fill_default, opaque(0x8839ef));
         assert_eq!(t.window_bg, opaque(0xe6e9ef));
+    }
+
+    #[test]
+    fn latte_text_reads_on_cards_s20() {
+        let _why = br_testwhy::why!("s20 light theme review: accent and error text fell to 4.3:1 on the darker Latte cards; Latte mixes 15 % text colour into them");
+        use crate::fluent::tokens::{contrast_ratio, mix};
+        let t = FluentTheme::catppuccin(Flavor::Latte, "mauve");
+        let card = mix(t.nav_content_bg, Hsla { alpha: 1.0, ..t.card_bg_default }, t.card_bg_default.alpha);
+        for fg in [t.accent_text_primary, t.system_critical, t.text_secondary] {
+            let ratio = contrast_ratio(card, fg);
+            assert!(ratio >= 4.5, "{ratio} for {fg:?}");
+        }
     }
 
     #[test]

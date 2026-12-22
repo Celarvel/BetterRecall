@@ -16,10 +16,11 @@ The visual editor shows each rule as a flow: a trigger node on the left, then th
 | Move around | Drag empty space, or the middle mouse button |
 | Zoom | Ctrl + mouse wheel, or the zoom buttons (25 % to 200 %) |
 | Fit the rule | Fit button, or F |
-| Select a node | Click it; Tab and Shift+Tab move between nodes |
+| Select a node | Click it; Tab and Shift+Tab move between nodes, then on to the next control |
 | Move a node | Drag its header (it snaps to the grid) |
 | Add a step | Drag from a node's output to empty space, or right-click the canvas, then pick from the list (type to search) |
 | Connect | Drag from an output to a node's input |
+| Open the menu for a trigger or step | Right-click it, or select it and press Shift+F10: edit, add a step after it, copy, paste, duplicate, delete, turn the rule on or off |
 | Remove | Select and press Delete |
 | Copy / paste / duplicate | Ctrl+C, Ctrl+V, Ctrl+D |
 | Undo / redo | Ctrl+Z, Ctrl+Y (the code view's text editor keeps its own undo) |

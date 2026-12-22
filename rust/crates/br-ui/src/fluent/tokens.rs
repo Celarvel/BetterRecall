@@ -54,13 +54,14 @@ pub const DANGER_FILL: u32 = 0xFFC42B1C;
 pub fn danger_states(fill: Hsla) -> (Hsla, Hsla, Hsla, Hsla) {
     let (black, white) = (hex_argb(0xFF000000), hex_argb(0xFFFFFFFF));
     let text = if contrast_ratio(fill, black) > contrast_ratio(fill, white) { black } else { white };
-    let away = if luminance(text) > luminance(fill) { 0.0 } else { 1.0 };
-    let shade = |amount: f32| {
-        let c = gpui::hsla_to_rgba(fill);
-        let m = |v: f32| v + (away - v) * amount;
-        rgb_to_hsla(Rgba::new(m(c.red), m(c.green), m(c.blue), 1.0))
-    };
-    (fill, shade(0.1), shade(0.2), text)
+    let away = if luminance(text) > luminance(fill) { black } else { white };
+    (fill, mix(fill, away, 0.1), mix(fill, away, 0.2), text)
+}
+
+pub fn mix(from: Hsla, to: Hsla, amount: f32) -> Hsla {
+    let (a, b) = (gpui::hsla_to_rgba(from), gpui::hsla_to_rgba(to));
+    let m = |x: f32, y: f32| x + (y - x) * amount;
+    rgb_to_hsla(Rgba::new(m(a.red, b.red), m(a.green, b.green), m(a.blue, b.blue), 1.0))
 }
 
 pub fn with_opacity(mut c: Hsla, opacity: f32) -> Hsla {
@@ -263,6 +264,7 @@ pub struct FluentTheme {
     pub acrylic_in_app_fill_default: Hsla,
     pub smoke_fill_default: Hsla,
     pub window_bg: Hsla,
+    pub window_tint: Hsla,
 
     pub control_stroke_default: Hsla,
     pub card_stroke_default: Hsla,
@@ -418,6 +420,7 @@ impl FluentTheme {
             acrylic_in_app_fill_default: hex_argb(0xD92C2C2C),
             smoke_fill_default: hex_argb(0x4D000000),
             window_bg: hex_argb(0x00000000),
+            window_tint: hex_argb(0x00000000),
 
             control_stroke_default,
             card_stroke_default,
@@ -499,19 +502,19 @@ impl FluentTheme {
         let accent_tertiary = with_opacity(accent.dark1, 0.8);
         let accent_disabled = hex_argb(0x37000000);
 
-        let control_stroke_default = hex_argb(0x0F000000);
+        let control_stroke_default = hex_argb(0x17000000);
         let control_stroke_secondary = hex_argb(0x29000000);
         let control_stroke_on_accent_default = hex_argb(0x14FFFFFF);
         let control_stroke_on_accent_secondary = hex_argb(0x66000000);
         let control_strong_stroke_default = hex_argb(0x72000000);
 
         let subtle_transparent = hex_argb(0x00FFFFFF);
-        let subtle_secondary = hex_argb(0x09000000);
-        let subtle_tertiary = hex_argb(0x06000000);
+        let subtle_secondary = hex_argb(0x12000000);
+        let subtle_tertiary = hex_argb(0x0C000000);
         let subtle_disabled = hex_argb(0x00FFFFFF);
 
-        let layer_fill_default = hex_argb(0x80FFFFFF);
-        let card_stroke_default = hex_argb(0x0F000000);
+        let layer_fill_default = hex_argb(0x4DFFFFFF);
+        let card_stroke_default = hex_argb(0x1A000000);
 
         let text_primary = hex_argb(0xE4000000);
         let text_secondary = hex_argb(0x9E000000);
@@ -564,19 +567,20 @@ impl FluentTheme {
 
             card_bg_default: hex_argb(0xB3FFFFFF),
             layer_fill_default,
-            solid_bg_base: hex_argb(0xFFF3F3F3),
-            solid_bg_secondary: hex_argb(0xFFEEEEEE),
-            solid_bg_tertiary: hex_argb(0xFFF9F9F9),
-            solid_bg_quarternary: hex_argb(0xFFFFFFFF),
+            solid_bg_base: hex_argb(0xFFEAEAEA),
+            solid_bg_secondary: hex_argb(0xFFD9D9D9),
+            solid_bg_tertiary: hex_argb(0xFFF6F6F6),
+            solid_bg_quarternary: hex_argb(0xFFFBFBFB),
             acrylic_in_app_fill_default: hex_argb(0xD9FCFCFC),
             smoke_fill_default: hex_argb(0x4D000000),
             window_bg: hex_argb(0x00000000),
+            window_tint: hex_argb(0x12000000),
 
             control_stroke_default,
             card_stroke_default,
             surface_stroke_default: hex_argb(0x66757575),
-            surface_stroke_flyout: hex_argb(0x0F000000),
-            divider_stroke_default: hex_argb(0x0F000000),
+            surface_stroke_flyout: hex_argb(0x1A000000),
+            divider_stroke_default: hex_argb(0x1A000000),
             control_strong_stroke_default,
 
             control_elevation_top: control_stroke_default,
@@ -590,9 +594,9 @@ impl FluentTheme {
             focus_stroke_outer: hex_argb(0xE4000000),
             focus_stroke_inner: hex_argb(0xB3FFFFFF),
 
-            system_success: hex_argb(0xFF0F7B0F),
-            system_caution: hex_argb(0xFF9D5D00),
-            system_critical: hex_argb(0xFFC42B1C),
+            system_success: hex_argb(0xFF0B640B),
+            system_caution: hex_argb(0xFF744500),
+            system_critical: hex_argb(0xFF9E1F15),
             system_neutral: hex_argb(0x72000000),
             system_attention: accent.base,
 
@@ -610,7 +614,7 @@ impl FluentTheme {
             subtle_button_border: subtle_transparent,
             nav_content_bg: layer_fill_default,
             nav_content_border: card_stroke_default,
-            nav_pane_overlay_bg: hex_argb(0xF8F9F9F9),
+            nav_pane_overlay_bg: hex_argb(0xF8EFEFEF),
             nav_item_hover_bg: subtle_secondary,
             nav_item_pressed_bg: subtle_tertiary,
             nav_item_selected_bg: subtle_secondary,
@@ -700,6 +704,7 @@ impl FluentTheme {
             acrylic_in_app_fill_default: hc.window,
             smoke_fill_default: hex_argb(0x80000000),
             window_bg: hc.window,
+            window_tint: transparent,
 
             control_stroke_default: hc.button_text,
             card_stroke_default: hc.window_text,
@@ -800,6 +805,22 @@ impl FluentTheme {
         self.flat || self.is_high_contrast()
     }
 
+    pub fn root_bg(&self) -> Option<Hsla> {
+        if self.paints_window_bg() {
+            Some(self.window_bg)
+        } else {
+            (self.window_tint.alpha > 0.0).then_some(self.window_tint)
+        }
+    }
+
+    pub fn hover_highlight(&self) -> Hsla {
+        if self.is_high_contrast() {
+            self.subtle_fill_secondary
+        } else {
+            with_opacity(self.accent_fill_default, 0.22)
+        }
+    }
+
     pub fn of(cx: &App) -> Self {
         cx.try_global::<Self>()
             .cloned()
@@ -858,6 +879,23 @@ mod tests {
         assert_eq!(dark.danger_fill, hex_argb(DANGER_FILL));
         assert_eq!(dark.text_on_danger, hex_argb(0xFFFFFFFF));
         assert!(contrast_ratio(hex_argb(0xFFFF99A4), hex_argb(0xFFFFFFFF)) < 2.1);
+    }
+
+    #[test]
+    fn light_status_text_reads_on_the_darker_background_s20() {
+        let _why = br_testwhy::why!("s20 light theme review: warning and error text fell to 3.0-4.4:1 when the light background got darker; the light status colours are darker now");
+        let t = FluentTheme::light(AccentPalette::default());
+        let over = |bg: Hsla, tint: Hsla| mix(bg, Hsla { alpha: 1.0, ..tint }, tint.alpha);
+        let window = over(hex_argb(0xFFF3F3F3), t.window_tint);
+        let selected = over(window, t.subtle_fill_secondary);
+        let content = over(window, t.layer_fill_default);
+        for bg in [window, selected, content, over(content, t.card_bg_default)] {
+            for fg in [t.system_caution, t.system_critical, t.system_success, over(bg, t.text_secondary)] {
+                let ratio = contrast_ratio(bg, fg);
+                assert!(ratio >= 4.5, "{ratio} for {fg:?} on {bg:?}");
+            }
+        }
+        assert!(contrast_ratio(content, t.solid_bg_secondary) > 1.15);
     }
 
     #[test]

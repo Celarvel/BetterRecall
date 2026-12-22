@@ -173,7 +173,7 @@ impl Render for ShotPromptView {
             .id("shot-prompt-root")
             .size_full()
             .font(crate::i18n::ui_font())
-            .when(t.paints_window_bg(), |d| d.bg(t.window_bg))
+            .when_some(t.root_bg(), |d, c| d.bg(c))
             .text_color(t.text_primary)
             .on_key_down(|ev: &KeyDownEvent, _, cx| {
                 if ev.keystroke.key.as_str() == "escape" {

@@ -5,6 +5,7 @@
 
 pub mod canvas;
 pub mod graph;
+pub(crate) mod menu;
 pub mod props;
 pub mod rule_assist;
 
@@ -19,7 +20,8 @@ use gpui::{
 };
 use gpui_component::input::{Editor, EditorState, InputEvent, InputState, Position};
 use gpui_component_base::input::{Diagnostic, DiagnosticSeverity};
-use gpui_component::text::{TextView, TextViewStyle};
+use gpui_component::scroll::{Scrollbar, ScrollbarMode};
+use gpui_component::text::{TableData, TextView, TextViewStyle};
 use gpui_component::{Root, TitleBar, h_flex, v_flex};
 use toml_edit::DocumentMut;
 
@@ -29,8 +31,9 @@ use crate::fluent::title_bar::FluentTitleBar;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption};
 use crate::i18n::{tr, trf};
-use crate::mock::{AgentApi, friendly_error_text};
+use crate::mock::{AgentApi, AgentErrorKind, EffectiveUnlockMode, effective_unlock_mode, friendly_error_text};
 use crate::views::gate_page::{ExternalSave, GateView};
+use crate::views::unlock::UnlockPanelView;
 use crate::{motion, platform, theme};
 
 use graph::{RuleGraph, StepNode};
@@ -230,9 +233,12 @@ pub fn open(agent: Arc<dyn AgentApi>, rule: Option<String>, cx: &mut App) {
             close_ref.update(cx, |e, cx| e.request_close(window, cx))
         });
         editor.update(cx, |_, cx| {
-            cx.observe_window_bounds(window, |_, window, _| {
+            cx.observe_window_bounds(window, |this, window, cx| {
                 if let Some(hwnd) = platform::hwnd_from_window(window) {
                     platform::note_editor_maximized(hwnd);
+                }
+                if this.node_menu.take().is_some() {
+                    cx.notify();
                 }
             })
             .detach();
@@ -327,10 +333,15 @@ pub struct GateEditor {
     close_prompt: bool,
     discard_prompt: bool,
     close_after_save: bool,
+    saving_text: Option<String>,
     insert_menu: Option<InsertMenu>,
     insert_hi: Option<usize>,
     insert_scroll: gpui::ScrollHandle,
     insert_menu_closed: Option<(InsertMenu, std::time::Instant)>,
+    node_menu: Option<menu::NodeMenu>,
+    load_locked: bool,
+    unlocking: bool,
+    unlock_view: Option<Entity<UnlockPanelView>>,
     initial_rule: Option<String>,
     pub(crate) clipboard: Option<StepNode>,
     pub(crate) cv: canvas::CanvasState,
@@ -483,6 +494,15 @@ impl GateEditor {
                 _ => {}
             }
         }));
+        subs.push(cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                if this.load_locked && !this.loaded && !this.unlocking {
+                    this.load(window, cx);
+                }
+            } else if this.node_menu.take().is_some() {
+                cx.notify();
+            }
+        }));
         let mut this = Self {
             agent,
             engine,
@@ -516,10 +536,15 @@ impl GateEditor {
             close_prompt: false,
             discard_prompt: false,
             close_after_save: false,
+            saving_text: None,
             insert_menu: None,
             insert_hi: None,
             insert_scroll: gpui::ScrollHandle::new(),
             insert_menu_closed: None,
+            node_menu: None,
+            load_locked: false,
+            unlocking: false,
+            unlock_view: None,
             initial_rule: rule,
             clipboard: None,
             cv: canvas::CanvasState::new(palette_input),
@@ -537,11 +562,16 @@ impl GateEditor {
         cx.spawn_in(window, async move |weak, cx| {
             let res = cx.background_spawn(async move { agent.gate_get() }).await;
             let _ = weak.update_in(cx, |this, window, cx| {
+                if this.loaded {
+                    return;
+                }
                 match res {
                     Ok(toml) => {
                         let toml = if toml.trim().is_empty() { "version = 1\n".to_string() } else { toml };
                         this.loaded = true;
                         this.load_error = None;
+                        this.load_locked = false;
+                        this.unlock_view = None;
                         this.saved_text = toml.clone();
                         this.text = toml;
                         this.undo.clear();
@@ -557,8 +587,53 @@ impl GateEditor {
                         window.focus(&h, cx);
                     }
                     Err(e) => {
+                        this.load_locked = e.kind == AgentErrorKind::Locked;
                         this.load_error = Some(friendly_error_text(e.kind, Some(&e.message)));
                     }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.unlocking || self.loaded {
+            return;
+        }
+        if effective_unlock_mode(self.agent.as_ref()) != EffectiveUnlockMode::Hello {
+            let weak = cx.entity().downgrade();
+            let agent = self.agent.clone();
+            let view = cx.new(|cx| {
+                UnlockPanelView::new(
+                    agent,
+                    std::rc::Rc::new(move |window, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.unlock_view = None;
+                            this.load(window, cx);
+                            cx.notify();
+                        });
+                    }),
+                    None,
+                    window,
+                    cx,
+                )
+            });
+            view.update(cx, |v, cx| v.refresh(true, window, cx));
+            self.unlock_view = Some(view);
+            cx.notify();
+            return;
+        }
+        self.unlocking = true;
+        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx.background_spawn(async move { agent.unlock(None) }).await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.unlocking = false;
+                match res {
+                    Ok(_) => this.load(window, cx),
+                    Err(e) => this.load_error = Some(friendly_error_text(e.kind, Some(&e.message))),
                 }
                 cx.notify();
             });
@@ -912,20 +987,30 @@ impl GateEditor {
             return;
         }
         self.saving = true;
+        self.node_menu = None;
         self.errors.clear();
         self.status = None;
         let text = self.text.clone();
+        self.saving_text = Some(text.clone());
         self.engine.update(cx, |v, cx| v.save_external(text, window, cx));
         cx.notify();
     }
 
     fn on_save_result(&mut self, ev: ExternalSave, window: &mut Window, cx: &mut Context<Self>) {
         self.saving = false;
+        let sent = self.saving_text.take();
         match ev {
             ExternalSave::Saved => {
-                self.saved_text = self.text.clone();
+                self.saved_text = sent.unwrap_or_else(|| self.text.clone());
                 self.errors.clear();
                 self.status = Some(tr("Rules saved.").to_string());
+                if self.close_after_save && self.is_dirty() {
+                    self.save(window, cx);
+                    if !self.saving {
+                        self.close_after_save = false;
+                    }
+                    return;
+                }
                 if self.close_after_save {
                     self.close_after_save = false;
                     self.close_prompt = false;
@@ -944,6 +1029,14 @@ impl GateEditor {
             }
         }
         cx.notify();
+    }
+
+    pub(crate) fn modal_up(&self, cx: &gpui::App) -> bool {
+        self.close_prompt
+            || self.discard_prompt
+            || self.assist.is_some()
+            || self.unlock_view.is_some()
+            || self.engine.read(cx).has_dialog()
     }
 
     fn discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -992,8 +1085,18 @@ impl GateEditor {
                 _ => {}
             }
         }
+        if self.node_menu.is_some() {
+            if !m.alt && !m.platform && self.node_menu_key(ev, window, cx) {
+                cx.stop_propagation();
+                return;
+            }
+            self.node_menu = None;
+            cx.notify();
+        }
         if key == "escape" {
-            if self.assist.is_some() {
+            if self.unlock_view.take().is_some() {
+                cx.notify();
+            } else if self.assist.is_some() {
                 self.close_rule_assist(cx);
             } else if self.cv.palette.is_some() {
                 self.cv.palette = None;
@@ -1031,7 +1134,22 @@ impl GateEditor {
                     .rounded(px(4.0))
                     .when(selected, |d| d.bg(t.subtle_fill_secondary))
                     .when(stale, |d| d.opacity(0.5))
-                    .when(!stale, |d| d.hover(|d| d.bg(t.subtle_fill_secondary)))
+                    .when(!stale, |d| d.hover(|d| d.bg(t.hover_highlight()).text_color(t.text_on_subtle_selected())))
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                            if this.view == EditorView::Visual && this.doc.is_some() {
+                                if this.modal_up(cx) {
+                                    return;
+                                }
+                                if this.selected_rule != Some(i) {
+                                    this.commit_props(window, cx);
+                                    this.select_rule(Some(i), window, cx);
+                                }
+                                this.open_node_menu(menu::MenuTarget::Rule, ev.position, false, window, cx);
+                            }
+                        }),
+                    )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if this.view == EditorView::Visual || this.parse_error.is_none() {
                             this.select_rule(Some(i), window, cx);
@@ -1502,12 +1620,13 @@ impl GateEditor {
         v
     }
 
-    fn pane_slot(width: f32, content: AnyElement) -> AnyElement {
+    fn pane_slot(width: f32, t: &FluentTheme, content: AnyElement) -> AnyElement {
         div()
             .w(px(width))
             .h_full()
             .flex_none()
             .overflow_hidden()
+            .bg(t.layer_fill_default)
             .child(content)
             .into_any_element()
     }
@@ -1782,6 +1901,7 @@ impl GateEditor {
                         shown,
                     )
                     .style(docs_text_style())
+                    .table_actions(table_scrollbar(t.control_strong_fill_default))
                     .selectable(true)
                     .scrollable(true),
                 ),
@@ -1918,18 +2038,26 @@ impl Render for GateEditor {
         if self.props.needs_sync() {
             self.sync_props(window, cx);
         }
-        let main: AnyElement = if let Some(err) = self.load_error.clone() {
+        let main: AnyElement = if let Some(view) = self.unlock_view.clone() {
+            view.into_any_element()
+        } else if let Some(err) = self.load_error.clone() {
             v_flex()
                 .size_full()
                 .items_center()
                 .justify_center()
                 .gap(px(12.0))
-                .child(body(err).text_color(t.system_critical))
-                .child(
+                .child(body(err).text_color(if self.load_locked { t.text_primary } else { t.system_critical }))
+                .child(if self.load_locked {
+                    FluentButton::new("gate-ed-unlock")
+                        .label(tr("Unlock"))
+                        .accent()
+                        .disabled(self.unlocking)
+                        .on_click(cx.listener(|this, _, window, cx| this.unlock(window, cx)))
+                } else {
                     FluentButton::new("gate-ed-retry")
                         .label(tr("Try again"))
-                        .on_click(cx.listener(|this, _, window, cx| this.load(window, cx))),
-                )
+                        .on_click(cx.listener(|this, _, window, cx| this.load(window, cx)))
+                })
                 .into_any_element()
         } else if !self.loaded {
             v_flex()
@@ -1954,25 +2082,29 @@ impl Render for GateEditor {
                 .child(motion::enter(div().size_full().child(center), ("gate-ed-view", self.view as usize), 0.0, motion::FAST));
             let mut row = h_flex().size_full().min_h_0();
             if rules_w > 0.5 {
-                row = row.child(Self::pane_slot(rules_w, self.render_rule_list(&t, cx)));
+                row = row.child(Self::pane_slot(rules_w, &t, self.render_rule_list(&t, cx)));
             }
             row = row.child(self.splitter(Pane::Rules, &t, cx)).child(center);
             if self.view == EditorView::Visual {
                 row = row.child(self.splitter(Pane::Props, &t, cx));
                 if props_w > 0.5 {
-                    row = row.child(Self::pane_slot(props_w, self.render_props(&t, window, cx)));
+                    row = row.child(Self::pane_slot(props_w, &t, self.render_props(&t, window, cx)));
                 }
             }
             if self.docs_open || docs_w > 0.5 {
                 row = row.child(self.splitter(Pane::Docs, &t, cx));
                 if docs_w > 0.5 {
-                    row = row.child(Self::pane_slot(docs_w, self.render_docs(&t, window, cx)));
+                    row = row.child(Self::pane_slot(docs_w, &t, self.render_docs(&t, window, cx)));
                 }
             }
             row.into_any_element()
         };
+        if self.node_menu.is_some() && self.modal_up(cx) {
+            self.node_menu = None;
+        }
         let engine_dialog = self.engine.update(cx, |v, cx| v.render_dialog(&t, window, cx));
         let assist_dialog = self.render_rule_assist_dialog(&t, window, cx);
+        let node_menu = self.render_node_menu(&t, cx);
         v_flex()
             .id("gate-editor-root")
             .font(crate::i18n::ui_font())
@@ -1998,16 +2130,41 @@ impl Render for GateEditor {
                 }
             }))
             .when(self.panes.drag.is_some(), |d| d.cursor(gpui::CursorStyle::ResizeLeftRight))
-            .when(t.paints_window_bg(), |d| d.bg(t.window_bg))
+            .when_some(t.root_bg(), |d, c| d.bg(c))
             .text_color(t.text_primary)
             .child(FluentTitleBar::new(tr("Recall Gate Editor").to_string()))
             .child(self.render_toolbar(&t, cx))
             .child(div().flex_1().min_h_0().child(main))
             .child(self.render_footer(&t, cx))
+            .children(node_menu)
             .when_some(assist_dialog, |d, el| d.child(el))
             .when(self.close_prompt, |d| d.child(self.render_close_prompt(&t, cx)))
             .when(self.discard_prompt && !self.close_prompt, |d| d.child(self.render_discard_prompt(&t, cx)))
             .when_some(engine_dialog, |d, el| d.child(el))
+    }
+}
+
+fn table_scrollbar(thumb: gpui::Hsla) -> impl Fn(&TableData, &mut Window, &mut App) -> AnyElement + Send + Sync + 'static {
+    move |table, window, cx| {
+        let Some(span) = table.span.as_ref() else {
+            return div().into_any_element();
+        };
+        let handle = window
+            .use_keyed_state(("table-scroll", span.start), cx, |_, _| gpui::ScrollHandle::default())
+            .read(cx)
+            .clone();
+        div()
+            .relative()
+            .w_full()
+            .h(Scrollbar::width())
+            .child(
+                Scrollbar::horizontal(&handle)
+                    .id("gate-docs-table-scrollbar")
+                    .viewport_from_layout()
+                    .mode(ScrollbarMode::Always)
+                    .styles(move |s| s.thumb(move |b| b.bg(thumb))),
+            )
+            .into_any_element()
     }
 }
 

@@ -36,28 +36,9 @@ use crate::views::settings::settings_page_width;
 
 const MAX_IMPORT_FILE_BYTES: u64 = 1024 * 1024;
 
-const NEW_RULE_TEMPLATE: &str = r#"[[rule]]
-name = "new-rule"
-enabled = true
-[rule.trigger]
-schedule = { every = "5m" }
-[[rule.step]]
-notify = { title = "Recall Gate", text = "Rule ran" }
-"#;
-
-fn new_rule_template(existing: &str) -> String {
-    let taken = |name: &str| existing.contains(&format!("name = \"{name}\""));
-    let name = (1..)
-        .map(|i| if i == 1 { "new-rule".to_string() } else { format!("new-rule-{i}") })
-        .find(|n| !taken(n))
-        .unwrap_or_else(|| "new-rule".to_string());
-    NEW_RULE_TEMPLATE.replacen("name = \"new-rule\"", &format!("name = \"{name}\""), 1)
-}
-
 #[derive(Debug, Clone)]
 enum GateDialog {
     Editor {
-        is_add: bool,
         errors: Vec<String>,
         saving: bool,
     },
@@ -83,7 +64,7 @@ pub(crate) const NOTICE_GATE_LOCKED: &str = "gateLocked";
 
 #[derive(Debug, Clone)]
 enum PendingGateAction {
-    SetToml { toml: String, is_add: bool },
+    SetToml(String),
     ImportToml(String),
     EnableRule { rule: String, on: bool },
     WhileLocked { rule: String, on: bool },
@@ -207,6 +188,14 @@ impl GateView {
             _presence_sub: presence_sub,
             _activation_sub: activation_sub,
         }
+    }
+
+    pub fn is_off(&self) -> bool {
+        !self.agent.settings().gate.enabled
+    }
+
+    pub fn turn_on_action(&self) -> Option<GateTurnOnFn> {
+        self.on_turn_on.clone()
     }
 
     pub fn has_dialog(&self) -> bool {
@@ -477,7 +466,7 @@ impl GateView {
         .detach();
     }
 
-    fn open_editor(&mut self, is_add: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
@@ -490,25 +479,12 @@ impl GateView {
             let _ = weak.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match res {
-                    Ok(mut toml) => {
-                        if is_add {
-                            if toml.trim().is_empty() {
-                                toml = format!("version = 1\n\n{NEW_RULE_TEMPLATE}");
-                            } else {
-                                if !toml.ends_with('\n') {
-                                    toml.push('\n');
-                                }
-                                toml.push('\n');
-                                let template = new_rule_template(&toml);
-                                toml.push_str(&template);
-                            }
-                        }
+                    Ok(toml) => {
                         this.editor_input.update(cx, |st, cx| {
                             st.set_value(toml, window, cx);
                             st.focus(window, cx);
                         });
                         this.dialog = Some(GateDialog::Editor {
-                            is_add,
                             errors: Vec::new(),
                             saving: false,
                         });
@@ -527,7 +503,7 @@ impl GateView {
     }
 
     fn save_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(GateDialog::Editor { is_add, saving, .. }) = self.dialog else {
+        let Some(GateDialog::Editor { saving, .. }) = self.dialog else {
             return;
         };
         if saving {
@@ -536,7 +512,6 @@ impl GateView {
         let toml = self.editor_input.read(cx).value().to_string();
         if let Err(err) = check_toml_size(&toml) {
             self.dialog = Some(GateDialog::Editor {
-                is_add,
                 errors: vec![err],
                 saving: false,
             });
@@ -544,7 +519,6 @@ impl GateView {
             return;
         }
         self.dialog = Some(GateDialog::Editor {
-            is_add,
             errors: Vec::new(),
             saving: true,
         });
@@ -566,12 +540,11 @@ impl GateView {
                         this.reload_after_change(cx);
                     }
                     Err(e) if AgentErrors::is_presence_required(&e.message) => {
-                        this.pending_presence = Some(PendingGateAction::SetToml { toml, is_add });
+                        this.pending_presence = Some(PendingGateAction::SetToml(toml));
                         this.review_then_presence(&e.message, window, cx);
                     }
                     Err(e) => {
                         this.dialog = Some(GateDialog::Editor {
-                            is_add,
                             errors: split_error_lines(&friendly_error_text(e.kind, Some(&e.message))),
                             saving: false,
                         });
@@ -606,7 +579,7 @@ impl GateView {
                         cx.emit(ExternalSave::Saved);
                     }
                     Err(e) if AgentErrors::is_presence_required(&e.message) => {
-                        this.pending_presence = Some(PendingGateAction::SetToml { toml, is_add: false });
+                        this.pending_presence = Some(PendingGateAction::SetToml(toml));
                         this.review_then_presence(&e.message, window, cx);
                     }
                     Err(e) => {
@@ -791,7 +764,7 @@ impl GateView {
         let Some(session) = self.edit_session.clone() else {
             return;
         };
-        if self.busy {
+        if self.busy || self.is_off() {
             return;
         }
         self.busy = true;
@@ -1047,9 +1020,8 @@ impl GateView {
             cx.notify();
             return;
         }
-        if let Some(PendingGateAction::SetToml { is_add, .. }) = pending {
+        if let Some(PendingGateAction::SetToml(_)) = pending {
             self.dialog = Some(GateDialog::Editor {
-                is_add,
                 errors: vec![text],
                 saving: false,
             });
@@ -1075,7 +1047,7 @@ impl GateView {
             let res: Result<(), AgentError> = cx
                 .background_spawn(async move {
                     match action_bg {
-                        PendingGateAction::SetToml { toml, .. } => agent.gate_set(&toml),
+                        PendingGateAction::SetToml(toml) => agent.gate_set(&toml),
                         PendingGateAction::ImportToml(toml) => agent.gate_import(&toml),
                         PendingGateAction::EnableRule { rule, on } => agent.gate_enable(&rule, on),
                         PendingGateAction::WhileLocked { rule, on } => agent.gate_while_locked(&rule, on),
@@ -1128,9 +1100,8 @@ impl GateView {
                     }
                     Err(e) => {
                         let text = friendly_error_text(e.kind, Some(&e.message));
-                        if let PendingGateAction::SetToml { is_add, .. } = action {
+                        if let PendingGateAction::SetToml(_) = action {
                             this.dialog = Some(GateDialog::Editor {
-                                is_add,
                                 errors: split_error_lines(&text),
                                 saving: false,
                             });
@@ -1152,13 +1123,18 @@ impl GateView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.notice_pending && !self.notice_armed && self.dialog.is_none() && window.is_window_active() {
+        if self.notice_pending
+            && !self.notice_armed
+            && !self.is_off()
+            && self.dialog.is_none()
+            && window.is_window_active()
+        {
             self.notice_armed = true;
             cx.spawn(async move |weak, cx| {
                 cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
                 let _ = weak.update(cx, |this, cx| {
                     this.notice_armed = false;
-                    if this.notice_pending && this.on_page && this.dialog.is_none() {
+                    if this.notice_pending && !this.is_off() && this.on_page && this.dialog.is_none() {
                         this.notice_pending = false;
                         this.dialog = Some(GateDialog::LockedNotice);
                         cx.notify();
@@ -1239,15 +1215,9 @@ impl GateView {
                 cx,
             )),
             GateDialog::Editor {
-                is_add,
                 errors,
                 saving,
             } => {
-                let title = if is_add {
-                    tr("Add rule")
-                } else {
-                    tr("Edit rules")
-                };
                 let body_el = v_flex()
                     .w(px(600.0))
                     .max_w(px(640.0))
@@ -1289,7 +1259,7 @@ impl GateView {
 
                 Some(render_content_dialog_async(
                     "gate-editor-dialog",
-                    title,
+                    tr("Edit rules"),
                     body_el,
                     tr("Save"),
                     tr("Cancel"),
@@ -1452,6 +1422,7 @@ impl GateView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let blocked = self.busy || self.is_off();
         let expanded = self.expanded.contains(&rule.name);
         let reveal = crate::motion::Reveal::track(
             gpui::ElementId::Name(format!("gate-rule-reveal-{}", rule.name).into()),
@@ -1505,7 +1476,7 @@ impl GateView {
                         let weak = cx.entity().downgrade();
                         FluentToggleSwitch::new(("gate-rule-toggle", idx), rule.enabled)
                             .accessible_name(rule.name.clone())
-                            .disabled(self.busy)
+                            .disabled(blocked)
                             .on_toggle(move |on, window, cx| {
                                 let name = name_toggle.clone();
                                 let _ = weak.update(cx, |this, cx| {
@@ -1586,7 +1557,7 @@ impl GateView {
                                 .child(
                                     FluentToggleSwitch::new(("gate-rule-locked", idx), rule.while_locked)
                                         .accessible_name(tr("Run while BetterRecall is locked"))
-                                        .disabled(self.busy)
+                                        .disabled(blocked)
                                         .on_toggle(move |on, window, cx| {
                                             let name = name_locked.clone();
                                             let _ = weak.update(cx, |this, cx| {
@@ -1602,7 +1573,7 @@ impl GateView {
                                 .child(
                                     FluentButton::new(("gate-rule-run", idx))
                                         .label(tr("Run"))
-                                        .disabled(self.busy)
+                                        .disabled(blocked)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.run_rule(name_run.clone(), false, cx);
                                         })),
@@ -1610,7 +1581,7 @@ impl GateView {
                                 .child(
                                     FluentButton::new(("gate-rule-dry", idx))
                                         .label(tr("Dry run"))
-                                        .disabled(self.busy)
+                                        .disabled(blocked)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.run_rule(name_dry.clone(), true, cx);
                                         })),
@@ -1618,7 +1589,7 @@ impl GateView {
                                 .child(
                                     FluentButton::new(("gate-rule-history", idx))
                                         .label(tr("History"))
-                                        .disabled(self.busy)
+                                        .disabled(blocked)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.open_history(name_hist.clone(), cx);
                                         })),
@@ -1626,9 +1597,9 @@ impl GateView {
                                 .child(
                                     FluentButton::new(("gate-rule-edit", idx))
                                         .label(tr("Edit"))
-                                        .disabled(self.busy)
+                                        .disabled(blocked)
                                         .on_click(cx.listener(|this, _, window, cx| {
-                                            this.open_editor(false, window, cx);
+                                            this.open_editor(window, cx);
                                         })),
                                 ),
                         )
@@ -1651,7 +1622,7 @@ impl Render for GateView {
         let t = FluentTheme::of(cx);
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
         let bar_w = row_width(settings_page_width(viewport_w));
-        let gate_off = !self.agent.settings().gate.enabled;
+        let blocked = self.busy || self.is_off();
         let now = self.agent.now();
 
         let rejected_first = self.list.rejected.first().map(|f| f.name.clone());
@@ -1680,22 +1651,6 @@ impl Render for GateView {
             .w_full()
             .gap(px(10.0))
             .mb(px(8.0))
-            .when(gate_off, |col| {
-                let nav = self.on_turn_on.clone();
-                col.child(
-                    FluentInfoBar::new(
-                        "gate-off-bar",
-                        InfoBarSeverity::Informational,
-                        tr("Recall Gate is off"),
-                        tr("No rule runs and no trigger fires. You can still open, edit and save rules."),
-                    )
-                    .closable(false)
-                    .available_width(bar_w)
-                    .when_some(nav, |bar, nav| {
-                        bar.action(tr("Turn on Recall Gate"), move |_, window, cx| nav(window, cx))
-                    }),
-                )
-            })
             .when_some(rejected_first, |col, name| {
                 let name_accept = name.clone();
                 let name_discard = name;
@@ -1719,7 +1674,7 @@ impl Render for GateView {
                                 .child(
                                     FluentButton::new("gate-rejected-view")
                                         .label(tr("View"))
-                                        .disabled(self.busy)
+                                        .disabled(blocked)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.view_rejected(cx);
                                         })),
@@ -1728,7 +1683,7 @@ impl Render for GateView {
                                     FluentButton::new("gate-rejected-accept")
                                         .label(tr("Accept"))
                                         .accent()
-                                        .disabled(self.busy)
+                                        .disabled(blocked)
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.accept_rejected(name_accept.clone(), window, cx);
                                         })),
@@ -1736,7 +1691,7 @@ impl Render for GateView {
                                 .child(
                                     FluentButton::new("gate-rejected-discard")
                                         .label(tr("Discard"))
-                                        .disabled(self.busy)
+                                        .disabled(blocked)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.discard_rejected(name_discard.clone(), cx);
                                         })),
@@ -1744,7 +1699,7 @@ impl Render for GateView {
                         ),
                 )
             })
-            .when(self.edit_session.is_some(), |col| {
+            .when(self.edit_session.is_some() && !self.is_off(), |col| {
                 col.child(
                     FluentInfoBar::new(
                         "gate-direct-edit-bar",
@@ -1767,6 +1722,7 @@ impl Render for GateView {
             .when_some(self.banner.clone(), |col, (sev, msg)| {
                 col.child(
                     FluentInfoBar::new("gate-feedback-bar", sev, "", msg)
+                        .closable(!self.is_off())
                         .available_width(bar_w)
                         .on_close(cx.listener(|this, _, _, cx| {
                             this.banner = None;
@@ -1797,24 +1753,16 @@ impl Render for GateView {
                         FluentButton::new("gate-open-editor")
                             .label(tr("Open editor"))
                             .accent()
-                            .disabled(self.busy)
+                            .disabled(blocked)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let agent = this.agent.clone();
                                 cx.defer(move |cx| crate::views::gate_editor::open(agent, None, cx));
                             })),
                     )
                     .child(
-                        FluentButton::new("gate-add-rule")
-                            .label(tr("Add rule"))
-                            .disabled(self.busy)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_editor(true, window, cx);
-                            })),
-                    )
-                    .child(
                         FluentButton::new("gate-import")
                             .label(tr("Import"))
-                            .disabled(self.busy)
+                            .disabled(blocked)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.start_import(window, cx);
                             })),
@@ -1822,7 +1770,7 @@ impl Render for GateView {
                     .child(
                         FluentButton::new("gate-export")
                             .label(tr("Export"))
-                            .disabled(self.busy)
+                            .disabled(blocked)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.start_export(window, cx);
                             })),
@@ -1830,7 +1778,7 @@ impl Render for GateView {
                     .child(
                         FluentButton::new("gate-direct-edit")
                             .label(tr(crate::platform::shell::edit_in_label()))
-                            .disabled(self.busy)
+                            .disabled(blocked)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.begin_direct_edit(cx);
                             })),
@@ -1838,7 +1786,7 @@ impl Render for GateView {
                     .child(
                         FluentButton::new("gate-refresh")
                             .label(tr("Refresh"))
-                            .disabled(self.busy)
+                            .disabled(blocked)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.reload(cx);
                             })),
@@ -1846,7 +1794,7 @@ impl Render for GateView {
             )
             .when(rules_els.is_empty(), |col| {
                 col.child(
-                    body(tr("No rules yet."))
+                    body(tr("No rules yet. Open the editor to add one."))
                         .text_color(t.text_secondary)
                         .py(px(8.0)),
                 )
@@ -1894,16 +1842,6 @@ fn review_lines(message: &str) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn add_rule_template_takes_a_free_name() {
-        let _why = br_testwhy::why!("S19 Optiplex batch 1: Add rule appended a second new-rule, so saving it unedited failed on a duplicate name; template now picks new-rule-N");
-        assert!(super::new_rule_template("").contains("name = \"new-rule\""));
-        let one = "[[rule]]\nname = \"new-rule\"\n";
-        assert!(super::new_rule_template(one).contains("name = \"new-rule-2\""));
-        let two = "[[rule]]\nname = \"new-rule\"\n[[rule]]\nname = \"new-rule-2\"\n";
-        assert!(super::new_rule_template(two).contains("name = \"new-rule-3\""));
-    }
-
     #[test]
     fn notice_ids_pass_the_agent_validator() {
         let _why = br_testwhy::why!("S18-4-01: notice id gate-locked failed ui.noticesHidden validation, so OK never stuck and Turn off never cleared ipc.workWhileLocked; ids are alphanumeric now");

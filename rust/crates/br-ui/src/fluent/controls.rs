@@ -2570,6 +2570,9 @@ fn render_content_dialog_with(
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
             cx.stop_propagation();
         })
+        .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| {
+            cx.stop_propagation();
+        })
         .on_scroll_wheel(|_, _, cx| {
             cx.stop_propagation();
         });
@@ -3808,6 +3811,7 @@ pub fn render_fluent_text_box(
         } else {
             t.control_fill_default
         })
+        .when(!disabled && !focused && !t.is_high_contrast(), |d| d.hover(|d| d.bg(t.control_fill_secondary)))
         .border_t_1()
         .border_l_1()
         .border_r_1()

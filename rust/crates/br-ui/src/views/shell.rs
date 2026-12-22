@@ -2500,7 +2500,7 @@ impl Render for MainShell {
             .on_scroll_wheel(|_, _, cx| crate::presence::input(cx))
             .capture_any_mouse_down(|_, _, cx| crate::presence::input(cx))
             .size_full()
-            .when(t.paints_window_bg(), |d| d.bg(t.window_bg))
+            .when_some(t.root_bg(), |d, c| d.bg(c))
             .text_color(t.text_primary)
             .child(FluentTitleBar::new("BetterRecall"))
             .child(nav_view)

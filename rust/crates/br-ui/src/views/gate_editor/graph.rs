@@ -681,8 +681,8 @@ pub struct NodePos {
 
 pub const NODE_W: f32 = 220.0;
 pub const NODE_H: f32 = 84.0;
-const GAP_X: f32 = 60.0;
-const GAP_Y: f32 = 40.0;
+pub const GAP_X: f32 = 60.0;
+pub const GAP_Y: f32 = 40.0;
 
 pub fn auto_layout(g: &RuleGraph) -> Vec<(String, NodePos)> {
     fn lay(

@@ -2751,7 +2751,9 @@ impl AgentApi for MockAgent {
     }
 
     fn gate_get(&self) -> Result<String, AgentError> {
-        Ok(self.state.lock().unwrap().gate_toml.clone())
+        let mut st = self.state.lock().unwrap();
+        check_data_unlocked(&mut st, Utc::now())?;
+        Ok(st.gate_toml.clone())
     }
 
     fn gate_export(&self) -> Result<String, AgentError> {
