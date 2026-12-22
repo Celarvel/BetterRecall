@@ -2282,8 +2282,9 @@ impl EncryptedStore {
         &self,
         st: &mut WriteState,
         rids: &[i64],
+        stuck: &mut HashSet<String>,
     ) -> Result<usize, StoreError> {
-        match self.delete_rows_locked(st, rids) {
+        match self.delete_rows_skipping_locked(st, rids, stuck) {
             Err(e @ StoreError::ImagesLeft { rows, .. }) => {
                 Log::warn_err("deleted rows", &e.to_string());
                 Ok(rows)
@@ -2355,6 +2356,7 @@ impl EncryptedStore {
         let mut total = 0;
         let mut failed = None;
         let mut gone = Vec::new();
+        let mut stuck = HashSet::new();
         loop {
             // LOCK: purge_gate comes before wl; a running purge is not waited for, since the next maintenance run comes back here.
             let gate = match self.purge_gate.try_lock() {
@@ -2368,7 +2370,7 @@ impl EncryptedStore {
                 if !slice.is_empty() {
                     self.fts_bulk_delete_on(st.w()?)?;
                     let before = st.deleted.len();
-                    let res = self.delete_expired_locked(st, &slice);
+                    let res = self.delete_expired_locked(st, &slice, &mut stuck);
                     gone.extend(st.deleted.drain(before..));
                     total += res?;
                     Self::forget_purge_left(st.w()?, &slice)?;
@@ -3819,6 +3821,7 @@ impl EncryptedStore {
                 )? > Some(BULK_DELETE_ROWS as i64))
             })?;
         let mut expired = 0usize;
+        let mut stuck = HashSet::new();
         while retention
             && match self.maintenance_slice(cancel, |st| {
                 let mut rids = Vec::new();
@@ -3840,7 +3843,7 @@ impl EncryptedStore {
                 if bulk {
                     self.fts_bulk_delete_on(st.w()?)?;
                 }
-                expired += self.delete_expired_locked(st, &rids)?;
+                expired += self.delete_expired_locked(st, &rids, &mut stuck)?;
                 Ok(true)
             }) {
                 Err(e) if stops_maintenance(&e) => return Err(e),

@@ -188,7 +188,7 @@ impl EncryptedStore {
         if rids.len() > BULK_DELETE_ROWS {
             self.fts_bulk_delete_on(st.w()?)?;
         }
-        self.delete_expired_locked(st, &rids)
+        self.delete_expired_locked(st, &rids, &mut HashSet::new())
     }
 
     pub(crate) fn thinning_due_locked(w: &Connection, rule: &str, now_ms: i64) -> Result<bool, StoreError> {

@@ -8,6 +8,7 @@ mod common;
 use std::fs::{self, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use br_contracts::{DataPaths, PurgeScope, Settings};
 use br_core::EncryptedStore;
@@ -223,4 +224,48 @@ fn a_month_file_cut_below_one_page_does_not_stop_capture() {
         assert!(m.t.store().get_keyframe(&id).unwrap().is_some(), "{len}");
         assert_eq!(1, m.set_aside().len(), "{len}");
     }
+}
+
+#[test]
+fn a_busy_month_file_is_waited_for_once_per_run_s22() {
+    let _why = br_testwhy::why!("s22: retention (250 rows a slice) and the rest of a stopped purge waited 5 s for a busy month file in every slice, with the write lock held; the months that failed are kept for the whole run and their images go with a later sweep");
+    let wait = |stopped: bool| {
+        let t = TempStore::new();
+        let ts = Utc::now() - Duration::days(if stopped { 1 } else { 40 });
+        let rows = if stopped { 2000 } else { 1000 };
+        for i in 0..rows {
+            t.store().add_screen_capture(&screen(ts + Duration::milliseconds(i), "a.exe", "A", true)).unwrap();
+        }
+        if stopped {
+            common::raw_conn(&t).exec_batch("CREATE TRIGGER stop BEFORE DELETE ON captures BEGIN SELECT RAISE(ABORT, 'stop'); END").unwrap();
+            assert!(t.store().purge(&PurgeScope::for_app("a.exe")).is_err());
+            common::raw_conn(&t).exec_batch("DROP TRIGGER stop").unwrap();
+        }
+        let c = common::raw_file(&t, &DataPaths::keyframes_dir(t.home.path()).join(format!("{}.db", ts.format("%Y-%m"))));
+        c.exec_batch("BEGIN IMMEDIATE").unwrap();
+        let mut set = Settings::default();
+        set.retention.days = 30;
+        let from = std::time::Instant::now();
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|sc| {
+            sc.spawn(|| {
+                while t.store().pending_embedding_count().unwrap() > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                stop.store(true, Ordering::Release);
+            });
+            t.store().run_maintenance_cancellable(&set, true, Some(&stop)).unwrap();
+        });
+        let took = from.elapsed();
+        c.exec_batch("ROLLBACK").unwrap();
+        drop(c);
+        t.store().run_maintenance(&set, true).unwrap();
+        assert_eq!(0, t.store().keyframe_count_for_test().unwrap());
+        took
+    };
+    std::thread::scope(|sc| {
+        let runs = [false, true].map(|stopped| sc.spawn(move || wait(stopped)));
+        let took = runs.map(|r| r.join().unwrap());
+        assert!(took.iter().all(|t| t.as_secs() < 16), "{took:?}");
+    });
 }
