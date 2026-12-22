@@ -208,7 +208,10 @@ where
 
     let response = match client.request(&line) {
         Ok(Some(r)) => r,
-        _ => return 1,
+        _ => {
+            let _ = writeln!(env.stderr, "{}", CliPurge::LOST);
+            return 1;
+        }
     };
     let _ = writeln!(env.stdout, "{response}");
     let ok = match Envelope::parse(&response) {

@@ -440,3 +440,21 @@ fn failed_export_leaves_a_file_it_did_not_create() {
     assert!(theirs.exists());
     assert!(!ExportJournal::path_for(t.home.path()).exists());
 }
+
+#[test]
+fn an_unfinished_export_on_an_unplugged_drive_stays_listed() {
+    let _why = br_testwhy::why!("sweep21 C7: an unfinished export on a drive that was pulled out was dropped from the list at the next start, so the unencrypted file stayed on it for good; it stays listed until its folder is seen again");
+    let h = TempHome::new(None);
+    let (stick, away) = (h.path().join("stick"), h.path().join("away"));
+    fs::create_dir(&stick).unwrap();
+    let partial = stick.join("a.zip.partial");
+    fs::write(&partial, "plain").unwrap();
+    ExportJournal::add(Some(h.path()), &partial);
+    fs::rename(&stick, &away).unwrap();
+    ExportJournal::remove(Some(h.path()), &partial);
+    assert_eq!(0, ExportJournal::sweep(h.path()));
+    fs::rename(&away, &stick).unwrap();
+    assert_eq!(1, ExportJournal::sweep(h.path()));
+    assert!(!partial.exists());
+    assert!(!ExportJournal::path_for(h.path()).exists());
+}

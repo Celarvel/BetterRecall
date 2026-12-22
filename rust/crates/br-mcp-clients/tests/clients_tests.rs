@@ -1367,3 +1367,44 @@ fn a_config_changed_during_the_retries_is_kept_s21_e5() {
     let both = fs::read_to_string(&config).unwrap();
     assert!(both.contains("\"other\"") && both.contains("betterrecall"));
 }
+
+#[test]
+fn a_failed_write_leaves_no_new_backup_s21_e17() {
+    let _why = br_testwhy::why!("s21 E17: when a client's config could not be replaced, Add failed but left a new .bak-betterrecall file; a backup made by the failed call is removed, an older one stays");
+    use std::os::windows::fs::OpenOptionsExt;
+    let tmp = new_test_dir("failed-write");
+    let env = env_in(tmp.path());
+    let config = env.home.join(".cursor").join("mcp.json");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, "{}").unwrap();
+    let bak = config.with_file_name("mcp.json.bak-betterrecall");
+    let held = fs::OpenOptions::new().read(true).share_mode(3).open(&config).unwrap();
+    assert!(matches!(add(&env, "cursor", &sample_relay(), None), Err(ClientError::Io { .. })));
+    assert!(!bak.exists());
+
+    fs::write(&bak, "older").unwrap();
+    assert!(add(&env, "cursor", &sample_relay(), None).is_err());
+    assert_eq!("older", fs::read_to_string(&bak).unwrap());
+    drop(held);
+    assert_no_temp_files(config.parent().unwrap());
+    assert!(add(&env, "cursor", &sample_relay(), None).is_ok());
+}
+
+#[test]
+fn claude_code_command_puts_the_name_before_the_env_option_s21_e4() {
+    let _why = br_testwhy::why!("s21 E4: -e takes several values and swallowed the server name, so with a moved data folder the shown command failed with 'Invalid environment variable format: betterrecall'; the name comes first");
+    let tmp = new_test_dir("snippet-env");
+    let env = env_in(tmp.path());
+    let relay = sample_relay();
+    let cmd = snippet(&env, "claude-code", &relay, Some(("BETTERRECALL_HOME", "D:\\My data")))
+        .unwrap()
+        .command
+        .unwrap();
+    assert_eq!(
+        cmd,
+        format!(
+            "claude mcp add --scope user betterrecall -e BETTERRECALL_HOME=\"D:\\My data\" -- \"{}\"",
+            relay.display()
+        )
+    );
+}

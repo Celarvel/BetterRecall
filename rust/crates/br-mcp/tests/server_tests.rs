@@ -1080,3 +1080,49 @@ fn a_full_mcp_pipe_is_reported_as_busy_e12() {
     drop(held);
     server.stop();
 }
+
+#[test]
+fn null_arguments_count_as_not_given_s21_e12() {
+    let _why = br_testwhy::why!("s21 E12: models that fill unused arguments with null got 'Invalid limit.' and similar errors; null is the same as leaving the argument out");
+    let sent = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = sent.clone();
+    let mut server = McpServer::new(move |line: &str| {
+        log.lock().unwrap().push(line.to_string());
+        PipeAnswer::ok(r#"{"results":[],"count":0,"hasMore":false}"#)
+    });
+    for (name, args) in [
+        ("search_history", r#"{"q":"acme","limit":null,"from":null,"to":null,"app":null,"kind":null,"mode":null,"cursor":null}"#),
+        ("get_transcript", r#"{"from":"2026-01-01T00:00:00Z","to":null,"source":null}"#),
+    ] {
+        let reply = server
+            .handle(&format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"{name}","arguments":{args}}}}}"#
+            ))
+            .unwrap();
+        assert!(!reply.contains("Invalid"), "{reply}");
+        let line = sent.lock().unwrap().last().cloned().expect("sent to the agent");
+        assert!(!line.contains("null"), "{line}");
+    }
+}
+
+#[test]
+fn every_time_argument_says_what_a_time_without_an_offset_means() {
+    let _why = br_testwhy::why!("sweep21 C12, r-s21c-071 N2: a time without an offset is read as UTC, but the from and to of get_images and the at of get_app_screenshot did not say so, so a client sent local time and got the wrong images");
+    let names: Vec<&str> = br_contracts::mcp_tools::MCP_TOOLS.iter().map(|t| t.name).collect();
+    let enabled = serde_json::to_string(&names).unwrap();
+    let mut s = McpServer::new(move |_: &str| {
+        PipeAnswer::ok(format!(r#"{{"enabled":{enabled},"fullImages":false,"bypassPermissions":false}}"#))
+    });
+    let list = parse(s.handle(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#));
+    let mut seen = 0;
+    for t in list["result"]["tools"].as_array().unwrap() {
+        for (arg, p) in t["inputSchema"]["properties"].as_object().into_iter().flatten() {
+            if p["format"] == "date-time" {
+                seen += 1;
+                let text = p["description"].as_str().unwrap_or_default();
+                assert!(text.contains("UTC without an offset"), "{} {arg}: {text}", t["name"]);
+            }
+        }
+    }
+    assert!(seen >= 11, "{seen}");
+}

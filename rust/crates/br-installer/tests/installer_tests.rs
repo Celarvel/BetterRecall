@@ -2503,6 +2503,7 @@ fn f2_free_space_check_counts_only_uninstalled_model_components() {
     fs::create_dir_all(&comp_min_dir).unwrap();
 
     fs::write(comp_min_dir.join("manifest.json"), &files["/comp-min/manifest.json"]).unwrap();
+    fs::write(comp_min_dir.join("weights.bin"), &files["/comp-min/weights.bin"]).unwrap();
 
     let states = br_fetch::installed_state(&models_dir, &catalog);
     assert_eq!(

@@ -1516,7 +1516,11 @@ impl CaptureService {
                 exe_path: exe.to_string(),
                 title: title.to_string(),
                 context: format!("{app}\u{0001}{title}"),
-                force: Self::sample_forced(force, sample, self.force_for_unchecked(info.index)),
+                force: Self::sample_forced(
+                    force,
+                    sample,
+                    Self::text_masks_needed(&s) && self.force_for_unchecked(info.index),
+                ),
                 max_width: s.capture.max_width.clamp(640, 3840),
                 dirty_min_percent: s
                     .capture

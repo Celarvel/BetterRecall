@@ -529,6 +529,7 @@ fn apply_pending_config(
 
     if let Some(cfg) = pending_opt {
         let is_disabled = !cfg.enabled;
+        let lock_memory = cfg.lock_memory;
         {
             let mut st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
             if is_disabled {
@@ -538,6 +539,9 @@ fn apply_pending_config(
         }
         pipelines.clear();
         shared.pipelines_count.store(0, Ordering::Release);
+        if is_disabled && lock_memory {
+            MemoryIsolation::reserve_replay(AUDIO_RING_BYTES);
+        }
         build_pipelines(shared, pipelines);
     }
 }
@@ -640,6 +644,20 @@ fn check_rebuild(shared: &EngineShared, pipelines: &mut Vec<ReplayPipeline>, fre
     pipelines.clear();
     shared.pipelines_count.store(0, Ordering::Release);
     build_pipelines(shared, pipelines);
+}
+
+pub fn stream_for(
+    old: Option<&Arc<VideoStream>>,
+    key: &str,
+    capacity: usize,
+    window: Duration,
+    lock_memory: bool,
+) -> Result<Arc<VideoStream>, String> {
+    match old {
+        Some(s) if s.ring().same_shape(capacity, window, lock_memory) => Ok(s.clone()),
+        Some(s) if s.ring().same_window(window, lock_memory) => s.resized(capacity).map(Arc::new),
+        _ => VideoStream::new(key, capacity, window, lock_memory).map(Arc::new),
+    }
 }
 
 fn build_failed(shared: &EngineShared, err: String) {
@@ -755,12 +773,13 @@ fn build_pipelines(shared: &EngineShared, pipelines: &mut Vec<ReplayPipeline>) {
         cfg.kbps = kbps;
     }
 
+    let locked_bytes = ReplayEngine::locked_bytes(cfg.kbps, cfg.seconds, groups.len() as i32);
     if cfg.lock_memory {
-        MemoryIsolation::reserve_replay(ReplayEngine::locked_bytes(
-            cfg.kbps,
-            cfg.seconds,
-            groups.len() as i32,
-        ));
+        let old_rings: usize = {
+            let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.streams.values().map(|s| s.ring().committed_bytes()).sum()
+        };
+        MemoryIsolation::reserve_replay(locked_bytes + old_rings as i64);
     }
 
     let mut new_pipelines = Vec::new();
@@ -770,35 +789,16 @@ fn build_pipelines(shared: &EngineShared, pipelines: &mut Vec<ReplayPipeline>) {
         let capacity = ReplayEngine::ring_capacity(cfg.kbps, cfg.seconds) as usize;
         let stream = {
             let mut st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-            let need_new = st
-                .streams
-                .get(key)
-                .is_none_or(|s| {
-                    !s.ring().same_shape(
-                        capacity,
-                        Duration::from_secs(cfg.seconds as u64),
-                        cfg.lock_memory,
-                    )
-                });
-            if need_new {
-                match VideoStream::new(
-                    key.clone(),
-                    capacity,
-                    Duration::from_secs(cfg.seconds as u64),
-                    cfg.lock_memory,
-                ) {
-                    Ok(s) => {
-                        let arc = Arc::new(s);
-                        st.streams.insert(key.clone(), arc.clone());
-                        arc
-                    }
-                    Err(e) => {
-                        failure_error = Some(e);
-                        break;
-                    }
+            let window = Duration::from_secs(cfg.seconds as u64);
+            match stream_for(st.streams.get(key), key, capacity, window, cfg.lock_memory) {
+                Ok(s) => {
+                    st.streams.insert(key.clone(), s.clone());
+                    s
                 }
-            } else {
-                st.streams.get(key).unwrap().clone()
+                Err(e) => {
+                    failure_error = Some(e);
+                    break;
+                }
             }
         };
 
@@ -837,18 +837,25 @@ fn build_pipelines(shared: &EngineShared, pipelines: &mut Vec<ReplayPipeline>) {
         }
     }
 
+    let active_keys: HashSet<String> = groups.iter().map(|(k, _, _)| k.clone()).collect();
+    if failure_error.is_none() {
+        let mut st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.streams.retain(|k, _| active_keys.contains(k));
+    }
+    if cfg.lock_memory {
+        MemoryIsolation::reserve_replay(locked_bytes);
+    }
+
     if let Some(err) = failure_error {
         build_failed(shared, err);
         drop(new_pipelines);
         return;
     }
 
-    let active_keys: HashSet<String> = groups.iter().map(|(k, _, _)| k.clone()).collect();
     {
         let mut st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
         st.last_error = None;
         st.built_at_ms = tick_count64();
-        st.streams.retain(|k, _| active_keys.contains(k));
     }
 
     for p in &new_pipelines {

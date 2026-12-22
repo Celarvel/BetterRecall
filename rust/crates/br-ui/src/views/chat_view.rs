@@ -37,6 +37,10 @@ pub type ChatOpenSettingsCb = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type ChatSourceCb = Rc<dyn Fn(ChatSource, &mut Window, &mut App)>;
 pub type ChatTurnDoneCb = Rc<dyn Fn(&mut Window, &mut App)>;
 
+fn draft_to_keep(draft: &str, question: &str) -> bool {
+    !draft.trim().is_empty() && draft.trim() != question.trim()
+}
+
 pub struct ChatView {
     agent: Arc<dyn AgentApi>,
     m: ChatModel,
@@ -474,9 +478,14 @@ impl Render for ChatView {
                 bar = bar.action(
                     tr("Try again"),
                     cx.listener(move |this, _, window, cx| {
-                        this.input
-                            .update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
+                        let draft = this.input.read(cx).value().to_string();
                         this.send_text(&q, window, cx);
+                        if draft_to_keep(&draft, &q) {
+                            this.input.update(cx, |inp, cx| inp.set_value(draft, window, cx));
+                        } else {
+                            this.input
+                                .update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
+                        }
                     }),
                 );
             }
@@ -586,6 +595,12 @@ impl Render for ChatView {
                                             .overflow_hidden()
                                             .whitespace_nowrap()
                                             .text_ellipsis()
+                                            .when_some(src.num, |row, n| {
+                                                row.child(
+                                                    caption(format!("[S{n}] "))
+                                                        .text_color(t.text_secondary),
+                                                )
+                                            })
                                             .child(caption(header).text_color(t.text_primary))
                                             .child(
                                                 caption(" · ")
@@ -962,5 +977,18 @@ mod tests {
         let (sev, text) = local_server_bar(&ai(true, "qwen3:8b")).unwrap();
         assert_eq!(sev, InfoBarSeverity::Informational);
         assert!(!text.contains("stay on this PC"), "{text}");
+    }
+}
+
+#[cfg(test)]
+mod draft_tests {
+    use super::draft_to_keep;
+
+    #[test]
+    fn try_again_keeps_text_typed_after_the_failure_s21_g19() {
+        let _why = br_testwhy::why!("s21 G19: Try again emptied the question box, also when new text was typed after the failure; draft_to_keep keeps it unless it is the failed question");
+        assert!(draft_to_keep("a new question", "the old one"));
+        assert!(!draft_to_keep(" the old one ", "the old one"));
+        assert!(!draft_to_keep("  ", "the old one"));
     }
 }

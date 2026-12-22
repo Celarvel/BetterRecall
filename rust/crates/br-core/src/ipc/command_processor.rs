@@ -462,6 +462,7 @@ impl CommandProcessor {
     pub const ERR_NOT_OPEN: &'static str = "Store is not open.";
     pub const ERR_NOT_FOUND: &'static str = "Not found.";
     pub const ERR_INTERNAL: &'static str = "Internal error.";
+    pub const ERR_DRIVE_FULL: &'static str = "Export failed: the drive is full.";
     pub const ERR_RATE: &'static str = "Rate limit exceeded.";
     pub const ERR_TOKEN: &'static str = "Invalid or expired token.";
     pub const ERR_JSON: &'static str = "Invalid JSON.";
@@ -1815,6 +1816,17 @@ impl CommandProcessor {
             );
             self.confirm_guarded(s, weakened);
         }
+        // LOCK: the vault gate can be held across TPM calls, so the re-wrap runs off the pipe thread.
+        if current.security.key_protection != s.security.key_protection {
+            let keys = self.d.keys.clone();
+            if std::thread::Builder::new()
+                .name("BetterRecall.KeyRewrap".to_string())
+                .spawn(move || keys.migrate_approved())
+                .is_err()
+            {
+                self.d.keys.migrate_approved();
+            }
+        }
     }
 
     fn confirm_guarded(&self, s: &Settings, weakened: &[&'static str]) {
@@ -2106,6 +2118,16 @@ impl CommandProcessor {
             return None;
         }
         utc_timestamp::parse_utc(trimmed).ok()
+    }
+
+    pub fn export_io_error(e: &std::io::Error) -> &'static str {
+        const HANDLE_DISK_FULL: i32 = 39;
+        const DISK_FULL: i32 = 112;
+        if matches!(e.raw_os_error(), Some(HANDLE_DISK_FULL | DISK_FULL)) {
+            Self::ERR_DRIVE_FULL
+        } else {
+            "Export failed."
+        }
     }
 
     fn rate_limited(&self, s: &ClientSession) -> bool {
@@ -2509,7 +2531,7 @@ impl CommandProcessor {
             }
             Err(StoreError::Io(e)) => {
                 Log::warn_err("export failed", &e.to_string());
-                Reply::err("Export failed.")
+                Reply::err(Self::export_io_error(&e))
             }
             Err(StoreError::DirectoryNotFound) => {
                 Log::warn("export failed: directory not found");
@@ -2897,11 +2919,18 @@ impl CommandProcessor {
                 } else {
                     None
                 };
-                let (n, pending) = match st.purge(&scope2) {
-                    Ok(n) => (n, None),
-                    Err(e @ StoreError::PurgePending) => (0, Some(e.to_string())),
-                    Err(_) => return Reply::err(Self::ERR_INTERNAL),
-                };
+                // PRIVACY: hashes and open chats are cleared also when a step of the purge failed; the reply says so afterwards.
+                let (mut n, mut undeleted, mut failed) = (None, None, Self::ERR_INTERNAL.to_string());
+                match st.purge(&scope2) {
+                    Ok(rows) => n = Some(rows),
+                    Err(StoreError::ImagesLeft { rows, images, reason }) => {
+                        Log::warn_err("purge: images left on disk", &reason);
+                        n = Some(rows);
+                        undeleted = Some(images);
+                    }
+                    Err(e @ StoreError::PurgePending) => failed = e.to_string(),
+                    Err(e) => Log::warn_err("purge", &e.to_string()),
+                }
                 if let Some(queries) = audit_queries
                     && !queries.is_empty()
                 {
@@ -2914,7 +2943,10 @@ impl CommandProcessor {
                             }
                         }
                     }
-                    let _ = st.clear_audit_query_hashes(&hashes);
+                    if let Err(e) = st.clear_audit_query_hashes(&hashes) {
+                        Log::warn_err("purge: audit hashes", &e.to_string());
+                        n = None;
+                    }
                 }
                 if let Some(ref chat) = self.chat {
                     let window = scope2.kind == "last" || scope2.kind == "range";
@@ -2924,15 +2956,21 @@ impl CommandProcessor {
                         if window { scope2.to } else { None },
                     );
                 }
-                if let Some(text) = pending {
-                    return Reply::err(&text);
+                if let Some(images) = undeleted {
+                    self.d.agent.notify_privacy(
+                        "Some images are not deleted yet",
+                        &Self::images_left_text(images),
+                    );
                 }
+                let Some(n) = n else {
+                    return Reply::err(&failed);
+                };
                 self.audit(s, "purge", n as i32, "");
                 self.tell_replays_kept(&scope2, n);
                 return Reply::ok(
                     CoreJson::to_string(&PurgeResult {
                         purged: n as i32,
-                        undeleted: None,
+                        undeleted: undeleted.map(|v| v as i32),
                     })
                     .unwrap(),
                 );
@@ -3077,6 +3115,15 @@ impl CommandProcessor {
             })
             .unwrap(),
         )
+    }
+
+    pub fn images_left_text(images: usize) -> String {
+        let what = if images == 1 {
+            "The captures are gone, but 1 of their images is".to_string()
+        } else {
+            format!("The captures are gone, but {images} of their images are")
+        };
+        format!("{what} still on disk. BetterRecall tries again within the hour and at the next start.")
     }
 
     fn tell_replays_kept(&self, scope: &PurgeScope, purged: usize) {
@@ -4014,6 +4061,7 @@ impl CommandProcessor {
                         "docsVersion": crate::ai::rule_assist::docs_version(),
                         "rule": red.text,
                         "redacted": red.count,
+                        "userFolderHidden": red.hides_user_folder(),
                         "message": crate::ai::rule_assist::user_message(&red),
                     })
                     .to_string(),

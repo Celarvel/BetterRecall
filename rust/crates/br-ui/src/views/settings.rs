@@ -22,7 +22,7 @@ use gpui_component::{h_flex, v_flex};
 use crate::args::Page;
 use crate::fluent::controls::{
     FluentButton, FluentDropdownButton, FluentHyperlinkButton, FluentInfoBar, FluentToggleSwitch,
-    InfoBarSeverity, MenuFlyoutEntry, fluent_card, render_content_dialog, render_content_dialog_async, render_dropdown_popup,
+    InfoBarSeverity, MenuFlyoutEntry, fluent_card, keyboard_target, render_content_dialog, render_content_dialog_scroll, render_content_dialog_async, render_dropdown_popup,
     render_fluent_number_box, render_fluent_text_box, render_menu_flyout,
 };
 use crate::fluent::breadcrumb::FluentBreadcrumb;
@@ -208,6 +208,7 @@ fn key_id(prefix: &'static str, key: &'static str) -> ElementId {
 #[derive(Debug, Clone)]
 enum SettingsDialog {
     ConfirmCloudEnable { provider_label: String },
+    ConfirmCloudProvider { provider: String },
     ConfirmGateEnable,
     ConfirmShotsEnable,
     ConfirmShotsNoConfirm,
@@ -357,11 +358,12 @@ impl TurnOnWarning {
     fn message(&self) -> String {
         match self {
             Self::Cloud { provider_label } => trf(
-                "Turning this on ends the no-network guarantee: BetterRecall will be able to send images to {0} over the internet.\n\n\
-                 - Nothing is sent until you press Describe on a capture and then Send.\n\
-                 - Only the image shown in the preview is sent; when redaction is on, that is the redacted copy.\n\
+                "This ends the no-network guarantee: BetterRecall will be able to send data to {0} over the internet.\n\n\
+                 - Describe sends the image shown in the preview after you press Send. When redaction is on, that is the redacted copy.\n\
+                 - AI Ask sends your question and the chat so far right away. It asks before it sends anything from your captures; with Bypass Permissions on, it asks only for images.\n\
+                 - AI Rule Assist sends your request and the rule you edit. It shows the exact message the first time and whenever it hid details in it.\n\
                  - {1}'s own privacy terms apply to what you send.\n\
-                 - Turn cloud describe off to restore the guarantee.",
+                 - Turn AI Features off to stop all of this.",
                 &[provider_label, provider_label],
             ),
             Self::Local => tr(LOCAL_AI_ENABLE_TEXT).to_string(),
@@ -381,18 +383,26 @@ pub fn render_turn_on_dialog(
     on_ok: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
     on_cancel: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    render_content_dialog(
+    render_content_dialog_scroll(
         w.id(),
         w.title(),
         body(w.message()).text_color(t.text_primary).into_any_element(),
         w.primary(),
         tr("Cancel"),
         true,
-        false,
         t,
         on_ok,
         on_cancel,
     )
+}
+
+// PRIVACY: moving AI Features from this PC to a cloud provider needs the same warning as turning them on with one.
+fn provider_ends_guarantee(original: &crate::mock::Settings, working: &crate::mock::Settings, picked: &str) -> bool {
+    let mut next = working.ai.clone();
+    next.provider = picked.to_string();
+    crate::mock::ai_ends_guarantee(&next)
+        && !crate::mock::ai_ends_guarantee(&working.ai)
+        && !crate::mock::ai_ends_guarantee(&original.ai)
 }
 
 fn dialog_drops_on_lock(d: &SettingsDialog) -> bool {
@@ -452,6 +462,7 @@ pub struct SettingsShellView {
     inputs: HashMap<&'static str, Entity<InputState>>,
     list_add_inputs: HashMap<&'static str, Entity<InputState>>,
     list_selected: HashMap<&'static str, Option<usize>>,
+    row_focus: RefCell<HashMap<(&'static str, usize), FocusHandle>>,
     open_dropdown: Option<&'static str>,
     dropdown_hi: Option<usize>,
     combo_bounds: Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
@@ -611,6 +622,7 @@ impl SettingsShellView {
             inputs: HashMap::new(),
             list_add_inputs: HashMap::new(),
             list_selected: HashMap::new(),
+            row_focus: RefCell::new(HashMap::new()),
             open_dropdown: None,
             dropdown_hi: None,
             combo_bounds: Rc::new(RefCell::new(HashMap::new())),
@@ -981,8 +993,12 @@ impl SettingsShellView {
                 self.reembed_confirmed = None;
             }
             self.bypass.close(window, cx);
-            cx.defer_in(window, |this, window, cx| this.cancel_outside_presence(window, cx));
+            cx.defer_in(window, |this, window, cx| {
+                this.cancel_outside_presence(window, cx);
+                this.models_view.update(cx, |v, cx| v.cancel_presence(window, cx));
+            });
             self.clear_secret_inputs(window, cx);
+            self.clear_unsaved_keys(window, cx);
             cx.notify();
         } else if self.active_group == "gate" {
             self.gate_view.update(cx, |v, cx| v.reload(cx));
@@ -995,6 +1011,18 @@ impl SettingsShellView {
             &self.passphrase_input,
             &self.pw_new_input,
             &self.pw_again_input,
+        ] {
+            input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        }
+    }
+
+    // PRIVACY: a key or token that was typed but not saved must not wait in its box after a lock or after Settings is left.
+    fn clear_unsaved_keys(&self, window: &mut Window, cx: &mut Context<Self>) {
+        for input in [
+            &self.ai_key_input,
+            &self.local_key_input,
+            &self.ha_token_input,
+            &self.secret_value_input,
         ] {
             input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
         }
@@ -1020,6 +1048,10 @@ impl SettingsShellView {
             self.cancel_dialog(window, cx);
         }
         self.cancel_outside_presence(window, cx);
+        cx.defer_in(window, |this, window, cx| {
+            this.models_view.update(cx, |v, cx| v.cancel_presence(window, cx));
+        });
+        self.clear_unsaved_keys(window, cx);
         if self.bypass.key.is_some() {
             self.bypass.close(window, cx);
             cx.notify();
@@ -1203,12 +1235,16 @@ impl SettingsShellView {
                         let sub = cx.subscribe_in(
                             &ent,
                             window,
-                            move |this, state, ev: &InputEvent, _window, cx| {
-                                if matches!(ev, InputEvent::Change) && !this.suppressing_input_sync {
+                            move |this, state, ev: &InputEvent, window, cx| match ev {
+                                InputEvent::Change if !this.suppressing_input_sync => {
                                     let val = state.read(cx).value().to_string();
                                     this.editor.set_raw_text(key, val);
                                     cx.notify();
                                 }
+                                InputEvent::Blur if this.sent.is_none() && !this.editor.is_key_changed(key) => {
+                                    this.sync_blurred_input(key, window, cx);
+                                }
+                                _ => {}
                             },
                         );
                         self._subscriptions.push(sub);
@@ -1222,8 +1258,10 @@ impl SettingsShellView {
                         &ent,
                         window,
                         move |this, _state, ev: &InputEvent, window, cx| {
-                            if matches!(ev, InputEvent::PressEnter { .. }) {
-                                this.add_string_list_entry(key, window, cx);
+                            match ev {
+                                InputEvent::PressEnter { .. } => this.add_string_list_entry(key, window, cx),
+                                InputEvent::Change => cx.notify(),
+                                _ => {}
                             }
                         },
                     );
@@ -1253,6 +1291,18 @@ impl SettingsShellView {
         }
     }
 
+    fn sync_blurred_input(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(d) = find_descriptor(key) else { return };
+        let text = format_setting_for_input(self.displayed_settings(key), d);
+        if let Some(ent) = self.inputs.get(key).cloned()
+            && ent.read(cx).value() != text.as_str()
+        {
+            self.suppressing_input_sync = true;
+            ent.update(cx, |inp, cx| inp.set_value(text, window, cx));
+            self.suppressing_input_sync = false;
+        }
+    }
+
     fn sync_input_keys(&mut self, keys: &[&'static str], window: &mut Window, cx: &mut Context<Self>) {
         self.suppressing_input_sync = true;
         for key in keys {
@@ -1277,6 +1327,7 @@ impl SettingsShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.list_selected.clear();
         let all: Vec<&'static str> = self.inputs.keys().copied().collect();
         let keys = crate::views::settings_schema::keys_to_sync(&all, skip, focused);
         self.suppressing_input_sync = true;
@@ -1431,12 +1482,55 @@ impl SettingsShellView {
         }
         let mut items = get_string_list(&self.editor.working, key);
         if items.iter().any(|x| x.eq_ignore_ascii_case(&raw)) {
+            self.save_bar = Some((InfoBarSeverity::Informational, tr("That entry is already in the list.").to_string()));
+            cx.notify();
             return;
         }
         items.push(raw);
         self.editor.set_string_list(key, items);
         ent.update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
         cx.notify();
+    }
+
+    fn row_focus(&self, id: &'static str, row: usize, cx: &App) -> FocusHandle {
+        self.row_focus
+            .borrow_mut()
+            .entry((id, row))
+            .or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone()
+    }
+
+    fn has_typed_entry(&self, cx: &App) -> bool {
+        self.list_add_inputs.values().any(|e| !e.read(cx).value().trim().is_empty())
+    }
+
+    fn add_typed_entries(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut typed: Vec<&'static str> = self
+            .list_add_inputs
+            .iter()
+            .filter(|(_, e)| !e.read(cx).value().trim().is_empty())
+            .map(|(k, _)| *k)
+            .collect();
+        typed.sort_unstable();
+        let (here, elsewhere) = typed_by_page(typed, &self.active_group);
+        for key in &here {
+            self.add_string_list_entry(key, window, cx);
+            if let Some(ent) = self.list_add_inputs.get(key) {
+                ent.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+            }
+        }
+        if here.is_empty()
+            && self.editor.changed_keys().is_empty()
+            && let Some(d) = elsewhere.first().and_then(|k| find_descriptor(k))
+        {
+            self.go(SettingsRoute::Setting { sub: d.group, key: d.key }, true, window, cx);
+        }
+    }
+
+    fn clear_typed_entries(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for ent in self.list_add_inputs.values() {
+            ent.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        }
     }
 
     fn remove_string_list_selected(&mut self, key: &'static str, cx: &mut Context<Self>) {
@@ -1578,6 +1672,9 @@ impl SettingsShellView {
     }
 
     fn save_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.agent_busy {
+            self.add_typed_entries(window, cx);
+        }
         self.save_changes_inner(true, window, cx);
     }
 
@@ -1694,6 +1791,7 @@ impl SettingsShellView {
             Ok(_) => {
                 let saved = self.agent.settings();
                 let new_theme = saved.ui.clone();
+                let done_text = saved_text(&self.editor.original, &saved);
                 let sent = sent.unwrap_or_else(|| self.editor.clone());
                 let pending = self.editor.load_saved(saved, sent);
                 self.sync_inputs_skipping(&pending, None, window, cx);
@@ -1710,7 +1808,7 @@ impl SettingsShellView {
                         .update(cx, |v, cx| v.execute_download(target, cx));
                 }
                 (self.on_settings_changed)(window, cx);
-                self.save_bar = Some((InfoBarSeverity::Success, tr("Settings saved.").to_string()));
+                self.save_bar = Some((InfoBarSeverity::Success, done_text.to_string()));
             }
             Err(err) if allow_presence_retry && AgentErrors::is_presence_required(&err.message) => {
                 match decide_presence_start(self.agent.as_ref()) {
@@ -1792,6 +1890,7 @@ impl SettingsShellView {
         self.reembed_confirmed = None;
         self.save_bar = None;
         self.open_dropdown = None;
+        self.clear_typed_entries(window, cx);
         self.sync_inputs_from_working(window, cx);
         cx.notify();
     }
@@ -2263,7 +2362,9 @@ impl SettingsShellView {
                             .rounded(px(4.0))
                             .when(is_sel, |r| r.bg(sel_bg))
                             .when(enabled, |r| {
-                                r.cursor_pointer()
+                                keyboard_target(r, &self.row_focus(key, i, cx), gpui::Role::ListBoxOption, text.clone(), t)
+                                    .aria_selected(is_sel)
+                                    .cursor_pointer()
                                     .transitions(crate::motion::brushes)
                                     .hover(move |s| s.bg(hover_bg))
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -3037,13 +3138,13 @@ impl SettingsShellView {
         if name.is_empty() || value.is_empty() || self.agent_busy {
             return;
         }
-        for inp in [&self.ha_token_input, &self.secret_name_input, &self.secret_value_input] {
-            inp.update(cx, |i, cx| i.set_value(String::new(), window, cx));
-        }
         self.run_agent_call(
             move |agent| agent.set_integration_secret(&name, &value),
-            |this, res, _, _| match res {
+            |this, res, window, cx| match res {
                 Ok(names) => {
+                    for inp in [&this.ha_token_input, &this.secret_name_input, &this.secret_value_input] {
+                        inp.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                    }
                     this.integration_secret_names = names;
                     this.integration_secret_error = None;
                 }
@@ -3766,6 +3867,8 @@ impl SettingsShellView {
             if let Some(pick) = OcrEngineChoice::from_value(&val) {
                 self.editor.set_ocr_engine(pick.value());
             }
+        } else if key == "ai.provider" && provider_ends_guarantee(&self.editor.original, &self.editor.working, &val) {
+            self.dialog = Some(SettingsDialog::ConfirmCloudProvider { provider: val });
         } else {
             self.editor.set_choice(key, val);
         }
@@ -3947,6 +4050,28 @@ impl SettingsShellView {
                 t,
                 cx,
             )),
+            SettingsDialog::ConfirmCloudProvider { provider } => {
+                let w = TurnOnWarning::Cloud { provider_label: provider_display_name(provider).to_string() };
+                let provider = provider.clone();
+                Some(render_content_dialog_scroll(
+                    "settings-ai-provider-confirm",
+                    w.title(),
+                    body(w.message()).text_color(t.text_primary).into_any_element(),
+                    tr("Switch and end guarantee"),
+                    tr("Cancel"),
+                    true,
+                    t,
+                    cx.listener(move |this, _, _, cx| {
+                        this.dialog = None;
+                        this.editor.set_choice("ai.provider", provider.clone());
+                        cx.notify();
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
             SettingsDialog::ConfirmLocalEnable => Some(self.turn_on_dialog(TurnOnWarning::Local, t, cx)),
             SettingsDialog::ConfirmGateEnable => Some(self.turn_on_dialog(TurnOnWarning::Gate, t, cx)),
             SettingsDialog::ConfirmShotsEnable => Some(self.turn_on_dialog(TurnOnWarning::ScreenshotsOut, t, cx)),
@@ -4639,8 +4764,15 @@ impl SettingsShellView {
             let is_sel = m == selected;
             let code = m.as_str();
             let weak = cx.entity().downgrade();
-            div()
-                .id((id_prefix, ix))
+            let label = crate::views::settings_schema::perf_mode_label(m);
+            keyboard_target(
+                div().id((id_prefix, ix)),
+                &self.row_focus(id_prefix, ix, cx),
+                gpui::Role::RadioButton,
+                label,
+                t,
+            )
+                .aria_toggled(if is_sel { gpui::Toggled::True } else { gpui::Toggled::False })
                 .flex_1()
                 .min_w(px(88.0))
                 .relative()
@@ -5043,7 +5175,7 @@ impl SettingsShellView {
             if crate::mock::ai_ends_guarantee(&self.editor.working.ai)
                 && let Some(bar) = self.guarantee_banner(
                     "settings-ai-guarantee-off",
-                    tr("No-network guarantee off: cloud describe is on."),
+                    tr("No-network guarantee off: AI Features uses a cloud provider."),
                     settings_bar_w,
                     cx,
                 )
@@ -5086,8 +5218,8 @@ impl SettingsShellView {
                     FluentInfoBar::new(
                         "settings-ai-note",
                         InfoBarSeverity::Informational,
-                        tr("Sends a screenshot off this PC"),
-                        tr("Nothing is sent unless you press Describe on a capture and then Send in the preview. Each send is listed in the audit log. The provider's own terms and data handling apply."),
+                        tr("Sends data off this PC"),
+                        tr("Describe sends an image only after you press Send in its preview. AI Ask sends your questions right away and asks before it sends anything from your captures; with Bypass Permissions on, it asks only for images. AI Rule Assist sends your request and the rule you edit. Each send is listed in the audit log. The provider's own terms and data handling apply."),
                     )
                 }
                 .closable(false)
@@ -5313,7 +5445,7 @@ impl SettingsShellView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let changed = self.editor.changed_keys();
-        let pending_count = changed.len();
+        let pending_count = changed.len() + usize::from(self.has_typed_entry(cx));
         let save_bar = self
             .save_bar
             .clone()
@@ -5453,6 +5585,20 @@ fn input_placeholder(d: &SettingDescriptor) -> String {
 
 fn agent_recovery_placeholder() -> RecoveryStatus {
     RecoveryStatus::default()
+}
+
+fn saved_text(old: &crate::mock::Settings, new: &crate::mock::Settings) -> &'static str {
+    let picked = |s: &crate::mock::Settings| s.security.key_protection == "passphrase";
+    if picked(new) && !picked(old) && new.security.unlock_method != "password" {
+        tr("Settings saved. BetterRecall asks for the new passphrase the next time you unlock; until then the old key protection stays.")
+    } else {
+        tr("Settings saved.")
+    }
+}
+
+// PRIVACY: Save adds only the text typed on the page that is open; a half-typed host or program elsewhere is not a permission.
+fn typed_by_page(typed: Vec<&'static str>, group: &str) -> (Vec<&'static str>, Vec<&'static str>) {
+    typed.into_iter().partition(|k| find_descriptor(k).is_some_and(|d| d.group == group))
 }
 
 fn is_passphrase_needed(message: &str) -> bool {
@@ -6315,7 +6461,8 @@ pub fn local_probe_summary(p: &crate::mock::LocalAiProbe) -> String {
         (s, v) => format!("{s} {v}"),
     };
     let api = if p.api == "ollama" { tr("Ollama native API") } else { tr("OpenAI-compatible API") };
-    trf("Connected: {0}, {1}, {2} models.", &[&server, &api, &p.models.len().to_string()])
+    let models = trn(p.models.len() as i64, "1 model", "{0} models");
+    trf("Connected: {0}, {1}, {2}.", &[&server, &api, &models])
 }
 
 fn action_card_header(title_text: &'static str, description: &'static str, t: &FluentTheme) -> Div {
@@ -6874,5 +7021,75 @@ mod s19_lock_tests {
         assert!(dialog_drops_on_lock(&SettingsDialog::PresencePrompt { error: None }));
         assert!(dialog_drops_on_lock(&SettingsDialog::PassphrasePrompt { error: None }));
         assert!(!dialog_drops_on_lock(&SettingsDialog::ConfirmCloudEnable { provider_label: String::new() }));
+    }
+}
+
+#[cfg(test)]
+mod passphrase_note_tests {
+    use super::{saved_text, typed_by_page};
+    use crate::mock::Settings;
+
+    #[test]
+    fn save_adds_typed_text_of_the_open_page_only_s21h_r6() {
+        let _why = br_testwhy::why!("s21h review R6: saving a theme change also added half-typed text left in the program and host lists of other pages; only the open page's boxes are added");
+        let typed = vec!["gate.allowHosts", "ipc.allowClients", "privacy.denyTitlePatterns"];
+        assert_eq!((vec![], typed.clone()), typed_by_page(typed.clone(), "appearance"));
+        assert_eq!((vec![], typed.clone()), typed_by_page(typed.clone(), ""));
+        assert_eq!(
+            (vec!["gate.allowHosts"], vec!["ipc.allowClients", "privacy.denyTitlePatterns"]),
+            typed_by_page(typed, "gate")
+        );
+    }
+
+    #[test]
+    fn picking_a_passphrase_says_when_it_starts_s21_h() {
+        let _why = br_testwhy::why!("s21 H note: Key protection set to Passphrase starts at the next unlock, but the page only said Settings saved; the message says it now");
+        let old = Settings::default();
+        let mut new = old.clone();
+        new.security.unlock_method = "hello".to_string();
+        assert_eq!(saved_text(&old, &new), "Settings saved.");
+        new.security.key_protection = "passphrase".to_string();
+        assert!(saved_text(&old, &new).contains("next time you unlock"));
+        assert_eq!(saved_text(&new, &new), "Settings saved.");
+    }
+}
+
+#[cfg(test)]
+mod cloud_consent_tests {
+    use super::{TurnOnWarning, provider_ends_guarantee};
+    use crate::mock::Settings;
+
+    #[test]
+    fn cloud_warning_names_every_feature_that_sends_h1() {
+        let _why = br_testwhy::why!("s21 H1: the warning promised that nothing is sent before Describe and Send, but the same switch turns on AI Ask and AI Rule Assist; it now names all three");
+        let ai = Settings::default().ai;
+        assert!(ai.ask_enabled && ai.rule_assist);
+        let text = TurnOnWarning::for_key("ai.enabled", "claude").unwrap().message();
+        for name in ["Describe", "AI Ask", "AI Rule Assist", "Bypass Permissions", "Anthropic Claude"] {
+            assert!(text.contains(name), "{name}: {text}");
+        }
+        assert!(!text.contains("Nothing is sent"), "{text}");
+    }
+
+    #[test]
+    fn moving_from_local_to_cloud_asks_h2() {
+        let _why = br_testwhy::why!("s21 H2: with Local AI on, picking a cloud provider ended the no-network guarantee without the warning; provider_ends_guarantee now asks for it");
+        let mut saved = Settings::default();
+        saved.ai.enabled = true;
+        saved.ai.provider = "local".to_string();
+        for cloud in ["gemini", "claude", "openai-compatible"] {
+            assert!(provider_ends_guarantee(&saved, &saved, cloud), "{cloud}");
+        }
+        assert!(!provider_ends_guarantee(&saved, &saved, "local"));
+
+        let mut off = saved.clone();
+        off.ai.enabled = false;
+        assert!(!provider_ends_guarantee(&off, &off, "claude"));
+        assert!(provider_ends_guarantee(&off, &saved, "claude"), "turned on but not saved yet");
+
+        let mut cloud = saved.clone();
+        cloud.ai.provider = "gemini".to_string();
+        assert!(!provider_ends_guarantee(&cloud, &cloud, "claude"));
+        assert!(!provider_ends_guarantee(&cloud, &saved, "claude"), "the saved provider is already a cloud one");
     }
 }

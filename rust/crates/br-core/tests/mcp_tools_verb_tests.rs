@@ -698,3 +698,36 @@ fn lock_after_the_approval_stops_the_images() {
     assert!(!ok, "no images after the lock: {data:?}");
     assert_eq!(Some(CommandProcessor::ERR_TOOL_LOCKED.to_string()), err);
 }
+
+#[test]
+fn the_gate_prompt_shows_the_data_that_goes_along_s21_e13() {
+    let _why = br_testwhy::why!("s21 E13: the prompts of gate_run and gate_emit named the rule or message but not that the AI passes data to it; the start of that data is shown");
+    let f = PortFixture::new();
+    let mut mcp = PortFixture::mcp();
+    f.set_settings(json!({"gate": {"enabled": true}, "mcp": {"tools": {"gate_emit": true}}}));
+    let detail = |payload: serde_json::Value| {
+        let mut mcp = PortFixture::mcp();
+        f.call(&mut mcp, &format!("tool gate_emit {}", json!({ "message": "hello", "payload": payload })));
+        f.agent.mcp_details.lock().unwrap().last().cloned().unwrap()
+    };
+    f.call(&mut mcp, r#"tool gate_emit {"message":"hello"}"#);
+    let plain = f.agent.mcp_details.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(1, plain.lines().count());
+    assert_eq!(format!("{plain}\n{{\"to\":\"a?b\"}}"), detail(json!({ "to": "a\u{202E}b" })));
+    let long = detail(json!({ "to": "x".repeat(5000) }));
+    assert_eq!(2, long.lines().count());
+    assert!(long.ends_with("xxx...") && long.len() < plain.len() + 320);
+}
+
+#[test]
+fn a_lock_during_a_read_tool_holds_its_result_back_s21_e11() {
+    let _why = br_testwhy::why!("s21 E11: list_replays, app_timeline, list_apps, get_transcript and capture_neighbors still returned their result when BetterRecall was locked while they read; the lock is checked again before the reply");
+    let f = PortFixture::new();
+    let mut mcp = PortFixture::mcp();
+    f.set_settings(json!({"ipc": {"workWhileLocked": false}, "mcp": {"tools": {"list_replays": true}}}));
+    assert!(f.call(&mut mcp, "tool list_replays {}").0);
+    f.agent.lock_during_replay_list.store(true, Ordering::Release);
+    let (ok, data, err) = f.call(&mut mcp, "tool list_replays {}");
+    assert!(!ok, "{data:?}");
+    assert_eq!(f.p.lock_error(br_core::PipeKind::Mcp), err.as_deref());
+}

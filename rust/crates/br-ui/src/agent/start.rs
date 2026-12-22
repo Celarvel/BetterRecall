@@ -77,9 +77,7 @@ pub fn start<V: 'static>(
             }
         }
         STARTING.with(|s| s.end(run));
-        if !ok {
-            let _ = weak.update(cx, |this, _| on_failed(this));
-        }
+        let _ = weak.update(cx, |this, _| on_failed(this));
         cx.update(|cx| cx.refresh_windows());
     })
     .detach();

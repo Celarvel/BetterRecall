@@ -25,6 +25,16 @@ use crate::win32;
 
 type ChangedHandler = Arc<dyn Fn(&Settings) + Send + Sync>;
 static NEXT_LISTENER_ID: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) const LIMIT_KEYS: [&str; 6] = [
+    "retention.days",
+    "retention.progressiveAfterDays",
+    "retention.progressiveOverDays",
+    "storage.minFreeGb",
+    "storage.maxGb",
+    "storage.overwrite",
+];
+
 static GATE_AUTO_ENABLED: AtomicBool = AtomicBool::new(false);
 
 pub struct SettingsStore {
@@ -50,6 +60,7 @@ struct State {
     current: Settings,
     load_error: Option<String>,
     load_retry: bool,
+    lost: Vec<&'static str>,
 }
 
 impl SettingsStore {
@@ -67,11 +78,13 @@ impl SettingsStore {
         let mut write = false;
         let mut load_error: Option<String> = None;
         let mut load_retry = false;
+        let mut lost = LIMIT_KEYS.to_vec();
 
         if path.exists() {
             match read_shared_retry(&path) {
                 Ok(json) => match Self::parse_file(home, &json) {
-                    Ok((loaded, changed)) => {
+                    Ok((loaded, changed, missing)) => {
+                        lost = missing;
                         settings = loaded;
                         write = changed;
                     }
@@ -106,6 +119,7 @@ impl SettingsStore {
                 current: settings,
                 load_error,
                 load_retry,
+                lost,
             }),
             write_gate: Mutex::new(()),
             changed: Arc::new(Mutex::new(Vec::new())),
@@ -128,13 +142,14 @@ impl SettingsStore {
         store
     }
 
-    fn parse_file(home: &Path, json: &str) -> Result<(Settings, bool), String> {
+    fn parse_file(home: &Path, json: &str) -> Result<(Settings, bool, Vec<&'static str>), String> {
         let mut obj = parse_jsonc_object(json)?;
         let gate_changed =
             Self::migrate_gate_enabled_070(&mut obj, DataPaths::gate_rules_file(home).exists());
         let http_changed = Self::migrate_integrations_http_070(&mut obj);
         let (loaded, changed) = load_lenient(&mut obj);
-        Ok((loaded, changed || gate_changed || http_changed))
+        let lost = lost_limits_in(obj, &loaded);
+        Ok((loaded, changed || gate_changed || http_changed, lost))
     }
 
     // PRIVACY: Listeners are not told here. The caller checks the loaded values against the signed baseline first and then calls renotify().
@@ -154,12 +169,13 @@ impl SettingsStore {
         };
         let home = self.path.parent().unwrap_or(Path::new(""));
         match Self::parse_file(home, &json) {
-            Ok((loaded, changed)) => {
-                if changed && let Err(e) = self.write_file(&loaded) {
+            Ok((loaded, changed, lost)) => {
+                if changed && let Err(e) = self.write_file(&loaded, &lost) {
                     Log::warn_err("settings.json could not be written", &format!("{:?}", e.kind()));
                 }
                 let mut st = self.gate.lock().expect("settings gate");
                 st.current = loaded;
+                st.lost = lost;
                 st.load_error = None;
                 st.load_retry = false;
                 Log::info("settings.json readable again, settings loaded");
@@ -276,7 +292,8 @@ impl SettingsStore {
                 Err(e) => return Some(e),
             };
 
-            if let Err(e) = self.write_file(&parsed) {
+            let lost = self.lost_limits().into_iter().filter(|k| limit_in(partial, k).is_none()).collect();
+            if let Err(e) = self.write_file(&parsed, &lost) {
                 Log::warn_err("settings.json could not be written", &format!("{:?}", e.kind()));
                 return Some(Self::ERR_WRITE.to_string());
             }
@@ -285,6 +302,7 @@ impl SettingsStore {
                 st.current = parsed.clone();
                 st.load_error = None;
                 st.load_retry = false;
+                st.lost = lost;
             }
             let seq = self.commit_seq.fetch_add(1, Ordering::SeqCst);
             (parsed, seq)
@@ -315,7 +333,7 @@ impl SettingsStore {
                     "settings.json could not be kept as settings.json.bad, so nothing was reset.",
                 ));
             }
-            self.write_file(&snapshot)
+            self.write_file(&snapshot, &self.lost_limits())
                 .map_err(|e| io::Error::new(e.kind(), Self::ERR_WRITE))?;
             {
                 let mut st = self.gate.lock().expect("settings gate");
@@ -333,7 +351,7 @@ impl SettingsStore {
     pub fn save(&self) -> io::Result<()> {
         let _write_guard = self.write_gate.lock().expect("settings write gate");
         let snapshot = self.current();
-        self.write_file(&snapshot)?;
+        self.write_file(&snapshot, &self.lost_limits())?;
         let mut st = self.gate.lock().expect("settings gate");
         st.load_error = None;
         st.load_retry = false;
@@ -346,15 +364,59 @@ impl SettingsStore {
         }
         let seq = {
             let _write_guard = self.write_gate.lock().expect("settings write gate");
-            self.write_file(&next)?;
+            let (was, new) = (self.limits(), limits_of(&next));
+            let lost = self.lost_limits().into_iter().filter(|k| was.get(*k) == new.get(*k)).collect();
+            self.write_file(&next, &lost)?;
             let mut st = self.gate.lock().expect("settings gate");
             st.current = next.clone();
             st.load_error = None;
             st.load_retry = false;
+            st.lost = lost;
             self.commit_seq.fetch_add(1, Ordering::SeqCst)
         };
         self.raise_changed(seq, &next);
         Ok(None)
+    }
+
+    // PRIVACY: limits that were missing or invalid in settings.json; the file keeps them missing until they are settled, so a restart in between does not take the defaults for the user's choice.
+    pub fn lost_limits(&self) -> Vec<&'static str> {
+        self.gate.lock().expect("settings gate").lost.clone()
+    }
+
+    pub(crate) fn limits(&self) -> Map<String, Value> {
+        limits_of(&self.current())
+    }
+
+    // PRIVACY: a limit of `asked` that the user set since then is no longer lost and wins.
+    pub(crate) fn restore_limits(
+        &self,
+        values: &Map<String, Value>,
+        asked: &[&'static str],
+    ) -> Option<bool> {
+        let _write_guard = self.write_gate.lock().expect("settings write gate");
+        let current = self.current();
+        let mut json = serde_json::to_value(&current).ok()?;
+        let lost = self.lost_limits();
+        if lost.is_empty() {
+            return Some(false);
+        }
+        let set = |k: &str| asked.contains(&k) && !lost.contains(&k);
+        for (k, v) in values.iter().filter(|(k, _)| !set(k)) {
+            let (sec, key) = k.split_once('.')?;
+            json.get_mut(sec)?.as_object_mut()?.insert(key.to_string(), v.clone());
+        }
+        let next: Settings = serde_json::from_value(json).ok()?;
+        if Self::validate(&next).is_some() {
+            return None;
+        }
+        let written = self.write_file(&next, &Vec::new());
+        let mut st = self.gate.lock().expect("settings gate");
+        st.current = next.clone();
+        match written {
+            Ok(()) => st.lost.clear(),
+            Err(e) => Log::warn_err("settings.json could not be written", &format!("{:?}", e.kind())),
+        }
+        Some(next != current)
     }
 
     pub fn renotify(&self) {
@@ -589,11 +651,40 @@ impl SettingsStore {
         }
     }
 
-    fn write_file(&self, s: &Settings) -> io::Result<()> {
-        let json = CoreJson::to_pretty_string(s)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    fn write_file(&self, s: &Settings, lost: &Vec<&'static str>) -> io::Result<()> {
+        let json = if lost.is_empty() {
+            CoreJson::to_pretty_string(s)
+        } else {
+            serde_json::to_value(s).and_then(|mut v| {
+                for (sec, key) in lost.iter().filter_map(|k| k.split_once('.')) {
+                    if let Some(Value::Object(section)) = v.get_mut(sec) {
+                        section.remove(key);
+                    }
+                }
+                CoreJson::to_pretty_string(&v)
+            })
+        }
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         crate::atomic_file::write(&self.path, json.as_bytes())
     }
+}
+
+fn limit_in<'a>(json: &'a Value, key: &str) -> Option<&'a Value> {
+    let (sec, key) = key.split_once('.')?;
+    json.get(sec)?.get(key)
+}
+
+fn limits_of(s: &Settings) -> Map<String, Value> {
+    let json = serde_json::to_value(s).unwrap_or_default();
+    LIMIT_KEYS
+        .iter()
+        .filter_map(|k| Some(((*k).to_string(), limit_in(&json, k)?.clone())))
+        .collect()
+}
+
+fn lost_limits_in(file: Map<String, Value>, used: &Settings) -> Vec<&'static str> {
+    let (file, used) = (Value::Object(file), limits_of(used));
+    LIMIT_KEYS.into_iter().filter(|k| limit_in(&file, k) != used.get(*k)).collect()
 }
 
 fn bad_path(path: &Path) -> PathBuf {

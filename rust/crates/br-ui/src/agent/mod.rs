@@ -17,3 +17,11 @@ pub fn removed_match(
             || matches!((e.from, e.to), (Some(f), Some(t)) if ts >= f && ts <= t)
     }
 }
+
+pub fn removal_may_hold(e: &br_contracts::RemovedEvent, id: &str) -> bool {
+    removed_beyond_ids(e) || e.ids.iter().any(|i| i == id)
+}
+
+pub fn removed_beyond_ids(e: &br_contracts::RemovedEvent) -> bool {
+    e.truncated || e.reason == "all" || (e.from.is_some() && e.to.is_some())
+}

@@ -718,6 +718,7 @@ pub struct RuleAssistPreview {
     pub docs_version: String,
     pub rule: String,
     pub redacted: usize,
+    pub user_folder_hidden: bool,
     pub message: String,
 }
 
@@ -740,6 +741,7 @@ pub struct ChatSource {
     pub site: String,
     pub replay_id: Option<String>,
     pub replay_offset_ms: Option<i32>,
+    pub num: Option<i32>,
 }
 
 #[derive(Debug, Clone)]

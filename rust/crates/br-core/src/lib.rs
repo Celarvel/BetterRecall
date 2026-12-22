@@ -21,6 +21,7 @@ pub mod log_export;
 pub mod native_dll;
 pub mod privacy_log;
 pub mod recommender;
+pub mod retention_memory;
 pub mod settings_guard;
 pub mod settings_store;
 pub mod sqlite;

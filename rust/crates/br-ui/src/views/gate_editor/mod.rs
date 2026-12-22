@@ -317,6 +317,7 @@ pub fn close_now(cx: &mut App) {
 }
 
 pub fn drop_edits(cx: &mut App) {
+    crate::views::gate_page::drop_kept_text(cx);
     if let Some(handle) = cx.try_global::<EditorGlobal>().and_then(|g| g.0.as_ref()).map(|s| s.handle) {
         cx.set_global(EditorGlobal(None));
         let _ = handle.update(cx, |_, window, _| window.remove_window());
@@ -400,6 +401,7 @@ pub struct GateEditor {
     committed: Option<RuleGraph>,
     last_rows: Vec<RuleRow>,
     errors: Vec<String>,
+    invalid_shown: Vec<String>,
     saving: bool,
     status: Option<String>,
     close_prompt: bool,
@@ -617,6 +619,7 @@ impl GateEditor {
             committed: None,
             last_rows: Vec::new(),
             errors: Vec::new(),
+            invalid_shown: Vec::new(),
             saving: false,
             status: None,
             close_prompt: false,
@@ -979,8 +982,40 @@ impl GateEditor {
         cx.notify();
     }
 
+    pub(crate) fn hold_invalid(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.view != EditorView::Visual {
+            return false;
+        }
+        self.commit_props(window, cx);
+        if !self.props.has_invalid() {
+            self.refresh_invalid();
+            return false;
+        }
+        self.show_invalid(window, cx);
+        true
+    }
+
+    fn show_invalid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.errors = self.props.invalid_lines();
+        self.invalid_shown = self.errors.clone();
+        self.set_pane_visible(Pane::Props, true);
+        self.panes.last_shown = Some(Pane::Props);
+        self.props.focus_invalid(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn refresh_invalid(&mut self) {
+        if let Some(lines) = refreshed_lines(&self.errors, &self.invalid_shown, self.props.invalid_lines()) {
+            self.invalid_shown = lines.clone();
+            self.errors = lines;
+        }
+    }
+
     pub fn select_rule_by_name(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let idx = self.doc.as_ref().and_then(|d| graph::rule_index(d, name));
+        if self.hold_invalid(window, cx) {
+            return;
+        }
         if idx.is_some() {
             self.select_rule(idx, window, cx);
         } else {
@@ -1064,6 +1099,9 @@ impl GateEditor {
     }
 
     fn set_rule_enabled(&mut self, idx: usize, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_rule == Some(idx) && self.hold_invalid(window, cx) {
+            return;
+        }
         let Some(doc) = self.doc.as_mut() else {
             return;
         };
@@ -1092,6 +1130,9 @@ impl GateEditor {
     }
 
     fn add_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hold_invalid(window, cx) {
+            return;
+        }
         let Some(doc) = self.doc.as_mut() else {
             return;
         };
@@ -1179,8 +1220,7 @@ impl GateEditor {
             EditorView::Code => {
                 self.commit_props(window, cx);
                 if self.props.has_invalid() {
-                    self.errors = self.props.invalid_lines();
-                    cx.notify();
+                    self.show_invalid(window, cx);
                     return;
                 }
                 self.view = EditorView::Code;
@@ -1226,9 +1266,8 @@ impl GateEditor {
             return;
         }
         if self.props.has_invalid() {
-            self.errors = self.props.invalid_lines();
             self.close_after_save = false;
-            cx.notify();
+            self.show_invalid(window, cx);
             return;
         }
         self.saving = true;
@@ -1412,7 +1451,9 @@ impl GateEditor {
                                     return;
                                 }
                                 if this.selected_rule != Some(i) {
-                                    this.commit_props(window, cx);
+                                    if this.hold_invalid(window, cx) {
+                                        return;
+                                    }
                                     this.select_rule(Some(i), window, cx);
                                 }
                                 this.open_node_menu(menu::MenuTarget::Rule, ev.position, false, window, cx);
@@ -1420,7 +1461,7 @@ impl GateEditor {
                         }),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.view == EditorView::Visual || this.parse_error.is_none() {
+                        if (this.view == EditorView::Visual || this.parse_error.is_none()) && !this.hold_invalid(window, cx) {
                             this.select_rule(Some(i), window, cx);
                         }
                     }))
@@ -1555,7 +1596,6 @@ impl GateEditor {
         let name = a.target_name.clone();
         let rule = a.rule_toml.clone();
         let hide_warn = a.dont_show_warn && !a.warn_hidden;
-        let preview_seen = a.preview_seen;
         if hide_warn {
             a.warn_hidden = true;
         }
@@ -1585,11 +1625,15 @@ impl GateEditor {
                 }
                 match res {
                     Ok(preview) => {
-                        let count = preview.redacted;
+                        let s = this.agent.settings();
+                        let notice = rule_assist::preview_notice(&preview.provider, &s.ai.model);
+                        let mut show = true;
                         if let Some(a) = this.assist.as_mut() {
-                            a.redacted_count = count;
+                            a.redacted_count = preview.redacted;
+                            a.preview_notice = notice;
+                            show = rule_assist::needs_preview(&preview, notice, &s.ui.notices_hidden, a.preview_seen);
                         }
-                        if !preview_seen || count > 0 {
+                        if show {
                             if let Some(a) = this.assist.as_mut() {
                                 a.step = rule_assist::RuleAssistStep::Preview(preview);
                             }
@@ -1621,8 +1665,8 @@ impl GateEditor {
         let rule = a.rule_toml.clone();
         let target_idx = a.target_idx;
         let placeholder_count = a.redacted_count;
-        let mark_preview = !a.preview_seen;
-        a.preview_seen = true;
+        let notice = a.preview_notice;
+        a.preview_seen = Some(notice);
         a.error = None;
         a.cancel = rule_assist::SendCancel::default();
         let ct = a.cancel.token();
@@ -1639,9 +1683,7 @@ impl GateEditor {
         cx.spawn_in(window, async move |weak, cx| {
             let res = cx
                 .background_spawn(async move {
-                    if mark_preview {
-                        let _ = hide_notice(&*agent, rule_assist::NOTICE_PREVIEW);
-                    }
+                    let _ = hide_notice(&*agent, notice);
                     agent.ai_ruleassist_send(&payload, &ct)
                 })
                 .await;
@@ -2447,6 +2489,10 @@ impl Render for GateEditor {
     }
 }
 
+fn refreshed_lines(errors: &[String], shown: &[String], now: Vec<String>) -> Option<Vec<String>> {
+    (!shown.is_empty() && errors == shown && now != shown).then_some(now)
+}
+
 fn table_scrollbar(thumb: gpui::Hsla) -> impl Fn(&TableData, &mut Window, &mut App) -> AnyElement + Send + Sync + 'static {
     move |table, window, cx| {
         let Some(span) = table.span.as_ref() else {
@@ -2501,5 +2547,20 @@ mod tests {
         assert_eq!(Some("sleep"), sleep.as_deref());
         assert_ne!(sleep, selection_kind(Some(&rule("[[rule.step]]\nnotify = \"hi\"\n")), &first));
         assert_eq!(None, selection_kind(Some(&rule("")), &first));
+    }
+}
+
+#[cfg(test)]
+mod invalid_line_tests {
+    use super::refreshed_lines;
+
+    #[test]
+    fn a_corrected_field_takes_its_red_line_away_s21h_r5() {
+        let _why = br_testwhy::why!("s21h review R5: the red line of an invalid field stayed after the field was corrected, until Save or Discard; it goes with the check, other errors stay");
+        let bad = vec!["Port: not a number".to_string()];
+        assert_eq!(Some(Vec::new()), refreshed_lines(&bad, &bad, Vec::new()));
+        assert_eq!(None, refreshed_lines(&bad, &bad, bad.clone()));
+        assert_eq!(None, refreshed_lines(&["Save failed".to_string()], &bad, Vec::new()));
+        assert_eq!(None, refreshed_lines(&["Save failed".to_string()], &[], Vec::new()));
     }
 }

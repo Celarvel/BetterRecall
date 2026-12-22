@@ -30,6 +30,7 @@ fn rec(id: &str, messages: i32, start: DateTime<Utc>, transcript: &str) -> ChatR
                     site: "example.com".to_string(),
                     replay_id: None,
                     replay_offset_ms: None,
+                    num: None,
                 }])
             } else {
                 None
@@ -255,6 +256,7 @@ fn citing_chat(chat_id: &str, capture_id: &str, at: DateTime<Utc>) -> ChatRecord
                     site: String::new(),
                     replay_id: None,
                     replay_offset_ms: None,
+                    num: None,
                 }]),
             },
         ],

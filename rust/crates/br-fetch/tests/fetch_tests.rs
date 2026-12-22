@@ -1731,3 +1731,217 @@ fn too_many_requests_waits_as_told_and_retries() {
         .expect("429 once then 200");
     assert!(started.elapsed() >= Duration::from_secs(1));
 }
+
+#[test]
+fn a_component_that_lost_its_weights_is_partial_but_one_variant_is_enough() {
+    let _why = br_testwhy::why!("sweep21 F4: a model whose weight file was removed (antivirus) still counted as Complete from its manifest alone, so no Download button came; a missing twin variant alone is normal and stays Complete");
+    let dir = TestDir::new("lost-weights");
+    let m = br#"{"id":"a"}"#.to_vec();
+    let w = b"weights".to_vec();
+    let comp = Component {
+        id: "comp-a".to_string(),
+        sets: vec!["full".to_string()],
+        bytes: (m.len() + 3 * w.len()) as u64,
+        files: vec![
+            catalog_file("manifest.json", &m),
+            catalog_file("model.int8.onnx", &w),
+            catalog_file("model.onnx", &w),
+            catalog_file("tokenizer.json", &w),
+        ],
+    };
+    let catalog = make_test_catalog("http://127.0.0.1:1/", vec![comp]);
+    let c = dir.path().join("comp-a");
+    fs::create_dir_all(&c).unwrap();
+    for f in ["model.int8.onnx", "model.onnx", "tokenizer.json"] {
+        fs::write(c.join(f), &w).unwrap();
+    }
+    fs::write(c.join("manifest.json"), &m).unwrap();
+    let state = || installed_state(dir.path(), &catalog)[0].1;
+    assert_eq!(state(), ComponentState::Complete);
+    fs::remove_file(c.join("model.onnx")).unwrap();
+    assert_eq!(state(), ComponentState::Complete, "one variant left");
+    fs::write(c.join("model.int8.onnx"), b"cut").unwrap();
+    assert_eq!(state(), ComponentState::Partial, "wrong size");
+    fs::remove_file(c.join("model.int8.onnx")).unwrap();
+    assert_eq!(state(), ComponentState::Partial, "no weights");
+    fs::write(c.join("model.onnx"), &w).unwrap();
+    fs::remove_file(c.join("tokenizer.json")).unwrap();
+    assert_eq!(state(), ComponentState::Partial, "no tokenizer");
+}
+
+#[test]
+fn a_selection_file_held_by_another_program_is_not_replaced_by_an_empty_one() {
+    let _why = br_testwhy::why!("sweep21 F5: a failed read of selection.json counted as an empty selection and was saved, so models the user removed could come back by themselves");
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = TestDir::new("held-selection");
+    Selection::update(dir.path(), |s| {
+        s.removed_components.insert("first".to_string());
+    })
+    .unwrap();
+    let hold = |mode: u32| {
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(mode)
+            .open(Selection::path(dir.path()))
+            .unwrap()
+    };
+    let add = |id: &str| {
+        Selection::update(dir.path(), |s| {
+            s.removed_components.insert(id.to_string());
+        })
+    };
+    let held = hold(4);
+    assert!(add("second").is_err());
+    drop(held);
+    let held = hold(4);
+    let release = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(80));
+        drop(held);
+    });
+    add("third").expect("a short hold is waited out");
+    release.join().unwrap();
+    let left = Selection::load(dir.path()).removed_components;
+    assert_eq!(left.into_iter().collect::<Vec<_>>(), ["first", "third"]);
+}
+
+#[test]
+fn a_part_left_from_an_older_model_file_is_fetched_again_from_the_start() {
+    let _why = br_testwhy::why!("sweep21 F6: a .part of an older revision was resumed, failed its hash after all the remaining bytes and ended the whole model download; the file starts over once");
+    let dir = TestDir::new("old-part");
+    let payload: Vec<u8> = (0..9_000).map(|i| (i % 251) as u8).collect();
+    let manifest = br#"{"id":"m"}"#.to_vec();
+    let server = LocalHttpServer::start(HashMap::from([
+        ("/m/model.bin".to_string(), payload.clone()),
+        ("/m/manifest.json".to_string(), manifest.clone()),
+    ]));
+    let install = |served_as: &[u8]| {
+        let comp = Component {
+            id: "m".to_string(),
+            sets: vec!["full".to_string(), "minimal".to_string()],
+            bytes: (payload.len() + manifest.len()) as u64,
+            files: vec![catalog_file("manifest.json", &manifest), catalog_file("model.bin", served_as)],
+        };
+        let catalog = make_test_catalog(&server.base_url(), vec![comp]);
+        fs::create_dir_all(dir.path().join("m")).unwrap();
+        fs::write(dir.path().join("m").join("model.bin.part"), vec![9u8; 4_000]).unwrap();
+        let comps = catalog.components_for(ModelSet::Minimal);
+        let opts = InstallOptions::for_catalog(&catalog);
+        install_components(dir.path(), &comps, &opts, &NoFetchProgress, &|| false)
+    };
+    let hits = || server.requests().iter().filter(|r| r.path == "/m/model.bin").count();
+    install(&payload).expect("starts over");
+    assert_eq!(fs::read(dir.path().join("m").join("model.bin")).unwrap(), payload);
+    assert_eq!(hits(), 2);
+    let err = install(&vec![7u8; 9_000]).expect_err("only once");
+    assert!(matches!(err, FetchError::Verify { .. }));
+    assert_eq!(hits(), 4);
+}
+
+#[test]
+fn a_page_from_a_proxy_does_not_wipe_a_partial_model_file() {
+    let _why = br_testwhy::why!("sweep21 F7: a 200 answer that was not the file (a proxy page) emptied the .part before its length was looked at, so gigabytes had to be fetched again");
+    let dir = TestDir::new("proxy-page");
+    let payload: Vec<u8> = (0..9_000).map(|i| (i % 251) as u8).collect();
+    let server = LocalHttpServer::start(HashMap::from([(
+        "/model.bin".to_string(),
+        b"<html>Please sign in</html>".to_vec(),
+    )]));
+    server.config.lock().unwrap().ignore_range = true;
+    let dl = Downloader::new().with_retry_delays(vec![]);
+    let part = dir.path().join("model.bin.part");
+    fs::write(&part, &payload[..4_000]).unwrap();
+    let get = || {
+        dl.download_file(
+            &server.url("/model.bin"),
+            &dir.path().join("model.bin"),
+            payload.len() as u64,
+            &sha256_hex(&payload),
+            &NoFetchProgress,
+            &|| false,
+        )
+    };
+    assert!(matches!(get().expect_err("a page"), FetchError::Verify { .. }));
+    assert_eq!(fs::metadata(&part).unwrap().len(), 4_000);
+    {
+        let mut cfg = server.config.lock().unwrap();
+        cfg.files.insert("/model.bin".to_string(), payload.clone());
+        cfg.ignore_range = false;
+    }
+    get().expect("resumes");
+    assert_eq!(server.requests()[1].range.as_deref(), Some("bytes=4000-"));
+}
+
+#[test]
+fn an_openvino_model_needs_both_its_files_and_no_bench_report() {
+    let _why = br_testwhy::why!("sweep21 F4 review R5 R6: with only the .xml of an OpenVINO model left it still counted as Complete, and a Whisper folder without bench_report.json counted as Partial, which paused transcription");
+    let dir = TestDir::new("openvino-pair");
+    let w = b"weights".to_vec();
+    let with = |path: &str, backend: br_fetch::Backend| CatalogFile {
+        backend: Some(backend),
+        ..catalog_file(path, &w)
+    };
+    let comp = Component {
+        id: "comp-a".to_string(),
+        sets: vec!["full".to_string()],
+        bytes: 5 * w.len() as u64,
+        files: vec![
+            catalog_file("manifest.json", &w),
+            catalog_file("bench_report.json", &w),
+            with("text.bin", br_fetch::Backend::Openvino),
+            with("text.onnx", br_fetch::Backend::Onnx),
+            with("text.xml", br_fetch::Backend::Openvino),
+        ],
+    };
+    let catalog = make_test_catalog("http://127.0.0.1:1/", vec![comp]);
+    let c = dir.path().join("comp-a");
+    fs::create_dir_all(&c).unwrap();
+    let state = |files: &[&str]| {
+        for f in ["manifest.json", "text.bin", "text.onnx", "text.xml"] {
+            let _ = fs::remove_file(c.join(f));
+            if f == "manifest.json" || files.contains(&f) {
+                fs::write(c.join(f), &w).unwrap();
+            }
+        }
+        installed_state(dir.path(), &catalog)[0].1
+    };
+    assert_eq!(state(&["text.bin", "text.onnx", "text.xml"]), ComponentState::Complete);
+    assert_eq!(state(&["text.bin", "text.xml"]), ComponentState::Complete);
+    assert_eq!(state(&["text.onnx"]), ComponentState::Complete);
+    assert_eq!(state(&["text.onnx", "text.xml"]), ComponentState::Complete);
+    assert_eq!(state(&["text.xml"]), ComponentState::Partial);
+    assert_eq!(state(&["text.bin"]), ComponentState::Partial);
+}
+
+#[test]
+fn a_model_download_survives_more_drops_than_retries_while_it_moves_on() {
+    let _why = br_testwhy::why!("sweep21 F3: a model file got 4 connections in total, so unstable Wi-Fi ended a download that made progress each time; progress resets the retry count");
+    let dir = TestDir::new("drops");
+    let payload: Vec<u8> = (0..14_000).map(|i| (i % 251) as u8).collect();
+    let manifest = br#"{"id":"m"}"#.to_vec();
+    let server = LocalHttpServer::start(HashMap::from([
+        ("/m/model.bin".to_string(), payload.clone()),
+        ("/m/manifest.json".to_string(), manifest.clone()),
+    ]));
+    server.config.lock().unwrap().cut_after = Some(3_000);
+    let comp = Component {
+        id: "m".to_string(),
+        sets: vec!["full".to_string(), "minimal".to_string()],
+        bytes: (payload.len() + manifest.len()) as u64,
+        files: vec![
+            catalog_file("manifest.json", &manifest),
+            catalog_file("model.bin", &payload),
+        ],
+    };
+    let catalog = make_test_catalog(&server.base_url(), vec![comp]);
+    let comps = catalog.components_for(ModelSet::Minimal);
+    install_components(
+        dir.path(),
+        &comps,
+        &InstallOptions::for_catalog(&catalog),
+        &NoFetchProgress,
+        &|| false,
+    )
+    .expect("every connection made progress");
+    assert_eq!(fs::read(dir.path().join("m").join("model.bin")).unwrap(), payload);
+    assert_eq!(server.requests().iter().filter(|r| r.path == "/m/model.bin").count(), 5);
+}

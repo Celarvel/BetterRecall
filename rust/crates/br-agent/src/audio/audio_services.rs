@@ -6,7 +6,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use br_contracts::{NewAudioCapture, Settings, TranscribeResult};
 use br_core::{CancelSource, CancelToken, EncryptedStore, StoreError};
@@ -1323,6 +1323,7 @@ pub trait AudioStore: Send + Sync {
 #[derive(Debug, Clone)]
 pub enum AudioStoreError {
     PurgedWindow,
+    Temporary(String),
     Other(String),
 }
 
@@ -1330,7 +1331,7 @@ impl std::fmt::Display for AudioStoreError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::PurgedWindow => write!(f, "purged window"),
-            Self::Other(s) => write!(f, "{s}"),
+            Self::Temporary(s) | Self::Other(s) => write!(f, "{s}"),
         }
     }
 }
@@ -1339,6 +1340,7 @@ impl AudioStore for EncryptedStore {
     fn add_audio_capture(&self, cap: &NewAudioCapture) -> Result<String, AudioStoreError> {
         self.add_audio_capture(cap).map_err(|e| match e {
             StoreError::PurgedWindow(_) => AudioStoreError::PurgedWindow,
+            other if other.is_temporary() => AudioStoreError::Temporary(other.to_string()),
             other => AudioStoreError::Other(other.to_string()),
         })
     }
@@ -1475,6 +1477,7 @@ pub enum RecvIf {
 
 impl Transcriber {
     pub const MAX_ATTEMPTS: i32 = 7;
+    pub const STORE_ATTEMPTS: i32 = 4;
     pub const HOLD_MS: i64 = 4000;
     pub const JOIN_GAP_100NS: i64 = 30_000_000;
     pub const MAX_HOLD_MS: i64 = 120_000;
@@ -1789,7 +1792,7 @@ impl Transcriber {
             .collect();
         for (src, slot) in pairs {
             if let Some(h) = slot.take() {
-                self.store_held(&src, h);
+                self.store_held(&src, h, None);
             }
         }
     }
@@ -1809,7 +1812,7 @@ impl Transcriber {
         loop {
             if ct.is_cancelled() {
                 if let Some(h) = slot.take() {
-                    self.store_held(&src, h);
+                    self.store_held(&src, h, Some(ct));
                 }
                 break;
             }
@@ -1825,7 +1828,7 @@ impl Transcriber {
                         Duration::from_millis(100)
                     } else {
                         if let Some(h) = slot.take() {
-                            self.store_held(&src, h);
+                            self.store_held(&src, h, Some(ct));
                         }
                         continue;
                     }
@@ -1844,7 +1847,7 @@ impl Transcriber {
                 Ok(None) => continue,
                 Err(QueueClosed) => {
                     if let Some(last) = slot.take() {
-                        self.store_held(&src, last);
+                        self.store_held(&src, last, Some(ct));
                     }
                     break;
                 }
@@ -2106,7 +2109,7 @@ impl Transcriber {
                 held.forced.extend(a);
                 cur.forced.extend(b);
             }
-            self.store_held(src, held);
+            self.store_held(src, held, Some(ct));
         }
         slot.put(cur);
     }
@@ -2181,7 +2184,7 @@ impl Transcriber {
         }
     }
 
-    fn store_held(&self, src: &TranscriptSource, h: HeldTranscript) {
+    fn store_held(&self, src: &TranscriptSource, h: HeldTranscript, ct: Option<&CancelToken>) {
         // PRIVACY: drop held transcripts if `clear_gen` advanced during a panic or purge while the clip waited.
         if src.clear_gen() != h.clear_gen {
             AgentLog::debug(&format!("transcribe {}: held transcript cleared", src.source()));
@@ -2196,7 +2199,7 @@ impl Transcriber {
             }
             return;
         }
-        let Some(store) = (self.store)() else {
+        let Some(mut store) = (self.store)() else {
             return;
         };
         // PRIVACY: redact the transcript (including cross-boundary spans) before writing to the store.
@@ -2214,7 +2217,32 @@ impl Transcriber {
             app: h.app,
             fg_app: h.fg_app,
         };
-        match store.add_audio_capture(&cap) {
+        let mut res = store.add_audio_capture(&cap);
+        for attempt in 1..Self::STORE_ATTEMPTS {
+            let (Err(AudioStoreError::Temporary(msg)), Some(ct)) = (&res, ct) else {
+                break;
+            };
+            AgentLog::debug(&format!(
+                "transcribe {}: store: {msg} Transcript kept, tried again",
+                src.source()
+            ));
+            // PRIVACY: a transcript cleared by a panic or purge while it waited is not stored.
+            let until = Instant::now() + (self.retry_delay)(attempt);
+            while Instant::now() < until && src.clear_gen() == h.clear_gen {
+                if ct.wait_timeout(Duration::from_millis(100)) {
+                    break;
+                }
+            }
+            if ct.is_cancelled() || src.clear_gen() != h.clear_gen {
+                break;
+            }
+            let Some(now_open) = (self.store)() else {
+                break;
+            };
+            store = now_open;
+            res = store.add_audio_capture(&cap);
+        }
+        match res {
             Ok(_) => {
                 crate::host::gate_signals::transcript(cap.ts.timestamp_millis(), src.source(), &cap.text);
                 (self.stored)()

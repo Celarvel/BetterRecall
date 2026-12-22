@@ -41,6 +41,9 @@ pub trait ReindexStore: Send + Sync {
     fn count_stale_vectors(&self) -> Result<i64, String>;
     fn queue_stale_vectors(&self) -> Result<usize, String>;
     fn pending_embedding_count(&self) -> Result<i64, String>;
+    fn waiting_embedding_count(&self) -> Result<i64, String> {
+        self.pending_embedding_count()
+    }
     fn get_meta(&self, key: &str) -> Result<Option<String>, String>;
     fn set_meta(&self, key: &str, val: Option<&str>) -> Result<(), String>;
 }
@@ -87,6 +90,10 @@ impl ReindexStore for EncryptedStore {
     }
 
     fn pending_embedding_count(&self) -> Result<i64, String> {
+        self.readable_embedding_count().map_err(|e| e.to_string())
+    }
+
+    fn waiting_embedding_count(&self) -> Result<i64, String> {
         self.pending_embedding_count().map_err(|e| e.to_string())
     }
 
@@ -1126,8 +1133,25 @@ impl ReindexRunner {
             }
         }
 
-        let remaining = store.pending_embedding_count().unwrap_or(0);
+        let remaining = match store.pending_embedding_count() {
+            Ok(n) => n,
+            Err(e) => {
+                AgentLog::warn_err("reindex pending_embedding_count", &e);
+                let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.state = Some("waiting");
+                st.rate.pause();
+                drop(st);
+                (self.inner.on_progress)();
+                return Self::TRANSIENT_BACKOFF;
+            }
+        };
         if remaining == 0 {
+            let left = store.waiting_embedding_count().unwrap_or(0);
+            if left > 0 {
+                AgentLog::warn(&format!(
+                    "reindex done, {left} captures still wait because their images cannot be read"
+                ));
+            }
             let _ = store.set_meta(META_REINDEX_ACTIVE, None);
             {
                 let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());

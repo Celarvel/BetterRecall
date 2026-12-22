@@ -365,6 +365,7 @@ impl ChatShareGate {
             site: h.site.clone(),
             replay_id: h.replay_id.clone(),
             replay_offset_ms: h.replay_offset_ms,
+            num: None,
         }
     }
 

@@ -193,7 +193,7 @@ impl CaptureExporter {
                             .and_then(|()| zip.write_all(&img.bytes).map_err(Into::into));
                         // PRIVACY: zeroize decrypted keyframe image bytes immediately after writing them into the ZIP.
                         img.bytes.zeroize();
-                        write_res.map_err(|e| StoreError::Zip(e.to_string()))?;
+                        write_res.map_err(zip_error)?;
                         file_name = Some(name);
                         images += 1;
                     }
@@ -213,7 +213,7 @@ impl CaptureExporter {
                 let json_opts =
                     SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
                 zip.start_file("captures.json", json_opts)
-                    .map_err(|e| StoreError::Zip(e.to_string()))?;
+                    .map_err(zip_error)?;
                 zip.write_all(b"[")?;
                 for (i, entry) in entries.iter().enumerate() {
                     check_abort(cancel, &purged, &mut is_locked)?;
@@ -224,7 +224,7 @@ impl CaptureExporter {
                     zip.write_all(encoded.as_bytes())?;
                 }
                 zip.write_all(b"]")?;
-                zip.finish().map_err(|e| StoreError::Zip(e.to_string()))?;
+                zip.finish().map_err(zip_error)?;
             }
 
             check_abort(cancel, &purged, &mut is_locked)?;
@@ -274,6 +274,13 @@ impl CaptureExporter {
                 Err(err)
             }
         }
+    }
+}
+
+fn zip_error(e: zip::result::ZipError) -> StoreError {
+    match e {
+        zip::result::ZipError::Io(e) => StoreError::Io(e),
+        e => StoreError::Zip(e.to_string()),
     }
 }
 
@@ -327,4 +334,17 @@ fn to_zip_datetime(ts: chrono::DateTime<chrono::Utc>) -> ZipDateTime {
         ts.second() as u8,
     )
     .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_drive_is_a_file_error() {
+        let _why = br_testwhy::why!("sweep21 C13: a write error inside the ZIP, such as a full drive, was reported as an internal error; it is passed on as the file error it is");
+        let full = std::io::Error::from_raw_os_error(112);
+        assert!(matches!(zip_error(full.into()), StoreError::Io(e) if e.raw_os_error() == Some(112)));
+        assert!(matches!(zip_error(zip::result::ZipError::FileNotFound), StoreError::Zip(_)));
+    }
 }

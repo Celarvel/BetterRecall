@@ -72,6 +72,7 @@ impl ChatProvider for OpenAiChat {
     ) -> Result<ProviderTurn, SseReadError> {
         let mut sb_text = String::new();
         let mut tool_call_map: BTreeMap<i64, AccumulatedToolCall> = BTreeMap::new();
+        let mut current: BTreeMap<i64, i64> = BTreeMap::new();
         let mut finish_reason: Option<String> = None;
         let mut input_tokens = 0i64;
         let mut output_tokens = 0i64;
@@ -140,7 +141,8 @@ impl ChatProvider for OpenAiChat {
                             let Some(tc) = tc_node.as_object() else {
                                 continue;
                             };
-                            let idx = tc.get("index").and_then(Value::as_i64).unwrap_or(0);
+                            let given = tc.get("index").and_then(Value::as_i64).unwrap_or(0);
+                            let idx = call_key(&mut current, &tool_call_map, given, tc);
                             let acc = tool_call_map.entry(idx).or_insert_with(|| {
                                 AccumulatedToolCall {
                                     index: idx,
@@ -282,4 +284,29 @@ impl ChatProvider for OpenAiChat {
             }));
         }
     }
+}
+
+fn call_key(
+    current: &mut BTreeMap<i64, i64>,
+    calls: &BTreeMap<i64, AccumulatedToolCall>,
+    given: i64,
+    tc: &Map<String, Value>,
+) -> i64 {
+    let key = *current.entry(given).or_insert(given);
+    let text = |v: Option<&Value>| v.and_then(Value::as_str).unwrap_or("").to_string();
+    let id = text(tc.get("id"));
+    let starts = !id.is_empty() && !text(tc.get("function").and_then(|f| f.get("name"))).is_empty();
+    let other = calls
+        .get(&key)
+        .and_then(|a| a.id.as_deref())
+        .is_some_and(|have| have != id);
+    if !(starts && other) {
+        return key;
+    }
+    let next = calls
+        .iter()
+        .find(|(_, a)| a.id.as_deref() == Some(id.as_str()))
+        .map_or_else(|| calls.keys().last().map_or(0, |k| k + 1), |(k, _)| *k);
+    current.insert(given, next);
+    next
 }

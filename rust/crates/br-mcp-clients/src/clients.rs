@@ -595,7 +595,7 @@ pub(crate) fn build_snippet(
         ClientMode::Snippet(SnippetKind::ClaudeCode) => {
             let cmd = match server_env {
                 Some((ek, ev)) => format!(
-                    "claude mcp add --scope user -e {ek}=\"{}\" {SERVER_NAME} -- \"{relay_str}\"",
+                    "claude mcp add --scope user {SERVER_NAME} -e {ek}=\"{}\" -- \"{relay_str}\"",
                     ev.trim_end_matches('\\')
                 ),
                 None => format!("claude mcp add --scope user {SERVER_NAME} -- \"{relay_str}\""),

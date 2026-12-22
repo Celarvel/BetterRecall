@@ -30,6 +30,7 @@ pub struct UnlockPassword {
     file: PathBuf,
     now: ClockFn,
     gate: Mutex<()>,
+    unsaved: Mutex<Option<(i32, i64)>>,
     mem_kib: i32,
     passes: i32,
     lanes: i32,
@@ -70,6 +71,7 @@ impl UnlockPassword {
             file: DataPaths::unlock_password_file(home),
             now,
             gate: Mutex::new(()),
+            unsaved: Mutex::new(None),
             mem_kib,
             passes,
             lanes,
@@ -107,7 +109,7 @@ impl UnlockPassword {
         let Some(r) = self.read() else {
             return 0;
         };
-        let rec = self.capped(r);
+        let rec = self.capped(self.with_unsaved(r));
         Self::wait_seconds(rec.locked_until_ms, (self.now)())
     }
 
@@ -122,7 +124,7 @@ impl UnlockPassword {
         let Some(r) = self.read() else {
             return PasswordCheck::NotSet;
         };
-        let rec = self.capped(r);
+        let rec = self.capped(self.with_unsaved(r));
         if (self.now)().timestamp_millis() < rec.locked_until_ms {
             return PasswordCheck::Throttled;
         }
@@ -130,6 +132,7 @@ impl UnlockPassword {
             !pw.is_empty() && pw.encode_utf16().count() <= Self::MAX_LENGTH && matches(&rec, pw)
         });
         if ok {
+            *self.unsaved.lock().expect("unlock password count") = None;
             if rec.failures != 0 || rec.locked_until_ms != 0 {
                 let updated = Record {
                     failures: 0,
@@ -141,12 +144,14 @@ impl UnlockPassword {
             return PasswordCheck::Ok;
         }
         let failures = rec.failures + 1;
+        let until = Self::lockout_until(failures, (self.now)());
         let updated = Record {
             failures,
-            locked_until_ms: Self::lockout_until(failures, (self.now)()),
+            locked_until_ms: until,
             ..rec
         };
-        let _ = self.write(&updated);
+        *self.unsaved.lock().expect("unlock password count") =
+            self.write(&updated).is_err().then_some((failures, until));
         Log::info(&format!("unlock password wrong ({failures} in a row)"));
         PasswordCheck::Wrong
     }
@@ -179,6 +184,7 @@ impl UnlockPassword {
         };
         hash_arr.zeroize();
         res?;
+        *self.unsaved.lock().expect("unlock password count") = None;
         Log::info("unlock password set");
         Ok(())
     }
@@ -198,6 +204,15 @@ impl UnlockPassword {
         }
         Log::info("unlock password removed");
         Ok(())
+    }
+
+    // PRIVACY: while another program holds the file, wrong tries are counted here, so the wait still applies.
+    fn with_unsaved(&self, mut r: Record) -> Record {
+        if let Some((failures, until)) = *self.unsaved.lock().expect("unlock password count") {
+            r.failures = r.failures.max(failures);
+            r.locked_until_ms = r.locked_until_ms.max(until);
+        }
+        r
     }
 
     fn capped(&self, mut r: Record) -> Record {

@@ -12,7 +12,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use br_contracts::{
-    DataPaths, Settings, extract_guarded_values, restore_weakened_keys_trusting,
+    DataPaths, KEY_PROTECTION, Settings, extract_guarded_values, key_protection_weaker,
+    restore_weakened_keys_trusting,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -160,6 +161,7 @@ impl SettingsGuard {
         let Ok(subkey) = keys.derive(GUARD_KEY_LABEL) else {
             return GuardCheckOutcome::Skipped("data key not loaded".to_string());
         };
+        let wrap = keys.protection();
         let path = DataPaths::settings_guard_file(home);
         // LOCK: Held from reading the baseline to writing it, so a save at the same moment is not overwritten by an older copy. Dropped before replace(), whose listener takes it.
         let guard = BASELINE_WRITE.lock().unwrap_or_else(|e| e.into_inner());
@@ -220,6 +222,15 @@ impl SettingsGuard {
                 && matches!(meta_cand, Candidate::Valid(_, _)));
 
         let current = settings_store.current();
+        let approved = settings_store.take_approved();
+        // PRIVACY: the wrap of the key file cannot be edited like settings.json, so it is what an unapproved, weaker setting goes back to.
+        let kept_wrap = key_protection_weaker(wrap, &current.security.key_protection)
+            .then(|| if wrap == KeyVault::MODE_PASSPHRASE { wrap } else { "auto" });
+
+        // PRIVACY: before keyProtection was guarded, auto could be picked in the app and left a passphrase wrap. Auto alone never re-wraps, so it is taken over without a notice.
+        let old_auto =
+            wrap == KeyVault::MODE_PASSPHRASE && current.security.key_protection == "auto";
+        let meta_valid = matches!(meta_cand, Candidate::Valid(_, _));
 
         // PRIVACY: if neither copy has a valid HMAC, do not silently trust tampered settings; wait for a presence-confirmed save.
         let (auth, rewrite_file, promote_meta): (GuardFile, Option<String>, Option<String>) =
@@ -239,13 +250,21 @@ impl SettingsGuard {
                 (Candidate::Missing | Candidate::Bad, Candidate::Valid(m, m_raw)) => {
                     (m, Some(m_raw), None)
                 }
+                (Candidate::Missing, Candidate::Missing)
+                    if kept_wrap.is_some()
+                        && !old_auto
+                        && !approved.contains(KEY_PROTECTION) =>
+                {
+                    let mut values = extract_guarded_values(&current);
+                    values.remove(KEY_PROTECTION);
+                    let first = GuardFile { v: GUARD_VERSION, seq: 0, values, mac: String::new() };
+                    (first, None, None)
+                }
                 (Candidate::Missing, Candidate::Missing) => {
                     match write_with_seq(home, &subkey, db, 1, &current) {
-                        Ok(()) => {
-                            settings_store.take_approved();
-                            return GuardCheckOutcome::FirstUseWritten;
-                        }
+                        Ok(()) => return GuardCheckOutcome::FirstUseWritten,
                         Err(e) => {
+                            settings_store.approve_weaker(&approved.into_iter().collect::<Vec<_>>());
                             Log::warn_err("settings-guard first-use write failed", &e);
                             return GuardCheckOutcome::Skipped(e);
                         }
@@ -257,6 +276,21 @@ impl SettingsGuard {
                     Log::warn(
                         "settings-guard has no valid copy; will rebuild after next presence-confirmed save",
                     );
+                    let unapproved = !approved.contains(KEY_PROTECTION);
+                    settings_store.approve_weaker(&approved.into_iter().collect::<Vec<_>>());
+                    if let Some(mode) = kept_wrap.filter(|_| unapproved) {
+                        drop(guard);
+                        let mut fixed = current;
+                        fixed.security.key_protection = mode.to_string();
+                        if let Err(e) = settings_store.replace(fixed.clone()) {
+                            Log::warn_err("settings-guard restore save failed", &e.to_string());
+                        }
+                        return GuardCheckOutcome::Restored {
+                            keys: vec![KEY_PROTECTION],
+                            updated: Box::new(fixed),
+                            guard_tampered: true,
+                        };
+                    }
                     return GuardCheckOutcome::BadMac;
                 }
             };
@@ -300,10 +334,27 @@ impl SettingsGuard {
         }
         let mut baseline = auth.values.clone();
         let current_values = extract_guarded_values(&current);
-        for k in settings_store.take_approved() {
+        let approved_now = approved.contains(KEY_PROTECTION);
+        for k in approved {
             if let Some(v) = current_values.get(k) {
                 baseline.insert(k.to_string(), v.clone());
             }
+        }
+        if let Some(mode) = kept_wrap {
+            let signed = baseline.get(KEY_PROTECTION);
+            let same = signed.is_some() && signed == current_values.get(KEY_PROTECTION);
+            if same && (meta_valid || old_auto || approved_now) {
+                // PRIVACY: the change was approved but not finished, for example after a crash. Only a valid database copy proves that the file copy is not an old one. A signed auto over a passphrase can also come from a rescue that could not save the setting, so it never re-wraps here.
+                if meta_valid && !old_auto {
+                    keys.migrate_approved();
+                }
+            } else if signed.is_none() && old_auto {
+                trust_missing.push(KEY_PROTECTION);
+            } else if wrap == KeyVault::MODE_PASSPHRASE || signed.is_none() || same {
+                baseline.insert(KEY_PROTECTION.to_string(), Value::from(mode));
+            }
+        } else if !baseline.contains_key(KEY_PROTECTION) {
+            trust_missing.push(KEY_PROTECTION);
         }
         let mut reconciled = current;
         let restored = restore_weakened_keys_trusting(&baseline, &trust_missing, &mut reconciled);

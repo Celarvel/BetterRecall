@@ -13,6 +13,8 @@ use crate::edition::Edition;
 use crate::mcp_tools::{MCP_TOOLS, mcp_tool};
 use crate::settings::{AiDefaults, AiShare, Settings};
 
+pub const KEY_PROTECTION: &str = "security.keyProtection";
+
 struct Guarded {
     key: &'static str,
     get: fn(&Settings) -> Value,
@@ -48,6 +50,7 @@ static GUARDED: &[Guarded] = &[
     guarded!("security.unlockTimeoutMin", security.unlock_timeout_min, larger),
     guarded!("security.foregroundRelockMin", security.foreground_relock_min, larger),
     guarded!("security.backgroundRelockMin", security.background_relock_min, larger),
+    guarded!("security.keyProtection", security.key_protection, key_protection_weaker),
     guarded!("privacy.denyProcesses", privacy.deny_processes, removed),
     guarded!("privacy.denyPathPrefixes", privacy.deny_path_prefixes, removed),
     guarded!("privacy.denyTitlePatterns", privacy.deny_title_patterns, removed),
@@ -119,6 +122,18 @@ static GUARDED: &[Guarded] = &[
         },
     },
 ];
+
+fn key_protection_rank(mode: &str) -> i32 {
+    match mode {
+        "passphrase" => 2,
+        "auto" | "tpm" => 1,
+        _ => 0,
+    }
+}
+
+pub fn key_protection_weaker(old: &str, new: &str) -> bool {
+    key_protection_rank(new) < key_protection_rank(old)
+}
 
 fn set_from<T: DeserializeOwned>(target: &mut T, value: &Value) -> bool {
     T::deserialize(value).map(|v| *target = v).is_ok()

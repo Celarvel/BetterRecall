@@ -154,6 +154,7 @@ pub struct DangerZoneView {
     result_bar: Option<(InfoBarSeverity, String)>,
     result_action: Option<(String, DangerResultAction)>,
     export_cancel: Option<(u64, br_core::CancelSource)>,
+    visit: u64,
     export_seq: u64,
     export_msg: Option<String>,
     force_pass: bool,
@@ -230,6 +231,7 @@ impl DangerZoneView {
             result_bar: None,
             result_action: None,
             export_cancel: None,
+            visit: 0,
             export_seq: 0,
             export_msg: None,
             force_pass: false,
@@ -352,6 +354,7 @@ impl DangerZoneView {
         let app = (!app_txt.is_empty()).then_some(app_txt);
         let jpeg = self.export_jpeg;
         let agent = self.agent.clone();
+        let visit = self.visit;
         cx.spawn(async move |weak, cx| {
             let res = cx
                 .background_spawn(async move {
@@ -362,6 +365,7 @@ impl DangerZoneView {
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 match res {
+                    _ if this.visit != visit => {}
                     Ok((res, _)) if res.count == 0 => {
                         this.result_bar = Some((
                             InfoBarSeverity::Informational,
@@ -400,12 +404,14 @@ impl DangerZoneView {
             return;
         }
         let agent = self.agent.clone();
+        let visit = self.visit;
         cx.spawn(async move |weak, cx| {
             let res = cx
                 .background_spawn(async move { agent.purge_preview(PurgeScope::Range { from, to }) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 match res {
+                    _ if this.visit != visit => {}
                     Ok(_) if this.agent.status().locked => {}
                     Ok(reply) => {
                         let rows = reply.rows.unwrap_or(0);
@@ -436,6 +442,7 @@ impl DangerZoneView {
             return;
         }
         let agent = self.agent.clone();
+        let visit = self.visit;
         cx.spawn(async move |weak, cx| {
             let res = cx
                 .background_spawn(async move {
@@ -444,6 +451,7 @@ impl DangerZoneView {
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 match res {
+                    _ if this.visit != visit => {}
                     Ok(_) if this.agent.status().locked => {}
                     Ok((reply, app)) => {
                         let rows = reply.rows.unwrap_or(0);
@@ -725,6 +733,7 @@ impl DangerZoneView {
     }
 
     pub fn on_leave(&mut self, cx: &mut Context<Self>) {
+        self.visit += 1;
         self.open_picker = None;
         cx.notify();
     }
@@ -1279,6 +1288,24 @@ impl Render for DangerZoneView {
                                     .min_h(px(38.0))
                                     .mb(px(12.0)),
                             )
+                            .when(self.export_cancel.is_some() && !self.shows_export_bar(), |col| {
+                                col.child(
+                                    FluentInfoBar::new(
+                                        "danger-export-bar",
+                                        InfoBarSeverity::Informational,
+                                        "",
+                                        tr("Exporting\u{2026} You can keep using the app."),
+                                    )
+                                    .closable(false)
+                                    .action(
+                                        tr("Cancel"),
+                                        cx.listener(|this, _, _, cx| {
+                                            this.cancel_export();
+                                            cx.notify();
+                                        }),
+                                    ),
+                                )
+                            })
                             .when_some(self.result_bar.clone(), |col, (sev, msg)| {
                                 let action = self
                                     .result_action

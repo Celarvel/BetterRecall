@@ -86,6 +86,7 @@ pub struct ReplaysView {
     row_menu: Option<ReplayMenuState>,
     dialog: Option<ReplayDialog>,
     in_app_player: Entity<PlayerView>,
+    load_seq: u64,
     export_cancel: Option<(u64, br_core::CancelSource)>,
     export_seq: u64,
     away: bool,
@@ -127,6 +128,7 @@ impl ReplaysView {
             row_menu: None,
             dialog: None,
             in_app_player,
+            load_seq: 0,
             export_cancel: None,
             export_seq: 0,
             away: false,
@@ -143,12 +145,18 @@ impl ReplaysView {
     pub fn set_link(&mut self, link: Option<String>, cx: &mut Context<Self>) {
         self.pending_link = link.as_deref().and_then(parse_replay_link);
         self.away = false;
+        if matches!(self.dialog, Some(ReplayDialog::InAppPlayer { .. })) {
+            self.in_app_player.update(cx, |p, cx| p.on_enter(cx));
+        }
         self.load(cx);
         cx.notify();
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.away = false;
+        if matches!(self.dialog, Some(ReplayDialog::InAppPlayer { .. })) {
+            self.in_app_player.update(cx, |p, cx| p.on_enter(cx));
+        }
         self.load(cx);
         cx.notify();
     }
@@ -168,6 +176,7 @@ impl ReplaysView {
         self.banner = None;
         self.busy = false;
         self.locked = true;
+        self.load_seq = self.load_seq.wrapping_add(1);
         self.replays = Vec::new();
         cx.notify();
     }
@@ -180,6 +189,8 @@ impl ReplaysView {
 
     fn load(&mut self, cx: &mut Context<Self>) {
         self.row_menu = None;
+        self.load_seq = self.load_seq.wrapping_add(1);
+        let seq = self.load_seq;
         let st = self.agent.status();
         if st.locked {
             self.busy = false;
@@ -193,6 +204,9 @@ impl ReplaysView {
         cx.spawn(async move |weak, cx| {
             let res = cx.background_spawn(async move { agent.replays() }).await;
             let _ = weak.update(cx, |this, cx| {
+                if seq != this.load_seq {
+                    return;
+                }
                 this.busy = false;
                 match res {
                     Ok(list) => {
@@ -363,6 +377,18 @@ impl ReplaysView {
         cx.spawn_in(window, async move |weak, cx| {
             let mut path = match picked.await {
                 Ok(Ok(Some(p))) => p,
+                Ok(Err(err)) => {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.banner = Some(ReplayBanner {
+                            severity: InfoBarSeverity::Error,
+                            title: String::new(),
+                            message: trf("Could not open the save dialog: {0}", &[&err]),
+                            action: None,
+                        });
+                        cx.notify();
+                    });
+                    return;
+                }
                 _ => return,
             };
             if path.extension().is_none() {

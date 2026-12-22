@@ -1860,7 +1860,7 @@ fn settle_without_vector_keeps_the_row_and_requeues_on_space_change() {
     let ts = Utc::now() - ChronoDuration::minutes(5);
     let id = t
         .store()
-        .add_screen_capture(&screen(ts, "photos.exe", "holiday", false))
+        .add_screen_capture(&screen(ts, "photos.exe", "holiday", true))
         .expect("add");
     let _ = t.store().take_pending_embeddings(10).expect("take");
     t.store().settle_without_vector(&id).expect("settle");
@@ -1891,7 +1891,7 @@ fn vectorless_screens_are_queued_without_a_space_change() {
     let ts = Utc::now() - ChronoDuration::minutes(5);
     let bare = t
         .store()
-        .add_screen_capture(&screen(ts, "photos.exe", "black", false))
+        .add_screen_capture(&screen(ts, "photos.exe", "black", true))
         .expect("add");
     let done = t
         .store()
@@ -2430,4 +2430,93 @@ fn small_screen_changes_count_as_near_duplicates() {
     assert!(!is_near_duplicate(0, Some(3.0), Some(1)), "an app or window switch is indexed");
     assert!(!is_near_duplicate(0, None, None), "the first frame of a monitor is indexed");
     assert!(!is_near_duplicate(1, Some(3.0), Some(0)), "audio is never a near-duplicate");
+}
+
+#[test]
+fn the_snippet_finds_words_without_their_accents() {
+    let _why = br_testwhy::why!("sweep21 C8: the text index ignores accents but the snippet did not, so a search typed without accents showed only the window title; both compare the plain letters");
+    let long = format!("{} Cuộc họp ở Đà Nẵng, café naïve", "x ".repeat(300));
+    for q in ["hop", "da", "nang", "cafe", "naïve", "naive", "họp"] {
+        let tokens = EncryptedStore::tokens(q);
+        let s = EncryptedStore::screen_snippet("Mail", Some(&long), &tokens);
+        assert!(s.contains("Đà Nẵng"), "{q}: {s}");
+    }
+    let nfd = format!("{} cafe\u{301} au lait", "x ".repeat(300));
+    assert!(EncryptedStore::screen_snippet("Mail", Some(&nfd), &EncryptedStore::tokens("café")).contains("au lait"));
+    let korean = format!("{} 횐 end", "x ".repeat(300));
+    assert_eq!("Mail", EncryptedStore::screen_snippet("Mail", Some(&korean), &EncryptedStore::tokens("회")));
+}
+
+#[test]
+fn neighbors_of_the_same_millisecond_have_an_order() {
+    let _why = br_testwhy::why!("sweep21 C10: two captures of the same millisecond each named the other as the one before, so a client stepping back went in a circle; the row number decides");
+    let t = TempStore::new();
+    let now = Utc::now();
+    let a = add_ready(t.store(), now, "A", &vec_seeded(1), "a.exe", true);
+    let b = add_ready(t.store(), now, "B", &vec_seeded(2), "a.exe", true);
+    let c = add_ready(t.store(), now + ChronoDuration::seconds(1), "C", &vec_seeded(3), "a.exe", true);
+    let around = |id: &str| {
+        let (x, y) = t.store().neighbors(id, 5).unwrap().unwrap();
+        let ids = |v: Vec<br_contracts::CaptureMeta>| v.into_iter().map(|m| m.id).collect::<Vec<_>>();
+        (ids(x), ids(y))
+    };
+    assert_eq!((vec![], vec![b.clone(), c.clone()]), around(&a));
+    assert_eq!((vec![a.clone()], vec![c.clone()]), around(&b));
+    assert_eq!((vec![b, a], vec![]), around(&c));
+}
+
+#[test]
+fn filtered_text_search_looks_at_every_match_and_ties_are_newest_first() {
+    let _why = br_testwhy::why!("sweep21 C2: filters ran after the best 4000 matches were picked and equal ranks came oldest first, so a common word with a time, app, site or kind filter found nothing; the filters are part of the text query and equal ranks are newest first");
+    let t = TempStore::new();
+    let now = Utc::now();
+    let c = Connection::open(&DataPaths::store_db(t.home.path())).unwrap();
+    c.exec_batch("PRAGMA cipher='sqlcipher'; PRAGMA legacy=4;").unwrap();
+    c.exec_batch(&format!("PRAGMA key=\"x'{}'\"", hex_upper(&t.key))).unwrap();
+    let first = (now - ChronoDuration::days(20)).timestamp_millis();
+    c.exec_batch(&format!(
+        "BEGIN; WITH RECURSIVE s(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM s WHERE i<5999)
+         INSERT INTO captures(id,ts,kind,app,app_lc,exe,title,text,monitor,width,height,dhash,duration_ms,state,has_keyframe,keep_keyframe,kf_month,site)
+         SELECT 's_'||i, {first}+i*60000, 0, 'Editor', 'editor', '', 'Doc', 'quarterly report', 0,1,1,0,0,1,0,0,NULL,'' FROM s;
+         INSERT INTO fts(rowid,title,app,text) SELECT rid,title,app,text FROM captures; COMMIT;"
+    ))
+    .unwrap();
+    drop(c);
+    let mut shot = screen(now - ChronoDuration::minutes(3), "Mail", "Doc", true);
+    shot.text = Some("quarterly report".to_string());
+    shot.site = "example.com".to_string();
+    let shot = t.store().add_screen_capture(&shot).unwrap();
+    t.store().settle_without_vector(&shot).unwrap();
+    let sound = t
+        .store()
+        .add_audio_capture(&audio(now - ChronoDuration::minutes(2), "the long quarterly report was read out aloud today", "Meet"))
+        .unwrap();
+
+    let find = |f: &dyn Fn(&mut SearchRequest)| {
+        let mut r = SearchRequest {
+            q: "report".to_string(), limit: Some(50), offset: None, from: None, to: None, app: None, kind: None, mode: SearchMode::Text, site: None,
+        };
+        f(&mut r);
+        t.store().search(&r, &[], 50, 1 << 20).unwrap().results.into_iter().map(|h| h.id).collect::<Vec<_>>()
+    };
+    let both = [shot.clone(), sound.clone()];
+    assert_eq!(both.to_vec(), find(&|r| r.from = Some(now - ChronoDuration::hours(1))));
+    assert_eq!(vec![shot.clone()], find(&|r| r.app = Some("Mail".to_string())));
+    assert_eq!(vec![shot.clone()], find(&|r| r.site = Some("www.example.com".to_string())));
+    assert_eq!(vec![sound.clone()], find(&|r| r.kind = Some(vec![CaptureKind::Audio])));
+    assert_eq!(both.to_vec(), find(&|r| {
+        r.kind = Some(vec![CaptureKind::Audio, CaptureKind::Screen]);
+        r.from = Some(now - ChronoDuration::hours(1));
+    }));
+    assert_eq!(vec![shot.clone()], find(&|r| {
+        r.kind = Some(vec![CaptureKind::Screen]);
+        r.from = Some(now - ChronoDuration::hours(1));
+    }));
+    assert!(find(&|r| r.kind = Some(vec![CaptureKind::Replay])).is_empty());
+    assert!(find(&|r| {
+        r.app = Some("Mail".to_string());
+        r.to = Some(now - ChronoDuration::hours(1));
+    }).is_empty());
+    let plain = find(&|_| {});
+    assert_eq!((shot, "s_5999", "s_5998"), (plain[0].clone(), plain[1].as_str(), plain[2].as_str()));
 }

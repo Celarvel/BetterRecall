@@ -80,6 +80,13 @@ enum TimelineDialog {
     },
 }
 
+pub(crate) fn drop_removed(page: &mut Vec<CaptureItem>, removed: &[br_contracts::RemovedEvent]) {
+    for e in removed {
+        let matches = crate::agent::removed_match(e);
+        page.retain(|i| !matches(&i.id, i.ts));
+    }
+}
+
 pub(crate) fn append_page(items: &mut Vec<CaptureItem>, incoming: Vec<CaptureItem>) -> Vec<bool> {
     let Some(oldest) = items.last().map(|i| i.ts) else {
         let kept = vec![true; incoming.len()];
@@ -153,6 +160,7 @@ pub struct TimelineView {
     day_seq: u64,
     detail_seq: u64,
     grid_scroll: gpui::ScrollHandle,
+    removed_while_loading: Vec<br_contracts::RemovedEvent>,
     save_picker_open: bool,
     save_result: Option<(InfoBarSeverity, String)>,
     pauses: Vec<br_contracts::PauseSpan>,
@@ -238,6 +246,7 @@ impl TimelineView {
             day_seq: 0,
             detail_seq: 0,
             grid_scroll: gpui::ScrollHandle::new(),
+            removed_while_loading: Vec::new(),
             save_picker_open: false,
             save_result: None,
             focus_handle,
@@ -382,12 +391,21 @@ impl TimelineView {
 
     // PRIVACY: evict purged captures and cached thumbnails from memory as soon as the agent reports a removal.
     pub fn on_removed(&mut self, ev: &br_contracts::RemovedEvent, cx: &mut Context<Self>) {
+        self.detail.forget_removed(ev);
+        if matches!(&self.dialog, Some(TimelineDialog::DescribeConfirm { preview, .. }) if crate::agent::removal_may_hold(ev, &preview.capture_id))
+        {
+            self.close_dialog();
+            flush_retired_images_later(cx);
+        }
         if ev.truncated {
             if let Some(v) = self.viewer.as_mut() {
                 v.close_requested = true;
             }
             self.reload_day(cx);
             return;
+        }
+        if self.busy || self.loading_more {
+            self.removed_while_loading.push(ev.clone());
         }
         let matches = crate::agent::removed_match(ev);
         for id in &ev.ids {
@@ -412,7 +430,7 @@ impl TimelineView {
         self.item_keys.retain(|_| kept.next().unwrap_or(false));
         self.all_items.retain(|it| !matches(&it.id, it.ts));
         self.items_rev = self.items_rev.wrapping_add(1);
-        self.apply_hour_filter(cx);
+        self.apply_hour_filter(false, cx);
         cx.notify();
     }
 
@@ -453,12 +471,15 @@ impl TimelineView {
         self.detail.clear();
         self.grid_scroll.set_offset(point(px(0.0), px(0.0)));
         self.scroll_velocity.reset();
+        self.clear_items();
+        self.pauses.clear();
         self.load_day(cx);
         cx.notify();
     }
 
     fn load_day(&mut self, cx: &mut Context<Self>) {
         self.day_seq = self.day_seq.wrapping_add(1);
+        self.removed_while_loading.clear();
         let seq = self.day_seq;
         self.error_message = None;
         self.card_menu = None;
@@ -540,8 +561,13 @@ impl TimelineView {
             self.pauses = pauses;
         }
         match res {
-            Ok((page, keys)) => {
+            Ok((mut page, mut keys)) => {
                 let full = page.len() >= PAGE_ITEMS;
+                let next_to = page.last().map(|i| i.ts + chrono::Duration::milliseconds(1));
+                if !self.removed_while_loading.is_empty() {
+                    drop_removed(&mut page, &self.removed_while_loading);
+                    keys = page.iter().map(ItemKey::of).collect();
+                }
                 if first {
                     self.all_items = page;
                     self.item_keys = keys;
@@ -550,10 +576,6 @@ impl TimelineView {
                     self.item_keys.extend(keys.into_iter().zip(kept).filter_map(|(k, keep)| keep.then_some(k)));
                 }
                 self.items_rev = self.items_rev.wrapping_add(1);
-                let next_to = self
-                    .all_items
-                    .last()
-                    .map(|i| i.ts + chrono::Duration::milliseconds(1));
                 let more = full
                     && self.all_items.len() < MAX_DAY_ITEMS
                     && next_to.is_some_and(|t| t < page_to);
@@ -561,7 +583,7 @@ impl TimelineView {
                 self.loading_more = more;
                 self.load_more_failed = false;
                 if first {
-                    self.apply_hour_filter(cx);
+                    self.apply_hour_filter(true, cx);
                 } else {
                     self.refresh_visible();
                 }
@@ -627,12 +649,14 @@ impl TimelineView {
         pause_marker_text(&self.pauses, self.day, self.selected_hour)
     }
 
-    fn apply_hour_filter(&mut self, cx: &mut Context<Self>) {
+    fn apply_hour_filter(&mut self, reload: bool, cx: &mut Context<Self>) {
         self.scan_items();
         if let Some(ref sel_id) = self.selected_id.clone() {
             let item = self.shown_items().find(|i| &i.id == sel_id).cloned();
             if let Some(item) = item {
-                self.load_detail_for(item, cx);
+                if reload || self.detail.item.as_ref().is_none_or(|d| d.id != item.id) {
+                    self.load_detail_for(item, cx);
+                }
             } else {
                 self.selected_id = None;
                 self.detail.clear();
@@ -646,7 +670,7 @@ impl TimelineView {
             self.slider_hour = h.min(23);
         }
         self.card_menu = None;
-        self.apply_hour_filter(cx);
+        self.apply_hour_filter(false, cx);
         cx.notify();
     }
 
@@ -779,7 +803,7 @@ impl TimelineView {
     }
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
-        self.apply_hour_filter(cx);
+        self.apply_hour_filter(false, cx);
         cx.notify();
     }
 
@@ -1045,6 +1069,9 @@ impl TimelineView {
             };
         }
         let count = self.visible.len();
+        if count == 0 && self.busy {
+            return String::new();
+        }
         if count == 0 {
             if self.pending_count > 0 {
                 trf(
@@ -1212,9 +1239,14 @@ impl TimelineView {
                             .child(src.into_img_element(ObjectFit::Contain).size_full()),
                     );
                 }
-                info = info.child(
-                    caption(trf("Endpoint: {0}", &[&preview.endpoint])).text_color(t.text_secondary),
-                );
+                info = info
+                    .child(
+                        caption(crate::views::detail_pane::redaction_note(preview.redacted))
+                            .text_color(t.text_secondary),
+                    )
+                    .child(
+                        caption(trf("Endpoint: {0}", &[&preview.endpoint])).text_color(t.text_secondary),
+                    );
                 Some(render_content_dialog(
                     "tl-desc-dlg",
                     tr("Describe this capture with cloud AI?"),
@@ -1502,6 +1534,7 @@ impl CaptureHost for TimelineView {
     }
 
     fn ask_delete(&mut self, ask: DeleteAsk) {
+        self.close_dialog();
         self.dialog = Some(TimelineDialog::DeleteConfirm(ask));
     }
 
@@ -1519,6 +1552,7 @@ impl CaptureHost for TimelineView {
     }
 
     fn ask_describe(&mut self, preview: DescribePreview, image: Option<SharedImage>) {
+        self.close_dialog();
         self.dialog = Some(TimelineDialog::DescribeConfirm { preview, image });
     }
 
@@ -2110,7 +2144,7 @@ impl Render for TimelineView {
                 let weak = cx.entity().downgrade();
                 move |_, _window, cx| {
                     let _ = weak.update(cx, |this, cx| {
-                        this.detail.describe_banner = None;
+                        this.detail.close_describe();
                         cx.notify();
                     });
                 }
@@ -2245,7 +2279,7 @@ impl Render for TimelineView {
                         let weak = cx.entity().downgrade();
                         move |_, _window, cx| {
                             let _ = weak.update(cx, |this, cx| {
-                                this.detail.describe_banner = None;
+                                this.detail.close_describe();
                                 cx.notify();
                             });
                         }
@@ -2403,6 +2437,25 @@ mod tests {
         assert_eq!(day_on_enter(d(21), d(21), d(22)), d(22));
         assert_eq!(day_on_enter(d(15), d(21), d(22)), d(15));
         assert_eq!(day_on_enter(d(21), d(22), d(22)), d(21));
+    }
+
+    #[test]
+    fn day_reply_leaves_out_captures_removed_while_it_loaded_s21_g6() {
+        let _why = br_testwhy::why!("s21 G6: a capture removed while the day was loading came back with the reply; take_page filters the page by the removals that arrived meanwhile");
+        let kept = mock_item();
+        let mut gone = mock_item();
+        gone.id = "gone".into();
+        let ev = br_contracts::RemovedEvent {
+            event: "removed".into(),
+            reason: "purge".into(),
+            ids: vec!["gone".into()],
+            from: None,
+            to: None,
+            truncated: false,
+        };
+        let mut page = vec![gone, kept.clone()];
+        drop_removed(&mut page, &[ev]);
+        assert_eq!(vec![kept.id], page.into_iter().map(|i| i.id).collect::<Vec<_>>());
     }
 
     #[test]

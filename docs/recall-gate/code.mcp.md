@@ -11,12 +11,12 @@ One TOML file. Rule = trigger + steps (in order). gate_set takes ONE `[[rule]]` 
 ## Rule keys
 - `name` str required unique, no line breaks, max 128 bytes.
 - `enabled` bool def true.
-- `while_locked` bool def = setting ipc.workWhileLocked. On = needs user Hello/password -> agent write refused.
+- `while_locked` bool def = setting ipc.workWhileLocked. On = needs user Hello/password -> agent write refused. User lock/panic holds every rule until unlock.
 - `outside` bool def false. Lets pinned outside callers run via `gate run`. Turning on = needs presence -> agent write refused.
 - `mcp` bool def false. Lets MCP `gate_run` skip AskEveryCall. Turning on = needs presence -> agent write refused.
 - `public_name` bool def false. Include rule name in `gate subscribe` lines.
 - `max_running` int 1..32 def 1.
-- `on_busy` `drop`(def)|`queue`|`replace`.
+- `on_busy` `drop`(def)|`queue`|`replace`. Outside + MCP runs too: drop -> error "rule is busy"; queue -> `{"held":true}` (same as waiting for unlock), no `reply` image.
 - `debounce` / `throttle` / `cooldown` duration.
 - `between = ["HH:MM","HH:MM"]` start window, may cross midnight.
 - `[rule.trigger]` required. `[[rule.step]]` max 100 per rule incl nested.
@@ -26,8 +26,8 @@ One TOML file. Rule = trigger + steps (in order). gate_set takes ONE `[[rule]]` 
 - `schedule = { every = "5m" }` (1s..366d) | `{ at = "09:00", days = ["mon","fri"] }` | `{ cron = "*/15 9-17 * * 1-5" }` (5 fields, 0/7=Sun, `*` `N` `A-B` `*/S` `A-B/S` commas). Exactly one of every/at/cron.
 - `capture = true` | `{ app, title_contains, text_contains, text_matches (regex, ci, ≤256, linear-time: no look-around/backrefs), kind, entity (str|[str]: email, phone, card always (own patterns); person, address, iban, ... need NER) }`. payload `{ id, ts, delay_ms, kind, app, title, text, entities }` (text redacted; entities only when a rule asks).
 - `app_switch = true` | `{ app, title_contains }`. payload `{ app, title }`; title redacted, "" for private/excluded windows.
-- `idle` `active` `locked` `unlocked` `paused` `resumed` `started` `manual` = `true`. No payload.
-- `power = { on_battery = bool, below = 0..100 }`. payload `{ on_battery, percent }`.
+- `idle` `active` `locked` `unlocked` `paused` `resumed` `started` `manual` = `true`. No payload. `locked` after user lock runs at unlock, never after panic.
+- `power = { on_battery = bool, below = 0..100 }`. payload `{ on_battery, percent }`. Fires on plug/unplug; with `below` once when level falls below it, or on plug/unplug below it (`on_battery = true` = unplug only). PC start below level = no event.
 - `app_open` / `app_exit` = `true` | `{ path (glob, ci), signer }`. payload `{ path, pid }`. 2 s poll.
 - `model` = `true` | `{ kind: ocr|nsfw|ner|whisper|embed|capture|other, result: failed|flagged|recovered }`. from fallback alerts. payload `{ ts, delay_ms, kind, result, component, fallback }`. start-of-gate fallbacks = baseline, pause ≠ recovered. `flagged` = model verdict (now: nsfw filter rejected frame; component/fallback empty).
 - `transcript` = `true` | `{ text_contains, source: mic|system|any }`. payload `{ ts, delay_ms, source, text }` (redacted). after transcription.
@@ -48,7 +48,7 @@ One TOML file. Rule = trigger + steps (in order). gate_set takes ONE `[[rule]]` 
 ## Actions
 - `sleep = "30s"` 1s..24h, non-blocking.
 - `notify = { title, text }` title def "Recall Gate".
-- `ipc = "pause 10m"` | `{ line }`. verbs: ping version status search latest get thumb timeline pauses pause resume lock replay save gpu.
+- `ipc = "pause 10m"` | `{ line }`. verbs: ping version status search latest get thumb timeline pauses pause resume lock replay save gpu. `lock` last: later steps wait for unlock (while_locked = true: steps starting within 1 s still run).
 - `emit = "name"` | `{ message, payload = {..}, public = bool }` (`public = true` also streams to pinned `gate subscribe`).
 - `call = "rule"` (+ step key `payload`), waits; depth 4, no cycles. `stop = "rule"`. `reset = "rule"` clears debounce/throttle/cooldown.
 - `wait_for = { message, where, timeout }` timeout 1s..24h def 60s.

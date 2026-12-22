@@ -70,6 +70,11 @@ pub struct PropsState {
     secret_loading: bool,
     secret_input: Option<Entity<InputState>>,
     secret_error: Option<String>,
+    secret_for: Option<String>,
+}
+
+fn step_secret_name(n: &graph::StepNode) -> String {
+    n.action_field("secret").and_then(|v| v.as_str()).unwrap_or("").trim().to_string()
 }
 
 impl PropsState {
@@ -98,6 +103,14 @@ impl PropsState {
             .filter(|f| f.error.is_some())
             .map(|f| (f.key.clone(), f.input.value(cx)))
             .collect()
+    }
+
+    pub fn focus_invalid(&self, window: &mut Window, cx: &mut gpui::App) {
+        match self.fields.iter().find(|f| f.error.is_some()).map(|f| &f.input) {
+            Some(FieldInput::Line(i)) => i.update(cx, |st, cx| st.focus(window, cx)),
+            Some(FieldInput::Area(i)) => i.update(cx, |st, cx| st.focus(window, cx)),
+            None => {}
+        }
     }
 
     pub fn focus_first(&self, window: &mut Window, cx: &mut gpui::App) {
@@ -404,6 +417,12 @@ impl GateEditor {
         }
     }
 
+    fn commit_field(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.check_field(idx, window, cx);
+        self.refresh_invalid();
+        cx.notify();
+    }
+
     pub(crate) fn restore_props(&mut self, texts: Vec<(FieldKey, String)>, window: &mut Window, cx: &mut Context<Self>) {
         for (key, text) in texts {
             let Some(i) = self.props.fields.iter().position(|f| f.key == key) else { continue };
@@ -415,7 +434,7 @@ impl GateEditor {
         }
     }
 
-    fn commit_field(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn check_field(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = self.props.fields.get(idx) else { return };
         let key = f.key.clone();
         let text = f.input.value(cx);
@@ -452,6 +471,18 @@ impl GateEditor {
 
     pub(crate) fn sync_props(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let target = (self.selected_rule, self.selection.clone());
+        let secret_for = match (&self.selection, self.graph.as_ref()) {
+            (Some(Selection::Step(p)), Some(g)) => g.node(p).map(step_secret_name),
+            _ => None,
+        };
+        // PRIVACY: a secret typed for one webhook step must not be saved under the name of another, also when undo puts another step in its place.
+        if self.props.built_for.as_ref() != Some(&target) || self.props.secret_for != secret_for {
+            self.props.secret_for = secret_for;
+            self.props.secret_error = None;
+            if let Some(input) = self.props.secret_input.clone() {
+                input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+            }
+        }
         if !self.props.dirty && self.props.built_for.as_ref() == Some(&target) {
             return;
         }
@@ -506,6 +537,7 @@ impl GateEditor {
             fields.push(PropField { key, label, kind, input, held, error: None, _sub: sub });
         }
         self.props.fields = fields;
+        self.refresh_invalid();
         let webhook = matches!((&self.selection, self.graph.as_ref()), (Some(Selection::Step(p)), Some(g)) if g.node(p).is_some_and(|n| n.kind == "webhook"));
         if webhook {
             if self.props.secret_input.is_none() {
@@ -549,15 +581,18 @@ impl GateEditor {
             cx.notify();
             return;
         }
-        input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
         self.props.secret_loading = true;
         let agent = self.agent.clone();
-        cx.spawn(async move |weak, cx| {
+        let sent = value.clone();
+        cx.spawn_in(window, async move |weak, cx| {
             let res = cx.background_spawn(async move { agent.set_integration_secret(&name, &value) }).await;
-            let _ = weak.update(cx, |this, cx| {
+            let _ = weak.update_in(cx, |this, window, cx| {
                 this.props.secret_loading = false;
                 match res {
                     Ok(n) => {
+                        if input.read(cx).value() == sent.as_str() {
+                            input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                        }
                         this.props.secret_names = Some(n);
                         this.props.secret_error = None;
                     }
@@ -570,7 +605,7 @@ impl GateEditor {
     }
 
     fn render_secret_prompt(&self, n: &graph::StepNode, t: &FluentTheme, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let name = n.action_field("secret").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let name = step_secret_name(n);
         let names = self.props.secret_names.as_ref();
         let named = !name.is_empty() && names.is_some();
         if !named && self.props.secret_error.is_none() {

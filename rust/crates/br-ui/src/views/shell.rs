@@ -84,6 +84,11 @@ fn is_data_page(page: Page) -> bool {
     )
 }
 
+// PRIVACY: a hidden window loads no history; showing it goes through navigate, which loads the page.
+fn reload_now(shown: bool, page: Page) -> bool {
+    shown || !matches!(page, Page::Timeline | Page::Chat | Page::Replays | Page::Audit)
+}
+
 pub type HideMainFn = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type HideMainHook = Rc<std::cell::RefCell<Option<HideMainFn>>>;
 
@@ -115,6 +120,7 @@ pub struct MainShell {
     gate_callers_hidden: Vec<String>,
     caller_answering: Option<String>,
     caller_presence: PresencePrompt,
+    shown: bool,
     reset_confirm_open: bool,
     border_dialog: Option<WarningBanner>,
     border_dialog_checked: bool,
@@ -570,6 +576,7 @@ impl MainShell {
             gate_callers_hidden: Vec::new(),
             caller_answering: None,
             caller_presence,
+            shown: show_main,
             reset_confirm_open: false,
             border_dialog: None,
             border_dialog_checked: false,
@@ -637,6 +644,9 @@ impl MainShell {
     }
 
     fn reload_active_data_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !reload_now(self.shown, self.active_page) {
+            return;
+        }
         match self.active_page {
             Page::Timeline => self.timeline_view.update(cx, |v, cx| v.reload(cx)),
             Page::Chat => self.chat_view.update(cx, |v, cx| v.reload(cx)),
@@ -700,6 +710,8 @@ impl MainShell {
 
     pub fn on_hidden(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.intro_after_unlock = false;
+        self.shown = false;
+        crate::views::home::clear_pending_warning();
         match self.active_page {
             Page::Player => {
                 self.player_view.update(cx, |p, cx| {
@@ -721,6 +733,7 @@ impl MainShell {
             _ => {}
         }
         self.explicit_unlock_overlay = false;
+        self.unlock_view.update(cx, |v, cx| v.wipe_inputs(window, cx));
         self.reset_confirm_open = false;
         cx.notify();
     }
@@ -820,6 +833,9 @@ impl MainShell {
 
     pub fn on_reconnected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         start::note_connected();
+        if self.action_bar.as_ref().is_some_and(|(_, m)| m == tr("Could not start BetterRecall.")) {
+            self.action_bar = None;
+        }
         self.refresh_gate_callers(cx);
         if self.agent.status().locked && is_data_page(self.active_page) && !self.danger_wipe_mode {
             self.unlock_view
@@ -851,6 +867,7 @@ impl MainShell {
             cx.defer_in(window, |this, window, cx| this.drop_password_prompts(window, cx));
             // PRIVACY: drop all cached history, thumbnails, replays, and active playback immediately when the store locks.
             self.drop_data_pages(window, cx);
+            crate::views::home::clear_pending_warning();
             // LOCK: the Recall Gate Editor holds the rules text; close it. Unsaved edits stay in this process's memory only and come back after unlock.
             cx.defer(crate::views::gate_editor::close_now);
             if is_data_page(self.active_page) && !self.danger_wipe_mode {
@@ -1386,7 +1403,7 @@ impl MainShell {
     }
 
     pub fn on_removed(&mut self, ev: &br_contracts::RemovedEvent, cx: &mut Context<Self>) {
-        if self.active_page == Page::Timeline {
+        if self.active_page == Page::Timeline && self.shown {
             self.timeline_view.update(cx, |v, cx| v.on_removed(ev, cx));
         }
         self.chat_view.update(cx, |v, cx| v.on_removed(ev, cx));
@@ -1404,11 +1421,13 @@ impl MainShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.shown = true;
         if self.show_intro_wizard {
             return;
         }
         self.intro_after_unlock = false;
         self.finish_after_unlock = false;
+        crate::views::home::clear_pending_warning();
         let page = if page == Page::Replays
             && !crate::views::edition::is_on(
                 br_contracts::Feature::InstantReplay,
@@ -3313,6 +3332,17 @@ mod warning_banner_tests {
 
     fn banners(codes: &[String]) -> Vec<WarningBanner> {
         warning_banners(codes, BUILD_24H2)
+    }
+
+    #[test]
+    fn hidden_main_window_loads_no_history_s21_g4() {
+        let _why = br_testwhy::why!("s21 G4: every unlock or large purge loaded the whole day again into a main window hidden in the tray; reload_now skips history pages until the window is shown");
+        for page in [Page::Timeline, Page::Chat, Page::Replays, Page::Audit] {
+            assert!(!reload_now(false, page));
+            assert!(reload_now(true, page));
+        }
+        assert!(reload_now(false, Page::Bench));
+        assert!(reload_now(false, Page::Settings));
     }
 
     #[test]

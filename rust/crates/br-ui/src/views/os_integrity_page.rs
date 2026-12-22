@@ -39,6 +39,8 @@ pub struct OsIntegrityView {
     agent: Arc<dyn AgentApi>,
     state: OsIntegrityState,
     busy: bool,
+    polling: bool,
+    drawn: bool,
     loaded: bool,
     switch: LiveSwitches,
     banner: Option<(InfoBarSeverity, String)>,
@@ -63,11 +65,48 @@ impl OsIntegrityView {
             agent,
             state,
             busy: false,
+            polling: false,
+            drawn: false,
             loaded,
             switch: LiveSwitches::default(),
             banner: None,
             on_settings_changed,
         }
+    }
+
+    fn agent_checks(&self) -> bool {
+        self.state.running && !self.busy
+    }
+
+    fn poll_while_running(&mut self, cx: &mut Context<Self>) {
+        if self.polling || !self.agent.is_live() {
+            return;
+        }
+        self.polling = true;
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            for polls in 0.. {
+                cx.background_executor().timer(crate::views::update_page::busy_poll_delay(polls)).await;
+                let still = weak
+                    .update(cx, |this, _| this.agent_checks() && std::mem::take(&mut this.drawn))
+                    .unwrap_or(false);
+                if !still {
+                    break;
+                }
+                let a = agent.clone();
+                let res = cx.background_spawn(async move { a.os_integrity_state() }).await;
+                let _ = weak.update(cx, |this, cx| {
+                    if let Ok(st) = res
+                        && this.agent_checks()
+                    {
+                        this.state = st;
+                    }
+                    cx.notify();
+                });
+            }
+            let _ = weak.update(cx, |this, _| this.polling = false);
+        })
+        .detach();
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
@@ -232,6 +271,10 @@ impl OsIntegrityView {
 
 impl Render for OsIntegrityView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.drawn = true;
+        if self.agent_checks() {
+            self.poll_while_running(cx);
+        }
         let t = FluentTheme::of(cx);
         let st = self.state.clone();
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);

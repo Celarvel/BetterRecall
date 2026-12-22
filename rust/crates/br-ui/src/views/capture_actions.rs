@@ -345,8 +345,12 @@ fn describe_failed(capture_id: String, message: String) -> DescribeBanner {
 
 pub fn request_describe<H: CaptureHost>(host: &mut H, capture_id: String, cx: &mut Context<H>) {
     let parts = host.parts();
+    if !parts.detail.start_describe(&capture_id) {
+        return;
+    }
     let agent = parts.agent.clone();
     let epoch = parts.epoch;
+    cx.notify();
     cx.spawn(async move |weak, cx| {
         let id = capture_id.clone();
         let res = cx
@@ -360,12 +364,18 @@ pub fn request_describe<H: CaptureHost>(host: &mut H, capture_id: String, cx: &m
         let _ = weak.update(cx, |this, cx| {
             let parts = this.parts();
             match res {
-                Ok((preview, _)) if parts.epoch != epoch || parts.agent.status().locked => {
-                    parts.agent.describe_cancel(&preview.token);
-                    return;
+                Ok((preview, image)) => {
+                    let wanted = parts.detail.end_describe(&capture_id, None);
+                    if !wanted || parts.epoch != epoch || parts.agent.status().locked {
+                        parts.agent.describe_cancel(&preview.token);
+                        return;
+                    }
+                    this.ask_describe(preview, image);
                 }
-                Ok((preview, image)) => this.ask_describe(preview, image),
-                Err(e) => parts.detail.describe_banner = Some(describe_failed(capture_id, e.message)),
+                Err(e) => {
+                    let banner = describe_failed(capture_id.clone(), e.message);
+                    parts.detail.end_describe(&capture_id, Some(banner));
+                }
             }
             cx.notify();
         });
@@ -376,11 +386,11 @@ pub fn request_describe<H: CaptureHost>(host: &mut H, capture_id: String, cx: &m
 pub fn confirm_describe<H: CaptureHost>(host: &mut H, preview: &DescribePreview, cx: &mut Context<H>) {
     flush_retired_images_later(cx);
     let parts = host.parts();
-    parts.detail.describe_busy = true;
     let agent = parts.agent.clone();
     let epoch = parts.epoch;
     let capture_id = preview.capture_id.clone();
     let token = preview.token.clone();
+    parts.detail.start_describe(&capture_id);
     cx.notify();
     cx.spawn(async move |weak, cx| {
         let res = cx
@@ -392,16 +402,16 @@ pub fn confirm_describe<H: CaptureHost>(host: &mut H, preview: &DescribePreview,
             if parts.epoch != epoch {
                 return;
             }
-            parts.detail.describe_busy = false;
-            parts.detail.describe_banner = Some(match res {
+            let banner = match res {
                 Ok(res) => DescribeBanner {
-                    capture_id,
+                    capture_id: capture_id.clone(),
                     severity: InfoBarSeverity::Informational,
                     title: format!("{} ({})", provider_display_name(&res.provider), res.model),
                     message: res.text,
                 },
-                Err(e) => describe_failed(capture_id, e.message),
-            });
+                Err(e) => describe_failed(capture_id.clone(), e.message),
+            };
+            parts.detail.end_describe(&capture_id, Some(banner));
             cx.notify();
         });
     })
@@ -538,7 +548,7 @@ pub fn render_viewer<H: CaptureHost>(
             }),
             on_close_describe: Rc::new(move |_, _window, cx| {
                 let _ = weak_close_desc.update(cx, |this, cx| {
-                    this.parts().detail.describe_banner = None;
+                    this.parts().detail.close_describe();
                     cx.notify();
                 });
             }),

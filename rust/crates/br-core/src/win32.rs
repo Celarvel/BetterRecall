@@ -10,6 +10,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
 use windows::Win32::Foundation::{GetLastError, HLOCAL, LocalFree};
+use windows::Win32::Globalization::{MAP_COMPOSITE, FoldStringW};
 use windows::Win32::Security::Cryptography::{
     BCRYPT_OAEP_PADDING_INFO, BCRYPT_RSA_ALGORITHM, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
     BCryptGenRandom, CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN,
@@ -515,6 +516,14 @@ pub fn tpm_delete_key(name: &str) -> Result<(), i32> {
     unsafe { NCryptDeleteKey(key.handle, 0) }.map_err(|e| e.code().0)?;
     key.freed = true;
     Ok(())
+}
+
+pub fn decompose(c: char) -> Vec<char> {
+    let mut wide = [0u16; 2];
+    let mut out = [0u16; 16];
+    // SAFETY: both slices are live for the call, which writes at most out.len() units.
+    let n = unsafe { FoldStringW(MAP_COMPOSITE, c.encode_utf16(&mut wide), Some(&mut out)) };
+    char::decode_utf16(out[..n.max(0) as usize].iter().copied()).flatten().collect()
 }
 
 pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {

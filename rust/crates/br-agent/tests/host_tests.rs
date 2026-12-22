@@ -5,7 +5,7 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI32, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -2252,4 +2252,199 @@ fn ui_opens_at_start_for_first_run_and_after_setup_upgrades() {
     assert!(ui_due_at_start(true, true, true, "", "0.5.0-beta"));
     assert!(!ui_due_at_start(true, true, true, "0.5.0-beta", "0.5.0-beta"));
     assert!(!ui_due_at_start(true, true, false, "0.4.5-beta", "0.5.0-beta"));
+}
+
+#[test]
+fn a_panic_delete_stays_owed_until_its_images_are_gone() {
+    let _why = br_testwhy::why!("PRIVACY: fix070-embed purge: the retry of a panic delete found no rows any more and said everything is deleted while an image was still on disk; it stays owed until the image is gone too");
+    let dir = TempDir::new("owed_images");
+    fs::write(
+        DataPaths::settings_file(dir.path()),
+        r#"{"security":{"keyProtection":"dpapi"},"privacy":{"panicPurgeMinutes":5}}"#,
+    )
+    .unwrap();
+    let (core, agent) = dpapi_host(dir.path());
+    core.open_store(&CancelToken::none()).unwrap();
+    let mut cap = new_screen_capture(vec![2]);
+    cap.ts = Utc::now() - ChronoDuration::seconds(5);
+    let id = core.store().unwrap().add_screen_capture(&cap).unwrap();
+    agent.shutdown();
+    core.shutdown();
+    drop((agent, core));
+    let month = DataPaths::keyframes_dir(dir.path()).join(format!("{}.db", cap.ts.format("%Y-%m")));
+    let bytes = fs::read(&month).unwrap();
+    fs::write(&month, vec![0x5Au8; 8192]).unwrap();
+
+    let (core, agent) = dpapi_host(dir.path());
+    core.open_store(&CancelToken::none()).unwrap();
+    let notices = Arc::new(AtomicUsize::new(0));
+    let seen = notices.clone();
+    let _guard = core.on_purged(move |_| {
+        seen.fetch_add(1, Ordering::AcqRel);
+    });
+    agent.panic();
+    let store = core.store().unwrap();
+    assert_eq!(0, store.count_purge(&PurgeScope::for_id(&id)).unwrap());
+    let owed = || {
+        fs::read_to_string(DataPaths::holds_file(dir.path())).is_ok_and(|s| {
+            let v: serde_json::Value = serde_json::from_str(&s).unwrap();
+            v["owedPurges"].as_array().is_some_and(|a| !a.is_empty())
+        })
+    };
+    assert!(owed());
+    agent.retry_owed_purges();
+    assert!(owed(), "no row left, but the image is");
+    assert_eq!(1, notices.load(Ordering::Acquire), "r-embed2 E4: the retry has no rows to report");
+    fs::write(&month, bytes).unwrap();
+    assert_eq!(1, store.keyframe_count_for_test().unwrap());
+    agent.retry_owed_purges();
+    assert_eq!(0, store.keyframe_count_for_test().unwrap());
+    assert!(!owed());
+    drop(store);
+    agent.shutdown();
+    core.shutdown();
+}
+
+#[test]
+fn a_connection_to_a_locked_session_stays_paused_until_it_is_unlocked() {
+    let _why = br_testwhy::why!("S21-B10 PRIVACY: a remote or console connection that ends on the Windows lock screen cleared the lock pause, so microphone and sound were recorded while the PC was locked; only an unlock event or several checks in a row without a lock end it");
+    use br_agent::host::agent_host::CONNECT_UNLOCKED_CHECKS;
+    use br_agent::native::{
+        WTS_CONSOLE_CONNECT, WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK,
+        WTS_SESSION_UNLOCK,
+    };
+    const WTS_SESSION_LOGON: i32 = 5;
+    let later = || br_agent::native::tick_count64() + 10_000;
+    let dir = TempDir::new("s21-b10");
+    let agent = common::make_test_host(&dir);
+    let paused = || agent.pause_controller().has("lock");
+
+    agent.on_session_changed(WTS_SESSION_LOCK);
+    agent.on_session_changed(WTS_REMOTE_CONNECT);
+    assert!(paused(), "a connection alone is no unlock");
+    for _ in 0..10 {
+        agent.check_lock_after_connect(Some(true), later());
+    }
+    assert!(paused());
+    agent.on_session_changed(WTS_SESSION_UNLOCK);
+    assert!(!paused());
+
+    agent.on_session_changed(WTS_REMOTE_DISCONNECT);
+    agent.on_session_changed(WTS_CONSOLE_CONNECT);
+    agent.on_session_changed(WTS_SESSION_LOGON);
+    for _ in 1..CONNECT_UNLOCKED_CHECKS {
+        agent.check_lock_after_connect(Some(false), later());
+        assert!(paused());
+    }
+    agent.check_lock_after_connect(Some(false), later());
+    assert!(!paused(), "connected without a lock: no unlock event comes, the checks resume");
+
+    agent.on_session_changed(WTS_CONSOLE_CONNECT);
+    assert!(!paused(), "an unlock before the connect event stays an unlock");
+
+    agent.on_session_changed(WTS_REMOTE_DISCONNECT);
+    agent.on_session_changed(WTS_REMOTE_CONNECT);
+    agent.on_session_changed(WTS_SESSION_LOCK);
+    for _ in 0..10 {
+        agent.check_lock_after_connect(Some(false), later());
+    }
+    assert!(paused(), "a real lock event is only ended by an unlock event");
+    agent.shutdown();
+}
+
+#[test]
+fn a_lock_without_an_event_from_windows_still_pauses() {
+    let _why = br_testwhy::why!("S21-B9 PRIVACY: when Windows refused WTSRegisterSessionNotification, no lock was ever noticed and nothing was logged; the registration is tried again and the lock state is read each second until it works");
+    let dir = TempDir::new("s21-b9");
+    let agent = common::make_test_host(&dir);
+    let paused = || agent.pause_controller().has("lock");
+    let now = br_agent::native::tick_count64() + 10_000;
+    agent.match_lock_state(None, now);
+    agent.match_lock_state(Some(false), now);
+    assert!(!paused());
+    agent.match_lock_state(Some(true), now);
+    assert!(paused());
+    agent.match_lock_state(None, now);
+    assert!(paused(), "an unknown state changes nothing");
+    for _ in 0..2 {
+        agent.match_lock_state(Some(false), now);
+        assert!(paused(), "one unlocked reading is not enough (review R6)");
+    }
+    agent.match_lock_state(Some(false), now);
+    assert!(!paused());
+    agent.shutdown();
+}
+
+#[test]
+fn a_fallback_alert_waits_for_the_tray_icon() {
+    let _why = br_testwhy::why!("S21-B11: capture, text recognition and fallback alerts were marked as shown while the tray icon did not exist yet at sign-in, so the user never saw them; they stay due until a notification can be shown");
+    use br_agent::host::fallbacks;
+    let dir = TempDir::new("s21-b11");
+    let agent = common::make_test_host(&dir);
+    fallbacks::set("s21-b11-test", "test", None, 3);
+    agent.check_fallbacks();
+    let due = fallbacks::due_notifications(Instant::now());
+    fallbacks::clear("s21-b11-test");
+    assert!(due.iter().any(|f| f.component == "s21-b11-test"), "still due without a tray icon");
+    agent.shutdown();
+}
+
+#[test]
+fn a_hotkey_another_program_held_is_tried_again() {
+    let _why = br_testwhy::why!("S21-B14: a hotkey (panic, pause) that another program held at sign-in stayed dead until a restart; the failed ones, and only those, are tried again each minute");
+    let dir = TempDir::new("s21-b14");
+    let agent = common::make_test_host(&dir);
+    let failed = || agent.get_status().hotkeys_failed;
+    agent.register_hotkeys_with(false, &mut |_, name, _| name != "panic");
+    assert_eq!(failed(), Some(vec!["panic".to_string()]));
+    let mut tried = Vec::new();
+    agent.register_hotkeys_with(true, &mut |_, name, _| {
+        tried.push(name.to_string());
+        false
+    });
+    assert_eq!(failed(), Some(vec!["panic".to_string()]));
+    agent.register_hotkeys_with(true, &mut |_, name, _| {
+        tried.push(name.to_string());
+        true
+    });
+    assert_eq!(failed(), None);
+    assert_eq!(tried, ["panic", "panic"]);
+    agent.shutdown();
+}
+
+#[test]
+fn consent_turned_off_again_keeps_the_consent_pause() {
+    let _why = br_testwhy::why!("S21-B17: turning consent on and off quickly let the late window call of the first change clear the pause of the second; it reads the setting again first");
+    let dir = TempDir::new("s21-b17");
+    let agent = common::make_test_host(&dir);
+    agent.pause_controller().set("consent", None);
+    agent.clear_consent_pause();
+    assert!(agent.pause_controller().has("consent"), "no consent in the settings");
+    agent.shutdown();
+}
+
+#[test]
+fn an_unknown_lock_state_or_a_late_burst_of_checks_is_no_unlock() {
+    let _why = br_testwhy::why!("S21-B R2/R5 PRIVACY: after a connection three failed lock queries counted as unlocked, and three checks queued behind a busy window thread ran back to back; only unlocked readings count, and never within 2 s of the connection");
+    use br_agent::native::{WTS_REMOTE_CONNECT, WTS_SESSION_LOCK, tick_count64};
+    let dir = TempDir::new("s21-b10-r");
+    let agent = common::make_test_host(&dir);
+    let paused = || agent.pause_controller().has("lock");
+    agent.on_session_changed(WTS_SESSION_LOCK);
+    let connected = tick_count64();
+    agent.on_session_changed(WTS_REMOTE_CONNECT);
+    let late = connected + 60_000;
+    for _ in 0..10 {
+        agent.check_lock_after_connect(None, late);
+    }
+    assert!(paused(), "unknown is not unlocked");
+    for _ in 0..10 {
+        agent.check_lock_after_connect(Some(false), connected + 1_900);
+    }
+    assert!(paused(), "a burst right after the connection");
+    agent.check_lock_after_connect(None, late);
+    assert!(paused());
+    agent.check_lock_after_connect(Some(false), late);
+    assert!(!paused());
+    agent.shutdown();
 }

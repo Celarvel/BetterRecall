@@ -68,9 +68,6 @@ pub trait VectorIndex: Send + Sync {
     fn site_id(&self, _site: &str) -> i32 {
         -2
     }
-    fn matches(&self, rids: &[i64], _filter: VectorFilter) -> Vec<Option<bool>> {
-        vec![None; rids.len()]
-    }
     fn memory_bytes(&self) -> usize {
         0
     }
@@ -453,16 +450,6 @@ impl VectorIndex for BinaryVectorIndex {
         st.site_refs.clear();
         st.next_app = 0;
         st.next_site = 0;
-    }
-
-    fn matches(&self, rids: &[i64], f: VectorFilter) -> Vec<Option<bool>> {
-        let st = self.lock.read().expect("vector index read lock");
-        rids.iter()
-            .map(|rid| {
-                let &(dim, slot) = st.where_map.get(rid)?;
-                Some(st.segments.get(&dim)?.passes(slot, f))
-            })
-            .collect()
     }
 
     fn memory_bytes(&self) -> usize {

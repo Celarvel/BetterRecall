@@ -12,6 +12,7 @@ use crate::replay::fmp4_writer::{MuxTrack, PacketSource, TrackKind, VideoFormat}
 use crate::replay::packet_ring::PacketRing;
 use crate::replay::video_encoders::CodecBits;
 
+#[derive(Clone)]
 struct StreamState {
     formats: HashMap<i32, VideoFormat>,
     current_session: i32,
@@ -52,6 +53,15 @@ impl VideoStream {
                 session_width: 0,
                 session_height: 0,
             }),
+        })
+    }
+
+    pub fn resized(&self, capacity_bytes: usize) -> Result<Self, String> {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(Self {
+            key: self.key.clone(),
+            ring: self.ring.resized(capacity_bytes)?,
+            state: Mutex::new(st.clone()),
         })
     }
 

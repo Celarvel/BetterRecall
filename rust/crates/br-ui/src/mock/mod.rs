@@ -51,6 +51,7 @@ impl AgentErrors {
     pub const HELLO_NOT_CONFIGURED: &'static str = CommandProcessor::ERR_HELLO_NOT_CONFIGURED;
     pub const HELLO_DISABLED_BY_POLICY: &'static str = CommandProcessor::ERR_HELLO_DISABLED_BY_POLICY;
     pub const HELLO_MISSING: &'static str = CommandProcessor::ERR_HELLO_MISSING;
+    pub const DRIVE_FULL: &'static str = CommandProcessor::ERR_DRIVE_FULL;
     pub const PURGED_DURING: &'static str = CommandProcessor::ERR_PURGED_DURING;
     pub const SETTINGS_UNREADABLE: &'static str = br_core::SettingsStore::ERR_UNREADABLE;
     pub const PASSWORD_RULE: &'static str = CommandProcessor::ERR_PASSWORD_RULE;
@@ -228,6 +229,9 @@ pub fn friendly_server_error(error: Option<&str>) -> String {
             tr("Settings cannot be saved because settings.json could not be read. Reset the settings from the banner at the top of the window, or fix the file and restart BetterRecall.")
                 .to_string()
         }
+        Some(AgentErrors::DRIVE_FULL) => {
+            tr("The drive you are exporting to is full. Nothing was exported.").to_string()
+        }
         Some(AgentErrors::PURGED_DURING) => {
             tr("Your history was purged while this ran, so nothing was saved or written.").to_string()
         }
@@ -253,10 +257,10 @@ pub fn friendly_server_error(error: Option<&str>) -> String {
                 .to_string()
         }
         Some(AgentErrors::AI_OFF) => {
-            tr("Cloud describe is off. Turn it on in Settings > Inference & Performance > Cloud describe.").to_string()
+            tr("AI Features is off. Turn it on in Settings > Inference & Performance > AI Features.").to_string()
         }
         Some(AgentErrors::NO_API_KEY) => {
-            tr("No API key is set for this provider. Add one in Settings > Inference & Performance > Cloud describe.")
+            tr("No API key is set for this provider. Add one in Settings > Inference & Performance > AI Features.")
                 .to_string()
         }
         Some(AgentErrors::API_KEY_RULE) => {

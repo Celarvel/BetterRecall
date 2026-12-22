@@ -263,6 +263,7 @@ struct SharedCapture {
     feed_dirty: Mutex<Rect>,
     dev_shared: Mutex<Option<Arc<GpuDevice>>>,
     latest_shared: Mutex<Option<ID3D11Texture2D>>,
+    picture_current: AtomicBool,
     src_w: AtomicI32,
     src_h: AtomicI32,
     rotation: AtomicI32,
@@ -537,6 +538,7 @@ impl OutputCapture {
                 feed_dirty: Mutex::new(Rect::default()),
                 dev_shared: Mutex::new(None),
                 latest_shared: Mutex::new(None),
+                picture_current: AtomicBool::new(false),
                 src_w: AtomicI32::new(0),
                 src_h: AtomicI32::new(0),
                 rotation: AtomicI32::new(0),
@@ -703,6 +705,11 @@ impl OutputCapture {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    // PRIVACY: false from an outage or a new texture until the first new frame; until then `latest` is the old picture and no mask may be lifted from it.
+    pub fn picture_current(&self) -> bool {
+        self.shared.picture_current.load(Ordering::Acquire)
     }
 
     pub fn disposed(&self) -> bool {
@@ -1419,6 +1426,7 @@ impl CaptureWorker {
 
     fn has_new_frame(&self) -> bool {
         self.backend.is_some()
+            && self.shared.picture_current.load(Ordering::Acquire)
             && self.shared.frame_count.load(Ordering::Acquire) > self.frames_at_up
     }
 
@@ -1856,6 +1864,7 @@ impl CaptureWorker {
     ) -> Result<(), String> {
         // LOCK: take `dev.gate` before `latest_shared` / `feed_dirty` / `dev_shared` whenever mutating shared GPU textures.
         let _gate = dev.gate.lock().unwrap_or_else(|e| e.into_inner());
+        self.shared.picture_current.store(false, Ordering::Release);
         if OutputCapture::same_frames(
             self.latest.is_some(),
             (self.tex_w, self.tex_h, self.src_w, self.src_h, self.rotation),
@@ -1983,6 +1992,7 @@ impl CaptureWorker {
     }
 
     fn reset_backend(&mut self, why: &str) {
+        self.shared.picture_current.store(false, Ordering::Release);
         let Some(prev) = self.backend.take() else {
             return;
         };
@@ -2047,6 +2057,7 @@ impl CaptureWorker {
         };
         let _g = dev.gate.lock().unwrap_or_else(|e| e.into_inner());
         if self.rotation_blocked {
+            self.shared.picture_current.store(true, Ordering::Release);
             return Ok(());
         }
         let Some(latest) = self.latest.clone() else {
@@ -2059,6 +2070,7 @@ impl CaptureWorker {
             if td.Width != self.tex_w as u32 || td.Height != self.tex_h as u32 {
                 self.rotation_blocked = true;
                 clear_texture_black(&dev, &latest);
+                self.shared.picture_current.store(true, Ordering::Release);
                 AgentLog::warn(&format!(
                     "output {}: rotated frame is {}x{}, expected {}x{}; recorded black",
                     self.shared.info.index, td.Width, td.Height, self.tex_w, self.tex_h
@@ -2103,6 +2115,7 @@ impl CaptureWorker {
             unsafe { dev.context.CopyResource(&latest_res, &tex_res) };
         }
 
+        self.shared.picture_current.store(true, Ordering::Release);
         let (dirty_rect, dirty_pct) = dirty;
         {
             let mut fd = self
@@ -2574,6 +2587,35 @@ fn clear_texture_black(dev: &GpuDevice, tex: &ID3D11Texture2D) {
                     .ClearRenderTargetView(&rtv, &[0.0, 0.0, 0.0, 1.0]);
             }
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct FrameFeed(CaptureWorker);
+
+#[cfg(test)]
+impl FrameFeed {
+    pub(crate) fn new(out: &OutputCapture, dev: &Arc<GpuDevice>) -> Self {
+        let mut w = CaptureWorker::new(out.shared.clone());
+        w.dev = Some(dev.clone());
+        *out.shared.dev_shared.lock().unwrap() = Some(dev.clone());
+        Self(w)
+    }
+
+    pub(crate) fn backend_up(&mut self) {
+        let dev = self.0.dev.clone().unwrap();
+        let (w, h) = (self.0.shared.info.width, self.0.shared.info.height);
+        self.0.setup_frames(&dev, w, h, w, h, 0).unwrap();
+        self.0.frames_at_up = self.0.shared.frame_count.load(Ordering::Acquire);
+    }
+
+    pub(crate) fn backend_lost(&mut self) {
+        self.0.reset_backend("access lost");
+    }
+
+    pub(crate) fn frame(&mut self, tex: &ID3D11Texture2D) {
+        let full = Rect::new(0, 0, self.0.src_w, self.0.src_h);
+        self.0.ingest(tex, None, (full, 100.0)).unwrap();
     }
 }
 

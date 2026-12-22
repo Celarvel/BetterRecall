@@ -274,8 +274,8 @@ pub const PAGES: &[OnboardingPage] = &[
             ),
             card(
                 "Cloud describe and chat",
-                "Sends captures you approve to an AI provider.",
-                "Turning it on in Settings asks for the provider and key and shows exactly what is sent.",
+                "Sends your questions and the captures you approve to an AI provider.",
+                "Turning it on in Settings asks for the provider and key and explains what is sent.",
                 Ctl::SettingsLink("ai.enabled", "ai"),
             ),
             card(

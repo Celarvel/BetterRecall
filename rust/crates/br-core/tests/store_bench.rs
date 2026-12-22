@@ -151,3 +151,122 @@ fn stats_cost_at_30k_rows() {
     }
     eprintln!("stats ms: {ms:?}");
 }
+
+#[test]
+#[ignore = "benchmark, minutes"]
+fn text_search_latency_at_250k_captures() {
+    let _why = br_testwhy::why!("sweep21 C2: filters inside the text query must not make a search slower; prints the median per query and filter at 250k captures with screen text");
+    const TOTAL: i64 = 250_000;
+    const STEP_MS: i64 = 30_000;
+    let key = [7u8; 32];
+    let dir = common::test_tmp_root().join("text-bench");
+    let now_file = dir.join("start");
+    let fresh = !now_file.exists();
+    if fresh {
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("bench folder");
+        drop(br_core::EncryptedStore::open(&dir, move || key.to_vec(), None).expect("create"));
+        let first = Utc::now().timestamp_millis() - TOTAL * STEP_MS;
+        let c = br_core::Connection::open(&br_contracts::DataPaths::store_db(&dir)).expect("raw");
+        c.exec_batch("PRAGMA cipher='sqlcipher'; PRAGMA legacy=4;").expect("cipher");
+        c.exec_batch(&format!("PRAGMA key=\"x'{}'\"", common::hex_upper(&key))).expect("key");
+        c.exec_batch("PRAGMA cache_size=-200000; BEGIN").expect("begin");
+        let mut cap = c
+            .prepare(
+                "INSERT INTO captures(rid, id, ts, kind, app, app_lc, exe, title, text, monitor, width, height, dhash, duration_ms, state, has_keyframe, keep_keyframe, kf_month, site)
+                 VALUES($rid, $id, $ts, $kind, $app, $app, '', $title, $text, 0, 0, 0, 0, 0, 1, 0, 1, NULL, $site)",
+            )
+            .expect("captures");
+        let mut fts = c
+            .prepare("INSERT INTO fts(rowid, title, app, text) VALUES($rid, $title, $app, $text)")
+            .expect("fts");
+        let mut x = 88_172_645_463_325_252u64;
+        let mut rnd = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        for i in 0..TOTAL {
+            let app = ["chrome.exe", "code.exe", "teams.exe", "outlook.exe", "rare.exe"]
+                [if i % 1000 == 0 { 4 } else { (i % 4) as usize }];
+            let (kind, tag) = if i % 20 == 0 { (1, 'a') } else { (0, 's') };
+            let site = if i % 4 == 0 { "example.com" } else { "" };
+            let mut text = String::from("file edit view ");
+            for _ in 0..120 {
+                let r = rnd(1000) + 1;
+                let word = rnd(40_000 / r + 20);
+                text.push_str(&format!("w{word} "));
+            }
+            if i % 5 == 0 {
+                text.push_str("budget ");
+            }
+            if i % 2000 == 0 {
+                text.push_str("zebra ");
+            }
+            let title = format!("Window {}", i % 300);
+            let id = format!("{tag}_{i}");
+            cap.reset().expect("reset");
+            cap.bind_all(&[
+                ("$rid", (i + 1).into()),
+                ("$id", id.as_str().into()),
+                ("$ts", (first + i * STEP_MS).into()),
+                ("$kind", kind.into()),
+                ("$app", app.into()),
+                ("$title", title.as_str().into()),
+                ("$text", text.as_str().into()),
+                ("$site", site.into()),
+            ])
+            .expect("bind");
+            cap.execute().expect("insert");
+            fts.reset().expect("reset");
+            fts.bind_all(&[
+                ("$rid", (i + 1).into()),
+                ("$title", title.as_str().into()),
+                ("$app", app.into()),
+                ("$text", text.as_str().into()),
+            ])
+            .expect("bind");
+            fts.execute().expect("insert");
+        }
+        drop(cap);
+        drop(fts);
+        c.exec_batch("COMMIT").expect("commit");
+        std::fs::write(&now_file, (first + TOTAL * STEP_MS).to_string()).expect("start");
+    }
+    let end = std::fs::read_to_string(&now_file).expect("start").parse::<i64>().expect("ms");
+    let store = br_core::EncryptedStore::open(&dir, move || key.to_vec(), None).expect("open");
+    let day = |d: i64| chrono::DateTime::from_timestamp_millis(end - d * 86_400_000);
+    let base = SearchRequest {
+        q: String::new(), limit: Some(20), offset: None, from: None, to: None, app: None, kind: None, mode: SearchMode::Text, site: None,
+    };
+    let app = |a: &str| Some(a.to_string());
+    let filters = [
+        ("none", base.clone()),
+        ("last day", SearchRequest { from: day(1), ..base.clone() }),
+        ("last 30 days", SearchRequest { from: day(30), ..base.clone() }),
+        ("all days", SearchRequest { from: day(100), ..base.clone() }),
+        ("app", SearchRequest { app: app("chrome.exe"), ..base.clone() }),
+        ("rare app", SearchRequest { app: app("rare.exe"), ..base.clone() }),
+        ("site", SearchRequest { site: app("example.com"), ..base.clone() }),
+        ("audio", SearchRequest { kind: Some(vec![br_contracts::CaptureKind::Audio]), ..base.clone() }),
+        ("screens", SearchRequest { kind: Some(vec![br_contracts::CaptureKind::Screen]), ..base.clone() }),
+        ("app, site, 30 days, screens", SearchRequest {
+            app: app("chrome.exe"), site: app("example.com"), from: day(30), kind: Some(vec![br_contracts::CaptureKind::Screen]), ..base.clone()
+        }),
+    ];
+    for q in ["zebra", "w777", "budget", "file edit"] {
+        for (name, f) in &filters {
+            let req = SearchRequest { q: q.to_string(), ..f.clone() };
+            let mut ms = Vec::new();
+            let mut hits = 0;
+            for _ in 0..5 {
+                let sw = Instant::now();
+                hits = store.search(&req, &[], 200, 1 << 20).expect("search").results.len();
+                ms.push(sw.elapsed().as_secs_f64() * 1000.0);
+            }
+            ms.sort_by(|a, b| a.total_cmp(b));
+            eprintln!("{q:10} {name:28} {:8.1} ms  {hits} hits", ms[2]);
+        }
+    }
+}

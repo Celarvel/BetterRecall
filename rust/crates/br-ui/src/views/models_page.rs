@@ -22,7 +22,7 @@ use crate::fluent::controls::{
     DropdownNav, FluentButton, FluentDropdownButton, FluentHyperlinkButton, FluentInfoBar, FluentProgressBar,
     FluentProgressRing,
 
-    InfoBarSeverity, fluent_card, render_content_dialog, render_dropdown_popup,
+    InfoBarSeverity, fluent_card, keyboard_target, keyed_focus_handle, render_content_dialog, render_dropdown_popup,
 };
 use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, glyph_icon};
 use crate::fluent::page::page_column;
@@ -668,6 +668,13 @@ impl ModelsView {
             window,
             cx,
         );
+        let row_id: gpui::ElementId = SharedString::new_static(match id {
+            CHOICES_OCR => "models-choices-ocr",
+            CHOICES_NER => "models-choices-ner",
+            _ => "models-choices-embedding",
+        })
+        .into();
+        let focus = keyed_focus_handle(window, cx, &row_id, "models-choices-focus");
         v_flex()
             .w_full()
             .mt(px(10.0))
@@ -675,12 +682,9 @@ impl ModelsView {
             .border_t_1()
             .border_color(t.card_stroke_default)
             .child(
-                h_flex()
-                    .id(SharedString::new_static(match id {
-                        CHOICES_OCR => "models-choices-ocr",
-                        CHOICES_NER => "models-choices-ner",
-                        _ => "models-choices-embedding",
-                    }))
+                keyboard_target(h_flex().id(row_id.clone()), &focus, gpui::Role::Button, label, t)
+                    .aria_expanded(open)
+                    .rounded(px(4.0))
                     .w_full()
                     .gap(px(12.0))
                     .items_center()
@@ -1067,6 +1071,18 @@ impl ModelsView {
             });
         })
         .detach();
+    }
+
+    pub fn cancel_presence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.presence.is_waiting() {
+            PresencePrompt::cancel(
+                |v: &mut Self| &mut v.presence,
+                Self::edition_saved,
+                window,
+                cx,
+                self,
+            );
+        }
     }
 
     fn download_elsewhere(&self) -> bool {
@@ -1504,7 +1520,7 @@ impl Render for ModelsView {
                     id: c.id.clone(),
                     title: c.title.clone(),
                     bytes: c.bytes,
-                    description: c.description.clone(),
+                    description: crate::agent_text::agent_text(&c.description).to_string(),
                 };
 
                 fluent_card(&t)
@@ -1530,7 +1546,7 @@ impl Render for ModelsView {
                                             }),
                                     )
                                     .child(
-                                        caption(c.description.clone())
+                                        caption(crate::agent_text::agent_text(&c.description).to_string())
                                             .text_color(t.text_secondary),
                                     )
                                     .child(
@@ -1662,13 +1678,7 @@ impl Render for ModelsView {
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key.as_str() == "escape" {
                     if this.presence.is_open() {
-                        PresencePrompt::cancel(
-                            |v: &mut Self| &mut v.presence,
-                            Self::edition_saved,
-                            window,
-                            cx,
-                            this,
-                        );
+                        this.cancel_presence(window, cx);
                         cx.stop_propagation();
                     } else if this.confirm_dialog.is_some()
                         || this.remove_dialog.is_some()
@@ -1702,6 +1712,17 @@ impl Render for ModelsView {
                                 body(tr("Models run on this PC. Downloads come from Hugging Face."))
                                     .text_color(t.text_secondary),
                             )
+                            .when(self.download_elsewhere(), |d| {
+                                d.child(
+                                    FluentInfoBar::new(
+                                        "models-elsewhere-bar",
+                                        InfoBarSeverity::Informational,
+                                        "",
+                                        tr("BetterRecall is downloading models in the background. You can change models when it is done."),
+                                    )
+                                    .closable(false),
+                                )
+                            })
                             .when_some(
                                 self.list.needed_text().filter(|_| !self.downloading),
                                 |d, text| {

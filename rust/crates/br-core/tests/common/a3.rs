@@ -316,7 +316,9 @@ pub struct FakeAgent {
     pub mcp_client_key: Mutex<Option<String>>,
     pub gate_caller_key: Mutex<Option<String>>,
     pub gate_calls: Mutex<Vec<br_core::GateCall>>,
+    pub mcp_details: Mutex<Vec<String>>,
     pub lock_during_prompt: AtomicBool,
+    pub lock_during_replay_list: AtomicBool,
     pub abandoned_seen: AtomicBool,
     next_id: AtomicU64,
     status_listeners: Arc<Mutex<Vec<(u64, Arc<dyn Fn(&AgentStatus) + Send + Sync>)>>>,
@@ -387,7 +389,9 @@ impl FakeAgent {
             mcp_client_key: Mutex::new(None),
             gate_caller_key: Mutex::new(None),
             gate_calls: Mutex::new(Vec::new()),
+            mcp_details: Mutex::new(Vec::new()),
             lock_during_prompt: AtomicBool::new(false),
+            lock_during_replay_list: AtomicBool::new(false),
             abandoned_seen: AtomicBool::new(false),
             on_save_replay: Mutex::new(None),
             on_export_replay: Mutex::new(None),
@@ -610,6 +614,7 @@ impl AgentControl for FakeAgent {
         req: &br_core::ipc::mcp_gate::McpApprovalRequest,
         abandoned: &dyn Fn() -> bool,
     ) -> br_core::ipc::mcp_gate::McpApprovalAnswer {
+        self.mcp_details.lock().unwrap().push(req.detail.clone().unwrap_or_default());
         self.mcp_prompts.lock().unwrap().push(format!(
             "{}|{}|{}",
             req.tool,
@@ -662,6 +667,10 @@ impl AgentControl for FakeAgent {
     }
 
     fn list_replays(&self) -> Vec<ReplayClip> {
+        if self.lock_during_replay_list.load(Ordering::Acquire) {
+            *self.pipes_unlocked.lock().unwrap() = Some(false);
+            self.status.lock().unwrap().locked = true;
+        }
         self.replays.lock().unwrap().clone()
     }
 

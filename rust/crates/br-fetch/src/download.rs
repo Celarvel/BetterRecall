@@ -218,7 +218,10 @@ impl InstallOptions {
     pub fn for_catalog(catalog: &Catalog) -> Self {
         Self {
             base_url: catalog.base_url.clone(),
-            downloader: Downloader::new(),
+            downloader: Downloader::new().with_stall_policy(StallPolicy {
+                reset_retries_on_progress: true,
+                ..StallPolicy::default()
+            }),
             free_space: Box::new(available_disk_space),
             wait_for_other_download: false,
         }
@@ -460,6 +463,21 @@ impl Downloader {
                     remove_file_if_exists(&part)?;
                     continue;
                 }
+            }
+
+            if status == 200
+                && resume_from > 0
+                && !resp.headers().contains_key("content-encoding")
+                && resp
+                    .headers()
+                    .get("content-length")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.trim().parse::<u64>().ok())
+                    .is_some_and(|n| n != expected_size)
+            {
+                return Err(FetchError::Verify {
+                    path: dest.to_path_buf(),
+                });
             }
 
             let appending = status == 206 && range_header.is_some();
@@ -1036,15 +1054,23 @@ pub fn install_components(
         }
         let url = join_base_url(&opts.base_url, item.component_id, item.rel_path);
         progress.file(&format!("{}/{}", item.component_id, item.rel_path));
-        opts.downloader.download_file_in_run(
-            &url,
-            &item.dest,
-            item.size,
-            item.sha256,
-            progress,
-            cancel,
-            &online,
-        )?;
+        let fetch = || {
+            opts.downloader.download_file_in_run(
+                &url,
+                &item.dest,
+                item.size,
+                item.sha256,
+                progress,
+                cancel,
+                &online,
+            )
+        };
+        let part = part_path(&item.dest);
+        let resumed = part.exists();
+        match fetch() {
+            Err(FetchError::Verify { .. }) if resumed && !part.exists() => fetch()?,
+            other => other?,
+        }
         downloaded_files += 1;
         bytes_downloaded = bytes_downloaded.saturating_add(item.remaining);
     }
@@ -1098,11 +1124,12 @@ pub fn remove_components_from_catalog(
 }
 
 pub fn installed_state(models_dir: &Path, catalog: &Catalog) -> Vec<(String, ComponentState)> {
+    let selection = crate::selection::Selection::load(models_dir);
     catalog
         .components
         .iter()
         .map(|comp| {
-            let state = component_state(models_dir, comp);
+            let state = component_state(models_dir, comp, &selection);
             (comp.id.clone(), state)
         })
         .collect()
@@ -1137,7 +1164,54 @@ pub fn remaining_bytes(models_dir: &Path, comp: &Component, verify_hash: bool) -
         .fold(0u64, u64::saturating_add)
 }
 
-fn component_state(models_dir: &Path, comp: &Component) -> ComponentState {
+fn variant_group(f: &crate::CatalogFile) -> &str {
+    let stem = f.path.split('.').next().unwrap_or(&f.path);
+    let several = f.backend.is_some() || f.path.ends_with(".onnx");
+    match (several, stem.starts_with("rec-")) {
+        (true, true) => "rec",
+        (true, false) => stem,
+        (false, _) => &f.path,
+    }
+}
+
+fn openvino_twin<'a>(comp: &'a Component, f: &crate::CatalogFile) -> Option<&'a crate::CatalogFile> {
+    f.backend?;
+    let (stem, ext) = f.path.rsplit_once('.')?;
+    let other = match ext {
+        "xml" => "bin",
+        "bin" => "xml",
+        _ => return None,
+    };
+    let path = format!("{stem}.{other}");
+    comp.files.iter().find(|t| t.path == path)
+}
+
+fn files_present(comp_dir: &Path, comp: &Component, selection: &crate::selection::Selection) -> bool {
+    let mut found: std::collections::BTreeMap<&str, bool> = std::collections::BTreeMap::new();
+    let here = |f: &crate::CatalogFile| match fs::metadata(comp_dir.join(&f.path)) {
+        Ok(m) => m.is_file() && m.len() == f.size,
+        Err(e) => e.kind() != io::ErrorKind::NotFound,
+    };
+    let side = ["LICENSE", "manifest.json", "bench_report.json"];
+    for f in comp.files.iter().filter(|f| !side.contains(&f.path.as_str())) {
+        let wanted = selection.wants_file(&comp.id, f);
+        if here(f) && openvino_twin(comp, f).is_none_or(here) {
+            found.insert(variant_group(f), true);
+        } else if wanted {
+            if !here(f) && comp_dir.join(&f.path).exists() {
+                return false;
+            }
+            found.entry(variant_group(f)).or_insert(false);
+        }
+    }
+    found.into_values().all(|ok| ok)
+}
+
+fn component_state(
+    models_dir: &Path,
+    comp: &Component,
+    selection: &crate::selection::Selection,
+) -> ComponentState {
     let comp_dir = models_dir.join(&comp.id);
     if !comp_dir.is_dir() {
         return ComponentState::Missing;
@@ -1147,6 +1221,7 @@ fn component_state(models_dir: &Path, comp: &Component) -> ComponentState {
         let manifest_path = comp_dir.join("manifest.json");
         if file_matches_catalog(&manifest_path, manifest.size, &manifest.sha256, &|| false)
             .unwrap_or(false)
+            && files_present(&comp_dir, comp, selection)
         {
             return ComponentState::Complete;
         }

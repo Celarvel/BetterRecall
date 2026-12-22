@@ -118,6 +118,14 @@ pub(crate) fn write_text_file(
         }
     }
 
+    let made = backup.written.clone();
+    let undo = |e: ClientError| {
+        if let Some(bak) = &made {
+            let _ = fs::remove_file(bak);
+        }
+        e
+    };
+
     let normalized = normalize_newlines(body, style.crlf);
     let mut bytes = Vec::with_capacity(normalized.len() + if style.has_bom { 3 } else { 0 });
     if style.has_bom {
@@ -137,10 +145,10 @@ pub(crate) fn write_text_file(
         fs::rename(tmp, path)
     };
     write_with(&target, &temp_path(&target), &bytes, true, RETRIES, publish).map_err(|source| {
-        ClientError::Io {
+        undo(ClientError::Io {
             path: strip_verbatim_prefix(target.clone()),
             source,
-        }
+        })
     })?;
 
     Ok(backup)

@@ -1698,7 +1698,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "notifications.show.replaySaved", group: "notifications", kind: SettingKind::Bool,
         label: "Replay saved",
-        description: Some("An instant replay was saved. Instant replay > Notify when saved must also be on."),
+        description: Some("An instant replay was saved. Instant replay > Notify after saving must also be on."),
         min: None, max: None, choices: &[], warning: None, enabled_when: Some(("replay.notify", "true")),
     },
     SettingDescriptor {
@@ -1893,9 +1893,9 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "ai.enabled", group: "ai", kind: SettingKind::Bool,
         label: "AI Features",
-        description: Some("Turns on AI Ask and the Describe button for captures with an image."),
+        description: Some("Turns on AI Ask, AI Rule Assist and the Describe button for captures with an image."),
         min: None, max: None, choices: &[],
-        warning: Some("With a cloud provider, turning this on ends BetterRecall's no-network guarantee: BetterRecall can then send a capture image to the AI provider when you press Send. Local AI keeps the guarantee, unless its model runs in the cloud."),
+        warning: Some("With a cloud provider, turning this on ends BetterRecall's no-network guarantee: BetterRecall can then send your questions, captures and rules to the AI provider. Local AI keeps the guarantee, unless its model runs in the cloud."),
         enabled_when: None,
     },
     SettingDescriptor {
@@ -1915,7 +1915,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "ai.provider", group: "ai", kind: SettingKind::Choice,
         label: "Provider",
-        description: Some("Which API the image is sent to."),
+        description: Some("Which AI provider Describe, AI Ask and AI Rule Assist send to."),
         min: None, max: None, choices: CHOICES_AI_PROVIDER, warning: None,
         enabled_when: Some(("ai.enabled", "true")),
     },

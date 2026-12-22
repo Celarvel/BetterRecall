@@ -23,7 +23,10 @@ use crate::crypto::{
 };
 use crate::log::Log;
 use crate::settings_guard::ct_eq;
+use crate::store::set_aside::key_fits;
 use crate::win32;
+
+pub(crate) const STORE_LABEL: &str = "betterrecall-sqlite";
 
 type SettingsFn = Arc<dyn Fn() -> Settings + Send + Sync>;
 type ClockFn = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
@@ -677,7 +680,27 @@ impl KeyVault {
             return Ok(false);
         };
 
-        let configured = (self.settings)().security.key_protection;
+        // PRIVACY: the code of an earlier data key must not replace the key of the data that is here now, or that data is lost at the next start.
+        let same = match &st.key {
+            Some(loaded) => loaded.derive(STORE_LABEL, 32)? == key.derive(STORE_LABEL, 32)?,
+            None => false,
+        };
+        if !same
+            && !key_fits(&DataPaths::store_db(&self.home), &key.derive(STORE_LABEL, 32)?)
+                .unwrap_or(st.key.is_none())
+        {
+            Log::warn("recovery code refused: it belongs to an earlier data key, not to the data here");
+            return Ok(false);
+        }
+
+        let _ = self.refresh_unreadable_locked(&mut st);
+        let mut configured = (self.settings)().security.key_protection;
+        // PRIVACY: settings.json was not checked yet, so a passphrase wrap is kept and dpapi is only the fallback; the guard check finishes a change the user approved.
+        if st.file_mode == Some(Self::MODE_PASSPHRASE) {
+            configured = Self::MODE_PASSPHRASE.to_string();
+        } else if st.file_mode != Some(Self::MODE_DPAPI) && configured == Self::MODE_DPAPI {
+            configured = "auto".to_string();
+        }
         let mut final_mode = st.file_mode.unwrap_or(Self::MODE_DPAPI);
         match configured.as_str() {
             Self::MODE_TPM => match self.write_wrapped(&key, Self::MODE_TPM, None) {
@@ -923,7 +946,7 @@ impl KeyVault {
                         ),
                     }
                 }
-                self.migrate_if_needed_locked(&mut st);
+                self.migrate_if_needed_locked(&mut st, false);
                 Ok(true)
             }
         }
@@ -1022,16 +1045,22 @@ impl KeyVault {
         self.set_loaded_locked(&mut st, key, Self::MODE_PASSPHRASE);
         self.ensure_owner_sid_written();
         Log::info("data key unlocked with passphrase");
-        self.migrate_if_needed_locked(&mut st);
+        self.migrate_if_needed_locked(&mut st, false);
         true
     }
 
     pub fn migrate_if_needed(&self) {
         let mut st = self.gate.lock().expect("vault gate");
-        self.migrate_if_needed_locked(&mut st);
+        self.migrate_if_needed_locked(&mut st, false);
     }
 
-    fn migrate_if_needed_locked(&self, st: &mut VaultState) {
+    pub fn migrate_approved(&self) {
+        let mut st = self.gate.lock().expect("vault gate");
+        self.migrate_if_needed_locked(&mut st, true);
+    }
+
+    // PRIVACY: a weaker wrap needs approval from the app or the signed baseline; the setting alone may come from an edit of settings.json.
+    fn migrate_if_needed_locked(&self, st: &mut VaultState, approved: bool) {
         let Some(ref key) = st.key else {
             return;
         };
@@ -1039,12 +1068,22 @@ impl KeyVault {
         let want: &'static str = match want_str.as_str() {
             Self::MODE_TPM => Self::MODE_TPM,
             Self::MODE_DPAPI => Self::MODE_DPAPI,
+            "auto" if approved && st.file_mode == Some(Self::MODE_PASSPHRASE) => {
+                self.resolve_new_mode("auto", true)
+            }
             _ => return,
         };
         if st.file_mode == Some(want) {
             return;
         }
         let prev = st.file_mode;
+        if !approved && prev.is_some_and(|m| br_contracts::key_protection_weaker(m, want)) {
+            Log::info(&format!(
+                "re-wrap to {want} not approved yet, {} kept",
+                prev.unwrap_or("none")
+            ));
+            return;
+        }
         match self.write_wrapped(key, want, None) {
             Ok(()) => {
                 Log::info(&format!(
@@ -1093,7 +1132,9 @@ impl KeyVault {
     pub fn destroy_key(&self) -> Result<(), CryptoError> {
         let mut st = self.gate.lock().expect("vault gate");
         let file_result = self.shred_key_file();
-        let _ = shred_file(&self.recovery_file);
+        if let Err(e) = shred_file_with_retries(&self.recovery_file, 20) {
+            Log::error_err("the recovery code file of the deleted key could not be deleted (in use)", &e.to_string());
+        }
         let _ = remove_file_quiet(&self.owner_file);
         let _ = remove_file_quiet(&self.throttle_file);
         self.delete_own_tpm_key();

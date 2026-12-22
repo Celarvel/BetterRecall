@@ -16,7 +16,7 @@ pub fn notice_is_hidden(hidden: &str, id: &str) -> bool {
     hidden.split(',').any(|x| x.trim() == id)
 }
 
-fn append_notice(hidden: &str, id: &str) -> Option<String> {
+pub(crate) fn append_notice(hidden: &str, id: &str) -> Option<String> {
     if notice_is_hidden(hidden, id) {
         return None;
     }

@@ -836,6 +836,8 @@ pub struct ChatSource {
     pub replay_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay_offset_ms: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub num: Option<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

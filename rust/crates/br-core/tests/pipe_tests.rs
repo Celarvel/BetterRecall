@@ -949,3 +949,38 @@ fn image_moved_away_after_start_is_not_still_at_path() {
     assert_eq!(Some(true), first, "the program runs from its own path");
     assert_eq!(Some(false), moved, "renamed away and replaced");
 }
+
+#[test]
+fn local_api_starts_once_its_port_is_free() {
+    let _why = br_testwhy::why!("s21 D16: when another program held the localhost API port at start, the API stayed off until the next settings change; listening is tried again with a growing wait");
+    let f = PipeFixture::new();
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = held.local_addr().unwrap().port();
+    f.set(serde_json::json!({ "gate": { "enabled": true }, "integrations": { "localApi": true, "localApiPort": port } }));
+    drop(held);
+    let started = std::time::Instant::now();
+    while started.elapsed() < Duration::from_secs(20) && std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+}
+
+#[test]
+fn a_new_api_port_does_not_wait_for_the_old_ones_retry() {
+    let _why = br_testwhy::why!("s21 review R8: failed tries of an old port counted for a new one, so its retry waited behind the old one for up to 5 minutes; the count and the wait belong to one port and end when the API is off");
+    let f = PipeFixture::new();
+    let hold = || std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let (old, new) = (hold(), hold());
+    let port = |l: &std::net::TcpListener| l.local_addr().unwrap().port();
+    let set = |p: u16| f.set(serde_json::json!({ "gate": { "enabled": true }, "integrations": { "localApi": true, "localApiPort": p } }));
+    let new_port = port(&new);
+    set(port(&old));
+    std::thread::sleep(Duration::from_millis(5_500));
+    set(new_port);
+    drop(new);
+    let started = std::time::Instant::now();
+    while started.elapsed() < Duration::from_secs(8) && std::net::TcpStream::connect(("127.0.0.1", new_port)).is_err() {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(started.elapsed() < Duration::from_millis(7_500), "{:?}", started.elapsed());
+}
