@@ -111,7 +111,7 @@ impl NsfwHead {
         }
         let p_yes = Self::p(s_yes, &cal.yes);
         let p_border = Self::p(s_border, &cal.border);
-        let t = threshold.clamp(0.5, 0.95);
+        let t = threshold.clamp(br_contracts::nsfw::THRESHOLD_MIN, br_contracts::nsfw::THRESHOLD_MAX);
         let blocked = p_yes >= t || (self.block_borderline && p_border >= t);
         Ok(HeadScore {
             p_yes,

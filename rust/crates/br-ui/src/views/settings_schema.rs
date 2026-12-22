@@ -1274,7 +1274,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         key: "privacy.nsfwThreshold", group: "nsfw", kind: SettingKind::Double,
         label: engine_choice::NSFW_THRESHOLD_LABEL,
         description: Some(engine_choice::NSFW_THRESHOLD_DESC),
-        min: Some(0.5), max: Some(0.95), choices: &[], warning: None,
+        min: Some(br_contracts::nsfw::THRESHOLD_MIN), max: Some(br_contracts::nsfw::THRESHOLD_MAX), choices: &[], warning: None,
         enabled_when: Some(("privacy.nsfwLevel", "!balanced")),
     },
     SettingDescriptor {
