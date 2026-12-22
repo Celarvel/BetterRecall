@@ -51,7 +51,7 @@ use crate::views::templates::{
 };
 use crate::views::unlock::UnlockPanelView;
 use crate::views::viewer::{
-    ViewerCallbacks, ViewerInput, ViewerKey, ViewerState, next_after_removal, opens_viewer,
+    ViewerCallbacks, ViewerInput, ViewerKey, ViewerState, opens_viewer,
     render_capture_viewer, viewer_key, viewer_step,
 };
 
@@ -170,6 +170,14 @@ pub struct LauncherView {
     close_seq: u64,
 
     _subscriptions: Vec<Subscription>,
+}
+
+fn selection_after_change(before: &[String], at: usize, now: &[CaptureItem]) -> Option<usize> {
+    let at = at.min(before.len());
+    before[at..]
+        .iter()
+        .chain(before[..at].iter().rev())
+        .find_map(|id| now.iter().position(|i| &i.id == id))
 }
 
 impl LauncherView {
@@ -779,25 +787,28 @@ impl LauncherView {
         for id in &ev.ids {
             self.thumbs.invalidate_capture(id);
         }
+        let before: Vec<String> = self.flat_results.iter().map(|i| i.id.clone()).collect();
         for g in &mut self.groups {
             g.remove_where(|it| matches(&it.id, it.ts));
         }
         self.groups.retain(|g| g.total() > 0);
         self.rebuild_flat();
+        let kept = self
+            .selected_index
+            .and_then(|i| selection_after_change(&before, i, &self.flat_results));
         let detail_removed = self
             .detail
             .item
             .as_ref()
             .is_some_and(|d| !self.flat_results.iter().any(|r| r.id == d.id));
         if detail_removed {
-            let len = self.flat_results.len();
-            let next_sel = match self.viewer.as_ref() {
-                Some(v) => next_after_removal(v.last_index, len),
-                None => (len > 0).then_some(0),
-            };
-            self.set_selected_index(next_sel, cx);
-            self.sync_viewer_after_removal(next_sel, cx);
-
+            self.set_selected_index(kept, cx);
+            self.sync_viewer_after_removal(kept, cx);
+        } else {
+            self.selected_index = kept;
+            if let (Some(v), Some(i)) = (self.viewer.as_mut(), kept) {
+                v.last_index = i;
+            }
         }
         cx.notify();
     }
@@ -3743,5 +3754,39 @@ mod search_key_tests {
         assert!(same_search(Some("a"), "a"));
         assert!(!same_search(Some("a"), "b"));
         assert!(!same_search(None, "a"));
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+    use crate::mock::{MockAgent, MockOptions};
+
+    #[test]
+    fn selection_follows_the_capture_when_others_are_removed_s21_g1() {
+        let _why = br_testwhy::why!("s21 G1 G16: Delete and Copy in the search window hit another capture after an earlier result was removed, and an own delete jumped to result 1; selection_after_change finds the capture by id, else its neighbour");
+        let agent = MockAgent::new(MockOptions::default());
+        let now = agent.now();
+        let items: Vec<CaptureItem> = agent
+            .timeline(now - chrono::Duration::days(7), now, 4)
+            .unwrap()
+            .iter()
+            .map(|m| CaptureItem::from_meta(m, now))
+            .collect();
+        let ids: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
+        assert_eq!(4, ids.len());
+        let without = |gone: &[usize]| -> Vec<CaptureItem> {
+            items
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !gone.contains(i))
+                .map(|(_, it)| it.clone())
+                .collect()
+        };
+        assert_eq!(Some(1), selection_after_change(&ids, 2, &without(&[0])));
+        assert_eq!(Some(2), selection_after_change(&ids, 2, &without(&[2])));
+        assert_eq!(Some(1), selection_after_change(&ids, 2, &without(&[0, 2])));
+        assert_eq!(Some(2), selection_after_change(&ids, 3, &without(&[3])));
+        assert_eq!(None, selection_after_change(&ids, 2, &[]));
     }
 }
