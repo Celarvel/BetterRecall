@@ -225,7 +225,7 @@ fn action_fields(kind: &str) -> Vec<FieldSpec> {
         "webhook" => vec![
             (FieldKey::Action("url"), "URL", "Such as https://example.com/hook", Text),
             (FieldKey::Action("event"), "Event", "Event name sent in the body", Text),
-            (FieldKey::Action("secret"), "Secret", "Required. Name of a secret saved in Settings > Integrations (a-z, 0-9, _ and -)", Text),
+            (FieldKey::Action("secret"), "Secret", "Optional name (a-z, 0-9, _ and -). Signs the message. Leave empty to send it unsigned.", Text),
             (FieldKey::Action("data"), "Data", "JSON or text, {{ }} allowed", Text),
         ],
         "home_assistant" => vec![
@@ -542,20 +542,25 @@ impl GateEditor {
     fn render_secret_prompt(&self, n: &graph::StepNode, t: &FluentTheme, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let name = n.action_field("secret").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
         let names = self.props.secret_names.as_ref();
-        let missing = !name.is_empty() && names.is_some_and(|ns| !ns.contains(&name));
-        if !missing && self.props.secret_error.is_none() {
+        let named = !name.is_empty() && names.is_some();
+        if !named && self.props.secret_error.is_none() {
             return None;
         }
+        let saved = names.is_some_and(|ns| ns.contains(&name));
         let mut col = v_flex().gap(px(6.0));
-        if missing && let Some(input) = self.props.secret_input.as_ref() {
+        if named && let Some(input) = self.props.secret_input.as_ref() {
             let save_name = name.clone();
             col = col
                 .child(
-                    caption(trf(
-                        "No value is saved for the secret \"{0}\". Enter it here. It is stored encrypted and never shown again.",
-                        &[&name],
-                    ))
-                    .text_color(t.system_caution),
+                    caption(if saved {
+                        trf("A value is saved for \"{0}\". Enter a new one here to replace it.", &[&name])
+                    } else {
+                        trf(
+                            "Enter the value of \"{0}\" here. It is stored encrypted and never shown again.",
+                            &[&name],
+                        )
+                    })
+                    .text_color(t.text_secondary),
                 )
                 .child(
                     h_flex()

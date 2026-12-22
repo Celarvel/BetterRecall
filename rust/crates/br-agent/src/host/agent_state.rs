@@ -183,6 +183,11 @@ impl ReadGate {
         st.until.is_some() && (self.mono_ms)() < st.until_mono
     }
 
+    // LOCK: rules count BetterRecall as unlocked while the window or the scripts are; user Lock closes both.
+    pub fn is_open_for_rules(&self, require_unlock: bool) -> bool {
+        self.is_open(require_unlock) || self.is_ui_open(require_unlock)
+    }
+
     pub fn until(&self) -> Option<DateTime<Utc>> {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if !st.user_locked

@@ -245,7 +245,7 @@ pub const HTTP_ENABLE_TEXT: &str = "Recall Gate rules will be able to send data 
 
 const HOME_ASSISTANT_SECRET: &str = "home_assistant";
 
-pub const WEBHOOKS_ENABLE_TEXT: &str = "Recall Gate rules will be able to send webhooks: signed JSON messages to this PC or to the hosts in the allowed hosts list.\n\n\
+pub const WEBHOOKS_ENABLE_TEXT: &str = "Recall Gate rules will be able to send webhooks: JSON messages to this PC or to the hosts in the allowed hosts list.\n\n\
      - BetterRecall's no-network guarantee ends once a rule sends a webhook to another host.\n\
      - A webhook carries the event name, the time and what the rule puts in it. Screen text, transcripts and images only leave if a rule sends them on purpose.\n\
      - Webhook secrets are kept encrypted by Windows for your account, never in rules or exports.\n\
@@ -3192,7 +3192,7 @@ impl SettingsShellView {
                     )
                     .child(action_card_header(
                         "Webhook secrets",
-                        "Rules refer to a secret by its name (secret = \"name\"). Each webhook request is signed with it. Values are never shown again after saving.",
+                        "Rules refer to a secret by its name (secret = \"name\"). A webhook that names a secret is signed with it; one without a secret is sent unsigned. Values are never shown again after saving.",
                         t,
                     ))
                     .child(list)

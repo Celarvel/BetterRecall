@@ -716,7 +716,7 @@ impl AgentHost {
         replays.set_locked(Some(Arc::new(move || {
             let require =
                 br_contracts::developer::effective_require_unlock(&settings_for_locked.current());
-            !gate_for_replays.is_open(require) && !gate_for_replays.is_ui_open(require)
+            !gate_for_replays.is_open_for_rules(require)
         })));
 
         let models_downloading = Arc::new(AtomicBool::new(false));
@@ -3719,6 +3719,15 @@ impl AgentHost {
         }
     }
 
+    fn is_unlocked_for_rules(&self, s: &Settings) -> bool {
+        self.gate.is_open_for_rules(br_contracts::developer::effective_require_unlock(s))
+    }
+
+    fn sync_gate_lock(&self, g: &crate::host::gate_host::GateRuntime, s: &Settings) {
+        let stopped = self.gate.is_user_locked() || self.pause.has("keylocked") || self.pause.has("panic");
+        g.update_lock(stopped, !self.is_unlocked_for_rules(s), s.ipc.work_while_locked);
+    }
+
     fn gate_tick(&self, s: &Settings, store_open: bool) {
         let Some(g) = self.gate_rt() else {
             return;
@@ -3729,7 +3738,7 @@ impl AgentHost {
         }
         let user_locked = self.gate.is_user_locked();
         // LOCK: rules stop on user Lock, panic and passphrase wait; after an automatic relock a rule follows its while_locked key, else ipc.workWhileLocked.
-        let allowed = !user_locked && (s.ipc.work_while_locked || self.is_unlocked_for_pipes());
+        let allowed = !user_locked && (s.ipc.work_while_locked || self.is_unlocked_for_rules(s));
         let needs_pass = self.core.keys().needs_passphrase();
         g.wait_check(store_open, needs_pass, allowed, user_locked);
         g.set_wait_reason(if !store_open && needs_pass {
@@ -3748,9 +3757,7 @@ impl AgentHost {
             return;
         }
         g.restart_after_purge();
-        let keylocked = self.pause.has("keylocked") || self.pause.has("panic");
-        let locked = !self.is_unlocked_for_pipes();
-        g.update_lock(user_locked || keylocked, locked, s.ipc.work_while_locked);
+        self.sync_gate_lock(&g, s);
         let paused = self.pause.has("user") || self.pause.has("ipc") || self.pause.has("mcp");
         {
             let mut f = self.gate_flags.lock().unwrap_or_else(|e| e.into_inner());
@@ -6127,6 +6134,9 @@ impl AgentControl for AgentHost {
         let Some(g) = self.gate_rt() else {
             return Err(AgentError::NotSupported);
         };
+        if matches!(call, br_core::GateCall::Run { source: br_core::GateSource::Ui, .. }) {
+            self.sync_gate_lock(&g, &self.settings());
+        }
         g.call(call, self.is_unlocked())
     }
 

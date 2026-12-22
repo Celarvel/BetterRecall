@@ -761,7 +761,7 @@ impl StepNode {
             "write" | "append" => tbl(&[("path", ""), ("text", "{{ payload }}")]),
             "http" => tbl(&[("url", "http://localhost/"), ("method", "GET")]),
             "pipe" => tbl(&[("name", r"\\.\pipe\"), ("send", "{{ payload }}")]),
-            "webhook" => tbl(&[("url", "https://"), ("event", "rule_finished"), ("secret", "webhook-secret")]),
+            "webhook" => tbl(&[("url", "https://"), ("event", "rule_finished")]),
             "home_assistant" => tbl(&[("service", "light.turn_on")]),
             "screenshot" => {
                 let mut t = InlineTable::new();

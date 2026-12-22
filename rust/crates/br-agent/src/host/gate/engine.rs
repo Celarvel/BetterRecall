@@ -1918,9 +1918,9 @@ impl Scheduler {
         if self.held(idx) && !dry {
             if source == "ui" {
                 return Err(if self.paused {
-                    "gate is paused".to_string()
+                    "Recall Gate is paused".to_string()
                 } else {
-                    "rule does not run while BetterRecall is locked".to_string()
+                    "Rule does not run while BetterRecall is locked".to_string()
                 });
             }
             // LOCK: a held outside or MCP run waits in the rule queue until unlock; panic and turning Recall Gate off drop it.

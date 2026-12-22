@@ -490,6 +490,19 @@ fn read_gate_timeout_ignores_a_backwards_step() {
 }
 
 #[test]
+fn rules_count_as_unlocked_while_the_window_is() {
+    let _why = br_testwhy::why!("0.7.0 hand test round 1: Run on the Recall Gate page said BetterRecall was locked while its window was unlocked, because only the 15-minute scripts window was checked; the lock hotkey still locks rules");
+    let (gate, mono) = mono_gate();
+    gate.open(15, RELOCK);
+    advance_min(&mono, 20);
+    gate.presence(UiPresence::Activity, RELOCK);
+    assert!(!gate.is_open(true) && gate.is_open_for_rules(true));
+    gate.lock_by_user();
+    assert!(!gate.is_open_for_rules(true));
+    assert!(!gate.is_open_for_rules(false));
+}
+
+#[test]
 fn user_lock_closes_the_gate_without_require_unlock() {
     let _why = br_testwhy::why!("documented: explicit user lock closes ReadGate even when security.requireUnlock is off until released or unlocked (agents.md 2.2, 3.2)");
     let gate = ReadGate::new();

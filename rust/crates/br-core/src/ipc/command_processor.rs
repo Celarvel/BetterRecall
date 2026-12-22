@@ -1664,6 +1664,10 @@ impl CommandProcessor {
         list
     }
 
+    pub fn ui_unlocked(&self) -> bool {
+        self.d.agent.is_unlocked()
+    }
+
     pub fn is_locked(&self, kind: PipeKind) -> bool {
         self.lock_error(kind).is_some()
     }
