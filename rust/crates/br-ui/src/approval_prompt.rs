@@ -29,8 +29,9 @@ pub const FLAG: &str = "--approval-prompt";
 
 pub const ANSWER_IDS: [&str; 4] = ["once", "always", "15min", "deny"];
 
-const MAX_INPUT: u64 = 64 * 1024;
+const MAX_INPUT: u64 = 2 * 1024 * 1024;
 const MAX_TEXT: usize = 4096;
+const MAX_BODY: usize = 256 * 1024;
 const WIDTH: f32 = 480.0;
 const BUTTON_H: f32 = 32.0;
 const BUTTON_GAP: f32 = 8.0;
@@ -101,7 +102,7 @@ pub fn parse_spec(json: &str) -> Result<PromptSpec, String> {
     }
     if raw.main.trim().is_empty()
         || raw.main.len() > MAX_TEXT
-        || raw.body.len() > MAX_TEXT
+        || raw.body.len() > MAX_BODY
         || raw.footer.len() > 512
     {
         return Err("bad request: text length".into());
@@ -404,6 +405,26 @@ mod tests {
         );
         assert!(parse_spec(&req("[]")).is_err());
         assert!(parse_spec("not json").is_err());
+    }
+
+    #[test]
+    fn a_long_rule_change_fits_the_window_r5() {
+        let _why = br_testwhy::why!("R5: approval details over 4096 bytes were refused and the English Windows dialog asked instead; the window takes the diff of two rules at the 60 KB limit");
+        let answers = r#"[{"id":"deny","label":"Don't allow"}]"#;
+        let old = "  - text = \"a\"\n".repeat(60 * 1024 / 10);
+        let new = old.replace("  - ", "  + ");
+        let diff = format!("It will change:\n{old}{new}");
+        let mut v: serde_json::Value = serde_json::from_str(&req(answers)).unwrap();
+        v["body"] = diff.clone().into();
+        v["text"] = serde_json::json!({
+            "main": { "raw": "x" },
+            "body": [diff.split('\n').map(|l| serde_json::json!({ "raw": l })).collect::<Vec<_>>()],
+        });
+        let json = v.to_string();
+        assert!((json.len() as u64) < MAX_INPUT, "{}", json.len());
+        assert_eq!(diff, parse_spec(&json).unwrap().body);
+        v["body"] = "a".repeat(MAX_BODY + 1).into();
+        assert!(parse_spec(&v.to_string()).is_err());
     }
 
     #[test]
