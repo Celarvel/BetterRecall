@@ -179,11 +179,16 @@ def newest(runs: list[dict]) -> dict:
 
 def wait_new_run(list_runs, after: int, what: str, tries: int = 40) -> str:
     for _ in range(tries):
-        run = newest(list_runs())
+        try:
+            run = newest(list_runs())
+        except SystemExit as e:
+            print(f"GitHub did not answer ({e.code}); trying again", flush=True)
+            run = newest([])
         if run["id"] > after:
             return str(run["id"])
         time.sleep(15)
-    raise SystemExit(f"ci_sign: GitHub shows no new {what} run after {tries * 15 // 60} minutes")
+    raise SystemExit(f"ci_sign: GitHub shows no new {what} run after {tries * 15 // 60} minutes; look at "
+                     f"https://github.com/{REPO}/actions before you start another one")
 
 
 def wait_run(run_id: str) -> None:
@@ -214,7 +219,7 @@ def pushed_signature(branch: str, head: str, request: dict) -> str | None:
     sh(["git", "fetch", "--quiet", "origin", f"refs/heads/{branch}"], cwd=ROOT)
     names = [f"{REQUEST_DIR}/ci-request.json", f"{REQUEST_DIR}/integrity.sig.json"]
     parents = sh(["git", "rev-list", "--parents", "-n", "1", commit], cwd=ROOT).split()[1:]
-    if parents != [head] or sorted(sh(["git", "diff", "--name-only", head, commit], cwd=ROOT).split()) != names \
+    if parents != [head] or sorted(sh(["git", "diff", "--no-renames", "--name-only", head, commit], cwd=ROOT).split()) != names \
             or json.loads(sh(["git", "show", f"{commit}:{names[0]}"], cwd=ROOT)) != request:
         raise SystemExit(f"ci_sign: {branch} is already on GitHub but does not hold the signature request of this "
                          f"run; look at it, delete the branch and run this again")
@@ -487,6 +492,15 @@ def _self_test() -> None:
         answers["runs/7"] = [{"status": "in_progress"}, SystemExit("no network"), {"status": "completed"}]
         wait_run("7")
         assert len(calls) == 3, "s20 C4: wait_run went on although the run was still in progress"
+
+        lists = iter([SystemExit("no network"), [{"id": 3}], [{"id": 3}, {"id": 4}]])
+
+        def flaky_list():
+            got = next(lists)
+            if isinstance(got, SystemExit):
+                raise got
+            return got
+        assert wait_new_run(flaky_list, 3, "x") == "4", "s20 C4: a network drop lost the id of the run just started"
 
         def run(run_id, title, **kw):
             return {"id": run_id, "path": PACK_WORKFLOW, "display_title": f"release-pack {title}", **kw}

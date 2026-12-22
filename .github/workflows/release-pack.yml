@@ -81,7 +81,7 @@ jobs:
           parents=$(git -C sig rev-list --parents -n 1 HEAD | wc -w)
           if [ "$parents" -ne 2 ]; then echo "::error::the signature commit must have exactly one parent"; exit 1; fi
           parent=$(git -C sig rev-parse HEAD^)
-          changed=$(git -C sig diff --name-only HEAD^ HEAD | sort | tr '\n' ' ')
+          changed=$(git -C sig diff --no-renames --name-only HEAD^ HEAD | sort | tr '\n' ' ')
           if [ "$changed" != "ci/release-request/ci-request.json ci/release-request/integrity.sig.json " ]; then
             echo "::error::the signature commit may only add ci/release-request/{ci-request,integrity.sig}.json (changed: $changed)"; exit 1
           fi
