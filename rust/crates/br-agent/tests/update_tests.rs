@@ -2534,3 +2534,49 @@ fn start_removes_the_folders_of_versions_that_are_not_newer() {
     );
     host.shutdown();
 }
+
+#[test]
+fn a_clock_far_ahead_keeps_the_download_and_does_not_block_updates() {
+    let _why = br_testwhy::why!("S21-B R1/B7: with the clock a year ahead the trust file counted as expired, the good installer was deleted as damaged and the failure stored for that date blocked auto-update for a year; expired trust keeps the download, and a stored check or failure in the future counts as due");
+    let dir = TempDir::new("upd-clock-ahead");
+    let host = make_test_host(&dir);
+    let a = KeyPair::generate();
+    let root = root_of(&TestChain::new(&[(&a, "Alice (@alice)")], "2027-06-01T00:00:00Z"));
+    let server = LocalHttpServer::start(HashMap::new());
+    serve_release(&server, "0.3.0", &a, false);
+    let (launches, hook) = make_launcher();
+    let mut cfg = k3_config(&server, &root, "0.2.0", None);
+    cfg.launcher = Some(hook);
+    host.set_update_test_config(Some(cfg));
+    let now = Utc.with_ymd_and_hms(2026, 11, 22, 12, 0, 0).unwrap();
+    let ahead = now + chrono::Duration::days(365);
+    let step = |at, idle| host.updater().auto_step(at, idle, false, true, &CancelToken::none());
+    assert_eq!(step(now, 0), AutoStepOutcome::Downloaded);
+    let exe = DataPaths::updates_dir(&dir.path().join("home")).join("0.3.0").join("Setup.exe");
+
+    host.updater().apply_at(ahead, true).unwrap_err();
+    assert!(exe.exists(), "expired trust is no damaged download");
+    assert_eq!(host.update_status().unwrap().downloaded_version.as_deref(), Some("0.3.0"));
+
+    let state = DataPaths::updates_dir(&dir.path().join("home")).join("state.json");
+    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    json["lastCheck"] = "2027-11-22T12:00:00Z".into();
+    json["failedVersion"] = "0.3.0".into();
+    json["failedCount"] = 1.into();
+    json["failedAt"] = "2027-11-22T12:00:00Z".into();
+    host.shutdown();
+    fs::write(&state, serde_json::to_vec(&json).unwrap()).unwrap();
+
+    let host = make_test_host(&dir);
+    let (_, hook) = make_launcher();
+    let mut cfg = k3_config(&server, &root, "0.2.0", None);
+    cfg.launcher = Some(hook);
+    host.set_update_test_config(Some(cfg));
+    let checks = || server.request_paths().iter().filter(|p| p.starts_with("/releases") && !p.contains("download")).count();
+    let before = checks();
+    let out = host.updater().auto_step(now, IDLE, false, true, &CancelToken::none());
+    assert_eq!(checks(), before + 1, "a check stored in the future is due");
+    assert_eq!(out, AutoStepOutcome::Applied, "a failure stored in the future is no backoff");
+    assert!(launches.lock().unwrap().is_empty());
+    host.shutdown();
+}

@@ -1018,6 +1018,11 @@ impl UpdateManager {
         let trust = self
             .load_current_trust(v1, system_time_from_utc(now))
             .map_err(|e| AgentError::InvalidOperation(format!("Update verification failed: {e}")))?;
+        if trust.expired {
+            return Err(AgentError::InvalidOperation(
+                "Update verification failed: trust file has expired".to_string(),
+            ));
+        }
         let channel = release_channel(&target_ver);
         let (manifest, _signed_by) =
             verify_update_manifest(&manifest_bytes, &sig_bytes, &trust, channel)

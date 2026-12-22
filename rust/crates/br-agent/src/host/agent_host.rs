@@ -279,6 +279,7 @@ impl AutoUpdateHandle {
 }
 
 pub const CONNECT_UNLOCKED_CHECKS: u32 = 3;
+pub const CONNECT_MIN_MS: i64 = 2_000;
 
 pub const QUIT_LOOP_LIMIT_MS: i64 = 15_000;
 
@@ -427,6 +428,7 @@ pub struct AgentHost {
     storage_gate: Mutex<()>,
     session_locked: AtomicBool,
     connect_checks_left: AtomicU32,
+    connected_at_ms: AtomicI64,
     capture_started: AtomicBool,
     early_isolation_done: AtomicBool,
     late_isolation_due: AtomicBool,
@@ -833,6 +835,7 @@ impl AgentHost {
             storage_gate: Mutex::new(()),
             session_locked: AtomicBool::new(false),
             connect_checks_left: AtomicU32::new(0),
+            connected_at_ms: AtomicI64::new(0),
             capture_started: AtomicBool::new(false),
             early_isolation_done: AtomicBool::new(false),
             late_isolation_due: AtomicBool::new(false),
@@ -3307,19 +3310,23 @@ impl AgentHost {
         }
     }
 
-    // PRIVACY: A console or remote connection can end on the Windows lock screen, so only an unlock event or CONNECT_UNLOCKED_CHECKS checks in a row without a lock end the lock pause.
-    pub fn check_lock_after_connect(&self, locked: Option<bool>) {
+    // PRIVACY: A console or remote connection can end on the Windows lock screen, so only an unlock event, or CONNECT_UNLOCKED_CHECKS unlocked readings in a row and CONNECT_MIN_MS since the connection, end the lock pause. An unknown state is no unlock.
+    pub fn check_lock_after_connect(&self, locked: Option<bool>, now_ms: i64) {
         let left = self.connect_checks_left.load(Ordering::Acquire);
         if left == 0 {
             return;
         }
-        if locked == Some(true) {
-            self.connect_checks_left
-                .store(CONNECT_UNLOCKED_CHECKS, Ordering::Release);
-        } else if left > 1 {
-            self.connect_checks_left.store(left - 1, Ordering::Release);
-        } else {
-            self.on_session_changed(WTS_SESSION_UNLOCK);
+        let connected = self.connected_at_ms.load(Ordering::Acquire);
+        match locked {
+            None => {}
+            Some(true) => self
+                .connect_checks_left
+                .store(CONNECT_UNLOCKED_CHECKS, Ordering::Release),
+            Some(false) if left > 1 => {
+                self.connect_checks_left.store(left - 1, Ordering::Release);
+            }
+            Some(false) if now_ms.saturating_sub(connected) < CONNECT_MIN_MS => {}
+            Some(false) => self.on_session_changed(WTS_SESSION_UNLOCK),
         }
     }
 
@@ -3354,6 +3361,8 @@ impl AgentHost {
             }
             WTS_SESSION_UNLOCK | WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => {
                 if connect && self.session_locked.load(Ordering::Acquire) {
+                    self.connected_at_ms
+                        .store(tick_count64(), Ordering::Release);
                     self.connect_checks_left
                         .store(CONNECT_UNLOCKED_CHECKS, Ordering::Release);
                 } else {
@@ -4058,7 +4067,7 @@ impl AgentHost {
                 let me = Arc::downgrade(self);
                 win.invoke(move || {
                     if let Some(h) = me.upgrade() {
-                        h.check_lock_after_connect(session_locked_now());
+                        h.check_lock_after_connect(session_locked_now(), tick_count64());
                     }
                 });
             }
