@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use chrono::{DateTime, Datelike as _, Local, NaiveDate, TimeZone as _, Timelike as _, Utc};
+use chrono::{DateTime, Datelike as _, Local, NaiveDate, TimeZone as _, Utc};
 use gpui::AppContext as _;
 use gpui::{
     AnyElement, App, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
@@ -25,7 +25,7 @@ use crate::fluent::controls::{
     render_content_dialog, render_dropdown_popup, render_fluent_text_box, render_context_menu, render_menu_flyout,
 };
 use crate::views::timeline_filter::{
-    TimelineFilter, TypeFilter, facet_options, filtered_count_text,
+    ItemKey, TimelineFilter, TypeFilter, facet_options, filtered_count_text,
 };
 use gpui_component::input::{InputEvent, InputState};
 use crate::fluent::icons::{
@@ -80,31 +80,11 @@ enum TimelineDialog {
     },
 }
 
-pub(crate) fn compute_hour_counts(items: &[CaptureItem]) -> [usize; 24] {
-    let mut counts = [0usize; 24];
-    for item in items {
-        let h = item.ts.with_timezone(&Local).hour() as usize;
-        if h < 24 {
-            counts[h] += 1;
-        }
-    }
-    counts
-}
-
-pub(crate) fn count_items_in_hour(items: &[CaptureItem], selected_hour: Option<u32>) -> usize {
-    match selected_hour {
-        None => items.len(),
-        Some(h) => items
-            .iter()
-            .filter(|i| i.ts.with_timezone(&Local).hour() == h)
-            .count(),
-    }
-}
-
-pub(crate) fn append_page(items: &mut Vec<CaptureItem>, incoming: Vec<CaptureItem>) {
+pub(crate) fn append_page(items: &mut Vec<CaptureItem>, incoming: Vec<CaptureItem>) -> Vec<bool> {
     let Some(oldest) = items.last().map(|i| i.ts) else {
+        let kept = vec![true; incoming.len()];
         items.extend(incoming);
-        return;
+        return kept;
     };
     let seen: std::collections::HashSet<String> = items
         .iter()
@@ -112,21 +92,9 @@ pub(crate) fn append_page(items: &mut Vec<CaptureItem>, incoming: Vec<CaptureIte
         .take_while(|i| i.ts <= oldest)
         .map(|i| i.id.clone())
         .collect();
-    items.extend(incoming.into_iter().filter(|i| !(i.ts >= oldest && seen.contains(&i.id))));
-}
-
-pub(crate) fn filter_items_by_hour(
-    items: &[CaptureItem],
-    selected_hour: Option<u32>,
-) -> Vec<CaptureItem> {
-    match selected_hour {
-        None => items.to_vec(),
-        Some(h) => items
-            .iter()
-            .filter(|i| i.ts.with_timezone(&Local).hour() == h)
-            .cloned()
-            .collect(),
-    }
+    let kept: Vec<bool> = incoming.iter().map(|i| !(i.ts >= oldest && seen.contains(&i.id))).collect();
+    items.extend(incoming.into_iter().zip(&kept).filter(|(_, keep)| **keep).map(|(i, _)| i));
+    kept
 }
 
 fn day_on_enter(shown: NaiveDate, last_today: NaiveDate, today: NaiveDate) -> NaiveDate {
@@ -166,7 +134,8 @@ pub struct TimelineView {
     cal_year: i32,
     cal_month: u32,
     all_items: Vec<CaptureItem>,
-    visible: Vec<CaptureItem>,
+    item_keys: Vec<ItemKey>,
+    visible: Vec<usize>,
     hour_counts: [usize; 24],
     selected_hour: Option<u32>,
     slider_hour: u32,
@@ -236,6 +205,7 @@ impl TimelineView {
             cal_year: today.year(),
             cal_month: today.month(),
             all_items: Vec::new(),
+            item_keys: Vec::new(),
             visible: Vec::new(),
             hour_counts: [0; 24],
             selected_hour: None,
@@ -389,11 +359,7 @@ impl TimelineView {
         self.loading_more = false;
         self.load_more_failed = false;
         self.truncated = false;
-        self.all_items = Vec::new();
-        self.items_rev = self.items_rev.wrapping_add(1);
-        self.visible = Vec::new();
-        self.period_total = 0;
-        self.hour_counts = [0; 24];
+        self.clear_items();
         self.selected_id = None;
         self.detail.clear();
         self.error_message = None;
@@ -442,9 +408,10 @@ impl TimelineView {
         if self.card_menu.as_ref().is_some_and(|m| matches(&m.item.id, m.item.ts)) {
             self.card_menu = None;
         }
+        let mut kept = self.all_items.iter().map(|it| !matches(&it.id, it.ts)).collect::<Vec<_>>().into_iter();
+        self.item_keys.retain(|_| kept.next().unwrap_or(false));
         self.all_items.retain(|it| !matches(&it.id, it.ts));
         self.items_rev = self.items_rev.wrapping_add(1);
-        self.hour_counts = compute_hour_counts(&self.filter.apply(&self.all_items));
         self.apply_hour_filter(cx);
         cx.notify();
     }
@@ -500,10 +467,8 @@ impl TimelineView {
         if st.locked {
             self.busy = false;
             self.locked = true;
-            self.all_items.clear();
-            self.visible.clear();
+            self.clear_items();
             self.pauses.clear();
-            self.hour_counts = [0; 24];
             self.selected_id = None;
             self.detail.clear();
             return;
@@ -524,7 +489,13 @@ impl TimelineView {
                 let with_pauses = first;
                 let (res, pauses) = cx
                     .background_spawn(async move {
-                        let items = a.timeline(from, page_to, PAGE_ITEMS);
+                        let items = a.timeline(from, page_to, PAGE_ITEMS).map(|metas| {
+                            let now = a.now();
+                            let page: Vec<CaptureItem> =
+                                metas.iter().map(|m| CaptureItem::from_meta(m, now)).collect();
+                            let keys: Vec<ItemKey> = page.iter().map(ItemKey::of).collect();
+                            (page, keys)
+                        });
                         let pauses = if with_pauses {
                             a.pauses(from, to).unwrap_or_default()
                         } else {
@@ -558,7 +529,7 @@ impl TimelineView {
 
     fn take_page(
         &mut self,
-        res: Result<Vec<crate::mock::CaptureMeta>, crate::mock::AgentError>,
+        res: Result<(Vec<CaptureItem>, Vec<ItemKey>), AgentError>,
         pauses: Vec<br_contracts::PauseSpan>,
         first: bool,
         page_to: DateTime<Utc>,
@@ -569,15 +540,14 @@ impl TimelineView {
             self.pauses = pauses;
         }
         match res {
-            Ok(metas) => {
-                let now = self.agent.now();
-                let full = metas.len() >= PAGE_ITEMS;
-                let page: Vec<CaptureItem> =
-                    metas.iter().map(|m| CaptureItem::from_meta(m, now)).collect();
+            Ok((page, keys)) => {
+                let full = page.len() >= PAGE_ITEMS;
                 if first {
                     self.all_items = page;
+                    self.item_keys = keys;
                 } else {
-                    append_page(&mut self.all_items, page);
+                    let kept = append_page(&mut self.all_items, page);
+                    self.item_keys.extend(keys.into_iter().zip(kept).filter_map(|(k, keep)| keep.then_some(k)));
                 }
                 self.items_rev = self.items_rev.wrapping_add(1);
                 let next_to = self
@@ -590,7 +560,6 @@ impl TimelineView {
                 self.truncated = full && !more;
                 self.loading_more = more;
                 self.load_more_failed = false;
-                self.hour_counts = compute_hour_counts(&self.filter.apply(&self.all_items));
                 if first {
                     self.apply_hour_filter(cx);
                 } else {
@@ -609,11 +578,7 @@ impl TimelineView {
                 } else {
                     self.error_message = Some(err.message);
                 }
-                self.all_items.clear();
-                self.items_rev = self.items_rev.wrapping_add(1);
-                self.visible.clear();
-                self.period_total = 0;
-                self.hour_counts = [0; 24];
+                self.clear_items();
                 self.selected_id = None;
                 self.detail.clear();
                 None
@@ -621,11 +586,34 @@ impl TimelineView {
         }
     }
 
+    fn clear_items(&mut self) {
+        self.all_items = Vec::new();
+        self.item_keys = Vec::new();
+        self.visible = Vec::new();
+        self.items_rev = self.items_rev.wrapping_add(1);
+        self.period_total = 0;
+        self.hour_counts = [0; 24];
+    }
+
+    fn scan_items(&mut self) {
+        let scan = self.filter.scan(&self.all_items, &self.item_keys, self.selected_hour);
+        self.visible = scan.visible;
+        self.hour_counts = scan.hour_counts;
+        self.period_total = scan.period_total;
+    }
+
+    fn shown(&self, idx: usize) -> Option<&CaptureItem> {
+        self.visible.get(idx).and_then(|&i| self.all_items.get(i))
+    }
+
+    fn shown_items(&self) -> impl Iterator<Item = &CaptureItem> {
+        self.visible.iter().filter_map(|&i| self.all_items.get(i))
+    }
+
     fn refresh_visible(&mut self) {
-        self.visible = filter_items_by_hour(&self.filter.apply(&self.all_items), self.selected_hour);
-        self.period_total = count_items_in_hour(&self.all_items, self.selected_hour);
+        self.scan_items();
         if let Some(ref sel) = self.selected_id
-            && !self.visible.iter().any(|i| &i.id == sel)
+            && !self.shown_items().any(|i| &i.id == sel)
         {
             self.selected_id = None;
             self.detail.clear();
@@ -640,10 +628,10 @@ impl TimelineView {
     }
 
     fn apply_hour_filter(&mut self, cx: &mut Context<Self>) {
-        self.visible = filter_items_by_hour(&self.filter.apply(&self.all_items), self.selected_hour);
-        self.period_total = count_items_in_hour(&self.all_items, self.selected_hour);
+        self.scan_items();
         if let Some(ref sel_id) = self.selected_id.clone() {
-            if let Some(item) = self.visible.iter().find(|i| &i.id == sel_id).cloned() {
+            let item = self.shown_items().find(|i| &i.id == sel_id).cloned();
+            if let Some(item) = item {
                 self.load_detail_for(item, cx);
             } else {
                 self.selected_id = None;
@@ -663,7 +651,7 @@ impl TimelineView {
     }
 
     fn select_index(&mut self, idx: usize, cx: &mut Context<Self>) {
-        if let Some(item) = self.visible.get(idx).cloned() {
+        if let Some(item) = self.shown(idx).cloned() {
             self.selected_id = Some(item.id.clone());
             self.load_detail_for(item, cx);
             self.card_menu = None;
@@ -680,7 +668,7 @@ impl TimelineView {
 
     fn selected_index(&self) -> Option<usize> {
         let id = self.selected_id.as_deref()?;
-        self.visible.iter().position(|i| i.id == id)
+        self.shown_items().position(|i| i.id == id)
     }
 
     fn load_detail_for(&mut self, item: CaptureItem, cx: &mut Context<Self>) {
@@ -726,7 +714,7 @@ impl TimelineView {
         keyboard: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(item) = self.visible.get(idx).cloned() else {
+        let Some(item) = self.shown(idx).cloned() else {
             return;
         };
         self.cal_open = false;
@@ -791,7 +779,6 @@ impl TimelineView {
     }
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
-        self.hour_counts = compute_hour_counts(&self.filter.apply(&self.all_items));
         self.apply_hour_filter(cx);
         cx.notify();
     }
@@ -1277,7 +1264,7 @@ impl TimelineView {
         let mut pinned = std::collections::HashSet::new();
         let mut missing: Vec<(usize, String)> = Vec::new();
         for idx in fetch {
-            let item = &self.visible[idx];
+            let item = &self.all_items[self.visible[idx]];
             if !item.has_image() {
                 continue;
             }
@@ -1293,6 +1280,7 @@ impl TimelineView {
         }
         let mut kept: std::collections::HashSet<String> = self.visible[keep]
             .iter()
+            .map(|&i| &self.all_items[i])
             .filter(|i| i.has_image())
             .map(|i| ThumbnailCache::thumb_key(&i.id))
             .collect();
@@ -1402,7 +1390,7 @@ impl TimelineView {
 
         if ctrl && key.eq_ignore_ascii_case("c") {
             if let Some(idx) = self.selected_index()
-                && let Some(item) = self.visible.get(idx).cloned()
+                && let Some(item) = self.shown(idx).cloned()
             {
                 copy_item(self, &item, cx);
                 cx.stop_propagation();
@@ -1412,7 +1400,7 @@ impl TimelineView {
 
         if ctrl && key.eq_ignore_ascii_case("s") {
             if let Some(idx) = self.selected_index()
-                && let Some(item) = self.visible.get(idx).cloned()
+                && let Some(item) = self.shown(idx).cloned()
                 && item.has_image()
             {
                 if !ev.is_held {
@@ -1425,7 +1413,7 @@ impl TimelineView {
 
         if key == "delete" {
             if let Some(idx) = self.selected_index()
-                && let Some(item) = self.visible.get(idx).cloned()
+                && let Some(item) = self.shown(idx).cloned()
             {
                 request_delete(self, DeleteAsk::one(&item), cx);
                 cx.stop_propagation();
@@ -1535,7 +1523,7 @@ impl CaptureHost for TimelineView {
     }
 
     fn viewer_item(&self) -> Option<CaptureItem> {
-        self.selected_index().and_then(|i| self.visible.get(i).cloned())
+        self.selected_index().and_then(|i| self.shown(i).cloned())
     }
 
     fn viewer_pos(&self) -> (usize, usize) {
@@ -1575,7 +1563,7 @@ impl CaptureHost for TimelineView {
             _ => (next + 1 < len).then_some(next + 1),
         };
         let prefetch = ahead
-            .and_then(|i| self.visible.get(i))
+            .and_then(|i| self.shown(i))
             .filter(|i| i.has_image())
             .map(|i| i.id.clone());
         if let Some(ref id) = prefetch {
@@ -1930,7 +1918,7 @@ impl Render for TimelineView {
         for row in win.render.clone() {
           let mut tiles: Vec<AnyElement> = Vec::with_capacity(cols);
           for idx in row_items(&(row..row + 1), cols, self.visible.len()) {
-            let item = &self.visible[idx];
+            let item = &self.all_items[self.visible[idx]];
             let thumb = if item.has_image() {
                 self.thumbs.resolve_thumb_nonblocking(
                     is_live,
@@ -2469,7 +2457,6 @@ mod tests {
         let mut empty = Vec::new();
         append_page(&mut empty, vec![mk("x", 1)]);
         assert_eq!(empty.len(), 1);
-        assert_eq!(count_items_in_hour(&items, None), 5);
     }
 
     #[test]

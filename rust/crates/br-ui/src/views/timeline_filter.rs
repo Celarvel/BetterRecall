@@ -4,6 +4,7 @@
 //! 0.4.4 item 6: filters on the Timeline page (type, app, website, text), applied to the loaded
 //! day before the hour filter, so the histogram, the count line and the grid all follow them.
 
+use chrono::Timelike as _;
 use unicode_normalization::UnicodeNormalization;
 use crate::i18n::{tr, trf};
 use crate::mock::CaptureKind;
@@ -61,7 +62,16 @@ impl TimelineFilter {
             || !self.text.trim().is_empty()
     }
 
-    pub fn matches(&self, item: &CaptureItem) -> bool {
+    fn words(&self) -> Vec<String> {
+        fold(&self.text).split_whitespace().map(str::to_string).collect()
+    }
+
+    #[cfg(test)]
+    fn matches(&self, item: &CaptureItem) -> bool {
+        self.matches_key(item, &ItemKey::of(item), &self.words())
+    }
+
+    fn matches_key(&self, item: &CaptureItem, key: &ItemKey, words: &[String]) -> bool {
         if !self.kind.matches(item.kind) {
             return false;
         }
@@ -71,23 +81,48 @@ impl TimelineFilter {
         if !self.site.is_empty() && !item.site.eq_ignore_ascii_case(&self.site) {
             return false;
         }
-        let text = self.text.trim();
-        if text.is_empty() {
-            return true;
-        }
-        let hay = fold(&format!(
-            "{}\n{}\n{}\n{}",
-            item.title, item.app, item.site, item.snippet
-        ));
-        fold(text).split_whitespace().all(|w| hay.contains(w))
+        words.iter().all(|w| key.text.contains(w.as_str()))
     }
 
-    pub fn apply(&self, items: &[CaptureItem]) -> Vec<CaptureItem> {
-        if !self.is_active() {
-            return items.to_vec();
+    pub fn scan(&self, items: &[CaptureItem], keys: &[ItemKey], hour: Option<u32>) -> DayScan {
+        let words = self.words();
+        let mut out = DayScan::default();
+        for (i, (item, key)) in items.iter().zip(keys).enumerate() {
+            let in_hour = hour.is_none_or(|h| h == u32::from(key.hour));
+            out.period_total += usize::from(in_hour);
+            if !self.matches_key(item, key, &words) {
+                continue;
+            }
+            if let Some(n) = out.hour_counts.get_mut(usize::from(key.hour)) {
+                *n += 1;
+            }
+            if in_hour {
+                out.visible.push(i);
+            }
         }
-        items.iter().filter(|i| self.matches(i)).cloned().collect()
+        out
     }
+}
+
+pub struct ItemKey {
+    hour: u8,
+    text: Box<str>,
+}
+
+impl ItemKey {
+    pub fn of(item: &CaptureItem) -> Self {
+        Self {
+            hour: item.ts.with_timezone(&chrono::Local).hour() as u8,
+            text: fold(&format!("{}\n{}\n{}\n{}", item.title, item.app, item.site, item.snippet)).into(),
+        }
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct DayScan {
+    pub visible: Vec<usize>,
+    pub hour_counts: [usize; 24],
+    pub period_total: usize,
 }
 
 fn fold(text: &str) -> String {
@@ -165,5 +200,33 @@ mod accent_tests {
         }
         let f = TimelineFilter { text: "Ecrira".into(), ..Default::default() };
         assert!(!f.matches(&item));
+    }
+
+    #[test]
+    fn one_scan_gives_tiles_hours_and_total_d6() {
+        let _why = br_testwhy::why!("D6: each key press in the Timeline filter copied the whole day three times; one scan returns the shown captures as positions, the hour counts of the filter and the total of the chosen hour");
+        use chrono::TimeZone as _;
+        let agent = crate::mock::MockAgent::new(crate::mock::MockOptions::default());
+        let now = crate::mock::AgentApi::now(&agent);
+        let meta = crate::mock::AgentApi::timeline(&agent, now - chrono::Duration::days(7), now, 1).unwrap().remove(0);
+        let mk = |title: &str, hour: u32| {
+            let mut it = CaptureItem::from_meta(&meta, now);
+            it.title = title.into();
+            it.ts = chrono::Local.with_ymd_and_hms(2026, 7, 1, hour, 30, 0).unwrap().to_utc();
+            it
+        };
+        let items = [mk("Invoice", 9), mk("Mail", 9), mk("invoice draft", 14)];
+        let keys: Vec<ItemKey> = items.iter().map(ItemKey::of).collect();
+        let f = TimelineFilter { text: " INVOICE ".into(), ..Default::default() };
+
+        let all = f.scan(&items, &keys, None);
+        assert_eq!((vec![0, 2], 3), (all.visible, all.period_total));
+        assert_eq!((1, 1), (all.hour_counts[9], all.hour_counts[14]));
+
+        let nine = f.scan(&items, &keys, Some(9));
+        assert_eq!((vec![0], 2), (nine.visible, nine.period_total));
+        assert_eq!(1, nine.hour_counts[14], "the histogram keeps the other hours");
+
+        assert_eq!(vec![0, 1, 2], TimelineFilter::default().scan(&items, &keys, None).visible);
     }
 }
