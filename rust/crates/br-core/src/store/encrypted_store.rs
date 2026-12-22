@@ -2635,6 +2635,11 @@ impl EncryptedStore {
                     Log::error_err("purge stopped, goes on in the next maintenance", &e.to_string());
                     rows_done = false;
                     pending = Some(StoreError::PurgePending);
+                    // PRIVACY: the rows that are left go up to an hour later. Thumbnails, the replay ring and a running export must drop them now.
+                    match st.w().and_then(|w| Self::purge_left_ids(w, batch)) {
+                        Ok(ids) => st.deleted.extend(ids),
+                        Err(e) => Log::warn_err("rows left of a stopped purge not read", &e.to_string()),
+                    }
                     0
                 }
             };
@@ -2675,11 +2680,12 @@ impl EncryptedStore {
             checkpoint_locked(&st);
         }
         Log::info(&format!("purge ({}) removed {n} rows", scope.kind));
+        let pending_rows = pending.is_some();
         let res = match failed.or(pending).or(images_left) {
             Some(e) => Err(e),
             None => Ok(n),
         };
-        let notice = if rows_done || !st.deleted.is_empty() {
+        let notice = if rows_done || pending_rows || !st.deleted.is_empty() {
             let window = matches!(scope.kind.as_str(), "last" | "range");
             let notice_scope = if matches!(scope.kind.as_str(), "app" | "site") {
                 Some(scope.kind.clone())
