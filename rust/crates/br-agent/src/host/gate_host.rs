@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use br_contracts::gate_names::{GATE_RULE_NAME_ERROR, gate_rule_name_ok};
-use br_contracts::{CaptureMeta, DataPaths, PrivacySettings, Settings};
+use br_contracts::{CaptureMeta, DataPaths, PrivacySettings, PurgeNotice, Settings};
 use br_core::{
     AgentError, ClientSession, CoreHost, GateCall, GateGuard, GateSource, GateStartOutcome,
     PipeKind,
@@ -27,7 +27,7 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects};
 use windows::core::PCWSTR;
 
-use super::gate::engine::MessageOrigin;
+use super::gate::engine::{HeldDrop, MessageOrigin};
 use super::gate::shots::{self, ReplyOutcome, ShotDest, ShotImage, ShotRequest};
 use super::gate::{
     GateConfig, GateEngine, GateEvent, GateHost, GateLogLevel, RuleSet,
@@ -334,6 +334,7 @@ struct Inner {
     files: FileWatch,
     ha: Option<crate::host::gate::ha_watch::HaWatch>,
     models_seen: Option<ModelsSeen>,
+    ignore_until: i64,
 }
 
 type ModelsSeen = (u64, std::collections::BTreeMap<String, (String, i64)>);
@@ -385,9 +386,29 @@ impl GateRuntime {
         *self.public.lock().unwrap_or_else(|e| e.into_inner()) = f;
     }
 
+    // PRIVACY: rules pause first, so nothing starts between the drop and the next tick; captures from before the panic that arrive late are ignored.
     pub fn on_panic(&self) {
+        crate::host::gate_signals::clear();
+        let default_wl = self.core.settings().current().ipc.work_while_locked;
+        {
+            let mut g = self.lock();
+            g.ignore_until = chrono::Utc::now().timestamp_millis();
+            if let Some(engine) = &g.engine {
+                engine.set_paused(true, true, default_wl);
+                engine.drop_held(HeldDrop::Panic);
+            }
+        }
+        self.update_lock(true, true, default_wl);
+    }
+
+    pub fn on_purged(&self, n: &PurgeNotice) {
         if let Some(engine) = &self.lock().engine {
-            engine.drop_held();
+            engine.drop_held(HeldDrop::Purge {
+                ids: n.ids.iter().cloned().collect(),
+                from: n.from.map(|t| t.timestamp_millis()),
+                to: n.to.map(|t| t.timestamp_millis()),
+                by_user: n.by_user(),
+            });
         }
     }
 
@@ -671,7 +692,12 @@ impl GateRuntime {
             None
         };
         let entities = crate::host::gate_signals::take_entities(m.ts.timestamp_millis(), m.monitor);
-        self.event(GateEvent::Capture {
+        let g = self.lock();
+        if m.ts.timestamp_millis() <= g.ignore_until {
+            return;
+        }
+        let Some(engine) = &g.engine else { return };
+        engine.event(GateEvent::Capture {
             id: m.id.clone(),
             ts: m.ts.timestamp_millis(),
             kind: format!("{:?}", m.kind).to_ascii_lowercase(),
@@ -716,6 +742,9 @@ impl GateRuntime {
     pub fn update_lock(&self, paused: bool, locked: bool, default_while_locked: bool) {
         shots::set_locked(locked);
         let mut g = self.lock();
+        if !paused {
+            g.ignore_until = 0;
+        }
         let prev = g.lock_state.replace((paused, locked, default_while_locked));
         if prev == Some((paused, locked, default_while_locked)) {
             return;

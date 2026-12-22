@@ -9,10 +9,10 @@ use std::fs;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use br_agent::host::gate::RuleSet;
+use br_agent::host::gate::{GateEvent, RuleSet};
 use br_agent::host::gate::shots::{ERR_SHOT_BLOCKED, ERR_SHOTS_OFF};
 use br_agent::host::gate_host::{GateRuntime, ShotHooks, WaitReason};
-use br_contracts::{CoreHostOptions, DataPaths};
+use br_contracts::{CaptureKind, CaptureMeta, CoreHostOptions, DataPaths, PurgeNotice};
 use br_core::{CancelToken, CoreHost, GateCall, GateSource};
 use common::{TempDir, until};
 use serde_json::json;
@@ -142,5 +142,116 @@ fn rules_with_any_printable_name_can_be_switched_and_changed() {
         let err = set(rule(&bad, "")).unwrap_err().to_string();
         assert!(err.contains("up to 128 bytes"), "{err}");
         assert!(RuleSet::parse(&format!("version = 1\n{}", rule(&bad, ""))).is_ok());
+    }
+}
+
+fn seen(id: &str, text: &str) -> GateEvent {
+    GateEvent::Capture {
+        id: id.to_string(),
+        ts: 1_000,
+        kind: "screen".to_string(),
+        app: "notes.exe".to_string(),
+        title: Some(text.to_string()),
+        text: Some(text.to_string()),
+        entities: Vec::new(),
+    }
+}
+
+fn send_outside(rig: &Rig) {
+    let call = GateCall::Emit { message: "m".to_string(), source: GateSource::Outside, payload: Some(json!("SECRET")) };
+    rig.rt.call(call, true).unwrap();
+}
+
+const HELD_RULES: &str = r#"
+[[rule]]
+name = "waits"
+debounce = "1s"
+trigger = { capture = true }
+step = [{ notify = { text = "waits {{ payload.text }}" } }]
+
+[[rule]]
+name = "sleeps"
+max_running = 4
+trigger = { capture = true }
+step = [{ sleep = "1s" }, { notify = { text = "sleeps {{ payload.text }}" } }]
+
+[[rule]]
+name = "branch"
+max_running = 4
+trigger = { capture = true }
+step = [{ parallel = [[{ sleep = "1s" }, { notify = { text = "branch {{ payload.text }}" } }]] }]
+
+[[rule]]
+name = "clean"
+trigger = { active = true }
+step = [{ sleep = "1s" }, { notify = { text = "clean" } }]
+
+[[rule]]
+name = "outside"
+trigger = { message = { name = "m", from = "outside" } }
+step = [{ sleep = "1s" }, { notify = { text = "outside" } }]
+
+[[rule]]
+name = "at-lock"
+trigger = { locked = true }
+step = [{ notify = { text = "at-lock" } }]
+"#;
+
+#[test]
+fn panic_drops_every_waiting_run_with_captured_data() {
+    let _why = br_testwhy::why!("s21 D1: panic only cleared queued and held triggers, so a rule in its debounce time or in a sleep step ran after the unlock with screen text from before the panic; those go too, runs without captured data stay");
+    let rig = Rig::new(HELD_RULES);
+    rig.rt.event(seen("c1", "SECRET"));
+    rig.rt.event(GateEvent::Active);
+    send_outside(&rig);
+    std::thread::sleep(Duration::from_millis(300));
+    rig.rt.on_panic();
+    let late = CaptureMeta {
+        id: "c2".to_string(),
+        ts: chrono::Utc::now() - chrono::Duration::seconds(5),
+        kind: CaptureKind::Screen,
+        app: "notes.exe".to_string(),
+        title: "SECRET late".to_string(),
+        monitor: 0,
+        duration_ms: 0,
+        has_thumb: false,
+        embedded: false,
+        site: String::new(),
+        replay_id: None,
+        replay_offset_ms: None,
+    };
+    rig.rt.capture_event(&late);
+    std::thread::sleep(Duration::from_millis(200));
+    rig.rt.update_lock(false, false, true);
+    assert!(until(|| rig.saw("clean") && rig.saw("at-lock"), Duration::from_secs(10)));
+    std::thread::sleep(Duration::from_millis(1_500));
+    let notes = rig.notes.lock().unwrap().clone();
+    assert!(!notes.iter().any(|n| n.contains("SECRET") || n == "outside"), "{notes:?}");
+}
+
+#[test]
+fn purge_drops_waiting_runs_of_deleted_captures_only() {
+    let _why = br_testwhy::why!("s21 D1: a purge left the text of deleted captures in rules that wait in a debounce or sleep step; runs of deleted captures go, and on a purge by the user also runs whose outside data has no known source, others stay");
+    let notice = |reason: &str| PurgeNotice {
+        reason: reason.to_string(),
+        ids: vec!["gone".to_string()],
+        from: None,
+        to: None,
+        newest: None,
+        scope: None,
+    };
+    for (reason, outside_stays) in [("purge", false), ("retention", true)] {
+        let rig = Rig::new(HELD_RULES);
+        rig.rt.event(seen("kept", "KEPT"));
+        rig.rt.event(seen("gone", "GONE"));
+        rig.rt.event(GateEvent::Active);
+        send_outside(&rig);
+        std::thread::sleep(Duration::from_millis(300));
+        rig.rt.on_purged(&notice(reason));
+        assert!(until(|| rig.saw("clean") && rig.saw("sleeps KEPT") && rig.saw("branch KEPT"), Duration::from_secs(10)));
+        std::thread::sleep(Duration::from_millis(1_000));
+        let notes = rig.notes.lock().unwrap().clone();
+        assert!(!notes.iter().any(|n| n.contains("GONE")), "{reason}: {notes:?}");
+        assert_eq!(notes.iter().any(|n| n == "outside"), outside_stays, "{reason}: {notes:?}");
     }
 }

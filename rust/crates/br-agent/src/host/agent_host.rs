@@ -3225,9 +3225,14 @@ impl AgentHost {
                 self.pause.set("keylocked", None);
             }
             self.raise_status(true);
-        } else if let Some(sc) = self.scheduler() {
-            let ids: HashSet<String> = n.ids.iter().cloned().collect();
-            let _ = sc.remove(&ids);
+        } else {
+            if let Some(g) = self.gate_rt() {
+                g.on_purged(n);
+            }
+            if let Some(sc) = self.scheduler() {
+                let ids: HashSet<String> = n.ids.iter().cloned().collect();
+                let _ = sc.remove(&ids);
+            }
         }
         *self.stats_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let now = Utc::now();
