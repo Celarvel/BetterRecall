@@ -17,6 +17,7 @@ use gpui::{
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     px,
 };
+use gpui_component::input::InputEvent;
 use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::controls::{FluentButton, FluentToggleSwitch, fluent_card};
@@ -511,6 +512,7 @@ pub struct McpView {
     focus_handle: FocusHandle,
     presence: PresencePrompt,
     _presence_enter: Subscription,
+    _bypass_enter: Subscription,
 }
 
 impl McpView {
@@ -547,8 +549,18 @@ impl McpView {
             window,
             cx,
         );
+        let bypass = BypassFlow::new(window, cx);
+        let bypass_enter = cx.subscribe_in(
+            &bypass.pass_input,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.confirm_bypass(window, cx);
+                }
+            },
+        );
         Self {
-            bypass: BypassFlow::new(window, cx),
+            bypass,
             agent,
             settings_only: false,
             on_open_settings: None,
@@ -567,6 +579,7 @@ impl McpView {
             focus_handle,
             presence,
             _presence_enter: presence_enter,
+            _bypass_enter: bypass_enter,
         }
     }
 
@@ -756,6 +769,7 @@ impl McpView {
             Self::presence_done,
             window,
             cx,
+            self,
         );
     }
 
@@ -1233,6 +1247,7 @@ impl McpView {
     ) -> gpui::AnyElement {
         let weak = cx.entity().downgrade();
         let gated = edition_blocked(&key, &self.agent.settings());
+        let on = self.presence.switches().shown(&key, on);
         FluentToggleSwitch::new(id, on && !gated)
             .disabled(gated)
             .accessible_name(tr(name))

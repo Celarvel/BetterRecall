@@ -25,6 +25,7 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::i18n::{tr, trf};
 use crate::mock::{AgentApi, AgentError, UpdateStatus, format_date_time_g};
+use crate::views::presence::LiveSwitches;
 use crate::views::release_notes::{NotesLine, notes_lines};
 use crate::views::settings_schema::format_decimal_size;
 use crate::views::templates::TransferRate;
@@ -46,8 +47,11 @@ pub struct UpdateView {
     on_settings_changed: SettingsChangedCallback,
     focus_handle: FocusHandle,
     embedded: bool,
+    auto_switch: LiveSwitches,
     notes_dialog: Option<Vec<NotesLine>>,
 }
+
+const AUTO_KEY: &str = "update.auto";
 
 impl UpdateView {
     pub fn new(
@@ -71,6 +75,7 @@ impl UpdateView {
             on_settings_changed,
             focus_handle: cx.focus_handle().tab_stop(true),
             embedded: false,
+            auto_switch: LiveSwitches::default(),
             notes_dialog: None,
         }
     }
@@ -386,10 +391,17 @@ impl UpdateView {
     }
 
     fn toggle_auto(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.auto_switch.want(AUTO_KEY, next) {
+            self.send_auto(next, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn send_auto(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
         let agent = self.agent.clone();
         cx.spawn_in(window, async move |weak, cx| {
             let res = cx
-                .background_spawn(async move { agent.set_bool_setting("update.auto", next) })
+                .background_spawn(async move { agent.set_bool_setting(AUTO_KEY, next) })
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| {
                 match res {
@@ -400,6 +412,9 @@ impl UpdateView {
                     Err(err) => {
                         this.result_banner = Some((InfoBarSeverity::Error, err.message));
                     }
+                }
+                if let Some(again) = this.auto_switch.ended(AUTO_KEY) {
+                    this.send_auto(again, window, cx);
                 }
                 cx.notify();
             });
@@ -667,7 +682,7 @@ impl Render for UpdateView {
             .min_w_0()
             .gap(px(6.0))
             .child(
-                FluentToggleSwitch::new("update-auto-toggle", st.auto)
+                FluentToggleSwitch::new("update-auto-toggle", self.auto_switch.shown(AUTO_KEY, st.auto))
                     .header(tr("Install updates automatically"))
                     .on_off_content(tr("On"), tr("Off"))
                     .disabled(!st.can_install || in_progress || st.state == "applying")

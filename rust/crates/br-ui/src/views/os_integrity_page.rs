@@ -25,6 +25,7 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, subtitle};
 use crate::i18n::{tr, trf};
 use crate::mock::{AgentApi, friendly_error_text};
+use crate::views::presence::LiveSwitches;
 
 pub type SettingsChangedCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -39,9 +40,12 @@ pub struct OsIntegrityView {
     state: OsIntegrityState,
     busy: bool,
     loaded: bool,
+    switch: LiveSwitches,
     banner: Option<(InfoBarSeverity, String)>,
     on_settings_changed: SettingsChangedCallback,
 }
+
+const SWITCH_KEY: &str = "security.osIntegrity";
 
 impl OsIntegrityView {
     pub fn new(
@@ -60,6 +64,7 @@ impl OsIntegrityView {
             state,
             busy: false,
             loaded,
+            switch: LiveSwitches::default(),
             banner: None,
             on_settings_changed,
         }
@@ -124,16 +129,24 @@ impl OsIntegrityView {
     }
 
     fn toggle(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.switch.want(SWITCH_KEY, next) {
+            self.send_toggle(next, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn send_toggle(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
         let agent = self.agent.clone();
         cx.spawn_in(window, async move |weak, cx| {
             let res = cx
                 .background_spawn(async move {
                     agent
-                        .set_bool_setting("security.osIntegrity", next)
+                        .set_bool_setting(SWITCH_KEY, next)
                         .map(|_| agent.os_integrity_state().ok())
                 })
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| {
+                let again = this.switch.ended(SWITCH_KEY);
                 match res {
                     Ok(st) => {
                         if let Some(st) = st {
@@ -141,11 +154,14 @@ impl OsIntegrityView {
                         }
                         this.state.enabled = next;
                         (this.on_settings_changed)(window, cx);
-                        if next {
+                        if next && again.is_none() {
                             this.call(|a| a.os_integrity_run(), cx);
                         }
                     }
                     Err(e) => this.banner = Some((InfoBarSeverity::Error, e.message)),
+                }
+                if let Some(again) = again {
+                    this.send_toggle(again, window, cx);
                 }
                 cx.notify();
             });
@@ -266,7 +282,7 @@ impl Render for OsIntegrityView {
                                 .child(caption(tr(CHECK_ONLY)).text_color(t.text_secondary)),
                         )
                         .child(
-                            FluentToggleSwitch::new("osi-toggle", st.enabled)
+                            FluentToggleSwitch::new("osi-toggle", self.switch.shown(SWITCH_KEY, st.enabled))
                                 .on_off_content(tr("On"), tr("Off"))
                                 .disabled(self.busy || !self.loaded)
                                 .on_toggle(move |next, window, cx| {

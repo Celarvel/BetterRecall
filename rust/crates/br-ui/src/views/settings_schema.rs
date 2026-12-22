@@ -2774,6 +2774,12 @@ impl SettingsEditor {
         self.pinned.clear();
     }
 
+    pub fn load_saved(&mut self, saved: Settings, sent: SettingsEditor) -> Vec<&'static str> {
+        self.original = sent.working;
+        self.pinned.retain(|k| !sent.pinned.contains(k));
+        self.refresh(saved)
+    }
+
     pub fn discard(&mut self) {
         self.working = self.original.clone();
         self.raw_inputs.clear();
@@ -3166,6 +3172,36 @@ pub fn download_size_for(list: &ModelsList, target: &str) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edits_made_while_a_save_runs_stay_pending_d11() {
+        let _why = br_testwhy::why!("D11 a setting changed while Save was running was thrown away under 'Settings saved.'; the reply keeps what differs from the values that were sent");
+        let mut ed = SettingsEditor::new(Settings::default());
+        let mic = ed.working.audio.mic;
+        ed.set_bool("audio.mic", !mic);
+        let sent = ed.clone();
+        let quiet = ed.working.notifications.quiet_fullscreen;
+        ed.set_bool("notifications.quietFullscreen", !quiet);
+        ed.set_raw_text("ipc.maxResults", "abc".to_string());
+        let saved = sent.working.clone();
+        let mut pending = ed.load_saved(saved.clone(), sent);
+        pending.sort_unstable();
+        assert_eq!(pending, ["ipc.maxResults", "notifications.quietFullscreen"]);
+        assert_eq!(ed.working.audio.mic, !mic);
+        assert_eq!(ed.working.notifications.quiet_fullscreen, !quiet);
+
+        let mut ed = SettingsEditor::new(Settings::default());
+        ed.set_bool("audio.mic", !mic);
+        let sent = ed.clone();
+        ed.set_bool("audio.mic", mic);
+        assert_eq!(ed.load_saved(saved.clone(), sent), ["audio.mic"], "switched back while saving");
+
+        let mut ed = SettingsEditor::new(Settings::default());
+        ed.set_bool("audio.mic", !mic);
+        let sent = ed.clone();
+        assert!(ed.load_saved(saved, sent).is_empty());
+        assert!(ed.changed_keys().is_empty());
+    }
 
     #[test]
     fn amd_ep_note_shows_the_driver_state_while_the_toggle_is_on() {

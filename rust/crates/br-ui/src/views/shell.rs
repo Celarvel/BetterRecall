@@ -855,6 +855,7 @@ impl MainShell {
         self.settings_view
             .update(cx, |v, cx| v.on_locked_changed(locked, window, cx));
         if locked {
+            cx.defer_in(window, |this, window, cx| this.drop_password_prompts(window, cx));
             // PRIVACY: drop all cached history, thumbnails, replays, and active playback immediately when the store locks.
             self.drop_data_pages(window, cx);
             // LOCK: the Recall Gate Editor holds the rules text; close it. Unsaved edits stay in this process's memory only and come back after unlock.
@@ -872,6 +873,29 @@ impl MainShell {
             self.check_bench_offer(cx);
         }
         cx.notify();
+    }
+
+    // PRIVACY: a lock wipes typed passwords and drops the actions that wait for them.
+    fn drop_password_prompts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.home_presence.is_open() {
+            PresencePrompt::cancel(
+                |v: &mut Self| &mut v.home_presence,
+                Self::home_presence_done,
+                window,
+                cx,
+                self,
+            );
+        }
+        if self.caller_presence.is_open() {
+            PresencePrompt::cancel(
+                |v: &mut Self| &mut v.caller_presence,
+                Self::caller_presence_done,
+                window,
+                cx,
+                self,
+            );
+        }
+        self.consent_view.update(cx, |v, cx| v.on_lock(window, cx));
     }
 
     fn run_intro_after_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1093,6 +1117,7 @@ impl MainShell {
                 Self::home_presence_done,
                 window,
                 cx,
+                self,
             );
             return;
         }
@@ -1921,6 +1946,7 @@ impl Render for MainShell {
                         &self.agent,
                         content_width,
                         self.agent_call_busy,
+                        self.home_presence.switches(),
                         callbacks,
                         window,
                         cx,

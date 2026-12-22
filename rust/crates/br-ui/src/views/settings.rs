@@ -438,6 +438,7 @@ pub struct SettingsShellView {
     group_scroll: gpui::ScrollHandle,
     footer_shown: std::cell::Cell<bool>,
     editor: SettingsEditor,
+    sent: Option<SettingsEditor>,
     on_navigate: SettingsNavigateCb,
     on_settings_changed: SettingsChangedCallback,
 
@@ -461,8 +462,9 @@ pub struct SettingsShellView {
 
     gpu_adapters: Vec<String>,
     bench_hints: BenchHints,
-    reembed_confirmed: bool,
+    reembed_confirmed: Option<String>,
     bench_result: Option<Result<BenchResult, String>>,
+    bench_busy: bool,
     reindex_busy: bool,
     reindex_error: Option<String>,
 
@@ -597,6 +599,7 @@ impl SettingsShellView {
             group_scroll: gpui::ScrollHandle::new(),
             footer_shown: std::cell::Cell::new(false),
             editor: SettingsEditor::new(settings),
+            sent: None,
             on_navigate,
             on_settings_changed,
             models_view,
@@ -617,8 +620,9 @@ impl SettingsShellView {
             on_unlock: None,
             gpu_adapters,
             bench_hints,
-            reembed_confirmed: false,
+            reembed_confirmed: None,
             bench_result: None,
+            bench_busy: false,
             reindex_busy: false,
             reindex_error: None,
             pw_status,
@@ -677,6 +681,30 @@ impl SettingsShellView {
             |this, _state, ev: &InputEvent, window, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
                     this.submit_password_remove(window, cx);
+                }
+            },
+        );
+        view._subscriptions.push(enter);
+        let enter = cx.subscribe_in(
+            &view.passphrase_input,
+            window,
+            |this, _state, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    match this.dialog {
+                        Some(SettingsDialog::PresencePrompt { .. }) => this.submit_presence(window, cx),
+                        Some(SettingsDialog::PassphrasePrompt { .. }) => this.submit_passphrase(window, cx),
+                        _ => {}
+                    }
+                }
+            },
+        );
+        view._subscriptions.push(enter);
+        let enter = cx.subscribe_in(
+            &view.bypass.pass_input,
+            window,
+            |this, _state, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.confirm_bypass(window, cx);
                 }
             },
         );
@@ -950,6 +978,7 @@ impl SettingsShellView {
             if self.dialog.as_ref().is_some_and(dialog_drops_on_lock) {
                 self.dialog = None;
                 self.dialog_epoch.close();
+                self.reembed_confirmed = None;
             }
             self.bypass.close(window, cx);
             cx.defer_in(window, |this, window, cx| this.cancel_outside_presence(window, cx));
@@ -974,6 +1003,7 @@ impl SettingsShellView {
     // PRIVACY: Escape and Cancel both wipe typed secrets and drop the action that still waits for a check.
     fn cancel_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dialog_epoch.close();
+        self.reembed_confirmed = None;
         if matches!(self.dialog.take(), Some(SettingsDialog::PresencePrompt { .. })) {
             self.save_bar = Some((
                 InfoBarSeverity::Warning,
@@ -1206,6 +1236,9 @@ impl SettingsShellView {
     }
 
     fn rebase_on(&mut self, fresh: crate::mock::Settings, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sent.is_some() {
+            return;
+        }
         let focused = self
             .inputs
             .iter()
@@ -1582,6 +1615,7 @@ impl SettingsShellView {
                 )
             };
             self.save_bar = Some((InfoBarSeverity::Error, msg));
+            self.reembed_confirmed = None;
             cx.notify();
             return;
         }
@@ -1591,7 +1625,7 @@ impl SettingsShellView {
             &self.editor.original.inference.embedding_model,
             &to_family,
         );
-        if family_switch && !self.reembed_confirmed {
+        if family_switch && self.reembed_confirmed.as_deref() != Some(to_family.as_str()) {
             let fam = to_family.clone();
             self.run_agent_call(
                 move |agent| agent.embedding_switch_estimate(&fam),
@@ -1614,6 +1648,7 @@ impl SettingsShellView {
         let ocr_download_needed =
             download_target_after_save(&self.editor.original, &self.editor.working);
         let working = self.editor.working.clone();
+        self.sent = Some(self.editor.clone());
         self.run_agent_call(
             move |agent| agent.apply_settings(working),
             move |this, res, window, cx| {
@@ -1627,7 +1662,7 @@ impl SettingsShellView {
                     cx,
                 );
                 if saved {
-                    this.reembed_confirmed = false;
+                    this.reembed_confirmed = None;
                 }
                 if saved && family_switch {
                     let agent = this.agent.clone();
@@ -1651,11 +1686,17 @@ impl SettingsShellView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let sent = self.sent.take();
+        if res.is_err() {
+            self.rebase_on(self.agent.settings(), window, cx);
+        }
         match res {
-            Ok(saved) => {
+            Ok(_) => {
+                let saved = self.agent.settings();
                 let new_theme = saved.ui.clone();
-                self.editor.load(saved);
-                self.sync_inputs_from_working(window, cx);
+                let sent = sent.unwrap_or_else(|| self.editor.clone());
+                let pending = self.editor.load_saved(saved, sent);
+                self.sync_inputs_skipping(&pending, None, window, cx);
                 self.load_perf_state(window, cx);
                 self.ai_status = self.agent.ai_status();
                 self.pw_status = self.agent.password_status();
@@ -1702,6 +1743,7 @@ impl SettingsShellView {
                                             Some(SettingsDialog::PresencePrompt { error: None });
                                     }
                                     HelloPresenceOutcome::Cancelled(detail) => {
+                                        this.reembed_confirmed = None;
                                         this.save_bar = Some((
                                             InfoBarSeverity::Warning,
                                             detail.unwrap_or_else(|| tr(PRESENCE_CANCEL_TEXT).to_string()),
@@ -1724,6 +1766,7 @@ impl SettingsShellView {
                 });
             }
             Err(err) => {
+                self.reembed_confirmed = None;
                 self.save_locked = is_store_locked(&err);
                 if let Some(bad) = self.editor.note_agent_error(&err.message) {
                     let msg = match find_descriptor(bad) {
@@ -1746,6 +1789,7 @@ impl SettingsShellView {
 
     fn discard_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editor.discard();
+        self.reembed_confirmed = None;
         self.save_bar = None;
         self.open_dropdown = None;
         self.sync_inputs_from_working(window, cx);
@@ -2384,7 +2428,33 @@ impl SettingsShellView {
         )
     }
 
+    fn bench_running(&self) -> bool {
+        self.bench_busy || self.agent.status().pause_reason.as_deref() == Some("bench")
+    }
+
+    fn run_bench(&mut self, cx: &mut Context<Self>) {
+        if self.bench_running() {
+            return;
+        }
+        self.bench_busy = true;
+        self.bench_result = None;
+        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.bench_inference().map_err(|e| e.message) })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.bench_busy = false;
+                this.bench_result = Some(res);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn render_bench_card(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let running = self.bench_running();
         fluent_card(t)
             .px(px(16.0))
             .py(px(12.0))
@@ -2400,22 +2470,9 @@ impl SettingsShellView {
                     .child(
                         h_flex().gap(px(8.0)).items_center().child(
                             FluentButton::new("settings-run-bench")
-                                .label(tr("Run benchmark"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let agent = this.agent.clone();
-                                    cx.spawn(async move |weak, cx| {
-                                        let res = cx
-                                            .background_spawn(async move {
-                                                agent.bench_inference().map_err(|e| e.message)
-                                            })
-                                            .await;
-                                        let _ = weak.update(cx, |this, cx| {
-                                            this.bench_result = Some(res);
-                                            cx.notify();
-                                        });
-                                    })
-                                    .detach();
-                                })),
+                                .label(if running { tr("Running") } else { tr("Run benchmark") })
+                                .disabled(running)
+                                .on_click(cx.listener(|this, _, _, cx| this.run_bench(cx))),
                         ),
                     )
                     .when_some(self.bench_result.as_ref(), |col, res| match res {
@@ -4000,6 +4057,7 @@ impl SettingsShellView {
             }
             SettingsDialog::ConfirmReembed { family, captures, eta_s } => {
                 let msg = crate::views::engine_choice::reembed_confirm_text(family, *captures, *eta_s);
+                let family = family.clone();
                 Some(render_content_dialog(
                     "settings-reembed-confirm",
                     tr(crate::views::engine_choice::REEMBED_CONFIRM_TITLE),
@@ -4009,9 +4067,9 @@ impl SettingsShellView {
                     true,
                     false,
                     t,
-                    cx.listener(|this, _, window, cx| {
+                    cx.listener(move |this, _, window, cx| {
                         this.dialog = None;
-                        this.reembed_confirmed = true;
+                        this.reembed_confirmed = Some(family.clone());
                         this.save_changes(window, cx);
                     }),
                     cx.listener(|this, _, _, cx| {
@@ -4077,9 +4135,12 @@ impl SettingsShellView {
                     tr("Save"),
                     tr("Cancel"),
                     false,
-                    false,
+                    self.agent_busy,
                     t,
                     cx.listener(move |this, _, window, cx| {
+                        if this.agent_busy {
+                            return;
+                        }
                         let cur = this.pw_current_input.read(cx).value().to_string();
                         let next = this.pw_new_input.read(cx).value().to_string();
                         let again = this.pw_again_input.read(cx).value().to_string();
@@ -4153,36 +4214,7 @@ impl SettingsShellView {
                     true,
                     false,
                     t,
-                    cx.listener(|this, _, window, cx| {
-                        let pass = this.passphrase_input.read(cx).value().to_string();
-                        if pass.is_empty() || this.agent_busy {
-                            return;
-                        }
-                        this.passphrase_input.update(cx, |i, cx| {
-                            i.set_value(String::new(), window, cx);
-                        });
-                        let ticket = this.dialog_epoch.ticket();
-                        this.run_agent_call(
-                            move |agent| agent.verify_passphrase(&pass),
-                            move |this, res, window, cx| match res {
-                                _ if !ticket.is_open() => {}
-                                Ok(()) => {
-                                    this.dialog = None;
-                                    this.save_changes(window, cx);
-                                }
-                                Err(err) => {
-                                    this.dialog = Some(SettingsDialog::PassphrasePrompt {
-                                        error: Some(friendly_error_text(
-                                            err.kind,
-                                            Some(&err.message),
-                                        )),
-                                    });
-                                }
-                            },
-                            window,
-                            cx,
-                        );
-                    }),
+                    cx.listener(|this, _, window, cx| this.submit_passphrase(window, cx)),
                     cx.listener(|this, _, window, cx| this.cancel_dialog(window, cx)),
                 ))
             }
@@ -4192,36 +4224,7 @@ impl SettingsShellView {
                 &self.passphrase_input,
                 error.clone(),
                 t,
-                cx.listener(|this, _, window, cx| {
-                    let pass = this.passphrase_input.read(cx).value().to_string();
-                    if pass.is_empty() || this.agent_busy {
-                        return;
-                    }
-                    this.passphrase_input.update(cx, |i, cx| {
-                        i.set_value(String::new(), window, cx);
-                    });
-                    let ticket = this.dialog_epoch.ticket();
-                    this.run_agent_call(
-                        move |agent| agent.confirm_presence(Some(&pass)),
-                        move |this, res, window, cx| match res {
-                            _ if !ticket.is_open() => {}
-                            Ok(()) => {
-                                this.dialog = None;
-                                this.save_changes_inner(false, window, cx);
-                            }
-                            Err(err) => {
-                                this.dialog = Some(SettingsDialog::PresencePrompt {
-                                    error: Some(friendly_error_text(
-                                        err.kind,
-                                        Some(&err.message),
-                                    )),
-                                });
-                            }
-                        },
-                        window,
-                        cx,
-                    );
-                }),
+                cx.listener(|this, _, window, cx| this.submit_presence(window, cx)),
                 cx.listener(|this, _, window, cx| this.cancel_dialog(window, cx)),
                 window,
                 cx,
@@ -4467,6 +4470,65 @@ impl SettingsShellView {
                 ))
             }
         }
+    }
+
+    fn take_passphrase_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
+        let pass = self.passphrase_input.read(cx).value().to_string();
+        if pass.is_empty() || self.agent_busy {
+            return None;
+        }
+        self.passphrase_input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        Some(pass)
+    }
+
+    fn submit_passphrase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pass) = self.take_passphrase_input(window, cx) else {
+            return;
+        };
+        let ticket = self.dialog_epoch.ticket();
+        self.run_agent_call(
+            move |agent| agent.verify_passphrase(&pass),
+            move |this, res, window, cx| match res {
+                _ if !ticket.is_open() => {}
+                Ok(()) => {
+                    this.dialog = None;
+                    this.save_changes(window, cx);
+                }
+                Err(err) => {
+                    this.dialog = Some(SettingsDialog::PassphrasePrompt {
+                        error: Some(friendly_error_text(err.kind, Some(&err.message))),
+                    });
+                    this.passphrase_input.update(cx, |i, cx| i.focus(window, cx));
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn submit_presence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pass) = self.take_passphrase_input(window, cx) else {
+            return;
+        };
+        let ticket = self.dialog_epoch.ticket();
+        self.run_agent_call(
+            move |agent| agent.confirm_presence(Some(&pass)),
+            move |this, res, window, cx| match res {
+                _ if !ticket.is_open() => {}
+                Ok(()) => {
+                    this.dialog = None;
+                    this.save_changes_inner(false, window, cx);
+                }
+                Err(err) => {
+                    this.dialog = Some(SettingsDialog::PresencePrompt {
+                        error: Some(friendly_error_text(err.kind, Some(&err.message))),
+                    });
+                    this.passphrase_input.update(cx, |i, cx| i.focus(window, cx));
+                }
+            },
+            window,
+            cx,
+        );
     }
 
     fn submit_password_remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -5340,7 +5402,7 @@ impl SettingsShellView {
                         .child(
                             FluentButton::new("settings-discard-btn")
                                 .label(tr("Discard changes"))
-                                .disabled(pending_count == 0)
+                                .disabled(pending_count == 0 || self.agent_busy)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.discard_changes(window, cx);
                                 })),

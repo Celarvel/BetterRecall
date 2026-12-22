@@ -28,7 +28,7 @@ use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, glyph_icon};
 use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption};
-use crate::mock::{AgentApi, ModelsList, friendly_error_text};
+use crate::mock::{AgentApi, AgentError, ModelsList, friendly_error_text};
 use crate::i18n::{tr, trf};
 use crate::views::presence::{PresenceCall, PresencePrompt};
 use crate::views::settings_schema::{
@@ -207,6 +207,8 @@ pub struct ModelsView {
     list: ModelsList,
     busy: bool,
     downloading: bool,
+    queued_downloads: Vec<String>,
+    failed_download: Option<(InfoBarSeverity, String)>,
     ocr_picks: OcrPickQueue,
     progress: Option<br_contracts::ModelsProgress>,
     bytes_per_second: f64,
@@ -301,6 +303,8 @@ impl ModelsView {
             list,
             busy: false,
             downloading: false,
+            queued_downloads: Vec::new(),
+            failed_download: None,
             ocr_picks: OcrPickQueue::default(),
             progress: None,
             bytes_per_second: 0.0,
@@ -1373,7 +1377,13 @@ impl Render for ModelsView {
                                             progress
                                                 .as_ref()
                                                 .map(|(_, text)| text.clone())
-                                                .unwrap_or_else(|| tr("Checking installed files\u{2026}").to_string()),
+                                                .unwrap_or_else(|| {
+                                                    if self.progress.as_ref().is_some_and(|p| p.phase == WAITING_PHASE) {
+                                                        tr("Waiting for another model download to finish\u{2026}").to_string()
+                                                    } else {
+                                                        tr("Checking installed files\u{2026}").to_string()
+                                                    }
+                                                }),
                                         )
                                         .text_color(t.text_secondary)
                                         .flex_1(),
@@ -1696,6 +1706,7 @@ impl Render for ModelsView {
                                         .closable(true)
                                         .on_close(cx.listener(|this, _, _, cx| {
                                             this.result_banner = None;
+                                            this.failed_download = None;
                                             cx.notify();
                                         })),
                                 )
@@ -1713,6 +1724,58 @@ impl Render for ModelsView {
             )
             .when_some(dropdown_overlay, |d, el| d.child(el))
             .when_some(dialog_overlay, |d, el| d.child(el))
+    }
+}
+
+const WAITING_PHASE: &str = "waiting";
+const BUSY_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn waiting_progress() -> br_contracts::ModelsProgress {
+    br_contracts::ModelsProgress {
+        phase: WAITING_PHASE.to_string(),
+        done_bytes: 0,
+        total_bytes: 0,
+        file: None,
+        error: None,
+    }
+}
+
+fn retry_while_busy<T>(
+    ct: &br_core::CancelToken,
+    pause: std::time::Duration,
+    mut on_wait: impl FnMut() -> bool,
+    mut attempt: impl FnMut() -> Result<T, AgentError>,
+) -> Result<T, AgentError> {
+    loop {
+        match attempt() {
+            Err(e)
+                if e.message == br_core::CommandProcessor::ERR_MODELS_BUSY
+                    && on_wait()
+                    && !ct.wait_timeout(pause) => {}
+            res => return res,
+        }
+    }
+}
+
+fn next_queued(queue: &mut Vec<String>, cancelled: bool) -> Option<String> {
+    if cancelled {
+        queue.clear();
+    }
+    (!queue.is_empty()).then(|| queue.remove(0))
+}
+
+fn is_failure(sev: InfoBarSeverity) -> bool {
+    matches!(sev, InfoBarSeverity::Error | InfoBarSeverity::Warning)
+}
+
+fn with_earlier_failure(
+    earlier: Option<(InfoBarSeverity, String)>,
+    result: (InfoBarSeverity, String),
+) -> (InfoBarSeverity, String) {
+    match earlier {
+        Some(e) if !is_failure(result.0) || e.1 == result.1 => e,
+        Some((_, text)) => (InfoBarSeverity::Error, format!("{text}\n{}", result.1)),
+        None => result,
     }
 }
 
@@ -1737,6 +1800,9 @@ impl ModelsView {
 
     fn start_live_download(&mut self, target: String, cx: &mut Context<Self>) {
         if self.downloading {
+            if !self.queued_downloads.contains(&target) {
+                self.queued_downloads.push(target);
+            }
             return;
         }
         let source = br_core::CancelSource::new();
@@ -1750,10 +1816,15 @@ impl ModelsView {
         let (tx, rx) = async_channel::unbounded::<br_contracts::ModelsProgress>();
         let ct_bg = ct.clone();
         let work = cx.background_spawn(async move {
-            let on_progress = move |p: br_contracts::ModelsProgress| {
+            let on_progress = |p: br_contracts::ModelsProgress| {
                 let _ = tx.send_blocking(p);
             };
-            agent.models_download_stream(&target, &on_progress, &ct_bg)
+            retry_while_busy(
+                &ct_bg,
+                BUSY_RETRY,
+                || tx.send_blocking(waiting_progress()).is_ok(),
+                || agent.models_download_stream(&target, &on_progress, &ct_bg),
+            )
         });
         cx.spawn(async move |weak, cx| {
             let mut rate = TransferRate::new();
@@ -1774,7 +1845,8 @@ impl ModelsView {
                 this.download_cancel = None;
                 let phase = this.progress.as_ref().map(|p| p.phase.clone()).unwrap_or_default();
                 let final_error = this.progress.as_ref().and_then(|p| p.error.clone());
-                this.result_banner = Some(if ct.is_cancelled() || phase == "cancelled" {
+                let cancelled = ct.is_cancelled() || phase == "cancelled";
+                let result = if cancelled {
                     (
                         InfoBarSeverity::Informational,
                         tr("Download cancelled. Partial files were kept so you can resume later.").to_string(),
@@ -1791,13 +1863,19 @@ impl ModelsView {
                             trf("Download failed: {0}", &[&final_error.unwrap_or_else(|| e.message.clone())]),
                         ),
                     }
-                });
+                };
+                let result = with_earlier_failure(this.failed_download.take(), result);
+                this.result_banner = Some(result.clone());
                 if let Ok(list) = res {
                     this.list = list;
                 } else {
                     this.list = this.agent.models_list();
                 }
                 this.progress = None;
+                if let Some(next) = next_queued(&mut this.queued_downloads, cancelled) {
+                    this.failed_download = Some(result).filter(|(sev, _)| is_failure(*sev));
+                    this.start_live_download(next, cx);
+                }
                 cx.notify();
             });
         })
@@ -2026,5 +2104,60 @@ mod tests {
                 .iter()
                 .any(|c| c.title == "BetterRecall Embedding 1.0")
         );
+    }
+}
+
+#[cfg(test)]
+mod download_queue_tests {
+    use super::{InfoBarSeverity, next_queued, retry_while_busy, with_earlier_failure};
+    use crate::mock::AgentError;
+    use std::time::Duration;
+
+    #[test]
+    fn cancel_drops_the_queued_downloads_d37_a() {
+        let _why = br_testwhy::why!("D37-a Cancel on a model download started the queued one at once; a cancelled download clears the queue");
+        let mut queue = vec!["ocr".to_string(), "needed".to_string()];
+        assert_eq!(next_queued(&mut queue, false).as_deref(), Some("ocr"));
+        assert_eq!(next_queued(&mut queue, true), None);
+        assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn a_queued_download_keeps_the_earlier_failure_d37_a() {
+        let _why = br_testwhy::why!("D37-a the result of a queued download replaced the error of the one before it; the earlier failure stays in the result bar");
+        let fail = |t: &str| (InfoBarSeverity::Error, t.to_string());
+        let ok = (InfoBarSeverity::Success, "done".to_string());
+        assert_eq!(with_earlier_failure(Some(fail("disk full")), ok.clone()).1, "disk full");
+        assert_eq!(with_earlier_failure(Some(fail("disk full")), fail("disk full")).1, "disk full");
+        assert_eq!(with_earlier_failure(Some(fail("disk full")), fail("no file")).1, "disk full\nno file");
+        assert_eq!(with_earlier_failure(None, ok).1, "done");
+    }
+
+    #[test]
+    fn a_refused_download_waits_for_the_running_one_d37_b() {
+        let _why = br_testwhy::why!("D37-b a model picked in Settings while the Benchmark page or the agent was downloading was refused as busy and never fetched; the download waits and tries again");
+        let busy = || AgentError::server(br_core::CommandProcessor::ERR_MODELS_BUSY);
+        let source = br_core::CancelSource::new();
+        let ct = source.token();
+        let (mut tries, mut waits) = (0, 0);
+        let res = retry_while_busy(
+            &ct,
+            Duration::ZERO,
+            || {
+                waits += 1;
+                true
+            },
+            || {
+                tries += 1;
+                if tries < 3 { Err(busy()) } else { Ok(tries) }
+            },
+        );
+        assert_eq!((res, waits), (Ok(3), 2));
+
+        let other = retry_while_busy::<()>(&ct, Duration::ZERO, || true, || Err(AgentError::server("disk full")));
+        assert_eq!(other.unwrap_err().message, "disk full");
+        assert!(retry_while_busy::<()>(&ct, Duration::ZERO, || false, || Err(busy())).is_err());
+        source.cancel();
+        assert!(retry_while_busy::<()>(&ct, Duration::from_secs(60), || true, || Err(busy())).is_err());
     }
 }

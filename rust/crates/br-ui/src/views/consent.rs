@@ -90,6 +90,12 @@ impl ConsentView {
         cx.notify();
     }
 
+    pub fn on_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pw_dialog.is_some() {
+            self.cancel_password(window, cx);
+        }
+    }
+
     fn cancel_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.epoch.close();
         if let Some(ref inp) = self.pw_input {

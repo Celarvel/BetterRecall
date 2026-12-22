@@ -11,7 +11,7 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, Context, Div, Entity, IntoElement, ParentElement, Styled, Window,
-    div, px,
+    FocusHandle, InteractiveElement as _, div, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::v_flex;
@@ -90,6 +90,7 @@ pub struct BypassFlow {
     pub error: Option<String>,
     pub no_method: bool,
     epoch: DialogEpoch,
+    focus: FocusHandle,
     last_lang: &'static str,
 }
 
@@ -114,6 +115,7 @@ impl BypassFlow {
             error: None,
             no_method: false,
             epoch: DialogEpoch::default(),
+            focus: cx.focus_handle(),
             last_lang: crate::i18n::current(),
         }
     }
@@ -161,6 +163,8 @@ impl BypassFlow {
         }
         if self.show_pass {
             self.pass_input.update(cx, |i, cx| i.focus(window, cx));
+        } else {
+            window.focus(&self.focus, cx);
         }
     }
 
@@ -193,6 +197,9 @@ impl BypassFlow {
             return;
         };
         let secret = f.secret(cx);
+        if f.no_method || (f.show_pass && secret.is_none()) {
+            return;
+        }
         f.busy = true;
         let ticket = f.epoch.ticket();
         cx.notify();
@@ -215,7 +222,11 @@ impl BypassFlow {
                             done(this, fresh, window, cx);
                         }
                         Ok(None) => {}
-                        Err(e) => flow(this).failed(&e),
+                        Err(e) => {
+                            let f = flow(this);
+                            f.failed(&e);
+                            f.focus_first(window, cx);
+                        }
                     }
                     cx.notify();
                     true
@@ -327,6 +338,12 @@ impl BypassFlow {
             on_confirm,
             move |ev, window, cx| cancel_click(ev, window, cx),
         );
+        let dialog = div()
+            .absolute()
+            .inset_0()
+            .track_focus(&self.focus)
+            .child(dialog)
+            .into_any_element();
         Some(crate::views::presence::escape_cancels(dialog, on_cancel))
     }
 }
