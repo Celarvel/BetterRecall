@@ -252,6 +252,7 @@ fn idle_inputs() -> GovernanceInputs {
     GovernanceInputs {
         cpu_percent: 5.0,
         gpu_percent: Some(5.0),
+        gpu_pending: false,
         on_battery: false,
         notification: UserNotificationState::AcceptsNotifications,
         user_idle_ms: Governance::IDLE_DRAIN_MS + 10_000,

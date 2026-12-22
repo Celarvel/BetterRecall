@@ -81,6 +81,7 @@ pub fn idle_inputs() -> GovernanceInputs {
     GovernanceInputs {
         cpu_percent: 1.0,
         gpu_percent: Some(0.0),
+        gpu_pending: false,
         on_battery: false,
         notification: UserNotificationState::AcceptsNotifications,
         user_idle_ms: 0,
@@ -91,6 +92,7 @@ pub fn busy_inputs() -> GovernanceInputs {
     GovernanceInputs {
         cpu_percent: 95.0,
         gpu_percent: Some(0.0),
+        gpu_pending: false,
         on_battery: false,
         notification: UserNotificationState::AcceptsNotifications,
         user_idle_ms: 0,

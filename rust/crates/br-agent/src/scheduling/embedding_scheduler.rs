@@ -809,6 +809,7 @@ impl EmbeddingScheduler {
                 | "fullscreen"
                 | "cpu"
                 | "gpu"
+                | "gpu-wait"
                 | "model-missing"
                 | "space-refused"
                 | "worker-error"
