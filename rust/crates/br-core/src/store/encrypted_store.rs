@@ -2500,8 +2500,7 @@ impl EncryptedStore {
         Ok(n as usize)
     }
 
-    // PRIVACY: install a purge fence and wipe matching search history, audit hashes, chats, and pause spans before the write lock is given back for the first time.
-    // PRIVACY: install a purge fence and wipe matching search history, audit hashes, chats, and pause spans; a step that fails does not stop the next one.
+    // PRIVACY: install a purge fence and wipe matching search history, audit hashes, chats, and pause spans; a step that fails does not stop the next one. A purge in slices calls this before it gives the write lock back.
     fn fence_and_wipe_traces_locked(
         st: &mut WriteState,
         scope: &PurgeScope,
