@@ -1017,6 +1017,23 @@ fn dpapi_host(home: &Path) -> (Arc<CoreHost>, Arc<AgentHost>) {
 }
 
 #[test]
+fn quitting_stops_a_running_store_rebuild_b9() {
+    let _why = br_testwhy::why!("0.7.1 B9 review: quitting joined the storage timer without stopping the text index rebuild, so it waited up to 10 s for the step to end; shutdown cancels store maintenance before the join");
+    let dir = TempDir::new("quit_rebuild");
+    let (core, agent) = dpapi_host(dir.path());
+    core.open_store(&CancelToken::none()).unwrap();
+    let store = core.store().expect("store");
+    let settings = core.settings().current();
+    let mut old = new_screen_capture(vec![1]);
+    old.ts = Utc::now() - ChronoDuration::days(i64::from(settings.retention.days) + 5);
+    let id = store.add_screen_capture(&old).unwrap();
+    agent.shutdown();
+    store.run_maintenance(&settings, true).expect("a cancelled run is not an error");
+    assert_eq!(1, store.count_purge(&PurgeScope::for_id(&id)).unwrap(), "maintenance went on after the quit");
+    core.shutdown();
+}
+
+#[test]
 fn pause_panic_and_user_lock_survive_a_restart() {
     let _why = br_testwhy::why!("s20 G6: pause, the pause after panic and the user lock were only in memory, so a reboot or an automatic update started capture and opened the history again; they are kept in holds.json and restored before anything starts");
     let dir = TempDir::new("holds");

@@ -5803,6 +5803,9 @@ impl AgentHost {
         self.flush_held_transcripts();
         self.stop_auto_updater();
         self.cts.cancel();
+        if let Some(st) = self.store() {
+            st.cancel_maintenance();
+        }
         {
             let (lock, cv) = &*self.timer_stop;
             let mut stop = lock.lock().unwrap_or_else(|e| e.into_inner());
