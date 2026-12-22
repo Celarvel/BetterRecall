@@ -2405,3 +2405,26 @@ fn a_fallback_alert_waits_for_the_tray_icon() {
     assert!(due.iter().any(|f| f.component == "s21-b11-test"), "still due without a tray icon");
     agent.shutdown();
 }
+
+#[test]
+fn a_hotkey_another_program_held_is_tried_again() {
+    let _why = br_testwhy::why!("S21-B14: a hotkey (panic, pause) that another program held at sign-in stayed dead until a restart; the failed ones, and only those, are tried again each minute");
+    let dir = TempDir::new("s21-b14");
+    let agent = common::make_test_host(&dir);
+    let failed = || agent.get_status().hotkeys_failed;
+    agent.register_hotkeys_with(false, &mut |_, name, _| name != "panic");
+    assert_eq!(failed(), Some(vec!["panic".to_string()]));
+    let mut tried = Vec::new();
+    agent.register_hotkeys_with(true, &mut |_, name, _| {
+        tried.push(name.to_string());
+        false
+    });
+    assert_eq!(failed(), Some(vec!["panic".to_string()]));
+    agent.register_hotkeys_with(true, &mut |_, name, _| {
+        tried.push(name.to_string());
+        true
+    });
+    assert_eq!(failed(), None);
+    assert_eq!(tried, ["panic", "panic"]);
+    agent.shutdown();
+}

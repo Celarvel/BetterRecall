@@ -451,7 +451,7 @@ impl MessageWindow {
         }
     }
 
-    pub fn register_hotkey(&self, id: i32, name: &str, hk: Hotkey) -> bool {
+    pub fn register_hotkey(&self, id: i32, name: &str, hk: Hotkey, log: bool) -> bool {
         let hwnd = HWND(self.inner.hwnd.load(Ordering::Acquire) as *mut c_void);
         if hwnd.0.is_null() {
             return false;
@@ -472,10 +472,12 @@ impl MessageWindow {
         } else {
             // SAFETY: GetLastError reads the calling thread's last Win32 error code with no preconditions.
             let err = unsafe { GetLastError().0 };
-            AgentLog::warn(&format!(
-                "hotkey {name} ({}) not registered: error {err}",
-                HotkeyParser::format(hk)
-            ));
+            if log {
+                AgentLog::warn(&format!(
+                    "hotkey {name} ({}) not registered: error {err}",
+                    HotkeyParser::format(hk)
+                ));
+            }
         }
         ok
     }

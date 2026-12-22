@@ -1720,7 +1720,10 @@ impl AgentHost {
             "BetterRecall.DiagTimer",
             Duration::from_secs(10),
             Duration::from_secs(60),
-            |h| h.diag_tick(),
+            |h| {
+                h.diag_tick();
+                h.retry_failed_hotkeys();
+            },
         ));
         list.push(self.spawn_timer(
             "BetterRecall.OcrAutoFetchTimer",
@@ -2687,6 +2690,21 @@ impl AgentHost {
             || (b.redact_addresses && !a.redact_addresses)
     }
 
+    fn retry_failed_hotkeys(self: &Arc<Self>) {
+        let win = self.window.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let failed = self.hotkeys_failed.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+        if let (true, Some(win)) = (failed, win) {
+            let (me, win_cb) = (Arc::downgrade(self), win.clone());
+            win.invoke(move || {
+                if let Some(h) = me.upgrade() {
+                    h.register_hotkeys_with(true, &mut |id, name, hk| {
+                        win_cb.register_hotkey(id, name, hk, false)
+                    });
+                }
+            });
+        }
+    }
+
     fn register_hotkeys(&self) {
         let Some(win) = self
             .window
@@ -2696,6 +2714,19 @@ impl AgentHost {
         else {
             return;
         };
+        for id in [HK_SEARCH, HK_PAUSE, HK_REPLAY, HK_PANIC, HK_TIMELINE, HK_HOME, HK_LOCK] {
+            win.unregister_hotkey(id);
+        }
+        self.register_hotkeys_with(false, &mut |id, name, hk| win.register_hotkey(id, name, hk, true));
+    }
+
+    #[doc(hidden)]
+    pub fn register_hotkeys_with(
+        &self,
+        only_failed: bool,
+        register: &mut dyn FnMut(i32, &str, crate::host::hotkey_parser::Hotkey) -> bool,
+    ) {
+        let before = self.hotkeys_failed.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let s = self.settings();
         let h = &s.hotkeys;
         let all = [
@@ -2707,21 +2738,23 @@ impl AgentHost {
             (HK_HOME, "home", h.home.as_str()),
             (HK_LOCK, "lock", h.lock.as_str()),
         ];
-        for (id, _, _) in all {
-            win.unregister_hotkey(id);
-        }
         let mut failed = Vec::new();
         for (id, name, text) in all {
-            if text.trim().is_empty() {
+            let was_failed = before.as_ref().is_some_and(|b| b.iter().any(|n| n == name));
+            if text.trim().is_empty() || (only_failed && !was_failed) {
                 continue;
             }
             let Some(hk) = HotkeyParser::parse(Some(text)) else {
-                AgentLog::warn(&format!("hotkey {name} invalid"));
+                if !only_failed {
+                    AgentLog::warn(&format!("hotkey {name} invalid"));
+                }
                 failed.push(name.to_string());
                 continue;
             };
-            if !win.register_hotkey(id, name, hk) {
+            if !register(id, name, hk) {
                 failed.push(name.to_string());
+            } else if only_failed {
+                AgentLog::info(&format!("hotkey {name} registered now"));
             }
         }
         *self
