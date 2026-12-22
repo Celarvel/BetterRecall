@@ -458,6 +458,7 @@ struct PipelineInner {
     hold: Mutex<HashMap<i32, VecDeque<HeldFrame>>>,
     hold_gen: AtomicU64,
     hold_retry_after_ms: AtomicI64,
+    keep_retry: Mutex<HashMap<i32, i64>>,
     hold_per_monitor: AtomicUsize,
     hold_max_age_ms: AtomicI64,
     now_ms: Mutex<ClockFn>,
@@ -513,6 +514,37 @@ impl PipelineInner {
         {
             cb(monitor);
         }
+    }
+
+    fn retry_keep_later(&self, monitor: i32) {
+        let due = self.now() + KeyframePipeline::KEEP_RETRY_MS;
+        self.keep_retry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(monitor)
+            .or_insert(due);
+    }
+
+    fn run_keep_retries(&self) -> bool {
+        let now = self.now();
+        let (due, waiting) = {
+            let mut m = self.keep_retry.lock().unwrap_or_else(|e| e.into_inner());
+            let due: Vec<i32> = m.iter().filter(|&(_, &at)| now >= at).map(|(&k, _)| k).collect();
+            m.retain(|_, at| now < *at);
+            (due, !m.is_empty())
+        };
+        for monitor in due {
+            if let Some(d) = self
+                .dedup
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_mut(&monitor)
+            {
+                d.reset();
+            }
+            self.notify_ocr_dropped(monitor);
+        }
+        waiting
     }
 
     fn hold_non_empty(&self) -> bool {
@@ -837,6 +869,10 @@ impl PipelineInner {
         // PRIVACY: zeroize encoded screenshot bytes after writing to the encrypted store.
         cap.image.zeroize();
         let id = res?;
+        self.keep_retry
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&g.monitor);
         self.kept.fetch_add(1, Ordering::AcqRel);
         (self.stored)(CaptureMeta {
             id,
@@ -869,6 +905,7 @@ impl KeyframePipeline {
     pub const HOLD_PER_MONITOR: usize = 3;
     pub const HOLD_MAX_AGE_MS: i64 = 180_000;
     pub const HOLD_RETRY_WAIT_MS: i64 = 5_000;
+    pub const KEEP_RETRY_MS: i64 = 30_000;
 
     pub fn next_stamp() -> i64 {
         STAMP_SEQ.fetch_add(1, Ordering::AcqRel) + 1
@@ -983,6 +1020,7 @@ impl KeyframePipeline {
             hold: Mutex::new(HashMap::new()),
             hold_gen: AtomicU64::new(0),
             hold_retry_after_ms: AtomicI64::new(0),
+            keep_retry: Mutex::new(HashMap::new()),
             hold_per_monitor: AtomicUsize::new(Self::HOLD_PER_MONITOR),
             hold_max_age_ms: AtomicI64::new(Self::HOLD_MAX_AGE_MS),
             now_ms: Mutex::new(Arc::new(tick_count64)),
@@ -1670,6 +1708,7 @@ fn run_pipeline(inner: Arc<PipelineInner>) {
             flush_queued(&inner);
         }
         inner.expire_held();
+        let keep_waiting = inner.run_keep_retries();
 
         let maybe_grab = {
             // LOCK: acquire `channel` before `mask_state`, matching `post()` and `flush()`.
@@ -1725,7 +1764,7 @@ fn run_pipeline(inner: Arc<PipelineInner>) {
         if ch.closed || ct.is_cancelled() {
             break;
         }
-        if waiting > 0 || has_hold {
+        if waiting > 0 || has_hold || keep_waiting {
             let (next, _) = inner
                 .channel_cv
                 .wait_timeout(ch, Duration::from_millis(500))
@@ -2401,6 +2440,7 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
                 Err(e) => {
                     inner.failed.fetch_add(1, Ordering::AcqRel);
                     AgentLog::warn_err("keyframe store", &e.to_string());
+                    inner.retry_keep_later(grab.monitor);
                 }
             }
             return;
@@ -2615,6 +2655,7 @@ fn encode_and_store(
         Err(e) => {
             inner.failed.fetch_add(1, Ordering::AcqRel);
             AgentLog::warn_err("keyframe encode", &e);
+            inner.retry_keep_later(g.monitor);
             return Some((current_thread_cpu_ms() - cpu0).max(0.0));
         }
     };
@@ -2665,6 +2706,7 @@ fn encode_and_store(
         Err(e) => {
             inner.failed.fetch_add(1, Ordering::AcqRel);
             AgentLog::warn_err("keyframe store", &e.to_string());
+            inner.retry_keep_later(g.monitor);
         }
     }
     Some(gov_charge)

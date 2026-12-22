@@ -4742,3 +4742,63 @@ fn ner_birth_date_needs_a_birth_label_nearby() {
     assert!(!Redactor::apply(&labelled, &[], bday, "").text.contains("09/12/2026"));
 }
 
+#[test]
+fn a_picture_the_store_refused_is_kept_next_time_s21_a3() {
+    let _why = br_testwhy::why!("S21-A3: a picture counted as kept before it was stored, so after one store error the unchanged screen was never stored; it is asked for again 30 s later, not at every interval");
+    struct Flaky(Arc<FakeStore>, AtomicBool);
+    impl KeyframeStore for Flaky {
+        fn add_screen_capture(
+            &self,
+            cap: &NewScreenCapture,
+        ) -> Result<String, br_agent::capture::KeyframeStoreError> {
+            if self.1.load(Ordering::Acquire) {
+                return Err(br_agent::capture::KeyframeStoreError::Other("disk full".to_string()));
+            }
+            self.0.add_screen_capture(cap)
+        }
+    }
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = Arc::new(Flaky(FakeStore::new(), AtomicBool::new(true)));
+    let st_cb = store.clone();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(SwitchReader::new()),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    let retried = Arc::new(AtomicUsize::new(0));
+    let retried_cb = retried.clone();
+    pipe.set_ocr_dropped(Some(Arc::new(move |_| {
+        retried_cb.fetch_add(1, Ordering::AcqRel);
+    })));
+    let clock = Arc::new(AtomicI64::new(1_000));
+    let clock_cb = clock.clone();
+    pipe.set_clock_for_test(Arc::new(move || clock_cb.load(Ordering::Acquire)));
+    let grab = || non_forced_grab(0, 64, 32, 0, true, false, None);
+    pipe.post(grab());
+    assert!(until(|| pipe.failed() == 1, Duration::from_secs(5)));
+    clock.fetch_add(KeyframePipeline::KEEP_RETRY_MS - 1, Ordering::AcqRel);
+    pipe.post(grab());
+    assert!(until(|| pipe.skipped_similar() == 1, Duration::from_secs(5)));
+    assert_eq!(0, retried.load(Ordering::Acquire), "no retry before its time");
+    clock.fetch_add(1, Ordering::AcqRel);
+    assert!(
+        until(|| retried.load(Ordering::Acquire) == 1, Duration::from_secs(5)),
+        "the screen is asked for a new grab"
+    );
+    pipe.post(grab());
+    assert!(until(|| pipe.failed() == 2, Duration::from_secs(5)));
+    store.1.store(false, Ordering::Release);
+    clock.fetch_add(KeyframePipeline::KEEP_RETRY_MS, Ordering::AcqRel);
+    assert!(until(|| retried.load(Ordering::Acquire) == 2, Duration::from_secs(5)));
+    pipe.post(grab());
+    assert!(until(|| pipe.kept() == 1, Duration::from_secs(5)));
+    clock.fetch_add(KeyframePipeline::KEEP_RETRY_MS, Ordering::AcqRel);
+    pipe.post(grab());
+    assert!(until(|| pipe.skipped_similar() == 2, Duration::from_secs(5)));
+    pipe.stop();
+    assert_eq!(2, retried.load(Ordering::Acquire), "a stored picture needs no retry");
+}
