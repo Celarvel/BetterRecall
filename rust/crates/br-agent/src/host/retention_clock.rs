@@ -45,10 +45,11 @@ impl RetentionClock {
         newest_ms: Option<i64>,
     ) -> bool {
         let run = self.last.map_or(0, |(_, up)| (uptime_ms - up).max(0));
-        let jumped = self.last.is_some_and(|(w, _)| wall_ms - w - run > DAY_MS);
-        self.last = Some((wall_ms, uptime_ms));
+        let first = self.last.is_none();
         let trusted = self.saved.trusted_ms.or(newest_ms).unwrap_or(wall_ms);
         let gap = wall_ms - trusted;
+        let jumped = gap > DAY_MS && self.last.is_some_and(|(w, _)| wall_ms - w - run > DAY_MS);
+        self.last = Some((wall_ms, uptime_ms));
         let limit = i64::from((retention_days / 2).clamp(3, 7)) * DAY_MS;
 
         let ok = match self.saved.held_ms {
@@ -60,7 +61,8 @@ impl RetentionClock {
             if self.saved.held_ms.take().is_some() {
                 AgentLog::info("maintenance: the date is trusted again; old captures are deleted as usual");
             }
-            self.saved.trusted_ms = Some(wall_ms);
+            // PRIVACY: A PC with an empty clock battery starts years in the past until Windows sets the time; keeping the newer date at the first run lets retention go on once the time is right.
+            self.saved.trusted_ms = Some(if first { wall_ms.max(trusted) } else { wall_ms });
             return true;
         }
         self.saved.trusted_ms = Some(trusted);
@@ -123,6 +125,20 @@ mod tests {
         wall += 5 * DAY_MS;
         assert!(!c.allow(wall, up, 30, None), "a jump against the uptime clock counts below the limit too");
         assert!(!restarted(&c).allow(wall, 0, 30, None), "a restart does not forget it");
+    }
+
+    #[test]
+    fn a_clock_that_starts_in_the_past_does_not_stop_retention() {
+        let _why = br_testwhy::why!("s20 G14 review: with an empty clock battery every start took the date of the past as trusted, the time sync then looked like a jump, and nothing old was ever deleted; the newer trusted date is kept at the first run");
+        let mut c = RetentionClock::default();
+        assert!(c.allow(T0, 0, 30, None));
+        for day in 1..4 {
+            c = restarted(&c);
+            assert!(c.allow(T0 - 3000 * DAY_MS, 0, 30, None));
+            let (mut wall, mut up) = (T0 + day * DAY_MS, HOUR_MS);
+            assert!(c.allow(wall, up, 30, None), "the time sync is not a jump ahead");
+            assert!(hourly(&mut c, &mut wall, &mut up, 3).iter().all(|a| *a));
+        }
     }
 
     #[test]
