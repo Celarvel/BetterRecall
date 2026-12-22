@@ -110,6 +110,8 @@ fn worker_settings_keys_are_pinned() {
             "perf.whisperCap",
             "perf.mode",
             "perf.audio",
+            "perf.captureMonitors",
+            "perf.captureIntervalMs",
         ],
         WorkerSettingsDiff::KEY_NAMES
     );
@@ -201,13 +203,20 @@ fn automatic_image_tokens_sends_concrete_budget_to_worker() {
         })
         .collect();
     let root3: serde_json::Value =
-        serde_json::from_str(&WorkerSettingsDiff::json_with_bench(&s, Some(&three))).unwrap();
+        serde_json::from_str(&WorkerSettingsDiff::json_with_monitors(&s, Some(&three), &[])).unwrap();
     assert_eq!(3, root3["perf"]["captureMonitors"].as_i64().unwrap(), "empty list = all monitors");
     let mut one = s.clone();
     one.capture.monitors = vec![1];
     let root1: serde_json::Value =
-        serde_json::from_str(&WorkerSettingsDiff::json_with_bench(&one, Some(&three))).unwrap();
+        serde_json::from_str(&WorkerSettingsDiff::json_with_monitors(&one, Some(&three), &[])).unwrap();
     assert_eq!(1, root1["perf"]["captureMonitors"].as_i64().unwrap());
+    let now: serde_json::Value =
+        serde_json::from_str(&WorkerSettingsDiff::json_with_monitors(&s, Some(&three), &[0, 1])).unwrap();
+    assert_eq!(
+        2,
+        now["perf"]["captureMonitors"].as_i64().unwrap(),
+        "A10: monitors present now win over the benchmark's list"
+    );
 }
 
 #[test]

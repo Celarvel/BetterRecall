@@ -52,6 +52,8 @@ impl WorkerSettingsDiff {
         "perf.whisperCap",
         "perf.mode",
         "perf.audio",
+        "perf.captureMonitors",
+        "perf.captureIntervalMs",
     ];
 
     pub fn resolved(s: &Settings, bench: Option<&BenchReport>) -> Settings {
@@ -74,9 +76,10 @@ impl WorkerSettingsDiff {
     ) -> Option<&'static str> {
         let ra = Self::resolved(a, bench);
         let rb = Self::resolved(b, bench);
+        let attached = attached_monitors(&crate::native::attached_monitors(), bench);
         Self::KEY_NAMES
             .iter()
-            .find(|&&key| get_key(&ra, key) != get_key(&rb, key))
+            .find(|&&key| get_key(&ra, key, &attached) != get_key(&rb, key, &attached))
             .copied()
             .map(|v| v as _)
     }
@@ -87,6 +90,10 @@ impl WorkerSettingsDiff {
 
     // PRIVACY: Forward only the explicit KEY_NAMES allowlist to the worker so cloud keys and unrelated settings stay in the agent.
     pub fn json_with_bench(s: &Settings, bench: Option<&BenchReport>) -> String {
+        Self::json_with_monitors(s, bench, &crate::native::attached_monitors())
+    }
+
+    pub fn json_with_monitors(s: &Settings, bench: Option<&BenchReport>, present: &[i32]) -> String {
         let resolved = Self::resolved(s, bench);
         let full = serde_json::to_value(&resolved).unwrap_or(Value::Object(Map::new()));
         let mut out = Map::new();
@@ -140,16 +147,10 @@ impl WorkerSettingsDiff {
             "audio".to_string(),
             Value::Bool(resolved.audio.system || resolved.audio.mic),
         );
-        let attached: Vec<i32> = match bench {
-            Some(b) if !b.hardware.monitors.is_empty() => {
-                b.hardware.monitors.iter().map(|m| m.index).collect()
-            }
-            _ => (0..crate::native::monitor_count()).collect(),
-        };
         perf.insert(
             "captureMonitors".to_string(),
             Value::from(br_contracts::model_pick::captured_monitors(
-                &attached,
+                &attached_monitors(present, bench),
                 &resolved.capture.monitors,
             )),
         );
@@ -162,7 +163,14 @@ impl WorkerSettingsDiff {
     }
 }
 
-fn get_key(s: &Settings, key: &str) -> String {
+fn attached_monitors(present: &[i32], bench: Option<&BenchReport>) -> Vec<i32> {
+    match bench {
+        Some(b) if present.is_empty() => b.hardware.monitors.iter().map(|m| m.index).collect(),
+        _ => present.to_vec(),
+    }
+}
+
+fn get_key(s: &Settings, key: &str, attached: &[i32]) -> String {
     match key {
         "inference.device" => s.inference.device.clone(),
         "inference.runtime" => s.inference.runtime.clone(),
@@ -205,6 +213,10 @@ fn get_key(s: &Settings, key: &str) -> String {
         "perf.whisperCap" => s.budget.whisper_rule.as_str().to_string(),
         "perf.mode" => s.budget.mode.as_str().to_string(),
         "perf.audio" => (s.audio.system || s.audio.mic).to_string(),
+        "perf.captureMonitors" => {
+            br_contracts::model_pick::captured_monitors(attached, &s.capture.monitors).to_string()
+        }
+        "perf.captureIntervalMs" => s.capture.interval_ms.to_string(),
         _ => String::new(),
     }
 }
@@ -230,6 +242,26 @@ mod tests {
 
         let mut interval_only = high.clone();
         interval_only.capture.interval_ms = 5_000;
-        assert_eq!(None, WorkerSettingsDiff::changed(&high, &interval_only));
+        assert_eq!(
+            Some("perf.captureIntervalMs"),
+            WorkerSettingsDiff::changed(&high, &interval_only)
+        );
+        let mut agent_only = high.clone();
+        agent_only.retention.days += 1;
+        assert_eq!(None, WorkerSettingsDiff::changed(&high, &agent_only));
+    }
+
+    #[test]
+    fn monitor_choice_restarts_the_worker_when_the_number_changes() {
+        let _why = br_testwhy::why!("A10: a change of captured monitors or capture interval never reached the running worker, which kept picking models for the old keyframe rate; both keys are part of the settings diff");
+        let key = |monitors: &[i32]| {
+            let mut s = Settings::default();
+            s.capture.monitors = monitors.to_vec();
+            get_key(&s, "perf.captureMonitors", &[0, 1, 2])
+        };
+        assert_eq!("3", key(&[]));
+        assert_eq!("1", key(&[0]));
+        assert_eq!(key(&[0]), key(&[2]), "the worker only needs the number");
+        assert_eq!("2", key(&[0, 1]));
     }
 }
