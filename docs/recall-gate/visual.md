@@ -7,7 +7,8 @@ The visual editor shows each rule as a flow: a trigger node on the left, then th
 - Rules list (left): every rule with its on/off switch. Badges show rules that run while locked and rules with powerful steps. Add rule creates a new rule with a schedule trigger.
 - Canvas (middle): the selected rule's flow.
 - Properties (right): every setting of the selected node.
-- Save checks the whole file and applies it. Powerful rules and rules that run while locked ask for Windows Hello or your password. Discard goes back to the saved rules.
+- Save checks the whole file and applies it. Powerful rules and rules that run while locked ask for Windows Hello or your password. Discard goes back to the saved rules. When the rules were changed somewhere else in the meantime (Recall Gate page, MCP), an editor without unsaved changes shows the newer rules when you return to it; with unsaved changes, Save asks whether to reload them or save yours anyway.
+- The editor closes when BetterRecall locks. Unsaved changes stay in memory, are never written to disk, and come back after you unlock.
 
 ## Canvas
 
@@ -57,7 +58,7 @@ Wires only set the order. Values such as conditions and text with `{{ }}` parts 
 
 ## Properties
 
-Every step has: Id (so later steps can read its result), Run only if (condition), Clock window, Timeout and Retry (times and wait between tries), plus the fields of its kind. A field is applied when you press Enter or leave it; a value that is not valid shows a red line under the field. Save checks conditions and the whole file.
+Every step has: Id (so later steps can read its result), Run only if (condition), Clock window, Timeout and Retry (times and wait between tries), plus the fields of its kind. A field is applied when you press Enter or leave it; a value that is not valid shows a red line under the field. A value with line breaks, such as a script, opens in a larger box where Enter starts a new line; it is applied when you leave the box, for example with Escape. Save checks conditions and the whole file.
 
 ## Switching views
 

@@ -16,7 +16,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement as _, Styled as _, TextRun, Window, canvas, div,
     point, prelude::FluentBuilder as _, px, Role, Toggled,
 };
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_component::{h_flex, v_flex};
 
 use crate::motion;
@@ -2114,52 +2114,129 @@ fn menu_flyout_div(
         }))
 }
 
-type ClosingDialogs = std::collections::HashMap<&'static str, std::time::Instant>;
+type DialogKey = (gpui::WindowId, &'static str);
 type DialogHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
+struct ModalFrame {
+    modal: bool,
+    dialog: bool,
+    opacity: f32,
+    faded_out: bool,
+    return_focus: Option<FocusHandle>,
+}
+
+impl Default for ModalFrame {
+    fn default() -> Self {
+        Self { modal: false, dialog: false, opacity: 1.0, faded_out: false, return_focus: None }
+    }
+}
+
+#[derive(Default)]
+struct ModalFrames {
+    drawing: Option<gpui::WindowId>,
+    frames: std::collections::HashMap<gpui::WindowId, ModalFrame>,
+    closing: std::collections::HashMap<DialogKey, std::time::Instant>,
+}
+
+impl ModalFrames {
+    fn frame(&mut self, win: gpui::WindowId) -> &mut ModalFrame {
+        self.frames.entry(win).or_default()
+    }
+
+    fn drawn(&mut self) -> Option<&mut ModalFrame> {
+        let win = self.drawing?;
+        Some(self.frame(win))
+    }
+
+    fn begin(&mut self, win: gpui::WindowId) {
+        self.drawing = Some(win);
+        let f = self.frame(win);
+        f.modal = false;
+        f.dialog = false;
+        f.opacity = 1.0;
+    }
+
+    fn is_closing(&self, win: gpui::WindowId) -> bool {
+        self.closing.keys().any(|(w, _)| *w == win)
+    }
+
+    fn forget(&mut self, win: gpui::WindowId) {
+        self.frames.remove(&win);
+        self.closing.retain(|(w, _), _| *w != win);
+    }
+}
+
 thread_local! {
-    static MODAL_SHOWN: Cell<bool> = const { Cell::new(false) };
-    static CLOSING: std::cell::RefCell<ClosingDialogs> = std::cell::RefCell::new(ClosingDialogs::new());
-    static MODAL_OPACITY: Cell<f32> = const { Cell::new(1.0) };
-    static FADED_OUT: Cell<bool> = const { Cell::new(false) };
+    static MODALS: std::cell::RefCell<ModalFrames> = std::cell::RefCell::new(ModalFrames::default());
     static DIALOG_TRAPS: std::cell::RefCell<std::collections::HashMap<&'static str, FocusHandle>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
     static DIALOG_DEFAULT_FOCUS: std::cell::RefCell<std::collections::HashMap<&'static str, FocusHandle>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
     static TAB_ACTIONS: std::cell::RefCell<Option<TabActions>> = const { std::cell::RefCell::new(None) };
-    static DIALOG_SHOWN: Cell<bool> = const { Cell::new(false) };
-    static RETURN_FOCUS: std::cell::RefCell<Option<FocusHandle>> = const { std::cell::RefCell::new(None) };
+
     static TOP_TRAP: std::cell::RefCell<std::collections::HashMap<gpui::WindowId, (FocusHandle, FocusHandle)>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
 type TabActions = Rc<Vec<(Box<dyn gpui::Action>, bool)>>;
 
+fn modals<R>(f: impl FnOnce(&mut ModalFrames) -> R) -> R {
+    MODALS.with(|m| f(&mut m.borrow_mut()))
+}
+
+fn window_id(window: &Window) -> gpui::WindowId {
+    window.window_handle().window_id()
+}
+
 pub fn note_dialog() {
-    DIALOG_SHOWN.with(|d| d.set(true));
+    modals(|m| {
+        if let Some(f) = m.drawn() {
+            f.dialog = true;
+        }
+    });
 }
 
 pub fn note_return_focus(window: &Window, cx: &App) {
-    if !DIALOG_SHOWN.with(Cell::get) {
-        let focused = window.focused(cx);
-        RETURN_FOCUS.with(|r| *r.borrow_mut() = focused);
+    if DIALOG_TRAPS.with(|m| m.borrow().values().any(|t| t.contains_focused(window, cx))) {
+        return;
     }
+    let focused = window.focused(cx);
+    modals(|m| {
+        let f = m.frame(window_id(window));
+        if !f.dialog {
+            f.return_focus = focused;
+        }
+    });
 }
 
-pub fn take_return_focus() -> Option<FocusHandle> {
-    RETURN_FOCUS.with(|r| r.borrow_mut().take())
+pub fn take_return_focus(window: &Window) -> Option<FocusHandle> {
+    modals(|m| m.frame(window_id(window)).return_focus.take())
+}
+
+fn dialog_return_focus(window: &Window) -> Option<Option<FocusHandle>> {
+    let win = window_id(window);
+    modals(|m| {
+        let closing = m.is_closing(win);
+        let f = m.frame(win);
+        may_restore_focus(f.dialog, closing).then(|| f.return_focus.clone())
+    })
 }
 
 pub fn restore_dialog_focus(window: &mut Window, cx: &mut App) {
-    if !may_restore_focus(
-        DIALOG_SHOWN.with(Cell::get),
-        CLOSING.with(|c| !c.borrow().is_empty()),
-    ) {
-        return;
-    }
-    if let Some(f) = take_return_focus() {
+    if let Some(Some(f)) = dialog_return_focus(window) {
         window.focus(&f, cx);
     }
+}
+
+pub fn restore_dialog_focus_in(root: &FocusHandle, window: &mut Window, cx: &mut App) {
+    if let Some(back) = dialog_return_focus(window) {
+        let back = back.filter(|f| root.contains(f, window)).unwrap_or_else(|| root.clone());
+        window.focus(&back, cx);
+    }
+}
+
+pub fn forget_window(window: gpui::WindowId) {
+    modals(|m| m.forget(window));
 }
 
 fn may_restore_focus(dialog_shown: bool, dialog_closing: bool) -> bool {
@@ -2198,7 +2275,7 @@ fn ensure_dialog_trap(id_prefix: &'static str, use_default_btn: bool, window: &m
     } else {
         trap.clone()
     };
-    let win = window.window_handle().window_id();
+    let win = window_id(window);
     if TOP_TRAP.with(|t| t.borrow_mut().insert(win, (trap, initial))).is_some() {
         return;
     }
@@ -2226,16 +2303,16 @@ fn dialog_tab_step(trap: &FocusHandle, back: bool, window: &mut Window, cx: &mut
     window.focus(trap, cx);
 }
 
-pub fn take_faded_out() -> bool {
-    FADED_OUT.with(|f| f.replace(false))
+pub fn take_faded_out(window: &Window) -> bool {
+    modals(|m| std::mem::take(&mut m.frame(window_id(window)).faded_out))
 }
 
-pub fn clear_faded_out() {
-    FADED_OUT.with(|f| f.set(false));
+fn modal_opacity(window: &Window) -> f32 {
+    modals(|m| m.frame(window_id(window)).opacity)
 }
 
-pub fn modal_opacity() -> f32 {
-    MODAL_OPACITY.with(Cell::get)
+fn dialog_closing(id_prefix: &'static str, window: &Window) -> bool {
+    modals(|m| m.closing.contains_key(&(window_id(window), id_prefix)))
 }
 
 fn fade_then(
@@ -2243,23 +2320,24 @@ fn fade_then(
     handler: DialogHandler,
 ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
     move |ev, window, cx| {
-        if CLOSING.with(|c| c.borrow().contains_key(id_prefix)) {
+        if dialog_closing(id_prefix, window) {
             return;
         }
         if motion::is_reduced(cx) {
             handler(ev, window, cx);
             return;
         }
-        CLOSING.with(|c| c.borrow_mut().insert(id_prefix, std::time::Instant::now()));
+        let win = window_id(window);
+        modals(|m| m.closing.insert((win, id_prefix), std::time::Instant::now()));
         window.refresh();
         let ev = ev.clone();
         let handler = handler.clone();
         window
             .spawn(cx, async move |cx| {
                 cx.background_executor().timer(motion::EXIT_NORMAL).await;
+                modals(|m| m.closing.remove(&(win, id_prefix)));
                 let _ = cx.update(|window, cx| {
-                    CLOSING.with(|c| c.borrow_mut().remove(id_prefix));
-                    FADED_OUT.with(|f| f.set(true));
+                    modals(|m| m.frame(win).faded_out = true);
                     handler(&ev, window, cx);
                     window.refresh();
                 });
@@ -2269,38 +2347,40 @@ fn fade_then(
 }
 
 fn closing_frame(id_prefix: &'static str) -> Option<(f32, f32)> {
-    let start = CLOSING.with(|c| c.borrow().get(id_prefix).copied())?;
+    let start = modals(|m| m.closing.get(&(m.drawing?, id_prefix)).copied())?;
     Some(
         motion::exit_frame(start.elapsed(), motion::EXIT_NORMAL, motion::EXIT_DY, false)
             .unwrap_or((0.0, motion::EXIT_DY)),
     )
 }
 
-pub fn begin_modal_frame() {
-    MODAL_SHOWN.with(|m| m.set(false));
-    DIALOG_SHOWN.with(|d| d.set(false));
-    MODAL_OPACITY.with(|m| m.set(1.0));
+pub fn begin_modal_frame(window: &Window) {
+    modals(|m| m.begin(window_id(window)));
 }
 
 pub fn note_modal() {
-    MODAL_SHOWN.with(|m| m.set(true));
-    note_dialog();
+    modals(|m| {
+        if let Some(f) = m.drawn() {
+            f.modal = true;
+            f.dialog = true;
+        }
+    });
 }
 
-pub fn modal_shown() -> bool {
-    MODAL_SHOWN.with(|m| m.get())
+pub fn modal_shown(window: &Window) -> bool {
+    modals(|m| m.frame(window_id(window)).modal)
 }
 
 pub fn modal_smoke_layer(t: &FluentTheme) -> impl IntoElement {
     let smoke = t.smoke_fill_default;
     gpui::canvas(
         |bounds, window, _cx| {
-            modal_shown().then(|| window.insert_hitbox(bounds, gpui::HitboxBehavior::BlockMouse))
+            modal_shown(window).then(|| window.insert_hitbox(bounds, gpui::HitboxBehavior::BlockMouse))
         },
         move |bounds, hitbox, window, _cx| {
             if hitbox.is_some() {
                 let mut c = smoke;
-                c.alpha *= modal_opacity();
+                c.alpha *= modal_opacity(window);
                 window.paint_quad(gpui::PaintQuad::new(bounds).background(c));
             }
         },
@@ -2337,6 +2417,37 @@ pub fn render_content_dialog(
         None,
         None,
         true,
+        DialogSize::Content,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_content_dialog_wide(
+    id_prefix: &'static str,
+    title_text: impl Into<SharedString>,
+    body_el: AnyElement,
+    primary_label: impl Into<SharedString>,
+    close_label: impl Into<SharedString>,
+    t: &FluentTheme,
+    on_primary: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    render_content_dialog_with(
+        id_prefix,
+        title_text,
+        body_el,
+        primary_label,
+        close_label,
+        false,
+        false,
+        t,
+        on_primary,
+        on_close,
+        true,
+        None,
+        None,
+        true,
+        DialogSize::Wide,
     )
 }
 
@@ -2369,6 +2480,7 @@ pub fn render_content_dialog_focused(
         Some(focus),
         None,
         false,
+        DialogSize::Content,
     )
 }
 
@@ -2400,6 +2512,7 @@ pub fn render_content_dialog_async(
         None,
         None,
         false,
+        DialogSize::Content,
     )
 }
 
@@ -2411,6 +2524,7 @@ pub fn render_content_dialog3(
     primary_label: impl Into<SharedString>,
     secondary_label: impl Into<SharedString>,
     close_label: impl Into<SharedString>,
+    danger: bool,
     primary_disabled: bool,
     t: &FluentTheme,
     on_primary: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -2423,7 +2537,7 @@ pub fn render_content_dialog3(
         body_el,
         primary_label,
         close_label,
-        false,
+        danger,
         primary_disabled,
         t,
         on_primary,
@@ -2432,6 +2546,7 @@ pub fn render_content_dialog3(
         None,
         Some((secondary_label.into(), Rc::new(on_secondary))),
         true,
+        DialogSize::Content,
     )
 }
 
@@ -2451,6 +2566,12 @@ pub fn trap_tab<E: gpui::InteractiveElement>(
     el
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DialogSize {
+    Content,
+    Wide,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_content_dialog_with(
     id_prefix: &'static str,
@@ -2467,6 +2588,7 @@ fn render_content_dialog_with(
     focus: Option<&(FocusHandle, FocusHandle)>,
     secondary: Option<(SharedString, DialogHandler)>,
     handle_keys: bool,
+    size: DialogSize,
 ) -> AnyElement {
     let secondary_btn = secondary.map(|(label, f)| {
         FluentButton::new((id_prefix, 3usize))
@@ -2478,7 +2600,7 @@ fn render_content_dialog_with(
         Rc::new(fade_then(id_prefix, on_primary))
     } else {
         Rc::new(move |ev, window, cx| {
-            if !CLOSING.with(|c| c.borrow().contains_key(id_prefix)) {
+            if !dialog_closing(id_prefix, window) {
                 on_primary(ev, window, cx);
             }
         })
@@ -2523,41 +2645,61 @@ fn render_content_dialog_with(
         close_btn = close_btn.focus_handle(def).force_focus_ring(true);
     }
     note_modal();
-    clear_faded_out();
     let exit = closing_frame(id_prefix);
-    if let Some((f, _)) = exit {
-        MODAL_OPACITY.with(|m| m.set(m.get().min(f)));
-    }
+    modals(|m| {
+        if let Some(d) = m.drawn() {
+            d.faded_out = false;
+            if let Some((f, _)) = exit {
+                d.opacity = d.opacity.min(f);
+            }
+        }
+    });
 
+    let close_btn = (!close_label_empty).then_some(close_btn);
     let card = v_flex()
-        .min_w(px(340.0))
-        .max_w(px(548.0))
         .rounded(px(8.0))
         .border_1()
         .border_color(t.surface_stroke_default)
         .overflow_hidden()
-        .shadow(flyout_shadows(t))
-        .child(
-            v_flex()
-                .w_full()
-                .bg(t.solid_bg_tertiary)
-                .p(px(24.0))
-                .gap(px(12.0))
-                .child(subtitle(title_text).text_color(t.text_primary))
-                .child(body_el),
-        )
-        .child(
-            h_flex()
-                .w_full()
-                .bg(t.solid_bg_base)
-                .border_t_1()
-                .border_color(t.card_stroke_default)
-                .p(px(24.0))
-                .gap(px(8.0))
-                .child(div().flex_1().min_w_0().child(primary_btn))
-                .children(secondary_btn.map(|b| div().flex_1().min_w_0().child(b)))
-                .child(div().flex_1().min_w_0().child(close_btn)),
-        );
+        .shadow(flyout_shadows(t));
+    let content = v_flex()
+        .w_full()
+        .bg(t.solid_bg_tertiary)
+        .gap(px(12.0))
+        .child(subtitle(title_text).text_color(t.text_primary))
+        .child(body_el);
+    let buttons = h_flex()
+        .w_full()
+        .bg(t.solid_bg_base)
+        .border_t_1()
+        .border_color(t.card_stroke_default)
+        .gap(px(8.0));
+    let card = match size {
+        DialogSize::Content => card
+            .min_w(px(340.0))
+            .max_w(px(548.0))
+            .child(content.p(px(24.0)))
+            .child(
+                buttons
+                    .p(px(24.0))
+                    .child(div().flex_1().min_w_0().child(primary_btn))
+                    .children(secondary_btn.map(|b| div().flex_1().min_w_0().child(b)))
+                    .children(close_btn.map(|b| div().flex_1().min_w_0().child(b))),
+            ),
+        DialogSize::Wide => card
+            .w(gpui::relative(0.92))
+            .max_w(px(960.0))
+            .max_h(gpui::relative(0.9))
+            .child(content.flex_1().min_h_0().p(px(20.0)))
+            .child(
+                buttons
+                    .flex_none()
+                    .p(px(16.0))
+                    .justify_end()
+                    .children(close_btn.map(|b| b.min_w(px(110.0))))
+                    .child(primary_btn.min_w(px(120.0))),
+            ),
+    };
 
     let mut backdrop = div()
         .id((id_prefix, 0usize))
@@ -2575,7 +2717,8 @@ fn render_content_dialog_with(
         })
         .on_scroll_wheel(|_, _, cx| {
             cx.stop_propagation();
-        });
+        })
+        .when(size == DialogSize::Wide, |d| d.occlude());
     if let Some((f, dy)) = exit {
         return backdrop
             .child(card.top(px(dy)))
@@ -3847,6 +3990,36 @@ pub fn render_fluent_text_box(
         )
 }
 
+pub fn render_fluent_text_area(
+    id: impl Into<ElementId>,
+    state: &Entity<TextareaState>,
+    height_px: f32,
+    window: &Window,
+    cx: &App,
+) -> gpui::Stateful<Div> {
+    let t = FluentTheme::of(cx);
+    let focused = gpui::Focusable::focus_handle(state.read(cx), cx).is_focused(window);
+    div()
+        .id(id)
+        .w_full()
+        .h(px(height_px))
+        .rounded(px(4.0))
+        .overflow_hidden()
+        .bg(if focused { t.control_fill_input_active } else { t.control_fill_default })
+        .border_1()
+        .border_color(if focused { t.text_control_border_bottom_focused } else { t.text_control_border_default })
+        .p(px(4.0))
+        .child(
+            Textarea::new(state)
+                .appearance(false)
+                .bordered(false)
+                .h(px(height_px - 10.0))
+                .font_family("Cascadia Mono")
+                .text_size(px(13.0))
+                .text_color(t.text_primary),
+        )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_fluent_number_box(
     id_prefix: &'static str,
@@ -4108,7 +4281,26 @@ impl RenderOnce for FluentCheckBox {
 
 #[cfg(test)]
 mod tests {
-    use super::{DropdownNav, combo_width_for, dropdown_nav};
+    use super::{DropdownNav, ModalFrames, combo_width_for, dropdown_nav};
+
+    #[test]
+    fn dialog_state_belongs_to_one_window_s20_h9_h13() {
+        let _why = br_testwhy::why!("s20 H9/H13: a dialog fading out while its window closed stayed invisible in the next window, and focus was given back only in the main window; open and closing dialogs are kept per window and go with it");
+        let main = gpui::WindowId::from(1);
+        let editor = gpui::WindowId::from(2);
+        let mut m = ModalFrames::default();
+        m.begin(editor);
+        m.drawn().unwrap().dialog = true;
+        m.closing.insert((editor, "gate-assist-compose"), std::time::Instant::now());
+        m.begin(main);
+        assert!(!m.frame(main).dialog);
+        assert!(m.frame(editor).dialog, "drawing one window keeps the dialog of the other");
+        assert!(m.is_closing(editor));
+        assert!(!m.is_closing(main));
+        m.forget(editor);
+        assert!(m.closing.is_empty(), "a closed window leaves no closing dialog behind");
+        assert!(!m.frame(editor).dialog);
+    }
 
     #[test]
     fn dialog_close_restores_focus_only_when_gone_s19_focus() {

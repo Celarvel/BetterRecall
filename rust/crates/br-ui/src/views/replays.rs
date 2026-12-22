@@ -554,7 +554,7 @@ impl ReplaysView {
         self.in_app_player
             .update(cx, |p, cx| p.stop_and_clear(window, cx));
         self.dialog = None;
-        let back = crate::fluent::controls::take_return_focus().unwrap_or_else(|| self.focus_handle.clone());
+        let back = crate::fluent::controls::take_return_focus(window).unwrap_or_else(|| self.focus_handle.clone());
         window.focus(&back, cx);
         cx.notify();
     }

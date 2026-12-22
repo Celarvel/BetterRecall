@@ -8,6 +8,7 @@ use std::time::Duration;
 use std::sync::atomic::Ordering;
 
 use br_contracts::gate_names::gate_rule_name_ok;
+use br_contracts::mcp_prompt;
 use br_contracts::mcp_tools::{
     AppSpan, AppUse, MCP_TOOLS, McpApproval, McpReplay, McpToolDef, McpToolsState, mcp_tool,
 };
@@ -454,7 +455,7 @@ impl CommandProcessor {
                 .filter(|m| super::valid_gate_message_name(m))
                 .ok_or("Give the message name (letters, digits, _ . - :, up to 64).")?;
             return Ok(GateOutPrep {
-                detail: format!("It will send the message \"{name}\" to Recall Gate rules that listen for outside or MCP messages."),
+                detail: mcp_prompt::fill(mcp_prompt::DETAIL_SEND, name),
                 name: name.to_string(),
                 payload,
                 no_ask: false,
@@ -470,7 +471,7 @@ impl CommandProcessor {
             return Err("No such rule.".to_string());
         }
         Ok(GateOutPrep {
-            detail: format!("It will run the Recall Gate rule \"{rule}\"."),
+            detail: mcp_prompt::fill(mcp_prompt::DETAIL_RUN, rule),
             name: rule.to_string(),
             payload,
             no_ask: v.get("mcp").and_then(Value::as_bool).unwrap_or(false),
@@ -508,10 +509,11 @@ impl CommandProcessor {
             return Err(Self::ERR_GATE_NOTHING.to_string());
         }
         let head = match (tool, old.is_some()) {
-            ("gate_delete", _) => format!("It will delete the rule \"{name}\":"),
-            (_, true) => format!("It will change the rule \"{name}\":"),
-            _ => format!("It will add the rule \"{name}\":"),
+            ("gate_delete", _) => mcp_prompt::DETAIL_DELETE,
+            (_, true) => mcp_prompt::DETAIL_CHANGE,
+            _ => mcp_prompt::DETAIL_ADD,
         };
+        let head = mcp_prompt::fill(head, &name);
         let diff = gate_diff(old, new, same_meaning).ok_or(Self::ERR_GATE_DIFF)?;
         Ok(GatePrep { rule: name, toml, detail: format!("{head}\n{diff}") })
     }
@@ -829,7 +831,7 @@ impl CommandProcessor {
 
     fn mcp_settings_detail(&self, patch: &Value) -> String {
         let cur = serde_json::to_value(self.settings()).unwrap_or(Value::Null);
-        let mut out = String::from("It will change:");
+        let mut out = String::from(mcp_prompt::DETAIL_SETTINGS);
         if let Value::Object(groups) = patch {
             for (group, keys) in groups {
                 if let Value::Object(keys) = keys {

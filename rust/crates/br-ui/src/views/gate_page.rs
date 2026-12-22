@@ -64,7 +64,7 @@ pub(crate) const NOTICE_GATE_LOCKED: &str = "gateLocked";
 
 #[derive(Debug, Clone)]
 enum PendingGateAction {
-    SetToml(String),
+    SetToml { toml: String, base: Option<String> },
     ImportToml(String),
     EnableRule { rule: String, on: bool },
     WhileLocked { rule: String, on: bool },
@@ -75,6 +75,7 @@ enum PendingGateAction {
 #[derive(Debug, Clone)]
 pub enum ExternalSave {
     Saved,
+    Changed,
     Failed(Vec<String>),
     Cancelled(String),
 }
@@ -94,6 +95,7 @@ pub struct GateView {
     edit_session: Option<GateEditBeginReply>,
     dialog: Option<GateDialog>,
     editor_input: Entity<TextareaState>,
+    editor_base: Option<String>,
     presence_input: Entity<InputState>,
     presence_busy: bool,
     pending_presence: Option<PendingGateAction>,
@@ -181,6 +183,7 @@ impl GateView {
             edit_session: None,
             dialog: None,
             editor_input,
+            editor_base: None,
             presence_input,
             presence_busy: false,
             pending_presence: None,
@@ -480,6 +483,7 @@ impl GateView {
                 this.busy = false;
                 match res {
                     Ok(toml) => {
+                        this.editor_base = Some(br_core::rules_hash(&toml));
                         this.editor_input.update(cx, |st, cx| {
                             st.set_value(toml, window, cx);
                             st.focus(window, cx);
@@ -525,9 +529,11 @@ impl GateView {
         cx.notify();
         let agent = self.agent.clone();
         let toml_call = toml.clone();
+        let base = self.editor_base.clone();
+        let base_call = base.clone();
         cx.spawn_in(window, async move |weak, cx| {
             let res = cx
-                .background_spawn(async move { agent.gate_set(&toml_call) })
+                .background_spawn(async move { agent.gate_set(&toml_call, base_call.as_deref()) })
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| {
                 match res {
@@ -540,14 +546,12 @@ impl GateView {
                         this.reload_after_change(cx);
                     }
                     Err(e) if AgentErrors::is_presence_required(&e.message) => {
-                        this.pending_presence = Some(PendingGateAction::SetToml(toml));
+                        this.pending_presence = Some(PendingGateAction::SetToml { toml, base });
                         this.review_then_presence(&e.message, window, cx);
                     }
                     Err(e) => {
-                        this.dialog = Some(GateDialog::Editor {
-                            errors: split_error_lines(&friendly_error_text(e.kind, Some(&e.message))),
-                            saving: false,
-                        });
+                        let errors = this.editor_errors(&e);
+                        this.dialog = Some(GateDialog::Editor { errors, saving: false });
                     }
                 }
                 cx.notify();
@@ -556,7 +560,22 @@ impl GateView {
         .detach();
     }
 
-    pub fn save_external(&mut self, toml: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn editor_errors(&mut self, e: &AgentError) -> Vec<String> {
+        if AgentErrors::is_rules_changed(&e.message) {
+            self.editor_base = None;
+            return vec![tr("The rules were changed somewhere else since you opened them. Save again to replace them with yours, or cancel to keep them.").to_string()];
+        }
+        split_error_lines(&friendly_error_text(e.kind, Some(&e.message)))
+    }
+
+    fn external_failure(e: &AgentError) -> ExternalSave {
+        if AgentErrors::is_rules_changed(&e.message) {
+            return ExternalSave::Changed;
+        }
+        ExternalSave::Failed(split_error_lines(&friendly_error_text(e.kind, Some(&e.message))))
+    }
+
+    pub fn save_external(&mut self, toml: String, base: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if self.external_save {
             return;
         }
@@ -567,9 +586,10 @@ impl GateView {
         self.external_save = true;
         let agent = self.agent.clone();
         let toml_call = toml.clone();
+        let base_call = base.clone();
         cx.spawn_in(window, async move |weak, cx| {
             let res = cx
-                .background_spawn(async move { agent.gate_set(&toml_call) })
+                .background_spawn(async move { agent.gate_set(&toml_call, base_call.as_deref()) })
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| {
                 match res {
@@ -579,15 +599,12 @@ impl GateView {
                         cx.emit(ExternalSave::Saved);
                     }
                     Err(e) if AgentErrors::is_presence_required(&e.message) => {
-                        this.pending_presence = Some(PendingGateAction::SetToml(toml));
+                        this.pending_presence = Some(PendingGateAction::SetToml { toml, base });
                         this.review_then_presence(&e.message, window, cx);
                     }
                     Err(e) => {
                         this.external_save = false;
-                        cx.emit(ExternalSave::Failed(split_error_lines(&friendly_error_text(
-                            e.kind,
-                            Some(&e.message),
-                        ))));
+                        cx.emit(Self::external_failure(&e));
                     }
                 }
                 cx.notify();
@@ -1020,7 +1037,7 @@ impl GateView {
             cx.notify();
             return;
         }
-        if let Some(PendingGateAction::SetToml(_)) = pending {
+        if let Some(PendingGateAction::SetToml { .. }) = pending {
             self.dialog = Some(GateDialog::Editor {
                 errors: vec![text],
                 saving: false,
@@ -1047,7 +1064,7 @@ impl GateView {
             let res: Result<(), AgentError> = cx
                 .background_spawn(async move {
                     match action_bg {
-                        PendingGateAction::SetToml(toml) => agent.gate_set(&toml),
+                        PendingGateAction::SetToml { toml, base } => agent.gate_set(&toml, base.as_deref()),
                         PendingGateAction::ImportToml(toml) => agent.gate_import(&toml),
                         PendingGateAction::EnableRule { rule, on } => agent.gate_enable(&rule, on),
                         PendingGateAction::WhileLocked { rule, on } => agent.gate_while_locked(&rule, on),
@@ -1066,10 +1083,7 @@ impl GateView {
                             this.reload_after_change(cx);
                             cx.emit(ExternalSave::Saved);
                         }
-                        Err(e) => cx.emit(ExternalSave::Failed(split_error_lines(&friendly_error_text(
-                            e.kind,
-                            Some(&e.message),
-                        )))),
+                        Err(e) => cx.emit(Self::external_failure(&e)),
                     }
                     cx.notify();
                     return;
@@ -1099,15 +1113,15 @@ impl GateView {
                         this.reload_after_change(cx);
                     }
                     Err(e) => {
-                        let text = friendly_error_text(e.kind, Some(&e.message));
-                        if let PendingGateAction::SetToml(_) = action {
-                            this.dialog = Some(GateDialog::Editor {
-                                errors: split_error_lines(&text),
-                                saving: false,
-                            });
+                        if let PendingGateAction::SetToml { .. } = action {
+                            let errors = this.editor_errors(&e);
+                            this.dialog = Some(GateDialog::Editor { errors, saving: false });
                         } else {
                             this.dialog = None;
-                            this.banner = Some((InfoBarSeverity::Error, text));
+                            this.banner = Some((
+                                InfoBarSeverity::Error,
+                                friendly_error_text(e.kind, Some(&e.message)),
+                            ));
                         }
                     }
                 }

@@ -3883,19 +3883,19 @@ impl SettingsShellView {
                         FluentInfoBar::new(
                             "settings-shots-no-confirm-bar",
                             InfoBarSeverity::Error,
-                            "Warning: screenshots will be sent without asking",
-                            "You will not see the image before it leaves BetterRecall.",
+                            tr("Warning: screenshots will be sent without asking"),
+                            tr("You will not see the image before it leaves BetterRecall."),
                         )
                         .closable(false)
                         .into_any_element(),
                     )
-                    .child(body(SHOTS_NO_CONFIRM_TEXT).text_color(t.text_primary))
+                    .child(body(tr(SHOTS_NO_CONFIRM_TEXT)).text_color(t.text_primary))
                     .into_any_element();
                 Some(render_content_dialog(
                     "settings-shots-no-confirm",
-                    "Send screenshots without asking?",
+                    tr("Send screenshots without asking?"),
                     body_el,
-                    "Turn off confirmation",
+                    tr("Turn off confirmation"),
                     tr("Cancel"),
                     true,
                     false,

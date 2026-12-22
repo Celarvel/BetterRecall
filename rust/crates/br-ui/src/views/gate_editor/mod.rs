@@ -25,7 +25,10 @@ use gpui_component::text::{TableData, TextView, TextViewStyle};
 use gpui_component::{Root, TitleBar, h_flex, v_flex};
 use toml_edit::DocumentMut;
 
-use crate::fluent::controls::{DropdownNav, FluentButton, FluentDropdownButton, FluentToggleSwitch, render_content_dialog, render_content_dialog3, render_fluent_text_box};
+use crate::fluent::controls::{
+    DropdownNav, FluentButton, FluentDropdownButton, FluentToggleSwitch, begin_modal_frame, forget_window,
+    note_return_focus, render_content_dialog, render_content_dialog3, render_fluent_text_box, restore_dialog_focus_in,
+};
 use crate::fluent::icons::{LOCK, WARNING, glyph_icon};
 use crate::fluent::title_bar::FluentTitleBar;
 use crate::fluent::tokens::FluentTheme;
@@ -186,6 +189,18 @@ struct EditorGlobal(Option<EditorSlot>);
 
 impl Global for EditorGlobal {}
 
+struct KeptEdit {
+    text: String,
+    base: String,
+    view: EditorView,
+    rule: Option<String>,
+}
+
+#[derive(Default)]
+struct KeptGlobal(Option<KeptEdit>);
+
+impl Global for KeptGlobal {}
+
 pub fn open(agent: Arc<dyn AgentApi>, rule: Option<String>, cx: &mut App) {
     if let Some((handle, editor)) = cx
         .try_global::<EditorGlobal>()
@@ -254,11 +269,31 @@ pub fn open(agent: Arc<dyn AgentApi>, rule: Option<String>, cx: &mut App) {
 }
 
 pub fn close_now(cx: &mut App) {
-    let Some(handle) = cx.try_global::<EditorGlobal>().and_then(|g| g.0.as_ref()).map(|s| s.handle) else {
+    let Some((handle, editor)) = cx
+        .try_global::<EditorGlobal>()
+        .and_then(|g| g.0.as_ref())
+        .map(|s| (s.handle, s.editor.clone()))
+    else {
         return;
     };
     cx.set_global(EditorGlobal(None));
-    let _ = handle.update(cx, |_, window, _| window.remove_window());
+    let kept = handle
+        .update(cx, |_, window, cx| {
+            let kept = editor.update(cx, |e, cx| e.unsaved(window, cx));
+            window.remove_window();
+            kept
+        })
+        .ok()
+        .flatten();
+    if kept.is_some() {
+        cx.set_global(KeptGlobal(kept));
+    }
+}
+
+pub fn reopen_kept(agent: Arc<dyn AgentApi>, cx: &mut App) {
+    if cx.try_global::<KeptGlobal>().is_some_and(|k| k.0.is_some()) {
+        open(agent, None, cx);
+    }
 }
 
 pub fn apply_capturable(capturable: bool, cx: &mut App) {
@@ -313,6 +348,7 @@ pub struct GateEditor {
     load_error: Option<String>,
     pub(crate) text: String,
     saved_text: String,
+    base: String,
     pub(crate) doc: Option<DocumentMut>,
     parse_error: Option<(String, Option<std::ops::Range<usize>>)>,
     pub(crate) selected_rule: Option<usize>,
@@ -332,6 +368,7 @@ pub struct GateEditor {
     status: Option<String>,
     close_prompt: bool,
     discard_prompt: bool,
+    changed_prompt: bool,
     close_after_save: bool,
     saving_text: Option<String>,
     insert_menu: Option<InsertMenu>,
@@ -498,10 +535,22 @@ impl GateEditor {
             if window.is_window_active() {
                 if this.load_locked && !this.loaded && !this.unlocking {
                     this.load(window, cx);
+                } else {
+                    this.follow_outside_changes(window, cx);
                 }
             } else if this.node_menu.take().is_some() {
                 cx.notify();
             }
+        }));
+        subs.push(cx.on_focus_lost(window, |this, window, cx| {
+            let root = this.focus.clone();
+            restore_dialog_focus_in(&root, window, cx);
+        }));
+        crate::presence::watch(crate::presence::Slot::Editor, window, cx);
+        let win = window.window_handle().window_id();
+        subs.push(cx.on_release(move |_, cx| {
+            forget_window(win);
+            crate::presence::window_active(crate::presence::Slot::Editor, false, cx);
         }));
         let mut this = Self {
             agent,
@@ -516,6 +565,7 @@ impl GateEditor {
             load_error: None,
             text: String::new(),
             saved_text: String::new(),
+            base: String::new(),
             doc: None,
             parse_error: None,
             selected_rule: None,
@@ -535,6 +585,7 @@ impl GateEditor {
             status: None,
             close_prompt: false,
             discard_prompt: false,
+            changed_prompt: false,
             close_after_save: false,
             saving_text: None,
             insert_menu: None,
@@ -567,29 +618,132 @@ impl GateEditor {
                 }
                 match res {
                     Ok(toml) => {
-                        let toml = if toml.trim().is_empty() { "version = 1\n".to_string() } else { toml };
                         this.loaded = true;
                         this.load_error = None;
                         this.load_locked = false;
                         this.unlock_view = None;
-                        this.saved_text = toml.clone();
-                        this.text = toml;
-                        this.undo.clear();
-                        this.redo.clear();
-                        this.reparse(cx);
-                        this.code_stale = true;
-                        let name = this.initial_rule.take();
-                        let idx = name
-                            .and_then(|n| this.doc.as_ref().and_then(|d| graph::rule_index(d, &n)))
-                            .or_else(|| this.rule_count().gt(&0).then_some(0));
-                        this.select_rule(idx, window, cx);
-                        let h = this.canvas_focus.clone();
-                        window.focus(&h, cx);
+                        let kept = cx.try_global::<KeptGlobal>().is_some().then(|| std::mem::take(cx.global_mut::<KeptGlobal>()));
+                        let asked = this.initial_rule.clone();
+                        this.show_rules(toml, window, cx);
+                        if let Some(kept) = kept.and_then(|k| k.0) {
+                            this.restore(kept, asked, window, cx);
+                        }
+                        this.focus_view(window, cx);
                     }
                     Err(e) => {
                         this.load_locked = e.kind == AgentErrorKind::Locked;
                         this.load_error = Some(friendly_error_text(e.kind, Some(&e.message)));
                     }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn unsaved(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<KeptEdit> {
+        if !self.loaded {
+            return None;
+        }
+        self.commit_props(window, cx);
+        self.is_dirty().then(|| KeptEdit {
+            text: self.text.clone(),
+            base: self.base.clone(),
+            view: self.view,
+            rule: self.selected_rule_name(),
+        })
+    }
+
+    fn restore(&mut self, kept: KeptEdit, asked: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if kept.text == self.text {
+            return;
+        }
+        self.push_undo();
+        self.text = kept.text;
+        self.base = kept.base;
+        self.view = kept.view;
+        self.after_text_replaced(window, cx);
+        let idx = self.doc.as_ref().and_then(|d| {
+            [asked, kept.rule].into_iter().flatten().find_map(|name| graph::rule_index(d, &name))
+        });
+        if idx.is_some() {
+            self.select_rule(idx, window, cx);
+        }
+        self.status = Some(tr("Your unsaved changes from before the lock are back.").to_string());
+    }
+
+    fn show_rules(&mut self, toml: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.base = br_core::rules_hash(&toml);
+        let toml = if toml.trim().is_empty() { "version = 1\n".to_string() } else { toml };
+        self.saved_text = toml.clone();
+        self.text = toml;
+        self.undo.clear();
+        self.redo.clear();
+        self.reparse(cx);
+        self.code_stale = true;
+        let name = self.initial_rule.take();
+        let idx = name
+            .and_then(|n| self.doc.as_ref().and_then(|d| graph::rule_index(d, &n)))
+            .or_else(|| self.rule_count().gt(&0).then_some(0));
+        self.select_rule(idx, window, cx);
+        if self.view == EditorView::Code {
+            self.sync_code(false, window, cx);
+        }
+    }
+
+    fn follow_outside_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_follow(cx) || self.is_dirty() {
+            return;
+        }
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let Ok(toml) = cx.background_spawn(async move { agent.gate_get() }).await else {
+                return;
+            };
+            let _ = weak.update_in(cx, |this, window, cx| {
+                if br_core::rules_hash(&toml) == this.base {
+                    this.initial_rule = None;
+                    return;
+                }
+                if !this.can_follow(cx) {
+                    return;
+                }
+                this.commit_props(window, cx);
+                if !this.is_dirty() {
+                    this.reload_rules(toml, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn can_follow(&self, cx: &App) -> bool {
+        self.loaded && !self.saving && !self.modal_up(cx)
+    }
+
+    fn reload_rules(&mut self, toml: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.initial_rule.is_none() {
+            self.initial_rule = self.selected_rule_name();
+        }
+        self.errors.clear();
+        self.show_rules(toml, window, cx);
+        self.status = Some(tr("Loaded the rules as they are now.").to_string());
+        cx.notify();
+    }
+
+    fn selected_rule_name(&self) -> Option<String> {
+        let names = graph::rule_names(self.doc.as_ref()?);
+        names.get(self.selected_rule?).cloned()
+    }
+
+    fn drop_and_reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx.background_spawn(async move { agent.gate_get() }).await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                match res {
+                    Ok(toml) => this.reload_rules(toml, window, cx),
+                    Err(e) => this.errors = vec![friendly_error_text(e.kind, Some(&e.message))],
                 }
                 cx.notify();
             });
@@ -720,9 +874,7 @@ impl GateEditor {
     fn after_text_replaced(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reparse(cx);
         self.code_stale = true;
-        if self.view == EditorView::Code {
-            self.sync_code(window, cx);
-        }
+        self.text_changed(window, cx);
         let idx = self.selected_rule;
         self.load_graph(idx, window, cx);
         cx.notify();
@@ -730,7 +882,7 @@ impl GateEditor {
 
     fn text_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.view == EditorView::Code {
-            self.sync_code(window, cx);
+            self.sync_code(true, window, cx);
         }
     }
 
@@ -742,14 +894,20 @@ impl GateEditor {
         }
     }
 
-    fn sync_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn sync_code(&mut self, keep_history: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.code_stale {
             return;
         }
         self.code_stale = false;
         self.suppress_code_event = true;
         let text = self.text.clone();
-        self.code.update(cx, |st, cx| st.set_value(text, window, cx));
+        self.code.update(cx, |st, cx| {
+            if keep_history {
+                st.replace_all(text, window, cx);
+            } else {
+                st.set_value(text, window, cx);
+            }
+        });
         self.suppress_code_event = false;
         self.update_diagnostics(cx);
     }
@@ -767,6 +925,9 @@ impl GateEditor {
         let idx = self.doc.as_ref().and_then(|d| graph::rule_index(d, name));
         if idx.is_some() {
             self.select_rule(idx, window, cx);
+        } else {
+            self.initial_rule = Some(name.to_string());
+            self.follow_outside_changes(window, cx);
         }
     }
 
@@ -825,12 +986,13 @@ impl GateEditor {
             return Vec::new();
         };
         let n = graph::rule_names(doc).len();
+        let locked_default = self.agent.settings().ipc.work_while_locked;
         (0..n)
             .map(|i| match graph::read_rule(doc, i) {
                 Ok(g) => RuleRow {
                     name: g.name(),
                     enabled: g.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true),
-                    while_locked: g.get("while_locked").and_then(|v| v.as_bool()).unwrap_or(false),
+                    while_locked: graph::runs_while_locked(g.get("while_locked"), locked_default),
                     powerful: g.is_powerful(),
                 },
                 Err(_) => RuleRow {
@@ -920,7 +1082,8 @@ impl GateEditor {
         self.text = text;
         self.reparse(cx);
         self.code_stale = true;
-        self.sync_code(window, cx);
+        self.sync_code(true, window, cx);
+        self.focus_view(window, cx);
         cx.notify();
     }
 
@@ -945,7 +1108,8 @@ impl GateEditor {
         self.selected_rule = Some(idx);
         self.reparse(cx);
         self.code_stale = true;
-        self.sync_code(window, cx);
+        self.sync_code(true, window, cx);
+        self.focus_view(window, cx);
         cx.notify();
     }
 
@@ -956,8 +1120,8 @@ impl GateEditor {
         match view {
             EditorView::Code => {
                 self.view = EditorView::Code;
-                self.sync_code(window, cx);
-                self.code.update(cx, |st, cx| st.focus(window, cx));
+                self.sync_code(false, window, cx);
+                self.focus_view(window, cx);
             }
             EditorView::Visual => {
                 if self.parse_error.is_some() {
@@ -969,14 +1133,25 @@ impl GateEditor {
                 let idx = self.selected_rule.filter(|i| *i < self.rule_count()).or_else(|| (self.rule_count() > 0).then_some(0));
                 self.selected_rule = idx;
                 self.load_graph(idx, window, cx);
-                window.focus(&self.canvas_focus.clone(), cx);
+                self.focus_view(window, cx);
             }
         }
         self.status = None;
         cx.notify();
     }
 
+    fn focus_view(&self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.view {
+            EditorView::Code => self.code.update(cx, |st, cx| st.focus(window, cx)),
+            EditorView::Visual => window.focus(&self.canvas_focus, cx),
+        }
+    }
+
     pub(crate) fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_over(Some(self.base.clone()), window, cx);
+    }
+
+    fn save_over(&mut self, base: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         if self.saving || !self.loaded {
             return;
         }
@@ -992,7 +1167,7 @@ impl GateEditor {
         self.status = None;
         let text = self.text.clone();
         self.saving_text = Some(text.clone());
-        self.engine.update(cx, |v, cx| v.save_external(text, window, cx));
+        self.engine.update(cx, |v, cx| v.save_external(text, base, window, cx));
         cx.notify();
     }
 
@@ -1002,6 +1177,7 @@ impl GateEditor {
         match ev {
             ExternalSave::Saved => {
                 self.saved_text = sent.unwrap_or_else(|| self.text.clone());
+                self.base = br_core::rules_hash(&self.saved_text);
                 self.errors.clear();
                 self.status = Some(tr("Rules saved.").to_string());
                 if self.close_after_save && self.is_dirty() {
@@ -1019,6 +1195,7 @@ impl GateEditor {
                     return;
                 }
             }
+            ExternalSave::Changed => self.changed_prompt = true,
             ExternalSave::Failed(lines) => {
                 self.errors = lines;
                 self.close_after_save = false;
@@ -1034,6 +1211,7 @@ impl GateEditor {
     pub(crate) fn modal_up(&self, cx: &gpui::App) -> bool {
         self.close_prompt
             || self.discard_prompt
+            || self.changed_prompt
             || self.assist.is_some()
             || self.unlock_view.is_some()
             || self.engine.read(cx).has_dialog()
@@ -1048,9 +1226,11 @@ impl GateEditor {
         self.errors.clear();
         self.status = None;
         self.after_text_replaced(window, cx);
+        self.focus_view(window, cx);
     }
 
-    fn request_close(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.commit_props(window, cx);
         if self.is_dirty() && self.loaded {
             self.close_prompt = true;
             cx.notify();
@@ -1098,12 +1278,16 @@ impl GateEditor {
                 cx.notify();
             } else if self.assist.is_some() {
                 self.close_rule_assist(cx);
+            } else if self.engine.read(cx).has_dialog() {
+                self.engine.update(cx, |v, cx| v.close_dialog(window, cx));
             } else if self.cv.palette.is_some() {
                 self.cv.palette = None;
             } else if self.insert_menu.is_some() {
                 self.insert_menu = None;
             } else if self.docs_open {
                 self.docs_open = false;
+            } else if self.view == EditorView::Visual && self.props.area_focused(window, cx) {
+                window.focus(&self.canvas_focus, cx);
             } else {
                 return;
             }
@@ -1111,9 +1295,24 @@ impl GateEditor {
             cx.notify();
             return;
         }
-        if self.view == EditorView::Visual && self.canvas_focus.is_focused(window) {
-            self.canvas_key(ev, window, cx);
+        if self.view != EditorView::Visual {
+            return;
         }
+        if self.canvas_focus.is_focused(window) {
+            self.canvas_key(ev, window, cx);
+        } else if !self.modal_up(cx) && self.undo_key(ev, window, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    pub(crate) fn undo_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let m = &ev.keystroke.modifiers;
+        match (m.control && !m.alt, m.shift, ev.keystroke.key.as_str()) {
+            (true, false, "z") => self.undo(window, cx),
+            (true, false, "y") | (true, true, "z") => self.redo(window, cx),
+            _ => return false,
+        }
+        true
     }
 
     fn render_rule_list(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
@@ -1363,6 +1562,8 @@ impl GateEditor {
         let mark_preview = !a.preview_seen;
         a.preview_seen = true;
         a.error = None;
+        a.cancel = rule_assist::SendCancel::default();
+        let ct = a.cancel.token();
         a.step = rule_assist::RuleAssistStep::Busy(tr("Waiting for AI…").to_string());
         cx.notify();
 
@@ -1387,7 +1588,7 @@ impl GateEditor {
                     if let Some(h) = next_hidden {
                         let _ = agent.set_string_setting("ui.noticesHidden", h);
                     }
-                    agent.ai_ruleassist_send(&payload)
+                    agent.ai_ruleassist_send(&payload, &ct)
                 })
                 .await;
             let _ = weak.update_in(cx, |this, _, cx| {
@@ -2005,6 +2206,7 @@ impl GateEditor {
             tr("Save"),
             tr("Don't save"),
             tr("Cancel"),
+            false,
             self.parse_error.is_some(),
             t,
             move |_, window, cx| {
@@ -2032,8 +2234,49 @@ impl GateEditor {
     }
 }
 
+impl GateEditor {
+    fn render_changed_prompt(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        let ent_save = cx.entity();
+        let ent_reload = cx.entity();
+        let ent_cancel = cx.entity();
+        render_content_dialog3(
+            "gate-ed-changed",
+            tr("The rules were changed somewhere else"),
+            body(tr("Your changes start from older rules. Reload shows the rules as they are now and drops your changes. Save anyway replaces them with yours.")).into_any_element(),
+            tr("Save anyway"),
+            tr("Reload"),
+            tr("Cancel"),
+            true,
+            false,
+            t,
+            move |_, window, cx| {
+                ent_save.update(cx, |this, cx| {
+                    this.changed_prompt = false;
+                    this.save_over(None, window, cx);
+                });
+            },
+            move |_, window, cx| {
+                ent_reload.update(cx, |this, cx| {
+                    this.changed_prompt = false;
+                    this.close_after_save = false;
+                    this.drop_and_reload(window, cx);
+                    cx.notify();
+                });
+            },
+            move |_, _, cx| {
+                ent_cancel.update(cx, |this, cx| {
+                    this.changed_prompt = false;
+                    this.close_after_save = false;
+                    cx.notify();
+                });
+            },
+        )
+    }
+}
+
 impl Render for GateEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        begin_modal_frame(window);
         let t = FluentTheme::of(cx);
         if self.props.needs_sync() {
             self.sync_props(window, cx);
@@ -2140,7 +2383,13 @@ impl Render for GateEditor {
             .when_some(assist_dialog, |d, el| d.child(el))
             .when(self.close_prompt, |d| d.child(self.render_close_prompt(&t, cx)))
             .when(self.discard_prompt && !self.close_prompt, |d| d.child(self.render_discard_prompt(&t, cx)))
+            .when(self.changed_prompt, |d| d.child(self.render_changed_prompt(&t, cx)))
             .when_some(engine_dialog, |d, el| d.child(el))
+            .child(
+                gpui::canvas(|_, window, cx| note_return_focus(window, cx), |_, _, _, _| {})
+                    .absolute()
+                    .size_0(),
+            )
     }
 }
 

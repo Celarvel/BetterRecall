@@ -4,18 +4,18 @@
 //! Recall Gate Editor properties panel: rule settings and trigger fields on the trigger node, common and action fields on step nodes.
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
-use gpui_component::input::{InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::{h_flex, v_flex};
 use toml_edit::{InlineTable, Value};
 
 use super::canvas::{step_label, trigger_label};
 use super::graph::{self, POWERFUL_KINDS, TRIGGER_SOURCES};
 use super::{GateEditor, Selection};
-use crate::fluent::controls::{FluentButton, FluentToggleSwitch, render_fluent_text_box};
+use crate::fluent::controls::{FluentButton, FluentToggleSwitch, render_fluent_text_area, render_fluent_text_box};
 use crate::fluent::icons::{WARNING, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption};
@@ -37,11 +37,26 @@ pub enum FieldKey {
     Common(&'static str),
 }
 
+enum FieldInput {
+    Line(Entity<InputState>),
+    Area(Entity<TextareaState>),
+}
+
+impl FieldInput {
+    fn value(&self, cx: &App) -> String {
+        match self {
+            FieldInput::Line(i) => i.read(cx).value().to_string(),
+            FieldInput::Area(i) => i.read(cx).value().to_string(),
+        }
+    }
+}
+
 pub struct PropField {
     key: FieldKey,
     label: &'static str,
     kind: FieldKind,
-    input: Entity<InputState>,
+    input: FieldInput,
+    held: String,
     error: Option<String>,
     _sub: Subscription,
 }
@@ -67,11 +82,24 @@ impl PropsState {
     }
 
     pub fn focus_first(&self, window: &mut Window, cx: &mut gpui::App) {
-        if let Some(f) = self.fields.first() {
-            f.input.update(cx, |st, cx| st.focus(window, cx));
+        match self.fields.first().map(|f| &f.input) {
+            Some(FieldInput::Line(i)) => i.update(cx, |st, cx| st.focus(window, cx)),
+            Some(FieldInput::Area(i)) => i.update(cx, |st, cx| st.focus(window, cx)),
+            None => {}
         }
     }
 }
+
+impl PropsState {
+    pub fn area_focused(&self, window: &Window, cx: &App) -> bool {
+        self.fields.iter().any(|f| match &f.input {
+            FieldInput::Area(i) => gpui::Focusable::focus_handle(i.read(cx), cx).is_focused(window),
+            FieldInput::Line(_) => false,
+        })
+    }
+}
+
+const AREA_H: f32 = 140.0;
 
 type FieldSpec = (FieldKey, &'static str, &'static str, FieldKind);
 
@@ -262,6 +290,19 @@ fn parse_field(text: &str, kind: FieldKind) -> Result<Option<Value>, String> {
     }
 }
 
+fn rule_flag_value(key: &str, on: bool) -> Option<Value> {
+    let clear_when_off = matches!(key, "outside" | "mcp" | "public_name");
+    if clear_when_off && !on { None } else { Some(on.into()) }
+}
+
+fn needs_lines(text: &str) -> bool {
+    text.contains(['\n', '\r'])
+}
+
+fn field_edit(held: &str, now: &str, kind: FieldKind) -> Option<Result<Option<Value>, String>> {
+    (now != held).then(|| parse_field(now, kind))
+}
+
 impl GateEditor {
     fn field_value(&self, key: &FieldKey) -> Option<Value> {
         let g = self.graph.as_ref()?;
@@ -340,23 +381,20 @@ impl GateEditor {
 
     pub(crate) fn commit_props(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for i in 0..self.props.fields.len() {
-            self.commit_field(i, false, window, cx);
+            self.commit_field(i, window, cx);
         }
     }
 
-    fn commit_field(&mut self, idx: usize, allow_remove_empty: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn commit_field(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = self.props.fields.get(idx) else { return };
         let key = f.key.clone();
-        let kind = f.kind;
-        let text = f.input.read(cx).value().to_string();
-        let current = self.field_value(&key);
-        let clearing = allow_remove_empty && text.trim().is_empty() && current.is_some();
-        if !clearing && text == field_text(current.as_ref(), kind) {
+        let text = f.input.value(cx);
+        let Some(parsed) = field_edit(&f.held, &text, f.kind) else {
             if let Some(f) = self.props.fields.get_mut(idx) {
                 f.error = None;
             }
             return;
-        }
+        };
         if key == FieldKey::Rule("name") && text.trim().is_empty() {
             if let Some(f) = self.props.fields.get_mut(idx) {
                 f.error = Some(tr("A rule needs a name.").to_string());
@@ -364,10 +402,11 @@ impl GateEditor {
             cx.notify();
             return;
         }
-        match parse_field(&text, kind) {
+        match parsed {
             Ok(v) => {
                 if let Some(f) = self.props.fields.get_mut(idx) {
                     f.error = None;
+                    f.held = text;
                 }
                 self.apply_field(&key, v);
                 self.commit_graph(window, cx);
@@ -408,17 +447,33 @@ impl GateEditor {
         let mut fields = Vec::with_capacity(specs.len());
         for (i, (key, label, hint, kind)) in specs.into_iter().enumerate() {
             let text = field_text(self.field_value(&key).as_ref(), kind);
-            let input = cx.new(|cx| {
-                let mut st = InputState::new(window, cx).placeholder(tr(hint).to_string());
-                st.set_value(text, window, cx);
-                st
-            });
-            let sub = cx.subscribe_in(&input, window, move |this, _, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
-                    this.commit_field(i, true, window, cx);
-                }
-            });
-            fields.push(PropField { key, label, kind, input, error: None, _sub: sub });
+            let (input, sub) = if needs_lines(&text) {
+                let input = cx.new(|cx| {
+                    let mut st = TextareaState::new(window, cx);
+                    st.set_value(text, window, cx);
+                    st
+                });
+                let sub = cx.subscribe_in(&input, window, move |this, _, ev: &InputEvent, window, cx| {
+                    if matches!(ev, InputEvent::Blur) {
+                        this.commit_field(i, window, cx);
+                    }
+                });
+                (FieldInput::Area(input), sub)
+            } else {
+                let input = cx.new(|cx| {
+                    let mut st = InputState::new(window, cx).placeholder(tr(hint).to_string());
+                    st.set_value(text, window, cx);
+                    st
+                });
+                let sub = cx.subscribe_in(&input, window, move |this, _, ev: &InputEvent, window, cx| {
+                    if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
+                        this.commit_field(i, window, cx);
+                    }
+                });
+                (FieldInput::Line(input), sub)
+            };
+            let held = input.value(cx);
+            fields.push(PropField { key, label, kind, input, held, error: None, _sub: sub });
         }
         self.props.fields = fields;
         let webhook = matches!((&self.selection, self.graph.as_ref()), (Some(Selection::Step(p)), Some(g)) if g.node(p).is_some_and(|n| n.kind == "webhook"));
@@ -565,8 +620,7 @@ impl GateEditor {
 
     fn set_rule_flag(&mut self, key: &'static str, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(g) = self.graph.as_mut() {
-            let clear_when_off = matches!(key, "while_locked" | "outside" | "mcp" | "public_name");
-            g.set(key, if clear_when_off && !on { None } else { Some(on.into()) });
+            g.set(key, rule_flag_value(key, on));
         }
         self.commit_graph(window, cx);
     }
@@ -602,10 +656,14 @@ impl GateEditor {
     }
 
     fn render_field(&self, i: usize, f: &PropField, t: &FluentTheme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let input = match &f.input {
+            FieldInput::Line(st) => render_fluent_text_box(("gate-prop", i), st, false, false, None, window, cx),
+            FieldInput::Area(st) => render_fluent_text_area(("gate-prop", i), st, AREA_H, window, cx),
+        };
         v_flex()
             .gap(px(4.0))
             .child(caption(tr(f.label)).text_color(t.text_secondary))
-            .child(render_fluent_text_box(("gate-prop", i), &f.input, false, false, None, window, cx))
+            .child(input)
             .when_some(f.error.clone(), |d, e| d.child(caption(e).text_color(t.system_critical)))
             .into_any_element()
     }
@@ -628,7 +686,8 @@ impl GateEditor {
                 }
                 col = col.child(chips);
                 let enabled = g.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
-                let locked = g.get("while_locked").and_then(|v| v.as_bool()).unwrap_or(false);
+                let locked_follows = g.get("while_locked").is_none();
+                let locked = graph::runs_while_locked(g.get("while_locked"), self.agent.settings().ipc.work_while_locked);
                 let outside = g.get("outside").and_then(|v| v.as_bool()).unwrap_or(false);
                 let mcp = g.get("mcp").and_then(|v| v.as_bool()).unwrap_or(false);
                 let public_name = g.get("public_name").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -652,10 +711,20 @@ impl GateEditor {
                                     }),
                             )
                             .child(
-                                FluentToggleSwitch::new("gate-prop-locked", locked)
-                                    .header(tr("Run while BetterRecall is locked"))
-                                    .on_toggle(move |on, window, cx| {
-                                        e2.update(cx, |this, cx| this.set_rule_flag("while_locked", on, window, cx));
+                                v_flex()
+                                    .gap(px(2.0))
+                                    .child(
+                                        FluentToggleSwitch::new("gate-prop-locked", locked)
+                                            .header(tr("Run while BetterRecall is locked"))
+                                            .on_toggle(move |on, window, cx| {
+                                                e2.update(cx, |this, cx| this.set_rule_flag("while_locked", on, window, cx));
+                                            }),
+                                    )
+                                    .when(locked_follows, |d| {
+                                        d.child(
+                                            caption(tr("Follows \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" in Settings."))
+                                                .text_color(t.text_secondary),
+                                        )
                                     }),
                             )
                             .child(
@@ -778,5 +847,40 @@ impl GateEditor {
             .overflow_y_scroll()
             .child(col)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_field_the_user_did_not_touch_is_never_written_s20_h21() {
+        let _why = br_testwhy::why!("s20 H21: selecting a step joined the lines of its script, append text and http body; only a field whose text differs from what the box held is written, and text with line breaks gets a multi-line box");
+        let script = "Get-Process\nStop-Service x";
+        assert!(needs_lines(script));
+        assert!(needs_lines("[\r\n  \"a\",\r\n]"));
+        assert!(!needs_lines("Get-Process"));
+        let held = "Get-ProcessStop-Service x";
+        assert!(field_edit(held, held, FieldKind::Text).is_none());
+        assert!(field_edit("", "", FieldKind::Text).is_none(), "an existing empty text stays");
+        assert!(matches!(field_edit("a", "", FieldKind::Text), Some(Ok(None))));
+        let Some(Ok(Some(v))) = field_edit(script, "Get-Process\nGet-Date", FieldKind::Text) else {
+            panic!("an edited field is written");
+        };
+        assert_eq!(Some("Get-Process\nGet-Date"), v.as_str());
+        assert!(matches!(field_edit("[1]", "[1", FieldKind::Raw), Some(Err(_))));
+    }
+
+    #[test]
+    fn run_while_locked_shows_and_writes_what_the_rule_does_s20_d2() {
+        let _why = br_testwhy::why!("s20 D2: the visual editor showed a rule without while_locked as off although it follows the setting and runs, and switching it off removed the key; the missing key now shows the setting and off writes false");
+        assert!(graph::runs_while_locked(None, true));
+        assert!(!graph::runs_while_locked(None, false));
+        let off: Value = false.into();
+        assert!(!graph::runs_while_locked(Some(&off), true));
+        assert_eq!(Some(false), rule_flag_value("while_locked", false).and_then(|v| v.as_bool()));
+        assert_eq!(Some(true), rule_flag_value("while_locked", true).and_then(|v| v.as_bool()));
+        assert!(rule_flag_value("outside", false).is_none());
     }
 }

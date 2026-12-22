@@ -2760,7 +2760,7 @@ impl AgentApi for MockAgent {
         Ok(self.state.lock().unwrap().gate_toml.clone())
     }
 
-    fn gate_set(&self, toml: &str) -> Result<(), AgentError> {
+    fn gate_set(&self, toml: &str, base: Option<&str>) -> Result<(), AgentError> {
         let encoded = serde_json::to_string(toml)
             .map_err(|_| AgentError::server("Invalid TOML string."))?;
         if encoded.len() > GATE_MAX_ENCODED_BYTES {
@@ -2769,12 +2769,15 @@ impl AgentApi for MockAgent {
             )));
         }
         let mut st = self.state.lock().unwrap();
+        if base.is_some_and(|b| b != br_core::rules_hash(&st.gate_toml)) {
+            return Err(AgentError::server(br_core::ERR_RULES_CHANGED));
+        }
         st.gate_toml = toml.to_string();
         Ok(())
     }
 
     fn gate_import(&self, toml: &str) -> Result<(), AgentError> {
-        self.gate_set(toml)
+        self.gate_set(toml, None)
     }
 
     fn gate_run(&self, rule: &str, dry: bool) -> Result<u64, AgentError> {
@@ -3171,7 +3174,7 @@ impl AgentApi for MockAgent {
         })
     }
 
-    fn ai_ruleassist_send(&self, req: &serde_json::Value) -> Result<RuleAssistAnswer, AgentError> {
+    fn ai_ruleassist_send(&self, req: &serde_json::Value, _ct: &br_core::CancelToken) -> Result<RuleAssistAnswer, AgentError> {
         let name = req
             .get("name")
             .and_then(|v| v.as_str())

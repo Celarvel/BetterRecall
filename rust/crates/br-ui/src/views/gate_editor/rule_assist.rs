@@ -5,20 +5,20 @@
 
 use gpui::{
     AnyElement, App, ClickEvent, Div, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
-    Window, div, prelude::FluentBuilder as _, px, relative,
+    ParentElement as _, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::InputState;
 use gpui_component::{h_flex, v_flex};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value};
 
 use crate::fluent::controls::{
-    FluentButton, FluentCheckBox, FluentProgressRing, flyout_shadows, render_content_dialog,
+    FluentCheckBox, FluentProgressRing, render_content_dialog, render_content_dialog_wide,
     render_fluent_text_box,
 };
 use crate::fluent::icons::{WARNING, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
-use crate::fluent::typography::{body, body_strong, caption, subtitle};
+use crate::fluent::typography::{body, body_strong, caption};
 use crate::i18n::{tr, trf};
 use crate::mock::{AiStatus, RuleAssistPreview, Settings, model_leaves_pc, provider_display_name};
 
@@ -46,8 +46,24 @@ pub enum RuleAssistStep {
     Review(RuleAssistReview),
 }
 
+#[derive(Default)]
+pub struct SendCancel(br_core::CancelSource);
+
+impl SendCancel {
+    pub fn token(&self) -> br_core::CancelToken {
+        self.0.token()
+    }
+}
+
+impl Drop for SendCancel {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 pub struct RuleAssist {
     pub step: RuleAssistStep,
+    pub cancel: SendCancel,
     pub request: Entity<InputState>,
     pub target_idx: Option<usize>,
     pub target_name: String,
@@ -71,6 +87,7 @@ impl RuleAssist {
     ) -> Self {
         Self {
             step: RuleAssistStep::Compose,
+            cancel: SendCancel::default(),
             request,
             target_idx,
             target_name,
@@ -352,81 +369,6 @@ fn caution_box(id: &'static str, text: String, t: &FluentTheme) -> Stateful<Div>
         .child(caption(text).text_color(t.text_primary).flex_1().min_w_0())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn wide_dialog_frame(
-    id_prefix: &'static str,
-    title_text: impl Into<SharedString>,
-    body_el: AnyElement,
-    primary_label: impl Into<SharedString>,
-    close_label: impl Into<SharedString>,
-    t: &FluentTheme,
-    on_primary: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    let card = v_flex()
-        .w(relative(0.92))
-        .max_w(px(960.0))
-        .max_h(relative(0.9))
-        .rounded(px(8.0))
-        .border_1()
-        .border_color(t.surface_stroke_default)
-        .overflow_hidden()
-        .shadow(flyout_shadows(t))
-        .child(
-            v_flex()
-                .w_full()
-                .flex_1()
-                .min_h_0()
-                .bg(t.solid_bg_tertiary)
-                .p(px(20.0))
-                .gap(px(12.0))
-                .child(subtitle(title_text).text_color(t.text_primary))
-                .child(body_el),
-        )
-        .child(
-            h_flex()
-                .w_full()
-                .flex_none()
-                .bg(t.solid_bg_base)
-                .border_t_1()
-                .border_color(t.card_stroke_default)
-                .p(px(16.0))
-                .gap(px(8.0))
-                .child(div().flex_1())
-                .child(
-                    FluentButton::new((id_prefix, 2usize))
-                        .label(close_label)
-                        .min_w(px(110.0))
-                        .on_click(on_close),
-                )
-                .child(
-                    FluentButton::new((id_prefix, 1usize))
-                        .label(primary_label)
-                        .accent()
-                        .min_w(px(120.0))
-                        .on_click(on_primary),
-                ),
-        );
-
-    div()
-        .id((id_prefix, 0usize))
-        .absolute()
-        .inset_0()
-        .bg(t.smoke_fill_default)
-        .flex()
-        .items_center()
-        .justify_center()
-        .occlude()
-        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-            cx.stop_propagation();
-        })
-        .on_scroll_wheel(|_, _, cx| {
-            cx.stop_propagation();
-        })
-        .child(card)
-        .into_any_element()
-}
-
 fn render_diff_lines(diff: &str, t: &FluentTheme) -> Div {
     let mut col = v_flex().w_full().gap(px(1.0));
     for line in diff.lines() {
@@ -639,7 +581,7 @@ pub fn render_dialog(
                     360.0,
                     t,
                 ));
-            wide_dialog_frame(
+            render_content_dialog_wide(
                 "gate-assist-preview",
                 tr("This is what will be sent"),
                 content.into_any_element(),
@@ -741,7 +683,7 @@ pub fn render_dialog(
                                 )),
                         ),
                 );
-            wide_dialog_frame(
+            render_content_dialog_wide(
                 "gate-assist-review",
                 tr("Review AI Rule Assist change"),
                 content.into_any_element(),
@@ -752,5 +694,20 @@ pub fn render_dialog(
                 move |ev, w, cx| on_discard(ev, w, cx),
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_rule_assist_cancels_its_request_s20_e15() {
+        let _why = br_testwhy::why!("s20 E15: Cancel only hid the Rule Assist dialog, the request ran on and was billed; dropping the dialog in any way cancels the token its request runs with");
+        let cancel = SendCancel::default();
+        let ct = cancel.token();
+        assert!(!ct.is_cancelled());
+        drop(cancel);
+        assert!(ct.is_cancelled());
     }
 }

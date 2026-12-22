@@ -1677,14 +1677,14 @@ impl AgentApi for PipeAgent {
         WireAgentApi::new(&*self.main_client).gate_toml("export", &ct)
     }
 
-    fn gate_set(&self, toml: &str) -> Result<(), AgentError> {
+    fn gate_set(&self, toml: &str, base: Option<&str>) -> Result<(), AgentError> {
         let ct = self.ct();
-        WireAgentApi::new(&*self.main_client).gate_write("set", toml, &ct)
+        WireAgentApi::new(&*self.main_client).gate_write("set", toml, base, &ct)
     }
 
     fn gate_import(&self, toml: &str) -> Result<(), AgentError> {
         let ct = self.ct();
-        WireAgentApi::new(&*self.main_client).gate_write("import", toml, &ct)
+        WireAgentApi::new(&*self.main_client).gate_write("import", toml, None, &ct)
     }
 
     fn gate_run(&self, rule: &str, dry: bool) -> Result<u64, AgentError> {
@@ -1860,8 +1860,9 @@ impl AgentApi for PipeAgent {
         WireAgentApi::new(&*self.main_client).ai_ruleassist_preview(req, &ct)
     }
 
-    fn ai_ruleassist_send(&self, req: &serde_json::Value) -> Result<ui::RuleAssistAnswer, AgentError> {
-        let ct = self.ct();
+    fn ai_ruleassist_send(&self, req: &serde_json::Value, ct: &CancelToken) -> Result<ui::RuleAssistAnswer, AgentError> {
+        let source = br_core::CancelSource::linked2(&self.ct(), ct);
+        let ct = source.token();
         let run = self.new_run_client();
         let res = WireAgentApi::new(&run).ai_ruleassist_send(req, &ct);
         run.close();

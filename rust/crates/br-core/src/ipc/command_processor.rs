@@ -5585,11 +5585,12 @@ impl CommandProcessor {
             "get" if sub_rest.is_empty() => GateCall::Get,
             "export" if sub_rest.is_empty() => GateCall::Export,
             "set" => {
-                let Ok(toml) = serde_json::from_str::<String>(raw_payload) else {
+                let Some((toml, base)) = gate_set_payload(raw_payload) else {
                     return Reply::err("Invalid TOML string.");
                 };
                 GateCall::Set {
                     toml,
+                    base,
                     presence_ok: self.fresh_presence(),
                 }
             }
@@ -5714,6 +5715,18 @@ impl CommandProcessor {
         };
 
         map_gate_reply(self.d.agent.gate(call))
+    }
+}
+
+fn gate_set_payload(raw: &str) -> Option<(String, Option<String>)> {
+    match serde_json::from_str::<Value>(raw).ok()? {
+        Value::String(toml) => Some((toml, None)),
+        Value::Object(mut o) => match (o.remove("toml"), o.remove("base")) {
+            (Some(Value::String(toml)), None) => Some((toml, None)),
+            (Some(Value::String(toml)), Some(Value::String(base))) => Some((toml, Some(base))),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -6146,6 +6159,26 @@ mod describe_ticket_tests {
         clear_describe_tickets(&tickets, &epoch);
         assert_eq!(6, epoch.load(Ordering::Acquire));
         assert!(tickets.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn gate_set_takes_the_rules_with_and_without_their_start_s20_e6() {
+        let _why = br_testwhy::why!("s20 E6: an editor save silently undid rule changes made elsewhere; gate set carries the hash of the rules the edit started from, and clients that send only the text keep working");
+        assert_eq!(Some(("a = 1".into(), None)), gate_set_payload("\"a = 1\""));
+        assert_eq!(
+            Some(("a = 1".into(), Some("ab".into()))),
+            gate_set_payload(r#"{"toml":"a = 1","base":"ab"}"#)
+        );
+        assert_eq!(None, gate_set_payload(r#"{"toml":"a = 1","base":5}"#), "a broken base never saves over newer rules");
+        assert_eq!(None, gate_set_payload("a = 1"));
+    }
+
+    #[test]
+    fn rule_assist_send_stops_when_the_client_leaves_s20_e15() {
+        let _why = br_testwhy::why!("s20 E15: Cancel in AI Rule Assist left the request running and billed; the verb is long running, so the agent aborts it when the UI closes the connection");
+        assert!(CommandProcessor::is_long_running(PipeKind::Ui, r#"ai ruleassist-send {"name":"a"}"#));
+        assert!(!CommandProcessor::is_long_running(PipeKind::Ui, r#"ai ruleassist-preview {"name":"a"}"#));
+        assert!(!CommandProcessor::is_long_running(PipeKind::Public, r#"ai ruleassist-send {"name":"a"}"#));
     }
 
     #[test]

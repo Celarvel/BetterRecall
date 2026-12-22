@@ -50,7 +50,7 @@ fn fluent_prompt_request_and_answers_v27() {
         detail: None,
     };
     let v: serde_json::Value =
-        serde_json::from_str(&fluent_request_json(&req, "system", "mauve")).unwrap();
+        serde_json::from_str(&fluent_request_json(&req, "system", "mauve", "de")).unwrap();
     let (main, body) = prompt_text(&req);
     assert_eq!(v["main"], main.as_str());
     assert_eq!(v["body"], body.as_str());
@@ -102,6 +102,7 @@ fn fluent_prompt_without_ui_exe_keeps_the_abandoned_rule_v27() {
             install_dir: dir,
             theme: "",
             accent: "",
+            language: "",
         }),
     );
     assert_eq!(McpApprovalAnswer::Deny, answer);

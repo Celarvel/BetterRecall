@@ -1097,7 +1097,7 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
         })
     }
 
-    pub fn gate_write(&self, sub: &str, toml: &str, ct: &CancelToken) -> Result<(), AgentError> {
+    pub fn gate_write(&self, sub: &str, toml: &str, base: Option<&str>, ct: &CancelToken) -> Result<(), AgentError> {
         let encoded = serde_json::to_string(toml)
             .map_err(|_| AgentError::server("Invalid TOML string."))?;
         if encoded.len() > ui::GATE_MAX_ENCODED_BYTES {
@@ -1105,7 +1105,10 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
                 "This rules file is too large (limit 60 KB).",
             )));
         }
-        let line = format!("gate {sub} {encoded}");
+        let line = match base {
+            Some(b) => format!("gate {sub} {{\"toml\":{encoded},\"base\":\"{b}\"}}"),
+            None => format!("gate {sub} {encoded}"),
+        };
         self.client.send(&line, ct).into_unit()
     }
 
