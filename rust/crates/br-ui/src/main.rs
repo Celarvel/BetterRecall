@@ -14,6 +14,7 @@ mod mock;
 mod motion;
 mod platform;
 mod presence;
+mod prompt_guard;
 mod shot_prompt;
 mod theme;
 mod views;

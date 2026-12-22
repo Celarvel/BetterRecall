@@ -15,6 +15,7 @@ pub mod json;
 pub mod laptop_power;
 pub mod layout;
 pub mod logfiles;
+pub mod mcp_prompt;
 pub mod mcp_tools;
 pub mod model_files;
 pub mod model_pick;

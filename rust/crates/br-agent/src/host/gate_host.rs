@@ -1602,6 +1602,7 @@ fn new_nonce() -> String {
 // LOCK: serialize screenshot confirmation dialogs so concurrent rules cannot overlap prompts or steal focus.
 static SHOT_PROMPT_LOCK: Mutex<()> = Mutex::new(());
 
+#[allow(clippy::too_many_arguments)]
 pub fn ask_shot_prompt(
     install_dir: &Path,
     rule: &str,
@@ -1609,6 +1610,7 @@ pub fn ask_shot_prompt(
     img: &ShotImage,
     theme: &str,
     accent: &str,
+    language: &str,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<bool, String> {
     use std::io::{BufRead, BufReader, Write};
@@ -1647,6 +1649,7 @@ pub fn ask_shot_prompt(
         "timeoutMs": shots::CONFIRM_TIMEOUT_MS,
         "theme": theme,
         "accent": accent,
+        "language": language,
     })
     .to_string();
     b64.zeroize();

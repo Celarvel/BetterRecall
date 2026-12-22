@@ -13,6 +13,7 @@ use gpui::{
     Styled as _, Window, WindowBounds, WindowDecorations, WindowOptions, WindowsWindowBackground,
     div, px, size,
 };
+use br_contracts::mcp_prompt::PromptText;
 use gpui_component::{Root, h_flex, v_flex};
 use serde::Deserialize;
 
@@ -20,6 +21,8 @@ use crate::fluent::controls::FluentButton;
 use crate::fluent::title_bar::{FLUENT_TITLE_BAR_HEIGHT, FluentTitleBar};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption, subtitle};
+use crate::i18n::{self, tr, trf};
+use crate::prompt_guard::{self, AllowDelay};
 use crate::{motion, platform, theme};
 
 pub const FLAG: &str = "--approval-prompt";
@@ -29,6 +32,8 @@ pub const ANSWER_IDS: [&str; 4] = ["once", "always", "15min", "deny"];
 const MAX_INPUT: u64 = 64 * 1024;
 const MAX_TEXT: usize = 4096;
 const WIDTH: f32 = 480.0;
+const BUTTON_H: f32 = 32.0;
+const BUTTON_GAP: f32 = 8.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptAnswer {
@@ -45,6 +50,8 @@ pub struct PromptSpec {
     pub timeout_ms: u64,
     pub theme: String,
     pub accent: String,
+    pub language: String,
+    pub text: Option<PromptText>,
 }
 
 #[derive(Deserialize)]
@@ -67,6 +74,10 @@ struct RawSpec {
     theme: String,
     #[serde(default)]
     accent: String,
+    #[serde(default)]
+    language: String,
+    #[serde(default)]
+    text: Option<PromptText>,
 }
 
 pub fn parse_spec(json: &str) -> Result<PromptSpec, String> {
@@ -113,13 +124,41 @@ pub fn parse_spec(json: &str) -> Result<PromptSpec, String> {
         timeout_ms: raw.timeout_ms,
         theme: raw.theme,
         accent: raw.accent,
+        language: raw.language,
+        text: raw.text,
     })
+}
+
+fn translated(spec: PromptSpec, tr: impl Fn(&str) -> String) -> PromptSpec {
+    let Some(text) = spec.text.as_ref() else {
+        return spec;
+    };
+    PromptSpec {
+        main: text.main.shown(&tr),
+        body: text.body_shown(&tr),
+        footer: tr(&spec.footer),
+        answers: spec
+            .answers
+            .iter()
+            .map(|a| PromptAnswer { id: a.id.clone(), label: tr(&a.label) })
+            .collect(),
+        ..spec
+    }
+}
+
+fn text_units(s: &str) -> usize {
+    s.chars().map(|c| if c >= '\u{1100}' { 2 } else { 1 }).sum()
+}
+
+fn stacked(spec: &PromptSpec) -> bool {
+    let room = if spec.answers.len() > 2 { 16 } else { 26 };
+    spec.answers.iter().any(|a| text_units(&a.label) > room)
 }
 
 pub fn window_height(spec: &PromptSpec) -> f32 {
     let lines = |s: &str, per: usize| -> usize {
         s.split('\n')
-            .map(|p| p.chars().count().div_ceil(per).max(1))
+            .map(|p| text_units(p).div_ceil(per).max(1))
             .sum()
     };
     let heading = lines(&spec.main, 40) as f32 * 28.0;
@@ -134,7 +173,8 @@ pub fn window_height(spec: &PromptSpec) -> f32 {
         lines(&spec.footer, 70) as f32 * 16.0 + 12.0
     };
     let content = FLUENT_TITLE_BAR_HEIGHT + 24.0 + heading + body_h + footer_h + 24.0;
-    let buttons = 24.0 + 32.0 + 24.0;
+    let rows = if stacked(spec) { spec.answers.len() as f32 } else { 1.0 };
+    let buttons = 24.0 + rows * BUTTON_H + (rows - 1.0) * BUTTON_GAP + 24.0;
     (content + buttons).clamp(260.0, 640.0)
 }
 
@@ -155,6 +195,7 @@ impl gpui::Global for Answered {}
 struct PromptView {
     spec: PromptSpec,
     deny_focus: FocusHandle,
+    allow: AllowDelay,
 }
 
 impl PromptView {
@@ -162,6 +203,7 @@ impl PromptView {
         Self {
             spec,
             deny_focus: cx.focus_handle().tab_stop(true),
+            allow: AllowDelay::default(),
         }
     }
 }
@@ -169,7 +211,8 @@ impl PromptView {
 impl Render for PromptView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
-        let mut buttons = h_flex().w_full().gap(px(8.0));
+        let stack = stacked(&self.spec);
+        let mut buttons = if stack { v_flex() } else { h_flex() }.w_full().gap(px(BUTTON_GAP));
         for (i, a) in self.spec.answers.iter().enumerate() {
             let id: SharedString = a.id.clone().into();
             let mut b = FluentButton::new(("approval-answer", i))
@@ -177,8 +220,10 @@ impl Render for PromptView {
                 .on_click(move |_, _, cx| answer(&id, cx));
             if a.id == "deny" {
                 b = b.accent().focus_handle(self.deny_focus.clone());
+            } else {
+                b = b.disabled(!self.allow.over());
             }
-            buttons = buttons.child(div().flex_1().min_w_0().child(b));
+            buttons = buttons.child(if stack { div().w_full() } else { div().flex_1().min_w_0() }.child(b));
         }
         let paragraphs: Vec<String> = self
             .spec
@@ -215,7 +260,7 @@ impl Render for PromptView {
                             .px(px(24.0))
                             .pb(px(24.0))
                             .gap(px(12.0))
-                            .child(subtitle(format!("{}.", self.spec.main)).text_color(t.text_primary))
+                            .child(subtitle(trf("{0}.", &[&self.spec.main])).text_color(t.text_primary))
                             .children(paragraphs.into_iter().map(|p| {
                                 v_flex().gap(px(2.0)).children(
                                     p.split('\n')
@@ -255,6 +300,8 @@ pub fn run() -> ! {
             std::process::exit(2);
         }
     };
+    i18n::set_current(i18n::resolve(&spec.language));
+    let spec = translated(spec, |t| tr(t).to_string());
     let height = window_height(&spec);
     let timeout = Duration::from_millis(spec.timeout_ms);
     gpui_platform::application()
@@ -294,6 +341,7 @@ pub fn run() -> ! {
                     true
                 });
                 let view = cx.new(|cx| PromptView::new(spec_for_view, cx));
+                view.update(cx, |v, cx| prompt_guard::watch(|v: &mut PromptView| &mut v.allow, v, window, cx));
                 let focus = view.read(cx).deny_focus.clone();
                 if let Some(hwnd) = platform::hwnd_from_window(window) {
                     platform::show_hwnd(hwnd);
@@ -376,5 +424,27 @@ mod tests {
         assert!(window_height(&long) > short);
         assert!(window_height(&long) <= 640.0);
         assert!(short >= 260.0);
+    }
+
+    #[test]
+    fn the_prompt_speaks_the_users_language_s20_d4() {
+        let _why = br_testwhy::why!("s20 D4: the MCP approval prompt was always in English; the agent sends templates and the language, the window translates them and leaves names and rule text alone");
+        let json = req(r#"[{"id":"once","label":"Allow once"},{"id":"deny","label":"Don't allow"}]"#).replace(
+            r#""accent":"mauve""#,
+            r#""accent":"mauve","language":"de","text":{"main":{"text":{"template":"{0} wants to pause capture","arg":"Claude"}},"body":[[{"text":{"template":"It will change:","arg":null}},{"raw":"  Allow once"}]]}"#,
+        );
+        let spec = parse_spec(&json).unwrap();
+        assert_eq!("de", spec.language);
+        let shown = translated(spec, |t| format!("<{t}>"));
+        assert_eq!("<Claude wants to pause capture>", shown.main);
+        assert_eq!("<It will change:>\n  Allow once", shown.body);
+        assert_eq!("<Allow once>", shown.answers[0].label);
+        assert_eq!("once", shown.answers[0].id);
+
+        let mut long = shown.clone();
+        assert!(!stacked(&long));
+        long.answers[0].label = "Dieses Programm immer zulassen".into();
+        assert!(stacked(&long), "a long label gets its own row instead of being cut");
+        assert!(window_height(&long) >= window_height(&shown));
     }
 }

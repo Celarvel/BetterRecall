@@ -8,7 +8,7 @@
 #
 # Keys are the English strings: every literal passed to tr/trf/trn, every UI-looking literal in
 # br-ui (static tables are translated where shown), format!() strings as {0},{1}..., and the
-# br-contracts labels br-ui shows (edition feature labels, MCP tool titles). Non-UI literals
+# br-contracts labels br-ui shows (edition feature labels, MCP tool titles, MCP approval prompt). Non-UI literals
 # that slip in are harmless: translators copy them unchanged.
 import json
 import os
@@ -186,6 +186,12 @@ def extract():
     mt = open(os.path.join(CONTRACTS, "mcp_tools.rs"), encoding="utf-8").read()
     for m in re.finditer(r'\bt\(\s*"[^"]*",\s*"[^"]*",\s*"([^"]+)"', mt):
         add(m.group(1), "br-contracts/mcp_tools.rs", "McpToolDef.title")
+    for m in re.finditer(r'\bt\([^)]*McpApproval::Ask\w*,\s*"([^"]+)"', mt):
+        add("{0} wants to " + m.group(1), "br-contracts/mcp_tools.rs", "MCP approval prompt: {0} is a program name")
+    mp = open(os.path.join(CONTRACTS, "mcp_prompt.rs"), encoding="utf-8").read().replace("\r\n", "\n")
+    for ln, val, _ in lex(strip_test_mods(mp)):
+        if looks_ui(val):
+            add(val, f"br-contracts/mcp_prompt.rs:{ln}", "MCP approval prompt")
     keys = sorted(items.values(), key=lambda x: x["en"])
     with open(os.path.join(LOC, "keys.json"), "w", encoding="utf-8", newline="\n") as f:
         json.dump([k["en"] for k in keys], f, ensure_ascii=False, indent=0)

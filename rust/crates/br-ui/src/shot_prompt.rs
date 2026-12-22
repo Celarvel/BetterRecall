@@ -20,6 +20,8 @@ use crate::fluent::controls::FluentButton;
 use crate::fluent::title_bar::FluentTitleBar;
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption, subtitle};
+use crate::i18n::{self, tr, trf};
+use crate::prompt_guard::{self, AllowDelay};
 use crate::views::templates::{SharedImage, decode_wire_image};
 use crate::{motion, platform, theme};
 
@@ -33,6 +35,8 @@ const HEIGHT: f32 = 620.0;
 #[derive(Clone)]
 struct ShotSpec {
     rule: String,
+    dest_kind: String,
+    dest_target: String,
     dest_text: String,
     mime: String,
     width: i32,
@@ -41,12 +45,17 @@ struct ShotSpec {
     timeout_ms: u64,
     theme: String,
     accent: String,
+    language: String,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawShotSpec {
     rule: String,
+    #[serde(default)]
+    dest_kind: String,
+    #[serde(default)]
+    dest_target: String,
     dest_text: String,
     image_base64: String,
     mime: String,
@@ -58,6 +67,8 @@ struct RawShotSpec {
     theme: String,
     #[serde(default)]
     accent: String,
+    #[serde(default)]
+    language: String,
 }
 
 fn parse_spec(json: &str) -> Result<(ShotSpec, Vec<u8>), String> {
@@ -66,6 +77,7 @@ fn parse_spec(json: &str) -> Result<(ShotSpec, Vec<u8>), String> {
         || raw.rule.len() > MAX_TEXT
         || raw.dest_text.trim().is_empty()
         || raw.dest_text.len() > MAX_TEXT
+        || raw.dest_target.len() > MAX_TEXT
     {
         return Err("bad request: text length".into());
     }
@@ -83,6 +95,8 @@ fn parse_spec(json: &str) -> Result<(ShotSpec, Vec<u8>), String> {
     Ok((
         ShotSpec {
             rule: raw.rule,
+            dest_kind: raw.dest_kind,
+            dest_target: raw.dest_target,
             dest_text: raw.dest_text,
             mime: raw.mime,
             width: raw.width,
@@ -91,9 +105,22 @@ fn parse_spec(json: &str) -> Result<(ShotSpec, Vec<u8>), String> {
             timeout_ms: raw.timeout_ms,
             theme: raw.theme,
             accent: raw.accent,
+            language: raw.language,
         },
         image_bytes,
     ))
+}
+
+fn dest_line(spec: &ShotSpec) -> String {
+    let target = &spec.dest_target;
+    match spec.dest_kind.as_str() {
+        _ if target.is_empty() => spec.dest_text.clone(),
+        "http" => trf("Web address on host {0}", &[target]),
+        "file" => trf("File {0}", &[target]),
+        "pipe" => trf("Program listening on pipe {0}", &[target]),
+        "reply" => trf("The program that ran the rule: {0}", &[target]),
+        _ => spec.dest_text.clone(),
+    }
 }
 
 fn answer(choice: &str, cx: &mut App) {
@@ -125,6 +152,7 @@ struct ShotPromptView {
     image: SharedImage,
     seconds_left: u64,
     block_focus: FocusHandle,
+    allow: AllowDelay,
 }
 
 impl ShotPromptView {
@@ -151,6 +179,7 @@ impl ShotPromptView {
             image,
             seconds_left,
             block_focus: cx.focus_handle().tab_stop(true),
+            allow: AllowDelay::default(),
         }
     }
 }
@@ -165,10 +194,7 @@ impl Render for ShotPromptView {
             self.spec.height,
             format_size(self.spec.bytes)
         );
-        let countdown = format!(
-            "No answer in {} s blocks this screenshot.",
-            self.seconds_left
-        );
+        let countdown = trf("No answer in {0} s blocks this screenshot.", &[&self.seconds_left]);
         v_flex()
             .id("shot-prompt-root")
             .size_full()
@@ -197,12 +223,12 @@ impl Render for ShotPromptView {
                             .px(px(24.0))
                             .py(px(16.0))
                             .gap(px(12.0))
-                            .child(subtitle("Send this redacted screenshot?").text_color(t.text_primary))
+                            .child(subtitle(tr("Send this redacted screenshot?").to_string()).text_color(t.text_primary))
                             .child(
                                 v_flex()
                                     .gap(px(4.0))
-                                    .child(body(format!("Rule: {}", self.spec.rule)).text_color(t.text_primary))
-                                    .child(body(format!("To: {}", self.spec.dest_text)).text_color(t.text_primary))
+                                    .child(body(trf("Rule: {0}", &[&self.spec.rule])).text_color(t.text_primary))
+                                    .child(body(trf("To: {0}", &[&dest_line(&self.spec)])).text_color(t.text_primary))
                                     .child(caption(meta).text_color(t.text_secondary)),
                             )
                             .child(
@@ -237,14 +263,15 @@ impl Render for ShotPromptView {
                             .child(
                                 div().flex_1().min_w_0().child(
                                     FluentButton::new("shot-prompt-send")
-                                        .label("Send")
+                                        .label(tr("Send").to_string())
+                                        .disabled(!self.allow.over())
                                         .on_click(|_, _, cx| answer("send", cx)),
                                 ),
                             )
                             .child(
                                 div().flex_1().min_w_0().child(
                                     FluentButton::new("shot-prompt-block")
-                                        .label("Block")
+                                        .label(tr("Block").to_string())
                                         .accent()
                                         .focus_handle(self.block_focus.clone())
                                         .on_click(|_, _, cx| answer("block", cx)),
@@ -278,6 +305,7 @@ pub fn run() -> ! {
         eprintln!("br-ui: shot prompt: image decode failed");
         std::process::exit(2);
     };
+    i18n::set_current(i18n::resolve(&spec.language));
     let timeout = Duration::from_millis(spec.timeout_ms);
     gpui_platform::application()
         .with_quit_mode(QuitMode::Explicit)
@@ -317,6 +345,7 @@ pub fn run() -> ! {
                     true
                 });
                 let view = cx.new(|cx| ShotPromptView::new(spec_for_view, image_for_view, cx));
+                view.update(cx, |v, cx| prompt_guard::watch(|v: &mut ShotPromptView| &mut v.allow, v, window, cx));
                 let focus = view.read(cx).block_focus.clone();
                 if let Some(hwnd) = platform::hwnd_from_window(window) {
                     platform::show_hwnd(hwnd);
@@ -337,4 +366,23 @@ pub fn run() -> ! {
             .detach();
         });
     std::process::exit(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_destination_is_named_in_the_users_language_s20_d4() {
+        let _why = br_testwhy::why!("s20 D4: the screenshot prompt was always in English; the language and the parts of the destination come with the request, and an unknown kind keeps the agent's own text");
+        let json = |kind: &str| {
+            format!(r#"{{"rule":"r","destKind":"{kind}","destTarget":"a {{0}} b","destText":"plain","imageBase64":"AAAA","mime":"image/png","width":1,"height":1,"bytes":3,"timeoutMs":60000,"language":"de"}}"#)
+        };
+        let (spec, _) = parse_spec(&json("file")).unwrap();
+        assert_eq!("de", spec.language);
+        assert_eq!("File a {0} b", dest_line(&spec));
+        assert_eq!("plain", dest_line(&parse_spec(&json("new-kind")).unwrap().0));
+        let old = json("file").replace(r#""destKind":"file","destTarget":"a {0} b","#, "").replace(r#","language":"de""#, "");
+        assert_eq!("plain", dest_line(&parse_spec(&old).unwrap().0));
+    }
 }

@@ -3439,6 +3439,7 @@ impl AgentHost {
             img,
             &s.ui.theme,
             &s.ui.catppuccin_accent,
+            &s.ui.language,
             cancel,
         )
     }
@@ -6083,6 +6084,7 @@ impl AgentControl for AgentHost {
             install_dir: &self.opt.install_dir,
             theme: &s.ui.theme,
             accent: &s.ui.catppuccin_accent,
+            language: &s.ui.language,
         };
         let answer = self.mcp_prompter.ask(req, abandoned, Some(ui));
         AgentLog::info(&format!(
