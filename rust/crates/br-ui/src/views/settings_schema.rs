@@ -2408,12 +2408,7 @@ pub fn set_string(s: &mut Settings, key: &str, v: String) {
         "ocr.precision" => s.ocr.precision = v,
         "inference.device" => {
             s.inference.device = v;
-            let pair = br_contracts::InferenceSettings {
-                runtime: s.inference.runtime.clone(),
-                device: s.inference.device.clone(),
-                ..Default::default()
-            };
-            if !br_contracts::settings::valid_runtime_pair(&pair) {
+            if !br_contracts::settings::valid_runtime_pair(&s.inference) {
                 s.inference.runtime = "auto".to_string();
             }
         }
@@ -3285,18 +3280,6 @@ mod tests {
     }
 
     #[test]
-    fn ui_settings_carry_every_contract_key() {
-        let _why = br_testwhy::why!("documented: UI Settings JSON shape must match br_contracts::Settings keys with no missing or extra keys (agents.md 3.10)");
-        let mut contract = Vec::new();
-        flat_keys(&serde_json::to_value(br_contracts::Settings::default()).unwrap(), "", &mut contract);
-        let mut ui = Vec::new();
-        flat_keys(&serde_json::to_value(Settings::default()).unwrap(), "", &mut ui);
-        let missing: Vec<_> = contract.iter().filter(|k| !ui.contains(k)).collect();
-        let extra: Vec<_> = ui.iter().filter(|k| !contract.contains(k)).collect();
-        assert!(missing.is_empty() && extra.is_empty(), "missing {missing:?}, extra {extra:?}");
-    }
-
-    #[test]
     fn nsfw_rows_follow_the_level() {
         let _why = br_testwhy::why!("documented: legacy nsfwGrid/nsfwDetector are removed and nsfwPrecision/nsfwThreshold gating follows privacy.nsfwLevel (agents.md 3.10)");
         assert!(find_descriptor("privacy.nsfwGrid").is_none());
@@ -3338,7 +3321,7 @@ mod tests {
         set_string(&mut s, "inference.device", "cpu".to_string());
         assert_eq!(("openvino", "cpu"), (s.inference.runtime.as_str(), s.inference.device.as_str()));
         assert_eq!(Some("index"), sub_of_key("inference.embeddingModel"));
-        let lite = Settings { inference: crate::mock::InferenceSettings { edition: "lite".into(), ..Default::default() }, ..Default::default() };
+        let lite = Settings { inference: br_contracts::InferenceSettings { edition: "lite".into(), ..Default::default() }, ..Default::default() };
         assert!(!find_descriptor("inference.embeddingModel").unwrap().is_enabled(&lite));
     }
 

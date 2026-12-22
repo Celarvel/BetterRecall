@@ -78,6 +78,100 @@ pub struct Settings {
     pub budget: crate::performance::PerfBudget,
 }
 
+impl Settings {
+    pub fn get_bool(&self, key: &str) -> Option<bool> {
+        Some(match key {
+            "capture.consented" => self.capture.consented,
+            "capture.enabled" => self.capture.enabled,
+            "capture.eventTriggers" => self.capture.event_triggers,
+            "capture.pauseOnFullscreen" => self.capture.pause_on_fullscreen,
+            "keyframes.enabled" => self.keyframes.enabled,
+            "replay.enabled" => self.replay.enabled,
+            "replay.audio" => self.replay.audio,
+            "replay.duringFullscreen" => self.replay.during_fullscreen,
+            "replay.encryptExports" => self.replay.encrypt_exports,
+            "replay.notify" => self.replay.notify,
+            "replay.searchable" => self.replay.searchable,
+            "storage.overwrite" => self.storage.overwrite,
+            "audio.system" => self.audio.system,
+            "audio.mic" => self.audio.mic,
+            "privacy.honorDisplayAffinity" => self.privacy.honor_display_affinity,
+            "privacy.pauseOnLock" => self.privacy.pause_on_lock,
+            "privacy.browserBadgeDetection" => self.privacy.browser_badge_detection,
+            "privacy.nsfwFilter" => self.privacy.nsfw_filter,
+            "privacy.recordSite" => self.privacy.record_site,
+            "privacy.searchHistory" => self.privacy.search_history,
+            "privacy.redactPasswords" => self.privacy.redact_passwords,
+            "privacy.redactCards" => self.privacy.redact_cards,
+            "privacy.redactIds" => self.privacy.redact_ids,
+            "privacy.redactBirthDates" => self.privacy.redact_birth_dates,
+            "privacy.redactEmails" => self.privacy.redact_emails,
+            "privacy.redactPhones" => self.privacy.redact_phones,
+            "privacy.redactNames" => self.privacy.redact_names,
+            "privacy.redactAddresses" => self.privacy.redact_addresses,
+            "inference.fake" => self.inference.fake,
+            "inference.amdExperimental" => self.inference.amd_experimental,
+            "developer.mode" => self.developer.mode,
+            "governance.ecoQos" => self.governance.eco_qos,
+            "governance.pauseOnBattery" => self.governance.pause_on_battery,
+            "security.excludeOwnWindows" => self.security.exclude_own_windows,
+            "security.requireUnlock" => self.security.require_unlock,
+            "security.memoryIsolation" => self.security.memory_isolation,
+            "security.lockOnSessionLock" => self.security.lock_on_session_lock,
+            "security.osIntegrity" => self.security.os_integrity,
+            "ipc.enabled" => self.ipc.enabled,
+            "ipc.allowControl" => self.ipc.allow_control,
+            "ipc.allowPurge" => self.ipc.allow_purge,
+            "ipc.allowThumbnails" => self.ipc.allow_thumbnails,
+            "ipc.workWhileLocked" => self.ipc.work_while_locked,
+            "gate.enabled" => self.gate.enabled,
+            "gate.allowOutsideTrigger" => self.gate.allow_outside_trigger,
+            "gate.protectSystem" => self.gate.protect_system,
+            "gate.screenshotsOut" => self.gate.screenshots_out,
+            "gate.screenshotsOutConfirm" => self.gate.screenshots_out_confirm,
+            "integrations.http" => self.integrations.http,
+            "notifications.quietFullscreen" => self.notifications.quiet_fullscreen,
+            k if k.starts_with("notifications.show.") => self.notifications.id_on(&k["notifications.show.".len()..]),
+            "integrations.webhooks" => self.integrations.webhooks,
+            "integrations.homeAssistant" => self.integrations.home_assistant,
+            "integrations.localApi" => self.integrations.local_api,
+            "mcp.enabled" => self.mcp.enabled,
+            "mcp.fullImages" => self.mcp.full_images,
+            "mcp.bypassPermissions" => self.mcp.bypass_permissions,
+            "ai.fullImages" => self.ai.full_images,
+            "ai.bypassPermissions" => self.ai.bypass_permissions,
+            k if k.starts_with("mcp.tools.") => self.mcp.tool_on(&k["mcp.tools.".len()..]),
+            "ui.searchAlwaysOnTop" => self.ui.search_always_on_top,
+            "ui.startMinimized" => self.ui.start_minimized,
+            "ui.donateHidden" => self.ui.donate_hidden,
+            "ocr.enabled" => self.ocr.enabled,
+            "ai.enabled" => self.ai.enabled,
+            "ai.chatHistory" => self.ai.chat_history,
+            "ai.askEnabled" => self.ai.ask_enabled,
+            "ai.ruleAssist" => self.ai.rule_assist,
+            "ai.localVision" => self.ai.local_vision,
+            "ai.rulePlaceholders" => self.ai.rule_placeholders,
+            "update.auto" => self.update.auto,
+            _ => return None,
+        })
+    }
+}
+
+impl HotkeySettings {
+    pub fn get(&self, action: &str) -> &str {
+        match action {
+            "search" => &self.search,
+            "pause" => &self.pause,
+            "replay" => &self.replay,
+            "panic" => &self.panic,
+            "timeline" => &self.timeline,
+            "home" => &self.home,
+            "lock" => &self.lock,
+            _ => "",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PerformanceSettings {

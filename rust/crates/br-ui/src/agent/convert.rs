@@ -230,9 +230,7 @@ pub fn parse_thumb_data(d: &Value) -> Result<c::ThumbData, ()> {
 }
 
 pub fn parse_settings(d: &Value) -> Result<ui::Settings, serde_json::Error> {
-    let cs: c::Settings = serde_json::from_value(d.clone())?;
-    let v = serde_json::to_value(&cs)?;
-    serde_json::from_value(v)
+    serde_json::from_value(d.clone())
 }
 
 pub fn to_ui_capture_kind(k: c::CaptureKind) -> ui::CaptureKind {

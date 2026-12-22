@@ -491,15 +491,8 @@ pub fn finish_settings(current: &Settings, touched: &[Write]) -> Settings {
     next
 }
 
-fn to_contract(s: &Settings) -> Option<br_contracts::Settings> {
-    serde_json::from_value(serde_json::to_value(s).ok()?).ok()
-}
-
 pub fn needs_presence(current: &Settings, next: &Settings) -> bool {
-    match (to_contract(current), to_contract(next)) {
-        (Some(a), Some(b)) => !br_contracts::weakened_keys(&a, &b).is_empty(),
-        _ => false,
-    }
+    !br_contracts::weakened_keys(current, next).is_empty()
 }
 
 pub fn needs_password_form(pw: &crate::mock::PasswordStatus, unlock_method: &str) -> bool {

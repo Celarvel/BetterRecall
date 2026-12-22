@@ -1216,21 +1216,16 @@ impl AgentApi for MockAgent {
 
     fn settings_effective(&self) -> Result<EffectiveSettingsReply, AgentError> {
         let st = self.state.lock().unwrap();
-        let stored_c = to_contract_settings(&st.settings).unwrap_or_default();
         let ctx = br_contracts::performance::PerfContext::default();
-        let mut eff_c = br_contracts::edition::effective_settings(&stored_c, 26_100);
+        let mut eff_c = br_contracts::edition::effective_settings(&st.settings, 26_100);
         br_contracts::performance::apply(&mut eff_c, &ctx);
-        let active = br_contracts::performance::active_mode(&stored_c.performance, &ctx);
+        let active = br_contracts::performance::active_mode(&st.settings.performance, &ctx);
         let mut sources = std::collections::HashMap::new();
-        for (k, _v, src) in br_contracts::performance::sources(&stored_c, &eff_c, &ctx) {
+        for (k, _v, src) in br_contracts::performance::sources(&st.settings, &eff_c, &ctx) {
             sources.insert(k, src.api_str());
         }
-        let eff_ui = serde_json::to_value(&eff_c)
-            .ok()
-            .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or_else(|| st.settings.clone());
         Ok(EffectiveSettingsReply {
-            settings: eff_ui,
+            settings: eff_c,
             sources,
             active_mode: active.as_str().to_string(),
             on_battery: ctx.on_battery,
@@ -1240,9 +1235,8 @@ impl AgentApi for MockAgent {
 
     fn performance_estimate(&self) -> Result<PerformanceEstimateReply, AgentError> {
         let st = self.state.lock().unwrap();
-        let stored_c = to_contract_settings(&st.settings).unwrap_or_default();
         let ctx = br_contracts::performance::PerfContext::default();
-        let mut eff_c = br_contracts::edition::effective_settings(&stored_c, 26_100);
+        let mut eff_c = br_contracts::edition::effective_settings(&st.settings, 26_100);
         br_contracts::performance::apply(&mut eff_c, &ctx);
         let recent = br_contracts::performance::RecentUse {
             captures: 1_200,
@@ -1309,19 +1303,7 @@ impl AgentApi for MockAgent {
             return Err(AgentError::server("Invalid performance.batteryMode."));
         }
         next.capture.consented = st.settings.capture.consented;
-        if let (Some(old_c), Some(new_c)) = (
-            to_contract_settings(&st.settings),
-            to_contract_settings(&next),
-        ) {
-            let weakened = br_contracts::weakened_keys(&old_c, &new_c);
-            if !weakened.is_empty() && !has_fresh_presence(&st) {
-                return Err(AgentError::server(format!(
-                    "{} ({})",
-                    AgentErrors::PRESENCE_REQUIRED,
-                    weakened.join(", ")
-                )));
-            }
-        }
+        refuse_weakened(&st, &st.settings, &next)?;
         if !next.privacy.search_history {
             st.history.clear();
         }
@@ -1362,37 +1344,13 @@ impl AgentApi for MockAgent {
             } else {
                 candidate.mcp.bypass_permissions = value;
             }
-            if let (Some(old_c), Some(new_c)) = (
-                to_contract_settings(&before),
-                to_contract_settings(&candidate),
-            ) {
-                let weakened = br_contracts::weakened_keys(&old_c, &new_c);
-                if !weakened.is_empty() && !has_fresh_presence(&st) {
-                    return Err(AgentError::server(format!(
-                        "{} ({})",
-                        AgentErrors::PRESENCE_REQUIRED,
-                        weakened.join(", ")
-                    )));
-                }
-            }
+            refuse_weakened(&st, &before, &candidate)?;
             st.settings = candidate;
             return Ok(st.settings.clone());
         }
         if key == "developer.mode" {
             candidate.developer.mode = value;
-            if let (Some(old_c), Some(new_c)) = (
-                to_contract_settings(&before),
-                to_contract_settings(&candidate),
-            ) {
-                let weakened = br_contracts::weakened_keys(&old_c, &new_c);
-                if !weakened.is_empty() && !has_fresh_presence(&st) {
-                    return Err(AgentError::server(format!(
-                        "{} ({})",
-                        AgentErrors::PRESENCE_REQUIRED,
-                        weakened.join(", ")
-                    )));
-                }
-            }
+            refuse_weakened(&st, &before, &candidate)?;
             let changed = st.settings.developer.mode != value;
             st.settings.developer.mode = value;
             if value {
@@ -1493,19 +1451,7 @@ impl AgentApi for MockAgent {
             "update.auto" => s.update.auto = value,
             _ => return Err(AgentError::server(format!("Invalid {key}."))),
         }
-        if let (Some(old_c), Some(new_c)) = (
-            to_contract_settings(&before),
-            to_contract_settings(&candidate),
-        ) {
-            let weakened = br_contracts::weakened_keys(&old_c, &new_c);
-            if !weakened.is_empty() && !has_fresh_presence(&st) {
-                return Err(AgentError::server(format!(
-                    "{} ({})",
-                    AgentErrors::PRESENCE_REQUIRED,
-                    weakened.join(", ")
-                )));
-            }
-        }
+        refuse_weakened(&st, &before, &candidate)?;
         if !candidate.privacy.search_history {
             st.history.clear();
         }
@@ -2185,8 +2131,8 @@ impl AgentApi for MockAgent {
         let capture_title = row.meta.title.clone();
         let capture_app = row.meta.app.clone();
         let provider = st.settings.ai.provider.clone();
-        let model = st.settings.ai.effective_model();
-        let endpoint = st.settings.ai.effective_endpoint();
+        let model = br_contracts::AiDefaults::effective_model(&st.settings.ai);
+        let endpoint = br_contracts::AiDefaults::effective_endpoint(&st.settings.ai);
         st.token_seq += 1;
         let token = format!("dt_{:08x}", st.token_seq);
         st.describe_tokens
@@ -2228,7 +2174,7 @@ impl AgentApi for MockAgent {
             .map(|r| (r.meta.app.clone(), r.meta.title.clone()))
             .unwrap_or_else(|| ("an app".to_string(), String::new()));
         let provider = st.settings.ai.provider.clone();
-        let model = st.settings.ai.effective_model();
+        let model = br_contracts::AiDefaults::effective_model(&st.settings.ai);
         let app_clean = app_name(&app);
         let text = format!(
             "(Mock description) The screen shows {app_clean} with the window \"{title}\". The user appears to be reading and editing its content."
@@ -3222,8 +3168,8 @@ fn build_ai_status(st: &MockState) -> AiStatus {
         enabled: st.settings.ai.enabled,
         key_set: st.ai_key_set,
         provider: st.settings.ai.provider.clone(),
-        model: st.settings.ai.effective_model(),
-        endpoint: st.settings.ai.effective_endpoint(),
+        model: br_contracts::AiDefaults::effective_model(&st.settings.ai),
+        endpoint: br_contracts::AiDefaults::effective_endpoint(&st.settings.ai),
         usage: Some(AiUsage {
             day: today,
             requests: 12,
@@ -3231,15 +3177,9 @@ fn build_ai_status(st: &MockState) -> AiStatus {
             request_limit: st.settings.ai.daily_requests,
             token_limit: st.settings.ai.daily_tokens,
         }),
-        local: st
-            .settings
-            .ai
-            .effective_endpoint()
+        local: br_contracts::AiDefaults::effective_endpoint(&st.settings.ai)
             .starts_with("http://localhost")
-            || st
-                .settings
-                .ai
-                .effective_endpoint()
+            || br_contracts::AiDefaults::effective_endpoint(&st.settings.ai)
                 .starts_with("http://127.0.0.1"),
     }
 }
@@ -3940,9 +3880,12 @@ fn mock_os_integrity(st: &MockState) -> br_contracts::OsIntegrityState {
     out
 }
 
-fn to_contract_settings(s: &Settings) -> Option<br_contracts::Settings> {
-    let val = serde_json::to_value(s).ok()?;
-    serde_json::from_value(val).ok()
+fn refuse_weakened(st: &MockState, old: &Settings, new: &Settings) -> Result<(), AgentError> {
+    let weakened = br_contracts::weakened_keys(old, new);
+    if weakened.is_empty() || has_fresh_presence(st) {
+        return Ok(());
+    }
+    Err(AgentError::server(format!("{} ({})", AgentErrors::PRESENCE_REQUIRED, weakened.join(", "))))
 }
 
 fn has_fresh_presence(st: &MockState) -> bool {
