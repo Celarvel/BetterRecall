@@ -2438,14 +2438,14 @@ fn filtered_text_search_looks_at_every_match_and_ties_are_newest_first() {
     };
     let both = [shot.clone(), sound.clone()];
     assert_eq!(both.to_vec(), find(&|r| r.from = Some(now - ChronoDuration::hours(1))));
-    assert_eq!([shot.clone()], *find(&|r| r.app = Some("Mail".to_string())));
-    assert_eq!([shot.clone()], *find(&|r| r.site = Some("www.example.com".to_string())));
-    assert_eq!([sound.clone()], *find(&|r| r.kind = Some(vec![CaptureKind::Audio])));
+    assert_eq!(vec![shot.clone()], find(&|r| r.app = Some("Mail".to_string())));
+    assert_eq!(vec![shot.clone()], find(&|r| r.site = Some("www.example.com".to_string())));
+    assert_eq!(vec![sound.clone()], find(&|r| r.kind = Some(vec![CaptureKind::Audio])));
     assert_eq!(both.to_vec(), find(&|r| {
         r.kind = Some(vec![CaptureKind::Audio, CaptureKind::Screen]);
         r.from = Some(now - ChronoDuration::hours(1));
     }));
-    assert_eq!([shot.clone()], *find(&|r| {
+    assert_eq!(vec![shot.clone()], find(&|r| {
         r.kind = Some(vec![CaptureKind::Screen]);
         r.from = Some(now - ChronoDuration::hours(1));
     }));
