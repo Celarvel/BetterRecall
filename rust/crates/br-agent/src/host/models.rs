@@ -400,7 +400,9 @@ pub fn stale_components(models_dir: &Path, catalog: &Catalog, edition: Edition) 
     match edition {
         Edition::Lite => {
             let in_lite = |c: &&br_fetch::Component| c.sets.iter().any(|s| s == ModelSet::Lite.as_str());
-            if !catalog.components.iter().filter(in_lite).all(|c| complete(&c.id)) {
+            let removed = br_fetch::Selection::load(models_dir).removed_components;
+            let done = |id: &str| complete(id) || (removed.contains(id) && !present(id));
+            if !catalog.components.iter().filter(in_lite).all(|c| done(&c.id)) {
                 return Vec::new();
             }
             catalog
