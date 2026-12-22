@@ -522,3 +522,56 @@ fn an_export_is_cancelled_by_a_purge_in_slices_s22_s1() {
         assert_eq!(0, CaptureExporter::count(s, &ExportRequest { app: Some("bulk.exe".into()), ..req }).expect("count").count);
     }
 }
+
+#[test]
+fn a_purge_that_stops_early_tells_which_rows_go_s22_r4() {
+    let _why = br_testwhy::why!("s22 R4: a big purge that stopped before its first row raised no notice, so thumbnails and the replay ring kept the purged captures for up to an hour and a running export wrote them out; the notice names the rows that are still to go");
+    for stop_row in [0, 1500] {
+        let t = TempStore::new();
+        let s = t.store();
+        let from = Utc::now() - ChronoDuration::hours(5);
+        insert_synthetic(
+            s,
+            (0..2500).map(|i| (from + ChronoDuration::seconds(i64::from(i)), "bulk.exe".to_string(), format!("Row {i}"), vec_seeded(i))),
+            &vec_info(),
+        );
+        common::raw_conn(&t)
+            .exec_batch(&format!("CREATE TRIGGER stop BEFORE DELETE ON captures WHEN old.title = 'Row {stop_row}' BEGIN SELECT RAISE(ABORT, 'stop'); END"))
+            .expect("trigger");
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let told_c = told.clone();
+        s.on_purged(move |n| told_c.lock().unwrap().push((n.reason.clone(), n.ids.len(), n.newest)));
+        let out = TempHome::new(None);
+        let path = out.path().join("out.zip");
+        let req = ExportRequest {
+            from: from - ChronoDuration::hours(1),
+            to: Utc::now(),
+            path: path.to_string_lossy().into_owned(),
+            app: None,
+            jpeg: false,
+            dry_run: false,
+        };
+        let mut checks = 0;
+        let res = CaptureExporter::write_with_lock(
+            s,
+            &req,
+            |kf, _| kf,
+            Some(|| {
+                checks += 1;
+                if checks == 5 {
+                    let r = s.purge(&PurgeScope::for_app("bulk.exe"));
+                    assert!(matches!(r, Err(StoreError::PurgePending)), "{r:?}");
+                }
+                false
+            }),
+            None,
+        );
+        let told = told.lock().unwrap().clone();
+        assert_eq!(1, told.len(), "row {stop_row}");
+        assert_eq!(("purge", 2500), (told[0].0.as_str(), told[0].1), "row {stop_row}");
+        let newest = told[0].2.expect("newest");
+        assert!((from + ChronoDuration::seconds(2499) - newest).num_seconds().abs() <= 1, "{newest}");
+        assert!(matches!(res, Err(StoreError::ExportPurged)), "row {stop_row}: {res:?}");
+        assert!(!path.exists());
+    }
+}

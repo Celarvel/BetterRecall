@@ -165,6 +165,18 @@ impl EncryptedStore {
         )
     }
 
+    pub(crate) fn purge_left_ids(w: &Connection, batch: i64) -> Result<Vec<(String, i64)>, StoreError> {
+        let mut stmt = w.prepare(
+            "SELECT id, ts FROM captures WHERE rid IN (SELECT rid FROM purge_left WHERE batch = $b)",
+        )?;
+        stmt.bind_named("$b", Value::Int64(batch))?;
+        let mut ids = Vec::new();
+        while stmt.step()? {
+            ids.push((stmt.get_string(0)?, stmt.get_i64(1)?));
+        }
+        Ok(ids)
+    }
+
     pub(crate) fn count_purge_left(w: &Connection, batch: i64) -> Result<usize, StoreError> {
         let n = w.query_scalar_i64(
             "SELECT count(*) FROM purge_left WHERE batch = $b",

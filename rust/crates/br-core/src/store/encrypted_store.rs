@@ -2336,7 +2336,7 @@ impl EncryptedStore {
                     };
                 }
                 self.fts_bulk_delete_on(st.w()?)?;
-                if let Some(e) = self.purge_set_aside_of_slice_locked(&st, &slice, &mut stuck)? {
+                if let Some(e) = self.purge_set_aside_of_slice_locked(&mut st, &slice, &mut stuck)? {
                     left.0 += 1;
                     left.1.get_or_insert(e.to_string());
                 }
@@ -2361,10 +2361,11 @@ impl EncryptedStore {
     // PRIVACY: runs before the rows of a slice go, because they are the only link to a damaged file set aside since the purge began. An error means that this file is neither deleted nor written down, so the rows must stay.
     fn purge_set_aside_of_slice_locked(
         &self,
-        st: &WriteState,
+        st: &mut WriteState,
         slice: &[i64],
         stuck: &mut HashSet<String>,
     ) -> Result<Option<StoreError>, StoreError> {
+        self.set_damaged_months_aside(st, slice, stuck)?;
         let mut files = self.set_aside_with(st, slice)?;
         files.retain(|f| !stuck.contains(&*f.to_string_lossy()));
         if files.is_empty() {
@@ -2379,10 +2380,11 @@ impl EncryptedStore {
         }
     }
 
-    // PRIVACY: a purge stopped by a crash or an error goes on at the next open and in every maintenance run. A slice that fails does not hold up the others.
-    fn finish_stopped_purge(&self, cancel: Option<&AtomicBool>) {
+    // PRIVACY: a purge stopped by a crash or an error goes on at the next open and in every maintenance run. A slice that fails does not hold up the others. True means that the text index could not be cleaned.
+    fn finish_stopped_purge(&self, cancel: Option<&AtomicBool>) -> bool {
         let mut after = i64::MIN;
         let mut total = 0;
+        let mut words_failed = false;
         let mut failed = None;
         let mut gone = Vec::new();
         let mut stuck = HashSet::new();
@@ -2424,6 +2426,7 @@ impl EncryptedStore {
                 checkpoint_locked(st);
                 Ok(())
             });
+            words_failed = words.is_err();
             failed = words.err().or(failed);
         }
         if let Some(e) = failed.filter(|e| !matches!(e, StoreError::Cancelled)) {
@@ -2443,6 +2446,7 @@ impl EncryptedStore {
             }
         };
         self.raise(notice);
+        words_failed
     }
 
     fn scope_parts(c: &Connection, scope: &PurgeScope) -> Result<Vec<ScopePart>, StoreError> {
@@ -2600,6 +2604,7 @@ impl EncryptedStore {
         let mut st = self.enter_write_priority();
         st.check_open()?;
         let rids = Self::select_scope(st.w()?, scope)?;
+        self.set_damaged_months_aside(&mut st, &rids, &HashSet::new())?;
         let set_aside = self.set_aside_with(&st, &rids)?;
         let (mut failed, mut pending, mut images_left) = (None, None, None);
         let mut rows_done = true;
@@ -2633,6 +2638,11 @@ impl EncryptedStore {
                     Log::error_err("purge stopped, goes on in the next maintenance", &e.to_string());
                     rows_done = false;
                     pending = Some(StoreError::PurgePending);
+                    // PRIVACY: the rows that are left go up to an hour later. Thumbnails, the replay ring and a running export must drop them now.
+                    match st.w().and_then(|w| Self::purge_left_ids(w, batch)) {
+                        Ok(ids) => st.deleted.extend(ids),
+                        Err(e) => Log::warn_err("rows left of a stopped purge not read", &e.to_string()),
+                    }
                     0
                 }
             };
@@ -2673,11 +2683,12 @@ impl EncryptedStore {
             checkpoint_locked(&st);
         }
         Log::info(&format!("purge ({}) removed {n} rows", scope.kind));
+        let pending_rows = pending.is_some();
         let res = match failed.or(pending).or(images_left) {
             Some(e) => Err(e),
             None => Ok(n),
         };
-        let notice = if rows_done || !st.deleted.is_empty() {
+        let notice = if rows_done || pending_rows || !st.deleted.is_empty() {
             let window = matches!(scope.kind.as_str(), "last" | "range");
             let notice_scope = if matches!(scope.kind.as_str(), "app" | "site") {
                 Some(scope.kind.clone())
@@ -3835,7 +3846,8 @@ impl EncryptedStore {
         retention: bool,
         cancel: Option<&AtomicBool>,
     ) -> Result<(), StoreError> {
-        self.finish_stopped_purge(cancel);
+        // LOCK: cleaning the text index reads all of it with the write lock held; after a failure only the end of the run tries it again.
+        let mut words_failed = self.finish_stopped_purge(cancel);
         let sw = Instant::now();
         let now = Utc::now();
         let cutoff =
@@ -3890,9 +3902,11 @@ impl EncryptedStore {
         {
             thread::sleep(FTS_REBUILD_PAUSE);
         }
-        if bulk {
+        if bulk && !words_failed {
             self.maintenance_slice(cancel, |st| {
-                keep_first(&mut failed, st.w().and_then(Self::migrate_fts));
+                let words = st.w().and_then(Self::migrate_fts);
+                words_failed = words.is_err();
+                keep_first(&mut failed, words);
                 Ok(())
             })?;
         }
@@ -3980,7 +3994,7 @@ impl EncryptedStore {
             let mut complete = true;
             for d in first_day..=last_day {
                 match self.maintenance_slice(cancel, |st| {
-                    self.thin_day_locked(st, &settings.retention, now, cutoff, d)
+                    self.thin_day_locked(st, &settings.retention, now, cutoff, d, &mut stuck)
                 }) {
                     Ok(n) => thinned += n,
                     Err(e) if stops_maintenance(&e) => return Err(e),
@@ -3999,10 +4013,12 @@ impl EncryptedStore {
                 })?;
             }
         }
-        self.maintenance_slice(cancel, |st| {
-            keep_first(&mut failed, st.w().and_then(Self::migrate_fts));
-            Ok(())
-        })?;
+        if !words_failed {
+            self.maintenance_slice(cancel, |st| {
+                keep_first(&mut failed, st.w().and_then(Self::migrate_fts));
+                Ok(())
+            })?;
+        }
         if thinned > 0 {
             Log::info(&format!("maintenance: {thinned} rows thinned"));
         }
