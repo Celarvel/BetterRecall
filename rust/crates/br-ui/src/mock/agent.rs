@@ -1419,6 +1419,10 @@ impl AgentApi for MockAgent {
 
     fn set_bool_setting(&self, key: &str, value: bool) -> Result<Settings, AgentError> {
         let mut st = self.state.lock().unwrap();
+        if key == "capture.consented" && !value {
+            st.settings.capture.consented = false;
+            return Ok(st.settings.clone());
+        }
         let before = st.settings.clone();
         let mut candidate = st.settings.clone();
         if matches!(key, "ai.bypassPermissions" | "mcp.bypassPermissions") {

@@ -159,9 +159,16 @@ impl ConsentView {
             let res = cx
                 .background_spawn({
                     let ticket = ticket.clone();
+                    let agent = agent.clone();
                     async move { give_consent(agent.as_ref(), secret.as_deref(), confirm_first, &ticket) }
                 })
                 .await;
+            // PRIVACY: Cancel can land while the agent records consent; it is withdrawn again.
+            let res = if matches!(res, Ok(true)) && !ticket.is_open() {
+                cx.background_spawn(async move { Ok(!withdraw_consent(agent.as_ref())) }).await
+            } else {
+                res
+            };
             let _ = weak.update_in(cx, |this, window, cx| {
                 this.agree_busy = false;
                 match res {
@@ -215,6 +222,10 @@ fn give_consent(
         return Ok(false);
     }
     agent.consent().map(|()| true)
+}
+
+fn withdraw_consent(agent: &dyn AgentApi) -> bool {
+    agent.set_bool_setting("capture.consented", false).is_ok_and(|s| !s.capture.consented)
 }
 
 fn limit_text(hello_available: bool, unlock_method: &str) -> &'static str {
@@ -471,7 +482,7 @@ impl Render for ConsentView {
 
 #[cfg(test)]
 mod tests {
-    use super::{give_consent, limit_text};
+    use super::{give_consent, limit_text, withdraw_consent};
     use crate::mock::{AgentApi as _, MockAgent, MockOptions};
     use crate::views::presence::DialogEpoch;
 
@@ -486,6 +497,15 @@ mod tests {
         assert!(!agent.settings().capture.consented);
         assert!(give_consent(&agent, Some("secret1"), true, &epoch.ticket()).unwrap());
         assert!(agent.settings().capture.consented);
+    }
+
+    #[test]
+    fn recorded_consent_can_be_withdrawn_r9() {
+        let _why = br_testwhy::why!("R9: Cancel while the agent recorded consent came too late and capture ran; the page takes the consent back");
+        let agent = MockAgent::new(MockOptions { first_run: true, ..Default::default() });
+        assert!(give_consent(&agent, Some("secret1"), true, &DialogEpoch::default().ticket()).unwrap());
+        assert!(withdraw_consent(&agent));
+        assert!(!agent.settings().capture.consented);
     }
 
     #[test]
