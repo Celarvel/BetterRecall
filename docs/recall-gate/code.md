@@ -126,7 +126,7 @@ Nested steps (`on_error`, `for_each`, `parallel`) go at most 4 levels deep and a
 | `let` | `let = { name = "payload.app" }` | Variables for this run only. |
 | `for_each` | `for_each = "payload.items"`, `as = "item"`, `max = 20`, `do = [ ... ]` | Run `do` once per item. `max` 1 to 100 (default 100). |
 | `parallel` | `parallel = [[ ...steps ], [ ...steps ]]`, `join = "all"` | Run branches at once. `join`: `all` waits for every branch, `first` for the first one. |
-| `powershell` | `{ command = "...", args = [ ... ] }` or `{ file = "C:\\path\\script.ps1" }` | Powerful. Runs outbound only, in a job with 1 GB and 16 processes, 60 s default timeout. |
+| `powershell` | `{ command = "...", args = [ ... ] }` or `{ file = "C:\\path\\script.ps1" }` | Powerful. Values from the screen or other programs go in `args` and arrive in `$args`; they are refused inside `command` (see Values from outside). Runs outbound only, in a job with 1 GB and 16 processes, 60 s default timeout. |
 | `program` | `{ path = "C:\\full\\path.exe", args = [ ... ], capture = false, stdin = "text", wait = true }` | Powerful. Absolute path only. Never runs `.bat` or `.cmd` files (use `powershell`). `capture = true` puts `{ exitCode, stdout, stderr, json }` in the step result (60 KB each, `json` is stdout parsed when it is valid JSON, at most 16 levels deep). `stdin` is sent to the program (template, 60 KB). `wait = false` starts the program and moves on; the result only has `pid`, and the program is still stopped at the step timeout. `capture` needs `wait = true`. Output from a program is untrusted. |
 | `write` / `append` | `write = { path = "...", text = "..." }` or `write = { path = "...", image = "shot" }` | Powerful. Only inside `gate.writeFolders` (default Documents\BetterRecall Gate). `write` can save a screenshot step's redacted image (no `text`, up to 12 MB); `append` takes text only. |
 | `http` | `{ url = "...", method = "POST", body = "...", headers = { Name = "value" }, timeout = "10s", image = "shot", multipart = true }` | Powerful. GET, POST, PUT, PATCH or DELETE; local hosts, or hosts listed in `gate.allowHosts`. PUT, PATCH and DELETE (and `image`) are powerful even to local hosts. With `image` (POST, PUT or PATCH, no `body`), sends the redacted screenshot bytes, or a `multipart/form-data` upload when `multipart = true` (field `file`) or a field name. Up to 16 headers; Host, Content-Length, Connection, Transfer-Encoding and Proxy-* can't be set. Result: `{ status, headers, body, json }` with content-type, content-length, location, etag, last-modified and retry-after headers, body up to 60 KB, and `json` when the body is valid JSON. |
@@ -172,7 +172,31 @@ When `gate.enabled` and `gate.allowOutsideTrigger` are on, pinned callers in `ga
 - `gate status` / `gate list`: rule names, enabled, while-locked, last run time and result class (never rule text).
 - `gate history <rule>`: recent runs with start/end time and result class (`ok`, `dry`, `cancelled`, `skipped`, `held`, `error`; no error text).
 
-Values from outside (payloads, `program` output, `http` bodies, `pipe` replies, and `file` triggers) are tainted: write/append paths, http/webhook hosts, program paths and PowerShell command text built from tainted values are refused. Payload arguments passed to PowerShell scripts arrive in `$args`, never spliced into script text.
+## Values from outside
+
+A web page, a mail, a window title or a voice in a call can choose the text a rule sees. BetterRecall marks such values as outside data and refuses a step that builds a write/append path, an http/webhook host, a program path, PowerShell text or a shell command line from them. The step fails with "refused: ..." in the rule's history.
+
+| Marked as outside data | Fields |
+|---|---|
+| `capture`, `app_switch`, `transcript` payloads | `title`, `text` |
+| `app_open` and `app_exit` payloads | `path` |
+| `home_assistant` payload | `from`, `to` |
+| `capture`, `app_switch` and `blocked` payloads | `app`: allowed in a write/append path, refused everywhere else in this list |
+| `file` triggers, `gate run` and `gate emit` payloads | everything |
+| Step results | `program` output, `http` bodies, `pipe` replies, `ipc` results of `search`, `latest`, `get`, `thumb` and `timeline` |
+
+The mark follows a value through `set`, `let`, `for_each`, `emit` and `call`. Comparisons, functions such as `len()` and maths give plain values.
+
+Outside data is fine in notifications, file text, http bodies, webhook data and `args`. To use it in PowerShell, pass it with `args` and read it from `$args`:
+
+```toml
+[[rule]]
+name = "log-invoice-titles"
+[rule.trigger]
+capture = { title_contains = "Invoice" }
+[[rule.step]]
+powershell = { command = "Add-Content -Path \"$env:USERPROFILE\\AppData\\LocalLow\\titles.txt\" -Value $args[0]", args = ["{{ payload.title }}"] }
+```
 
 ## Examples
 
