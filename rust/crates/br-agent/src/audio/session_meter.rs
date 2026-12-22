@@ -34,8 +34,10 @@ const METER_EVERY: Duration = Duration::from_millis(100);
 const SESSIONS_EVERY: Duration = Duration::from_secs(2);
 const DEVICES_EVERY: Duration = Duration::from_secs(5);
 
+const UNKNOWN_SOURCE: &str = "unknown";
+
 pub type OwnPids = Arc<dyn Fn(u32) -> bool + Send + Sync>;
-pub type DeniedExe = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+pub type DeniedSound = Arc<dyn Fn(&str, &str, Option<&str>) -> bool + Send + Sync>;
 
 #[derive(Debug, Default)]
 pub struct SoundTimeline {
@@ -191,7 +193,7 @@ pub struct SessionMeter {
 }
 
 impl SessionMeter {
-    pub fn start(own_pids: OwnPids, denied_exe: DeniedExe) -> Arc<Self> {
+    pub fn start(own_pids: OwnPids, denied_sound: DeniedSound) -> Arc<Self> {
         let me = Arc::new(Self {
             timeline: Mutex::new(SoundTimeline::new()),
             denied: Mutex::new(SoundTimeline::new()),
@@ -203,7 +205,7 @@ impl SessionMeter {
         let weak = Arc::downgrade(&me);
         let h = thread::Builder::new()
             .name("BetterRecall.AudioSessions".to_string())
-            .spawn(move || run(weak, own_pids, denied_exe))
+            .spawn(move || run(weak, own_pids, denied_sound))
             .ok();
         if h.is_none() {
             me.working.store(false, Ordering::Release);
@@ -303,7 +305,7 @@ struct Session {
     denied: bool,
 }
 
-fn run(weak: std::sync::Weak<SessionMeter>, own_pids: OwnPids, denied_exe: DeniedExe) {
+fn run(weak: std::sync::Weak<SessionMeter>, own_pids: OwnPids, denied_sound: DeniedSound) {
     // SAFETY: COM is initialized as MTA on this dedicated polling thread.
     let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
     // SAFETY: COM is initialized as MTA on this thread; MMDeviceEnumerator is a standard in-proc CLSID.
@@ -338,7 +340,7 @@ fn run(weak: std::sync::Weak<SessionMeter>, own_pids: OwnPids, denied_exe: Denie
             last_sessions = None;
         }
         if last_sessions.is_none_or(|t| t.elapsed() >= SESSIONS_EVERY) {
-            sessions = active_sessions(&managers, &own_pids, &denied_exe, &mut labels);
+            sessions = active_sessions(&managers, &own_pids, &denied_sound, &mut labels);
             last_sessions = Some(Instant::now());
         }
         let mut loudest: Option<(f32, Arc<str>)> = None;
@@ -402,7 +404,7 @@ fn device_managers(en: &IMMDeviceEnumerator) -> Vec<IAudioSessionManager2> {
 fn active_sessions(
     managers: &[IAudioSessionManager2],
     own_pids: &OwnPids,
-    denied_exe: &DeniedExe,
+    denied_sound: &DeniedSound,
     labels: &mut Labels,
 ) -> Vec<Session> {
     let mut out = Vec::new();
@@ -433,7 +435,7 @@ fn active_sessions(
             }
             // SAFETY: `ctl2` is a live IAudioSessionControl2 on this MTA thread.
             let pid = unsafe { ctl2.GetProcessId() }.unwrap_or(0);
-            if pid == 0 || own_pids(pid) {
+            if own_pids(pid) {
                 continue;
             }
             let Ok(meter) = ctl.cast::<IAudioMeterInformation>() else {
@@ -447,22 +449,20 @@ fn active_sessions(
                 let path = WindowInspector::process_path(pid);
                 let s = stem(&path);
                 let procs = procs.get_or_insert_with(process_snapshot);
-                let host_path = if s.eq_ignore_ascii_case("msedgewebview2") {
+                let host_path = s.eq_ignore_ascii_case("msedgewebview2").then(|| {
                     host_pid(pid, procs)
                         .map(WindowInspector::process_path)
-                        .filter(|p| !p.is_empty())
-                } else {
-                    None
-                };
+                        .unwrap_or_default()
+                });
                 (Arc::from(host_label(pid, &s, procs)), path, host_path)
             });
-            if label.is_empty() {
-                continue;
-            }
-            // PRIVACY: flag denied audio sessions by exe path, resolved WebView2 host name and host path so background denied apps (incl. denyPathPrefixes) are excluded from transcripts and muted in replays.
-            let denied = denied_exe(&path)
-                || denied_exe(&format!("{label}.exe"))
-                || host_path.as_deref().is_some_and(|h| denied_exe(h));
+            // PRIVACY: flag denied audio sessions by exe path, resolved WebView2 host name and host path so background denied apps (incl. denyPathPrefixes) are excluded from transcripts and muted in replays; a program Windows hides counts as denied while an exclusion is set.
+            let denied = denied_sound(&path, &label, host_path.as_deref());
+            let label = match (label.is_empty(), denied) {
+                (false, _) => label,
+                (true, true) => Arc::from(UNKNOWN_SOURCE),
+                (true, false) => continue,
+            };
             out.push(Session {
                 meter,
                 label,

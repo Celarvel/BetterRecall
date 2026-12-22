@@ -108,6 +108,37 @@ fn denied_exe_checks_both_process_names_and_path_prefixes() {
 }
 
 #[test]
+fn sound_of_a_program_windows_hides_counts_as_excluded() {
+    let _why = br_testwhy::why!("0.7.1 R1: with a folder exclusion set, background sound of a program whose path Windows refuses stayed in replays; it now counts as excluded (user decision 2026-12-22)");
+    let denied = GuardrailPolicy::is_denied_sound;
+    let none = PrivacySettings {
+        deny_processes: Vec::new(),
+        deny_path_prefixes: Vec::new(),
+        ..Default::default()
+    };
+    let folder = PrivacySettings {
+        deny_path_prefixes: vec![r"C:\Private\".to_string()],
+        ..none.clone()
+    };
+    let app = PrivacySettings {
+        deny_processes: vec!["signal.exe".to_string()],
+        ..none.clone()
+    };
+    let known = r"C:\Apps\player.exe";
+    assert!(!denied("", "", None, &none));
+    assert!(!denied("player.exe", "player", None, &none));
+    assert!(denied("player.exe", "player", None, &folder), "name only, folder hidden");
+    assert!(denied("", "", None, &folder));
+    assert!(denied("", "", None, &app));
+    assert!(!denied("player.exe", "player", None, &app), "the name is enough for an app exclusion");
+    assert!(!denied(known, "player", None, &folder));
+    let webview = r"C:\Edge\msedgewebview2.exe";
+    assert!(denied(webview, "msedgewebview2", Some(""), &folder), "host app hidden");
+    assert!(denied(webview, "chat", Some("chat.exe"), &folder));
+    assert!(!denied(webview, "player", Some(known), &folder));
+}
+
+#[test]
 fn title_patterns_are_case_insensitive_with_globs() {
     let _why = br_testwhy::why!("PRIVACY: privacy.denyTitlePatterns must match case-insensitively with * globs and blank out matched window titles (agents.md 3.2)");
     let pats = vec!["InPrivate".to_string(), "bank*statement".to_string()];

@@ -2180,9 +2180,14 @@ impl AgentHost {
                         .and_then(|h| h.memory_report_worker_pid())
                         == Some(pid)
             }),
-            Arc::new(move |exe| {
+            Arc::new(move |exe, name, host| {
                 me_d.upgrade().is_some_and(|h| {
-                    crate::guardrails::GuardrailPolicy::is_denied_exe(exe, &h.settings().privacy)
+                    crate::guardrails::GuardrailPolicy::is_denied_sound(
+                        exe,
+                        name,
+                        host,
+                        &h.settings().privacy,
+                    )
                 })
             }),
         );

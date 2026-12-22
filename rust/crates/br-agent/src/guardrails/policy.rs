@@ -413,6 +413,19 @@ impl GuardrailPolicy {
             || Self::is_denied_path(exe_path, &p.deny_path_prefixes)
     }
 
+    // PRIVACY: fail closed for sound when an app or folder exclusion cannot be checked because Windows hides the program or the app that hosts it.
+    pub fn is_denied_sound(
+        exe_path: &str,
+        shown_name: &str,
+        host_path: Option<&str>,
+        p: &PrivacySettings,
+    ) -> bool {
+        Self::is_denied_exe(exe_path, p)
+            || (!shown_name.is_empty() && Self::is_denied_exe(&format!("{shown_name}.exe"), p))
+            || host_path.is_some_and(|h| Self::is_denied_exe(h, p))
+            || Self::unknown_program(host_path.unwrap_or(exe_path), p) != GuardReason::None
+    }
+
     pub fn evaluate(
         foreground: Option<&WindowInfo>,
         p: &PrivacySettings,
