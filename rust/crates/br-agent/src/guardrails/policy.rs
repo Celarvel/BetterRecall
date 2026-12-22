@@ -7,6 +7,10 @@ use std::path::Path;
 
 use br_contracts::{PrivacySettings, full_path};
 
+use crate::guardrails::browser_badge::title_tail;
+use crate::guardrails::window_inspector::WindowInspector;
+use crate::native::get_window_text;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowInfo {
     pub hwnd: isize,
@@ -18,14 +22,19 @@ pub struct WindowInfo {
 
 impl WindowInfo {
     pub fn process_name(&self) -> &str {
-        if self.exe_path.is_empty() {
-            return "";
-        }
-        Path::new(&self.exe_path)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
+        file_name(&self.exe_path)
     }
+}
+
+fn file_name(path: &str) -> &str {
+    Path::new(path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+}
+
+fn has_folder(path: &str) -> bool {
+    path.contains(['\\', '/'])
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +143,92 @@ impl GuardrailPolicy {
         "chromium.exe",
         "arc.exe",
         "thorium.exe",
+        "browser.exe",
+        "whale.exe",
+        "comet.exe",
+        "iridium.exe",
+        "slimjet.exe",
+        "maxthon.exe",
+        "avastbrowser.exe",
+        "avgbrowser.exe",
+        "ccleanerbrowser.exe",
+        "360chrome.exe",
+        "360chromex.exe",
+        "360se.exe",
+        "qqbrowser.exe",
+        "sogouexplorer.exe",
+        "ulaa.exe",
+    ];
+
+    const FIREFOX_BROWSERS: &'static [&'static str] = &[
+        "firefox.exe",
+        "librewolf.exe",
+        "waterfox.exe",
+        "floorp.exe",
+        "zen.exe",
+        "mullvadbrowser.exe",
+        "palemoon.exe",
+        "basilisk.exe",
+        "seamonkey.exe",
+        "icecat.exe",
+    ];
+
+    const FIREFOX_PRIVATE_WORDS: &'static [&'static str] = &[
+        "tor browser",
+        "mullvad browser",
+        "private",
+        "privat",
+        "privát",
+        "privāt",
+        "privaat",
+        "privé",
+        "privad",
+        "prywatn",
+        "pribat",
+        "pribad",
+        "peribadi",
+        "preifat",
+        "prevez",
+        "ríobháid",
+        "rìobhaid",
+        "anonim",
+        "anonymn",
+        "súkrom",
+        "zaseb",
+        "yksityi",
+        "hulið",
+        "gizli",
+        "məxfi",
+        "maxfiy",
+        "riêng tư",
+        "приват",
+        "прыват",
+        "поверителн",
+        "жекелік",
+        "хусус",
+        "ιδιωτικ",
+        "פרטי",
+        "خاص",
+        "خصوصی",
+        "نجی",
+        "ส่วนตัว",
+        "ឯកជន",
+        "निजी",
+        "खाजगी",
+        "ব্যক্তিগত",
+        "ખાનગી",
+        "ਨਿੱਜੀ",
+        "ಖಾಸಗಿ",
+        "സ്വകാര്യ",
+        "கமுக்க",
+        "ప్రైవేట్",
+        "პირად",
+        "գաղտնի",
+        "隐私",
+        "隱私",
+        "無痕",
+        "プライベート",
+        "사생활",
     ];
 
     pub fn site_from_address(text: Option<&str>) -> String {
@@ -208,6 +303,27 @@ impl GuardrailPolicy {
             .any(|b| b.eq_ignore_ascii_case(process_name))
     }
 
+    pub fn is_firefox_browser(process_name: &str) -> bool {
+        Self::FIREFOX_BROWSERS
+            .iter()
+            .any(|b| b.eq_ignore_ascii_case(process_name))
+    }
+
+    // PRIVACY: Firefox has no badge to read; it puts the private mode label, in its own language, after the last dash of the window title. Tor and Mullvad Browser are always private.
+    pub fn firefox_title_is_private(title: &str) -> bool {
+        let tail = title_tail(title);
+        Self::FIREFOX_PRIVATE_WORDS.iter().any(|w| tail.contains(w))
+    }
+
+    pub fn is_private_firefox(w: &WindowInfo) -> bool {
+        Self::is_firefox_browser(w.process_name())
+            && (Self::firefox_title_is_private(&w.title)
+                || w.class_name == "MozillaDialogClass"
+                    && WindowInspector::sibling_windows(w.hwnd)
+                        .into_iter()
+                        .any(|h| Self::firefox_title_is_private(&get_window_text(h))))
+    }
+
     pub fn badge_hides(r: BadgeResult) -> bool {
         // PRIVACY: fail closed by treating CheckFailed and NotChecked the same as Private so unverified browser windows stay masked.
         matches!(
@@ -220,11 +336,36 @@ impl GuardrailPolicy {
     where
         F: FnOnce(isize) -> BadgeResult,
     {
-        if w.title.is_empty() || !Self::is_chromium_browser(w.process_name()) {
+        if Self::is_private_firefox(w) {
+            return true;
+        }
+        Self::hides_popup_or_window(w, || WindowInspector::titled_owner(w.hwnd), badge)
+    }
+
+    // PRIVACY: menus, address bar lists and hover cards have no title, so they are judged by the browser window that owns them.
+    pub fn hides_popup_or_window<F>(
+        w: &WindowInfo,
+        owner: impl FnOnce() -> Option<(isize, String)>,
+        badge: Option<F>,
+    ) -> bool
+    where
+        F: FnOnce(isize) -> BadgeResult,
+    {
+        let firefox = Self::is_firefox_browser(w.process_name());
+        if !firefox && !Self::is_chromium_browser(w.process_name()) {
             return false;
         }
+        let (hwnd, title) = if w.title.is_empty() {
+            let Some(o) = owner() else { return false };
+            o
+        } else {
+            (w.hwnd, w.title.clone())
+        };
+        if firefox {
+            return Self::firefox_title_is_private(&title);
+        }
         let res = match badge {
-            Some(f) => f(w.hwnd),
+            Some(f) => f(hwnd),
             None => BadgeResult::CheckFailed,
         };
         Self::badge_hides(res)
@@ -237,10 +378,34 @@ impl GuardrailPolicy {
         if Self::is_denied_path(&w.exe_path, &p.deny_path_prefixes) {
             return GuardReason::DenyPath;
         }
+        // PRIVACY: exclusions of ApplicationFrameHost made before Store apps were resolved to their own program keep working.
+        if w.class_name == WindowInspector::STORE_FRAME_CLASS
+            && Self::is_denied_exe(
+                &expand_env_vars(r"%SystemRoot%\System32\ApplicationFrameHost.exe"),
+                p,
+            )
+        {
+            return GuardReason::DenyProcess;
+        }
         if Self::title_matches(&w.title, &p.deny_title_patterns) {
             return GuardReason::DenyTitle;
         }
+        if w.pid != 0 {
+            return Self::unknown_program(&w.exe_path, p);
+        }
         GuardReason::None
+    }
+
+    // PRIVACY: fail closed for an open window when an app or folder exclusion cannot be checked because its program name or folder is unknown.
+    fn unknown_program(exe_path: &str, p: &PrivacySettings) -> GuardReason {
+        let any = |list: &[String]| list.iter().any(|x| !x.trim().is_empty());
+        if exe_path.is_empty() && any(&p.deny_processes) {
+            GuardReason::DenyProcess
+        } else if !has_folder(exe_path) && any(&p.deny_path_prefixes) {
+            GuardReason::DenyPath
+        } else {
+            GuardReason::None
+        }
     }
 
     pub fn is_denied_exe(exe_path: &str, p: &PrivacySettings) -> bool {
@@ -268,6 +433,9 @@ impl GuardrailPolicy {
         if p.honor_display_affinity && any_visible_affinity {
             return GuardDecision::deny(GuardReason::DisplayAffinity);
         }
+        if p.browser_badge_detection && Self::is_private_firefox(fg) {
+            return GuardDecision::deny(GuardReason::PrivateBadge);
+        }
         if p.browser_badge_detection && Self::is_chromium_browser(fg.process_name()) {
             if badge == BadgeResult::Private {
                 return GuardDecision::deny(GuardReason::PrivateBadge);
@@ -284,17 +452,19 @@ impl GuardrailPolicy {
         if exe_path.is_empty() {
             return false;
         }
-        let name = Path::new(exe_path)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("");
+        let name = file_name(exe_path);
         for d in deny_processes {
             let entry = d.trim();
             if entry.is_empty() {
                 continue;
             }
-            if entry.contains('\\') || entry.contains('/') {
-                if normalize_path(entry).eq_ignore_ascii_case(&normalize_path(exe_path)) {
+            if has_folder(entry) {
+                let same = if has_folder(exe_path) {
+                    normalize_path(entry).eq_ignore_ascii_case(&normalize_path(exe_path))
+                } else {
+                    file_name(entry).eq_ignore_ascii_case(name)
+                };
+                if same {
                     return true;
                 }
             } else if entry.eq_ignore_ascii_case(name)

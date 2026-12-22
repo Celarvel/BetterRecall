@@ -7,7 +7,8 @@ The visual editor shows each rule as a flow: a trigger node on the left, then th
 - Rules list (left): every rule with its on/off switch. Badges show rules that run while locked and rules with powerful steps. Add rule creates a new rule with a schedule trigger.
 - Canvas (middle): the selected rule's flow.
 - Properties (right): every setting of the selected node.
-- Save checks the whole file and applies it. Powerful rules and rules that run while locked ask for Windows Hello or your password. Discard goes back to the saved rules.
+- Save checks the whole file and applies it. Powerful rules and rules that run while locked ask for Windows Hello or your password. Discard goes back to the saved rules. When the rules were changed somewhere else in the meantime (Recall Gate page, MCP), an editor without unsaved changes shows the newer rules when you return to it; with unsaved changes, Save asks whether to reload them or save yours anyway.
+- The editor closes when BetterRecall locks. Unsaved changes stay in memory, are never written to disk, and come back after you unlock.
 
 ## Canvas
 
@@ -16,10 +17,11 @@ The visual editor shows each rule as a flow: a trigger node on the left, then th
 | Move around | Drag empty space, or the middle mouse button |
 | Zoom | Ctrl + mouse wheel, or the zoom buttons (25 % to 200 %) |
 | Fit the rule | Fit button, or F |
-| Select a node | Click it; Tab and Shift+Tab move between nodes |
+| Select a node | Click it; Tab and Shift+Tab move between nodes, then on to the next control |
 | Move a node | Drag its header (it snaps to the grid) |
 | Add a step | Drag from a node's output to empty space, or right-click the canvas, then pick from the list (type to search) |
 | Connect | Drag from an output to a node's input |
+| Open the menu for a trigger or step | Right-click it, or select it and press Shift+F10: edit, add a step after it, copy, paste, duplicate, delete, turn the rule on or off |
 | Remove | Select and press Delete |
 | Copy / paste / duplicate | Ctrl+C, Ctrl+V, Ctrl+D |
 | Undo / redo | Ctrl+Z, Ctrl+Y (the code view's text editor keeps its own undo) |
@@ -56,7 +58,7 @@ Wires only set the order. Values such as conditions and text with `{{ }}` parts 
 
 ## Properties
 
-Every step has: Id (so later steps can read its result), Run only if (condition), Clock window, Timeout and Retry (times and wait between tries), plus the fields of its kind. A field is applied when you press Enter or leave it; a value that is not valid shows a red line under the field. Save checks conditions and the whole file.
+Every step has: Id (so later steps can read its result), Run only if (condition), Clock window, Timeout and Retry (times and wait between tries), plus the fields of its kind. A field is applied when you press Enter or leave it; a value that is not valid shows a red line under the field. A value with line breaks, such as a script, opens in a larger box where Enter starts a new line; it is applied when you leave the box, for example with Escape. Save checks conditions and the whole file.
 
 ## Switching views
 

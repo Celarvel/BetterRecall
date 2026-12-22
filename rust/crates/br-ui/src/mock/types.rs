@@ -242,8 +242,7 @@ impl TimeRange {
                 let midnight = local
                     .date_naive()
                     .and_hms_opt(0, 0, 0)
-                    .and_then(|dt| dt.and_local_timezone(Local).earliest())
-                    .map(|dt| dt.with_timezone(&Utc))
+                    .map(br_contracts::local_range_start)
                     .unwrap_or_else(|| now - chrono::Duration::hours(24));
                 (Some(midnight), None)
             }
@@ -403,6 +402,23 @@ impl CaptureItem {
         } else {
             &self.title
         }
+    }
+
+    pub fn name_lines(&self) -> String {
+        const MAX_TITLE: usize = 120;
+        let full = self.display_title().split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut name: String = full.chars().take(MAX_TITLE).collect();
+        if name.len() < full.len() {
+            name.push('…');
+        }
+        let when = format_date_time_upper_g(self.ts);
+        let app = app_name(&self.app);
+        let below = if self.title.trim().is_empty() || app.is_empty() {
+            when
+        } else {
+            format!("{app} · {when}")
+        };
+        if name.is_empty() { below } else { format!("{name}\n{below}") }
     }
 
     pub fn badge_text(&self) -> &str {
@@ -1600,12 +1616,7 @@ impl AiSettings {
         if !trimmed.is_empty() {
             return trimmed.to_string();
         }
-        match self.provider.as_str() {
-            "openai-compatible" => "https://api.openai.com/v1".to_string(),
-            "local" => "http://127.0.0.1:11434/v1".to_string(),
-            "claude" => "https://api.anthropic.com".to_string(),
-            _ => "https://generativelanguage.googleapis.com".to_string(),
-        }
+        br_contracts::AiDefaults::endpoint(&self.provider).to_string()
     }
 
     pub fn effective_model(&self) -> String {
@@ -1613,12 +1624,7 @@ impl AiSettings {
         if !trimmed.is_empty() {
             return trimmed.to_string();
         }
-        match self.provider.as_str() {
-            "openai-compatible" => "gpt-6-luna".to_string(),
-            "local" => String::new(),
-            "claude" => "claude-opus-5-5".to_string(),
-            _ => "gemini-3.8-flash".to_string(),
-        }
+        br_contracts::AiDefaults::model(&self.provider).to_string()
     }
 }
 
@@ -2254,9 +2260,12 @@ pub fn ai_ends_guarantee(a: &AiSettings) -> bool {
     a.enabled && a.provider != "local"
 }
 
+pub fn local_ai_in_cloud(a: &AiSettings) -> bool {
+    a.enabled && a.provider == "local" && model_leaves_pc(&a.model)
+}
+
 pub fn model_leaves_pc(model: &str) -> bool {
-    let m = model.trim().to_ascii_lowercase();
-    m.ends_with("-cloud") || m.ends_with(":cloud") || m.contains("-cloud:") || m.starts_with("openrouter/")
+    br_contracts::AiDefaults::local_model_leaves_pc(model, "")
 }
 
 pub fn provider_display_name(provider: &str) -> &str {

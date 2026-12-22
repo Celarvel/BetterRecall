@@ -32,6 +32,12 @@ impl ExportJournal {
         }
         let replays_dir = full_path(&DataPaths::replays_dir(home))
             .unwrap_or_else(|_| DataPaths::replays_dir(home));
+        if path
+            .file_name()
+            .is_some_and(|n| DataPaths::is_replay_file_name(&n.to_string_lossy()))
+        {
+            return true;
+        }
         let Some(parent) = path.parent() else {
             return false;
         };

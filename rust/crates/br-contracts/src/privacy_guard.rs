@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde_json::{Value, json};
 
+use crate::edition::Edition;
 use crate::mcp_tools::{MCP_TOOLS, mcp_tool};
 use crate::settings::{AiDefaults, AiShare, Settings};
 
@@ -39,6 +40,10 @@ pub const GUARDED_PRIVACY_KEYS: &[&str] = &[
     "privacy.nsfwThreshold",
     "privacy.recordSite",
     "privacy.searchHistory",
+    "privacy.panicPurgeMinutes",
+    "capture.consented",
+    "ocr.enabled",
+    "inference.edition",
     "audio.system",
     "audio.mic",
     "replay.encryptExports",
@@ -220,6 +225,21 @@ pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
         out.push("privacy.searchHistory");
     }
 
+    if new.privacy.panic_purge_minutes < old.privacy.panic_purge_minutes {
+        out.push("privacy.panicPurgeMinutes");
+    }
+    if !old.capture.consented && new.capture.consented {
+        out.push("capture.consented");
+    }
+    if old.ocr.enabled && !new.ocr.enabled {
+        out.push("ocr.enabled");
+    }
+    if Edition::parse(&old.inference.edition) == Edition::Full
+        && Edition::parse(&new.inference.edition) == Edition::Lite
+    {
+        out.push("inference.edition");
+    }
+
     if !old.audio.system && new.audio.system {
         out.push("audio.system");
     }
@@ -377,6 +397,11 @@ pub fn extract_guarded_values(s: &Settings) -> BTreeMap<String, Value> {
     map.insert("privacy.nsfwThreshold".to_string(), json!(s.privacy.nsfw_threshold));
     map.insert("privacy.recordSite".to_string(), json!(s.privacy.record_site));
     map.insert("privacy.searchHistory".to_string(), json!(s.privacy.search_history));
+    map.insert("privacy.panicPurgeMinutes".to_string(), json!(s.privacy.panic_purge_minutes));
+
+    map.insert("capture.consented".to_string(), json!(s.capture.consented));
+    map.insert("ocr.enabled".to_string(), json!(s.ocr.enabled));
+    map.insert("inference.edition".to_string(), json!(s.inference.edition));
 
     map.insert("audio.system".to_string(), json!(s.audio.system));
     map.insert("audio.mic".to_string(), json!(s.audio.mic));
@@ -643,6 +668,24 @@ pub fn apply_guarded_key(target: &mut Settings, key: &str, value: &Value) -> boo
             let Some(v) = value.as_bool() else { return false };
             target.integrations.home_assistant = v;
         }
+        "privacy.panicPurgeMinutes" => {
+            let Some(v) = value.as_i64().and_then(|n| i32::try_from(n).ok()) else {
+                return false;
+            };
+            target.privacy.panic_purge_minutes = v;
+        }
+        "capture.consented" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.capture.consented = v;
+        }
+        "ocr.enabled" => {
+            let Some(v) = value.as_bool() else { return false };
+            target.ocr.enabled = v;
+        }
+        "inference.edition" => {
+            let Some(v) = value.as_str() else { return false };
+            target.inference.edition = v.to_string();
+        }
         "integrations.homeAssistantUrl" => {
             let Some(v) = value.as_str() else { return false };
             target.integrations.home_assistant_url = v.to_string();
@@ -868,6 +911,28 @@ mod tests {
             weak(&mut b);
             assert_eq!(weakened_keys(&a, &b), vec![key], "weakening {key}");
             assert!(weakened_keys(&b, &a).is_empty(), "strengthening {key}");
+        }
+    }
+
+    #[test]
+    fn ocr_edition_consent_and_panic_purge_are_guarded() {
+        let _why = br_testwhy::why!("s20 G7: turning text recognition off, Full to Lite, consent and a lower panic delete time were not guarded, so they could be changed without Hello or outside the app unnoticed; they are guarded keys now");
+        let cases: Vec<Case> = vec![
+            ("privacy.panicPurgeMinutes", |x| x.privacy.panic_purge_minutes = 10, |x| x.privacy.panic_purge_minutes = 0),
+            ("capture.consented", |x| x.capture.consented = false, |x| x.capture.consented = true),
+            ("ocr.enabled", |x| x.ocr.enabled = true, |x| x.ocr.enabled = false),
+            ("inference.edition", |x| x.inference.edition = "full".into(), |x| x.inference.edition = "lite".into()),
+        ];
+        for (key, strong, weak) in cases {
+            let mut a = s();
+            let mut b = s();
+            strong(&mut a);
+            weak(&mut b);
+            assert_eq!(weakened_keys(&a, &b), vec![key], "weakening {key}");
+            assert!(weakened_keys(&b, &a).is_empty(), "strengthening {key}");
+            let mut file = b.clone();
+            assert_eq!(restore_weakened_keys(&extract_guarded_values(&a), &mut file), vec![key], "restore {key}");
+            assert_eq!(extract_guarded_values(&file), extract_guarded_values(&a), "{key}");
         }
     }
 

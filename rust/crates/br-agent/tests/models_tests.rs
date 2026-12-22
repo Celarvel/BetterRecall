@@ -719,6 +719,20 @@ fn setup_edition_becomes_the_setting_and_junk_is_ignored() {
 }
 
 #[test]
+fn setup_language_reaches_the_app_settings() {
+    let _why = br_testwhy::why!("0.7.0 hand test round 1: the language picked in Setup is used by the app; unknown codes are dropped");
+    let dir = TempDir::new("setup-edition");
+    let host = make_test_host(&dir);
+    let file = DataPaths::settings_file(&dir.path().join("home"));
+    assert!(host.apply_setup_language("xx"));
+    assert!(!fs::read_to_string(&file).unwrap_or_default().contains("xx"));
+    assert!(host.apply_setup_language("de"));
+    let raw = fs::read_to_string(&file).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&br_contracts::strip_jsonc(&raw)).unwrap();
+    assert_eq!("de", v["ui"]["language"]);
+}
+
+#[test]
 fn ocr_retry_keeps_the_warning_without_the_ocr_model_and_restarts_the_worker_with_it() {
     let _why = br_testwhy::why!("23b6c48: ocr_retry must report retried = false with models_missing = [ocr] when OCR is not installed, and restart the worker once OCR is present (agents.md 3.2)");
     let dir = TempDir::new("ocr-retry");
@@ -1538,6 +1552,64 @@ fn fetch_nsfw_models_when_missing() {
     assert!(host.fetch_nsfw_models());
     assert!(models.join("nsfw-filter").join("manifest.json").is_file());
     assert!(models.join("nsfw-filter").join("model.fp32.onnx").is_file());
+    host.shutdown();
+}
+
+#[test]
+fn no_connection_of_its_own_before_the_first_run_is_done() {
+    let _why = br_testwhy::why!("s20 G1: the update check and the model downloads ran before consent; they wait for consent and the first-run pages, or one day of run time after consent");
+    use br_agent::host::agent_host::{first_run_done, time_in_use};
+    let day = Duration::from_secs(24 * 60 * 60);
+    assert!(!first_run_done(false, "", day * 2));
+    assert!(!first_run_done(false, "0.7.0-beta", day * 2));
+    assert!(!first_run_done(true, "", Duration::from_secs(600)));
+    assert!(first_run_done(true, "0.7.0-beta", Duration::ZERO));
+    assert!(first_run_done(true, "", day));
+
+    let now = chrono::Utc::now();
+    let hour = Duration::from_secs(3600);
+    assert_eq!(time_in_use(hour, None, now), hour);
+    assert_eq!(time_in_use(hour, Some(now - chrono::Duration::days(3)), now), day * 3, "a PC that is shut down every night does not wait for ever");
+    assert_eq!(time_in_use(hour, Some(now + chrono::Duration::days(3)), now), hour);
+}
+
+#[test]
+fn the_filter_model_is_not_fetched_after_later_or_uninstall() {
+    let _why = br_testwhy::why!("s20 G1: the explicit-image filter was downloaded at every start after Models later or an uninstall; both choices are kept");
+    let dir = TempDir::new("nsfw-later");
+    let (_core, host) = host_with_core(&dir);
+    let home = dir.path().join("home");
+    let models = DataPaths::models_dir(&home, &Default::default());
+    let manifest = br#"{"id":"x"}"#.to_vec();
+    let weights = b"weights".to_vec();
+    let comp = |id: &str| Component {
+        id: id.to_string(),
+        sets: vec!["full".to_string(), "minimal".to_string(), "lite".to_string()],
+        bytes: (manifest.len() + weights.len()) as u64,
+        files: vec![
+            catalog_file("manifest.json", &manifest),
+            catalog_file("model.onnx", &weights),
+        ],
+    };
+    host.set_catalog_for_test(Some(make_test_catalog(
+        "http://127.0.0.1:9/",
+        vec![comp("nsfw-filter"), comp("ner")],
+    )));
+    assert!(!host.nsfw_fetch_wanted(), "models were left for later");
+
+    let install = |id: &str| {
+        fs::create_dir_all(models.join(id)).unwrap();
+        fs::write(models.join(id).join("manifest.json"), &manifest).unwrap();
+        fs::write(models.join(id).join("model.onnx"), &weights).unwrap();
+    };
+    install("ner");
+    assert!(host.nsfw_fetch_wanted(), "an older install without the filter gets it");
+    install("nsfw-filter");
+    host.models_remove("nsfw-filter").expect("remove");
+    assert!(!host.nsfw_fetch_wanted(), "removed by the user");
+    let list = host.models_list().expect("list");
+    let state = |id: &str| list.components.iter().find(|c| c.id == id).unwrap().state.clone();
+    assert_eq!("missing", state("nsfw-filter"));
     host.shutdown();
 }
 

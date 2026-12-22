@@ -35,7 +35,7 @@ impl McpClientInfo {
     pub fn unknown() -> Self {
         Self {
             key: None,
-            display: "An unknown program".to_string(),
+            display: br_contracts::mcp_prompt::UNKNOWN_PROGRAM.to_string(),
             claim: None,
             check: McpClientCheck::Unknown,
         }

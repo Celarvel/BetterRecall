@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use br_core::integration_secrets::IntegrationSecrets;
 use serde_json::{Value, json};
@@ -86,8 +86,7 @@ pub(crate) struct HaWatch {
 }
 
 impl HaWatch {
-    pub fn start(url: &str, entities: Vec<String>, home: PathBuf, on_state: StateFn, on_audit: AuditFn) -> Option<HaWatch> {
-        let key = Self::key_for(url, &entities);
+    pub fn start(key: String, url: &str, entities: Vec<String>, home: PathBuf, on_state: StateFn, on_audit: AuditFn) -> Option<HaWatch> {
         let stop = Arc::new(AtomicBool::new(false));
         let sock: Arc<Mutex<Option<TcpStream>>> = Arc::new(Mutex::new(None));
         let link = Link {
@@ -111,8 +110,8 @@ impl HaWatch {
         }
     }
 
-    pub fn key_for(url: &str, entities: &[String]) -> String {
-        format!("{}\n{}", url.trim(), entities.join(","))
+    pub fn key_for(url: &str, entities: &[String], token_at: Option<SystemTime>) -> String {
+        format!("{}\n{}\n{token_at:?}", url.trim(), entities.join(","))
     }
 
     pub fn key(&self) -> &str {
@@ -575,4 +574,31 @@ fn write_frame(conn: &mut Conn, opcode: u8, payload: &[u8]) -> Result<(), String
     // PRIVACY: the auth frame carries the token (masked, still recoverable); wipe the buffer.
     frame.zeroize();
     res.map_err(|_| "connection lost".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_or_cleared_token_restarts_the_link() {
+        let _why = br_testwhy::why!("s20 E10: the link key held only URL and entities, so a cleared Home Assistant token kept delivering events on the old connection; the key now holds the time the stored token changed");
+        let base = std::env::var_os("BR_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let home = base.join(format!("ha-token-{}", std::process::id()));
+        let store = IntegrationSecrets::new(&home);
+        let key = || HaWatch::key_for("http://ha.local", &["light.desk".to_string()], store.changed_at(IntegrationSecrets::HOME_ASSISTANT));
+        let none = key();
+        store.set(IntegrationSecrets::HOME_ASSISTANT, "first").unwrap();
+        let first = key();
+        thread::sleep(Duration::from_millis(30));
+        store.set("other", "x").unwrap();
+        assert_eq!(first, key(), "another secret does not restart the link");
+        store.set(IntegrationSecrets::HOME_ASSISTANT, "second").unwrap();
+        let second = key();
+        store.clear(IntegrationSecrets::HOME_ASSISTANT).unwrap();
+        let cleared = key();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(none != first && first != second);
+        assert_eq!(none, cleared);
+    }
 }

@@ -3,7 +3,7 @@
 
 //! Recall Gate Editor graph model: one rule's settings, trigger and step tree, read from and written back to the rules TOML in place.
 
-use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value};
+use toml_edit::{Array, ArrayOfTables, Decor, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
 pub const ACTION_KINDS: &[&str] = &[
     "notify", "ipc", "sleep", "wait_for", "emit", "call", "stop", "reset", "set", "let", "for_each", "parallel",
@@ -32,6 +32,14 @@ pub struct StepNode {
     pub body: Vec<StepNode>,
     pub branches: Vec<Vec<StepNode>>,
     pub pos: Option<NodePos>,
+    source: StepSource,
+}
+
+#[derive(Clone, Debug)]
+enum StepSource {
+    New,
+    Table(Table),
+    Inline(InlineTable),
 }
 
 #[derive(Clone, Debug)]
@@ -114,7 +122,45 @@ fn clean(mut v: Value) -> Value {
     v
 }
 
-fn step_from_like(tbl: &dyn toml_edit::TableLike) -> Result<StepNode, String> {
+fn unplaced(t: &Table) -> Table {
+    let mut out = Table::new();
+    *out.decor_mut() = t.decor().clone();
+    out.set_implicit(t.is_implicit());
+    out.set_dotted(t.is_dotted());
+    for (k, item) in t.iter() {
+        let item = match item {
+            Item::Table(t) => Item::Table(unplaced(t)),
+            Item::ArrayOfTables(a) => {
+                let mut arr = ArrayOfTables::new();
+                for t in a.iter() {
+                    arr.push(unplaced(t));
+                }
+                Item::ArrayOfTables(arr)
+            }
+            other => other.clone(),
+        };
+        if let Some(key) = t.key(k) {
+            out.insert_formatted(key, item);
+        }
+    }
+    out
+}
+
+fn step_from_table(t: &Table) -> Result<StepNode, String> {
+    step_from_like(t, StepSource::Table(unplaced(t)))
+}
+
+fn steps_from_item(item: &Item) -> Result<Vec<StepNode>, String> {
+    if let Some(arr) = item.as_array_of_tables() {
+        return arr.iter().map(step_from_table).collect();
+    }
+    match item.as_value() {
+        Some(v) => steps_from_value(v),
+        None => Err("expected an array of steps".to_string()),
+    }
+}
+
+fn step_from_like(tbl: &dyn TableLike, source: StepSource) -> Result<StepNode, String> {
     let mut kind = None;
     let mut action = None;
     let mut common = Vec::new();
@@ -139,15 +185,15 @@ fn step_from_like(tbl: &dyn toml_edit::TableLike) -> Result<StepNode, String> {
                 action = Some(clean(v));
             }
         } else if k == "on_error" {
-            on_error = steps_from_value(&v)?;
+            on_error = steps_from_item(item)?;
         } else if k == "do" {
-            body = steps_from_value(&v)?;
+            body = steps_from_item(item)?;
         } else {
             common.push((k.to_string(), clean(v)));
         }
     }
     let kind = kind.ok_or_else(|| "step must specify an action".to_string())?;
-    Ok(StepNode { kind, action, common, on_error, body, branches, pos: None })
+    Ok(StepNode { kind, action, common, on_error, body, branches, pos: None, source })
 }
 
 fn steps_from_value(v: &Value) -> Result<Vec<StepNode>, String> {
@@ -156,10 +202,14 @@ fn steps_from_value(v: &Value) -> Result<Vec<StepNode>, String> {
     };
     arr.iter()
         .map(|sv| match sv {
-            Value::InlineTable(t) => step_from_like(t),
+            Value::InlineTable(t) => step_from_like(t, StepSource::Inline(t.clone())),
             _ => Err("each step must be a table".to_string()),
         })
         .collect()
+}
+
+pub fn runs_while_locked(own: Option<&Value>, default: bool) -> bool {
+    own.and_then(Value::as_bool).unwrap_or(default)
 }
 
 pub fn read_rule(doc: &DocumentMut, idx: usize) -> Result<RuleGraph, String> {
@@ -184,62 +234,216 @@ pub fn read_rule(doc: &DocumentMut, idx: usize) -> Result<RuleGraph, String> {
         },
         None => Vec::new(),
     };
-    let mut steps = Vec::new();
-    if let Some(item) = tbl.get("step") {
-        if let Some(arr) = item.as_array_of_tables() {
-            for t in arr.iter() {
-                steps.push(step_from_like(t)?);
-            }
-        } else if let Some(arr) = item.as_array() {
-            steps = steps_from_value(&Value::Array(arr.clone()))?;
-        } else {
-            return Err("'step' must be an array of tables".to_string());
-        }
-    }
+    let steps = match tbl.get("step") {
+        Some(item) if item.is_array_of_tables() || item.is_array() => steps_from_item(item)?,
+        Some(_) => return Err("'step' must be an array of tables".to_string()),
+        None => Vec::new(),
+    };
     Ok(RuleGraph { settings, trigger, steps, trigger_pos: None })
 }
 
-fn step_inline(s: &StepNode) -> InlineTable {
-    let mut t = InlineTable::new();
-    fill_step(s, &mut |k, v| {
-        t.insert(k, v);
-    });
-    t.fmt();
+enum Part<'a> {
+    Value(&'a Value),
+    Steps(&'a [StepNode]),
+    Branches(&'a [Vec<StepNode>]),
+}
+
+fn step_parts(s: &StepNode) -> Vec<(&str, Part<'_>)> {
+    let mut common: Vec<&(String, Value)> = s.common.iter().collect();
+    common.sort_by_key(|(k, _)| STEP_COMMON.iter().position(|c| c == k).unwrap_or(usize::MAX));
+    let (first, rest): (Vec<_>, Vec<_>) = common.into_iter().partition(|(k, _)| k == "id" || k == "if");
+    let mut out: Vec<(&str, Part)> = first.into_iter().map(|(k, v)| (k.as_str(), Part::Value(v))).collect();
+    if s.kind == "parallel" {
+        out.push(("parallel", Part::Branches(&s.branches)));
+    } else if let Some(a) = &s.action {
+        out.push((&s.kind, Part::Value(a)));
+    }
+    out.extend(rest.into_iter().map(|(k, v)| (k.as_str(), Part::Value(v))));
+    if s.kind == "for_each" {
+        out.push(("do", Part::Steps(&s.body)));
+    }
+    if !s.on_error.is_empty() {
+        out.push(("on_error", Part::Steps(&s.on_error)));
+    }
+    out
+}
+
+fn drop_keys(tbl: &mut dyn TableLike, keep: &dyn Fn(&str) -> bool) {
+    let gone: Vec<String> = tbl.iter().map(|(k, _)| k.to_string()).filter(|k| !keep(k)).collect();
+    for k in gone {
+        tbl.remove(&k);
+    }
+}
+
+fn put_value(tbl: &mut dyn TableLike, key: &str, v: &Value) {
+    let Some(item) = tbl.get_mut(key) else {
+        tbl.insert(key, Item::Value(v.clone()));
+        return;
+    };
+    if value_of(item).is_some_and(|old| clean(old).to_string() == v.to_string()) {
+        return;
+    }
+    if let (Item::Table(t), Value::InlineTable(want)) = (&mut *item, v) {
+        put_values(t, &entries(want));
+        return;
+    }
+    let mut new = v.clone();
+    if let Some(old) = item.as_value() {
+        *new.decor_mut() = old.decor().clone();
+    }
+    *item = Item::Value(new);
+}
+
+fn put_values(tbl: &mut dyn TableLike, want: &[(String, Value)]) {
+    drop_keys(tbl, &|k| want.iter().any(|(w, _)| w == k));
+    for (k, v) in want {
+        put_value(tbl, k, v);
+    }
+}
+
+fn put_steps(tbl: &mut dyn TableLike, key: &str, steps: &[StepNode]) {
+    let new = match tbl.get(key) {
+        Some(Item::ArrayOfTables(_)) if !steps.is_empty() => Item::ArrayOfTables(steps_tables(steps)),
+        Some(Item::Value(Value::Array(old))) => Item::Value(Value::Array(steps_array(old, steps))),
+        _ => Item::Value(Value::Array(steps_array(&Array::new(), steps))),
+    };
+    set_item(tbl, key, new);
+}
+
+fn put_branches(tbl: &mut dyn TableLike, key: &str, branches: &[Vec<StepNode>]) {
+    let none = Array::new();
+    let old = tbl.get(key).and_then(Item::as_array).unwrap_or(&none);
+    let items = branches
+        .iter()
+        .enumerate()
+        .map(|(i, b)| Value::Array(steps_array(old.get(i).and_then(Value::as_array).unwrap_or(&none), b)))
+        .collect();
+    let new = Item::Value(Value::Array(refill(old, items)));
+    set_item(tbl, key, new);
+}
+
+fn set_item(tbl: &mut dyn TableLike, key: &str, new: Item) {
+    match tbl.get_mut(key) {
+        Some(item) => *item = new,
+        None => {
+            tbl.insert(key, new);
+        }
+    }
+}
+
+fn fill_step(tbl: &mut dyn TableLike, s: &StepNode) {
+    let parts = step_parts(s);
+    drop_keys(tbl, &|k| parts.iter().any(|(p, _)| *p == k));
+    for (k, part) in parts {
+        match part {
+            Part::Value(v) => put_value(tbl, k, v),
+            Part::Steps(steps) => put_steps(tbl, k, steps),
+            Part::Branches(branches) => put_branches(tbl, k, branches),
+        }
+    }
+}
+
+fn comment_lines(d: &Decor, out: &mut Vec<String>) {
+    for raw in [d.prefix(), d.suffix()].into_iter().flatten() {
+        let lines = raw.as_str().unwrap_or_default().lines().map(str::trim);
+        out.extend(lines.filter(|l| l.starts_with('#')).map(str::to_string));
+    }
+}
+
+fn table_comments(t: &Table, out: &mut Vec<String>) {
+    comment_lines(t.decor(), out);
+    for (k, item) in t.iter() {
+        if let Some(key) = t.key(k) {
+            comment_lines(key.leaf_decor(), out);
+            comment_lines(key.dotted_decor(), out);
+        }
+        match item {
+            Item::Value(v) => comment_lines(v.decor(), out),
+            Item::Table(t) => table_comments(t, out),
+            _ => {}
+        }
+    }
+}
+
+fn step_table(s: &StepNode) -> Table {
+    let mut t = match &s.source {
+        StepSource::Table(t) => t.clone(),
+        other => {
+            let mut lines = Vec::new();
+            if let StepSource::Inline(i) = other {
+                comment_lines(i.decor(), &mut lines);
+            }
+            let mut t = Table::new();
+            t.decor_mut().set_prefix(lines.iter().map(|l| format!("{l}\n")).collect::<String>());
+            t
+        }
+    };
+    fill_step(&mut t, s);
     t
 }
 
-fn fill_step(s: &StepNode, put: &mut dyn FnMut(&str, Value)) {
-    let mut common: Vec<&(String, Value)> = s.common.iter().collect();
-    common.sort_by_key(|(k, _)| STEP_COMMON.iter().position(|c| c == k).unwrap_or(usize::MAX));
-    for (k, v) in common.iter().filter(|(k, _)| k == "id" || k == "if") {
-        put(k, v.clone());
+fn steps_tables(steps: &[StepNode]) -> ArrayOfTables {
+    let mut arr = ArrayOfTables::new();
+    for s in steps {
+        arr.push(step_table(s));
     }
-    if s.kind == "parallel" {
-        let mut arr = Array::new();
-        for b in &s.branches {
-            arr.push(Value::Array(steps_array(b)));
-        }
-        put("parallel", Value::Array(arr));
-    } else if let Some(a) = &s.action {
-        put(&s.kind, a.clone());
-    }
-    for (k, v) in common.iter().filter(|(k, _)| k != "id" && k != "if") {
-        put(k, v.clone());
-    }
-    if s.kind == "for_each" {
-        put("do", Value::Array(steps_array(&s.body)));
-    }
-    if !s.on_error.is_empty() {
-        put("on_error", Value::Array(steps_array(&s.on_error)));
-    }
+    arr
 }
 
-fn steps_array(steps: &[StepNode]) -> Array {
-    let mut arr = Array::new();
-    for s in steps {
-        arr.push(Value::InlineTable(step_inline(s)));
+fn step_inline(s: &StepNode) -> InlineTable {
+    let mut t = match &s.source {
+        StepSource::Inline(t) => t.clone(),
+        other => {
+            let mut lines = Vec::new();
+            if let StepSource::Table(t) = other {
+                table_comments(t, &mut lines);
+            }
+            let mut t = InlineTable::new();
+            if !lines.is_empty() {
+                let text: String = lines.iter().map(|l| format!("\n    {l}")).collect();
+                t.decor_mut().set_prefix(format!("{text}\n    "));
+            }
+            t
+        }
+    };
+    let before = t.to_string();
+    fill_step(&mut t, s);
+    if t.to_string() != before {
+        t.fmt();
     }
-    arr.fmt();
+    t
+}
+
+fn steps_array(old: &Array, steps: &[StepNode]) -> Array {
+    refill(old, steps.iter().map(|s| Value::InlineTable(step_inline(s))).collect())
+}
+
+fn refill(old: &Array, items: Vec<Value>) -> Array {
+    let mut arr = old.clone();
+    arr.clear();
+    for v in items {
+        arr.push_formatted(v);
+    }
+    if arr.is_empty() {
+        arr.set_trailing_comma(false);
+    }
+    let text = arr.to_string();
+    if text == old.to_string() {
+        return arr;
+    }
+    if !text.contains(['#', '\n']) {
+        arr.fmt();
+        return arr;
+    }
+    let indent = arr.iter().find_map(|v| {
+        let prefix = v.decor().prefix()?.as_str()?;
+        prefix.rfind('\n').map(|i| prefix[i..].to_string())
+    });
+    if let Some(indent) = indent {
+        for v in arr.iter_mut().filter(|v| v.decor().prefix().is_none()) {
+            v.decor_mut().set_prefix(indent.as_str());
+        }
+    }
     arr
 }
 
@@ -276,29 +480,34 @@ pub fn remove_rule(doc: &mut DocumentMut, idx: usize) {
 }
 
 fn fill_rule_table(tbl: &mut Table, g: &RuleGraph) {
-    tbl.clear();
     let mut settings: Vec<&(String, Value)> = g.settings.iter().collect();
     settings.sort_by_key(|(k, _)| RULE_KEYS.iter().position(|c| c == k).unwrap_or(usize::MAX));
+    drop_keys(tbl, &|k| k == "trigger" || k == "step" || g.get(k).is_some());
     for (k, v) in settings {
-        tbl.insert(k, Item::Value(v.clone()));
+        put_value(tbl, k, v);
     }
-    let mut trig = Table::new();
-    for (k, v) in &g.trigger {
-        trig.insert(k, Item::Value(v.clone()));
-    }
-    trig.decor_mut().set_prefix("");
-    tbl.insert("trigger", Item::Table(trig));
-    if !g.steps.is_empty() {
-        let mut arr = ArrayOfTables::new();
-        for s in &g.steps {
-            let mut st = Table::new();
-            fill_step(s, &mut |k, v| {
-                st.insert(k, Item::Value(v));
-            });
-            st.decor_mut().set_prefix("");
-            arr.push(st);
+    match tbl.get_mut("trigger") {
+        Some(Item::Table(t)) => put_values(t, &g.trigger),
+        Some(Item::Value(Value::InlineTable(t))) => {
+            let before = t.to_string();
+            put_values(t, &g.trigger);
+            if t.to_string() != before {
+                t.fmt();
+            }
         }
-        tbl.insert("step", Item::ArrayOfTables(arr));
+        _ => {
+            let mut trig = Table::new();
+            put_values(&mut trig, &g.trigger);
+            trig.decor_mut().set_prefix("");
+            tbl.insert("trigger", Item::Table(trig));
+        }
+    }
+    if g.steps.is_empty() {
+        tbl.remove("step");
+    } else if tbl.get("step").is_some_and(Item::is_array) {
+        put_steps(tbl, "step", &g.steps);
+    } else {
+        set_item(tbl, "step", Item::ArrayOfTables(steps_tables(&g.steps)));
     }
 }
 
@@ -525,6 +734,7 @@ impl StepNode {
             body: Vec::new(),
             branches: if kind == "parallel" { vec![Vec::new(), Vec::new()] } else { Vec::new() },
             pos: None,
+            source: StepSource::New,
         }
     }
 
@@ -551,7 +761,7 @@ impl StepNode {
             "write" | "append" => tbl(&[("path", ""), ("text", "{{ payload }}")]),
             "http" => tbl(&[("url", "http://localhost/"), ("method", "GET")]),
             "pipe" => tbl(&[("name", r"\\.\pipe\"), ("send", "{{ payload }}")]),
-            "webhook" => tbl(&[("url", "https://"), ("event", "rule_finished"), ("secret", "webhook-secret")]),
+            "webhook" => tbl(&[("url", "https://"), ("event", "rule_finished")]),
             "home_assistant" => tbl(&[("service", "light.turn_on")]),
             "screenshot" => {
                 let mut t = InlineTable::new();
@@ -681,8 +891,8 @@ pub struct NodePos {
 
 pub const NODE_W: f32 = 220.0;
 pub const NODE_H: f32 = 84.0;
-const GAP_X: f32 = 60.0;
-const GAP_Y: f32 = 40.0;
+pub const GAP_X: f32 = 60.0;
+pub const GAP_Y: f32 = 40.0;
 
 pub fn auto_layout(g: &RuleGraph) -> Vec<(String, NodePos)> {
     fn lay(
@@ -791,5 +1001,116 @@ sleep = "2s"
         assert_eq!("notify", g.node(&[(0, Some(Slot::Body)), (0, None)]).unwrap().kind);
         assert!(!g.move_node(&[(0, None)], &[(0, Some(Slot::Body))], 0));
         assert_eq!("1.do.1", path_key(&[(1, Some(Slot::Body)), (1, None)]));
+    }
+
+    const COMMENTED: &str = r#"version = 1
+
+[[rule]]
+# only at work
+name = "a" # shown in the list
+enabled = true
+# every five minutes
+[rule.trigger]
+schedule = { every = "5m" } # not faster
+# say hello
+[[rule.step]]
+# the first one
+id = "n"
+notify = { title = "T", text = "hi" } # short
+on_error = [
+    # tell me
+    { notify = { text = "failed" } }, # really
+    { sleep = "1s" },
+    # last words
+]
+# then wait
+[[rule.step]]
+sleep = "1s" # a second
+[[rule.step]]
+# each one
+for_each = "payload.items"
+# inner
+[[rule.step.do]]
+emit = "x" # inner note
+
+# the other rule
+[[rule]]
+name = "b"
+[rule.trigger]
+idle = true
+"#;
+
+    fn edited(f: impl FnOnce(&mut RuleGraph)) -> String {
+        let mut doc = parse_doc(COMMENTED).unwrap();
+        let mut g = read_rule(&doc, 0).unwrap();
+        f(&mut g);
+        write_rule(&mut doc, 0, &g).unwrap();
+        let text = doc.to_string();
+        let again = read_rule(&parse_doc(&text).unwrap(), 0).unwrap();
+        let shape = |g: &RuleGraph| g.walk().iter().map(|(p, s)| format!("{} {} {}", path_key(p), s.kind, s.summary())).collect::<Vec<_>>();
+        assert_eq!(shape(&g), shape(&again), "{text}");
+        text
+    }
+
+    #[test]
+    fn a_visual_edit_changes_only_its_own_text_s20_d19() {
+        let _why = br_testwhy::why!("s20 D19: one field changed in the visual editor deleted every comment inside the rule; keys are updated in place, so only the changed text differs");
+        assert_eq!(COMMENTED, edited(|_| {}));
+        assert_eq!(COMMENTED.replace("name = \"a\"", "name = \"z\""), edited(|g| g.set("name", Some("z".into()))));
+        assert_eq!(
+            COMMENTED.replace("\"5m\"", "\"9m\""),
+            edited(|g| g.set_trigger("schedule", Some(parse_value("{ every = \"9m\" }").unwrap())))
+        );
+        assert_eq!(
+            COMMENTED.replace("text = \"hi\"", "text = \"yo\""),
+            edited(|g| g.steps[0].set_action_field("text", Some("yo".into())))
+        );
+        assert_eq!(
+            COMMENTED.replace("\"failed\"", "\"broken\""),
+            edited(|g| g.steps[0].on_error[0].set_action_field("text", Some("broken".into())))
+        );
+        assert_eq!(
+            COMMENTED.replace("emit = \"x\"", "emit = \"y\""),
+            edited(|g| g.steps[2].body[0].set_action_field("", Some("y".into())))
+        );
+    }
+
+    #[test]
+    fn comments_follow_their_step_s20_d19() {
+        let _why = br_testwhy::why!("s20 D19: one field changed in the visual editor deleted every comment inside the rule; keys are updated in place, so only the changed text differs; a moved step takes its comments along and a deleted one takes them away");
+        let text = edited(|g| {
+            g.remove_at(&[(1, None)]);
+        });
+        assert!(!text.contains("# then wait") && !text.contains("# a second"), "{text}");
+        assert!(text.contains("# say hello") && text.contains("# inner note"), "{text}");
+
+        let text = edited(|g| assert!(g.move_node(&[(1, None)], &[], 0)));
+        assert!(text.find("# then wait") < text.find("# say hello"), "{text}");
+
+        let text = edited(|g| assert!(g.move_node(&[(1, None)], &[(0, Some(Slot::OnError))], 1)));
+        for c in ["# then wait", "# a second", "# tell me", "# really", "# last words"] {
+            assert!(text.contains(c), "{c} in\n{text}");
+        }
+
+        let text = edited(|g| assert!(g.move_node(&[(0, Some(Slot::OnError)), (0, None)], &[], 2)));
+        assert!(text.contains("# tell me\n[[rule.step]]"), "{text}");
+
+        let text = edited(|g| assert!(g.insert_at(&[(0, Some(Slot::OnError))], 1, StepNode::default_for("sleep"))));
+        assert!(text.contains("# tell me") && text.contains("\n    { sleep = \"5s\" }"), "{text}");
+    }
+
+    #[test]
+    fn a_duplicated_rule_goes_to_the_end_s20_d19() {
+        let _why = br_testwhy::why!("s20 D19: one field changed in the visual editor deleted every comment inside the rule; keys are updated in place, so only the changed text differs; steps read from one rule must not be printed at their old place when they are written to another");
+        let mut doc = parse_doc(COMMENTED).unwrap();
+        let mut g = read_rule(&doc, 0).unwrap();
+        g.set("name", Some("c".into()));
+        append_rule(&mut doc, &g);
+        let text = doc.to_string();
+        let again = parse_doc(&text).unwrap();
+        assert_eq!(vec!["a", "b", "c"], rule_names(&again));
+        assert_eq!(3, read_rule(&again, 0).unwrap().steps.len(), "{text}");
+        assert_eq!(0, read_rule(&again, 1).unwrap().steps.len(), "{text}");
+        assert_eq!(3, read_rule(&again, 2).unwrap().steps.len(), "{text}");
     }
 }

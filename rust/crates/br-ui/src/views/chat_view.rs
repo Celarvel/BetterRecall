@@ -40,7 +40,6 @@ pub type ChatTurnDoneCb = Rc<dyn Fn(&mut Window, &mut App)>;
 pub struct ChatView {
     agent: Arc<dyn AgentApi>,
     m: ChatModel,
-    local_endpoint: bool,
     ai_enabled: bool,
     input: Entity<InputState>,
     on_open_settings: ChatOpenSettingsCb,
@@ -49,6 +48,7 @@ pub struct ChatView {
     stream_cancel: Option<CancelSource>,
     focus_handle: FocusHandle,
     last_lang: &'static str,
+    bars_w: f32,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -88,7 +88,6 @@ impl ChatView {
         Self {
             agent,
             m,
-            local_endpoint: ai.local,
             ai_enabled: ask_ok,
             input,
             on_open_settings,
@@ -97,6 +96,7 @@ impl ChatView {
             stream_cancel: None,
             focus_handle,
             last_lang: crate::i18n::current(),
+            bars_w: 0.0,
             _subscriptions: vec![sub],
         }
     }
@@ -124,7 +124,6 @@ impl ChatView {
     pub fn refresh_ai_status(&mut self, cx: &mut Context<Self>) {
         let ai = self.agent.ai_status();
         self.ai_enabled = ask_block_reason(&self.agent.settings().ai, &ai).is_none();
-        self.local_endpoint = ai.local;
         if ai.usage.is_some() {
             self.m.usage = ai.usage;
         }
@@ -191,7 +190,6 @@ impl ChatView {
                     self.m.load(detail);
                     let ai = self.agent.ai_status();
                     self.m.usage = ai.usage;
-                    self.local_endpoint = ai.local;
                     self.turn_done(window, cx);
                 }
                 Err(err) => {
@@ -382,6 +380,23 @@ pub fn format_usage(u: &AiUsage) -> String {
     trf("Today: {0} of {1} requests, {2} of {3} tokens", &[&req, &req_lim, &tok, &tok_lim])
 }
 
+fn local_server_bar(ai: &crate::mock::AiStatus) -> Option<(InfoBarSeverity, &'static str)> {
+    if !ai.local {
+        return None;
+    }
+    Some(if crate::mock::model_leaves_pc(&ai.model) {
+        (
+            InfoBarSeverity::Warning,
+            tr("Leaves this PC: your local server forwards what you send to it over the internet."),
+        )
+    } else {
+        (
+            InfoBarSeverity::Informational,
+            tr("Questions and captures go to the AI server on this PC. That server is a separate program and can forward them to the internet."),
+        )
+    })
+}
+
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = crate::i18n::current();
@@ -396,7 +411,7 @@ impl Render for ChatView {
         let block = ask_block_reason(&self.agent.settings().ai, &ai_status);
         let ai_on = block.is_none();
         self.ai_enabled = ai_on;
-        self.local_endpoint = ai_status.local;
+        let local_bar = if ai_on { local_server_bar(&ai_status) } else { None };
         if let Some(u) = ai_status.usage {
             self.m.usage = Some(u);
         }
@@ -410,22 +425,20 @@ impl Render for ChatView {
             String::new()
         };
 
+        let bars_w = self.bars_w.max(240.0);
         let mut top_bars: Vec<AnyElement> = Vec::new();
-        if ai_on && self.local_endpoint {
+        if let Some((severity, text)) = local_bar {
             top_bars.push(
-                FluentInfoBar::new(
-                    "chat-local-bar",
-                    InfoBarSeverity::Informational,
-                    "",
-                    tr("The AI endpoint is on this PC: questions and captures stay on this PC."),
-                )
-                .closable(false)
-                .into_any_element(),
+                FluentInfoBar::new("chat-local-bar", severity, "", text)
+                    .available_width(bars_w)
+                    .closable(false)
+                    .into_any_element(),
             );
         }
         if let Some(warn) = self.m.warning.clone().filter(|w| !w.is_empty()) {
             top_bars.push(
                 FluentInfoBar::new("chat-warn-bar", InfoBarSeverity::Warning, "", warn)
+                    .available_width(bars_w)
                     .closable(true)
                     .on_close(cx.listener(|this, _, _, cx| {
                         this.m.warning = None;
@@ -441,6 +454,7 @@ impl Render for ChatView {
                 err_title,
                 err_msg,
             )
+            .available_width(bars_w)
             .closable(true)
             .on_close(cx.listener(|this, _, _, cx| {
                 this.m.clear_error();
@@ -711,7 +725,33 @@ impl Render for ChatView {
                 }
             }))
             .when(!top_bars.is_empty(), |col| {
-                col.child(v_flex().w_full().gap(px(4.0)).children(top_bars))
+                let weak = cx.entity().downgrade();
+                col.child(
+                    v_flex()
+                        .relative()
+                        .w_full()
+                        .flex_shrink_0()
+                        .gap(px(4.0))
+                        .child(
+                            gpui::canvas(
+                                move |bounds, window, _| {
+                                    let w = f32::from(bounds.size.width);
+                                    if (w - bars_w).abs() > 0.5 && w >= 240.0 {
+                                        window.on_next_frame(move |_, cx| {
+                                            let _ = weak.update(cx, |this, cx| {
+                                                this.bars_w = w;
+                                                cx.notify();
+                                            });
+                                        });
+                                    }
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                        .children(top_bars),
+                )
             })
             .child(middle)
             .when_some(approval_panel, |col, panel| col.child(panel))
@@ -879,4 +919,24 @@ pub fn ask_block_reason(ai: &crate::mock::AiSettings, status: &crate::mock::AiSt
         return Some(tr("No local model is picked. Pick one under Local AI server in Settings > AI Features.").to_string());
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mock::{AiStatus, MockAgent, MockOptions};
+
+    #[test]
+    fn local_server_bar_never_promises_data_stays_s20_f8() {
+        let _why = br_testwhy::why!("s20 F8: AI Ask said captures stay on this PC for a cloud model behind a local server; a known cloud model gets the warning and no text promises more than BetterRecall can see");
+        let base = MockAgent::new(MockOptions::default()).ai_status();
+        let ai = |local, model: &str| AiStatus { local, model: model.to_string(), ..base.clone() };
+        assert!(local_server_bar(&ai(false, "gemini-x")).is_none());
+        let (sev, text) = local_server_bar(&ai(true, "gpt-oss:120b-cloud")).unwrap();
+        assert_eq!(sev, InfoBarSeverity::Warning);
+        assert!(text.contains("Leaves this PC"), "{text}");
+        let (sev, text) = local_server_bar(&ai(true, "qwen3:8b")).unwrap();
+        assert_eq!(sev, InfoBarSeverity::Informational);
+        assert!(!text.contains("stay on this PC"), "{text}");
+    }
 }

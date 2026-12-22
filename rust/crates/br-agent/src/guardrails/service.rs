@@ -13,10 +13,11 @@ use std::time::{Duration, Instant};
 use br_contracts::Settings;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 
+use crate::capture::output_capture::DirtyMapper;
 use crate::guardrails::browser_badge::BrowserBadgeDetector;
 use crate::guardrails::password_probe::PasswordFieldProbe;
 use crate::guardrails::policy::{BadgeResult, GuardReason, GuardrailPolicy, WindowInfo};
-use crate::guardrails::window_inspector::{GuardSnapshot, WindowInspector};
+use crate::guardrails::window_inspector::{GuardSnapshot, WindowInspector, intersects};
 use crate::native::{MASK_EVERYTHING, Rect, current_process_id, tick_count64};
 use crate::util::AgentLog;
 
@@ -52,6 +53,99 @@ pub struct FgEvent {
 
 const FG_EVENTS_KEEP: usize = 64;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GrabApproval {
+    pub at_ms: i64,
+    pub fg_epoch: i64,
+    pub hwnd: isize,
+    pub monitor: i32,
+    pub bounds: Rect,
+    pub mask_only: bool,
+}
+
+struct DeniedWindow {
+    hwnd: isize,
+    live: bool,
+    seen: Vec<(Rect, i64)>,
+}
+
+#[derive(Default)]
+pub struct DeniedTrail {
+    windows: Vec<DeniedWindow>,
+}
+
+impl DeniedTrail {
+    pub const KEEP_MS: i64 = 500;
+
+    pub fn scanned(&mut self, denied: &[(isize, Rect)], now_ms: i64) {
+        for w in &mut self.windows {
+            if w.live
+                && !denied.iter().any(|&(h, _)| h == w.hwnd)
+                && let Some(last) = w.seen.iter_mut().max_by_key(|(_, at)| *at)
+            {
+                last.1 = now_ms;
+            }
+            w.live = false;
+        }
+        for &(hwnd, r) in denied {
+            match self.windows.iter_mut().find(|w| w.hwnd == hwnd) {
+                Some(w) => {
+                    w.live = true;
+                    w.note(r, now_ms);
+                }
+                None => self.windows.push(DeniedWindow {
+                    hwnd,
+                    live: true,
+                    seen: vec![(r, now_ms)],
+                }),
+            }
+        }
+        self.forget_old(now_ms);
+    }
+
+    fn forget_old(&mut self, now_ms: i64) {
+        self.windows.retain_mut(|w| {
+            w.seen.retain(|&(_, at)| now_ms - at <= Self::KEEP_MS);
+            !w.seen.is_empty()
+        });
+    }
+
+    pub fn tracked(&self) -> usize {
+        self.windows.iter().map(|w| w.seen.len()).sum()
+    }
+
+    // PRIVACY: a denied window stays masked where it was seen in the last KEEP_MS, so a drag, a resize or the closing animation cannot show it beside its mask.
+    pub fn refresh(
+        &mut self,
+        now_ms: i64,
+        bounds_of: impl Fn(isize) -> Option<Rect>,
+    ) -> Vec<Rect> {
+        for w in self.windows.iter_mut().filter(|w| w.live) {
+            if let Some(r) = bounds_of(w.hwnd) {
+                w.note(r, now_ms);
+            }
+        }
+        self.forget_old(now_ms);
+        self.windows
+            .iter()
+            .map(|w| {
+                w.seen
+                    .iter()
+                    .fold(Rect::default(), |u, &(r, _)| DirtyMapper::union(u, r))
+            })
+            .collect()
+    }
+}
+
+impl DeniedWindow {
+    fn note(&mut self, r: Rect, now_ms: i64) {
+        match self.seen.iter_mut().find(|(seen, _)| *seen == r) {
+            Some((_, at)) => *at = now_ms,
+            None => self.seen.push((r, now_ms)),
+        }
+    }
+}
+
 pub type ForegroundCallback = Arc<dyn Fn(Option<&WindowInfo>) + Send + Sync>;
 
 struct GuardInner {
@@ -64,6 +158,7 @@ struct GuardInner {
     wake: Mutex<bool>,
     wake_cv: Condvar,
     snapshot: Mutex<Arc<GuardSnapshot>>,
+    denied: Mutex<DeniedTrail>,
     fg_epoch: AtomicI64,
     fg_events: Mutex<VecDeque<FgEvent>>,
     last_scan_ms: AtomicU64,
@@ -105,6 +200,7 @@ impl GuardrailService {
                 wake: Mutex::new(false),
                 wake_cv: Condvar::new(),
                 snapshot: Mutex::new(Arc::new(GuardSnapshot::closed())),
+                denied: Mutex::new(DeniedTrail::default()),
                 fg_epoch: AtomicI64::new(0),
                 fg_events: Mutex::new(VecDeque::new()),
                 last_scan_ms: AtomicU64::new(0),
@@ -189,6 +285,61 @@ impl GuardrailService {
             self.inner.fg_epoch.load(Ordering::Acquire),
             WindowInspector::foreground_root(),
         )
+    }
+
+    pub const GRAB_MAX_AGE_MS: i64 = 1_000;
+
+    pub fn grab_still_allowed(&self, a: &GrabApproval) -> bool {
+        Self::approval_holds(
+            a,
+            &self.current(2000),
+            &self.denied_rects(),
+            self.inner.fg_epoch.load(Ordering::Acquire),
+            WindowInspector::foreground_root(),
+            tick_count64(),
+        )
+    }
+
+    pub fn denied_rects(&self) -> Vec<Rect> {
+        self.inner
+            .denied
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .refresh(tick_count64(), |h| {
+                WindowInspector::is_shown(h)
+                    .then(|| WindowInspector::try_get_bounds(h))
+                    .flatten()
+            })
+    }
+
+    #[doc(hidden)]
+    pub fn set_denied_for_test(&self, denied: &[(isize, Rect)]) {
+        self.inner
+            .denied
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .scanned(denied, tick_count64());
+    }
+
+    // PRIVACY: a queued screenshot is dropped when the window in front, the guard result or the screen changed after it was approved, or when it waited too long.
+    pub fn approval_holds(
+        a: &GrabApproval,
+        s: &GuardSnapshot,
+        denied: &[Rect],
+        fg_epoch_now: i64,
+        foreground_now: isize,
+        now_ms: i64,
+    ) -> bool {
+        now_ms - a.at_ms <= Self::GRAB_MAX_AGE_MS
+            && a.fg_epoch == fg_epoch_now
+            && a.hwnd == foreground_now
+            && !s.is_closed_sentinel
+            && !s.probes_off
+            && (a.mask_only || s.decision.allow)
+            && s.per_monitor
+                .get(&a.monitor)
+                .is_some_and(|m| !m.denied_visible)
+            && !denied.iter().any(|&r| intersects(r, a.bounds))
     }
 
     pub fn unscanned_foreground(&self, s: &GuardSnapshot) -> Option<Rect> {
@@ -553,13 +704,19 @@ fn run_guardrails(inner: Arc<GuardInner>) {
             badge_result,
         );
         // PRIVACY: mask the foreground window in replay whenever badge detection returns Private, CheckFailed, or NotChecked.
-        let mut masks = scan.masks;
+        let mut denied = scan.denied;
         if GuardrailPolicy::badge_hides(badge_result)
             && let Some(ref fg_w) = fg
             && let Some(fr) = WindowInspector::try_get_bounds(fg_w.hwnd)
         {
-            masks.push(fr);
+            denied.push((fg_w.hwnd, fr));
         }
+        let masks = denied.iter().map(|&(_, r)| r).collect();
+        inner
+            .denied
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .scanned(&denied, tick_count64());
 
         let mut secrets = None;
         if s.privacy.redact_passwords && decision.allow && !probes_off

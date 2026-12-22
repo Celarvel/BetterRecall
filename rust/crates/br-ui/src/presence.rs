@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! 0.4.3 relock trade-off: tells the agent whether a BetterRecall window (main or search) is in
-//! front, and that the user is working in it, so the history relocks after
+//! 0.4.3 relock trade-off: tells the agent whether a BetterRecall window (main, search or gate
+//! editor) is in front, and that the user is working in it, so the history relocks after
 //! `security.foregroundRelockMin` idle minutes in front or `security.backgroundRelockMin` minutes
 
 use std::sync::Arc;
@@ -43,12 +43,15 @@ fn background_step(
 pub enum Slot {
     Main = 0,
     Search = 1,
+    Editor = 2,
 }
+
+const SLOTS: usize = 3;
 
 struct Presence {
     agent: Arc<dyn AgentApi>,
     queue: async_channel::Sender<&'static str>,
-    active: [bool; 2],
+    active: [bool; SLOTS],
     reported_front: Option<bool>,
     last_activity: Option<Instant>,
     generation: u64,
@@ -69,7 +72,7 @@ pub fn init(agent: Arc<dyn AgentApi>, cx: &mut App) {
     cx.set_global(Presence {
         agent,
         queue,
-        active: [false; 2],
+        active: [false; SLOTS],
         reported_front: None,
         last_activity: None,
         generation: 0,
@@ -104,15 +107,21 @@ pub fn watch<V: 'static>(slot: Slot, window: &mut Window, cx: &mut gpui::Context
         window_active(slot, window.is_window_active(), cx);
     })
     .detach();
+    if window.is_window_active() {
+        window_active(slot, true, cx);
+    }
+}
+
+fn with_slot(mut active: [bool; SLOTS], slot: Slot, on: bool) -> ([bool; SLOTS], bool) {
+    active[slot as usize] = on;
+    (active, active.iter().any(|a| *a))
 }
 
 pub fn window_active(slot: Slot, active: bool, cx: &mut App) {
     let Some(p) = cx.try_global::<Presence>() else {
         return;
     };
-    let mut next = p.active;
-    next[slot as usize] = active;
-    let any = next.iter().any(|a| *a);
+    let (next, any) = with_slot(p.active, slot, active);
     let reported = p.reported_front;
     // LOCK: generation counter cancels pending background-relock timers whenever window activation changes.
     let generation = p.generation + 1;
@@ -189,7 +198,17 @@ pub fn input(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{BackgroundStep, background_step};
+    use super::{BackgroundStep, SLOTS, Slot, background_step, with_slot};
+
+    #[test]
+    fn the_gate_editor_alone_counts_as_in_front_s20_e13() {
+        let _why = br_testwhy::why!("s20 E13: typing in the Recall Gate Editor with the other windows minimized counted as background, so the relock closed it; the editor has its own slot");
+        let (active, any) = with_slot([false; SLOTS], Slot::Editor, true);
+        assert!(any);
+        let (active, any) = with_slot(active, Slot::Main, false);
+        assert!(any, "minimizing the main window keeps the editor in front");
+        assert!(!with_slot(active, Slot::Editor, false).1);
+    }
 
     #[test]
     fn own_dialog_in_front_is_not_leaving_betterrecall() {

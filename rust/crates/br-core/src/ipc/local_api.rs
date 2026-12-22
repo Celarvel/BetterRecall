@@ -12,6 +12,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use br_contracts::Envelope;
+use br_contracts::gate_names::{GATE_RULE_NAME_ERROR, gate_rule_name_ok, gate_rule_wire};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use zeroize::Zeroize;
@@ -707,6 +708,7 @@ pub fn route(method: &str, path: &str, query: &str, body: &[u8]) -> Result<Route
         .ok_or((400, "Bad path."))?;
     let segs: Vec<&str> = segs.iter().map(String::as_str).collect();
     let bad_name = (400, "Names use letters, digits, _ . and - (up to 64).");
+    let bad_rule = (400, GATE_RULE_NAME_ERROR);
     let line = match (method, segs.as_slice()) {
         ("GET", ["status"]) => "status".to_string(),
         ("GET", ["search"]) => {
@@ -728,9 +730,13 @@ pub fn route(method: &str, path: &str, query: &str, body: &[u8]) -> Result<Route
         }
         ("GET", ["gate", "status"]) => "gate status".to_string(),
         ("GET", ["gate", "list"]) => "gate list".to_string(),
-        ("GET", ["gate", "history", rule]) if valid_name(rule) => format!("gate history {rule}"),
-        ("POST", ["gate", "run", rule]) if valid_name(rule) => {
-            format!("gate run {rule} {}", compact_payload(body, false)?).trim_end().to_string()
+        ("GET", ["gate", "history", rule]) if gate_rule_name_ok(rule) => {
+            format!("gate history {}", gate_rule_wire(rule))
+        }
+        ("POST", ["gate", "run", rule]) if gate_rule_name_ok(rule) => {
+            format!("gate run {} {}", gate_rule_wire(rule), compact_payload(body, false)?)
+                .trim_end()
+                .to_string()
         }
         ("POST", ["gate", "emit", name]) if valid_name(name) => {
             format!("gate emit {name} {}", compact_payload(body, false)?).trim_end().to_string()
@@ -739,7 +745,8 @@ pub fn route(method: &str, path: &str, query: &str, body: &[u8]) -> Result<Route
             format!("gate emit {name} {}", compact_payload(body, true)?).trim_end().to_string()
         }
         ("GET", ["gate", "subscribe"]) => return Ok(Route::Stream("gate subscribe".to_string())),
-        (_, ["gate", "history" | "run" | "emit", _]) | (_, ["hook", _]) => return Err(bad_name),
+        (_, ["gate", "history" | "run", _]) => return Err(bad_rule),
+        (_, ["gate", "emit", _]) | (_, ["hook", _]) => return Err(bad_name),
         (_, ["status" | "search"])
         | (_, ["gate", "status" | "list" | "subscribe"]) => {
             return Err((405, "Method not allowed."));

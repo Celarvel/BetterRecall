@@ -14,10 +14,11 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::atomic_file;
 use crate::crypto::KeyVault;
 use crate::log::Log;
 use crate::privacy_log;
-use crate::settings_guard::{ct_eq, decode_hex_32, hex_lower, write_atomic};
+use crate::settings_guard::{ct_eq, decode_hex_32, hex_lower};
 use crate::store::EncryptedStore;
 use crate::win32;
 
@@ -75,9 +76,14 @@ impl GateGuard {
         let bytes = text.as_bytes();
         let digest = sha256_bytes(bytes);
         let sha256_hex = hex_lower(&digest);
+        let rules_path = DataPaths::gate_rules_file(home);
+        let before = fs::read(&rules_path).ok();
 
         set_last_write(digest);
-        write_atomic(&DataPaths::gate_rules_file(home), bytes)?;
+        if let Err(e) = atomic_file::write(&rules_path, bytes) {
+            set_last_write(sha256_bytes(before.as_deref().unwrap_or_default()));
+            return Err(e);
+        }
 
         let next_seq = max_valid_seq(home, &subkey, db).saturating_add(1);
         let mac = compute_mac(&subkey, next_seq, &sha256_hex);
@@ -89,17 +95,39 @@ impl GateGuard {
         };
         let body = serde_json::to_string_pretty(&guard)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        write_atomic(&DataPaths::gate_guard_file(home), body.as_bytes())?;
+        let file_res = atomic_file::write(&DataPaths::gate_guard_file(home), body.as_bytes());
 
+        let mut in_db = false;
         if let Some(store) = db {
-            if let Err(e) = store.set_meta(GATE_GUARD_META_KEY, Some(&body)) {
-                Log::warn_err("recall-gate-guard meta write failed", &e.to_string());
+            match store.set_meta(GATE_GUARD_META_KEY, Some(&body)) {
+                Ok(()) => in_db = true,
+                Err(e) => Log::warn_err("recall-gate-guard meta write failed", &e.to_string()),
             }
-            if let Err(e) = store.set_meta(GATE_RULES_META_KEY, Some(text)) {
+            if (in_db || file_res.is_ok())
+                && let Err(e) = store.set_meta(GATE_RULES_META_KEY, Some(text))
+            {
                 Log::warn_err("recall-gate-rules meta write failed", &e.to_string());
             }
         }
-        Ok(())
+        match file_res {
+            Err(e) if in_db => {
+                Log::warn_err("recall-gate-guard.json write failed, database copy kept", &e.to_string());
+                Ok(())
+            }
+            // PRIVACY: Without a guard for the new text the next start would set the rules aside, so the old file goes back.
+            Err(e) => {
+                set_last_write(sha256_bytes(before.as_deref().unwrap_or_default()));
+                let undo = match &before {
+                    Some(old) => atomic_file::write(&rules_path, old),
+                    None => fs::remove_file(&rules_path),
+                };
+                if let Err(u) = undo {
+                    Log::warn_err("recall-gate rules could not be put back", &u.to_string());
+                }
+                Err(e)
+            }
+            Ok(()) => Ok(()),
+        }
     }
 
     // PRIVACY: verify rules.toml against the highest-seq HMAC-signed guard; never load an unverified file.
@@ -190,7 +218,7 @@ impl GateGuard {
         };
 
         if let Some(ref raw) = rewrite_file
-            && let Err(e) = write_atomic(&guard_path, raw.as_bytes())
+            && let Err(e) = atomic_file::write(&guard_path, raw.as_bytes())
         {
             Log::warn_err(
                 "recall-gate-guard.json rewrite from meta failed",
@@ -240,7 +268,7 @@ impl GateGuard {
         if let Some(text) = meta_rules {
             let digest = sha256_bytes(text.as_bytes());
             set_last_write(digest);
-            if let Err(e) = write_atomic(&rules_path, text.as_bytes()) {
+            if let Err(e) = atomic_file::write(&rules_path, text.as_bytes()) {
                 Log::warn_err("recall-gate rules restore write failed", &e.to_string());
             }
             log_privacy(home, PRIVACY_RESTORED);
@@ -266,6 +294,14 @@ impl GateGuard {
                 Log::error_err("recall-gate file delete failed", &e.to_string());
             }
         }
+        remove_dir(&DataPaths::gate_rejected_dir(home));
+        Self::sweep_leftovers(home);
+    }
+
+    // PRIVACY: Edit copies and script files hold rule text (match words, headers, commands) in plain files and outlive a crash.
+    pub fn sweep_leftovers(home: &Path) {
+        remove_dir(&DataPaths::gate_edit_dir(home));
+        remove_dir(&DataPaths::gate_dir(home).join("run"));
     }
 
     pub fn is_own_write(_home: &Path, bytes: &[u8]) -> bool {
@@ -295,13 +331,13 @@ impl GateGuard {
         };
         let digest = sha256_bytes(text.as_bytes());
         set_last_write(digest);
-        write_atomic(&DataPaths::gate_rules_file(home), text.as_bytes())?;
+        atomic_file::write(&DataPaths::gate_rules_file(home), text.as_bytes())?;
 
         if let Ok(subkey) = vault.derive(GATE_GUARD_KEY_LABEL)
             && let Ok(Some(meta_guard)) = store.get_meta(GATE_GUARD_META_KEY)
             && verify_guard_json(&meta_guard, &subkey).is_ok()
         {
-            let _ = write_atomic(&DataPaths::gate_guard_file(home), meta_guard.as_bytes());
+            let _ = atomic_file::write(&DataPaths::gate_guard_file(home), meta_guard.as_bytes());
         }
         log_privacy(home, PRIVACY_RESTORED);
         Ok(Some(text))
@@ -367,9 +403,23 @@ impl GateGuard {
     }
 }
 
+fn remove_dir(dir: &Path) {
+    if let Err(e) = fs::remove_dir_all(dir)
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        Log::error_err("recall-gate folder delete failed", &e.to_string());
+    }
+}
+
 fn set_last_write(digest: [u8; 32]) {
     let mut g = LAST_WRITE.lock().unwrap_or_else(|e| e.into_inner());
     *g = Some(digest);
+}
+
+pub const ERR_RULES_CHANGED: &str = "The rules changed since you opened them.";
+
+pub fn rules_hash(text: &str) -> String {
+    hex_lower(&sha256_bytes(text.as_bytes()))
 }
 
 fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
@@ -566,6 +616,57 @@ mod tests {
         drop(db2);
         let _ = fs::remove_dir_all(&home);
         let _ = fs::remove_dir_all(&fresh);
+    }
+
+    #[test]
+    fn purge_and_start_remove_plain_copies_of_rules() {
+        let _why = br_testwhy::why!("s20 F10: Delete everything left rule text in gate\\rejected, and a crash left copies in gate\\edit and gate\\run for good; both are swept");
+        let home = temp_home("leftovers");
+        let left = [
+            DataPaths::gate_rejected_dir(&home).join("rules-20261222-101112.toml"),
+            DataPaths::gate_edit_dir(&home).join("rules-abc.toml"),
+            DataPaths::gate_dir(&home).join("run").join("cmd-1-2.ps1"),
+        ];
+        let write_all = || {
+            for f in &left {
+                fs::create_dir_all(f.parent().unwrap()).unwrap();
+                fs::write(f, "[[rule]]\n").unwrap();
+            }
+        };
+        write_all();
+        GateGuard::sweep_leftovers(&home);
+        assert!(left[0].exists() && !left[1].exists() && !left[2].exists());
+        write_all();
+        GateGuard::delete_files(&home);
+        assert!(left.iter().all(|f| !f.exists()));
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn saved_rules_survive_a_locked_guard_file() {
+        let _why = br_testwhy::why!("s20 F2: with recall-gate-guard.json held by another program the new rules were on disk without a guard and the next start set them aside; the database copy is written anyway, and without one the old rules go back");
+        use std::os::windows::fs::OpenOptionsExt;
+        let home = temp_home("locked_guard");
+        let kv = vault_with_key(&home);
+        let db = open_store(&home, &kv);
+        GateGuard::write(&home, &kv, Some(&db), "# one\n").unwrap();
+
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(DataPaths::gate_guard_file(&home))
+            .unwrap();
+        assert!(GateGuard::write(&home, &kv, None, "# refused\n").is_err());
+        assert_eq!(fs::read_to_string(DataPaths::gate_rules_file(&home)).unwrap(), "# one\n");
+        GateGuard::write(&home, &kv, Some(&db), "# two\n").unwrap();
+        drop(held);
+
+        assert_eq!(
+            GateGuard::check_at_start(&home, &kv, Some(&db)),
+            GateStartOutcome::Trusted("# two\n".to_string())
+        );
+        drop(db);
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]

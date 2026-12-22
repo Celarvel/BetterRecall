@@ -3,7 +3,7 @@
 
 //! UI Automation lookup of Chromium private-mode badges and address-bar site (`BrowserBadgeDetector.cs`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::time::Instant;
 
@@ -20,6 +20,7 @@ use windows::Win32::UI::Accessibility::{
 };
 
 use crate::guardrails::policy::{BadgeResult, GuardrailPolicy};
+use crate::guardrails::window_inspector::WindowInspector;
 use crate::native::{get_window_text, tick_count64};
 use crate::util::AgentLog;
 
@@ -31,6 +32,7 @@ pub struct BrowserBadgeDetector {
     cache: HashMap<isize, (BadgeResult, i64, u64)>,
     title_seen: HashMap<isize, (u64, i64)>,
     toolbars: HashMap<isize, IUIAutomationElement>,
+    bare: HashSet<isize>,
     sites: HashMap<isize, (String, i64)>,
     last_check_ms: f64,
     short_cache: bool,
@@ -77,11 +79,50 @@ impl BrowserBadgeDetector {
         "riêng tư",
         "隐身",
         "無痕",
+        "无痕",
         "シークレット",
         "시크릿",
         "инкогнито",
+        "інкогніто",
+        "анонімн",
         "приват",
         "gizli",
+        "inkognit",
+        "incògnit",
+        "anônim",
+        "anónim",
+        "anonymn",
+        "ανώνυμ",
+        "בסתר",
+        "متخف",
+        "ไม่ระบุตัวตน",
+        "samaran",
+    ];
+
+    const TITLE_TAGS: &'static [&'static str] = &[
+        "incógnito",
+        "ẩn danh",
+        "инкогнито",
+        "режим инкогнито",
+        "інкогніто",
+        "режим інкогніто",
+        "gizli",
+        "gizli mod",
+        "anônima",
+        "navegação anônima",
+        "navegação anónima",
+        "navigation privée",
+        "navigazione in incognito",
+        "anonymní",
+        "anonymní režim",
+        "inkognitó",
+        "无痕",
+        "无痕模式",
+        "無痕",
+        "無痕模式",
+        "隐身模式",
+        "シークレット モード",
+        "시크릿 모드",
     ];
 
     pub fn new() -> Result<Self, String> {
@@ -136,6 +177,7 @@ impl BrowserBadgeDetector {
             cache: HashMap::new(),
             title_seen: HashMap::new(),
             toolbars: HashMap::new(),
+            bare: HashSet::new(),
             sites: HashMap::new(),
             last_check_ms: 0.0,
             short_cache: false,
@@ -163,7 +205,23 @@ impl BrowserBadgeDetector {
                 return res;
             }
         }
-        self.check_one(hwnd)
+        let res = self.check_one(hwnd);
+        // PRIVACY: picture-in-picture and undocked DevTools have no toolbar to read, so they count as private while the same browser process has a private window open.
+        if res == BadgeResult::NoBadge && self.bare.contains(&hwnd) {
+            let title = get_window_text(hwnd);
+            if WindowInspector::sibling_windows(hwnd).into_iter().any(|h| {
+                self.check_one(h) == BadgeResult::Private
+                    && !Self::same_browser_name(&title, &get_window_text(h))
+            }) {
+                return BadgeResult::Private;
+            }
+        }
+        res
+    }
+
+    pub fn same_browser_name(title: &str, private_title: &str) -> bool {
+        let name = title_tail(title);
+        !name.is_empty() && title_tail(private_title).starts_with(&name)
     }
 
     fn check_one(&mut self, hwnd: isize) -> BadgeResult {
@@ -197,6 +255,7 @@ impl BrowserBadgeDetector {
             self.cache.clear();
             self.title_seen.clear();
             self.toolbars.clear();
+            self.bare.clear();
         }
         let stamp = if self.short_cache && r == BadgeResult::NoBadge {
             now - (Self::NO_BADGE_TTL_MS - 5_000)
@@ -262,6 +321,7 @@ impl BrowserBadgeDetector {
         let mut seen = 0usize;
         let mut toolbar: Option<IUIAutomationElement> = None;
         let (mut saw_brave, mut saw_avatar, mut saw_web_app) = (false, false, false);
+        let mut any_web_app = false;
         while let Some(node) = stack.pop() {
             // SAFETY: `node`, `self.true_condition`, and `self.cache_request` are live UIA COM objects on this MTA thread.
             let kids = match unsafe {
@@ -296,6 +356,7 @@ impl BrowserBadgeDetector {
                 saw_brave |= class.starts_with("Brave");
                 saw_avatar |= Self::AVATAR_CLASSES.contains(&class.as_str());
                 saw_web_app |= class.starts_with("WebApp");
+                any_web_app |= class.contains("WebApp");
                 if control == UIA_ToolBarControlTypeId.0 && toolbar.is_none() {
                     toolbar = Some(el.clone());
                 }
@@ -310,6 +371,11 @@ impl BrowserBadgeDetector {
         }
         self.recheck_soon = Self::brave_avatar_missing(saw_brave, saw_avatar, saw_web_app);
         let has_toolbar = toolbar.is_some();
+        if has_toolbar || any_web_app {
+            self.bare.remove(&hwnd);
+        } else {
+            self.bare.insert(hwnd);
+        }
         match toolbar {
             Some(t) => {
                 self.toolbars.insert(hwnd, t);
@@ -405,6 +471,7 @@ impl BrowserBadgeDetector {
         Self::BADGE_NAMES
             .iter()
             .any(|b| b.eq_ignore_ascii_case(tag))
+            || Self::TITLE_TAGS.contains(&tag.to_lowercase().as_str())
     }
 
     pub fn read_site(&mut self, hwnd: isize) -> String {
@@ -451,6 +518,11 @@ impl BrowserBadgeDetector {
         let s = variant_to_string(&val);
         Some(GuardrailPolicy::site_from_address(Some(&s)))
     }
+}
+
+pub(crate) fn title_tail(title: &str) -> String {
+    let t = normalize(title).to_lowercase();
+    t.rsplit(" - ").next().unwrap_or("").trim().to_string()
 }
 
 fn normalize(s: &str) -> String {

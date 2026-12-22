@@ -9,6 +9,8 @@ builds br-agent, br-cli, br-mcp and br-worker; the native DLLs they load come fr
 repo's native/ folder (Scripts/native_deps.py).
 --run starts the built agent afterwards with its own data folder (BETTERRECALL_DEV_HOME, default
 K:\scratch\betterrecall-dev-home) and --no-autostart; --run-only starts it without building.
+Dev builds compile into the shared folder of Scripts/build_env.py, release builds into artifacts/cargo;
+CARGO_TARGET_DIR overrides both.
 The output folder gets a .devbuild marker: an agent started from it refuses the real data folder
 (%LOCALAPPDATA%\BetterRecall) unless given --allow-default-home.
 --release (implied for an output folder under artifacts/release): no marker, third-party
@@ -24,6 +26,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import build_env  # noqa: E402
 import native_deps  # noqa: E402
 import release_layout  # noqa: E402
 
@@ -227,10 +230,11 @@ def main() -> None:
         if not shutil.which("cargo"):
             sys.exit("cargo not found on PATH; install Rust via rustup (https://rustup.rs)")
         rust_env = strip_trust_root_env(env)
-        if not rust_env.get("CARGO_TARGET_DIR"):
-            rust_env["CARGO_TARGET_DIR"] = str(ROOT / "artifacts" / "cargo")
-        run(["cargo", "test", "--workspace", "-j", build_jobs()], rust_env, cwd=ROOT / "rust")
+        build_env.dev_env(rust_env)
+        run(["cargo", "test", "--workspace"], rust_env, cwd=ROOT / "rust")
 
+    if not (a.release or (ROOT / "artifacts" / "release") in out.parents):
+        env["CARGO_TARGET_DIR"] = str(build_env.target_dir(env=env))
     publish_env = strip_trust_root_env(env)
     trust_root: Path | None = None
     if a.trust_root:

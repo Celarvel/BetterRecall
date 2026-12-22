@@ -957,6 +957,38 @@ fn uninstall_delete_data_removes_only_allowlisted_entries() {
 }
 
 #[test]
+fn uninstall_delete_data_removes_replays_in_the_chosen_folder_and_gate_rules() {
+    let _why = br_testwhy::why!("s20 G13, F10: uninstall with data removal left plain saved replays in a custom replay folder, and gate rules and holds.json in a non-default data folder");
+    let env = TestEnv::new("deldata-replays");
+    let home = &env.ctx.home;
+    let clips = env.root.join("clips");
+    fs::create_dir_all(&clips).expect("create clips");
+    fs::create_dir_all(home.join("gate").join("rejected")).expect("create gate");
+    fs::write(home.join("gate").join("rules.toml"), b"[[rule]]").expect("write rules");
+    fs::write(home.join("holds.json"), b"{}").expect("write holds");
+    fs::write(
+        home.join("settings.json"),
+        serde_json::json!({"replay": {"exportDir": clips.to_string_lossy()}}).to_string(),
+    )
+    .expect("write settings.json");
+    fs::write(clips.join("20261212T101112345Z.mp4"), b"clip").expect("write clip");
+    fs::write(clips.join("holiday.mp4"), b"mine").expect("write other video");
+    let exe = env.build_installer("setup", b"MZ-STUB", "0.3.0-dev", &[(InstallLayout::AGENT_EXE, b"agent")]);
+    install(&env.ctx, &exe, &InstallOpts::default()).expect("install");
+    uninstall(
+        &env.ctx,
+        &UninstallOpts {
+            delete_data: true,
+            ..Default::default()
+        },
+    )
+    .expect("uninstall delete_data");
+    assert!(!clips.join("20261212T101112345Z.mp4").exists());
+    assert!(clips.join("holiday.mp4").exists());
+    assert!(!home.exists(), "nothing of BetterRecall is left in the data folder");
+}
+
+#[test]
 fn validate_delete_data_home_refuses_protected_roots() {
     let _why = br_testwhy::why!("documented: delete-data refuses drive roots, USERPROFILE, and LOCALAPPDATA to prevent catastrophic deletion (PRIVACY install.rs:876, agents.md 3.9)");
     let err = validate_delete_data_home(Path::new(r"C:\")).expect_err("drive root must fail");
@@ -4214,4 +4246,36 @@ fn shell_trace_matching() {
     assert!(!is_trace_of(r"C:\Users\x\AppData\Local\Programs\BetterRecallOther\a.exe", dir, lad));
     assert!(!is_trace_of(r"C:\Users\x\AppData\Local\Programs\BetterRecall", dir, lad));
     assert!(!is_trace_of(r"C:\Tools\BetterRecall-notes.txt", dir, lad));
+}
+
+#[test]
+fn install_in_another_folder_is_upgraded_and_removed_there() {
+    let _why = br_testwhy::why!("0.7.0 hand test round 1: Setup only looked in the default folder, so an install in another folder got a second copy; the registered folder is used when it holds only BetterRecall");
+    let mut env = TestEnv::new("other-dir");
+    let default_dir = env.ctx.install_dir.clone();
+    let other = env.root.join("Apps").join("My BetterRecall");
+    env.ctx.install_dir = other.clone();
+    let v1 = env.build_installer("v1", b"MZ-STUB-V1", "0.6.1", &[(InstallLayout::AGENT_EXE, b"agent-v1")]);
+    let args = lite_silent_args(&env, &["/dev-windows-build=26100"]);
+    br_installer::cli::dispatch_silent_for_exe(&env.ctx, &args, &v1).expect("install");
+
+    let args = lite_silent_args(&env, &["/dev-windows-build=26100"]);
+    let ctx = br_installer::cli::build_ctx(&args).expect("ctx");
+    assert_eq!(ctx.install_dir, other);
+    let v2 = env.build_installer("v2", b"MZ-STUB-V2", "0.7.0", &[(InstallLayout::AGENT_EXE, b"agent-v2")]);
+    br_installer::cli::dispatch_silent_for_exe(&ctx, &args, &v2).expect("upgrade");
+    assert_eq!(read_install_marker(&other).map(|m| m.version), Some("0.7.0".to_string()));
+    assert!(!default_dir.exists());
+
+    for i in 0..30 {
+        fs::write(other.join(format!("mine-{i}.txt")), b"x").unwrap();
+    }
+    let mixed = br_installer::cli::build_ctx(&args).expect("ctx");
+    assert_eq!(mixed.install_dir, default_dir, "a folder with other files must not be replaced");
+    for i in 0..30 {
+        fs::remove_file(other.join(format!("mine-{i}.txt"))).unwrap();
+    }
+
+    uninstall(&ctx, &UninstallOpts::default()).expect("uninstall");
+    assert!(!other.exists());
 }

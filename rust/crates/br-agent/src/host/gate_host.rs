@@ -8,14 +8,16 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use br_contracts::{CaptureMeta, DataPaths, Settings};
+use br_contracts::gate_names::{GATE_RULE_NAME_ERROR, gate_rule_name_ok};
+use br_contracts::{CaptureMeta, DataPaths, PrivacySettings, Settings};
 use br_core::{
     AgentError, ClientSession, CoreHost, GateCall, GateGuard, GateSource, GateStartOutcome,
     PipeKind,
 };
 use br_core::cancel::CancelToken;
+use br_core::integration_secrets::IntegrationSecrets;
 use serde_json::{Value, json};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Storage::FileSystem::{
@@ -30,7 +32,9 @@ use super::gate::shots::{self, ReplyOutcome, ShotDest, ShotImage, ShotRequest};
 use super::gate::{
     GateConfig, GateEngine, GateEvent, GateHost, GateLogLevel, RuleSet,
 };
+use crate::guardrails::{GuardSnapshot, GuardrailPolicy, WindowInfo};
 use crate::native::{idle_milliseconds, to_wide_z};
+use crate::privacy::{RedactionOptions, Redactor};
 use crate::util::AgentLog;
 
 const VARS_META_KEY: &str = "recall_gate_vars";
@@ -50,7 +54,10 @@ pub type PublicFn = Arc<dyn Fn(&str) + Send + Sync>;
 type PublicSink = Arc<Mutex<Option<PublicFn>>>;
 
 const FILE_POLL: Duration = Duration::from_secs(2);
-const FILE_MAX_ENTRIES: usize = 2000;
+const FILE_MAX: usize = 20_000;
+const FILE_SLOW: Duration = Duration::from_secs(1);
+const FILE_RETRY: Duration = Duration::from_secs(60);
+const WATCH_STOP_WAIT: Duration = Duration::from_secs(2);
 
 pub type ShotTakeFn = Arc<dyn Fn(&str, &ShotRequest, &std::sync::atomic::AtomicBool) -> Result<ShotImage, String> + Send + Sync>;
 pub type ShotConfirmFn = Arc<dyn Fn(&str, &ShotDest, &ShotImage, &std::sync::atomic::AtomicBool) -> Result<bool, String> + Send + Sync>;
@@ -96,7 +103,7 @@ impl GateHost for Bridge {
         };
         let mut session =
             ClientSession::new(PipeKind::Public, std::process::id() as i32, format!("Recall Gate: {rule}"));
-        session.set_relock_ok(relock_ok);
+        session.set_relock_ok(relock_ok || processor.ui_unlocked());
         let reply = processor.handle(&mut session, line, &CancelToken::none());
         if reply.stream.is_some() || reply.subscribe != br_core::Subscription::None {
             return Err(format!("Recall Gate can't run '{verb}'."));
@@ -191,20 +198,29 @@ fn audit_integration(core: &CoreHost, verb: &str, ok: bool) {
 
 struct DirWatcher {
     stop: HANDLE,
+    wake: HANDLE,
     thread: Option<thread::JoinHandle<()>>,
 }
 
-// SAFETY: the stop event handle is only signalled and closed; event handles may be used from any thread.
+// SAFETY: the stop and wake event handles are only signalled and closed; event handles may be used from any thread.
 unsafe impl Send for DirWatcher {}
 
 impl DirWatcher {
-    fn start(dir: &Path, on_change: impl Fn() + Send + 'static) -> Option<DirWatcher> {
+    fn start(dir: &Path, on_change: impl Fn() + Send + 'static, on_wake: impl Fn() + Send + 'static) -> Option<DirWatcher> {
         if let Err(e) = std::fs::create_dir_all(dir) {
             AgentLog::warn_err("recall gate folder create failed", &e.to_string());
             return None;
         }
         // SAFETY: anonymous manual-reset event, no security attributes; handle owned by DirWatcher.
         let stop = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.ok()?;
+        // SAFETY: anonymous auto-reset event, no security attributes; handle owned by DirWatcher.
+        let Ok(wake) = (unsafe { CreateEventW(None, false, false, PCWSTR::null()) }) else {
+            // SAFETY: stop is a valid event handle created above.
+            unsafe {
+                let _ = CloseHandle(stop);
+            }
+            return None;
+        };
         let wide = to_wide_z(&dir.to_string_lossy());
         // SAFETY: wide is a NUL-terminated path buffer alive for the call; the returned handle is closed by the thread.
         let change = unsafe {
@@ -217,33 +233,41 @@ impl DirWatcher {
         let change = match change {
             Ok(h) if !h.is_invalid() => h,
             _ => {
-                // SAFETY: stop is a valid event handle created above.
+                // SAFETY: stop and wake are valid event handles created above.
                 unsafe {
                     let _ = CloseHandle(stop);
+                    let _ = CloseHandle(wake);
                 }
                 AgentLog::warn("recall gate folder watch failed");
                 return None;
             }
         };
         let stop_raw = stop.0 as usize;
+        let wake_raw = wake.0 as usize;
         let change_raw = change.0 as usize;
         let thread = thread::Builder::new()
             .name("BetterRecall.RecallGateWatch".to_string())
             .spawn(move || {
                 let stop = HANDLE(stop_raw as *mut _);
+                let wake = HANDLE(wake_raw as *mut _);
                 let change = HANDLE(change_raw as *mut _);
+                let handles = [stop, wake, change];
+                let mut live = handles.len();
                 loop {
-                    // SAFETY: both handles stay valid until this thread exits (stop is closed only after join).
-                    let w = unsafe { WaitForMultipleObjects(&[stop, change], false, u32::MAX) };
+                    // SAFETY: all handles stay valid until this thread exits (stop and wake are closed only after join).
+                    let w = unsafe { WaitForMultipleObjects(&handles[..live], false, u32::MAX) };
                     if w == WAIT_OBJECT_0 {
                         break;
                     }
                     if w.0 == WAIT_OBJECT_0.0 + 1 {
+                        on_wake();
+                    } else if w.0 == WAIT_OBJECT_0.0 + 2 {
                         thread::sleep(Duration::from_millis(200));
                         on_change();
                         // SAFETY: change is the live notification handle owned by this thread.
                         if unsafe { FindNextChangeNotification(change) }.is_err() {
-                            break;
+                            AgentLog::warn("recall gate folder watch ended, file triggers keep running");
+                            live -= 1;
                         }
                     } else if w != WAIT_TIMEOUT {
                         break;
@@ -255,7 +279,14 @@ impl DirWatcher {
                 }
             })
             .ok();
-        Some(DirWatcher { stop, thread })
+        Some(DirWatcher { stop, wake, thread })
+    }
+
+    fn wake(&self) {
+        // SAFETY: wake is a valid event handle owned by self.
+        unsafe {
+            let _ = SetEvent(self.wake);
+        }
     }
 
     fn stop(mut self) {
@@ -264,11 +295,21 @@ impl DirWatcher {
             let _ = SetEvent(self.stop);
         }
         if let Some(t) = self.thread.take() {
+            let deadline = Instant::now() + WATCH_STOP_WAIT;
+            while !t.is_finished() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
+            // LOCK: a network folder that does not answer can hold the thread; it keeps the handles and ends on its own.
+            if !t.is_finished() {
+                AgentLog::warn("recall gate folder watch is still busy, not waiting");
+                return;
+            }
             let _ = t.join();
         }
-        // SAFETY: the watcher thread has exited, so nothing else uses the handle.
+        // SAFETY: the watcher thread has exited, so nothing else uses the handles.
         unsafe {
             let _ = CloseHandle(self.stop);
+            let _ = CloseHandle(self.wake);
         }
     }
 }
@@ -299,9 +340,18 @@ type ModelsSeen = (u64, std::collections::BTreeMap<String, (String, i64)>);
 
 #[derive(Default)]
 struct FileWatch {
-    last: Option<std::time::Instant>,
-    seen: HashMap<String, HashMap<String, (u64, u64)>>,
-    refused: Vec<String>,
+    last: Option<Instant>,
+    seen: HashMap<String, FileList>,
+    refused: HashMap<String, ScanError>,
+    retry_at: HashMap<String, Instant>,
+}
+
+type FileList = HashMap<String, (u64, u64)>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScanError {
+    NoAccess,
+    TooMany,
 }
 
 pub struct GateRuntime {
@@ -475,11 +525,20 @@ impl GateRuntime {
         };
         let engine = self.lock().enabled.then(|| self.spawn_engine(&store, rules.as_ref()));
         let me = self.me.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let watcher = DirWatcher::start(&DataPaths::gate_dir(&home), move || {
-            if let Some(rt) = me.upgrade() {
-                rt.on_file_changed();
-            }
-        });
+        let me_scan = me.clone();
+        let watcher = DirWatcher::start(
+            &DataPaths::gate_dir(&home),
+            move || {
+                if let Some(rt) = me.upgrade() {
+                    rt.on_file_changed();
+                }
+            },
+            move || {
+                if let Some(rt) = me_scan.upgrade() {
+                    rt.file_scan();
+                }
+            },
+        );
         let mut g = self.lock();
         if g.loaded {
             drop(g);
@@ -733,103 +792,83 @@ impl GateRuntime {
         g.files = FileWatch::default();
     }
 
-    pub fn file_tick(&self, s: &Settings) {
-        let folders = {
-            let mut g = self.lock();
-            let folders = match (&g.engine, &g.rules) {
-                (Some(_), Some(r)) => r.file_folders(),
-                _ => Vec::new(),
-            };
-            if folders.is_empty() {
-                g.files = FileWatch::default();
-                return;
+    pub fn file_tick(&self) {
+        let mut g = self.lock();
+        let wanted = g.engine.is_some() && g.rules.as_ref().is_some_and(|r| !r.file_folders().is_empty());
+        if !wanted {
+            g.files = FileWatch::default();
+            return;
+        }
+        if g.files.last.is_some_and(|t| t.elapsed() < FILE_POLL) {
+            return;
+        }
+        g.files.last = Some(Instant::now());
+        if let Some(w) = &g.watcher {
+            w.wake();
+        }
+    }
+
+    // LOCK: runs on the RecallGateWatch thread and never holds `inner` while it reads folders, so a slow network folder cannot stall lock or pause.
+    fn file_scan(&self) {
+        let folders: Vec<String> = {
+            let g = self.lock();
+            let now = Instant::now();
+            match (&g.engine, &g.rules) {
+                (Some(_), Some(r)) => r
+                    .file_folders()
+                    .into_iter()
+                    .filter(|f| g.files.retry_at.get(f).is_none_or(|t| *t <= now))
+                    .collect(),
+                _ => return,
             }
-            if g.files.last.is_some_and(|t| t.elapsed() < FILE_POLL) {
-                return;
-            }
-            g.files.last = Some(std::time::Instant::now());
-            folders
         };
         let profile = std::env::var("USERPROFILE").unwrap_or_default();
+        let s = self.core.settings().current();
         let allowed: Vec<PathBuf> = s
             .gate
             .write_folders
             .iter()
             .chain(s.gate.watch_folders.iter())
             .filter_map(|f| expand_write_folder(f, &profile))
-            .filter_map(|p| std::fs::canonicalize(p).ok())
             .collect();
-        let mut events = Vec::new();
-        let mut scanned: HashMap<String, HashMap<String, (u64, u64)>> = HashMap::new();
-        let mut refused = Vec::new();
         for folder in folders {
-            let Some(dir) = expand_write_folder(&folder, &profile).and_then(|p| std::fs::canonicalize(p).ok()) else {
-                refused.push(folder);
-                continue;
+            let started = Instant::now();
+            let dir = expand_write_folder(&folder, &profile).unwrap_or_default();
+            let res = scan_folder(&dir, &allowed, FILE_MAX);
+            let slow = started.elapsed() > FILE_SLOW;
+            let mut g = self.lock();
+            let g = &mut *g;
+            let (Some(engine), Some(rules)) = (&g.engine, &g.rules) else {
+                return;
             };
-            // PRIVACY: file triggers only watch folders listed in gate.writeFolders or gate.watchFolders.
-            if !allowed.iter().any(|a| dir.starts_with(a)) {
-                refused.push(folder);
+            if !rules.file_folders().contains(&folder) {
                 continue;
             }
-            let Ok(rd) = std::fs::read_dir(&dir) else {
-                refused.push(folder);
-                continue;
-            };
-            let mut now: HashMap<String, (u64, u64)> = HashMap::new();
-            for entry in rd.flatten().take(FILE_MAX_ENTRIES) {
-                let Ok(meta) = entry.metadata() else { continue };
-                if !meta.is_file() {
-                    continue;
+            match res {
+                Ok(now) => {
+                    g.files.refused.remove(&folder);
+                    g.files.retry_at.remove(&folder);
+                    if let Some(before) = g.files.seen.get(&folder) {
+                        for e in file_events(&folder, &dir, before, &now) {
+                            engine.event(e);
+                        }
+                    }
+                    g.files.seen.insert(folder, now);
                 }
-                let mtime = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_millis() as u64)
-                    .unwrap_or(0);
-                now.insert(entry.file_name().to_string_lossy().into_owned(), (mtime, meta.len()));
-            }
-            scanned.insert(folder, now);
-        }
-        let mut g = self.lock();
-        for f in &refused {
-            if !g.files.refused.contains(f) {
-                AgentLog::warn("recall gate: a file trigger folder is not in gate.writeFolders or gate.watchFolders, or cannot be read");
-                g.files.refused.push(f.clone());
-            }
-        }
-        g.files.refused.retain(|f| refused.contains(f));
-        for (folder, now) in scanned {
-            if let Some(before) = g.files.seen.get(&folder) {
-                let dir = expand_write_folder(&folder, &profile).unwrap_or_default();
-                for (name, meta) in &now {
-                    let event = match before.get(name) {
-                        None => "created",
-                        Some(old) if old != meta => "changed",
-                        _ => continue,
-                    };
-                    events.push(GateEvent::File {
-                        folder: folder.clone(),
-                        path: dir.join(name).to_string_lossy().into_owned(),
-                        name: name.clone(),
-                        event,
-                    });
+                Err(why) => {
+                    if why == ScanError::TooMany {
+                        g.files.seen.remove(&folder);
+                    }
+                    if slow {
+                        g.files.retry_at.insert(folder.clone(), Instant::now() + FILE_RETRY);
+                    }
+                    if g.files.refused.insert(folder, why) != Some(why) {
+                        AgentLog::warn(match why {
+                            ScanError::NoAccess => "recall gate: a file trigger folder is not in gate.writeFolders or gate.watchFolders, or cannot be read",
+                            ScanError::TooMany => "recall gate: a file trigger folder has too many files, its file triggers do not fire",
+                        });
+                    }
                 }
-                for name in before.keys().filter(|n| !now.contains_key(*n)) {
-                    events.push(GateEvent::File {
-                        folder: folder.clone(),
-                        path: dir.join(name).to_string_lossy().into_owned(),
-                        name: name.clone(),
-                        event: "deleted",
-                    });
-                }
-            }
-            g.files.seen.insert(folder, now);
-        }
-        if let Some(engine) = &g.engine {
-            for e in events {
-                engine.event(e);
             }
         }
     }
@@ -856,7 +895,8 @@ impl GateRuntime {
             crate::host::fallbacks::clear(crate::host::gate::ha_watch::HA_LINK_FALLBACK_ID);
             return;
         }
-        let key = HaWatch::key_for(&url, &entities);
+        let token_at = IntegrationSecrets::new(&self.home()).changed_at(IntegrationSecrets::HOME_ASSISTANT);
+        let key = HaWatch::key_for(&url, &entities, token_at);
         if g.ha.as_ref().is_some_and(|w| w.key() == key) {
             return;
         }
@@ -866,6 +906,7 @@ impl GateRuntime {
         let me = self.me.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let core = self.core.clone();
         g.ha = HaWatch::start(
+            key,
             &url,
             entities,
             self.home(),
@@ -1047,10 +1088,23 @@ impl GateRuntime {
                     .join("\n"),
             )
         })?;
+        if let Some(e) = self.name_error(&set) {
+            return Err(e);
+        }
         if let Some(e) = self.protect_error(&set) {
             return Err(e);
         }
         Ok(set)
+    }
+
+    fn name_error(&self, set: &RuleSet) -> Option<AgentError> {
+        let known = self.lock().rules.as_ref().map(RuleSet::rule_names).unwrap_or_default();
+        let bad = set
+            .rules
+            .iter()
+            .find(|r| !gate_rule_name_ok(&r.name) && !known.contains(&r.name))?;
+        let shown: String = bad.name.chars().filter(|c| !c.is_control()).take(40).collect();
+        Some(AgentError::InvalidOperation(format!("Rule \"{shown}\": {GATE_RULE_NAME_ERROR}")))
     }
 
     fn protect_error(&self, set: &RuleSet) -> Option<AgentError> {
@@ -1173,9 +1227,11 @@ impl GateRuntime {
         match call {
             GateCall::List | GateCall::OutsideList => ser(self.list_json()),
             GateCall::Get | GateCall::Export => ser(json!({ "toml": self.current_text() })),
-            GateCall::Set { toml, presence_ok } | GateCall::Import { toml, presence_ok } => {
+            GateCall::Set { toml, base, presence_ok } => {
+                same_base(base.as_deref(), &self.current_text())?;
                 self.apply(&toml, presence_ok)
             }
+            GateCall::Import { toml, presence_ok } => self.apply(&toml, presence_ok),
             GateCall::Run { rule, dry, source, payload, caller } => {
                 let (engine, wants_reply) = {
                     let g = self.lock();
@@ -1220,10 +1276,14 @@ impl GateRuntime {
                 let Some(origin) = MessageOrigin::parse(source.as_str()) else {
                     return Err(AgentError::InvalidOperation("Only other programs and MCP can send messages here.".to_string()));
                 };
-                let g = self.lock();
-                let Some(engine) = &g.engine else {
-                    let msg = if g.enabled { ERR_NOT_RUNNING } else { ERR_GATE_OFF };
-                    return Err(AgentError::InvalidOperation(msg.to_string()));
+                // LOCK: release `inner` before waiting for the engine; a held rule makes the engine thread call on_missed, which takes it.
+                let engine = {
+                    let g = self.lock();
+                    let Some(engine) = g.engine.clone() else {
+                        let msg = if g.enabled { ERR_NOT_RUNNING } else { ERR_GATE_OFF };
+                        return Err(AgentError::InvalidOperation(msg.to_string()));
+                    };
+                    engine
                 };
                 engine
                     .emit_outside(&message, origin, payload)
@@ -1297,7 +1357,7 @@ impl GateRuntime {
                 Ok("null".to_string())
             }
             GateCall::EditBegin => {
-                let dir = DataPaths::gate_dir(&self.home()).join("edit");
+                let dir = DataPaths::gate_edit_dir(&self.home());
                 std::fs::create_dir_all(&dir)
                     .map_err(|e| AgentError::InvalidOperation(format!("Couldn't create the edit folder: {e}")))?;
                 let nonce = new_nonce();
@@ -1382,6 +1442,15 @@ impl GateRuntime {
 
 const ERR_NO_RULE: &str = "No such rule.";
 
+fn same_base(base: Option<&str>, current: &str) -> Result<(), AgentError> {
+    match base {
+        Some(b) if !b.eq_ignore_ascii_case(&br_core::rules_hash(current)) => {
+            Err(AgentError::InvalidOperation(br_core::ERR_RULES_CHANGED.to_string()))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn rules_doc(text: &str) -> Result<toml_edit::DocumentMut, String> {
     let text = if text.trim().is_empty() { "version = 1\n" } else { text };
     text.parse::<toml_edit::DocumentMut>().map_err(|e| e.message().to_string())
@@ -1391,7 +1460,7 @@ fn rule_pos(doc: &toml_edit::DocumentMut, name: &str) -> Option<usize> {
     doc.get("rule")?
         .as_array_of_tables()?
         .iter()
-        .position(|t| t.get("name").and_then(toml_edit::Item::as_str) == Some(name))
+        .position(|t| t.get("name").and_then(toml_edit::Item::as_str).map(str::trim) == Some(name))
 }
 
 fn rule_statuses_off(rules: Option<&RuleSet>, default_wl: bool) -> Vec<super::gate::RuleStatus> {
@@ -1500,7 +1569,8 @@ pub fn replace_rule(full: &str, one: &str) -> Result<(String, String, bool), Str
     let name = table
         .get("name")
         .and_then(toml_edit::Item::as_str)
-        .filter(|n| !n.trim().is_empty())
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
         .ok_or_else(|| "The rule needs a name.".to_string())?
         .to_string();
     let mut doc = rules_doc(full)?;
@@ -1570,6 +1640,66 @@ pub fn delete_rule(full: &str, name: &str) -> Result<String, String> {
     Ok(doc.to_string())
 }
 
+fn scan_folder(dir: &Path, allowed: &[PathBuf], max: usize) -> Result<FileList, ScanError> {
+    let real = std::fs::canonicalize(dir).map_err(|_| ScanError::NoAccess)?;
+    let under = |a: &Path| {
+        let (d, a) = (dir.to_string_lossy().to_lowercase(), a.to_string_lossy().to_lowercase());
+        d.starts_with(a.trim_end_matches('\\'))
+    };
+    let (near, far): (Vec<&PathBuf>, Vec<&PathBuf>) = allowed.iter().partition(|a| under(a));
+    // PRIVACY: file triggers only watch folders listed in gate.writeFolders or gate.watchFolders.
+    if !near.into_iter().chain(far).any(|a| std::fs::canonicalize(a).is_ok_and(|a| real.starts_with(a))) {
+        return Err(ScanError::NoAccess);
+    }
+    let mut now = FileList::new();
+    for entry in std::fs::read_dir(&real).map_err(|_| ScanError::NoAccess)? {
+        let entry = entry.map_err(|_| ScanError::NoAccess)?;
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        if now.len() >= max {
+            return Err(ScanError::TooMany);
+        }
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        now.insert(entry.file_name().to_string_lossy().into_owned(), (mtime, meta.len()));
+    }
+    Ok(now)
+}
+
+fn file_events(folder: &str, dir: &Path, before: &FileList, now: &FileList) -> Vec<GateEvent> {
+    let event = |name: &String, event: &'static str| GateEvent::File {
+        folder: folder.to_string(),
+        path: dir.join(name).to_string_lossy().into_owned(),
+        name: name.clone(),
+        event,
+    };
+    let mut out = Vec::new();
+    for (name, meta) in now {
+        match before.get(name) {
+            None => out.push(event(name, "created")),
+            Some(old) if old != meta => out.push(event(name, "changed")),
+            _ => {}
+        }
+    }
+    out.extend(before.keys().filter(|n| !now.contains_key(*n)).map(|n| event(n, "deleted")));
+    out
+}
+
+// PRIVACY: a window the guard refuses, or has not judged yet, gives rules only its app name; other titles are redacted like stored ones.
+pub fn app_switch_title(snap: &GuardSnapshot, w: &WindowInfo, p: &PrivacySettings) -> String {
+    let judged = snap.foreground.as_ref().is_some_and(|f| f.hwnd == w.hwnd && f.title == w.title);
+    if !judged || !snap.decision.allow {
+        return String::new();
+    }
+    Redactor::apply(&[], &[], RedactionOptions::from_privacy(p), &GuardrailPolicy::filter_title(&w.title, p)).title
+}
+
 pub fn expand_write_folder(f: &str, profile: &str) -> Option<PathBuf> {
     match f.get(..13) {
         Some(p) if p.eq_ignore_ascii_case("%USERPROFILE%") => {
@@ -1591,6 +1721,7 @@ fn new_nonce() -> String {
 // LOCK: serialize screenshot confirmation dialogs so concurrent rules cannot overlap prompts or steal focus.
 static SHOT_PROMPT_LOCK: Mutex<()> = Mutex::new(());
 
+#[allow(clippy::too_many_arguments)]
 pub fn ask_shot_prompt(
     install_dir: &Path,
     rule: &str,
@@ -1598,13 +1729,13 @@ pub fn ask_shot_prompt(
     img: &ShotImage,
     theme: &str,
     accent: &str,
+    language: &str,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<bool, String> {
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};
     use std::sync::atomic::Ordering;
     use std::sync::mpsc;
-    use std::time::Instant;
     use zeroize::Zeroize;
 
     let _guard = SHOT_PROMPT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -1636,6 +1767,7 @@ pub fn ask_shot_prompt(
         "timeoutMs": shots::CONFIRM_TIMEOUT_MS,
         "theme": theme,
         "accent": accent,
+        "language": language,
     })
     .to_string();
     b64.zeroize();
@@ -1729,6 +1861,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rules_changed_elsewhere_are_not_overwritten_s20_e6() {
+        let _why = br_testwhy::why!("s20 E6: saving in the editor undid a rule switched off elsewhere in the meantime; gate set names the rules it started from and is refused when they changed, clients that name none keep working");
+        let opened = br_core::rules_hash("version = 1\n");
+        assert!(same_base(Some(&opened), "version = 1\n").is_ok());
+        assert!(same_base(None, "anything").is_ok());
+        let Err(AgentError::InvalidOperation(msg)) = same_base(Some(&opened), "version = 1\n# new\n") else {
+            panic!("changed rules are refused");
+        };
+        assert_eq!(br_core::ERR_RULES_CHANGED, msg);
+    }
+
+    #[test]
     fn non_ascii_write_folder_does_not_panic() {
         let _why = br_testwhy::why!("S18-3-03/S18-2-03: f[..13] on gate.writeFolders panicked when byte 13 split a multi-byte char (C:\\Users\\田中\\x); prefix check uses get(..13)");
         let cjk = "C:\\Users\\田中\\x";
@@ -1738,5 +1882,70 @@ mod tests {
             Some(PathBuf::from("C:\\Users\\Đỗ\\Đỗ\\out"))
         );
         assert_eq!(expand_write_folder("%USERPROFILE%\\out", ""), None);
+    }
+
+    #[test]
+    fn big_folders_never_report_files_that_did_not_change() {
+        let _why = br_testwhy::why!("s20 A6: only the first 2000 directory entries were compared, so one new file pushed another out of the list and rules got a false 'deleted'; every file counts up to a limit, folders do not, and past the limit the folder gives no events");
+        let base = std::env::var_os("BR_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let root = base.join(format!("gate-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for i in 0..5 {
+            std::fs::create_dir_all(root.join("in").join(format!("sub{i}"))).unwrap();
+        }
+        let dir = root.join("in");
+        for i in 0..3 {
+            std::fs::write(dir.join(format!("m{i}.txt")), "x").unwrap();
+        }
+        let allowed = [root.join("gone"), root.clone()];
+        let before = scan_folder(&dir, &allowed, 4).unwrap();
+        std::fs::write(dir.join("a.txt"), "x").unwrap();
+        let now = scan_folder(&dir, &allowed, 4).unwrap();
+        let names: Vec<(String, &str)> = file_events("in", &dir, &before, &now)
+            .into_iter()
+            .map(|e| match e {
+                GateEvent::File { name, event, .. } => (name, event),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        std::fs::write(dir.join("b.txt"), "x").unwrap();
+        let over = scan_folder(&dir, &allowed, 4);
+        let outside = scan_folder(&dir, &[root.join("in").join("sub1")], 4);
+        let missing = scan_folder(&root.join("gone"), &allowed, 4);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(before.len(), 3);
+        assert_eq!(names, [("a.txt".to_string(), "created")]);
+        assert_eq!(over, Err(ScanError::TooMany));
+        assert_eq!((outside, missing), (Err(ScanError::NoAccess), Err(ScanError::NoAccess)));
+    }
+
+    #[test]
+    fn app_switch_hides_titles_of_refused_windows() {
+        let _why = br_testwhy::why!("s20 G9: the app_switch event sent raw titles, also of Incognito, password manager and excluded windows; the title is empty unless the guard allowed this very window, and other titles are redacted");
+        use crate::guardrails::{BadgeResult, GuardDecision, GuardReason};
+        let p = PrivacySettings { redact_emails: true, ..PrivacySettings::default() };
+        let w = WindowInfo {
+            hwnd: 7,
+            pid: 1,
+            exe_path: "C:\\x\\mail.exe".to_string(),
+            title: "Inbox ann.example@example.com".to_string(),
+            class_name: String::new(),
+        };
+        let snap = |decision, foreground: Option<WindowInfo>| GuardSnapshot {
+            foreground,
+            decision,
+            badge: BadgeResult::NotBrowser,
+            is_closed_sentinel: false,
+            ..GuardSnapshot::closed()
+        };
+        let ok = app_switch_title(&snap(GuardDecision::ALLOWED, Some(w.clone())), &w, &p);
+        assert!(ok.starts_with("Inbox") && !ok.contains("ann.example@"), "{ok}");
+        let denied = GuardDecision::deny(GuardReason::PrivateBadge);
+        assert_eq!(app_switch_title(&snap(denied, Some(w.clone())), &w, &p), "");
+        let other = WindowInfo { hwnd: 8, ..w.clone() };
+        assert_eq!(app_switch_title(&snap(GuardDecision::ALLOWED, Some(other)), &w, &p), "");
+        assert_eq!(app_switch_title(&GuardSnapshot::closed(), &w, &p), "");
+        let hidden = PrivacySettings { deny_title_patterns: vec!["Inbox*".to_string()], ..p };
+        assert_eq!(app_switch_title(&snap(GuardDecision::ALLOWED, Some(w.clone())), &w, &hidden), "");
     }
 }

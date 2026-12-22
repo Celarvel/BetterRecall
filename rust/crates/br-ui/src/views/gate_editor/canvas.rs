@@ -15,9 +15,10 @@ use gpui::{
 use gpui_component::input::InputState;
 use gpui_component::{h_flex, v_flex};
 
-use super::graph::{self, NODE_H, NODE_W, NodePath, NodePos, POWERFUL_KINDS, Slot, StepNode};
+use super::graph::{self, GAP_X, GAP_Y, NODE_H, NODE_W, NodePath, NodePos, POWERFUL_KINDS, Slot, StepNode};
+use super::menu::MenuTarget;
 use super::{EditorView, GateEditor, Selection};
-use crate::fluent::controls::{FluentButton, flyout_shadows, render_fluent_text_box};
+use crate::fluent::controls::{FluentButton, flyout_shadows, render_fluent_text_box, trap_tab};
 use crate::fluent::icons::{WARNING, glyph_icon};
 use crate::fluent::tokens::{FluentTheme, with_opacity};
 use crate::fluent::typography::{body, caption};
@@ -41,14 +42,25 @@ pub enum Port {
 
 #[derive(Clone, Debug)]
 enum Drag {
-    Pan { start: Point<f32>, pan: Point<f32> },
+    Pan { button: MouseButton, start: Point<f32>, pan: Point<f32> },
     Node { sel: Selection, start: Point<f32>, pos: NodePos },
     Wire { from: Port, at: Point<f32> },
+}
+
+impl Drag {
+    fn held(&self, pressed: Option<MouseButton>) -> bool {
+        let button = match self {
+            Drag::Pan { button, .. } => *button,
+            Drag::Node { .. } | Drag::Wire { .. } => MouseButton::Left,
+        };
+        pressed == Some(button)
+    }
 }
 
 pub struct Palette {
     pub target: (NodePath, usize),
     pub at: NodePos,
+    pub place: Option<NodePos>,
 }
 
 pub struct CanvasState {
@@ -78,6 +90,10 @@ impl CanvasState {
         }
     }
 
+    pub(super) fn cancel_drag(&mut self) {
+        self.drag = None;
+    }
+
     fn origin(&self) -> Point<f32> {
         self.bounds
             .get()
@@ -85,7 +101,7 @@ impl CanvasState {
             .unwrap_or(point(0.0, 0.0))
     }
 
-    fn to_canvas(&self, p: Point<Pixels>) -> NodePos {
+    pub(super) fn to_canvas(&self, p: Point<Pixels>) -> NodePos {
         let o = self.origin();
         NodePos {
             x: (f32::from(p.x) - o.x - self.pan.x) / self.zoom,
@@ -93,7 +109,7 @@ impl CanvasState {
         }
     }
 
-    fn local(&self, p: NodePos) -> Point<f32> {
+    pub(super) fn local(&self, p: NodePos) -> Point<f32> {
         point(p.x * self.zoom + self.pan.x, p.y * self.zoom + self.pan.y)
     }
 
@@ -201,6 +217,17 @@ pub fn port_target(port: &Port) -> (NodePath, usize) {
     }
 }
 
+pub fn free_spot(from: NodePos, taken: &[NodePos]) -> NodePos {
+    let mut spot = NodePos { x: from.x + NODE_W + GAP_X, y: from.y };
+    while taken
+        .iter()
+        .any(|p| (p.x - spot.x).abs() < NODE_W && (p.y - spot.y).abs() < NODE_H)
+    {
+        spot.y += NODE_H + GAP_Y;
+    }
+    spot
+}
+
 fn snap(v: f32) -> f32 {
     (v / GRID).round() * GRID
 }
@@ -225,7 +252,7 @@ struct Wire {
 }
 
 impl GateEditor {
-    fn node_pos(&self, sel: &Selection) -> Option<NodePos> {
+    pub(super) fn node_pos(&self, sel: &Selection) -> Option<NodePos> {
         let g = self.graph.as_ref()?;
         match sel {
             Selection::Trigger => g.trigger_pos,
@@ -245,6 +272,14 @@ impl GateEditor {
                 }
             }
         }
+    }
+
+    pub(super) fn free_spot_after(&self, sel: &Selection) -> Option<NodePos> {
+        let from = self.node_pos(sel)?;
+        let g = self.graph.as_ref()?;
+        let mut taken: Vec<NodePos> = g.walk().iter().filter_map(|(_, s)| s.pos).collect();
+        taken.extend(g.trigger_pos);
+        Some(free_spot(from, &taken))
     }
 
     fn hit_node(&self, at: NodePos) -> Option<Selection> {
@@ -300,7 +335,7 @@ impl GateEditor {
     }
 
     pub(crate) fn open_palette(&mut self, target: (NodePath, usize), at: NodePos, window: &mut Window, cx: &mut Context<Self>) {
-        self.cv.palette = Some(Palette { target, at });
+        self.cv.palette = Some(Palette { target, at, place: None });
         self.cv.palette_sel = 0;
         self.cv.palette_scroll.scroll_to_item(0);
         let input = self.cv.palette_input.clone();
@@ -315,7 +350,7 @@ impl GateEditor {
         cx.notify();
     }
 
-    fn default_target(&self) -> (NodePath, usize) {
+    pub(super) fn default_target(&self) -> (NodePath, usize) {
         match &self.selection {
             Some(Selection::Step(p)) => port_target(&Port::Next(Some(p.clone()))),
             _ => (Vec::new(), self.graph.as_ref().map(|g| g.steps.len()).unwrap_or(0)),
@@ -362,7 +397,8 @@ impl GateEditor {
             return;
         };
         let mut node = StepNode::default_for(kind);
-        node.pos = Some(NodePos { x: snap(p.at.x), y: snap(p.at.y) });
+        let spot = p.place.unwrap_or(p.at);
+        node.pos = Some(NodePos { x: snap(spot.x), y: snap(spot.y) });
         let (parent, index) = p.target;
         let index = index.min(g.list_mut(&parent).map(|l| l.len()).unwrap_or(0));
         if g.insert_at(&parent, index, node) {
@@ -395,10 +431,10 @@ impl GateEditor {
         let Some(node) = self.graph.as_ref().and_then(|g| g.node(&p)).cloned() else {
             return;
         };
-        self.paste_node(node, &p, window, cx);
+        self.paste_node(node, port_target(&Port::Next(Some(p))), window, cx);
     }
 
-    fn paste_node(&mut self, mut node: StepNode, after: &NodePath, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn paste_node(&mut self, mut node: StepNode, target: (NodePath, usize), window: &mut Window, cx: &mut Context<Self>) {
         let Some(g) = self.graph.as_mut() else {
             return;
         };
@@ -412,11 +448,7 @@ impl GateEditor {
         clear_pos(&mut node);
         node.pos = base.map(|b| NodePos { x: b.x + 30.0, y: b.y + 30.0 });
         node.set_common("id", None);
-        let (parent, index) = if after.is_empty() {
-            (Vec::new(), g.steps.len())
-        } else {
-            port_target(&Port::Next(Some(after.clone())))
-        };
+        let (parent, index) = target;
         if g.insert_at(&parent, index, node) {
             g.fill_positions();
             let mut path = parent;
@@ -426,9 +458,9 @@ impl GateEditor {
         }
     }
 
-    fn cycle_selection(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn cycle_selection(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(g) = self.graph.as_ref() else {
-            return;
+            return false;
         };
         let mut all = vec![Selection::Trigger];
         all.extend(g.walk().into_iter().map(|(p, _)| Selection::Step(p)));
@@ -436,38 +468,35 @@ impl GateEditor {
         let next = match (cur, back) {
             (None, false) => 0,
             (None, true) => all.len() - 1,
-            (Some(i), false) => (i + 1) % all.len(),
-            (Some(i), true) => (i + all.len() - 1) % all.len(),
+            (Some(i), false) => i + 1,
+            (Some(0), true) => return false,
+            (Some(i), true) => i - 1,
         };
-        self.select(Some(all[next].clone()), window, cx);
+        let Some(sel) = all.get(next).cloned() else {
+            return false;
+        };
+        self.select(Some(sel), window, cx);
+        true
+    }
+
+    fn canvas_tab(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.node_menu.take().is_some() {
+            cx.notify();
+        } else if !self.canvas_focus.is_focused(window) || !self.cycle_selection(back, window, cx) {
+            cx.propagate();
+        }
     }
 
     pub(crate) fn canvas_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let m = &ev.keystroke.modifiers;
         let key = ev.keystroke.key.as_str();
-        let handled = match (m.control, m.shift, key) {
-            (true, false, "z") => {
-                self.undo(window, cx);
-                true
-            }
-            (true, false, "y") | (true, true, "z") => {
-                self.redo(window, cx);
-                true
-            }
+        let handled = self.undo_key(ev, window, cx) || match (m.control, m.shift, key) {
             (true, false, "c") => {
-                if let Some(Selection::Step(p)) = &self.selection {
-                    self.clipboard = self.graph.as_ref().and_then(|g| g.node(p)).cloned();
-                }
+                self.copy_selected();
                 true
             }
             (true, false, "v") => {
-                if let Some(node) = self.clipboard.clone() {
-                    let after = match &self.selection {
-                        Some(Selection::Step(p)) => p.clone(),
-                        _ => Vec::new(),
-                    };
-                    self.paste_node(node, &after, window, cx);
-                }
+                self.paste_after_selection(window, cx);
                 true
             }
             (true, false, "d") => {
@@ -492,12 +521,12 @@ impl GateEditor {
                 self.fit();
                 true
             }
-            (false, shift, "tab") => {
-                self.cycle_selection(shift, window, cx);
-                true
-            }
             (false, false, "enter") => {
                 self.props.focus_first(window, cx);
+                true
+            }
+            (false, true, "f10") | (false, false, "menu") => {
+                self.open_node_menu_for_selection(window, cx);
                 true
             }
             _ => false,
@@ -532,16 +561,25 @@ impl GateEditor {
                     self.cv.drag = Some(Drag::Node { sel, start: mouse, pos });
                 } else {
                     self.select(None, window, cx);
-                    self.cv.drag = Some(Drag::Pan { start: mouse, pan: self.cv.pan });
+                    self.cv.drag = Some(Drag::Pan { button: ev.button, start: mouse, pan: self.cv.pan });
                 }
             }
             MouseButton::Middle => {
                 window.focus(&self.canvas_focus.clone(), cx);
-                self.cv.drag = Some(Drag::Pan { start: mouse, pan: self.cv.pan });
+                self.cv.drag = Some(Drag::Pan { button: ev.button, start: mouse, pan: self.cv.pan });
             }
             MouseButton::Right => {
-                let target = self.default_target();
-                self.open_palette(target, at, window, cx);
+                if let Some(sel) = self.hit_node(at) {
+                    let target = match sel {
+                        Selection::Trigger => MenuTarget::Trigger,
+                        Selection::Step(_) => MenuTarget::Step,
+                    };
+                    self.select(Some(sel), window, cx);
+                    self.open_node_menu(target, ev.position, false, window, cx);
+                } else {
+                    let target = self.default_target();
+                    self.open_palette(target, at, window, cx);
+                }
             }
             _ => {}
         }
@@ -551,8 +589,12 @@ impl GateEditor {
     fn on_canvas_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
         let mouse = point(f32::from(ev.position.x), f32::from(ev.position.y));
         let zoom = self.cv.zoom;
+        if self.cv.drag.as_ref().is_some_and(|d| !d.held(ev.pressed_button)) {
+            self.drop_drag(cx);
+            return;
+        }
         match self.cv.drag.clone() {
-            Some(Drag::Pan { start, pan }) => {
+            Some(Drag::Pan { start, pan, .. }) => {
                 self.cv.pan = point(pan.x + mouse.x - start.x, pan.y + mouse.y - start.y);
                 cx.notify();
             }
@@ -571,6 +613,13 @@ impl GateEditor {
             }
             None => {}
         }
+    }
+
+    fn drop_drag(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.cv.drag.take(), Some(Drag::Node { .. })) {
+            self.mark_positions();
+        }
+        cx.notify();
     }
 
     fn on_canvas_up(&mut self, ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -604,6 +653,7 @@ impl GateEditor {
     }
 
     fn on_canvas_wheel(&mut self, ev: &ScrollWheelEvent, cx: &mut Context<Self>) {
+        self.node_menu = None;
         let d = ev.delta.pixel_delta(px(20.0));
         if ev.modifiers.control {
             let o = self.cv.origin();
@@ -708,6 +758,7 @@ impl GateEditor {
             Selection::Trigger => "trigger".to_string(),
             Selection::Step(p) => graph::path_key(p),
         };
+        let in_id = id.clone();
         let port_el = |id_suffix: String, port: Port, left: f32, top: f32, label: Option<String>, cx: &mut Context<Self>| {
             let p = port.clone();
             div()
@@ -757,7 +808,10 @@ impl GateEditor {
             .h(px(h))
             .child(
                 v_flex()
+                    .id(gpui::ElementId::Name(format!("gate-node-{id}").into()))
                     .size_full()
+                    .cursor_pointer()
+                    .hover(|d| d.border_color(t.accent_fill_default).bg(t.solid_bg_quarternary).shadow_md())
                     .rounded(px(6.0 * z))
                     .border(px(if selected { 2.0 } else { 1.0 }))
                     .border_color(border)
@@ -811,6 +865,8 @@ impl GateEditor {
             .when(has_input, |d| {
                 d.child(
                     div()
+                        .id(gpui::ElementId::Name(format!("gate-port-{in_id}-in").into()))
+                        .hover(|d| d.bg(t.text_secondary))
                         .absolute()
                         .left(px(-PORT * z / 2.0))
                         .top(px(h / 2.0 - PORT * z / 2.0))
@@ -841,8 +897,7 @@ impl GateEditor {
         lp.y = lp.y.min(avail_h - popup_max_h - 8.0).max(8.0);
         let kinds = self.palette_kinds(cx);
         let sel = self.cv.palette_sel.min(kinds.len().saturating_sub(1));
-        let hover_bg = t.subtle_fill_secondary;
-        let active_bg = t.subtle_fill_tertiary;
+        let highlight = t.hover_highlight();
         let on_fill_fg = t.text_on_subtle_selected();
         let items: Vec<AnyElement> = kinds
             .into_iter()
@@ -860,11 +915,14 @@ impl GateEditor {
                     .items_center()
                     .rounded(px(4.0))
                     .cursor_pointer()
-                    .bg(crate::motion::clear_of(hover_bg))
                     .text_color(t.text_primary)
-                    .when(is_sel, |d| d.bg(t.subtle_fill_secondary).text_color(on_fill_fg))
-                    .hover(move |d| d.bg(hover_bg).text_color(on_fill_fg))
-                    .active(move |d| d.bg(active_bg).text_color(on_fill_fg))
+                    .when(is_sel, |d| d.bg(highlight).text_color(on_fill_fg))
+                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                        if this.cv.palette_sel != i {
+                            this.cv.palette_sel = i;
+                            cx.notify();
+                        }
+                    }))
                     .when(powerful, |d| d.child(glyph_icon(WARNING, 12.0).text_color(t.system_caution)))
                     .child(body(tr(step_label(kind))).overflow_hidden().whitespace_nowrap())
                     .on_click(cx.listener(move |this, _, window, cx| this.palette_pick(kind, window, cx)))
@@ -887,6 +945,7 @@ impl GateEditor {
                 .bg(t.solid_bg_tertiary)
                 .shadow(flyout_shadows(t))
                 .overflow_hidden()
+                .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
@@ -920,6 +979,8 @@ impl GateEditor {
         }
         if let Some(err) = self.graph_error.clone() {
             return v_flex()
+                .id("gate-canvas-error")
+                .track_focus(&self.canvas_focus)
                 .size_full()
                 .items_center()
                 .justify_center()
@@ -931,6 +992,8 @@ impl GateEditor {
         }
         let Some(g) = self.graph.as_ref() else {
             return v_flex()
+                .id("gate-canvas-empty")
+                .track_focus(&self.canvas_focus)
                 .size_full()
                 .items_center()
                 .justify_center()
@@ -1024,9 +1087,11 @@ impl GateEditor {
         }
         let palette = self.render_palette(t, window, cx);
         let zoom_label = format!("{:.0} %", self.cv.zoom * 100.0);
-        div()
-            .id("gate-canvas")
-            .relative()
+        let ent = cx.entity().downgrade();
+        let root = trap_tab(div().id("gate-canvas"), cx, move |back, window, cx| {
+            let _ = ent.update(cx, |this, cx| this.canvas_tab(back, window, cx));
+        });
+        root.relative()
             .size_full()
             .overflow_hidden()
             .bg(t.solid_bg_secondary)
@@ -1037,10 +1102,8 @@ impl GateEditor {
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.on_canvas_move(ev, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, window, cx| this.on_canvas_up(ev, window, cx)))
             .on_mouse_up(MouseButton::Middle, cx.listener(|this, ev: &MouseUpEvent, window, cx| this.on_canvas_up(ev, window, cx)))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                this.cv.drag = None;
-                cx.notify();
-            }))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.drop_drag(cx)))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(|this, _: &MouseUpEvent, _, cx| this.drop_drag(cx)))
             .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| this.on_canvas_wheel(ev, cx)))
             .child(wire_canvas)
             .children(nodes)
@@ -1055,7 +1118,10 @@ impl GateEditor {
                     .bg(t.solid_bg_tertiary)
                     .border_1()
                     .border_color(t.card_stroke_default)
+                    .when(self.cv.drag.is_none(), |d| d.occlude())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
                     .child(
                         FluentButton::new("gate-zoom-out")
                             .label("−")
@@ -1107,5 +1173,33 @@ impl GateEditor {
             )
             .children(palette)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drag_ends_when_its_button_is_up_s20_h29() {
+        let _why = br_testwhy::why!("s20 H29: a middle button pan released outside the canvas went on with no button pressed; a move without the button that started the drag ends it");
+        let at = point(0.0, 0.0);
+        let pan = Drag::Pan { button: MouseButton::Middle, start: at, pan: at };
+        assert!(pan.held(Some(MouseButton::Middle)));
+        assert!(!pan.held(None));
+        assert!(!pan.held(Some(MouseButton::Left)));
+        let node = Drag::Node { sel: Selection::Trigger, start: at, pos: NodePos { x: 0.0, y: 0.0 } };
+        assert!(node.held(Some(MouseButton::Left)));
+        assert!(!node.held(None));
+    }
+
+    #[test]
+    fn a_step_added_after_a_node_never_covers_another_one_s20() {
+        let _why = br_testwhy::why!("s20 menu review: Add step after put the new step on top of the clicked one; it goes right of it, below whatever is already there");
+        let from = NodePos { x: 40.0, y: 40.0 };
+        let next = NodePos { x: from.x + NODE_W + GAP_X, y: from.y };
+        assert_eq!((free_spot(from, &[from]).x, free_spot(from, &[from]).y), (next.x, next.y));
+        let below = free_spot(from, &[from, next]);
+        assert_eq!((below.x, below.y), (next.x, next.y + NODE_H + GAP_Y));
     }
 }

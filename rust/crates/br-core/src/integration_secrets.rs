@@ -7,6 +7,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::SystemTime;
 
 use zeroize::Zeroize;
 
@@ -47,6 +48,13 @@ impl IntegrationSecrets {
 
     fn file(&self, name: &str) -> PathBuf {
         self.dir.join(format!("{}{name}.bin", Self::PREFIX))
+    }
+
+    pub fn changed_at(&self, name: &str) -> Option<SystemTime> {
+        if !Self::valid_name(name) {
+            return None;
+        }
+        fs::metadata(self.file(name)).and_then(|m| m.modified()).ok()
     }
 
     pub fn names(&self) -> Vec<String> {

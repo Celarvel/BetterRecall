@@ -759,33 +759,35 @@ impl McpView {
         );
     }
 
-    fn confirm_bypass(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.bypass.busy {
-            return;
+    // PRIVACY: A check that is still running when the page is left or locked must not turn anything on.
+    pub fn drop_prompts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bypass.key.is_some() {
+            self.bypass.close(window, cx);
+            cx.notify();
         }
-        let secret = self.bypass.secret(cx);
-        self.bypass.busy = true;
-        cx.notify();
-        let agent = self.agent.clone();
-        cx.spawn_in(window, async move |weak, cx| {
-            let res = cx
-                .background_spawn(async move {
-                    bypass::turn_on(&agent, bypass::MCP_KEY, secret.as_deref())
-                })
-                .await;
-            let _ = weak.update_in(cx, |this, window, cx| {
-                match res {
-                    Ok(_) => {
-                        this.bypass.close(window, cx);
-                        this.settings_msg = None;
-                        this.refresh(cx);
-                    }
-                    Err(e) => this.bypass.failed(&e),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        if self.presence.is_open() {
+            PresencePrompt::cancel(
+                |v: &mut Self| &mut v.presence,
+                Self::presence_done,
+                window,
+                cx,
+                self,
+            );
+        }
+    }
+
+    fn confirm_bypass(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        BypassFlow::confirm(
+            |v: &mut Self| &mut v.bypass,
+            self.agent.clone(),
+            |this, _, _, cx| {
+                this.settings_msg = None;
+                this.refresh(cx);
+            },
+            self,
+            window,
+            cx,
+        );
     }
 
     fn remove_approval(&mut self, client: String, window: &mut Window, cx: &mut Context<Self>) {

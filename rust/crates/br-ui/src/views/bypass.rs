@@ -5,6 +5,7 @@
 //! the confirm dialog (Windows Hello or the unlock password), the red card border, and the red
 //! banner with **Turn off** shown while it is on.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -24,6 +25,7 @@ use crate::i18n::tr;
 use crate::mock::{
     AgentApi, AgentError, AgentErrors, EffectiveUnlockMode, Settings, effective_unlock_mode,
 };
+use crate::views::presence::{DialogEpoch, DialogTicket};
 
 pub const AI_KEY: &str = "ai.bypassPermissions";
 pub const MCP_KEY: &str = "mcp.bypassPermissions";
@@ -87,6 +89,7 @@ pub struct BypassFlow {
     pub busy: bool,
     pub error: Option<String>,
     pub no_method: bool,
+    epoch: DialogEpoch,
     last_lang: &'static str,
 }
 
@@ -110,6 +113,7 @@ impl BypassFlow {
             busy: false,
             error: None,
             no_method: false,
+            epoch: DialogEpoch::default(),
             last_lang: crate::i18n::current(),
         }
     }
@@ -162,6 +166,7 @@ impl BypassFlow {
 
     // PRIVACY: Clear the password field and pending state whenever the bypass dialog closes.
     pub fn close(&mut self, window: &mut Window, cx: &mut gpui::App) {
+        self.epoch.close();
         self.key = None;
         self.busy = false;
         self.error = None;
@@ -170,12 +175,64 @@ impl BypassFlow {
             .update(cx, |i, cx| i.set_value(String::new(), window, cx));
     }
 
-    pub fn secret(&self, cx: &gpui::App) -> Option<String> {
+    fn secret(&self, cx: &gpui::App) -> Option<String> {
         let v = self.pass_input.read(cx).value().to_string();
         (self.show_pass && !v.is_empty()).then_some(v)
     }
 
-    pub fn failed(&mut self, e: &AgentError) {
+    pub fn confirm<V: 'static>(
+        flow: fn(&mut V) -> &mut BypassFlow,
+        agent: Arc<dyn AgentApi>,
+        done: fn(&mut V, Settings, &mut Window, &mut Context<V>),
+        view: &mut V,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        let f = flow(view);
+        let Some(key) = f.key.filter(|_| !f.busy) else {
+            return;
+        };
+        let secret = f.secret(cx);
+        f.busy = true;
+        let ticket = f.epoch.ticket();
+        cx.notify();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn({
+                    let (agent, ticket) = (agent.clone(), ticket.clone());
+                    async move { turn_on(&agent, key, secret.as_deref(), &ticket) }
+                })
+                .await;
+            let turned_on = matches!(res, Ok(Some(_)));
+            let shown = weak
+                .update_in(cx, |this, window, cx| {
+                    if !ticket.is_open() {
+                        return false;
+                    }
+                    match res {
+                        Ok(Some(fresh)) => {
+                            flow(this).close(window, cx);
+                            done(this, fresh, window, cx);
+                        }
+                        Ok(None) => {}
+                        Err(e) => flow(this).failed(&e),
+                    }
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+            // PRIVACY: The dialog was closed while the switch was being saved, so it goes back off.
+            if turned_on && !shown {
+                let _ = cx
+                    .background_spawn(async move { agent.set_bool_setting(key, false) })
+                    .await;
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            }
+        })
+        .detach();
+    }
+
+    fn failed(&mut self, e: &AgentError) {
         self.busy = false;
         if error_is_one_of(
             &e.message,
@@ -256,7 +313,9 @@ impl BypassFlow {
                 d.child(caption(e).text_color(t.system_critical))
             })
             .into_any_element();
-        Some(render_content_dialog_async(
+        let on_cancel: crate::fluent::controls::DialogHandler = Rc::new(on_cancel);
+        let cancel_click = on_cancel.clone();
+        let dialog = render_content_dialog_async(
             id,
             tr("Turn on Bypass Permissions?"),
             body_el,
@@ -266,8 +325,9 @@ impl BypassFlow {
             self.busy || self.no_method || (self.show_pass && pass_empty),
             t,
             on_confirm,
-            on_cancel,
-        ))
+            move |ev, window, cx| cancel_click(ev, window, cx),
+        );
+        Some(crate::views::presence::escape_cancels(dialog, on_cancel))
     }
 }
 
@@ -290,13 +350,17 @@ const NO_METHOD_TEXT: &str =
     "This needs an unlock password. Set one in Settings > Privacy & Security > Security, then try again.";
 
 // PRIVACY: Prove authentication via unlock before enabling Bypass Permissions so approval gates cannot be lowered silently.
-pub fn turn_on(
+fn turn_on(
     agent: &Arc<dyn AgentApi>,
     key: &str,
     secret: Option<&str>,
-) -> Result<Settings, AgentError> {
+    ticket: &DialogTicket,
+) -> Result<Option<Settings>, AgentError> {
     agent.unlock(secret)?;
-    agent.set_bool_setting(key, true)
+    if !ticket.is_open() {
+        return Ok(None);
+    }
+    agent.set_bool_setting(key, true).map(Some)
 }
 
 #[cfg(test)]
@@ -319,6 +383,25 @@ mod tests {
             .unwrap();
         agent.password_clear("secret1").unwrap();
         assert_eq!(confirm_way(&agent), (false, true));
+    }
+
+    #[test]
+    fn cancel_during_the_check_leaves_bypass_off_s20_h7() {
+        let _why = br_testwhy::why!("s20 H7/D14: Cancel while the password or Windows Hello was checked closed the dialog but Bypass Permissions was turned on; a closed ticket stops the switch");
+        use super::{MCP_KEY, turn_on};
+        use crate::mock::{AgentApi, MockAgent, MockOptions};
+        use crate::views::presence::DialogEpoch;
+        let agent: std::sync::Arc<dyn AgentApi> = std::sync::Arc::new(MockAgent::new(MockOptions {
+            password_unlock: true,
+            ..Default::default()
+        }));
+        let epoch = DialogEpoch::default();
+        let cancelled = epoch.ticket();
+        epoch.close();
+        assert!(turn_on(&agent, MCP_KEY, Some("secret1"), &cancelled).unwrap().is_none());
+        assert!(!agent.settings().mcp.bypass_permissions);
+        assert!(turn_on(&agent, MCP_KEY, Some("secret1"), &epoch.ticket()).unwrap().is_some());
+        assert!(agent.settings().mcp.bypass_permissions);
     }
 
     #[test]

@@ -803,6 +803,8 @@ impl KeyVault {
             Log::warn("TPM health check failed: key file could not be read");
             return false;
         };
+        // LOCK: the gate is free during the TPM calls, which can take seconds; a settings save derives the guard key meanwhile.
+        drop(st);
         let tpm = self.tpm_provider();
         let retry_delay = *self
             .keylost_retry_delay
@@ -818,6 +820,12 @@ impl KeyVault {
                 unwrap_tpm(tpm.as_ref(), &bytes, false)
             }
         };
+        let st = self.gate.lock().expect("vault gate");
+        let replaced = st.file_mode != Some(Self::MODE_TPM)
+            || fs::read(&self.key_file).is_ok_and(|now| now != bytes);
+        if replaced {
+            return !self.tpm_key_at_risk.load(Ordering::Acquire);
+        }
         match unwrapped {
             Ok(k) => {
                 let matched = k

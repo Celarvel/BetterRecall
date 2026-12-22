@@ -28,7 +28,7 @@ pub fn ocr_ready(s: &Settings, models: &crate::mock::ModelsList) -> bool {
             || models.components.iter().any(|c| c.id == "ocr" && c.state == "complete"))
 }
 
-// PRIVACY: Report only enforced protections; omit unlock in dev mode, redaction without OCR, and local-only if AI/MCP is on.
+// PRIVACY: Report only enforced protections; omit unlock in dev mode, redaction without OCR, and local-only if anything can send captures out.
 pub fn protection_lines(s: &Settings, ctx: ProtectionContext) -> Vec<ProtectionLine> {
     let mut out = Vec::new();
     let mut push = |id: &'static str, text: String, settings_key: &'static str| {
@@ -112,10 +112,10 @@ pub fn protection_lines(s: &Settings, ctx: ProtectionContext) -> Vec<ProtectionL
         push("nsfw", tr("Explicit images are filtered out.").to_string(), "privacy.nsfwFilter");
     }
 
-    if !s.ai.enabled && !s.mcp.enabled {
+    if crate::views::notices::captures_stay_here(s) {
         push(
             "local-only",
-            tr("Nothing leaves this PC unless you turn on cloud describe or the MCP server.").to_string(),
+            tr("Your captures stay on this PC unless you turn on AI Features, the MCP server, or web requests and integrations in Recall Gate.").to_string(),
             "ai.enabled",
         );
     }
@@ -228,6 +228,30 @@ mod tests {
         s.mcp.enabled = false;
         s.ai.enabled = true;
         assert!(!ids(&protection_lines(&s, ready())).contains(&"local-only"));
+    }
+
+    #[test]
+    fn nothing_leaves_line_agrees_with_home_about_recall_gate_s20_d29() {
+        let _why = br_testwhy::why!("s20 D29: the protections list said nothing leaves this PC while Recall Gate hosts, webhooks, Home Assistant or the localhost API were on; it now uses the same check as Home");
+        let shown = |s: &Settings| ids(&protection_lines(s, ready())).contains(&"local-only");
+        let mut base = Settings::default();
+        base.gate.enabled = true;
+        assert!(shown(&base));
+        let mut s = base.clone();
+        s.integrations.http = true;
+        s.gate.allow_hosts = vec!["example.com".to_string()];
+        assert!(!shown(&s));
+        let mut s = base.clone();
+        s.integrations.webhooks = true;
+        s.gate.allow_hosts = vec!["example.com".to_string()];
+        assert!(!shown(&s));
+        let mut s = base.clone();
+        s.integrations.home_assistant = true;
+        s.integrations.home_assistant_url = "http://ha.local:8123".to_string();
+        assert!(!shown(&s));
+        let mut s = base.clone();
+        s.integrations.local_api = true;
+        assert!(!shown(&s));
     }
 
     #[test]

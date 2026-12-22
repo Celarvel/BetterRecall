@@ -85,6 +85,130 @@ Status is "fixed" unless an entry says otherwise. Plan section numbers are shown
 - **Round 3:** the rule editor opened at 1280x820 unclamped; now clamped to the cursor monitor's work area. `bc1027f`
 - **Round 3 (minor):** AI settings no-network banner follows the chosen provider (hidden for Local); focus ring on the default button at open; plural rule count ("1 rule"); Recall Gate page reloads 1.5 s after a change and on window activation, so the list no longer stays stale after Accept or an editor save. `c464606`
 
+## Sweep 20 (full code base, `d7fcd03`)
+
+171 findings, 2nd check by other agents. Data loss, privacy, security, crash and new Gate bugs fixed here; small, rare or old ones in `docs\v0.7.1-plan.md`; optimizations and duplicates in `docs\v0.8.0-plan.md`. Release pipeline fixes (C1-C7 C18 D39) are on `ci/pipeline`. Each group had an independent review with repairs. No live check yet unless the hand-test list says so.
+
+### Capture guard, redaction, AI text
+
+- **A1** `d0e6a3a`: A queued screenshot carries the guard approval (foreground epoch, window, monitor, time).
+- **A9** `b618327`: Denied and private windows are tracked by handle. Their position is read again at every replay tick and before a grab, and every place seen in the last 500 ms stays masked.
+- **G11** `b618327, 5390064e`: The last place of a denied window stays masked for 500 ms after it closes, minimizes or is cloaked, and keyframes touching that area are dropped.
+- **G3** `ef90ccf`: More Chromium exe names (Yandex and Coc Coc browser.exe, Whale, Comet, Iridium, Slimjet, Maxthon, 360, QQ, Sogou, Ulaa, Avast, AVG, CCleaner) and localized private words matched on the last part of Firefox-family titles.
+- **G4** `5506ea3`: Untitled popups are judged by the titled window that owns them.
+- **G5** `b03f457`: ApplicationFrameWindow is resolved to the process of its CoreWindow child, with the old behaviour when there is none.
+- **G17** `0a63af1`: When Windows refuses a program path, the file name from the process list is used.
+- **G8** `dedff63`: Window titles also go through the label detectors and lose every value of 3 or more characters that was removed from the text.
+- **G10** `ca2bee6`: Cards starting 9704 and 9792 are accepted. Neighbouring digit-only OCR lines are joined before the card check, only in known card groupings.
+- **F16** `1ff7c67`: Pattern redaction moved to br-core/src/text_redaction.rs and is used by both the capture redactor and BasicTextRedactor.
+- **F3** `e7b3b06`: Everything the text check finds in values, comments, rule name and request becomes a numbered placeholder that restore puts back, written to fit the TOML string it lands in.
+- **B8** `e7b3b06`: The user folder is matched part by part, ignoring case for all letters and accepting any slash style, so names with accents are hidden.
+- **F4** `e7b3b06`: restore puts the real user folder back with the right backslashes for the string type.
+
+### Recall Gate engine and callers
+
+- **G12** `4e25c602`: Outside data is now marked per field (capture, app_switch and transcript text and title, app_open/app_exit path, Home Assistant from/to, results of ipc verbs that read captures).
+- **A5** `4e25c602`: A trigger waiting in its debounce time survives a rules reload.
+- **E5** `850622ed`: gate emit from outside releases the runtime lock before it waits for the engine, so a rule held by the lock no longer causes a 5 s stall.
+- **E8** `850622ed`: Folder listing for file triggers moved from the 1 s status timer to the existing RecallGateWatch thread.
+- **A6** `850622ed`: All files are compared, subfolders are not counted, and the limit is 20,000 files.
+- **G9** `850622ed`: app_switch sends an empty title unless the guard allowed exactly this window.
+- **E10** `850622ed`: The Home Assistant link key includes the change time of the stored token, so replacing or clearing the token restarts the link.
+- **A15** `40dd6e55`: Schedules run at the first valid time after a skipped hour, and cron rules keep running through a repeated hour.
+- **A16** `7fbc3019`: The http step fails when the response breaks off, instead of succeeding with a partial body.
+- **E11** `96fb6543`: A step's timeout starts when a worker takes the job. notify, ipc and write steps have their own worker, so long programs do not hold them up.
+- **B6** `fe938aad`: Allow once is tied to the caller key plus the program file, not the process that asked.
+- **E14** `97e5ac2c`: One rule-name rule in br-contracts (gate_names.rs): any text without control or line-break characters, up to 128 bytes.
+- **B14** `97e5ac2c, d8dda706`: gate run accepts names with spaces, and a JSON string when the name could be mistaken for a payload.
+- **C12** `97e5ac2c`: Lines that start with gate or tool may be 128 KB on the public and MCP pipes.
+- **B1** `97e5ac2c`: Only a purge by the user closes gate subscribe streams. Retention, storage limit, dropped images and deleted replays no longer do.
+- **E3** `d8dda706`: betterrecall ipc gate subscribe keeps printing events instead of exiting after the first line.
+
+### Agent state, store, purge, settings guard
+
+- **G6** `d2dd612`: holds.json in the data folder keeps user, CLI and MCP pauses (with end time and the MCP client's name), the panic pause and the user lock.
+- **A3** `f1c931b`: Panic says the last minutes are not deleted yet when the purge fails or the store is closed.
+- **G15** `f1c931b`: The Danger zone text does not promise to delete saved replays for range or app deletes, so the clips stay and the user is told: a count for time range and panic, a general line for app and site.
+- **G7** `4528979`: ocr.enabled, inference.edition (Full to Lite), capture.consented and privacy.panicPurgeMinutes are guarded keys.
+- **E9** `4528979, 0a315ea`: One settings-store listener in CoreHost refreshes the guard baseline for every accepted write, including MCP and panic.
+- **E17** `4528979`: The power tick and the OCR refresh go through the settings store's ordered notifier (renotify) instead of passing their own older copy.
+- **F2** `4528979`: One retrying atomic writer (br-core atomic_file) for settings, both guards and holds.json.
+- **G14** `e27d75b`: retention_clock stores the last trusted time in the store's meta table.
+- **G13** `c94b41e`: Delete everything and uninstall with data removal delete files in the custom replay folder whose names match the replay id format.
+- **F10** `c94b41e`: Delete everything removes gate\rejected, gate\edit and gate\run.
+- **B4** `97ea0b9`: The log clean-up never deletes privacy.log or integrity.log. integrity.log moves to integrity.1.log at 2 MB.
+- **A4** `657b817`: The text update sets a screenshot aside after 3 worker crashes or 5 worker errors blamed on that request.
+- **F11** `657b817`: replace_capture_text and mark_ocr_rev check rid and id, so a reused row number is never written to.
+- **G1** `5342ef7`: Agent part: update checks and model downloads wait for consent and the first-run pages.
+- **B7** `7aeb3dc`: The request body is sent through a reader that ends once the request is cancelled, and the token is checked again before connect.
+- **G16** `43602a9`: Presence, recent unlock, purge tokens and describe tokens age by the monotonic clock.
+- **B17** `cb9dbdc`: Deleting a chat cancels its running answer, and a save that already happened is deleted again.
+- **B13** `0215cb4`: App delete compares the front app of audio rows in Rust, so names with non-ASCII capitals match.
+
+### Recall Gate editor and prompts
+
+- **H21** `d3c0b041`: The properties panel writes a field only when its text differs from what the box held after loading.
+- **E6** `14ffc8ff`: `gate set` takes an optional hash of the rules the edit started from.
+- **E15** `cd260fa7`: Cancel in AI Rule Assist (or closing the dialog in any way) cancels the running request.
+- **D2** `65cebe10`: Run while BetterRecall is locked shows the effective value (rule key, or ipc.workWhileLocked).
+- **H3** `dc603864`: Discard, Insert and other whole-text replacements in the Code view keep the undo history, so Ctrl+Z brings the text back.
+- **H9** `3c8a7f72`: Closing and fade state of dialogs is kept per window and forgotten with the window, so a dialog can no longer stay invisible and block its window.
+- **H13** `3c8a7f72`: Focus goes back to the control that opened the dialog in the gate editor, and to the results or search box in the search window.
+- **H34** `3c8a7f72`: A dialog with an empty close label no longer draws a second, empty button (History, Changed rules file).
+- **H29** `b55a1496`: A canvas drag ends when a move arrives without the button that started it, or when that button is released outside the canvas.
+- **H10** `7b088d5c`: An open gate editor gets the new hide-from-capture state on every settings load, not only from the Settings page.
+- **E13** `d614e2d7`: The gate editor has its own presence slot, so it counts as BetterRecall in front.
+- **D19** `22f704ac`: A visual edit updates the TOML in place: only the changed value differs.
+- **D4** `b35c0d6b`: The MCP approval prompt, the screenshot prompt and the 'Send screenshots without asking?' dialog use the app language.
+- **H39** `b35c0d6b`: Allow and Send are inactive until the prompt window has been active for 500 ms, for mouse, Enter and Space.
+
+### Other UI and Setup
+
+- **C19** `2240ee0`: Setup: WizardModel::choose_uninstall clears the 'I understand' tick when another uninstall option is picked.
+- **F7** `e8c997d`: One check, AiDefaults::local_model_leaves_pc in br-contracts, is used by br-core leaves_pc, Settings, Rule Assist and AI Ask.
+- **F8** `e8c997d`: AI Ask no longer says questions and captures stay on this PC.
+- **D29** `2bf4367`: notices.rs data_exits() is the single list of ways captures can leave (cloud AI, Recall Gate hosts, integrations, localhost API, screenshots).
+- **G1** `2bf4367, bd2f679`: UI texts and docs/v1-design.md only; README.md, docs/user-guide.md and the agent side are done by W3 in 5342ef7.
+- **H7** `dc3a09f`: Each view with a presence prompt has a shared DialogEpoch, and each check takes a DialogTicket from presence.rs.
+- **H4** `dc3a09f`: Escape and Cancel in every Settings dialog run the same cancel_dialog, which clears all four secret fields.
+- **D20** `d8bb232`: New br-contracts local_time.rs: a skipped local time moves to the first valid minute, From takes the earlier and To the later side of a repeated hour, and nothing falls back to now.
+- **H36** `0667602`: 'Delete this capture?' in Timeline, viewer and launcher names title, app and time.
+- **D7** `0667602`: The Timeline card menu holds the capture itself instead of its position in the list.
+
+### Found by batch 2 and the reviews
+
+- **L10** `d9083e5e`: a locked or non-text `settings-guard.json` ended the privacy check; the database copy is used now, and the file is read again for up to 250 ms.
+- **K14** `b975c335`: a held screenshot dropped by age sends the `no_ocr` signal.
+- **K16** `b7620ef7`: turning `security.memoryIsolation` on applies the process protections, the working set floor and locked replay memory at once.
+- **G6 review** `9fb378fb`: a pause stays saved after Delete everything.
+- **H7** Gate page: a late password answer after Cancel no longer opens the dialog again. A new API token is not shown after a lock.
+
+### Found by the sandbox check of the sweep 20 build
+
+- **H7** `318cb9d8`: Escape did nothing in the password dialogs of setup consent, MCP, Home and the Gate caller prompt. The shared dialog (`presence.rs::escape_cancels`) now runs the same cancel as the button; on the consent page Escape during the check stops the setup.
+- `318cb9d8`: The AI Ask info bars use their measured width, so the text about the local AI server wraps instead of being cut.
+- `318cb9d8`: The History, Edit rules and Changed rules file dialogs fit inside the dialog; the run time is no longer cut.
+- `318cb9d8`: Catppuccin Latte warning text ("Powerful") is darker: 2.3:1 before, at least 4.5:1 now.
+- `318cb9d8`: "Rules saved." goes away after undo or redo in the rule editor.
+- `9e0174e4`: Leaving the page or locking while a password check runs cancels it. Before, Bypass Permissions was turned on although the dialog was gone (MCP pages, Settings).
+- `9e0174e4`: Escape works in every dialog of the Recall Gate page (it was bound to the scroll area beside the dialog). Escape in the "Rules keep running while BetterRecall is locked" notice changes nothing, and the notice comes back later.
+- `9e0174e4`: "Review rule actions" fits inside the dialog, and the Recall Gate dialogs get shorter in a low window.
+
+### No-network guarantee status
+
+- Home no longer has the "No-network guarantee" button (asked for in hand test round 1). Settings > About has a card with the state, every reason it is off, and a button to the matching settings (`notices.rs::guarantee_status`).
+- **R12**: Local AI with a model known to run in the cloud (for example `gpt-oss:120b-cloud`) turns the guarantee off: banner in Settings > AI Features (id letter `m`) and the About card. A model on this PC keeps the guarantee.
+
+### Hand test round 1 notes that were still open
+
+- **Webhook without a secret.** The `secret` of a webhook step is optional: without one the message is sent unsigned, and a new step no longer names a secret. The value box in the editor stays after saving, so the value can be replaced.
+- **False "locked" on Run.** Run in Recall Gate said "Rule does not run while BetterRecall is locked" while the window was unlocked: the engine only looked at the separate unlock time of scripts and AI tools. An unlocked window now counts too (`agent_state.rs::is_open_for_rules`).
+- **Setup: language page.** First page, header "BetterRecall Setup": preselects the app's language, else the Windows language, with a list of 10 languages. Setup is translated; a changed language is handed to the app (`SetupLanguage`).
+- **Setup: only light and dark.** Setup follows Windows; a button at the bottom left of the first page switches it. The app's Catppuccin theme and accent no longer apply to Setup. High contrast stays.
+- **Setup: choice page.** When BetterRecall is installed: Upgrade (only with a newer Setup), Full setup or Uninstall.
+- **Setup: install in another folder.** Setup looked only in the default folder, so an install elsewhere got a second copy. The registered folder is used when it holds BetterRecall and nothing else (`ctx.rs::use_registered_dir`).
+- Setup's last page drew its tick dark on the blue circle; it is white now.
+
 ## Tests and harness
 
 - Conformance harness raced on worker start (`wait_for_worker_warm` returned on device "starting") and on agent exit (UI driver killed with exit 0, next call panicked); now waits for a real device and respawns the driver once. `7fa02cd`
@@ -102,5 +226,5 @@ Status is "fixed" unless an entry says otherwise. Plan section numbers are shown
 ## Checked
 
 - Sweep 19 findings confirmed by reading the code; no tester run.
-- Setup upgrade mode, Full/Lite switch and downgrade refusal: not hand-tested yet.
+- Setup upgrade mode, Full/Lite switch and downgrade refusal: not hand-tested yet. The new Setup pages: hand test round 2.
 - Not checked: (filled in after the hand test).

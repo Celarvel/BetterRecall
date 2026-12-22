@@ -988,7 +988,10 @@ pub(crate) fn run_http_bytes(
         }
         check_https_rule(url, &host)?;
     }
-    http_send_bytes(url, &host, method, body, headers, timeout_ms, deadline, cancel, shutdown)
+    match http_send_bytes(url, &host, method, body, headers, timeout_ms, deadline, cancel, shutdown)? {
+        (_, Some(broke)) => Err(broke),
+        (result, None) => Ok(result),
+    }
 }
 
 pub(crate) fn check_https_rule(url: &str, host: &str) -> Result<(), String> {
@@ -1011,11 +1014,11 @@ pub(crate) fn http_send(
     cancel: &Arc<AtomicBool>,
     shutdown: &Arc<AtomicBool>,
 ) -> Result<Value, String> {
-    http_send_bytes(url, host, method, body.map(str::as_bytes), headers, timeout_ms, deadline, cancel, shutdown)
+    http_send_bytes(url, host, method, body.map(str::as_bytes), headers, timeout_ms, deadline, cancel, shutdown).map(|(r, _)| r)
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn http_send_bytes(
+fn http_send_bytes(
     url: &str,
     host: &str,
     method: HttpMethod,
@@ -1025,7 +1028,7 @@ pub(crate) fn http_send_bytes(
     deadline: Instant,
     cancel: &Arc<AtomicBool>,
     shutdown: &Arc<AtomicBool>,
-) -> Result<Value, String> {
+) -> Result<(Value, Option<String>), String> {
     if cancel.load(Ordering::Acquire) || shutdown.load(Ordering::Acquire) {
         return Err("cancelled".to_string());
     }
@@ -1056,6 +1059,7 @@ pub(crate) fn http_send_bytes(
         )
         .build();
     let agent = ureq::Agent::new_with_config(config);
+    let started = Instant::now();
     let payload: &[u8] = body.unwrap_or(&[]);
     macro_rules! with_headers {
         ($rb:expr) => {{
@@ -1090,20 +1094,30 @@ pub(crate) fn http_send_bytes(
     }
     let mut reader = resp.into_body().into_reader().take(MAX_HTTP_BODY_BYTES);
     let mut bytes = Vec::new();
-    let _ = reader.read_to_end(&mut bytes);
+    let broke = reader.read_to_end(&mut bytes).is_err().then(|| {
+        if started.elapsed() >= timeout {
+            "timed out".to_string()
+        } else {
+            format!("http response broke off after {} bytes", bytes.len())
+        }
+    });
     let mut more = [0u8; 1];
-    let cut = reader.into_inner().read(&mut more).is_ok_and(|n| n > 0);
+    let cut = broke.is_none() && reader.into_inner().read(&mut more).is_ok_and(|n| n > 0);
     let mut body_text = String::from_utf8_lossy(&bytes).into_owned();
-    let parsed = if cut { Value::Null } else { parse_untrusted_json(&body_text) };
+    let parsed = if cut || broke.is_some() { Value::Null } else { parse_untrusted_json(&body_text) };
     if cut {
         body_text.push_str("\n[body cut at 60 KB]");
     }
-    Ok(json!({
+    if broke.is_some() {
+        body_text.push_str("\n[response broke off]");
+    }
+    let result = json!({
         "status": status,
         "headers": Value::Object(picked),
         "body": body_text,
         "json": parsed,
-    }))
+    });
+    Ok((result, broke))
 }
 
 #[cfg(test)]
@@ -1140,6 +1154,43 @@ mod program_io_tests {
 
         let r = run_program_outbound(r"C:\x\run.CMD", &[], &ProgramIo::default(), None, false, &c, &s);
         assert_eq!(r.unwrap_err(), super::super::model::ERR_BATCH_PROGRAM);
+    }
+
+    #[test]
+    fn a_response_that_breaks_off_is_an_error() {
+        let _why = br_testwhy::why!("s20 A16: the http step reported success with a shortened body when the connection dropped or timed out while the body was read; the step now fails, and a webhook that was answered stays delivered");
+        let (c, s) = flags();
+        let cfg = GateConfig {
+            write_folders: Vec::new(),
+            allow_hosts: Vec::new(),
+            http_out: false,
+            webhooks_out: false,
+            home_assistant: false,
+            home_assistant_url: String::new(),
+            data_home: PathBuf::new(),
+            protect_system: false,
+            screenshots_out: false,
+        };
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/x", server.local_addr().unwrap());
+        let t = std::thread::spawn(move || {
+            for hold_ms in [0u64, 0, 2_500] {
+                let (mut conn, _) = server.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = conn.read(&mut buf);
+                let _ = conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n{\"a\":1}");
+                let _ = conn.flush();
+                std::thread::sleep(Duration::from_millis(hold_ms));
+            }
+        });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let get = |ms| run_http(&url, HttpMethod::Get, None, &[], Some(ms), &cfg, deadline, &c, &s);
+        assert_eq!(get(10_000).unwrap_err(), "http response broke off after 7 bytes");
+        let hook = http_send(&url, "127.0.0.1", HttpMethod::Post, Some("{}"), &[], Some(10_000), deadline, &c, &s).unwrap();
+        assert!(hook["status"] == 200 && hook["json"].is_null(), "{hook}");
+        assert!(hook["body"].as_str().unwrap().ends_with("[response broke off]"), "{hook}");
+        assert_eq!(get(1_000).unwrap_err(), "timed out");
+        t.join().unwrap();
     }
 
     #[test]

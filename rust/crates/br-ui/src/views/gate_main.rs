@@ -7,16 +7,16 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
-    Render, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    Render, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
 
 use crate::args::Page;
-use crate::fluent::controls::fluent_card;
+use crate::fluent::controls::{FluentButton, flyout_shadows, fluent_card};
 use crate::fluent::icons::{CHEVRON_RIGHT, SETTINGS, glyph_icon};
 use crate::fluent::page::page_column;
 use crate::fluent::tokens::FluentTheme;
-use crate::fluent::typography::{body, caption, title};
+use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::i18n::tr;
 use crate::views::gate_page::GateView;
 
@@ -77,7 +77,50 @@ impl GateMainView {
             )
             .into_any_element()
     }
+
+    fn off_message(&self, t: &FluentTheme, cx: &Context<Self>) -> AnyElement {
+        let turn_on = self.gate.read(cx).turn_on_action();
+        div()
+            .id("gate-off-overlay")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(24.0))
+            .child(
+                fluent_card(t)
+                    .bg(t.solid_bg_tertiary)
+                    .w_auto()
+                    .max_w(px(440.0))
+                    .p(px(24.0))
+                    .shadow(flyout_shadows(t))
+                    .child(
+                        v_flex()
+                            .items_center()
+                            .gap(px(12.0))
+                            .child(body_strong(tr("Recall Gate is off")).text_color(t.text_primary))
+                            .child(
+                                body(tr("No rule runs and no trigger fires. Turn on Recall Gate to use this page."))
+                                    .text_color(t.text_secondary)
+                                    .text_center(),
+                            )
+                            .when_some(turn_on, |d, turn_on| {
+                                d.child(
+                                    FluentButton::new("gate-off-turn-on")
+                                        .label(tr("Turn on Recall Gate"))
+                                        .accent()
+                                        .on_click(move |_, window, cx| turn_on(window, cx)),
+                                )
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
 }
+
+const OFF_OPACITY: f32 = 0.4;
 
 impl Render for GateMainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -87,28 +130,38 @@ impl Render for GateMainView {
             v.set_on_page(true);
             v.render_dialog(&t, window, cx)
         });
+        let off = self.gate.read(cx).is_off();
+        let off_message = off.then(|| self.off_message(&t, cx));
         div()
             .relative()
             .size_full()
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" && this.gate.read(cx).has_dialog() {
+                    this.gate.update(cx, |v, cx| v.close_dialog(window, cx));
+                    cx.stop_propagation();
+                }
+            }))
             .child(
                 div()
                     .id("gate-main-scroll")
                     .track_focus(&self.focus)
                     .size_full()
                     .overflow_y_scroll()
-                    .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                        if ev.keystroke.key == "escape" && this.gate.read(cx).has_dialog() {
-                            this.gate.update(cx, |v, cx| v.close_dialog(window, cx));
-                        }
-                    }))
                     .child(
                         page_column()
                             .gap(px(12.0))
                             .child(title(tr("Recall Gate")).text_color(t.text_primary).min_h(px(38.0)))
-                            .child(self.gate.clone())
-                            .child(link),
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .gap(px(12.0))
+                                    .when(off, |d| d.opacity(OFF_OPACITY))
+                                    .child(self.gate.clone())
+                                    .child(link),
+                            ),
                     ),
             )
+            .children(off_message)
             .children(dialog)
     }
 }

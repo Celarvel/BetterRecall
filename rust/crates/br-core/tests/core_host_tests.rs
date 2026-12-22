@@ -85,6 +85,56 @@ fn open_store_then_purge_all_starts_empty_with_a_new_key() {
 }
 
 #[test]
+fn purge_all_deletes_plain_replays_in_the_chosen_folder_only_by_name() {
+    let _why = br_testwhy::why!("s20 G13: Delete everything left unencrypted saved replays in a custom replay folder and reported success; clips there are deleted by their name, other files stay, and a locked clip counts as undeleted");
+    let h = TempHome::new(Some("dpapi"));
+    let host = CoreHost::create_with_hello_probe(
+        CoreHostOptions {
+            home: h.path().to_path_buf(),
+            install_dir: h.path().to_path_buf(),
+        },
+        false,
+    );
+    let clips = h.path().join("My clips");
+    fs::create_dir_all(&clips).unwrap();
+    let patch = serde_json::json!({"replay": {"encryptExports": false, "exportDir": clips.to_string_lossy()}});
+    assert_eq!(None, host.settings().try_update(&patch));
+    host.open_store(&CancelToken::none()).expect("open store");
+    let ours = [
+        "20261212T101112345Z.mp4",
+        "20261212T101112Z.mp4",
+        "20261213T101112345Z.mp4.partial",
+    ];
+    let other = [
+        "holiday.mp4",
+        "20261212T101112345Z.mkv",
+        "20261212T10111234Z.mp4",
+        "20261212T101112345Z - copy.mp4",
+        "notes.txt",
+    ];
+    for f in ours.iter().chain(&other) {
+        fs::write(clips.join(f), [1u8]).unwrap();
+    }
+    let held = OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(clips.join(ours[0]))
+        .unwrap();
+    host.purge_all(&CancelToken::none());
+    assert_eq!(1, host.last_purge_all_undeleted());
+    drop(held);
+    host.shutdown();
+    drop(host);
+    br_core::ExportJournal::sweep(h.path());
+    for f in ours {
+        assert!(!clips.join(f).exists(), "{f}");
+    }
+    for f in other {
+        assert!(clips.join(f).exists(), "{f}");
+    }
+}
+
+#[test]
 fn purge_all_when_the_store_never_opened_deletes_its_files_and_starts_fresh() {
     let _why = br_testwhy::why!("29a8ddf: purge all failed when the store had never opened; must delete store and keyframe files by path and start fresh (agents.md 3.4, 5)");
     let h = TempHome::new(Some("dpapi"));

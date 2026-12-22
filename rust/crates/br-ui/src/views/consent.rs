@@ -25,9 +25,9 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::i18n::tr;
 use crate::mock::{
-    AgentApi, EffectiveUnlockMode, effective_unlock_mode, friendly_error_text,
+    AgentApi, AgentError, EffectiveUnlockMode, effective_unlock_mode, friendly_error_text,
 };
-use crate::views::presence::{HelloPresenceOutcome, classify_hello_presence};
+use crate::views::presence::{DialogEpoch, DialogTicket, HelloPresenceOutcome, classify_hello_presence};
 use crate::views::settings::SettingsNavigateCb;
 
 pub type ConsentHideCb = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -46,6 +46,7 @@ pub struct ConsentView {
     agree_busy: bool,
     error: Option<String>,
     pw_dialog: Option<Option<String>>,
+    epoch: DialogEpoch,
     pw_input: Option<Entity<InputState>>,
     _pw_enter: Option<Subscription>,
     focus_handle: FocusHandle,
@@ -69,6 +70,7 @@ impl ConsentView {
             agree_busy: false,
             error: None,
             pw_dialog: None,
+            epoch: DialogEpoch::default(),
             pw_input: None,
             _pw_enter: None,
             focus_handle,
@@ -83,6 +85,16 @@ impl ConsentView {
     pub fn reset(&mut self, cx: &mut Context<Self>) {
         self.consented_here = false;
         self.error = None;
+        self.pw_dialog = None;
+        self.epoch.close();
+        cx.notify();
+    }
+
+    fn cancel_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.epoch.close();
+        if let Some(ref inp) = self.pw_input {
+            inp.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        }
         self.pw_dialog = None;
         cx.notify();
     }
@@ -142,19 +154,19 @@ impl ConsentView {
         cx.notify();
         let agent = self.agent.clone();
         let hello_confirm = confirm_first && secret.is_none();
+        let ticket = self.epoch.ticket();
         cx.spawn_in(window, async move |weak, cx| {
             let res = cx
-                .background_spawn(async move {
-                    // PRIVACY: Confirm user presence before recording consent so capture cannot start unattended.
-                    if confirm_first {
-                        agent.confirm_presence(secret.as_deref())?;
-                    }
-                    agent.consent()
+                .background_spawn({
+                    let ticket = ticket.clone();
+                    async move { give_consent(agent.as_ref(), secret.as_deref(), confirm_first, &ticket) }
                 })
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| {
                 this.agree_busy = false;
                 match res {
+                    Ok(false) => {}
+                    Err(_) if !ticket.is_open() => {}
                     Err(e)
                         if hello_confirm
                             && this.pw_dialog.is_none()
@@ -165,7 +177,7 @@ impl ConsentView {
                     {
                         this.open_pw_dialog(window, cx);
                     }
-                    Ok(()) => {
+                    Ok(true) => {
                         this.error = None;
                         this.pw_dialog = None;
                         this.consented_here = true;
@@ -189,6 +201,22 @@ impl ConsentView {
     }
 }
 
+// PRIVACY: Confirm user presence before recording consent, and record nothing once the user cancelled, so capture cannot start unattended.
+fn give_consent(
+    agent: &dyn AgentApi,
+    secret: Option<&str>,
+    confirm_first: bool,
+    ticket: &DialogTicket,
+) -> Result<bool, AgentError> {
+    if confirm_first {
+        agent.confirm_presence(secret)?;
+    }
+    if !ticket.is_open() {
+        return Ok(false);
+    }
+    agent.consent().map(|()| true)
+}
+
 fn limit_text(hello_available: bool, unlock_method: &str) -> &'static str {
     if hello_available && unlock_method != "password" {
         "Windows Hello unlock protects your history from disk theft and from other accounts. It cannot protect it from malware running as you while you are signed in."
@@ -201,6 +229,7 @@ impl Render for ConsentView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
         let on_not_now = self.on_not_now.clone();
+        let epoch = self.epoch.clone();
         let on_nav_bench = self.on_navigate.clone();
         let on_nav_skip = self.on_navigate.clone();
         let viewport_w = f32::from(window.viewport_size().width).max(360.0);
@@ -217,6 +246,12 @@ impl Render for ConsentView {
 
         v_flex()
             .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" && this.pw_dialog.is_some() {
+                    this.cancel_password(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .size_full()
             .min_w_0()
             .min_h_0()
@@ -272,7 +307,8 @@ impl Render for ConsentView {
                                 .child(wrap_body("• Only on this PC, in your user profile (%LOCALAPPDATA%\\BetterRecall), encrypted with a key protected by the TPM, a passphrase or Windows. Data protected by the TPM or Windows cannot be opened on another PC, after a TPM clear or a Windows reinstall; a passphrase or a recovery code can."))
                                 .child(wrap_body("• On a PC without a TPM, BetterRecall still runs but makes no security guarantee: Windows protects the key, so anyone signed in to your Windows account could open the history. A passphrase closes that gap."))
                                 .child(wrap_body("• Kept for 30 days by default. You can delete a time range, an app, or everything at any time."))
-                                .child(wrap_body("• BetterRecall makes no network connections while Cloud describe is off, which is the default. Turned on in Settings, it sends only what you approve to the AI provider you choose.")),
+                                .child(wrap_body("• Your captures never leave this PC unless you turn on a feature that sends them, such as cloud AI, the MCP server or web requests in Recall Gate. All of these are off by default."))
+                                .child(wrap_body("• BetterRecall goes online to check for updates and to download the models you choose. You can turn off automatic update checks in Settings.")),
                         ),
                     )
                     .child(
@@ -282,7 +318,7 @@ impl Render for ConsentView {
                                 .min_w_0()
                                 .gap(px(6.0))
                                 .child(body_strong(tr("What is never captured")).text_color(t.text_primary))
-                                .child(wrap_body("• Password managers, remote desktop, sign-in and UAC screens, and private browser windows."))
+                                .child(wrap_body("• Password managers, remote desktop, sign-in and UAC screens, and private windows of the browsers BetterRecall knows, such as Chrome, Edge, Brave and Firefox. Add any other browser to the excluded apps."))
                                 .child(wrap_body("• Explicit images are filtered out before indexing. BetterRecall's own windows are hidden from capture.")),
                         ),
                     )
@@ -363,6 +399,7 @@ impl Render for ConsentView {
                                     FluentButton::new("consent-not-now-btn")
                                         .label(tr("Not now"))
                                         .on_click(move |_, window, cx| {
+                                            epoch.close();
                                             on_not_now(window, cx);
                                         }),
                                 )
@@ -423,13 +460,7 @@ impl Render for ConsentView {
                         false,
                         &t,
                         cx.listener(|this, _, window, cx| this.submit_password(window, cx)),
-                        cx.listener(|this, _, window, cx| {
-                            if let Some(ref inp) = this.pw_input {
-                                inp.update(cx, |i, cx| i.set_value(String::new(), window, cx));
-                            }
-                            this.pw_dialog = None;
-                            cx.notify();
-                        }),
+                        cx.listener(|this, _, window, cx| this.cancel_password(window, cx)),
                     ))
                 } else {
                     root
@@ -440,7 +471,22 @@ impl Render for ConsentView {
 
 #[cfg(test)]
 mod tests {
-    use super::limit_text;
+    use super::{give_consent, limit_text};
+    use crate::mock::{AgentApi as _, MockAgent, MockOptions};
+    use crate::views::presence::DialogEpoch;
+
+    #[test]
+    fn a_cancelled_password_check_gives_no_consent_s20_h7() {
+        let _why = br_testwhy::why!("s20 H7: Cancel while the password was checked closed the consent dialog but consent was still recorded and capture started; a closed ticket stops it");
+        let agent = MockAgent::new(MockOptions { first_run: true, ..Default::default() });
+        let epoch = DialogEpoch::default();
+        let ticket = epoch.ticket();
+        epoch.close();
+        assert!(!give_consent(&agent, Some("secret1"), true, &ticket).unwrap());
+        assert!(!agent.settings().capture.consented);
+        assert!(give_consent(&agent, Some("secret1"), true, &epoch.ticket()).unwrap());
+        assert!(agent.settings().capture.consented);
+    }
 
     #[test]
     fn limit_names_the_real_unlock_method() {

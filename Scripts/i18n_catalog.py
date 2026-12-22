@@ -6,9 +6,13 @@
 #   python -I -X utf8 Scripts/i18n_catalog.py merge DIR   -> merges DIR/<code>.json (English -> text) into the locales
 #   python -I -X utf8 Scripts/i18n_catalog.py prune       -> drops locale keys that are no longer in keys.json
 #
+#   python -I -X utf8 Scripts/i18n_catalog.py setup-check | setup-delta OUT | setup-merge DIR | setup-prune
+#                                                         -> the same for Setup (br-installer/locales; keys are read from
+#                                                            br-installer/src/strings.rs and assets/tour/tour.json)
+#
 # Keys are the English strings: every literal passed to tr/trf/trn, every UI-looking literal in
 # br-ui (static tables are translated where shown), format!() strings as {0},{1}..., and the
-# br-contracts labels br-ui shows (edition feature labels, MCP tool titles). Non-UI literals
+# br-contracts labels br-ui shows (edition feature labels, MCP tool titles, MCP approval prompt). Non-UI literals
 # that slip in are harmless: translators copy them unchanged.
 import json
 import os
@@ -20,6 +24,7 @@ UI = os.path.join(ROOT, "rust", "crates", "br-ui")
 SRC = os.path.join(UI, "src")
 LOC = os.path.join(UI, "locales")
 CONTRACTS = os.path.join(ROOT, "rust", "crates", "br-contracts", "src")
+SETUP = os.path.join(ROOT, "rust", "crates", "br-installer")
 CODES = ["ja", "ko", "de", "zh-CN", "es", "fr", "pt-BR", "vi", "ru"]
 SKIP_FILES = {os.path.join("mock", "agent.rs"), os.path.join("mock", "mod.rs")}
 SKIP_CALLS = ("assert", "assert_eq", "assert_ne", "eprintln", "panic", "unreachable", "env", "w", "json",
@@ -186,11 +191,33 @@ def extract():
     mt = open(os.path.join(CONTRACTS, "mcp_tools.rs"), encoding="utf-8").read()
     for m in re.finditer(r'\bt\(\s*"[^"]*",\s*"[^"]*",\s*"([^"]+)"', mt):
         add(m.group(1), "br-contracts/mcp_tools.rs", "McpToolDef.title")
+    for m in re.finditer(r'\bt\([^)]*McpApproval::Ask\w*,\s*"([^"]+)"', mt):
+        add("{0} wants to " + m.group(1), "br-contracts/mcp_tools.rs", "MCP approval prompt: {0} is a program name")
+    mp = open(os.path.join(CONTRACTS, "mcp_prompt.rs"), encoding="utf-8").read().replace("\r\n", "\n")
+    for ln, val, _ in lex(strip_test_mods(mp)):
+        if looks_ui(val):
+            add(val, f"br-contracts/mcp_prompt.rs:{ln}", "MCP approval prompt")
     keys = sorted(items.values(), key=lambda x: x["en"])
     with open(os.path.join(LOC, "keys.json"), "w", encoding="utf-8", newline="\n") as f:
         json.dump([k["en"] for k in keys], f, ensure_ascii=False, indent=0)
         f.write("\n")
     return keys
+
+
+def setup_keys():
+    text = open(os.path.join(SETUP, "src", "strings.rs"), encoding="utf-8").read().replace("\r\n", "\n")
+    text = strip_test_mods(text)
+    out = {}
+    for ln, val, before in lex(text):
+        if re.search(r"format!\(\s*$|WINDOW_TITLE: &str =\s*$", before) or val in ("BetterRecall", "Lite", "https://", "http://"):
+            continue
+        if looks_ui(val.removesuffix("...")):
+            out.setdefault(val, f"strings.rs:{ln}")
+    tour = json.load(open(os.path.join(ROOT, "assets", "tour", "tour.json"), encoding="utf-8"))
+    for s in tour["slides"]:
+        out.setdefault(s["title"], "tour.json slide title")
+        out.setdefault(s["text"], "tour.json slide text")
+    return out
 
 
 def load(code):
@@ -205,6 +232,8 @@ def save(code, d):
 
 
 def keys():
+    if LOC.startswith(SETUP):
+        return list(setup_keys())
     return json.load(open(os.path.join(LOC, "keys.json"), encoding="utf-8"))
 
 
@@ -236,7 +265,7 @@ def check():
 
 
 def delta(out):
-    ks = extract()
+    ks = [{"en": k, "refs": [r], "code": ""} for k, r in setup_keys().items()] if LOC.startswith(SETUP) else extract()
     want = []
     for k in ks:
         if any(k["en"] not in load(c) for c in CODES):
@@ -271,6 +300,9 @@ def prune():
 
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "check"
+    if cmd.startswith("setup-") and cmd != "setup-extract":
+        cmd = cmd[len("setup-"):]
+        LOC = os.path.join(SETUP, "locales")
     if cmd == "extract":
         print(f"{len(extract())} keys")
     elif cmd == "check":

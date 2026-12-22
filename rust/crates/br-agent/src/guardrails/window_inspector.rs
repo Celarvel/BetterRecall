@@ -11,11 +11,11 @@ use br_contracts::PrivacySettings;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetForegroundWindow, GetWindowDisplayAffinity,
-    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    WDA_NONE, WS_EX_TOOLWINDOW,
+    EnumWindows, FindWindowExW, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetForegroundWindow,
+    GetWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, WDA_NONE, WS_EX_TOOLWINDOW,
 };
-use windows::core::BOOL;
+use windows::core::{BOOL, PCWSTR, w};
 
 use crate::guardrails::policy::{BadgeResult, GuardDecision, GuardReason, GuardrailPolicy, WindowInfo};
 use crate::native::{
@@ -77,13 +77,16 @@ impl GuardSnapshot {
 
 pub struct ScanResult {
     pub any_affinity: bool,
-    pub masks: Vec<Rect>,
+    pub denied: Vec<(isize, Rect)>,
     pub per_monitor: HashMap<i32, MonitorTop>,
 }
 
 type PathCache = HashMap<(u32, u64), (String, i64)>;
 static PATH_CACHE: LazyLock<Mutex<PathCache>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+static LISTED_NAMES: LazyLock<Mutex<(i64, HashMap<u32, String>)>> =
+    LazyLock::new(|| Mutex::new((i64::MIN / 2, HashMap::new())));
 
 pub(crate) const SHELL_CLASSES: &[&str] = &[
     "Progman",
@@ -105,18 +108,43 @@ impl WindowInspector {
         // SAFETY: GetAncestor validates the HWND internally and returns null for invalid handles.
         let root = unsafe { GetAncestor(h, GA_ROOT) };
         let eff = if root.0.is_null() { hwnd } else { root.0 as isize };
-        let mut pid = 0u32;
-        // SAFETY: GetWindowThreadProcessId validates the HWND and `pid` is a valid stack out-pointer.
-        unsafe {
-            let _ = GetWindowThreadProcessId(HWND(eff as *mut c_void), Some(&mut pid));
-        }
+        let class_name = get_class_name(eff);
+        let pid = Self::app_pid(eff, &class_name);
         Some(WindowInfo {
             hwnd: eff,
             pid,
             exe_path: Self::process_path(pid),
             title: get_window_text(eff),
-            class_name: get_class_name(eff),
+            class_name,
         })
+    }
+
+    pub const STORE_FRAME_CLASS: &'static str = "ApplicationFrameWindow";
+
+    pub fn app_pid(hwnd: isize, class_name: &str) -> u32 {
+        Self::app_pid_with(class_name, Self::window_pid(hwnd), || {
+            // SAFETY: FindWindowExW validates the parent HWND and the class name is a static NUL-terminated string.
+            let core = unsafe {
+                FindWindowExW(
+                    Some(HWND(hwnd as *mut c_void)),
+                    None,
+                    w!("Windows.UI.Core.CoreWindow"),
+                    PCWSTR::null(),
+                )
+            };
+            core.map_or(0, |c| Self::window_pid(c.0 as isize))
+        })
+    }
+
+    // PRIVACY: a Store app's window belongs to ApplicationFrameHost, so exclusions must look at the app that owns the core window inside it.
+    pub fn app_pid_with(class_name: &str, frame_pid: u32, core_pid: impl FnOnce() -> u32) -> u32 {
+        if class_name != Self::STORE_FRAME_CLASS {
+            return frame_pid;
+        }
+        match core_pid() {
+            0 => frame_pid,
+            pid => pid,
+        }
     }
 
     pub fn foreground() -> Option<WindowInfo> {
@@ -141,11 +169,27 @@ impl WindowInspector {
     }
 
     pub fn process_path(pid: u32) -> String {
-        Self::process_path_with(
+        let path = Self::process_path_with(
             pid,
             crate::native::get_process_creation_time,
             crate::native::get_process_image_path,
-        )
+        );
+        if path.is_empty() && pid != 0 {
+            Self::listed_name(pid)
+        } else {
+            path
+        }
+    }
+
+    // PRIVACY: Windows can refuse the path of another account's program; its file name from the process list still lets app exclusions and the private window check work.
+    fn listed_name(pid: u32) -> String {
+        let now = tick_count64();
+        let mut cache = LISTED_NAMES.lock().unwrap_or_else(|e| e.into_inner());
+        let age = now - cache.0;
+        if age >= 2_000 || (age >= 250 && !cache.1.contains_key(&pid)) {
+            *cache = (now, crate::native::list_processes().into_iter().collect());
+        }
+        cache.1.get(&pid).cloned().unwrap_or_default()
     }
 
     pub fn process_path_with<C, P>(pid: u32, creation_of: C, path_of: P) -> String
@@ -200,6 +244,58 @@ impl WindowInspector {
         list
     }
 
+    pub fn is_shown(hwnd: isize) -> bool {
+        let h = HWND(hwnd as *mut c_void);
+        // SAFETY: IsWindowVisible validates `h` internally.
+        unsafe { IsWindowVisible(h) }.as_bool()
+            // SAFETY: IsIconic validates `h` internally.
+            && !unsafe { IsIconic(h) }.as_bool()
+            && !is_cloaked(hwnd)
+    }
+
+    pub fn titled_owner(hwnd: isize) -> Option<(isize, String)> {
+        let mut cur = hwnd;
+        for _ in 0..8 {
+            // SAFETY: GetWindow validates the HWND internally and returns an error for invalid handles.
+            let owner = unsafe { GetWindow(HWND(cur as *mut c_void), GW_OWNER) }.ok()?.0 as isize;
+            if owner == 0 || owner == cur {
+                return None;
+            }
+            let title = get_window_text(owner);
+            if !title.is_empty() {
+                return Some((owner, title));
+            }
+            cur = owner;
+        }
+        None
+    }
+
+    pub fn sibling_windows(hwnd: isize) -> Vec<isize> {
+        let pid = Self::window_pid(hwnd);
+        if pid == 0 {
+            return Vec::new();
+        }
+        Self::top_level_windows()
+            .into_iter()
+            .filter(|&h| {
+                h != hwnd
+                    && Self::window_pid(h) == pid
+                    // SAFETY: IsWindowVisible validates the HWND internally.
+                    && unsafe { IsWindowVisible(HWND(h as *mut c_void)) }.as_bool()
+                    && !get_window_text(h).is_empty()
+            })
+            .collect()
+    }
+
+    fn window_pid(hwnd: isize) -> u32 {
+        let mut pid = 0u32;
+        // SAFETY: GetWindowThreadProcessId validates the HWND and `pid` is a valid stack out-pointer.
+        unsafe {
+            let _ = GetWindowThreadProcessId(HWND(hwnd as *mut c_void), Some(&mut pid));
+        }
+        pid
+    }
+
     pub fn try_get_bounds(hwnd: isize) -> Option<Rect> {
         let h = HWND(hwnd as *mut c_void);
         let mut rect = RECT::default();
@@ -234,28 +330,20 @@ impl WindowInspector {
         F: FnMut(&WindowInfo) -> bool,
     {
         let mut any_affinity = false;
-        let mut masks = Vec::new();
+        let mut denied_windows = Vec::new();
         let mut tops: HashMap<i32, WindowInfo> = HashMap::new();
         let mut denied: HashMap<i32, bool> = HashMap::new();
 
         for hwnd in Self::top_level_windows() {
             let h = HWND(hwnd as *mut c_void);
-            // SAFETY: IsWindowVisible validates `h` internally.
-            if !unsafe { IsWindowVisible(h) }.as_bool()
-                // SAFETY: IsIconic validates `h` internally.
-                || unsafe { IsIconic(h) }.as_bool()
-                || is_cloaked(hwnd)
-            {
+            if !Self::is_shown(hwnd) {
                 continue;
             }
             let Some(r) = Self::try_get_bounds(hwnd) else {
                 continue;
             };
-            let mut pid = 0u32;
-            // SAFETY: GetWindowThreadProcessId validates `h` and `pid` is a valid stack out-pointer.
-            unsafe {
-                let _ = GetWindowThreadProcessId(h, Some(&mut pid));
-            }
+            let cls = get_class_name(hwnd);
+            let pid = Self::app_pid(hwnd, &cls);
             let exe = Self::process_path(pid);
             let own = pid == own_pid
                 || (!install_dir.is_empty()
@@ -271,7 +359,6 @@ impl WindowInspector {
             {
                 any_affinity = true;
             }
-            let cls = get_class_name(hwnd);
             if SHELL_CLASSES.contains(&cls.as_str()) {
                 continue;
             }
@@ -287,7 +374,7 @@ impl WindowInspector {
                 || (!own && is_private.as_mut().is_some_and(|f| f(&info)));
             // PRIVACY: mask every visible denied or private window in replay and mark intersecting monitors as denied_visible.
             if deny {
-                masks.push(r);
+                denied_windows.push((hwnd, r));
             }
             // SAFETY: GetWindowLongPtrW validates `h` internally.
             let ex_style = unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32;
@@ -323,13 +410,13 @@ impl WindowInspector {
         }
         ScanResult {
             any_affinity,
-            masks,
+            denied: denied_windows,
             per_monitor,
         }
     }
 }
 
-fn intersects(a: Rect, b: Rect) -> bool {
+pub(crate) fn intersects(a: Rect, b: Rect) -> bool {
     a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
 }
 

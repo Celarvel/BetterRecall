@@ -235,6 +235,13 @@ impl FramePacer {
 
 pub type GrabCallback = Arc<dyn Fn(KeyframeGrab) + Send + Sync>;
 
+pub type GrabCheck = Arc<dyn Fn() -> bool + Send + Sync>;
+
+struct QueuedKeyframe {
+    req: KeyframeRequest,
+    check: Option<GrabCheck>,
+}
+
 type TestLoopFn = Box<dyn FnOnce(Arc<AtomicBool>) + Send>;
 
 struct SharedCapture {
@@ -244,7 +251,7 @@ struct SharedCapture {
     stop: Arc<AtomicBool>,
     exited: (Mutex<bool>, Condvar),
     test_loop: Mutex<Option<TestLoopFn>>,
-    pending_keyframe: Mutex<Option<KeyframeRequest>>,
+    pending_keyframe: Mutex<Option<QueuedKeyframe>>,
     retry_keyframe: AtomicBool,
     replay_poll_fps: AtomicI32,
     grab_override: Mutex<Option<GrabCallback>>,
@@ -280,6 +287,7 @@ struct SharedCapture {
     drop_map_failed: AtomicU64,
     drop_rotation_blocked: AtomicU64,
     drop_bench_orphan: AtomicU64,
+    drop_guard: AtomicU64,
     wgc_blocked: AtomicU8,
     wgc_failed: AtomicBool,
     borderless: Option<Arc<dyn BorderlessGateOps>>,
@@ -562,6 +570,7 @@ impl OutputCapture {
                 drop_map_failed: AtomicU64::new(0),
                 drop_rotation_blocked: AtomicU64::new(0),
                 drop_bench_orphan: AtomicU64::new(0),
+                drop_guard: AtomicU64::new(0),
                 wgc_blocked: AtomicU8::new(0),
                 wgc_failed: AtomicBool::new(false),
                 borderless,
@@ -589,31 +598,54 @@ impl OutputCapture {
     }
 
     pub fn set_pending_keyframe(&self, req: Option<KeyframeRequest>) {
+        self.queue_keyframe(req.map(|req| QueuedKeyframe { req, check: None }));
+    }
+
+    pub fn set_guarded_keyframe(&self, req: KeyframeRequest, check: GrabCheck) {
+        self.queue_keyframe(Some(QueuedKeyframe {
+            req,
+            check: Some(check),
+        }));
+    }
+
+    fn queue_keyframe(&self, next: Option<QueuedKeyframe>) {
         let mut slot = self
             .shared
             .pending_keyframe
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        *slot = match (slot.take(), req) {
-            (Some(mut prev), Some(mut next)) if !prev.bench && !next.bench => {
-                if !prev.mask_only && next.mask_only {
-                    prev.force |= next.force;
-                    prev.keyframe |= next.keyframe;
-                    prev.replay_sample |= next.replay_sample;
-                    prev.trigger |= next.trigger;
+        *slot = match (slot.take(), next) {
+            (Some(mut prev), Some(mut next)) if !prev.req.bench && !next.req.bench => {
+                let (p, n) = (&mut prev.req, &mut next.req);
+                if !p.mask_only && n.mask_only {
+                    p.force |= n.force;
+                    p.keyframe |= n.keyframe;
+                    p.replay_sample |= n.replay_sample;
+                    p.trigger |= n.trigger;
                     Some(prev)
                 } else {
-                    next.force |= prev.force;
-                    next.keyframe |= prev.keyframe;
-                    next.replay_sample |= prev.replay_sample;
-                    next.trigger |= prev.trigger;
-                    next.mask_only &= prev.mask_only;
+                    n.force |= p.force;
+                    n.keyframe |= p.keyframe;
+                    n.replay_sample |= p.replay_sample;
+                    n.trigger |= p.trigger;
+                    n.mask_only &= p.mask_only;
                     Some(next)
                 }
             }
-            (Some(prev), Some(next)) if !prev.bench && next.bench => Some(prev),
-            (_, req) => req,
+            (Some(prev), Some(next)) if !prev.req.bench && next.req.bench => Some(prev),
+            (_, next) => next,
         };
+    }
+
+    pub fn clear_pending_capture_keyframe(&self) {
+        let mut slot = self
+            .shared
+            .pending_keyframe
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if slot.as_ref().is_some_and(|q| !q.req.bench) {
+            *slot = None;
+        }
     }
 
     pub fn discard_pending_keyframe(&self) {
@@ -631,7 +663,8 @@ impl OutputCapture {
             .pending_keyframe
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone()
+            .as_ref()
+            .map(|q| q.req.clone())
     }
 
     pub fn clear_pending_bench_keyframe(&self) {
@@ -640,7 +673,7 @@ impl OutputCapture {
             .pending_keyframe
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if slot.as_ref().is_some_and(|r| r.bench) {
+        if slot.as_ref().is_some_and(|q| q.req.bench) {
             *slot = None;
         }
     }
@@ -739,6 +772,10 @@ impl OutputCapture {
 
     pub fn drop_bench_orphan(&self) -> u64 {
         self.shared.drop_bench_orphan.load(Ordering::Acquire)
+    }
+
+    pub fn drop_guard(&self) -> u64 {
+        self.shared.drop_guard.load(Ordering::Acquire)
     }
 
     pub fn source_width(&self) -> i32 {
@@ -1071,6 +1108,7 @@ struct CaptureWorker {
     poll_pacer: Option<FramePacer>,
     last_poll_fps: i32,
     pending_grab: Option<PendingGrab>,
+    pending_check: Option<GrabCheck>,
     resets: i64,
     reset_logged_at: i64,
     up_at: i64,
@@ -1121,6 +1159,7 @@ impl CaptureWorker {
             poll_pacer: None,
             last_poll_fps: 0,
             pending_grab: None,
+            pending_check: None,
             resets: 0,
             reset_logged_at: 0,
             up_at: 0,
@@ -1362,7 +1401,11 @@ impl CaptureWorker {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .is_some();
-                let mut deadline = if has_pending { now } else { now + freq / 4 };
+                let mut deadline = match (has_pending, self.has_new_frame()) {
+                    (true, true) => now,
+                    (true, false) => now + freq / 30,
+                    (false, _) => now + freq / 4,
+                };
                 if self.pending_grab.is_some() {
                     deadline = deadline.min(now + freq / 30);
                 }
@@ -1379,21 +1422,38 @@ impl CaptureWorker {
                 }
             }
 
+            // PRIVACY: `latest` still holds the picture from before an outage until the first new frame arrives, so nothing is grabbed until then.
+            if !self.has_new_frame() {
+                continue;
+            }
             let epoch = self.shared.panic_epoch.load(Ordering::Acquire);
-            let req = self
-                .shared
-                .pending_keyframe
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take();
-            if let Some(req) = req
-                && let Err(e) = self.grab(req, epoch)
+            if let Some(q) = self.take_approved()
+                && let Err(e) = self.grab(q, epoch)
             {
                 self.handle_error(&e);
             }
         }
         self.reset_backend("stop");
         self.dispose_frame_resources();
+    }
+
+    fn has_new_frame(&self) -> bool {
+        self.backend.is_some()
+            && self.shared.frame_count.load(Ordering::Acquire) > self.frames_at_up
+    }
+
+    fn take_approved(&mut self) -> Option<QueuedKeyframe> {
+        let q = self
+            .shared
+            .pending_keyframe
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()?;
+        if q.check.as_ref().is_some_and(|c| !c()) {
+            self.shared.drop_guard.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        Some(q)
     }
 
     fn handle_error(&mut self, msg: &str) {
@@ -2266,7 +2326,8 @@ impl CaptureWorker {
         (union_rect, dirty_pct)
     }
 
-    fn grab(&mut self, req: KeyframeRequest, epoch: u64) -> Result<(), String> {
+    fn grab(&mut self, queued: QueuedKeyframe, epoch: u64) -> Result<(), String> {
+        let QueuedKeyframe { req, check } = queued;
         let Some(latest) = self.latest.clone() else {
             return Ok(());
         };
@@ -2346,6 +2407,7 @@ impl CaptureWorker {
             h,
             stamp,
         });
+        self.pending_check = check;
         self.shared
             .grab_ticks
             .fetch_add((qpc() - t0).max(0) as u64, Ordering::Relaxed);
@@ -2356,9 +2418,16 @@ impl CaptureWorker {
         let Some(pg) = self.pending_grab.take() else {
             return;
         };
+        let check = self.pending_check.take();
         // PRIVACY: drop any staged frame grabbed before a panic bumped `panic_epoch`.
         if pg.epoch != self.shared.panic_epoch.load(Ordering::Acquire) {
             self.shared.drop_panic.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        if check.is_some_and(|c| !c()) {
+            self.shared.drop_guard.fetch_add(1, Ordering::Relaxed);
+            self.keyframe_gate.invalidate();
+            self.sample_gate.invalidate();
             return;
         }
         let Some(ref dev) = self.dev else {
@@ -2595,5 +2664,41 @@ mod tests {
         assert_eq!(1, out.drop_panic());
         assert_eq!(0, delivered.load(Ordering::Acquire));
         assert_eq!(0, override_delivered.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn a_queued_screenshot_is_checked_again_at_grab_and_delivery() {
+        let _why = br_testwhy::why!("s20 A1: a queued screenshot was taken without asking the guard again, so an excluded window that came to front was stored under the old app; the check runs before the grab and before delivery, and bench requests have none");
+        let out = OutputCapture::new(
+            test_output_info(),
+            Arc::new(GpuDeviceCache::new()),
+            Arc::new(|_| {}),
+        );
+        let mut worker = CaptureWorker::new(out.shared.clone());
+        out.set_guarded_keyframe(test_request(), Arc::new(|| false));
+        assert!(worker.take_approved().is_none());
+        assert!(out.pending_keyframe().is_none());
+        assert_eq!(1, out.drop_guard());
+
+        out.set_guarded_keyframe(test_request(), Arc::new(|| true));
+        let q = worker.take_approved().expect("still allowed");
+        worker.pending_grab = Some(PendingGrab {
+            req: q.req,
+            epoch: out.shared.panic_epoch.load(Ordering::Acquire),
+            w: 64,
+            h: 64,
+            stamp: 1,
+        });
+        worker.pending_check = Some(Arc::new(|| false));
+        worker.finish_grab();
+        assert_eq!(2, out.drop_guard());
+
+        out.set_pending_keyframe(Some(KeyframeRequest {
+            bench: true,
+            ..test_request()
+        }));
+        assert!(worker.take_approved().is_some_and(|q| q.req.bench));
+        assert_eq!(2, out.drop_guard());
+        assert!(!worker.has_new_frame(), "no grab before the first frame");
     }
 }

@@ -14,18 +14,7 @@ use gpui::{App, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, Shared
 
 use crate::fluent::typography::FONT_TEXT;
 
-pub const LANGUAGES: &[(&str, &str)] = &[
-    ("en", "English"),
-    ("ja", "日本語"),
-    ("ko", "한국어"),
-    ("de", "Deutsch"),
-    ("zh-CN", "简体中文"),
-    ("es", "Español"),
-    ("fr", "Français"),
-    ("pt-BR", "Português (Brasil)"),
-    ("vi", "Tiếng Việt"),
-    ("ru", "Русский"),
-];
+pub use br_contracts::languages::{LANGUAGES, supported_code};
 
 const CATALOGS: &[(&str, &str)] = &[
     ("ja", include_str!("../locales/ja.json")),
@@ -85,23 +74,6 @@ pub fn current() -> &'static str {
 pub fn set_current(code: &str) -> bool {
     let idx = LANGUAGES.iter().position(|(c, _)| *c == code).unwrap_or(0);
     CURRENT.swap(idx, Ordering::Relaxed) != idx
-}
-
-pub fn supported_code(tag: &str) -> &'static str {
-    let t = tag.trim().replace('_', "-").to_ascii_lowercase();
-    let base = t.split('-').next().unwrap_or("");
-    match base {
-        "ja" => "ja",
-        "ko" => "ko",
-        "de" => "de",
-        "es" => "es",
-        "fr" => "fr",
-        "pt" => "pt-BR",
-        "vi" => "vi",
-        "ru" => "ru",
-        "zh" if t == "zh" || t.contains("hans") || t.ends_with("-cn") || t.ends_with("-sg") => "zh-CN",
-        _ => "en",
-    }
 }
 
 pub fn resolve(setting: &str) -> &'static str {

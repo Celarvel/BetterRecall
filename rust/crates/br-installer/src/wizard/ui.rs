@@ -13,6 +13,7 @@ use std::time::Instant;
 
 use br_contracts::Edition;
 use br_contracts::edition::{InstallChoice, install_choice};
+use br_contracts::languages::LANGUAGES;
 use br_fetch::Catalog;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -26,7 +27,7 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_DOWN,
-    VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT,
+    VK_END, VK_ESCAPE, VK_F4, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT,
     VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -38,7 +39,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetCursor, SetTimer,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WHEEL_DELTA, WINDOW_EX_STYLE,
     WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_GETMINMAXINFO, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     WM_NCCREATE, WM_PAINT, WM_SETCURSOR, WM_SETICON, WM_SETTINGCHANGE, WM_SIZE, WM_THEMECHANGED,
     WM_TIMER, WNDCLASSEXW, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_OVERLAPPEDWINDOW,
 };
@@ -52,27 +53,28 @@ use crate::edition::{
 use crate::error::{InstallError, exit_code};
 use crate::extract::{available_disk_space, read_install_marker};
 use crate::hwcheck;
+use crate::hwcheck::HwIssue;
 use crate::install::{
     InstallOpts, ModelMode, ModelsResult, ModifyOpts, Outcome, UninstallOpts,
     effective_model_mode, full_only_to_remove_on_modify, install_with_progress,
     modify_with_progress, preselected_model_mode, resolve_models_dir, uninstall_with_progress,
 };
+use crate::lang::{self, t};
 use crate::log::log_line;
 use crate::payload::read_license_text;
 use crate::progress::{CancelGate, Press, Progress, Step};
 use crate::strings;
 use crate::wizard::fluent::{
-    self, Canvas, Fonts, ImageOp, Palette, Painter, RectF, Rgb, TextOp, ThemeKind, measure_height,
-    wide,
+    self, Canvas, Fonts, ImageOp, Palette, Painter, RectF, Rgb, TextOp, ThemeKind,
 };
 use crate::wizard::ids::{
     IDC_MODELS_FULL, IDC_MODELS_LATER, IDC_MODELS_MINIMAL, IDC_SYSCHECK_FULL, IDC_SYSCHECK_LITE,
     IDI_APP_ICON,
 };
 use crate::wizard::model::{
-    FinishMessage, PageId, PlannedSelections, WizardInit, WizardModel, format_finish_error,
-    format_finish_outcome, lite_model_mode_from_radio, model_mode_from_radio, models_radio_for,
-    pages_for, pages_for_upgrade, scale_progress, show_system_check,
+    FinishMessage, PageId, PlannedSelections, StartChoice, WizardButtons, WizardInit, WizardModel,
+    format_finish_error, format_finish_outcome, lite_model_mode_from_radio, model_mode_from_radio,
+    models_radio_for, pages_for, scale_progress, show_system_check,
 };
 use crate::wizard::tour_player::TourPlayer;
 
@@ -98,6 +100,21 @@ const BTN_GAP_DIP: f32 = 8.0;
 const CARD_RADIUS_DIP: f32 = 8.0;
 const BTN_RADIUS_DIP: f32 = 4.0;
 const SCROLL_W_DIP: f32 = 12.0;
+const LANG_BOX_W_DIP: f32 = 320.0;
+const LANG_BOX_H_DIP: f32 = 34.0;
+const LANG_ITEM_H_DIP: f32 = 32.0;
+
+fn wide(s: &str) -> Vec<u16> {
+    fluent::wide(t(s))
+}
+
+fn measure_height(dc: windows::Win32::Graphics::Gdi::HDC, font: windows::Win32::Graphics::Gdi::HFONT, text: &str, width: i32) -> i32 {
+    fluent::measure_height(dc, font, t(text), width)
+}
+
+fn measure_width(dc: windows::Win32::Graphics::Gdi::HDC, font: windows::Win32::Graphics::Gdi::HFONT, text: &str) -> i32 {
+    fluent::measure_width(dc, font, t(text))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ControlId {
@@ -105,6 +122,12 @@ enum ControlId {
     Next,
     Finish,
     Cancel,
+    ThemeToggle,
+    LangBox,
+    LangItem(u8),
+    StartUpgrade,
+    StartFull,
+    StartUninstall,
     LicenceScroll,
     LicenceAccept,
     EditionFull,
@@ -217,6 +240,11 @@ struct FluentApp {
     model: WizardModel,
     page_ids: Vec<PageId>,
     page_index: usize,
+    system_check: bool,
+    first_language: usize,
+    lang_open: bool,
+    lang_hot: usize,
+    picked_dark: Option<bool>,
     gate: Arc<CancelGate>,
     bytes_done: Arc<AtomicU64>,
     bytes_total: Arc<AtomicU64>,
@@ -225,7 +253,7 @@ struct FluentApp {
     worker_handle: Option<JoinHandle<()>>,
     finish_message: Option<FinishMessage>,
     exit_code: i32,
-    hw_lines: String,
+    hw_issues: Vec<HwIssue>,
     windows_build: u32,
     installed_version: Option<String>,
     incoming_version: Option<String>,
@@ -276,7 +304,7 @@ impl FluentApp {
     }
 
     fn refresh_theme(&mut self) {
-        let (palette, reduced_motion) = fluent::current(&self.ctx.home, self.windows_build);
+        let (palette, reduced_motion) = fluent::current(&self.ctx.home, self.windows_build, self.picked_dark);
         self.palette = palette;
         self.reduced_motion = reduced_motion;
         if !self.hwnd.0.is_null() {
@@ -291,6 +319,42 @@ impl FluentApp {
             tour.state.still = self.reduced_motion;
         }
         self.wrapped = None;
+    }
+
+    fn buttons(&self) -> WizardButtons {
+        let mut buttons = self.model.buttons_for(self.page());
+        if !matches!(self.page(), PageId::Progress | PageId::Finish) {
+            buttons.back = self.page_index > 0;
+        }
+        buttons
+    }
+
+    fn set_language(&mut self, index: usize) {
+        lang::set_current(index);
+        self.lang_hot = lang::current();
+        self.rebuild_fonts();
+        self.invalidate();
+    }
+
+    fn open_languages(&mut self) {
+        self.lang_hot = lang::current();
+        self.lang_open = true;
+        self.hover = None;
+        self.invalidate();
+    }
+
+    fn close_languages(&mut self) {
+        if self.lang_open {
+            self.lang_open = false;
+            self.hover = None;
+            self.invalidate();
+        }
+    }
+
+    fn choose_start(&mut self, start: StartChoice) {
+        self.model.choose_start(start);
+        self.page_ids = self.model.pages_from_start(self.system_check);
+        self.invalidate();
     }
 
     fn rebuild_fonts(&mut self) {
@@ -364,6 +428,7 @@ impl FluentApp {
             return;
         }
         self.page_index = index;
+        self.lang_open = false;
         self.scroll_y = 0;
         self.wrapped = None;
         self.drag_thumb = None;
@@ -382,8 +447,14 @@ impl FluentApp {
     }
 
     fn default_focus(&self) -> Option<ControlId> {
-        let buttons = self.model.buttons_for(self.page());
+        let buttons = self.buttons();
         match self.page() {
+            PageId::Language => Some(ControlId::LangBox),
+            PageId::Choose => Some(match self.model.start {
+                StartChoice::Upgrade => ControlId::StartUpgrade,
+                StartChoice::Full => ControlId::StartFull,
+                StartChoice::Uninstall => ControlId::StartUninstall,
+            }),
             PageId::Licence => {
                 if self.model.licence_found {
                     Some(ControlId::LicenceAccept)
@@ -437,6 +508,8 @@ impl FluentApp {
         let bytes_total = Arc::clone(&self.bytes_total);
         let speed = Arc::clone(&self.speed);
         let dev_catalog = self.dev_catalog.clone();
+        let language = lang::current();
+        let new_language = (language != self.first_language).then_some(LANGUAGES[language].0);
 
         let handle = thread::spawn(move || {
             let progress = WizardProgress {
@@ -447,6 +520,16 @@ impl FluentApp {
                 speed,
                 last_pos: AtomicU64::new(u64::MAX),
             };
+            if action == Action::Install {
+                match new_language {
+                    Some(code) => {
+                        if let Err(e) = crate::registry::write_setup_language(&ctx, code) {
+                            log_line(&ctx.home, &format!("setup language not saved: {e}"));
+                        }
+                    }
+                    None => crate::registry::clear_setup_language(&ctx),
+                }
+            }
             let result = match action {
                 Action::Install => install_with_progress(
                     &ctx,
@@ -481,6 +564,9 @@ impl FluentApp {
                     &progress,
                 ),
             };
+            if action == Action::Install && result.is_err() {
+                crate::registry::clear_setup_language(&ctx);
+            }
             let ptr = Box::into_raw(Box::new(result));
             let target = HWND(hwnd_raw as *mut c_void);
             // SAFETY: PostMessageW is thread-safe and transfers ownership of the boxed Result to WM_APP_DONE on the UI thread.
@@ -492,7 +578,7 @@ impl FluentApp {
     }
 
     fn upgrade_remaining_bytes(&self) -> Option<u64> {
-        if !self.model.upgrade {
+        if !self.model.upgrade && !self.model.installed {
             return None;
         }
         let set = crate::edition::model_set_for(self.model.model_mode, self.model.edition)?;
@@ -578,7 +664,7 @@ impl FluentApp {
                 }
             }
             ControlId::Next => {
-                let buttons = self.model.buttons_for(self.page());
+                let buttons = self.buttons();
                 if buttons.next && self.page_index + 1 < self.page_ids.len() {
                     self.go_to_page(self.page_index + 1);
                 }
@@ -590,6 +676,20 @@ impl FluentApp {
                 }
             }
             ControlId::Cancel => self.press_cancel(),
+            ControlId::ThemeToggle => {
+                self.picked_dark = Some(self.palette.kind != ThemeKind::Dark);
+                self.refresh_theme();
+                self.invalidate();
+            }
+            ControlId::LangBox => self.open_languages(),
+            ControlId::LangItem(i) => {
+                self.close_languages();
+                self.focus = Some(ControlId::LangBox);
+                self.set_language(usize::from(i));
+            }
+            ControlId::StartUpgrade => self.choose_start(StartChoice::Upgrade),
+            ControlId::StartFull => self.choose_start(StartChoice::Full),
+            ControlId::StartUninstall => self.choose_start(StartChoice::Uninstall),
             ControlId::LicenceAccept => {
                 if self.model.licence_found {
                     self.model.licence_accepted = !self.model.licence_accepted;
@@ -625,18 +725,15 @@ impl FluentApp {
                 self.invalidate();
             }
             ControlId::UninstallKeep => {
-                self.model.delete_data = false;
-                self.model.keep_models = false;
+                self.model.choose_uninstall(false, false);
                 self.invalidate();
             }
             ControlId::UninstallKeepModels => {
-                self.model.delete_data = true;
-                self.model.keep_models = true;
+                self.model.choose_uninstall(true, true);
                 self.invalidate();
             }
             ControlId::UninstallDelete => {
-                self.model.delete_data = true;
-                self.model.keep_models = false;
+                self.model.choose_uninstall(true, false);
                 self.invalidate();
             }
             ControlId::UninstallUnderstand => {
@@ -806,6 +903,11 @@ impl FluentApp {
 
     fn handle_arrow(&mut self, dir: i32, horizontal: bool) {
         self.show_focus = true;
+        if self.focus == Some(ControlId::LangBox) && !horizontal {
+            let last = LANGUAGES.len() as i32 - 1;
+            self.set_language((lang::current() as i32 + dir).clamp(0, last) as usize);
+            return;
+        }
         if let Some(focused) = self.focus {
             if let Some(group) = self.radio_group_for(focused) {
                 let enabled: Vec<ControlId> = group
@@ -838,7 +940,11 @@ impl FluentApp {
             if horizontal
                 && matches!(
                     focused,
-                    ControlId::Back | ControlId::Next | ControlId::Finish | ControlId::Cancel
+                    ControlId::Back
+                        | ControlId::Next
+                        | ControlId::Finish
+                        | ControlId::Cancel
+                        | ControlId::ThemeToggle
                 )
             {
                 self.cycle_focus(dir < 0);
@@ -855,6 +961,13 @@ impl FluentApp {
 
     fn radio_group_for(&self, id: ControlId) -> Option<Vec<ControlId>> {
         match id {
+            ControlId::StartUpgrade | ControlId::StartFull | ControlId::StartUninstall => {
+                Some(vec![
+                    ControlId::StartUpgrade,
+                    ControlId::StartFull,
+                    ControlId::StartUninstall,
+                ])
+            }
             ControlId::EditionFull | ControlId::EditionLite => {
                 Some(vec![ControlId::EditionFull, ControlId::EditionLite])
             }
@@ -880,7 +993,36 @@ impl FluentApp {
         }
     }
 
+    fn on_language_key(&mut self, vk: u16) {
+        let last = LANGUAGES.len() - 1;
+        let hot = match vk {
+            v if v == VK_UP.0 => self.lang_hot.saturating_sub(1),
+            v if v == VK_DOWN.0 => (self.lang_hot + 1).min(last),
+            v if v == VK_HOME.0 || v == VK_PRIOR.0 => 0,
+            v if v == VK_END.0 || v == VK_NEXT.0 => last,
+            v if v == VK_RETURN.0 || v == VK_SPACE.0 => {
+                self.activate(ControlId::LangItem(self.lang_hot as u8));
+                return;
+            }
+            v if v == VK_ESCAPE.0 || v == VK_TAB.0 || v == VK_F4.0 => {
+                self.close_languages();
+                return;
+            }
+            _ => return,
+        };
+        self.lang_hot = hot;
+        self.invalidate();
+    }
+
     fn on_key(&mut self, vk: u16) {
+        if self.lang_open {
+            self.on_language_key(vk);
+            return;
+        }
+        if vk == VK_F4.0 && self.focus == Some(ControlId::LangBox) {
+            self.open_languages();
+            return;
+        }
         if vk == VK_TAB.0 {
             // SAFETY: GetKeyState reads the calling thread's keyboard state for Shift.
             let shift = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0;
@@ -935,14 +1077,18 @@ impl FluentApp {
             if let Some(id) = self.focus
                 && matches!(
                     id,
-                    ControlId::Back | ControlId::Next | ControlId::Finish | ControlId::Cancel
+                    ControlId::Back
+                        | ControlId::Next
+                        | ControlId::Finish
+                        | ControlId::Cancel
+                        | ControlId::ThemeToggle
                 )
                 && self.is_enabled(id)
             {
                 self.activate(id);
                 return;
             }
-            let buttons = self.model.buttons_for(self.page());
+            let buttons = self.buttons();
             if buttons.finish {
                 self.activate(ControlId::Finish);
             } else if buttons.next {
@@ -998,6 +1144,9 @@ impl FluentApp {
         let next_hover = self.hit_test(x as f32, y as f32);
         if next_hover != self.hover {
             self.hover = next_hover;
+            if let Some(ControlId::LangItem(i)) = next_hover {
+                self.lang_hot = usize::from(i);
+            }
             self.invalidate();
         }
     }
@@ -1024,9 +1173,14 @@ impl FluentApp {
             return;
         }
         let hit = self.hit_test(fx, fy);
+        if hit.is_none() {
+            self.close_languages();
+        }
         self.pressed = hit;
         if let Some(id) = hit {
-            self.focus = Some(id);
+            if !matches!(id, ControlId::LangItem(_)) {
+                self.focus = Some(id);
+            }
             // SAFETY: self.hwnd is live on the UI thread during button press capture.
             unsafe {
                 let _ = SetCapture(self.hwnd);
@@ -1168,9 +1322,9 @@ impl FluentApp {
         let fw = w as f32;
         let fh = h as f32;
 
-        let step_label = format!("Step {} of {}", self.page_index + 1, self.page_ids.len());
+        let step_label = strings::step_of(self.page_index + 1, self.page_ids.len());
         let dc = fluent::measure_dc();
-        let step_w = (fluent::measure_width(dc, f_caption, &step_label) as f32 + 4.0).min(fw * 0.35);
+        let step_w = (measure_width(dc, f_caption, &step_label) as f32 + 4.0).min(fw * 0.35);
         let title_w = (fw - pad * 2.0 - step_w - self.px(12.0)).max(1.0);
         let title_rc = RectF::new(pad, self.px(18.0), title_w, self.px(34.0)).to_rect();
         painter.text(TextOp {
@@ -1198,6 +1352,14 @@ impl FluentApp {
         let content_w = (fw - pad * 2.0).max(1.0);
 
         match self.page() {
+            PageId::Language => self.build_language(
+                dc, pad, content_top, content_w, &mut scene, painter, &p, f_body, f_strong,
+                f_caption, f_icons,
+            ),
+            PageId::Choose => self.build_choose(
+                dc, pad, content_top, content_w, &mut scene, painter, &p, f_body, f_strong,
+                f_caption,
+            ),
             PageId::Licence => self.build_licence(
                 dc,
                 pad,
@@ -1220,7 +1382,6 @@ impl FluentApp {
                 &mut scene,
                 painter,
                 &p,
-                f_body,
                 f_strong,
                 f_caption,
             ),
@@ -1298,9 +1459,236 @@ impl FluentApp {
         painter.fill(RectF::new(0.0, footer_y, fw, footer_h), 0.0, p.footer);
         painter.fill(RectF::new(0.0, footer_y, fw, self.px(1.0).max(1.0)), 0.0, p.divider);
         self.build_footer(dc, fw, footer_y, footer_h, pad, &mut scene, painter, &p, f_body);
+        if self.lang_open {
+            self.build_language_list(content_bottom, &mut scene, painter, &p);
+        }
 
         fluent::free_dc(dc);
         scene
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_language(
+        &self,
+        dc: windows::Win32::Graphics::Gdi::HDC,
+        x: f32,
+        top: f32,
+        w: f32,
+        scene: &mut Scene,
+        painter: &mut Painter,
+        p: &Palette,
+        f_body: windows::Win32::Graphics::Gdi::HFONT,
+        f_strong: windows::Win32::Graphics::Gdi::HFONT,
+        f_caption: windows::Win32::Graphics::Gdi::HFONT,
+        f_icons: windows::Win32::Graphics::Gdi::HFONT,
+    ) {
+        let mut y = top;
+        let width = w.round() as i32;
+        let lh = measure_height(dc, f_strong, strings::LANGUAGE_LABEL, width) as f32;
+        painter.text(TextOp {
+            font: f_strong,
+            text: wide(strings::LANGUAGE_LABEL),
+            rect: RectF::new(x, y, w, lh).to_rect(),
+            color: p.text,
+            flags: DT_LEFT | DT_WORDBREAK,
+            clip: None,
+            single: false,
+        });
+        y += lh + self.px(8.0);
+
+        let id = ControlId::LangBox;
+        let rect = RectF::new(x, y, w.min(self.px(LANG_BOX_W_DIP)), self.px(LANG_BOX_H_DIP));
+        let r = self.px(BTN_RADIUS_DIP);
+        let bg = if self.pressed == Some(id) {
+            p.control_pressed
+        } else if self.hover == Some(id) {
+            p.control_hover
+        } else {
+            p.control
+        };
+        painter.fill(rect, r, bg);
+        painter.stroke(rect, r, 1.0, p.control_stroke_bottom);
+        if self.show_focus && self.focus == Some(id) && !self.lang_open {
+            self.draw_focus_ring(rect, r, painter, p);
+        }
+        let arrow_w = self.px(36.0);
+        painter.text(TextOp {
+            font: f_body,
+            text: fluent::wide(LANGUAGES[lang::current()].1),
+            rect: RectF::new(x + self.px(12.0), y, rect.w - self.px(12.0) - arrow_w, rect.h).to_rect(),
+            color: p.text,
+            flags: DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            clip: None,
+            single: false,
+        });
+        painter.text(TextOp {
+            font: f_icons,
+            text: fluent::wide("\u{E70D}"),
+            rect: RectF::new(rect.x + rect.w - arrow_w, y, arrow_w, rect.h).to_rect(),
+            color: p.text2,
+            flags: DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            clip: None,
+            single: false,
+        });
+        scene.controls.push(ControlBox {
+            id,
+            rect,
+            enabled: true,
+        });
+        y += rect.h + self.px(12.0);
+
+        let nh = measure_height(dc, f_caption, strings::LANGUAGE_NOTE, width) as f32;
+        painter.text(TextOp {
+            font: f_caption,
+            text: wide(strings::LANGUAGE_NOTE),
+            rect: RectF::new(x, y, w, nh).to_rect(),
+            color: p.text2,
+            flags: DT_LEFT | DT_WORDBREAK,
+            clip: None,
+            single: false,
+        });
+    }
+
+    fn build_language_list(
+        &self,
+        bottom: f32,
+        scene: &mut Scene,
+        painter: &mut Painter,
+        p: &Palette,
+    ) {
+        let Some(fonts) = self.fonts.as_ref() else {
+            return;
+        };
+        let Some(anchor) = scene
+            .controls
+            .iter()
+            .find(|c| c.id == ControlId::LangBox)
+            .map(|c| c.rect)
+        else {
+            return;
+        };
+        scene.controls.clear();
+        let inset = self.px(4.0);
+        let top = anchor.y + anchor.h + self.px(4.0);
+        let room = (bottom - self.px(8.0) - top - inset * 2.0) / LANGUAGES.len() as f32;
+        let item_h = self.px(LANG_ITEM_H_DIP).min(room).max(self.px(18.0));
+        let list = RectF::new(anchor.x, top, anchor.w, item_h * LANGUAGES.len() as f32 + inset * 2.0);
+        painter.drop_texts_under(list);
+        painter.fill(list, self.px(CARD_RADIUS_DIP), p.card);
+        painter.stroke(list, self.px(CARD_RADIUS_DIP), 1.0, p.control_stroke_bottom);
+        for (i, (_, name)) in LANGUAGES.iter().enumerate() {
+            let row = RectF::new(
+                list.x + inset,
+                list.y + inset + item_h * i as f32,
+                list.w - inset * 2.0,
+                item_h,
+            );
+            let hot = i == self.lang_hot;
+            let hc = p.kind == ThemeKind::HighContrast;
+            if hot {
+                let fill = if hc { p.accent } else { p.divider };
+                painter.fill(row.inflate(-1.0), self.px(BTN_RADIUS_DIP), fill);
+            }
+            if i == lang::current() {
+                let bar_h = item_h * 0.5;
+                painter.fill(
+                    RectF::new(row.x + 1.0, row.y + (item_h - bar_h) / 2.0, self.px(3.0), bar_h),
+                    self.px(1.5),
+                    if hot && hc { p.on_accent } else { p.accent },
+                );
+            }
+            painter.text(TextOp {
+                font: fonts.languages[i],
+                text: fluent::wide(name),
+                rect: RectF::new(row.x + self.px(12.0), row.y, row.w - self.px(24.0), item_h).to_rect(),
+                color: if hot && hc { p.on_accent } else { p.text },
+                flags: DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                clip: None,
+                single: false,
+            });
+            scene.controls.push(ControlBox {
+                id: ControlId::LangItem(i as u8),
+                rect: row,
+                enabled: true,
+            });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_text_card(
+        &self,
+        dc: windows::Win32::Graphics::Gdi::HDC,
+        x: f32,
+        y: f32,
+        w: f32,
+        text: &str,
+        painter: &mut Painter,
+        p: &Palette,
+        font: windows::Win32::Graphics::Gdi::HFONT,
+    ) -> f32 {
+        let inner_w = (w - self.px(28.0)).max(1.0);
+        let th = measure_height(dc, font, text, inner_w.round() as i32) as f32;
+        let card = RectF::new(x, y, w, th + self.px(20.0));
+        painter.fill(card, self.px(CARD_RADIUS_DIP), p.card);
+        painter.stroke(card, self.px(CARD_RADIUS_DIP), 1.0, p.card_stroke);
+        painter.text(TextOp {
+            font,
+            text: wide(text),
+            rect: RectF::new(x + self.px(14.0), y + self.px(10.0), inner_w, th).to_rect(),
+            color: p.text,
+            flags: DT_LEFT | DT_WORDBREAK,
+            clip: None,
+            single: false,
+        });
+        y + card.h + self.px(12.0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_choose(
+        &self,
+        dc: windows::Win32::Graphics::Gdi::HDC,
+        x: f32,
+        top: f32,
+        w: f32,
+        scene: &mut Scene,
+        painter: &mut Painter,
+        p: &Palette,
+        f_body: windows::Win32::Graphics::Gdi::HFONT,
+        f_strong: windows::Win32::Graphics::Gdi::HFONT,
+        f_caption: windows::Win32::Graphics::Gdi::HFONT,
+    ) {
+        let mut y = top;
+        if let Some(version) = &self.installed_version {
+            let text = strings::choose_installed(version, &self.ctx.install_dir);
+            y = self.draw_text_card(dc, x, y, w, &text, painter, p, f_body);
+        }
+        let upgrade = strings::choose_upgrade_label(self.incoming_version.as_deref().unwrap_or(""));
+        let rows = [
+            (StartChoice::Upgrade, ControlId::StartUpgrade, upgrade.as_str(), strings::CHOOSE_UPGRADE_DESC),
+            (StartChoice::Full, ControlId::StartFull, strings::CHOOSE_FULL, strings::CHOOSE_FULL_DESC),
+            (StartChoice::Uninstall, ControlId::StartUninstall, strings::BTN_UNINSTALL, strings::CHOOSE_UNINSTALL_DESC),
+        ];
+        for (start, id, title, desc) in rows {
+            if start == StartChoice::Upgrade && !self.model.can_upgrade {
+                continue;
+            }
+            y = self.draw_radio_card(
+                dc,
+                id,
+                x,
+                y,
+                w,
+                title,
+                desc,
+                self.model.start == start,
+                true,
+                scene,
+                painter,
+                p,
+                f_strong,
+                f_caption,
+            ) + self.px(8.0);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1387,33 +1775,10 @@ impl FluentApp {
         scene: &mut Scene,
         painter: &mut Painter,
         p: &Palette,
-        f_body: windows::Win32::Graphics::Gdi::HFONT,
         f_strong: windows::Win32::Graphics::Gdi::HFONT,
         f_caption: windows::Win32::Graphics::Gdi::HFONT,
     ) {
         let mut y = top;
-        if self.model.upgrade
-            && let (Some(installed), Some(incoming)) =
-                (&self.installed_version, &self.incoming_version)
-        {
-            let text = strings::upgrade_versions(installed, incoming);
-            let inner_w = (w - self.px(28.0)).max(1.0);
-            let th = measure_height(dc, f_body, &text, inner_w.round() as i32) as f32;
-            let card = RectF::new(x, y, w, th + self.px(20.0));
-            painter.fill(card, self.px(CARD_RADIUS_DIP), p.card);
-            painter.stroke(card, self.px(CARD_RADIUS_DIP), 1.0, p.card_stroke);
-            painter.text(TextOp {
-                font: f_body,
-                text: wide(&text),
-                rect: RectF::new(x + self.px(14.0), y + self.px(10.0), inner_w, th).to_rect(),
-                color: p.text,
-                flags: DT_LEFT | DT_WORDBREAK,
-                clip: None,
-                single: false,
-            });
-            y += card.h + self.px(12.0);
-        }
-
         y = self.draw_radio_card(
             dc,
             ControlId::EditionFull,
@@ -1454,7 +1819,7 @@ impl FluentApp {
             strings::SYSCHECK_EDITION_KEPT.to_string()
         } else if self.model.install_choice == InstallChoice::LiteOnly {
             strings::SYSCHECK_FULL_NEEDS_WIN11.to_string()
-        } else if self.model.upgrade {
+        } else if self.model.upgrade || self.model.installed {
             strings::UPGRADE_EDITION_NOTE.to_string()
         } else {
             String::new()
@@ -1474,14 +1839,14 @@ impl FluentApp {
             y += nh;
         }
 
-        if !self.hw_lines.is_empty() {
+        if !self.hw_issues.is_empty() {
             y += self.px(14.0);
             let avail_h = (bottom - self.px(12.0) - y).max(self.px(56.0));
             let warn_text = format!(
                 "{}\r\n{}\r\n\r\n{}",
-                strings::SYSCHECK_INTRO,
-                self.hw_lines,
-                strings::SYSCHECK_NOTE
+                t(strings::SYSCHECK_INTRO),
+                strings::hw_issue_lines(&self.hw_issues),
+                t(strings::SYSCHECK_NOTE)
             );
             let card = RectF::new(x, y, w, avail_h);
             self.build_caution_scroll_card(
@@ -2001,7 +2366,7 @@ impl FluentApp {
         painter.text(TextOp {
             font: f_icons,
             text: wide(glyph),
-            rect: icon_rect.to_rect(),
+            rect: icon_rect.inflate(-icon_d / 4.0).to_rect(),
             color: glyph_fg,
             flags: DT_CENTER | DT_VCENTER | DT_SINGLELINE,
             clip: None,
@@ -2059,10 +2424,21 @@ impl FluentApp {
         p: &Palette,
         f_body: windows::Win32::Graphics::Gdi::HFONT,
     ) {
-        let buttons = self.model.buttons_for(self.page());
+        let buttons = self.buttons();
         let btn_h = self.px(BTN_H_DIP);
         let btn_y = footer_y + (footer_h - btn_h) / 2.0;
         let gap = self.px(BTN_GAP_DIP);
+
+        if self.page_index == 0 && p.kind != ThemeKind::HighContrast {
+            let label = if p.kind == ThemeKind::Dark {
+                strings::BTN_LIGHT_THEME
+            } else {
+                strings::BTN_DARK_THEME
+            };
+            let tw = measure_width(dc, f_body, label) as f32 + self.px(36.0);
+            let rect = RectF::new(pad, btn_y, tw.max(self.px(BTN_MIN_W_DIP)), btn_h);
+            self.draw_button(ControlId::ThemeToggle, rect, label, true, false, scene, painter, p, f_body);
+        }
 
         let mut specs: Vec<(ControlId, &str, bool, bool)> = Vec::new();
         if buttons.back {
@@ -2083,7 +2459,7 @@ impl FluentApp {
         let widths: Vec<f32> = specs
             .iter()
             .map(|(_, label, _, _)| {
-                let tw = fluent::measure_width(dc, f_body, label) as f32;
+                let tw = measure_width(dc, f_body, label) as f32;
                 (tw + self.px(36.0)).max(self.px(BTN_MIN_W_DIP))
             })
             .collect();
@@ -2424,7 +2800,7 @@ impl FluentApp {
         let view_y = card.y + pad_in;
         let view_h = (card.h - pad_in * 2.0).max(1.0);
         let view_w = (card.w - pad_in * 2.0 - scroll_w).max(1.0);
-        self.ensure_wrapped(page, text, view_w.round() as i32, font);
+        self.ensure_wrapped(page, t(text), view_w.round() as i32, font);
 
         let (line_h, total_lines) = match self.wrapped.as_ref() {
             Some(c) => (c.line_h.max(1), c.lines.len()),
@@ -2540,13 +2916,14 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         Action::Uninstall => None,
     };
     let probed = (args.action != Action::Uninstall).then(hwcheck::probe);
-    let (hw_lines, hardware_warns) = match (&probed, args.action) {
+    let (hw_issues, hardware_warns) = match (&probed, args.action) {
         (Some(hw), Action::Install) => {
             let verdict = hwcheck::evaluate(hw);
             log_line(&ctx.home, &verdict.log_line(hw));
-            (strings::hw_issue_lines(&verdict.issues), verdict.is_weak())
+            let weak = verdict.is_weak();
+            (verdict.issues, weak)
         }
-        _ => (String::new(), false),
+        _ => (Vec::new(), false),
     };
     let planned = probed
         .as_ref()
@@ -2569,6 +2946,7 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
     let installed_version = read_install_marker(&ctx.install_dir).map(|m| m.version);
     let fresh_install =
         installed_version.is_none() && crate::edition::kept_data_edition(&ctx).is_none();
+    let first_language = lang::index_of(lang::initial_code(&ctx.home));
     let incoming_version = (args.action == Action::Install)
         .then(|| {
             crate::payload::read_trailer(&exe)
@@ -2586,6 +2964,7 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
             &ctx.home,
             &format!("downgrade refused: installed={installed} incoming={incoming}"),
         );
+        lang::set_current(first_language);
         crate::cli::show_message(
             &strings::downgrade_refused(installed, incoming),
             MB_OK | MB_ICONERROR,
@@ -2601,7 +2980,8 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
             &ctx.home,
             &format!("install refused (exit {}): {e}", e.exit_code()),
         );
-        crate::cli::show_message(&e.to_string(), MB_OK | MB_ICONERROR);
+        lang::set_current(first_language);
+        crate::cli::show_message(&strings::error_summary(&e), MB_OK | MB_ICONERROR);
         return e.exit_code();
     }
     if args.action == Action::Install && choice == InstallChoice::Refuse {
@@ -2614,6 +2994,7 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         );
     }
 
+    lang::set_current(first_language);
     let model = WizardModel::new(WizardInit {
         action: args.action,
         existing_model_mode,
@@ -2634,17 +3015,15 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
             }
             _ => false,
         },
+        installed: args.action == Action::Install && installed_version.is_some(),
     });
-    let page_ids = if model.upgrade {
-        pages_for_upgrade()
-    } else {
-        pages_for(
-            args.action,
-            show_system_check(args.action, fresh_install, hardware_warns, choice),
-        )
+    let system_check = show_system_check(args.action, fresh_install, hardware_warns, choice);
+    let page_ids = match args.action {
+        Action::Install => model.pages_from_start(system_check),
+        action => pages_for(action, system_check),
     };
 
-    let (palette, reduced_motion) = fluent::current(&ctx.home, windows_build);
+    let (palette, reduced_motion) = fluent::current(&ctx.home, windows_build, None);
     let mut app = Box::new(FluentApp {
         hwnd: HWND::default(),
         ctx,
@@ -2657,6 +3036,11 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         model,
         page_ids,
         page_index: 0,
+        system_check,
+        first_language,
+        lang_open: false,
+        lang_hot: first_language,
+        picked_dark: None,
         gate: Arc::new(CancelGate::new()),
         bytes_done: Arc::new(AtomicU64::new(0)),
         bytes_total: Arc::new(AtomicU64::new(0)),
@@ -2665,7 +3049,7 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         worker_handle: None,
         finish_message: None,
         exit_code: exit_code::CANCELLED,
-        hw_lines,
+        hw_issues,
         windows_build,
         installed_version,
         incoming_version,
@@ -3034,6 +3418,10 @@ unsafe extern "system" fn wnd_proc(
             let lines = -delta * 3 / WHEEL_DELTA as i32;
             let step = (app.px(20.0)).round().max(12.0) as i32;
             app.scroll_by(lines * step);
+            LRESULT(0)
+        }
+        WM_KILLFOCUS => {
+            app.close_languages();
             LRESULT(0)
         }
         WM_KEYDOWN => {

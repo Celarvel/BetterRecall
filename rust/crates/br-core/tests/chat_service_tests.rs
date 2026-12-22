@@ -42,7 +42,7 @@ fn redacts_sensitive_patterns() {
         ("mail bob.smith+x@example.co.uk now", "mail [redacted] now"),
         ("see https://bank.example.com/acct/123?session=abc", "see https://bank.example.com/[redacted]"),
         ("open https://github.com", "open https://github.com"),
-        ("password: hunter2 ok", "password: [redacted] ok"),
+        ("password: hunter2 ok", "password: [redacted]"),
         ("API key=sk-live-abc", "API key=[redacted]"),
         ("card 4111 1111 1111 1111 exp", "card [redacted] exp"),
         ("call +44 20 7946 0958", "call [redacted]"),
@@ -57,6 +57,35 @@ fn redacts_sensitive_patterns() {
     for (input, expected) in cases {
         assert_eq!(expected, r.redact(input), "input={input}");
     }
+}
+
+#[test]
+fn outgoing_text_uses_the_capture_patterns_too() {
+    let _why = br_testwhy::why!("s20 F16: text sent to a cloud AI went through a weaker pattern set, so AWS keys, non-English password labels, the second word of a password and birth dates passed; BasicTextRedactor uses the capture patterns as well");
+    let r = BasicTextRedactor;
+    let cases = [
+        ("key AKIAIOSFODNN7EXAMPLE end", "key [redacted] end"),
+        ("Passwort: blau rot\nnext line", "Passwort: [redacted]\nnext line"),
+        ("mật khẩu: xin chào", "mật khẩu: [redacted]"),
+        ("Password\nhunter2 two\nmore", "Password\n[redacted]\nmore"),
+        ("born 12/05/1990 in Rome", "born [redacted] in Rome"),
+        ("passport no: AB12345 ok", "passport no: [redacted] ok"),
+        (
+            "https://a.example/passport/AB12345?s=1 end",
+            "https://a.example/[redacted] end",
+        ),
+        ("Reset your password - Example", "Reset your password - Example"),
+    ];
+    for (input, expected) in cases {
+        assert_eq!(expected, r.redact(input), "input={input}");
+        assert_eq!(expected, r.redact(&r.redact(input)), "twice, input={input}");
+    }
+
+    let mut hit = sample_hit("s_1", CaptureKind::Screen);
+    hit.title = "Notes".to_string();
+    hit.snippet = "Kennwort: eins zwei\r\nMeeting at ten".to_string();
+    let text = ChatShareGate::describe("S1", &hit, None, 1, &r);
+    assert!(text.contains("text: Kennwort: [redacted] Meeting at ten"), "{text}");
 }
 
 fn sample_hit(id: &str, kind: CaptureKind) -> SearchHit {

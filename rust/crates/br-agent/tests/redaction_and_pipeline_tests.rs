@@ -23,7 +23,7 @@ use br_agent::guardrails::{
     BadgeResult, GuardDecision, GuardReason, GuardSnapshot, GuardrailService, MonitorTop,
     WindowInfo, WindowInspector,
 };
-use br_agent::host::{AgentHost, AgentOptions, PauseController};
+use br_agent::host::{AgentHost, AgentOptions, PauseController, gate_signals};
 use br_agent::native::{Rect, tick_count64};
 use br_agent::privacy::{
     AgentDescribeRedactor, PixelBox, RedactionMasks, RedactionOptions, Redactor,
@@ -1632,6 +1632,83 @@ fn card_after_order_number_and_two_cards_are_redacted_s2_6() {
     }
 }
 
+#[test]
+fn window_title_loses_what_the_text_loses() {
+    let _why = br_testwhy::why!("s20 G8: a password, ID, birth date or name removed from the screen text stayed readable in the window title; the label rules run on the title and values removed from the text are removed from it too");
+    let mut o = RedactionOptions::from_privacy(&PrivacySettings::default());
+    let title = |lines: &[OcrLine], o: RedactionOptions, t: &str| Redactor::apply(lines, &[], o, t).title;
+    assert_eq!("password:", title(&[], o, "password: hunter2x - Notepad"));
+    assert_eq!("Passport no: - Notepad", title(&[], o, "Passport no: AB12345 - Notepad"));
+    assert_eq!("Reset your password - Example", title(&[], o, "Reset your password - Example"));
+
+    let secret = ocr_line("PIN code: 4711x", 0, 0, 20, None);
+    assert_eq!("Door - Notes", title(&[secret], o, "Door 4711x - Notes"));
+
+    let line = ocr_line(
+        "Hi John Carter",
+        0,
+        0,
+        20,
+        Some(vec![OcrEntity {
+            start: 3,
+            length: 11,
+            label: "person".to_string(),
+            score: 0.9,
+        }]),
+    );
+    assert_eq!("Mail to John Carter", title(std::slice::from_ref(&line), o, "Mail to John Carter"));
+    o.names = true;
+    assert_eq!("Mail to", title(std::slice::from_ref(&line), o, "Mail to John Carter"));
+    assert_eq!("John Carters", title(&[line], o, "John Carters"), "whole words only");
+
+    let login = [
+        ocr_line("Password", 0, 0, 20, None),
+        ocr_line("Sign in", 0, 30, 20, None),
+    ];
+    assert_eq!("Sign in - Example", title(&login, o, "Sign in - Example"));
+}
+
+#[test]
+fn napas_troy_and_split_card_numbers_are_removed() {
+    let _why = br_testwhy::why!("s20 G10: Napas (9704) and Troy (9792) cards and numbers shown in separate boxes or on two rows stayed readable; both prefixes are accepted and neighbouring digit-only lines are joined before the card check");
+    let o = RedactionOptions::from_privacy(&PrivacySettings::default());
+    for line in ["9704 3612 3456 7895", "9792000012345677", "9704361234567890120"] {
+        let r = Redactor::apply(&[ocr_line(line, 0, 0, 20, None)], &[], o, "");
+        assert_eq!("", r.text, "{line}");
+    }
+    let order = "9812 3612 3456 7894";
+    assert_eq!(order, Redactor::apply(&[ocr_line(order, 0, 0, 20, None)], &[], o, "").text);
+
+    let fields: Vec<OcrLine> = ["4111", "1111", "1111", "1111"]
+        .iter()
+        .enumerate()
+        .map(|(i, t)| ocr_line(t, i as i32 * 80, 0, 20, None))
+        .collect();
+    let r = Redactor::apply(&fields, &[], o, "");
+    assert_eq!("", r.text);
+    assert_eq!(4, r.boxes.len());
+
+    let rows = [
+        ocr_line("BANK", 0, 0, 20, None),
+        ocr_line("4111 1111", 0, 30, 20, None),
+        ocr_line("1111 1111", 0, 60, 20, None),
+        ocr_line("12/29", 0, 90, 20, None),
+    ];
+    assert_eq!("BANK\n12/29", Redactor::apply(&rows, &[], o, "").text);
+
+    let table: Vec<OcrLine> = ["2021", "2022", "2023", "2024", "4111", "1111", "1111", "1112"]
+        .iter()
+        .enumerate()
+        .map(|(i, t)| ocr_line(t, (i as i32 % 4) * 80, (i as i32 / 4) * 30, 20, None))
+        .collect();
+    assert_eq!(8, Redactor::apply(&table, &[], o, "").text.lines().count(), "plain numbers stay");
+    let mut far = fields;
+    far[1].x = 2_000;
+    far[2].x = 2_080;
+    far[3].x = 2_160;
+    assert_eq!(4, Redactor::apply(&far, &[], o, "").text.lines().count(), "not neighbours");
+}
+
 fn make_guard() -> Arc<GuardrailService> {
     GuardrailService::new(
         Settings::default,
@@ -2807,6 +2884,79 @@ fn s2_denied_foreground_still_refreshes_the_masks_of_other_monitors() {
     assert!(req.app.is_empty());
     assert!(req.title.is_empty());
     pipe.stop();
+}
+
+#[test]
+fn denied_window_clears_the_queued_screenshot_s20_a1() {
+    let _why = br_testwhy::why!("s20 A1: a queued screenshot stayed armed after the guard denied capture and was stored later; a deny and a denied window on the screen must both clear it");
+    let guard = make_guard();
+    let cs = CaptureService::new(
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard,
+        None,
+        None,
+        false,
+    );
+    let out = Arc::new(OutputCapture::new(
+        OutputInfo {
+            index: 0,
+            device_name: r"\\.\DISPLAY1".to_string(),
+            adapter_luid: 1,
+            vendor_id: 0x8086,
+            adapter_name: "gpu".to_string(),
+            left: 0,
+            top: 0,
+            width: 1920,
+            height: 1080,
+            monitor: 0,
+            refresh_hz: 60,
+        },
+        cs.devices().clone(),
+        Arc::new(|_| {}),
+    ));
+    cs.set_outputs_for_test(vec![out.clone()], false);
+    let per = |denied_visible: bool| {
+        HashMap::from([(
+            0,
+            MonitorTop {
+                monitor: 0,
+                window: None,
+                denied_visible,
+            },
+        )])
+    };
+    let ask = |snap: GuardSnapshot| cs.request_keyframes_with_snap(snap, false, true, false, false);
+
+    ask(fresh_snap(per(false), GuardDecision::ALLOWED));
+    assert!(out.pending_keyframe().is_some());
+    ask(fresh_snap(per(false), GuardDecision::deny(GuardReason::ForegroundChanged)));
+    assert!(out.pending_keyframe().is_none(), "deny");
+
+    ask(fresh_snap(per(false), GuardDecision::ALLOWED));
+    ask(fresh_snap(per(true), GuardDecision::ALLOWED));
+    assert!(out.pending_keyframe().is_none(), "denied window on this screen");
+}
+
+#[test]
+fn replay_masks_include_where_a_denied_window_was_just_seen_s20_a9() {
+    let _why = br_testwhy::why!("s20 A9/G11: replay masks were only the rectangles of the last guard scan, so a moved, closed or minimized private window was recorded beside or without its mask; masks() must add the recent places");
+    let guard = make_guard();
+    guard.set_snapshot_for_test(fresh_snap(HashMap::new(), GuardDecision::ALLOWED));
+    let cs = CaptureService::new(
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard.clone(),
+        None,
+        None,
+        false,
+    );
+    let place = Rect::new(-900_100, -900_100, -900_000, -900_000);
+    assert!(!cs.masks().contains(&place));
+    guard.set_denied_for_test(&[(0, place)]);
+    assert!(cs.masks().contains(&place));
 }
 
 #[test]
@@ -4166,6 +4316,45 @@ fn held_keyframe_is_never_stored_without_a_read() {
     assert_eq!(0, pipe.held_count());
     assert!(store.inner.lock().unwrap().screens.is_empty());
     pipe.stop();
+}
+
+#[test]
+fn held_keyframe_dropped_by_age_sends_the_no_ocr_signal() {
+    let _why = br_testwhy::why!("s20 K14: a held keyframe dropped because no read came in time sent no 'no_ocr' signal, so a Recall Gate rule on blocked captures did not run; the age drop sends it now");
+    let app = "k14-age-drop.exe";
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Cancelled));
+    reader.set_worker_free(false);
+    let now = Arc::new(AtomicI64::new(10_000));
+    let now_cb = now.clone();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    pipe.set_clock_for_test(Arc::new(move || now_cb.load(Ordering::Acquire)));
+    pipe.set_hold_limits_for_test(3, 1_000);
+    gate_signals::set_wanted(gate_signals::WANT_BLOCKED);
+
+    let mut g = white_grab(0, 64, 32, None, 1, None);
+    g.request.app = app.to_string();
+    pipe.post(g);
+    assert!(until(|| pipe.held_count() == 1, Duration::from_secs(5)));
+    now.fetch_add(1_000, Ordering::AcqRel);
+    assert!(until(|| pipe.hold_dropped_age() == 1, Duration::from_secs(5)));
+    let hits = gate_signals::drain()
+        .into_iter()
+        .filter(|s| matches!(s, gate_signals::Signal::Blocked { app: a, reason: "no_ocr", .. } if a == app))
+        .count();
+    gate_signals::set_wanted(0);
+    pipe.stop();
+    assert_eq!(1, hits);
 }
 
 #[test]

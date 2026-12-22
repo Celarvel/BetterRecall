@@ -7,6 +7,7 @@
 #![allow(clippy::missing_safety_doc)]
 
 pub mod ai;
+pub mod atomic_file;
 pub mod cancel;
 pub mod core_host;
 pub mod core_json;
@@ -24,6 +25,7 @@ pub mod settings_guard;
 pub mod settings_store;
 pub mod sqlite;
 pub mod store;
+pub mod text_redaction;
 pub mod traits;
 pub mod win32;
 
@@ -47,7 +49,8 @@ pub use crypto::{
     Win32DpapiProvider, Win32HelloProvider, Win32TpmProvider,
 };
 pub use gate_guard::{
-    GATE_GUARD_KEY_LABEL, GATE_GUARD_META_KEY, GATE_RULES_META_KEY, GateGuard, GateStartOutcome,
+    ERR_RULES_CHANGED, GATE_GUARD_KEY_LABEL, GATE_GUARD_META_KEY, GATE_RULES_META_KEY, GateGuard,
+    GateStartOutcome, rules_hash,
 };
 pub use ipc::{
     AgentPresence, AuditThrottle, CliPurge, CliPurgeOptions, ClientSession, ClientsChangedFn,

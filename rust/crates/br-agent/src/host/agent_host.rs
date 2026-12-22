@@ -48,6 +48,7 @@ use crate::host::hotkey_parser::HotkeyParser;
 use crate::host::message_window::{MenuStateSnapshot, MessageWindow, TrayCommand};
 use crate::host::os_integrity::OsIntegrityService;
 use crate::host::panic_press::{PanicPresses, PressAction};
+use crate::host::retention_clock::{RETENTION_CLOCK_META_KEY, RetentionClock};
 use crate::host::shell::{StartupRegistration, UiLauncher};
 use crate::host::storage_guard::{StorageGuard, StorageStore};
 use crate::host::update::{
@@ -108,6 +109,18 @@ pub fn ui_due_at_start(
             (None, Some(_)) => true,
             _ => false,
         }
+}
+
+// PRIVACY: BetterRecall opens no connection on its own before consent and the first-run pages are done. A copy that never saw those pages waits one day of run time, so it still gets security updates.
+pub fn first_run_done(consented: bool, onboarded: &str, run_time: Duration) -> bool {
+    consented && (!onboarded.is_empty() || run_time >= Duration::from_secs(24 * 60 * 60))
+}
+
+// PRIVACY: Captures exist only after consent, so the oldest one also shows how long this copy is in use; a PC that is shut down every night gets its updates too.
+pub fn time_in_use(run_time: Duration, oldest: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Duration {
+    oldest
+        .and_then(|t| (now - t).to_std().ok())
+        .map_or(run_time, |d| d.max(run_time))
 }
 
 #[derive(Debug, Clone)]
@@ -384,16 +397,24 @@ pub struct AgentHost {
     storage_gate: Mutex<()>,
     session_locked: AtomicBool,
     capture_started: AtomicBool,
+    early_isolation_done: AtomicBool,
+    late_isolation_due: AtomicBool,
     late_isolation_done: AtomicBool,
     retention_skip_logged: AtomicBool,
+    retention_clock: Mutex<RetentionClock>,
+    created_at: std::time::Instant,
+    model_fetches_started: AtomicBool,
     hotkeys_failed: Mutex<Option<Vec<String>>>,
     key_lost_detail: Mutex<Option<String>>,
     privacy_guard_notice: Mutex<Option<(bool, Vec<String>)>>,
+    setup_lowered: AtomicBool,
     last_tpm_health_check: Mutex<Option<DateTime<Utc>>>,
     os_integrity: Arc<OsIntegrityService>,
     mcp_identity: crate::host::mcp_approval::McpIdentity,
     mcp_prompter: crate::host::mcp_approval::McpPrompter,
     mcp_paused_by: Mutex<String>,
+    owed_purges: Mutex<Vec<(i64, i64)>>,
+    holds: crate::host::hold_file::HoldFile,
     last_status_key: Mutex<String>,
     last_reindex_push: Mutex<ReindexPushState>,
     stats_cache: Mutex<Option<(StoreStats, i64)>>,
@@ -695,7 +716,7 @@ impl AgentHost {
         replays.set_locked(Some(Arc::new(move || {
             let require =
                 br_contracts::developer::effective_require_unlock(&settings_for_locked.current());
-            !gate_for_replays.is_open(require) && !gate_for_replays.is_ui_open(require)
+            !gate_for_replays.is_open_for_rules(require)
         })));
 
         let models_downloading = Arc::new(AtomicBool::new(false));
@@ -713,11 +734,15 @@ impl AgentHost {
             br_contracts::DataPaths::mcp_relay(&opt.home),
         );
 
+        let pause = Arc::new(PauseController::new());
+        let holds = crate::host::hold_file::HoldFile::new(&opt.home);
+        let kept = holds.restore(&gate, &pause, Utc::now());
+
         let host = Arc::new(Self {
             core,
             opt,
             gate,
-            pause: Arc::new(PauseController::new()),
+            pause,
             supervisor,
             worker,
             redactions: Arc::new(RedactionMasks::new()),
@@ -763,16 +788,24 @@ impl AgentHost {
             storage_gate: Mutex::new(()),
             session_locked: AtomicBool::new(false),
             capture_started: AtomicBool::new(false),
+            early_isolation_done: AtomicBool::new(false),
+            late_isolation_due: AtomicBool::new(false),
             late_isolation_done: AtomicBool::new(false),
             retention_skip_logged: AtomicBool::new(false),
+            retention_clock: Mutex::new(RetentionClock::default()),
+            created_at: std::time::Instant::now(),
+            model_fetches_started: AtomicBool::new(false),
             hotkeys_failed: Mutex::new(None),
             key_lost_detail: Mutex::new(None),
             privacy_guard_notice: Mutex::new(None),
+            setup_lowered: AtomicBool::new(false),
             last_tpm_health_check: Mutex::new(None),
             os_integrity,
             mcp_identity,
             mcp_prompter: crate::host::mcp_approval::McpPrompter::default(),
-            mcp_paused_by: Mutex::new(String::new()),
+            mcp_paused_by: Mutex::new(kept.paused_by),
+            owed_purges: Mutex::new(kept.owed_purges),
+            holds,
             last_status_key: Mutex::new(String::new()),
             last_reindex_push: Mutex::new(ReindexPushState::default()),
             stats_cache: Mutex::new(None),
@@ -854,6 +887,22 @@ impl AgentHost {
 
     fn store(&self) -> Option<Arc<EncryptedStore>> {
         self.core.store()
+    }
+
+    fn save_holds(&self) {
+        self.holds.save(&self.gate, &self.pause, || crate::host::hold_file::HoldExtra {
+            paused_by: if self.pause.has("mcp") {
+                self.mcp_paused_by.lock().unwrap_or_else(|e| e.into_inner()).clone()
+            } else {
+                String::new()
+            },
+            owed_purges: self.owed_purges.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+        });
+    }
+
+    pub fn held_by_user(&self) -> bool {
+        self.gate.is_user_locked()
+            || ["panic", "user", "ipc", "mcp"].iter().any(|r| self.pause.has(r))
     }
 
     pub fn supervisor(&self) -> &Arc<WorkerSupervisor> {
@@ -1052,35 +1101,21 @@ impl AgentHost {
                 "inference.fake=true ignored in release build (turn on Developer Mode to use fake inference)",
             );
         }
-        if StartupRegistration::is_installed(&self.opt.install_dir, &self.opt.home)
-            && let Some(edition) = StartupRegistration::read_setup_edition()
-            && self.apply_setup_edition(&edition)
-        {
-            StartupRegistration::clear_setup_edition();
+        if StartupRegistration::is_installed(&self.opt.install_dir, &self.opt.home) {
+            use br_contracts::{edition::SETUP_EDITION_VALUE, languages::SETUP_LANGUAGE_VALUE};
+            if let Some(edition) = StartupRegistration::read_setup_value(SETUP_EDITION_VALUE)
+                && self.apply_setup_edition(&edition.to_ascii_lowercase())
+            {
+                StartupRegistration::clear_setup_value(SETUP_EDITION_VALUE);
+            }
+            if let Some(code) = StartupRegistration::read_setup_value(SETUP_LANGUAGE_VALUE)
+                && self.apply_setup_language(&code)
+            {
+                StartupRegistration::clear_setup_value(SETUP_LANGUAGE_VALUE);
+            }
         }
         self.prune_stale_models();
-        if let Some(target) = self.edition_download_target() {
-            let me = Arc::clone(self);
-            let _ = std::thread::Builder::new()
-                .name("edition-models".into())
-                .spawn(move || me.download_edition_set(target));
-        }
-        {
-            let me = Arc::clone(self);
-            let _ = std::thread::Builder::new()
-                .name("ocr-scripts".into())
-                .spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_secs(90));
-                    me.fetch_missing_ocr_scripts();
-                });
-        }
-        {
-            let me = Arc::clone(self);
-            let _ = std::thread::Builder::new()
-                .name("nsfw-models".into())
-                .spawn(move || me.run_nsfw_model_fetch());
-        }
-        if s.security.memory_isolation {
+        if s.security.memory_isolation && !self.early_isolation_done.swap(true, Ordering::AcqRel) {
             MemoryIsolation::apply_early(&self.opt.install_dir);
         }
         if self.settings().budget.agent_eco_qos {
@@ -1437,11 +1472,13 @@ impl AgentHost {
         }
         if let Some(rt) = self.gate_rt() {
             let rt = Arc::downgrade(&rt);
+            let me = Arc::downgrade(self);
+            let g_weak = Arc::downgrade(&guard);
             guard.on_foreground_changed(Arc::new(move |info| {
-                if let (Some(rt), Some(w)) = (rt.upgrade(), info) {
+                if let (Some(rt), Some(w), Some(h), Some(g)) = (rt.upgrade(), info, me.upgrade(), g_weak.upgrade()) {
                     rt.event(crate::host::gate::GateEvent::AppSwitch {
                         app: w.process_name().to_string(),
-                        title: w.title.clone(),
+                        title: crate::host::gate_host::app_switch_title(&g.current(2_000), w, &h.settings().privacy),
                     });
                 }
             }));
@@ -1617,7 +1654,10 @@ impl AgentHost {
             "BetterRecall.StorageTimer",
             Duration::from_secs(5),
             Duration::from_secs(30),
-            |h| h.storage_check(),
+            |h| {
+                h.retry_owed_purges();
+                h.storage_check();
+            },
         ));
         list.push(self.spawn_timer(
             "BetterRecall.DiagTimer",
@@ -1630,7 +1670,10 @@ impl AgentHost {
             Duration::from_secs(5),
             Duration::from_secs(15),
             |h| {
-                h.maybe_auto_fetch_ocr();
+                if h.is_first_run_done() {
+                    h.start_model_fetches();
+                    h.maybe_auto_fetch_ocr();
+                }
                 h.check_ocr_drop_balloon();
             },
         ));
@@ -1640,6 +1683,44 @@ impl AgentHost {
             Duration::from_secs(60),
             |h| h.usage_tick(),
         ));
+    }
+
+    fn is_first_run_done(&self) -> bool {
+        let s = self.settings();
+        let mut used = self.created_at.elapsed();
+        if s.capture.consented && s.ui.onboarded.is_empty() {
+            used = time_in_use(used, self.store_stats().oldest, Utc::now());
+        }
+        first_run_done(s.capture.consented, &s.ui.onboarded, used)
+    }
+
+    fn start_model_fetches(self: &Arc<Self>) {
+        if self.model_fetches_started.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if let Some(target) = self.edition_download_target() {
+            let me = Arc::clone(self);
+            let _ = thread::Builder::new()
+                .name("edition-models".into())
+                .spawn(move || me.download_edition_set(target));
+        }
+        {
+            let me = Arc::clone(self);
+            let _ = thread::Builder::new()
+                .name("ocr-scripts".into())
+                .spawn(move || {
+                    if me.cts.token().wait_timeout(Duration::from_secs(90)) {
+                        return;
+                    }
+                    me.fetch_missing_ocr_scripts();
+                });
+        }
+        {
+            let me = Arc::clone(self);
+            let _ = thread::Builder::new()
+                .name("nsfw-models".into())
+                .spawn(move || me.run_nsfw_model_fetch());
+        }
     }
 
     fn usage_tick(self: &Arc<Self>) {
@@ -1886,6 +1967,7 @@ impl AgentHost {
                         sw.elapsed().as_millis(),
                         self.core.keys().protection()
                     ));
+                    self.reconcile_settings_guard();
                     self.pause.clear("keylocked");
                     self.pause.clear("storeerror");
                     self.pause.clear("keylost");
@@ -1894,8 +1976,8 @@ impl AgentHost {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner()) = None;
                     let _ = self.core.keys().check_tpm_health();
-                    self.reconcile_settings_guard();
-                    if let Some(st) = self.core.store()
+                    if !self.pause.has("mcp")
+                        && let Some(st) = self.core.store()
                         && let Err(e) = st.end_pause_spans(Utc::now())
                     {
                         AgentLog::warn_err("ending stale pause spans", &e.to_string());
@@ -1954,16 +2036,7 @@ impl AgentHost {
         let s = self.settings();
         let lock_mem = s.security.memory_isolation;
         if lock_mem {
-            let outputs = if s.replay.enabled && s.replay.layout.eq_ignore_ascii_case("perMonitor") {
-                crate::capture::gpu_devices::GpuDevices::outputs().len() as i32
-            } else {
-                1
-            };
-            MemoryIsolation::set_working_set_floor(crate::replay::ReplayEngine::reserve_bytes(
-                &s,
-                outputs,
-                &self.core.settings().perf_context(),
-            ));
+            self.raise_working_set_floor(&s);
         }
         if let Some(guard) = self.guard() {
             let me_pg = Arc::downgrade(self);
@@ -2040,16 +2113,48 @@ impl AgentHost {
                 }
                 drop(g2);
                 let Some(h) = me.upgrade() else { return };
-                if h.settings().security.memory_isolation
-                    && !h.late_isolation_done.swap(true, Ordering::AcqRel)
-                {
-                    if let Err(e) = EncryptedStore::warm_native_callbacks() {
-                        AgentLog::warn_err("sqlite callback warm-up", &e.to_string());
-                    }
-                    let acg = std::env::var("BETTERRECALL_NO_ACG").as_deref() != Ok("1");
-                    MemoryIsolation::apply_late(acg);
-                }
+                h.late_isolation_due.store(true, Ordering::Release);
+                h.apply_late_isolation();
             });
+    }
+
+    fn raise_working_set_floor(&self, s: &Settings) {
+        let outputs = if s.replay.enabled && s.replay.layout.eq_ignore_ascii_case("perMonitor") {
+            crate::capture::gpu_devices::GpuDevices::outputs().len() as i32
+        } else {
+            1
+        };
+        MemoryIsolation::set_working_set_floor(crate::replay::ReplayEngine::reserve_bytes(
+            s,
+            outputs,
+            &self.core.settings().perf_context(),
+        ));
+    }
+
+    fn apply_late_isolation(&self) {
+        if !self.late_isolation_due.load(Ordering::Acquire)
+            || !self.settings().security.memory_isolation
+            || self.late_isolation_done.swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        if let Err(e) = EncryptedStore::warm_native_callbacks() {
+            AgentLog::warn_err("sqlite callback warm-up", &e.to_string());
+        }
+        let acg = std::env::var("BETTERRECALL_NO_ACG").as_deref() != Ok("1");
+        MemoryIsolation::apply_late(acg);
+    }
+
+    fn turn_on_memory_isolation(&self, s: &Settings) {
+        if !self.early_isolation_done.swap(true, Ordering::AcqRel) {
+            MemoryIsolation::apply_early(&self.opt.install_dir);
+        }
+        let capture = self.capture.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(cap) = capture {
+            self.raise_working_set_floor(s);
+            cap.set_lock_memory(true);
+        }
+        self.apply_late_isolation();
     }
 
     fn sync_audio_sources_async(self: &Arc<Self>) {
@@ -2525,9 +2630,15 @@ impl AgentHost {
                 .unwrap_or_else(|e| e.into_inner());
             std::mem::replace(&mut *snap, stored.clone())
         };
+        if old.capture.consented && !s.capture.consented {
+            self.pause.set("consent", None);
+        }
         AgentLog::set_level(&s.log.level);
         for l in crate::host::diag_log::config_changes(&old, &s) {
             AgentLog::info(&l);
+        }
+        if s.security.memory_isolation && !old.security.memory_isolation {
+            self.turn_on_memory_isolation(&s);
         }
         self.record_settings_needs(&s);
         let active_mode = br_contracts::performance::active_mode(&stored.performance, &ctx);
@@ -2807,13 +2918,13 @@ impl AgentHost {
                     me.panic_arm_timeout(now);
                 }
                 PressAction::Purge => {
-                    let purged = me.panic_purge(minutes);
+                    let (purged, text) = me.panic_purge(minutes, "Locked");
                     me.panic_presses
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .purge_done();
                     AgentLog::info(&format!("panic purge: {purged} rows"));
-                    me.panic_notify(&format!("Locked, last {minutes} min deleted."));
+                    me.panic_notify(&text);
                     me.raise_status(true);
                     me.panic_tip_restore();
                 }
@@ -2877,6 +2988,7 @@ impl AgentHost {
         self.thumbs.clear_cache();
         self.clear_audio();
         self.gate.lock_by_user();
+        self.save_holds();
         let s = self.settings();
         if s.ai.bypass_permissions || s.mcp.bypass_permissions {
             let patch = serde_json::json!({
@@ -2905,23 +3017,86 @@ impl AgentHost {
         self.raise_status(true);
     }
 
-    fn panic_purge(&self, minutes: i32) -> usize {
+    fn panic_purge(&self, minutes: i32, done: &str) -> (usize, String) {
         if minutes <= 0 {
-            return 0;
+            return (0, format!("{done}."));
         }
         if let Some(g) = self.gate_rt() {
             g.cancel_shots();
         }
-        let Some(st) = self.store() else {
-            return 0;
+        let scope = PurgeScope::last(ChronoDuration::minutes(minutes as i64));
+        let (Some(from), Some(to)) = (scope.from, scope.to) else {
+            return (0, format!("{done}."));
         };
-        match st.purge(&PurgeScope::last(ChronoDuration::minutes(minutes as i64))) {
-            Ok(n) => n,
-            Err(e) => {
-                AgentLog::warn_err("panic purge", &e.to_string());
-                0
+        let res = match self.store() {
+            Some(st) => st.purge(&scope).map_err(|e| e.to_string()),
+            None => Err("the store is not open".to_string()),
+        };
+        if let Err(ref e) = res {
+            AgentLog::warn_err("panic purge failed, tried again until it works", e);
+            self.owed_purges
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((from.timestamp_millis(), to.timestamp_millis()));
+            self.save_holds();
+        }
+        let kept = self
+            .replays()
+            .list()
+            .iter()
+            .filter(|c| c.overlaps(from, to))
+            .count();
+        let text = Self::panic_result_text(done, minutes, res.is_ok(), kept);
+        (res.unwrap_or(0), text)
+    }
+
+    pub fn panic_result_text(done: &str, minutes: i32, deleted: bool, kept_replays: usize) -> String {
+        let mut text = if deleted {
+            format!("{done}, last {minutes} min deleted.")
+        } else {
+            format!("{done}, but the last {minutes} min are not deleted yet. BetterRecall deletes them as soon as it can.")
+        };
+        match kept_replays {
+            0 => {}
+            1 => text.push_str(" 1 saved replay from that time was kept."),
+            n => text.push_str(&format!(" {n} saved replays from that time were kept.")),
+        }
+        text
+    }
+
+    // PRIVACY: A panic delete that failed or found the store closed stays owed, also across a restart, until it went through.
+    pub fn retry_owed_purges(&self) {
+        let owed = self.owed_purges.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let (false, Some(st)) = (owed.is_empty(), self.store()) else {
+            return;
+        };
+        let mut done = Vec::new();
+        for (from, to) in owed {
+            let (Some(f), Some(t)) = (
+                DateTime::from_timestamp_millis(from),
+                DateTime::from_timestamp_millis(to),
+            ) else {
+                done.push((from, to));
+                continue;
+            };
+            match st.purge(&PurgeScope::range(f, t)) {
+                Ok(n) => {
+                    AgentLog::info(&format!("panic purge caught up: {n} rows"));
+                    done.push((from, to));
+                }
+                Err(e) => AgentLog::debug(&format!("panic purge still failing: {e}")),
             }
         }
+        if done.is_empty() {
+            return;
+        }
+        self.owed_purges
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|r| !done.contains(r));
+        self.save_holds();
+        self.panic_notify("The minutes before the panic key was used are deleted now.");
+        self.raise_status(true);
     }
 
     fn on_tray_command(self: &Arc<Self>, cmd: TrayCommand) {
@@ -3041,6 +3216,8 @@ impl AgentHost {
                 rx.on_space_changed();
             }
             self.replays().on_purge_all();
+            self.owed_purges.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            self.save_holds();
             if let Some(g) = self.gate_rt() {
                 g.on_purge_all();
             }
@@ -3213,8 +3390,10 @@ impl AgentHost {
         ctx.has_battery = has_battery;
         ctx.on_battery = has_battery && applied_on_battery;
         if self.core.settings().set_perf_context(ctx.clone()) {
-            let stored = self.core.settings().current();
-            let mode = br_contracts::performance::active_mode(&stored.performance, &ctx);
+            let mode = br_contracts::performance::active_mode(
+                &self.core.settings().current().performance,
+                &ctx,
+            );
             if let Some(g) = self.gate_rt() {
                 g.event(crate::host::gate::GateEvent::Power {
                     on_battery: ctx.has_battery && ctx.on_battery,
@@ -3230,7 +3409,21 @@ impl AgentHost {
                 },
                 mode.as_str()
             ));
-            self.on_settings_changed(stored);
+            self.reapply_settings();
+        }
+    }
+
+    // LOCK: Goes through the settings store's ordered notifier, so an older copy cannot replace a newer one in on_settings_changed.
+    fn reapply_settings(self: &Arc<Self>) {
+        let listening = self
+            .settings_guard
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some();
+        if listening {
+            self.core.settings().renotify();
+        } else {
+            self.on_settings_changed(self.core.settings().current());
         }
     }
 
@@ -3277,7 +3470,13 @@ impl AgentHost {
                 let thumb = if let Some(app) = req.app.as_deref() {
                     crate::host::capture_app::capture_app_max(app, &s.privacy, req.max_px as i32)?
                 } else if let Some(mon) = req.monitor {
-                    crate::host::capture_app::capture_monitor(mon, &s.privacy, req.max_px as i32)?
+                    let denied = self.guard().map(|g| g.denied_rects()).unwrap_or_default();
+                    crate::host::capture_app::capture_monitor(
+                        mon,
+                        &s.privacy,
+                        req.max_px as i32,
+                        &denied,
+                    )?
                 } else {
                     return Err("screenshot needs app or monitor.".to_string());
                 };
@@ -3439,11 +3638,13 @@ impl AgentHost {
             img,
             &s.ui.theme,
             &s.ui.catppuccin_accent,
+            &s.ui.language,
             cancel,
         )
     }
 
     fn gate_init(self: &Arc<Self>) {
+        br_core::GateGuard::sweep_leftovers(&self.opt.home);
         let me = Arc::downgrade(self);
         let notify: crate::host::gate_host::NotifyFn = Arc::new(move |title: &str, text: &str| {
             if let Some(h) = me.upgrade() {
@@ -3516,9 +3717,22 @@ impl AgentHost {
 
     fn gate_start(&self) {
         if let Some(g) = self.gate_rt() {
-            g.set_enabled(self.core.settings().current().gate.enabled);
+            let s = self.core.settings().current();
+            if self.gate.is_user_locked() {
+                g.update_lock(true, true, s.ipc.work_while_locked);
+            }
+            g.set_enabled(s.gate.enabled);
             g.start();
         }
+    }
+
+    fn is_unlocked_for_rules(&self, s: &Settings) -> bool {
+        self.gate.is_open_for_rules(br_contracts::developer::effective_require_unlock(s))
+    }
+
+    fn sync_gate_lock(&self, g: &crate::host::gate_host::GateRuntime, s: &Settings) {
+        let stopped = self.gate.is_user_locked() || self.pause.has("keylocked") || self.pause.has("panic");
+        g.update_lock(stopped, !self.is_unlocked_for_rules(s), s.ipc.work_while_locked);
     }
 
     fn gate_tick(&self, s: &Settings, store_open: bool) {
@@ -3531,7 +3745,7 @@ impl AgentHost {
         }
         let user_locked = self.gate.is_user_locked();
         // LOCK: rules stop on user Lock, panic and passphrase wait; after an automatic relock a rule follows its while_locked key, else ipc.workWhileLocked.
-        let allowed = !user_locked && (s.ipc.work_while_locked || self.is_unlocked_for_pipes());
+        let allowed = !user_locked && (s.ipc.work_while_locked || self.is_unlocked_for_rules(s));
         let needs_pass = self.core.keys().needs_passphrase();
         g.wait_check(store_open, needs_pass, allowed, user_locked);
         g.set_wait_reason(if !store_open && needs_pass {
@@ -3550,9 +3764,7 @@ impl AgentHost {
             return;
         }
         g.restart_after_purge();
-        let keylocked = self.pause.has("keylocked") || self.pause.has("panic");
-        let locked = !self.is_unlocked_for_pipes();
-        g.update_lock(user_locked || keylocked, locked, s.ipc.work_while_locked);
+        self.sync_gate_lock(&g, s);
         let paused = self.pause.has("user") || self.pause.has("ipc") || self.pause.has("mcp");
         {
             let mut f = self.gate_flags.lock().unwrap_or_else(|e| e.into_inner());
@@ -3563,7 +3775,7 @@ impl AgentHost {
         }
         g.idle_tick();
         g.process_tick();
-        g.file_tick(s);
+        g.file_tick();
         g.model_tick(self.pause.current().0.is_some());
         g.signal_tick();
         g.ha_tick();
@@ -3847,7 +4059,9 @@ impl AgentHost {
         let allowed = Self::retention_allowed(Some(self.core.settings()), &mut skip_logged);
         self.retention_skip_logged
             .store(skip_logged, Ordering::Release);
-        match store.run_maintenance(&self.settings(), allowed) {
+        let s = self.settings();
+        let allowed = allowed && self.date_trusted(&store, s.retention.days);
+        match store.run_maintenance(&s, allowed) {
             Ok(()) => {
                 AgentLog::info(&format!(
                     "maintenance done in {} ms",
@@ -3857,6 +4071,27 @@ impl AgentHost {
             }
             Err(e) => AgentLog::warn_err("maintenance", &e.to_string()),
         }
+    }
+
+    fn date_trusted(&self, store: &EncryptedStore, retention_days: i32) -> bool {
+        let mut clock = self.retention_clock.lock().unwrap_or_else(|e| e.into_inner());
+        let saved = store.get_meta(RETENTION_CLOCK_META_KEY).ok().flatten();
+        clock.load(saved.as_deref());
+        let newest = if saved.is_none() {
+            store.stats().ok().and_then(|s| s.newest).map(|t| t.timestamp_millis())
+        } else {
+            None
+        };
+        let ok = clock.allow(
+            Utc::now().timestamp_millis(),
+            tick_count64(),
+            retention_days,
+            newest,
+        );
+        if let Err(e) = store.set_meta(RETENTION_CLOCK_META_KEY, Some(&clock.to_json())) {
+            AgentLog::warn_err("maintenance: clock state not saved", &e.to_string());
+        }
+        ok
     }
 
     pub fn retention_allowed(settings: Option<&SettingsStore>, skip_logged: &mut bool) -> bool {
@@ -3975,6 +4210,12 @@ impl AgentHost {
             return;
         }
         use br_core::{GuardCheckOutcome, SettingsGuard};
+        if self.setup_lowered.swap(false, Ordering::AcqRel) {
+            self.notify_privacy(
+                "BetterRecall privacy changed",
+                "BetterRecall Lite was chosen in Setup. Lite does not remove names and addresses from captured text.",
+            );
+        }
         let db = self.store();
         match SettingsGuard::check_and_reconcile(
             &self.opt.home,
@@ -4477,7 +4718,16 @@ impl AgentHost {
                     if !auto_on {
                         return;
                     }
-                    let idle_ms = crate::native::idle_milliseconds();
+                    if !h.is_first_run_done() {
+                        wait = AUTO_WAKE_INTERVAL;
+                        continue;
+                    }
+                    // PRIVACY: An install restarts the agent, so it waits while the user paused, locked or used panic.
+                    let idle_ms = if h.held_by_user() {
+                        0
+                    } else {
+                        crate::native::idle_milliseconds()
+                    };
                     let busy = h.is_busy_for_auto_update();
                     let was_revoked = h.release_key_revoked();
                     let _ = h.updater.auto_step(Utc::now(), idle_ms, busy, auto_on, &ct);
@@ -4526,15 +4776,48 @@ impl AgentHost {
         self.stop_auto_updater();
     }
 
+    pub fn apply_setup_language(&self, code: &str) -> bool {
+        if !br_contracts::settings::UI_LANGUAGES.contains(&code) {
+            AgentLog::warn("setup language ignored");
+            return true;
+        }
+        let patch = serde_json::json!({ "ui": { "language": code } });
+        if let Some(err) = self.core.settings().try_update(&patch) {
+            AgentLog::warn_err("setup language", &err);
+            return false;
+        }
+        *self
+            .settings_snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = self.core.settings().effective();
+        AgentLog::info(&format!("language {code} (from Setup)"));
+        true
+    }
+
     pub fn apply_setup_edition(&self, edition: &str) -> bool {
         if !br_contracts::edition::EDITIONS.contains(&edition) {
             AgentLog::warn(&format!("setup edition '{edition}' ignored"));
             return true;
         }
         let patch = serde_json::json!({ "inference": { "edition": edition } });
+        let before = self.core.settings().current();
         if let Some(err) = self.core.settings().try_update(&patch) {
             AgentLog::warn_err("setup edition", &err);
             return false;
+        }
+        // PRIVACY: Lite drops name and address redaction. The choice made in Setup stands, but it is written to privacy.log and shown once the baseline is checked.
+        let weakened = br_contracts::weakened_keys(&before, &self.core.settings().current());
+        if !weakened.is_empty() && DataPaths::settings_guard_file(&self.opt.home).exists() {
+            self.core.settings().approve_weaker(&weakened);
+            self.setup_lowered.store(true, Ordering::Release);
+            if let Err(e) = br_core::privacy_log::append(
+                &self.opt.home,
+                Utc::now(),
+                "settings_weakened",
+                &weakened,
+            ) {
+                AgentLog::warn_err("privacy.log append failed", &e.to_string());
+            }
         }
         *self
             .settings_snapshot
@@ -4745,9 +5028,17 @@ impl AgentHost {
         all_ok
     }
 
+    pub fn nsfw_fetch_wanted(&self) -> bool {
+        let Ok((catalog, _)) = self.effective_catalog() else {
+            return false;
+        };
+        let models_dir = DataPaths::models_dir(&self.opt.home, &self.core.settings().current());
+        crate::host::models::filter_fetch_wanted(&models_dir, &catalog)
+    }
+
     fn run_nsfw_model_fetch(&self) {
         let ct = self.cts.token();
-        if ct.is_cancelled() || self.fetch_nsfw_models() {
+        if ct.is_cancelled() || !self.nsfw_fetch_wanted() || self.fetch_nsfw_models() {
             return;
         }
         for mins in [1u64, 5, 15] {
@@ -4758,7 +5049,7 @@ impl AgentHost {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(250));
             }
-            if !self.core.settings().current().capture.enabled {
+            if !self.core.settings().current().capture.enabled || !self.nsfw_fetch_wanted() {
                 return;
             }
             if self.fetch_nsfw_models() {
@@ -5171,7 +5462,7 @@ impl AgentHost {
                 .unwrap_or_else(|e| e.into_inner())
                 .upgrade()
         {
-            me.on_settings_changed(self.core.settings().current());
+            me.reapply_settings();
         }
     }
 
@@ -5662,6 +5953,7 @@ impl AgentControl for AgentHost {
         {
             AgentLog::warn(&format!("pause span not recorded: {e}"));
         }
+        self.save_holds();
         self.flush_audio();
         let desc = match duration {
             None => "until resume".to_string(),
@@ -5673,6 +5965,7 @@ impl AgentControl for AgentHost {
 
     fn resume(&self, reason: &str) {
         Self::clear_for_resume(&self.pause, reason);
+        self.save_holds();
         if let Some(g) = self.guard.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             g.refresh();
         }
@@ -5823,6 +6116,7 @@ impl AgentControl for AgentHost {
             if !self.core.keys().needs_passphrase() {
                 self.pause.clear("panic");
             }
+            self.save_holds();
             self.raise_status(true);
             return HelloVerifyResult::Verified;
         }
@@ -5838,6 +6132,7 @@ impl AgentControl for AgentHost {
         if res.is_verified() && !self.core.keys().needs_passphrase() {
             self.gate.open(s.security.unlock_timeout_min, ui_relock(&s));
             self.pause.clear("panic");
+            self.save_holds();
         }
         self.raise_status(true);
         res
@@ -5864,6 +6159,9 @@ impl AgentControl for AgentHost {
         let Some(g) = self.gate_rt() else {
             return Err(AgentError::NotSupported);
         };
+        if matches!(call, br_core::GateCall::Run { source: br_core::GateSource::Ui, .. }) {
+            self.sync_gate_lock(&g, &self.settings());
+        }
         g.call(call, self.is_unlocked())
     }
 
@@ -5885,6 +6183,7 @@ impl AgentControl for AgentHost {
     fn on_key_recovered(&self) {
         match self.core.open_store_if_loaded(&self.cts.token()) {
             Ok(true) => {
+                self.reconcile_settings_guard();
                 self.gate_start();
                 self.pause.clear("keylost");
                 self.pause.clear("keylocked");
@@ -5894,7 +6193,6 @@ impl AgentControl for AgentHost {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner()) = None;
                 AgentLog::info("store open after recovery code");
-                self.reconcile_settings_guard();
                 self.maintenance();
                 if let Some(sc) = self.scheduler() {
                     sc.signal();
@@ -6018,7 +6316,7 @@ impl AgentControl for AgentHost {
         client_pid: i32,
         created: Option<u64>,
         image: &str,
-    ) -> br_core::ipc::mcp_gate::McpClientInfo {
+    ) -> br_core::ipc::gate_callers::OutsideCaller {
         crate::host::mcp_approval::describe_caller(client_pid, created, image)
     }
 
@@ -6083,6 +6381,7 @@ impl AgentControl for AgentHost {
             install_dir: &self.opt.install_dir,
             theme: &s.ui.theme,
             accent: &s.ui.catppuccin_accent,
+            language: &s.ui.language,
         };
         let answer = self.mcp_prompter.ask(req, abandoned, Some(ui));
         AgentLog::info(&format!(
@@ -6137,6 +6436,7 @@ impl AgentControl for AgentHost {
         let s = self.settings();
         self.gate.open(s.security.unlock_timeout_min, ui_relock(&s));
         self.pause.clear("panic");
+        self.save_holds();
         self.raise_status(true);
     }
 
@@ -6146,6 +6446,7 @@ impl AgentControl for AgentHost {
             g.cancel_shots();
         }
         self.gate.lock_by_user();
+        self.save_holds();
         self.thumbs.clear_cache();
         self.sampler.clear();
         if let Some(k) = self.keyframes() {
@@ -6241,16 +6542,11 @@ impl AgentControl for AgentHost {
         let sw = Instant::now();
         self.panic_lock();
         let minutes = self.settings().privacy.panic_purge_minutes.max(0);
-        let purged = self.panic_purge(minutes);
+        let (purged, text) = self.panic_purge(minutes, "Memory flushed");
         AgentLog::info(&format!(
             "panic flush in {} ms, purged {purged} rows",
             sw.elapsed().as_millis()
         ));
-        let text = if minutes > 0 {
-            format!("Memory flushed, last {minutes} min deleted.")
-        } else {
-            "Memory flushed.".to_string()
-        };
         self.panic_notify(&text);
         self.raise_status(true);
     }
@@ -6486,6 +6782,9 @@ impl AgentControl for AgentHost {
         };
         let claim = crate::host::models::claim_download(&ctx)?;
         br_fetch::Selection::update(&models_dir, |sel| {
+            for c in &components {
+                sel.removed_components.remove(&c.id);
+            }
             if variants {
                 for c in &components {
                     sel.include(&catalog, &c.id, None);
@@ -6667,6 +6966,11 @@ impl AgentControl for AgentHost {
             Ok(()) => {
                 self.audio_models_checked_at.store(i64::MIN, Ordering::Release);
                 AgentLog::info(&format!("models remove: {id}"));
+                if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
+                    sel.removed_components.insert(id.to_string());
+                }) {
+                    AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
+                }
             }
             Err(e) => {
                 AgentLog::warn(&format!("models remove {id} failed: {e}"));

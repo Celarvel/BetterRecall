@@ -248,6 +248,7 @@ impl LauncherView {
             },
         ));
 
+        subscriptions.push(cx.on_focus_lost(window, |this, window, cx| this.recover_focus(window, cx)));
         subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active()
                 && this.is_shown
@@ -482,6 +483,34 @@ impl LauncherView {
         self.focus_region = FocusRegion::Results;
         window.focus(&self.results_focus, cx);
         cx.notify();
+    }
+
+    // PRIVACY: an open result that was removed lets go of its pinned keyframe too.
+    fn drop_viewer(&mut self, cx: &mut Context<Self>) {
+        if self.viewer.take().is_none() {
+            return;
+        }
+        let keep = std::collections::HashSet::new();
+        self.thumbs.set_pinned(keep.clone());
+        if self.thumbs.release_keyframes_outside(&keep) {
+            flush_retired_images_later(cx);
+        }
+    }
+
+    fn recover_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_shown || self.modal_dialog.is_some() || self.agent.status().locked {
+            return;
+        }
+        if let Some(v) = self.viewer.as_ref() {
+            window.focus(&v.focus, cx);
+        } else if self.ask_mode {
+            window.focus(&self.root_focus, cx);
+        } else if self.flat_results.is_empty() {
+            self.focus_search(window, cx);
+        } else {
+            self.focus_region = FocusRegion::Results;
+            window.focus(&self.results_focus, cx);
+        }
     }
 
     fn viewer_go(&mut self, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
@@ -738,7 +767,7 @@ impl LauncherView {
             v.apply_removed(ev, cx);
         });
         if ev.truncated {
-            self.viewer = None;
+            self.drop_viewer(cx);
             self.detail.clear();
             if !self.query_text.trim().is_empty() {
                 self.run_search(cx);
@@ -785,10 +814,7 @@ impl LauncherView {
                 self.pin_viewer_keyframes(cx);
                 self.fetch_viewer_info(cx);
             }
-            None => {
-                self.viewer = None;
-                self.thumbs.set_pinned(std::collections::HashSet::new());
-            }
+            None => self.drop_viewer(cx),
         }
     }
 
@@ -1679,14 +1705,29 @@ impl LauncherView {
         }
     }
 
+    // PRIVACY: A delete question that arrives after a lock or hide, or after the user moved to another capture, is dropped.
+    fn delete_reply_stale(&self, seq: u64, item: &CaptureItem, scope: DeleteScope) -> bool {
+        seq != self.describe_seq
+            || self.agent.status().locked
+            || (scope == DeleteScope::One
+                && self
+                    .selected_index
+                    .and_then(|i| self.flat_results.get(i))
+                    .is_some_and(|cur| cur.id != item.id))
+    }
+
     fn request_delete(&mut self, item: CaptureItem, scope: DeleteScope, cx: &mut Context<Self>) {
         let api_scope = Self::purge_scope_for(&item, scope);
         let agent = self.agent.clone();
+        let seq = self.describe_seq;
         cx.spawn(async move |weak, cx| {
             let res = cx
                 .background_spawn(async move { agent.purge_preview(api_scope) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
+                if this.delete_reply_stale(seq, &item, scope) {
+                    return;
+                }
                 match res {
                     Ok(reply) => {
                         let rows = reply.rows.unwrap_or(0);
@@ -1723,6 +1764,7 @@ impl LauncherView {
         };
 
         let agent = self.agent.clone();
+        let seq = self.describe_seq;
         let api_scope = Self::purge_scope_for(&item, scope);
         cx.spawn_in(window, async move |weak, cx| {
             let fresh = cx
@@ -1731,6 +1773,7 @@ impl LauncherView {
             let _ = weak.update_in(cx, |this, window, cx| {
                 let res = match fresh {
                     FreshPurge::Done(r) => r,
+                    FreshPurge::More(_) if this.delete_reply_stale(seq, &item, scope) => return,
                     FreshPurge::More(more) => {
                         if round < PURGE_CONFIRM_ROUNDS {
                             this.modal_dialog = Some(ModalDialog::Delete {
@@ -3089,8 +3132,11 @@ impl LauncherView {
                 let (title_text, body_text) = match scope {
                     DeleteScope::One => (
                         tr("Delete this capture?"),
-                        tr("It is removed from the store and from search. This cannot be undone.")
-                            .to_string(),
+                        format!(
+                            "{}\n\n{}",
+                            item.name_lines(),
+                            tr("It is removed from the store and from search. This cannot be undone."),
+                        ),
                     ),
                     DeleteScope::App => (
                         tr("Delete all of them?"),
@@ -3202,6 +3248,7 @@ impl LauncherView {
 impl Render for LauncherView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         flush_retired_images(Some(window), cx);
+        crate::fluent::controls::begin_modal_frame(window);
         match (self.modal_dialog.is_some(), self.dialog_return_focus.is_some()) {
             (true, false) => {
                 let deletes = matches!(self.modal_dialog, Some(ModalDialog::Delete { .. }));
@@ -3388,7 +3435,7 @@ impl Render for LauncherView {
             .on_scroll_wheel(|_, _, cx| crate::presence::input(cx))
             .capture_any_mouse_down(|_, _, cx| crate::presence::input(cx))
             .size_full()
-            .when(t.paints_window_bg(), |d| d.bg(t.window_bg))
+            .when_some(t.root_bg(), |d, c| d.bg(c))
             .text_color(t.text_primary)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 this.handle_root_key_down(ev, window, cx);

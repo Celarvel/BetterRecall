@@ -7,9 +7,10 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use br_contracts::edition::SETUP_EDITION_VALUE;
+use br_contracts::languages::SETUP_LANGUAGE_VALUE;
 use br_contracts::{Edition, InstallLayout};
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, WIN32_ERROR};
 use windows::Win32::System::Registry::{
@@ -115,6 +116,26 @@ pub fn read_setup_edition(ctx: &Ctx) -> Option<Edition> {
     } else {
         None
     }
+}
+
+pub fn write_setup_language(ctx: &Ctx, code: &str) -> Result<(), InstallError> {
+    write_reg_sz(&ctx.reg_key(APP_SUBKEY), SETUP_LANGUAGE_VALUE, code)
+}
+
+pub fn clear_setup_language(ctx: &Ctx) {
+    let key = ctx.reg_key(APP_SUBKEY);
+    if let Ok(Some(hkey)) = open_key_opt(&key, KEY_SET_VALUE) {
+        let _ = delete_value_opt(hkey.0, SETUP_LANGUAGE_VALUE);
+    }
+    let _ = delete_key_if_empty(&key);
+}
+
+pub fn registered_install_dirs(ctx: &Ctx) -> Vec<PathBuf> {
+    [(APP_SUBKEY, "InstallPath"), (UNINSTALL_SUBKEY, "InstallLocation")]
+        .into_iter()
+        .filter_map(|(key, name)| read_reg_sz(&ctx.reg_key(key), name).ok().flatten())
+        .map(|v| PathBuf::from(v.trim().trim_matches('"')))
+        .collect()
 }
 
 pub fn write_run_once_cleanup(ctx: &Ctx, command: &str) -> Result<(), InstallError> {

@@ -303,6 +303,15 @@ impl PipeLineReader {
         timeout: Option<Duration>,
         ct: &CancelToken,
     ) -> Result<Option<String>, LineError> {
+        self.read_line_with(|_| max_bytes, timeout, ct)
+    }
+
+    pub fn read_line_with(
+        &mut self,
+        max_bytes: impl Fn(&[u8]) -> usize,
+        timeout: Option<Duration>,
+        ct: &CancelToken,
+    ) -> Result<Option<String>, LineError> {
         let mut acc = Vec::new();
         loop {
             if self.start == self.end {
@@ -323,10 +332,11 @@ impl PipeLineReader {
             let slice = &self.buf[self.start..self.end];
             let nl = slice.iter().position(|&b| b == b'\n');
             let take = nl.unwrap_or(slice.len());
-            if acc.len() + take > max_bytes {
-                return Err(LineError::TooLong(max_bytes));
-            }
             acc.extend_from_slice(&slice[..take]);
+            let max = max_bytes(&acc);
+            if acc.len() > max {
+                return Err(LineError::TooLong(max));
+            }
             self.start += take;
             if nl.is_some() {
                 self.start += 1;

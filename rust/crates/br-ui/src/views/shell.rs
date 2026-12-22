@@ -435,6 +435,9 @@ impl MainShell {
                 }
             },
         ));
+        subscriptions.push(cx.observe_in(&settings_view, window, |this, _, window, cx| {
+            this.drop_left_prompts(window, cx);
+        }));
         subscriptions.push(cx.observe_in(&bench_view, window, |this, _, window, cx| {
             this.on_bench_changed(window, cx);
         }));
@@ -467,6 +470,9 @@ impl MainShell {
             window,
             |this, _, ev: &AboutEvent, window, cx| match ev {
                 AboutEvent::ShowDonate => this.open_donate(false, window, cx),
+                AboutEvent::OpenSettings(group) => {
+                    this.navigate(Page::Settings, Some(group.to_string()), window, cx);
+                }
             },
         ));
         subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
@@ -851,7 +857,7 @@ impl MainShell {
         if locked {
             // PRIVACY: drop all cached history, thumbnails, replays, and active playback immediately when the store locks.
             self.drop_data_pages(window, cx);
-            // LOCK: the Recall Gate Editor holds the rules text; close it without keeping unsaved edits.
+            // LOCK: the Recall Gate Editor holds the rules text; close it. Unsaved edits stay in this process's memory only and come back after unlock.
             cx.defer(crate::views::gate_editor::close_now);
             if is_data_page(self.active_page) && !self.danger_wipe_mode {
                 self.unlock_view
@@ -919,6 +925,10 @@ impl MainShell {
         self.timeline_full_window = false;
         self.chat_view.update(cx, |c, cx| c.on_lock(window, cx));
         self.audit_view.update(cx, |v, cx| v.on_lock(cx));
+        cx.defer_in(window, |this, window, cx| {
+            this.mcp_view.update(cx, |v, cx| v.drop_prompts(window, cx));
+            this.mcp_settings_view.update(cx, |v, cx| v.drop_prompts(window, cx));
+        });
         self.danger_view.update(cx, |v, cx| v.on_lock(window, cx));
         flush_retired_images_later(cx);
     }
@@ -1258,7 +1268,7 @@ impl MainShell {
             self.donate_checked = true;
             self.donate_deferred = false;
         } else {
-            crate::fluent::controls::take_return_focus();
+            crate::fluent::controls::take_return_focus(window);
         }
         self.donate_hide = self.agent.settings().ui.donate_hidden;
         self.donate_open = true;
@@ -1282,7 +1292,7 @@ impl MainShell {
             })
             .detach();
         }
-        let back = crate::fluent::controls::take_return_focus().unwrap_or_else(|| self.focus_handle.clone());
+        let back = crate::fluent::controls::take_return_focus(window).unwrap_or_else(|| self.focus_handle.clone());
         window.focus(&back, cx);
         cx.notify();
     }
@@ -1327,6 +1337,19 @@ impl MainShell {
             });
         })
         .into_any_element()
+    }
+
+    fn drop_left_prompts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = self.active_page;
+        if !in_settings(page) {
+            self.settings_view.update(cx, |v, cx| v.on_leave(window, cx));
+        }
+        if !in_settings(page) || self.settings_view.read(cx).route().sub() != Some("mcpTools") {
+            self.mcp_settings_view.update(cx, |v, cx| v.drop_prompts(window, cx));
+        }
+        if page != Page::Mcp {
+            self.mcp_view.update(cx, |v, cx| v.drop_prompts(window, cx));
+        }
     }
 
     fn refresh_mcp_settings_if_shown(&mut self, cx: &mut Context<Self>) {
@@ -1424,6 +1447,7 @@ impl MainShell {
             self.settings_view
                 .update(cx, |v, cx| v.show_page_group(g, settings_from_outside, cx));
         }
+        cx.defer_in(window, |this, window, cx| this.drop_left_prompts(window, cx));
         self.explicit_unlock_overlay = false;
         self.danger_wipe_mode =
             page == Page::Danger && param.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("wipe"));
@@ -1643,9 +1667,9 @@ impl MainShell {
         gpui::canvas(
             move |_, window, cx| {
                 crate::fluent::controls::note_return_focus(window, cx);
-                let now_modal = crate::fluent::controls::modal_shown();
+                let now_modal = crate::fluent::controls::modal_shown(window);
                 let (was_modal, start) = state.get();
-                let faded = !now_modal && was_modal && crate::fluent::controls::take_faded_out();
+                let faded = !now_modal && was_modal && crate::fluent::controls::take_faded_out(window);
                 let start = if now_modal {
                     None
                 } else if was_modal && !reduced && !faded {
@@ -1675,8 +1699,8 @@ impl Render for MainShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::views::frame_stats::tick(self.active_page, window);
         flush_retired_images(Some(window), cx);
-        let had_modal = crate::fluent::controls::modal_shown();
-        crate::fluent::controls::begin_modal_frame();
+        let had_modal = crate::fluent::controls::modal_shown(window);
+        crate::fluent::controls::begin_modal_frame(window);
         if self.recovery_open || self.reset_confirm_open || self.border_dialog.is_some() || self.donate_open {
             crate::fluent::controls::note_dialog();
         }
@@ -2500,7 +2524,7 @@ impl Render for MainShell {
             .on_scroll_wheel(|_, _, cx| crate::presence::input(cx))
             .capture_any_mouse_down(|_, _, cx| crate::presence::input(cx))
             .size_full()
-            .when(t.paints_window_bg(), |d| d.bg(t.window_bg))
+            .when_some(t.root_bg(), |d, c| d.bg(c))
             .text_color(t.text_primary)
             .child(FluentTitleBar::new("BetterRecall"))
             .child(nav_view)

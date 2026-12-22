@@ -19,7 +19,7 @@ from ctypes import wintypes as wt
 from pathlib import Path
 
 DEFAULT_LAYOUT = r"E:\BetterRecall\artifacts\release\layout"
-DEFAULT_PDB_ROOTS = [r"J:\Agent\projects", r"E:\BetterRecall\artifacts"]
+DEFAULT_PDB_ROOTS = [r"J:\Agent\projects", r"E:\BetterRecall\artifacts", r"K:\cache\br-target"]
 TOKEN = re.compile(r"([\w.\-]+\.(?:exe|dll))\+0x([0-9a-fA-F]+)")
 
 

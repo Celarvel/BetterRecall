@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use br_contracts::gate_names::{GATE_RULE_NAME_ERROR, gate_rule_and_payload, gate_rule_arg};
 use br_contracts::{
     AgentStatus, AiDefaults, AiStatus, AuditEntry, BenchReport, CaptureDetail, CaptureKind,
     CaptureMeta, ChatDetail, ChatEvent as WireChatEvent, ChatSummary, DataPaths, DescribePreview,
@@ -37,7 +38,7 @@ use crate::core_json::{
 use crate::crypto::{BlobCipher, HelloVerifyResult, KeyVault, PasswordCheck, UnlockPassword};
 use crate::ipc::audit_throttle::AuditThrottle;
 use crate::ipc::gate_callers::{
-    AnswerEffect, CallerAnswer, CallerVerdict, GateCallers, OutsideCall, signer_label,
+    AnswerEffect, CallerAnswer, CallerVerdict, GateCallers, OutsideCall, OutsideCaller, signer_label,
 };
 use crate::ipc::local_api_token::LocalApiShared;
 use crate::ipc::mcp_gate::{McpClientInfo, McpGate};
@@ -151,7 +152,7 @@ impl ClientSession {
 
 struct PurgeTicket {
     scope: Option<PurgeScope>,
-    expires: DateTime<Utc>,
+    expires: Instant,
     span: Option<ChronoDuration>,
 }
 
@@ -173,7 +174,7 @@ impl Drop for ActiveExportGuard<'_> {
 struct DescribeTicket {
     capture_id: String,
     image: OutgoingImage,
-    expires: DateTime<Utc>,
+    expires: Instant,
     drop_at: Instant,
     provider: String,
     endpoint: String,
@@ -381,7 +382,7 @@ pub struct CommandDeps {
 }
 
 type RemovedHandler = Arc<dyn Fn(&PurgeNotice) + Send + Sync>;
-type EpochStamp = Mutex<(DateTime<Utc>, u64)>;
+type EpochStamp = Mutex<(Option<Instant>, u64)>;
 
 pub struct CommandProcessor {
     d: CommandDeps,
@@ -406,6 +407,7 @@ pub struct CommandProcessor {
     removed_listeners: Arc<Mutex<Vec<(u64, RemovedHandler)>>>,
     next_removed_id: AtomicU64,
     lock_cts: Arc<Mutex<CancelSource>>,
+    ai_cts: Arc<Mutex<CancelSource>>,
     unlocked_with_passphrase: AtomicBool,
     active_exports: AtomicUsize,
     ui_status_streams: AtomicUsize,
@@ -649,6 +651,9 @@ impl CommandProcessor {
 
         let lock_cts_status = lock_cts.clone();
         let lock_cts_panic = lock_cts.clone();
+        let ai_cts = Arc::new(Mutex::new(CancelSource::new()));
+        let ai_cts_status = ai_cts.clone();
+        let ai_cts_panic = ai_cts.clone();
         let describe_tickets: DescribeTickets = Arc::new(Mutex::new(HashMap::new()));
         let tickets_status = describe_tickets.clone();
         let tickets_panic = describe_tickets.clone();
@@ -714,6 +719,7 @@ impl CommandProcessor {
                     pipe_epoch_status.fetch_add(1, Ordering::AcqRel);
                 }
                 clear_describe_tickets(&tickets_status, &epoch_status);
+                cancel_lock_cts(&ai_cts_status);
                 if let Some(ref c) = chat_for_status {
                     c.stop_all();
                     c.forget_approvals();
@@ -739,6 +745,7 @@ impl CommandProcessor {
             pipe_epoch_panic.fetch_add(1, Ordering::AcqRel);
             gate_sub_panic.fetch_add(1, Ordering::AcqRel);
             cancel_lock_cts(&lock_cts_panic);
+            cancel_lock_cts(&ai_cts_panic);
             clear_describe_tickets(&tickets_panic, &epoch_panic);
             gate_panic.clear_temporary();
             gate_callers_panic.clear();
@@ -754,7 +761,11 @@ impl CommandProcessor {
 
         if let Some(ref c) = chat {
             let chat_for_settings = c.clone();
+            let ai_cts_settings = ai_cts.clone();
             guards.push(deps.settings.on_changed_guarded(move |s| {
+                if !s.ai.enabled {
+                    cancel_lock_cts(&ai_cts_settings);
+                }
                 if !AiDefaults::ask_on(&s.ai) {
                     chat_for_settings.stop_all();
                 }
@@ -768,10 +779,10 @@ impl CommandProcessor {
             gate_callers,
             local_api,
             connect_audit: AuditThrottle::new(Duration::from_secs(60), 30, 512),
-            last_unlock: Mutex::new((DateTime::<Utc>::MIN_UTC, 0)),
-            last_presence: Mutex::new((DateTime::<Utc>::MIN_UTC, 0)),
-            last_no_hello_purge: Mutex::new((DateTime::<Utc>::MIN_UTC, 0)),
-            last_no_hello_purge_pw: Mutex::new((DateTime::<Utc>::MIN_UTC, 0)),
+            last_unlock: Mutex::new((None, 0)),
+            last_presence: Mutex::new((None, 0)),
+            last_no_hello_purge: Mutex::new((None, 0)),
+            last_no_hello_purge_pw: Mutex::new((None, 0)),
             now: Mutex::new(Arc::new(Utc::now)),
             status_heartbeat_ms: AtomicI64::new(60_000),
             idle_timeout_override_ms: AtomicI64::new(0),
@@ -785,6 +796,7 @@ impl CommandProcessor {
             removed_listeners: Arc::new(Mutex::new(Vec::new())),
             next_removed_id: AtomicU64::new(1),
             lock_cts,
+            ai_cts,
             unlocked_with_passphrase: AtomicBool::new(false),
             active_exports: AtomicUsize::new(0),
             ui_status_streams: AtomicUsize::new(0),
@@ -861,7 +873,9 @@ impl CommandProcessor {
     }
 
     pub fn on_store_purged(&self, n: &PurgeNotice) {
-        self.gate_sub_epoch.fetch_add(1, Ordering::AcqRel);
+        if n.by_user() {
+            self.gate_sub_epoch.fetch_add(1, Ordering::AcqRel);
+        }
         if n.reason == "all" {
             self.purge_all_epoch.fetch_add(1, Ordering::AcqRel);
         }
@@ -975,10 +989,13 @@ impl CommandProcessor {
         let stream = conn.stream;
         let mut reader = Some(PipeLineReader::new(stream.clone(), 8192));
         let mut pending_rx: Option<mpsc::Receiver<PendingRead>> = None;
-        let max_line = if conn.kind == PipeKind::Ui {
-            LineProtocol::MAX_UI_REQUEST_BYTES
-        } else {
-            LineProtocol::MAX_REQUEST_BYTES
+        let from_ui = conn.kind == PipeKind::Ui;
+        let max_line = move |start: &[u8]| {
+            if from_ui {
+                LineProtocol::MAX_UI_REQUEST_BYTES
+            } else {
+                LineProtocol::request_limit(start)
+            }
         };
 
         while !ct.is_cancelled() && !stream.is_closed() {
@@ -1007,7 +1024,7 @@ impl CommandProcessor {
                 reader
                     .as_mut()
                     .expect("reader present")
-                    .read_line(max_line, idle_timeout, ct)
+                    .read_line_with(max_line, idle_timeout, ct)
             };
 
             let line = match read_res {
@@ -1042,7 +1059,7 @@ impl CommandProcessor {
                 let _ = thread::Builder::new()
                     .name("BetterRecall.PipeLongRead".to_string())
                     .spawn(move || {
-                        let res = bg_reader.read_line(max_line, None, &ct_bg);
+                        let res = bg_reader.read_line_with(max_line, None, &ct_bg);
                         let eof_or_err = matches!(&res, Ok(None) | Err(_));
                         if eof_or_err {
                             req_cts_bg.cancel();
@@ -1162,6 +1179,12 @@ impl CommandProcessor {
             return true;
         }
         if parts.len() >= 2 && parts[0].eq_ignore_ascii_case("search") {
+            return true;
+        }
+        if parts.len() >= 3
+            && parts[0].eq_ignore_ascii_case("ai")
+            && parts[1].eq_ignore_ascii_case("ruleassist-send")
+        {
             return true;
         }
         if parts.len() == 3
@@ -1641,6 +1664,10 @@ impl CommandProcessor {
         list
     }
 
+    pub fn ui_unlocked(&self) -> bool {
+        self.d.agent.is_unlocked()
+    }
+
     pub fn is_locked(&self, kind: PipeKind) -> bool {
         self.lock_error(kind).is_some()
     }
@@ -1712,6 +1739,16 @@ impl CommandProcessor {
             && (!self.uses_password() || !self.d.password.as_ref().is_some_and(|p| p.is_set()))
     }
 
+    // PRIVACY: describe and Rule Assist take this token before their lock and AI checks, so a lock, panic or AI off that follows always stops the upload.
+    fn ai_request(&self, ct: &CancelToken) -> CancelSource {
+        let stop = self
+            .ai_cts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .token();
+        CancelSource::linked2(ct, &stop)
+    }
+
     fn lock_token(&self, kind: PipeKind) -> CancelToken {
         if self.is_locked(kind) {
             return CancelToken::cancelled();
@@ -1732,6 +1769,7 @@ impl CommandProcessor {
             .store(false, Ordering::Release);
         self.pipe_lock_epoch.fetch_add(1, Ordering::AcqRel);
         cancel_lock_cts(&self.lock_cts);
+        cancel_lock_cts(&self.ai_cts);
         clear_describe_tickets(&self.describe_tickets, &self.describe_epoch);
         self.mcp_gate.clear_temporary();
         self.gate_callers.clear();
@@ -1756,13 +1794,12 @@ impl CommandProcessor {
     ) -> Result<(String, McpClientInfo), Reply> {
         // PRIVACY: outside Recall Gate callers must be pinned in gate.outsideClients (SHA-256 or signer); empty list means nobody.
         // PRIVACY: identity is bound to the process that connected; a reused PID or another image is refused.
-        let info = self.d.agent.gate_caller(s.pid, s.created, &s.image);
+        let OutsideCaller { info, once_key } = self.d.agent.gate_caller(s.pid, s.created, &s.image);
         let st = self.settings();
-        let process = s.created.map(|c| (s.pid, c));
         let (verdict, prompt) = self.gate_callers.check(
             &info,
             &s.image,
-            process,
+            once_key.as_deref(),
             &st.gate.outside_clients,
             &st.gate.outside_blocked,
         );
@@ -1824,33 +1861,41 @@ impl CommandProcessor {
             if !current.mcp.bypass_permissions && s.mcp.bypass_permissions {
                 self.audit(session, "mcp bypassPermissions on", 1, "");
             }
-            if let Some(ref home) = self.d.home {
-                let db = (self.d.store)();
-                if let Err(e) =
+            if let Some(ref home) = self.d.home
+                && let Err(e) =
                     crate::privacy_log::append(home, self.now(), "settings_weakened", weakened)
-                {
-                    Log::warn_err("privacy.log append failed", &e.to_string());
-                }
-                if let Err(e) = crate::settings_guard::SettingsGuard::write(
-                    home,
-                    &self.d.keys,
-                    db.as_deref(),
-                    s,
-                ) {
-                    Log::warn_err("settings-guard write failed", &e);
-                }
+            {
+                Log::warn_err("privacy.log append failed", &e.to_string());
             }
             self.d.agent.notify_privacy(
                 "BetterRecall privacy changed",
                 &format!("Privacy protection was lowered: {keys_str}"),
             );
-        } else if let Some(ref home) = self.d.home {
-            let db = (self.d.store)();
-            crate::settings_guard::SettingsGuard::update_if_valid(
-                home,
-                &self.d.keys,
-                db.as_deref(),
-                s,
+            self.confirm_guarded(s, weakened);
+        }
+    }
+
+    fn confirm_guarded(&self, s: &Settings, weakened: &[&'static str]) {
+        let Some(ref home) = self.d.home else {
+            return;
+        };
+        let db = (self.d.store)();
+        if let Err(e) = crate::settings_guard::SettingsGuard::confirm(
+            home,
+            &self.d.keys,
+            db.as_deref(),
+            s,
+            weakened,
+        ) {
+            self.d.settings.approve_weaker(weakened);
+            if !self.d.keys.key_loaded() {
+                Log::info("settings-guard: key not loaded, approved change recorded later");
+                return;
+            }
+            Log::warn_err("settings-guard write failed", &e);
+            self.d.agent.notify_privacy(
+                "BetterRecall privacy changed",
+                "This change is active, but its signed copy could not be saved. BetterRecall may undo it at the next start. Check for free disk space, then change the setting again.",
             );
         }
     }
@@ -2815,7 +2860,7 @@ impl CommandProcessor {
     }
 
     fn new_purge_token(&self, s: &mut ClientSession, scope: Option<PurgeScope>) -> String {
-        let now = self.now();
+        let now = self.monotonic_now();
         s.purge_tokens.retain(|_, v| v.expires > now);
         let mut bytes = [0u8; 16];
         win32::fill_random(&mut bytes);
@@ -2833,7 +2878,7 @@ impl CommandProcessor {
             token.clone(),
             PurgeTicket {
                 scope,
-                expires: now + ChronoDuration::seconds(30),
+                expires: now + Duration::from_secs(30),
                 span,
             },
         );
@@ -2881,11 +2926,10 @@ impl CommandProcessor {
                 if args.len() != 2 {
                     return Reply::err(usage);
                 }
-                let now = self.now();
                 let Some(ticket) = s.purge_tokens.remove(args[1]) else {
                     return Reply::err(Self::ERR_TOKEN);
                 };
-                if ticket.expires <= now {
+                if ticket.expires <= self.monotonic_now() {
                     return Reply::err(Self::ERR_TOKEN);
                 }
                 if ui
@@ -2951,6 +2995,7 @@ impl CommandProcessor {
                     );
                 }
                 self.audit(s, "purge", n as i32, "");
+                self.tell_replays_kept(&scope2, n);
                 return Reply::ok(
                     CoreJson::to_string(&PurgeResult {
                         purged: n as i32,
@@ -2963,16 +3008,10 @@ impl CommandProcessor {
                 if self.d.keys.wrong_account() {
                     return Reply::err(Self::ERR_WRONG_ACCOUNT);
                 }
-                let now = self.now();
                 let pw = self.d.password.as_deref();
-                let last_u = self.stamp(&self.last_unlock);
-                let recent_unlock =
-                    now.signed_duration_since(last_u) <= ChronoDuration::seconds(60);
-                let last_nh = self.stamp(&self.last_no_hello_purge);
-                let recent_nh = now.signed_duration_since(last_nh) <= ChronoDuration::seconds(60);
-                let last_nh_pw = self.stamp(&self.last_no_hello_purge_pw);
-                let recent_nh_pw =
-                    now.signed_duration_since(last_nh_pw) <= ChronoDuration::seconds(60);
+                let recent_unlock = self.recent(&self.last_unlock);
+                let recent_nh = self.recent(&self.last_no_hello_purge);
+                let recent_nh_pw = self.recent(&self.last_no_hello_purge_pw);
 
                 let locked_wipe = self.hello_missing() && recent_nh;
                 if args.len() == 1 {
@@ -3015,7 +3054,7 @@ impl CommandProcessor {
                             };
                         }
                         PasswordCheck::Ok => {
-                            self.set_stamp(&self.last_no_hello_purge_pw, now);
+                            self.set_stamp(&self.last_no_hello_purge_pw);
                         }
                     }
                 } else {
@@ -3105,6 +3144,24 @@ impl CommandProcessor {
             })
             .unwrap(),
         )
+    }
+
+    fn tell_replays_kept(&self, scope: &PurgeScope, purged: usize) {
+        let text = match (scope.kind.as_str(), scope.from, scope.to) {
+            ("last" | "range", Some(from), Some(to)) => {
+                let clips = self.d.agent.list_replays();
+                match clips.iter().filter(|c| c.overlaps(from, to)).count() {
+                    0 => return,
+                    1 => "1 saved replay from that time was kept. You can delete it on the Replays page.".to_string(),
+                    n => format!("{n} saved replays from that time were kept. You can delete them on the Replays page."),
+                }
+            }
+            ("app" | "site", ..) if purged > 0 && !self.d.agent.list_replays().is_empty() => {
+                "Saved replays were not changed. If one shows what you deleted, delete it on the Replays page.".to_string()
+            }
+            _ => return,
+        };
+        self.d.agent.notify_privacy("Saved replays kept", &text);
     }
 
     fn unlock(&self, s: &ClientSession, rest: &str, ct: &CancelToken) -> Reply {
@@ -3238,12 +3295,12 @@ impl CommandProcessor {
         }
         self.unlocked_with_passphrase
             .store(passphrase_checked || rewrap, Ordering::Release);
-        self.set_stamp(&self.last_unlock, self.now());
+        self.set_stamp(&self.last_unlock);
 
         if (key_needs || require_passphrase) && rest.is_empty() {
             if !was_unlocked && self.d.agent.is_unlocked() {
                 self.d.agent.lock();
-                self.set_stamp(&self.last_unlock, self.now());
+                self.set_stamp(&self.last_unlock);
             }
             return Self::unlock_reply(false, None);
         }
@@ -3265,7 +3322,7 @@ impl CommandProcessor {
         let pw = self.d.password.as_deref();
         let pw_set = pw.is_some_and(UnlockPassword::is_set);
         if rest.is_empty() {
-            self.set_stamp(&self.last_no_hello_purge, self.now());
+            self.set_stamp(&self.last_no_hello_purge);
             return if pw_set {
                 Reply::err(Self::ERR_HELLO_MISSING)
             } else {
@@ -3323,7 +3380,7 @@ impl CommandProcessor {
 
     fn open_verified(&self, s: &ClientSession, what: &str) -> Reply {
         self.d.agent.open_read_gate();
-        self.set_stamp(&self.last_unlock, self.now());
+        self.set_stamp(&self.last_unlock);
         self.audit(s, what, 1, "");
         let until = self.d.agent.get_status().unlocked_until;
         Self::unlock_reply(true, until)
@@ -4013,11 +4070,10 @@ impl CommandProcessor {
             }
             "ruleassist-preview" if !tail.is_empty() => {
                 let ai = self.live().ai;
-                let (name, red, request) = match self.rule_assist_prep(&ai, tail) {
+                let (_, red) = match self.rule_assist_prep(&ai, tail) {
                     Ok(x) => x,
                     Err(e) => return Reply::err(e),
                 };
-                let name = name.as_str();
                 Reply::ok(
                     serde_json::json!({
                         "provider": ai.provider,
@@ -4025,14 +4081,15 @@ impl CommandProcessor {
                         "docsVersion": crate::ai::rule_assist::docs_version(),
                         "rule": red.text,
                         "redacted": red.count,
-                        "message": crate::ai::rule_assist::user_message(name, &red.text, &request),
+                        "message": crate::ai::rule_assist::user_message(&red),
                     })
                     .to_string(),
                 )
             }
             "ruleassist-send" if !tail.is_empty() => {
+                let stop = self.ai_request(ct);
                 let ai = self.live().ai;
-                let (name, red, request) = match self.rule_assist_prep(&ai, tail) {
+                let (name, red) = match self.rule_assist_prep(&ai, tail) {
                     Ok(x) => x,
                     Err(e) => return Reply::err(e),
                 };
@@ -4047,13 +4104,14 @@ impl CommandProcessor {
                 let Some(ref chat) = self.chat else {
                     return Reply::err(Self::ERR_AI_OFF);
                 };
-                let message = crate::ai::rule_assist::user_message(&name, &red.text, &request);
-                let answer = chat.complete_once(&crate::ai::rule_assist::system_text(), &message, ct);
+                let message = crate::ai::rule_assist::user_message(&red);
+                let answer =
+                    chat.complete_once(&crate::ai::rule_assist::system_text(), &message, &stop.token());
                 let provider = ai.provider.clone();
                 match answer {
                     Ok(text) => {
                         let text = crate::ai::rule_assist::strip_fences(&text);
-                        let back = crate::ai::rule_assist::restore(&text, &red.secrets);
+                        let back = red.restore(&text);
                         self.audit(s, &format!("ai ruleassist {provider} {}", Self::audit_rule_name(&name)), 1, "");
                         Reply::ok(
                             serde_json::json!({
@@ -4097,7 +4155,7 @@ impl CommandProcessor {
         &self,
         ai: &br_contracts::AiSettings,
         tail: &str,
-    ) -> Result<(String, crate::ai::rule_assist::Redacted, String), &'static str> {
+    ) -> Result<(String, crate::ai::rule_assist::Redacted), &'static str> {
         if !AiDefaults::rule_assist_on(ai) {
             return Err(Self::ERR_RULE_ASSIST_OFF);
         }
@@ -4117,18 +4175,20 @@ impl CommandProcessor {
             return Err(Self::ERR_RULE_ASSIST_SIZE);
         }
         let red = crate::ai::rule_assist::redact_for_send(
+            name,
             rule,
+            request,
             AiDefaults::rule_placeholders(ai),
             &crate::ai::BasicTextRedactor,
         );
-        let request = crate::ai::TextRedactor::redact(&crate::ai::BasicTextRedactor, request);
-        Ok((name.to_string(), red, request))
+        Ok((name.to_string(), red))
     }
 
     fn describe(&self, s: &mut ClientSession, args: &[&str], ct: &CancelToken) -> Reply {
         if args.len() != 2 {
             return Reply::err(Self::USAGE_DESCRIBE);
         }
+        let stop = self.ai_request(ct);
         let ai = self.live().ai;
         let (Some(ai_key), Some(describer)) = (self.d.ai_key.as_ref(), self.d.describer.as_ref())
         else {
@@ -4142,12 +4202,13 @@ impl CommandProcessor {
         }
         let key_needed = !AiDefaults::key_optional(&ai.provider);
         let now = self.now();
+        let mono = self.monotonic_now();
         let mut all_tickets = self
             .describe_tickets
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let tickets = all_tickets.entry(s.id).or_default();
-        tickets.retain(|_, v| v.expires > now);
+        tickets.retain(|_, v| v.expires > mono);
         drop(all_tickets);
 
         match args[0].to_ascii_lowercase().as_str() {
@@ -4242,8 +4303,7 @@ impl CommandProcessor {
                     DescribeTicket {
                         capture_id: id.to_string(),
                         image: outgoing,
-                        expires: now
-                            + ChronoDuration::seconds(Self::DESCRIBE_TICKET_TTL.as_secs() as i64),
+                        expires: mono + Self::DESCRIBE_TICKET_TTL,
                         drop_at: Instant::now()
                             + Self::DESCRIBE_TICKET_TTL
                             + Duration::from_secs(1),
@@ -4270,7 +4330,7 @@ impl CommandProcessor {
                 let Some(ticket) = taken else {
                     return Reply::err(Self::ERR_TOKEN);
                 };
-                if ticket.expires <= now {
+                if ticket.expires <= mono {
                     return Reply::err(Self::ERR_TOKEN);
                 }
                 if let Some(locked) = self.lock_error_for(s) {
@@ -4294,7 +4354,7 @@ impl CommandProcessor {
                 if let Some(over) = AiBudget::check(&AiBudget::usage(&store, &ai, now)) {
                     return Reply::err(&over.message);
                 }
-                match describer.describe(&ai, key.as_deref(), &ticket.image, ct) {
+                match describer.describe(&ai, key.as_deref(), &ticket.image, &stop.token()) {
                     Ok(result) => {
                         let _ = store.add_ai_usage(&AiBudget::today(now), 1, 0);
                         self.audit(s, &verb, 1, &sha);
@@ -4315,6 +4375,13 @@ impl CommandProcessor {
                     Err(DescribeError::Cancelled) => {
                         if ct.is_cancelled() {
                             Reply::err_close(Self::ERR_INTERNAL)
+                        } else if stop.is_cancelled() {
+                            self.audit(s, &verb, 0, &sha);
+                            Reply::err(if self.live().ai.enabled {
+                                self.lock_error_for(s).unwrap_or(Self::ERR_LOCKED)
+                            } else {
+                                Self::ERR_AI_OFF
+                            })
                         } else {
                             self.audit(s, &verb, 0, &sha);
                             Reply::err(Self::ERR_PROVIDER_TIMEOUT)
@@ -4348,29 +4415,25 @@ impl CommandProcessor {
         false
     }
 
-    fn set_stamp(&self, m: &EpochStamp, at: DateTime<Utc>) {
+    fn set_stamp(&self, m: &EpochStamp) {
         let epoch = self.pipe_lock_epoch.load(Ordering::SeqCst);
-        *m.lock().unwrap_or_else(|e| e.into_inner()) = (at, epoch);
+        *m.lock().unwrap_or_else(|e| e.into_inner()) = (Some(self.monotonic_now()), epoch);
     }
 
-    fn stamp(&self, m: &EpochStamp) -> DateTime<Utc> {
+    // PRIVACY: presence, unlock and token ages use the monotonic clock, so setting the PC clock back never makes an old check count as new.
+    fn recent(&self, m: &EpochStamp) -> bool {
         let (at, epoch) = *m.lock().unwrap_or_else(|e| e.into_inner());
-        if epoch == self.pipe_lock_epoch.load(Ordering::SeqCst) {
-            at
-        } else {
-            DateTime::<Utc>::MIN_UTC
-        }
+        epoch == self.pipe_lock_epoch.load(Ordering::SeqCst)
+            && at.is_some_and(|at| {
+                self.monotonic_now().saturating_duration_since(at) <= Duration::from_secs(60)
+            })
     }
 
     fn fresh_presence(&self) -> bool {
         if br_contracts::developer::active(&self.settings()) {
             return true;
         }
-        let last_u = self.stamp(&self.last_unlock);
-        let last_p = self.stamp(&self.last_presence);
-        let latest = last_u.max(last_p);
-        latest != DateTime::<Utc>::MIN_UTC
-            && self.now().signed_duration_since(latest) <= ChronoDuration::seconds(60)
+        self.recent(&self.last_unlock) || self.recent(&self.last_presence)
     }
 
     // PRIVACY: confirm-presence is accepted only over the trusted UI pipe and gates weakening privacy settings for 60 seconds.
@@ -4402,7 +4465,7 @@ impl CommandProcessor {
                     };
                 }
                 PasswordCheck::Ok => {
-                    self.set_stamp(&self.last_presence, self.now());
+                    self.set_stamp(&self.last_presence);
                     self.audit(s, "confirm-presence password", 1, "");
                     return Reply::ok("null".to_string());
                 }
@@ -4415,7 +4478,7 @@ impl CommandProcessor {
                 .agent
                 .verify_user_message(Self::PRESENCE_HELLO_MESSAGE, ct);
             if res.is_verified() {
-                self.set_stamp(&self.last_presence, self.now());
+                self.set_stamp(&self.last_presence);
                 self.audit(s, "confirm-presence hello", 1, "");
                 return Reply::ok("null".to_string());
             }
@@ -4431,7 +4494,7 @@ impl CommandProcessor {
             return Reply::err(Self::ERR_HELLO_MISSING);
         }
         if self.d.agent.is_unlocked() && !self.key_needs_passphrase() {
-            self.set_stamp(&self.last_presence, self.now());
+            self.set_stamp(&self.last_presence);
             Log::info(
                 "confirm-presence: no Hello or password on this PC; accepted from unlocked UI pipe",
             );
@@ -4452,6 +4515,10 @@ impl CommandProcessor {
             Log::info("consent without presence: no Hello or password on this PC");
         }
         self.d.agent.consent();
+        let now = self.settings();
+        if now.capture.consented {
+            self.confirm_guarded(&now, &["capture.consented"]);
+        }
         self.audit(s, "settings privacy consent", 1, "");
         if let Some(ref home) = self.d.home
             && let Err(e) = crate::privacy_log::append(home, self.now(), "consent", &[])
@@ -5392,15 +5459,14 @@ impl CommandProcessor {
             // LOCK: pinned callers get the public projection while locked; runs follow the rule's while_locked in the engine.
             let res = match sub.as_str() {
                 "run" => {
-                    let (rule, _) = split_verb(sub_rest);
-                    if !valid_gate_rule_name(rule) {
+                    let Some((rule, payload)) = gate_rule_and_payload(sub_rest) else {
                         if s.http {
                             self.audit(s, &format!("{verb_audit} refused invalid"), 0, "");
                         }
-                        return Reply::err("Invalid rule name.");
-                    }
+                        return Reply::err(GATE_RULE_NAME_ERROR);
+                    };
                     let payload =
-                        match validate_outside_payload(raw_rest(raw_rest(raw_rest_str)).trim()) {
+                        match validate_outside_payload(payload) {
                             Ok(p) => p,
                             Err(e) => {
                                 if s.http {
@@ -5410,7 +5476,7 @@ impl CommandProcessor {
                             }
                         };
                     self.d.agent.gate(GateCall::Run {
-                        rule: rule.to_string(),
+                        rule,
                         dry: false,
                         source: GateSource::Outside,
                         payload,
@@ -5473,16 +5539,15 @@ impl CommandProcessor {
                     .gate(GateCall::OutsideList)
                     .map(|json| public_rule_list(&json, sub == "status")),
                 "history" => {
-                    let rule = sub_rest.trim();
-                    if !valid_gate_rule_name(rule) {
+                    let Some(rule) = gate_rule_arg(sub_rest) else {
                         if s.http {
                             self.audit(s, &format!("{verb_audit} refused invalid"), 0, "");
                         }
-                        return Reply::err("Invalid rule name.");
-                    }
+                        return Reply::err(GATE_RULE_NAME_ERROR);
+                    };
                     self.d
                         .agent
-                        .gate(GateCall::OutsideHistory { rule: rule.to_string() })
+                        .gate(GateCall::OutsideHistory { rule })
                         .map(|json| public_history(&json))
                 }
                 _ => {
@@ -5524,11 +5589,12 @@ impl CommandProcessor {
             "get" if sub_rest.is_empty() => GateCall::Get,
             "export" if sub_rest.is_empty() => GateCall::Export,
             "set" => {
-                let Ok(toml) = serde_json::from_str::<String>(raw_payload) else {
+                let Some((toml, base)) = gate_set_payload(raw_payload) else {
                     return Reply::err("Invalid TOML string.");
                 };
                 GateCall::Set {
                     toml,
+                    base,
                     presence_ok: self.fresh_presence(),
                 }
             }
@@ -5542,12 +5608,11 @@ impl CommandProcessor {
                 }
             }
             "run" => {
-                let rule = sub_rest.trim();
-                if !valid_gate_rule_name(rule) {
-                    return Reply::err("Invalid rule name.");
-                }
+                let Some(rule) = gate_rule_arg(sub_rest) else {
+                    return Reply::err(GATE_RULE_NAME_ERROR);
+                };
                 GateCall::Run {
-                    rule: rule.to_string(),
+                    rule,
                     dry: false,
                     source: GateSource::Ui,
                     payload: None,
@@ -5555,12 +5620,11 @@ impl CommandProcessor {
                 }
             }
             "dry-run" => {
-                let rule = sub_rest.trim();
-                if !valid_gate_rule_name(rule) {
-                    return Reply::err("Invalid rule name.");
-                }
+                let Some(rule) = gate_rule_arg(sub_rest) else {
+                    return Reply::err(GATE_RULE_NAME_ERROR);
+                };
                 GateCall::Run {
-                    rule: rule.to_string(),
+                    rule,
                     dry: true,
                     source: GateSource::Ui,
                     payload: None,
@@ -5568,32 +5632,29 @@ impl CommandProcessor {
                 }
             }
             "enable" => {
-                let rule = sub_rest.trim();
-                if !valid_gate_rule_name(rule) {
-                    return Reply::err("Invalid rule name.");
-                }
+                let Some(rule) = gate_rule_arg(sub_rest) else {
+                    return Reply::err(GATE_RULE_NAME_ERROR);
+                };
                 GateCall::Enable {
-                    rule: rule.to_string(),
+                    rule,
                     on: true,
                     presence_ok: self.fresh_presence(),
                 }
             }
             "disable" => {
-                let rule = sub_rest.trim();
-                if !valid_gate_rule_name(rule) {
-                    return Reply::err("Invalid rule name.");
-                }
+                let Some(rule) = gate_rule_arg(sub_rest) else {
+                    return Reply::err(GATE_RULE_NAME_ERROR);
+                };
                 GateCall::Enable {
-                    rule: rule.to_string(),
+                    rule,
                     on: false,
                     presence_ok: self.fresh_presence(),
                 }
             }
             "run-locked" | "hold-locked" => {
-                let rule = sub_rest.trim();
-                if !valid_gate_rule_name(rule) {
-                    return Reply::err("Invalid rule name.");
-                }
+                let Some(rule) = gate_rule_arg(sub_rest) else {
+                    return Reply::err(GATE_RULE_NAME_ERROR);
+                };
                 // PRIVACY: run-locked weakens the lock like ipc.workWhileLocked, so it needs the same fresh presence.
                 if sub == "run-locked"
                     && !self.settings().ipc.work_while_locked
@@ -5602,17 +5663,16 @@ impl CommandProcessor {
                     return Reply::err(Self::ERR_PRESENCE_REQUIRED);
                 }
                 GateCall::WhileLocked {
-                    rule: rule.to_string(),
+                    rule,
                     on: sub == "run-locked",
                 }
             }
             "history" => {
-                let rule = sub_rest.trim();
-                if !valid_gate_rule_name(rule) {
-                    return Reply::err("Invalid rule name.");
-                }
+                let Some(rule) = gate_rule_arg(sub_rest) else {
+                    return Reply::err(GATE_RULE_NAME_ERROR);
+                };
                 GateCall::History {
-                    rule: rule.to_string(),
+                    rule,
                 }
             }
             "rejected" if sub_rest.is_empty() => GateCall::Rejected,
@@ -5662,18 +5722,23 @@ impl CommandProcessor {
     }
 }
 
+fn gate_set_payload(raw: &str) -> Option<(String, Option<String>)> {
+    match serde_json::from_str::<Value>(raw).ok()? {
+        Value::String(toml) => Some((toml, None)),
+        Value::Object(mut o) => match (o.remove("toml"), o.remove("base")) {
+            (Some(Value::String(toml)), None) => Some((toml, None)),
+            (Some(Value::String(toml)), Some(Value::String(base))) => Some((toml, Some(base))),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 pub(super) fn valid_gate_message_name(name: &str) -> bool {
     let b = name.as_bytes();
     (1..=64).contains(&b.len())
         && b.iter()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-' | b':'))
-}
-
-pub(super) fn valid_gate_rule_name(name: &str) -> bool {
-    let b = name.as_bytes();
-    (1..=64).contains(&b.len())
-        && b.iter()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b' ' | b'_' | b'.' | b'-'))
 }
 
 fn valid_gate_token(token: &str, max_len: usize) -> bool {
@@ -6049,7 +6114,7 @@ mod describe_ticket_tests {
                 height: 1,
                 redacted: false,
             },
-            expires: Utc::now(),
+            expires: Instant::now(),
             drop_at,
             provider: String::new(),
             endpoint: String::new(),
@@ -6098,6 +6163,26 @@ mod describe_ticket_tests {
         clear_describe_tickets(&tickets, &epoch);
         assert_eq!(6, epoch.load(Ordering::Acquire));
         assert!(tickets.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn gate_set_takes_the_rules_with_and_without_their_start_s20_e6() {
+        let _why = br_testwhy::why!("s20 E6: an editor save silently undid rule changes made elsewhere; gate set carries the hash of the rules the edit started from, and clients that send only the text keep working");
+        assert_eq!(Some(("a = 1".into(), None)), gate_set_payload("\"a = 1\""));
+        assert_eq!(
+            Some(("a = 1".into(), Some("ab".into()))),
+            gate_set_payload(r#"{"toml":"a = 1","base":"ab"}"#)
+        );
+        assert_eq!(None, gate_set_payload(r#"{"toml":"a = 1","base":5}"#), "a broken base never saves over newer rules");
+        assert_eq!(None, gate_set_payload("a = 1"));
+    }
+
+    #[test]
+    fn rule_assist_send_stops_when_the_client_leaves_s20_e15() {
+        let _why = br_testwhy::why!("s20 E15: Cancel in AI Rule Assist left the request running and billed; the verb is long running, so the agent aborts it when the UI closes the connection");
+        assert!(CommandProcessor::is_long_running(PipeKind::Ui, r#"ai ruleassist-send {"name":"a"}"#));
+        assert!(!CommandProcessor::is_long_running(PipeKind::Ui, r#"ai ruleassist-preview {"name":"a"}"#));
+        assert!(!CommandProcessor::is_long_running(PipeKind::Public, r#"ai ruleassist-send {"name":"a"}"#));
     }
 
     #[test]

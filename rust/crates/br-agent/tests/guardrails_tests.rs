@@ -8,9 +8,11 @@ use std::thread;
 use br_contracts::{PrivacySettings, Settings};
 
 use br_agent::guardrails::{
-    AudioGate, AudioVerdict, BadgeResult, BrowserBadgeDetector, GuardDecision, GuardReason,
-    GuardSnapshot, GuardrailPolicy, GuardrailService, PasswordFieldProbe, WindowInfo,
+    AudioGate, AudioVerdict, BadgeResult, BrowserBadgeDetector, DeniedTrail, GrabApproval,
+    GuardDecision, GuardReason, GuardSnapshot, GuardrailPolicy, GuardrailService, MonitorTop,
+    PasswordFieldProbe, WindowInfo,
 };
+use br_agent::native::Rect;
 use br_agent::native::{session_locked, session_locked_now};
 
 fn win(exe: &str, title: &str) -> WindowInfo {
@@ -454,6 +456,76 @@ fn closed_snapshot_stays_closed() {
 }
 
 #[test]
+fn queued_grab_is_refused_when_the_guard_state_changed_or_it_is_old() {
+    let _why = br_testwhy::why!("s20 A1: a screenshot approved for an allowed window was taken after an excluded window came to front or after a display outage; approval_holds must refuse it on any foreground, guard, layout or age change");
+    let mut s = freshness_snap(100, 7);
+    s.per_monitor.insert(
+        3,
+        MonitorTop {
+            monitor: 3,
+            window: None,
+            denied_visible: false,
+        },
+    );
+    let a = GrabApproval {
+        at_ms: 1_000,
+        fg_epoch: 7,
+        hwnd: 100,
+        monitor: 3,
+        bounds: Rect::new(0, 0, 1920, 1080),
+        mask_only: false,
+    };
+    let max = GuardrailService::GRAB_MAX_AGE_MS;
+    let holds = GuardrailService::approval_holds;
+    assert!(holds(&a, &s, &[], 7, 100, 1_000));
+    assert!(holds(&a, &s, &[], 7, 100, 1_000 + max));
+    assert!(!holds(&a, &s, &[], 7, 100, 1_001 + max), "too old");
+    assert!(!holds(&a, &s, &[], 8, 100, 1_000), "foreground event");
+    assert!(!holds(&a, &s, &[], 7, 200, 1_000), "other window in front");
+    assert!(!holds(&a, &GuardSnapshot::closed(), &[], 7, 100, 1_000), "no guard scan");
+    assert!(!holds(&GrabApproval { monitor: 4, ..a }, &s, &[], 7, 100, 1_000), "layout changed");
+
+    let mut denied = s.clone();
+    denied.decision = GuardDecision::deny(GuardReason::DenyTitle);
+    assert!(!holds(&a, &denied, &[], 7, 100, 1_000), "denied since");
+    let mask_only = GrabApproval { mask_only: true, ..a };
+    assert!(holds(&mask_only, &denied, &[], 7, 100, 1_000), "mask refresh runs while denied");
+    denied.per_monitor.get_mut(&3).expect("entry").denied_visible = true;
+    assert!(!holds(&mask_only, &denied, &[], 7, 100, 1_000), "denied window on this screen");
+
+    let trail = [Rect::new(1900, 0, 2000, 100)];
+    assert!(!holds(&a, &s, &trail, 7, 100, 1_000), "s20 G11: denied window was just here");
+    let right = GrabApproval { bounds: Rect::new(2000, 0, 3920, 1080), ..a };
+    assert!(holds(&right, &s, &trail, 7, 100, 1_000), "other screen");
+}
+
+#[test]
+fn denied_window_stays_masked_where_it_was_for_half_a_second() {
+    let _why = br_testwhy::why!("s20 A9/G11: a denied window that was dragged, closed or minimized showed up beside its mask because masks came from a scan up to 500 ms old; DeniedTrail masks every place it was seen in the last KEEP_MS");
+    let a = Rect::new(0, 0, 100, 100);
+    let b = Rect::new(50, 50, 150, 150);
+    let mut t = DeniedTrail::default();
+    t.scanned(&[(7, a)], 1_000);
+    assert_eq!(vec![a], t.refresh(1_000, |_| Some(a)), "not moved");
+    assert_eq!(
+        vec![Rect::new(0, 0, 150, 150)],
+        t.refresh(1_100, |_| Some(b)),
+        "old and new place while it moves"
+    );
+    assert_eq!(vec![b], t.refresh(1_700, |_| Some(b)), "old place expired");
+
+    assert_eq!(vec![b], t.refresh(1_800, |_| None), "closing animation");
+    t.scanned(&[], 1_900);
+    t.scanned(&[], 2_100);
+    assert_eq!(
+        vec![b],
+        t.refresh(2_400, |_| Some(b)),
+        "kept from the scan that missed it, however old the last look was"
+    );
+    assert!(t.refresh(2_401, |_| Some(b)).is_empty(), "gone for KEEP_MS");
+}
+
+#[test]
 fn background_browser_window_is_hidden_unless_its_probe_says_normal() {
     let _why = br_testwhy::why!("PRIVACY: visible background browser windows must be black-masked unless badge probe returns NoBadge or NotBrowser; failures fail closed (agents.md 3.2)");
     let cases = [
@@ -494,6 +566,62 @@ fn no_ui_automation_hides_every_titled_browser_window_only() {
         &browser_win("notepad.exe", "Some page"),
         Some(|_| BadgeResult::CheckFailed),
     ));
+}
+
+#[test]
+fn store_app_windows_are_judged_by_the_app_inside_the_frame() {
+    let _why = br_testwhy::why!("s20 G5: Store app windows were seen as ApplicationFrameHost.exe, so excluding the real program did nothing; the core window's process is used, the frame host when there is none, and old exclusions of the frame host still work");
+    use br_agent::guardrails::WindowInspector;
+    let frame = WindowInspector::STORE_FRAME_CLASS;
+    assert_eq!(20, WindowInspector::app_pid_with(frame, 10, || 20));
+    assert_eq!(10, WindowInspector::app_pid_with(frame, 10, || 0));
+    assert_eq!(10, WindowInspector::app_pid_with("Notepad", 10, || 20));
+
+    let calc = WindowInfo {
+        class_name: frame.to_string(),
+        ..win(r"C:\Program Files\WindowsApps\Calc_1\CalculatorApp.exe", "Calculator")
+    };
+    let deny = |names: &[&str], folders: &[&str]| {
+        let p = PrivacySettings {
+            deny_processes: names.iter().map(|s| s.to_string()).collect(),
+            deny_path_prefixes: folders.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        };
+        GuardrailPolicy::match_deny_lists(&calc, &p)
+    };
+    assert_eq!(GuardReason::None, deny(&[], &[]));
+    assert_eq!(GuardReason::DenyProcess, deny(&["CalculatorApp.exe"], &[]));
+    assert_eq!(GuardReason::DenyPath, deny(&[], &[r"C:\Program Files\WindowsApps\Calc_1"]));
+    assert_eq!(GuardReason::DenyProcess, deny(&["ApplicationFrameHost.exe"], &[]));
+}
+
+#[test]
+fn unreadable_program_path_fails_closed_only_when_a_rule_needs_it() {
+    let _why = br_testwhy::why!("s20 G17: a window whose program path Windows refuses to give was captured although it was excluded; the listed file name is matched, and a rule that cannot be checked denies an open window");
+    let rules = |names: &[&str], folders: &[&str]| PrivacySettings {
+        deny_processes: names.iter().map(|s| s.to_string()).collect(),
+        deny_path_prefixes: folders.iter().map(|s| s.to_string()).collect(),
+        ..Default::default()
+    };
+    let hit = |exe: &str, p: &PrivacySettings| GuardrailPolicy::match_deny_lists(&win(exe, "Doc"), p);
+    let by_name = rules(&["KeePass.exe", r"C:\Tools\vault.exe"], &[]);
+    assert_eq!(GuardReason::DenyProcess, hit("KeePass.exe", &by_name));
+    assert_eq!(GuardReason::DenyProcess, hit("vault.exe", &by_name), "folder unknown");
+    assert_eq!(GuardReason::None, hit("regedit.exe", &by_name), "elevated tools stay captured");
+    assert_eq!(GuardReason::DenyProcess, hit("", &by_name), "no name at all");
+    let by_folder = rules(&[], &[r"C:\Private"]);
+    assert_eq!(GuardReason::DenyPath, hit("regedit.exe", &by_folder), "folder unknown");
+    assert_eq!(GuardReason::None, hit(r"C:\Windows\regedit.exe", &by_folder));
+    assert_eq!(GuardReason::None, hit("", &rules(&[], &[])));
+
+    let stored = WindowInfo { pid: 0, ..win("notepad", "Doc") };
+    assert_eq!(
+        GuardReason::None,
+        GuardrailPolicy::match_deny_lists(&stored, &by_folder),
+        "a stored capture only has the app name"
+    );
+    let me = std::process::id();
+    assert!(br_agent::native::list_processes().iter().any(|(pid, name)| *pid == me && !name.is_empty()));
 }
 
 #[test]
@@ -667,6 +795,131 @@ fn paused_probe_snapshot_is_rejected_by_fresh_for_grab() {
     let out = GuardrailService::fresh_for_grab(&snap, 1, 100);
     assert!(out.is_closed_sentinel);
     assert!(!out.decision.allow);
+}
+
+#[test]
+fn localized_firefox_private_windows_and_more_chromium_browsers_are_recognised() {
+    let _why = br_testwhy::why!("s20 G3: private windows of non-English Firefox and of Yandex, Coc Coc, Whale and Comet were captured; Firefox titles are matched in the browser's language and those browsers get the badge check");
+    let p = PrivacySettings::default();
+    let private = [
+        "Seite \u{2014} Mozilla Firefox Privater Modus",
+        "Page \u{2014} Mozilla Firefox \u{2014} Navigation privée",
+        "Trang \u{2014} Mozilla Firefox Duyệt web riêng tư",
+        "Página \u{2014} Mozilla Firefox Navegação privativa",
+        "Página \u{2014} Mozilla Firefox (Navegación privada)",
+        "Страница \u{2014} Mozilla Firefox \u{2014} Приватный просмотр",
+        "ページ \u{2014} Mozilla Firefox プライベートブラウジング",
+        "페이지 \u{2014} Mozilla Firefox 사생활 보호 모드",
+        "页面 \u{2014} Mozilla Firefox 隐私浏览",
+        "Mozilla Firefox Privater Modus",
+        "Check \u{2014} Tor Browser",
+    ];
+    for title in private {
+        let w = win(r"C:\Apps\firefox.exe", title);
+        assert!(GuardrailPolicy::is_private_firefox(&w), "{title}");
+        let d = GuardrailPolicy::evaluate(Some(&w), &p, false, false, BadgeResult::NotBrowser);
+        assert_eq!(GuardReason::PrivateBadge, d.reason, "{title}");
+        assert!(GuardrailPolicy::hides_browser_window::<fn(isize) -> BadgeResult>(&w, None));
+        assert_eq!(
+            AudioGate::Blocked,
+            GuardrailService::static_audio_gate(Some(&w), &p, false, false)
+        );
+    }
+    for title in [
+        "Private equity news \u{2014} Mozilla Firefox",
+        "Navigation privée - Wikipédia \u{2014} Mozilla Firefox",
+        "Mozilla Firefox",
+        "Seite \u{2014} LibreWolf",
+        "",
+    ] {
+        let w = win(r"C:\Apps\firefox.exe", title);
+        assert!(
+            GuardrailPolicy::evaluate(Some(&w), &p, false, false, BadgeResult::NotBrowser).allow,
+            "{title}"
+        );
+        assert!(!GuardrailPolicy::hides_browser_window(&w, Some(|_| BadgeResult::NoBadge)));
+    }
+    assert!(!GuardrailPolicy::is_private_firefox(&win(
+        r"C:\Apps\notepad.exe",
+        "Notes \u{2014} Privat"
+    )));
+    for exe in ["browser.exe", "Whale.exe", "comet.exe", "chrome.exe"] {
+        assert!(GuardrailPolicy::is_chromium_browser(exe), "{exe}");
+        let w = win(&format!(r"C:\Apps\{exe}"), "News");
+        assert!(GuardrailPolicy::evaluate(Some(&w), &p, false, false, BadgeResult::NoBadge).allow);
+    }
+    for name in [
+        "Новая вкладка - Yandex (Инкогнито)",
+        "Nova guia - Google Chrome (Navegação anônima)",
+        "新标签页 - Google Chrome (无痕模式)",
+    ] {
+        assert!(BrowserBadgeDetector::root_name_is_private(Some(name)), "{name}");
+    }
+    assert!(!BrowserBadgeDetector::avatar_name_is_private("Anonymous"));
+}
+
+#[test]
+fn places_of_denied_windows_are_forgotten_without_a_reader() {
+    let _why = br_testwhy::why!("s20 A9: with capture paused nobody read the trail, so every place of every denied window was kept until the agent stopped; each scan must drop old places");
+    let mut t = DeniedTrail::default();
+    for i in 0..100 {
+        let r = Rect::new(i, 0, i + 100, 100);
+        t.scanned(&[(i as isize, r), (1_000, r)], i64::from(i) * 1_000);
+    }
+    assert!(t.tracked() <= 4, "{}", t.tracked());
+}
+
+#[test]
+fn untitled_browser_popups_follow_the_window_that_owns_them() {
+    let _why = br_testwhy::why!("s20 G4: context menus and address bar lists of a private window have no title and were treated as not private, so they stayed unmasked; hides_popup_or_window must ask the owner window");
+    let menu = browser_win("chrome.exe", "");
+    let owned = || Some((77, "News - Google Chrome".to_string()));
+    for (res, hidden) in [(BadgeResult::Private, true), (BadgeResult::NoBadge, false)] {
+        let mut asked = 0;
+        let got = GuardrailPolicy::hides_popup_or_window(
+            &menu,
+            owned,
+            Some(|h| {
+                asked = h;
+                res
+            }),
+        );
+        assert_eq!(hidden, got);
+        assert_eq!(77, asked, "the owner is checked, not the popup");
+    }
+    assert!(!GuardrailPolicy::hides_popup_or_window(
+        &menu,
+        || None,
+        Some(|_| BadgeResult::Private)
+    ));
+
+    let popup = browser_win("firefox.exe", "");
+    let own = |t: &'static str| move || Some((77, t.to_string()));
+    let none = None::<fn(isize) -> BadgeResult>;
+    assert!(GuardrailPolicy::hides_popup_or_window(
+        &popup,
+        own("Seite \u{2014} Mozilla Firefox Privater Modus"),
+        none
+    ));
+    assert!(!GuardrailPolicy::hides_popup_or_window(
+        &popup,
+        own("Seite \u{2014} Mozilla Firefox"),
+        none
+    ));
+}
+
+#[test]
+fn only_windows_without_the_browser_name_count_as_private_extras() {
+    let _why = br_testwhy::why!("s20 G4: picture-in-picture and undocked DevTools of an Incognito window were captured; they count as private while a private window is open, but a normal full-screen window of that browser must not");
+    let private = "New tab - Google Chrome";
+    for extra in ["Picture in picture", "DevTools - example.com/", ""] {
+        assert!(!BrowserBadgeDetector::same_browser_name(extra, private), "{extra}");
+    }
+    assert!(BrowserBadgeDetector::same_browser_name("Video - YouTube - Google Chrome", private));
+    assert!(BrowserBadgeDetector::same_browser_name(
+        "Film - Personal - Microsoft\u{200B} Edge",
+        "Bing - [InPrivate] - Microsoft Edge"
+    ));
 }
 
 #[test]

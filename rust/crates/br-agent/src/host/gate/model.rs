@@ -2283,11 +2283,9 @@ impl<'a> DocParser<'a> {
                         }
                     };
                     let secret = match wt.get("secret") {
-                        None => {
-                            self.err_item(v, "webhook requires secret");
-                            continue;
-                        }
+                        None => None,
                         Some(si) => match si.as_str() {
+                            Some(s) if s.trim().is_empty() => None,
                             Some(s) if br_core::integration_secrets::IntegrationSecrets::valid_name(s) => Some(s.to_string()),
                             _ => {
                                 self.err_item(si, "webhook.secret must be a secret name (a-z, 0-9, _ and -)");
@@ -3261,14 +3259,16 @@ mod net_tests {
     }
 
     #[test]
-    fn webhook_step_requires_a_secret() {
-        let _why = br_testwhy::why!("s20 verified 2026-12-21: every webhook is signed, so a webhook step without secret is refused at parse");
+    fn webhook_step_secret_is_optional() {
+        let _why = br_testwhy::why!("0.7.0 hand test round 1: a webhook without a secret was refused; the secret may be missing or empty, the message is then sent unsigned, and a bad name is still refused");
         let p = |step: &str| {
             RuleSet::parse(&format!("version = 1\n\n[[rule]]\nname = \"r\"\n[rule.trigger]\nmanual = true\n[[rule.step]]\n{step}\n"))
                 .map(|_| ())
                 .map_err(|e| format!("{e:?}"))
         };
-        assert!(p("webhook = { url = \"http://localhost:9/h\", event = \"x\" }").unwrap_err().contains("webhook requires secret"));
+        assert!(p("webhook = { url = \"http://localhost:9/h\", event = \"x\" }").is_ok());
+        assert!(p("webhook = { url = \"http://localhost:9/h\", event = \"x\", secret = \"\" }").is_ok());
+        assert!(p("webhook = { url = \"http://localhost:9/h\", event = \"x\", secret = \"bad name\" }").unwrap_err().contains("webhook.secret"));
         assert!(p("webhook = { url = \"http://localhost:9/h\", event = \"x\", secret = \"phone\" }").is_ok());
     }
 }

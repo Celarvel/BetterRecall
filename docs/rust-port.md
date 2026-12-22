@@ -27,7 +27,7 @@ Written 2026-11-21. The plan for moving everything except the WinUI UI from C#/.
 ## Layout
 
 - `rust\` holds one Cargo workspace. `rust\crates\br-contracts` holds the wire types and framing (serde, camelCase JSON as `ContractsJson` writes it). `rust\crates\br-worker` builds `BetterRecall.Worker.exe`. Later crates follow the same pattern.
-- The build output goes to `CARGO_TARGET_DIR` (on the dev PC `K:\cache\br-rust\target`), never into the repo. `rust\.cargo\config.toml` caps parallel jobs at 4 so a build does not take the whole PC.
+- The build output goes to `CARGO_TARGET_DIR`. `Scripts\build_env.py` sets it for tests and dev builds to one shared folder (`K:\cache\br-target\dev` on the dev PC), with incremental builds, no debug info and 60 % of the threads. Release builds use `artifacts\cargo`. A plain `cargo` call runs at most 4 jobs (`rust\.cargo\config.toml`).
 - Native runtimes are not downloaded again. `onnxruntime.dll` (DirectML build) is loaded through the `ort` crate's `load-dynamic` feature, and OpenVINO plus OpenVINO GenAI are called through hand-written C bindings, as the C# worker already does. All three DLLs come from the NuGet packages the C# build already uses.
 - Contract checks: a C# test writes golden JSON for each worker request and response type into `tests\fixtures\contracts\`, and Rust tests parse and re-serialise them.
 

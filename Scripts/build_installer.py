@@ -29,6 +29,7 @@ import tomllib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import build_env as shared_env  # noqa: E402
 import dev_build  # noqa: E402
 import release_layout  # noqa: E402
 import symbolize_crash  # noqa: E402
@@ -652,6 +653,7 @@ def main() -> None:
     env = _strip_trust_root_env(os.environ.copy())
     if a.dev:
         env[DEV_ENV] = "1"
+        env["CARGO_TARGET_DIR"] = str(shared_env.target_dir(env=env))
         print("build_installer: DEV build (Developer Mode on, Debug logs, own windows captured)", flush=True)
     signtool: Path | None = None
     sign_args: list[str] = []

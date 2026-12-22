@@ -50,6 +50,7 @@ pub const CALENDAR: &str = "\u{E787}";
 pub const DELETE: &str = "\u{E74D}";
 pub const MORE: &str = "\u{E712}";
 pub const COPY: &str = "\u{E8C8}";
+pub const EDIT: &str = "\u{E70F}";
 pub const SAVE_AS: &str = "\u{E792}";
 pub const GLOBE: &str = "\u{E774}";
 pub const ADD: &str = "\u{E710}";

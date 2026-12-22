@@ -3,6 +3,7 @@
 
 //! 0.4.5: background re-OCR and re-embedding of older captures after a model update.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -15,6 +16,7 @@ use zeroize::Zeroize;
 use crate::capture::keyframe_pipeline::KeyframeReader;
 use crate::native::tick_count64;
 use crate::privacy::{RedactionOptions, Redactor};
+use crate::scheduling::embedding_scheduler::EmbeddingScheduler;
 use crate::scheduling::governance::{Governance, GovernanceDecision, GovernanceInputs};
 use crate::seams::ImageDecoder;
 use crate::util::AgentLog;
@@ -30,11 +32,12 @@ pub trait ReindexStore: Send + Sync {
     fn replace_capture_text(
         &self,
         rid: i64,
+        id: &str,
         text: &str,
         ocr_rev: &str,
         requeue_embedding: bool,
     ) -> Result<(), String>;
-    fn mark_ocr_rev(&self, rid: i64, ocr_rev: &str) -> Result<(), String>;
+    fn mark_ocr_rev(&self, rid: i64, id: &str, ocr_rev: &str) -> Result<(), String>;
     fn count_stale_vectors(&self) -> Result<i64, String>;
     fn queue_stale_vectors(&self) -> Result<usize, String>;
     fn pending_embedding_count(&self) -> Result<i64, String>;
@@ -62,16 +65,17 @@ impl ReindexStore for EncryptedStore {
     fn replace_capture_text(
         &self,
         rid: i64,
+        id: &str,
         text: &str,
         ocr_rev: &str,
         requeue_embedding: bool,
     ) -> Result<(), String> {
-        self.replace_capture_text(rid, text, ocr_rev, requeue_embedding)
+        self.replace_capture_text(rid, id, text, ocr_rev, requeue_embedding)
             .map_err(|e| e.to_string())
     }
 
-    fn mark_ocr_rev(&self, rid: i64, ocr_rev: &str) -> Result<(), String> {
-        self.mark_ocr_rev(rid, ocr_rev).map_err(|e| e.to_string())
+    fn mark_ocr_rev(&self, rid: i64, id: &str, ocr_rev: &str) -> Result<(), String> {
+        self.mark_ocr_rev(rid, id, ocr_rev).map_err(|e| e.to_string())
     }
 
     fn count_stale_vectors(&self) -> Result<i64, String> {
@@ -241,6 +245,7 @@ struct RunnerState {
     last_store_id: Option<usize>,
     fake_skip_logged: bool,
     start_pending_until: i64,
+    ocr_attempts: HashMap<String, i32>,
 }
 
 impl RunnerState {
@@ -266,6 +271,7 @@ impl RunnerState {
             last_store_id: None,
             fake_skip_logged: false,
             start_pending_until: 0,
+            ocr_attempts: HashMap::new(),
         }
     }
 
@@ -524,6 +530,7 @@ impl ReindexRunner {
             st.ocr_done = 0;
             st.ocr_phase_done = stale_ocr == 0;
             st.embed_queued = false;
+            st.ocr_attempts.clear();
             st.rate.reset();
             st.checked_persisted = true;
             st.snapshot()
@@ -929,7 +936,7 @@ impl ReindexRunner {
             let thumb = match store.get_keyframe(&row.id) {
                 Ok(Some(t)) => t,
                 Ok(None) => {
-                    let _ = store.mark_ocr_rev(row.rid, cur);
+                    let _ = store.mark_ocr_rev(row.rid, &row.id, cur);
                     self.record_ocr_item();
                     continue;
                 }
@@ -955,7 +962,7 @@ impl ReindexRunner {
                         "reindex decode failed for {} ({e}); marking ocr_rev",
                         row.id
                     ));
-                    let _ = store.mark_ocr_rev(row.rid, cur);
+                    let _ = store.mark_ocr_rev(row.rid, &row.id, cur);
                     self.record_ocr_item();
                     continue;
                 }
@@ -1000,9 +1007,13 @@ impl ReindexRunner {
                     }
                     // PRIVACY: Apply redaction to re-OCR text before writing it back into the encrypted store.
                     let redacted = Redactor::apply(&res.lines, &[], red, &row.title);
-                    if let Err(e) =
-                        store.replace_capture_text(row.rid, &redacted.text, cur, requeue_embedding)
-                    {
+                    if let Err(e) = store.replace_capture_text(
+                        row.rid,
+                        &row.id,
+                        &redacted.text,
+                        cur,
+                        requeue_embedding,
+                    ) {
                         AgentLog::warn_err("reindex replace_capture_text", &e);
                         let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
                         st.state = Some("waiting");
@@ -1028,6 +1039,16 @@ impl ReindexRunner {
                 }
                 Err(ref e) if is_transient_ocr_error(e) => {
                     AgentLog::debug(&format!("reindex ocr transient error: {}", e.message()));
+                    if self.failed_too_often(&row.id, e) {
+                        AgentLog::warn(&format!(
+                            "reindex: {} could not be read again ({}); it keeps its old text",
+                            row.id,
+                            e.message()
+                        ));
+                        let _ = store.mark_ocr_rev(row.rid, &row.id, cur);
+                        self.record_ocr_item();
+                        continue;
+                    }
                     let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
                     st.state = Some("waiting");
                     st.rate.pause();
@@ -1041,7 +1062,7 @@ impl ReindexRunner {
                         row.id,
                         e.message()
                     ));
-                    let _ = store.mark_ocr_rev(row.rid, cur);
+                    let _ = store.mark_ocr_rev(row.rid, &row.id, cur);
                     self.record_ocr_item();
                 }
             }
@@ -1053,6 +1074,24 @@ impl ReindexRunner {
         }
 
         Duration::ZERO
+    }
+
+    fn failed_too_often(&self, id: &str, err: &WorkerError) -> bool {
+        let limit = if EmbeddingScheduler::is_crash(err) {
+            EmbeddingScheduler::MAX_CRASH_ATTEMPTS
+        } else if matches!(err, WorkerError::Reply(_)) && !err.model_loading() {
+            EmbeddingScheduler::MAX_TRANSIENT_ATTEMPTS
+        } else {
+            return false;
+        };
+        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let n = st.ocr_attempts.entry(id.to_string()).or_insert(0);
+        *n += 1;
+        if *n < limit {
+            return false;
+        }
+        st.ocr_attempts.remove(id);
+        true
     }
 
     fn record_ocr_item(&self) {

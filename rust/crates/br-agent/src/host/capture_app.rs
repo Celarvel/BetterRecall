@@ -24,6 +24,7 @@ use crate::capture::image_codec::ImageCodec;
 use crate::guardrails::{
     BadgeResult, BrowserBadgeDetector, GuardReason, GuardrailPolicy, WindowInspector,
 };
+use crate::native::Rect;
 
 const PW_RENDERFULLCONTENT: u32 = 2;
 const MAX_WIDTH: i32 = 2048;
@@ -65,9 +66,6 @@ pub fn refusal(
     p: &PrivacySettings,
     badge: impl FnOnce() -> BadgeResult,
 ) -> Option<&'static str> {
-    if is_own_window(pid, exe_path) {
-        return Some("BetterRecall does not capture its own windows.");
-    }
     let info = crate::guardrails::WindowInfo {
         hwnd: 0,
         pid,
@@ -75,14 +73,27 @@ pub fn refusal(
         title: title.to_string(),
         class_name: String::new(),
     };
-    if GuardrailPolicy::match_deny_lists(&info, p) != GuardReason::None {
+    refusal_for(&info, affinity, p, badge)
+}
+
+pub fn refusal_for(
+    info: &crate::guardrails::WindowInfo,
+    affinity: u32,
+    p: &PrivacySettings,
+    badge: impl FnOnce() -> BadgeResult,
+) -> Option<&'static str> {
+    if is_own_window(info.pid, &info.exe_path) {
+        return Some("BetterRecall does not capture its own windows.");
+    }
+    if GuardrailPolicy::match_deny_lists(info, p) != GuardReason::None {
         return Some("That app or window is excluded from capture in BetterRecall.");
     }
     if p.honor_display_affinity && affinity != 0 {
         return Some("That window blocks screen capture.");
     }
-    if GuardrailPolicy::is_chromium_browser(info.process_name())
-        && (!p.browser_badge_detection || GuardrailPolicy::badge_hides(badge()))
+    if GuardrailPolicy::is_private_firefox(info)
+        || GuardrailPolicy::is_chromium_browser(info.process_name())
+            && (!p.browser_badge_detection || GuardrailPolicy::badge_hides(badge()))
     {
         return Some(
             "That browser window may be private, so it is not captured. Use get_app_screenshot for a stored one.",
@@ -119,20 +130,34 @@ pub fn capture_app_max(app: &str, privacy: &PrivacySettings, max_width: i32) -> 
             .map(|mut d| d.check(w.hwnd))
             .unwrap_or(BadgeResult::CheckFailed)
     };
-    if let Some(why) = refusal(&w.exe_path, &w.title, w.pid, affinity, privacy, badge) {
+    if let Some(why) = refusal_for(&w, affinity, privacy, badge) {
         return Err(why.to_string());
     }
     let (px, width, height) = grab(hwnd)?;
     encode_captured(px, width, height, max_width)
 }
 
-pub fn capture_monitor(monitor: u32, privacy: &PrivacySettings, max_width: i32) -> Result<ThumbData, String> {
+pub fn capture_monitor(
+    monitor: u32,
+    privacy: &PrivacySettings,
+    max_width: i32,
+    recently_denied: &[Rect],
+) -> Result<ThumbData, String> {
     let monitors = list_monitors();
     let idx = monitor.checked_sub(1).ok_or("Monitor must be 1 or greater.")? as usize;
     let rect = *monitors
         .get(idx)
         .ok_or_else(|| format!("Monitor {monitor} was not found."))?;
-    let mut masks: Vec<RECT> = Vec::new();
+    // PRIVACY: a denied window that was just closed or moved can still be on screen, so its last places are masked too.
+    let mut masks: Vec<RECT> = recently_denied
+        .iter()
+        .map(|r| RECT {
+            left: r.left,
+            top: r.top,
+            right: r.right,
+            bottom: r.bottom,
+        })
+        .collect();
     let mut detector: Option<BrowserBadgeDetector> = None;
     // PRIVACY: refuse monitor capture on display-affinity-protected windows and mask own, excluded, and private windows including untitled ones.
     for h in WindowInspector::top_level_windows() {
@@ -167,7 +192,9 @@ pub fn capture_monitor(monitor: u32, privacy: &PrivacySettings, max_width: i32) 
         let private_browser = if denied {
             false
         } else if !privacy.browser_badge_detection {
-            !w.title.is_empty() && GuardrailPolicy::is_chromium_browser(w.process_name())
+            GuardrailPolicy::is_private_firefox(&w)
+                || GuardrailPolicy::is_chromium_browser(w.process_name())
+                    && (!w.title.is_empty() || WindowInspector::titled_owner(h).is_some())
         } else {
             GuardrailPolicy::hides_browser_window(
                 &w,

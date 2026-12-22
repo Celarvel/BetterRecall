@@ -7,6 +7,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 use std::sync::atomic::Ordering;
 
+use br_contracts::gate_names::gate_rule_name_ok;
+use br_contracts::mcp_prompt;
 use br_contracts::mcp_tools::{
     AppSpan, AppUse, MCP_TOOLS, McpApproval, McpReplay, McpToolDef, McpToolsState, mcp_tool,
 };
@@ -366,7 +368,7 @@ impl CommandProcessor {
                 json!({ "rules": v.get("rules").cloned().unwrap_or(Value::Null), "powerful": v.get("powerful").cloned().unwrap_or(Value::Null) })
             }),
             "gate_get" => match args.get("rule").and_then(Value::as_str) {
-                Some(rule) if super::valid_gate_rule_name(rule) => {
+                Some(rule) if gate_rule_name_ok(rule) => {
                     self.mcp_gate_call(GateCall::GetRule { rule: rule.to_string() })
                 }
                 _ => Err(Self::ERR_GATE_RULE_NAME.to_string()),
@@ -386,7 +388,7 @@ impl CommandProcessor {
                 .mcp_gate_call(GateCall::OutsideList)
                 .and_then(|v| serde_json::from_str(&super::public_rule_list(&v.to_string(), true)).map_err(|_| Self::ERR_INTERNAL.to_string())),
             "gate_history" => match args.get("rule").and_then(Value::as_str) {
-                Some(rule) if super::valid_gate_rule_name(rule) => self
+                Some(rule) if gate_rule_name_ok(rule) => self
                     .mcp_gate_call(GateCall::OutsideHistory { rule: rule.to_string() })
                     .and_then(|v| serde_json::from_str(&super::public_history(&v.to_string())).map_err(|_| Self::ERR_INTERNAL.to_string())),
                 _ => Err(Self::ERR_GATE_RULE_NAME.to_string()),
@@ -423,7 +425,7 @@ impl CommandProcessor {
         }
     }
 
-    pub const ERR_GATE_RULE_NAME: &'static str = "Give the rule name (letters, digits, space, _ . -, up to 64).";
+    pub const ERR_GATE_RULE_NAME: &'static str = "Give the rule name: text without line breaks, up to 128 bytes.";
     pub const ERR_GATE_PRESENCE: &'static str = "This change adds or changes powerful steps (PowerShell, program, write file, HTTP, pipe, webhook, Home Assistant), running while locked, outside = true, or mcp = true. Only the user can save it, in the Recall Gate Editor on this PC.";
 
     fn mcp_gate_call(&self, call: GateCall) -> Result<Value, String> {
@@ -453,7 +455,7 @@ impl CommandProcessor {
                 .filter(|m| super::valid_gate_message_name(m))
                 .ok_or("Give the message name (letters, digits, _ . - :, up to 64).")?;
             return Ok(GateOutPrep {
-                detail: format!("It will send the message \"{name}\" to Recall Gate rules that listen for outside or MCP messages."),
+                detail: mcp_prompt::fill(mcp_prompt::DETAIL_SEND, name),
                 name: name.to_string(),
                 payload,
                 no_ask: false,
@@ -462,14 +464,14 @@ impl CommandProcessor {
         let rule = args
             .get("rule")
             .and_then(Value::as_str)
-            .filter(|r| super::valid_gate_rule_name(r))
+            .filter(|r| gate_rule_name_ok(r))
             .ok_or(Self::ERR_GATE_RULE_NAME)?;
         let v = self.mcp_gate_call(GateCall::RuleMcp { rule: rule.to_string() })?;
         if !v.get("exists").and_then(Value::as_bool).unwrap_or(false) {
             return Err("No such rule.".to_string());
         }
         Ok(GateOutPrep {
-            detail: format!("It will run the Recall Gate rule \"{rule}\"."),
+            detail: mcp_prompt::fill(mcp_prompt::DETAIL_RUN, rule),
             name: rule.to_string(),
             payload,
             no_ask: v.get("mcp").and_then(Value::as_bool).unwrap_or(false),
@@ -491,7 +493,7 @@ impl CommandProcessor {
             let rule = args
                 .get("rule")
                 .and_then(Value::as_str)
-                .filter(|r| super::valid_gate_rule_name(r))
+                .filter(|r| gate_rule_name_ok(r))
                 .ok_or(Self::ERR_GATE_RULE_NAME)?;
             (GateCall::DeleteRule { rule: rule.to_string(), presence_ok: false, dry: true }, rule.to_string(), String::new())
         };
@@ -507,10 +509,11 @@ impl CommandProcessor {
             return Err(Self::ERR_GATE_NOTHING.to_string());
         }
         let head = match (tool, old.is_some()) {
-            ("gate_delete", _) => format!("It will delete the rule \"{name}\":"),
-            (_, true) => format!("It will change the rule \"{name}\":"),
-            _ => format!("It will add the rule \"{name}\":"),
+            ("gate_delete", _) => mcp_prompt::DETAIL_DELETE,
+            (_, true) => mcp_prompt::DETAIL_CHANGE,
+            _ => mcp_prompt::DETAIL_ADD,
         };
+        let head = mcp_prompt::fill(head, &name);
         let diff = gate_diff(old, new, same_meaning).ok_or(Self::ERR_GATE_DIFF)?;
         Ok(GatePrep { rule: name, toml, detail: format!("{head}\n{diff}") })
     }
@@ -828,7 +831,7 @@ impl CommandProcessor {
 
     fn mcp_settings_detail(&self, patch: &Value) -> String {
         let cur = serde_json::to_value(self.settings()).unwrap_or(Value::Null);
-        let mut out = String::from("It will change:");
+        let mut out = String::from(mcp_prompt::DETAIL_SETTINGS);
         if let Value::Object(groups) = patch {
             for (group, keys) in groups {
                 if let Value::Object(keys) = keys {

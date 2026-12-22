@@ -1583,7 +1583,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         label: "Allow AI assistants (MCP)",
         description: Some("Lets betterrecall-mcp.exe search your history for an assistant such as Claude Desktop."),
         min: None, max: None, choices: &[],
-        warning: Some("Turning this on lets the connected AI assistant search your history. If the assistant uses a cloud model, it sends the results it reads to its provider. BetterRecall itself still makes no network connections."),
+        warning: Some("Turning this on lets the connected AI assistant search your history. If the assistant uses a cloud model, it sends the results it reads to its provider. BetterRecall itself does not send them anywhere."),
         enabled_when: None,
     },
     SettingDescriptor {
@@ -1667,7 +1667,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "gate.enabled", group: "gate", kind: SettingKind::Bool,
         label: "Recall Gate",
-        description: Some("Runs your rules. When off, no rule runs and no trigger fires; you can still open, edit and save rules."),
+        description: Some("Runs your rules. When off, no rule runs and no trigger fires."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
@@ -1894,7 +1894,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         label: "AI Features",
         description: Some("Turns on AI Ask and the Describe button for captures with an image."),
         min: None, max: None, choices: &[],
-        warning: Some("With a cloud provider, turning this on ends BetterRecall's no-network guarantee: BetterRecall can then send a capture image to the AI provider when you press Send. Local AI keeps the guarantee."),
+        warning: Some("With a cloud provider, turning this on ends BetterRecall's no-network guarantee: BetterRecall can then send a capture image to the AI provider when you press Send. Local AI keeps the guarantee, unless its model runs in the cloud."),
         enabled_when: None,
     },
     SettingDescriptor {

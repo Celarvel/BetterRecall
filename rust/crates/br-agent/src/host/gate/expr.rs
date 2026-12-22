@@ -120,6 +120,7 @@ impl Expr {
         Ok(is_truthy(&v))
     }
 
+    // PRIVACY: lists the values whose text can reach the result; comparisons, maths and functions only give numbers or true/false.
     pub fn roots(&self, out: &mut Vec<ExprRoot>) {
         let mut stack: Vec<&Node> = vec![&self.root];
         while let Some(node) = stack.pop() {
@@ -133,12 +134,11 @@ impl Expr {
                         stack.push(target);
                     }
                 }
-                Node::Unary(_, a) => stack.push(a),
-                Node::Index(a, b) | Node::Binary(_, a, b) => {
+                Node::Index(a, b) | Node::Binary(BinaryOp::Add, a, b) => {
                     stack.push(a);
                     stack.push(b);
                 }
-                Node::Call(_, args) => stack.extend(args.iter()),
+                Node::Unary(..) | Node::Binary(..) | Node::Call(..) => {}
             }
         }
     }

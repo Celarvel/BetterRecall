@@ -3,7 +3,7 @@
 
 //! Read gate and pause controller (`AgentState.cs`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
@@ -181,6 +181,11 @@ impl ReadGate {
             return true;
         }
         st.until.is_some() && (self.mono_ms)() < st.until_mono
+    }
+
+    // LOCK: rules count BetterRecall as unlocked while the window or the scripts are; user Lock closes both.
+    pub fn is_open_for_rules(&self, require_unlock: bool) -> bool {
+        self.is_open(require_unlock) || self.is_ui_open(require_unlock)
     }
 
     pub fn until(&self) -> Option<DateTime<Utc>> {
@@ -361,6 +366,15 @@ impl PauseController {
         if removed {
             self.raise_changed();
         }
+    }
+
+    pub fn holds(&self, reasons: &[&str]) -> BTreeMap<String, Option<DateTime<Utc>>> {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.expire_locked(&mut st);
+        reasons
+            .iter()
+            .filter_map(|r| st.reasons.get(*r).map(|u| (r.to_string(), *u)))
+            .collect()
     }
 
     pub fn has(&self, reason: &str) -> bool {

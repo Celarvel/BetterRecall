@@ -62,7 +62,7 @@ pub enum GateCall {
     List,
     Get,
     Export,
-    Set { toml: String, presence_ok: bool },
+    Set { toml: String, base: Option<String>, presence_ok: bool },
     Import { toml: String, presence_ok: bool },
     Run { rule: String, dry: bool, source: GateSource, payload: Option<serde_json::Value>, caller: Option<String> },
     Enable { rule: String, on: bool, presence_ok: bool },
@@ -238,8 +238,8 @@ pub trait AgentControl: Send + Sync {
         _client_pid: i32,
         _created: Option<u64>,
         _image: &str,
-    ) -> crate::ipc::mcp_gate::McpClientInfo {
-        crate::ipc::mcp_gate::McpClientInfo::unknown()
+    ) -> crate::ipc::gate_callers::OutsideCaller {
+        crate::ipc::gate_callers::OutsideCaller::unknown()
     }
 
     fn gate_caller_prompt(&self, _id: &str, _display: &str, _script_host: bool) {}

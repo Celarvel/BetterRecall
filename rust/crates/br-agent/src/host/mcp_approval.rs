@@ -12,6 +12,8 @@ use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use br_contracts::InstallLayout;
+use br_core::ipc::gate_callers::OutsideCaller;
+use br_contracts::mcp_prompt::{self, PromptLine, PromptText};
 use br_core::ipc::mcp_gate::{
     McpApprovalAnswer, McpApprovalRequest, McpClientCheck, McpClientInfo,
 };
@@ -25,7 +27,7 @@ use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, Lo
 use windows::Win32::UI::Controls::{
     TASKDIALOG_BUTTON, TASKDIALOG_NOTIFICATIONS, TASKDIALOGCONFIG, TD_WARNING_ICON,
     TDF_ALLOW_DIALOG_CANCELLATION, TDF_CALLBACK_TIMER, TDF_USE_HICON_MAIN, TDM_CLICK_BUTTON,
-    TDN_CREATED, TDN_TIMER,
+    TDM_ENABLE_BUTTON, TDN_CREATED, TDN_TIMER,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, HWND_TOPMOST, LoadIconW, SWP_NOMOVE, SWP_NOSIZE, SendMessageW,
@@ -216,24 +218,24 @@ impl McpIdentity {
     }
 }
 
-pub fn describe_caller(pid: i32, created: Option<u64>, connected_image: &str) -> McpClientInfo {
+pub fn describe_caller(pid: i32, created: Option<u64>, connected_image: &str) -> OutsideCaller {
     let Ok(pid) = u32::try_from(pid) else {
-        return McpClientInfo::unknown();
+        return OutsideCaller::unknown();
     };
     let Some((image, now_created)) = get_process_image_path_and_creation(pid) else {
-        return McpClientInfo::unknown();
+        return OutsideCaller::unknown();
     };
     if created.is_none()
         || now_created != created
         || (!connected_image.is_empty() && !image.eq_ignore_ascii_case(connected_image))
     {
-        return McpClientInfo::unknown();
+        return OutsideCaller::unknown();
     }
     let path = Path::new(&image);
     let cmd = process_command_line(pid);
     let mut info = describe(path, cmd.as_deref());
     if info.check == McpClientCheck::RelayCopy {
-        return info;
+        return OutsideCaller { info, once_key: None };
     }
     // PRIVACY: a pinned script is re-hashed on every call, so a changed script asks again.
     if info.check == McpClientCheck::ScriptHost {
@@ -256,7 +258,13 @@ pub fn describe_caller(pid: i32, created: Option<u64>, connected_image: &str) ->
             _ => None,
         };
     }
-    info
+    let once_key = info.key.clone().or_else(|| {
+        Some(match cmd {
+            Some(cmd) => script_host_key(path, &format!("command line:{cmd}")),
+            None => format!("process:{pid}:{}", now_created?),
+        })
+    });
+    OutsideCaller { info, once_key }
 }
 
 const SCRIPT_HOSTS: &[&str] = &[
@@ -647,6 +655,22 @@ const ID_ALWAYS: i32 = 101;
 const ID_15MIN: i32 = 102;
 const ID_DENY: i32 = 103;
 
+const ALLOW_DELAY_MS: usize = 500;
+
+fn enable_allow_buttons(dialog: HWND, on: bool) {
+    for id in [ID_ONCE, ID_ALWAYS, ID_15MIN] {
+        // SAFETY: TDM_ENABLE_BUTTON carries a button id and a flag, no pointers; the dialog ignores ids it does not have.
+        unsafe {
+            SendMessageW(
+                dialog,
+                TDM_ENABLE_BUTTON.0 as u32,
+                Some(WPARAM(id as usize)),
+                Some(LPARAM(on as isize)),
+            );
+        }
+    }
+}
+
 unsafe extern "system" fn prompt_callback(
     hwnd: HWND,
     msg: TASKDIALOG_NOTIFICATIONS,
@@ -667,6 +691,7 @@ unsafe extern "system" fn prompt_callback(
                 SWP_NOMOVE | SWP_NOSIZE,
             );
             let _ = SetForegroundWindow(hwnd);
+            enable_allow_buttons(hwnd, false);
         } else if msg == TDN_TIMER
             && (wparam.0 >= PROMPT_TIMEOUT_MS || {
                 let abandoned = data as *const &dyn Fn() -> bool;
@@ -679,6 +704,8 @@ unsafe extern "system" fn prompt_callback(
                 Some(WPARAM(ID_DENY as usize)),
                 Some(LPARAM(0)),
             );
+        } else if msg == TDN_TIMER && wparam.0 >= ALLOW_DELAY_MS {
+            enable_allow_buttons(hwnd, true);
         }
     }
     S_OK
@@ -687,38 +714,28 @@ unsafe extern "system" fn prompt_callback(
 fn check_note(client: &McpClientInfo) -> Option<&'static str> {
     match client.check {
         McpClientCheck::Signed if client.claim.is_some() => {
-            Some("BetterRecall checked the program's signature, not the name it gives.")
+            Some(mcp_prompt::NOTE_SIGNED_CLAIM)
         }
         McpClientCheck::Signed => None,
         McpClientCheck::Unsigned if client.key.is_some() => {
-            Some("The program is not signed, so BetterRecall cannot tell who made it.")
+            Some(mcp_prompt::NOTE_UNSIGNED)
         }
-        McpClientCheck::Unsigned => Some(
-            "The program is not signed and too large to identify, so BetterRecall asks every time.",
-        ),
-        McpClientCheck::ScriptHost if client.key.is_some() => Some(
-            "This program runs scripts for other programs; an approval here covers only this script.",
-        ),
-        McpClientCheck::ScriptHost => Some(
-            "This program runs scripts for other programs and BetterRecall could not tell which one, so it asks every time.",
-        ),
-        McpClientCheck::RelayCopy => Some(
-            "This copy is outside the BetterRecall folder and any program can start it, so BetterRecall asks every time.",
-        ),
-        McpClientCheck::Unknown => {
-            Some("BetterRecall could not check this program, so it asks every time.")
-        }
+        McpClientCheck::Unsigned => Some(mcp_prompt::NOTE_TOO_LARGE),
+        McpClientCheck::ScriptHost if client.key.is_some() => Some(mcp_prompt::NOTE_ONE_SCRIPT),
+        McpClientCheck::ScriptHost => Some(mcp_prompt::NOTE_ANY_SCRIPT),
+        McpClientCheck::RelayCopy => Some(mcp_prompt::NOTE_RELAY_COPY),
+        McpClientCheck::Unknown => Some(mcp_prompt::NOTE_UNKNOWN),
     }
 }
 
-pub const PROMPT_FOOTER: &str = "No answer in 60 seconds counts as Don't allow.";
+pub const PROMPT_FOOTER: &str = mcp_prompt::FOOTER;
 
 pub fn answer_label(answer: McpApprovalAnswer) -> &'static str {
     match answer {
-        McpApprovalAnswer::Once => "Allow once",
-        McpApprovalAnswer::Always => "Always allow this program",
-        McpApprovalAnswer::For15Minutes => "Allow for 15 minutes",
-        McpApprovalAnswer::Deny => "Don't allow",
+        McpApprovalAnswer::Once => mcp_prompt::ALLOW_ONCE,
+        McpApprovalAnswer::Always => mcp_prompt::ALLOW_ALWAYS,
+        McpApprovalAnswer::For15Minutes => mcp_prompt::ALLOW_15_MINUTES,
+        McpApprovalAnswer::Deny => mcp_prompt::DONT_ALLOW,
     }
 }
 
@@ -736,7 +753,7 @@ pub fn answer_from_id(line: &str, offered: &[McpApprovalAnswer]) -> Option<McpAp
     offered.iter().copied().find(|a| answer_id(*a) == id)
 }
 
-pub fn fluent_request_json(req: &McpApprovalRequest, theme: &str, accent: &str) -> String {
+pub fn fluent_request_json(req: &McpApprovalRequest, theme: &str, accent: &str, language: &str) -> String {
     let (main, body) = prompt_text(req);
     let answers: Vec<serde_json::Value> = req
         .answers()
@@ -746,11 +763,13 @@ pub fn fluent_request_json(req: &McpApprovalRequest, theme: &str, accent: &str) 
     serde_json::json!({
         "main": main,
         "body": body,
+        "text": prompt_lines(req),
         "footer": PROMPT_FOOTER,
         "answers": answers,
         "timeoutMs": PROMPT_TIMEOUT_MS,
         "theme": theme,
         "accent": accent,
+        "language": language,
     })
     .to_string()
 }
@@ -759,6 +778,7 @@ pub struct FluentPromptUi<'a> {
     pub install_dir: &'a Path,
     pub theme: &'a str,
     pub accent: &'a str,
+    pub language: &'a str,
 }
 
 enum FluentOutcome {
@@ -798,7 +818,7 @@ fn ask_fluent(
     unsafe {
         let _ = AllowSetForegroundWindow(child.id());
     }
-    let request = fluent_request_json(req, ui.theme, ui.accent);
+    let request = fluent_request_json(req, ui.theme, ui.accent, ui.language);
     let sent = child
         .stdin
         .take()
@@ -861,30 +881,32 @@ pub fn prompt_content(main: &str, body: &str) -> String {
     format!("{main}.\n\n{body}")
 }
 
-pub fn prompt_text(req: &McpApprovalRequest) -> (String, String) {
-    let main = format!("{} wants to {}", req.client.label(), req.action);
-    let mut body = format!("Program: {}", req.client.display);
+pub fn prompt_lines(req: &McpApprovalRequest) -> PromptText {
+    let mut program = vec![PromptLine::with(mcp_prompt::PROGRAM, &req.client.display)];
     if let Some(claim) = &req.client.claim {
-        body.push_str(&format!("\nIt calls itself \"{claim}\"."));
+        program.push(PromptLine::with(mcp_prompt::CLAIM, claim));
     }
-    if let Some(note) = check_note(&req.client) {
-        body.push('\n');
-        body.push_str(note);
-    }
-    if let Some(detail) = &req.detail {
-        body.push_str("\n\n");
-        body.push_str(detail);
-    }
+    program.extend(check_note(&req.client).map(PromptLine::text));
+    let mut body = vec![program];
+    body.extend(req.detail.as_deref().map(mcp_prompt::detail_lines));
     match req.approval {
-        br_contracts::mcp_tools::McpApproval::AskImages => body.push_str(
-            "\n\nScreenshots can show anything that was on your screen. Private details are blurred, but the AI and any service it uses will see the rest.",
-        ),
+        br_contracts::mcp_tools::McpApproval::AskImages => {
+            body.push(vec![PromptLine::text(mcp_prompt::NOTE_IMAGES)]);
+        }
         br_contracts::mcp_tools::McpApproval::AskEveryCall => {
-            body.push_str("\n\nBetterRecall asks every time for this, even with Bypass Permissions on.")
+            body.push(vec![PromptLine::text(mcp_prompt::NOTE_EVERY_CALL)]);
         }
         _ => {}
     }
-    (main, body)
+    PromptText {
+        main: PromptLine::with(&format!("{{0}} wants to {}", req.action), &req.client.label()),
+        body,
+    }
+}
+
+pub fn prompt_text(req: &McpApprovalRequest) -> (String, String) {
+    let text = prompt_lines(req);
+    (text.main.english(), text.body_shown(str::to_string))
 }
 
 type TaskDialogIndirectFn = unsafe extern "system" fn(
