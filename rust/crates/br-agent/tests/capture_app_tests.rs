@@ -8,8 +8,8 @@ mod common;
 
 use std::path::PathBuf;
 
-use br_agent::guardrails::BadgeResult;
-use br_agent::host::capture_app::{ERR_NSFW_BLOCKED, ERR_NSFW_UNCHECKED, nsfw_gate, refusal};
+use br_agent::guardrails::{BadgeResult, WindowInfo};
+use br_agent::host::capture_app::{ERR_NSFW_BLOCKED, ERR_NSFW_UNCHECKED, nsfw_gate, refusal, refusal_for};
 use br_agent::worker::{WorkerClient, WorkerSupervisor};
 use br_contracts::PrivacySettings;
 use br_core::CancelToken;
@@ -59,6 +59,22 @@ fn private_firefox_window_is_refused() {
         assert!(refusal(exe, title, 4, 0, &p, ok_badge).is_some());
         assert_eq!(None, refusal(exe, "Seite \u{2014} Mozilla Firefox", 4, 0, &p, ok_badge));
     }
+}
+
+#[test]
+fn store_app_is_refused_by_an_old_frame_host_exclusion() {
+    let _why = br_testwhy::why!("s20 G5: capture_app_now lost the window class, so an exclusion of ApplicationFrameHost.exe stopped working once Store apps were resolved to their own program; the whole window info is checked");
+    let calc = WindowInfo {
+        hwnd: 0,
+        pid: 4,
+        exe_path: r"C:\Program Files\WindowsApps\Calc_1\CalculatorApp.exe".to_string(),
+        title: "Calculator".to_string(),
+        class_name: "ApplicationFrameWindow".to_string(),
+    };
+    let mut p = PrivacySettings::default();
+    assert_eq!(None, refusal_for(&calc, 0, &p, ok_badge));
+    p.deny_processes.push("ApplicationFrameHost.exe".to_string());
+    assert!(refusal_for(&calc, 0, &p, ok_badge).is_some());
 }
 
 #[test]

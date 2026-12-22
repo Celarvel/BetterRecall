@@ -66,9 +66,6 @@ pub fn refusal(
     p: &PrivacySettings,
     badge: impl FnOnce() -> BadgeResult,
 ) -> Option<&'static str> {
-    if is_own_window(pid, exe_path) {
-        return Some("BetterRecall does not capture its own windows.");
-    }
     let info = crate::guardrails::WindowInfo {
         hwnd: 0,
         pid,
@@ -76,13 +73,25 @@ pub fn refusal(
         title: title.to_string(),
         class_name: String::new(),
     };
-    if GuardrailPolicy::match_deny_lists(&info, p) != GuardReason::None {
+    refusal_for(&info, affinity, p, badge)
+}
+
+pub fn refusal_for(
+    info: &crate::guardrails::WindowInfo,
+    affinity: u32,
+    p: &PrivacySettings,
+    badge: impl FnOnce() -> BadgeResult,
+) -> Option<&'static str> {
+    if is_own_window(info.pid, &info.exe_path) {
+        return Some("BetterRecall does not capture its own windows.");
+    }
+    if GuardrailPolicy::match_deny_lists(info, p) != GuardReason::None {
         return Some("That app or window is excluded from capture in BetterRecall.");
     }
     if p.honor_display_affinity && affinity != 0 {
         return Some("That window blocks screen capture.");
     }
-    if GuardrailPolicy::is_private_firefox(&info)
+    if GuardrailPolicy::is_private_firefox(info)
         || GuardrailPolicy::is_chromium_browser(info.process_name())
             && (!p.browser_badge_detection || GuardrailPolicy::badge_hides(badge()))
     {
@@ -121,7 +130,7 @@ pub fn capture_app_max(app: &str, privacy: &PrivacySettings, max_width: i32) -> 
             .map(|mut d| d.check(w.hwnd))
             .unwrap_or(BadgeResult::CheckFailed)
     };
-    if let Some(why) = refusal(&w.exe_path, &w.title, w.pid, affinity, privacy, badge) {
+    if let Some(why) = refusal_for(&w, affinity, privacy, badge) {
         return Err(why.to_string());
     }
     let (px, width, height) = grab(hwnd)?;

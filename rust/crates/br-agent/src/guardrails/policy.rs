@@ -316,7 +316,12 @@ impl GuardrailPolicy {
     }
 
     pub fn is_private_firefox(w: &WindowInfo) -> bool {
-        Self::is_firefox_browser(w.process_name()) && Self::firefox_title_is_private(&w.title)
+        Self::is_firefox_browser(w.process_name())
+            && (Self::firefox_title_is_private(&w.title)
+                || w.class_name == "MozillaDialogClass"
+                    && WindowInspector::sibling_windows(w.hwnd)
+                        .into_iter()
+                        .any(|h| Self::firefox_title_is_private(&get_window_text(h))))
     }
 
     pub fn badge_hides(r: BadgeResult) -> bool {
@@ -331,13 +336,7 @@ impl GuardrailPolicy {
     where
         F: FnOnce(isize) -> BadgeResult,
     {
-        if Self::is_private_firefox(w)
-            || w.class_name == "MozillaDialogClass"
-                && Self::is_firefox_browser(w.process_name())
-                && WindowInspector::sibling_windows(w.hwnd)
-                    .into_iter()
-                    .any(|h| Self::firefox_title_is_private(&get_window_text(h)))
-        {
+        if Self::is_private_firefox(w) {
             return true;
         }
         Self::hides_popup_or_window(w, || WindowInspector::titled_owner(w.hwnd), badge)
