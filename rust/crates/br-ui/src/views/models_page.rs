@@ -207,6 +207,7 @@ pub struct ModelsView {
     list: ModelsList,
     busy: bool,
     downloading: bool,
+    queued_downloads: Vec<String>,
     ocr_picks: OcrPickQueue,
     progress: Option<br_contracts::ModelsProgress>,
     bytes_per_second: f64,
@@ -301,6 +302,7 @@ impl ModelsView {
             list,
             busy: false,
             downloading: false,
+            queued_downloads: Vec::new(),
             ocr_picks: OcrPickQueue::default(),
             progress: None,
             bytes_per_second: 0.0,
@@ -1737,6 +1739,9 @@ impl ModelsView {
 
     fn start_live_download(&mut self, target: String, cx: &mut Context<Self>) {
         if self.downloading {
+            if !self.queued_downloads.contains(&target) {
+                self.queued_downloads.push(target);
+            }
             return;
         }
         let source = br_core::CancelSource::new();
@@ -1798,6 +1803,10 @@ impl ModelsView {
                     this.list = this.agent.models_list();
                 }
                 this.progress = None;
+                if !this.queued_downloads.is_empty() {
+                    let next = this.queued_downloads.remove(0);
+                    this.start_live_download(next, cx);
+                }
                 cx.notify();
             });
         })
