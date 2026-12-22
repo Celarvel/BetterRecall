@@ -3486,6 +3486,7 @@ impl AgentHost {
     }
 
     fn gate_init(self: &Arc<Self>) {
+        br_core::GateGuard::sweep_leftovers(&self.opt.home);
         let me = Arc::downgrade(self);
         let notify: crate::host::gate_host::NotifyFn = Arc::new(move |title: &str, text: &str| {
             if let Some(h) = me.upgrade() {

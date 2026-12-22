@@ -1410,6 +1410,7 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<Option<PathBuf>, I
     }
 
     let custom_models_dir = read_custom_models_dir(home);
+    delete_custom_replays(home);
 
     let default_models_dir = DataPaths::models_dir(home, &Settings::default());
     let keys_dir = DataPaths::key_file(home)
@@ -1451,6 +1452,7 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<Option<PathBuf>, I
         DataPaths::replays_dir(home),
         cache_dir,
         home.join("os-integrity"),
+        DataPaths::gate_dir(home),
     ];
     for dir in dirs {
         remove_dir_all_if_exists(&dir)?;
@@ -1773,11 +1775,37 @@ pub fn image_tokens_from_settings(raw: &str) -> i32 {
         .unwrap_or(fallback)
 }
 
-fn read_custom_models_dir(home: &Path) -> Option<PathBuf> {
+fn read_settings(home: &Path) -> Option<Settings> {
     let raw = fs::read_to_string(DataPaths::settings_file(home)).ok()?;
-    let stripped = strip_jsonc(&raw);
-    let settings: Settings = serde_json::from_str(&stripped).ok()?;
-    Some(DataPaths::models_dir(home, &settings))
+    serde_json::from_str(&strip_jsonc(&raw)).ok()
+}
+
+fn read_custom_models_dir(home: &Path) -> Option<PathBuf> {
+    Some(DataPaths::models_dir(home, &read_settings(home)?))
+}
+
+fn delete_custom_replays(home: &Path) {
+    let dir = read_settings(home).map(|s| s.replay.export_dir).unwrap_or_default();
+    if dir.trim().is_empty() {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return;
+    };
+    let (mut gone, mut left) = (0, 0);
+    for path in entries.flatten().map(|e| e.path()) {
+        let ours = path
+            .file_name()
+            .is_some_and(|n| DataPaths::is_replay_file_name(&n.to_string_lossy()));
+        if !ours || !path.is_file() {
+            continue;
+        }
+        match fs::remove_file(&path) {
+            Ok(()) => gone += 1,
+            Err(_) => left += 1,
+        }
+    }
+    log_line(home, &format!("uninstall: {gone} saved replays deleted from the replay folder, {left} left"));
 }
 
 fn remove_file_if_exists(path: &Path) -> Result<(), InstallError> {

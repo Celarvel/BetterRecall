@@ -326,6 +326,26 @@ impl DataPaths {
         Self::gate_dir(home).join("rejected")
     }
 
+    pub fn gate_edit_dir(home: &Path) -> PathBuf {
+        Self::gate_dir(home).join("edit")
+    }
+
+    // PRIVACY: Decides what may be deleted in a folder the user chose, so only names BetterRecall gives its clips match: 20260102T030405678Z.mp4, with or without .enc and .partial.
+    pub fn is_replay_file_name(name: &str) -> bool {
+        let lower = name.to_ascii_lowercase();
+        let rest = lower.strip_suffix(".partial").unwrap_or(&lower);
+        let rest = rest.strip_suffix(".enc").unwrap_or(rest);
+        let Some(id) = rest.strip_suffix(".mp4") else {
+            return false;
+        };
+        matches!(id.len(), 16 | 19)
+            && id.bytes().enumerate().all(|(i, b)| match i {
+                8 => b == b't',
+                _ if i == id.len() - 1 => b == b'z',
+                _ => b.is_ascii_digit(),
+            })
+    }
+
     pub fn models_dir(home: &Path, s: &Settings) -> PathBuf {
         if s.inference.model_dir.trim().is_empty() {
             home.join("models")

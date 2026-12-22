@@ -572,34 +572,25 @@ impl CoreHost {
         }
         GateGuard::delete_files(&self.options.home);
 
-        let replays = DataPaths::replays_dir(&self.options.home);
         let mut undeleted = 0i32;
-        if replays.exists() {
-            for attempt in 0..=20 {
-                let last = attempt >= 20;
-                let mut failed = 0i32;
-                if let Ok(entries) = fs::read_dir(&replays) {
-                    for entry in entries.flatten() {
-                        let p: PathBuf = entry.path();
-                        if !p.is_file() {
-                            continue;
-                        }
-                        if let Err(e) = fs::remove_file(&p) {
-                            failed += 1;
-                            if !last {
-                                continue;
-                            }
-                            Log::error_err("replay delete failed", &e.to_string());
-                            ExportJournal::add(Some(&self.options.home), &p);
-                        }
+        for attempt in 0..=20 {
+            let last = attempt >= 20;
+            let mut failed = 0i32;
+            for p in self.replay_files() {
+                if let Err(e) = fs::remove_file(&p) {
+                    failed += 1;
+                    if !last {
+                        continue;
                     }
+                    Log::error_err("replay delete failed", &e.to_string());
+                    ExportJournal::add(Some(&self.options.home), &p);
                 }
-                if failed == 0 || last {
-                    undeleted = failed;
-                    break;
-                }
-                thread::sleep(Duration::from_millis(100));
             }
+            if failed == 0 || last {
+                undeleted = failed;
+                break;
+            }
+            thread::sleep(Duration::from_millis(100));
         }
         self.last_purge_all_undeleted
             .store(undeleted, Ordering::Release);
@@ -640,6 +631,24 @@ impl CoreHost {
         }
 
         rows
+    }
+
+    fn replay_files(&self) -> Vec<PathBuf> {
+        let files_in = |dir: &Path| -> Vec<PathBuf> {
+            match fs::read_dir(dir) {
+                Ok(entries) => entries.flatten().map(|e| e.path()).filter(|p| p.is_file()).collect(),
+                Err(_) => Vec::new(),
+            }
+        };
+        let mut out = files_in(&DataPaths::replays_dir(&self.options.home));
+        let custom = self.settings.current().replay.export_dir;
+        if !custom.trim().is_empty() {
+            out.extend(files_in(Path::new(&custom)).into_iter().filter(|p| {
+                p.file_name()
+                    .is_some_and(|n| DataPaths::is_replay_file_name(&n.to_string_lossy()))
+            }));
+        }
+        out
     }
 
     pub fn shutdown(&self) {

@@ -294,6 +294,14 @@ impl GateGuard {
                 Log::error_err("recall-gate file delete failed", &e.to_string());
             }
         }
+        remove_dir(&DataPaths::gate_rejected_dir(home));
+        Self::sweep_leftovers(home);
+    }
+
+    // PRIVACY: Edit copies and script files hold rule text (match words, headers, commands) in plain files and outlive a crash.
+    pub fn sweep_leftovers(home: &Path) {
+        remove_dir(&DataPaths::gate_edit_dir(home));
+        remove_dir(&DataPaths::gate_dir(home).join("run"));
     }
 
     pub fn is_own_write(_home: &Path, bytes: &[u8]) -> bool {
@@ -392,6 +400,14 @@ impl GateGuard {
             ));
         }
         fs::remove_file(path)
+    }
+}
+
+fn remove_dir(dir: &Path) {
+    if let Err(e) = fs::remove_dir_all(dir)
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        Log::error_err("recall-gate folder delete failed", &e.to_string());
     }
 }
 
@@ -594,6 +610,30 @@ mod tests {
         drop(db2);
         let _ = fs::remove_dir_all(&home);
         let _ = fs::remove_dir_all(&fresh);
+    }
+
+    #[test]
+    fn purge_and_start_remove_plain_copies_of_rules() {
+        let _why = br_testwhy::why!("s20 F10: Delete everything left rule text in gate\\rejected, and a crash left copies in gate\\edit and gate\\run for good; both are swept");
+        let home = temp_home("leftovers");
+        let left = [
+            DataPaths::gate_rejected_dir(&home).join("rules-20261222-101112.toml"),
+            DataPaths::gate_edit_dir(&home).join("rules-abc.toml"),
+            DataPaths::gate_dir(&home).join("run").join("cmd-1-2.ps1"),
+        ];
+        let write_all = || {
+            for f in &left {
+                fs::create_dir_all(f.parent().unwrap()).unwrap();
+                fs::write(f, "[[rule]]\n").unwrap();
+            }
+        };
+        write_all();
+        GateGuard::sweep_leftovers(&home);
+        assert!(left[0].exists() && !left[1].exists() && !left[2].exists());
+        write_all();
+        GateGuard::delete_files(&home);
+        assert!(left.iter().all(|f| !f.exists()));
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]

@@ -1297,7 +1297,7 @@ impl GateRuntime {
                 Ok("null".to_string())
             }
             GateCall::EditBegin => {
-                let dir = DataPaths::gate_dir(&self.home()).join("edit");
+                let dir = DataPaths::gate_edit_dir(&self.home());
                 std::fs::create_dir_all(&dir)
                     .map_err(|e| AgentError::InvalidOperation(format!("Couldn't create the edit folder: {e}")))?;
                 let nonce = new_nonce();
