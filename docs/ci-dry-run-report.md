@@ -53,7 +53,7 @@ Result, per job:
 
 With warm caches the build job is no longer the long one; the checks job is, and its time is test execution, not compiling (test compile 5 min). The test step's binaries together run 815 s; `br-sign` `pq_cli_tests` alone is 486 s, `trust_cli_tests` 76 s, `br-osintegrity` `ignore_tests` 55 s. Cause: br-sign key files are PKCS#8 PBES2 with scrypt, and scrypt was not in the workspace's list of crates optimised in debug builds, so one encrypted keygen took 19 s. Fixed in 0cbd878: `scrypt`, `salsa20`, `pbkdf2` at `opt-level = 3` in `[profile.dev.package.*]`, next to argon2/aes. Release builds are unchanged. Locally `pq_cli_tests` went from 252 s to 7.6 s; on the runner (run 50861860931) to 11.6 s and `trust_cli_tests` to 1.5 s, the checks job 22.6 → 12.5 min (tests 19.1 → 9.4 min), with 2446 passed, 0 failed, 22 ignored. `ignore_tests` takes 0.01 s locally; its 55 s on the runner was not investigated.
 
-A full dry run now costs about 8 min build + 12.5 min checks (parallel jobs; ~21 runner minutes) + ~3 min release-pack. A real release builds without sccache: about 28 min build, so ~40 runner minutes plus release-pack.
+A full dry run cost about 8 min build + 12.5 min checks (parallel jobs; ~21 runner minutes) + ~3 min release-pack; the conformance step added since then comes on top. A real release builds without sccache (about 28 min) and then runs the conformance tests on a second layout (about 10 min; an estimate from the crate times of run 50829892238 and a 2 min local test run, not measured on a runner), so ~50 runner minutes plus release-pack.
 
 ## 5. Changed after these runs
 

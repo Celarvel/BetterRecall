@@ -99,13 +99,13 @@ Authenticode per file: SignPath signs only BetterRecall's own unsigned binaries,
 
 Symbols: `Scripts\symbolize_crash.py` maps the `Module.exe+0xOFFSET` lines of a tester's log to functions only with the PDB of that exact build, and a rebuild gets another GUID. `ci_sign.py update` therefore keeps them in `artifacts\release-ci\<v>\symbols\`; for a CI release run `symbolize_crash.py --layout artifacts\release-ci\<v>\symbols <log>`. The folder is never attached to a release.
 
-Artifacts expire after 3 days (`layout-unsigned`, `tools`, `installer-unsigned`) 7 days (`seal-layout`, `seal-request`, `release`, `test-log`, `conformance-log`) or 14 days (`symbols`): run B and `ci_sign.py update` must happen within a week of run A.
+Artifacts expire after 3 days (`layout-unsigned`, `tools`, `installer-unsigned`), 7 days (`seal-layout`, `seal-request`, `release`, `test-log`, `conformance-log`) or 14 days (`symbols`): run B and `ci_sign.py update` must happen within a week of run A.
 
 ## 6. Tests on CI
 
 - `cargo test --workspace` with `BR_TEST_TMP` and `BR_NATIVE_DIR` set, then the 22 timing tests from `Scripts\timing_tests.txt` with `--test-threads=1`, like `run_tests.py`.
 - The conformance tests (real agent and worker over their pipes) run in the `build` job with `BR_REQUIRE_LAYOUT=1`, which turns a missing layout into a failure. In `checks` there is no layout, so they only count as passed there; `run_tests.py` prints how many did (`NOT RUN`).
-- A hang costs at most 45 minutes: `run_tests.py` stops the run, names the test that was still running and fails. The job limits (75 minutes for `checks`, 60 for `build`) are the backstop.
+- A hang adds at most 45 minutes, also when a failed test hangs on its retry: `run_tests.py` stops there, names the test that was still running and fails. The job limits (75 minutes for `checks`, 60 for `build`) are the backstop.
 - Expected gaps on a GitHub runner (no GPU, NPU, Windows Hello, OCR language packs): those tests already skip or are `#[ignore]`. Tests that still fail on the runner but pass on the PC are listed in the report of the dry run, not edited (test-edit rule 3 needs the maintainer).
 - `cargo clippy --workspace --all-targets -- -D warnings` and `i18n_catalog.py check`.
 
