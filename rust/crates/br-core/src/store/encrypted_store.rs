@@ -2201,7 +2201,7 @@ impl EncryptedStore {
         self.delete_rows_skipping_locked(st, rids, &mut HashSet::new())
     }
 
-    // LOCK: `stuck` holds the months whose image file failed once; a delete in slices waits only once for each.
+    // LOCK: `stuck` holds the months whose image file failed once, and damaged files that could not be deleted; a delete in slices waits only once for each.
     fn delete_rows_skipping_locked(
         &self,
         st: &mut WriteState,
@@ -2282,8 +2282,9 @@ impl EncryptedStore {
         &self,
         st: &mut WriteState,
         rids: &[i64],
+        stuck: &mut HashSet<String>,
     ) -> Result<usize, StoreError> {
-        match self.delete_rows_locked(st, rids) {
+        match self.delete_rows_skipping_locked(st, rids, stuck) {
             Err(e @ StoreError::ImagesLeft { rows, .. }) => {
                 Log::warn_err("deleted rows", &e.to_string());
                 Ok(rows)
@@ -2310,10 +2311,15 @@ impl EncryptedStore {
         Ok(())
     }
 
-    fn delete_bulk(&self, batch: i64) -> Result<usize, StoreError> {
+    // PRIVACY: the ids go into `gone`, not into st.deleted: while the write lock is free another delete would put them in its own notice, and a running export that holds them would not see a purge.
+    fn delete_bulk(
+        &self,
+        batch: i64,
+        gone: &mut Vec<(String, i64)>,
+        mut stuck: HashSet<String>,
+    ) -> Result<usize, StoreError> {
         let mut total = 0;
         let mut left = (0usize, None);
-        let mut stuck = HashSet::new();
         loop {
             {
                 let mut st = self.enter_write_priority();
@@ -2330,7 +2336,14 @@ impl EncryptedStore {
                     };
                 }
                 self.fts_bulk_delete_on(st.w()?)?;
-                match self.delete_rows_skipping_locked(&mut st, &slice, &mut stuck) {
+                if let Some(e) = self.purge_set_aside_of_slice_locked(&st, &slice, &mut stuck)? {
+                    left.0 += 1;
+                    left.1.get_or_insert(e.to_string());
+                }
+                let before = st.deleted.len();
+                let res = self.delete_rows_skipping_locked(&mut st, &slice, &mut stuck);
+                gone.extend(st.deleted.drain(before..));
+                match res {
                     Ok(n) => total += n,
                     Err(StoreError::ImagesLeft { rows, images, reason }) => {
                         total += rows;
@@ -2345,11 +2358,34 @@ impl EncryptedStore {
         }
     }
 
+    // PRIVACY: runs before the rows of a slice go, because they are the only link to a damaged file set aside since the purge began. An error means that this file is neither deleted nor written down, so the rows must stay.
+    fn purge_set_aside_of_slice_locked(
+        &self,
+        st: &WriteState,
+        slice: &[i64],
+        stuck: &mut HashSet<String>,
+    ) -> Result<Option<StoreError>, StoreError> {
+        let mut files = self.set_aside_with(st, slice)?;
+        files.retain(|f| !stuck.contains(&*f.to_string_lossy()));
+        if files.is_empty() {
+            return Ok(None);
+        }
+        match self.purge_set_aside_locked(st, &files) {
+            Err(e @ StoreError::Io(_)) => {
+                stuck.extend(files.iter().map(|f| f.to_string_lossy().into_owned()));
+                Ok(Some(e))
+            }
+            r => r.map(|()| None),
+        }
+    }
+
     // PRIVACY: a purge stopped by a crash or an error goes on at the next open and in every maintenance run. A slice that fails does not hold up the others.
     fn finish_stopped_purge(&self, cancel: Option<&AtomicBool>) {
         let mut after = i64::MIN;
         let mut total = 0;
         let mut failed = None;
+        let mut gone = Vec::new();
+        let mut stuck = HashSet::new();
         loop {
             // LOCK: purge_gate comes before wl; a running purge is not waited for, since the next maintenance run comes back here.
             let gate = match self.purge_gate.try_lock() {
@@ -2362,7 +2398,11 @@ impl EncryptedStore {
                 slice = Self::purge_left(st.w()?, None, after, BULK_SLICE_ROWS)?;
                 if !slice.is_empty() {
                     self.fts_bulk_delete_on(st.w()?)?;
-                    total += self.delete_expired_locked(st, &slice)?;
+                    self.purge_set_aside_of_slice_locked(st, &slice, &mut stuck)?;
+                    let before = st.deleted.len();
+                    let res = self.delete_expired_locked(st, &slice, &mut stuck);
+                    gone.extend(st.deleted.drain(before..));
+                    total += res?;
                     Self::forget_purge_left(st.w()?, &slice)?;
                 }
                 Ok(())
@@ -2389,6 +2429,20 @@ impl EncryptedStore {
         if let Some(e) = failed.filter(|e| !matches!(e, StoreError::Cancelled)) {
             Log::error_err("stopped purge not finished", &e.to_string());
         }
+        // PRIVACY: these rows belong to a purge of the user, so a running export that holds them is cancelled. While the store opens nobody listens yet; the ids then go with the next notice.
+        let notice = {
+            let mut st = self.wl.lock();
+            if self.listeners.lock().expect("listeners").is_empty() {
+                st.deleted.append(&mut gone);
+                None
+            } else {
+                let others = std::mem::replace(&mut st.deleted, gone);
+                let notice = take_notice_locked(&mut st, "purge", None, None, None);
+                st.deleted = others;
+                notice
+            }
+        };
+        self.raise(notice);
     }
 
     fn scope_parts(c: &Connection, scope: &PurgeScope) -> Result<Vec<ScopePart>, StoreError> {
@@ -2500,8 +2554,7 @@ impl EncryptedStore {
         Ok(n as usize)
     }
 
-    // PRIVACY: install a purge fence and wipe matching search history, audit hashes, chats, and pause spans before the write lock is given back for the first time.
-    // PRIVACY: install a purge fence and wipe matching search history, audit hashes, chats, and pause spans; a step that fails does not stop the next one.
+    // PRIVACY: install a purge fence and wipe matching search history, audit hashes, chats, and pause spans; a step that fails does not stop the next one. A purge in slices calls this before it gives the write lock back.
     fn fence_and_wipe_traces_locked(
         st: &mut WriteState,
         scope: &PurgeScope,
@@ -2557,13 +2610,19 @@ impl EncryptedStore {
                 Ok(b) => b,
                 Err(e) => return Err(failed.unwrap_or(e)),
             };
-            // PRIVACY: from here on the rows are written down to go, so a damaged file that holds their images goes now, and a stopped purge needs no list of these files.
+            // PRIVACY: from here on the rows are written down to go, so a damaged file that holds their images goes now. A file that is set aside later is found by the slice that holds its rows.
+            let mut stuck = HashSet::new();
             if let Err(e) = self.purge_set_aside_locked(&st, &set_aside) {
+                if matches!(e, StoreError::Io(_)) {
+                    stuck.extend(set_aside.iter().map(|f| f.to_string_lossy().into_owned()));
+                }
                 images_left = Some(StoreError::ImagesLeft { rows: 0, images: 1, reason: e.to_string() });
             }
             drop(st);
-            let res = self.delete_bulk(batch);
+            let mut gone = Vec::new();
+            let res = self.delete_bulk(batch, &mut gone, stuck);
             st = self.enter_write_priority();
+            st.deleted.append(&mut gone);
             n = match res {
                 Ok(n) => n,
                 Err(e @ StoreError::ImagesLeft { rows, .. }) => {
@@ -3796,6 +3855,7 @@ impl EncryptedStore {
                 )? > Some(BULK_DELETE_ROWS as i64))
             })?;
         let mut expired = 0usize;
+        let mut stuck = HashSet::new();
         while retention
             && match self.maintenance_slice(cancel, |st| {
                 let mut rids = Vec::new();
@@ -3817,7 +3877,7 @@ impl EncryptedStore {
                 if bulk {
                     self.fts_bulk_delete_on(st.w()?)?;
                 }
-                expired += self.delete_expired_locked(st, &rids)?;
+                expired += self.delete_expired_locked(st, &rids, &mut stuck)?;
                 Ok(true)
             }) {
                 Err(e) if stops_maintenance(&e) => return Err(e),
@@ -3831,7 +3891,10 @@ impl EncryptedStore {
             thread::sleep(FTS_REBUILD_PAUSE);
         }
         if bulk {
-            self.maintenance_slice(cancel, |st| Self::migrate_fts(st.w()?))?;
+            self.maintenance_slice(cancel, |st| {
+                keep_first(&mut failed, st.w().and_then(Self::migrate_fts));
+                Ok(())
+            })?;
         }
         if retention {
             self.maintenance_slice(cancel, |st| {
@@ -3914,6 +3977,7 @@ impl EncryptedStore {
                 Self::thin_days_locked(st.w()?, &settings.retention, now, cutoff)
             })?
         {
+            let mut complete = true;
             for d in first_day..=last_day {
                 match self.maintenance_slice(cancel, |st| {
                     self.thin_day_locked(st, &settings.retention, now, cutoff, d)
@@ -3922,15 +3986,23 @@ impl EncryptedStore {
                     Err(e) if stops_maintenance(&e) => return Err(e),
                     Err(e) => {
                         keep_first::<(), _>(&mut failed, Err(e));
+                        complete = false;
                         break;
                     }
                 }
             }
-            self.maintenance_slice(cancel, |st| {
-                Self::thinning_done_locked(st.w()?, &thin_rule, now.timestamp_millis())
-            })?;
+            if complete {
+                self.maintenance_slice(cancel, |st| {
+                    let w = st.w()?;
+                    keep_first(&mut failed, Self::thinning_done_locked(w, &thin_rule, now.timestamp_millis()));
+                    Ok(())
+                })?;
+            }
         }
-        self.maintenance_slice(cancel, |st| Self::migrate_fts(st.w()?))?;
+        self.maintenance_slice(cancel, |st| {
+            keep_first(&mut failed, st.w().and_then(Self::migrate_fts));
+            Ok(())
+        })?;
         if thinned > 0 {
             Log::info(&format!("maintenance: {thinned} rows thinned"));
         }

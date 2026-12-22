@@ -18,7 +18,7 @@ use std::time::Duration;
 use br_contracts::{
     EmbeddingInfo, NewAudioCapture, NewScreenCapture, SearchMode, SearchRequest, SearchResponse,
 };
-use br_core::{EncryptedStore, VectorIndex, win32};
+use br_core::{Connection, EncryptedStore, VectorIndex, win32};
 use chrono::{DateTime, Utc};
 
 pub const FAKE_WEBP: &[u8] = b"RIFF\x00\x00\x00\x00WEBPVP8 MARKER-PIXELS-0123456789";
@@ -305,4 +305,16 @@ pub fn hex_upper(bytes: &[u8]) -> String {
         let _ = write!(&mut out, "{b:02X}");
     }
     out
+}
+
+pub fn raw_file(t: &TempStore, path: &Path) -> Connection {
+    let c = Connection::open(path).expect("open");
+    c.exec_batch("PRAGMA cipher='sqlcipher'").expect("cipher");
+    c.exec_batch("PRAGMA legacy=4").expect("legacy");
+    c.exec_batch(&format!("PRAGMA key=\"x'{}'\"", hex_upper(&t.key))).expect("key");
+    c
+}
+
+pub fn raw_conn(t: &TempStore) -> Connection {
+    raw_file(t, &br_contracts::DataPaths::store_db(t.home.path()))
 }

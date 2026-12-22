@@ -10,17 +10,9 @@ use br_core::store::StoreError;
 use br_core::{Connection, EncryptedStore};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 
-use common::{FAKE_WEBP, TempStore, add_ready, audio, find, hex_upper, insert_synthetic, screen, vec_info, vec_seeded, vec_seeded_dim};
+use common::{FAKE_WEBP, TempStore, add_ready, audio, find, hex_upper, insert_synthetic, raw_conn, screen, vec_info, vec_seeded, vec_seeded_dim};
 
 const TOKEN: &str = "zebrafinch";
-
-fn raw_conn(t: &TempStore) -> Connection {
-    let c = Connection::open(&DataPaths::store_db(t.home.path())).expect("open");
-    c.exec_batch("PRAGMA cipher='sqlcipher'").expect("cipher");
-    c.exec_batch("PRAGMA legacy=4").expect("legacy");
-    c.exec_batch(&format!("PRAGMA key=\"x'{}'\"", hex_upper(&t.key))).expect("key");
-    c
-}
 
 fn count(t: &TempStore, sql: &str) -> i64 {
     raw_conn(t).query_scalar_i64(sql, &[]).expect("count").unwrap_or(-1)
@@ -580,4 +572,54 @@ fn a_store_of_the_first_side_table_version_opens_r5() {
         .expect("first version");
     t.reopen();
     assert_side_table_matches(&t, 1, "new version");
+}
+
+#[test]
+fn thinning_that_failed_is_tried_again_at_the_next_run_s22_m1() {
+    let _why = br_testwhy::why!("s22 M1: since the merge of sweep 21 a day that could not be thinned no longer ends the maintenance run, but the run was still written down as done, so nothing was thinned for 24 hours; the mark is written only when no day failed");
+    let t = TempStore::new();
+    let day = Utc::now() - ChronoDuration::days(20);
+    insert_synthetic(
+        t.store(),
+        (0..200).map(|i| (day + ChronoDuration::seconds(i64::from(i)), "a.exe".to_string(), "Same".to_string(), vec_seeded(i))),
+        &vec_info(),
+    );
+    let mut set = Settings::default();
+    set.retention.days = 365;
+    set.retention.progressive_after_days = 5;
+    set.retention.progressive_over_days = 20;
+    stop_at(&t, "Same");
+    assert!(t.store().run_maintenance(&set, true).is_err());
+    assert_eq!(200, t.store().stats().expect("stats").rows);
+    raw_conn(&t).exec_batch("DROP TRIGGER stop").expect("drop");
+    t.store().run_maintenance(&set, true).expect("maintenance");
+    let left = t.store().stats().expect("stats").rows;
+    assert!(left < 200);
+    assert_eq!(1, count(&t, "SELECT count(*) FROM meta WHERE k = 'thin_done'"));
+}
+
+#[test]
+fn maintenance_goes_on_when_the_words_cannot_be_cleaned_s22_m2() {
+    let _why = br_testwhy::why!("s22 M2: when the text index could not be cleaned (full disk) the run ended there, so expired search history stayed and month files never gave free space back; the error is kept, the later steps run and the run still fails");
+    let t = TempStore::new();
+    let old = Utc::now() - ChronoDuration::days(40);
+    synthetic(t.store(), 1100, old, "Row");
+    t.store().add_history("oldquery", old, 10).expect("history");
+    let month = Utc::now().format("%Y-%m").to_string();
+    for _ in 0..20 {
+        let mut c = screen(Utc::now(), "b.exe", "B", true);
+        c.image = vec![1; 60_000];
+        t.store().add_screen_capture(&c).expect("add");
+    }
+    t.store().exec_month_for_test(&month, "DELETE FROM kf").expect("free pages");
+    let free = || t.store().query_month_i64_for_test(&month, "PRAGMA freelist_count").expect("free");
+    assert!(free() > Some(100));
+    raw_conn(&t)
+        .exec_batch("CREATE TRIGGER full_b BEFORE INSERT ON meta WHEN new.k = 'fts_secure_delete' BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        .expect("full disk");
+    let mut set = Settings::default();
+    set.retention.days = 30;
+    assert!(t.store().run_maintenance(&set, true).is_err());
+    assert_eq!(0, count(&t, "SELECT count(*) FROM search_history"));
+    assert_eq!(Some(0), free());
 }

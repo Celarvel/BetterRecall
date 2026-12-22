@@ -458,3 +458,67 @@ fn an_unfinished_export_on_an_unplugged_drive_stays_listed() {
     assert!(!partial.exists());
     assert!(!ExportJournal::path_for(h.path()).exists());
 }
+
+#[test]
+fn an_export_is_cancelled_by_a_purge_in_slices_s22_s1() {
+    let _why = br_testwhy::why!("s22 S1: between two slices of an app purge a dropped capture took the deleted ids into its own notice, so the purge notice was empty and a running export kept the purged captures; a purge collects its own ids. The rest of a stopped purge, deleted by the maintenance, counts as a purge too");
+    for stopped in [false, true] {
+        let t = TempStore::new();
+        let s = t.store();
+        let from = Utc::now() - ChronoDuration::hours(5);
+        insert_synthetic(
+            s,
+            (0..2500).map(|i| (from + ChronoDuration::seconds(i64::from(i)), "bulk.exe".to_string(), "Row".to_string(), vec_seeded(i))),
+            &vec_info(),
+        );
+        let trigger = |sql: &str| common::raw_conn(&t).exec_batch(sql).expect("trigger");
+        if stopped {
+            trigger("CREATE TRIGGER stop BEFORE DELETE ON captures WHEN old.app = 'bulk.exe' BEGIN SELECT RAISE(ABORT, 'stop'); END");
+            assert!(matches!(s.purge(&PurgeScope::for_app("bulk.exe")), Err(StoreError::PurgePending)));
+            trigger("DROP TRIGGER stop");
+        }
+        let out = TempHome::new(None);
+        let path = out.path().join("out.zip");
+        let req = ExportRequest {
+            from: from - ChronoDuration::hours(1),
+            to: Utc::now(),
+            path: path.to_string_lossy().into_owned(),
+            app: None,
+            jpeg: false,
+            dry_run: false,
+        };
+        let drops: Vec<String> =
+            (0..300).map(|_| s.add_screen_capture(&screen(Utc::now(), "other.exe", "X", true)).expect("add")).collect();
+        let mut checks = 0;
+        let res = CaptureExporter::write_with_lock(
+            s,
+            &req,
+            |kf, _| kf,
+            Some(|| {
+                checks += 1;
+                if checks == 5 {
+                    let done = AtomicBool::new(false);
+                    std::thread::scope(|sc| {
+                        sc.spawn(|| {
+                            for id in drops.iter().take_while(|_| !done.load(Ordering::Acquire)) {
+                                s.drop_capture(id, "nsfw").expect("drop");
+                                std::thread::sleep(std::time::Duration::from_millis(2));
+                            }
+                        });
+                        if stopped {
+                            s.run_maintenance(&br_contracts::Settings::default(), false).expect("maintenance");
+                        } else {
+                            assert_eq!(2500, s.purge(&PurgeScope::for_app("bulk.exe")).expect("purge"));
+                        }
+                        done.store(true, Ordering::Release);
+                    });
+                }
+                false
+            }),
+            None,
+        );
+        assert!(matches!(res, Err(StoreError::ExportPurged)), "stopped {stopped}: {res:?}");
+        assert!(!path.exists());
+        assert_eq!(0, CaptureExporter::count(s, &ExportRequest { app: Some("bulk.exe".into()), ..req }).expect("count").count);
+    }
+}
