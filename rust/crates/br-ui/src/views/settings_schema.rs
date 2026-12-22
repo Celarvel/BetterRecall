@@ -1697,7 +1697,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "notifications.show.replaySaved", group: "notifications", kind: SettingKind::Bool,
         label: "Replay saved",
-        description: Some("An instant replay was saved. Instant replay > Notify when saved must also be on."),
+        description: Some("An instant replay was saved. Instant replay > Notify after saving must also be on."),
         min: None, max: None, choices: &[], warning: None, enabled_when: Some(("replay.notify", "true")),
     },
     SettingDescriptor {
