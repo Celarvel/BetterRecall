@@ -623,3 +623,32 @@ fn maintenance_goes_on_when_the_words_cannot_be_cleaned_s22_m2() {
     assert_eq!(0, count(&t, "SELECT count(*) FROM search_history"));
     assert_eq!(Some(0), free());
 }
+
+#[test]
+fn a_text_index_that_cannot_be_cleaned_is_tried_twice_per_run_s22_r3() {
+    let _why = br_testwhy::why!("s22 R3: when cleaning the text index failed, one maintenance run tried it up to four times, each time over the whole index with the write lock held; after a failure only the end of the run tries again");
+    for stopped in [false, true] {
+        let t = TempStore::new();
+        synthetic(t.store(), 1100, Utc::now() - ChronoDuration::days(40), "Row");
+        if stopped {
+            insert_synthetic(
+                t.store(),
+                (0..1100).map(|i| (Utc::now() - ChronoDuration::hours(1), "gone.exe".to_string(), "Gone".to_string(), vec_seeded(i))),
+                &vec_info(),
+            );
+            stop_at(&t, "Gone");
+            assert!(matches!(t.store().purge(&PurgeScope::for_app("gone.exe")), Err(StoreError::PurgePending)));
+            raw_conn(&t).exec_batch("DROP TRIGGER stop").expect("drop");
+        }
+        raw_conn(&t)
+            .exec_batch("CREATE TABLE tries(n); CREATE TRIGGER full_b BEFORE INSERT ON meta WHEN new.k = 'fts_secure_delete' BEGIN INSERT INTO tries VALUES(1); SELECT RAISE(FAIL, 'disk full'); END")
+            .expect("full disk");
+        let mut set = Settings::default();
+        set.retention.days = 30;
+        assert!(t.store().run_maintenance(&set, true).is_err(), "stopped {stopped}");
+        assert_eq!(2, count(&t, "SELECT count(*) FROM tries"), "stopped {stopped}");
+        raw_conn(&t).exec_batch("DROP TRIGGER full_b").expect("drop");
+        t.store().run_maintenance(&set, true).expect("maintenance");
+        assert_eq!(1, count(&t, "SELECT count(*) FROM meta WHERE k = 'fts_secure_delete'"));
+    }
+}

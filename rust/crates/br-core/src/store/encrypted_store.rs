@@ -2380,10 +2380,11 @@ impl EncryptedStore {
         }
     }
 
-    // PRIVACY: a purge stopped by a crash or an error goes on at the next open and in every maintenance run. A slice that fails does not hold up the others.
-    fn finish_stopped_purge(&self, cancel: Option<&AtomicBool>) {
+    // PRIVACY: a purge stopped by a crash or an error goes on at the next open and in every maintenance run. A slice that fails does not hold up the others. True means that the text index could not be cleaned.
+    fn finish_stopped_purge(&self, cancel: Option<&AtomicBool>) -> bool {
         let mut after = i64::MIN;
         let mut total = 0;
+        let mut words_failed = false;
         let mut failed = None;
         let mut gone = Vec::new();
         let mut stuck = HashSet::new();
@@ -2425,6 +2426,7 @@ impl EncryptedStore {
                 checkpoint_locked(st);
                 Ok(())
             });
+            words_failed = words.is_err();
             failed = words.err().or(failed);
         }
         if let Some(e) = failed.filter(|e| !matches!(e, StoreError::Cancelled)) {
@@ -2444,6 +2446,7 @@ impl EncryptedStore {
             }
         };
         self.raise(notice);
+        words_failed
     }
 
     fn scope_parts(c: &Connection, scope: &PurgeScope) -> Result<Vec<ScopePart>, StoreError> {
@@ -3843,7 +3846,8 @@ impl EncryptedStore {
         retention: bool,
         cancel: Option<&AtomicBool>,
     ) -> Result<(), StoreError> {
-        self.finish_stopped_purge(cancel);
+        // LOCK: cleaning the text index reads all of it with the write lock held; after a failure only the end of the run tries it again.
+        let mut words_failed = self.finish_stopped_purge(cancel);
         let sw = Instant::now();
         let now = Utc::now();
         let cutoff =
@@ -3898,9 +3902,11 @@ impl EncryptedStore {
         {
             thread::sleep(FTS_REBUILD_PAUSE);
         }
-        if bulk {
+        if bulk && !words_failed {
             self.maintenance_slice(cancel, |st| {
-                keep_first(&mut failed, st.w().and_then(Self::migrate_fts));
+                let words = st.w().and_then(Self::migrate_fts);
+                words_failed = words.is_err();
+                keep_first(&mut failed, words);
                 Ok(())
             })?;
         }
@@ -4007,10 +4013,12 @@ impl EncryptedStore {
                 })?;
             }
         }
-        self.maintenance_slice(cancel, |st| {
-            keep_first(&mut failed, st.w().and_then(Self::migrate_fts));
-            Ok(())
-        })?;
+        if !words_failed {
+            self.maintenance_slice(cancel, |st| {
+                keep_first(&mut failed, st.w().and_then(Self::migrate_fts));
+                Ok(())
+            })?;
+        }
         if thinned > 0 {
             Log::info(&format!("maintenance: {thinned} rows thinned"));
         }
