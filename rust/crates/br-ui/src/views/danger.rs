@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime, Timelike, Utc};
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, FocusHandle,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels,
@@ -90,16 +90,18 @@ struct DateTimeSelection {
 }
 
 impl DateTimeSelection {
-    fn to_utc(self) -> DateTime<Utc> {
-        let naive = self
-            .date
+    fn naive(self) -> NaiveDateTime {
+        self.date
             .and_hms_opt(self.hour.min(23), self.minute.min(59), 0)
-            .unwrap_or_else(|| self.date.and_hms_opt(0, 0, 0).unwrap());
-        Local
-            .from_local_datetime(&naive)
-            .earliest()
-            .map(|dt| dt.with_timezone(&Utc))
-            .unwrap_or_else(Utc::now)
+            .unwrap_or_else(|| self.date.and_hms_opt(0, 0, 0).unwrap())
+    }
+
+    fn start_utc(self) -> DateTime<Utc> {
+        br_contracts::local_range_start(self.naive())
+    }
+
+    fn end_utc(self) -> DateTime<Utc> {
+        br_contracts::local_range_end(self.naive())
     }
 }
 
@@ -295,8 +297,8 @@ impl DangerZoneView {
     }
 
     fn start_export(&mut self, cx: &mut Context<Self>) {
-        let from = self.export_from.to_utc();
-        let to = self.export_to.to_utc();
+        let from = self.export_from.start_utc();
+        let to = self.export_to.end_utc();
         if from >= to {
             self.result_bar = Some((
                 InfoBarSeverity::Error,
@@ -346,8 +348,8 @@ impl DangerZoneView {
     }
 
     fn start_purge_range(&mut self, cx: &mut Context<Self>) {
-        let from = self.range_from.to_utc();
-        let to = self.range_to.to_utc();
+        let from = self.range_from.start_utc();
+        let to = self.range_to.end_utc();
         if from >= to {
             self.result_bar = Some((
                 InfoBarSeverity::Error,

@@ -1679,14 +1679,29 @@ impl LauncherView {
         }
     }
 
+    // PRIVACY: A delete question that arrives after a lock or hide, or after the user moved to another capture, is dropped.
+    fn delete_reply_stale(&self, seq: u64, item: &CaptureItem, scope: DeleteScope) -> bool {
+        seq != self.describe_seq
+            || self.agent.status().locked
+            || (scope == DeleteScope::One
+                && self
+                    .selected_index
+                    .and_then(|i| self.flat_results.get(i))
+                    .is_some_and(|cur| cur.id != item.id))
+    }
+
     fn request_delete(&mut self, item: CaptureItem, scope: DeleteScope, cx: &mut Context<Self>) {
         let api_scope = Self::purge_scope_for(&item, scope);
         let agent = self.agent.clone();
+        let seq = self.describe_seq;
         cx.spawn(async move |weak, cx| {
             let res = cx
                 .background_spawn(async move { agent.purge_preview(api_scope) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
+                if this.delete_reply_stale(seq, &item, scope) {
+                    return;
+                }
                 match res {
                     Ok(reply) => {
                         let rows = reply.rows.unwrap_or(0);
@@ -1723,6 +1738,7 @@ impl LauncherView {
         };
 
         let agent = self.agent.clone();
+        let seq = self.describe_seq;
         let api_scope = Self::purge_scope_for(&item, scope);
         cx.spawn_in(window, async move |weak, cx| {
             let fresh = cx
@@ -1731,6 +1747,7 @@ impl LauncherView {
             let _ = weak.update_in(cx, |this, window, cx| {
                 let res = match fresh {
                     FreshPurge::Done(r) => r,
+                    FreshPurge::More(_) if this.delete_reply_stale(seq, &item, scope) => return,
                     FreshPurge::More(more) => {
                         if round < PURGE_CONFIRM_ROUNDS {
                             this.modal_dialog = Some(ModalDialog::Delete {
@@ -3089,8 +3106,11 @@ impl LauncherView {
                 let (title_text, body_text) = match scope {
                     DeleteScope::One => (
                         tr("Delete this capture?"),
-                        tr("It is removed from the store and from search. This cannot be undone.")
-                            .to_string(),
+                        format!(
+                            "{}\n\n{}",
+                            item.name_lines(),
+                            tr("It is removed from the store and from search. This cannot be undone."),
+                        ),
                     ),
                     DeleteScope::App => (
                         tr("Delete all of them?"),

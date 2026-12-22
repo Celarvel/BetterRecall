@@ -66,7 +66,7 @@ const TILE_ROW_H: f32 = 184.0;
 
 #[derive(Debug, Clone)]
 struct CardMenuState {
-    item_idx: usize,
+    item: CaptureItem,
     anchor: Point<gpui::Pixels>,
     highlighted: usize,
     keyboard: bool,
@@ -147,8 +147,7 @@ fn first_valid_day_start(
     day: NaiveDate,
     resolve: impl Fn(chrono::NaiveDateTime) -> Option<DateTime<Utc>>,
 ) -> Option<DateTime<Utc>> {
-    let midnight = day.and_hms_opt(0, 0, 0)?;
-    (0..24 * 60).find_map(|m| resolve(midnight + chrono::Duration::minutes(m)))
+    br_contracts::first_valid_local(day.and_hms_opt(0, 0, 0)?, resolve)
 }
 
 pub(crate) fn local_day_utc_bounds(day: NaiveDate) -> (DateTime<Utc>, DateTime<Utc>) {
@@ -158,7 +157,8 @@ pub(crate) fn local_day_utc_bounds(day: NaiveDate) -> (DateTime<Utc>, DateTime<U
             .earliest()
             .map(|d| d.with_timezone(&Utc))
     };
-    let start = first_valid_day_start(day, resolve).unwrap_or_else(Utc::now);
+    let start = first_valid_day_start(day, resolve)
+        .unwrap_or_else(|| day.and_time(chrono::NaiveTime::MIN).and_utc());
     let end = first_valid_day_start(day + chrono::Duration::days(1), resolve)
         .unwrap_or_else(|| start + chrono::Duration::days(1));
     (start, end)
@@ -499,7 +499,7 @@ impl TimelineView {
             }
             ViewerKey::Delete => {
                 if let Some(item) = self.viewer_item() {
-                    self.open_delete_dialog(PurgeScope::Id(item.id), String::new(), cx);
+                    self.open_delete_dialog(PurgeScope::Id(item.id.clone()), item.name_lines(), cx);
                 }
             }
             ViewerKey::Swallow => {}
@@ -718,6 +718,9 @@ impl TimelineView {
             .is_some_and(|d| matches(&d.id, d.ts))
         {
             self.detail.clear();
+        }
+        if self.card_menu.as_ref().is_some_and(|m| matches(&m.item.id, m.item.ts)) {
+            self.card_menu = None;
         }
         self.all_items.retain(|it| !matches(&it.id, it.ts));
         self.items_rev = self.items_rev.wrapping_add(1);
@@ -1151,13 +1154,18 @@ impl TimelineView {
     fn open_delete_dialog(&mut self, scope: PurgeScope, label: String, cx: &mut Context<Self>) {
         self.card_menu = None;
         let agent = self.agent.clone();
+        let seq = self.describe_seq;
         cx.spawn(async move |weak, cx| {
+            let asked = scope.clone();
             let res = cx
-                .background_spawn(async move { agent.purge_preview(scope.clone()).map(|p| (scope, p)) })
+                .background_spawn(async move { agent.purge_preview(asked) })
                 .await;
             let _ = weak.update(cx, |this, cx| {
+                if this.delete_reply_stale(seq, &scope) {
+                    return;
+                }
                 match res {
-                    Ok((scope, preview)) => {
+                    Ok(preview) => {
                         let count = preview.rows.unwrap_or(1);
                         let (title_s, body_s) = delete_texts(&scope, &label, count);
                         this.dialog = Some(TimelineDialog::DeleteConfirm {
@@ -1179,6 +1187,14 @@ impl TimelineView {
         .detach();
     }
 
+    // PRIVACY: A delete question that arrives after a lock, or after the user moved to another capture, is dropped.
+    fn delete_reply_stale(&self, seq: u64, scope: &PurgeScope) -> bool {
+        seq != self.describe_seq
+            || self.locked
+            || self.agent.status().locked
+            || matches!(scope, PurgeScope::Id(id) if self.selected_id.as_ref() != Some(id))
+    }
+
     fn confirm_delete(
         &mut self,
         scope: PurgeScope,
@@ -1189,6 +1205,7 @@ impl TimelineView {
     ) {
         self.dialog = None;
         let agent = self.agent.clone();
+        let seq = self.describe_seq;
         let api_scope = scope.clone();
         cx.spawn(async move |weak, cx| {
             let fresh = cx
@@ -1197,6 +1214,7 @@ impl TimelineView {
             let _ = weak.update(cx, |this, cx| {
                 let res = match fresh {
                     FreshPurge::Done(r) => r,
+                    FreshPurge::More(_) if this.delete_reply_stale(seq, &scope) => return,
                     FreshPurge::More(more) => {
                         if round < PURGE_CONFIRM_ROUNDS {
                             let (title, body) = delete_texts(&scope, &label, more);
@@ -1323,10 +1341,13 @@ impl TimelineView {
         keyboard: bool,
         cx: &mut Context<Self>,
     ) {
+        let Some(item) = self.visible.get(idx).cloned() else {
+            return;
+        };
         self.cal_open = false;
         self.select_index(idx, cx);
         self.card_menu = Some(CardMenuState {
-            item_idx: idx,
+            item,
             anchor,
             highlighted: 0,
             keyboard,
@@ -1334,10 +1355,7 @@ impl TimelineView {
         cx.notify();
     }
 
-    fn card_menu_item_count(&self, idx: usize) -> usize {
-        let Some(item) = self.visible.get(idx) else {
-            return 0;
-        };
+    fn card_menu_item_count(item: &CaptureItem) -> usize {
         let mut n = 1;
         if item.has_image() {
             n += 1;
@@ -1352,11 +1370,7 @@ impl TimelineView {
         n
     }
 
-    fn trigger_card_menu_action(&mut self, idx: usize, action_idx: usize, cx: &mut Context<Self>) {
-        let Some(item) = self.visible.get(idx).cloned() else {
-            self.card_menu = None;
-            return;
-        };
+    fn trigger_card_menu_action(&mut self, item: CaptureItem, action_idx: usize, cx: &mut Context<Self>) {
         let mut cursor = 0usize;
         if action_idx == cursor {
             self.card_menu = None;
@@ -1375,7 +1389,7 @@ impl TimelineView {
             cursor += 1;
         }
         if action_idx == cursor {
-            self.open_delete_dialog(PurgeScope::Id(item.id.clone()), String::new(), cx);
+            self.open_delete_dialog(PurgeScope::Id(item.id.clone()), item.name_lines(), cx);
             return;
         }
         cursor += 1;
@@ -1685,8 +1699,7 @@ impl TimelineView {
 
     fn render_card_menu(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.card_menu.as_ref()?;
-        let item = self.visible.get(menu.item_idx)?.clone();
-        let idx = menu.item_idx;
+        let item = menu.item.clone();
 
         let mut entries: Vec<MenuFlyoutEntry> = Vec::new();
         let copy_label = if item.is_audio() {
@@ -1724,14 +1737,14 @@ impl TimelineView {
 
         entries.push(MenuFlyoutEntry::Separator);
 
-        let del_id = item.id.clone();
+        let item_del = item.clone();
         entries.push(MenuFlyoutEntry::DangerItem {
             id: "tl-menu-delete",
             label: tr("Delete").into(),
             glyph: DELETE,
             accelerator: Some("Del"),
             on_click: menu_action(cx, move |this, cx| {
-                this.open_delete_dialog(PurgeScope::Id(del_id.clone()), String::new(), cx);
+                this.open_delete_dialog(PurgeScope::Id(item_del.id.clone()), item_del.name_lines(), cx);
             }),
         });
 
@@ -1766,7 +1779,6 @@ impl TimelineView {
             });
         }
 
-        let _ = idx;
         let flyout = render_menu_flyout(
             entries,
             menu.keyboard.then_some(menu.highlighted),
@@ -1975,7 +1987,7 @@ impl TimelineView {
         }
 
         if let Some(menu) = self.card_menu.clone() {
-            let count = self.card_menu_item_count(menu.item_idx);
+            let count = Self::card_menu_item_count(&menu.item);
             match key {
                 "escape" => {
                     self.card_menu = None;
@@ -1999,7 +2011,7 @@ impl TimelineView {
                     cx.stop_propagation();
                 }
                 "enter" | "space" => {
-                    self.trigger_card_menu_action(menu.item_idx, menu.highlighted, cx);
+                    self.trigger_card_menu_action(menu.item, menu.highlighted, cx);
                     cx.stop_propagation();
                 }
                 _ => {}
@@ -2052,7 +2064,7 @@ impl TimelineView {
             if let Some(idx) = self.selected_index()
                 && let Some(item) = self.visible.get(idx).cloned()
             {
-                self.open_delete_dialog(PurgeScope::Id(item.id), String::new(), cx);
+                self.open_delete_dialog(PurgeScope::Id(item.id.clone()), item.name_lines(), cx);
                 cx.stop_propagation();
             }
             return;
@@ -2812,7 +2824,7 @@ fn delete_texts(scope: &PurgeScope, label: &str, count: usize) -> (String, Strin
     match scope {
         PurgeScope::Id(_) => (
             tr("Delete this capture?").to_string(),
-            tr("This capture will be permanently removed from your history.").to_string(),
+            format!("{label}\n\n{}", tr("This capture will be permanently removed from your history.")),
         ),
         PurgeScope::App(_) | PurgeScope::Site(_) => (
             trf("Delete all captures from {0}?", &[&label]),
@@ -2832,6 +2844,29 @@ fn delete_texts(scope: &PurgeScope, label: &str, count: usize) -> (String, Strin
 mod tests {
     use super::*;
     use crate::mock::{MockAgent, MockOptions};
+
+    fn mock_item() -> CaptureItem {
+        let agent = MockAgent::new(MockOptions::default());
+        let now = agent.now();
+        let meta = agent.timeline(now - chrono::Duration::days(7), now, 1).unwrap().remove(0);
+        CaptureItem::from_meta(&meta, now)
+    }
+
+    #[test]
+    fn delete_question_names_the_capture_s20_h36() {
+        let _why = br_testwhy::why!("s20 H36: 'Delete this capture?' named nothing, so a late dialog over another picture deleted the wrong capture; the text shows title, app and time");
+        let mut item = mock_item();
+        item.title = "Acme  invoice\n4471".to_string();
+        item.app = "chrome.exe".to_string();
+        let when = crate::mock::format_date_time_upper_g(item.ts);
+        let (_, body) = delete_texts(&PurgeScope::Id(item.id.clone()), &item.name_lines(), 1);
+        assert!(body.starts_with(&format!("Acme invoice 4471\nchrome · {when}\n\n")), "{body}");
+        item.title = "x".repeat(300);
+        assert!(item.name_lines().starts_with(&format!("{}…\n", "x".repeat(120))));
+        item.title.clear();
+        item.app.clear();
+        assert_eq!(item.name_lines(), when);
+    }
 
     #[test]
     fn skipped_midnight_starts_the_day_at_the_first_valid_local_time() {
@@ -2899,7 +2934,7 @@ mod tests {
         let mut cal_open = true;
         let mut filter_open = Some(FilterBox::App);
         let mut card_menu = Some(CardMenuState {
-            item_idx: 0,
+            item: mock_item(),
             anchor: point(px(10.0), px(20.0)),
             highlighted: 0,
             keyboard: false,
