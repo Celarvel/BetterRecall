@@ -106,7 +106,7 @@ Each `[[rule.step]]` has exactly one action key and any of these common keys:
 | `id` | string | Name the step so later steps can read `steps.<id>.result`. |
 | `if` | expression | Skip the step when false. |
 | `between` | `["HH:MM", "HH:MM"]` | Skip outside this clock window. |
-| `timeout` | duration | 1 s to 1 h. Default 60 s for actions. |
+| `timeout` | duration | 1 s to 1 h. Default 60 s for actions. Two long steps (programs, PowerShell, HTTP, pipes, screenshots) run at a time; the next one waits, and its timeout starts when it does. |
 | `retry` | `{ times = 3, backoff = "5s" }` | `times` 1 to 20, `backoff` 1 s to 24 h (default 1 s). |
 | `on_error` | array of inline steps | Run these when the step fails after its retries. |
 

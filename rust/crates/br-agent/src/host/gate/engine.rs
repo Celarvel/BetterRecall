@@ -36,6 +36,7 @@ use super::model::{
 const SAVE_VARS_DEBOUNCE_MS: i64 = 5_000;
 const MAX_RULE_QUEUE: usize = 16;
 const ACTION_POOL_THREADS: usize = 2;
+const QUICK_POOL_THREADS: usize = 1;
 const MAX_MESSAGE_HOPS: u8 = 8;
 const MAX_DRAIN_PER_PASS: usize = 64;
 const MAX_STEPS_PER_RUN: u32 = 10_000;
@@ -320,16 +321,19 @@ impl GateEngine {
     ) -> GateEngine {
         let (sched_tx, sched_rx) = mpsc::channel::<SchedMsg>();
         let (act_tx, act_rx) = mpsc::channel::<ActionJob>();
+        let (quick_tx, quick_rx) = mpsc::channel::<ActionJob>();
         let act_rx = Arc::new(Mutex::new(act_rx));
+        let quick_rx = Arc::new(Mutex::new(quick_rx));
         let snapshot = Arc::new(Mutex::new(SharedSnapshot::default()));
         let shutdown = Arc::new(AtomicBool::new(false));
         let live = LiveThreads::new();
         let switches = Arc::new(IntegrationSwitches::from_cfg(&cfg));
         let replies = Arc::new(ReplyBox::default());
-        let mut threads = Vec::with_capacity(1 + ACTION_POOL_THREADS);
+        let mut threads = Vec::with_capacity(1 + ACTION_POOL_THREADS + QUICK_POOL_THREADS);
 
-        for _ in 0..ACTION_POOL_THREADS {
-            let rx = act_rx.clone();
+        let lanes = [(&act_rx, ACTION_POOL_THREADS), (&quick_rx, QUICK_POOL_THREADS)];
+        for lane in lanes.iter().flat_map(|(rx, n)| std::iter::repeat_n(*rx, *n)) {
+            let rx = lane.clone();
             let tx_back = sched_tx.clone();
             let host_c = host.clone();
             let shutdown_c = shutdown.clone();
@@ -367,6 +371,7 @@ impl GateEngine {
                     initial_vars,
                     initial_tainted,
                     act_tx,
+                    quick_tx,
                     sched_tx_c,
                     snap_c,
                     shutdown_c,
@@ -582,6 +587,11 @@ enum SchedMsg {
         locked: bool,
         default_while_locked: bool,
     },
+    ActionStarted {
+        run_id: u64,
+        token: u64,
+        timeout: Duration,
+    },
     ActionDone {
         run_id: u64,
         token: u64,
@@ -595,7 +605,7 @@ struct ActionJob {
     token: u64,
     rule_name: String,
     cfg: GateConfig,
-    deadline: Instant,
+    timeout: Duration,
     action_cancel: Arc<AtomicBool>,
     run_cancel: Arc<AtomicBool>,
     kind: ActionJobKind,
@@ -838,14 +848,12 @@ fn action_worker(
             });
             continue;
         }
-        if Instant::now() >= job.deadline {
-            let _ = tx_back.send(SchedMsg::ActionDone {
-                run_id: job.run_id,
-                token: job.token,
-                res: Err("timed out".to_string()),
-            });
-            continue;
-        }
+        let deadline = Instant::now() + job.timeout;
+        let _ = tx_back.send(SchedMsg::ActionStarted {
+            run_id: job.run_id,
+            token: job.token,
+            timeout: job.timeout,
+        });
         let combined_cancel = if job.run_cancel.load(Ordering::Acquire) {
             job.run_cancel.clone()
         } else {
@@ -958,7 +966,7 @@ fn action_worker(
                 &headers,
                 timeout_ms,
                 &live_cfg,
-                job.deadline,
+                deadline,
                 &combined_cancel,
                 &shutdown,
             ),
@@ -976,7 +984,7 @@ fn action_worker(
                 timeout_ms,
                 &live_cfg,
                 &switches,
-                job.deadline,
+                deadline,
                 &combined_cancel,
                 &shutdown,
             ),
@@ -986,7 +994,7 @@ fn action_worker(
                 timeout_ms,
                 &live_cfg,
                 &switches,
-                job.deadline,
+                deadline,
                 &combined_cancel,
                 &shutdown,
             ),
@@ -1015,7 +1023,7 @@ fn action_worker(
                 to,
                 &live_cfg,
                 &switches,
-                job.deadline,
+                deadline,
                 &combined_cancel,
                 &shutdown,
             ),
@@ -1235,6 +1243,7 @@ struct Scheduler {
     default_while_locked: bool,
     current_run: Option<u64>,
     act_tx: mpsc::Sender<ActionJob>,
+    quick_tx: mpsc::Sender<ActionJob>,
     sched_tx: mpsc::Sender<SchedMsg>,
     snapshot: Arc<Mutex<SharedSnapshot>>,
     shutdown: Arc<AtomicBool>,
@@ -1252,6 +1261,7 @@ impl Scheduler {
         vars: HashMap<String, Value>,
         tainted_vars: TaintMap,
         act_tx: mpsc::Sender<ActionJob>,
+        quick_tx: mpsc::Sender<ActionJob>,
         sched_tx: mpsc::Sender<SchedMsg>,
         snapshot: Arc<Mutex<SharedSnapshot>>,
         shutdown: Arc<AtomicBool>,
@@ -1278,6 +1288,7 @@ impl Scheduler {
             default_while_locked: true,
             current_run: None,
             act_tx,
+            quick_tx,
             sched_tx,
             snapshot,
             shutdown,
@@ -1498,6 +1509,16 @@ impl Scheduler {
                 default_while_locked,
             } => {
                 self.handle_set_paused(paused, locked, default_while_locked);
+                false
+            }
+            SchedMsg::ActionStarted { run_id, token, timeout } => {
+                let waiting = self.runs.get(&run_id).is_some_and(|r| {
+                    matches!(r.wait, WaitState::WaitingForAction { token: t, .. } if t == token)
+                });
+                if waiting {
+                    let due = now_ms().saturating_add(timeout.as_millis() as i64);
+                    self.push_timer(due, TimerKind::ActionTimeout { run_id, token });
+                }
                 false
             }
             SchedMsg::ActionDone { run_id, token, res } => {
@@ -3705,20 +3726,22 @@ impl Scheduler {
             }
             None => return StepControl::Parked,
         };
-        let deadline = Instant::now() + Duration::from_millis(eff_ms);
-        let due_ms = now_ms().saturating_add(eff_ms as i64);
-        self.push_timer(due_ms, TimerKind::ActionTimeout { run_id, token });
+        // LOCK: the step's clock starts when a worker takes the job; steps that end quickly have their own worker, so long programs never hold them up.
+        let lane = match kind {
+            ActionJobKind::Ipc { .. } | ActionJobKind::Notify { .. } | ActionJobKind::WriteFile { .. } => &self.quick_tx,
+            _ => &self.act_tx,
+        };
         let job = ActionJob {
             run_id,
             token,
             rule_name,
             cfg: self.cfg.clone(),
-            deadline,
+            timeout: Duration::from_millis(eff_ms),
             action_cancel,
             run_cancel,
             kind,
         };
-        if self.act_tx.send(job).is_err() {
+        if lane.send(job).is_err() {
             return StepControl::Failed("action".to_string(), "action pool closed".to_string());
         }
         StepControl::Parked
@@ -5422,6 +5445,31 @@ step = [{ powershell = { command = "if ($args[0] -like '*Start-Process*') { exit
         let (v3, t3) = parse_persisted_vars(Some(r#"{"__br_gate_vars":1,"vars":{"a":1},"tainted":["a"]}"#));
         assert_eq!((v3.len(), t3.get("a")), (1, Some(&Taint::Full)));
         assert_eq!(parse_persisted_vars(Some(r#"{"a":1,"b":2}"#)).0.len(), 2);
+    }
+
+    #[test]
+    fn long_steps_neither_time_out_nor_block_other_rules() {
+        let _why = br_testwhy::why!("s20 E11: two long program steps held both workers while every other step's timeout already ran in the queue, so notifications of other rules failed with 'timed out' without ever running; the clock starts when a worker takes the step and quick steps have their own worker");
+        let ping = |name: &str, n: u32, timeout: &str| {
+            format!("[[rule]]\nname = \"{name}\"\ntrigger = {{ active = true }}\nstep = [{{ timeout = \"{timeout}\", program = {{ path = \"C:\\\\Windows\\\\System32\\\\PING.EXE\", args = [\"-n\", \"{n}\", \"127.0.0.1\"] }} }}]\n")
+        };
+        let rig = Rig::new("lanes", &format!("{}{}", ping("long1", 5, "30s"), ping("long2", 5, "30s")));
+        rig.engine.event(GateEvent::Active);
+        thread::sleep(Duration::from_millis(500));
+        rig.load(&format!(
+            "{}{}{}{}[[rule]]\nname = \"note\"\ntrigger = {{ idle = true }}\nstep = [{{ notify = {{ text = \"quick\" }} }}]\n",
+            ping("long1", 5, "30s"),
+            ping("long2", 5, "30s"),
+            ping("queued", 1, "1s").replace("active", "idle"),
+            ping("slow", 9, "1s").replace("active", "locked"),
+        ));
+        rig.engine.event(GateEvent::Idle);
+        assert_eq!(rig.result("note"), "ok");
+        assert!(rig.engine.history("long1").is_empty() && rig.engine.history("long2").is_empty(), "the notification ran beside the long steps");
+        assert_eq!(rig.result("queued"), "ok", "waiting for a worker does not count as run time");
+        assert_eq!((rig.result("long1").as_str(), rig.result("long2").as_str()), ("ok", "ok"));
+        rig.engine.event(GateEvent::Locked);
+        assert_eq!(rig.result("slow"), "error: timed out", "a running step still ends at its timeout");
     }
 
     #[test]

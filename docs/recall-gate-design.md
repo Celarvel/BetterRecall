@@ -5,7 +5,7 @@ Reviewed 2026-12-17 22:00; decisions in section 10. Plan: `docs\v0.6.0-plan.md` 
 ## 1. Where it runs
 
 - Inside the agent (`br-agent`), new host module `host\gate\`. The agent is the only process holding the data key and the store, so rules never need a key outside it, and the HMAC key for the rules file comes from the same `KeyVault` as `keys\settings-guard.json`.
-- One scheduler thread `BetterRecall.RecallGate` plus a small action pool `BetterRecall.GateAction` (2 threads). Scheduler work is CPU-light (match events, evaluate guards, advance runs). Anything that blocks (IPC verbs like `search`, spawning PowerShell, HTTP, file writes) runs on the pool with a timeout and posts its result back to the scheduler channel.
+- One scheduler thread `BetterRecall.RecallGate` plus a small action pool `BetterRecall.GateAction` (2 threads for programs, PowerShell, HTTP, pipes and screenshots, 1 for the short steps `ipc`, `notify`, `write` and `append`). Scheduler work is CPU-light (match events, evaluate guards, advance runs). Anything that blocks (IPC verbs like `search`, spawning PowerShell, HTTP, file writes) runs on the pool with a timeout, counted from when a pool thread takes the step, and posts its result back to the scheduler channel.
 - No thread per rule or per run. `sleep`, `wait_for`, debounce and cron are entries in one timer heap (`BinaryHeap<(due_ms, run_id, step)>`) or one waiter map (message name -> run ids). Parked runs cost a small struct.
 - Eco QoS like the other agent background threads; the scheduler wakes only on events, timers or results.
 
