@@ -12,6 +12,7 @@ pub mod cancel;
 pub mod core_host;
 pub mod core_json;
 pub mod crypto;
+mod dpapi_file;
 pub mod gate_guard;
 pub mod install_integrity;
 pub mod integration_secrets;

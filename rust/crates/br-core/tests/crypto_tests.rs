@@ -733,7 +733,7 @@ fn api_key_store_and_legacy_provider_binding() {
     claude_ai.provider = AiDefaults::CLAUDE.to_string();
     assert!(ks.read(&claude_ai).is_none());
 
-    let blob = ApiKeyStore::protect(b"AIzaLegacyTestKey").unwrap();
+    let blob = br_core::win32::dpapi_protect(b"AIzaLegacyTestKey", "legacy key").unwrap();
     let mut raw = b"BRA1".to_vec();
     raw.extend_from_slice(&blob);
     fs::write(DataPaths::ai_key_file(h.path()), raw).unwrap();

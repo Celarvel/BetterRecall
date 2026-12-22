@@ -3,20 +3,17 @@
 
 //! DPAPI-protected cloud API key store bound to provider and endpoint (`ApiKeyStore.cs`).
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::io;
+use std::path::Path;
 
 use br_contracts::{AiDefaults, AiSettings, DataPaths};
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
+use crate::dpapi_file::DpapiFile;
 use crate::log::Log;
-use crate::win32;
 
 pub struct ApiKeyStore {
-    file: PathBuf,
-    gate: Mutex<()>,
+    file: DpapiFile,
 }
 
 impl ApiKeyStore {
@@ -26,8 +23,12 @@ impl ApiKeyStore {
 
     pub fn new(home: &Path) -> Self {
         Self {
-            file: DataPaths::ai_key_file(home),
-            gate: Mutex::new(()),
+            file: DpapiFile {
+                path: DataPaths::ai_key_file(home),
+                magic: Self::MAGIC,
+                description: "BetterRecall cloud describe key",
+                label: "API key",
+            },
         }
     }
 
@@ -36,7 +37,6 @@ impl ApiKeyStore {
     }
 
     pub fn is_set(&self) -> bool {
-        let _g = self.gate.lock().unwrap_or_else(|e| e.into_inner());
         self.file.exists()
     }
 
@@ -54,104 +54,41 @@ impl ApiKeyStore {
         if !Self::valid(Some(key)) {
             return Err("Invalid API key.".to_string());
         }
-        // PRIVACY: bind the API key to provider+endpoint and zeroize the plaintext buffer immediately after DPAPI protection.
-        let mut plain = format!("{}\n{key}", Self::binding(bound_to)).into_bytes();
-        let res = Self::protect(&plain);
-        plain.zeroize();
-        let blob = res.map_err(|code| format!("DPAPI protect failed ({code})."))?;
-        let mut file_bytes = Vec::with_capacity(4 + blob.len());
-        file_bytes.extend_from_slice(&Self::MAGIC);
-        file_bytes.extend_from_slice(&blob);
-        {
-            let _g = self.gate.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(parent) = self.file.parent() {
-                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            let tmp = PathBuf::from(format!("{}.tmp", self.file.display()));
-            fs::write(&tmp, &file_bytes).map_err(|e| e.to_string())?;
-            win32::move_replace(&tmp, &self.file).map_err(|e| e.to_string())?;
-        }
+        // PRIVACY: bind the API key to provider+endpoint.
+        self.file.set(Zeroizing::new(format!("{}\n{key}", Self::binding(bound_to)).into_bytes()))?;
         Log::info("cloud describe API key stored");
         Ok(())
     }
 
     pub fn clear(&self) -> io::Result<()> {
-        let _g = self.gate.lock().unwrap_or_else(|e| e.into_inner());
-        if !self.file.exists() {
-            return Ok(());
+        if self.file.clear()? {
+            Log::info("cloud describe API key removed");
         }
-        // PRIVACY: overwrite the stored API key file with random bytes and sync before unlinking it.
-        let len = fs::metadata(&self.file).map(|m| m.len() as usize).unwrap_or(16);
-        let mut noise = vec![0u8; len.max(16)];
-        win32::fill_random(&mut noise);
-        if let Ok(mut f) = OpenOptions::new().write(true).open(&self.file) {
-            let _ = f.write_all(&noise);
-            let _ = f.sync_all();
-        }
-        if let Err(e) = fs::remove_file(&self.file)
-            && e.kind() != io::ErrorKind::NotFound
-        {
-            Log::warn_err(
-                "cloud describe API key delete failed",
-                &format!("{:?}", e.kind()),
-            );
-            return Err(e);
-        }
-        Log::info("cloud describe API key removed");
         Ok(())
     }
 
     pub fn read(&self, a: &AiSettings) -> Option<String> {
-        let file = {
-            let _g = self.gate.lock().unwrap_or_else(|e| e.into_inner());
-            if !self.file.exists() {
+        let (magic, plain) = self.file.read_magic(&[Self::MAGIC, Self::LEGACY_MAGIC])?;
+        let text = std::str::from_utf8(&plain).ok()?;
+        if magic == Self::LEGACY_MAGIC {
+            if !a.endpoint.trim().is_empty() {
+                Log::info("API key predates endpoint binding: enter it again for a custom endpoint");
                 return None;
             }
-            fs::read(&self.file).ok()?
-        };
-        let legacy = file.len() >= 5 && file[..4] == Self::LEGACY_MAGIC;
-        if file.len() < 5 || (!legacy && file[..4] != Self::MAGIC) {
-            Log::warn("API key file damaged");
-            return None;
-        }
-        if legacy && !a.endpoint.trim().is_empty() {
-            Log::info("API key predates endpoint binding: enter it again for a custom endpoint");
-            return None;
-        }
-        let mut plain = match win32::dpapi_unprotect(&file[4..]) {
-            Ok(p) => p,
-            Err(_) => {
-                Log::warn("API key file cannot be decrypted");
+            if Self::legacy_provider(text) != Some(a.provider.as_str()) {
+                Log::info("API key predates provider binding and does not look like a key for this provider: enter it again");
                 return None;
             }
-        };
-        let result = match std::str::from_utf8(&plain) {
-            Ok(text) => {
-                if legacy {
-                    if Self::legacy_provider(text) == Some(a.provider.as_str()) {
-                        Some(text.to_string())
-                    } else {
-                        Log::info("API key predates provider binding and does not look like a key for this provider: enter it again");
-                        None
-                    }
-                // PRIVACY: refuse to hand an API key to a different provider or custom endpoint than the one it was bound to.
-                } else if let Some((bound, key)) = text.split_once('\n') {
-                    if bound == Self::binding(a) {
-                        Some(key.to_string())
-                    } else {
-                        Log::info("API key was entered for another provider or endpoint");
-                        None
-                    }
-                } else {
-                    Log::info("API key was entered for another provider or endpoint");
-                    None
-                }
+            return Some(text.to_string());
+        }
+        // PRIVACY: refuse to hand an API key to a different provider or custom endpoint than the one it was bound to.
+        match text.split_once('\n') {
+            Some((bound, key)) if bound == Self::binding(a) => Some(key.to_string()),
+            _ => {
+                Log::info("API key was entered for another provider or endpoint");
+                None
             }
-            Err(_) => None,
-        };
-        // PRIVACY: zeroize decrypted API key bytes before returning.
-        plain.zeroize();
-        result
+        }
     }
 
     pub fn legacy_provider(key: &str) -> Option<&'static str> {
@@ -164,9 +101,5 @@ impl ApiKeyStore {
         } else {
             None
         }
-    }
-
-    pub fn protect(data: &[u8]) -> Result<Vec<u8>, u32> {
-        win32::dpapi_protect(data, "BetterRecall cloud describe key")
     }
 }
