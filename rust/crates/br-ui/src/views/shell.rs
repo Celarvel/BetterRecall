@@ -713,6 +713,7 @@ impl MainShell {
     pub fn on_hidden(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.intro_after_unlock = false;
         self.shown = false;
+        crate::views::home::clear_pending_warning();
         match self.active_page {
             Page::Player => {
                 self.player_view.update(cx, |p, cx| {
@@ -873,6 +874,7 @@ impl MainShell {
             cx.defer_in(window, |this, window, cx| this.drop_password_prompts(window, cx));
             // PRIVACY: drop all cached history, thumbnails, replays, and active playback immediately when the store locks.
             self.drop_data_pages(window, cx);
+            crate::views::home::clear_pending_warning();
             // LOCK: the Recall Gate Editor holds the rules text; close it. Unsaved edits stay in this process's memory only and come back after unlock.
             cx.defer(crate::views::gate_editor::close_now);
             if is_data_page(self.active_page) && !self.danger_wipe_mode {
@@ -1441,6 +1443,7 @@ impl MainShell {
         }
         self.intro_after_unlock = false;
         self.finish_after_unlock = false;
+        crate::views::home::clear_pending_warning();
         let page = if page == Page::Replays
             && !crate::views::edition::is_on(
                 br_contracts::Feature::InstantReplay,
