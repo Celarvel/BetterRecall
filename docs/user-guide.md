@@ -13,7 +13,7 @@ On first start BetterRecall asks for consent before it captures anything, then r
 
 ## BetterRecall Lite
 
-Lite does what Windows Recall does: it takes screen snapshots, reads the text on them on this PC, and lets you search that text, with the same encryption, Windows Hello lock and privacy controls. Its models are about 0.5 GB instead of 4 to 6 GB, and it runs on Windows 10 2004 or later and on PCs without an AI accelerator.
+Lite does what Windows Recall does: it takes screen snapshots, reads the text on them on this PC, and lets you search that text, with the same encryption, Windows Hello lock and privacy controls. Its model download is about 1.0 GB instead of 3.1 GB or more; after the benchmark about 0.6 to 0.8 GB stay on the disk. It runs on Windows 10 2004 or later and on PCs without an AI accelerator.
 
 Lite leaves out instant replay and the Replays page, mic and PC sound transcription, search by what a screen looked like (a screen is found by its text, app, site or time), name and address redaction, and the screenshot tools for AI clients and chat. Their settings stay visible, greyed, with the reason "Not in BetterRecall Lite". The explicit-content filter works in Lite too and is on by default. It uses its own small model.
 
