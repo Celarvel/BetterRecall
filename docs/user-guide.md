@@ -51,7 +51,8 @@ Change them on the Shortcuts page. A key that another app already holds shows a 
 - **Key protection:** a TPM key, a passphrase or Windows (DPAPI) protects the key that encrypts your history. Data protected by the TPM or by Windows cannot be opened on another PC, after a TPM clear or after Windows is reinstalled. Create a recovery code in Settings > Privacy & Security > Security and keep it outside this PC; the locked screen then offers "Use a recovery code". If the TPM stops working while BetterRecall runs, a banner offers to protect the key with a passphrase at once.
 - **Delete:** the Danger zone page deletes a time range, one app or everything. A result's menu in search deletes that capture, or everything from its app or website. Replays you saved stay until you delete them on the Replays page or use Delete everything; BetterRecall tells you when some from the deleted time are left.
 - **OS Integrity:** an optional check (Settings > Privacy & Security > Security > OS Integrity, off by default) that looks for common Windows backdoors and weak settings when BetterRecall starts. It only reports: each finding says what you can do yourself, and you can Ignore it or Ignore all. BetterRecall never changes Windows settings and never asks for admin rights for it. A finding it could not read is shown as "not checked".
-- **Cloud AI:** off by default. BetterRecall makes no network connections of its own except the ones you start: update checks (automatic checks are off by default) and model downloads.
+- **Cloud AI:** off by default.
+- **Network:** on its own BetterRecall connects only to GitHub, to check for signed updates, and to Hugging Face, to download models. Both wait until you have given consent and finished the first-run pages. Automatic updates are on by default; turn them off in Settings > Diagnostic & Feedback > About and BetterRecall checks only when you ask. If some models are installed, missing files of that set are downloaded too. Models you left for later or removed stay away until you download them.
 - **Privacy changes need you:** lowering privacy protection (turning off exclusions, redaction, text recognition, NSFW filtering, unlock or own-window hiding, switching to Lite, shortening the panic delete time, enabling audio, IPC, MCP, Cloud AI, or raising `log.level`) and first-run consent require a fresh Windows Hello check or your unlock password within the last 60 seconds. BetterRecall keeps a signed copy of those settings in `keys\settings-guard.json` and restores any out-of-app edits that lower privacy the next time the data key is loaded, writing a toast, an audit entry, and a hash-chained line in `logs\privacy.log` (always recorded regardless of `log.level`). The honest limit: this raises the cost and leaves a visible trail for programs running as your Windows user, but it cannot make same-user tampering impossible on its own — isolating secrets from same-user code is planned for 1.0 with a VBS enclave.
 
 ## MCP (AI tools on your PC)
@@ -81,7 +82,7 @@ AI tools can read and change rules through the MCP tools in the Recall Gate grou
 
 ## Updates and uninstall
 
-Settings > Diagnostic & Feedback > About checks GitHub Releases and installs a signed update when you click Install. Uninstall from Windows Settings > Apps > BetterRecall; the uninstaller asks whether to keep your history.
+BetterRecall checks GitHub Releases every 12 hours and installs a signed update while you are away from the PC. To do it yourself, turn off Install updates automatically in Settings > Diagnostic & Feedback > About and use Check for updates and Install there. Uninstall from Windows Settings > Apps > BetterRecall; the uninstaller asks whether to keep your history.
 
 ## Developer Mode
 

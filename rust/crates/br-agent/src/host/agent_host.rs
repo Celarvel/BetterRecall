@@ -111,6 +111,11 @@ pub fn ui_due_at_start(
         }
 }
 
+// PRIVACY: BetterRecall opens no connection on its own before consent and the first-run pages are done. A copy that never saw those pages waits one day of run time, so it still gets security updates.
+pub fn first_run_done(consented: bool, onboarded: &str, run_time: Duration) -> bool {
+    consented && (!onboarded.is_empty() || run_time >= Duration::from_secs(24 * 60 * 60))
+}
+
 #[derive(Debug, Clone)]
 pub struct AgentOptions {
     pub install_dir: PathBuf,
@@ -388,6 +393,8 @@ pub struct AgentHost {
     late_isolation_done: AtomicBool,
     retention_skip_logged: AtomicBool,
     retention_clock: Mutex<RetentionClock>,
+    created_at: std::time::Instant,
+    model_fetches_started: AtomicBool,
     hotkeys_failed: Mutex<Option<Vec<String>>>,
     key_lost_detail: Mutex<Option<String>>,
     privacy_guard_notice: Mutex<Option<(bool, Vec<String>)>>,
@@ -775,6 +782,8 @@ impl AgentHost {
             late_isolation_done: AtomicBool::new(false),
             retention_skip_logged: AtomicBool::new(false),
             retention_clock: Mutex::new(RetentionClock::default()),
+            created_at: std::time::Instant::now(),
+            model_fetches_started: AtomicBool::new(false),
             hotkeys_failed: Mutex::new(None),
             key_lost_detail: Mutex::new(None),
             privacy_guard_notice: Mutex::new(None),
@@ -1088,27 +1097,6 @@ impl AgentHost {
             StartupRegistration::clear_setup_edition();
         }
         self.prune_stale_models();
-        if let Some(target) = self.edition_download_target() {
-            let me = Arc::clone(self);
-            let _ = std::thread::Builder::new()
-                .name("edition-models".into())
-                .spawn(move || me.download_edition_set(target));
-        }
-        {
-            let me = Arc::clone(self);
-            let _ = std::thread::Builder::new()
-                .name("ocr-scripts".into())
-                .spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_secs(90));
-                    me.fetch_missing_ocr_scripts();
-                });
-        }
-        {
-            let me = Arc::clone(self);
-            let _ = std::thread::Builder::new()
-                .name("nsfw-models".into())
-                .spawn(move || me.run_nsfw_model_fetch());
-        }
         if s.security.memory_isolation {
             MemoryIsolation::apply_early(&self.opt.install_dir);
         }
@@ -1662,7 +1650,10 @@ impl AgentHost {
             Duration::from_secs(5),
             Duration::from_secs(15),
             |h| {
-                h.maybe_auto_fetch_ocr();
+                if h.is_first_run_done() {
+                    h.start_model_fetches();
+                    h.maybe_auto_fetch_ocr();
+                }
                 h.check_ocr_drop_balloon();
             },
         ));
@@ -1672,6 +1663,40 @@ impl AgentHost {
             Duration::from_secs(60),
             |h| h.usage_tick(),
         ));
+    }
+
+    fn is_first_run_done(&self) -> bool {
+        let s = self.settings();
+        first_run_done(s.capture.consented, &s.ui.onboarded, self.created_at.elapsed())
+    }
+
+    fn start_model_fetches(self: &Arc<Self>) {
+        if self.model_fetches_started.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if let Some(target) = self.edition_download_target() {
+            let me = Arc::clone(self);
+            let _ = thread::Builder::new()
+                .name("edition-models".into())
+                .spawn(move || me.download_edition_set(target));
+        }
+        {
+            let me = Arc::clone(self);
+            let _ = thread::Builder::new()
+                .name("ocr-scripts".into())
+                .spawn(move || {
+                    if me.cts.token().wait_timeout(Duration::from_secs(90)) {
+                        return;
+                    }
+                    me.fetch_missing_ocr_scripts();
+                });
+        }
+        {
+            let me = Arc::clone(self);
+            let _ = thread::Builder::new()
+                .name("nsfw-models".into())
+                .spawn(move || me.run_nsfw_model_fetch());
+        }
     }
 
     fn usage_tick(self: &Arc<Self>) {
@@ -4628,6 +4653,10 @@ impl AgentHost {
                     if !auto_on {
                         return;
                     }
+                    if !h.is_first_run_done() {
+                        wait = AUTO_WAKE_INTERVAL;
+                        continue;
+                    }
                     // PRIVACY: An install restarts the agent, so it waits while the user paused, locked or used panic.
                     let idle_ms = if h.held_by_user() {
                         0
@@ -4916,9 +4945,17 @@ impl AgentHost {
         all_ok
     }
 
+    pub fn nsfw_fetch_wanted(&self) -> bool {
+        let Ok((catalog, _)) = self.effective_catalog() else {
+            return false;
+        };
+        let models_dir = DataPaths::models_dir(&self.opt.home, &self.core.settings().current());
+        crate::host::models::filter_fetch_wanted(&models_dir, &catalog)
+    }
+
     fn run_nsfw_model_fetch(&self) {
         let ct = self.cts.token();
-        if ct.is_cancelled() || self.fetch_nsfw_models() {
+        if ct.is_cancelled() || !self.nsfw_fetch_wanted() || self.fetch_nsfw_models() {
             return;
         }
         for mins in [1u64, 5, 15] {
@@ -4929,7 +4966,7 @@ impl AgentHost {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(250));
             }
-            if !self.core.settings().current().capture.enabled {
+            if !self.core.settings().current().capture.enabled || !self.nsfw_fetch_wanted() {
                 return;
             }
             if self.fetch_nsfw_models() {
@@ -6658,6 +6695,9 @@ impl AgentControl for AgentHost {
         };
         let claim = crate::host::models::claim_download(&ctx)?;
         br_fetch::Selection::update(&models_dir, |sel| {
+            for c in &components {
+                sel.removed_components.remove(&c.id);
+            }
             if variants {
                 for c in &components {
                     sel.include(&catalog, &c.id, None);
@@ -6839,6 +6879,11 @@ impl AgentControl for AgentHost {
             Ok(()) => {
                 self.audio_models_checked_at.store(i64::MIN, Ordering::Release);
                 AgentLog::info(&format!("models remove: {id}"));
+                if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
+                    sel.removed_components.insert(id.to_string());
+                }) {
+                    AgentLog::warn(&format!("models: saving selection.json failed: {e}"));
+                }
             }
             Err(e) => {
                 AgentLog::warn(&format!("models remove {id} failed: {e}"));

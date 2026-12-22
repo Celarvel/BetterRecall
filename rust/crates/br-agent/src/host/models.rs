@@ -422,11 +422,28 @@ pub fn stale_components(models_dir: &Path, catalog: &Catalog, edition: Edition) 
     }
 }
 
+// PRIVACY: Nothing is fetched on its own on a PC where models were left for later, and a model the user removed stays removed.
+pub fn filter_fetch_wanted(models_dir: &Path, catalog: &Catalog) -> bool {
+    let filter = br_contracts::nsfw::FILTER_COMPONENT;
+    let state = installed_state(models_dir, catalog);
+    let present = |id: &str| state.iter().any(|(c, s)| c == id && *s != ComponentState::Missing);
+    let others = state
+        .iter()
+        .any(|(c, s)| c != filter && *s != ComponentState::Missing);
+    let removed = br_fetch::Selection::load(models_dir)
+        .removed_components
+        .contains(filter);
+    present(filter) || (others && !removed)
+}
+
 pub fn edition_set_pending(models_dir: &Path, catalog: &Catalog, edition: Edition) -> bool {
     let state: HashMap<String, ComponentState> =
         installed_state(models_dir, catalog).into_iter().collect();
-    let complete = |id: &str| state.get(id) == Some(&ComponentState::Complete);
     let present = |id: &str| state.get(id).is_some_and(|s| *s != ComponentState::Missing);
+    let removed = br_fetch::Selection::load(models_dir).removed_components;
+    let complete = |id: &str| {
+        state.get(id) == Some(&ComponentState::Complete) || (removed.contains(id) && !present(id))
+    };
     let full_embedder = "embeddinggemma-2";
     match edition {
         Edition::Lite => {

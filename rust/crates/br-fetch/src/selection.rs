@@ -58,6 +58,8 @@ pub struct Selection {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backends: Option<BTreeSet<Backend>>,
     pub exclude_components: BTreeSet<String>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub removed_components: BTreeSet<String>,
     pub exclude_files: BTreeMap<String, BTreeSet<String>>,
     pub include_files: BTreeMap<String, BTreeSet<String>>,
 }
