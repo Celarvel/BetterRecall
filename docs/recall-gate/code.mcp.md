@@ -9,7 +9,7 @@ One TOML file. Rule = trigger + steps (in order). gate_set takes ONE `[[rule]]` 
 - `[[rule]]` max 200, names unique.
 
 ## Rule keys
-- `name` str required unique.
+- `name` str required unique, no line breaks, max 128 bytes.
 - `enabled` bool def true.
 - `while_locked` bool def = setting ipc.workWhileLocked. On = needs user Hello/password -> agent write refused.
 - `outside` bool def false. Lets pinned outside callers run via `gate run`. Turning on = needs presence -> agent write refused.
@@ -25,7 +25,7 @@ One TOML file. Rule = trigger + steps (in order). gate_set takes ONE `[[rule]]` 
 ## Trigger: exactly 1 source + filters
 - `schedule = { every = "5m" }` (1s..366d) | `{ at = "09:00", days = ["mon","fri"] }` | `{ cron = "*/15 9-17 * * 1-5" }` (5 fields, 0/7=Sun, `*` `N` `A-B` `*/S` `A-B/S` commas). Exactly one of every/at/cron.
 - `capture = true` | `{ app, title_contains, text_contains, text_matches (regex, ci, ≤256, linear-time: no look-around/backrefs), kind, entity (str|[str]: email, phone, card always (own patterns); person, address, iban, ... need NER) }`. payload `{ id, ts, delay_ms, kind, app, title, text, entities }` (text redacted; entities only when a rule asks).
-- `app_switch = true` | `{ app, title_contains }`. payload `{ app, title }`.
+- `app_switch = true` | `{ app, title_contains }`. payload `{ app, title }`; title redacted, "" for private/excluded windows.
 - `idle` `active` `locked` `unlocked` `paused` `resumed` `started` `manual` = `true`. No payload.
 - `power = { on_battery = bool, below = 0..100 }`. payload `{ on_battery, percent }`.
 - `app_open` / `app_exit` = `true` | `{ path (glob, ci), signer }`. payload `{ path, pid }`. 2 s poll.
@@ -35,7 +35,7 @@ One TOML file. Rule = trigger + steps (in order). gate_set takes ONE `[[rule]]` 
 - `dropped` = `true` | `{ reason: str|[duplicate|behind_queue|encode_budget] }`. payload `{ ts, reason }`. same reason ≤1/5s.
 - Delayed (not real-time, seconds..minutes): transcript, capture text/entity, blocked no_ocr/nsfw, model. Editor shows "Delayed" badge.
 - `message = "name"` | `{ name, from: rules|outside|mcp|any }` (def `rules`). payload = sender's (`{ source, payload }` for outside/mcp; never hits `wait_for`/`cancel_on`).
-- `file = { folder, pattern, on: created|changed|deleted|[...] }`. folder in `gate.writeFolders` or `gate.watchFolders`, plain path. payload `{ folder, path, name, event }`. 2 s poll, top-level files only.
+- `file = { folder, pattern, on: created|changed|deleted|[...] }`. folder in `gate.writeFolders` or `gate.watchFolders`, plain path. payload `{ folder, path, name, event }`. 2 s poll, top-level files only, folder > 20,000 files = no events.
 - `home_assistant = { entity "domain.name" (req), from, to }` (state text, ci). needs integrations.homeAssistant + URL + token. payload `{ ts, entity, from, to }`, no attributes; attribute-only changes ignored. One WebSocket link while a rule uses it, auto reconnect; HA off closes it.
 - Filters: `when = "expr"` (event in `payload`); `cancel_on = "msg"` | `{ message, where }`.
 
@@ -56,8 +56,9 @@ One TOML file. Rule = trigger + steps (in order). gate_set takes ONE `[[rule]]` 
 - `for_each = "expr"`, `as = "item"`, `max` 1..100 def 100, `do = [..]`.
 - `parallel = [[..],[..]]`, `join = "all"|"first"`.
 - POWERFUL (agent write refused, user must save in editor): `powershell = { command, args }` | `{ file }`; `program = { path (absolute, no .bat/.cmd), args, capture, stdin, wait }` (capture -> result `{ exitCode, stdout, stderr, json }` 60KB each; wait=false -> `{ pid }`, capture needs wait); `write`/`append = { path, text }` (or `write = { path, image = "shot_id" }`, no append) only in gate.writeFolders; `http = { url, method GET|POST|PUT|PATCH|DELETE, headers {<=16}, body <=60KB, timeout, image = "shot_id", multipart = true|"field" }` local hosts, or gate.allowHosts + integrations.http (internet https only) -> result `{ status, headers, body, json }`; `pipe = { name "\\\\.\\pipe\\x", send | image = "shot_id", read, server = { signer } | { sha256 } }` -> `{ sent, reply, json }`, BetterRecall pipes refused; `screenshot = { source "now"|"capture", app | monitor (1..16) | id, format "png"|"jpg", max_px 64..7680 def 1920 }` needs `id`, `gate.screenshotsOut` on, unlocked, full OCR redaction + NSFW check fail-closed, 12 MiB/min shared with MCP; `reply = { image = "shot_id" }` returns redacted image (<=8 MiB) to outside `gate run` caller; `webhook = { url, event (<=64), secret (name), data (template, JSON or text, <=60KB) }` needs integrations.webhooks, same host rule as http, signed `X-BetterRecall-Signature: sha256=<hmac hex>`; `home_assistant = { service "domain.service", data {table <=16KB, {{ }} in text values} }` needs integrations.homeAssistant + URL + token. Secrets by name only, never in rules.
-- Output from program/http/pipe, outside/mcp payloads, and file triggers = tainted (60 KB caps, depth 16). Write/append paths, http/webhook hosts, program paths and PowerShell command text built from tainted values are refused.
-- Public pipe (pinned callers in `gate.outsideClients`, `gate.enabled` + `gate.allowOutsideTrigger`): `gate run <rule> [json]`, `gate emit <msg> [json]`, `gate subscribe`, `gate status`, `gate list`, `gate history <rule>` (class only, no error text). MCP tools: `gate_run`, `gate_emit`, `gate_status`, `gate_history`.
+- Tainted = output from program/http/pipe (60 KB caps, depth 16), ipc search/latest/get/thumb/timeline/status/gpu results, `error` after a failed call/parallel, all of outside/mcp payloads and file triggers, payload `text` `title` (capture, app_switch, transcript), `path` (app_open/app_exit), `from` `to` (home_assistant). Taint follows set/let/for_each/emit/call. Refused in: write/append path, http/webhook host, program path, PowerShell `command`/`file`, args of a shell program. `payload.app` = same, but allowed in write/append paths.
+- Never put `{{ payload.text }}`, `{{ payload.title }}` or `{{ payload.app }}` in PowerShell `command`. Right: `powershell = { command = "Set-Clipboard $args[0]", args = ["{{ payload.title }}"] }`.
+- Public pipe (pinned callers in `gate.outsideClients`, `gate.enabled` + `gate.allowOutsideTrigger`): `gate run <rule> [json]`, `gate emit <msg> [json]`, `gate subscribe`, `gate status`, `gate list`, `gate history <rule>` (class only, no error text). `<rule>` may be a JSON string; use it for names with spaces. MCP tools: `gate_run`, `gate_emit`, `gate_status`, `gate_history`.
 - gate.protectSystem (def on) refuses registry/device/BetterRecall-file/hidden/encoded/other-shell scripts.
 
 ## Expr / templates

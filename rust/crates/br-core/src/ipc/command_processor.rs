@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use br_contracts::gate_names::{GATE_RULE_NAME_ERROR, gate_rule_and_payload, gate_rule_arg};
 use br_contracts::{
     AgentStatus, AiDefaults, AiStatus, AuditEntry, BenchReport, CaptureDetail, CaptureKind,
     CaptureMeta, ChatDetail, ChatEvent as WireChatEvent, ChatSummary, DataPaths, DescribePreview,
@@ -37,7 +38,7 @@ use crate::core_json::{
 use crate::crypto::{BlobCipher, HelloVerifyResult, KeyVault, PasswordCheck, UnlockPassword};
 use crate::ipc::audit_throttle::AuditThrottle;
 use crate::ipc::gate_callers::{
-    AnswerEffect, CallerAnswer, CallerVerdict, GateCallers, OutsideCall, signer_label,
+    AnswerEffect, CallerAnswer, CallerVerdict, GateCallers, OutsideCall, OutsideCaller, signer_label,
 };
 use crate::ipc::local_api_token::LocalApiShared;
 use crate::ipc::mcp_gate::{McpClientInfo, McpGate};
@@ -861,7 +862,9 @@ impl CommandProcessor {
     }
 
     pub fn on_store_purged(&self, n: &PurgeNotice) {
-        self.gate_sub_epoch.fetch_add(1, Ordering::AcqRel);
+        if n.by_user() {
+            self.gate_sub_epoch.fetch_add(1, Ordering::AcqRel);
+        }
         if n.reason == "all" {
             self.purge_all_epoch.fetch_add(1, Ordering::AcqRel);
         }
@@ -975,10 +978,13 @@ impl CommandProcessor {
         let stream = conn.stream;
         let mut reader = Some(PipeLineReader::new(stream.clone(), 8192));
         let mut pending_rx: Option<mpsc::Receiver<PendingRead>> = None;
-        let max_line = if conn.kind == PipeKind::Ui {
-            LineProtocol::MAX_UI_REQUEST_BYTES
-        } else {
-            LineProtocol::MAX_REQUEST_BYTES
+        let from_ui = conn.kind == PipeKind::Ui;
+        let max_line = move |start: &[u8]| {
+            if from_ui {
+                LineProtocol::MAX_UI_REQUEST_BYTES
+            } else {
+                LineProtocol::request_limit(start)
+            }
         };
 
         while !ct.is_cancelled() && !stream.is_closed() {
@@ -1007,7 +1013,7 @@ impl CommandProcessor {
                 reader
                     .as_mut()
                     .expect("reader present")
-                    .read_line(max_line, idle_timeout, ct)
+                    .read_line_with(max_line, idle_timeout, ct)
             };
 
             let line = match read_res {
@@ -1042,7 +1048,7 @@ impl CommandProcessor {
                 let _ = thread::Builder::new()
                     .name("BetterRecall.PipeLongRead".to_string())
                     .spawn(move || {
-                        let res = bg_reader.read_line(max_line, None, &ct_bg);
+                        let res = bg_reader.read_line_with(max_line, None, &ct_bg);
                         let eof_or_err = matches!(&res, Ok(None) | Err(_));
                         if eof_or_err {
                             req_cts_bg.cancel();
@@ -1756,13 +1762,12 @@ impl CommandProcessor {
     ) -> Result<(String, McpClientInfo), Reply> {
         // PRIVACY: outside Recall Gate callers must be pinned in gate.outsideClients (SHA-256 or signer); empty list means nobody.
         // PRIVACY: identity is bound to the process that connected; a reused PID or another image is refused.
-        let info = self.d.agent.gate_caller(s.pid, s.created, &s.image);
+        let OutsideCaller { info, once_key } = self.d.agent.gate_caller(s.pid, s.created, &s.image);
         let st = self.settings();
-        let process = s.created.map(|c| (s.pid, c));
         let (verdict, prompt) = self.gate_callers.check(
             &info,
             &s.image,
-            process,
+            once_key.as_deref(),
             &st.gate.outside_clients,
             &st.gate.outside_blocked,
         );
@@ -5392,15 +5397,14 @@ impl CommandProcessor {
             // LOCK: pinned callers get the public projection while locked; runs follow the rule's while_locked in the engine.
             let res = match sub.as_str() {
                 "run" => {
-                    let (rule, _) = split_verb(sub_rest);
-                    if !valid_gate_rule_name(rule) {
+                    let Some((rule, payload)) = gate_rule_and_payload(sub_rest) else {
                         if s.http {
                             self.audit(s, &format!("{verb_audit} refused invalid"), 0, "");
                         }
-                        return Reply::err("Invalid rule name.");
-                    }
+                        return Reply::err(GATE_RULE_NAME_ERROR);
+                    };
                     let payload =
-                        match validate_outside_payload(raw_rest(raw_rest(raw_rest_str)).trim()) {
+                        match validate_outside_payload(payload) {
                             Ok(p) => p,
                             Err(e) => {
                                 if s.http {
@@ -5410,7 +5414,7 @@ impl CommandProcessor {
                             }
                         };
                     self.d.agent.gate(GateCall::Run {
-                        rule: rule.to_string(),
+                        rule,
                         dry: false,
                         source: GateSource::Outside,
                         payload,
@@ -5473,16 +5477,15 @@ impl CommandProcessor {
                     .gate(GateCall::OutsideList)
                     .map(|json| public_rule_list(&json, sub == "status")),
                 "history" => {
-                    let rule = sub_rest.trim();
-                    if !valid_gate_rule_name(rule) {
+                    let Some(rule) = gate_rule_arg(sub_rest) else {
                         if s.http {
                             self.audit(s, &format!("{verb_audit} refused invalid"), 0, "");
                         }
-                        return Reply::err("Invalid rule name.");
-                    }
+                        return Reply::err(GATE_RULE_NAME_ERROR);
+                    };
                     self.d
                         .agent
-                        .gate(GateCall::OutsideHistory { rule: rule.to_string() })
+                        .gate(GateCall::OutsideHistory { rule })
                         .map(|json| public_history(&json))
                 }
                 _ => {
@@ -5542,12 +5545,11 @@ impl CommandProcessor {
                 }
             }
             "run" => {
-                let rule = sub_rest.trim();
-                if !valid_gate_rule_name(rule) {
-                    return Reply::err("Invalid rule name.");
-                }
+                let Some(rule) = gate_rule_arg(sub_rest) else {
+                    return Reply::err(GATE_RULE_NAME_ERROR);
+                };
                 GateCall::Run {
-                    rule: rule.to_string(),
+                    rule,
                     dry: false,
                     source: GateSource::Ui,
                     payload: None,
@@ -5555,12 +5557,11 @@ impl CommandProcessor {
                 }
             }
             "dry-run" => {
-                let rule = sub_rest.trim();
-                if !valid_gate_rule_name(rule) {
-                    return Reply::err("Invalid rule name.");
-                }
+                let Some(rule) = gate_rule_arg(sub_rest) else {
+                    return Reply::err(GATE_RULE_NAME_ERROR);
+                };
                 GateCall::Run {
-                    rule: rule.to_string(),
+                    rule,
                     dry: true,
                     source: GateSource::Ui,
                     payload: None,
@@ -5568,32 +5569,29 @@ impl CommandProcessor {
                 }
             }
             "enable" => {
-                let rule = sub_rest.trim();
-                if !valid_gate_rule_name(rule) {
-                    return Reply::err("Invalid rule name.");
-                }
+                let Some(rule) = gate_rule_arg(sub_rest) else {
+                    return Reply::err(GATE_RULE_NAME_ERROR);
+                };
                 GateCall::Enable {
-                    rule: rule.to_string(),
+                    rule,
                     on: true,
                     presence_ok: self.fresh_presence(),
                 }
             }
             "disable" => {
-                let rule = sub_rest.trim();
-                if !valid_gate_rule_name(rule) {
-                    return Reply::err("Invalid rule name.");
-                }
+                let Some(rule) = gate_rule_arg(sub_rest) else {
+                    return Reply::err(GATE_RULE_NAME_ERROR);
+                };
                 GateCall::Enable {
-                    rule: rule.to_string(),
+                    rule,
                     on: false,
                     presence_ok: self.fresh_presence(),
                 }
             }
             "run-locked" | "hold-locked" => {
-                let rule = sub_rest.trim();
-                if !valid_gate_rule_name(rule) {
-                    return Reply::err("Invalid rule name.");
-                }
+                let Some(rule) = gate_rule_arg(sub_rest) else {
+                    return Reply::err(GATE_RULE_NAME_ERROR);
+                };
                 // PRIVACY: run-locked weakens the lock like ipc.workWhileLocked, so it needs the same fresh presence.
                 if sub == "run-locked"
                     && !self.settings().ipc.work_while_locked
@@ -5602,17 +5600,16 @@ impl CommandProcessor {
                     return Reply::err(Self::ERR_PRESENCE_REQUIRED);
                 }
                 GateCall::WhileLocked {
-                    rule: rule.to_string(),
+                    rule,
                     on: sub == "run-locked",
                 }
             }
             "history" => {
-                let rule = sub_rest.trim();
-                if !valid_gate_rule_name(rule) {
-                    return Reply::err("Invalid rule name.");
-                }
+                let Some(rule) = gate_rule_arg(sub_rest) else {
+                    return Reply::err(GATE_RULE_NAME_ERROR);
+                };
                 GateCall::History {
-                    rule: rule.to_string(),
+                    rule,
                 }
             }
             "rejected" if sub_rest.is_empty() => GateCall::Rejected,
@@ -5667,13 +5664,6 @@ pub(super) fn valid_gate_message_name(name: &str) -> bool {
     (1..=64).contains(&b.len())
         && b.iter()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-' | b':'))
-}
-
-pub(super) fn valid_gate_rule_name(name: &str) -> bool {
-    let b = name.as_bytes();
-    (1..=64).contains(&b.len())
-        && b.iter()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b' ' | b'_' | b'.' | b'-'))
 }
 
 fn valid_gate_token(token: &str, max_len: usize) -> bool {

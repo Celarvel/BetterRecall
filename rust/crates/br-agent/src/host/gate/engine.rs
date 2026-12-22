@@ -36,6 +36,7 @@ use super::model::{
 const SAVE_VARS_DEBOUNCE_MS: i64 = 5_000;
 const MAX_RULE_QUEUE: usize = 16;
 const ACTION_POOL_THREADS: usize = 2;
+const QUICK_POOL_THREADS: usize = 1;
 const MAX_MESSAGE_HOPS: u8 = 8;
 const MAX_DRAIN_PER_PASS: usize = 64;
 const MAX_STEPS_PER_RUN: u32 = 10_000;
@@ -46,7 +47,31 @@ const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(2);
 type OldRuleMeta = (Option<i64>, Option<i64>, Option<String>, bool);
 type FinishAction = (Result<Vec<BranchMergeData>, String>, Vec<u64>);
 type BranchMergeData = (HashMap<String, Value>, HashMap<String, Value>);
-type SavedMissed = (String, (Value, String, u8));
+type TaintMap = HashMap<String, Taint>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+enum Taint {
+    #[default]
+    Clean,
+    AppName,
+    Full,
+}
+
+#[derive(Debug, Clone, Default)]
+struct RunTaint {
+    payload: TaintMap,
+    locals: TaintMap,
+    steps: TaintMap,
+    last: Taint,
+}
+
+#[derive(Debug, Clone)]
+struct Firing {
+    payload: Value,
+    desc: String,
+    hop: u8,
+    taint: TaintMap,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateLogLevel {
@@ -296,16 +321,19 @@ impl GateEngine {
     ) -> GateEngine {
         let (sched_tx, sched_rx) = mpsc::channel::<SchedMsg>();
         let (act_tx, act_rx) = mpsc::channel::<ActionJob>();
+        let (quick_tx, quick_rx) = mpsc::channel::<ActionJob>();
         let act_rx = Arc::new(Mutex::new(act_rx));
+        let quick_rx = Arc::new(Mutex::new(quick_rx));
         let snapshot = Arc::new(Mutex::new(SharedSnapshot::default()));
         let shutdown = Arc::new(AtomicBool::new(false));
         let live = LiveThreads::new();
         let switches = Arc::new(IntegrationSwitches::from_cfg(&cfg));
         let replies = Arc::new(ReplyBox::default());
-        let mut threads = Vec::with_capacity(1 + ACTION_POOL_THREADS);
+        let mut threads = Vec::with_capacity(1 + ACTION_POOL_THREADS + QUICK_POOL_THREADS);
 
-        for _ in 0..ACTION_POOL_THREADS {
-            let rx = act_rx.clone();
+        let lanes = [(&act_rx, ACTION_POOL_THREADS), (&quick_rx, QUICK_POOL_THREADS)];
+        for lane in lanes.iter().flat_map(|(rx, n)| std::iter::repeat_n(*rx, *n)) {
+            let rx = lane.clone();
             let tx_back = sched_tx.clone();
             let host_c = host.clone();
             let shutdown_c = shutdown.clone();
@@ -343,6 +371,7 @@ impl GateEngine {
                     initial_vars,
                     initial_tainted,
                     act_tx,
+                    quick_tx,
                     sched_tx_c,
                     snap_c,
                     shutdown_c,
@@ -535,6 +564,7 @@ enum SchedMsg {
         payload: Value,
         hop: u8,
         tainted: bool,
+        taint: TaintMap,
     },
     OutsideEmit {
         name: String,
@@ -557,6 +587,11 @@ enum SchedMsg {
         locked: bool,
         default_while_locked: bool,
     },
+    ActionStarted {
+        run_id: u64,
+        token: u64,
+        timeout: Duration,
+    },
     ActionDone {
         run_id: u64,
         token: u64,
@@ -570,7 +605,7 @@ struct ActionJob {
     token: u64,
     rule_name: String,
     cfg: GateConfig,
-    deadline: Instant,
+    timeout: Duration,
     action_cancel: Arc<AtomicBool>,
     run_cancel: Arc<AtomicBool>,
     kind: ActionJobKind,
@@ -813,14 +848,12 @@ fn action_worker(
             });
             continue;
         }
-        if Instant::now() >= job.deadline {
-            let _ = tx_back.send(SchedMsg::ActionDone {
-                run_id: job.run_id,
-                token: job.token,
-                res: Err("timed out".to_string()),
-            });
-            continue;
-        }
+        let deadline = Instant::now() + job.timeout;
+        let _ = tx_back.send(SchedMsg::ActionStarted {
+            run_id: job.run_id,
+            token: job.token,
+            timeout: job.timeout,
+        });
         let combined_cancel = if job.run_cancel.load(Ordering::Acquire) {
             job.run_cancel.clone()
         } else {
@@ -933,7 +966,7 @@ fn action_worker(
                 &headers,
                 timeout_ms,
                 &live_cfg,
-                job.deadline,
+                deadline,
                 &combined_cancel,
                 &shutdown,
             ),
@@ -951,7 +984,7 @@ fn action_worker(
                 timeout_ms,
                 &live_cfg,
                 &switches,
-                job.deadline,
+                deadline,
                 &combined_cancel,
                 &shutdown,
             ),
@@ -961,7 +994,7 @@ fn action_worker(
                 timeout_ms,
                 &live_cfg,
                 &switches,
-                job.deadline,
+                deadline,
                 &combined_cancel,
                 &shutdown,
             ),
@@ -990,7 +1023,7 @@ fn action_worker(
                 to,
                 &live_cfg,
                 &switches,
-                job.deadline,
+                deadline,
                 &combined_cancel,
                 &shutdown,
             ),
@@ -1075,9 +1108,7 @@ impl Ord for TimerEntry {
 }
 
 struct QueuedTrigger {
-    payload: Value,
-    trigger_desc: String,
-    hop: u8,
+    fire: Firing,
     parent_call: Option<(u64, u64)>,
     call_chain: Option<Vec<String>>,
 }
@@ -1090,8 +1121,8 @@ struct RuleRuntime {
     locked_run: bool,
     sched_token: u64,
     debounce_token: u64,
-    debounce_pending: Option<(Value, String, u8)>,
-    missed_while_paused: Option<(Value, String, u8)>,
+    debounce_pending: Option<Firing>,
+    missed_while_paused: Option<Firing>,
     queue: VecDeque<QueuedTrigger>,
     history: VecDeque<RunRecord>,
 }
@@ -1125,6 +1156,7 @@ struct ForEachState {
     item_var: String,
     items: Vec<Value>,
     item_idx: usize,
+    taint: Taint,
 }
 
 enum WaitState {
@@ -1184,6 +1216,7 @@ struct RunState {
     parent_parallel: Option<(u64, u64, usize)>,
     last_value: Value,
     tainted: bool,
+    taint: RunTaint,
     images: HashMap<String, Arc<ShotImage>>,
     reply_run: Option<(u64, String)>,
 }
@@ -1210,10 +1243,11 @@ struct Scheduler {
     default_while_locked: bool,
     current_run: Option<u64>,
     act_tx: mpsc::Sender<ActionJob>,
+    quick_tx: mpsc::Sender<ActionJob>,
     sched_tx: mpsc::Sender<SchedMsg>,
     snapshot: Arc<Mutex<SharedSnapshot>>,
     shutdown: Arc<AtomicBool>,
-    tainted_vars: HashSet<String>,
+    tainted_vars: TaintMap,
     replies: Arc<ReplyBox>,
     shot_slots: Arc<Mutex<HashMap<u64, Arc<ShotImage>>>>,
     remote_http: HashMap<u64, (u64, String)>,
@@ -1225,8 +1259,9 @@ impl Scheduler {
         host: Arc<dyn GateHost>,
         cfg: GateConfig,
         vars: HashMap<String, Value>,
-        tainted_vars: HashSet<String>,
+        tainted_vars: TaintMap,
         act_tx: mpsc::Sender<ActionJob>,
+        quick_tx: mpsc::Sender<ActionJob>,
         sched_tx: mpsc::Sender<SchedMsg>,
         snapshot: Arc<Mutex<SharedSnapshot>>,
         shutdown: Arc<AtomicBool>,
@@ -1253,6 +1288,7 @@ impl Scheduler {
             default_while_locked: true,
             current_run: None,
             act_tx,
+            quick_tx,
             sched_tx,
             snapshot,
             shutdown,
@@ -1418,7 +1454,7 @@ impl Scheduler {
                 self.handle_event(ev, 0);
                 false
             }
-            SchedMsg::EmittedMessage { name, payload, hop, tainted } => {
+            SchedMsg::EmittedMessage { name, payload, hop, tainted, taint } => {
                 if hop > MAX_MESSAGE_HOPS {
                     self.host.log(
                         GateLogLevel::Warn,
@@ -1426,9 +1462,10 @@ impl Scheduler {
                     );
                     return false;
                 }
-                self.handle_event(
+                self.dispatch_event(
                     GateEvent::Message { name, payload, origin: MessageOrigin::Rule, tainted },
                     hop,
+                    taint,
                 );
                 false
             }
@@ -1472,6 +1509,16 @@ impl Scheduler {
                 default_while_locked,
             } => {
                 self.handle_set_paused(paused, locked, default_while_locked);
+                false
+            }
+            SchedMsg::ActionStarted { run_id, token, timeout } => {
+                let waiting = self.runs.get(&run_id).is_some_and(|r| {
+                    matches!(r.wait, WaitState::WaitingForAction { token: t, .. } if t == token)
+                });
+                if waiting {
+                    let due = now_ms().saturating_add(timeout.as_millis() as i64);
+                    self.push_timer(due, TimerKind::ActionTimeout { run_id, token });
+                }
                 false
             }
             SchedMsg::ActionDone { run_id, token, res } => {
@@ -1586,14 +1633,15 @@ impl Scheduler {
         }
         self.vars = new_vars;
         let before_taint = self.tainted_vars.len();
-        self.tainted_vars.retain(|k| self.vars.contains_key(k));
+        self.tainted_vars.retain(|k, _| self.vars.contains_key(k));
         if self.tainted_vars.len() != before_taint {
             self.mark_vars_dirty();
         }
 
         let mut old_history: HashMap<String, VecDeque<RunRecord>> = HashMap::new();
         let mut old_meta: HashMap<String, OldRuleMeta> = HashMap::new();
-        let mut old_missed: HashMap<String, SavedMissed> = HashMap::new();
+        let mut old_missed: HashMap<String, (String, Firing)> = HashMap::new();
+        let mut old_debounce: HashMap<String, (String, u64, Firing)> = HashMap::new();
         let mut old_queues: HashMap<String, VecDeque<QueuedTrigger>> = HashMap::new();
         for rt in self.rules.drain(..) {
             old_meta.insert(
@@ -1602,6 +1650,9 @@ impl Scheduler {
             );
             if let Some(m) = rt.missed_while_paused {
                 old_missed.insert(rt.def.name.clone(), (rt.def.trigger.trigger_key.clone(), m));
+            }
+            if let Some(p) = rt.debounce_pending {
+                old_debounce.insert(rt.def.name.clone(), (rt.def.trigger.trigger_key.clone(), rt.debounce_token, p));
             }
             if !rt.queue.is_empty() {
                 old_queues.insert(rt.def.name.clone(), rt.queue);
@@ -1630,7 +1681,7 @@ impl Scheduler {
                 && let Some(mut q) = old_queues.remove(&name)
             {
                 if !rt.def.outside {
-                    q.retain(|e| e.trigger_desc != "manual:outside");
+                    q.retain(|e| e.fire.desc != "manual:outside");
                 }
                 rt.queue = q;
             }
@@ -1641,6 +1692,16 @@ impl Scheduler {
                 && old_key == rt.def.trigger.trigger_key
             {
                 rt.missed_while_paused = Some(missed);
+            }
+            if rt.def.enabled
+                && let Some((old_key, token, pending)) = old_debounce.remove(&name)
+            {
+                if old_key == rt.def.trigger.trigger_key {
+                    rt.debounce_token = token;
+                    rt.debounce_pending = Some(pending);
+                } else {
+                    rt.last_result = Some("skipped: trigger changed while waiting".to_string());
+                }
             }
             let idx = self.rules.len();
             self.rule_index.insert(name, idx);
@@ -1664,7 +1725,7 @@ impl Scheduler {
                         caller_token,
                         false,
                         "cancelled: rule removed or disabled".to_string(),
-                        Value::Null,
+                        (Value::Null, Taint::Clean),
                     );
                 }
             }
@@ -1729,13 +1790,13 @@ impl Scheduler {
             for (idx, rt) in self.rules.iter_mut().enumerate() {
                 if rt.def.enabled
                     && !(locked_now && !rt.def.while_locked.unwrap_or(default_wl))
-                    && let Some((payload, trigger_desc, hop)) = rt.missed_while_paused.take()
+                    && let Some(fire) = rt.missed_while_paused.take()
                 {
-                    to_run.push((idx, payload, trigger_desc, hop));
+                    to_run.push((idx, fire));
                 }
             }
-            for (idx, payload, trigger_desc, hop) in to_run {
-                self.trigger_rule_after_debounce(idx, payload, trigger_desc, hop, false);
+            for (idx, fire) in to_run {
+                self.trigger_rule_after_debounce(idx, fire, false);
             }
 
             let rule_count = self.rules.len();
@@ -1764,11 +1825,11 @@ impl Scheduler {
         }
     }
 
-    fn hold_missed(&mut self, idx: usize, payload: Value, trigger_desc: String, hop: u8) {
+    fn hold_missed(&mut self, idx: usize, fire: Firing) {
         if self.paused || self.rules[idx].def.while_locked.is_none() {
             self.host.missed_while_paused(&self.rules[idx].def.name);
         }
-        self.rules[idx].missed_while_paused = Some((payload, trigger_desc, hop));
+        self.rules[idx].missed_while_paused = Some(fire);
     }
 
     fn drop_rule_queue(&mut self, idx: usize, reason: &str) {
@@ -1780,7 +1841,7 @@ impl Scheduler {
                     caller_token,
                     false,
                     reason.to_string(),
-                    Value::Null,
+                    (Value::Null, Taint::Clean),
                 );
             }
         }
@@ -1807,10 +1868,8 @@ impl Scheduler {
             };
             let child_id = self.start_run(
                 idx,
-                queued.payload,
-                queued.trigger_desc,
+                queued.fire,
                 false,
-                queued.hop,
                 queued.parent_call,
                 queued.call_chain,
             );
@@ -1850,8 +1909,12 @@ impl Scheduler {
         if let Some(p) = outside_payload {
             payload["payload"] = p;
         }
-        let payload = clamp_json_payload(payload);
-        let trigger_desc = format!("manual:{source}");
+        let fire = Firing {
+            payload: clamp_json_payload(payload),
+            desc: format!("manual:{source}"),
+            hop: 0,
+            taint: TaintMap::new(),
+        };
         if self.held(idx) && !dry {
             if source == "ui" {
                 return Err(if self.paused {
@@ -1865,9 +1928,7 @@ impl Scheduler {
                 return Err("rule queue is full".to_string());
             }
             self.rules[idx].queue.push_back(QueuedTrigger {
-                payload,
-                trigger_desc,
-                hop: 0,
+                fire,
                 parent_call: None,
                 call_chain: None,
             });
@@ -1879,7 +1940,7 @@ impl Scheduler {
             return Err("maximum concurrent runs reached".to_string());
         }
         let wants_reply = !dry && source == "outside" && steps_have_reply(&self.rules[idx].def.steps);
-        let run_id = self.start_run(idx, payload, trigger_desc, dry, 0, None, None);
+        let run_id = self.start_run(idx, fire, dry, None, None);
         if wants_reply
             && let Some(c) = caller
             && let Some(run) = self.runs.get_mut(&run_id)
@@ -1893,14 +1954,19 @@ impl Scheduler {
     }
 
     fn handle_event(&mut self, ev: GateEvent, hop: u8) {
+        let taint = event_taint(&ev);
+        self.dispatch_event(ev, hop, taint);
+    }
+
+    fn dispatch_event(&mut self, ev: GateEvent, hop: u8, taint: TaintMap) {
         let payload = clamp_json_payload(event_to_payload(&ev));
         // PRIVACY: messages from other programs or MCP reach only triggers that opt in; never wait_for or cancel_on.
         if let GateEvent::Message { ref name, origin: MessageOrigin::Rule, tainted, .. } = ev {
-            self.deliver_message_to_waiters(name, &payload, tainted);
+            self.deliver_message_to_waiters(name, &payload, tainted, max_taint(&taint));
             self.deliver_cancel_on(name, &payload);
         }
 
-        let trigger_desc = event_trigger_desc(&ev);
+        let fire = Firing { payload, desc: event_trigger_desc(&ev), hop, taint };
         let matched: Vec<usize> = self
             .rules
             .iter()
@@ -1910,7 +1976,7 @@ impl Scheduler {
             .collect();
 
         for idx in matched {
-            self.offer_trigger(idx, payload.clone(), trigger_desc.clone(), hop);
+            self.offer_trigger(idx, fire.clone());
         }
     }
 
@@ -1937,7 +2003,7 @@ impl Scheduler {
         heard
     }
 
-    fn deliver_message_to_waiters(&mut self, msg_name: &str, payload: &Value, tainted: bool) {
+    fn deliver_message_to_waiters(&mut self, msg_name: &str, payload: &Value, tainted: bool, taint: Taint) {
         let Some(run_ids) = self.waiters.get(msg_name).cloned() else {
             return;
         };
@@ -1996,10 +2062,12 @@ impl Scheduler {
                     .and_then(|f| f.steps.get(f.idx))
                     .and_then(|s| s.id.clone());
                 if let Some(sid) = sid {
+                    put_taint(&mut run.taint.steps, &sid, taint);
                     run.steps_results.insert(sid.clone(), payload.clone());
                     run.steps_written.insert(sid, payload.clone());
                 }
                 run.last_value = payload.clone();
+                run.taint.last = taint;
                 run.tainted |= tainted;
                 push_step_record(run, "wait_for".to_string(), "ok".to_string());
                 if let Some(frame) = run.stack.last_mut() {
@@ -2056,7 +2124,7 @@ impl Scheduler {
         }
     }
 
-    fn offer_trigger(&mut self, idx: usize, payload: Value, trigger_desc: String, hop: u8) {
+    fn offer_trigger(&mut self, idx: usize, fire: Firing) {
         if let Some(w) = self.rules[idx].def.between
             && !w.contains_now()
         {
@@ -2068,7 +2136,7 @@ impl Scheduler {
             let empty_steps = HashMap::new();
             let empty_locals = HashMap::new();
             let ctx = EvalContext {
-                payload: &payload,
+                payload: &fire.payload,
                 state: &self.vars,
                 run_id: 0,
                 rule_name: &self.rules[idx].def.name,
@@ -2095,7 +2163,7 @@ impl Scheduler {
             let rule_name = {
                 let rt = &mut self.rules[idx];
                 rt.debounce_token = token;
-                rt.debounce_pending = Some((payload, trigger_desc, hop));
+                rt.debounce_pending = Some(fire);
                 rt.def.name.clone()
             };
             let due = now_ms().saturating_add(debounce_ms as i64);
@@ -2109,22 +2177,15 @@ impl Scheduler {
             return;
         }
         if self.held(idx) {
-            self.hold_missed(idx, payload, trigger_desc, hop);
+            self.hold_missed(idx, fire);
             return;
         }
-        self.trigger_rule_after_debounce(idx, payload, trigger_desc, hop, false);
+        self.trigger_rule_after_debounce(idx, fire, false);
     }
 
-    fn trigger_rule_after_debounce(
-        &mut self,
-        idx: usize,
-        payload: Value,
-        trigger_desc: String,
-        hop: u8,
-        skip_cooldown: bool,
-    ) {
+    fn trigger_rule_after_debounce(&mut self, idx: usize, fire: Firing, skip_cooldown: bool) {
         if self.held(idx) {
-            self.hold_missed(idx, payload, trigger_desc, hop);
+            self.hold_missed(idx, fire);
             return;
         }
         let now = now_ms();
@@ -2154,9 +2215,7 @@ impl Scheduler {
                 OnBusy::Queue => {
                     if self.rules[idx].queue.len() < MAX_RULE_QUEUE {
                         self.rules[idx].queue.push_back(QueuedTrigger {
-                            payload,
-                            trigger_desc,
-                            hop,
+                            fire,
                             parent_call: None,
                             call_chain: None,
                         });
@@ -2182,7 +2241,7 @@ impl Scheduler {
             self.rules[idx].last_result = Some("skipped: max runs".to_string());
             return;
         }
-        self.start_run(idx, payload, trigger_desc, false, hop, None, None);
+        self.start_run(idx, fire, false, None, None);
     }
 
     fn process_due_timers(&mut self) {
@@ -2203,8 +2262,13 @@ impl Scheduler {
                         continue;
                     }
                     self.schedule_rule_next(idx, now.max(entry.due_ms));
-                    let payload = json!({ "scheduledAt": entry.due_ms });
-                    self.offer_trigger(idx, payload, "schedule".to_string(), 0);
+                    let fire = Firing {
+                        payload: json!({ "scheduledAt": entry.due_ms }),
+                        desc: "schedule".to_string(),
+                        hop: 0,
+                        taint: TaintMap::new(),
+                    };
+                    self.offer_trigger(idx, fire);
                 }
                 TimerKind::Debounce { rule, token } => {
                     let Some(&idx) = self.rule_index.get(&rule) else {
@@ -2213,20 +2277,8 @@ impl Scheduler {
                     if self.rules[idx].debounce_token != token || !self.rules[idx].def.enabled {
                         continue;
                     }
-                    if let Some((payload, trigger_desc, hop)) =
-                        self.rules[idx].debounce_pending.take()
-                    {
-                        if self.held(idx) {
-                            self.hold_missed(idx, payload, trigger_desc, hop);
-                        } else {
-                            self.trigger_rule_after_debounce(
-                                idx,
-                                payload,
-                                trigger_desc,
-                                hop,
-                                false,
-                            );
-                        }
+                    if let Some(fire) = self.rules[idx].debounce_pending.take() {
+                        self.trigger_rule_after_debounce(idx, fire, false);
                     }
                 }
                 TimerKind::RunResume { run_id, token } => {
@@ -2367,17 +2419,15 @@ impl Scheduler {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn start_run(
         &mut self,
         rule_idx: usize,
-        payload: Value,
-        trigger_desc: String,
+        fire: Firing,
         dry: bool,
-        hop: u8,
         parent_call: Option<(u64, u64)>,
         call_chain: Option<Vec<String>>,
     ) -> u64 {
+        let Firing { payload, desc: trigger_desc, hop, taint: payload_taint } = fire;
         let run_id = self.next_run_id;
         self.next_run_id = self.next_run_id.wrapping_add(1).max(1);
         let start_ms = now_ms();
@@ -2441,6 +2491,7 @@ impl Scheduler {
             parent_parallel: None,
             last_value: Value::Null,
             tainted,
+            taint: RunTaint { payload: payload_taint, ..RunTaint::default() },
             images: HashMap::new(),
             reply_run: None,
         };
@@ -2481,6 +2532,7 @@ impl Scheduler {
             steps_executed,
             call_chain,
             tainted,
+            taint,
             images,
             reply_run,
         ) = {
@@ -2498,6 +2550,7 @@ impl Scheduler {
                 parent.steps_executed.clone(),
                 parent.call_chain.clone(),
                 parent.tainted,
+                parent.taint.clone(),
                 parent.images.clone(),
                 parent.reply_run.clone(),
             )
@@ -2535,6 +2588,7 @@ impl Scheduler {
             parent_parallel: Some((parent_id, parent_token, branch_idx)),
             last_value: Value::Null,
             tainted,
+            taint,
             images,
             reply_run,
         };
@@ -2573,6 +2627,7 @@ impl Scheduler {
                             let var = fe.item_var.clone();
                             frame.idx = 0;
                             frame.attempt = 0;
+                            put_taint(&mut run.taint.locals, &var, fe.taint);
                             run.locals.insert(var.clone(), val.clone());
                             run.locals_written.insert(var, val);
                             continue;
@@ -2668,20 +2723,8 @@ impl Scheduler {
             }
             return StepControl::Parked;
         }
-        if !self.tainted_vars.is_empty() {
-            let roots = step_roots(&step.action);
-            if let Some(run) = self.runs.get_mut(&run_id)
-                && !run.tainted
-                && roots_tainted(&roots, false, &run.locals, &self.tainted_vars)
-            {
-                run.tainted = true;
-            }
-        }
-        if let Some(what) = self.taint_refusal(run_id, &step.action) {
-            return StepControl::Failed(
-                step_label(&step.action),
-                format!("refused: the {what} is built from outside data"),
-            );
+        if let Some(refused) = self.taint_refusal(run_id, &step.action) {
+            return StepControl::Failed(step_label(&step.action), refused.to_string());
         }
 
         match &step.action {
@@ -2722,6 +2765,7 @@ impl Scheduler {
                     .map(|r| r.hop.saturating_add(1))
                     .unwrap_or(1);
                 self.record_and_advance(run_id, "emit".to_string(), "ok");
+                let taint = self.payload_taint(run_id, payload.as_ref());
                 let (tainted, ridx) = self
                     .runs
                     .get(&run_id)
@@ -2745,6 +2789,7 @@ impl Scheduler {
                         payload: val,
                         hop: next_hop,
                         tainted,
+                        taint,
                     });
                 }
                 StepControl::Continue
@@ -2765,11 +2810,10 @@ impl Scheduler {
                     self.record_and_advance(run_id, "set".to_string(), "dry: set state");
                     return StepControl::Continue;
                 }
-                let run_tainted = self.runs.get(&run_id).is_none_or(|r| r.tainted);
+                let taints = self.assignment_taints(run_id, assignments);
                 let mut candidate = self.vars.clone();
                 let mut changed = false;
                 let mut taint_changed = false;
-                let keys: Vec<String> = evaluated.iter().map(|(k, _)| k.clone()).collect();
                 for (k, v) in evaluated {
                     if candidate.get(&k) != Some(&v) {
                         candidate.insert(k, v);
@@ -2785,12 +2829,8 @@ impl Scheduler {
                         "state size limit exceeded".to_string(),
                     );
                 }
-                for k in keys {
-                    if run_tainted {
-                        taint_changed |= self.tainted_vars.insert(k);
-                    } else {
-                        taint_changed |= self.tainted_vars.remove(&k);
-                    }
+                for (k, t) in taints {
+                    taint_changed |= put_taint(&mut self.tainted_vars, &k, t);
                 }
                 if changed {
                     self.vars = candidate;
@@ -2806,7 +2846,11 @@ impl Scheduler {
                     Ok(v) => v,
                     Err(e) => return StepControl::Failed("let".to_string(), e),
                 };
+                let taints = self.assignment_taints(run_id, bindings);
                 if let Some(run) = self.runs.get_mut(&run_id) {
+                    for (k, t) in taints {
+                        put_taint(&mut run.taint.locals, &k, t);
+                    }
                     for (k, v) in evaluated {
                         run.locals.insert(k.clone(), v.clone());
                         run.locals_written.insert(k, v);
@@ -2938,12 +2982,12 @@ impl Scheduler {
                 if super::protect::is_shell_program(&p)
                     && let Some(run) = self.runs.get(&run_id)
                 {
-                    let bad = |t: &Template| template_tainted(t, run.tainted, &run.locals, &self.tainted_vars);
+                    let bad = |t: &Template| roots_taint(&t.roots(), run, &self.tainted_vars) > Taint::Clean;
                     // PRIVACY: a shell (cmd.exe, powershell.exe, ...) run as a program parses its own command line, so outside data never reaches its arguments or stdin, whatever protectSystem says.
                     if args.iter().any(bad) || stdin.as_ref().is_some_and(bad) {
                         return StepControl::Failed(
                             "program".to_string(),
-                            "refused: the shell command line is built from outside data".to_string(),
+                            "refused: the shell command line is built from outside data. Use a powershell step and pass the value with args.".to_string(),
                         );
                     }
                 }
@@ -3275,6 +3319,7 @@ impl Scheduler {
                     },
                     None => Value::Null,
                 };
+                let val_taint = self.payload_taint(run_id, payload.as_ref());
                 if let Some(w) = self.rules[target_idx].def.between
                     && !w.contains_now()
                 {
@@ -3333,7 +3378,12 @@ impl Scheduler {
                         "call depth exceeded".to_string(),
                     );
                 }
-                let child_hop = caller_hop.saturating_add(1);
+                let fire = Firing {
+                    payload: val,
+                    desc: format!("call:{run_id}"),
+                    hop: caller_hop.saturating_add(1),
+                    taint: val_taint,
+                };
                 let token = self.alloc_token();
                 let wait_timeout_ms = step.timeout_ms.unwrap_or(MAX_ACTION_TIMEOUT_MS);
                 let active_for_target = self.active_runs_for_rule(rule);
@@ -3357,9 +3407,7 @@ impl Scheduler {
                                 };
                             }
                             self.rules[target_idx].queue.push_back(QueuedTrigger {
-                                payload: val,
-                                trigger_desc: format!("call:{run_id}"),
-                                hop: child_hop,
+                                fire,
                                 parent_call: Some((run_id, token)),
                                 call_chain: Some(caller_chain),
                             });
@@ -3388,10 +3436,8 @@ impl Scheduler {
                 }
                 let child_id = self.start_run(
                     target_idx,
-                    val,
-                    format!("call:{run_id}"),
+                    fire,
                     false,
-                    child_hop,
                     Some((run_id, token)),
                     Some(caller_chain),
                 );
@@ -3487,11 +3533,15 @@ impl Scheduler {
                     "for_each".to_string(),
                     &format!("{} item(s)", items.len()),
                 );
+                let mut roots = Vec::new();
+                expr.roots(&mut roots);
+                let taint = self.taint_of(run_id, &roots);
                 if !items.is_empty()
                     && !body.is_empty()
                     && let Some(run) = self.runs.get_mut(&run_id)
                 {
                     let first = items[0].clone();
+                    put_taint(&mut run.taint.locals, item_var, taint);
                     run.locals.insert(item_var.clone(), first.clone());
                     run.locals_written.insert(item_var.clone(), first);
                     run.stack.push(ExecFrame {
@@ -3502,6 +3552,7 @@ impl Scheduler {
                             item_var: item_var.clone(),
                             items,
                             item_idx: 0,
+                            taint,
                         }),
                     });
                 }
@@ -3548,17 +3599,73 @@ impl Scheduler {
         }
     }
 
+    fn taint_of(&self, run_id: u64, roots: &[ExprRoot]) -> Taint {
+        self.runs
+            .get(&run_id)
+            .map(|run| roots_taint(roots, run, &self.tainted_vars))
+            .unwrap_or(Taint::Full)
+    }
+
+    fn assignment_taints(&self, run_id: u64, pairs: &[(String, ValueExpr)]) -> Vec<(String, Taint)> {
+        let run_tainted = self.runs.get(&run_id).is_none_or(|r| r.tainted);
+        pairs
+            .iter()
+            .map(|(k, v)| {
+                let mut roots = Vec::new();
+                if let ValueExpr::Expr(e) = v {
+                    e.roots(&mut roots);
+                }
+                let t = if run_tainted { Taint::Full } else { self.taint_of(run_id, &roots) };
+                (k.clone(), t)
+            })
+            .collect()
+    }
+
+    fn payload_taint(&self, run_id: u64, payload: Option<&PayloadTemplate>) -> TaintMap {
+        let of = |p: &PayloadTemplate| {
+            let mut roots = Vec::new();
+            payload_roots(p, &mut |t| roots.extend(t.roots()));
+            self.taint_of(run_id, &roots)
+        };
+        let mut out = TaintMap::new();
+        match payload {
+            Some(PayloadTemplate::Object(fields)) => {
+                for (k, v) in fields {
+                    put_taint(&mut out, k, of(v));
+                }
+            }
+            Some(p) => {
+                put_taint(&mut out, "", of(p));
+            }
+            None => {}
+        }
+        out
+    }
+
     fn taint_refusal(&self, run_id: u64, action: &ActionDef) -> Option<&'static str> {
         let run = self.runs.get(&run_id)?;
-        let bad = |t: &Template| template_tainted(t, run.tainted, &run.locals, &self.tainted_vars);
-        // PRIVACY: values from outside (payloads, program output, http bodies, pipe replies) never pick a file path, a host, a program or PowerShell text.
+        let taint = |t: &Template| roots_taint(&t.roots(), run, &self.tainted_vars);
+        let bad = |t: &Template| taint(t) > Taint::Clean;
+        // PRIVACY: values from outside (screen text, titles, transcripts, payloads, program output, http bodies, pipe replies) never pick a file path, a host, a program or PowerShell text; an app name may name a file.
         match action {
-            ActionDef::WriteFile { path, .. } if bad(path) => Some("file path"),
-            ActionDef::Http { url, .. } if !url_host_literal(url) && bad(url) => Some("web address host"),
-            ActionDef::Webhook { url, .. } if !url_host_literal(url) && bad(url) => Some("webhook host"),
-            ActionDef::Program { path, .. } if bad(path) => Some("program path"),
-            ActionDef::PowerShell { command: Some(c), .. } if bad(c) => Some("PowerShell command"),
-            ActionDef::PowerShell { file: Some(f), .. } if bad(f) => Some("PowerShell script path"),
+            ActionDef::WriteFile { path, .. } if taint(path) == Taint::Full => Some(
+                "refused: the file path is built from outside data. Write the path out and put the value in the text.",
+            ),
+            ActionDef::Http { url, .. } if !url_host_literal(url) && bad(url) => Some(
+                "refused: the web address host is built from outside data. Write the host out and put the value in the body.",
+            ),
+            ActionDef::Webhook { url, .. } if !url_host_literal(url) && bad(url) => Some(
+                "refused: the webhook host is built from outside data. Write the host out and put the value in data.",
+            ),
+            ActionDef::Program { path, .. } if bad(path) => Some(
+                "refused: the program path is built from outside data. Write the path out and pass the value with args.",
+            ),
+            ActionDef::PowerShell { command: Some(c), .. } if bad(c) => Some(
+                "refused: the PowerShell command is built from outside data, such as screen text or a window title. Pass it with args and read it from $args.",
+            ),
+            ActionDef::PowerShell { file: Some(f), .. } if bad(f) => Some(
+                "refused: the PowerShell script path is built from outside data. Write the path out and pass the value with args.",
+            ),
             _ => None,
         }
     }
@@ -3619,20 +3726,22 @@ impl Scheduler {
             }
             None => return StepControl::Parked,
         };
-        let deadline = Instant::now() + Duration::from_millis(eff_ms);
-        let due_ms = now_ms().saturating_add(eff_ms as i64);
-        self.push_timer(due_ms, TimerKind::ActionTimeout { run_id, token });
+        // LOCK: the step's clock starts when a worker takes the job; steps that end quickly have their own worker, so long programs never hold them up.
+        let lane = match kind {
+            ActionJobKind::Ipc { .. } | ActionJobKind::Notify { .. } | ActionJobKind::WriteFile { .. } => &self.quick_tx,
+            _ => &self.act_tx,
+        };
         let job = ActionJob {
             run_id,
             token,
             rule_name,
             cfg: self.cfg.clone(),
-            deadline,
+            timeout: Duration::from_millis(eff_ms),
             action_cancel,
             run_cancel,
             kind,
         };
-        if self.act_tx.send(job).is_err() {
+        if lane.send(job).is_err() {
             return StepControl::Failed("action".to_string(), "action pool closed".to_string());
         }
         StepControl::Parked
@@ -3728,9 +3837,14 @@ impl Scheduler {
         let step_info = self.runs.get(&run_id).and_then(|r| {
             let f = r.stack.last()?;
             let s = f.steps.get(f.idx)?;
-            Some((step_label(&s.action), s.id.clone()))
+            let taint = if reads_outside_data(&s.action) {
+                Taint::Full
+            } else {
+                roots_taint(&step_roots(&s.action), r, &self.tainted_vars)
+            };
+            Some((step_label(&s.action), s.id.clone(), taint))
         });
-        let Some((label, step_id)) = step_info else {
+        let Some((label, step_id, taint)) = step_info else {
             return;
         };
         match res {
@@ -3747,11 +3861,14 @@ impl Scheduler {
                     {
                         run.images.insert(sid.clone(), img);
                     }
+                    let taint = if val.is_null() { Taint::Clean } else { taint };
                     if let Some(sid) = step_id {
+                        put_taint(&mut run.taint.steps, &sid, taint);
                         run.steps_results.insert(sid.clone(), val.clone());
                         run.steps_written.insert(sid, val.clone());
                     }
                     run.last_value = val;
+                    run.taint.last = taint;
                     push_step_record(run, label, "ok".to_string());
                     if let Some(frame) = run.stack.last_mut() {
                         frame.idx += 1;
@@ -3795,9 +3912,14 @@ impl Scheduler {
         let retry_and_fallback = self.runs.get(&run_id).and_then(|r| {
             let f = r.stack.last()?;
             let s = f.steps.get(f.idx)?;
-            Some((f.attempt, s.retry.clone(), s.on_error.clone()))
+            let taint = if matches!(s.action, ActionDef::Call { .. } | ActionDef::Parallel { .. }) {
+                Taint::Full
+            } else {
+                roots_taint(&step_roots(&s.action), r, &self.tainted_vars)
+            };
+            Some((f.attempt, s.retry.clone(), s.on_error.clone(), taint))
         });
-        let Some((attempt, retry, on_error)) = retry_and_fallback else {
+        let Some((attempt, retry, on_error, taint)) = retry_and_fallback else {
             self.finish_run(run_id, format!("error: {full_err}"), false);
             return;
         };
@@ -3829,6 +3951,7 @@ impl Scheduler {
                     label.to_string(),
                     format!("error (handled): {full_err}"),
                 );
+                put_taint(&mut run.taint.locals, "error", taint);
                 run.locals
                     .insert("error".to_string(), Value::String(full_err.clone()));
                 run.locals_written
@@ -3872,6 +3995,16 @@ impl Scheduler {
                 if let Some(parent) = self.runs.get_mut(&pid) {
                     parent.tainted = true;
                 }
+            }
+        }
+        if let Some((pid, ..)) = run.parent_parallel
+            && let Some(parent) = self.runs.get_mut(&pid)
+        {
+            for (k, t) in std::mem::take(&mut run.taint.locals) {
+                raise_taint(&mut parent.taint.locals, k, t);
+            }
+            for (k, t) in std::mem::take(&mut run.taint.steps) {
+                raise_taint(&mut parent.taint.steps, k, t);
             }
         }
 
@@ -3943,7 +4076,7 @@ impl Scheduler {
         }
 
         if let Some((caller_id, caller_token)) = run.parent_call {
-            self.on_call_child_done(caller_id, caller_token, ok, result, run.last_value);
+            self.on_call_child_done(caller_id, caller_token, ok, result, (run.last_value, run.taint.last));
         }
 
         if !run.dry
@@ -3959,7 +4092,7 @@ impl Scheduler {
         caller_token: u64,
         ok: bool,
         result: String,
-        val: Value,
+        (val, taint): (Value, Taint),
     ) {
         let valid = self.runs.get(&caller_id).is_some_and(|r| {
             matches!(r.wait, WaitState::WaitingForCall { token, .. } if token == caller_token)
@@ -3976,10 +4109,12 @@ impl Scheduler {
                     .and_then(|f| f.steps.get(f.idx))
                     .and_then(|s| s.id.clone());
                 if let Some(sid) = sid {
+                    put_taint(&mut run.taint.steps, &sid, taint);
                     run.steps_results.insert(sid.clone(), val.clone());
                     run.steps_written.insert(sid, val.clone());
                 }
                 run.last_value = val;
+                run.taint.last = taint;
                 push_step_record(run, "call".to_string(), "ok".to_string());
                 if let Some(frame) = run.stack.last_mut() {
                     frame.idx += 1;
@@ -4187,7 +4322,7 @@ impl Scheduler {
                 caller_token,
                 false,
                 reason.to_string(),
-                Value::Null,
+                (Value::Null, Taint::Clean),
             );
         }
         if drain_queue
@@ -4240,7 +4375,7 @@ impl Scheduler {
                         caller_token,
                         false,
                         "cancelled: stopped".to_string(),
-                        Value::Null,
+                        (Value::Null, Taint::Clean),
                     );
                 }
             }
@@ -4499,6 +4634,9 @@ fn cap_error_msg(err: &str) -> String {
 
 fn classify_error(err: &str) -> String {
     let lower = err.to_ascii_lowercase();
+    if lower.starts_with("refused: ") {
+        return "outside data refused".to_string();
+    }
     if let Some(code) = lower.strip_prefix("exit code ")
         && code.trim().chars().all(|c| c.is_ascii_digit())
         && !code.trim().is_empty()
@@ -4905,25 +5043,67 @@ fn public_class(class: &str) -> &'static str {
     }
 }
 
-const TAINT_ROOTS_CLEAN: &[&str] = &["run", "now"];
-
-fn template_tainted(tpl: &Template, run_tainted: bool, locals: &HashMap<String, Value>, tainted_vars: &HashSet<String>) -> bool {
-    roots_tainted(&tpl.roots(), run_tainted, locals, tainted_vars)
+fn event_taint(ev: &GateEvent) -> TaintMap {
+    // PRIVACY: a web page, a mail, a speaker or another program controls these fields; ids, times, kinds and reasons come from BetterRecall.
+    let fields: &[(&str, Taint)] = match ev {
+        GateEvent::Capture { .. } => &[("app", Taint::AppName), ("title", Taint::Full), ("text", Taint::Full)],
+        GateEvent::AppSwitch { .. } => &[("app", Taint::AppName), ("title", Taint::Full)],
+        GateEvent::Transcript { .. } => &[("text", Taint::Full)],
+        GateEvent::Blocked { .. } => &[("app", Taint::AppName)],
+        GateEvent::AppProcess { .. } => &[("path", Taint::Full)],
+        GateEvent::HomeAssistant { .. } => &[("from", Taint::Full), ("to", Taint::Full)],
+        _ => &[],
+    };
+    fields.iter().map(|(k, t)| (k.to_string(), *t)).collect()
 }
 
-fn roots_tainted(roots: &[ExprRoot], run_tainted: bool, locals: &HashMap<String, Value>, tainted_vars: &HashSet<String>) -> bool {
-    roots.iter().any(|r| {
-        if locals.contains_key(&r.name) {
-            return run_tainted;
-        }
-        if r.name == "state" {
-            return match &r.field {
-                Some(f) => tainted_vars.contains(f),
-                None => !tainted_vars.is_empty(),
-            };
-        }
-        run_tainted && !TAINT_ROOTS_CLEAN.contains(&r.name.as_str())
-    })
+fn max_taint(map: &TaintMap) -> Taint {
+    map.values().copied().max().unwrap_or_default()
+}
+
+fn put_taint(map: &mut TaintMap, key: &str, taint: Taint) -> bool {
+    if taint == Taint::Clean {
+        map.remove(key).is_some()
+    } else {
+        map.insert(key.to_string(), taint) != Some(taint)
+    }
+}
+
+fn raise_taint(map: &mut TaintMap, key: String, taint: Taint) {
+    let slot = map.entry(key).or_default();
+    *slot = (*slot).max(taint);
+}
+
+fn roots_taint(roots: &[ExprRoot], run: &RunState, tainted_vars: &TaintMap) -> Taint {
+    roots.iter().map(|r| root_taint(r, run, tainted_vars)).max().unwrap_or_default()
+}
+
+fn root_taint(r: &ExprRoot, run: &RunState, tainted_vars: &TaintMap) -> Taint {
+    let pick = |map: &TaintMap| match &r.field {
+        Some(f) => map.get(f).copied().unwrap_or_default(),
+        None => max_taint(map),
+    };
+    let local = run.locals.contains_key(&r.name);
+    match r.name.as_str() {
+        "state" if !local => pick(tainted_vars),
+        "run" | "now" if !local => Taint::Clean,
+        _ if run.tainted => Taint::Full,
+        name if local => run.taint.locals.get(name).copied().unwrap_or_default(),
+        "payload" => pick(&run.taint.payload),
+        "steps" => pick(&run.taint.steps),
+        _ => Taint::Clean,
+    }
+}
+
+fn reads_outside_data(action: &ActionDef) -> bool {
+    let ActionDef::Ipc { line } = action else {
+        return false;
+    };
+    let verb = line.literal_prefix().split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+    !matches!(
+        verb.as_str(),
+        "ping" | "version" | "pauses" | "pause" | "resume" | "lock" | "replay"
+    )
 }
 
 fn url_host_literal(tpl: &Template) -> bool {
@@ -5015,53 +5195,62 @@ fn now_ms() -> i64 {
 
 const VARS_ENVELOPE_KEY: &str = "__br_gate_vars";
 
-fn parse_persisted_vars(vars_json: Option<&str>) -> (HashMap<String, Value>, HashSet<String>) {
+fn parse_persisted_vars(vars_json: Option<&str>) -> (HashMap<String, Value>, TaintMap) {
     let Some(s) = vars_json else {
-        return (HashMap::new(), HashSet::new());
+        return (HashMap::new(), TaintMap::new());
     };
     let Ok(Value::Object(mut obj)) = serde_json::from_str::<Value>(s) else {
-        return (HashMap::new(), HashSet::new());
+        return (HashMap::new(), TaintMap::new());
     };
-    let (vars_val, tainted_val) = if obj.len() == 3
+    let has_app_names = matches!(obj.get("appNames"), Some(Value::Array(_)));
+    let (vars_val, tainted_val, app_names_val) = if obj.len() == if has_app_names { 4 } else { 3 }
         && obj.get(VARS_ENVELOPE_KEY).and_then(Value::as_u64) == Some(1)
         && matches!(obj.get("vars"), Some(Value::Object(_)))
         && matches!(obj.get("tainted"), Some(Value::Array(_)))
     {
-        (obj.remove("vars"), obj.remove("tainted"))
+        (obj.remove("vars"), obj.remove("tainted"), obj.remove("appNames"))
     } else {
-        (Some(Value::Object(obj)), None)
+        (Some(Value::Object(obj)), None, None)
     };
     let mut vars: HashMap<String, Value> = vars_val
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default();
     if serde_json::to_vec(&vars).is_ok_and(|b| b.len() > GateLimits::MAX_PAYLOAD_BYTES) {
         vars.clear();
-        return (vars, HashSet::new());
+        return (vars, TaintMap::new());
     }
-    let tainted: HashSet<String> = tainted_val
-        .and_then(|v| v.as_array().cloned())
-        .into_iter()
-        .flatten()
-        .filter_map(|v| v.as_str().map(str::to_string))
-        .filter(|k| vars.contains_key(k))
-        .collect();
+    let mut tainted = TaintMap::new();
+    for (names, taint) in [(app_names_val, Taint::AppName), (tainted_val, Taint::Full)] {
+        for k in names.iter().filter_map(Value::as_array).flatten().filter_map(Value::as_str) {
+            if vars.contains_key(k) {
+                tainted.insert(k.to_string(), taint);
+            }
+        }
+    }
     (vars, tainted)
 }
 
 fn format_persisted_vars(
     vars: &HashMap<String, Value>,
-    tainted_vars: &HashSet<String>,
+    tainted_vars: &TaintMap,
 ) -> Option<String> {
-    let mut tainted: Vec<&str> = tainted_vars
-        .iter()
-        .filter(|k| vars.contains_key(*k))
-        .map(String::as_str)
-        .collect();
-    tainted.sort_unstable();
-    let mut map = Map::with_capacity(3);
+    let names = |want: Taint| {
+        let mut out: Vec<&str> = tainted_vars
+            .iter()
+            .filter(|(k, t)| **t == want && vars.contains_key(*k))
+            .map(|(k, _)| k.as_str())
+            .collect();
+        out.sort_unstable();
+        out
+    };
+    let mut map = Map::with_capacity(4);
     map.insert(VARS_ENVELOPE_KEY.to_string(), Value::from(1u64));
     map.insert("vars".to_string(), serde_json::to_value(vars).ok()?);
-    map.insert("tainted".to_string(), serde_json::to_value(tainted).ok()?);
+    map.insert("tainted".to_string(), serde_json::to_value(names(Taint::Full)).ok()?);
+    let app_names = names(Taint::AppName);
+    if !app_names.is_empty() {
+        map.insert("appNames".to_string(), serde_json::to_value(app_names).ok()?);
+    }
     serde_json::to_string(&Value::Object(map)).ok()
 }
 
@@ -5072,6 +5261,249 @@ fn now_iso() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct FakeHost {
+        notes: Mutex<Vec<String>>,
+        vars: Mutex<String>,
+    }
+
+    impl GateHost for FakeHost {
+        fn ipc(&self, _rule: &str, line: &str, _relock_ok: bool) -> Result<String, String> {
+            Ok(json!({ "line": line, "text": "'; Start-Process calc; '" }).to_string())
+        }
+        fn notify(&self, _title: &str, text: &str) {
+            self.notes.lock().unwrap().push(text.to_string());
+        }
+        fn log(&self, _level: GateLogLevel, _line: &str) {}
+        fn save_vars(&self, vars_json: &str) {
+            *self.vars.lock().unwrap() = vars_json.to_string();
+        }
+    }
+
+    struct Rig {
+        engine: GateEngine,
+        host: Arc<FakeHost>,
+        dir: std::path::PathBuf,
+    }
+
+    impl Rig {
+        fn new(name: &str, rules: &str) -> Rig {
+            let base = std::env::var("BR_TEST_TMP").map(std::path::PathBuf::from).unwrap_or_else(|_| std::env::temp_dir());
+            let dir = base.join(format!("gate-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("out")).unwrap();
+            let host = Arc::new(FakeHost::default());
+            let cfg = GateConfig {
+                write_folders: vec![dir.join("out")],
+                allow_hosts: Vec::new(),
+                http_out: false,
+                webhooks_out: false,
+                home_assistant: false,
+                home_assistant_url: String::new(),
+                data_home: dir.join("home"),
+                protect_system: false,
+                screenshots_out: false,
+            };
+            let engine = GateEngine::start(host.clone(), cfg, None);
+            let rig = Rig { engine, host, dir };
+            rig.load(rules);
+            rig
+        }
+
+        fn load(&self, rules: &str) {
+            let out = self.dir.join("out").to_string_lossy().replace('\\', "\\\\");
+            let text = format!("version = 1\n[limits]\nactions_per_minute = 600\n{}", rules.replace("@OUT@", &out));
+            self.engine.load(RuleSet::parse(&text).unwrap_or_else(|e| panic!("{e:?}\n{text}")));
+        }
+
+        fn result(&self, rule: &str) -> String {
+            let t = Instant::now();
+            while t.elapsed() < Duration::from_secs(30) {
+                if let Some(r) = self.engine.history(rule).first() {
+                    return r.result.clone();
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            panic!("rule {rule} did not finish");
+        }
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            self.engine.shutdown();
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn capture(text: &str) -> GateEvent {
+        GateEvent::Capture {
+            id: "c1".to_string(),
+            ts: 0,
+            kind: "screen".to_string(),
+            app: "notes.exe".to_string(),
+            title: Some("..\\..\\evil".to_string()),
+            text: Some(text.to_string()),
+            entities: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn screen_text_never_becomes_a_command_path_or_host() {
+        let _why = br_testwhy::why!("s20 G12: a web page could close the quote in powershell = { command = \"... '{{ payload.text }}'\" } and run its own commands, because capture, transcript, app_switch and home_assistant payloads were not marked as outside data; text, title, state and path fields are tainted, app may only name a file");
+        let rig = Rig::new("taint", r#"
+[vars]
+last = ""
+seen = false
+
+[[rule]]
+name = "direct"
+trigger = { capture = true }
+step = [{ powershell = { command = "Write-Output '{{ payload.text }}'" } }]
+
+[[rule]]
+name = "through-let"
+trigger = { capture = true }
+step = [{ let = { t = "payload.title" } }, { program = { path = "C:\\Tools\\{{ t }}.exe" } }]
+
+[[rule]]
+name = "through-state"
+trigger = { capture = true }
+step = [{ set = { last = "payload.text" } }, { set = { seen = "payload.text contains \"a\"" } }, { write = { path = "@OUT@\\seen-{{ state.seen }}.txt", text = "x" } }, { write = { path = "@OUT@\\{{ state.last }}.txt", text = "x" } }]
+
+[[rule]]
+name = "through-search"
+trigger = { capture = true }
+step = [{ id = "s", ipc = "latest 1" }, { powershell = { command = "Write-Output '{{ steps.s.result.text }}'" } }]
+
+[[rule]]
+name = "through-gpu"
+trigger = { capture = true }
+step = [{ id = "g", ipc = "gpu" }, { powershell = { command = "Write-Output '{{ steps.g.result.text }}'" } }]
+
+[[rule]]
+name = "through-branch-error"
+trigger = { capture = true }
+step = [{ parallel = [[{ program = { path = "C:\\none\\{{ payload.text }}.exe" } }]], on_error = [{ powershell = { command = "Write-Output '{{ error }}'" } }] }]
+
+[[rule]]
+name = "host"
+trigger = { capture = true }
+step = [{ http = { url = "http://{{ payload.title }}/x" } }]
+
+[[rule]]
+name = "shell"
+trigger = { capture = true }
+step = [{ program = { path = "C:\\Windows\\System32\\cmd.exe", args = ["/c", "echo {{ payload.text }}"] } }]
+
+[[rule]]
+name = "app-in-script"
+trigger = { capture = true }
+step = [{ powershell = { command = "Write-Output '{{ payload.app }}'" } }]
+
+[[rule]]
+name = "app-in-file-name"
+trigger = { capture = true }
+step = [{ let = { a = "payload.app" } }, { append = { path = "@OUT@\\{{ a }}-{{ payload.id }}.txt", text = "{{ payload.text }}" } }]
+
+[[rule]]
+name = "sender"
+trigger = { capture = true }
+step = [{ emit = { message = "m", payload = { app = "{{ payload.app }}", text = "{{ payload.text }}" } } }]
+
+[[rule]]
+name = "hears-app"
+trigger = { message = "m" }
+step = [{ append = { path = "@OUT@\\{{ payload.app }}.txt", text = "x" } }]
+
+[[rule]]
+name = "hears-text"
+trigger = { message = "m" }
+step = [{ powershell = { command = "Write-Output '{{ payload.text }}'" } }]
+
+[[rule]]
+name = "with-args"
+trigger = { capture = true }
+step = [{ powershell = { command = "if ($args[0] -like '*Start-Process*') { exit 0 } else { exit 3 }", args = ["{{ payload.text }}"] } }]
+"#);
+        rig.engine.event(capture("a'; Start-Process calc; '"));
+        for (rule, what) in [
+            ("direct", "PowerShell command"),
+            ("through-let", "program path"),
+            ("through-state", "file path"),
+            ("through-search", "PowerShell command"),
+            ("through-gpu", "PowerShell command"),
+            ("through-branch-error", "PowerShell command"),
+            ("host", "web address host"),
+            ("shell", "shell command line"),
+            ("app-in-script", "PowerShell command"),
+            ("hears-text", "PowerShell command"),
+        ] {
+            let r = rig.result(rule);
+            assert!(r.starts_with(&format!("error: refused: the {what} is built from outside data")), "{rule}: {r}");
+        }
+        assert!(rig.result("direct").contains("Pass it with args"), "the refusal says what to do");
+        for rule in ["app-in-file-name", "hears-app", "with-args"] {
+            assert_eq!(rig.result(rule), "ok", "{rule}");
+        }
+        assert!(rig.dir.join("out").join("seen-true.txt").exists());
+        assert!(rig.dir.join("out").join("notes.exe-c1.txt").exists());
+    }
+
+    #[test]
+    fn outside_marks_on_saved_variables_survive_a_restart() {
+        let _why = br_testwhy::why!("s20 G12: saved variables that hold screen text or an app name must keep their mark after a restart, or the next run could splice them into a script");
+        let vars: HashMap<String, Value> = [("a", "x"), ("b", "y"), ("c", "z")].map(|(k, v)| (k.to_string(), json!(v))).into();
+        let taint: TaintMap = [("a".to_string(), Taint::Full), ("b".to_string(), Taint::AppName), ("gone".to_string(), Taint::Full)].into();
+        let (v2, t2) = parse_persisted_vars(format_persisted_vars(&vars, &taint).as_deref());
+        assert_eq!(v2, vars);
+        assert_eq!(t2, [("a".to_string(), Taint::Full), ("b".to_string(), Taint::AppName)].into());
+        let (v3, t3) = parse_persisted_vars(Some(r#"{"__br_gate_vars":1,"vars":{"a":1},"tainted":["a"]}"#));
+        assert_eq!((v3.len(), t3.get("a")), (1, Some(&Taint::Full)));
+        assert_eq!(parse_persisted_vars(Some(r#"{"a":1,"b":2}"#)).0.len(), 2);
+    }
+
+    #[test]
+    fn long_steps_neither_time_out_nor_block_other_rules() {
+        let _why = br_testwhy::why!("s20 E11: two long program steps held both workers while every other step's timeout already ran in the queue, so notifications of other rules failed with 'timed out' without ever running; the clock starts when a worker takes the step and quick steps have their own worker");
+        let ping = |name: &str, n: u32, timeout: &str| {
+            format!("[[rule]]\nname = \"{name}\"\ntrigger = {{ active = true }}\nstep = [{{ timeout = \"{timeout}\", program = {{ path = \"C:\\\\Windows\\\\System32\\\\PING.EXE\", args = [\"-n\", \"{n}\", \"127.0.0.1\"] }} }}]\n")
+        };
+        let rig = Rig::new("lanes", &format!("{}{}", ping("long1", 5, "30s"), ping("long2", 5, "30s")));
+        rig.engine.event(GateEvent::Active);
+        thread::sleep(Duration::from_millis(500));
+        rig.load(&format!(
+            "{}{}{}{}[[rule]]\nname = \"note\"\ntrigger = {{ idle = true }}\nstep = [{{ notify = {{ text = \"quick\" }} }}]\n",
+            ping("long1", 5, "30s"),
+            ping("long2", 5, "30s"),
+            ping("queued", 1, "1s").replace("active", "idle"),
+            ping("slow", 9, "1s").replace("active", "locked"),
+        ));
+        rig.engine.event(GateEvent::Idle);
+        assert_eq!(rig.result("note"), "ok");
+        assert!(rig.engine.history("long1").is_empty() && rig.engine.history("long2").is_empty(), "the notification ran beside the long steps");
+        assert_eq!(rig.result("queued"), "ok", "waiting for a worker does not count as run time");
+        assert_eq!((rig.result("long1").as_str(), rig.result("long2").as_str()), ("ok", "ok"));
+        rig.engine.event(GateEvent::Locked);
+        assert_eq!(rig.result("slow"), "error: timed out", "a running step still ends at its timeout");
+    }
+
+    #[test]
+    fn saving_another_rule_keeps_a_waiting_debounce() {
+        let _why = br_testwhy::why!("s20 A5: saving or toggling any rule dropped the triggers that waited in every rule's debounce time; handle_load moves the waiting trigger and its timer token to the reloaded rule");
+        let a = "[[rule]]\nname = \"a\"\ndebounce = \"1s\"\ntrigger = { active = true }\nstep = [{ notify = { text = \"ran\" } }]\n";
+        let rig = Rig::new("debounce", a);
+        rig.engine.event(GateEvent::Active);
+        rig.load(&format!("{a}[[rule]]\nname = \"b\"\ntrigger = {{ manual = true }}\nstep = []\n"));
+        assert_eq!(rig.result("a"), "ok");
+        assert_eq!(rig.host.notes.lock().unwrap().as_slice(), ["ran"]);
+
+        rig.engine.event(GateEvent::Active);
+        rig.load(&a.replace("active", "idle"));
+        thread::sleep(Duration::from_millis(1_400));
+        assert_eq!(rig.host.notes.lock().unwrap().len(), 1, "a changed trigger drops the waiting run");
+        assert_eq!(rig.engine.list()[0].last_result.as_deref(), Some("skipped: trigger changed while waiting"));
+    }
 
     #[test]
     fn integration_errors_keep_their_reason_in_history() {

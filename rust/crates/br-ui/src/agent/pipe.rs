@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 
 use br_contracts as c;
+use br_contracts::gate_names::gate_rule_wire;
 use br_contracts::{DataPaths, PipeNames};
 use br_core::{CancelSource, CancelToken};
 use chrono::{DateTime, Utc};
@@ -1694,14 +1695,14 @@ impl AgentApi for PipeAgent {
     fn gate_enable(&self, rule: &str, on: bool) -> Result<(), AgentError> {
         let ct = self.ct();
         let sub = if on { "enable" } else { "disable" };
-        let line = format!("gate {sub} {}", super::convert::one_line(rule));
+        let line = format!("gate {sub} {}", gate_rule_wire(rule));
         WireAgentApi::new(&*self.main_client).gate_unit(&line, &ct)
     }
 
     fn gate_while_locked(&self, rule: &str, on: bool) -> Result<(), AgentError> {
         let ct = self.ct();
         let sub = if on { "run-locked" } else { "hold-locked" };
-        let line = format!("gate {sub} {}", super::convert::one_line(rule));
+        let line = format!("gate {sub} {}", gate_rule_wire(rule));
         WireAgentApi::new(&*self.main_client).gate_unit(&line, &ct)
     }
 

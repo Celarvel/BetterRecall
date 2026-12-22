@@ -6,6 +6,7 @@
 
 use std::io::Write;
 
+use br_contracts::gate_names::{ends_with_json, gate_rule_wire};
 use br_contracts::{Envelope, LineError};
 use br_core::{CancelToken, CliPurge, CliPurgeOptions, PipeClient, PipeConnectResult};
 use br_mcp_clients::{Change, ChangeKind, ClientEnv, ClientKind, EntryState, McpTarget};
@@ -131,6 +132,30 @@ pub struct CliEnv<'a, C, ConnFn, PresFn, ReadFn, W1, W2> {
     pub _marker: std::marker::PhantomData<C>,
 }
 
+fn is_stream(line: &str) -> bool {
+    let mut words = line.split_whitespace().map(str::to_ascii_lowercase);
+    match words.next().as_deref() {
+        Some("subscribe") => true,
+        Some("gate") => words.next().as_deref() == Some("subscribe"),
+        _ => false,
+    }
+}
+
+fn request_line(words: &[String]) -> String {
+    let runs_rule = words.len() > 2
+        && words[0].eq_ignore_ascii_case("gate")
+        && words[1].eq_ignore_ascii_case("run");
+    let mut out = words.to_vec();
+    if runs_rule
+        && words[2].contains(char::is_whitespace)
+        && !words[2].starts_with('"')
+        && !ends_with_json(&words[2])
+    {
+        out[2] = gate_rule_wire(&words[2]);
+    }
+    out.join(" ")
+}
+
 pub fn run_cli<C, ConnFn, PresFn, ReadFn, W1, W2>(
     args: &[String],
     env: CliEnv<'_, C, ConnFn, PresFn, ReadFn, W1, W2>,
@@ -151,7 +176,7 @@ where
     let mut words: Vec<String> = args[1..].to_vec();
     let purge = CliPurge::applies(&words);
     let yes = purge && CliPurge::take_yes(&mut words);
-    let line = words.join(" ");
+    let line = request_line(&words);
 
     let (result, client) = (env.connect)();
     if result == PipeConnectResult::NotRunning {
@@ -200,11 +225,7 @@ where
         return 1;
     }
 
-    let trimmed = line.trim_start();
-    if trimmed.len() >= 9
-        && trimmed.is_char_boundary(9)
-        && trimmed[..9].eq_ignore_ascii_case("subscribe")
-    {
+    if is_stream(&line) {
         while let Ok(Some(next)) = client.read_line() {
             if writeln!(env.stdout, "{next}").is_err() || env.stdout.flush().is_err() {
                 break;

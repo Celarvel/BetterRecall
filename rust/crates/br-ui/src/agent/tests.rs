@@ -441,3 +441,25 @@ fn bench_undo_refreshes_cached_settings_s17_5_04() {
     assert!(received[undo + 1..].iter().any(|l| l == "settings get"), "{received:?}");
     agent.shutdown();
 }
+
+#[test]
+fn rule_names_go_to_the_agent_as_json_strings() {
+    let _why = br_testwhy::why!("s20 E14: the page sent rule names as plain words, so names with quotes, brackets or other letters were refused and the switch jumped back; names travel as JSON strings");
+    let server = FakeLineServer::new(|_| ok("null"));
+    let (tx, _rx) = async_channel::unbounded();
+    let agent = PipeAgent::with_pipe(server.name.clone(), PipeTrust::OwnProcess, std::path::PathBuf::new(), tx);
+    agent.gate_enable("Đóng \"cửa\"", false).unwrap();
+    agent.gate_while_locked("Lamp 1", false).unwrap();
+    let _ = agent.gate_run("Lamp 1", true);
+    let _ = agent.gate_history("Lamp 1");
+    assert_eq!(
+        vec![
+            r#"gate disable "Đóng \"cửa\"""#,
+            r#"gate hold-locked "Lamp 1""#,
+            r#"gate dry-run "Lamp 1""#,
+            r#"gate history "Lamp 1""#,
+        ],
+        server.received().iter().filter(|l| l.starts_with("gate")).collect::<Vec<_>>()
+    );
+    agent.shutdown();
+}

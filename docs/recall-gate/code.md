@@ -33,7 +33,7 @@ notify = { title = "Recall Gate", text = "Time for a break" }
 
 | Key | Type | Default | Notes |
 |---|---|---|---|
-| `name` | string | required | Unique, not empty. |
+| `name` | string | required | Unique, not empty. Any text without line breaks, up to 128 bytes. |
 | `enabled` | bool | true | Off rules keep their text but never run. |
 | `while_locked` | bool | follows Settings | Run while BetterRecall is locked. Absent: follows "Work while locked" (`ipc.workWhileLocked`). Turning it on asks for Windows Hello or your password. |
 | `outside` | bool | false | Allow other programs to start this rule with public `gate run <rule> [json]`. Needs `gate.allowOutsideTrigger` and a pinned caller in `gate.outsideClients`. Turning it on asks for Windows Hello or your password. |
@@ -58,7 +58,7 @@ A trigger has exactly one event source plus optional filters.
 |---|---|---|
 | `schedule` | table | A time comes round (below). |
 | `capture` | `true` or table | A screen or audio capture is stored. Table keys: `app`, `title_contains`, `text_contains`, `text_matches` (a regular expression on the redacted on-screen text, case ignored, up to 256 characters; no look-around or back-references), `kind`, `entity` (a kind name or a list, such as `["email", "phone"]`: fires when that kind of text was found on screen; `email`, `phone` and `card` are found by BetterRecall's own patterns and always work, other kinds such as `person`, `address` and `iban` come from the name and address detector and need it installed and name or address redaction on). Text and entity triggers fire after BetterRecall has read the frame, which takes seconds, or minutes when it is behind. |
-| `app_switch` | `true` or table | Another app comes to the front. Table keys: `app`, `title_contains`. |
+| `app_switch` | `true` or table | Another app comes to the front. Table keys: `app`, `title_contains`. The title is redacted like stored titles, and empty for private browser windows, excluded apps and titles, and windows that block capture, so `title_contains` never matches those. |
 | `app_open` | `true` or table | A program started. Keys: `path` (full path, `*` allowed, case ignored), `signer` (publisher name from the program's signature). Payload: `path`, `pid`. Checked every 2 seconds, so very short-lived programs can be missed. |
 | `app_exit` | `true` or table | A program exited. Same keys and payload as `app_open`. |
 | `model` | `true` or table | A part of BetterRecall started running on a fallback (`failed`) or works again (`recovered`). Keys: `kind` (`ocr`, `nsfw`, `ner`, `whisper`, `embed`, `capture` or `other`), `result` (`failed`, `flagged` or `recovered`). Payload: `ts` (when the fallback started, or when it ended), `delay_ms`, `kind`, `result`, `component`, `fallback`. Fires when the fallback alert starts or ends, so it can be minutes after the first failure; not real-time. Fallbacks already running when Recall Gate starts are not reported as `failed`. A pause does not count as `recovered`. `flagged`: a model gave a verdict, today the nudity filter (`kind = "nsfw"`) rejecting a frame; payload `component` and `fallback` are empty then. |
@@ -75,7 +75,7 @@ A trigger has exactly one event source plus optional filters.
 | `power` | table | Power changes. Keys: `on_battery` (bool), `below` (battery percent 0 to 100). |
 | `started` | `true` | Recall Gate starts (app start, rules reloaded). |
 | `message` | string or table | Another rule emits this message name. Table form: `{ name = "x", from = "outside" }` where `from` is `rules` (default), `outside` (public `gate emit`), `mcp` (MCP `gate_emit`) or `any`. Outside and MCP payloads arrive as `{ source, payload }` and never trigger `wait_for` or `cancel_on`. |
-| `file` | table | A file is created, changed or deleted in a folder listed in `gate.writeFolders` or `gate.watchFolders`. Keys: `folder` (plain path, required), `pattern` (glob, optional), `on` (`created`, `changed`, `deleted`, or a list). Payload: `{ folder, path, name, event }`. Checked every 2 seconds, top-level files only. |
+| `file` | table | A file is created, changed or deleted in a folder listed in `gate.writeFolders` or `gate.watchFolders`. Keys: `folder` (plain path, required), `pattern` (glob, optional), `on` (`created`, `changed`, `deleted`, or a list). Payload: `{ folder, path, name, event }`. Checked every 2 seconds, top-level files only. A folder with more than 20,000 files gives no events. A folder that answers slowly and then fails, such as a network drive that is offline, is tried again after a minute. |
 | `manual` | `true` | Only when you press Run (or `gate run`). |
 
 Schedule (exactly one of `every`, `at`, `cron`):
@@ -85,6 +85,8 @@ Schedule (exactly one of `every`, `at`, `cron`):
 | `every` | `{ every = "5m" }` | 1 s to 366 days. |
 | `at` | `{ at = "09:00", days = ["mon", "fri"] }` | Clock time; `days` optional (mon..sun, full names too). |
 | `cron` | `{ cron = "*/15 9-17 * * 1-5" }` | 5 fields: minute hour day month weekday (0 or 7 = Sunday). `*`, `N`, `A-B`, `*/S`, `A-B/S`, lists with commas. |
+
+When the clock changes for daylight saving: a time in the skipped hour runs right after it. In the repeated hour a cron line with `*` for the hour runs both times; `at` and cron lines with set hours run once.
 
 Filters:
 
@@ -104,7 +106,7 @@ Each `[[rule.step]]` has exactly one action key and any of these common keys:
 | `id` | string | Name the step so later steps can read `steps.<id>.result`. |
 | `if` | expression | Skip the step when false. |
 | `between` | `["HH:MM", "HH:MM"]` | Skip outside this clock window. |
-| `timeout` | duration | 1 s to 1 h. Default 60 s for actions. |
+| `timeout` | duration | 1 s to 1 h. Default 60 s for actions. Two long steps (programs, PowerShell, HTTP, pipes, screenshots) run at a time; the next one waits, and its timeout starts when it does. |
 | `retry` | `{ times = 3, backoff = "5s" }` | `times` 1 to 20, `backoff` 1 s to 24 h (default 1 s). |
 | `on_error` | array of inline steps | Run these when the step fails after its retries. |
 
@@ -126,10 +128,10 @@ Nested steps (`on_error`, `for_each`, `parallel`) go at most 4 levels deep and a
 | `let` | `let = { name = "payload.app" }` | Variables for this run only. |
 | `for_each` | `for_each = "payload.items"`, `as = "item"`, `max = 20`, `do = [ ... ]` | Run `do` once per item. `max` 1 to 100 (default 100). |
 | `parallel` | `parallel = [[ ...steps ], [ ...steps ]]`, `join = "all"` | Run branches at once. `join`: `all` waits for every branch, `first` for the first one. |
-| `powershell` | `{ command = "...", args = [ ... ] }` or `{ file = "C:\\path\\script.ps1" }` | Powerful. Runs outbound only, in a job with 1 GB and 16 processes, 60 s default timeout. |
+| `powershell` | `{ command = "...", args = [ ... ] }` or `{ file = "C:\\path\\script.ps1" }` | Powerful. Values from the screen or other programs go in `args` and arrive in `$args`; they are refused inside `command` (see Values from outside). Runs outbound only, in a job with 1 GB and 16 processes, 60 s default timeout. |
 | `program` | `{ path = "C:\\full\\path.exe", args = [ ... ], capture = false, stdin = "text", wait = true }` | Powerful. Absolute path only. Never runs `.bat` or `.cmd` files (use `powershell`). `capture = true` puts `{ exitCode, stdout, stderr, json }` in the step result (60 KB each, `json` is stdout parsed when it is valid JSON, at most 16 levels deep). `stdin` is sent to the program (template, 60 KB). `wait = false` starts the program and moves on; the result only has `pid`, and the program is still stopped at the step timeout. `capture` needs `wait = true`. Output from a program is untrusted. |
 | `write` / `append` | `write = { path = "...", text = "..." }` or `write = { path = "...", image = "shot" }` | Powerful. Only inside `gate.writeFolders` (default Documents\BetterRecall Gate). `write` can save a screenshot step's redacted image (no `text`, up to 12 MB); `append` takes text only. |
-| `http` | `{ url = "...", method = "POST", body = "...", headers = { Name = "value" }, timeout = "10s", image = "shot", multipart = true }` | Powerful. GET, POST, PUT, PATCH or DELETE; local hosts, or hosts listed in `gate.allowHosts`. PUT, PATCH and DELETE (and `image`) are powerful even to local hosts. With `image` (POST, PUT or PATCH, no `body`), sends the redacted screenshot bytes, or a `multipart/form-data` upload when `multipart = true` (field `file`) or a field name. Up to 16 headers; Host, Content-Length, Connection, Transfer-Encoding and Proxy-* can't be set. Result: `{ status, headers, body, json }` with content-type, content-length, location, etag, last-modified and retry-after headers, body up to 60 KB, and `json` when the body is valid JSON. |
+| `http` | `{ url = "...", method = "POST", body = "...", headers = { Name = "value" }, timeout = "10s", image = "shot", multipart = true }` | Powerful. GET, POST, PUT, PATCH or DELETE; local hosts, or hosts listed in `gate.allowHosts`. PUT, PATCH and DELETE (and `image`) are powerful even to local hosts. With `image` (POST, PUT or PATCH, no `body`), sends the redacted screenshot bytes, or a `multipart/form-data` upload when `multipart = true` (field `file`) or a field name. Up to 16 headers; Host, Content-Length, Connection, Transfer-Encoding and Proxy-* can't be set. Result: `{ status, headers, body, json }` with content-type, content-length, location, etag, last-modified and retry-after headers, body up to 60 KB, and `json` when the body is valid JSON. The step fails when the connection drops or the timeout ends before the whole body has arrived. |
 | `pipe` | `{ name = "\\\\.\\pipe\\name", send = "text", read = false, server = { signer = "Publisher" } }` or `{ ..., image = "shot" }` | Powerful. Sends one message (or a screenshot step's redacted image, up to 12 MB) to another program's named pipe in your Windows session. BetterRecall's own pipes are refused (use `ipc`). `read = true` waits for one reply (60 KB) until the step timeout; the result is `{ sent, reply, json }`. `server` pins the program that owns the pipe by `signer` or `sha256`; without it the message goes to whoever owns the pipe name, and the rule list says so. The pipe server can't act as you. |
 | `screenshot` | `{ source = "now", app = "notepad.exe", format = "png", max_px = 1920 }` or `{ source = "capture", id = "{{ payload.id }}" }` | Powerful. Needs a step `id`, `gate.enabled` and `gate.screenshotsOut` (default off). `source = "now"` captures one visible window (`app`) or screen (`monitor` 1 to 16); `source = "capture"` loads a stored capture by `id`. `format`: `png` (default) or `jpg`. `max_px`: 64 to 7680 (default 1920). Every frame goes through deny lists, capture exclusion, private-browser check, fresh OCR redaction and the explicit-image filter, all fail closed. The image handle works only in `http`, `write`, `pipe` and `reply`; step result holds metadata `{ image, mime, width, height, bytes }` only. With `gate.screenshotsOutConfirm` on (default), every send asks Send / Block for 60 s. Refused while locked; lock, panic and purge cancel pending sends. |
 | `reply` | `reply = { image = "shot" }` | Powerful. Sends a screenshot step's redacted image (up to 8 MB) back to the outside program that started the rule with `gate run`. Requires an outside caller and `gate.screenshotsOut` on. |
@@ -172,7 +174,33 @@ When `gate.enabled` and `gate.allowOutsideTrigger` are on, pinned callers in `ga
 - `gate status` / `gate list`: rule names, enabled, while-locked, last run time and result class (never rule text).
 - `gate history <rule>`: recent runs with start/end time and result class (`ok`, `dry`, `cancelled`, `skipped`, `held`, `error`; no error text).
 
-Values from outside (payloads, `program` output, `http` bodies, `pipe` replies, and `file` triggers) are tainted: write/append paths, http/webhook hosts, program paths and PowerShell command text built from tainted values are refused. Payload arguments passed to PowerShell scripts arrive in `$args`, never spliced into script text.
+A rule name may be written as it is or as a JSON string: `gate run "Lamp 1" {"on": true}`. Use the JSON string when the name has spaces and could be mistaken for the payload: `gate run Lamp 1` runs the rule `Lamp` with the payload `1`.
+
+## Values from outside
+
+A web page, a mail, a window title or a voice in a call can choose the text a rule sees. BetterRecall marks such values as outside data and refuses a step that builds a write/append path, an http/webhook host, a program path, PowerShell text or a shell command line from them. The step fails with "refused: ..." in the rule's history.
+
+| Marked as outside data | Fields |
+|---|---|
+| `capture`, `app_switch`, `transcript` payloads | `title`, `text` |
+| `app_open` and `app_exit` payloads | `path` |
+| `home_assistant` payload | `from`, `to` |
+| `capture`, `app_switch` and `blocked` payloads | `app`: allowed in a write/append path, refused everywhere else in this list |
+| `file` triggers, `gate run` and `gate emit` payloads | everything |
+| Step results | `program` output, `http` bodies, `pipe` replies, `ipc` results of `search`, `latest`, `get`, `thumb`, `timeline`, `status` and `gpu` (the last two name running programs), and `error` after a failed `call` or `parallel` step |
+
+The mark follows a value through `set`, `let`, `for_each`, `emit` and `call`. Comparisons, functions such as `len()` and maths give plain values.
+
+Outside data is fine in notifications, file text, http bodies, webhook data and `args`. To use it in PowerShell, pass it with `args` and read it from `$args`:
+
+```toml
+[[rule]]
+name = "log-invoice-titles"
+[rule.trigger]
+capture = { title_contains = "Invoice" }
+[[rule.step]]
+powershell = { command = "Add-Content -Path \"$env:USERPROFILE\\AppData\\LocalLow\\titles.txt\" -Value $args[0]", args = ["{{ payload.title }}"] }
+```
 
 ## Examples
 

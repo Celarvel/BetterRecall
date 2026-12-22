@@ -12,6 +12,7 @@ use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use br_contracts::InstallLayout;
+use br_core::ipc::gate_callers::OutsideCaller;
 use br_core::ipc::mcp_gate::{
     McpApprovalAnswer, McpApprovalRequest, McpClientCheck, McpClientInfo,
 };
@@ -216,24 +217,24 @@ impl McpIdentity {
     }
 }
 
-pub fn describe_caller(pid: i32, created: Option<u64>, connected_image: &str) -> McpClientInfo {
+pub fn describe_caller(pid: i32, created: Option<u64>, connected_image: &str) -> OutsideCaller {
     let Ok(pid) = u32::try_from(pid) else {
-        return McpClientInfo::unknown();
+        return OutsideCaller::unknown();
     };
     let Some((image, now_created)) = get_process_image_path_and_creation(pid) else {
-        return McpClientInfo::unknown();
+        return OutsideCaller::unknown();
     };
     if created.is_none()
         || now_created != created
         || (!connected_image.is_empty() && !image.eq_ignore_ascii_case(connected_image))
     {
-        return McpClientInfo::unknown();
+        return OutsideCaller::unknown();
     }
     let path = Path::new(&image);
     let cmd = process_command_line(pid);
     let mut info = describe(path, cmd.as_deref());
     if info.check == McpClientCheck::RelayCopy {
-        return info;
+        return OutsideCaller { info, once_key: None };
     }
     // PRIVACY: a pinned script is re-hashed on every call, so a changed script asks again.
     if info.check == McpClientCheck::ScriptHost {
@@ -256,7 +257,13 @@ pub fn describe_caller(pid: i32, created: Option<u64>, connected_image: &str) ->
             _ => None,
         };
     }
-    info
+    let once_key = info.key.clone().or_else(|| {
+        Some(match cmd {
+            Some(cmd) => script_host_key(path, &format!("command line:{cmd}")),
+            None => format!("process:{pid}:{}", now_created?),
+        })
+    });
+    OutsideCaller { info, once_key }
 }
 
 const SCRIPT_HOSTS: &[&str] = &[

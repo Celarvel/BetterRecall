@@ -760,7 +760,7 @@ CLI: `betterrecall ipc <words...>` sends one line, prints the response line. Exi
 
 - UTF-8. One request per `\n`. `\r` and a leading BOM (U+FEFF) are stripped.
 - One compact JSON line back per request, ending in `\n`.
-- Request line limit 4096 bytes. Over the limit: `{"ok":false,"error":"Line exceeds 4096 bytes."}` and the server closes the connection.
+- Request line limit 4096 bytes, and 128 KB for `gate` and `tool` lines, so a 60 KB payload or rule fits. Over the limit: `{"ok":false,"error":"Line exceeds 4096 bytes."}` (or 131072) and the server closes the connection.
 - Success: `{"ok":true,"data":...}`. Failure: `{"ok":false,"error":"<message>"}`.
 - Verbs are case-insensitive. Arguments are split on spaces, except that everything after `search ` is taken whole.
 - The command processor never throws. An unexpected exception becomes `{"ok":false,"error":"Internal error."}` and the detail goes to the log.
@@ -843,7 +843,7 @@ Error strings:
 | Rate limit | `Rate limit exceeded.` |
 | Bad or expired purge token | `Invalid or expired token.` |
 | Trust check failed | `Client not allowed.` |
-| Oversized line | `Line exceeds 4096 bytes.` |
+| Oversized line | `Line exceeds 4096 bytes.` (131072 for `gate` and `tool`) |
 | Anything else | `Internal error.` |
 
 ### 7.7 Subscribe

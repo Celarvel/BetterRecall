@@ -6,6 +6,7 @@
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use br_contracts::LineProtocol;
 use br_contracts::mcp_tools::{MCP_TOOLS, McpToolsState};
 
 use br_core::CommandProcessor;
@@ -501,8 +502,10 @@ where
             _ => return error_reply(id, -32602, &format!("Unknown tool: {name}")),
         };
 
-        if request.len() > 4000 {
-            return tool_result(id, modern, "Request too long.", None, true);
+        let limit = LineProtocol::request_limit(request.as_bytes());
+        if request.len() > limit {
+            let msg = format!("Request too long: {} bytes, limit {limit}.", request.len());
+            return tool_result(id, modern, &msg, None, true);
         }
         let answer = (self.pipe)(&request);
         if !answer.ok {

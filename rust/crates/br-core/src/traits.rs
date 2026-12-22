@@ -238,8 +238,8 @@ pub trait AgentControl: Send + Sync {
         _client_pid: i32,
         _created: Option<u64>,
         _image: &str,
-    ) -> crate::ipc::mcp_gate::McpClientInfo {
-        crate::ipc::mcp_gate::McpClientInfo::unknown()
+    ) -> crate::ipc::gate_callers::OutsideCaller {
+        crate::ipc::gate_callers::OutsideCaller::unknown()
     }
 
     fn gate_caller_prompt(&self, _id: &str, _display: &str, _script_host: bool) {}
