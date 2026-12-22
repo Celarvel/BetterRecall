@@ -213,13 +213,19 @@ pub fn find_native_dll(file_name: &str) -> Option<PathBuf> {
     if local.is_file() {
         return Some(local);
     }
-    if exe
+    // PRIVACY: release builds only load native DLLs from the verified executable directory.
+    #[cfg(any(debug_assertions, feature = "dev-native-search"))]
+    if !exe
         .file_name()
         .is_some_and(|n| n.eq_ignore_ascii_case("BetterRecall.Worker.exe"))
     {
-        return None;
+        return find_dev_native_dll(file_name, exe_dir);
     }
+    None
+}
 
+#[cfg(any(debug_assertions, feature = "dev-native-search"))]
+fn find_dev_native_dll(file_name: &str, exe_dir: &Path) -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("BR_NATIVE_DIR") {
         let p = PathBuf::from(dir).join(file_name);
         if p.is_file() {
@@ -248,30 +254,26 @@ pub fn find_native_dll(file_name: &str) -> Option<PathBuf> {
         }
     }
 
-    #[cfg(debug_assertions)]
+    for anchor in [
+        Some(PathBuf::from(env!("CARGO_MANIFEST_DIR"))),
+        Some(exe_dir.to_path_buf()),
+    ]
+    .into_iter()
+    .flatten()
     {
-        for anchor in [
-            Some(PathBuf::from(env!("CARGO_MANIFEST_DIR"))),
-            Some(exe_dir.to_path_buf()),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            let mut cur: Option<&Path> = Some(anchor.as_path());
-            while let Some(d) = cur {
-                let cand = d
-                    .join("artifacts")
-                    .join("native")
-                    .join("openvino-genai")
-                    .join(file_name);
-                if cand.is_file() {
-                    return Some(cand);
-                }
-                cur = d.parent();
+        let mut cur: Option<&Path> = Some(anchor.as_path());
+        while let Some(d) = cur {
+            let cand = d
+                .join("artifacts")
+                .join("native")
+                .join("openvino-genai")
+                .join(file_name);
+            if cand.is_file() {
+                return Some(cand);
             }
+            cur = d.parent();
         }
     }
-    #[cfg(debug_assertions)]
     if let Some(profile) = std::env::var_os("USERPROFILE") {
         let pkgs = PathBuf::from(profile).join(".nuget").join("packages");
         if file_name.eq_ignore_ascii_case("onnxruntime.dll") {
@@ -307,7 +309,7 @@ pub fn find_native_dll(file_name: &str) -> Option<PathBuf> {
 }
 
 pub fn load_native_library(path: &Path) -> Result<libloading::Library, libloading::Error> {
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "dev-native-search"))]
     if let Ok(exe) = std::env::current_exe()
         && let (Some(exe_dir), Some(dll_dir)) = (exe.parent(), path.parent())
         && exe_dir != dll_dir
