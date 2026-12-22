@@ -1091,6 +1091,48 @@ fn chat_service_purge_drops_pending_resume_rechecks_unsaved_and_running_turn() {
 }
 
 #[test]
+fn a_chat_deleted_during_its_answer_stays_deleted_s20_b17() {
+    let _why = br_testwhy::why!("s20 B17: deleting a chat did not stop its running answer, and the end of the answer saved the whole chat again; delete now stops the answer and the chat stays gone");
+    for all in [false, true] {
+        let h = ChatHarness::new(None);
+        h.provider.push(ScriptProvider::answer("First answer", "end"));
+        let evs = h.send(None, "first question");
+        let id = evs.iter().find(|e| e.event_type == "start").unwrap().chat_id.clone().unwrap();
+        assert!(h.store.get_chat(&id).unwrap().is_some());
+        h.provider.push(ScriptProvider::answer("Other chat", "end"));
+        let evs = h.send(None, "other question");
+        let other = evs.iter().find(|e| e.event_type == "start").unwrap().chat_id.clone().unwrap();
+
+        let (in_tx, in_rx) = std::sync::mpsc::channel::<()>();
+        *h.provider.on_stream.lock().unwrap() = Some(Arc::new(move |ct| {
+            let _ = in_tx.send(());
+            ct.wait_timeout(Duration::from_secs(5));
+        }));
+        h.provider.push(ScriptProvider::answer("Late answer", "end"));
+        let svc = h.service.clone();
+        let run_id = id.clone();
+        let run = thread::spawn(move || {
+            let mut out = Vec::new();
+            svc.send(Some(&run_id), "second question", &mut |e| out.push(e), &CancelToken::none(), None);
+            out
+        });
+        in_rx.recv_timeout(Duration::from_secs(5)).expect("the answer is running");
+        assert!(h.service.delete(if all { None } else { Some(id.as_str()) }) > 0);
+        let evs = run.join().unwrap();
+        assert!(!evs.iter().any(|e| e.event_type == "done"));
+        let stopped = evs.iter().find(|e| e.code.as_deref() == Some("stopped")).expect("stopped");
+        assert_eq!(Some("The answer was stopped: this chat was deleted."), stopped.text.as_deref());
+        assert!(h.store.get_chat(&id).unwrap().is_none(), "the deleted chat came back");
+        assert!(h.service.get(&id).is_none());
+        assert_eq!(!all, h.service.get(&other).is_some());
+
+        *h.provider.on_stream.lock().unwrap() = None;
+        let evs = h.send(Some(&id), "third question");
+        assert_eq!(Some("not_found"), evs[0].code.as_deref());
+    }
+}
+
+#[test]
 fn chat_verb_gates_gemini_e2e_lock_endpoint_ai_off_and_panic() {
     let _why = br_testwhy::why!("1617602, cf515a5, 33affe2: chat ran past lock/panic/AI off and kept approvals; verifies ai.enabled gate, key scrubbing, and StopAll/ForgetApprovals (agents.md 5)");
     let srv = FakeHttpServer::start();
