@@ -9,6 +9,10 @@ with CREATE_NO_WINDOW, cargo gets one hidden console that all children inherit.
     python Scripts/run_tests.py                      # whole workspace
     python Scripts/run_tests.py -p br-ui -p br-core  # some crates
     python Scripts/run_tests.py -p br-ui -- motion   # extra args go to cargo test
+    python Scripts/run_tests.py --slot agent-1       # own build folder while another build runs
+    python Scripts/run_tests.py --debug-info         # line numbers in backtraces, slower and bigger
+
+Build folder, job count and incremental builds come from build_env.py.
 
 Tests named in Scripts/timing_tests.txt are skipped in the main pass and run afterwards one at a
 time, since they need exact timing. Failed tests are rerun alone once; a test that passes alone
@@ -26,6 +30,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import build_env as shared_env  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 RUST = ROOT / "rust"
 LOG_DIR = Path(r"K:\scratch\br-test-logs")
@@ -38,10 +45,8 @@ FAILED_RE = re.compile(r"^test (\S+) \.\.\. FAILED$")
 FAILED_LIST_RE = re.compile(r"^    (\S+)$")
 
 
-def build_env() -> dict:
-    env = dict(os.environ)
-    env.setdefault("CARGO_INCREMENTAL", "0")
-    env.setdefault("CARGO_TARGET_DIR", r"J:\Agent\projects\br-046-target")
+def build_env(slot: str = "dev", debug_info: bool = False) -> dict:
+    env = shared_env.dev_env(dict(os.environ), slot, debug_info)
     env.setdefault("BR_TEST_TMP", r"K:\scratch\br-test-tmp")
     return env
 
@@ -77,6 +82,8 @@ def main() -> int:
     ap.add_argument("-p", "--package", action="append", default=[], help="crate to test (repeatable); default: whole workspace")
     ap.add_argument("--fail-fast", action="store_true", help="stop at the first failing test binary")
     ap.add_argument("--no-retry", action="store_true", help="do not rerun failed tests one at a time")
+    ap.add_argument("--slot", choices=shared_env.SLOTS, default="dev", help="build folder, for builds at the same time")
+    ap.add_argument("--debug-info", action="store_true", help="build with debug info")
     ap.add_argument("rest", nargs=argparse.REMAINDER, help="after --: arguments passed to cargo test")
     args = ap.parse_args()
 
@@ -85,7 +92,8 @@ def main() -> int:
     timing = [] if filtered else timing_tests()
 
     LOG_DIR.mkdir(parents=True, exist_ok=True)
-    Path(build_env()["BR_TEST_TMP"]).mkdir(parents=True, exist_ok=True)
+    env = build_env(args.slot, args.debug_info)
+    Path(env["BR_TEST_TMP"]).mkdir(parents=True, exist_ok=True)
     log_path = LOG_DIR / f"tests-{datetime.datetime.now():%Y%m%d-%H%M%S}.log"
 
     passes = []
@@ -101,7 +109,7 @@ def main() -> int:
     code = 0
     with open(log_path, "w", encoding="utf-8", errors="replace") as log:
         for label, cmd in passes:
-            p, f, i, names, c = run_pass(cmd, log, label)
+            p, f, i, names, c = run_pass(cmd, env, log, label)
             passed += p
             failed += f
             ignored += i
@@ -113,7 +121,7 @@ def main() -> int:
             still: list[str] = []
             for name in failing:
                 cmd = base_cmd(args) + ["--", name, "--exact", "--test-threads=1"]
-                p, f, _, names, _ = run_pass(cmd, log, f"retry {name}")
+                p, f, _, names, _ = run_pass(cmd, env, log, f"retry {name}")
                 if p > 0 and f == 0 and not names:
                     flaky.append(name)
                 else:
@@ -136,7 +144,7 @@ def main() -> int:
     return 0
 
 
-def run_pass(cmd: list[str], log, label: str):
+def run_pass(cmd: list[str], env: dict, log, label: str):
     flags = CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 0
     passed = failed = ignored = 0
     failing: list[str] = []
@@ -146,7 +154,7 @@ def run_pass(cmd: list[str], log, label: str):
     proc = subprocess.Popen(
         cmd,
         cwd=RUST,
-        env=build_env(),
+        env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
