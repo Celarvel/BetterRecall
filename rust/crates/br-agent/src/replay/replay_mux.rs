@@ -38,7 +38,12 @@ impl ReplayMux {
         let audio_snap: Option<RingView<'_>> = audio.map(|a| RingView::new(&a.ring, from));
 
         let mut tracks: Vec<MuxTrack<'_>> = Vec::new();
+        let newest = |s: &RingView<'_>| s.packets().last().map_or(i64::MIN, |p| p.pts);
+        let any_current = video_snaps.iter().any(|s| newest(s) >= from);
         for (v, snap) in video.iter().zip(video_snaps.iter()) {
+            if any_current && newest(snap) < from {
+                continue;
+            }
             if let Some(track) = v.to_mux_track(snap) {
                 tracks.push(track);
             }

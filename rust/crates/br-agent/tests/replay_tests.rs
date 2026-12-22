@@ -15,13 +15,13 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use br_agent::capture::{AdapterInfo, GpuDevices, OutputInfo};
+use br_agent::capture::{AdapterInfo, GpuDevices, KeyframePipeline, OutputInfo};
 use br_agent::host::{AgentHost, AgentOptions};
 use br_agent::native::Rect;
 use br_agent::replay::{
     AnnexB, Av1, CanvasBlit, CanvasLayout, CursorDrawParams, CursorPainter, CursorShape, CursorState,
     DirtyMapper, EncoderPlan, EncoderWatchdog, Fmp4Writer, FramePacer, MonitorPlacement, MuxTrack,
-    Nv12Mut, Nv12Ref, PacketRing, ReplayBlobCipher, ReplayBlobWriter, ReplayEngine,
+    Nv12Mut, Nv12Ref, PacketRing, ReplayBlobCipher, ReplayBlobWriter, ReplayEngine, ReplayMux,
     ReplayEngineConfig, ReplayLibrary,
     ReplayRate, ReplaySampler, ReplayScaling, Sample, TrackKind, VideoCodec, VideoStream,
     PacketSource, dirty_to_dest, stream_for,
@@ -2746,6 +2746,40 @@ fn a_bitrate_change_keeps_the_replay_s21_a4() {
 }
 
 #[test]
+fn a_video_that_ended_before_the_clip_is_left_out_s21_b2_1() {
+    let _why = br_testwhy::why!("S21-A B2-1: right after a long pause one monitor still had only old pictures, and a 30 s clip became 607 s long; a video that ended before the wanted time is left out when another one is current");
+    let seq = av1_seq_header_obu();
+    let now = br_agent::capture::OutputCapture::qpc_100ns(br_agent::native::qpc());
+    let stream = |key: &str, ended_s: i64| {
+        let v = Arc::new(VideoStream::new(key, 1 << 20, Duration::from_secs(30), false).unwrap());
+        let s = v.begin_session(VideoCodec::Av1, 1280, 720, 10);
+        for i in 0..100i64 {
+            let pts = now - (ended_s + 10) * SEC + i * SEC / 10;
+            v.on_packet(s, &make_av1_frame(&seq, i % 10 == 0, i as u8), pts, i % 10 == 0);
+        }
+        v
+    };
+    let (stale, current) = (stream("mon:1", 600), stream("mon:2", 0));
+    let mut out = Vec::new();
+    let ms = ReplayMux::save(&mut out, &[stale.clone(), current], None, 30).unwrap();
+    assert!((9_000..=11_000).contains(&ms), "{ms} ms");
+    out.clear();
+    assert!(ReplayMux::save(&mut out, &[stale], None, 30).is_ok(), "old pictures alone are still saved");
+}
+
+#[test]
+fn a_picture_lost_in_the_ring_move_takes_its_group_with_it_s21_b2_3() {
+    let _why = br_testwhy::why!("S21-A B2-3: a picture that did not fit while the replay moved to a new ring left its followers behind, damaged until the next keyframe; the move goes on at the next keyframe");
+    let old = PacketRing::new(4 << 20, Duration::from_secs(30), false).unwrap();
+    for (i, len) in [(0i64, 100), (1, 1_500_000), (2, 100), (3, 100), (4, 100)] {
+        old.write(&packet(len, i as u8), i * SEC, i != 2 && i != 4, 0);
+    }
+    let moved = old.resized(1 << 20).unwrap();
+    let left: Vec<i64> = moved.snapshot(-1).packets().iter().map(|p| p.pts / SEC).collect();
+    assert_eq!(vec![0, 3, 4], left);
+}
+
+#[test]
 fn a_sample_in_flight_at_lock_is_not_kept_s21() {
     let _why = br_testwhy::why!("S21-A note 1: a replay sample still being read when Windows locked was added after the samples were cleared; samples grabbed before the clear are dropped");
     let clock = Arc::new(Mutex::new(Utc::now()));
@@ -2769,6 +2803,9 @@ fn a_sample_in_flight_at_lock_is_not_kept_s21() {
     r.clear();
     r.add(sample(start), 600);
     assert_eq!(0, r.count());
+    let longest_hold = KeyframePipeline::HOLD_MAX_AGE_MS / 1000 + 240;
+    r.add(sample(start + ChronoDuration::seconds(5 - longest_hold)), 600);
+    assert_eq!(0, r.count(), "a held frame read long after the lock");
     r.add(sample(start + ChronoDuration::seconds(6)), 600);
     assert_eq!(1, r.count());
     *clock.lock().unwrap() = start - ChronoDuration::hours(1);

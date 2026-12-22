@@ -93,10 +93,14 @@ impl PacketRing {
         let window = Duration::from_nanos(self.window_ticks.max(0) as u64 * 100);
         let out = Self::new(capacity_bytes, window, self.lock_memory)?;
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut broken = false;
         for p in &g.packets {
+            if broken && !p.key {
+                continue;
+            }
             // SAFETY: every live packet lies within the committed bytes of g.base, and the ring stays locked while it is read.
             let data = unsafe { std::slice::from_raw_parts(g.base.add(p.offset), p.length) };
-            out.write(data, p.pts, p.key, p.format);
+            broken = !out.write(data, p.pts, p.key, p.format);
         }
         drop(g);
         Ok(out)

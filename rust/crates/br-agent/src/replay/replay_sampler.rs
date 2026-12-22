@@ -10,7 +10,7 @@ use br_contracts::NewReplayFrame;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use zeroize::Zeroize;
 
-use crate::capture::keyframe_pipeline::{ReplaySample, ReplaySampleSink};
+use crate::capture::keyframe_pipeline::{KeyframePipeline, ReplaySample, ReplaySampleSink};
 
 #[derive(Debug, Clone)]
 pub struct Sample {
@@ -47,7 +47,10 @@ impl Default for ReplaySampler {
 }
 
 impl ReplaySampler {
-    const IN_FLIGHT_SECONDS: i64 = 150;
+    pub const IN_FLIGHT_SECONDS: i64 = KeyframePipeline::HOLD_MAX_AGE_MS / 1000
+        + 2 * KeyframePipeline::OCR_TIMEOUT.as_secs() as i64
+            * KeyframePipeline::MAX_OCR_TIMEOUT_FACTOR as i64
+        + 60;
 
     pub fn new() -> Self {
         Self::with_clock(Arc::new(Utc::now))
