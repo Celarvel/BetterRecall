@@ -857,7 +857,9 @@ impl RenderOnce for FluentToggleSwitch {
                     .when_some(on_toggle_key, |d, cb| {
                         d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
                             if matches!(ev.keystroke.key.as_str(), "space" | "enter") {
-                                cb(!checked, window, cx);
+                                if !ev.is_held {
+                                    cb(!checked, window, cx);
+                                }
                                 cx.stop_propagation();
                             }
                         })
@@ -1792,7 +1794,9 @@ impl RenderOnce for FluentDropdownButton {
                 .when_some(on_click_key.filter(|_| keys.is_none()), |d, cb| {
                     d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
                         if matches!(ev.keystroke.key.as_str(), "enter" | "space" | "down") {
-                            cb(&ClickEvent::default(), window, cx);
+                            if !ev.is_held {
+                                cb(&ClickEvent::default(), window, cx);
+                            }
                             cx.stop_propagation();
                         }
                     })
@@ -2739,7 +2743,9 @@ fn render_content_dialog_with(
                 let m = &ev.keystroke.modifiers;
                 match ev.keystroke.key.as_str() {
                     "escape" if !m.control && !m.alt && !m.platform => {
-                        esc_cb(&ClickEvent::default(), window, cx);
+                        if !ev.is_held {
+                            esc_cb(&ClickEvent::default(), window, cx);
+                        }
                         cx.stop_propagation();
                     }
                     "enter"
@@ -3284,7 +3290,9 @@ impl RenderOnce for FluentCalendarDatePicker {
                 .when_some(on_click_key, |d, cb| {
                     d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
                         if matches!(ev.keystroke.key.as_str(), "enter" | "space" | "down") {
-                            cb(&ClickEvent::default(), window, cx);
+                            if !ev.is_held {
+                                cb(&ClickEvent::default(), window, cx);
+                            }
                             cx.stop_propagation();
                         }
                     })
@@ -3598,7 +3606,9 @@ impl RenderOnce for FluentTimePicker {
                 .when_some(on_click_key, |d, cb| {
                     d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
                         if matches!(ev.keystroke.key.as_str(), "enter" | "space" | "down") {
-                            cb(&ClickEvent::default(), window, cx);
+                            if !ev.is_held {
+                                cb(&ClickEvent::default(), window, cx);
+                            }
                             cx.stop_propagation();
                         }
                     })
@@ -4262,7 +4272,9 @@ impl RenderOnce for FluentCheckBox {
                     .when_some(on_key, |d, cb| {
                         d.on_key_down(move |ev: &KeyDownEvent, window, cx| {
                             if matches!(ev.keystroke.key.as_str(), "space" | "enter") {
-                                cb(!checked, window, cx);
+                                if !ev.is_held {
+                                    cb(!checked, window, cx);
+                                }
                                 cx.stop_propagation();
                             }
                         })

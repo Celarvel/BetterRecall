@@ -725,6 +725,7 @@ impl Render for PlayerView {
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 match ev.keystroke.key.as_str() {
+                    "space" | "m" | "M" | "f" | "F" | "f2" if ev.is_held => cx.stop_propagation(),
                     "escape" => {
                         if this.full_window {
                             this.exit_full_window(window, cx);
