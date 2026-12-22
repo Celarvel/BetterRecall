@@ -401,13 +401,12 @@ pub trait AgentApi: Send + Sync {
 
     fn purge_preview(&self, scope: PurgeScope) -> Result<PurgeConfirmReply, AgentError>;
     fn purge_confirm(&self, token: &str) -> Result<usize, AgentError>;
-    fn export_captures(
+    fn export_preview(
         &self,
         from: DateTime<Utc>,
         to: DateTime<Utc>,
         app: Option<&str>,
         jpeg: bool,
-        dry_run: bool,
     ) -> Result<ExportResult, AgentError>;
     fn export_captures_to(
         &self,
@@ -418,7 +417,7 @@ pub trait AgentApi: Send + Sync {
         _path: &str,
         _ct: &CancelToken,
     ) -> Result<ExportResult, AgentError> {
-        self.export_captures(from, to, app, jpeg, false)
+        self.export_preview(from, to, app, jpeg)
     }
     fn purge_all(
         &self,

@@ -49,7 +49,7 @@ impl DiagnosticsView {
             "betterrecall-logs-{}.tar.gz",
             chrono::Local::now().format("%Y%m%d-%H%M")
         );
-        let dir = platform::save_dialog_dir();
+        let dir = platform::save_dialog_dir(None);
         let picked = cx.prompt_for_new_path(&dir, Some(&name));
         self.exporting_logs = true;
         cx.notify();

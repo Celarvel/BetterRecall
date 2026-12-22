@@ -2148,13 +2148,12 @@ impl AgentApi for MockAgent {
         Ok(purged)
     }
 
-    fn export_captures(
+    fn export_preview(
         &self,
         from: DateTime<Utc>,
         to: DateTime<Utc>,
         app: Option<&str>,
         _jpeg: bool,
-        _dry_run: bool,
     ) -> Result<ExportResult, AgentError> {
         let mut st = self.state.lock().unwrap();
         let now = st.now();

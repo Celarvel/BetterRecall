@@ -1220,42 +1220,22 @@ impl AgentApi for PipeAgent {
         Ok(n)
     }
 
-    fn export_captures(
+    fn export_preview(
         &self,
         from: DateTime<Utc>,
         to: DateTime<Utc>,
         app: Option<&str>,
         jpeg: bool,
-        dry_run: bool,
     ) -> Result<ui::ExportResult, AgentError> {
-        let ct = self.ct();
-        let path = if dry_run {
-            String::new()
-        } else {
-            let name = format!("BetterRecall-export-{}.zip", from.format("%Y%m%d-%H%M"));
-            std::env::var_os("USERPROFILE")
-                .map(PathBuf::from)
-                .map(|p| p.join("Documents").join(&name))
-                .unwrap_or_else(|| std::env::temp_dir().join(&name))
-                .display()
-                .to_string()
-        };
         let req = c::ExportRequest {
             from,
             to,
-            path,
+            path: String::new(),
             app: app.map(String::from),
             jpeg,
-            dry_run,
+            dry_run: true,
         };
-        if dry_run {
-            WireAgentApi::new(&*self.main_client).export(&req, &ct)
-        } else {
-            let run = self.new_run_client();
-            let res = WireAgentApi::new(&run).export(&req, &ct);
-            run.close();
-            res
-        }
+        WireAgentApi::new(&*self.main_client).export(&req, &self.ct())
     }
 
     fn export_captures_to(

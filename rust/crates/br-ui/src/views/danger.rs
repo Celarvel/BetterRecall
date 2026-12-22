@@ -356,7 +356,7 @@ impl DangerZoneView {
             let res = cx
                 .background_spawn(async move {
                     agent
-                        .export_captures(from, to, app.as_deref(), jpeg, true)
+                        .export_preview(from, to, app.as_deref(), jpeg)
                         .map(|r| (r, app))
                 })
                 .await;
@@ -618,11 +618,7 @@ impl DangerZoneView {
             "BetterRecall-export-{}.zip",
             from.with_timezone(&Local).format("%Y%m%d-%H%M")
         );
-        let start_dir = std::env::var_os("USERPROFILE")
-            .map(PathBuf::from)
-            .map(|p| p.join("Documents"))
-            .filter(|p| p.is_dir())
-            .unwrap_or_else(std::env::temp_dir);
+        let start_dir = crate::platform::save_dialog_dir(crate::platform::documents_dir());
         let Some(hold) = crate::platform::claim_file_dialog() else {
             return;
         };
@@ -1146,7 +1142,7 @@ impl Render for DangerZoneView {
                         cx.spawn(async move |weak, cx| {
                             let res = cx
                                 .background_spawn(async move {
-                                    agent.export_captures(from, to, app.as_deref(), jpeg, false)
+                                    agent.export_preview(from, to, app.as_deref(), jpeg)
                                 })
                                 .await;
                             let _ = weak.update(cx, |this, cx| {

@@ -2621,10 +2621,7 @@ impl CaptureHost for LauncherView {
     }
 
     fn save_target(&self, item: &CaptureItem) -> (PathBuf, String) {
-        let dir = std::env::var_os("USERPROFILE")
-            .map(|p| PathBuf::from(p).join("Downloads"))
-            .filter(|p| p.is_dir())
-            .unwrap_or_else(std::env::temp_dir);
+        let dir = crate::platform::save_dialog_dir(crate::platform::downloads_dir());
         let stamp = item.ts.with_timezone(&Local).format("%Y-%m-%d %H%M%S");
         let ext = if item.has_image() { "png" } else { "txt" };
         (dir, format!("BetterRecall {stamp}.{ext}"))

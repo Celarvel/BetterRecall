@@ -306,9 +306,7 @@ impl ReplaysView {
             return;
         }
         let offset_ms = offset_ms.unwrap_or(0);
-        let export_path = std::env::var_os("USERPROFILE")
-            .map(|p| PathBuf::from(p).join("Videos").join(&suggested_name))
-            .unwrap_or_else(|| std::env::temp_dir().join(&suggested_name));
+        let export_path = crate::platform::save_dialog_dir(crate::platform::videos_dir()).join(&suggested_name);
         let export_str = export_path.display().to_string();
 
         self.dialog = None;
@@ -360,11 +358,7 @@ impl ReplaysView {
         if self.agent.status().locked || self.export_already_running(cx) {
             return;
         }
-        let start_dir = std::env::var_os("USERPROFILE")
-            .map(PathBuf::from)
-            .map(|p| p.join("Videos"))
-            .filter(|p| p.is_dir())
-            .unwrap_or_else(std::env::temp_dir);
+        let start_dir = crate::platform::save_dialog_dir(crate::platform::videos_dir());
         let picked = cx.prompt_for_new_path(&start_dir, Some(&suggested_name));
         cx.spawn_in(window, async move |weak, cx| {
             let mut path = match picked.await {

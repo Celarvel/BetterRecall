@@ -1489,7 +1489,7 @@ impl CaptureHost for TimelineView {
 
     fn save_target(&self, item: &CaptureItem) -> (PathBuf, String) {
         let ext = if item.has_image() { "png" } else { "txt" };
-        (crate::platform::save_dialog_dir(), format!("betterrecall-{}.{ext}", item.id))
+        (crate::platform::save_dialog_dir(None), format!("betterrecall-{}.{ext}", item.id))
     }
 
     fn moved_off(&self, id: &str) -> bool {
