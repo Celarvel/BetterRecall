@@ -6,13 +6,18 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{LazyLock, Mutex, TryLockError};
 use std::time::Duration;
 
 use chrono::{DateTime, FixedOffset, Local};
-use windows::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE};
+use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Storage::FileSystem::{
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, FileStandardInfo,
+    GetFileInformationByHandleEx,
+};
 
 use crate::full_path;
 use crate::logfiles::{self, is_over_limit, pick_log_path, prune_log_dir, prune_logs};
@@ -244,11 +249,7 @@ impl LogSink {
         let day = now.format("%Y%m%d").to_string();
         let need_rotate = self.writer.is_none()
             || self.current_day.as_deref() != Some(day.as_str())
-            || self
-                .writer
-                .as_ref()
-                .and_then(|f| f.metadata().ok())
-                .is_some_and(|m| m.len() > Log::MAX_FILE_BYTES);
+            || self.writer.as_ref().is_some_and(is_full_or_deleted);
 
         if need_rotate {
             self.close_writer();
@@ -290,6 +291,21 @@ impl LogSink {
             );
         }
     }
+}
+
+fn is_full_or_deleted(f: &File) -> bool {
+    let mut info = FILE_STANDARD_INFO::default();
+    // SAFETY: f is an open file handle and info is a FILE_STANDARD_INFO of the size passed.
+    unsafe {
+        GetFileInformationByHandleEx(
+            HANDLE(f.as_raw_handle()),
+            FileStandardInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_STANDARD_INFO>() as u32,
+        )
+    }
+    .is_ok()
+        && (info.DeletePending || info.NumberOfLinks == 0 || info.EndOfFile as u64 > Log::MAX_FILE_BYTES)
 }
 
 fn system_time(t: DateTime<FixedOffset>) -> std::time::SystemTime {
