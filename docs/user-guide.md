@@ -44,7 +44,7 @@ Change them on the Shortcuts page. A key that another app already holds shows a 
 
 ## Privacy controls
 
-- **Pause:** from the tray, Home or `Ctrl+Alt+P`. Pauses can end on their own after a set time.
+- **Pause:** from the tray, Home or `Ctrl+Alt+P`. Pauses can end on their own after a set time. A pause, the pause after panic and your lock stay on when BetterRecall or the PC restarts, and automatic updates wait until you resume and unlock.
 - **Exclusions:** Settings > Privacy & Security > Privacy lists apps, folders and window titles that are never captured. Private browser windows are always skipped.
 - **Lock:** lock the history from Home or with a lock hotkey you assign on the Shortcuts page, or let it lock with Windows (Settings > Privacy & Security > Security). Panic locks it too, and capture stays paused ("after panic") until you unlock. Reading it again needs Windows Hello or your unlock password.
 - **Relock:** after you unlock, the history stays open while you use BetterRecall and locks again after 30 minutes with no mouse or keyboard input while it is in front, and at once when you switch to another window. Settings > Privacy & Security > Security changes both: 15, 30 or 60 minutes in front; Instant, 5, 10, 15, 30 or 60 minutes in the background. MCP clients and the command line keep their own window after each unlock ("MCP and command line stay unlocked for", 15 minutes by default), so an AI app can still read your history while BetterRecall is behind it.

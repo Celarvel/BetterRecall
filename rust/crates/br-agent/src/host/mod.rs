@@ -15,6 +15,7 @@ pub mod gate;
 pub mod gate_host;
 pub mod gpu_yield;
 pub mod hardware_probe;
+pub mod hold_file;
 pub mod hotkey_parser;
 pub mod keyframe_budget_run;
 pub mod laptop_power;

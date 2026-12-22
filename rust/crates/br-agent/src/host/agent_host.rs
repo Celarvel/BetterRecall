@@ -395,6 +395,7 @@ pub struct AgentHost {
     mcp_identity: crate::host::mcp_approval::McpIdentity,
     mcp_prompter: crate::host::mcp_approval::McpPrompter,
     mcp_paused_by: Mutex<String>,
+    holds: crate::host::hold_file::HoldFile,
     last_status_key: Mutex<String>,
     last_reindex_push: Mutex<ReindexPushState>,
     stats_cache: Mutex<Option<(StoreStats, i64)>>,
@@ -714,11 +715,15 @@ impl AgentHost {
             br_contracts::DataPaths::mcp_relay(&opt.home),
         );
 
+        let pause = Arc::new(PauseController::new());
+        let holds = crate::host::hold_file::HoldFile::new(&opt.home);
+        let mcp_paused_by = holds.restore(&gate, &pause, Utc::now());
+
         let host = Arc::new(Self {
             core,
             opt,
             gate,
-            pause: Arc::new(PauseController::new()),
+            pause,
             supervisor,
             worker,
             redactions: Arc::new(RedactionMasks::new()),
@@ -774,7 +779,8 @@ impl AgentHost {
             os_integrity,
             mcp_identity,
             mcp_prompter: crate::host::mcp_approval::McpPrompter::default(),
-            mcp_paused_by: Mutex::new(String::new()),
+            mcp_paused_by: Mutex::new(mcp_paused_by),
+            holds,
             last_status_key: Mutex::new(String::new()),
             last_reindex_push: Mutex::new(ReindexPushState::default()),
             stats_cache: Mutex::new(None),
@@ -856,6 +862,16 @@ impl AgentHost {
 
     fn store(&self) -> Option<Arc<EncryptedStore>> {
         self.core.store()
+    }
+
+    fn save_holds(&self) {
+        let by = self.mcp_paused_by.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        self.holds.save(&self.gate, &self.pause, &by);
+    }
+
+    pub fn held_by_user(&self) -> bool {
+        self.gate.is_user_locked()
+            || ["panic", "user", "ipc", "mcp"].iter().any(|r| self.pause.has(r))
     }
 
     pub fn supervisor(&self) -> &Arc<WorkerSupervisor> {
@@ -1897,7 +1913,8 @@ impl AgentHost {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner()) = None;
                     let _ = self.core.keys().check_tpm_health();
-                    if let Some(st) = self.core.store()
+                    if !self.pause.has("mcp")
+                        && let Some(st) = self.core.store()
                         && let Err(e) = st.end_pause_spans(Utc::now())
                     {
                         AgentLog::warn_err("ending stale pause spans", &e.to_string());
@@ -2882,6 +2899,7 @@ impl AgentHost {
         self.thumbs.clear_cache();
         self.clear_audio();
         self.gate.lock_by_user();
+        self.save_holds();
         let s = self.settings();
         if s.ai.bypass_permissions || s.mcp.bypass_permissions {
             let patch = serde_json::json!({
@@ -3537,7 +3555,11 @@ impl AgentHost {
 
     fn gate_start(&self) {
         if let Some(g) = self.gate_rt() {
-            g.set_enabled(self.core.settings().current().gate.enabled);
+            let s = self.core.settings().current();
+            if self.gate.is_user_locked() {
+                g.update_lock(true, true, s.ipc.work_while_locked);
+            }
+            g.set_enabled(s.gate.enabled);
             g.start();
         }
     }
@@ -4504,7 +4526,12 @@ impl AgentHost {
                     if !auto_on {
                         return;
                     }
-                    let idle_ms = crate::native::idle_milliseconds();
+                    // PRIVACY: An install restarts the agent, so it waits while the user paused, locked or used panic.
+                    let idle_ms = if h.held_by_user() {
+                        0
+                    } else {
+                        crate::native::idle_milliseconds()
+                    };
                     let busy = h.is_busy_for_auto_update();
                     let was_revoked = h.release_key_revoked();
                     let _ = h.updater.auto_step(Utc::now(), idle_ms, busy, auto_on, &ct);
@@ -5704,6 +5731,7 @@ impl AgentControl for AgentHost {
         {
             AgentLog::warn(&format!("pause span not recorded: {e}"));
         }
+        self.save_holds();
         self.flush_audio();
         let desc = match duration {
             None => "until resume".to_string(),
@@ -5715,6 +5743,7 @@ impl AgentControl for AgentHost {
 
     fn resume(&self, reason: &str) {
         Self::clear_for_resume(&self.pause, reason);
+        self.save_holds();
         if let Some(g) = self.guard.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             g.refresh();
         }
@@ -5865,6 +5894,7 @@ impl AgentControl for AgentHost {
             if !self.core.keys().needs_passphrase() {
                 self.pause.clear("panic");
             }
+            self.save_holds();
             self.raise_status(true);
             return HelloVerifyResult::Verified;
         }
@@ -5880,6 +5910,7 @@ impl AgentControl for AgentHost {
         if res.is_verified() && !self.core.keys().needs_passphrase() {
             self.gate.open(s.security.unlock_timeout_min, ui_relock(&s));
             self.pause.clear("panic");
+            self.save_holds();
         }
         self.raise_status(true);
         res
@@ -6179,6 +6210,7 @@ impl AgentControl for AgentHost {
         let s = self.settings();
         self.gate.open(s.security.unlock_timeout_min, ui_relock(&s));
         self.pause.clear("panic");
+        self.save_holds();
         self.raise_status(true);
     }
 
@@ -6188,6 +6220,7 @@ impl AgentControl for AgentHost {
             g.cancel_shots();
         }
         self.gate.lock_by_user();
+        self.save_holds();
         self.thumbs.clear_cache();
         self.sampler.clear();
         if let Some(k) = self.keyframes() {

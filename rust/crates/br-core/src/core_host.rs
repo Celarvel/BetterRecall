@@ -557,6 +557,12 @@ impl CoreHost {
         {
             Log::error_err("developer-mode-used delete failed", &e.to_string());
         }
+        let holds = DataPaths::holds_file(&self.options.home);
+        if holds.exists()
+            && let Err(e) = fs::remove_file(&holds)
+        {
+            Log::error_err("holds.json delete failed", &e.to_string());
+        }
         let _ = self.vault.destroy_key();
         let guard = DataPaths::settings_guard_file(&self.options.home);
         if guard.exists()

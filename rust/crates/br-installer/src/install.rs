@@ -1434,6 +1434,7 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<Option<PathBuf>, I
         home.join("mcp-approvals.json"),
         home.join("mcp-approvals.json.tmp"),
         DataPaths::developer_mode_used_file(home),
+        DataPaths::holds_file(home),
     ];
     for file in files {
         remove_file_if_exists(&file)?;

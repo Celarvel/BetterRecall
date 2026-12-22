@@ -431,6 +431,10 @@ impl DataPaths {
         home.join("agent.pid")
     }
 
+    pub fn holds_file(home: &Path) -> PathBuf {
+        home.join("holds.json")
+    }
+
     pub fn developer_mode_used_file(home: &Path) -> PathBuf {
         home.join("developer-mode-used")
     }

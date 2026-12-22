@@ -3,7 +3,7 @@
 
 //! Read gate and pause controller (`AgentState.cs`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, Utc};
@@ -361,6 +361,15 @@ impl PauseController {
         if removed {
             self.raise_changed();
         }
+    }
+
+    pub fn holds(&self, reasons: &[&str]) -> BTreeMap<String, Option<DateTime<Utc>>> {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.expire_locked(&mut st);
+        reasons
+            .iter()
+            .filter_map(|r| st.reasons.get(*r).map(|u| (r.to_string(), *u)))
+            .collect()
     }
 
     pub fn has(&self, reason: &str) -> bool {
