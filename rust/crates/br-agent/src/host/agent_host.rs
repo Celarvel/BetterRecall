@@ -464,6 +464,7 @@ pub struct AgentHost {
     exit_hook: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     last_perf_state: Mutex<PerfSnapshot>,
     power_hold: Mutex<(bool, Option<(bool, Instant)>)>,
+    battery_level: Mutex<Option<u8>>,
 }
 
 type PerfSnapshot = (PerfMode, bool, Vec<(String, String, String)>);
@@ -863,6 +864,7 @@ impl AgentHost {
                 initial_perf_sources,
             )),
             power_hold: Mutex::new((initial_on_bat, None)),
+            battery_level: Mutex::new(None),
         });
         *host.weak_self.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&host);
         host
@@ -3290,9 +3292,14 @@ impl AgentHost {
                 self.pause.set("keylocked", None);
             }
             self.raise_status(true);
-        } else if let Some(sc) = self.scheduler() {
-            let ids: HashSet<String> = n.ids.iter().cloned().collect();
-            let _ = sc.remove(&ids);
+        } else {
+            if let Some(g) = self.gate_rt() {
+                g.on_purged(n);
+            }
+            if let Some(sc) = self.scheduler() {
+                let ids: HashSet<String> = n.ids.iter().cloned().collect();
+                let _ = sc.remove(&ids);
+            }
         }
         *self.stats_cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let now = Utc::now();
@@ -3422,6 +3429,11 @@ impl AgentHost {
         self.power_mode_tick_at(has_battery, raw_on_battery, Instant::now());
     }
 
+    pub fn power_event(on_battery: bool, switched: bool, before: Option<u8>, percent: Option<u8>) -> Option<crate::host::gate::GateEvent> {
+        let fell = matches!((before, percent), (Some(b), Some(p)) if p < b);
+        (switched || fell).then_some(crate::host::gate::GateEvent::Power { on_battery, percent, before, switched })
+    }
+
     pub fn power_mode_tick_at(self: &Arc<Self>, has_battery: bool, raw_on_battery: bool, now: Instant) {
         const POWER_SWITCH_HOLD: Duration = Duration::from_secs(30);
         let applied_on_battery = {
@@ -3454,17 +3466,19 @@ impl AgentHost {
         let mut ctx = self.core.settings().perf_context();
         ctx.has_battery = has_battery;
         ctx.on_battery = has_battery && applied_on_battery;
-        if self.core.settings().set_perf_context(ctx.clone()) {
+        let switched = self.core.settings().set_perf_context(ctx.clone());
+        let percent = has_battery.then(HardwareProbe::battery_percent).flatten();
+        let before = std::mem::replace(&mut *self.battery_level.lock().unwrap_or_else(|e| e.into_inner()), percent);
+        if let Some(e) = Self::power_event(ctx.has_battery && ctx.on_battery, switched, before, percent)
+            && let Some(g) = self.gate_rt()
+        {
+            g.event(e);
+        }
+        if switched {
             let mode = br_contracts::performance::active_mode(
                 &self.core.settings().current().performance,
                 &ctx,
             );
-            if let Some(g) = self.gate_rt() {
-                g.event(crate::host::gate::GateEvent::Power {
-                    on_battery: ctx.has_battery && ctx.on_battery,
-                    percent: None,
-                });
-            }
             AgentLog::info(&format!(
                 "power: {} -> mode {}",
                 if ctx.has_battery && ctx.on_battery {
