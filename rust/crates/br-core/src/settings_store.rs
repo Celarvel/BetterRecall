@@ -387,11 +387,21 @@ impl SettingsStore {
         limits_of(&self.current())
     }
 
-    pub(crate) fn restore_limits(&self, values: &Map<String, Value>) -> Option<bool> {
+    // PRIVACY: a limit of `asked` that the user set since then is no longer lost and wins.
+    pub(crate) fn restore_limits(
+        &self,
+        values: &Map<String, Value>,
+        asked: &[&'static str],
+    ) -> Option<bool> {
         let _write_guard = self.write_gate.lock().expect("settings write gate");
         let current = self.current();
         let mut json = serde_json::to_value(&current).ok()?;
-        for (k, v) in values {
+        let lost = self.lost_limits();
+        if lost.is_empty() {
+            return Some(false);
+        }
+        let set = |k: &str| asked.contains(&k) && !lost.contains(&k);
+        for (k, v) in values.iter().filter(|(k, _)| !set(k)) {
             let (sec, key) = k.split_once('.')?;
             json.get_mut(sec)?.as_object_mut()?.insert(key.to_string(), v.clone());
         }

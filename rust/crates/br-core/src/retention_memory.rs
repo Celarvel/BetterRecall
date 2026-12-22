@@ -51,14 +51,14 @@ fn settle_locked(settings: &SettingsStore, store: &EncryptedStore) -> (bool, boo
         let mut known = lost.iter().all(|k| saved.contains_key(*k));
         if known {
             let values = lost.iter().map(|k| ((*k).to_string(), saved[*k].clone())).collect();
-            match settings.restore_limits(&values) {
+            match settings.restore_limits(&values, &lost) {
                 Some(c) => changed = c,
                 None => known = false,
             }
         }
         if !known {
             match limits_of_history(settings, store, &lost) {
-                Ok(values) => changed = settings.restore_limits(&values).unwrap_or(false),
+                Ok(values) => changed = settings.restore_limits(&values, &lost).unwrap_or(false),
                 Err(e) => {
                     Log::warn_err("retention: the age of the history could not be read", &e.to_string());
                     return (false, false);
@@ -106,4 +106,29 @@ fn limits_of_history(
         out.insert("storage.overwrite".to_string(), json!(false));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_limit_set_while_the_lost_ones_are_put_back_stays() {
+        let _why = br_testwhy::why!("r-s21c R5: a limit saved between reading the lost ones and putting them back was overwritten with the old value; only limits that are still lost are put back");
+        let base = std::env::var_os("BR_TEST_TMP").map_or_else(std::env::temp_dir, Into::into);
+        for patch in [json!({"retention": {"days": 14}}), json!({"retention": {"days": 14, "progressiveAfterDays": 3, "progressiveOverDays": 14}, "storage": {"maxGb": 50, "minFreeGb": 5}})] {
+            let home = base.join(format!("limits-{}", std::process::id()));
+            std::fs::create_dir_all(&home).unwrap();
+            let s = SettingsStore::load(&home);
+            let lost = s.lost_limits();
+            assert!(lost.contains(&"retention.days") && lost.contains(&"storage.maxGb"), "{lost:?}");
+            assert_eq!(None, s.try_update(&patch));
+            let still = s.lost_limits().contains(&"storage.maxGb");
+            let old = json!({"retention.days": 365, "storage.maxGb": 200});
+            assert!(s.restore_limits(old.as_object().unwrap(), &lost).is_some());
+            assert_eq!((14, if still { 200 } else { 50 }), (s.current().retention.days, s.current().storage.max_gb));
+            assert!(s.lost_limits().is_empty());
+            std::fs::remove_dir_all(&home).unwrap();
+        }
+    }
 }
