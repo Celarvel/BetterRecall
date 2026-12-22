@@ -79,6 +79,7 @@ impl Redactor {
         let ordered = Self::reading_order(lines);
         let mut spans: Vec<Vec<(usize, usize)>> = vec![Vec::new(); ordered.len()];
         let birth_near = Self::birth_label_near(&ordered, o);
+        let mut after_label = vec![false; ordered.len()];
 
         for i in 0..ordered.len() {
             let l = &ordered[i];
@@ -93,6 +94,7 @@ impl Redactor {
                 && let Some(j) = Self::following(&ordered, i)
             {
                 spans[j].extend(hits.next_spans(&ordered[j].text));
+                after_label[j] |= hits.next_all;
             }
             spans[i].extend(hits.spans);
 
@@ -142,6 +144,7 @@ impl Redactor {
             boxes.extend(secret_fields.iter().copied().filter(|f| f.w > 0 && f.h > 0));
         }
         let mut text = String::new();
+        let mut hidden: Vec<String> = Vec::new();
         let mut count = 0usize;
         for (i, l) in ordered.iter().enumerate() {
             let char_len = l.text.chars().count();
@@ -149,6 +152,10 @@ impl Redactor {
             count += merged.len();
             for &(s, e) in &merged {
                 boxes.push(Self::span_box(l, s, e));
+            }
+            let c2b = char_byte_map(&l.text);
+            if !after_label[i] {
+                hidden.extend(merged.iter().map(|&(s, e)| l.text[c2b[s]..c2b[e]].to_string()));
             }
             let kept = Self::remove(&l.text, &merged);
             if kept.is_empty() {
@@ -160,9 +167,12 @@ impl Redactor {
             text.push_str(&kept);
         }
 
-        // PRIVACY: Redact window titles too so secrets in browser tabs or document titles do not leak into capture metadata.
+        // PRIVACY: Redact window titles too so secrets in browser tabs or document titles do not leak into capture metadata; a value removed from the text is also removed from the title.
         let title_char_len = title.chars().count();
-        let title_spans = Self::merge(&Self::string_spans(title, o), title_char_len);
+        let mut title_spans = Self::string_spans(title, o);
+        title_spans.extend(text_redaction::label_spans(title, o).spans);
+        title_spans.extend(hidden.iter().flat_map(|v| text_redaction::value_spans(title, v)));
+        let title_spans = Self::merge(&title_spans, title_char_len);
         let redacted_title = Self::remove(title, &title_spans);
         RedactionResult {
             boxes,

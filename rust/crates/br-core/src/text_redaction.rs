@@ -155,7 +155,7 @@ pub fn string_spans(t: &str, o: RedactionOptions) -> Vec<(usize, usize)> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LabelHits {
     pub spans: Vec<(usize, usize)>,
-    next_all: bool,
+    pub next_all: bool,
     next_id: bool,
     next_dates: bool,
 }
@@ -182,6 +182,24 @@ impl LabelHits {
         }
         out
     }
+}
+
+pub const MIN_VALUE_CHARS: usize = 3;
+
+pub fn value_spans(t: &str, value: &str) -> Vec<(usize, usize)> {
+    let value = value.trim();
+    if value.chars().count() < MIN_VALUE_CHARS {
+        return Vec::new();
+    }
+    let c2b = char_byte_map(t);
+    t.match_indices(value)
+        .filter(|&(at, m)| {
+            let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+            !(word(t[..at].chars().next_back()) && word(m.chars().next()))
+                && !(word(m.chars().next_back()) && word(t[at + m.len()..].chars().next()))
+        })
+        .map(|(at, m)| (byte_to_char(&c2b, at), byte_to_char(&c2b, at + m.len())))
+        .collect()
 }
 
 pub fn has_birth_label(t: &str) -> bool {

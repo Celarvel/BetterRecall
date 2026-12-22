@@ -1632,6 +1632,42 @@ fn card_after_order_number_and_two_cards_are_redacted_s2_6() {
     }
 }
 
+#[test]
+fn window_title_loses_what_the_text_loses() {
+    let _why = br_testwhy::why!("s20 G8: a password, ID, birth date or name removed from the screen text stayed readable in the window title; the label rules run on the title and values removed from the text are removed from it too");
+    let mut o = RedactionOptions::from_privacy(&PrivacySettings::default());
+    let title = |lines: &[OcrLine], o: RedactionOptions, t: &str| Redactor::apply(lines, &[], o, t).title;
+    assert_eq!("password:", title(&[], o, "password: hunter2x - Notepad"));
+    assert_eq!("Passport no: - Notepad", title(&[], o, "Passport no: AB12345 - Notepad"));
+    assert_eq!("Reset your password - Example", title(&[], o, "Reset your password - Example"));
+
+    let secret = ocr_line("PIN code: 4711x", 0, 0, 20, None);
+    assert_eq!("Door - Notes", title(&[secret], o, "Door 4711x - Notes"));
+
+    let line = ocr_line(
+        "Hi John Carter",
+        0,
+        0,
+        20,
+        Some(vec![OcrEntity {
+            start: 3,
+            length: 11,
+            label: "person".to_string(),
+            score: 0.9,
+        }]),
+    );
+    assert_eq!("Mail to John Carter", title(std::slice::from_ref(&line), o, "Mail to John Carter"));
+    o.names = true;
+    assert_eq!("Mail to", title(std::slice::from_ref(&line), o, "Mail to John Carter"));
+    assert_eq!("John Carters", title(&[line], o, "John Carters"), "whole words only");
+
+    let login = [
+        ocr_line("Password", 0, 0, 20, None),
+        ocr_line("Sign in", 0, 30, 20, None),
+    ];
+    assert_eq!("Sign in - Example", title(&login, o, "Sign in - Example"));
+}
+
 fn make_guard() -> Arc<GuardrailService> {
     GuardrailService::new(
         Settings::default,
