@@ -61,7 +61,7 @@ use crate::native::{
 use crate::privacy::{AgentDescribeRedactor, RedactionMasks};
 use crate::replay::{ReplayLibrary, ReplaySampler};
 use crate::scheduling::{
-    EmbeddingScheduler, EmbeddingStore, Governance, GovernanceInputs, ReindexRunner, ReindexStore,
+    EmbeddingScheduler, EmbeddingStore, Governance, ReindexRunner, ReindexStore,
     SystemProbe, UserNotificationState,
 };
 use crate::seams::{CaptureSubsystem, KeyframeDropCounts, KeyframeSubsystem};
@@ -1300,15 +1300,11 @@ impl AgentHost {
             }),
             self.worker.clone(),
             Arc::new(move || {
-                let own = Self::own_gpu_pids(&me_for_sched_gpu);
-                let mut p = probe_for_sched.lock().unwrap_or_else(|e| e.into_inner());
-                GovernanceInputs {
-                    cpu_percent: p.cpu_percent(),
-                    gpu_percent: p.gpu_percent(&own),
-                    on_battery: SystemProbe::on_battery(),
-                    notification: SystemProbe::notification(),
-                    user_idle_ms: crate::native::idle_milliseconds(),
-                }
+                let s = me_for_sched_gpu.upgrade().map(|h| h.settings()).unwrap_or_default();
+                probe_for_sched
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .inputs(&s, || Self::own_gpu_pids(&me_for_sched_gpu))
             }),
             Arc::new(move || {
                 gpu_yield_for_sched.pausing() || Self::embedding_paused(&pause_for_sched)
@@ -1346,15 +1342,11 @@ impl AgentHost {
             Some(Arc::new(WorkerKeyframeReader::new(self.worker.clone()))),
             Arc::new(ImageCodecDecoder),
             Arc::new(move || {
-                let own = Self::own_gpu_pids(&me_for_rx_gpu);
-                let mut p = probe_for_rx.lock().unwrap_or_else(|e| e.into_inner());
-                GovernanceInputs {
-                    cpu_percent: p.cpu_percent(),
-                    gpu_percent: p.gpu_percent(&own),
-                    on_battery: SystemProbe::on_battery(),
-                    notification: SystemProbe::notification(),
-                    user_idle_ms: crate::native::idle_milliseconds(),
-                }
+                let s = me_for_rx_gpu.upgrade().map(|h| h.settings()).unwrap_or_default();
+                probe_for_rx
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .inputs(&s, || Self::own_gpu_pids(&me_for_rx_gpu))
             }),
             Arc::new(move || {
                 gpu_yield_for_rx.pausing() || Self::reindex_paused(&pause_for_rx)
