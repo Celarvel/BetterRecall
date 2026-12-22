@@ -33,12 +33,16 @@ import dev_build  # noqa: E402
 import release_layout  # noqa: E402
 import symbolize_crash  # noqa: E402
 
+sys.path.insert(1, str(Path(__file__).resolve().parent / "models"))
+from common import GENAI_PIN_FILE, GENAI_RUNTIME  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 SETUP_EXE = "BetterRecall-Setup.exe"
 VCRUNTIME_DLLS = {"vcruntime140.dll", "vcruntime140_1.dll"}
 # Everything a build reads (0.4.3 re-sign only): a change here means the layout must be rebuilt.
 BUILD_INPUTS = ["rust", "native", "assets", "Scripts/build_installer.py", "Scripts/dev_build.py",
-                "Scripts/release_layout.py", "Scripts/native_deps.py", "LICENSE", "LICENSING.md", "LICENSES",
+                "Scripts/release_layout.py", "Scripts/native_deps.py", "Scripts/models/common.py",
+                "Scripts/models/stage_genai_runtime.py", "LICENSE", "LICENSING.md", "LICENSES",
                 "docs/releases", "docs/recall-gate"]
 BUILD_STAMP = "build-stamp.json"
 DEV_ENV = "BR_DEV_BUILD"
@@ -474,6 +478,20 @@ def _self_test() -> None:
     bad = {"components": [{"id": "w", "bytes": 9, "files": [{"path": "m", "size": 1, "sha256": "0" * 64}]}]}
     assert catalog_problems(bad) == ["w/m: placeholder sha256", "w: bytes 9 != sum of files 1"]
     assert "LICENSE" in BUILD_INPUTS and "docs/releases" in BUILD_INPUTS
+    assert {"Scripts/models/common.py", "Scripts/models/stage_genai_runtime.py"} <= set(BUILD_INPUTS), \
+        "s20 C5: a new GenAI pin must force a full build"
+    missing_inputs = [p for p in BUILD_INPUTS if not (ROOT / p).exists()]
+    assert not missing_inputs, missing_inputs
+    with tempfile.TemporaryDirectory(dir=os.environ.get("BR_TEST_TMP") or None) as td:
+        d = Path(td)
+        assert "missing" in genai_stage_problem(d, "ab")
+        for n in GENAI_LAYOUT_DLLS:
+            (d / n).write_bytes(b"")
+        assert genai_stage_problem(d, "ab"), "s20 C5: staged DLLs of unknown origin were accepted"
+        (d / GENAI_PIN_FILE).write_text("cd\n", encoding="utf-8")
+        assert genai_stage_problem(d, "ab"), "s20 C5: staged DLLs of an older pin were accepted"
+        (d / GENAI_PIN_FILE).write_text("ab\n", encoding="utf-8")
+        assert genai_stage_problem(d, "ab") == ""
 
     with tempfile.TemporaryDirectory(dir=os.environ.get("BR_TEST_TMP") or None) as td:
         d = Path(td)
@@ -536,6 +554,16 @@ def default_out_dir(dev: bool) -> Path:
     return ROOT / "artifacts" / ("release-dev" if dev else "release")
 
 
+def genai_stage_problem(staged: Path, want: str) -> str:
+    missing = [n for n in GENAI_LAYOUT_DLLS if not (staged / n).is_file()]
+    if missing:
+        return ", ".join(missing) + f" missing in {staged}"
+    pin = staged / GENAI_PIN_FILE
+    if not pin.is_file() or pin.read_text(encoding="utf-8").strip() != want:
+        return f"{staged} was not staged from the version pinned in Scripts/models/common.py"
+    return ""
+
+
 GENAI_LAYOUT_DLLS = ("openvino_genai_c.dll", "openvino_genai.dll", "openvino_tokenizers.dll")
 
 
@@ -581,11 +609,10 @@ def main() -> None:
     elif bool(a.trust) != bool(a.key):
         raise SystemExit("build_installer: --trust and --key must be provided together")
 
-    genai_src = ROOT / "artifacts" / "native" / "openvino-genai"
-    unstaged = [n for n in GENAI_LAYOUT_DLLS if not (genai_src / n).is_file()]
+    unstaged = genai_stage_problem(ROOT / "artifacts" / "native" / "openvino-genai", GENAI_RUNTIME["sha256"])
     if unstaged and not a.allow_no_whisper and not a.skip_build:
-        raise SystemExit("build_installer: OpenVINO GenAI runtime not staged (" + ", ".join(unstaged) + " missing in "
-                         + str(genai_src) + "); run Scripts/models/stage_genai_runtime.py first, "
+        raise SystemExit(f"build_installer: OpenVINO GenAI runtime not staged ({unstaged}); "
+                         "run Scripts/models/stage_genai_runtime.py first, "
                          "or pass --allow-no-whisper for an unsigned test build without transcription")
     signed = bool(a.trust)
     trust_dir = Path(a.trust).resolve() if signed else None

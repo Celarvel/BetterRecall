@@ -4,6 +4,7 @@
 
 Downloads Intel's official archive (about 254 MB, Apache-2.0) into %BETTERRECALL_DEV%\\cache (or --cache), checks
 its pinned SHA-256, and copies only the GenAI / tokenizer DLLs into <repo>\\artifacts\\native\\openvino-genai\\.
+The archive's SHA-256 is written next to them; build_installer.py refuses DLLs staged from another version.
 Scripts/native_deps.py copies that folder into worker\ when it builds a layout. The OpenVINO core DLLs come from the
 OpenVINO.runtime.win NuGet package (same 2026.4.1 build), so they are not copied.
 """
@@ -17,7 +18,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-from common import GENAI_RUNTIME
+from common import GENAI_PIN_FILE, GENAI_RUNTIME
 
 REPO = Path(__file__).resolve().parents[2]
 KEEP = ("openvino_genai", "openvino_tokenizers", "core_tokenizers", "icudt", "icuuc")
@@ -57,6 +58,7 @@ def main():
                 print("  ", name)
     if not (args.dest / "openvino_genai_c.dll").exists():
         raise SystemExit("openvino_genai_c.dll not found in the archive")
+    (args.dest / GENAI_PIN_FILE).write_text(want + "\n", encoding="utf-8")
     print(f"staged {n} DLLs into {args.dest}")
 
 
