@@ -251,21 +251,24 @@ impl DirWatcher {
                 let stop = HANDLE(stop_raw as *mut _);
                 let wake = HANDLE(wake_raw as *mut _);
                 let change = HANDLE(change_raw as *mut _);
+                let handles = [stop, wake, change];
+                let mut live = handles.len();
                 loop {
                     // SAFETY: all handles stay valid until this thread exits (stop and wake are closed only after join).
-                    let w = unsafe { WaitForMultipleObjects(&[stop, change, wake], false, u32::MAX) };
+                    let w = unsafe { WaitForMultipleObjects(&handles[..live], false, u32::MAX) };
                     if w == WAIT_OBJECT_0 {
                         break;
                     }
                     if w.0 == WAIT_OBJECT_0.0 + 1 {
+                        on_wake();
+                    } else if w.0 == WAIT_OBJECT_0.0 + 2 {
                         thread::sleep(Duration::from_millis(200));
                         on_change();
                         // SAFETY: change is the live notification handle owned by this thread.
                         if unsafe { FindNextChangeNotification(change) }.is_err() {
-                            break;
+                            AgentLog::warn("recall gate folder watch ended, file triggers keep running");
+                            live -= 1;
                         }
-                    } else if w.0 == WAIT_OBJECT_0.0 + 2 {
-                        on_wake();
                     } else if w != WAIT_TIMEOUT {
                         break;
                     }
