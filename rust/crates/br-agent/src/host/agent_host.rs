@@ -5352,7 +5352,10 @@ impl AgentHost {
             if ct.wait_timeout(Duration::from_secs(mins * 60)) {
                 return;
             }
-            if !self.core.settings().current().capture.enabled || !self.nsfw_fetch_wanted() {
+            if !self.core.settings().current().capture.enabled {
+                continue;
+            }
+            if !self.nsfw_fetch_wanted() {
                 return;
             }
             if self.fetch_nsfw_models() {
