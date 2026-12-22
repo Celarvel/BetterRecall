@@ -4667,6 +4667,13 @@ impl AgentHost {
             || crate::util::try_lock_recover(&self.bench_lock, "bench_lock").is_none()
     }
 
+    // PRIVACY: An install restarts the agent, so it waits while the user paused, locked or used panic.
+    #[doc(hidden)]
+    pub fn idle_and_busy_for_auto_update(&self, idle_ms: i64) -> (i64, bool) {
+        let idle_ms = if self.held_by_user() { 0 } else { idle_ms };
+        (idle_ms, self.is_busy_for_auto_update())
+    }
+
     #[doc(hidden)]
     pub fn set_capture_for_test(&self, cap: Arc<CaptureService>) {
         *self.capture.lock().unwrap_or_else(|e| e.into_inner()) = Some(cap);
@@ -4722,15 +4729,13 @@ impl AgentHost {
                         wait = AUTO_WAKE_INTERVAL;
                         continue;
                     }
-                    // PRIVACY: An install restarts the agent, so it waits while the user paused, locked or used panic.
-                    let idle_ms = if h.held_by_user() {
-                        0
-                    } else {
-                        crate::native::idle_milliseconds()
-                    };
-                    let busy = h.is_busy_for_auto_update();
                     let was_revoked = h.release_key_revoked();
-                    let _ = h.updater.auto_step(Utc::now(), idle_ms, busy, auto_on, &ct);
+                    let _ = h.updater.auto_step_with(
+                        Utc::now(),
+                        &|| h.idle_and_busy_for_auto_update(crate::native::idle_milliseconds()),
+                        auto_on,
+                        &ct,
+                    );
                     if h.release_key_revoked() != was_revoked {
                         h.raise_status(true);
                     }

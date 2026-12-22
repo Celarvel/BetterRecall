@@ -1172,11 +1172,23 @@ impl UpdateManager {
         AgentError::InvalidOperation(msg.to_string())
     }
 
+    #[doc(hidden)]
     pub fn auto_step(
         &self,
         now: DateTime<Utc>,
         idle_ms: i64,
         is_busy: bool,
+        auto_enabled: bool,
+        ct: &CancelToken,
+    ) -> AutoStepOutcome {
+        self.auto_step_with(now, &|| (idle_ms, is_busy), auto_enabled, ct)
+    }
+
+    // PRIVACY: `idle_and_busy` is asked again right before the install, because a check or download before it can take minutes.
+    pub fn auto_step_with(
+        &self,
+        now: DateTime<Utc>,
+        idle_and_busy: &dyn Fn() -> (i64, bool),
         auto_enabled: bool,
         ct: &CancelToken,
     ) -> AutoStepOutcome {
@@ -1225,7 +1237,7 @@ impl UpdateManager {
             }
         }
         if !already_downloaded {
-            if is_busy {
+            if idle_and_busy().1 {
                 return AutoStepOutcome::Deferred;
             }
             let mut last_phase = String::new();
@@ -1238,7 +1250,8 @@ impl UpdateManager {
             }
         }
 
-        if idle_ms < AUTO_IDLE_THRESHOLD_MS || is_busy {
+        let (idle_ms, is_busy) = idle_and_busy();
+        if idle_ms < AUTO_IDLE_THRESHOLD_MS || is_busy || ct.is_cancelled() {
             return if already_downloaded {
                 AutoStepOutcome::Deferred
             } else {

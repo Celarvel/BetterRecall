@@ -2360,3 +2360,45 @@ fn an_installer_that_is_only_in_use_stays_downloaded() {
     assert_eq!(launches.lock().unwrap().len(), 1);
     host.shutdown();
 }
+
+#[test]
+fn a_pause_during_the_download_stops_the_silent_install() {
+    let _why = br_testwhy::why!("S21-B2: idle time, busy and the user's pause or lock were read once before a download of minutes, so Setup restarted BetterRecall although the user came back and paused meanwhile; auto_step asks again right before the install");
+    let dir = TempDir::new("upd-pause-late");
+    let host = make_test_host(&dir);
+    let (priv_pem, pub_pem) = gen_keypair();
+    let server = LocalHttpServer::start(HashMap::new());
+    let rel = make_signed_release("0.3.0", "Setup.exe", b"late-pause".to_vec(), &priv_pem);
+    let entry = populate_release(&server, "v0.3.0", &rel, ReleaseOpts::signed());
+    server.set_file("/releases", serde_json::to_vec(&vec![entry]).unwrap());
+    let (launches, hook) = make_launcher();
+    host.set_update_test_config(Some(UpdateTestConfig {
+        feed_url: server.feed_url(),
+        allowed_prefix: server.release_prefix(),
+        trust_root: Some(pub_pem),
+        current_version: Some("0.2.0".to_string()),
+        fast_retries: true,
+        launcher: Some(hook),
+        now_override: None,
+    }));
+    let exe = DataPaths::updates_dir(&dir.path().join("home")).join("0.3.0").join("Setup.exe");
+    let measure = || {
+        if exe.exists() {
+            host.pause(None, "user");
+        }
+        host.idle_and_busy_for_auto_update(IDLE)
+    };
+    assert_eq!(measure(), (IDLE, false));
+    let t0 = Utc.with_ymd_and_hms(2026, 11, 22, 12, 0, 0).unwrap();
+    let out = host.updater().auto_step_with(t0, &measure, true, &CancelToken::none());
+    assert_eq!(out, AutoStepOutcome::Downloaded);
+    assert!(launches.lock().unwrap().is_empty(), "no install while paused");
+
+    host.resume("user");
+    let resumed = || host.idle_and_busy_for_auto_update(IDLE);
+    let later = t0 + chrono::Duration::minutes(15);
+    let out = host.updater().auto_step_with(later, &resumed, true, &CancelToken::none());
+    assert_eq!(out, AutoStepOutcome::Applied);
+    assert_eq!(launches.lock().unwrap().len(), 1);
+    host.shutdown();
+}
