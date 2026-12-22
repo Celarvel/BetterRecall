@@ -3204,11 +3204,7 @@ impl LauncherView {
                     "This image will be sent to {0} (model {1}, {2}). The text that comes back is shown here and not saved.",
                     &[&provider_display_name(&preview.provider), &preview.model, &preview.endpoint],
                 );
-                let redact_note = if preview.redacted {
-                    tr("Redaction was applied to this copy.")
-                } else {
-                    tr("Not checked for private text: text recognition is off or not installed, so the image is sent exactly as shown.")
-                };
+                let redact_note = crate::views::detail_pane::redaction_note(preview.redacted);
 
                 let mut preview_box = div()
                     .w_full()
