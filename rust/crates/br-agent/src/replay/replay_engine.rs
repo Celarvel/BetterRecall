@@ -785,7 +785,7 @@ fn build_pipelines(shared: &EngineShared, pipelines: &mut Vec<ReplayPipeline>) {
     }
 
     if cfg.lock_memory {
-        MemoryIsolation::set_working_set_floor(ReplayEngine::locked_bytes(
+        MemoryIsolation::reserve_replay(ReplayEngine::locked_bytes(
             cfg.kbps,
             cfg.seconds,
             groups.len() as i32,

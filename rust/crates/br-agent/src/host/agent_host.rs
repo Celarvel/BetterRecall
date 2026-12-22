@@ -2157,7 +2157,7 @@ impl AgentHost {
         } else {
             1
         };
-        MemoryIsolation::set_working_set_floor(crate::replay::ReplayEngine::reserve_bytes(
+        MemoryIsolation::reserve_replay(crate::replay::ReplayEngine::reserve_bytes(
             s,
             outputs,
             &self.core.settings().perf_context(),

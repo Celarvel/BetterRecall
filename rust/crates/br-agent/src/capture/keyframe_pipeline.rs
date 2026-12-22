@@ -558,7 +558,7 @@ impl PipelineInner {
                 .map(|f| f.p.grab.pixels().len())
                 .sum();
             let total = existing + p.grab.pixels().len();
-            MemoryIsolation::reserve_working_set(total as i64);
+            MemoryIsolation::reserve_held_frames(total as i64);
             let _ = p.grab.lock_pixels();
         }
         let monitor = p.grab.monitor;
