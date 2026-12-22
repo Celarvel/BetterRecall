@@ -4582,3 +4582,26 @@ fn every_stuck_old_folder_gets_its_own_cleanup_after_a_restart() {
         assert!(command.is_some_and(|c| c.contains(id)), "{id}");
     }
 }
+
+#[test]
+fn an_interrupted_upgrade_outside_the_default_folder_is_put_back() {
+    let _why = br_testwhy::why!("s21 R7: the restore after a stop between the two renames looked only at the default folder, so an install registered elsewhere stayed lost");
+    use br_installer::install::restore_interrupted_install;
+    let env = TestEnv::new("r7-restore");
+    let mut ctx = env.ctx.clone();
+    ctx.install_dir = env.root.join("apps").join("BetterRecall");
+    let exe = env.build_installer("s1", b"MZ-STUB", "0.9.0", &[(InstallLayout::AGENT_EXE, b"agent"), ("a.dll", b"dll")]);
+    install(&ctx, &exe, &InstallOpts::default()).expect("install");
+    let old = env.root.join("apps").join(format!("{OLD_PREFIX}0011223344556677"));
+    fs::rename(&ctx.install_dir, &old).unwrap();
+    let mut fresh = env.ctx.clone();
+    fresh.use_registered_dir();
+    assert_eq!(fresh.install_dir, env.ctx.install_dir);
+
+    fs::remove_file(old.join("a.dll")).unwrap();
+    assert!(!restore_interrupted_install(&fresh), "a partly deleted folder is not put back");
+    fs::write(old.join("a.dll"), b"dll").unwrap();
+    assert!(restore_interrupted_install(&fresh));
+    fresh.use_registered_dir();
+    assert_eq!(fresh.install_dir, ctx.install_dir);
+}

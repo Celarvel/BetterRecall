@@ -102,19 +102,18 @@ pub(crate) fn old_folder_path(parent: &Path) -> PathBuf {
 }
 
 // LOCK: Caller must hold SETUP_LOCK and SETUP_MUTEX, so a running Setup between its two renames is never disturbed.
-pub(crate) fn restore_interrupted_swap(ctx: &Ctx) -> bool {
-    let missing = fs::symlink_metadata(&ctx.install_dir).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
-    let registered = crate::registry::registered_install_dirs(ctx).contains(&ctx.install_dir);
-    let Some(parent) = ctx.install_dir.parent().filter(|_| missing && registered) else {
+pub(crate) fn restore_interrupted_swap(home: &Path, install_dir: &Path) -> bool {
+    let missing = fs::symlink_metadata(install_dir).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+    let Some(parent) = install_dir.parent().filter(|_| missing) else {
         return false;
     };
     let whole: Vec<PathBuf> = old_folders(parent).into_iter().filter(|d| is_whole_install(d)).collect();
     let [old] = whole.as_slice() else {
         return false;
     };
-    let result = rename_with_retry(old, &ctx.install_dir);
+    let result = rename_with_retry(old, install_dir);
     log_line(
-        &ctx.home,
+        home,
         &format!("swap: an earlier Setup stopped halfway; putting {} back: {result:?}", old.display()),
     );
     result.is_ok()

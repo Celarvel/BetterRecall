@@ -272,7 +272,7 @@ pub fn run_main() -> i32 {
         }
     };
 
-    let ctx = match build_ctx(&args) {
+    let mut ctx = match build_ctx(&args) {
         Ok(c) => c,
         Err(e) => {
             if !args.silent {
@@ -295,8 +295,8 @@ pub fn run_main() -> i32 {
         return e.exit_code();
     }
 
-    if args.action == Action::Install {
-        crate::install::restore_interrupted_install(&ctx);
+    if args.action == Action::Install && crate::install::restore_interrupted_install(&ctx) {
+        ctx.use_registered_dir();
     }
 
     // PRIVACY: Refuse to modify an install that fails integrity verification before showing UI.

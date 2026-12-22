@@ -737,7 +737,9 @@ pub fn restore_interrupted_install(ctx: &Ctx) -> bool {
     let (Ok(_lock), Ok(_mutex)) = (acquire_setup_lock(&ctx.home), acquire_setup_mutex(&ctx.home)) else {
         return false;
     };
-    restore_interrupted_swap(ctx)
+    registry::registered_install_dirs(ctx)
+        .iter()
+        .any(|dir| dir.is_absolute() && restore_interrupted_swap(&ctx.home, dir))
 }
 
 pub fn uninstall(ctx: &Ctx, opts: &UninstallOpts) -> Result<Outcome, InstallError> {
