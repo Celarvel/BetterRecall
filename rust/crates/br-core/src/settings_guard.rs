@@ -157,6 +157,8 @@ impl SettingsGuard {
             return GuardCheckOutcome::Skipped("data key not loaded".to_string());
         };
         let path = DataPaths::settings_guard_file(home);
+        // LOCK: Held from reading the baseline to writing it, so a save at the same moment is not overwritten by an older copy. Dropped before replace(), whose listener takes it.
+        let guard = BASELINE_WRITE.lock().unwrap_or_else(|e| e.into_inner());
 
         let file_cand = if !path.exists() {
             Candidate::Missing
@@ -287,8 +289,10 @@ impl SettingsGuard {
         let mut reconciled = current;
         let restored = restore_weakened_keys_trusting(&baseline, &trust_missing, &mut reconciled);
         if !restored.is_empty() {
+            drop(guard);
+            let mut signed = reconciled.clone();
             match settings_store.replace(reconciled.clone()) {
-                Ok(None) => {}
+                Ok(None) => signed = settings_store.current(),
                 Ok(Some(msg)) => {
                     Log::warn(&format!("settings-guard restore validation failed: {msg}"));
                 }
@@ -296,9 +300,9 @@ impl SettingsGuard {
                     Log::warn_err("settings-guard restore save failed", &e.to_string());
                 }
             }
-            if let Err(e) =
-                write_with_seq(home, &subkey, db, auth.seq.saturating_add(1), &reconciled)
-            {
+            let _g = BASELINE_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+            let seq = newest_valid(home, &subkey, db).map_or(auth.seq, |g| g.seq.max(auth.seq));
+            if let Err(e) = write_with_seq(home, &subkey, db, seq.saturating_add(1), &signed) {
                 Log::warn_err("settings-guard update after restore failed", &e);
             }
             return GuardCheckOutcome::Restored {
@@ -456,7 +460,6 @@ fn hex_nibble(c: u8) -> Option<u8> {
         _ => None,
     }
 }
-
 
 #[cfg(test)]
 mod tests {

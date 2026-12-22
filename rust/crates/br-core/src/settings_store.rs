@@ -562,7 +562,6 @@ fn bad_path(path: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-
 fn read_shared(path: &Path) -> io::Result<String> {
     let share = (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0;
     let mut f = OpenOptions::new().read(true).share_mode(share).open(path)?;
