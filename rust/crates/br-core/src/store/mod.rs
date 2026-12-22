@@ -44,6 +44,8 @@ pub enum StoreError {
     Disposed,
     #[error("Store is not open.")]
     NotOpen,
+    #[error("Not enough free disk space to update the store. Free up at least {0} MB.")]
+    NoSpace(i64),
     #[error("{0}")]
     KeyLost(String),
     #[error("{0}")]

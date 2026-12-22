@@ -261,6 +261,9 @@ impl EncryptedStore {
                     }
                     Log::info(&format!("storage: {total} oldest rows deleted for space"));
                 }
+                if let Err(e) = Self::migrate_fts(st.w()?) {
+                    Log::warn_err("text index: deleted words not removed yet", &e.to_string());
+                }
                 Ok(total)
             })();
             let notice = take_notice_locked(&mut st, "space", None, None, None);

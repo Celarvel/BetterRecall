@@ -6,11 +6,23 @@
 use br_contracts::EmbeddingInfo;
 use br_contracts::ocr_models::{UNREAD_OCR_REV, WINDOWS_OCR_REV};
 
+use crate::log::Log;
 use crate::sqlite::{Connection, Value};
 use crate::store::StoreError;
 use crate::store::encrypted_store::{EncryptedStore, StaleOcrRow, in_list};
+use crate::win32;
 
 const KF_CLEAN_KEY: &str = "kf_clean";
+const SHORTEN_KEY: &str = "shorten_to";
+const SQLITE_FULL: i32 = 13;
+const MB: i64 = 1024 * 1024;
+
+const FILL_SIDE_ROWS: &str = "INSERT OR IGNORE INTO vecspaces(model_id, revision) SELECT DISTINCT model_id, revision FROM vectors;
+     INSERT INTO vecidx(rid, space, dim, ts, kind, app_lc, site, bin)
+       SELECT v.rid, s.id, v.dim, c.ts, c.kind, c.app_lc, c.site, v.bin
+       FROM vectors v CROSS JOIN captures c ON c.rid = v.rid
+       CROSS JOIN vecspaces s ON s.model_id = v.model_id AND s.revision = v.revision
+       WHERE NOT EXISTS(SELECT 1 FROM vecidx x WHERE x.rid = v.rid);";
 
 pub(crate) const OCR_ROWS: &str =
     "captures INDEXED BY ix_captures_ocr WHERE kind IN (0, 2) AND state = 1 AND has_keyframe = 1";
@@ -44,12 +56,18 @@ const SIDE_SCHEMA: &str = "
     CREATE TRIGGER IF NOT EXISTS vectors_side_changed AFTER UPDATE ON vectors BEGIN
       INSERT INTO vecspaces(model_id, revision) SELECT new.model_id, new.revision
         WHERE NOT EXISTS(SELECT 1 FROM vecspaces WHERE model_id = new.model_id AND revision = new.revision);
-      UPDATE vecidx SET dim = new.dim, bin = new.bin,
-        space = (SELECT id FROM vecspaces WHERE model_id = new.model_id AND revision = new.revision)
-        WHERE rid = new.rid;
+      DELETE FROM vecidx WHERE rid = new.rid;
+      INSERT INTO vecidx(rid, space, dim, ts, kind, app_lc, site, bin)
+        SELECT new.rid, (SELECT id FROM vecspaces WHERE model_id = new.model_id AND revision = new.revision),
+               new.dim, c.ts, c.kind, c.app_lc, c.site, new.bin
+        FROM captures c WHERE c.rid = new.rid;
     END;
     CREATE TRIGGER IF NOT EXISTS vectors_side_deleted AFTER DELETE ON vectors BEGIN
       DELETE FROM vecidx WHERE rid = old.rid;
+    END;
+    CREATE TABLE IF NOT EXISTS purge_left(rid INTEGER PRIMARY KEY);
+    CREATE TRIGGER IF NOT EXISTS captures_purge_left AFTER DELETE ON captures BEGIN
+      DELETE FROM purge_left WHERE rid = old.rid;
     END;
     CREATE TRIGGER IF NOT EXISTS captures_kf_added AFTER INSERT ON captures BEGIN
       DELETE FROM meta WHERE k = 'kf_clean';
@@ -59,23 +77,121 @@ const SIDE_SCHEMA: &str = "
     END;";
 
 impl EncryptedStore {
-    pub(crate) fn migrate_side_index(w: &Connection) -> Result<(), StoreError> {
+    pub(crate) fn migrate_side_index(&self, w: &Connection) -> Result<(), StoreError> {
+        if w.query_scalar_string("SELECT v FROM meta WHERE k='vecidx'", &[])?
+            .is_some()
+        {
+            // PRIVACY: a full disk must not keep an updated store closed, so a failed repair is tried again at the next open.
+            if let Err(e) = Self::repair_side_rows(w) {
+                Log::warn_err("vector side table not repaired", &e.to_string());
+            }
+            return Ok(());
+        }
+        let count = |sql: &str| w.query_scalar_i64(sql, &[]).map(|n| n.unwrap_or(0));
+        let need = Self::side_index_bytes(
+            count("SELECT count(*) FROM captures")?,
+            count("SELECT count(*) FROM vectors")?,
+        );
+        Self::check_migration_space(win32::free_disk_bytes(&self.home), need)?;
+        Self::fill_side_index(w).map_err(|e| match e {
+            StoreError::Sqlite(ref s) if s.code() == Some(SQLITE_FULL) => StoreError::NoSpace(need / MB),
+            other => other,
+        })
+    }
+
+    fn side_index_bytes(captures: i64, vectors: i64) -> i64 {
+        2 * (captures * 150 + vectors * 400) + 8 * MB
+    }
+
+    pub fn check_migration_space(free: Option<i64>, need: i64) -> Result<(), StoreError> {
+        match free {
+            Some(free) if free < need => Err(StoreError::NoSpace(need / MB)),
+            _ => Ok(()),
+        }
+    }
+
+    fn fill_side_index(w: &Connection) -> Result<(), StoreError> {
         let tx = Self::begin_write(w)?;
         w.exec_batch(SIDE_SCHEMA)?;
-        if w.query_scalar_string("SELECT v FROM meta WHERE k='vecidx'", &[])?
-            .is_none()
-        {
-            w.exec_batch(
-                "DELETE FROM vecidx;
-                 INSERT OR IGNORE INTO vecspaces(model_id, revision) SELECT DISTINCT model_id, revision FROM vectors;
-                 INSERT INTO vecidx(rid, space, dim, ts, kind, app_lc, site, bin)
-                   SELECT v.rid, s.id, v.dim, c.ts, c.kind, c.app_lc, c.site, v.bin
-                   FROM vectors v CROSS JOIN captures c ON c.rid = v.rid
-                   CROSS JOIN vecspaces s ON s.model_id = v.model_id AND s.revision = v.revision;
-                 INSERT OR REPLACE INTO meta(k, v) VALUES('vecidx', '1');",
-            )?;
+        w.exec_batch("DELETE FROM vecidx")?;
+        w.exec_batch(FILL_SIDE_ROWS)?;
+        w.exec_batch("INSERT OR REPLACE INTO meta(k, v) VALUES('vecidx', '1')")?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn repair_side_rows(w: &Connection) -> Result<(), StoreError> {
+        let differ = w.query_scalar_i64(
+            "SELECT (SELECT count(*) FROM vecidx) <> (SELECT count(*) FROM vectors)",
+            &[],
+        )?;
+        if differ != Some(1) {
+            return Ok(());
+        }
+        let tx = Self::begin_write(w)?;
+        w.exec_batch("DELETE FROM vecidx WHERE NOT EXISTS(SELECT 1 FROM vectors v WHERE v.rid = vecidx.rid)")?;
+        w.exec_batch(FILL_SIDE_ROWS)?;
+        tx.commit()?;
+        Log::info("vector side table repaired");
+        Ok(())
+    }
+
+    pub(crate) fn has_purge_left(w: &Connection) -> Result<bool, StoreError> {
+        Ok(w.query_scalar_i64("SELECT 1 FROM purge_left LIMIT 1", &[])?.is_some())
+    }
+
+    pub(crate) fn purge_left(w: &Connection, limit: usize) -> Result<Vec<i64>, StoreError> {
+        Self::space_ids(
+            w,
+            "SELECT rid FROM purge_left ORDER BY rid LIMIT $n",
+            &[("$n", Value::Int64(limit as i64))],
+        )
+    }
+
+    // PRIVACY: SQLite hands a deleted rid out again; the trigger on captures takes every deleted rid out of purge_left, so a new capture with that rid stays.
+    pub(crate) fn keep_purge_left(w: &Connection, rids: &[i64]) -> Result<(), StoreError> {
+        let tx = Self::begin_write(w)?;
+        for chunk in rids.chunks(500) {
+            w.exec_batch(&format!(
+                "INSERT OR IGNORE INTO purge_left(rid) SELECT rid FROM captures WHERE rid IN ({})",
+                in_list(chunk)
+            ))?;
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn forget_purge_left(w: &Connection, rids: &[i64]) -> Result<(), StoreError> {
+        w.exec_batch(&format!("DELETE FROM purge_left WHERE rid IN ({})", in_list(rids)))?;
+        Ok(())
+    }
+
+    pub(crate) fn shorten_target(w: &Connection, space: &EmbeddingInfo) -> Result<Option<i32>, StoreError> {
+        let v = w.query_scalar_string("SELECT v FROM meta WHERE k=$k", &[("$k", Value::Text(SHORTEN_KEY))])?;
+        Ok(v.and_then(|v| {
+            let mut parts = v.split('\n');
+            let same = parts.next() == Some(space.model_id.as_str()) && parts.next() == Some(space.revision.as_str());
+            if same { parts.next()?.parse().ok() } else { None }
+        }))
+    }
+
+    pub(crate) fn keep_shorten_target(w: &Connection, info: &EmbeddingInfo) -> Result<(), StoreError> {
+        let kept = Self::shorten_target(w, info)?;
+        if kept.is_some_and(|d| d <= info.dim) {
+            return Ok(());
+        }
+        w.execute(
+            "INSERT OR REPLACE INTO meta(k, v) VALUES($k, $v)",
+            &[
+                ("$k", Value::Text(SHORTEN_KEY)),
+                ("$v", Value::Text(&format!("{}\n{}\n{}", info.model_id, info.revision, info.dim))),
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn forget_shorten_target(w: &Connection) -> Result<(), StoreError> {
+        w.execute("DELETE FROM meta WHERE k=$k", &[("$k", Value::Text(SHORTEN_KEY))])?;
         Ok(())
     }
 
@@ -195,24 +311,44 @@ impl EncryptedStore {
         Ok((rows, vectors))
     }
 
-    // PRIVACY: the mark is taken away and synced to disk before the first write, so after a crash or power loss the next start looks for keyframes whose capture is gone.
-    pub(crate) fn take_keyframes_clean(w: &Connection) -> Result<bool, StoreError> {
-        if w.query_scalar_string("SELECT v FROM meta WHERE k=$k", &[("$k", Value::Text(KF_CLEAN_KEY))])?
-            .is_none()
-        {
+    // PRIVACY: names the newest keyframe file as it was at the clean stop, so a restored store.db next to newer keyframe files does not count as clean.
+    fn newest_keyframe_file(&self) -> String {
+        let Some(month) = self.kf_months().pop() else {
+            return "none".to_string();
+        };
+        let meta = std::fs::metadata(self.kf_path(&month)).ok();
+        let changed = meta
+            .as_ref()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis());
+        format!("{month}|{}|{changed}", meta.map_or(0, |m| m.len()))
+    }
+
+    // PRIVACY: the mark is taken away and synced to disk before the first write, so after a crash or power loss the next start looks for keyframes whose capture is gone. If it cannot be taken away (full disk), the sweep runs, and the triggers on captures still remove it with the first change.
+    pub(crate) fn take_keyframes_clean(&self, w: &Connection) -> Result<bool, StoreError> {
+        let Some(mark) =
+            w.query_scalar_string("SELECT v FROM meta WHERE k=$k", &[("$k", Value::Text(KF_CLEAN_KEY))])?
+        else {
             return Ok(false);
-        }
+        };
         w.exec_batch("PRAGMA synchronous=FULL")?;
         let res = w.execute("DELETE FROM meta WHERE k=$k", &[("$k", Value::Text(KF_CLEAN_KEY))]);
         w.exec_batch("PRAGMA synchronous=NORMAL")?;
-        res?;
-        Ok(true)
+        if let Err(e) = res {
+            Log::warn_err("clean-stop mark not removed", &e.to_string());
+            return Ok(false);
+        }
+        Ok(mark == self.newest_keyframe_file())
     }
 
-    pub(crate) fn mark_keyframes_clean(w: &Connection) -> Result<(), StoreError> {
+    pub(crate) fn mark_keyframes_clean(&self, w: &Connection) -> Result<(), StoreError> {
         w.execute(
-            "INSERT OR REPLACE INTO meta(k, v) VALUES($k, '1')",
-            &[("$k", Value::Text(KF_CLEAN_KEY))],
+            "INSERT OR REPLACE INTO meta(k, v) VALUES($k, $v)",
+            &[
+                ("$k", Value::Text(KF_CLEAN_KEY)),
+                ("$v", Value::Text(&self.newest_keyframe_file())),
+            ],
         )?;
         Ok(())
     }

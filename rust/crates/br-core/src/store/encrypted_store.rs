@@ -5,7 +5,7 @@
 //! SQLCipher scheme (`legacy=4`) and a raw 256-bit key, WAL, `secure_delete=ON`.
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -128,7 +128,6 @@ pub(crate) struct WriteState {
     pub(crate) rebuild: Option<MonthRebuild>,
     pub(crate) rebuild_pauses: usize,
     pub(crate) orphans_swept: bool,
-    pub(crate) bulk_left: BTreeSet<i64>,
     pub(crate) mono_ms: MonoClockFn,
     pub(crate) after_rebuild_batch: Option<RebuildHook>,
 }
@@ -246,7 +245,6 @@ impl EncryptedStore {
                 rebuild: None,
                 rebuild_pauses: 0,
                 orphans_swept: false,
-                bulk_left: BTreeSet::new(),
                 mono_ms: default_mono,
                 after_rebuild_batch: None,
             }),
@@ -268,6 +266,7 @@ impl EncryptedStore {
             boot_instant,
         };
         store.open_main()?;
+        store.finish_stopped_purge();
         Ok(store)
     }
 
@@ -448,7 +447,7 @@ impl EncryptedStore {
         let (rows, vectors) = Self::count_rows(&w)?;
         self.rows.store(rows, Ordering::Relaxed);
         self.vectors.store(vectors, Ordering::Relaxed);
-        let clean = Self::take_keyframes_clean(&w)?;
+        let clean = self.take_keyframes_clean(&w)?;
         let mut st = self.wl.lock();
         st.space = space;
         st.orphans_swept = clean;
@@ -490,10 +489,15 @@ impl EncryptedStore {
         )?;
         Self::migrate_chats(w)?;
         Self::migrate_pause_spans(w)?;
-        Self::migrate_fts(w)?;
         Self::migrate_replay_ocr_rev(w)?;
         Self::migrate_fts_split(w)?;
-        Self::migrate_side_index(w)?;
+        self.migrate_side_index(w)?;
+        // PRIVACY: a full disk must not keep the store closed; the flag stays missing, so the next maintenance or delete tries again.
+        if !Self::has_purge_left(w)?
+            && let Err(e) = Self::migrate_fts(w)
+        {
+            Log::warn_err("text index: deleted words not removed yet", &e.to_string());
+        }
         Ok(())
     }
 
@@ -795,7 +799,8 @@ impl EncryptedStore {
                 while Self::truncate_vectors(st.w()?, info.dim)? > 0 {}
                 Log::info(&format!("vectors shortened to {}-d", info.dim));
             }
-            if info.dim > old_space.dim {
+            let stopped_at = Self::shorten_target(st.w()?, info)?;
+            if info.dim > old_space.dim || stopped_at.is_some_and(|d| d < info.dim) {
                 Self::queue_short_vectors(st.w()?, info)?;
             }
             if info.dim != old_space.dim || info.text_revision != old_space.text_revision {
@@ -804,6 +809,9 @@ impl EncryptedStore {
                 if info.dim != old_space.dim {
                     Log::info(&format!("embedding dim {} -> {}", old_space.dim, info.dim));
                 }
+            }
+            if stopped_at.is_some() {
+                Self::forget_shorten_target(st.w()?)?;
             }
             if info.dim < old_space.dim {
                 let _rl = self.rl.lock().expect("rl");
@@ -833,6 +841,10 @@ impl EncryptedStore {
 
         let text_compat = old.as_ref().is_some_and(|o| info.shares_text_tower(o));
         let now = Utc::now().timestamp_millis();
+        let stopped_at = match old {
+            Some(ref o) => Self::shorten_target(st.w()?, o)?,
+            None => None,
+        };
         {
             let w = st.w()?;
             let tx = Self::begin_write(w)?;
@@ -877,6 +889,12 @@ impl EncryptedStore {
                 &[("$now", Value::Int64(now))],
             )?;
             tx.commit()?;
+        }
+        if stopped_at.is_some() {
+            if text_compat {
+                Self::queue_short_vectors(st.w()?, info)?;
+            }
+            Self::forget_shorten_target(st.w()?)?;
         }
         st.space = Some(info.clone());
         if text_compat {
@@ -1151,7 +1169,11 @@ impl EncryptedStore {
         let shorter = st.space.as_ref().is_some_and(|s| {
             s.model_id == info.model_id && s.revision == info.revision && info.dim < s.dim
         });
-        Ok(shorter && Self::truncate_vectors(st.w()?, info.dim)? as i64 == TRUNCATE_BATCH_ROWS)
+        if !shorter {
+            return Ok(false);
+        }
+        Self::keep_shorten_target(st.w()?, info)?;
+        Ok(Self::truncate_vectors(st.w()?, info.dim)? as i64 == TRUNCATE_BATCH_ROWS)
     }
 
     fn truncate_vectors(w: &Connection, dim: i32) -> Result<usize, StoreError> {
@@ -1859,8 +1881,9 @@ impl EncryptedStore {
             let Some(rid) = rid_of(st.w()?, id)? else {
                 return Ok(());
             };
-            let res = self.delete_rows_locked(&mut st, &[rid]).map(|_| {
+            let res = self.delete_rows_locked(&mut st, &[rid]).and_then(|_| {
                 Log::info(&format!("capture dropped ({})", safe_reason(reason)));
+                Self::migrate_fts(st.w()?)
             });
             let notice = take_notice_locked(&mut st, "drop", None, None, None);
             (res, notice)
@@ -1918,7 +1941,6 @@ impl EncryptedStore {
             for &rid in chunk {
                 self.index.remove(rid);
                 st.inflight.remove(&rid);
-                st.bulk_left.remove(&rid);
             }
             for (m, l) in months {
                 if let Some(kc) = self.kf_conn(st, &m, false)? {
@@ -1954,14 +1976,34 @@ impl EncryptedStore {
             {
                 let mut st = self.enter_write_priority();
                 st.check_open()?;
-                let slice: Vec<i64> = st.bulk_left.iter().copied().take(BULK_SLICE_ROWS).collect();
+                let slice = Self::purge_left(st.w()?, BULK_SLICE_ROWS)?;
                 if slice.is_empty() {
                     return Ok(total);
                 }
                 self.fts_bulk_delete_on(st.w()?)?;
                 total += self.delete_rows_locked(&mut st, &slice)?;
+                Self::forget_purge_left(st.w()?, &slice)?;
             }
             thread::sleep(FTS_REBUILD_PAUSE);
+        }
+    }
+
+    // PRIVACY: a purge stopped by a crash or an error goes on at the next open, before anyone can read the rows that are left.
+    fn finish_stopped_purge(&self) {
+        let res = (|| -> Result<usize, StoreError> {
+            if !Self::has_purge_left(self.wl.lock().w()?)? {
+                return Ok(0);
+            }
+            let n = self.delete_bulk()?;
+            let st = self.wl.lock();
+            Self::migrate_fts(st.w()?)?;
+            checkpoint_locked(&st);
+            Ok(n)
+        })();
+        match res {
+            Ok(0) => {}
+            Ok(n) => Log::info(&format!("purge finished after a stop: {n} rows removed")),
+            Err(e) => Log::error_err("stopped purge not finished", &e.to_string()),
         }
     }
 
@@ -2105,14 +2147,13 @@ impl EncryptedStore {
         st.check_open()?;
         let rids = Self::select_scope(st.w()?, scope)?;
         let deleted = if rids.len() > BULK_DELETE_ROWS {
-            match Self::fence_and_wipe_traces_locked(&mut st, scope) {
+            let begun = Self::keep_purge_left(st.w()?, &rids)
+                .and_then(|()| Self::fence_and_wipe_traces_locked(&mut st, scope));
+            match begun {
                 Ok(()) => {
-                    // PRIVACY: SQLite hands a deleted rid out again; delete_rows_locked takes every deleted rid out of bulk_left, so a new capture with that rid stays.
-                    st.bulk_left = rids.into_iter().collect();
                     drop(st);
                     let res = self.delete_bulk();
                     st = self.enter_write_priority();
-                    st.bulk_left.clear();
                     res
                 }
                 Err(e) => Err(e),
@@ -3301,9 +3342,14 @@ impl EncryptedStore {
         retention: bool,
         cancel: Option<&AtomicBool>,
     ) -> Result<(), StoreError> {
-        let res = self.run_maintenance_steps(settings, retention, cancel);
+        let mut res = self.run_maintenance_steps(settings, retention, cancel);
         let notice = {
             let mut st = self.wl.lock();
+            // PRIVACY: also after a failed step, deleted words leave the text index in this run. A cancelled run leaves that to the next run, delete or open.
+            if !st.disposed && !matches!(res, Err(StoreError::Cancelled)) {
+                let words = st.w().and_then(Self::migrate_fts);
+                res = res.and(words);
+            }
             if !st.disposed {
                 take_notice_locked(&mut st, "retention", None, None, None)
             } else {
@@ -3371,6 +3417,9 @@ impl EncryptedStore {
             })?
         {
             thread::sleep(FTS_REBUILD_PAUSE);
+        }
+        if bulk {
+            self.maintenance_slice(cancel, |st| Self::migrate_fts(st.w()?))?;
         }
         if retention {
             self.maintenance_slice(cancel, |st| {
@@ -3750,6 +3799,8 @@ impl EncryptedStore {
             newest: None,
             scope: None,
         }));
+        // LOCK: purge_gate comes before wl, so a purge that gives wl back between slices finishes first and does not fail on a closed store.
+        let _gate = self.purge_gate.lock().unwrap_or_else(|e| e.into_inner());
         // LOCK: always acquire wl before rl; never acquire rl before wl.
         let mut st = self.wl.lock();
         let mut rl = self.rl.lock().expect("rl");
@@ -3800,7 +3851,7 @@ impl EncryptedStore {
         }
         if clean
             && let Some(ref w) = st.w
-            && Self::mark_keyframes_clean(w).is_ok()
+            && self.mark_keyframes_clean(w).is_ok()
         {
             let _ = w.exec_batch("PRAGMA wal_checkpoint(TRUNCATE)");
         }
