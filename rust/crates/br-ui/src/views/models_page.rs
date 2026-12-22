@@ -35,6 +35,7 @@ use crate::views::settings_schema::{
     download_size_for, format_decimal_size, has_enough_space, missing_space_bytes, short_revision,
 };
 use crate::views::templates::TransferRate;
+use crate::views::update_page::busy_poll_delay;
 use br_contracts::edition::{Edition, InstallChoice, install_choice, unavailable};
 use br_contracts::embedding_models::{COMPONENT_FULL, COMPONENT_LITE, EMBEDDING_PRECISIONS};
 use br_contracts::ner_models::NER_PRECISIONS;
@@ -165,7 +166,7 @@ struct DownloadConfirm {
 #[derive(Debug, Default)]
 struct OcrPickQueue {
     saving: bool,
-    pending: Option<(&'static str, &'static str)>,
+    pending: Vec<(&'static str, &'static str)>,
 }
 
 impl OcrPickQueue {
@@ -175,7 +176,8 @@ impl OcrPickQueue {
         value: &'static str,
     ) -> Option<(&'static str, &'static str)> {
         if self.saving {
-            self.pending = Some((key, value));
+            self.pending.retain(|(k, _)| *k != key);
+            self.pending.push((key, value));
             None
         } else {
             self.saving = true;
@@ -186,14 +188,14 @@ impl OcrPickQueue {
     fn finish_one(&mut self, ok: bool) -> Option<(&'static str, &'static str)> {
         if !ok {
             self.saving = false;
-            self.pending = None;
+            self.pending.clear();
             return None;
         }
-        if let Some(next) = self.pending.take() {
-            Some(next)
-        } else {
+        if self.pending.is_empty() {
             self.saving = false;
             None
+        } else {
+            Some(self.pending.remove(0))
         }
     }
 
@@ -207,6 +209,8 @@ pub struct ModelsView {
     list: ModelsList,
     busy: bool,
     downloading: bool,
+    polling: bool,
+    drawn: bool,
     ocr_picks: OcrPickQueue,
     progress: Option<br_contracts::ModelsProgress>,
     bytes_per_second: f64,
@@ -301,6 +305,8 @@ impl ModelsView {
             list,
             busy: false,
             downloading: false,
+            polling: false,
+            drawn: true,
             ocr_picks: OcrPickQueue::default(),
             progress: None,
             bytes_per_second: 0.0,
@@ -1071,6 +1077,39 @@ impl ModelsView {
         .detach();
     }
 
+    fn download_elsewhere(&self) -> bool {
+        self.list.downloading && !self.downloading
+    }
+
+    fn poll_download_elsewhere(&mut self, cx: &mut Context<Self>) {
+        if self.polling || !self.agent.is_live() {
+            return;
+        }
+        self.polling = true;
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            for polls in 0.. {
+                cx.background_executor().timer(busy_poll_delay(polls)).await;
+                let still = weak
+                    .update(cx, |this, _| this.download_elsewhere() && std::mem::take(&mut this.drawn))
+                    .unwrap_or(false);
+                if !still {
+                    break;
+                }
+                let a = agent.clone();
+                let res = cx.background_spawn(async move { a.try_refresh_models_list() }).await;
+                let _ = weak.update(cx, |this, cx| {
+                    if let Ok(list) = res {
+                        this.list = list;
+                    }
+                    cx.notify();
+                });
+            }
+            let _ = weak.update(cx, |this, _| this.polling = false);
+        })
+        .detach();
+    }
+
     fn request_download(&mut self, target: String, target_label: String, cx: &mut Context<Self>) {
         self.open_dropdown = None;
         self.dropdown_hi = None;
@@ -1269,6 +1308,10 @@ impl ModelsView {
 impl Render for ModelsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
+        self.drawn = true;
+        if self.download_elsewhere() {
+            self.poll_download_elsewhere(cx);
+        }
         if self.edition_error_locked && !self.agent.status().locked {
             self.edition_error = None;
             self.edition_error_locked = false;
@@ -1381,17 +1424,11 @@ impl Render for ModelsView {
                                     .child(
                                         FluentButton::new("models-cancel-btn")
                                             .label(tr("Cancel"))
+                                            .disabled(self.download_cancel.as_ref().is_none_or(|c| c.is_cancelled()))
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                if let Some(c) = this.download_cancel.take() {
+                                                if let Some(c) = &this.download_cancel {
                                                     c.cancel();
-                                                    cx.notify();
-                                                    return;
                                                 }
-                                                this.downloading = false;
-                                                this.result_banner = Some((
-                                                    InfoBarSeverity::Informational,
-                                                    tr("Download cancelled. Partial files were kept so you can resume later.").to_string(),
-                                                ));
                                                 cx.notify();
                                             })),
                                     ),
@@ -1950,6 +1987,20 @@ mod tests {
         assert_eq!(q.enqueue("ocr.precision", "fp16"), None);
         assert_eq!(q.finish_one(true), Some(("ocr.precision", "fp16")));
         assert!(q.is_saving());
+        assert_eq!(q.finish_one(true), None);
+        assert!(!q.is_saving());
+    }
+
+    #[test]
+    fn quick_picks_of_two_settings_are_both_saved_h20() {
+        let _why = br_testwhy::why!("H20: a pick queued while another was saved replaced the queued pick of a different setting; the queue keeps one pending pick per setting");
+        let mut q = OcrPickQueue::default();
+        q.enqueue("ocr.model", "lite");
+        q.enqueue("ocr.precision", "int8");
+        q.enqueue("ocr.model", "medium");
+        q.enqueue("ocr.precision", "fp16");
+        assert_eq!(q.finish_one(true), Some(("ocr.model", "medium")));
+        assert_eq!(q.finish_one(true), Some(("ocr.precision", "fp16")));
         assert_eq!(q.finish_one(true), None);
         assert!(!q.is_saving());
     }

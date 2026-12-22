@@ -31,6 +31,10 @@ use crate::views::templates::TransferRate;
 
 pub type SettingsChangedCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
+pub(crate) fn busy_poll_delay(polls: u32) -> std::time::Duration {
+    std::time::Duration::from_secs(if polls < 30 { 1 } else { 5 })
+}
+
 pub struct UpdateView {
     agent: Arc<dyn AgentApi>,
     status: UpdateStatus,
@@ -40,6 +44,7 @@ pub struct UpdateView {
     downloading: bool,
     applying: bool,
     polling: bool,
+    drawn: bool,
     progress: Option<br_contracts::UpdateProgress>,
     bytes_per_second: f64,
     download_cancel: Option<br_core::CancelSource>,
@@ -65,6 +70,7 @@ impl UpdateView {
             downloading: false,
             applying: false,
             polling: false,
+            drawn: true,
             progress: None,
             bytes_per_second: 0.0,
             download_cancel: None,
@@ -220,10 +226,10 @@ impl UpdateView {
         self.polling = true;
         let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
-            for _ in 0..30 {
-                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+            for polls in 0.. {
+                cx.background_executor().timer(busy_poll_delay(polls)).await;
                 let still = weak
-                    .read_with(cx, |this, _| this.agent_busy_elsewhere())
+                    .update(cx, |this, _| this.agent_busy_elsewhere() && std::mem::take(&mut this.drawn))
                     .unwrap_or(false);
                 if !still {
                     break;
@@ -465,6 +471,10 @@ impl UpdateView {
 impl Render for UpdateView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
+        self.drawn = true;
+        if self.agent_busy_elsewhere() {
+            self.poll_while_applying(cx);
+        }
         let st = &self.status;
         let busy = self.checking
             || self.downloading
