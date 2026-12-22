@@ -111,7 +111,7 @@ impl NsfwHead {
         }
         let p_yes = Self::p(s_yes, &cal.yes);
         let p_border = Self::p(s_border, &cal.border);
-        let t = threshold.clamp(0.5, 0.95);
+        let t = threshold.clamp(br_contracts::nsfw::THRESHOLD_MIN, br_contracts::nsfw::THRESHOLD_MAX);
         let blocked = p_yes >= t || (self.block_borderline && p_border >= t);
         Ok(HeadScore {
             p_yes,
@@ -286,7 +286,7 @@ mod tests {
 
     #[test]
     fn threshold_clamped() {
-        let _why = br_testwhy::why!("documented: privacy.nsfwThreshold is clamped to 0.5..=0.95 so out-of-range values cannot disable NSFW blocking (agents.md 3.3)");
+        let _why = br_testwhy::why!("documented: privacy.nsfwThreshold is clamped to 0.3..=0.95 so out-of-range values cannot disable NSFW blocking (agents.md 3.3)");
         let b = ArcHeadBackend {
             dev: DeviceInfo::new(DeviceKind::Cpu, "CPU", "CPU", "CPU", None),
             scores: (0.9, -5.0),
@@ -297,5 +297,25 @@ mod tests {
         let res = head.score(&vec![0.0f32; 768], 140, 0.99).unwrap();
         assert!(res.p_yes > 0.95 && res.p_yes < 0.99);
         assert!(res.blocked, "threshold 0.99 must clamp to 0.95");
+    }
+
+    #[test]
+    fn threshold_starts_at_0_3() {
+        let _why = br_testwhy::why!("0.8.0 decision: privacy.nsfwThreshold is used from 0.3 up (was 0.5); a stored 0.1 acts as 0.3, not as 0.1 and not as the default");
+        let blocked = |s: f32, threshold: f64| {
+            let b = ArcHeadBackend {
+                dev: DeviceInfo::new(DeviceKind::Cpu, "CPU", "CPU", "CPU", None),
+                scores: (s, -5.0),
+            };
+            let head = NsfwHead::load(&b, &manifest_with_head(false), Some("fp16")).unwrap().unwrap();
+            let res = head.score(&vec![0.0f32; 768], 140, threshold).unwrap();
+            (res.p_yes, res.blocked)
+        };
+        let (p_above, above) = blocked(-1.0, 0.3);
+        assert!(p_above > 0.3 && p_above < 0.5 && above, "0.3 blocks {p_above}");
+        assert!(!blocked(-1.0, 0.4).1, "{p_above} passes at 0.4");
+        let (p_below, below) = blocked(-1.3, 0.1);
+        assert!(p_below > 0.1 && p_below < 0.3 && !below, "0.1 acts as 0.3, so {p_below} passes");
+        assert!(blocked(-1.0, 0.1).1, "0.1 blocks what 0.3 blocks");
     }
 }

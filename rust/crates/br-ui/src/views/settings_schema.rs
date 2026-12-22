@@ -1274,7 +1274,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         key: "privacy.nsfwThreshold", group: "nsfw", kind: SettingKind::Double,
         label: engine_choice::NSFW_THRESHOLD_LABEL,
         description: Some(engine_choice::NSFW_THRESHOLD_DESC),
-        min: Some(0.5), max: Some(0.95), choices: &[], warning: None,
+        min: Some(br_contracts::nsfw::THRESHOLD_MIN), max: Some(br_contracts::nsfw::THRESHOLD_MAX), choices: &[], warning: None,
         enabled_when: Some(("privacy.nsfwLevel", "!balanced")),
     },
     SettingDescriptor {
@@ -2408,12 +2408,7 @@ pub fn set_string(s: &mut Settings, key: &str, v: String) {
         "ocr.precision" => s.ocr.precision = v,
         "inference.device" => {
             s.inference.device = v;
-            let pair = br_contracts::InferenceSettings {
-                runtime: s.inference.runtime.clone(),
-                device: s.inference.device.clone(),
-                ..Default::default()
-            };
-            if !br_contracts::settings::valid_runtime_pair(&pair) {
+            if !br_contracts::settings::valid_runtime_pair(&s.inference) {
                 s.inference.runtime = "auto".to_string();
             }
         }
@@ -2515,96 +2510,6 @@ fn is_valid_audio_lang(v: &str) -> bool {
     v == "auto" || ((2..=3).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_lowercase()))
 }
 
-fn is_valid_ocr_langs(v: &str) -> bool {
-    if v == "auto" {
-        return true;
-    }
-    let parts: Vec<&str> = v.split(',').map(str::trim).collect();
-    if parts.is_empty() || parts.len() > 16 {
-        return false;
-    }
-    parts.into_iter().all(|tok| {
-        let mut segs = tok.split('-');
-        let Some(base) = segs.next() else {
-            return false;
-        };
-        let base_ok =
-            (2..=3).contains(&base.len()) && base.bytes().all(|b| b.is_ascii_lowercase());
-        if !base_ok {
-            return false;
-        }
-        match segs.next() {
-            None => true,
-            Some(region) => {
-                segs.next().is_none()
-                    && (2..=4).contains(&region.len())
-                    && region.bytes().all(|b| b.is_ascii_alphabetic())
-            }
-        }
-    })
-}
-
-fn is_valid_pipe_name(v: &str) -> bool {
-    if v.is_empty() || v.len() > 64 {
-        return false;
-    }
-    if !v
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-    {
-        return false;
-    }
-    let lower = v.to_ascii_lowercase();
-    !(lower.starts_with("betterrecall.ui")
-        || lower.starts_with("betterrecall.mcp")
-        || lower.starts_with("betterrecall.worker"))
-}
-
-fn is_valid_ai_model(v: &str) -> bool {
-    if v.is_empty() {
-        return true;
-    }
-    let bytes = v.as_bytes();
-    bytes.len() <= 128
-        && bytes[0].is_ascii_alphanumeric()
-        && bytes.iter().all(|&b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'@' | b'-')
-        })
-}
-
-fn is_valid_ai_endpoint(v: &str) -> bool {
-    if v.is_empty() {
-        return true;
-    }
-    if v.chars().any(char::is_whitespace) {
-        return false;
-    }
-    if v.starts_with("https://") && v.len() > "https://".len() {
-        return true;
-    }
-    for prefix in [
-        "http://localhost",
-        "http://127.0.0.1",
-        "http://[::1]",
-    ] {
-        if let Some(rest) = v.strip_prefix(prefix) {
-            if rest.is_empty() || rest.starts_with('/') {
-                return true;
-            }
-            if let Some(after_colon) = rest.strip_prefix(':') {
-                let port_end = after_colon
-                    .find('/')
-                    .unwrap_or(after_colon.len());
-                let port = &after_colon[..port_end];
-                if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
 fn parse_decimal(text: &str) -> Option<f64> {
     if !text.contains('.') && text.matches(',').count() == 1 {
         text.replace(',', ".").parse::<f64>().ok()
@@ -2669,10 +2574,10 @@ pub fn validate_descriptor(
                 .unwrap_or_else(|| get_string(s, d.key));
             match d.key {
                 "audio.language" => is_valid_audio_lang(&v),
-                "ocr.languages" => is_valid_ocr_langs(&v),
-                "ipc.pipeName" => is_valid_pipe_name(&v),
-                "ai.model" => is_valid_ai_model(&v),
-                "ai.endpoint" => is_valid_ai_endpoint(&v),
+                "ocr.languages" => br_contracts::valid_ocr_languages(&v),
+                "ipc.pipeName" => br_contracts::valid_pipe_name(&v),
+                "ai.model" => v.is_empty() || br_contracts::valid_ai_model(&v),
+                "ai.endpoint" => v.is_empty() || br_contracts::valid_ai_endpoint(&v),
                 "integrations.homeAssistantUrl" => is_valid_home_assistant_url(&v),
                 _ => true,
             }
@@ -3125,15 +3030,40 @@ pub fn shortcut_used_by(
     })
 }
 
-pub fn format_decimal_size(bytes: i64) -> String {
-    let clamped = bytes.max(0) as f64;
-    if clamped >= 1_000_000_000.0 {
-        trf("{0} GB", &[&format!("{:.1}", clamped / 1_000_000_000.0)])
-    } else if bytes > 0 && clamped < 100_000.0 {
-        trf("{0} KB", &[&((bytes + 999) / 1000)])
-    } else {
-        trf("{0} MB", &[&format!("{:.1}", clamped / 1_000_000.0)])
+fn size_text(bytes: i64, base: f64, smallest: usize) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut v = bytes.max(0) as f64 / base.powi(smallest as i32);
+    let mut unit = smallest;
+    while (v * 10.0).round() >= base * 10.0 && unit < UNITS.len() - 1 {
+        v /= base;
+        unit += 1;
     }
+    let tenths = (v * 10.0).round();
+    let whole = smallest == 0 && tenths % 10.0 == 0.0;
+    format!("{} {}", crate::i18n::decimal(tenths / 10.0, usize::from(!whole)), UNITS[unit])
+}
+
+pub fn size_in(bytes: u64, base: f64, power: i32, decimals: usize) -> String {
+    let v = bytes as f64 / base.powi(power);
+    crate::i18n::decimal(if decimals == 0 { v.ceil() } else { v }, decimals)
+}
+
+pub fn format_size(bytes: i64) -> String {
+    size_text(bytes, 1024.0, 0)
+}
+
+pub fn format_decimal_size(bytes: i64) -> String {
+    if (1..100_000).contains(&bytes) {
+        return format!("{} KB", size_in(bytes as u64, 1000.0, 1, 0));
+    }
+    size_text(bytes, 1000.0, 2)
+}
+
+pub fn transfer_text(done: u64, total: u64, bytes_per_second: f64) -> String {
+    let speed = trf("{0} MB/s", &[&crate::i18n::decimal(bytes_per_second.max(0.0) / 1e6, 1)]);
+    let gb = total >= 999_950_000;
+    let part = |bytes: u64| size_in(bytes, 1000.0, if gb { 3 } else { 2 }, 1);
+    trf(if gb { "{0} of {1} GB, {2}" } else { "{0} of {1} MB, {2}" }, &[&part(done.min(total)), &part(total), &speed])
 }
 
 pub fn required_free_bytes(download_bytes: i64) -> i64 {
@@ -3368,18 +3298,6 @@ mod tests {
     }
 
     #[test]
-    fn ui_settings_carry_every_contract_key() {
-        let _why = br_testwhy::why!("documented: UI Settings JSON shape must match br_contracts::Settings keys with no missing or extra keys (agents.md 3.10)");
-        let mut contract = Vec::new();
-        flat_keys(&serde_json::to_value(br_contracts::Settings::default()).unwrap(), "", &mut contract);
-        let mut ui = Vec::new();
-        flat_keys(&serde_json::to_value(Settings::default()).unwrap(), "", &mut ui);
-        let missing: Vec<_> = contract.iter().filter(|k| !ui.contains(k)).collect();
-        let extra: Vec<_> = ui.iter().filter(|k| !contract.contains(k)).collect();
-        assert!(missing.is_empty() && extra.is_empty(), "missing {missing:?}, extra {extra:?}");
-    }
-
-    #[test]
     fn nsfw_rows_follow_the_level() {
         let _why = br_testwhy::why!("documented: legacy nsfwGrid/nsfwDetector are removed and nsfwPrecision/nsfwThreshold gating follows privacy.nsfwLevel (agents.md 3.10)");
         assert!(find_descriptor("privacy.nsfwGrid").is_none());
@@ -3421,7 +3339,7 @@ mod tests {
         set_string(&mut s, "inference.device", "cpu".to_string());
         assert_eq!(("openvino", "cpu"), (s.inference.runtime.as_str(), s.inference.device.as_str()));
         assert_eq!(Some("index"), sub_of_key("inference.embeddingModel"));
-        let lite = Settings { inference: crate::mock::InferenceSettings { edition: "lite".into(), ..Default::default() }, ..Default::default() };
+        let lite = Settings { inference: br_contracts::InferenceSettings { edition: "lite".into(), ..Default::default() }, ..Default::default() };
         assert!(!find_descriptor("inference.embeddingModel").unwrap().is_enabled(&lite));
     }
 
@@ -3534,6 +3452,25 @@ mod tests {
         assert!(!allow_purge.is_enabled(&s));
         s.ipc.enabled = true;
         assert!(allow_purge.is_enabled(&s));
+    }
+
+    #[test]
+    fn sizes_pick_the_unit_after_rounding_f17() {
+        let _why = br_testwhy::why!("F17: 999,999,999 bytes read 1000.0 MB, an empty store 0.0 MB and whole sizes got a .0; the unit is picked after rounding and store sizes keep 0 B, whole numbers and TB");
+        const TIB: i64 = 1 << 40;
+        for (bytes, want) in [
+            (0, "0 B"),
+            (1023, "1023 B"),
+            (1536, "1.5 KB"),
+            (20 << 30, "20 GB"),
+            ((1 << 30) - 1, "1 GB"),
+            (TIB + TIB / 2, "1.5 TB"),
+        ] {
+            assert_eq!(format_size(bytes), want);
+        }
+        assert_eq!(format_decimal_size(999_999_999), "1.0 GB");
+        assert_eq!(format_decimal_size(1_500_000_000_000), "1.5 TB");
+        assert_eq!(transfer_text(0, 999_999_999, 0.0), "0.0 of 1.0 GB, 0.0 MB/s");
     }
 
     #[test]

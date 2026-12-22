@@ -27,7 +27,7 @@ use crate::i18n::{tr, trf};
 use crate::mock::{AgentApi, AgentError, UpdateStatus, format_date_time_g};
 use crate::views::presence::LiveSwitches;
 use crate::views::release_notes::{NotesLine, notes_lines};
-use crate::views::settings_schema::format_decimal_size;
+use crate::views::settings_schema::{format_decimal_size, transfer_text};
 use crate::views::templates::TransferRate;
 
 pub type SettingsChangedCallback = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -352,14 +352,8 @@ impl UpdateView {
         if p.phase == "checking" || p.total_bytes == 0 {
             return (None, tr("Checking for updates\u{2026}").to_string());
         }
-        let (done, total) = (p.done_bytes.min(p.total_bytes) as f64, p.total_bytes as f64);
-        let speed = trf("{0} MB/s", &[&crate::i18n::decimal(self.bytes_per_second.max(0.0) / 1_000_000.0, 1)]);
-        let text = if total >= 1_000_000_000.0 {
-            trf("{0} of {1} GB, {2}", &[&crate::i18n::decimal(done / 1e9, 1), &crate::i18n::decimal(total / 1e9, 1), &speed])
-        } else {
-            trf("{0} of {1} MB, {2}", &[&crate::i18n::decimal(done / 1e6, 1), &crate::i18n::decimal(total / 1e6, 1), &speed])
-        };
-        (Some((done / total) as f32), text)
+        let text = transfer_text(p.done_bytes, p.total_bytes, self.bytes_per_second);
+        (Some(p.done_bytes.min(p.total_bytes) as f32 / p.total_bytes as f32), text)
     }
 
     fn check_now(&mut self, cx: &mut Context<Self>) {

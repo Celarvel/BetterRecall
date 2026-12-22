@@ -1,5 +1,5 @@
 //! Embeds the UI's Win32 resources into the exe: the application icon (`assets\icons\app.ico`) as
-//! resource 1 and version information.
+//! resource 1 and version information. Leaves the mock agent out of signed release builds (BR_TRUST_ROOT set).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -10,6 +10,11 @@ fn main() {
     println!("cargo:rerun-if-changed={}", icon.display());
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=RC");
+    println!("cargo:rerun-if-env-changed=BR_TRUST_ROOT");
+    println!("cargo::rustc-check-cfg=cfg(mock_agent)");
+    if std::env::var("BR_TRUST_ROOT").map_or(true, |v| v.trim().is_empty()) {
+        println!("cargo:rustc-cfg=mock_agent");
+    }
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         return;
     }

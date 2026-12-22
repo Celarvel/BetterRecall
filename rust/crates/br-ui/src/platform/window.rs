@@ -586,9 +586,17 @@ pub fn downloads_dir() -> Option<PathBuf> {
     known_folder(&windows::Win32::UI::Shell::FOLDERID_Downloads)
 }
 
-pub fn save_dialog_dir() -> PathBuf {
+pub fn documents_dir() -> Option<PathBuf> {
+    known_folder(&windows::Win32::UI::Shell::FOLDERID_Documents)
+}
+
+pub fn videos_dir() -> Option<PathBuf> {
+    known_folder(&windows::Win32::UI::Shell::FOLDERID_Videos)
+}
+
+pub fn save_dialog_dir(preferred: Option<PathBuf>) -> PathBuf {
     let profile = std::env::var_os("USERPROFILE").map(PathBuf::from);
-    first_existing_dir([pictures_dir(), downloads_dir(), profile]).unwrap_or_else(|| {
+    first_existing_dir([preferred, pictures_dir(), downloads_dir(), profile]).unwrap_or_else(|| {
         let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_string());
         PathBuf::from(format!("{drive}\\"))
     })
@@ -1025,7 +1033,7 @@ mod tests {
     #[test]
     fn save_dialog_dir_is_never_empty() {
         let _why = br_testwhy::why!("A5 (8d46ade): Save as dialog initial directory must always fall back to a non-empty path (agents.md 3.12)");
-        assert!(!save_dialog_dir().as_os_str().is_empty());
+        assert!(!save_dialog_dir(None).as_os_str().is_empty());
     }
 }
 

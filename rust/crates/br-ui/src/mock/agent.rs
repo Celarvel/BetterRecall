@@ -11,6 +11,7 @@ use chrono::{DateTime, Duration, Local, TimeZone as _, Timelike, Utc};
 
 use super::types::*;
 use super::{AgentApi, AgentError, AgentErrors};
+use crate::views::templates::stable_hash;
 
 pub const WRONG_PASSPHRASE: &str = "wrong";
 
@@ -396,14 +397,6 @@ fn screen_text_for(title: &str) -> &str {
         }
         _ => title,
     }
-}
-
-fn stable_hash(s: &str) -> u32 {
-    let mut h: u32 = 2_166_136_261;
-    for b in s.bytes() {
-        h = (h ^ u32::from(b)).wrapping_mul(16_777_619);
-    }
-    h & 0x7FFF_FFFF
 }
 
 fn sha256_hex(data: &[u8]) -> String {
@@ -969,7 +962,8 @@ impl MockAgent {
             }),
         }
     }
-    #[allow(dead_code)]
+
+    #[cfg(test)]
     pub fn resolved_image_tokens(&self) -> i32 {
         let st = self.state.lock().unwrap();
         resolve_ui_image_tokens(&st.settings, st.last_bench.as_ref())
@@ -1105,69 +1099,6 @@ fn matches_purge_scope(scope: &PurgeScope, m: &CaptureMeta, now: DateTime<Utc>) 
     }
 }
 
-fn hsv_to_rgb(h: f64, s: f64, v: f64) -> (u8, u8, u8) {
-    let i = ((h * 6.0) as i32) % 6;
-    let f = h * 6.0 - (h * 6.0).floor();
-    let p = v * (1.0 - s);
-    let q = v * (1.0 - f * s);
-    let t = v * (1.0 - (1.0 - f) * s);
-    let (r, g, b) = match i {
-        0 => (v, t, p),
-        1 => (q, v, p),
-        2 => (p, v, t),
-        3 => (p, q, v),
-        4 => (t, p, v),
-        _ => (v, p, q),
-    };
-    ((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
-}
-
-pub fn render_fallback_bgra(id: &str, app: &str, w: u32, h: u32) -> Vec<u8> {
-    let hash = stable_hash(app);
-    let hue = f64::from(hash & 0xFFFF) / 65535.0;
-    let (br, bg, bb) = hsv_to_rgb(hue, 0.35, 0.92);
-    let (tr, tg, tb) = hsv_to_rgb(hue, 0.55, 0.55);
-    let seed = stable_hash(id);
-    let bar = (h / 12).max(4) as i32;
-    let margin = (w / 24).max(3) as i32;
-    let line_h = (h / 28).max(2) as i32;
-    let w_i = w as i32;
-    let h_i = h as i32;
-
-    let mut out = vec![0u8; (w * h * 4) as usize];
-    for y in 0..h_i {
-        for x in 0..w_i {
-            let (r, g, b) = if y < bar {
-                (tr, tg, tb)
-            } else if x < margin || x > w_i - margin {
-                (br, bg, bb)
-            } else {
-                let rel_y = y - bar - margin;
-                let stride = line_h * 2;
-                let row = rel_y / stride;
-                if row < 0 || (rel_y % stride) >= line_h {
-                    (250, 250, 250)
-                } else {
-                    let row_u = row as u64;
-                    let mix = ((u64::from(seed) >> (row_u % 24)) ^ row_u.wrapping_mul(2_654_435_761)) & 0xFF;
-                    let len = (f64::from(w_i) * (0.35 + 0.55 * (mix as f64) / 255.0)) as i32;
-                    if x - margin < len {
-                        (br / 2, bg / 2, bb / 2)
-                    } else {
-                        (250, 250, 250)
-                    }
-                }
-            };
-            let idx = ((y as u32 * w + x as u32) * 4) as usize;
-            out[idx] = b;
-            out[idx + 1] = g;
-            out[idx + 2] = r;
-            out[idx + 3] = 255;
-        }
-    }
-    out
-}
-
 impl AgentApi for MockAgent {
     fn now(&self) -> DateTime<Utc> {
         self.state.lock().unwrap().now()
@@ -1285,21 +1216,16 @@ impl AgentApi for MockAgent {
 
     fn settings_effective(&self) -> Result<EffectiveSettingsReply, AgentError> {
         let st = self.state.lock().unwrap();
-        let stored_c = to_contract_settings(&st.settings).unwrap_or_default();
         let ctx = br_contracts::performance::PerfContext::default();
-        let mut eff_c = br_contracts::edition::effective_settings(&stored_c, 26_100);
+        let mut eff_c = br_contracts::edition::effective_settings(&st.settings, 26_100);
         br_contracts::performance::apply(&mut eff_c, &ctx);
-        let active = br_contracts::performance::active_mode(&stored_c.performance, &ctx);
+        let active = br_contracts::performance::active_mode(&st.settings.performance, &ctx);
         let mut sources = std::collections::HashMap::new();
-        for (k, _v, src) in br_contracts::performance::sources(&stored_c, &eff_c, &ctx) {
+        for (k, _v, src) in br_contracts::performance::sources(&st.settings, &eff_c, &ctx) {
             sources.insert(k, src.api_str());
         }
-        let eff_ui = serde_json::to_value(&eff_c)
-            .ok()
-            .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or_else(|| st.settings.clone());
         Ok(EffectiveSettingsReply {
-            settings: eff_ui,
+            settings: eff_c,
             sources,
             active_mode: active.as_str().to_string(),
             on_battery: ctx.on_battery,
@@ -1309,9 +1235,8 @@ impl AgentApi for MockAgent {
 
     fn performance_estimate(&self) -> Result<PerformanceEstimateReply, AgentError> {
         let st = self.state.lock().unwrap();
-        let stored_c = to_contract_settings(&st.settings).unwrap_or_default();
         let ctx = br_contracts::performance::PerfContext::default();
-        let mut eff_c = br_contracts::edition::effective_settings(&stored_c, 26_100);
+        let mut eff_c = br_contracts::edition::effective_settings(&st.settings, 26_100);
         br_contracts::performance::apply(&mut eff_c, &ctx);
         let recent = br_contracts::performance::RecentUse {
             captures: 1_200,
@@ -1378,19 +1303,7 @@ impl AgentApi for MockAgent {
             return Err(AgentError::server("Invalid performance.batteryMode."));
         }
         next.capture.consented = st.settings.capture.consented;
-        if let (Some(old_c), Some(new_c)) = (
-            to_contract_settings(&st.settings),
-            to_contract_settings(&next),
-        ) {
-            let weakened = br_contracts::weakened_keys(&old_c, &new_c);
-            if !weakened.is_empty() && !has_fresh_presence(&st) {
-                return Err(AgentError::server(format!(
-                    "{} ({})",
-                    AgentErrors::PRESENCE_REQUIRED,
-                    weakened.join(", ")
-                )));
-            }
-        }
+        refuse_weakened(&st, &st.settings, &next)?;
         if !next.privacy.search_history {
             st.history.clear();
         }
@@ -1431,37 +1344,13 @@ impl AgentApi for MockAgent {
             } else {
                 candidate.mcp.bypass_permissions = value;
             }
-            if let (Some(old_c), Some(new_c)) = (
-                to_contract_settings(&before),
-                to_contract_settings(&candidate),
-            ) {
-                let weakened = br_contracts::weakened_keys(&old_c, &new_c);
-                if !weakened.is_empty() && !has_fresh_presence(&st) {
-                    return Err(AgentError::server(format!(
-                        "{} ({})",
-                        AgentErrors::PRESENCE_REQUIRED,
-                        weakened.join(", ")
-                    )));
-                }
-            }
+            refuse_weakened(&st, &before, &candidate)?;
             st.settings = candidate;
             return Ok(st.settings.clone());
         }
         if key == "developer.mode" {
             candidate.developer.mode = value;
-            if let (Some(old_c), Some(new_c)) = (
-                to_contract_settings(&before),
-                to_contract_settings(&candidate),
-            ) {
-                let weakened = br_contracts::weakened_keys(&old_c, &new_c);
-                if !weakened.is_empty() && !has_fresh_presence(&st) {
-                    return Err(AgentError::server(format!(
-                        "{} ({})",
-                        AgentErrors::PRESENCE_REQUIRED,
-                        weakened.join(", ")
-                    )));
-                }
-            }
+            refuse_weakened(&st, &before, &candidate)?;
             let changed = st.settings.developer.mode != value;
             st.settings.developer.mode = value;
             if value {
@@ -1562,19 +1451,7 @@ impl AgentApi for MockAgent {
             "update.auto" => s.update.auto = value,
             _ => return Err(AgentError::server(format!("Invalid {key}."))),
         }
-        if let (Some(old_c), Some(new_c)) = (
-            to_contract_settings(&before),
-            to_contract_settings(&candidate),
-        ) {
-            let weakened = br_contracts::weakened_keys(&old_c, &new_c);
-            if !weakened.is_empty() && !has_fresh_presence(&st) {
-                return Err(AgentError::server(format!(
-                    "{} ({})",
-                    AgentErrors::PRESENCE_REQUIRED,
-                    weakened.join(", ")
-                )));
-            }
-        }
+        refuse_weakened(&st, &before, &candidate)?;
         if !candidate.privacy.search_history {
             st.history.clear();
         }
@@ -2148,13 +2025,12 @@ impl AgentApi for MockAgent {
         Ok(purged)
     }
 
-    fn export_captures(
+    fn export_preview(
         &self,
         from: DateTime<Utc>,
         to: DateTime<Utc>,
         app: Option<&str>,
         _jpeg: bool,
-        _dry_run: bool,
     ) -> Result<ExportResult, AgentError> {
         let mut st = self.state.lock().unwrap();
         let now = st.now();
@@ -2255,8 +2131,8 @@ impl AgentApi for MockAgent {
         let capture_title = row.meta.title.clone();
         let capture_app = row.meta.app.clone();
         let provider = st.settings.ai.provider.clone();
-        let model = st.settings.ai.effective_model();
-        let endpoint = st.settings.ai.effective_endpoint();
+        let model = br_contracts::AiDefaults::effective_model(&st.settings.ai);
+        let endpoint = br_contracts::AiDefaults::effective_endpoint(&st.settings.ai);
         st.token_seq += 1;
         let token = format!("dt_{:08x}", st.token_seq);
         st.describe_tokens
@@ -2298,7 +2174,7 @@ impl AgentApi for MockAgent {
             .map(|r| (r.meta.app.clone(), r.meta.title.clone()))
             .unwrap_or_else(|| ("an app".to_string(), String::new()));
         let provider = st.settings.ai.provider.clone();
-        let model = st.settings.ai.effective_model();
+        let model = br_contracts::AiDefaults::effective_model(&st.settings.ai);
         let app_clean = app_name(&app);
         let text = format!(
             "(Mock description) The screen shows {app_clean} with the window \"{title}\". The user appears to be reading and editing its content."
@@ -3292,8 +3168,8 @@ fn build_ai_status(st: &MockState) -> AiStatus {
         enabled: st.settings.ai.enabled,
         key_set: st.ai_key_set,
         provider: st.settings.ai.provider.clone(),
-        model: st.settings.ai.effective_model(),
-        endpoint: st.settings.ai.effective_endpoint(),
+        model: br_contracts::AiDefaults::effective_model(&st.settings.ai),
+        endpoint: br_contracts::AiDefaults::effective_endpoint(&st.settings.ai),
         usage: Some(AiUsage {
             day: today,
             requests: 12,
@@ -3301,15 +3177,9 @@ fn build_ai_status(st: &MockState) -> AiStatus {
             request_limit: st.settings.ai.daily_requests,
             token_limit: st.settings.ai.daily_tokens,
         }),
-        local: st
-            .settings
-            .ai
-            .effective_endpoint()
+        local: br_contracts::AiDefaults::effective_endpoint(&st.settings.ai)
             .starts_with("http://localhost")
-            || st
-                .settings
-                .ai
-                .effective_endpoint()
+            || br_contracts::AiDefaults::effective_endpoint(&st.settings.ai)
                 .starts_with("http://127.0.0.1"),
     }
 }
@@ -3860,63 +3730,6 @@ fn build_mock_bench(settings: &Settings, ts: DateTime<Utc>, rows: i64) -> BenchR
     }
 }
 
-pub fn effective_unlock_mode(agent: &dyn AgentApi) -> EffectiveUnlockMode {
-    if agent.password_fallback() {
-        return EffectiveUnlockMode::Password;
-    }
-
-    let st = agent.status();
-    let settings = agent.settings();
-    let pw = agent.password_status();
-
-    if st.unlock_needs.eq_ignore_ascii_case("passphrase") {
-        return EffectiveUnlockMode::Passphrase;
-    }
-    if st.unlock_needs.eq_ignore_ascii_case("newpassphrase") {
-        return EffectiveUnlockMode::NewPassphrase;
-    }
-    if st.unlock_needs.eq_ignore_ascii_case("password") {
-        return EffectiveUnlockMode::Password;
-    }
-    if st.unlock_needs.eq_ignore_ascii_case("hello") {
-        if !pw.hello_available && pw.set {
-            return EffectiveUnlockMode::Password;
-        }
-        return EffectiveUnlockMode::Hello;
-    }
-
-    if st.pause_reason.as_deref() == Some("keylocked") {
-        return EffectiveUnlockMode::Passphrase;
-    }
-
-    if settings
-        .security
-        .unlock_method
-        .eq_ignore_ascii_case("password")
-    {
-        return EffectiveUnlockMode::Password;
-    }
-
-    if settings
-        .security
-        .key_protection
-        .eq_ignore_ascii_case("passphrase")
-    {
-        return EffectiveUnlockMode::Passphrase;
-    }
-
-    if settings
-        .security
-        .unlock_method
-        .eq_ignore_ascii_case("password")
-        || (!pw.hello_available && pw.set)
-    {
-        return EffectiveUnlockMode::Password;
-    }
-
-    EffectiveUnlockMode::Hello
-}
-
 const MOCK_OSI_CHECKS: [(&str, &str, &str); 22] = [
     ("accessibility-binary", "Accessibility binary integrity", "critical"),
     ("ifeo-debugger", "Image File Execution Options debugger", "critical"),
@@ -4067,9 +3880,12 @@ fn mock_os_integrity(st: &MockState) -> br_contracts::OsIntegrityState {
     out
 }
 
-fn to_contract_settings(s: &Settings) -> Option<br_contracts::Settings> {
-    let val = serde_json::to_value(s).ok()?;
-    serde_json::from_value(val).ok()
+fn refuse_weakened(st: &MockState, old: &Settings, new: &Settings) -> Result<(), AgentError> {
+    let weakened = br_contracts::weakened_keys(old, new);
+    if weakened.is_empty() || has_fresh_presence(st) {
+        return Ok(());
+    }
+    Err(AgentError::server(format!("{} ({})", AgentErrors::PRESENCE_REQUIRED, weakened.join(", "))))
 }
 
 fn has_fresh_presence(st: &MockState) -> bool {
@@ -4087,6 +3903,7 @@ fn has_fresh_presence(st: &MockState) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mock::effective_unlock_mode;
 
     #[test]
     fn bypass_needs_a_fresh_unlock_and_tools_and_approvals_persist() {

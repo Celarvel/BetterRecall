@@ -119,16 +119,6 @@ fn dest_line(spec: &ShotSpec) -> String {
     }
 }
 
-fn format_size(bytes: usize) -> String {
-    if bytes >= 1024 * 1024 {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    } else if bytes >= 1024 {
-        format!("{} KB", bytes.div_ceil(1024))
-    } else {
-        format!("{bytes} B")
-    }
-}
-
 struct ShotPromptView {
     spec: ShotSpec,
     image: SharedImage,
@@ -184,7 +174,7 @@ impl Render for ShotPromptView {
             "{} x {}  |  {}  |  {fmt}",
             self.spec.width,
             self.spec.height,
-            format_size(self.spec.bytes)
+            crate::views::settings_schema::format_size(self.spec.bytes as i64)
         );
         let countdown = trf("No answer in {0} s blocks this screenshot.", &[&self.seconds_left]);
         v_flex()

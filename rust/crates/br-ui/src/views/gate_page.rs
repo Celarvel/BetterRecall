@@ -28,6 +28,7 @@ use crate::mock::{
     AgentApi, AgentError, AgentErrors, GATE_MAX_ENCODED_BYTES, GateEditBeginReply, GateListReply,
     GateRuleInfo, GateRunRecord, format_date_time_g, format_relative_time, friendly_error_text,
 };
+use crate::views::notices::{hide_notice, notice_is_hidden};
 use crate::views::presence::{
     HelloPresenceOutcome, PRESENCE_CANCEL_TEXT, PresenceStart, classify_hello_presence,
     decide_presence_start, render_presence_password_dialog,
@@ -284,7 +285,7 @@ impl GateView {
         }
         let s = self.agent.settings();
         if !s.ipc.work_while_locked
-            || s.ui.notices_hidden.split(',').any(|x| x.trim() == NOTICE_GATE_LOCKED)
+            || notice_is_hidden(&s.ui.notices_hidden, NOTICE_GATE_LOCKED)
         {
             return;
         }
@@ -296,11 +297,6 @@ impl GateView {
         self.notice_pending = false;
         self.notice_armed = true;
         cx.notify();
-        let mut hidden = self.agent.settings().ui.notices_hidden.trim().to_string();
-        if !hidden.is_empty() {
-            hidden.push(',');
-        }
-        hidden.push_str(NOTICE_GATE_LOCKED);
         let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
             let res = cx
@@ -310,7 +306,7 @@ impl GateView {
                     } else {
                         Ok(())
                     };
-                    let hide = agent.set_string_setting("ui.noticesHidden", hidden).map(|_| ());
+                    let hide = hide_notice(&*agent, NOTICE_GATE_LOCKED);
                     off.and(hide)
                 })
                 .await;
@@ -715,9 +711,7 @@ impl GateView {
             cx.notify();
             return;
         }
-        let start_dir = std::env::var_os("USERPROFILE")
-            .map(|h| std::path::PathBuf::from(h).join("Documents"))
-            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let start_dir = crate::platform::save_dialog_dir(crate::platform::documents_dir());
         let Some(hold) = crate::platform::claim_file_dialog() else {
             return;
         };

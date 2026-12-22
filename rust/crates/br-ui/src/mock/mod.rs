@@ -4,16 +4,18 @@
 //! Agent API abstraction (`AgentApi`) and deterministic in-process `MockAgent` ported from
 //! `src/BetterRecall.UI/Logic/Mock/MockAgent.cs` and `MockBench.cs`.
 
+#[cfg(any(test, mock_agent))]
 pub mod agent;
 pub mod types;
 
-pub use agent::{MockAgent, MockOptions, effective_unlock_mode, render_fallback_bgra};
+#[cfg(any(test, mock_agent))]
+pub use agent::{MockAgent, MockOptions};
 pub use types::*;
 
 use std::path::PathBuf;
 
 use br_contracts::{ChatEvent, ModelsProgress, UpdateProgress};
-use br_core::CancelToken;
+use br_core::{CancelToken, CommandProcessor};
 use chrono::{DateTime, Utc};
 
 use crate::i18n::{tr, trf};
@@ -30,49 +32,41 @@ pub enum AgentErrorKind {
     Protocol,
 }
 
-#[allow(dead_code)]
 pub struct AgentErrors;
 
-#[allow(dead_code)]
 impl AgentErrors {
-    pub const STORE_LOCKED: &'static str = "Store is locked.";
-    pub const STORE_NOT_OPEN: &'static str = "Store is not open.";
-    pub const UNLOCK_CANCELLED: &'static str = "Unlock cancelled.";
-    pub const WRONG_PASSPHRASE: &'static str = "Wrong passphrase.";
-    pub const UNLOCK_REQUIRED: &'static str = "Unlock required.";
-    pub const PRESENCE_REQUIRED: &'static str = "Presence confirmation required.";
+    pub const STORE_LOCKED: &'static str = CommandProcessor::ERR_LOCKED;
+    pub const STORE_NOT_OPEN: &'static str = CommandProcessor::ERR_NOT_OPEN;
+    pub const UNLOCK_CANCELLED: &'static str = CommandProcessor::ERR_UNLOCK_CANCELLED;
+    pub const WRONG_PASSPHRASE: &'static str = CommandProcessor::ERR_WRONG_PASSPHRASE;
+    pub const UNLOCK_REQUIRED: &'static str = CommandProcessor::ERR_UNLOCK_REQUIRED;
+    pub const PRESENCE_REQUIRED: &'static str = CommandProcessor::ERR_PRESENCE_REQUIRED;
     pub const GATE_PRESENCE_REQUIRED: &'static str = "Confirm presence first.";
-    pub const AUDIO_MODELS: &'static str = "Audio models are not installed.";
-    pub const NOT_FOUND: &'static str = "Not found.";
-    pub const INVALID_TOKEN: &'static str = "Invalid or expired token.";
-    pub const INTERNAL: &'static str = "Internal error.";
-    pub const CLIENT_NOT_ALLOWED: &'static str = "Client not allowed.";
-    pub const INVALID_JSON: &'static str = "Invalid JSON.";
-    pub const WRONG_PASSWORD: &'static str = "Wrong password.";
-    pub const NO_PASSWORD: &'static str = "No unlock password is set.";
-    pub const HELLO_NOT_CONFIGURED: &'static str = "Windows Hello is not set up.";
-    pub const HELLO_DISABLED_BY_POLICY: &'static str = "Windows Hello is disabled by policy.";
-    pub const HELLO_MISSING: &'static str =
-        "Windows Hello is not available: unlock with the password (config security.unlockMethod).";
+    pub const AUDIO_MODELS: &'static str = CommandProcessor::ERR_AUDIO_MODELS;
+    pub const NOT_FOUND: &'static str = CommandProcessor::ERR_NOT_FOUND;
+    pub const INVALID_TOKEN: &'static str = CommandProcessor::ERR_TOKEN;
+    pub const INTERNAL: &'static str = CommandProcessor::ERR_INTERNAL;
+    pub const WRONG_PASSWORD: &'static str = CommandProcessor::ERR_WRONG_PASSWORD;
+    pub const NO_PASSWORD: &'static str = CommandProcessor::ERR_NO_PASSWORD;
+    pub const HELLO_NOT_CONFIGURED: &'static str = CommandProcessor::ERR_HELLO_NOT_CONFIGURED;
+    pub const HELLO_DISABLED_BY_POLICY: &'static str = CommandProcessor::ERR_HELLO_DISABLED_BY_POLICY;
+    pub const HELLO_MISSING: &'static str = CommandProcessor::ERR_HELLO_MISSING;
+    pub const PURGED_DURING: &'static str = CommandProcessor::ERR_PURGED_DURING;
+    pub const SETTINGS_UNREADABLE: &'static str = br_core::SettingsStore::ERR_UNREADABLE;
+    pub const PASSWORD_RULE: &'static str = CommandProcessor::ERR_PASSWORD_RULE;
+    pub const PASSWORD_IN_USE: &'static str = CommandProcessor::ERR_PASSWORD_IN_USE;
+    pub const PASSPHRASE_RULE: &'static str = CommandProcessor::ERR_PASSPHRASE_RULE;
+    pub const PASSPHRASE_FIRST: &'static str = CommandProcessor::ERR_PASSPHRASE_FIRST;
+    pub const PASSPHRASE_NEEDED: &'static str = CommandProcessor::ERR_PASSPHRASE_NEEDED;
+    pub const PASSPHRASE_NEEDS_HELLO: &'static str = CommandProcessor::ERR_PASSPHRASE_NEEDS_HELLO;
+    pub const AI_OFF: &'static str = CommandProcessor::ERR_AI_OFF;
+    pub const NO_API_KEY: &'static str = CommandProcessor::ERR_NO_API_KEY;
+    pub const API_KEY_RULE: &'static str = CommandProcessor::ERR_API_KEY_RULE;
+    pub const NO_IMAGE: &'static str = CommandProcessor::ERR_NO_IMAGE;
+    pub const PROVIDER_UNREACHABLE: &'static str = CommandProcessor::ERR_PROVIDER_UNREACHABLE;
+    pub const PROVIDER_TIMEOUT: &'static str = CommandProcessor::ERR_PROVIDER_TIMEOUT;
     pub const PURGE_PENDING: &'static str =
         "Not everything is deleted yet. BetterRecall deletes the rest as soon as it can.";
-    pub const PURGED_DURING: &'static str = "A purge ran during the export; nothing was written.";
-    pub const SETTINGS_UNREADABLE: &'static str =
-        "settings.json could not be read. Reset the settings or fix the file first.";
-    pub const PASSWORD_RULE: &'static str = "Password must be 6 to 256 characters.";
-    pub const PASSWORD_IN_USE: &'static str = "Password in use (config security.unlockMethod).";
-    pub const PASSPHRASE_RULE: &'static str = "A new passphrase must be 8 to 1024 characters.";
-    pub const PASSPHRASE_FIRST: &'static str = "Set the passphrase first: with security.unlockMethod hello, unlock with the new passphrase, then switch to password.";
-    pub const PASSPHRASE_NEEDED: &'static str =
-        "Unlock with the data-key passphrase to change security.keyProtection.";
-    pub const PASSPHRASE_NEEDS_HELLO: &'static str =
-        "Passphrase key protection with security.unlockMethod hello requires Windows Hello.";
-    pub const AI_OFF: &'static str = "Cloud describe is off (config ai.enabled).";
-    pub const NO_API_KEY: &'static str = "API key not set.";
-    pub const API_KEY_RULE: &'static str = "Invalid API key.";
-    pub const NO_IMAGE: &'static str = "No image to describe.";
-    pub const PROVIDER_UNREACHABLE: &'static str = "Provider unreachable.";
-    pub const PROVIDER_TIMEOUT: &'static str = "Provider timed out.";
 
     pub fn is_presence_required(error: &str) -> bool {
         error.starts_with(Self::PRESENCE_REQUIRED)
@@ -95,7 +89,7 @@ impl AgentErrors {
 
     pub fn retry_after(error: Option<&str>) -> Option<i32> {
         let e = error?;
-        let rest = e.strip_prefix("Too many attempts. Try again in ")?;
+        let rest = e.strip_prefix(CommandProcessor::ERR_TOO_MANY_PREFIX)?;
         let num = rest.strip_suffix(" s.")?;
         num.parse::<i32>().ok()
     }
@@ -136,6 +130,63 @@ pub fn purge_confirm_fresh(agent: &dyn AgentApi, scope: PurgeScope, shown: usize
             }
         }
     }
+}
+
+pub fn effective_unlock_mode(agent: &dyn AgentApi) -> EffectiveUnlockMode {
+    if agent.password_fallback() {
+        return EffectiveUnlockMode::Password;
+    }
+
+    let st = agent.status();
+    let settings = agent.settings();
+    let pw = agent.password_status();
+
+    if st.unlock_needs.eq_ignore_ascii_case("passphrase") {
+        return EffectiveUnlockMode::Passphrase;
+    }
+    if st.unlock_needs.eq_ignore_ascii_case("newpassphrase") {
+        return EffectiveUnlockMode::NewPassphrase;
+    }
+    if st.unlock_needs.eq_ignore_ascii_case("password") {
+        return EffectiveUnlockMode::Password;
+    }
+    if st.unlock_needs.eq_ignore_ascii_case("hello") {
+        if !pw.hello_available && pw.set {
+            return EffectiveUnlockMode::Password;
+        }
+        return EffectiveUnlockMode::Hello;
+    }
+
+    if st.pause_reason.as_deref() == Some("keylocked") {
+        return EffectiveUnlockMode::Passphrase;
+    }
+
+    if settings
+        .security
+        .unlock_method
+        .eq_ignore_ascii_case("password")
+    {
+        return EffectiveUnlockMode::Password;
+    }
+
+    if settings
+        .security
+        .key_protection
+        .eq_ignore_ascii_case("passphrase")
+    {
+        return EffectiveUnlockMode::Passphrase;
+    }
+
+    if settings
+        .security
+        .unlock_method
+        .eq_ignore_ascii_case("password")
+        || (!pw.hello_available && pw.set)
+    {
+        return EffectiveUnlockMode::Password;
+    }
+
+    EffectiveUnlockMode::Hello
 }
 
 impl AgentErrors {
@@ -242,7 +293,6 @@ pub struct AgentError {
     pub message: String,
 }
 
-#[allow(dead_code)]
 impl AgentError {
     pub fn locked() -> Self {
         Self {
@@ -255,27 +305,6 @@ impl AgentError {
         Self {
             kind: AgentErrorKind::NotRunning,
             message: friendly_error_text(AgentErrorKind::NotRunning, None),
-        }
-    }
-
-    pub fn not_trusted() -> Self {
-        Self {
-            kind: AgentErrorKind::NotTrusted,
-            message: friendly_error_text(AgentErrorKind::NotTrusted, None),
-        }
-    }
-
-    pub fn not_open() -> Self {
-        Self {
-            kind: AgentErrorKind::NotOpen,
-            message: friendly_error_text(AgentErrorKind::NotOpen, None),
-        }
-    }
-
-    pub fn protocol(msg: impl Into<String>) -> Self {
-        Self {
-            kind: AgentErrorKind::Protocol,
-            message: msg.into(),
         }
     }
 
@@ -302,7 +331,6 @@ impl std::fmt::Display for AgentError {
 
 impl std::error::Error for AgentError {}
 
-#[allow(dead_code)]
 pub trait AgentApi: Send + Sync {
     fn is_live(&self) -> bool {
         false
@@ -312,9 +340,6 @@ pub trait AgentApi: Send + Sync {
     }
     fn has_status(&self) -> bool {
         true
-    }
-    fn server_pid(&self) -> i32 {
-        0
     }
     fn password_fallback(&self) -> bool {
         false
@@ -414,13 +439,12 @@ pub trait AgentApi: Send + Sync {
 
     fn purge_preview(&self, scope: PurgeScope) -> Result<PurgeConfirmReply, AgentError>;
     fn purge_confirm(&self, token: &str) -> Result<usize, AgentError>;
-    fn export_captures(
+    fn export_preview(
         &self,
         from: DateTime<Utc>,
         to: DateTime<Utc>,
         app: Option<&str>,
         jpeg: bool,
-        dry_run: bool,
     ) -> Result<ExportResult, AgentError>;
     fn export_captures_to(
         &self,
@@ -431,7 +455,7 @@ pub trait AgentApi: Send + Sync {
         _path: &str,
         _ct: &CancelToken,
     ) -> Result<ExportResult, AgentError> {
-        self.export_captures(from, to, app, jpeg, false)
+        self.export_preview(from, to, app, jpeg)
     }
     fn purge_all(
         &self,

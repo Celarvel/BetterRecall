@@ -30,9 +30,10 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption};
 use crate::mock::{AgentApi, AgentError, ModelsList, friendly_error_text};
 use crate::i18n::{tr, trf};
+use crate::views::notices::{hide_notice, notice_is_hidden};
 use crate::views::presence::{PresenceCall, PresencePrompt};
 use crate::views::settings_schema::{
-    download_size_for, format_decimal_size, has_enough_space, missing_space_bytes, short_revision,
+    download_size_for, format_decimal_size, has_enough_space, missing_space_bytes, transfer_text, short_revision,
 };
 use crate::views::templates::TransferRate;
 use crate::views::update_page::busy_poll_delay;
@@ -110,10 +111,6 @@ pub(crate) const NOTICE_EMB_PRECISION: &str = "embPrecision";
 const CHOICES_OCR: &str = "ocr";
 const CHOICES_EMBEDDING: &str = "embedding";
 const CHOICES_NER: &str = "ner";
-
-fn notice_is_hidden(hidden: &str, id: &str) -> bool {
-    hidden.split(',').any(|x| x.trim() == id)
-}
 
 fn ner_precision_choice(value: &str) -> Option<(&'static str, &'static str)> {
     match value {
@@ -578,18 +575,9 @@ impl ModelsView {
     fn close_notice(&mut self, id: &'static str, cx: &mut Context<Self>) {
         self.notice_closed = true;
         cx.notify();
-        let current = self.agent.settings().ui.notices_hidden;
-        if notice_is_hidden(&current, id) {
-            return;
-        }
-        let mut value = current.trim().to_string();
-        if !value.is_empty() {
-            value.push(',');
-        }
-        value.push_str(id);
         let agent = self.agent.clone();
         cx.background_spawn(async move {
-            let _ = agent.set_string_setting("ui.noticesHidden", value);
+            let _ = hide_notice(&*agent, id);
         })
         .detach();
     }
@@ -1924,14 +1912,8 @@ impl ModelsView {
         if p.phase == "checking" || p.total_bytes == 0 {
             return None;
         }
-        let (done, total) = (p.done_bytes as f64, p.total_bytes as f64);
-        let speed = trf("{0} MB/s", &[&crate::i18n::decimal(self.bytes_per_second.max(0.0) / 1_000_000.0, 1)]);
-        let text = if total >= 1_000_000_000.0 {
-            trf("{0} of {1} GB, {2}", &[&crate::i18n::decimal(done / 1e9, 1), &crate::i18n::decimal(total / 1e9, 1), &speed])
-        } else {
-            trf("{0} of {1} MB, {2}", &[&crate::i18n::decimal(done / 1e6, 1), &crate::i18n::decimal(total / 1e6, 1), &speed])
-        };
-        Some(((done.min(total) / total) as f32, text))
+        let text = transfer_text(p.done_bytes, p.total_bytes, self.bytes_per_second);
+        Some((p.done_bytes.min(p.total_bytes) as f32 / p.total_bytes as f32, text))
     }
 }
 

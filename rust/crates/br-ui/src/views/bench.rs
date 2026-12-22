@@ -1018,9 +1018,8 @@ fn follow_up_failed_text(
     msg
 }
 
-fn format_one_dec(v: f64) -> String {
-    let s = format!("{v:.1}");
-    s.strip_suffix(".0").unwrap_or(&s).to_string()
+pub(crate) fn format_one_dec(v: f64) -> String {
+    crate::i18n::decimal(v, usize::from(!format!("{v:.1}").ends_with(".0")))
 }
 
 fn format_elapsed(ms: i64) -> String {
