@@ -2167,6 +2167,9 @@ impl SettingsShellView {
                                     this.set_path_value(key, sample.to_string(), window, cx);
                                     return;
                                 }
+                                let Some(hold) = crate::platform::claim_file_dialog() else {
+                                    return;
+                                };
                                 let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
                                     files: false,
                                     directories: true,
@@ -2174,7 +2177,9 @@ impl SettingsShellView {
                                     prompt: None,
                                 });
                                 cx.spawn_in(window, async move |weak, cx| {
-                                    let Ok(Ok(Some(paths))) = picked.await else {
+                                    let picked = picked.await;
+                                    drop(hold);
+                                    let Ok(Ok(Some(paths))) = picked else {
                                         return;
                                     };
                                     let Some(dir) = paths.into_iter().next() else {
