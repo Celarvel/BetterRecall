@@ -21,7 +21,7 @@ use crate::text_redaction::{
 pub trait TextRedactor: Send + Sync {
     fn redact(&self, text: &str) -> String;
 
-    fn redact_with(&self, text: &str, hold: &mut dyn FnMut(&str) -> String) -> String;
+    fn spans(&self, text: &str) -> Vec<(usize, usize)>;
 }
 
 pub struct BasicTextRedactor;
@@ -37,7 +37,7 @@ impl BasicTextRedactor {
     };
 
     // PRIVACY: the last check before text leaves the PC uses every capture pattern whatever the user's switches are, plus URL paths and user info, all e-mails, long digit runs and token shapes.
-    fn spans(text: &str) -> Vec<(usize, usize)> {
+    fn all_spans(text: &str) -> Vec<(usize, usize)> {
         let p = patterns();
         let mut hits = Self::shared_spans(text);
         for c in p.labelled.captures_iter(text).flatten() {
@@ -122,20 +122,19 @@ impl BasicTextRedactor {
 
 impl TextRedactor for BasicTextRedactor {
     fn redact(&self, text: &str) -> String {
-        let t = self.redact_with(text, &mut |_| Self::MASK.to_string());
-        patterns().bare_slash.replace_all(&t, "$1").into_owned()
-    }
-
-    fn redact_with(&self, text: &str, hold: &mut dyn FnMut(&str) -> String) -> String {
         let mut out = String::with_capacity(text.len());
         let mut at = 0usize;
-        for (s, e) in Self::spans(text) {
+        for (s, e) in Self::all_spans(text) {
             out.push_str(&text[at..s]);
-            out.push_str(&hold(&text[s..e]));
+            out.push_str(Self::MASK);
             at = e;
         }
         out.push_str(&text[at..]);
-        out
+        patterns().bare_slash.replace_all(&out, "$1").into_owned()
+    }
+
+    fn spans(&self, text: &str) -> Vec<(usize, usize)> {
+        Self::all_spans(text)
     }
 }
 

@@ -4013,11 +4013,10 @@ impl CommandProcessor {
             }
             "ruleassist-preview" if !tail.is_empty() => {
                 let ai = self.live().ai;
-                let (name, red, request) = match self.rule_assist_prep(&ai, tail) {
+                let (_, red) = match self.rule_assist_prep(&ai, tail) {
                     Ok(x) => x,
                     Err(e) => return Reply::err(e),
                 };
-                let name = name.as_str();
                 Reply::ok(
                     serde_json::json!({
                         "provider": ai.provider,
@@ -4025,14 +4024,14 @@ impl CommandProcessor {
                         "docsVersion": crate::ai::rule_assist::docs_version(),
                         "rule": red.text,
                         "redacted": red.count,
-                        "message": crate::ai::rule_assist::user_message(name, &red.text, &request),
+                        "message": crate::ai::rule_assist::user_message(&red),
                     })
                     .to_string(),
                 )
             }
             "ruleassist-send" if !tail.is_empty() => {
                 let ai = self.live().ai;
-                let (name, red, request) = match self.rule_assist_prep(&ai, tail) {
+                let (name, red) = match self.rule_assist_prep(&ai, tail) {
                     Ok(x) => x,
                     Err(e) => return Reply::err(e),
                 };
@@ -4047,13 +4046,13 @@ impl CommandProcessor {
                 let Some(ref chat) = self.chat else {
                     return Reply::err(Self::ERR_AI_OFF);
                 };
-                let message = crate::ai::rule_assist::user_message(&name, &red.text, &request);
+                let message = crate::ai::rule_assist::user_message(&red);
                 let answer = chat.complete_once(&crate::ai::rule_assist::system_text(), &message, ct);
                 let provider = ai.provider.clone();
                 match answer {
                     Ok(text) => {
                         let text = crate::ai::rule_assist::strip_fences(&text);
-                        let back = crate::ai::rule_assist::restore(&text, &red.secrets);
+                        let back = red.restore(&text);
                         self.audit(s, &format!("ai ruleassist {provider} {}", Self::audit_rule_name(&name)), 1, "");
                         Reply::ok(
                             serde_json::json!({
@@ -4097,7 +4096,7 @@ impl CommandProcessor {
         &self,
         ai: &br_contracts::AiSettings,
         tail: &str,
-    ) -> Result<(String, crate::ai::rule_assist::Redacted, String), &'static str> {
+    ) -> Result<(String, crate::ai::rule_assist::Redacted), &'static str> {
         if !AiDefaults::rule_assist_on(ai) {
             return Err(Self::ERR_RULE_ASSIST_OFF);
         }
@@ -4117,12 +4116,13 @@ impl CommandProcessor {
             return Err(Self::ERR_RULE_ASSIST_SIZE);
         }
         let red = crate::ai::rule_assist::redact_for_send(
+            name,
             rule,
+            request,
             AiDefaults::rule_placeholders(ai),
             &crate::ai::BasicTextRedactor,
         );
-        let request = crate::ai::TextRedactor::redact(&crate::ai::BasicTextRedactor, request);
-        Ok((name.to_string(), red, request))
+        Ok((name.to_string(), red))
     }
 
     fn describe(&self, s: &mut ClientSession, args: &[&str], ct: &CancelToken) -> Reply {
