@@ -202,6 +202,13 @@ impl HardwareProbe {
         }
     }
 
+    pub fn battery_percent() -> Option<u8> {
+        let mut st = SYSTEM_POWER_STATUS::default();
+        // SAFETY: st is a valid writable stack SYSTEM_POWER_STATUS out-pointer.
+        let ok = unsafe { GetSystemPowerStatus(&mut st) }.is_ok();
+        (ok && st.BatteryLifePercent <= 100).then_some(st.BatteryLifePercent)
+    }
+
     pub fn probe_gpus() -> Vec<GpuInfo> {
         // SAFETY: CreateDXGIFactory1 takes no borrowed pointers and returns an owned IDXGIFactory1 COM object.
         let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {

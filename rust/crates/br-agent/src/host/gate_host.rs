@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use br_contracts::gate_names::{GATE_RULE_NAME_ERROR, gate_rule_name_ok};
-use br_contracts::{CaptureMeta, DataPaths, PrivacySettings, Settings};
+use br_contracts::{CaptureMeta, DataPaths, PrivacySettings, PurgeNotice, Settings};
 use br_core::{
     AgentError, ClientSession, CoreHost, GateCall, GateGuard, GateSource, GateStartOutcome,
     PipeKind,
@@ -27,7 +27,7 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects};
 use windows::core::PCWSTR;
 
-use super::gate::engine::MessageOrigin;
+use super::gate::engine::{HeldDrop, MessageOrigin};
 use super::gate::shots::{self, ReplyOutcome, ShotDest, ShotImage, ShotRequest};
 use super::gate::{
     GateConfig, GateEngine, GateEvent, GateHost, GateLogLevel, RuleSet,
@@ -321,6 +321,7 @@ struct Inner {
     watcher: Option<DirWatcher>,
     edits: HashMap<String, PathBuf>,
     edit_bases: HashMap<String, String>,
+    reviewed: HashMap<PathBuf, String>,
     idle: bool,
     lock_state: Option<(bool, bool, bool)>,
     told_passphrase: bool,
@@ -335,6 +336,7 @@ struct Inner {
     files: FileWatch,
     ha: Option<crate::host::gate::ha_watch::HaWatch>,
     models_seen: Option<ModelsSeen>,
+    ignore_until: i64,
 }
 
 type ModelsSeen = (u64, std::collections::BTreeMap<String, (String, i64)>);
@@ -361,6 +363,8 @@ pub struct GateRuntime {
     public: PublicSink,
     shots: ShotHooks,
     inner: Mutex<Inner>,
+    // LOCK: held from reading the rules to saving them, and while the watcher compares the file; always taken before `inner`, never while `inner` is held.
+    rules_file: Mutex<()>,
     me: Mutex<Weak<GateRuntime>>,
 }
 
@@ -372,6 +376,7 @@ impl GateRuntime {
             public: Arc::new(Mutex::new(None)),
             shots,
             inner: Mutex::new(Inner::default()),
+            rules_file: Mutex::new(()),
             me: Mutex::new(Weak::new()),
         });
         *rt.me.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&rt);
@@ -386,14 +391,38 @@ impl GateRuntime {
         *self.public.lock().unwrap_or_else(|e| e.into_inner()) = f;
     }
 
+    // PRIVACY: rules pause first, so nothing starts between the drop and the next tick; captures from before the panic that arrive late are ignored.
     pub fn on_panic(&self) {
+        crate::host::gate_signals::clear();
+        let default_wl = self.core.settings().current().ipc.work_while_locked;
+        {
+            let mut g = self.lock();
+            g.ignore_until = chrono::Utc::now().timestamp_millis();
+            if let Some(engine) = &g.engine {
+                engine.set_paused(true, true, default_wl);
+                engine.drop_held(HeldDrop::Panic);
+            }
+        }
+        self.update_lock(true, true, default_wl);
+    }
+
+    pub fn on_purged(&self, n: &PurgeNotice) {
         if let Some(engine) = &self.lock().engine {
-            engine.drop_held();
+            engine.drop_held(HeldDrop::Purge {
+                ids: n.ids.iter().cloned().collect(),
+                from: n.from.map(|t| t.timestamp_millis()),
+                to: n.to.map(|t| t.timestamp_millis()),
+                by_user: n.by_user(),
+            });
         }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn rules_file(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.rules_file.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn config(&self, s: &Settings) -> GateConfig {
@@ -497,6 +526,7 @@ impl GateRuntime {
             return;
         };
         let home = self.home();
+        let file = self.rules_file();
         let outcome = GateGuard::check_at_start(&home, self.core.keys(), Some(&store));
         let text = match outcome {
             GateStartOutcome::Empty => None,
@@ -531,7 +561,7 @@ impl GateRuntime {
             &DataPaths::gate_dir(&home),
             move || {
                 if let Some(rt) = me.upgrade() {
-                    rt.on_file_changed();
+                    rt.check_rules_file();
                 }
             },
             move || {
@@ -543,6 +573,7 @@ impl GateRuntime {
         let mut g = self.lock();
         if g.loaded {
             drop(g);
+            drop(file);
             if let Some(w) = watcher {
                 w.stop();
             }
@@ -564,6 +595,7 @@ impl GateRuntime {
             g.rules.as_ref().map(|r| r.rule_names().len()).unwrap_or(0)
         ));
         drop(g);
+        drop(file);
         self.clear_unused_integration_alerts();
     }
 
@@ -618,9 +650,10 @@ impl GateRuntime {
         }
     }
 
-    fn on_file_changed(&self) {
+    pub fn check_rules_file(&self) {
         let home = self.home();
         let path = DataPaths::gate_rules_file(&home);
+        let file = self.rules_file();
         let bytes = std::fs::read(&path).unwrap_or_default();
         let has_rules = self.lock().rules.is_some();
         if GateGuard::is_own_write(&home, &bytes) || (!has_rules && !path.exists()) {
@@ -629,7 +662,9 @@ impl GateRuntime {
         let Some(store) = self.core.store() else {
             return;
         };
-        match GateGuard::restore_last_good(&home, self.core.keys(), Some(&store)) {
+        let restored = GateGuard::restore_last_good(&home, self.core.keys(), Some(&store));
+        drop(file);
+        match restored {
             Ok(None) => {
                 AgentLog::warn("recall gate: rules file changed outside BetterRecall; set aside");
                 (self.notify)(
@@ -672,7 +707,12 @@ impl GateRuntime {
             None
         };
         let entities = crate::host::gate_signals::take_entities(m.ts.timestamp_millis(), m.monitor);
-        self.event(GateEvent::Capture {
+        let g = self.lock();
+        if m.ts.timestamp_millis() <= g.ignore_until {
+            return;
+        }
+        let Some(engine) = &g.engine else { return };
+        engine.event(GateEvent::Capture {
             id: m.id.clone(),
             ts: m.ts.timestamp_millis(),
             kind: format!("{:?}", m.kind).to_ascii_lowercase(),
@@ -717,6 +757,9 @@ impl GateRuntime {
     pub fn update_lock(&self, paused: bool, locked: bool, default_while_locked: bool) {
         shots::set_locked(locked);
         let mut g = self.lock();
+        if !paused {
+            g.ignore_until = 0;
+        }
         let prev = g.lock_state.replace((paused, locked, default_while_locked));
         if prev == Some((paused, locked, default_while_locked)) {
             return;
@@ -1071,6 +1114,21 @@ impl GateRuntime {
         self.save(set)
     }
 
+    // PRIVACY: another program can change these files at any time, so only the exact text whose changes were shown is saved; other text is shown first.
+    fn apply_file(&self, path: &Path, text: &str, presence_ok: bool, all: bool) -> Result<String, AgentError> {
+        let set = self.checked(text)?;
+        let hash = br_core::rules_hash(text);
+        if all || self.needs_presence(&set) {
+            let shown = self.lock().reviewed.insert(path.to_path_buf(), hash.clone());
+            if !presence_ok || shown.as_ref() != Some(&hash) {
+                return Err(self.presence_error(&set, all));
+            }
+        }
+        let r = self.save(set)?;
+        self.lock().reviewed.remove(path);
+        Ok(r)
+    }
+
     fn checked(&self, text: &str) -> Result<RuleSet, AgentError> {
         if text.len() > MAX_RULES_BYTES {
             return Err(AgentError::InvalidOperation("This rules file is too large.".to_string()));
@@ -1111,7 +1169,8 @@ impl GateRuntime {
         if !self.core.settings().current().gate.protect_system {
             return None;
         }
-        let hits = set.protect_violations(&self.home());
+        let saved = self.lock().rules.clone();
+        let hits = set.new_protect_violations(saved.as_ref(), &self.home());
         if hits.is_empty() {
             return None;
         }
@@ -1224,6 +1283,18 @@ impl GateRuntime {
             return Err(AgentError::InvalidOperation("Store is not open.".to_string()));
         }
         let ser = |v: Value| Ok(v.to_string());
+        let _file = matches!(
+            call,
+            GateCall::Set { .. }
+                | GateCall::Import { .. }
+                | GateCall::Enable { .. }
+                | GateCall::WhileLocked { .. }
+                | GateCall::AcceptRejected { .. }
+                | GateCall::EditApply { .. }
+                | GateCall::SetRule { .. }
+                | GateCall::DeleteRule { .. }
+        )
+        .then(|| self.rules_file());
         match call {
             GateCall::List | GateCall::OutsideList => ser(self.list_json()),
             GateCall::Get | GateCall::Export => ser(json!({ "toml": self.current_text() })),
@@ -1340,13 +1411,7 @@ impl GateRuntime {
                 let path = self.rejected_path(&name)?;
                 let text = GateGuard::read_rejected(&path)
                     .map_err(|e| AgentError::InvalidOperation(format!("Couldn't read the file: {e}")))?;
-                if !presence_ok {
-                    return Err(match RuleSet::parse(&text) {
-                        Ok(set) => self.protect_error(&set).unwrap_or_else(|| self.presence_error(&set, true)),
-                        Err(_) => AgentError::InvalidOperation(ERR_PRESENCE.to_string()),
-                    });
-                }
-                let r = self.apply(&text, true)?;
+                let r = self.apply_file(&path, &text, presence_ok, true)?;
                 let _ = GateGuard::delete_rejected(&path);
                 Ok(r)
             }
@@ -1379,8 +1444,14 @@ impl GateRuntime {
                     .cloned()
                     .ok_or_else(|| AgentError::InvalidOperation("That edit has ended.".to_string()))?;
                 let now = self.current_text();
-                let base = self.lock().edit_bases.insert(nonce.clone(), br_core::rules_hash(&now));
-                same_base(base.as_deref(), &now)?;
+                let mut g = self.lock();
+                let base = g.edit_bases.insert(nonce.clone(), br_core::rules_hash(&now));
+                let unchanged = same_base(base.as_deref(), &now);
+                if unchanged.is_err() {
+                    g.reviewed.remove(&path);
+                }
+                drop(g);
+                unchanged?;
                 let meta = std::fs::metadata(&path)
                     .map_err(|e| AgentError::InvalidOperation(format!("Couldn't read the edit file: {e}")))?;
                 if meta.len() as usize > MAX_RULES_BYTES {
@@ -1388,7 +1459,7 @@ impl GateRuntime {
                 }
                 let text = std::fs::read_to_string(&path)
                     .map_err(|e| AgentError::InvalidOperation(format!("Couldn't read the edit file: {e}")))?;
-                let r = self.apply(&text, presence_ok)?;
+                let r = self.apply_file(&path, &text, presence_ok, false)?;
                 let mut g = self.lock();
                 g.edits.remove(&nonce);
                 g.edit_bases.remove(&nonce);
@@ -1397,8 +1468,10 @@ impl GateRuntime {
                 Ok(r)
             }
             GateCall::EditCancel { nonce } => {
-                self.lock().edit_bases.remove(&nonce);
-                if let Some(p) = self.lock().edits.remove(&nonce) {
+                let mut g = self.lock();
+                g.edit_bases.remove(&nonce);
+                if let Some(p) = g.edits.remove(&nonce) {
+                    g.reviewed.remove(&p);
                     let _ = std::fs::remove_file(p);
                 }
                 Ok("null".to_string())
