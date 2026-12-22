@@ -10,12 +10,6 @@ use thiserror::Error;
 use crate::json::to_json_string;
 
 #[derive(Debug, Error)]
-#[error("Line exceeds {max} bytes.")]
-pub struct LineTooLongError {
-    pub max: usize,
-}
-
-#[derive(Debug, Error)]
 pub enum LineError {
     #[error("Line exceeds {0} bytes.")]
     TooLong(usize),
@@ -46,33 +40,6 @@ impl LineProtocol {
         }
     }
 
-    pub fn read_line<R: Read>(stream: &mut R, max_bytes: usize) -> Result<Option<String>, LineError> {
-        let mut buf = Vec::new();
-        let mut one = [0u8; 1];
-        loop {
-            match stream.read(&mut one) {
-                Ok(0) => {
-                    return if buf.is_empty() {
-                        Ok(None)
-                    } else {
-                        Ok(Some(decode_line(&buf)))
-                    };
-                }
-                Ok(_) => {
-                    if one[0] == b'\n' {
-                        return Ok(Some(decode_line(&buf)));
-                    }
-                    if buf.len() >= max_bytes {
-                        return Err(LineError::TooLong(max_bytes));
-                    }
-                    buf.push(one[0]);
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(LineError::Io(e)),
-            }
-        }
-    }
-
     pub fn write_line<W: Write>(stream: &mut W, line: &str) -> io::Result<()> {
         let mut bytes = Vec::with_capacity(line.len() + 1);
         bytes.extend_from_slice(line.as_bytes());
@@ -82,68 +49,50 @@ impl LineProtocol {
     }
 }
 
-pub struct LineReader<R> {
-    stream: R,
+pub struct LineBuffer {
     buf: Vec<u8>,
     start: usize,
     end: usize,
 }
 
-impl<R: Read> LineReader<R> {
-    pub fn new(stream: R) -> Self {
-        Self::with_capacity(stream, 65_536)
-    }
-
-    pub fn with_capacity(stream: R, buffer_size: usize) -> Self {
+impl LineBuffer {
+    pub fn new(capacity: usize) -> Self {
         Self {
-            stream,
-            buf: vec![0u8; buffer_size.max(1)],
+            buf: vec![0u8; capacity.max(1)],
             start: 0,
             end: 0,
         }
     }
 
-    pub fn read_line(&mut self, max_bytes: usize) -> Result<Option<String>, LineError> {
+    pub fn read_line(
+        &mut self,
+        max_bytes: impl Fn(&[u8]) -> usize,
+        mut read: impl FnMut(&mut [u8]) -> io::Result<usize>,
+    ) -> Result<Option<String>, LineError> {
         let mut acc = Vec::new();
         loop {
             if self.start == self.end {
                 self.start = 0;
-                loop {
-                    match self.stream.read(&mut self.buf) {
-                        Ok(0) => {
-                            self.end = 0;
-                            return if acc.is_empty() {
-                                Ok(None)
-                            } else {
-                                Ok(Some(decode_line(&acc)))
-                            };
-                        }
-                        Ok(n) => {
-                            self.end = n;
-                            break;
-                        }
-                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                        Err(e) => return Err(LineError::Io(e)),
-                    }
+                self.end = 0;
+                self.end = read(&mut self.buf)?;
+                if self.end == 0 {
+                    return Ok((!acc.is_empty()).then(|| decode_line(&acc)));
                 }
             }
             let slice = &self.buf[self.start..self.end];
             let nl = slice.iter().position(|&b| b == b'\n');
             let take = nl.unwrap_or(slice.len());
-            if acc.len() + take > max_bytes {
-                return Err(LineError::TooLong(max_bytes));
-            }
             acc.extend_from_slice(&slice[..take]);
+            let max = max_bytes(&acc);
+            if acc.len() > max {
+                return Err(LineError::TooLong(max));
+            }
             self.start += take;
             if nl.is_some() {
                 self.start += 1;
                 return Ok(Some(decode_line(&acc)));
             }
         }
-    }
-
-    pub fn into_inner(self) -> R {
-        self.stream
     }
 }
 
@@ -356,5 +305,17 @@ mod tests {
         for line in ["", "search {", "gatex run", "tools", "status gate"] {
             assert_eq!(LineProtocol::MAX_REQUEST_BYTES, LineProtocol::request_limit(line.as_bytes()), "{line}");
         }
+    }
+
+    #[test]
+    fn a_failed_read_does_not_repeat_the_last_line() {
+        let _why = br_testwhy::why!("0.8.0 L15: after a read that timed out, the next read of a pipe line returned the previous reply again; the buffer is empty before every read");
+        let mut lines = LineBuffer::new(64);
+        let mut read = |r: io::Result<&[u8]>| {
+            lines.read_line(|_| 64, |buf| r.as_ref().map(|b| b.len()).map_err(|e| e.kind().into()).inspect(|n| buf[..*n].copy_from_slice(r.as_ref().unwrap())))
+        };
+        assert_eq!(Some("one".to_string()), read(Ok(b"one\n")).unwrap());
+        assert!(read(Err(io::ErrorKind::TimedOut.into())).is_err());
+        assert_eq!(Some("two".to_string()), read(Ok(b"two\n")).unwrap());
     }
 }

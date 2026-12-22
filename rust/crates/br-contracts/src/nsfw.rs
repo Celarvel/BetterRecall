@@ -42,10 +42,6 @@ pub fn filter_file(precision: &str) -> String {
     precision_file("model.onnx", precision)
 }
 
-pub fn filter_choice_files() -> [&'static str; 3] {
-    ["model.fp32.onnx", "model.fp16.onnx", "model.int8.onnx"]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

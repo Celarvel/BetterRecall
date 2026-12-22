@@ -49,12 +49,9 @@ fn mcp_tool_list() -> String {
         + src[start..]
             .find("\"#;")
             .expect("TOOLS_JSON end marker not found in server.rs");
-    let raw = &src[start..end];
-    
-    
-    let list: br_contracts::McpToolList = serde_json::from_str(&format!(r#"{{"tools":{raw}}}"#))
-        .expect("TOOLS_JSON parses as McpToolList");
-    br_contracts::to_json_string(&list).expect("serialize McpToolList")
+    let raw = src[start..end].lines().map(str::trim).collect::<String>();
+    serde_json::from_str::<serde_json::Value>(&raw).expect("TOOLS_JSON is valid JSON");
+    raw
 }
 
 fn compare(fixtures: &[(&str, String)]) {

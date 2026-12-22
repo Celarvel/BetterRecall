@@ -5,28 +5,14 @@
 
 use std::path::Path;
 
-use br_contracts::full_path;
-use sha2::{Digest, Sha256};
+use br_contracts::tpm_key_name_for;
 use windows::Win32::Security::Cryptography::{
     MS_PLATFORM_CRYPTO_PROVIDER, NCRYPT_FLAGS, NCRYPT_KEY_HANDLE, NCRYPT_PROV_HANDLE,
     NCryptDeleteKey, NCryptFreeObject, NCryptOpenKey, NCryptOpenStorageProvider,
 };
 use windows::core::PCWSTR;
 
-pub const LEGACY_TPM_KEY_NAME: &str = "BetterRecall.DataKeyWrap";
-
 const NTE_BAD_KEYSET: i32 = 0x8009_0016_u32 as i32;
-
-pub fn tpm_key_name_for(home: &Path) -> String {
-    let full = full_path(home).unwrap_or_else(|_| home.to_path_buf());
-    let trimmed = full
-        .to_string_lossy()
-        .trim_end_matches(['\\', '/'])
-        .to_uppercase();
-    let digest = Sha256::digest(trimmed.as_bytes());
-    let hex: String = digest[..8].iter().map(|b| format!("{b:02X}")).collect();
-    format!("{LEGACY_TPM_KEY_NAME}.{hex}")
-}
 
 // PRIVACY: Deletes only the SHA-256-scoped TPM wrapping key for this home folder so other keys stay untouched.
 pub fn delete_key_for(home: &Path) -> Result<bool, i32> {

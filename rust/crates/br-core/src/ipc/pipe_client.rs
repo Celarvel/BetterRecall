@@ -4,17 +4,11 @@
 //! Client side of the line protocol with trust checks (`PipeClient.cs`).
 
 use std::io;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use br_contracts::{LineError, PipeNames};
+use br_contracts::{LineError, PipeNames, open_pipe};
 use chrono::{DateTime, Utc};
-use windows::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, GENERIC_READ, GENERIC_WRITE,
-};
-use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_OVERLAPPED, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_MODE, OPEN_EXISTING,
-    SECURITY_ANONYMOUS, SECURITY_SQOS_PRESENT,
-};
+use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND};
 use windows::Win32::System::Pipes::{
     GetNamedPipeServerProcessId, GetNamedPipeServerSessionId, WaitNamedPipeW,
 };
@@ -72,55 +66,16 @@ impl PipeClient {
         wall_clock: impl FnOnce() -> DateTime<Utc>,
         ct: &CancelToken,
     ) -> (PipeConnectResult, Option<Self>) {
-        let base = PipeNames::base(pipe_name);
-        let path = format!(r"\\.\pipe\{base}");
-        let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
-        let flags = FILE_FLAGS_AND_ATTRIBUTES(
-            FILE_FLAG_OVERLAPPED.0 | SECURITY_SQOS_PRESENT.0 | SECURITY_ANONYMOUS.0,
-        );
-        let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64);
-
-        let handle = loop {
-            if ct.is_cancelled() {
-                return (PipeConnectResult::NotRunning, None);
+        let timeout = Duration::from_millis(timeout_ms as u64);
+        let handle = match open_pipe(pipe_name, timeout, || ct.is_cancelled()) {
+            Ok(h) => h,
+            Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => {
+                return (PipeConnectResult::NotTrusted, None);
             }
-            // SAFETY: wide is NUL-terminated UTF-16 and flags restrict pipe impersonation to SECURITY_ANONYMOUS.
-            match unsafe {
-                CreateFileW(
-                    PCWSTR(wide.as_ptr()),
-                    GENERIC_READ.0 | GENERIC_WRITE.0,
-                    FILE_SHARE_MODE(0),
-                    None,
-                    OPEN_EXISTING,
-                    flags,
-                    None,
-                )
-            } {
-                Ok(h) => break h,
-                Err(e) => {
-                    if e.code() == ERROR_ACCESS_DENIED.to_hresult() {
-                        return (PipeConnectResult::NotTrusted, None);
-                    }
-                    let now = Instant::now();
-                    if now >= deadline {
-                        return (PipeConnectResult::NotRunning, None);
-                    }
-                    if e.code() == ERROR_PIPE_BUSY.to_hresult() {
-                        let rem_ms = (deadline - now)
-                            .as_millis()
-                            .clamp(1, (u32::MAX - 1) as u128) as u32;
-                        // SAFETY: wide is a valid NUL-terminated UTF-16 named pipe path.
-                        let _ = unsafe { WaitNamedPipeW(PCWSTR(wide.as_ptr()), rem_ms) };
-                    } else if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() {
-                        std::thread::sleep(Duration::from_millis(20).min(deadline - now));
-                    } else {
-                        return (PipeConnectResult::NotRunning, None);
-                    }
-                }
-            }
+            Err(_) => return (PipeConnectResult::NotRunning, None),
         };
 
-        // SAFETY: handle is a valid overlapped named pipe handle returned by CreateFileW and uniquely owned here.
+        // SAFETY: handle is a valid overlapped named pipe handle returned by open_pipe and uniquely owned here.
         let Ok(stream) = (unsafe { PipeStream::from_raw_handle(handle) }) else {
             return (PipeConnectResult::NotRunning, None);
         };
@@ -161,47 +116,10 @@ impl PipeClient {
     }
 
     pub fn connect_raw(pipe_name: &str, timeout_ms: u32) -> io::Result<PipeStream> {
-        let base = PipeNames::base(pipe_name);
-        let path = format!(r"\\.\pipe\{base}");
-        let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
-        let flags = FILE_FLAGS_AND_ATTRIBUTES(
-            FILE_FLAG_OVERLAPPED.0 | SECURITY_SQOS_PRESENT.0 | SECURITY_ANONYMOUS.0,
-        );
-        let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64);
-        loop {
-            // SAFETY: wide is NUL-terminated UTF-16 and flags restrict pipe impersonation to SECURITY_ANONYMOUS.
-            match unsafe {
-                CreateFileW(
-                    PCWSTR(wide.as_ptr()),
-                    GENERIC_READ.0 | GENERIC_WRITE.0,
-                    FILE_SHARE_MODE(0),
-                    None,
-                    OPEN_EXISTING,
-                    flags,
-                    None,
-                )
-            } {
-                // SAFETY: h is a valid overlapped named pipe handle returned by CreateFileW and uniquely owned here.
-                Ok(h) => return unsafe { PipeStream::from_raw_handle(h) },
-                Err(e) => {
-                    let now = Instant::now();
-                    if now >= deadline {
-                        return Err(crate::win32::win32_to_io(e));
-                    }
-                    if e.code() == ERROR_PIPE_BUSY.to_hresult() {
-                        let rem_ms = (deadline - now)
-                            .as_millis()
-                            .clamp(1, (u32::MAX - 1) as u128) as u32;
-                        // SAFETY: wide is a valid NUL-terminated UTF-16 named pipe path.
-                        let _ = unsafe { WaitNamedPipeW(PCWSTR(wide.as_ptr()), rem_ms) };
-                    } else if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() {
-                        std::thread::sleep(Duration::from_millis(20).min(deadline - now));
-                    } else {
-                        return Err(crate::win32::win32_to_io(e));
-                    }
-                }
-            }
-        }
+        let h = open_pipe(pipe_name, Duration::from_millis(timeout_ms as u64), || false)
+            .map_err(crate::win32::win32_to_io)?;
+        // SAFETY: h is a valid overlapped named pipe handle returned by open_pipe and uniquely owned here.
+        unsafe { PipeStream::from_raw_handle(h) }
     }
 
     pub fn write_line(&mut self, line: &str, ct: &CancelToken) -> Result<(), LineError> {

@@ -10,11 +10,12 @@ pub mod server;
 use std::path::Path;
 
 use br_contracts::InstallLayout;
+pub use br_contracts::{RELAY_INSTALL_FILE, read_install_record};
 
 pub use host::{HostOptions, McpHost, McpPipe, StaleState};
 pub use relay::{
-    ChildHandles, ChildWaiter, LineSplitter, RELAY_INSTALL_FILE, RelayConfig, RelayDeps,
-    RelayOutcome, StartError, message_id, read_install_record, read_registry_install_path,
+    ChildHandles, ChildWaiter, LineSplitter, RelayConfig, RelayDeps,
+    RelayOutcome, StartError, message_id, read_registry_install_path,
     resolve_install_dir, run_relay, start_real_server, verify_relay_copy,
 };
 pub use server::{McpServer, PipeAnswer};

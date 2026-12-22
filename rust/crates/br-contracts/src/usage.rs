@@ -566,62 +566,12 @@ fn sample_gpu_npu_ms(pid: u32) -> (f64, f64) {
         return (0.0, 0.0);
     }
 
-    let mut size = 0u32;
-    let mut count = 0u32;
-    // SAFETY: counter belongs to the live query and passing None queries the required byte size.
-    let rc = unsafe {
-        PdhGetFormattedCounterArrayW(counter, PDH_FMT_LARGE, &mut size, &mut count, None)
-    };
-    if rc != PDH_MORE_DATA || size == 0 {
-        return (0.0, 0.0);
-    }
-
-    let mut buf = vec![0u64; (size as usize).div_ceil(8)];
-    // SAFETY: buf is 8-byte aligned for PDH_FMT_COUNTERVALUE_ITEM_W and at least size bytes long.
-    let rc = unsafe {
-        PdhGetFormattedCounterArrayW(
-            counter,
-            PDH_FMT_LARGE,
-            &mut size,
-            &mut count,
-            Some(buf.as_mut_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>()),
-        )
-    };
-    if rc != 0 {
-        return (0.0, 0.0);
-    }
-
-    // SAFETY: PdhGetFormattedCounterArrayW succeeded and initialized count items inside buf.
-    let items = unsafe {
-        std::slice::from_raw_parts(
-            buf.as_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>(),
-            count as usize,
-        )
-    };
     let kinds = adapter_kinds();
     let mut gpu_ms = 0.0f64;
     let mut npu_ms = 0.0f64;
 
-    for item in items {
-        if item.szName.is_null() || item.FmtValue.CStatus > 1 {
-            continue;
-        }
-        // SAFETY: PDH_FMT_LARGE populates the largeValue union field when CStatus indicates valid data.
-        let ticks = unsafe { item.FmtValue.Anonymous.largeValue };
-        if ticks <= 0 {
-            continue;
-        }
+    for (name, ticks) in pdh_items(counter) {
         let ms = (ticks as f64) / 10_000.0;
-        // SAFETY: item.szName is non-null and points to a NUL-terminated UTF-16 string stored inside buf.
-        let name = unsafe {
-            let mut len = 0usize;
-            while *item.szName.0.add(len) != 0 {
-                len += 1;
-            }
-            OsString::from_wide(std::slice::from_raw_parts(item.szName.0, len))
-                .to_string_lossy()
-                .into_owned()
-        };
         let kind = parse_luid(&name)
             .and_then(|luid| kinds.get(&luid).copied())
             .unwrap_or(AdapterKind::Gpu);
