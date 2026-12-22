@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, ColorExt as _, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
+    AnyWindowHandle, App, AppContext as _, ColorExt as _, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
     ObjectFit, ParentElement as _, Render, RenderImage, Styled as _, StyledImage as _, Window,
     div, img, prelude::FluentBuilder as _, px,
 };
@@ -41,7 +41,7 @@ struct MockPlayback {
     preview: Option<CaptureImageSource>,
 }
 
-const PLAYER_IDLE_TICK: Duration = Duration::from_millis(200);
+const PLAYER_TICK: Duration = Duration::from_millis(16);
 
 pub struct PlayerView {
     player: Option<MediaPlayer>,
@@ -68,6 +68,8 @@ pub struct PlayerView {
     on_close_request: Option<PlayerCloseCallback>,
     focus_handle: FocusHandle,
     parked: bool,
+    window: AnyWindowHandle,
+    ticking: bool,
 }
 
 impl PlayerView {
@@ -80,21 +82,6 @@ impl PlayerView {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle().tab_stop(true);
-
-        cx.spawn_in(window, async move |weak, cx| {
-            let mut wait = PLAYER_IDLE_TICK;
-            loop {
-                cx.background_executor().timer(wait).await;
-                let Ok(loaded) = weak.update_in(cx, |this, window, cx| {
-                    this.tick(window, cx);
-                    this.player.as_ref().is_some_and(|p| !p.is_released()) || this.mock_play.is_some()
-                }) else {
-                    break;
-                };
-                wait = if loaded { Duration::from_millis(16) } else { PLAYER_IDLE_TICK };
-            }
-        })
-        .detach();
 
         Self {
             player: None,
@@ -121,7 +108,49 @@ impl PlayerView {
             on_close_request: None,
             focus_handle,
             parked: false,
+            window: window.window_handle(),
+            ticking: false,
         }
+    }
+
+    fn needs_tick(&self) -> bool {
+        match (&self.player, &self.mock_play) {
+            (Some(p), _) => self.show_stats || self.stats_to_stderr || !p.is_idle(&self.snapshot),
+            (None, Some(mock)) => mock.playing,
+            (None, None) => false,
+        }
+    }
+
+    fn start_ticking(&mut self, cx: &mut Context<Self>) {
+        if self.ticking || !self.needs_tick() {
+            return;
+        }
+        self.ticking = true;
+        self.shown_frames_window = 0;
+        self.fps_window_start = Instant::now();
+        let window = self.window;
+        cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor().timer(PLAYER_TICK).await;
+                let more = cx.update_window(window, |_, window, cx| {
+                    weak.update(cx, |this, cx| {
+                        this.tick(window, cx);
+                        this.ticking = this.needs_tick();
+                        this.ticking
+                    })
+                    .unwrap_or(false)
+                });
+                match more {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(_) => {
+                        let _ = weak.update(cx, |this, _| this.ticking = false);
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
     }
 
     pub fn set_embedded(&mut self, embedded: bool) {
@@ -200,6 +229,7 @@ impl PlayerView {
                 preview,
             });
         }
+        self.start_ticking(cx);
         cx.notify();
     }
 
@@ -233,6 +263,7 @@ impl PlayerView {
             player.set_muted(self.muted);
             self.snapshot = player.snapshot();
             self.player = Some(player);
+            self.start_ticking(cx);
             cx.notify();
         }
     }
@@ -247,6 +278,7 @@ impl PlayerView {
                 crate::views::templates::retire_render_image(old);
                 crate::views::templates::flush_retired_images_later(cx);
             }
+            self.start_ticking(cx);
             cx.notify();
         } else if let Some(ref mut mock) = self.mock_play {
             mock.playing = false;
@@ -265,6 +297,7 @@ impl PlayerView {
             player.seek_ms(clamped);
             self.parked = false;
             self.snapshot.position_ms = clamped;
+            self.start_ticking(cx);
             cx.notify();
         } else if let Some(ref mut mock) = self.mock_play {
             mock.position_ms = clamped;
@@ -361,7 +394,7 @@ impl PlayerView {
             self.shown_fps = self.shown_frames_window as f32 / elapsed;
             self.shown_frames_window = 0;
             self.fps_window_start = Instant::now();
-            changed = true;
+            changed |= self.show_stats;
         }
 
         if self.stats_to_stderr && self.last_stderr_log.elapsed() >= Duration::from_secs(1) {
@@ -386,6 +419,7 @@ impl PlayerView {
                 player.play();
                 self.parked = false;
             }
+            self.start_ticking(cx);
             cx.notify();
         } else if let Some(ref mut mock) = self.mock_play {
             if mock.playing {
@@ -400,8 +434,15 @@ impl PlayerView {
             self.snapshot.playing = mock.playing;
             self.snapshot.position_ms = mock.position_ms;
             self.snapshot.eof = false;
+            self.start_ticking(cx);
             cx.notify();
         }
+    }
+
+    fn toggle_stats(&mut self, cx: &mut Context<Self>) {
+        self.show_stats = !self.show_stats;
+        self.start_ticking(cx);
+        cx.notify();
     }
 }
 
@@ -687,10 +728,7 @@ impl Render for PlayerView {
                                         } else {
                                             tr("Stats")
                                         })
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.show_stats = !this.show_stats;
-                                            cx.notify();
-                                        })),
+                                        .on_click(cx.listener(|this, _, _, cx| this.toggle_stats(cx))),
                                 )
                             })
                             .child(
@@ -763,8 +801,7 @@ impl Render for PlayerView {
                         cx.stop_propagation();
                     }
                     "f2" => {
-                        this.show_stats = !this.show_stats;
-                        cx.notify();
+                        this.toggle_stats(cx);
                         cx.stop_propagation();
                     }
                     _ => {}
