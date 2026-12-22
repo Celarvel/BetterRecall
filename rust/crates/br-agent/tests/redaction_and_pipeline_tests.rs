@@ -4742,3 +4742,62 @@ fn ner_birth_date_needs_a_birth_label_nearby() {
     assert!(!Redactor::apply(&labelled, &[], bday, "").text.contains("09/12/2026"));
 }
 
+#[test]
+fn a_still_screen_is_not_forced_when_text_recognition_is_off_s21_a2() {
+    let _why = br_testwhy::why!("S21-A2: with text recognition off no monitor ever counts as checked, so each replay sample forced the keyframe and a still screen was stored again and again");
+    let settings = Arc::new(Mutex::new(Settings::default()));
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let s_pipe = settings.clone();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s_pipe.lock().unwrap().clone()),
+        Arc::new(|_| {}),
+        Some(SwitchReader::new()),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    let s_cap = settings.clone();
+    let cs = CaptureService::new(
+        Arc::new(move || s_cap.lock().unwrap().clone()),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        make_guard(),
+        Some(pipe.clone()),
+        None,
+        false,
+    );
+    let out = Arc::new(OutputCapture::new(
+        OutputInfo {
+            index: 0,
+            device_name: r"\\.\DISPLAY1".to_string(),
+            adapter_luid: 1,
+            vendor_id: 0x8086,
+            adapter_name: "gpu".to_string(),
+            left: 0,
+            top: 0,
+            width: 1920,
+            height: 1080,
+            monitor: 0,
+            refresh_hz: 60,
+        },
+        cs.devices().clone(),
+        Arc::new(|_| {}),
+    ));
+    cs.set_outputs_for_test(vec![out.clone()], false);
+    let forced = || {
+        out.set_pending_keyframe(None);
+        let snap = GuardSnapshot {
+            decision: GuardDecision::ALLOWED,
+            is_closed_sentinel: false,
+            per_monitor: HashMap::from([(0, MonitorTop { monitor: 0, window: None, denied_visible: false })]),
+            ..GuardSnapshot::closed()
+        };
+        cs.request_keyframes_with_snap(snap, false, true, true, false);
+        out.pending_keyframe().expect("request queued").force
+    };
+    assert!(forced(), "control: text masks wanted and nothing read yet");
+    settings.lock().unwrap().ocr.enabled = false;
+    assert!(!forced(), "text recognition off: a sample must not force the keyframe");
+    pipe.stop();
+}
