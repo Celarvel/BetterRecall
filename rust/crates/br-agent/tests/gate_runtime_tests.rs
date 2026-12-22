@@ -9,10 +9,10 @@ use std::fs;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use br_agent::host::gate::RuleSet;
+use br_agent::host::gate::{GateEvent, RuleSet};
 use br_agent::host::gate::shots::{ERR_SHOT_BLOCKED, ERR_SHOTS_OFF};
 use br_agent::host::gate_host::{GateRuntime, ShotHooks, WaitReason};
-use br_contracts::{CoreHostOptions, DataPaths};
+use br_contracts::{CaptureKind, CaptureMeta, CoreHostOptions, DataPaths, PurgeNotice};
 use br_core::{CancelToken, CoreHost, GateCall, GateSource};
 use common::{TempDir, until};
 use serde_json::json;
@@ -143,4 +143,255 @@ fn rules_with_any_printable_name_can_be_switched_and_changed() {
         assert!(err.contains("up to 128 bytes"), "{err}");
         assert!(RuleSet::parse(&format!("version = 1\n{}", rule(&bad, ""))).is_ok());
     }
+}
+
+fn seen(id: &str, text: &str) -> GateEvent {
+    GateEvent::Capture {
+        id: id.to_string(),
+        ts: 1_000,
+        kind: "screen".to_string(),
+        app: "notes.exe".to_string(),
+        title: Some(text.to_string()),
+        text: Some(text.to_string()),
+        entities: Vec::new(),
+    }
+}
+
+fn send_outside(rig: &Rig) {
+    let call = GateCall::Emit { message: "m".to_string(), source: GateSource::Outside, payload: Some(json!("SECRET")) };
+    rig.rt.call(call, true).unwrap();
+}
+
+const HELD_RULES: &str = r#"
+[[rule]]
+name = "waits"
+debounce = "1s"
+trigger = { capture = true }
+step = [{ notify = { text = "waits {{ payload.text }}" } }]
+
+[[rule]]
+name = "sleeps"
+max_running = 4
+trigger = { capture = true }
+step = [{ sleep = "1s" }, { notify = { text = "sleeps {{ payload.text }}" } }]
+
+[[rule]]
+name = "branch"
+max_running = 4
+trigger = { capture = true }
+step = [{ parallel = [[{ sleep = "1s" }, { notify = { text = "branch {{ payload.text }}" } }]] }]
+
+[[rule]]
+name = "clean"
+trigger = { active = true }
+step = [{ sleep = "1s" }, { notify = { text = "clean" } }]
+
+[[rule]]
+name = "outside"
+trigger = { message = { name = "m", from = "outside" } }
+step = [{ sleep = "1s" }, { notify = { text = "outside" } }]
+
+[[rule]]
+name = "at-lock"
+trigger = { locked = true }
+step = [{ notify = { text = "at-lock" } }]
+"#;
+
+#[test]
+fn panic_drops_every_waiting_run_with_captured_data() {
+    let _why = br_testwhy::why!("s21 D1: panic only cleared queued and held triggers, so a rule in its debounce time or in a sleep step ran after the unlock with screen text from before the panic; those go too, runs without captured data stay");
+    let rig = Rig::new(HELD_RULES);
+    rig.rt.event(seen("c1", "SECRET"));
+    rig.rt.event(GateEvent::Active);
+    send_outside(&rig);
+    std::thread::sleep(Duration::from_millis(300));
+    rig.rt.on_panic();
+    let late = CaptureMeta {
+        id: "c2".to_string(),
+        ts: chrono::Utc::now() - chrono::Duration::seconds(5),
+        kind: CaptureKind::Screen,
+        app: "notes.exe".to_string(),
+        title: "SECRET late".to_string(),
+        monitor: 0,
+        duration_ms: 0,
+        has_thumb: false,
+        embedded: false,
+        site: String::new(),
+        replay_id: None,
+        replay_offset_ms: None,
+    };
+    rig.rt.capture_event(&late);
+    std::thread::sleep(Duration::from_millis(200));
+    rig.rt.update_lock(false, false, true);
+    assert!(until(|| rig.saw("clean") && rig.saw("at-lock"), Duration::from_secs(10)));
+    std::thread::sleep(Duration::from_millis(1_500));
+    let notes = rig.notes.lock().unwrap().clone();
+    assert!(!notes.iter().any(|n| n.contains("SECRET") || n == "outside"), "{notes:?}");
+}
+
+#[test]
+fn purge_drops_waiting_runs_of_deleted_captures_only() {
+    let _why = br_testwhy::why!("s21 D1: a purge left the text of deleted captures in rules that wait in a debounce or sleep step; runs of deleted captures go, and on a purge by the user also runs whose outside data has no known source, others stay");
+    let notice = |reason: &str| PurgeNotice {
+        reason: reason.to_string(),
+        ids: vec!["gone".to_string()],
+        from: None,
+        to: None,
+        newest: None,
+        scope: None,
+    };
+    for (reason, outside_stays) in [("purge", false), ("retention", true)] {
+        let rig = Rig::new(HELD_RULES);
+        rig.rt.event(seen("kept", "KEPT"));
+        rig.rt.event(seen("gone", "GONE"));
+        rig.rt.event(GateEvent::Active);
+        send_outside(&rig);
+        std::thread::sleep(Duration::from_millis(300));
+        rig.rt.on_purged(&notice(reason));
+        assert!(until(|| rig.saw("clean") && rig.saw("sleeps KEPT") && rig.saw("branch KEPT"), Duration::from_secs(10)));
+        std::thread::sleep(Duration::from_millis(1_000));
+        let notes = rig.notes.lock().unwrap().clone();
+        assert!(!notes.iter().any(|n| n.contains("GONE")), "{reason}: {notes:?}");
+        assert_eq!(notes.iter().any(|n| n == "outside"), outside_stays, "{reason}: {notes:?}");
+    }
+}
+
+const TWO_RULES: &str = "[[rule]]\nname = \"a\"\ntrigger = { manual = true }\nstep = []\n[[rule]]\nname = \"b\"\ntrigger = { manual = true }\nstep = []\n";
+
+#[test]
+fn own_saves_are_never_taken_for_outside_changes() {
+    let _why = br_testwhy::why!("s21 D5: the watcher compared the file it had read before a save with the hash of that save, so two rules switched shortly after each other gave a false 'changed outside BetterRecall' notice and could put the old rules back; reading, comparing and saving share one mutex");
+    let rig = Rig::new(TWO_RULES);
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        for _ in 0..3 {
+            s.spawn(|| {
+                while !stop.load(std::sync::atomic::Ordering::Acquire) {
+                    rig.rt.check_rules_file();
+                }
+            });
+        }
+        for i in 0..150 {
+            let call = GateCall::Enable { rule: "a".to_string(), on: i % 2 == 1, presence_ok: true };
+            rig.rt.call(call, true).unwrap();
+        }
+        stop.store(true, std::sync::atomic::Ordering::Release);
+    });
+    let notes = rig.notes.lock().unwrap().clone();
+    assert!(notes.is_empty(), "{} notices", notes.len());
+    fs::write(DataPaths::gate_rules_file(rig.dir.path()), "# planted\n").unwrap();
+    rig.rt.check_rules_file();
+    assert!(rig.notes.lock().unwrap().iter().any(|n| n.contains("was changed outside BetterRecall")));
+}
+
+#[test]
+fn rule_changes_at_the_same_moment_are_all_kept() {
+    let _why = br_testwhy::why!("s21 D12: the window and MCP changing rules at the same moment both started from the same text, so the later save undid the other one or failed on the file; reading and saving are one step under a mutex");
+    let rig = Rig::new(TWO_RULES);
+    std::thread::scope(|s| {
+        for t in 0..4 {
+            let rt = &rig.rt;
+            s.spawn(move || {
+                for i in 0..5 {
+                    let toml = format!("[[rule]]\nname = \"r{t}-{i}\"\ntrigger = {{ manual = true }}\nstep = []\n");
+                    rt.call(GateCall::SetRule { toml, presence_ok: true, dry: false }, true).unwrap();
+                }
+            });
+        }
+    });
+    let text = rig.rt.call(GateCall::Get, true).unwrap();
+    assert_eq!(text.matches("name = ").count(), 22, "{text}");
+}
+
+#[test]
+fn a_blocked_saved_rule_does_not_hold_up_the_others() {
+    let _why = br_testwhy::why!("s21 D4: a rule saved while gate.protectSystem was off kept every later save refused once it was on, even switching that rule off; only new steps and switching a blocked rule on are refused");
+    let bad = "[[rule]]\nname = \"bad\"\ntrigger = { manual = true }\nstep = [{ powershell = { command = \"reg add HKCU\\\\x\" } }]\n";
+    let rig = Rig::new("");
+    let protect = |on: bool| assert!(rig.core.settings().try_update(&json!({ "gate": { "protectSystem": on } })).is_none());
+    let call = |c: GateCall| rig.rt.call(c, true).map_err(|e| e.to_string());
+    let enable = |rule: &str, on: bool| call(GateCall::Enable { rule: rule.to_string(), on, presence_ok: true });
+    let set = |toml: &str| call(GateCall::SetRule { toml: toml.to_string(), presence_ok: true, dry: false });
+    protect(false);
+    call(GateCall::Set { toml: format!("version = 1\n{TWO_RULES}{bad}"), base: None, presence_ok: true }).unwrap();
+    protect(true);
+    enable("a", false).unwrap();
+    call(GateCall::DeleteRule { rule: "b".to_string(), presence_ok: true, dry: false }).unwrap();
+    enable("bad", false).unwrap();
+    for refused in [enable("bad", true), set(&bad.replace("add", "delete")), set(&bad.replace("\"bad\"", "\"bad2\""))] {
+        assert!(refused.unwrap_err().contains("is blocked by Recall Gate protection"));
+    }
+    call(GateCall::DeleteRule { rule: "bad".to_string(), presence_ok: true, dry: false }).unwrap();
+}
+
+#[test]
+fn only_reviewed_file_text_is_saved() {
+    let _why = br_testwhy::why!("s21 D2: a direct edit and a rejected rules file were read again after Windows Hello, so a program that changed the file while the prompt was open got its own steps saved as trusted rules; the text must match the reviewed one, else its changes are shown first");
+    let ps = |name: &str| format!("version = 1\n[[rule]]\nname = \"a\"\ntrigger = {{ manual = true }}\nstep = [{{ powershell = {{ command = \"Write-Output {name}\" }} }}]\n");
+    let rig = Rig::new(TWO_RULES);
+    let saved = || rig.rt.call(GateCall::Get, true).unwrap();
+    let rejected = DataPaths::gate_rejected_dir(rig.dir.path()).join("rules-20261223-010203.toml");
+    let begun: serde_json::Value = serde_json::from_str(&rig.rt.call(GateCall::EditBegin, true).unwrap()).unwrap();
+    let nonce = begun["nonce"].as_str().unwrap().to_string();
+    let edit = std::path::PathBuf::from(begun["path"].as_str().unwrap());
+    fs::create_dir_all(rejected.parent().unwrap()).unwrap();
+    for (file, tag) in [(&edit, "edit"), (&rejected, "rejected")] {
+        let apply = |presence_ok: bool| {
+            let call = match tag {
+                "edit" => GateCall::EditApply { nonce: nonce.clone(), presence_ok },
+                _ => GateCall::AcceptRejected { name: "rules-20261223-010203.toml".to_string(), presence_ok },
+            };
+            rig.rt.call(call, true).map_err(|e| e.to_string())
+        };
+        let shown = |r: Result<String, String>, what: &str| {
+            let e = r.unwrap_err();
+            assert!(e.starts_with("Confirm presence first.\n") && e.contains(what), "{tag}: {e}");
+        };
+        let (first, swapped) = (format!("{tag}-first"), format!("{tag}-swapped"));
+        fs::write(file, ps(&first)).unwrap();
+        shown(apply(tag == "edit"), &first);
+        fs::write(file, ps(&swapped)).unwrap();
+        shown(apply(true), &swapped);
+        assert!(!saved().contains(&swapped), "{tag}: text nobody reviewed was saved");
+        apply(true).unwrap();
+        assert!(saved().contains(&swapped));
+    }
+}
+
+#[test]
+fn deleting_a_capture_leaves_runs_started_without_data_alone() {
+    let _why = br_testwhy::why!("s21 review R1: deleting any capture stopped rules that a script or MCP had started without a payload, because every such run counted as data of unknown source; without a payload there is nothing to drop");
+    let rig = Rig::new("[[rule]]\nname = \"a\"\noutside = true\nmax_running = 2\ntrigger = { manual = true }\nstep = [{ sleep = \"1s\" }, { notify = { text = \"ran {{ payload.payload }}\" } }]\n");
+    let run = |payload: Option<serde_json::Value>| {
+        let call = GateCall::Run { rule: "a".to_string(), dry: false, source: GateSource::Outside, payload, caller: None };
+        rig.rt.call(call, true).unwrap();
+    };
+    run(None);
+    run(Some(json!("SECRET")));
+    rig.rt.on_purged(&PurgeNotice {
+        reason: "purge".to_string(),
+        ids: vec!["other".to_string()],
+        from: None,
+        to: None,
+        newest: None,
+        scope: None,
+    });
+    std::thread::sleep(Duration::from_millis(2_500));
+    let notes = rig.notes.lock().unwrap().clone();
+    assert!(notes.len() == 1 && !notes[0].contains("SECRET"), "{notes:?}");
+}
+
+#[test]
+fn a_harmless_edit_after_a_declined_one_is_saved_without_a_prompt() {
+    let _why = br_testwhy::why!("s21 review R5: after a powerful direct edit was declined and made harmless, applying it still asked for Windows Hello with nothing to review; only changes that need a review ask for one");
+    let rig = Rig::new(TWO_RULES);
+    let begun: serde_json::Value = serde_json::from_str(&rig.rt.call(GateCall::EditBegin, true).unwrap()).unwrap();
+    let file = begun["path"].as_str().unwrap();
+    let apply = || rig.rt.call(GateCall::EditApply { nonce: begun["nonce"].as_str().unwrap().to_string(), presence_ok: false }, true);
+    let powerful = "version = 1\n[[rule]]\nname = \"a\"\ntrigger = { manual = true }\nstep = [{ powershell = { command = \"Write-Output x\" } }]\n";
+    fs::write(file, powerful).unwrap();
+    assert!(apply().unwrap_err().to_string().starts_with("Confirm presence first.\n"));
+    fs::write(file, format!("version = 1\n{TWO_RULES}# harmless\n")).unwrap();
+    apply().unwrap();
+    assert!(rig.rt.call(GateCall::Get, true).unwrap().contains("# harmless"));
 }
