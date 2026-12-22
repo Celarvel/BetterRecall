@@ -512,11 +512,11 @@ impl GateRuntime {
         if self.lock().loaded {
             return;
         }
+        let home = self.home();
+        let file = self.rules_file();
         let Some(store) = self.core.store() else {
             return;
         };
-        let home = self.home();
-        let file = self.rules_file();
         let outcome = GateGuard::check_at_start(&home, self.core.keys(), Some(&store));
         let text = match outcome {
             GateStartOutcome::Empty => None,
@@ -620,12 +620,16 @@ impl GateRuntime {
         }
     }
 
+    // PRIVACY: the store is already gone here, so once `rules_file` is free no later save, repair or start finds one; what an earlier one wrote is deleted after this returns.
     pub fn on_purge_all(&self) {
         self.stop();
+        let file = self.rules_file();
         let mut g = self.lock();
         g.rules = None;
         g.purged = true;
         drop(g);
+        drop(file);
+        self.stop();
         AgentLog::info("recall gate: rules cleared after purge all");
     }
 
@@ -1280,6 +1284,7 @@ impl GateRuntime {
                 | GateCall::Enable { .. }
                 | GateCall::WhileLocked { .. }
                 | GateCall::AcceptRejected { .. }
+                | GateCall::EditBegin
                 | GateCall::EditApply { .. }
                 | GateCall::SetRule { .. }
                 | GateCall::DeleteRule { .. }
@@ -1849,6 +1854,63 @@ pub fn ask_shot_prompt(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn delete_everything_during_a_rule_save_leaves_no_rules_s22_b1() {
+        let _why = br_testwhy::why!("s22 B1: Delete everything did not wait for a running rule save, which then put rules.toml back on disk and in memory; on_purge_all waits for the rules file, and later saves find no store");
+        let home = std::env::var_os("BR_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir)
+            .join(format!("gate-purge-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(DataPaths::settings_file(&home), r#"{"security":{"keyProtection":"dpapi"},"gate":{"enabled":true}}"#).unwrap();
+        let options = br_contracts::CoreHostOptions { home: home.clone(), install_dir: home.clone() };
+        let core = CoreHost::create_with_hello_probe(options, false);
+        core.open_store(&br_core::CancelToken::none()).unwrap();
+        let hooks = ShotHooks {
+            take: Arc::new(|_, _, _| Err(String::new())),
+            confirm: Arc::new(|_, _, _, _| Err(String::new())),
+        };
+        let rt = GateRuntime::new(core.clone(), Arc::new(|_, _| {}), hooks);
+        rt.start();
+        let toml = "version = 1\n[[rule]]\nname = \"a\"\ntrigger = { manual = true }\nstep = []\n";
+        let set = |rt: &GateRuntime| rt.call(GateCall::Set { toml: toml.to_string(), base: None, presence_ok: true }, true);
+        set(&rt).unwrap();
+        let (cleared, late) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(None)));
+        let (purged, was_cleared, late_save) = (rt.clone(), cleared.clone(), late.clone());
+        let _guard = core.on_purged(move |_| {
+            purged.on_purge_all();
+            was_cleared.store(true, Ordering::Release);
+            purged.start();
+            *late_save.lock().unwrap() = Some(set(&purged).is_err() && purged.lock().rules.is_none());
+        });
+        let rules = DataPaths::gate_rules_file(&home);
+        assert!(rules.exists());
+
+        let saving = rt.rules_file();
+        let store = core.store().unwrap();
+        let host = core.clone();
+        let purge = std::thread::spawn(move || host.purge_all(&br_core::CancelToken::none()));
+        while core.store().is_some() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!cleared.load(Ordering::Acquire), "Delete everything waits for the save");
+        GateGuard::write(&home, core.keys(), Some(&store), toml).unwrap();
+        rt.lock().rules = Some(RuleSet::parse(toml).unwrap());
+        drop(saving);
+        purge.join().unwrap();
+        assert!(!rules.exists() && rt.lock().rules.is_none(), "save first, then Delete everything");
+        assert_eq!(Some(true), *late.lock().unwrap(), "Delete everything first, then a start and a save");
+
+        core.open_store(&br_core::CancelToken::none()).unwrap();
+        rt.restart_after_purge();
+        set(&rt).unwrap();
+        assert!(rules.exists() && rt.lock().rules.is_some(), "new rules can be saved afterwards");
+        rt.stop();
+        core.shutdown();
+        let _ = std::fs::remove_dir_all(&home);
+    }
 
     #[test]
     fn rules_changed_elsewhere_are_not_overwritten_s20_e6() {
