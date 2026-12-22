@@ -1,13 +1,43 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
-//! Notice snoozing: banners hidden for a while (ui.noticesSnoozed) and the no-network guarantee banner id.
+//! Notice snoozing: banners hidden for a while (ui.noticesSnoozed) or for good (ui.noticesHidden) and the no-network guarantee banner id.
+
+use std::sync::{Mutex, PoisonError};
 
 use chrono::{DateTime, Duration, Utc};
 
 use crate::i18n::tr;
-use crate::mock::Settings;
+use crate::mock::{AgentApi, AgentError, Settings};
 
 pub const SNOOZE_DAYS: i64 = 30;
+const NOTICES_HIDDEN_MAX: usize = 256;
+
+pub fn notice_is_hidden(hidden: &str, id: &str) -> bool {
+    hidden.split(',').any(|x| x.trim() == id)
+}
+
+fn append_notice(hidden: &str, id: &str) -> Option<String> {
+    if notice_is_hidden(hidden, id) {
+        return None;
+    }
+    let trimmed = hidden.trim();
+    let next = if trimmed.is_empty() {
+        id.to_string()
+    } else {
+        format!("{trimmed},{id}")
+    };
+    (next.len() <= NOTICES_HIDDEN_MAX).then_some(next)
+}
+
+pub fn hide_notice(agent: &dyn AgentApi, id: &str) -> Result<(), AgentError> {
+    static WRITE: Mutex<()> = Mutex::new(());
+    // LOCK: held from reading the list to its write, so two dismissals at once cannot drop one; background threads only.
+    let _write = WRITE.lock().unwrap_or_else(PoisonError::into_inner);
+    match append_notice(&agent.settings().ui.notices_hidden, id) {
+        Some(next) => agent.set_string_setting("ui.noticesHidden", next).map(|_| ()),
+        None => Ok(()),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DataExit {
@@ -158,5 +188,23 @@ mod tests {
         assert_eq!(guarantee_notice_id(&s).as_deref(), Some("nonetm"));
         s.ai.enabled = false;
         assert!(guarantee_status(&s).on);
+    }
+
+    #[test]
+    fn notices_hidden_at_the_same_time_are_all_kept_d3() {
+        let _why = br_testwhy::why!("D3: every place read ui.noticesHidden and wrote the whole list on its own, so of two notices dismissed at once one came back; hide_notice writes one at a time");
+        let agent = crate::mock::MockAgent::new(crate::mock::MockOptions::default());
+        let ids: Vec<String> = (0..16).map(|i| format!("notice{i}")).collect();
+        let start = std::sync::Barrier::new(ids.len());
+        std::thread::scope(|s| {
+            for id in &ids {
+                s.spawn(|| {
+                    start.wait();
+                    hide_notice(&agent, id).unwrap();
+                });
+            }
+        });
+        let hidden = agent.settings().ui.notices_hidden;
+        assert!(ids.iter().all(|id| notice_is_hidden(&hidden, id)), "{hidden}");
     }
 }

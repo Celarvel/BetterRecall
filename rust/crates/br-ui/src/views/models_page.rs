@@ -30,6 +30,7 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption};
 use crate::mock::{AgentApi, AgentError, ModelsList, friendly_error_text};
 use crate::i18n::{tr, trf};
+use crate::views::notices::{hide_notice, notice_is_hidden};
 use crate::views::presence::{PresenceCall, PresencePrompt};
 use crate::views::settings_schema::{
     download_size_for, format_decimal_size, has_enough_space, missing_space_bytes, short_revision,
@@ -110,10 +111,6 @@ pub(crate) const NOTICE_EMB_PRECISION: &str = "embPrecision";
 const CHOICES_OCR: &str = "ocr";
 const CHOICES_EMBEDDING: &str = "embedding";
 const CHOICES_NER: &str = "ner";
-
-fn notice_is_hidden(hidden: &str, id: &str) -> bool {
-    hidden.split(',').any(|x| x.trim() == id)
-}
 
 fn ner_precision_choice(value: &str) -> Option<(&'static str, &'static str)> {
     match value {
@@ -578,18 +575,9 @@ impl ModelsView {
     fn close_notice(&mut self, id: &'static str, cx: &mut Context<Self>) {
         self.notice_closed = true;
         cx.notify();
-        let current = self.agent.settings().ui.notices_hidden;
-        if notice_is_hidden(&current, id) {
-            return;
-        }
-        let mut value = current.trim().to_string();
-        if !value.is_empty() {
-            value.push(',');
-        }
-        value.push_str(id);
         let agent = self.agent.clone();
         cx.background_spawn(async move {
-            let _ = agent.set_string_setting("ui.noticesHidden", value);
+            let _ = hide_notice(&*agent, id);
         })
         .detach();
     }

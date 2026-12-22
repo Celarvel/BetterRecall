@@ -12,6 +12,7 @@ use gpui_component::input::InputState;
 use gpui_component::{h_flex, v_flex};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Value};
 
+use crate::views::notices::notice_is_hidden;
 use crate::fluent::controls::{
     FluentCheckBox, FluentProgressRing, render_content_dialog, render_content_dialog_wide,
     render_fluent_text_box,
@@ -24,7 +25,6 @@ use crate::mock::{AiStatus, RuleAssistPreview, Settings, model_leaves_pc, provid
 
 pub const NOTICE_WARN: &str = "ruleAssistWarn";
 pub const NOTICE_PREVIEW: &str = "ruleAssistPreview";
-const NOTICES_HIDDEN_MAX: usize = 256;
 const MAX_PLACEHOLDER_INDEX: usize = 10_000;
 
 #[derive(Clone, Debug)]
@@ -100,23 +100,6 @@ impl RuleAssist {
             generation,
         }
     }
-}
-
-pub fn notice_is_hidden(hidden: &str, id: &str) -> bool {
-    hidden.split(',').any(|x| x.trim() == id)
-}
-
-pub fn append_notice(hidden: &str, id: &str) -> Option<String> {
-    if notice_is_hidden(hidden, id) {
-        return None;
-    }
-    let trimmed = hidden.trim();
-    let next = if trimmed.is_empty() {
-        id.to_string()
-    } else {
-        format!("{trimmed},{id}")
-    };
-    (next.len() <= NOTICES_HIDDEN_MAX).then_some(next)
 }
 
 pub fn block_reason(s: &Settings, status: &AiStatus) -> Option<String> {

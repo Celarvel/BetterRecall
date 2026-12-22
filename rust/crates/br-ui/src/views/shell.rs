@@ -36,6 +36,7 @@ use crate::mock::{
     friendly_error_text, is_user_paused, pause_button_label, status_detail_parts, status_state_parts,
 };
 use crate::views::about::{AboutEvent, AboutView};
+use crate::views::notices::{hide_notice, notice_is_hidden};
 use crate::views::presence::PresencePrompt;
 use crate::views::donate::DonateFocus;
 use crate::views::audit::AuditView;
@@ -1246,20 +1247,11 @@ impl MainShell {
 
     fn hide_bench_offer(&mut self, cx: &mut Context<Self>) {
         self.bench_offer = false;
-        let current = self.agent.settings().ui.notices_hidden;
-        let id = crate::views::home::NOTICE_BENCH_OFFER;
-        if !current.split(',').any(|x| x.trim() == id) {
-            let mut value = current.trim().to_string();
-            if !value.is_empty() {
-                value.push(',');
-            }
-            value.push_str(id);
-            let agent = self.agent.clone();
-            cx.background_spawn(async move {
-                let _ = agent.set_string_setting("ui.noticesHidden", value);
-            })
-            .detach();
-        }
+        let agent = self.agent.clone();
+        cx.background_spawn(async move {
+            let _ = hide_notice(&*agent, crate::views::home::NOTICE_BENCH_OFFER);
+        })
+        .detach();
         cx.notify();
     }
 
@@ -1881,13 +1873,13 @@ impl Render for MainShell {
         {
             self.border_dialog_checked = true;
             let hidden = self.agent.settings().ui.notices_hidden;
-            if let Some(value) = border_dialog_notice(&st.warnings, &hidden) {
+            if border_dialog_due(&st.warnings, &hidden) {
                 self.border_dialog = warning_banners(&st.warnings, win_build)
                     .into_iter()
                     .find(|w| border_switch(&w.code).is_some());
                 let agent = self.agent.clone();
                 cx.background_spawn(async move {
-                    let _ = agent.set_string_setting("ui.noticesHidden", value);
+                    let _ = hide_notice(&*agent, NOTICE_CAPTURE_BORDER);
                 })
                 .detach();
             }
@@ -2915,18 +2907,8 @@ pub fn border_actions(code: &str, build: u32) -> BorderActions {
     }
 }
 
-pub fn border_dialog_notice(codes: &[String], notices_hidden: &str) -> Option<String> {
-    if !codes.iter().any(|c| border_switch(c).is_some())
-        || notices_hidden.split(',').any(|x| x.trim() == NOTICE_CAPTURE_BORDER)
-    {
-        return None;
-    }
-    let mut value = notices_hidden.trim().to_string();
-    if !value.is_empty() {
-        value.push(',');
-    }
-    value.push_str(NOTICE_CAPTURE_BORDER);
-    Some(value)
+pub fn border_dialog_due(codes: &[String], notices_hidden: &str) -> bool {
+    codes.iter().any(|c| border_switch(c).is_some()) && !notice_is_hidden(notices_hidden, NOTICE_CAPTURE_BORDER)
 }
 
 pub fn gate_caller_answers(p: &GateCallerPrompt) -> Vec<GateCallerAnswer> {
@@ -3554,16 +3536,11 @@ mod warning_banner_tests {
         });
         let codes = agent.status().warnings;
         assert!(codes.contains(&"capture-border-off:desktop".to_string()), "{codes:?}");
-        assert_eq!(None, border_dialog_notice(&["capture-border-policy".to_string()], ""));
-        let hidden = agent.settings().ui.notices_hidden;
-        let value = border_dialog_notice(&codes, &hidden).expect("first time");
-        assert!(value.split(',').any(|x| x == NOTICE_CAPTURE_BORDER));
-        agent.set_string_setting("ui.noticesHidden", value).unwrap();
-        assert_eq!(None, border_dialog_notice(&codes, &agent.settings().ui.notices_hidden));
-        assert_eq!(
-            Some("embPrecision,captureBorder".to_string()),
-            border_dialog_notice(&codes, "embPrecision")
-        );
+        assert!(!border_dialog_due(&["capture-border-policy".to_string()], ""));
+        assert!(border_dialog_due(&codes, &agent.settings().ui.notices_hidden));
+        hide_notice(&agent, NOTICE_CAPTURE_BORDER).unwrap();
+        assert!(!border_dialog_due(&codes, &agent.settings().ui.notices_hidden));
+        assert!(border_dialog_due(&codes, "embPrecision"));
     }
 
     #[test]

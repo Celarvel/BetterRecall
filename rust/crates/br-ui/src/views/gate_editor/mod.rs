@@ -36,6 +36,7 @@ use crate::fluent::typography::{body, body_strong, caption};
 use crate::i18n::{tr, trf};
 use crate::mock::{AgentApi, AgentErrorKind, EffectiveUnlockMode, effective_unlock_mode, friendly_error_text};
 use crate::views::gate_page::{ExternalSave, GateView};
+use crate::views::notices::hide_notice;
 use crate::views::unlock::UnlockPanelView;
 use crate::{motion, platform, theme};
 
@@ -1562,14 +1563,6 @@ impl GateEditor {
         a.step = rule_assist::RuleAssistStep::Busy(tr("Preparing preview…").to_string());
         cx.notify();
 
-        let next_hidden = if hide_warn {
-            rule_assist::append_notice(
-                &self.agent.settings().ui.notices_hidden,
-                rule_assist::NOTICE_WARN,
-            )
-        } else {
-            None
-        };
         let agent = self.agent.clone();
         let payload = serde_json::json!({
             "name": name,
@@ -1579,8 +1572,8 @@ impl GateEditor {
         cx.spawn_in(window, async move |weak, cx| {
             let res = cx
                 .background_spawn(async move {
-                    if let Some(h) = next_hidden {
-                        let _ = agent.set_string_setting("ui.noticesHidden", h);
+                    if hide_warn {
+                        let _ = hide_notice(&*agent, rule_assist::NOTICE_WARN);
                     }
                     agent.ai_ruleassist_preview(&payload)
                 })
@@ -1636,14 +1629,6 @@ impl GateEditor {
         a.step = rule_assist::RuleAssistStep::Busy(tr("Waiting for AI…").to_string());
         cx.notify();
 
-        let next_hidden = if mark_preview {
-            rule_assist::append_notice(
-                &self.agent.settings().ui.notices_hidden,
-                rule_assist::NOTICE_PREVIEW,
-            )
-        } else {
-            None
-        };
         let full_doc = self.text.clone();
         let agent = self.agent.clone();
         let payload = serde_json::json!({
@@ -1654,8 +1639,8 @@ impl GateEditor {
         cx.spawn_in(window, async move |weak, cx| {
             let res = cx
                 .background_spawn(async move {
-                    if let Some(h) = next_hidden {
-                        let _ = agent.set_string_setting("ui.noticesHidden", h);
+                    if mark_preview {
+                        let _ = hide_notice(&*agent, rule_assist::NOTICE_PREVIEW);
                     }
                     agent.ai_ruleassist_send(&payload, &ct)
                 })
