@@ -100,6 +100,18 @@ impl DeniedTrail {
                 }),
             }
         }
+        self.forget_old(now_ms);
+    }
+
+    fn forget_old(&mut self, now_ms: i64) {
+        self.windows.retain_mut(|w| {
+            w.seen.retain(|&(_, at)| now_ms - at <= Self::KEEP_MS);
+            !w.seen.is_empty()
+        });
+    }
+
+    pub fn tracked(&self) -> usize {
+        self.windows.iter().map(|w| w.seen.len()).sum()
     }
 
     // PRIVACY: a denied window stays masked where it was seen in the last KEEP_MS, so a drag, a resize or the closing animation cannot show it beside its mask.
@@ -113,10 +125,7 @@ impl DeniedTrail {
                 w.note(r, now_ms);
             }
         }
-        self.windows.retain_mut(|w| {
-            w.seen.retain(|&(_, at)| now_ms - at <= Self::KEEP_MS);
-            !w.seen.is_empty()
-        });
+        self.forget_old(now_ms);
         self.windows
             .iter()
             .map(|w| {

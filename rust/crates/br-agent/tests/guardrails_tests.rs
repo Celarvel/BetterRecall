@@ -859,6 +859,17 @@ fn localized_firefox_private_windows_and_more_chromium_browsers_are_recognised()
 }
 
 #[test]
+fn places_of_denied_windows_are_forgotten_without_a_reader() {
+    let _why = br_testwhy::why!("s20 A9: with capture paused nobody read the trail, so every place of every denied window was kept until the agent stopped; each scan must drop old places");
+    let mut t = DeniedTrail::default();
+    for i in 0..100 {
+        let r = Rect::new(i, 0, i + 100, 100);
+        t.scanned(&[(i as isize, r), (1_000, r)], i64::from(i) * 1_000);
+    }
+    assert!(t.tracked() <= 4, "{}", t.tracked());
+}
+
+#[test]
 fn untitled_browser_popups_follow_the_window_that_owns_them() {
     let _why = br_testwhy::why!("s20 G4: context menus and address bar lists of a private window have no title and were treated as not private, so they stayed unmasked; hides_popup_or_window must ask the owner window");
     let menu = browser_win("chrome.exe", "");
