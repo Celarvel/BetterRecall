@@ -774,6 +774,9 @@ impl LauncherView {
         }
         if ev.truncated {
             self.drop_viewer(cx);
+            self.clear_results();
+            self.thumbs.clear_live();
+            flush_retired_images_later(cx);
             self.detail.clear();
             if !self.query_text.trim().is_empty() {
                 self.run_search(cx);
