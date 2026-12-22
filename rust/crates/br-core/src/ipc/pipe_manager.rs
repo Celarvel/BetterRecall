@@ -30,6 +30,8 @@ struct ManagerState {
     mcp: Option<Arc<PipeServer>>,
     local_api: Option<Arc<LocalApiServer>>,
     picking_port: bool,
+    api_retry: bool,
+    api_fails: u32,
     public_ipc: Option<IpcSettings>,
     stopped: bool,
     settings_guard: Option<ListenerGuard>,
@@ -73,6 +75,8 @@ impl PipeManager {
                     mcp: None,
                     local_api: None,
                     picking_port: false,
+                    api_retry: false,
+                    api_fails: 0,
                     public_ipc: None,
                     stopped: false,
                     settings_guard: None,
@@ -411,7 +415,13 @@ fn apply_settings(inner: &Arc<ManagerInner>) {
                     st.picking_port = spawn_port_pick(inner);
                 }
             } else {
-                st.local_api = try_create_api(inner, port);
+                st.local_api = try_create_api(inner, port, st.api_fails == 0);
+                if st.local_api.is_some() {
+                    st.api_fails = 0;
+                } else if !st.api_retry {
+                    st.api_retry = spawn_api_retry(inner, st.api_fails);
+                    st.api_fails += 1;
+                }
             }
         }
     }
@@ -424,7 +434,26 @@ fn apply_settings(inner: &Arc<ManagerInner>) {
     }
 }
 
-fn try_create_api(inner: &Arc<ManagerInner>, port: i32) -> Option<Arc<LocalApiServer>> {
+// LOCK: another program can hold the port for a while; the thread keeps only a weak link and ends after one try.
+fn spawn_api_retry(inner: &Arc<ManagerInner>, fails: u32) -> bool {
+    let weak = Arc::downgrade(inner);
+    let wait = std::time::Duration::from_secs((5u64 << fails.min(6)).min(300));
+    let spawned = std::thread::Builder::new()
+        .name("BetterRecall.LocalApiRetry".to_string())
+        .spawn(move || {
+            std::thread::sleep(wait);
+            if let Some(inner) = weak.upgrade() {
+                inner.gate.lock().unwrap_or_else(|e| e.into_inner()).api_retry = false;
+                apply_settings(&inner);
+            }
+        });
+    if spawned.is_err() {
+        Log::warn("local api retry thread could not start");
+    }
+    spawned.is_ok()
+}
+
+fn try_create_api(inner: &Arc<ManagerInner>, port: i32, log: bool) -> Option<Arc<LocalApiServer>> {
     let port = u16::try_from(port).ok()?;
     let inner_allow = inner.clone();
     let allowed: crate::ipc::pipe_server::ImageAllowedFn =
@@ -432,7 +461,9 @@ fn try_create_api(inner: &Arc<ManagerInner>, port: i32) -> Option<Arc<LocalApiSe
     match LocalApiServer::start(port, inner.processor.clone(), allowed) {
         Ok(api) => Some(Arc::new(api)),
         Err(e) => {
-            Log::error_err("local api could not listen", &format!("{:?}", e.kind()));
+            if log {
+                Log::error_err("local api could not listen, tried again until it works", &format!("{:?}", e.kind()));
+            }
             None
         }
     }

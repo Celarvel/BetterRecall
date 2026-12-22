@@ -831,3 +831,18 @@ fn image_moved_away_after_start_is_not_still_at_path() {
     assert_eq!(Some(true), first, "the program runs from its own path");
     assert_eq!(Some(false), moved, "renamed away and replaced");
 }
+
+#[test]
+fn local_api_starts_once_its_port_is_free() {
+    let _why = br_testwhy::why!("s21 D16: when another program held the localhost API port at start, the API stayed off until the next settings change; listening is tried again with a growing wait");
+    let f = PipeFixture::new();
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = held.local_addr().unwrap().port();
+    f.set(serde_json::json!({ "gate": { "enabled": true }, "integrations": { "localApi": true, "localApiPort": port } }));
+    drop(held);
+    let started = std::time::Instant::now();
+    while started.elapsed() < Duration::from_secs(20) && std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+}
