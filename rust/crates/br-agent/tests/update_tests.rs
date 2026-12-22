@@ -2450,3 +2450,22 @@ fn a_download_that_fails_its_check_waits_before_the_next_try() {
     assert_eq!(launches.lock().unwrap().len(), 1);
     host.shutdown();
 }
+
+#[test]
+fn a_check_during_a_download_keeps_the_downloading_state() {
+    let _why = br_testwhy::why!("S21-B5: Check for updates while an automatic download ran set the state to idle, so the page offered Download and that click failed with 'already running'");
+    let (_dir, host, _server, _key, _launches) = ready_updater("upd-check-during", b"check-during");
+    let mut seen = None;
+    host.update_download(
+        &mut |p| {
+            if p.phase == "downloading" && seen.is_none() {
+                seen = Some(host.update_check(&CancelToken::none()).unwrap().state);
+            }
+        },
+        &CancelToken::none(),
+    )
+    .unwrap();
+    assert_eq!(seen.as_deref(), Some("downloading"));
+    assert_eq!(host.update_status().unwrap().state, "ready");
+    host.shutdown();
+}

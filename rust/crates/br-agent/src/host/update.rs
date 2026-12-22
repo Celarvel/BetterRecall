@@ -481,7 +481,8 @@ impl UpdateManager {
             let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
         }
 
-        let is_applying = rt.state == "applying";
+        let is_running =
+            rt.state == "applying" || self.update_downloading.load(Ordering::Acquire);
         let keep_install_error = |rt: &RuntimeState, latest: Option<&str>| {
             rt.state == "error"
                 && rt.install_error
@@ -498,7 +499,7 @@ impl UpdateManager {
                 ));
                 rt.persisted.last_check = Some(now);
                 rt.persisted.latest = None;
-                if !is_applying {
+                if !is_running {
                     let next_state = if rt.persisted.downloaded.is_some() {
                         "ready"
                     } else {
@@ -526,7 +527,7 @@ impl UpdateManager {
                     installer_bytes: None,
                     signed_by: None,
                 });
-                if !is_applying && !keep_install_error(&rt, Some(&ver_str)) {
+                if !is_running && !keep_install_error(&rt, Some(&ver_str)) {
                     rt.settle("idle", None);
                 }
                 let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
@@ -545,7 +546,7 @@ impl UpdateManager {
                     installer_bytes: Some(rel.manifest.size),
                     signed_by: (!rel.signed_by.is_empty()).then_some(rel.signed_by),
                 });
-                if !is_applying && !keep_install_error(&rt, Some(&ver_str)) {
+                if !is_running && !keep_install_error(&rt, Some(&ver_str)) {
                     let next_state = if rt.persisted.downloaded.as_deref() == Some(ver_str.as_str()) {
                         "ready"
                     } else {
@@ -557,13 +558,13 @@ impl UpdateManager {
             }
             CheckOutcome::Rejected(reason) => {
                 AgentLog::warn(&format!("update check rejected: {reason}"));
-                if !is_applying {
+                if !is_running {
                     rt.settle("error", Some(reason));
                 }
             }
             CheckOutcome::Offline => {
                 AgentLog::warn("update check failed: offline");
-                if !is_applying {
+                if !is_running {
                     rt.settle("error", Some(OFFLINE_ERROR.to_string()));
                 }
             }
