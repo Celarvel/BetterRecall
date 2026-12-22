@@ -70,6 +70,10 @@ pub struct PlayerView {
     parked: bool,
 }
 
+fn reopen_at(s: &PlayerSnapshot) -> i64 {
+    if s.eof { 0 } else { s.position_ms }
+}
+
 impl PlayerView {
     pub fn new(
         video_path: Option<PathBuf>,
@@ -226,7 +230,7 @@ impl PlayerView {
         if std::mem::take(&mut self.parked)
             && let Some(ref player) = self.player
         {
-            player.seek_ms(self.snapshot.position_ms);
+            player.seek_ms(reopen_at(&self.snapshot));
             cx.notify();
         }
         if self.player.is_none()
@@ -857,5 +861,20 @@ impl Render for PlayerView {
                     )
                     .child(transport_bar),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replay_left_at_its_end_starts_over_with_one_press_s21_g11() {
+        let _why = br_testwhy::why!("s21 G11 review: a replay left at its end came back paused at the end, so the first Play only reached the end again; reopen_at goes to the start");
+        let mut s = PlayerSnapshot { position_ms: 4_200, duration_ms: 9_000, ..Default::default() };
+        assert_eq!(4_200, reopen_at(&s));
+        s.position_ms = 9_000;
+        s.eof = true;
+        assert_eq!(0, reopen_at(&s));
     }
 }

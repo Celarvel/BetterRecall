@@ -388,7 +388,7 @@ impl ReplaysView {
                         this.banner = Some(ReplayBanner {
                             severity: InfoBarSeverity::Error,
                             title: String::new(),
-                            message: err.to_string(),
+                            message: trf("Could not open the save dialog: {0}", &[&err]),
                             action: None,
                         });
                         cx.notify();

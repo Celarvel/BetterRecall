@@ -91,6 +91,7 @@ pub struct ChatPageView {
 
 impl ChatPageView {
     fn turn_off_bypass(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.list_error = None;
         let agent = self.agent.clone();
         cx.spawn_in(window, async move |weak, cx| {
             let res = cx
@@ -178,6 +179,7 @@ impl ChatPageView {
         self.detail_open = false;
         self.release_detail_keyframe();
         self.selected_id = None;
+        self.list_error = None;
         self.context_menu = None;
         self.close_dialog();
         self.describe_seq = self.describe_seq.wrapping_add(1);
