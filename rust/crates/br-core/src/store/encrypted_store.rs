@@ -92,6 +92,7 @@ pub(crate) struct WriteState {
     pub(crate) w: Option<Connection>,
     pub(crate) kf: HashMap<String, Connection>,
     pub(crate) inflight: HashMap<i64, i64>,
+    pub(crate) unreadable_months: HashMap<String, i64>,
     pub(crate) space: Option<EmbeddingInfo>,
     pub(crate) disposed: bool,
     pub(crate) fences: Vec<(i64, i64, i64)>,
@@ -205,6 +206,7 @@ impl EncryptedStore {
                 w: None,
                 kf: HashMap::new(),
                 inflight: HashMap::new(),
+                unreadable_months: HashMap::new(),
                 space: None,
                 disposed: false,
                 fences: Vec::new(),
@@ -978,6 +980,25 @@ impl EncryptedStore {
             .unwrap_or(0))
     }
 
+    pub fn readable_embedding_count(&self) -> Result<i64, StoreError> {
+        let skip: Vec<String> = {
+            let st = self.wl.lock();
+            st.check_open()?;
+            st.unreadable_months.keys().cloned().collect()
+        };
+        if skip.is_empty() {
+            return self.pending_embedding_count();
+        }
+        let rl = self.rl.lock().expect("rl");
+        let r = rl.as_ref().ok_or(StoreError::Disposed)?;
+        Ok(r.query_scalar_i64(
+            "SELECT count(*) FROM jobs j JOIN captures c ON c.rid = j.rid
+             WHERE c.kf_month IS NULL OR c.kf_month NOT IN (SELECT value FROM json_each($skip))",
+            &[("$skip", Value::Text(&serde_json::to_string(&skip)?))],
+        )?
+        .unwrap_or(0))
+    }
+
     pub fn queue_vectorless_screens(&self) -> Result<usize, StoreError> {
         let st = self.wl.lock();
         st.check_open()?;
@@ -1320,23 +1341,49 @@ impl EncryptedStore {
         let timeout = self.embedding_lease_timeout_ms.load(Ordering::Relaxed);
         st.inflight.retain(|_, &mut at| lease_now - at < timeout);
 
+        let mut skip: Vec<String> = st
+            .unreadable_months
+            .iter()
+            .filter(|&(_, &at)| lease_now - at < timeout / 2)
+            .map(|(m, _)| m.clone())
+            .collect();
+        let mut seen = HashSet::new();
+        let mut jobs = Vec::new();
+        while let Some(month) =
+            self.take_readable(&mut st, max, new_only, lease_now, &skip, &mut seen, &mut jobs)?
+        {
+            skip.push(month);
+        }
+        Ok(jobs)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn take_readable(
+        &self,
+        st: &mut WriteState,
+        max: usize,
+        new_only: bool,
+        lease_now: i64,
+        skip: &[String],
+        seen: &mut HashSet<i64>,
+        jobs: &mut Vec<PendingJob>,
+    ) -> Result<Option<String>, StoreError> {
         let limit = (max + st.inflight.len()) as i64;
         let mut rows: Vec<JobRow> = Vec::new();
-        Self::read_job_rows(st.w()?, TAKE_PENDING_SQL, limit, &mut rows)?;
+        Self::read_job_rows(st.w()?, TAKE_PENDING_SQL, limit, skip, &mut rows)?;
         let usable = rows
             .iter()
-            .filter(|r| !self.is_leased(&st, r.0, lease_now))
+            .filter(|r| !self.is_leased(st, r.0, lease_now))
             .count();
         if usable < max && !new_only {
-            Self::read_job_rows(st.w()?, TAKE_BACKLOG_SQL, limit, &mut rows)?;
+            Self::read_job_rows(st.w()?, TAKE_BACKLOG_SQL, limit, skip, &mut rows)?;
         }
 
-        let mut jobs = Vec::new();
         for (rid, id, kind, text, month, has_kf, fresh, near_dup) in rows {
             if jobs.len() >= max {
                 break;
             }
-            if self.is_leased(&st, rid, lease_now) {
+            if self.is_leased(st, rid, lease_now) || !seen.insert(rid) {
                 continue;
             }
             if kind == KIND_AUDIO {
@@ -1353,24 +1400,33 @@ impl EncryptedStore {
                 continue;
             }
             let img = match month.as_deref().filter(|_| has_kf) {
-                Some(m) => self.read_job_image(&mut st, m, rid),
+                Some(m) => self.read_job_image(st, m, rid),
                 None => Ok(None),
             };
             let (data, mime) = match img {
                 Ok(Some(i)) => i,
                 Ok(None) => {
-                    if let Err(e) = self.fail_locked(&mut st, rid, "keyframe missing") {
+                    if let Err(e) = self.fail_locked(st, rid, "keyframe missing") {
                         Log::warn_err("embedding job without its keyframe", &e.to_string());
                         st.inflight.insert(rid, lease_now);
                     }
                     continue;
                 }
                 Err(e) => {
-                    Log::warn_err("keyframe read for embedding, tried again later", &e.to_string());
+                    let month = month.unwrap_or_default();
                     st.inflight.insert(rid, lease_now);
-                    continue;
+                    if st.unreadable_months.insert(month.clone(), lease_now).is_none() {
+                        Log::warn_err(
+                            &format!("keyframes of {month} cannot be read, their embeddings wait"),
+                            &e.to_string(),
+                        );
+                    }
+                    return Ok(Some(month));
                 }
             };
+            if let Some(ref m) = month {
+                st.unreadable_months.remove(m);
+            }
             jobs.push(PendingJob {
                 id,
                 kind: kind_of(kind),
@@ -1382,7 +1438,7 @@ impl EncryptedStore {
             });
             st.inflight.insert(rid, lease_now);
         }
-        Ok(jobs)
+        Ok(None)
     }
 
     fn read_job_image(
@@ -1425,9 +1481,19 @@ impl EncryptedStore {
         w: &Connection,
         sql: &str,
         limit: i64,
+        skip: &[String],
         rows: &mut Vec<JobRow>,
     ) -> Result<(), StoreError> {
-        let mut stmt = w.prepare(sql)?;
+        let mut stmt = if skip.is_empty() {
+            w.prepare(sql)?
+        } else {
+            let mut stmt = w.prepare(&sql.replace(
+                "WHERE c.state",
+                "WHERE (c.kf_month IS NULL OR c.kf_month NOT IN (SELECT value FROM json_each($skip))) AND c.state",
+            ))?;
+            stmt.bind_named("$skip", Value::Text(&serde_json::to_string(skip)?))?;
+            stmt
+        };
         stmt.bind_named("$n", Value::Int64(limit))?;
         while stmt.step()? {
             rows.push((

@@ -828,8 +828,55 @@ fn an_unreadable_keyframe_file_does_not_stop_the_other_captures() {
     assert_eq!(jobs.iter().map(|j| j.id.clone()).collect::<Vec<_>>(), vec![good]);
     assert_eq!(t.store().stats().expect("stats").pending_embeddings, 2);
 
+    assert_eq!(t.store().readable_embedding_count().expect("readable"), 1);
+
     t.close();
     fs::write(&month, bytes).expect("restore");
     t.reopen();
     assert_eq!(t.store().take_pending_embeddings(8).expect("take").len(), 2);
+}
+
+#[test]
+fn many_captures_of_an_unreadable_month_do_not_starve_older_months() {
+    let _why = br_testwhy::why!("fix070-embed F1: jobs are taken newest first, so 60 captures of one unreadable month kept every older month waiting and a reindex never ended; the month is left out of the query for a while");
+    let mut t = TempStore::new();
+    let bad = Utc::now() - ChronoDuration::days(40);
+    let older = Utc::now() - ChronoDuration::days(80);
+    for i in 0..60 {
+        t.store()
+            .add_screen_capture(&screen(bad + ChronoDuration::seconds(i), "chrome.exe", "bad", true))
+            .expect("add");
+    }
+    let mut good: Vec<String> = (0..3)
+        .map(|i| {
+            t.store()
+                .add_screen_capture(&screen(
+                    older + ChronoDuration::seconds(i),
+                    "chrome.exe",
+                    "older",
+                    true,
+                ))
+                .expect("add")
+        })
+        .collect();
+    t.close();
+    let month = DataPaths::keyframes_dir(t.home.path()).join(format!("{}.db", bad.format("%Y-%m")));
+    fs::write(&month, vec![0x5Au8; 8192]).expect("spoil");
+    t.reopen();
+    let mut got: Vec<String> = t
+        .store()
+        .take_pending_embeddings(8)
+        .expect("take")
+        .into_iter()
+        .map(|j| j.id)
+        .collect();
+    good.sort();
+    got.sort();
+    assert_eq!(got, good);
+    for id in &good {
+        t.store().set_embedding(id, &vec_seeded(1), &vec_info()).expect("embed");
+    }
+    assert!(t.store().take_pending_embeddings(8).expect("take").is_empty());
+    assert_eq!(t.store().readable_embedding_count().expect("readable"), 0);
+    assert_eq!(t.store().pending_embedding_count().expect("all"), 60);
 }

@@ -87,7 +87,7 @@ impl ReindexStore for EncryptedStore {
     }
 
     fn pending_embedding_count(&self) -> Result<i64, String> {
-        self.pending_embedding_count().map_err(|e| e.to_string())
+        self.readable_embedding_count().map_err(|e| e.to_string())
     }
 
     fn get_meta(&self, key: &str) -> Result<Option<String>, String> {
