@@ -90,6 +90,15 @@ impl PropsState {
     }
 }
 
+impl PropsState {
+    pub fn area_focused(&self, window: &Window, cx: &App) -> bool {
+        self.fields.iter().any(|f| match &f.input {
+            FieldInput::Area(i) => gpui::Focusable::focus_handle(i.read(cx), cx).is_focused(window),
+            FieldInput::Line(_) => false,
+        })
+    }
+}
+
 const AREA_H: f32 = 140.0;
 
 type FieldSpec = (FieldKey, &'static str, &'static str, FieldKind);

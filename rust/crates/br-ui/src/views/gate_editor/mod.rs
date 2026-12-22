@@ -1229,7 +1229,8 @@ impl GateEditor {
         self.focus_view(window, cx);
     }
 
-    fn request_close(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.commit_props(window, cx);
         if self.is_dirty() && self.loaded {
             self.close_prompt = true;
             cx.notify();
@@ -1285,6 +1286,8 @@ impl GateEditor {
                 self.insert_menu = None;
             } else if self.docs_open {
                 self.docs_open = false;
+            } else if self.view == EditorView::Visual && self.props.area_focused(window, cx) {
+                window.focus(&self.canvas_focus, cx);
             } else {
                 return;
             }

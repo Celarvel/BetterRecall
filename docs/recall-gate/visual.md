@@ -58,7 +58,7 @@ Wires only set the order. Values such as conditions and text with `{{ }}` parts 
 
 ## Properties
 
-Every step has: Id (so later steps can read its result), Run only if (condition), Clock window, Timeout and Retry (times and wait between tries), plus the fields of its kind. A field is applied when you press Enter or leave it; a value that is not valid shows a red line under the field. A value with line breaks, such as a script, opens in a larger box where Enter starts a new line; it is applied when you leave the box. Save checks conditions and the whole file.
+Every step has: Id (so later steps can read its result), Run only if (condition), Clock window, Timeout and Retry (times and wait between tries), plus the fields of its kind. A field is applied when you press Enter or leave it; a value that is not valid shows a red line under the field. A value with line breaks, such as a script, opens in a larger box where Enter starts a new line; it is applied when you leave the box, for example with Escape. Save checks conditions and the whole file.
 
 ## Switching views
 
