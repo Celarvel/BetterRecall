@@ -26,8 +26,12 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTONULL, MonitorFromPoint};
 use windows::Win32::System::Memory::{VirtualLock, VirtualUnlock};
 use windows::Win32::System::Performance::QueryPerformanceFrequency;
+use windows::Win32::System::StationsAndDesktops::{
+    CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, GetThreadDesktop, HDESK,
+    OpenInputDesktop, SetThreadDesktop,
+};
 use windows::Win32::System::Threading::{
-    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+    GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
 };
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
 use windows::Graphics::SizeInt32;
@@ -1127,6 +1131,7 @@ struct CaptureWorker {
     wgc_failed: bool,
     wgc_failed_at: i64,
     borderless_requested: bool,
+    desktop: ThreadDesktop,
 }
 
 impl CaptureWorker {
@@ -1178,6 +1183,7 @@ impl CaptureWorker {
             wgc_failed: false,
             wgc_failed_at: 0,
             borderless_requested: false,
+            desktop: ThreadDesktop::new(),
         }
     }
 
@@ -1589,7 +1595,7 @@ impl CaptureWorker {
             return false;
         }
         self.last_retry = now;
-        attach_input_desktop();
+        self.desktop.attach_input();
         let streak = self.shared.barren_streak.load(Ordering::Acquire);
         if OutputCapture::renew_device_due(streak)
             && let Some(d) = self.dev.as_ref().map(|d| d.luid)
@@ -2511,21 +2517,54 @@ impl CaptureWorker {
     }
 }
 
-fn attach_input_desktop() {
-    use windows::Win32::System::StationsAndDesktops::{
-        CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, OpenInputDesktop,
-        SetThreadDesktop,
-    };
-    const GENERIC_ALL: u32 = 0x1000_0000;
-    // SAFETY: OpenInputDesktop returns an owned HDESK; SetThreadDesktop attaches it to this capture thread and CloseDesktop releases the handle.
-    unsafe {
-        if let Ok(desk) = OpenInputDesktop(
-            DESKTOP_CONTROL_FLAGS(0),
-            false,
-            DESKTOP_ACCESS_FLAGS(GENERIC_ALL),
-        ) {
-            let _ = SetThreadDesktop(desk);
-            let _ = CloseDesktop(desk);
+struct ThreadDesktop {
+    original: Option<HDESK>,
+    attached: Option<HDESK>,
+}
+
+impl ThreadDesktop {
+    fn new() -> Self {
+        // SAFETY: GetThreadDesktop only reads the desktop of the calling thread; the handle it returns is not owned and never closed here.
+        let original = unsafe { GetThreadDesktop(GetCurrentThreadId()) }.ok();
+        Self {
+            original,
+            attached: None,
+        }
+    }
+
+    fn attach_input(&mut self) {
+        const GENERIC_ALL: u32 = 0x1000_0000;
+        // SAFETY: OpenInputDesktop returns an owned HDESK; Windows refuses to close a desktop a thread is on, so the previous one is closed only after the switch and the new one only if the switch failed.
+        unsafe {
+            let Ok(desk) = OpenInputDesktop(
+                DESKTOP_CONTROL_FLAGS(0),
+                false,
+                DESKTOP_ACCESS_FLAGS(GENERIC_ALL),
+            ) else {
+                return;
+            };
+            let close = if SetThreadDesktop(desk).is_ok() {
+                self.attached.replace(desk)
+            } else {
+                Some(desk)
+            };
+            if let Some(d) = close {
+                let _ = CloseDesktop(d);
+            }
+        }
+    }
+}
+
+impl Drop for ThreadDesktop {
+    fn drop(&mut self) {
+        if let Some(desk) = self.attached.take() {
+            // SAFETY: desk is owned by this struct, which lives and drops on its capture thread; the thread leaves the desktop before the handle is closed.
+            unsafe {
+                if let Some(original) = self.original {
+                    let _ = SetThreadDesktop(original);
+                }
+                let _ = CloseDesktop(desk);
+            }
         }
     }
 }
@@ -2664,6 +2703,34 @@ mod tests {
         assert_eq!(1, out.drop_panic());
         assert_eq!(0, delivered.load(Ordering::Acquire));
         assert_eq!(0, override_delivered.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn attaching_to_the_input_desktop_keeps_one_handle() {
+        let _why = br_testwhy::why!("A2: every capture start closed the desktop handle while the thread was still on that desktop, which Windows refuses, so each start leaked one handle; ThreadDesktop closes the previous handle after the switch and the last one at thread end");
+        let handles = || {
+            let mut n = 0u32;
+            // SAFETY: GetCurrentProcess returns a pseudo-handle and n is a valid out-pointer.
+            unsafe {
+                windows::Win32::System::Threading::GetProcessHandleCount(
+                    windows::Win32::System::Threading::GetCurrentProcess(),
+                    &mut n,
+                )
+            }
+            .unwrap();
+            i64::from(n)
+        };
+        let before = handles();
+        thread::spawn(|| {
+            let mut d = ThreadDesktop::new();
+            for _ in 0..2000 {
+                d.attach_input();
+            }
+        })
+        .join()
+        .unwrap();
+        let grown = handles() - before;
+        assert!(grown < 1000, "{grown} handles left");
     }
 
     #[test]

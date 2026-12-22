@@ -8,7 +8,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -44,7 +44,7 @@ use windows::core::PCWSTR;
 
 use crate::host::hotkey_parser::{Hotkey, HotkeyParser};
 use crate::host::shell::reg_get_dword;
-use crate::native::to_wide_z;
+use crate::native::{tick_count64, to_wide_z};
 use crate::util::AgentLog;
 
 const WM_TRAY: u32 = WM_APP + 1;
@@ -155,6 +155,8 @@ struct WindowInner {
     hwnd: AtomicIsize,
     win_event_hook: AtomicIsize,
     icon_added: AtomicBool,
+    tray_tried_ms: AtomicI64,
+    tray_fail_logged: AtomicBool,
     tray_icon: AtomicIsize,
     tray_light: AtomicBool,
     tip: Mutex<String>,
@@ -210,6 +212,8 @@ impl MessageWindow {
             hwnd: AtomicIsize::new(0),
             win_event_hook: AtomicIsize::new(0),
             icon_added: AtomicBool::new(false),
+            tray_tried_ms: AtomicI64::new(0),
+            tray_fail_logged: AtomicBool::new(false),
             tray_icon: AtomicIsize::new(0),
             tray_light: AtomicBool::new(false),
             tip: Mutex::new("BetterRecall".to_string()),
@@ -467,6 +471,12 @@ impl MessageWindow {
 
     pub fn update_tip(&self, tip: &str) {
         if !self.inner.icon_added.load(Ordering::Acquire) {
+            let tried = self.inner.tray_tried_ms.load(Ordering::Acquire);
+            if tray_retry_due(tried, tick_count64())
+                && self.inner.hwnd.load(Ordering::Acquire) != 0
+            {
+                show_tray_inner(&self.inner, tip);
+            }
             return;
         }
         {
@@ -649,6 +659,12 @@ fn tray_icon(inner: &WindowInner) -> HICON {
     icon
 }
 
+const TRAY_RETRY_MS: i64 = 10_000;
+
+fn tray_retry_due(tried_ms: i64, now_ms: i64) -> bool {
+    tried_ms != 0 && now_ms - tried_ms >= TRAY_RETRY_MS
+}
+
 fn show_tray_inner(inner: &WindowInner, tip: &str) {
     *inner.tip.lock().unwrap_or_else(|e| e.into_inner()) = tip.to_string();
     let mut d = new_notify_data(inner);
@@ -657,9 +673,24 @@ fn show_tray_inner(inner: &WindowInner, tip: &str) {
     d.hIcon = tray_icon(inner);
     set_wide_buf(&mut d.szTip, tip);
     if !inner.icon_added.load(Ordering::Acquire) {
-        // SAFETY: d is an initialized NOTIFYICONDATAW with valid hWnd, hIcon, and NUL-terminated szTip.
-        let added = unsafe { Shell_NotifyIconW(NIM_ADD, &d) }.as_bool();
+        let again = inner.tray_tried_ms.load(Ordering::Acquire) != 0;
+        // SAFETY: d is an initialized NOTIFYICONDATAW with valid hWnd, hIcon, and NUL-terminated szTip; after a failed try the icon may exist already, so it is modified before it is added.
+        let (added, err) = unsafe {
+            let ok = (again && Shell_NotifyIconW(NIM_MODIFY, &d).as_bool())
+                || Shell_NotifyIconW(NIM_ADD, &d).as_bool();
+            (ok, GetLastError().0)
+        };
+        inner.tray_tried_ms.store(tick_count64().max(1), Ordering::Release);
         inner.icon_added.store(added, Ordering::Release);
+        if !added {
+            if !inner.tray_fail_logged.swap(true, Ordering::AcqRel) {
+                AgentLog::warn(&format!("tray icon not added (error {err}); trying again"));
+            }
+            return;
+        }
+        if inner.tray_fail_logged.swap(false, Ordering::AcqRel) {
+            AgentLog::info("tray icon added");
+        }
         d.Anonymous.uVersion = NOTIFYICON_VERSION_4;
         // SAFETY: d is an initialized NOTIFYICONDATAW configuring version 4 for the added icon.
         unsafe {

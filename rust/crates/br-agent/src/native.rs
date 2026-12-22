@@ -31,6 +31,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::PWSTR;
 
+pub fn attached_monitors() -> Vec<i32> {
+    // SAFETY: GetSystemMetrics takes a plain integer index and has no pointer preconditions.
+    (0..unsafe { GetSystemMetrics(SM_CMONITORS) }).collect()
+}
+
 pub fn monitor_count() -> i32 {
     // SAFETY: GetSystemMetrics takes a plain integer index and has no pointer preconditions.
     unsafe { GetSystemMetrics(SM_CMONITORS) }.max(1)

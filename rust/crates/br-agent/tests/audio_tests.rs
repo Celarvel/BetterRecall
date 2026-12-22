@@ -1601,6 +1601,107 @@ fn loopback_restarts_after_its_thread_ends_and_keeps_subscribers() {
 }
 
 #[test]
+fn a_suspended_loopback_hub_holds_no_stream_and_reopens_for_its_subscribers() {
+    let _why = br_testwhy::why!("PRIVACY / K4: the loopback stream stayed open while BetterRecall was paused or locked; a suspended hub closes it, keeps its subscribers, does not restart it, and reopens (with retries) on resume");
+    let streams: Arc<Mutex<Vec<Arc<FakeStream>>>> = Arc::new(Mutex::new(Vec::new()));
+    let fail = Arc::new(AtomicBool::new(false));
+    let (s_cb, f_cb) = (streams.clone(), fail.clone());
+    let hub = Arc::new(LoopbackHub::with_opener(Arc::new(move |h| {
+        if f_cb.load(Ordering::Acquire) {
+            return Err("audio service down".to_string());
+        }
+        let s = FakeStream::new(Some(h));
+        s_cb.lock().unwrap().push(s.clone());
+        Ok(s)
+    })));
+    let got = Arc::new(AtomicI32::new(0));
+    let count = |got: &Arc<AtomicI32>| -> PcmHandler {
+        let g = got.clone();
+        Arc::new(move |_, _, _, _| {
+            g.fetch_add(1, Ordering::AcqRel);
+        })
+    };
+    hub.subscribe(count(&got)).unwrap();
+    hub.set_suspended(true, 0);
+    assert!(hub.suspended() && !hub.running());
+    assert!(streams.lock().unwrap()[0].disposed.load(Ordering::Acquire));
+    assert!(!hub.check_health(100_000));
+    hub.subscribe(count(&got)).unwrap();
+    assert_eq!(1, streams.lock().unwrap().len(), "nothing opens while suspended");
+
+    fail.store(true, Ordering::Release);
+    hub.set_suspended(false, 100_000);
+    assert!(!hub.running());
+    fail.store(false, Ordering::Release);
+    assert!(hub.check_health(102_000), "a failed reopen is retried");
+    assert!(hub.running());
+    streams.lock().unwrap()[1].push();
+    assert_eq!(2, got.load(Ordering::Acquire), "both subscribers hear the new stream");
+
+    hub.set_suspended(true, 110_000);
+    hub.set_suspended(false, 120_000);
+    assert!(hub.running(), "a working device reopens at once");
+}
+
+#[test]
+fn a_finished_source_closes_its_stream_and_keeps_queued_speech() {
+    let _why = br_testwhy::why!("K4: closing the audio streams on a long pause must not lose speech recorded before it; finish() closes the stream and the queue, queued segments are still handed out, then the transcribe thread ends");
+    let hub = Arc::new(LoopbackHub::with_opener(Arc::new(|_| Ok(FakeStream::new(None)))));
+    let src = TranscriptSource::new(
+        "system",
+        Some(hub.clone()),
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(AudioVerdict::allowed),
+    )
+    .unwrap();
+    src.enqueue_segment_for_test(SpeechSegment {
+        samples: vec![0.25f32; 16_000],
+        start_qpc_100ns: 7,
+        duration_ms: 1000,
+        app: String::new(),
+    });
+    assert!(hub.running());
+    src.finish();
+    assert!(!hub.running());
+    let seg = src.recv_timeout(Duration::from_millis(1)).unwrap().expect("queued speech");
+    assert_eq!((7, 16_000), (seg.start_qpc_100ns, seg.samples.len()));
+    assert!(src.recv_timeout(Duration::from_millis(1)).is_err(), "closed when empty");
+    src.stop();
+}
+
+#[test]
+fn audio_streams_close_only_after_a_lasting_pause() {
+    let _why = br_testwhy::why!("K4: the microphone stayed open for the whole pause or lock; streams close after AUDIO_PAUSE_CLOSE_MS and a short pause does not close and reopen them");
+    use br_agent::host::AgentHost;
+    let at = std::sync::atomic::AtomicI64::new(0);
+    let state = |paused, now| AgentHost::audio_pause_state(&at, paused, now);
+    let limit = AgentHost::AUDIO_PAUSE_CLOSE_MS;
+    assert_eq!((false, false), state(false, 1_000));
+    assert_eq!((true, false), state(true, 1_000));
+    assert_eq!((true, false), state(true, 1_000 + limit - 1));
+    assert_eq!((false, false), state(false, 1_000 + limit));
+    assert_eq!((true, false), state(true, 2_000 + limit), "a new pause starts a new wait");
+    assert_eq!((true, true), state(true, 2_000 + 2 * limit));
+    assert_eq!((false, false), state(false, 2_000 + 2 * limit));
+}
+
+#[test]
+fn a_resting_session_meter_keeps_replay_sound_muted() {
+    let _why = br_testwhy::why!("PRIVACY / K4: the session meter rests while the audio streams are closed; until it has looked again after a resume a denied app may be playing, so denied_now stays set");
+    let meter = br_agent::audio::SessionMeter::for_test();
+    assert!(!meter.denied_now());
+    meter.set_idle(false);
+    assert!(!meter.denied_now());
+    meter.set_idle(true);
+    assert!(meter.denied_now());
+    meter.set_idle(false);
+    assert!(meter.denied_now(), "until the first look");
+    meter.note_denied(1, None);
+    assert!(!meter.denied_now());
+}
+
+#[test]
 fn loopback_without_subscribers_is_not_restarted() {
     let _why = br_testwhy::why!("documented: LoopbackHub::check_health must not open a WASAPI loopback stream when no subscribers are registered (agents.md 3.2)");
     let opens = Arc::new(AtomicI32::new(0));

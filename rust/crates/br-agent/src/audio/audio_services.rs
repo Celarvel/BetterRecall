@@ -40,6 +40,7 @@ struct HubState {
 pub struct LoopbackHub {
     open: OpenStreamFn,
     state: Mutex<HubState>,
+    suspended: AtomicBool,
     next_id: AtomicU64,
 }
 
@@ -67,6 +68,7 @@ impl LoopbackHub {
                 up_since_ms: 0,
                 restarts: 0,
             }),
+            suspended: AtomicBool::new(false),
             next_id: AtomicU64::new(1),
         }
     }
@@ -89,6 +91,42 @@ impl LoopbackHub {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).restarts
     }
 
+    pub fn suspended(&self) -> bool {
+        self.suspended.load(Ordering::Acquire)
+    }
+
+    // PRIVACY: a suspended hub keeps its subscribers but holds no loopback stream; a failed reopen is retried by check_health.
+    pub fn set_suspended(self: &Arc<Self>, on: bool, now_ms: i64) {
+        let old = {
+            let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if self.suspended.swap(on, Ordering::AcqRel) == on {
+                return;
+            }
+            g.restart.succeeded();
+            if on {
+                g.capture.take()
+            } else {
+                if !g.subs.is_empty() && g.capture.is_none() {
+                    match (self.open)(self.dispatch_handler()) {
+                        Ok(c) => {
+                            g.capture = Some(c);
+                            g.up_since_ms = now_ms;
+                        }
+                        Err(e) => {
+                            let next_s = g.restart.failed(now_ms) / 1000;
+                            AgentLog::warn_err(&format!("loopback start (retry in {next_s} s)"), &e);
+                        }
+                    }
+                }
+                None
+            }
+        };
+        // LOCK: drop `state` before stopping the stream because the capture thread takes `state` inside `dispatch()`.
+        if let Some(c) = old {
+            c.stop();
+        }
+    }
+
     fn dispatch_handler(self: &Arc<Self>) -> PcmHandler {
         let weak = Arc::downgrade(self);
         Arc::new(move |data, frames, qpc, silent| {
@@ -107,7 +145,7 @@ impl LoopbackHub {
             if g.capture.as_ref().is_some_and(|c| c.ended()) {
                 dead = g.capture.take();
             }
-            if g.capture.is_none() {
+            if g.capture.is_none() && !self.suspended() {
                 let dispatch = self.dispatch_handler();
                 match (self.open)(dispatch) {
                     Ok(c) => {
@@ -136,7 +174,7 @@ impl LoopbackHub {
         let Some(mut g) = crate::util::try_lock_recover(&self.state, "loopback_hub") else {
             return false;
         };
-        if g.subs.is_empty() {
+        if g.subs.is_empty() || self.suspended() {
             return false;
         }
         let mut dead: Option<Arc<dyn CaptureStream>> = None;
@@ -1257,16 +1295,7 @@ impl TranscriptSource {
         self.has_buffered.store(false, Ordering::Release);
     }
 
-    pub fn stop(&self) {
-        if self.disposed.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let meter = self
-            .session_meter
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
-        drop(meter);
+    fn close_stream(&self) {
         if let (Some(hub), Some(id)) = (
             self.hub.as_ref(),
             self.hub_sub_id
@@ -1279,11 +1308,32 @@ impl TranscriptSource {
         if let Some(mic) = self.mic.lock().unwrap_or_else(|e| e.into_inner()).take() {
             mic.stop();
         }
-        {
-            let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-            q.closed = true;
-            self.queue_cv.notify_all();
+    }
+
+    fn close_queue(&self) {
+        let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        q.closed = true;
+        self.queue_cv.notify_all();
+    }
+
+    pub fn finish(&self) {
+        self.close_stream();
+        self.flush();
+        self.close_queue();
+    }
+
+    pub fn stop(&self) {
+        if self.disposed.swap(true, Ordering::AcqRel) {
+            return;
         }
+        let meter = self
+            .session_meter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        drop(meter);
+        self.close_stream();
+        self.close_queue();
         self.wipe();
     }
 }

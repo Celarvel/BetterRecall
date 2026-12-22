@@ -289,6 +289,8 @@ pub struct SupervisorOptions {
     pub backoff_base_ms: i64,
     pub integrity_dialog: bool,
     pub hold_wait: Duration,
+    #[doc(hidden)]
+    pub start_stack_bytes_for_test: Option<usize>,
 }
 
 impl Default for SupervisorOptions {
@@ -304,6 +306,7 @@ impl Default for SupervisorOptions {
             backoff_base_ms: 1000,
             integrity_dialog: true,
             hold_wait: Duration::from_secs(30),
+            start_stack_bytes_for_test: None,
         }
     }
 }
@@ -570,38 +573,50 @@ impl WorkerSupervisor {
                 st.in_flight = Some(s.clone());
                 let sup = self.clone();
                 let s_bg = s.clone();
-                let _ = thread::Builder::new()
-                    .name("BetterRecall.WorkerStart".to_string())
-                    .spawn(move || {
-                        let mut res = sup.start_shared();
+                let mut builder =
+                    thread::Builder::new().name("BetterRecall.WorkerStart".to_string());
+                if let Some(bytes) = self.inner.opts.start_stack_bytes_for_test {
+                    builder = builder.stack_size(bytes);
+                }
+                let spawned = builder.spawn(move || {
+                    let mut res = sup.start_shared();
+                    if let Ok(ref conn) = res
+                        && sup.inner.holds.load(Ordering::Acquire) > 0
+                    {
+                        conn.dispose();
+                        let pid = sup
+                            .inner
+                            .start_gate
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .pid;
+                        sup.stop_process(pid);
+                        res = Err(WorkerError::Transport(MODELS_REMOVED_PAUSE.to_string()));
+                    }
+                    {
+                        let mut g = sup
+                            .inner
+                            .start_gate
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
                         if let Ok(ref conn) = res
-                            && sup.inner.holds.load(Ordering::Acquire) > 0
+                            && !sup.inner.disposed.load(Ordering::Acquire)
                         {
-                            conn.dispose();
-                            let pid = sup
-                                .inner
-                                .start_gate
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .pid;
-                            sup.stop_process(pid);
-                            res = Err(WorkerError::Transport(MODELS_REMOVED_PAUSE.to_string()));
+                            g.conn = Some(conn.clone());
                         }
-                        {
-                            let mut g = sup
-                                .inner
-                                .start_gate
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner());
-                            if let Ok(ref conn) = res
-                                && !sup.inner.disposed.load(Ordering::Acquire)
-                            {
-                                g.conn = Some(conn.clone());
-                            }
-                            g.in_flight = None;
-                        }
-                        s_bg.complete(res);
-                    });
+                        g.in_flight = None;
+                    }
+                    s_bg.complete(res);
+                });
+                if let Err(e) = spawned {
+                    st.in_flight = None;
+                    drop(st);
+                    self.note_failure();
+                    AgentLog::warn_err("worker start thread", &e.to_string());
+                    s.complete(Err(WorkerError::Transport(
+                        "Worker start thread failed.".to_string(),
+                    )));
+                }
                 s
             }
         };
@@ -777,11 +792,11 @@ impl WorkerSupervisor {
             ));
         }
         let sup_weak = Arc::downgrade(self);
-        let conn_for_cb = conn.clone();
+        let conn_weak = Arc::downgrade(&conn);
         let conn_pid = pid;
         conn.set_closed_handler(Arc::new(move |err, pending| {
-            if let Some(sup) = sup_weak.upgrade() {
-                sup.on_closed(&conn_for_cb, conn_pid, err, pending);
+            if let (Some(sup), Some(conn)) = (sup_weak.upgrade(), conn_weak.upgrade()) {
+                sup.on_closed(&conn, conn_pid, err, pending);
             }
         }));
 

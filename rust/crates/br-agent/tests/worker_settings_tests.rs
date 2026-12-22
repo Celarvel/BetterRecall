@@ -7,7 +7,7 @@ use br_agent::worker::WorkerSettingsDiff;
 
 #[test]
 fn worker_side_settings_are_detected() {
-    let _why = br_testwhy::why!("62f7d8f: WorkerSettingsDiff must detect worker-side setting changes for restart and ignore agent-only keys like intervalMs/nsfwThreshold (agents.md 2.3)");
+    let _why = br_testwhy::why!("62f7d8f: WorkerSettingsDiff must detect worker-side setting changes for restart and ignore agent-only keys like nsfwThreshold (agents.md 2.3); A10: the worker picks models by capture.intervalMs, so it counts too");
     let a = Settings::default();
     assert_eq!(None, WorkerSettingsDiff::changed(&a, &Settings::default()));
     let mut b = Settings::default();
@@ -23,9 +23,10 @@ fn worker_side_settings_are_detected() {
     d.index.dim = 512;
     assert_eq!(Some("index.dim"), WorkerSettingsDiff::changed(&a, &d));
     let mut e = Settings::default();
-    e.capture.interval_ms = 5000;
     e.privacy.nsfw_threshold = 0.5;
     assert_eq!(None, WorkerSettingsDiff::changed(&a, &e));
+    e.capture.interval_ms = 5000;
+    assert_eq!(Some("perf.captureIntervalMs"), WorkerSettingsDiff::changed(&a, &e));
 
     let mut f = Settings::default();
     f.privacy.nsfw_level = "balanced".to_string();
@@ -110,6 +111,8 @@ fn worker_settings_keys_are_pinned() {
             "perf.whisperCap",
             "perf.mode",
             "perf.audio",
+            "perf.captureMonitors",
+            "perf.captureIntervalMs",
         ],
         WorkerSettingsDiff::KEY_NAMES
     );
@@ -201,13 +204,20 @@ fn automatic_image_tokens_sends_concrete_budget_to_worker() {
         })
         .collect();
     let root3: serde_json::Value =
-        serde_json::from_str(&WorkerSettingsDiff::json_with_bench(&s, Some(&three))).unwrap();
+        serde_json::from_str(&WorkerSettingsDiff::json_with_monitors(&s, Some(&three), &[])).unwrap();
     assert_eq!(3, root3["perf"]["captureMonitors"].as_i64().unwrap(), "empty list = all monitors");
     let mut one = s.clone();
     one.capture.monitors = vec![1];
     let root1: serde_json::Value =
-        serde_json::from_str(&WorkerSettingsDiff::json_with_bench(&one, Some(&three))).unwrap();
+        serde_json::from_str(&WorkerSettingsDiff::json_with_monitors(&one, Some(&three), &[])).unwrap();
     assert_eq!(1, root1["perf"]["captureMonitors"].as_i64().unwrap());
+    let now: serde_json::Value =
+        serde_json::from_str(&WorkerSettingsDiff::json_with_monitors(&s, Some(&three), &[0, 1])).unwrap();
+    assert_eq!(
+        2,
+        now["perf"]["captureMonitors"].as_i64().unwrap(),
+        "A10: monitors present now win over the benchmark's list"
+    );
 }
 
 #[test]

@@ -216,6 +216,30 @@ struct AudioSourcesState {
     system_no_device: bool,
     mic_no_device: bool,
     device_list_note_logged: bool,
+    finishing: Vec<Arc<TranscriptSource>>,
+}
+
+impl AudioSourcesState {
+    // PRIVACY: a source that was switched off is stopped and wiped even when a pause already closed its stream and queued speech is left.
+    fn take_unwanted(&mut self, want_system: bool, want_mic: bool) -> Vec<Arc<TranscriptSource>> {
+        let mut out = Vec::new();
+        if !want_system {
+            out.extend(self.system_audio.take());
+            self.system_retry.succeeded();
+            self.system_no_device = false;
+        }
+        if !want_mic {
+            out.extend(self.mic_audio.take());
+            self.mic_retry.succeeded();
+            self.mic_no_device = false;
+        }
+        let (keep, off): (Vec<_>, Vec<_>) = std::mem::take(&mut self.finishing)
+            .into_iter()
+            .partition(|s| if s.source() == "mic" { want_mic } else { want_system });
+        self.finishing = keep;
+        out.extend(off);
+        out
+    }
 }
 
 struct AutoUpdateHandle {
@@ -372,6 +396,7 @@ pub struct AgentHost {
     audio_models_ok: AtomicBool,
     audio_models_checked_at: AtomicI64,
     audio_sync: Mutex<()>,
+    audio_paused_at: AtomicI64,
     save_lock: Mutex<()>,
     bench_lock: Mutex<()>,
     bench_cancels: Mutex<Vec<std::sync::Weak<CancelSource>>>,
@@ -763,9 +788,11 @@ impl AgentHost {
                 system_no_device: false,
                 mic_no_device: false,
                 device_list_note_logged: false,
+                finishing: Vec::new(),
             }),
             session_meter: Mutex::new(Weak::new()),
             audio_sync: Mutex::new(()),
+            audio_paused_at: AtomicI64::new(0),
             save_lock: Mutex::new(()),
             bench_lock: Mutex::new(()),
             bench_cancels: Mutex::new(Vec::new()),
@@ -1202,13 +1229,12 @@ impl AgentHost {
             let me = Arc::downgrade(self);
             window.set_menu_state(Arc::new(move || {
                 if let Some(h) = me.upgrade() {
-                    let (reason, _) = h.pause.current();
                     let stored = h.core.settings().current();
                     let ctx = h.core.settings().perf_context();
                     let active = br_contracts::performance::active_mode(&stored.performance, &ctx);
                     MenuStateSnapshot {
                         status: h.status_line(),
-                        paused: matches!(reason.as_deref(), Some("user" | "ipc")),
+                        paused: h.pause.paused_by_request(),
                         replay_on: h.capture().is_some_and(|c| c.replay_active()),
                         perf_mode: active.as_str().to_string(),
                         on_battery: ctx.on_battery,
@@ -1526,6 +1552,17 @@ impl AgentHost {
                     && let Some(c) = h.capture()
                 {
                     c.apply_settings();
+                }
+            });
+        }
+        {
+            let me = Arc::downgrade(self);
+            self.pause.on_changed(move || {
+                if let Some(h) = me.upgrade() {
+                    let was_paused = h.audio_paused_at.load(Ordering::Acquire) != 0;
+                    if !h.audio_pause(tick_count64()).0 && was_paused {
+                        h.sync_audio_sources_async();
+                    }
                 }
             });
         }
@@ -2195,6 +2232,57 @@ impl AgentHost {
         m
     }
 
+    pub const AUDIO_PAUSE_CLOSE_MS: i64 = 10_000;
+
+    pub fn audio_pause_state(paused_at: &AtomicI64, paused: bool, now_ms: i64) -> (bool, bool) {
+        if !paused {
+            paused_at.store(0, Ordering::Release);
+            return (false, false);
+        }
+        let now = now_ms.max(1);
+        let since = match paused_at.compare_exchange(0, now, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => now,
+            Err(at) => at,
+        };
+        (true, now - since >= Self::AUDIO_PAUSE_CLOSE_MS)
+    }
+
+    fn audio_pause(&self, now_ms: i64) -> (bool, bool) {
+        Self::audio_pause_state(&self.audio_paused_at, self.pause.continuous_paused(true), now_ms)
+    }
+
+    // PRIVACY: a pause or lock that lasts closes the microphone and loopback streams and rests the session meter; the meter wakes before any stream opens again.
+    fn sync_audio_pause(&self, paused: bool, close: bool, now_ms: i64) {
+        let meter = self
+            .session_meter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upgrade();
+        if close {
+            self.loopback.set_suspended(true, now_ms);
+            if let Some(m) = meter {
+                m.set_idle(true);
+            }
+        } else if !paused {
+            if let Some(m) = meter {
+                m.set_idle(false);
+            }
+            self.loopback.set_suspended(false, now_ms);
+        }
+    }
+
+    fn drop_finished_audio(&self) {
+        let done: Vec<Arc<TranscriptSource>> = {
+            let mut st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
+            let (done, busy) = std::mem::take(&mut st.finishing)
+                .into_iter()
+                .partition(|s| Arc::strong_count(s) == 1);
+            st.finishing = busy;
+            done
+        };
+        drop(done);
+    }
+
     fn sync_audio_sources(self: &Arc<Self>) {
         if !self.capture_started.load(Ordering::Acquire) {
             return;
@@ -2215,31 +2303,40 @@ impl AgentHost {
         let want_system = s.audio.system && s.capture.consented;
         let want_mic = s.audio.mic && s.capture.consented;
         let now = tick_count64();
+        let (paused, close) = self.audio_pause(now);
+        self.sync_audio_pause(paused, close, now);
 
         let mut to_stop = Vec::new();
+        let mut to_finish = Vec::new();
         let (open_system, open_mic) = {
             let mut st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
             if st.mic_audio.as_ref().is_some_and(|m| m.mic_lost()) {
                 AgentLog::info("microphone lost, reopening");
                 to_stop.extend(st.mic_audio.take());
             }
-            if !want_system {
-                to_stop.extend(st.system_audio.take());
+            to_stop.extend(st.take_unwanted(want_system, want_mic));
+            if close {
+                to_finish.extend(st.system_audio.take());
+                to_finish.extend(st.mic_audio.take());
+                st.finishing.extend(to_finish.iter().cloned());
                 st.system_retry.succeeded();
-                st.system_no_device = false;
-            }
-            if !want_mic {
-                to_stop.extend(st.mic_audio.take());
                 st.mic_retry.succeeded();
+                st.system_no_device = false;
                 st.mic_no_device = false;
             }
             (
-                want_system && st.system_audio.is_none() && st.system_retry.due(now),
-                want_mic && st.mic_audio.is_none() && st.mic_retry.due(now),
+                want_system && !paused && st.system_audio.is_none() && st.system_retry.due(now),
+                want_mic && !paused && st.mic_audio.is_none() && st.mic_retry.due(now),
             )
         };
         for old in to_stop {
             old.stop();
+        }
+        if !to_finish.is_empty() {
+            AgentLog::info("audio streams closed while paused");
+        }
+        for old in to_finish {
+            old.finish();
         }
 
         let open = |name: &str, loopback: Option<Arc<LoopbackHub>>| {
@@ -2311,7 +2408,15 @@ impl AgentHost {
     }
 
     fn audio_needs_sync_now(&self, s: &Settings) -> bool {
+        let (paused, close) = self.audio_pause(tick_count64());
+        let suspended = self.loopback.suspended();
         let st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
+        if paused {
+            return close && (!suspended || st.system_audio.is_some() || st.mic_audio.is_some());
+        }
+        if suspended {
+            return true;
+        }
         Self::audio_needs_sync(
             s.audio.system && s.capture.consented,
             st.system_audio.is_some(),
@@ -2415,15 +2520,13 @@ impl AgentHost {
 
     fn clear_audio(&self) {
         crate::host::gate_signals::clear();
-        let (sys, mic) = {
+        let sources: Vec<Arc<TranscriptSource>> = {
             let st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
-            (st.system_audio.clone(), st.mic_audio.clone())
+            let open = st.system_audio.iter().chain(st.mic_audio.iter());
+            open.chain(st.finishing.iter()).cloned().collect()
         };
-        if let Some(s) = sys {
+        for s in sources {
             s.clear();
-        }
-        if let Some(m) = mic {
-            m.clear();
         }
     }
 
@@ -2439,15 +2542,15 @@ impl AgentHost {
     }
 
     fn stop_audio(&self) {
-        let (sys, mic) = {
+        let sources = {
             let mut st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
-            (st.system_audio.take(), st.mic_audio.take())
+            let mut list = std::mem::take(&mut st.finishing);
+            list.extend(st.system_audio.take());
+            list.extend(st.mic_audio.take());
+            list
         };
-        if let Some(s) = sys {
+        for s in sources {
             s.stop();
-        }
-        if let Some(m) = mic {
-            m.stop();
         }
         self.loopback.stop();
     }
@@ -2495,14 +2598,13 @@ impl AgentHost {
 
     pub const EMBEDDING_PAUSE_REASONS: [&'static str; 6] =
         ["consent", "keylocked", "keylost", "storeerror", "panic", "bench"];
-    pub const REINDEX_PAUSE_REASONS: [&'static str; 3] = ["user", "ipc", "mcp"];
 
     pub fn embedding_paused(pause: &PauseController) -> bool {
         Self::EMBEDDING_PAUSE_REASONS.iter().any(|r| pause.has(r))
     }
 
     pub fn reindex_paused(pause: &PauseController) -> bool {
-        Self::embedding_paused(pause) || Self::REINDEX_PAUSE_REASONS.iter().any(|r| pause.has(r))
+        Self::embedding_paused(pause) || pause.paused_by_request()
     }
 
     pub fn guard_probes_paused(st: &Settings, pause: &PauseController, store_open: bool) -> bool {
@@ -2835,6 +2937,11 @@ impl AgentHost {
         self.raise_status(false);
     }
 
+    #[doc(hidden)]
+    pub fn on_hotkey_for_test(self: &Arc<Self>, name: &str) {
+        self.on_hotkey(name);
+    }
+
     fn on_hotkey(self: &Arc<Self>, name: &str) {
         AgentLog::info(&format!("hotkey {name}"));
         match name {
@@ -2848,7 +2955,7 @@ impl AgentHost {
                 UiLauncher::show_launcher(&self.opt.install_dir, &self.opt.home);
             }
             "pause" => {
-                if self.pause.has("user") || self.pause.has("ipc") {
+                if self.pause.paused_by_request() {
                     self.resume("user");
                 } else {
                     self.pause(None, "user");
@@ -3770,7 +3877,7 @@ impl AgentHost {
         }
         g.restart_after_purge();
         self.sync_gate_lock(&g, s);
-        let paused = self.pause.has("user") || self.pause.has("ipc") || self.pause.has("mcp");
+        let paused = self.pause.paused_by_request();
         {
             let mut f = self.gate_flags.lock().unwrap_or_else(|e| e.into_inner());
             if f.0 != paused {
@@ -3802,6 +3909,7 @@ impl AgentHost {
         if cap_started && self.audio_needs_sync_now(&s) {
             self.sync_audio_sources();
         }
+        self.drop_finished_audio();
         let _ = self.loopback.check_health(tick_count64());
         let now_ms = tick_count64();
         let mut dropping_changed = false;
@@ -4575,7 +4683,7 @@ impl AgentHost {
         }
     }
 
-    pub fn end_session_shutdown(self: &Arc<Self>) {
+    fn stop_background_work(&self) {
         self.cts.cancel();
         {
             let (lock, cv) = &*self.timer_stop;
@@ -4583,10 +4691,14 @@ impl AgentHost {
             *stop = true;
             cv.notify_all();
         }
-        let store = self.store();
-        if let Some(ref st) = store {
+        if let Some(st) = self.store() {
             st.cancel_maintenance();
         }
+    }
+
+    pub fn end_session_shutdown(self: &Arc<Self>) {
+        self.stop_background_work();
+        let store = self.store();
         let me = self.clone();
         let writer_budget = Duration::from_millis(
             self.end_session_writer_budget_ms_for_test
@@ -5377,12 +5489,37 @@ impl AgentHost {
         keep
     }
 
+    fn benchmarked_embedding_precision(
+        &self,
+        models_dir: &std::path::Path,
+        comp_id: &str,
+    ) -> Option<br_contracts::embedding_models::EmbeddingPrecision> {
+        let cache = DataPaths::device_cache(&self.opt.home);
+        let mtime = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&cache).ok()?).ok()?;
+        let entry = std::iter::once(&v)
+            .chain(v["others"].as_array().into_iter().flatten())
+            .find(|e| e["chosen"]["model"].as_str() == Some(comp_id))?;
+        let measured_at = entry["writtenUtc"]
+            .as_str()
+            .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+            .map(std::time::SystemTime::from)
+            .or_else(|| mtime(&cache))?;
+        if measured_at < mtime(&models_dir.join(comp_id).join("manifest.json"))? {
+            return None;
+        }
+        br_contracts::embedding_models::EmbeddingPrecision::parse(
+            entry["chosen"]["precision"].as_str()?,
+        )
+    }
+
     fn embedding_keep(
+        &self,
         models_dir: &std::path::Path,
         catalog: &br_fetch::Catalog,
         s: &Settings,
         lite: bool,
-        chosen_after_bench: Option<br_contracts::embedding_models::EmbeddingPrecision>,
     ) -> Option<(&'static str, Vec<&'static str>)> {
         let comp_id = if lite {
             br_contracts::embedding_models::COMPONENT_LITE
@@ -5398,7 +5535,7 @@ impl AgentHost {
         let keep = br_contracts::embedding_models::keep_files(
             &s.inference.embedding_precision,
             lite,
-            chosen_after_bench,
+            self.benchmarked_embedding_precision(models_dir, comp_id),
             |f| {
                 comp.files
                     .iter()
@@ -5486,7 +5623,8 @@ impl AgentHost {
         let keep = self.ocr_keep(&models_dir, &s);
         let ner_keep = self.ner_keep(&models_dir, &catalog, &s);
         let lite = s.inference.edition.trim() == "lite";
-        let emb_keep = Self::embedding_keep(&models_dir, &catalog, &s, lite, None)
+        let emb_keep = self
+            .embedding_keep(&models_dir, &catalog, &s, lite)
             .filter(|_| was_measured(br_contracts::model_pick::KIND_EMBEDDER));
         if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
             if was_measured(br_contracts::model_pick::KIND_OCR) {
@@ -5578,16 +5716,10 @@ impl AgentHost {
         }
         let was_measured = |kind: &str| measured.iter().any(|k| k == kind);
         let device_cache = DataPaths::device_cache(home);
-        let device_cache_json = std::fs::read_to_string(&device_cache)
+        let chosen = std::fs::read_to_string(&device_cache)
             .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
-        let chosen = device_cache_json
-            .as_ref()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
             .and_then(|v| v["chosen"]["model"].as_str().map(str::to_string));
-        let chosen_precision = device_cache_json
-            .as_ref()
-            .and_then(|v| v["chosen"]["precision"].as_str())
-            .and_then(br_contracts::embedding_models::EmbeddingPrecision::parse);
         let siglip_manifest = models_dir
             .join(br_fetch::selection::SIGLIP)
             .join("manifest.json");
@@ -5602,7 +5734,7 @@ impl AgentHost {
         let ocr_keep = self.ocr_keep(models_dir, &cur);
         let ner_keep = self.ner_keep(models_dir, catalog, &cur);
         let lite = cur.inference.edition.trim() == "lite";
-        let emb_keep = Self::embedding_keep(models_dir, catalog, &cur, lite, chosen_precision);
+        let emb_keep = self.embedding_keep(models_dir, catalog, &cur, lite);
         let whisper_keep = crate::host::models::whisper_keep(home, catalog);
         let res = br_fetch::Selection::update(models_dir, |sel| {
             if was_measured(br_contracts::model_pick::KIND_OCR) {
@@ -5793,13 +5925,7 @@ impl AgentHost {
         }
         self.flush_held_transcripts();
         self.stop_auto_updater();
-        self.cts.cancel();
-        {
-            let (lock, cv) = &*self.timer_stop;
-            let mut stop = lock.lock().unwrap_or_else(|e| e.into_inner());
-            *stop = true;
-            cv.notify_all();
-        }
+        self.stop_background_work();
         let timers: Vec<JoinHandle<()>> = self
             .timers
             .lock()
@@ -5888,7 +6014,7 @@ impl AgentControl for AgentHost {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone(),
             warnings,
-            user_paused: self.pause.has("user") || self.pause.has("ipc") || self.pause.has("mcp"),
+            user_paused: self.pause.paused_by_request(),
             unlock_needs: None,
             pause_detail: if self.pause.has("keylost") {
                 self.key_lost_detail
@@ -6322,7 +6448,7 @@ impl AgentControl for AgentHost {
         created: Option<u64>,
         image: &str,
     ) -> br_core::ipc::gate_callers::OutsideCaller {
-        crate::host::mcp_approval::describe_caller(client_pid, created, image)
+        crate::host::mcp_approval::describe_caller(client_pid, created, image, &self.opt.install_dir)
     }
 
     fn gate_caller_prompt(&self, _id: &str, display: &str, script_host: bool) {
@@ -6834,7 +6960,7 @@ impl AgentControl for AgentHost {
                 let lite = live_settings.inference.edition.trim() == "lite";
                 if was_measured(br_contracts::model_pick::KIND_EMBEDDER)
                     && let Some((cid, ref files)) =
-                        Self::embedding_keep(&models_dir, &catalog, &live_settings, lite, None)
+                        self.embedding_keep(&models_dir, &catalog, &live_settings, lite)
                 {
                     sel.keep_only_in(
                         cid,
@@ -6916,7 +7042,7 @@ impl AgentControl for AgentHost {
                 let cur = self.core.settings().current();
                 let lite = target.eq_ignore_ascii_case(br_contracts::embedding_models::COMPONENT_LITE);
                 if let Some((cid, ref keep)) =
-                    Self::embedding_keep(&models_dir, &catalog, &cur, lite, None)
+                    self.embedding_keep(&models_dir, &catalog, &cur, lite)
                 {
                     if let Err(e) = br_fetch::Selection::update(&models_dir, |sel| {
                         sel.keep_only_in(
@@ -7381,5 +7507,54 @@ mod notify_gate_tests {
             }
         }
         assert_eq!(vec![("agent_host.rs".to_string(), 2)], calls, "notify_raw must only be called from show_balloon");
+    }
+}
+
+#[cfg(test)]
+mod audio_switch_off_tests {
+    use super::*;
+
+    fn finished_with_speech(name: &str) -> Arc<TranscriptSource> {
+        let src = TranscriptSource::new_detached(
+            name,
+            Arc::new(Settings::default),
+            Arc::new(|| false),
+            Arc::new(crate::guardrails::AudioVerdict::allowed),
+            None,
+        );
+        src.enqueue_segment_for_test(crate::audio::SpeechSegment {
+            samples: vec![0.25f32; 16_000],
+            start_qpc_100ns: 7,
+            duration_ms: 1000,
+            app: String::new(),
+        });
+        src.finish();
+        src
+    }
+
+    #[test]
+    fn switching_a_source_off_wipes_speech_left_from_a_pause() {
+        let _why = br_testwhy::why!("PRIVACY / K4 review: a pause moves open sources to the finishing list, and switching the microphone or system audio off then left their queued speech to be transcribed and stored; take_unwanted hands those sources to stop() too");
+        let (system, mic) = (finished_with_speech("system"), finished_with_speech("mic"));
+        let mut st = AudioSourcesState {
+            system_audio: None,
+            mic_audio: None,
+            system_retry: RetryBackoff::new(1000, 60_000),
+            mic_retry: RetryBackoff::new(1000, 60_000),
+            system_no_device: false,
+            mic_no_device: false,
+            device_list_note_logged: false,
+            finishing: vec![system.clone(), mic.clone()],
+        };
+        assert!(st.take_unwanted(true, true).is_empty());
+        for s in st.take_unwanted(true, false) {
+            s.stop();
+        }
+        let wait = Duration::from_millis(1);
+        assert!(mic.recv_timeout(wait).is_err(), "microphone speech is wiped");
+        assert_eq!(1, st.finishing.len());
+        assert!(matches!(system.recv_timeout(wait), Ok(Some(_))), "system speech stays");
+        assert_eq!(1, st.take_unwanted(false, true).len());
+        assert!(st.finishing.is_empty());
     }
 }

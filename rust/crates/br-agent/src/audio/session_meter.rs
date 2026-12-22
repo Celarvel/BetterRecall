@@ -4,7 +4,7 @@
 //! 0.4.6 A7: which app made the sound.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -33,6 +33,7 @@ pub const PEAK_FLOOR: f32 = 0.002;
 const METER_EVERY: Duration = Duration::from_millis(100);
 const SESSIONS_EVERY: Duration = Duration::from_secs(2);
 const DEVICES_EVERY: Duration = Duration::from_secs(5);
+const START_PAD_100NS: i64 = 10_000_000;
 
 const UNKNOWN_SOURCE: &str = "unknown";
 
@@ -189,6 +190,8 @@ pub struct SessionMeter {
     denied_now: AtomicBool,
     stop: AtomicBool,
     working: AtomicBool,
+    idle: AtomicBool,
+    unseen_since: AtomicI64,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -200,6 +203,8 @@ impl SessionMeter {
             denied_now: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             working: AtomicBool::new(true),
+            idle: AtomicBool::new(false),
+            unseen_since: AtomicI64::new(OutputCapture::qpc_100ns(qpc()) - START_PAD_100NS),
             thread: Mutex::new(None),
         });
         let weak = Arc::downgrade(&me);
@@ -221,8 +226,22 @@ impl SessionMeter {
             denied_now: AtomicBool::new(false),
             stop: AtomicBool::new(true),
             working: AtomicBool::new(true),
+            idle: AtomicBool::new(false),
+            unseen_since: AtomicI64::new(0),
             thread: Mutex::new(None),
         })
+    }
+
+    // PRIVACY: an idle meter reports a denied app until its first look after waking, so replay sound stays muted for that moment.
+    pub fn set_idle(&self, on: bool) {
+        if on {
+            self.idle.store(true, Ordering::Release);
+            self.denied_now.store(true, Ordering::Release);
+        } else if self.idle.load(Ordering::Acquire) {
+            self.unseen_since
+                .store(OutputCapture::qpc_100ns(qpc()), Ordering::Release);
+            self.idle.store(false, Ordering::Release);
+        }
     }
 
     pub fn note(&self, qpc_100ns: i64, app: Option<&str>) {
@@ -334,6 +353,15 @@ fn run(weak: std::sync::Weak<SessionMeter>, own_pids: OwnPids, denied_sound: Den
         if me.stop.load(Ordering::Acquire) {
             break;
         }
+        if me.idle.load(Ordering::Acquire) {
+            sessions.clear();
+            managers.clear();
+            last_devices = None;
+            me.denied_now.store(true, Ordering::Release);
+            drop(me);
+            thread::sleep(METER_EVERY);
+            continue;
+        }
         if last_devices.is_none_or(|t| t.elapsed() >= DEVICES_EVERY) {
             managers = device_managers(&enumerator);
             last_devices = Some(Instant::now());
@@ -364,10 +392,15 @@ fn run(weak: std::sync::Weak<SessionMeter>, own_pids: OwnPids, denied_sound: Den
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .note(now, loudest.map(|(_, l)| l));
+        // PRIVACY: a denied app found by the first look counts from the moment the streams opened, not from the look.
+        let since = match me.unseen_since.swap(0, Ordering::AcqRel) {
+            0 => now,
+            t => t.min(now),
+        };
         me.denied
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .note(now, denied);
+            .note(since, denied);
         drop(me);
         thread::sleep(METER_EVERY);
     }

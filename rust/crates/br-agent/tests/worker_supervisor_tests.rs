@@ -93,6 +93,43 @@ fn round_trip_over_real_pipe_with_pid_check() {
 }
 
 #[test]
+fn a_start_thread_that_cannot_be_created_fails_the_call() {
+    let _why = br_testwhy::why!("A18: when Windows could not create the worker start thread, in_flight stayed set and every later worker call waited forever; ensure() reports the failure and starts the backoff");
+    let launcher = FakeWorker::new();
+    let sup = WorkerSupervisor::with_options(
+        launcher.clone(),
+        PathBuf::from("x"),
+        || 120,
+        SupervisorOptions {
+            backoff_base_ms: 60_000,
+            start_stack_bytes_for_test: Some(1 << 60),
+            ..Default::default()
+        },
+    );
+    let ct = cancel_after(Duration::from_secs(10));
+    let first = sup.ensure(&ct.token()).err().expect("no thread");
+    assert_eq!("Worker start thread failed.", first.message());
+    assert!(!sup.is_starting());
+    assert_eq!(1, sup.failures());
+    let second = sup.ensure(&ct.token()).err().expect("backoff");
+    assert!(second.message().starts_with("Worker restart backoff"), "{}", second.message());
+    assert_eq!(0, launcher.starts());
+    sup.dispose();
+}
+
+#[test]
+fn a_stopped_worker_connection_is_freed() {
+    let _why = br_testwhy::why!("E4: the closed handler held its own connection, so every worker stop leaked the WorkerConnection with its pipe and event handles; the handler holds a Weak");
+    let sup = WorkerSupervisor::new(FakeWorker::new(), PathBuf::from("x"), || 120);
+    let ct = cancel_after(Duration::from_secs(30));
+    let weak = Arc::downgrade(&sup.ensure(&ct.token()).unwrap());
+    assert!(weak.upgrade().is_some());
+    sup.shutdown();
+    assert!(until(|| weak.strong_count() == 0, Duration::from_secs(10)));
+    sup.dispose();
+}
+
+#[test]
 fn concurrent_requests_match_by_id() {
     let _why = br_testwhy::why!("documented: worker binary protocol matches concurrent responses to callers by request id (agents.md 2.3)");
     let launcher = FakeWorker::new();

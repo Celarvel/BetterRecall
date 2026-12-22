@@ -1188,6 +1188,91 @@ fn end_session_cancels_maintenance_and_checkpoints_real_store() {
 }
 
 #[test]
+fn normal_quit_cancels_maintenance() {
+    let _why = br_testwhy::why!("A13: a normal quit joined the maintenance timer without cancelling store maintenance, so quitting waited for the whole pass; shutdown and end_session_shutdown share stop_background_work");
+    let dir = TempDir::new("quit_maintenance");
+    fs::write(
+        DataPaths::settings_file(dir.path()),
+        r#"{"security":{"keyProtection":"dpapi"}}"#,
+    )
+    .unwrap();
+    let core = CoreHost::create_with_hello_probe(
+        CoreHostOptions {
+            home: dir.path().to_path_buf(),
+            install_dir: dir.path().to_path_buf(),
+        },
+        false,
+    );
+    core.open_store(&CancelToken::none()).unwrap();
+    let store = core.store().unwrap();
+    let mut old = new_screen_capture(vec![1, 2, 3]);
+    old.ts = Utc::now() - ChronoDuration::days(400);
+    let id = store.add_screen_capture(&old).unwrap();
+    store
+        .set_embedding(
+            &id,
+            &[1.0, 0.0, 0.0, 0.0],
+            &EmbeddingInfo {
+                model_id: "fake".to_string(),
+                revision: "r1".to_string(),
+                dim: 4,
+                text_revision: None,
+                text_only: false,
+            },
+        )
+        .unwrap();
+    assert_eq!(1, store.stats().unwrap().rows);
+    let agent = AgentHost::new(
+        core.clone(),
+        AgentOptions {
+            install_dir: dir.path().to_path_buf(),
+            home: dir.path().to_path_buf(),
+            autostart: false,
+        },
+    );
+    agent.shutdown();
+
+    store.run_maintenance(&Settings::default(), true).unwrap();
+    assert_eq!(1, store.stats().unwrap().rows, "maintenance was not cancelled by shutdown");
+    core.shutdown();
+}
+
+#[test]
+fn pause_hotkey_resumes_a_pause_made_by_an_ai_client() {
+    let _why = br_testwhy::why!("A7: the pause hotkey and the tray menu ignored a pause made over MCP, so the hotkey added a second pause instead of resuming; status, tray and hotkey share PauseController::paused_by_request");
+    let dir = TempDir::new("mcp_pause_hotkey");
+    let core = CoreHost::create_with_hello_probe(
+        CoreHostOptions {
+            home: dir.path().to_path_buf(),
+            install_dir: dir.path().to_path_buf(),
+        },
+        false,
+    );
+    let agent = AgentHost::new(
+        core.clone(),
+        AgentOptions {
+            install_dir: dir.path().to_path_buf(),
+            home: dir.path().to_path_buf(),
+            autostart: false,
+        },
+    );
+    let p = agent.pause_controller().clone();
+    for r in ["fullscreen", "lock", "panic"] {
+        p.set(r, None);
+        assert!(!p.paused_by_request(), "{r}");
+        p.clear(r);
+    }
+    p.set("mcp", None);
+    assert!(p.paused_by_request());
+    agent.on_hotkey_for_test("pause");
+    assert!(!p.has("mcp") && !p.has("user"));
+    agent.on_hotkey_for_test("pause");
+    assert!(p.has("user"));
+    agent.shutdown();
+    core.shutdown();
+}
+
+#[test]
 fn end_session_shutdown_does_not_wait_past_the_writer_budget() {
     let _why = br_testwhy::why!("c4be0f3: Rust agent stalled Windows logoff when a writer or pipe hung; end_session_shutdown must not wait past its writer budget");
     let dir = TempDir::new("end_session_budget");

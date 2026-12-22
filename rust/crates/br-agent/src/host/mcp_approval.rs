@@ -218,7 +218,24 @@ impl McpIdentity {
     }
 }
 
-pub fn describe_caller(pid: i32, created: Option<u64>, connected_image: &str) -> OutsideCaller {
+const INSTALL_CLI_KEY: &str = "install:betterrecall.exe";
+
+// PRIVACY: only this install's own betterrecall.exe with an intact install check gets the fixed key; copies elsewhere and files accepted through developer mode keep the key of their own signature or hash.
+fn install_cli_key(
+    image: &Path,
+    install_dir: &Path,
+    verified: impl FnOnce() -> bool,
+) -> Option<String> {
+    (same_file(&image.to_string_lossy(), &install_dir.join(InstallLayout::CLI_EXE)) && verified())
+        .then(|| INSTALL_CLI_KEY.to_string())
+}
+
+pub fn describe_caller(
+    pid: i32,
+    created: Option<u64>,
+    connected_image: &str,
+    install_dir: &Path,
+) -> OutsideCaller {
     let Ok(pid) = u32::try_from(pid) else {
         return OutsideCaller::unknown();
     };
@@ -236,6 +253,12 @@ pub fn describe_caller(pid: i32, created: Option<u64>, connected_image: &str) ->
     let mut info = describe(path, cmd.as_deref());
     if info.check == McpClientCheck::RelayCopy {
         return OutsideCaller { info, once_key: None };
+    }
+    if let Some(key) = install_cli_key(path, install_dir, || {
+        br_core::install_integrity::verify_install_file(install_dir, InstallLayout::CLI_EXE)
+            && !br_core::install_integrity::dev_mode_bypassed()
+    }) {
+        info.key = Some(key);
     }
     // PRIVACY: a pinned script is re-hashed on every call, so a changed script asks again.
     if info.check == McpClientCheck::ScriptHost {
@@ -1055,6 +1078,23 @@ mod script_host_tests {
         }
         for f in ["claude.exe", "Code.exe", "cursor.exe", "BetterRecall.UI.exe"] {
             assert!(!is_script_host(f), "{f}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod install_cli_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_installed_cli_gets_the_fixed_key() {
+        let _why = br_testwhy::why!("PRIVACY / R15: the Recall Gate Allow for betterrecall.exe was tied to its hash or Windows signature, so updates asked again; only this install's own verified file gets the fixed key");
+        let dir = Path::new(r"C:\Apps\BetterRecall\app");
+        let own = Path::new(r"c:\apps\betterrecall\APP\betterrecall.exe");
+        assert_eq!(Some("install:betterrecall.exe".to_string()), install_cli_key(own, dir, || true));
+        assert_eq!(None, install_cli_key(own, dir, || false), "failed install check");
+        for other in [r"C:\Temp\betterrecall.exe", r"C:\Apps\BetterRecall\app\bin\betterrecall.exe", r"C:\Apps\BetterRecall\app\other.exe"] {
+            assert_eq!(None, install_cli_key(Path::new(other), dir, || panic!("not checked")), "{other}");
         }
     }
 }

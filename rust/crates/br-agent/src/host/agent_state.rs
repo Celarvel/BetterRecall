@@ -390,6 +390,12 @@ impl PauseController {
         has
     }
 
+    pub const REQUEST_REASONS: [&'static str; 3] = ["user", "ipc", "mcp"];
+
+    pub fn paused_by_request(&self) -> bool {
+        Self::REQUEST_REASONS.iter().any(|r| self.has(r))
+    }
+
     pub fn keyframes_paused(&self) -> bool {
         self.current().0.is_some()
     }

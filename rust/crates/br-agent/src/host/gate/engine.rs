@@ -15,7 +15,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use chrono::Local;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
+use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+use windows::Win32::System::WindowsProgramming::DRIVE_REMOTE;
+use windows::core::PCWSTR;
 
+use crate::native::to_wide_z;
 use crate::scheduling::Governance;
 
 use super::actions::{
@@ -671,6 +675,32 @@ enum ActionJobKind {
         server: Option<super::pipe_action::PipePin>,
         timeout_ms: Option<u64>,
     },
+}
+
+impl ActionJobKind {
+    fn is_quick(&self) -> bool {
+        match self {
+            ActionJobKind::Ipc { .. } | ActionJobKind::Notify { .. } => true,
+            ActionJobKind::WriteFile { path, .. } => !on_network_drive(path),
+            _ => false,
+        }
+    }
+}
+
+fn on_network_drive(path: &str) -> bool {
+    let p = path.replace('/', "\\");
+    let p = match p.strip_prefix(r"\\?\").or_else(|| p.strip_prefix(r"\\.\")) {
+        Some(rest) if rest.get(..4).is_some_and(|s| s.eq_ignore_ascii_case(r"UNC\")) => return true,
+        Some(rest) => rest,
+        None if p.starts_with(r"\\") => return true,
+        None => &p,
+    };
+    let Some(drive) = p.get(..2).filter(|d| d.ends_with(':')) else {
+        return false;
+    };
+    let root = to_wide_z(&format!("{drive}\\"));
+    // SAFETY: root is NUL-terminated UTF-16 alive for the call.
+    unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) == DRIVE_REMOTE }
 }
 
 enum ShotOut {
@@ -3726,11 +3756,8 @@ impl Scheduler {
             }
             None => return StepControl::Parked,
         };
-        // LOCK: the step's clock starts when a worker takes the job; steps that end quickly have their own worker, so long programs never hold them up.
-        let lane = match kind {
-            ActionJobKind::Ipc { .. } | ActionJobKind::Notify { .. } | ActionJobKind::WriteFile { .. } => &self.quick_tx,
-            _ => &self.act_tx,
-        };
+        // LOCK: the step's clock starts when a worker takes the job; steps that end quickly have their own worker, so long programs and writes to a network folder never hold them up.
+        let lane = if kind.is_quick() { &self.quick_tx } else { &self.act_tx };
         let job = ActionJob {
             run_id,
             token,
@@ -5486,6 +5513,20 @@ step = [{ powershell = { command = "if ($args[0] -like '*Start-Process*') { exit
         assert_eq!((rig.result("long1").as_str(), rig.result("long2").as_str()), ("ok", "ok"));
         rig.engine.event(GateEvent::Locked);
         assert_eq!(rig.result("slow"), "error: timed out", "a running step still ends at its timeout");
+    }
+
+    #[test]
+    fn writes_to_a_network_folder_do_not_use_the_quick_worker() {
+        let _why = br_testwhy::why!("R2: a write step to an unreachable network folder held the one quick worker, so notifications of other rules waited for it; writes to network paths go to the long pool");
+        let write = |p: &str| {
+            ActionJobKind::WriteFile { path: p.to_string(), text: String::new(), append: false }.is_quick()
+        };
+        for p in [r"\\server\share\a.txt", "//server/share/a.txt", r"\\?\UNC\server\share\a.txt", r"\\?\unc\s\a"] {
+            assert!(!write(p), "{p}");
+        }
+        let local = std::env::current_exe().unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_string();
+        assert!(write(&local) && write(&format!(r"\\?\{local}")) && write("a"));
+        assert!(ActionJobKind::Notify { title: String::new(), text: String::new() }.is_quick());
     }
 
     #[test]
