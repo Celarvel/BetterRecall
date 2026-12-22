@@ -69,7 +69,6 @@ pub(crate) const ALL_KINDS: i32 = 7;
 const SWEEP_BATCH: usize = 500;
 const RRF_K: usize = 60;
 const FTS_CANDIDATES: usize = 200;
-const FTS_FILTERED_CANDIDATES: usize = 4000;
 const VECTOR_SCAN_TOP: usize = 400;
 const VECTOR_KEEP: usize = 200;
 const SNIPPET_MAX: usize = 300;
@@ -2870,92 +2869,52 @@ impl EncryptedStore {
         let Some(match_q) = Self::fts_query(q) else {
             return Ok(Vec::new());
         };
-        let filtered = from != i64::MIN
-            || to != i64::MAX
-            || kind_mask != ALL_KINDS
-            || app_lc.is_some()
-            || site.is_some();
-        let rl = self.rl.lock().expect("rl");
-        let r = rl.as_ref().ok_or(StoreError::Disposed)?;
-        let mut ranked = Vec::new();
-        {
-            let mut stmt = r.prepare(
-                "SELECT rowid FROM fts WHERE fts MATCH $q ORDER BY bm25(fts, 4.0, 2.0, 1.0) LIMIT $n",
-            )?;
-            stmt.bind_all(&[
-                ("$q", Value::Text(&match_q)),
-                (
-                    "$n",
-                    Value::Int(
-                        (if filtered {
-                            FTS_FILTERED_CANDIDATES
-                        } else {
-                            FTS_CANDIDATES
-                        }) as i32,
-                    ),
-                ),
-            ])?;
-            while stmt.step()? {
-                ranked.push(stmt.get_i64(0)?);
-            }
-        }
-        if !filtered || ranked.is_empty() {
-            return Ok(ranked);
-        }
-
-        let mut sql = format!(
-            "SELECT rid FROM captures WHERE rid IN ({})",
-            in_list(&ranked)
-        );
-        let mut params: Vec<(&str, Value<'_>)> = Vec::new();
+        let mut cond = String::new();
+        let mut params: Vec<(&str, Value<'_>)> = vec![("$q", Value::Text(&match_q))];
+        let mut time = String::new();
         if from != i64::MIN {
-            sql.push_str(" AND +ts >= $from");
+            time.push_str(" AND ts >= $from");
             params.push(("$from", Value::Int64(from)));
         }
         if to != i64::MAX {
-            sql.push_str(" AND +ts < $to");
+            time.push_str(" AND ts < $to");
             params.push(("$to", Value::Int64(to)));
         }
-        if kind_mask != ALL_KINDS {
-            let mut kinds = Vec::with_capacity(3);
-            if (kind_mask & 1) != 0 {
-                kinds.push("0");
-            }
-            if (kind_mask & 2) != 0 {
-                kinds.push("1");
-            }
-            if (kind_mask & 4) != 0 {
-                kinds.push("2");
-            }
-            sql.push_str(" AND +kind IN (");
-            if kinds.is_empty() {
-                sql.push_str("-1");
-            } else {
-                sql.push_str(&kinds.join(","));
-            }
-            sql.push(')');
-        }
         if let Some(a) = app_lc {
-            sql.push_str(" AND +app_lc = $app");
+            cond.push_str(&format!(" AND +rowid IN (SELECT rid FROM captures INDEXED BY ix_captures_app WHERE app_lc = $app{time})"));
             params.push(("$app", Value::Text(a)));
         }
         if let Some(s) = site {
-            sql.push_str(" AND +site = $site");
+            cond.push_str(&format!(" AND +rowid IN (SELECT rid FROM captures INDEXED BY ix_captures_site WHERE site = $site{time})"));
             params.push(("$site", Value::Text(s)));
         }
-        let mut keep = HashSet::new();
-        {
-            let mut stmt = r.prepare(&sql)?;
-            stmt.bind_all(&params)?;
-            while stmt.step()? {
-                keep.insert(stmt.get_i64(0)?);
-            }
+        if app_lc.is_none() && site.is_none() && !time.is_empty() {
+            cond.push_str(&format!(" AND +rowid IN (SELECT rid FROM captures INDEXED BY ix_captures_ts WHERE 1{time})"));
         }
-        Ok(ranked
-            .into_iter()
-            .filter(|rid| keep.contains(rid))
-            .take(FTS_CANDIDATES)
-            .collect())
+        if kind_mask != ALL_KINDS {
+            let screens = kind_mask & 1 != 0;
+            let ids: Vec<&str> = [(2, "id >= 'a' AND id < 'b'"), (4, "id >= 'r' AND id < 's'")]
+                .into_iter()
+                .filter(|(bit, _)| (kind_mask & bit != 0) != screens)
+                .map(|(_, range)| range)
+                .collect();
+            let ids = if ids.is_empty() { "0".to_string() } else { ids.join(" OR ") };
+            let not = if screens { "NOT " } else { "" };
+            cond.push_str(&format!(" AND +rowid {not}IN (SELECT rid FROM captures WHERE {ids})"));
+        }
+        let rl = self.rl.lock().expect("rl");
+        let r = rl.as_ref().ok_or(StoreError::Disposed)?;
+        let mut ranked = Vec::new();
+        let mut stmt = r.prepare(&format!(
+            "SELECT rid FROM (SELECT rowid AS rid, rank AS score FROM fts
+               WHERE fts MATCH $q AND rank MATCH 'bm25(4.0, 2.0, 1.0)'{cond} ORDER BY rowid DESC LIMIT -1)
+             ORDER BY score, rid DESC LIMIT {FTS_CANDIDATES}"
+        ))?;
+        stmt.bind_all(&params)?;
+        while stmt.step()? {
+            ranked.push(stmt.get_i64(0)?);
+        }
+        Ok(ranked)
     }
 
     fn vector_search(
