@@ -24,7 +24,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext as _, Bounds, Entity, QuitMode, WindowBounds, WindowDecorations, WindowHandle,
+    App, AppContext, Bounds, Context, Entity, QuitMode, Window, WindowBounds, WindowDecorations, WindowHandle,
     WindowOptions, WindowsWindowBackground, px, size,
 };
 use gpui_component::{Root, TitleBar};
@@ -35,6 +35,75 @@ use crate::mock::{AgentApi, MockAgent};
 use crate::platform::events::{AppSignal, EventListener, EventNames, acquire_single_instance};
 use crate::views::launcher::{LauncherView, ShowMainCallback};
 use crate::views::shell::MainShell;
+
+struct ViewSlot<V> {
+    handle: Rc<Cell<Option<WindowHandle<Root>>>>,
+    view: Rc<RefCell<Option<Entity<V>>>>,
+}
+
+impl<V> Default for ViewSlot<V> {
+    fn default() -> Self {
+        Self { handle: Rc::default(), view: Rc::default() }
+    }
+}
+
+impl<V> Clone for ViewSlot<V> {
+    fn clone(&self) -> Self {
+        Self { handle: self.handle.clone(), view: self.view.clone() }
+    }
+}
+
+impl<V: 'static> ViewSlot<V> {
+    fn try_with<R>(
+        &self,
+        cx: &mut impl AppContext,
+        f: impl FnOnce(&mut V, &mut Window, &mut Context<V>) -> R,
+    ) -> Result<R, String> {
+        let handle = self.handle.get().ok_or("window not created")?;
+        let view = self.view.borrow().clone().ok_or("view missing")?;
+        cx.update_window(handle.into(), |_, window, cx| view.update(cx, |v, cx| f(v, window, cx)))
+            .map_err(|e| e.to_string())
+    }
+
+    fn with(&self, cx: &mut impl AppContext, f: impl FnOnce(&mut V, &mut Window, &mut Context<V>)) {
+        let _ = self.try_with(cx, f);
+    }
+}
+
+fn set_window_capturable(window: &Window, capturable: bool) {
+    if let Some(hwnd) = platform::hwnd_from_window(window) {
+        platform::apply_display_affinity(hwnd, capturable);
+    }
+}
+
+fn show_main_window(
+    shell: &mut MainShell,
+    visible: &Cell<bool>,
+    capturable: bool,
+    page: Page,
+    param: Option<String>,
+    window: &mut Window,
+    cx: &mut Context<MainShell>,
+) {
+    visible.set(true);
+    if let Some(hwnd) = platform::hwnd_from_window(window) {
+        platform::apply_display_affinity(hwnd, capturable);
+        platform::show_main_hwnd(hwnd);
+    }
+    window.activate();
+    shell.navigate(page, param, window, cx);
+}
+
+fn launcher_settings_changed(
+    view: &mut LauncherView,
+    capturable: bool,
+    window: &mut Window,
+    cx: &mut Context<LauncherView>,
+) {
+    set_window_capturable(window, capturable);
+    view.set_capturable(capturable);
+    view.on_settings_changed(window, cx);
+}
 
 fn main() {
     integrity_gate::enforce();
@@ -138,39 +207,21 @@ fn main() {
                 })
             };
 
-            let launcher_handle_slot: Rc<RefCell<Option<WindowHandle<Root>>>> =
-                Rc::new(RefCell::new(None));
-            let launcher_view_slot: Rc<RefCell<Option<Entity<LauncherView>>>> =
-                Rc::new(RefCell::new(None));
-            let main_handle_slot: Rc<RefCell<Option<WindowHandle<Root>>>> =
-                Rc::new(RefCell::new(None));
-            let main_shell_slot: Rc<RefCell<Option<Entity<MainShell>>>> =
-                Rc::new(RefCell::new(None));
+            let launcher: ViewSlot<LauncherView> = ViewSlot::default();
+            let main_win: ViewSlot<MainShell> = ViewSlot::default();
 
             let launcher_visible = Rc::new(Cell::new(false));
             let main_visible = Rc::new(Cell::new(false));
 
             let show_main_cb: ShowMainCallback = {
-                let handle_slot = main_handle_slot.clone();
-                let shell_slot = main_shell_slot.clone();
+                let main_win = main_win.clone();
                 let main_vis = main_visible.clone();
                 let cap_fn = capturable_now.clone();
                 Rc::new(move |page, group, _window, cx| {
-                    if let Some(handle) = *handle_slot.borrow() {
-                        let shell_opt = shell_slot.borrow().clone();
-                        let cap = cap_fn();
-                        main_vis.set(true);
-                        let _ = cx.update_window(handle.into(), |_, window, cx| {
-                            if let Some(hwnd) = platform::hwnd_from_window(window) {
-                                platform::apply_display_affinity(hwnd, cap);
-                                platform::show_main_hwnd(hwnd);
-                            }
-                            window.activate();
-                            if let Some(shell) = shell_opt {
-                                shell.update(cx, |s, cx| s.navigate(page, group, window, cx));
-                            }
-                        });
-                    }
+                    let cap = cap_fn();
+                    main_win.with(cx, |s, window, cx| {
+                        show_main_window(s, &main_vis, cap, page, group, window, cx)
+                    });
                 })
             };
 
@@ -205,7 +256,7 @@ fn main() {
             let open_menu_on_start = args.mock_menu;
             let assets_dir_for_launcher = assets_dir.clone();
             let agent_for_launcher = agent.clone();
-            let launcher_view_slot_init = launcher_view_slot.clone();
+            let launcher_view_slot_init = launcher.view.clone();
             let launcher_vis_init = launcher_visible.clone();
             let main_vis_for_launcher = main_visible.clone();
             let initial_capturable = capturable_now();
@@ -267,42 +318,26 @@ fn main() {
                 })
                 .inspect_err(|e| br_core::Log::warn(&format!("search window: create failed | {e}")))
                 .ok();
-            *launcher_handle_slot.borrow_mut() = launcher_window;
+            launcher.handle.set(launcher_window);
 
             let show_launcher_cb: crate::views::shell::ShowLauncherCallback = {
-                let handle_slot = launcher_handle_slot.clone();
-                let view_slot = launcher_view_slot.clone();
+                let launcher = launcher.clone();
                 let cap_fn = capturable_now.clone();
                 Rc::new(move |_window, cx| {
-                    let Some(handle) = *handle_slot.borrow() else {
-                        br_core::Log::warn("search window: not created, cannot show");
-                        return;
-                    };
-                    let view_opt = view_slot.borrow().clone();
                     let cap = cap_fn();
-                    let shown = cx.update_window(handle.into(), |_, window, cx| {
-                        if let Some(view) = view_opt {
-                            view.update(cx, |v, cx| {
-                                v.set_capturable(cap);
-                                v.show_launcher(None, false, window, cx);
-                            });
-                            true
-                        } else {
-                            false
-                        }
+                    let shown = launcher.try_with(cx, |v, window, cx| {
+                        v.set_capturable(cap);
+                        v.show_launcher(None, false, window, cx);
                     });
-                    match shown {
-                        Ok(true) => {}
-                        Ok(false) => br_core::Log::warn("search window: view missing, cannot show"),
-                        Err(e) => br_core::Log::warn(&format!("search window: show failed | {e}")),
+                    if let Err(e) = shown {
+                        br_core::Log::warn(&format!("search window: show failed | {e}"));
                     }
                 })
             };
 
             let on_settings_changed_cb: crate::views::update_page::SettingsChangedCallback = {
-                let handle_slot = launcher_handle_slot.clone();
-                let view_slot = launcher_view_slot.clone();
-                let main_h_slot = main_handle_slot.clone();
+                let launcher = launcher.clone();
+                let main_win = main_win.clone();
                 let cap_fn = capturable_now.clone();
                 let agent_s = agent.clone();
                 Rc::new(move |window, cx| {
@@ -321,26 +356,9 @@ fn main() {
                         crate::i18n::apply_language_setting(&ui.language, cx);
                         motion::apply_setting(&ui.motion, cx);
                     }
-                    if let Some(handle) = *handle_slot.borrow() {
-                        let view_opt = view_slot.borrow().clone();
-                        let _ = cx.update_window(handle.into(), |_, window, cx| {
-                            if let Some(hwnd) = platform::hwnd_from_window(window) {
-                                platform::apply_display_affinity(hwnd, cap);
-                            }
-                            if let Some(view) = view_opt {
-                                view.update(cx, |v, cx| {
-                                    v.set_capturable(cap);
-                                    v.on_settings_changed(window, cx);
-                                });
-                            }
-                        });
-                    }
-                    if let Some(handle) = *main_h_slot.borrow() {
-                        let _ = cx.update_window(handle.into(), |_, window, _cx| {
-                            if let Some(hwnd) = platform::hwnd_from_window(window) {
-                                platform::apply_display_affinity(hwnd, cap);
-                            }
-                        });
+                    launcher.with(cx, |v, window, cx| launcher_settings_changed(v, cap, window, cx));
+                    if let Some(handle) = main_win.handle.get() {
+                        let _ = cx.update_window(handle.into(), |_, window, _cx| set_window_capturable(window, cap));
                     }
                 })
             };
@@ -366,7 +384,7 @@ fn main() {
             let args_for_main = args.clone();
             let assets_dir_for_main = assets_dir.clone();
             let agent_for_main = agent.clone();
-            let main_shell_slot_init = main_shell_slot.clone();
+            let main_shell_slot_init = main_win.view.clone();
             let main_vis_init = main_visible.clone();
             let launcher_vis_for_main = launcher_visible.clone();
             let pipe_for_quit = pipe_agent.clone();
@@ -450,7 +468,7 @@ fn main() {
                 ));
                 std::process::exit(3);
             }
-            *main_handle_slot.borrow_mut() = main_window;
+            main_win.handle.set(main_window);
             if args.mock_gate_editor {
                 crate::views::gate_editor::open(agent.clone(), None, cx);
             }
@@ -473,8 +491,8 @@ fn main() {
             }
 
             if has_event_listener {
-                let lv_slot = launcher_view_slot.clone();
-                let ms_slot = main_shell_slot.clone();
+                let launcher = launcher.clone();
+                let main_win = main_win.clone();
                 let pipe_sig = pipe_agent.clone();
                 let cap_fn = capturable_now.clone();
                 let mv_sig = main_visible.clone();
@@ -482,18 +500,11 @@ fn main() {
                     while let Ok(sig) = sig_rx.recv().await {
                         match sig {
                             AppSignal::ShowLauncher => {
-                                if let Some(handle) = launcher_window {
-                                    let view_opt = lv_slot.borrow().clone();
-                                    let cap = cap_fn();
-                                    let _ = cx.update_window(handle.into(), |_, window, cx| {
-                                        if let Some(view) = view_opt {
-                                            view.update(cx, |v, cx| {
-                                                v.set_capturable(cap);
-                                                v.toggle_launcher(window, cx);
-                                            });
-                                        }
-                                    });
-                                }
+                                let cap = cap_fn();
+                                launcher.with(cx, |v, window, cx| {
+                                    v.set_capturable(cap);
+                                    v.toggle_launcher(window, cx);
+                                });
                             }
                             AppSignal::Activate(raw) => {
                                 let parsed = LaunchArgs::try_parse(raw).unwrap_or_default();
@@ -502,64 +513,33 @@ fn main() {
                                 }
                                 let cap = cap_fn();
                                 if let Some(q) = parsed.mock_query {
-                                    if let Some(handle) = launcher_window {
-                                        let view_opt = lv_slot.borrow().clone();
-                                        let _ = cx.update_window(handle.into(), |_, window, cx| {
-                                            if let Some(view) = view_opt {
-                                                view.update(cx, |v, cx| {
-                                                    v.set_capturable(cap);
-                                                    v.show_launcher(
-                                                        Some(&q),
-                                                        parsed.mock_menu,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                });
-                                            }
-                                        });
-                                    }
+                                    launcher.with(cx, |v, window, cx| {
+                                        v.set_capturable(cap);
+                                        v.show_launcher(Some(&q), parsed.mock_menu, window, cx);
+                                    });
                                 } else if parsed.page_explicit || parsed.replay_link.is_some() {
-                                    if let Some(handle) = main_window {
-                                        let shell_opt = ms_slot.borrow().clone();
-                                        let param =
-                                            parsed.settings_group.or(parsed.replay_link);
-                                        let mv_hide = mv_sig.clone();
-                                        let _ = cx.update_window(handle.into(), |_, window, cx| {
-                                            let same_page = param.is_none()
-                                                && shell_opt
-                                                    .as_ref()
-                                                    .is_some_and(|s| s.read(cx).page() == parsed.page);
-                                            if same_page && mv_hide.get() && window.is_window_active() {
-                                                let hook = shell_opt
-                                                    .as_ref()
-                                                    .and_then(|s| s.read(cx).hide_main_hook.borrow().clone());
-                                                if let Some(hide) = hook {
-                                                    hide(window, cx);
-                                                    return;
+                                    let param = parsed.settings_group.or(parsed.replay_link);
+                                    let hide = main_win
+                                        .try_with(cx, |s, window, cx| {
+                                            let same_page = param.is_none() && s.page() == parsed.page;
+                                            if same_page && mv_sig.get() && window.is_window_active() {
+                                                let hook = s.hide_main_hook.borrow().clone();
+                                                if hook.is_some() {
+                                                    return hook;
                                                 }
                                             }
-                                            mv_hide.set(true);
-                                            if let Some(hwnd) = platform::hwnd_from_window(window) {
-                                                platform::apply_display_affinity(hwnd, cap);
-                                                platform::show_main_hwnd(hwnd);
-                                            }
-                                            window.activate();
-                                            if let Some(shell) = shell_opt {
-                                                shell.update(cx, |s, cx| {
-                                                    s.navigate(parsed.page, param, window, cx);
-                                                });
-                                            }
-                                        });
+                                            show_main_window(s, &mv_sig, cap, parsed.page, param, window, cx);
+                                            None
+                                        })
+                                        .ok()
+                                        .flatten();
+                                    if let (Some(hide), Some(handle)) = (hide, main_window) {
+                                        let _ = cx.update_window(handle.into(), |_, window, cx| hide(window, cx));
                                     }
-                                } else if let Some(handle) = launcher_window {
-                                    let view_opt = lv_slot.borrow().clone();
-                                    let _ = cx.update_window(handle.into(), |_, window, cx| {
-                                        if let Some(view) = view_opt {
-                                            view.update(cx, |v, cx| {
-                                                v.set_capturable(cap);
-                                                v.show_launcher(None, false, window, cx);
-                                            });
-                                        }
+                                } else {
+                                    launcher.with(cx, |v, window, cx| {
+                                        v.set_capturable(cap);
+                                        v.show_launcher(None, false, window, cx);
                                     });
                                 }
                             }
@@ -577,8 +557,8 @@ fn main() {
             }
 
             if let Some(pipe) = pipe_agent {
-                let lv_slot = launcher_view_slot.clone();
-                let ms_slot = main_shell_slot.clone();
+                let launcher = launcher.clone();
+                let main_win = main_win.clone();
                 let lv_vis = launcher_visible.clone();
                 let mv_vis = main_visible.clone();
                 let cap_fn = capturable_now.clone();
@@ -587,58 +567,16 @@ fn main() {
                     while let Ok(ev) = pipe_rx.recv().await {
                         match ev {
                             PipeUiEvent::StatusChanged => {
-                                if let Some(handle) = launcher_window {
-                                    let v_opt = lv_slot.borrow().clone();
-                                    let _ = cx.update_window(handle.into(), |_, _w, cx| {
-                                        if let Some(v) = v_opt {
-                                            v.update(cx, |v, cx| v.on_status_changed(cx));
-                                        }
-                                    });
-                                }
-                                if let Some(handle) = main_window {
-                                    let s_opt = ms_slot.borrow().clone();
-                                    let _ = cx.update_window(handle.into(), |_, w, cx| {
-                                        if let Some(s) = s_opt {
-                                            s.update(cx, |s, cx| s.on_status_changed(w, cx));
-                                        }
-                                    });
-                                }
+                                launcher.with(cx, |v, _, cx| v.on_status_changed(cx));
+                                main_win.with(cx, |s, window, cx| s.on_status_changed(window, cx));
                             }
                             PipeUiEvent::ConnectionChanged => {
-                                if let Some(handle) = launcher_window {
-                                    let v_opt = lv_slot.borrow().clone();
-                                    let _ = cx.update_window(handle.into(), |_, _w, cx| {
-                                        if let Some(v) = v_opt {
-                                            v.update(cx, |v, cx| v.on_connection_changed(cx));
-                                        }
-                                    });
-                                }
-                                if let Some(handle) = main_window {
-                                    let s_opt = ms_slot.borrow().clone();
-                                    let _ = cx.update_window(handle.into(), |_, _w, cx| {
-                                        if let Some(s) = s_opt {
-                                            s.update(cx, |s, cx| s.on_connection_changed(cx));
-                                        }
-                                    });
-                                }
+                                launcher.with(cx, |v, _, cx| v.on_connection_changed(cx));
+                                main_win.with(cx, |s, _, cx| s.on_connection_changed(cx));
                             }
                             PipeUiEvent::Reconnected => {
-                                if let Some(handle) = launcher_window {
-                                    let v_opt = lv_slot.borrow().clone();
-                                    let _ = cx.update_window(handle.into(), |_, _w, cx| {
-                                        if let Some(v) = v_opt {
-                                            v.update(cx, |v, cx| v.on_reconnected(cx));
-                                        }
-                                    });
-                                }
-                                if let Some(handle) = main_window {
-                                    let s_opt = ms_slot.borrow().clone();
-                                    let _ = cx.update_window(handle.into(), |_, window, cx| {
-                                        if let Some(s) = s_opt {
-                                            s.update(cx, |s, cx| s.on_reconnected(window, cx));
-                                        }
-                                    });
-                                }
+                                launcher.with(cx, |v, _, cx| v.on_reconnected(cx));
+                                main_win.with(cx, |s, window, cx| s.on_reconnected(window, cx));
                             }
                             PipeUiEvent::LockedChanged(locked) => {
                                 {
@@ -649,26 +587,8 @@ fn main() {
                                             let _ = a.refresh_settings();
                                         });
                                 }
-                                if let Some(handle) = launcher_window {
-                                    let v_opt = lv_slot.borrow().clone();
-                                    let _ = cx.update_window(handle.into(), |_, window, cx| {
-                                        if let Some(v) = v_opt {
-                                            v.update(cx, |v, cx| {
-                                                v.on_locked_changed(locked, window, cx)
-                                            });
-                                        }
-                                    });
-                                }
-                                if let Some(handle) = main_window {
-                                    let s_opt = ms_slot.borrow().clone();
-                                    let _ = cx.update_window(handle.into(), |_, window, cx| {
-                                        if let Some(s) = s_opt {
-                                            s.update(cx, |s, cx| {
-                                                s.on_locked_changed(locked, window, cx)
-                                            });
-                                        }
-                                    });
-                                }
+                                launcher.with(cx, |v, window, cx| v.on_locked_changed(locked, window, cx));
+                                main_win.with(cx, |s, window, cx| s.on_locked_changed(locked, window, cx));
                                 if !locked && mv_vis.get() && !lv_vis.get() {
                                     let a = agent_ev.clone();
                                     cx.update(|cx| crate::views::gate_editor::reopen_kept(a, cx));
@@ -687,79 +607,24 @@ fn main() {
                                     crate::motion::apply_setting(&theme_ui.motion, cx);
                                     crate::views::gate_editor::apply_capturable(cap, cx);
                                 });
-                                if let Some(handle) = launcher_window {
-                                    let v_opt = lv_slot.borrow().clone();
-                                    let _ = cx.update_window(handle.into(), |_, window, cx| {
-                                        if let Some(hwnd) = platform::hwnd_from_window(window) {
-                                            platform::apply_display_affinity(hwnd, cap);
-                                        }
-                                        if let Some(v) = v_opt {
-                                            v.update(cx, |v, cx| {
-                                                v.set_capturable(cap);
-                                                v.on_settings_changed(window, cx);
-                                            });
-                                        }
-                                    });
-                                }
-                                if let Some(handle) = main_window {
-                                    let s_opt = ms_slot.borrow().clone();
-                                    let _ = cx.update_window(handle.into(), |_, window, cx| {
-                                        if let Some(hwnd) = platform::hwnd_from_window(window) {
-                                            platform::apply_display_affinity(hwnd, cap);
-                                        }
-                                        if let Some(s) = s_opt {
-                                            s.update(cx, |s, cx| s.on_settings_loaded(window, cx));
-                                        }
-                                    });
-                                }
+                                launcher.with(cx, |v, window, cx| launcher_settings_changed(v, cap, window, cx));
+                                main_win.with(cx, |s, window, cx| {
+                                    set_window_capturable(window, cap);
+                                    s.on_settings_loaded(window, cx);
+                                });
                             }
                             PipeUiEvent::ConsentNeeded => {
-                                if let Some(handle) = main_window {
-                                    let s_opt = ms_slot.borrow().clone();
-                                    let cap = cap_fn();
-                                    mv_vis.set(true);
-                                    let _ = cx.update_window(handle.into(), |_, window, cx| {
-                                        if let Some(hwnd) = platform::hwnd_from_window(window) {
-                                            platform::apply_display_affinity(hwnd, cap);
-                                            platform::show_main_hwnd(hwnd);
-                                        }
-                                        window.activate();
-                                        if let Some(s) = s_opt {
-                                            s.update(cx, |s, cx| {
-                                                s.navigate(Page::Consent, None, window, cx)
-                                            });
-                                        }
-                                    });
-                                }
-                                if let Some(handle) = launcher_window
-                                    && lv_vis.get()
-                                {
-                                    let v_opt = lv_slot.borrow().clone();
-                                    let _ = cx.update_window(handle.into(), |_, window, cx| {
-                                        if let Some(v) = v_opt {
-                                            v.update(cx, |v, cx| v.hide_launcher(window, cx));
-                                        }
-                                    });
+                                let cap = cap_fn();
+                                main_win.with(cx, |s, window, cx| {
+                                    show_main_window(s, &mv_vis, cap, Page::Consent, None, window, cx)
+                                });
+                                if lv_vis.get() {
+                                    launcher.with(cx, |v, window, cx| v.hide_launcher(window, cx));
                                 }
                             }
                             PipeUiEvent::Removed(rem) => {
-                                if let Some(handle) = launcher_window {
-                                    let v_opt = lv_slot.borrow().clone();
-                                    let rem_l = rem.clone();
-                                    let _ = cx.update_window(handle.into(), |_, _w, cx| {
-                                        if let Some(v) = v_opt {
-                                            v.update(cx, |v, cx| v.on_removed(&rem_l, cx));
-                                        }
-                                    });
-                                }
-                                if let Some(handle) = main_window {
-                                    let s_opt = ms_slot.borrow().clone();
-                                    let _ = cx.update_window(handle.into(), |_, _w, cx| {
-                                        if let Some(s) = s_opt {
-                                            s.update(cx, |s, cx| s.on_removed(&rem, cx));
-                                        }
-                                    });
-                                }
+                                launcher.with(cx, |v, _, cx| v.on_removed(&rem, cx));
+                                main_win.with(cx, |s, _, cx| s.on_removed(&rem, cx));
                             }
                             PipeUiEvent::AgentExited => {
                                 if !is_mock {
@@ -767,22 +632,8 @@ fn main() {
                                     cx.update(|cx| cx.quit());
                                     break;
                                 }
-                                if let Some(handle) = launcher_window {
-                                    let v_opt = lv_slot.borrow().clone();
-                                    let _ = cx.update_window(handle.into(), |_, _w, cx| {
-                                        if let Some(v) = v_opt {
-                                            v.update(cx, |v, cx| v.on_connection_changed(cx));
-                                        }
-                                    });
-                                }
-                                if let Some(handle) = main_window {
-                                    let s_opt = ms_slot.borrow().clone();
-                                    let _ = cx.update_window(handle.into(), |_, _w, cx| {
-                                        if let Some(s) = s_opt {
-                                            s.update(cx, |s, cx| s.on_connection_changed(cx));
-                                        }
-                                    });
-                                }
+                                launcher.with(cx, |v, _, cx| v.on_connection_changed(cx));
+                                main_win.with(cx, |s, _, cx| s.on_connection_changed(cx));
                             }
                         }
                     }
