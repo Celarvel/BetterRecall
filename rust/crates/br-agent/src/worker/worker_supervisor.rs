@@ -873,6 +873,9 @@ impl WorkerSupervisor {
                 return;
             }
             let mut updated = h.clone();
+            if h.model != model || h.revision != revision {
+                updated.text_revision = None;
+            }
             updated.model = model.to_string();
             updated.revision = revision.to_string();
             updated.device = device.to_string();
@@ -1494,7 +1497,7 @@ fn wait_with_timeout<T, E>(
                 return;
             }
             let (g2, _) = cv
-                .wait_timeout(g, timeout)
+                .wait_timeout_while(g, timeout, |done| !*done)
                 .unwrap_or_else(|e| e.into_inner());
             if !*g2 {
                 child_bg.cancel();

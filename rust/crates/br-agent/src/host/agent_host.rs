@@ -3,7 +3,7 @@
 
 //! Composition root and `br_core::AgentControl` implementation (`AgentHost.cs`).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
@@ -419,6 +419,7 @@ pub struct AgentHost {
     mcp_prompter: crate::host::mcp_approval::McpPrompter,
     mcp_paused_by: Mutex<String>,
     owed_purges: Mutex<Vec<(i64, i64)>>,
+    owed_images: Mutex<HashMap<(i64, i64), (u32, i64)>>,
     holds: crate::host::hold_file::HoldFile,
     last_status_key: Mutex<String>,
     last_reindex_push: Mutex<ReindexPushState>,
@@ -813,6 +814,7 @@ impl AgentHost {
             mcp_prompter: crate::host::mcp_approval::McpPrompter::default(),
             mcp_paused_by: Mutex::new(kept.paused_by),
             owed_purges: Mutex::new(kept.owed_purges),
+            owed_images: Mutex::new(HashMap::new()),
             holds,
             last_status_key: Mutex::new(String::new()),
             last_reindex_push: Mutex::new(ReindexPushState::default()),
@@ -2470,6 +2472,27 @@ impl AgentHost {
         )
     }
 
+    pub const REPLAY_STORE_RETRIES: u32 = 3;
+
+    pub fn add_replay_frame_retrying(
+        store: &EncryptedStore,
+        f: &br_contracts::NewReplayFrame,
+        retries: &mut u32,
+    ) -> Result<String, StoreError> {
+        loop {
+            match store.add_replay_frame(f) {
+                Err(e)
+                    if *retries > 0 && e.is_temporary() && !matches!(e, StoreError::Disposed) =>
+                {
+                    *retries -= 1;
+                    AgentLog::debug(&format!("replay frames: {e}, tried again"));
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                r => return r,
+            }
+        }
+    }
+
     fn index_replay_frames(&self, id: &str, end: DateTime<Utc>, duration_ms: i32) {
         let s = self.settings();
         if !s.replay.searchable {
@@ -2481,8 +2504,9 @@ impl AgentHost {
         let start = end - ChronoDuration::milliseconds(duration_ms as i64);
         let samples = Self::replay_index_samples(&self.sampler, start, end, &s);
         let mut n = 0usize;
+        let mut retries = Self::REPLAY_STORE_RETRIES;
         for mut f in ReplaySampler::to_frames(id, start, duration_ms, &samples) {
-            match store.add_replay_frame(&f) {
+            match Self::add_replay_frame_retrying(&store, &f, &mut retries) {
                 Ok(_) => n += 1,
                 Err(StoreError::PurgedWindow(_)) => {}
                 Err(e) => AgentLog::warn_err("replay frames", &e.to_string()),
@@ -2803,7 +2827,9 @@ impl AgentHost {
         else {
             return;
         };
-        if self.store().is_none() {
+        if self.store().is_none()
+            || (!self.core.settle_limits() && self.core.settings().load_error().is_none())
+        {
             return;
         }
         let d = sg.check();
@@ -3038,15 +3064,18 @@ impl AgentHost {
             return (0, format!("{done}."));
         };
         let res = match self.store() {
-            Some(st) => st.purge(&scope).map_err(|e| e.to_string()),
-            None => Err("the store is not open".to_string()),
+            Some(st) => st.purge(&scope),
+            None => Err(StoreError::NotOpen),
         };
         if let Err(ref e) = res {
-            AgentLog::warn_err("panic purge failed, tried again until it works", e);
+            AgentLog::warn_err("panic purge failed, tried again until it works", &e.to_string());
             self.owed_purges
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .push((from.timestamp_millis(), to.timestamp_millis()));
+            if matches!(e, StoreError::ImagesLeft { .. }) {
+                self.note_owed_images((from.timestamp_millis(), to.timestamp_millis()));
+            }
             self.save_holds();
         }
         let kept = self
@@ -3056,7 +3085,11 @@ impl AgentHost {
             .filter(|c| c.overlaps(from, to))
             .count();
         let text = Self::panic_result_text(done, minutes, res.is_ok(), kept);
-        (res.unwrap_or(0), text)
+        let rows = match res {
+            Ok(n) | Err(StoreError::ImagesLeft { rows: n, .. }) => n,
+            Err(_) => 0,
+        };
+        (rows, text)
     }
 
     pub fn panic_result_text(done: &str, minutes: i32, deleted: bool, kept_replays: usize) -> String {
@@ -3071,6 +3104,15 @@ impl AgentHost {
             n => text.push_str(&format!(" {n} saved replays from that time were kept.")),
         }
         text
+    }
+
+    fn note_owed_images(&self, range: (i64, i64)) {
+        let mut g = self.owed_images.lock().unwrap_or_else(|e| e.into_inner());
+        let e = g.entry(range).or_insert((0, i64::MIN));
+        e.0 += 1;
+        if e.0 > 2 {
+            e.1 = tick_count64() + (30_000i64 << (e.0 - 2).min(6)).min(1_800_000);
+        }
     }
 
     // PRIVACY: A panic delete that failed or found the store closed stays owed, also across a restart, until it went through.
@@ -3088,7 +3130,27 @@ impl AgentHost {
                 done.push((from, to));
                 continue;
             };
-            match st.purge(&PurgeScope::range(f, t)) {
+            // PRIVACY: the minutes count as deleted only when the images a purge could not remove are gone too; once the rows are gone only the images are tried again.
+            let waits = self
+                .owed_images
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&(from, to))
+                .map(|w| w.1);
+            let rows = match waits {
+                Some(due) if tick_count64() < due => continue,
+                Some(_) => Ok(0),
+                None => match st.purge(&PurgeScope::range(f, t)) {
+                    Err(StoreError::ImagesLeft { rows, .. }) => Ok(rows),
+                    r => r,
+                },
+            };
+            let res = rows.and_then(|n| {
+                st.delete_images_left_in(f, t)
+                    .map(|_| n)
+                    .inspect_err(|_| self.note_owed_images((from, to)))
+            });
+            match res {
                 Ok(n) => {
                     AgentLog::info(&format!("panic purge caught up: {n} rows"));
                     done.push((from, to));
@@ -3103,6 +3165,10 @@ impl AgentHost {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|r| !done.contains(r));
+        self.owed_images
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|r, _| !done.contains(r));
         self.save_holds();
         self.panic_notify("The minutes before the panic key was used are deleted now.");
         self.raise_status(true);
@@ -3256,6 +3322,7 @@ impl AgentHost {
             }
             self.replays().on_purge_all();
             self.owed_purges.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            self.owed_images.lock().unwrap_or_else(|e| e.into_inner()).clear();
             self.save_holds();
             if let Some(g) = self.gate_rt() {
                 g.on_purge_all();
@@ -4119,6 +4186,7 @@ impl AgentHost {
         let allowed = Self::retention_allowed(Some(self.core.settings()), &mut skip_logged);
         self.retention_skip_logged
             .store(skip_logged, Ordering::Release);
+        let allowed = self.core.settle_limits() && allowed;
         let s = self.settings();
         let allowed = allowed && self.date_trusted(&store, s.retention.days);
         match store.run_maintenance(&s, allowed) {
@@ -6544,7 +6612,7 @@ impl AgentControl for AgentHost {
             .capture()
             .ok_or_else(|| AgentError::InvalidOperation("Replay is not running.".to_string()))?;
         // LOCK: Serialize replay saves via save_lock so concurrent saves do not collide on export scratch or clip IDs.
-        let _guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
         let replays = self.replays();
         let ts = Utc::now();
         let id = replays.unique_id(ts);
@@ -6574,6 +6642,8 @@ impl AgentControl for AgentHost {
                 None,
             );
         }
+        // LOCK: storing the search frames can wait for a busy store, so save_lock is released first.
+        drop(guard);
         self.index_replay_frames(&id, ts, duration_ms);
         Ok(ReplayClip {
             id,
@@ -6599,6 +6669,12 @@ impl AgentControl for AgentHost {
             && let Err(e) = st.delete_replay_frames(id)
         {
             AgentLog::warn_err("replay frames delete", &e.to_string());
+            if let StoreError::ImagesLeft { images, .. } = e {
+                self.notify_privacy(
+                    "Some images are not deleted yet",
+                    &br_core::CommandProcessor::images_left_text(images),
+                );
+            }
         }
         Ok(())
     }

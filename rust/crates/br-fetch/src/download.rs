@@ -216,7 +216,10 @@ impl InstallOptions {
     pub fn for_catalog(catalog: &Catalog) -> Self {
         Self {
             base_url: catalog.base_url.clone(),
-            downloader: Downloader::new(),
+            downloader: Downloader::new().with_stall_policy(StallPolicy {
+                reset_retries_on_progress: true,
+                ..StallPolicy::default()
+            }),
             free_space: Box::new(available_disk_space),
             wait_for_other_download: false,
         }
