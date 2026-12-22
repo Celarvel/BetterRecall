@@ -251,6 +251,9 @@ impl AutoUpdateHandle {
     }
 }
 
+pub const CONNECT_UNLOCKED_CHECKS: u32 = 3;
+pub const CONNECT_MIN_MS: i64 = 2_000;
+
 pub const QUIT_LOOP_LIMIT_MS: i64 = 15_000;
 
 pub const fn quit_watchdog_due(requested_at_ms: i64, loop_ended: bool, now_ms: i64) -> bool {
@@ -396,6 +399,8 @@ pub struct AgentHost {
     storage: Mutex<Option<Arc<StorageGuard>>>,
     storage_gate: Mutex<()>,
     session_locked: AtomicBool,
+    connect_checks_left: AtomicU32,
+    connected_at_ms: AtomicI64,
     capture_started: AtomicBool,
     early_isolation_done: AtomicBool,
     late_isolation_due: AtomicBool,
@@ -789,6 +794,8 @@ impl AgentHost {
             storage: Mutex::new(None),
             storage_gate: Mutex::new(()),
             session_locked: AtomicBool::new(false),
+            connect_checks_left: AtomicU32::new(0),
+            connected_at_ms: AtomicI64::new(0),
             capture_started: AtomicBool::new(false),
             early_isolation_done: AtomicBool::new(false),
             late_isolation_due: AtomicBool::new(false),
@@ -3202,10 +3209,32 @@ impl AgentHost {
         }
     }
 
+    // PRIVACY: A console or remote connection can end on the Windows lock screen, so only an unlock event, or CONNECT_UNLOCKED_CHECKS unlocked readings in a row and CONNECT_MIN_MS since the connection, end the lock pause. An unknown state is no unlock.
+    pub fn check_lock_after_connect(&self, locked: Option<bool>, now_ms: i64) {
+        let left = self.connect_checks_left.load(Ordering::Acquire);
+        if left == 0 {
+            return;
+        }
+        let connected = self.connected_at_ms.load(Ordering::Acquire);
+        match locked {
+            None => {}
+            Some(true) => self
+                .connect_checks_left
+                .store(CONNECT_UNLOCKED_CHECKS, Ordering::Release),
+            Some(false) if left > 1 => {
+                self.connect_checks_left.store(left - 1, Ordering::Release);
+            }
+            Some(false) if now_ms.saturating_sub(connected) < CONNECT_MIN_MS => {}
+            Some(false) => self.on_session_changed(WTS_SESSION_UNLOCK),
+        }
+    }
+
     pub fn on_session_changed(&self, code: i32) {
         let s = self.settings();
+        let connect = matches!(code, WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT);
         match code {
             WTS_SESSION_LOCK | WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT => {
+                self.connect_checks_left.store(0, Ordering::Release);
                 if s.privacy.pause_on_lock {
                     self.pause.set("lock", None);
                 }
@@ -3221,8 +3250,16 @@ impl AgentHost {
                 self.sampler.clear();
             }
             WTS_SESSION_UNLOCK | WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => {
-                self.session_locked.store(false, Ordering::Release);
-                self.pause.clear("lock");
+                if connect && self.session_locked.load(Ordering::Acquire) {
+                    self.connected_at_ms
+                        .store(tick_count64(), Ordering::Release);
+                    self.connect_checks_left
+                        .store(CONNECT_UNLOCKED_CHECKS, Ordering::Release);
+                } else {
+                    self.connect_checks_left.store(0, Ordering::Release);
+                    self.session_locked.store(false, Ordering::Release);
+                    self.pause.clear("lock");
+                }
                 if let Some(c) = self.capture() {
                     if code == WTS_SESSION_UNLOCK {
                         c.retry_duplication_now();
@@ -3906,12 +3943,21 @@ impl AgentHost {
         }
         self.gate_tick(&s, store_open);
         self.raise_status(false);
+        let check_lock = self.connect_checks_left.load(Ordering::Acquire) != 0;
         if let Some(win) = self
             .window
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
         {
+            if check_lock {
+                let me = Arc::downgrade(self);
+                win.invoke(move || {
+                    if let Some(h) = me.upgrade() {
+                        h.check_lock_after_connect(session_locked_now(), tick_count64());
+                    }
+                });
+            }
             let tip = format!("BetterRecall: {}", self.status_line());
             let win_cb = win.clone();
             win.invoke(move || win_cb.update_tip(&tip));
@@ -4749,6 +4795,13 @@ impl AgentHost {
             || crate::util::try_lock_recover(&self.bench_lock, "bench_lock").is_none()
     }
 
+    // PRIVACY: An install restarts the agent, so it waits while the user paused, locked or used panic.
+    #[doc(hidden)]
+    pub fn idle_and_busy_for_auto_update(&self, idle_ms: i64) -> (i64, bool) {
+        let idle_ms = if self.held_by_user() { 0 } else { idle_ms };
+        (idle_ms, self.is_busy_for_auto_update())
+    }
+
     #[doc(hidden)]
     pub fn set_capture_for_test(&self, cap: Arc<CaptureService>) {
         *self.capture.lock().unwrap_or_else(|e| e.into_inner()) = Some(cap);
@@ -4804,15 +4857,13 @@ impl AgentHost {
                         wait = AUTO_WAKE_INTERVAL;
                         continue;
                     }
-                    // PRIVACY: An install restarts the agent, so it waits while the user paused, locked or used panic.
-                    let idle_ms = if h.held_by_user() {
-                        0
-                    } else {
-                        crate::native::idle_milliseconds()
-                    };
-                    let busy = h.is_busy_for_auto_update();
                     let was_revoked = h.release_key_revoked();
-                    let _ = h.updater.auto_step(Utc::now(), idle_ms, busy, auto_on, &ct);
+                    let _ = h.updater.auto_step_with(
+                        Utc::now(),
+                        &|| h.idle_and_busy_for_auto_update(crate::native::idle_milliseconds()),
+                        auto_on,
+                        &ct,
+                    );
                     if h.release_key_revoked() != was_revoked {
                         h.raise_status(true);
                     }
