@@ -223,6 +223,15 @@ impl WizardModel {
         }
     }
 
+    // PRIVACY: The tick confirms the warning shown for one choice, so another choice needs a new tick.
+    pub fn choose_uninstall(&mut self, delete_data: bool, keep_models: bool) {
+        if (self.delete_data, self.keep_models) != (delete_data, keep_models) {
+            self.delete_understood = false;
+        }
+        self.delete_data = delete_data;
+        self.keep_models = keep_models;
+    }
+
     pub fn can_cancel(&self) -> bool {
         if self.work_done {
             return false;
@@ -759,6 +768,27 @@ mod tests {
 
         m.delete_understood = true;
         assert!(m.buttons_for(PageId::UninstallConfirm).next);
+    }
+
+    #[test]
+    fn another_uninstall_choice_needs_a_new_tick_s20_c19() {
+        let _why = br_testwhy::why!("s20 C19: a tick given for deleting data but keeping the models also armed Delete everything; choosing another option clears the tick");
+        let mut m = WizardModel::new(WizardInit {
+            action: Action::Uninstall,
+            ..Default::default()
+        });
+        m.choose_uninstall(true, true);
+        m.delete_understood = true;
+        m.choose_uninstall(true, true);
+        assert!(m.buttons_for(PageId::UninstallConfirm).next);
+
+        m.choose_uninstall(true, false);
+        assert!(!m.buttons_for(PageId::UninstallConfirm).next);
+
+        m.delete_understood = true;
+        m.choose_uninstall(false, false);
+        m.choose_uninstall(true, false);
+        assert!(!m.buttons_for(PageId::UninstallConfirm).next);
     }
 
     #[test]

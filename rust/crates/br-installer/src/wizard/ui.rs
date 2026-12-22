@@ -625,18 +625,15 @@ impl FluentApp {
                 self.invalidate();
             }
             ControlId::UninstallKeep => {
-                self.model.delete_data = false;
-                self.model.keep_models = false;
+                self.model.choose_uninstall(false, false);
                 self.invalidate();
             }
             ControlId::UninstallKeepModels => {
-                self.model.delete_data = true;
-                self.model.keep_models = true;
+                self.model.choose_uninstall(true, true);
                 self.invalidate();
             }
             ControlId::UninstallDelete => {
-                self.model.delete_data = true;
-                self.model.keep_models = false;
+                self.model.choose_uninstall(true, false);
                 self.invalidate();
             }
             ControlId::UninstallUnderstand => {
