@@ -3170,6 +3170,7 @@ impl AgentApi for MockAgent {
             docs_version: br_core::ai::rule_assist::docs_version(),
             rule: red.text.clone(),
             redacted: red.count,
+            user_folder_hidden: red.hides_user_folder(),
             message: br_core::ai::rule_assist::user_message(&red),
         })
     }
