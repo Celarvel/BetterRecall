@@ -5303,7 +5303,7 @@ impl CommandProcessor {
             }
         });
         Box::new(move |emit| {
-            let _guards = (event_guard, settings_guard);
+            let _guards = (event_guard, settings_guard, tx);
             // PRIVACY: panic, purge, gate off, outside off, or blocking/unpinning the caller drop gate subscriptions before the next line.
             let open = || {
                 !sub_ct.is_cancelled()
