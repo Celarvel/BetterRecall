@@ -2492,3 +2492,26 @@ fn a_newer_download_forgets_the_older_one_it_deletes() {
     assert_eq!(host.update_status().unwrap().downloaded_version, None);
     host.shutdown();
 }
+
+#[test]
+fn a_clock_that_was_ahead_does_not_stop_updates() {
+    let _why = br_testwhy::why!("S21-B7: a check or failure stored while the clock was a year ahead stopped automatic checks, and with them key revocations, until that date; a stored time in the future counts as due");
+    let (dir, host, server, _key, launches) = ready_updater("upd-clock", b"clock");
+    let now = Utc.with_ymd_and_hms(2026, 11, 22, 12, 0, 0).unwrap();
+    let ahead = now + chrono::Duration::days(365);
+    let step = |at, idle| host.updater().auto_step(at, idle, false, true, &CancelToken::none());
+    assert_eq!(step(ahead, 0), AutoStepOutcome::Downloaded);
+    let checks = || server.requests().iter().filter(|r| r.path.starts_with("/releases") && !r.path.contains("download")).count();
+    let before = checks();
+    assert_eq!(step(now, 0), AutoStepOutcome::Deferred);
+    assert_eq!(checks(), before + 1);
+    assert_eq!(step(now + chrono::Duration::minutes(15), 0), AutoStepOutcome::Deferred);
+    assert_eq!(checks(), before + 1, "checked once, then every 12 h again");
+
+    let exe = DataPaths::updates_dir(&dir.path().join("home")).join("0.3.0").join("Setup.exe");
+    fs::remove_file(exe).unwrap();
+    assert_eq!(step(ahead, IDLE), AutoStepOutcome::Failed);
+    assert_eq!(step(now, IDLE), AutoStepOutcome::Applied, "a failure in the future is no backoff");
+    assert_eq!(launches.lock().unwrap().len(), 1);
+    host.shutdown();
+}

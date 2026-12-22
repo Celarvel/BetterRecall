@@ -1218,7 +1218,7 @@ impl UpdateManager {
             let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
             match rt.persisted.last_check {
                 None => true,
-                Some(last) => now.signed_duration_since(last) >= ChronoDuration::hours(AUTO_CHECK_AGE_HOURS),
+                Some(last) => last > now || now.signed_duration_since(last) >= ChronoDuration::hours(AUTO_CHECK_AGE_HOURS),
             }
         };
 
@@ -1242,7 +1242,7 @@ impl UpdateManager {
                 && let Some(failed_at) = rt.persisted.failed_at
             {
                 let backoff = failure_backoff(rt.persisted.failed_count);
-                if now < failed_at + backoff {
+                if failed_at <= now && now < failed_at + backoff {
                     return AutoStepOutcome::Deferred;
                 }
             }
