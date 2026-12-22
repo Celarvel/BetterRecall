@@ -435,6 +435,9 @@ impl MainShell {
                 }
             },
         ));
+        subscriptions.push(cx.observe_in(&settings_view, window, |this, _, window, cx| {
+            this.drop_left_prompts(window, cx);
+        }));
         subscriptions.push(cx.observe_in(&bench_view, window, |this, _, window, cx| {
             this.on_bench_changed(window, cx);
         }));
@@ -919,6 +922,10 @@ impl MainShell {
         self.timeline_full_window = false;
         self.chat_view.update(cx, |c, cx| c.on_lock(window, cx));
         self.audit_view.update(cx, |v, cx| v.on_lock(cx));
+        cx.defer_in(window, |this, window, cx| {
+            this.mcp_view.update(cx, |v, cx| v.drop_prompts(window, cx));
+            this.mcp_settings_view.update(cx, |v, cx| v.drop_prompts(window, cx));
+        });
         self.danger_view.update(cx, |v, cx| v.on_lock(window, cx));
         flush_retired_images_later(cx);
     }
@@ -1329,6 +1336,19 @@ impl MainShell {
         .into_any_element()
     }
 
+    fn drop_left_prompts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = self.active_page;
+        if !in_settings(page) {
+            self.settings_view.update(cx, |v, cx| v.on_leave(window, cx));
+        }
+        if !in_settings(page) || self.settings_view.read(cx).route().sub() != Some("mcpTools") {
+            self.mcp_settings_view.update(cx, |v, cx| v.drop_prompts(window, cx));
+        }
+        if page != Page::Mcp {
+            self.mcp_view.update(cx, |v, cx| v.drop_prompts(window, cx));
+        }
+    }
+
     fn refresh_mcp_settings_if_shown(&mut self, cx: &mut Context<Self>) {
         if self.settings_view.read(cx).route().sub() == Some("mcpTools") {
             self.mcp_settings_view.update(cx, |v, cx| v.refresh(cx));
@@ -1424,6 +1444,7 @@ impl MainShell {
             self.settings_view
                 .update(cx, |v, cx| v.show_page_group(g, settings_from_outside, cx));
         }
+        cx.defer_in(window, |this, window, cx| this.drop_left_prompts(window, cx));
         self.explicit_unlock_overlay = false;
         self.danger_wipe_mode =
             page == Page::Danger && param.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("wipe"));

@@ -135,17 +135,18 @@ impl Render for GateMainView {
         div()
             .relative()
             .size_full()
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" && this.gate.read(cx).has_dialog() {
+                    this.gate.update(cx, |v, cx| v.close_dialog(window, cx));
+                    cx.stop_propagation();
+                }
+            }))
             .child(
                 div()
                     .id("gate-main-scroll")
                     .track_focus(&self.focus)
                     .size_full()
                     .overflow_y_scroll()
-                    .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
-                        if ev.keystroke.key == "escape" && this.gate.read(cx).has_dialog() {
-                            this.gate.update(cx, |v, cx| v.close_dialog(window, cx));
-                        }
-                    }))
                     .child(
                         page_column()
                             .gap(px(12.0))

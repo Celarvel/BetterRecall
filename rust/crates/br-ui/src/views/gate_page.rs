@@ -1163,6 +1163,7 @@ impl GateView {
             .detach();
         }
         let dialog = self.dialog.clone()?;
+        let list_h = (f32::from(window.viewport_size().height) - 360.0).clamp(100.0, 380.0);
         match dialog {
             GateDialog::LockedNotice => Some(render_content_dialog_async(
                 "gate-locked-notice",
@@ -1191,8 +1192,9 @@ impl GateView {
                 let mut col = v_flex()
                     .id("gate-review-list")
                     .overflow_y_scroll()
-                    .w(px(520.0))
-                    .max_h(px(380.0))
+                    .w(px(GATE_DIALOG_BODY_W))
+                    .max_w_full()
+                    .max_h(px(list_h))
                     .gap(px(6.0))
                     .child(
                         body(tr("Check what these rules will do. Only continue if you wrote them or trust where they came from."))
@@ -1297,7 +1299,7 @@ impl GateView {
                 let body_el = v_flex()
                     .w(px(GATE_DIALOG_BODY_W))
                     .max_w_full()
-                    .max_h(px(380.0))
+                    .max_h(px(list_h))
                     .gap(px(8.0))
                     .when_some(error, |col, err| {
                         col.child(caption(err).text_color(t.system_critical))
@@ -1310,7 +1312,7 @@ impl GateView {
                             v_flex()
                                 .id("gate-history-list")
                                 .overflow_y_scroll()
-                                .max_h(px(340.0))
+                                .max_h(px((list_h - 40.0).max(80.0)))
                                 .gap(px(8.0))
                                 .children(runs.into_iter().map(|run| {
                                     let is_err = run.result.starts_with("error");
@@ -1394,7 +1396,7 @@ impl GateView {
                         div()
                             .id("gate-rejected-toml-scroll")
                             .w_full()
-                            .max_h(px(320.0))
+                            .max_h(px((list_h - 40.0).clamp(80.0, 320.0)))
                             .overflow_y_scroll()
                             .rounded(px(4.0))
                             .bg(t.layer_fill_default)

@@ -984,6 +984,18 @@ impl SettingsShellView {
         cx.notify();
     }
 
+    // PRIVACY: A check that is still running when Settings is left must not save or turn anything on.
+    pub fn on_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.dialog, Some(SettingsDialog::PresencePrompt { .. })) {
+            self.cancel_dialog(window, cx);
+        }
+        self.cancel_outside_presence(window, cx);
+        if self.bypass.key.is_some() {
+            self.bypass.close(window, cx);
+            cx.notify();
+        }
+    }
+
     fn cancel_outside_presence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.outside_presence.is_open() {
             PresencePrompt::cancel(

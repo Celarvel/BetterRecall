@@ -759,6 +759,23 @@ impl McpView {
         );
     }
 
+    // PRIVACY: A check that is still running when the page is left or locked must not turn anything on.
+    pub fn drop_prompts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bypass.key.is_some() {
+            self.bypass.close(window, cx);
+            cx.notify();
+        }
+        if self.presence.is_open() {
+            PresencePrompt::cancel(
+                |v: &mut Self| &mut v.presence,
+                Self::presence_done,
+                window,
+                cx,
+                self,
+            );
+        }
+    }
+
     fn confirm_bypass(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         BypassFlow::confirm(
             |v: &mut Self| &mut v.bypass,
