@@ -3831,7 +3831,10 @@ impl EncryptedStore {
             thread::sleep(FTS_REBUILD_PAUSE);
         }
         if bulk {
-            self.maintenance_slice(cancel, |st| Self::migrate_fts(st.w()?))?;
+            self.maintenance_slice(cancel, |st| {
+                keep_first(&mut failed, st.w().and_then(Self::migrate_fts));
+                Ok(())
+            })?;
         }
         if retention {
             self.maintenance_slice(cancel, |st| {
@@ -3936,7 +3939,10 @@ impl EncryptedStore {
                 })?;
             }
         }
-        self.maintenance_slice(cancel, |st| Self::migrate_fts(st.w()?))?;
+        self.maintenance_slice(cancel, |st| {
+            keep_first(&mut failed, st.w().and_then(Self::migrate_fts));
+            Ok(())
+        })?;
         if thinned > 0 {
             Log::info(&format!("maintenance: {thinned} rows thinned"));
         }

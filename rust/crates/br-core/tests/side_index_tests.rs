@@ -605,3 +605,29 @@ fn thinning_that_failed_is_tried_again_at_the_next_run_s22_m1() {
     assert!(left < 200);
     assert_eq!(1, count(&t, "SELECT count(*) FROM meta WHERE k = 'thin_done'"));
 }
+
+#[test]
+fn maintenance_goes_on_when_the_words_cannot_be_cleaned_s22_m2() {
+    let _why = br_testwhy::why!("s22 M2: when the text index could not be cleaned (full disk) the run ended there, so expired search history stayed and month files never gave free space back; the error is kept, the later steps run and the run still fails");
+    let t = TempStore::new();
+    let old = Utc::now() - ChronoDuration::days(40);
+    synthetic(t.store(), 1100, old, "Row");
+    t.store().add_history("oldquery", old, 10).expect("history");
+    let month = Utc::now().format("%Y-%m").to_string();
+    for _ in 0..20 {
+        let mut c = screen(Utc::now(), "b.exe", "B", true);
+        c.image = vec![1; 60_000];
+        t.store().add_screen_capture(&c).expect("add");
+    }
+    t.store().exec_month_for_test(&month, "DELETE FROM kf").expect("free pages");
+    let free = || t.store().query_month_i64_for_test(&month, "PRAGMA freelist_count").expect("free");
+    assert!(free() > Some(100));
+    raw_conn(&t)
+        .exec_batch("CREATE TRIGGER full_b BEFORE INSERT ON meta WHEN new.k = 'fts_secure_delete' BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        .expect("full disk");
+    let mut set = Settings::default();
+    set.retention.days = 30;
+    assert!(t.store().run_maintenance(&set, true).is_err());
+    assert_eq!(0, count(&t, "SELECT count(*) FROM search_history"));
+    assert_eq!(Some(0), free());
+}
