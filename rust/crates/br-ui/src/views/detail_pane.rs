@@ -131,6 +131,14 @@ impl DetailState {
     }
 }
 
+pub fn redaction_note(redacted: bool) -> &'static str {
+    if redacted {
+        tr("Redaction was applied to this copy.")
+    } else {
+        tr("Not checked for private text: text recognition is off or not installed, so the image is sent exactly as shown.")
+    }
+}
+
 pub type OpenReplayFn = Rc<dyn Fn(String, i32, &mut Window, &mut App)>;
 pub type DescribeFn = Rc<dyn Fn(String, &mut Window, &mut App)>;
 pub type CloseDescribeFn = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -516,5 +524,24 @@ mod describe_tests {
         assert!(crate::agent::removal_may_hold(&removed(&[&a], false), &a));
         assert!(!crate::agent::removal_may_hold(&removed(&[&b], false), &a));
         assert!(crate::agent::removal_may_hold(&removed(&[], true), &a));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn describe_question_says_whether_private_text_was_checked_s21_g10() {
+        let _why = br_testwhy::why!("s21 G10: Describe from Timeline and Ask did not say that the image was not checked for private text; all three questions show redaction_note");
+        assert_eq!(tr("Redaction was applied to this copy."), redaction_note(true));
+        assert!(redaction_note(false).starts_with(tr("Not checked for private text: text recognition is off or not installed, so the image is sent exactly as shown.")));
+        for (name, src) in [
+            ("timeline", include_str!("timeline.rs")),
+            ("chat", include_str!("chat.rs")),
+            ("launcher", include_str!("launcher.rs")),
+        ] {
+            assert!(src.contains("redaction_note(preview.redacted)"), "{name} describe question has no redaction note");
+        }
     }
 }
