@@ -12,6 +12,7 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::time::{Duration, Instant};
 
 use br_contracts::{DataPaths, Edition, InstallLayout, PipeNames, Settings, full_path, strip_jsonc};
 use br_fetch::{
@@ -134,6 +135,7 @@ pub enum Outcome {
         data_folder_kept: Option<PathBuf>,
         models_kept: Option<PathBuf>,
         data_kept: Option<PathBuf>,
+        data_left: Vec<PathBuf>,
     },
     NothingToDo,
     Relaunched,
@@ -147,6 +149,7 @@ pub enum TestHookEvent {
     CloseRunning,
     StartAgent,
     DownloadModels,
+    DeleteTpmKey,
 }
 
 struct TestHookState {
@@ -717,7 +720,9 @@ pub fn uninstall_with_progress(
         validate_delete_data_home(&ctx.home)?;
     }
     let outcome = uninstall_with_progress_inner(ctx, opts, progress);
-    if let Err(ref e) = outcome {
+    if let Err(ref e) = outcome
+        && (!opts.delete_data || ctx.home.exists())
+    {
         log_line(
             &ctx.home,
             &format!("uninstall failed (exit {}): {e}", e.exit_code()),
@@ -794,6 +799,7 @@ fn uninstall_with_progress_inner(
 
     progress.step(Step::RemovingFiles);
     let mut reboot_required = false;
+    let unregistered;
     if ctx.install_dir.exists() {
         if progress.cancelled() {
             log_line(&ctx.home, "uninstall cancelled before moving install folder");
@@ -809,8 +815,7 @@ fn uninstall_with_progress_inner(
             reboot_required = ctx.install_dir.exists();
             restart_on_exit.armed = false;
             progress.step(Step::Unregistering);
-            registry::unregister(ctx)?;
-            shortcut::remove_shortcut(ctx)?;
+            unregistered = remove_registration(ctx);
         } else {
             let parent = ctx.install_dir.parent().ok_or_else(|| {
                 InstallError::Other("install_dir has no parent directory".to_string())
@@ -831,8 +836,7 @@ fn uninstall_with_progress_inner(
             restart_on_exit.armed = false;
 
             progress.step(Step::Unregistering);
-            registry::unregister(ctx)?;
-            shortcut::remove_shortcut(ctx)?;
+            unregistered = remove_registration(ctx);
 
             if let Err(e) = fs::remove_dir_all(&old_dir) {
                 log_line(
@@ -852,8 +856,7 @@ fn uninstall_with_progress_inner(
         }
         restart_on_exit.armed = false;
         progress.step(Step::Unregistering);
-        registry::unregister(ctx)?;
-        shortcut::remove_shortcut(ctx)?;
+        unregistered = remove_registration(ctx);
     }
 
     shims::remove_relay_and_shim(ctx);
@@ -879,9 +882,11 @@ fn uninstall_with_progress_inner(
             read_custom_models_dir(&ctx.home).filter(|m| !m.starts_with(&ctx.home) && m.exists());
     }
     // PRIVACY: delete-data uninstall removes stored history, keys, and the TPM-sealed key only when the user explicitly opted in.
+    let mut data_left = Vec::new();
     if opts.delete_data {
         progress.step(Step::DeletingData);
-        models_kept = delete_home_data(&ctx.home, opts.keep_models)?;
+        (models_kept, data_left) = delete_home_data(&ctx.home, opts.keep_models)?;
+        record_hook(TestHookEvent::DeleteTpmKey);
         if ctx.reg_prefix.is_empty() {
             match crate::tpm::delete_key_for(&ctx.home) {
                 Ok(found) => log_line(&ctx.home, &format!("uninstall: TPM key removed={found}")),
@@ -902,16 +907,11 @@ fn uninstall_with_progress_inner(
     );
 
     let data_folder_kept = if opts.delete_data {
-        if DataPaths::is_default_home(&ctx.home) {
-            let _ = sweep_home(&ctx.home, models_kept.as_deref());
-        } else {
-            let _ = fs::remove_dir_all(DataPaths::logs_dir(&ctx.home));
-            let _ = fs::remove_dir(&ctx.home);
-        }
-        home_has_other_than(&ctx.home, models_kept.as_deref()).then(|| ctx.home.clone())
+        remove_rest_of_home(&ctx.home, models_kept.as_deref(), &mut data_left)
     } else {
         None
     };
+    unregistered?;
 
     progress.step(Step::Done);
     Ok(Outcome::Uninstalled {
@@ -919,15 +919,53 @@ fn uninstall_with_progress_inner(
         data_folder_kept,
         models_kept,
         data_kept,
+        data_left,
     })
+}
+
+fn remove_registration(ctx: &Ctx) -> Result<(), InstallError> {
+    let registry = registry::unregister(ctx);
+    let result = shortcut::remove_shortcut(ctx).and(registry);
+    if let Err(ref e) = result {
+        log_line(&ctx.home, &format!("uninstall: registration not fully removed: {e}"));
+    }
+    result
+}
+
+fn remove_rest_of_home(home: &Path, keep: Option<&Path>, left: &mut Vec<PathBuf>) -> Option<PathBuf> {
+    let whole_folder_is_ours = DataPaths::is_default_home(home) && !is_link(home);
+    if whole_folder_is_ours {
+        let _ = sweep_home(home, keep);
+    } else {
+        let logs = DataPaths::logs_dir(home);
+        delete_tree(&logs);
+        leftovers(&logs, None, left);
+        if !has_entries(home) {
+            let _ = fs::remove_dir(home);
+        }
+    }
+    let prefix = normalized_dir_prefix(home);
+    leftovers(&home.join("app"), None, left);
+    left.retain(|p| fs::symlink_metadata(p).is_ok() || !path_is_under_prefix(p, &prefix));
+    let mut rest = Vec::new();
+    for entry in fs::read_dir(home).into_iter().flatten().flatten() {
+        leftovers(&entry.path(), keep, &mut rest);
+    }
+    if whole_folder_is_ours {
+        left.extend(rest.iter().cloned());
+    }
+    if rest.is_empty() && !has_entries(home) && home.exists() {
+        left.push(home.to_path_buf());
+    }
+    left.sort();
+    left.dedup();
+    (home_has_other_than(home, keep) && rest.iter().any(|p| !left.contains(p))).then(|| home.to_path_buf())
 }
 
 pub fn sweep_home(home: &Path, keep: Option<&Path>) -> io::Result<()> {
     let Some(keep) = keep.filter(|k| path_is_under_prefix(k, &normalized_dir_prefix(home))) else {
-        return match fs::remove_dir_all(home) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        };
+        delete_tree(home);
+        return Ok(());
     };
     let keep_s = trim_trailing_seps(keep);
     for entry in fs::read_dir(home)? {
@@ -936,12 +974,10 @@ pub fn sweep_home(home: &Path, keep: Option<&Path>) -> io::Result<()> {
         if p.eq_ignore_ascii_case(&keep_s) {
             continue;
         }
-        if path.is_dir() && path_is_under_prefix(keep, &normalized_dir_prefix(&path)) {
-            sweep_home(&path, Some(keep))?;
-        } else if path.is_dir() {
-            fs::remove_dir_all(&path)?;
-        } else {
-            fs::remove_file(&path)?;
+        if !path_is_under_prefix(keep, &normalized_dir_prefix(&path)) {
+            delete_tree(&path);
+        } else if !is_link(&path) {
+            let _ = sweep_home(&path, Some(keep));
         }
     }
     Ok(())
@@ -1403,14 +1439,18 @@ pub fn validate_delete_data_home(home: &Path) -> Result<(), InstallError> {
     Ok(())
 }
 
-fn delete_home_data(home: &Path, keep_models: bool) -> Result<Option<PathBuf>, InstallError> {
+const DELETE_RETRY_FOR: Duration = Duration::from_secs(3);
+const DELETE_RETRY_DELAY: Duration = Duration::from_millis(250);
+
+// PRIVACY: deletes every item it can and returns what is left, so one open file never keeps the rest of the history on disk.
+fn delete_home_data(home: &Path, keep_models: bool) -> Result<(Option<PathBuf>, Vec<PathBuf>), InstallError> {
     validate_delete_data_home(home)?;
     if !home.exists() {
-        return Ok(None);
+        return Ok((None, Vec::new()));
     }
 
     let custom_models_dir = read_custom_models_dir(home);
-    delete_custom_replays(home);
+    let (clips, mut unreachable) = custom_replays(home);
 
     let default_models_dir = DataPaths::models_dir(home, &Settings::default());
     let keys_dir = DataPaths::key_file(home)
@@ -1422,7 +1462,7 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<Option<PathBuf>, I
         .map(Path::to_path_buf)
         .unwrap_or_else(|| home.join("cache"));
 
-    let files = [
+    let mut files = vec![
         DataPaths::store_db(home),
         home.join("store.db-wal"),
         home.join("store.db-shm"),
@@ -1437,16 +1477,10 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<Option<PathBuf>, I
         DataPaths::developer_mode_used_file(home),
         DataPaths::holds_file(home),
     ];
-    for file in files {
-        remove_file_if_exists(&file)?;
-    }
+    let clip_count = clips.len();
+    files.extend(clips.iter().cloned());
 
-    let updates_dir = DataPaths::updates_dir(home);
-    if updates_dir.exists() {
-        remove_dir_all_if_exists(&updates_dir)?;
-    }
-
-    let dirs = [
+    let mut dirs = vec![
         keys_dir,
         DataPaths::keyframes_dir(home),
         DataPaths::replays_dir(home),
@@ -1454,29 +1488,57 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<Option<PathBuf>, I
         home.join("os-integrity"),
         DataPaths::gate_dir(home),
     ];
-    for dir in dirs {
-        remove_dir_all_if_exists(&dir)?;
-    }
 
     let mut kept = None;
     if keep_models {
-        let models = custom_models_dir
-            .clone()
-            .unwrap_or_else(|| default_models_dir.clone());
+        let models = custom_models_dir.unwrap_or(default_models_dir);
         kept = models.is_dir().then_some(models);
     } else {
-        remove_dir_all_if_exists(&default_models_dir)?;
+        if let Some(custom_models) = custom_models_dir {
+            if path_is_under_prefix(&custom_models, &normalized_dir_prefix(home)) {
+                dirs.push(custom_models);
+            } else if has_entries(&custom_models)
+                && !trim_trailing_seps(&custom_models).eq_ignore_ascii_case(&trim_trailing_seps(home))
+            {
+                kept = Some(custom_models);
+            }
+        }
+        dirs.push(default_models_dir);
     }
 
-    if let Some(custom_models) = custom_models_dir.filter(|_| !keep_models) {
-        let home_prefix = normalized_dir_prefix(home);
-        if path_is_under_prefix(&custom_models, &home_prefix)
-            && !trim_trailing_seps(&custom_models)
-                .eq_ignore_ascii_case(&trim_trailing_seps(&default_models_dir))
-        {
-            remove_dir_all_if_exists(&custom_models)?;
+    let link_targets: Vec<PathBuf> = dirs
+        .iter()
+        .filter(|d| is_link(d))
+        .filter_map(|d| Some(d.parent()?.join(fs::read_link(d).ok()?)))
+        .collect();
+
+    let deadline = Instant::now() + DELETE_RETRY_FOR;
+    let mut left = loop {
+        let mut left = Vec::new();
+        for file in &files {
+            let _ = fs::remove_file(file);
+            leftovers(file, None, &mut left);
         }
-    }
+        for dir in &dirs {
+            delete_tree(dir);
+            leftovers(dir, None, &mut left);
+        }
+        if left.is_empty() || Instant::now() >= deadline {
+            break left;
+        }
+        std::thread::sleep(DELETE_RETRY_DELAY);
+    };
+    let clips_left = clips.iter().filter(|c| left.contains(c)).count();
+    log_line(
+        home,
+        &format!(
+            "uninstall: {} saved replays deleted from the replay folder, {clips_left} left; {} data items could not be deleted",
+            clip_count - clips_left,
+            left.len()
+        ),
+    );
+    left.extend(link_targets.into_iter().filter(|t| has_entries(t)));
+    left.append(&mut unreachable);
 
     let bin_dir = home.join("app").join("bin");
     if bin_dir.is_dir() {
@@ -1485,7 +1547,53 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<Option<PathBuf>, I
         let _ = fs::remove_dir(home.join("app"));
     }
 
-    Ok(kept)
+    Ok((kept, left))
+}
+
+fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+fn has_entries(dir: &Path) -> bool {
+    fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some())
+}
+
+// PRIVACY: a link is removed itself; what it points to is never touched.
+fn delete_tree(path: &Path) {
+    if fs::remove_dir_all(path).is_ok() {
+        return;
+    }
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if !meta.is_dir() {
+        let _ = fs::remove_file(path).or_else(|_| fs::remove_dir(path));
+        return;
+    }
+    if let Ok(entries) = fs::read_dir(path) {
+        for entry in entries.flatten() {
+            delete_tree(&entry.path());
+        }
+    }
+    let _ = fs::remove_dir(path);
+}
+
+fn leftovers(path: &Path, keep: Option<&Path>, out: &mut Vec<PathBuf>) {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    let is_kept = keep.is_some_and(|k| trim_trailing_seps(k).eq_ignore_ascii_case(&trim_trailing_seps(path)));
+    let holds_kept = keep.is_some_and(|k| path_is_under_prefix(k, &normalized_dir_prefix(path)));
+    if is_kept || (holds_kept && meta.file_type().is_symlink()) {
+        return;
+    }
+    if !meta.is_dir() || !has_entries(path) {
+        out.push(path.to_path_buf());
+        return;
+    }
+    for entry in fs::read_dir(path).into_iter().flatten().flatten() {
+        leftovers(&entry.path(), keep, out);
+    }
 }
 
 pub fn setup_bench_requested() -> bool {
@@ -1784,50 +1892,29 @@ fn read_custom_models_dir(home: &Path) -> Option<PathBuf> {
     Some(DataPaths::models_dir(home, &read_settings(home)?))
 }
 
-fn delete_custom_replays(home: &Path) {
+fn custom_replays(home: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let dir = read_settings(home).map(|s| s.replay.export_dir).unwrap_or_default();
     if dir.trim().is_empty() {
-        return;
+        return (Vec::new(), Vec::new());
     }
-    let Ok(entries) = fs::read_dir(&dir) else {
-        return;
+    let dir = PathBuf::from(dir);
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            let gone = e.kind() == io::ErrorKind::NotFound && dir.ancestors().last().is_some_and(Path::exists);
+            return (Vec::new(), if gone { Vec::new() } else { vec![dir] });
+        }
     };
-    let (mut gone, mut left) = (0, 0);
-    for path in entries.flatten().map(|e| e.path()) {
-        let ours = path
-            .file_name()
-            .is_some_and(|n| DataPaths::is_replay_file_name(&n.to_string_lossy()));
-        if !ours || !path.is_file() {
-            continue;
-        }
-        match fs::remove_file(&path) {
-            Ok(()) => gone += 1,
-            Err(_) => left += 1,
-        }
-    }
-    log_line(home, &format!("uninstall: {gone} saved replays deleted from the replay folder, {left} left"));
-}
-
-fn remove_file_if_exists(path: &Path) -> Result<(), InstallError> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(InstallError::io(
-            format!("removing {}", path.display()),
-            e,
-        )),
-    }
-}
-
-fn remove_dir_all_if_exists(path: &Path) -> Result<(), InstallError> {
-    match fs::remove_dir_all(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(InstallError::io(
-            format!("removing {}", path.display()),
-            e,
-        )),
-    }
+    let clips = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| DataPaths::is_replay_file_name(&n.to_string_lossy()))
+                && p.is_file()
+        })
+        .collect();
+    (clips, Vec::new())
 }
 
 fn trim_trailing_seps(path: &Path) -> String {

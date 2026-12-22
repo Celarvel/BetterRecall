@@ -3,7 +3,7 @@
 
 //! Setup's UI strings (English source, translated by `lang`) and catalog-backed model size labels.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use br_fetch::{Catalog, ModelSet};
@@ -223,6 +223,32 @@ pub fn finish_uninstalled_data_kept(home: &Path) -> String {
         "Some files were not created by BetterRecall, so {0} was kept.",
         &[&home.display()],
     )
+}
+
+const LEFT_FOLDERS_SHOWN: usize = 20;
+const LEFT_NAMES_SHOWN: usize = 5;
+
+pub fn finish_uninstalled_data_left(left: &[PathBuf]) -> String {
+    let mut folders: Vec<(&Path, Vec<String>)> = Vec::new();
+    for path in left {
+        let folder = path.parent().unwrap_or(path);
+        let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+        match folders.iter_mut().find(|(f, _)| *f == folder) {
+            Some((_, names)) => names.push(name),
+            None => folders.push((folder, vec![name])),
+        }
+    }
+    let mut lines = vec![t("Some of your BetterRecall data could not be deleted:").to_string()];
+    for (folder, names) in folders.iter().take(LEFT_FOLDERS_SHOWN) {
+        let more = if names.len() > LEFT_NAMES_SHOWN { ", ..." } else { "" };
+        let shown = names[..names.len().min(LEFT_NAMES_SHOWN)].join(", ");
+        lines.push(format!("{}: {shown}{more}", folder.display()));
+    }
+    if folders.len() > LEFT_FOLDERS_SHOWN {
+        lines.push("...".to_string());
+    }
+    lines.push(t("Close the programs that use it, then delete it yourself.").to_string());
+    lines.join("\r\n")
 }
 
 pub fn model_mode_radio_label(
