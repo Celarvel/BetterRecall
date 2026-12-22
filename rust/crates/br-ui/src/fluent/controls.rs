@@ -1380,7 +1380,7 @@ impl RenderOnce for FluentProgressRing {
                             path,
                             Some(art.as_bytes()),
                             turn,
-                            color.into(),
+                            color,
                             cx,
                         );
                     });
