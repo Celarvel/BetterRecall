@@ -5486,16 +5486,27 @@ impl AgentHost {
 
     fn benchmarked_embedding_precision(
         &self,
-        component_dir: &std::path::Path,
+        models_dir: &std::path::Path,
+        comp_id: &str,
     ) -> Option<br_contracts::embedding_models::EmbeddingPrecision> {
         let cache = DataPaths::device_cache(&self.opt.home);
         let mtime = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-        if mtime(&cache)? < mtime(&component_dir.join("manifest.json"))? {
-            return None;
-        }
         let v: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&cache).ok()?).ok()?;
-        br_contracts::embedding_models::EmbeddingPrecision::parse(v["chosen"]["precision"].as_str()?)
+        let entry = std::iter::once(&v)
+            .chain(v["others"].as_array().into_iter().flatten())
+            .find(|e| e["chosen"]["model"].as_str() == Some(comp_id))?;
+        let measured_at = entry["writtenUtc"]
+            .as_str()
+            .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+            .map(std::time::SystemTime::from)
+            .or_else(|| mtime(&cache))?;
+        if measured_at < mtime(&models_dir.join(comp_id).join("manifest.json"))? {
+            return None;
+        }
+        br_contracts::embedding_models::EmbeddingPrecision::parse(
+            entry["chosen"]["precision"].as_str()?,
+        )
     }
 
     fn embedding_keep(
@@ -5519,7 +5530,7 @@ impl AgentHost {
         let keep = br_contracts::embedding_models::keep_files(
             &s.inference.embedding_precision,
             lite,
-            self.benchmarked_embedding_precision(&dir),
+            self.benchmarked_embedding_precision(models_dir, comp_id),
             |f| {
                 comp.files
                     .iter()
