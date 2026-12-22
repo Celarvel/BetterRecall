@@ -302,3 +302,24 @@ fn rule_changes_at_the_same_moment_are_all_kept() {
     let text = rig.rt.call(GateCall::Get, true).unwrap();
     assert_eq!(text.matches("name = ").count(), 22, "{text}");
 }
+
+#[test]
+fn a_blocked_saved_rule_does_not_hold_up_the_others() {
+    let _why = br_testwhy::why!("s21 D4: a rule saved while gate.protectSystem was off kept every later save refused once it was on, even switching that rule off; only new steps and switching a blocked rule on are refused");
+    let bad = "[[rule]]\nname = \"bad\"\ntrigger = { manual = true }\nstep = [{ powershell = { command = \"reg add HKCU\\\\x\" } }]\n";
+    let rig = Rig::new("");
+    let protect = |on: bool| assert!(rig.core.settings().try_update(&json!({ "gate": { "protectSystem": on } })).is_none());
+    let call = |c: GateCall| rig.rt.call(c, true).map_err(|e| e.to_string());
+    let enable = |rule: &str, on: bool| call(GateCall::Enable { rule: rule.to_string(), on, presence_ok: true });
+    let set = |toml: &str| call(GateCall::SetRule { toml: toml.to_string(), presence_ok: true, dry: false });
+    protect(false);
+    call(GateCall::Set { toml: format!("version = 1\n{TWO_RULES}{bad}"), base: None, presence_ok: true }).unwrap();
+    protect(true);
+    enable("a", false).unwrap();
+    call(GateCall::DeleteRule { rule: "b".to_string(), presence_ok: true, dry: false }).unwrap();
+    enable("bad", false).unwrap();
+    for refused in [enable("bad", true), set(&bad.replace("add", "delete")), set(&bad.replace("\"bad\"", "\"bad2\""))] {
+        assert!(refused.unwrap_err().contains("is blocked by Recall Gate protection"));
+    }
+    call(GateCall::DeleteRule { rule: "bad".to_string(), presence_ok: true, dry: false }).unwrap();
+}

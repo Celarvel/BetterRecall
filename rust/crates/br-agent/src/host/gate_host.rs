@@ -1153,7 +1153,8 @@ impl GateRuntime {
         if !self.core.settings().current().gate.protect_system {
             return None;
         }
-        let hits = set.protect_violations(&self.home());
+        let saved = self.lock().rules.clone();
+        let hits = set.new_protect_violations(saved.as_ref(), &self.home());
         if hits.is_empty() {
             return None;
         }

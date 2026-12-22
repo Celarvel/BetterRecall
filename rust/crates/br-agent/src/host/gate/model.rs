@@ -715,6 +715,17 @@ impl RuleSet {
         out
     }
 
+    // PRIVACY: saved rules with the same steps are left out unless they are switched on now; a blocked step is refused again when it runs.
+    pub fn new_protect_violations(&self, old: Option<&RuleSet>, data_home: &std::path::Path) -> Vec<String> {
+        let kept = |r: &RuleDef| {
+            old.and_then(|o| o.rules.iter().find(|p| p.name == r.name))
+                .is_some_and(|p| (p.enabled || !r.enabled) && format!("{:?}", p.steps) == format!("{:?}", r.steps))
+        };
+        let mut changed = self.clone();
+        changed.rules.retain(|r| !kept(r));
+        changed.protect_violations(data_home)
+    }
+
     pub fn set_enabled(&self, rule: &str, on: bool) -> Result<RuleSet, GateError> {
         self.set_rule_bool(rule, "enabled", on)
     }
