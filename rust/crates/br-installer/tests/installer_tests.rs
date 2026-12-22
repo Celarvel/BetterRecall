@@ -2542,7 +2542,7 @@ fn f4_uninstall_falls_back_to_runonce_cleanup_for_old_folder() {
     assert!(reboot_required, "reboot_required must be true when RunOnce is scheduled");
 
     let runonce_key = env.ctx.reg_key(RUNONCE_SUBKEY);
-    let val = read_reg_sz(&runonce_key, CLEANUP_VALUE_NAME).unwrap();
+    let val = read_reg_sz(&runonce_key, &format!("{CLEANUP_VALUE_NAME}.1234567890abcdef")).unwrap();
     assert!(val.is_some(), "RunOnce BetterRecallCleanup value must be written");
     let val_str = val.unwrap();
     assert!(
@@ -4557,4 +4557,28 @@ fn setup_puts_the_old_install_back_after_a_stop_between_the_two_renames() {
     unregister(&env.ctx).expect("unregister");
     assert!(!restore_interrupted_install(&env.ctx), "an uninstalled copy is not put back");
     assert!(old.is_dir() && !dir.exists());
+}
+
+#[test]
+fn every_stuck_old_folder_gets_its_own_cleanup_after_a_restart() {
+    let _why = br_testwhy::why!("s21 R6: RunOnce had one value name, so with two stuck old folders only the last was removed after the promised restart");
+    let env = TestEnv::new("r6-runonce");
+    let exe = env.build_installer("setup", b"MZ-STUB", "0.3.0-dev", &[(InstallLayout::AGENT_EXE, b"agent")]);
+    install(&env.ctx, &exe, &InstallOpts::default()).expect("install");
+    let ids = ["0011223344556677", "8899aabbccddeeff"];
+    let _held: Vec<fs::File> = ids
+        .iter()
+        .map(|id| {
+            let dir = env.root.join(format!("{OLD_PREFIX}{id}"));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("open.exe"), b"x").unwrap();
+            OpenOptions::new().read(true).share_mode(1).open(dir.join("open.exe")).unwrap()
+        })
+        .collect();
+    let out = uninstall(&env.ctx, &UninstallOpts::default()).expect("uninstall");
+    assert!(matches!(out, Outcome::Uninstalled { reboot_required: true, .. }), "{out:?}");
+    for id in ids {
+        let command = read_reg_sz(&env.ctx.reg_key(RUNONCE_SUBKEY), &format!("{CLEANUP_VALUE_NAME}.{id}")).unwrap();
+        assert!(command.is_some_and(|c| c.contains(id)), "{id}");
+    }
 }

@@ -2069,14 +2069,13 @@ pub fn schedule_old_folder_cleanup(ctx: &Ctx, old_dir: &Path) -> bool {
     if all_scheduled && dirs_scheduled {
         return true;
     }
-    let is_old_folder = old_dir
+    let old_name = old_dir
         .file_name()
         .and_then(|n| n.to_str())
-        .is_some_and(|n| n.starts_with(crate::swap::OLD_PREFIX));
-    let is_parent_match = old_dir.parent() == ctx.install_dir.parent();
-    if is_old_folder && is_parent_match {
+        .filter(|n| n.starts_with(crate::swap::OLD_PREFIX) && old_dir.parent() == ctx.install_dir.parent());
+    if let Some(name) = old_name {
         let cmd = format!("cmd.exe /d /c rmdir /s /q \"{}\"", old_dir.display());
-        match registry::write_run_once_cleanup(ctx, &cmd) {
+        match registry::write_run_once_cleanup(ctx, name, &cmd) {
             Ok(()) => {
                 log_line(
                     &ctx.home,
