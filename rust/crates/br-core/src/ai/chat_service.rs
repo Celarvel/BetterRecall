@@ -1685,12 +1685,11 @@ impl ChatService {
             emit(self.stopped_event(&turn));
             return;
         }
-        let mut seen = HashSet::new();
-        for id in turn.cited_ids() {
-            if seen.insert(id.clone()) && store.get(&id).ok().flatten().is_none() {
-                emit(stopped_event("captures this chat quotes were deleted."));
-                return;
-            }
+        let cited: HashSet<String> = turn.cited_ids().into_iter().collect();
+        let any_gone = || cited.iter().any(|id| store.get(id).ok().flatten().is_none());
+        if any_gone() {
+            emit(stopped_event("captures this chat quotes were deleted."));
+            return;
         }
         let answer = turn.text.trim().to_string();
         let seq = turn.messages.last().map_or(0, |m| m.seq + 1);
@@ -1721,9 +1720,14 @@ impl ChatService {
                     false
                 }
             };
+        // PRIVACY: a purge can finish between the check above and the save, so the quoted captures are checked again.
+        if any_gone() {
+            turn.purged.store(true, Ordering::Release);
+        }
         let deleted = {
             let mut st = self.gate.lock().unwrap_or_else(|e| e.into_inner());
-            let deleted = deleted_locked(&st, &turn.chat_id);
+            let deleted =
+                deleted_locked(&st, &turn.chat_id) || turn.purged.load(Ordering::Acquire);
             if saved || deleted {
                 st.memory.remove(&turn.chat_id);
             } else {

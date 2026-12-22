@@ -1636,3 +1636,60 @@ fn a_source_number_means_one_capture_in_the_whole_chat_s21_e3() {
     let evs = h.approve(card(&evs).unwrap().token.as_deref().unwrap(), &[]);
     assert_eq!(vec![(a, Some(21))], nums(&evs), "old chats reused S1 to S20");
 }
+
+#[test]
+fn a_purge_while_the_answer_is_saved_leaves_no_chat_s21() {
+    let _why = br_testwhy::why!("s21 E note: finish checked the quoted captures, then waited for a running purge to save the chat, so a chat quoting purged text stayed; they are checked again after the save");
+    for history in [true, false] {
+        let h = ChatHarness::new(None);
+        h.settings.lock().unwrap().ai.chat_history = history;
+        let id = add_shot(&h, 10, "a.exe", "alpha", "alpha body", 1);
+        let answered = Arc::new(AtomicI32::new(0));
+        let purge_now = answered.clone();
+        let (settings, store) = (h.settings.clone(), h.store.clone());
+        let (purge_store, id_gone) = (h.store.clone(), id.clone());
+        let provider: Arc<dyn ChatProvider> = h.provider.clone();
+        let service = ChatService::new(ChatDeps {
+            settings: Arc::new(move || {
+                if purge_now.compare_exchange(1, 2, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                    assert_eq!(1, purge_store.purge(&PurgeScope::for_id(&id_gone)).unwrap());
+                }
+                settings.lock().unwrap().clone()
+            }),
+            store: Arc::new(move || Some(store.clone())),
+            embedder: h.embedder.clone(),
+            thumbnailer: h._thumbs.clone(),
+            api_key: Arc::new(|| None),
+            http: Arc::new(ProviderHttp::with_transport(h.transport.clone(), None, None)),
+            providers: Arc::new(move |_| Ok(provider.clone())),
+            image_redactor: None,
+            text_redactor: ChatDeps::default_text_redactor(),
+            audit: ChatDeps::noop_audit(),
+        });
+        h.provider.push(ScriptProvider::search_in("alpha", "a.exe"));
+        let mut evs = Vec::new();
+        service.send(None, "alpha?", &mut |e| evs.push(e), &CancelToken::none(), None);
+        let chat = evs[0].chat_id.clone().unwrap();
+        let token = card(&evs).unwrap().token.clone().unwrap();
+
+        h.provider.push(ScriptProvider::answer("alpha body", "end"));
+        evs.clear();
+        let on_answer = answered.clone();
+        service.approve(
+            &token,
+            &HashSet::new(),
+            &mut |e| {
+                if e.event_type == "text" {
+                    on_answer.store(1, Ordering::Release);
+                }
+                evs.push(e);
+            },
+            &CancelToken::none(),
+            None,
+        );
+        assert_eq!(2, answered.load(Ordering::Acquire), "the purge ran");
+        assert!(h.store.get(&id).unwrap().is_none());
+        assert!(service.get(&chat).is_none(), "history {history}");
+        assert_eq!(Some("stopped"), evs.last().unwrap().code.as_deref());
+    }
+}
