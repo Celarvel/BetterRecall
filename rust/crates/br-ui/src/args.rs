@@ -226,6 +226,16 @@ fn next_abs_path(flag: &str, it: &mut impl Iterator<Item = String>) -> Result<Pa
     Ok(path)
 }
 
+fn refuse_mock(raw: &[String], release_build: bool) -> Result<(), String> {
+    let mock = raw
+        .iter()
+        .find(|a| a.trim().trim_matches('"').to_ascii_lowercase().starts_with("--mock"));
+    match mock {
+        Some(flag) if release_build => Err(format!("{flag} works only in development builds")),
+        _ => Ok(()),
+    }
+}
+
 static STATS: AtomicBool = AtomicBool::new(false);
 
 pub fn stats_enabled() -> bool {
@@ -234,7 +244,10 @@ pub fn stats_enabled() -> bool {
 
 impl LaunchArgs {
     pub fn parse_from_env() -> Self {
-        match Self::try_parse(std::env::args().skip(1)) {
+        let raw: Vec<String> = std::env::args().skip(1).collect();
+        let parsed = refuse_mock(&raw, br_core::install_integrity::is_release_build())
+            .and_then(|()| Self::try_parse(raw));
+        match parsed {
             Ok(args) if args.help => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -602,6 +615,17 @@ mod tests {
         assert!(h.mock_now.is_some());
         assert!(parse_slice(&["--mock-now", "not-a-timestamp"]).is_err());
         assert!(parse_slice(&["--mock-now"]).is_err());
+    }
+
+    #[test]
+    fn release_builds_refuse_mock_mode_d31() {
+        let _why = br_testwhy::why!("D31: a signed release could be started with --mock and showed made-up data as if it were real; release builds refuse every --mock option, dev and unsigned builds keep them");
+        let args = |items: &[&str]| items.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        for flag in ["--mock", "--MOCK", "\"--mock-locked\"", "--mock-tips", "--mock-now"] {
+            assert!(refuse_mock(&args(&["--page", "home", flag]), true).is_err(), "{flag}");
+            assert!(refuse_mock(&args(&[flag]), false).is_ok(), "{flag}");
+        }
+        assert!(refuse_mock(&args(&["--hidden", "--page", "replays:mock@5"]), true).is_ok());
     }
 
     #[test]
