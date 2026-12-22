@@ -56,6 +56,9 @@ pub enum InstallError {
     #[error("{0}")]
     UnsupportedWindows(String),
 
+    #[error("{error}\r\n{left}")]
+    DataLeft { error: Box<InstallError>, left: String },
+
     #[error("{context}: {source}")]
     Io {
         context: String,
@@ -78,6 +81,7 @@ impl InstallError {
             Self::Models(_) => exit_code::MODELS,
             Self::Integrity(_) => exit_code::INTEGRITY,
             Self::UnsupportedWindows(_) => exit_code::UNSUPPORTED_WINDOWS,
+            Self::DataLeft { error, .. } => error.exit_code(),
         }
     }
 

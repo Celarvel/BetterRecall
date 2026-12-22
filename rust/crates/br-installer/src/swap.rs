@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
+use br_contracts::InstallLayout;
 use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
 
 use crate::InstallError;
@@ -100,19 +101,48 @@ pub(crate) fn old_folder_path(parent: &Path) -> PathBuf {
     parent.join(format!("{OLD_PREFIX}{}", random_hex_16()))
 }
 
-pub(crate) fn sweep_old_folders(parent: &Path, home: &Path) {
-    let Ok(entries) = fs::read_dir(parent) else {
-        return;
+// LOCK: Caller must hold SETUP_LOCK and SETUP_MUTEX, so a running Setup between its two renames is never disturbed.
+pub(crate) fn restore_interrupted_swap(home: &Path, install_dir: &Path) -> bool {
+    let missing = fs::symlink_metadata(install_dir).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+    let Some(parent) = install_dir.parent().filter(|_| missing) else {
+        return false;
     };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name_str) = name.to_str() else {
-            continue;
-        };
-        if !name_str.starts_with(OLD_PREFIX) {
-            continue;
-        }
-        remove_dir_logged(&entry.path(), home, "leftover old install folder");
+    let whole: Vec<PathBuf> = old_folders(parent).into_iter().filter(|d| is_whole_install(d)).collect();
+    let [old] = whole.as_slice() else {
+        return false;
+    };
+    let result = rename_with_retry(old, install_dir);
+    log_line(
+        home,
+        &format!("swap: an earlier Setup stopped halfway; putting {} back: {result:?}", old.display()),
+    );
+    result.is_ok()
+}
+
+fn is_whole_install(dir: &Path) -> bool {
+    const MARKER_AND_SETUP: u64 = 2;
+    fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())
+        && dir.join(InstallLayout::AGENT_EXE).is_file()
+        && dir.join(crate::install::SETUP_EXE).is_file()
+        && crate::read_install_marker(dir).is_some_and(|m| {
+            let expected = m.file_count + MARKER_AND_SETUP;
+            crate::ctx::count_files(dir, expected) >= expected
+        })
+}
+
+pub(crate) fn old_folders(parent: &Path) -> Vec<PathBuf> {
+    fs::read_dir(parent)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(OLD_PREFIX)))
+        .map(|e| e.path())
+        .collect()
+}
+
+pub(crate) fn sweep_old_folders(parent: &Path, home: &Path) {
+    for dir in old_folders(parent) {
+        remove_dir_logged(&dir, home, "leftover old install folder");
     }
 }
 

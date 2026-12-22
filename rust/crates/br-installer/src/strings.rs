@@ -3,14 +3,14 @@
 
 //! Setup's UI strings (English source, translated by `lang`) and catalog-backed model size labels.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use br_fetch::{Catalog, ModelSet};
 
 use crate::error::InstallError;
 use crate::hwcheck::{self, HwIssue};
-use crate::install::ModelMode;
+use crate::install::{DataLeft, ModelMode};
 use crate::lang::{t, tf};
 use crate::progress::Step;
 
@@ -227,6 +227,49 @@ pub fn finish_uninstalled_data_kept(home: &Path) -> String {
     )
 }
 
+const LEFT_FOLDERS_SHOWN: usize = 20;
+const LEFT_NAMES_SHOWN: usize = 5;
+
+pub fn finish_uninstalled_data_left(left: &DataLeft) -> String {
+    let mut parts = Vec::new();
+    if !left.files.is_empty() {
+        parts.push(files_left(&left.files));
+    }
+    if !left.folders.is_empty() {
+        let mut lines =
+            vec![t("These folders were not deleted. Check them for BetterRecall data, they may also hold your own files:").to_string()];
+        lines.extend(left.folders.iter().map(|f| f.display().to_string()));
+        parts.push(lines.join("\r\n"));
+    }
+    if left.tpm_key {
+        parts.push(t("BetterRecall's encryption key could not be deleted from this PC's security chip (TPM).").to_string());
+    }
+    parts.join("\r\n")
+}
+
+fn files_left(left: &[PathBuf]) -> String {
+    let mut folders: Vec<(&Path, Vec<String>)> = Vec::new();
+    for path in left {
+        let folder = path.parent().unwrap_or(path);
+        let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+        match folders.iter_mut().find(|(f, _)| *f == folder) {
+            Some((_, names)) => names.push(name),
+            None => folders.push((folder, vec![name])),
+        }
+    }
+    let mut lines = vec![t("Some of your BetterRecall data could not be deleted:").to_string()];
+    for (folder, names) in folders.iter().take(LEFT_FOLDERS_SHOWN) {
+        let more = if names.len() > LEFT_NAMES_SHOWN { ", ..." } else { "" };
+        let shown = names[..names.len().min(LEFT_NAMES_SHOWN)].join(", ");
+        lines.push(format!("{}: {shown}{more}", folder.display()));
+    }
+    if folders.len() > LEFT_FOLDERS_SHOWN {
+        lines.push("...".to_string());
+    }
+    lines.push(t("Close the programs that use it, then delete it yourself.").to_string());
+    lines.join("\r\n")
+}
+
 pub fn model_mode_radio_label(
     mode: ModelMode,
     catalog: Option<&Catalog>,
@@ -421,6 +464,7 @@ pub fn error_summary(err: &InstallError) -> String {
             t("another BetterRecall installer is already running").to_string()
         }
         InstallError::Models(reason) => tf("model download failed: {0}", &[reason]),
+        InstallError::DataLeft { error, .. } => error_summary(error),
         InstallError::Integrity(reason) => tf("integrity check failed: {0}", &[reason]),
         InstallError::Cancelled
         | InstallError::Other(_)

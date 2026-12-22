@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use br_contracts::{DataPaths, InstallLayout, PipeNames};
 use br_fetch::{Catalog, CatalogFile, Component};
+use br_installer::install::DataLeft;
 use br_installer::{
     APP_SUBKEY, Action, CLEANUP_VALUE_NAME, Ctx, DISPLAY_NAME, InstallError, InstallOpts, LICENSE_ENTRY, ModelMode,
     ModelsResult, ModifyOpts, OLD_PREFIX, Outcome, PUBLISHER, ProcInfo, Progress, RUNONCE_SUBKEY, RUN_SUBKEY,
@@ -708,6 +709,7 @@ fn uninstall_cleans_install_reg_and_shortcut_but_keeps_home() {
             data_folder_kept: None,
             models_kept: None,
             data_kept: Some(env.ctx.home.clone()),
+            data_left: Default::default(),
         }
     );
 
@@ -1773,6 +1775,7 @@ fn i7_integrity_staging_modify_and_uninstall_behaviour() {
             data_folder_kept: None,
             models_kept: None,
             data_kept: Some(env.ctx.home.clone()),
+            data_left: Default::default(),
         }
     );
     assert!(!env.ctx.install_dir.exists());
@@ -2543,7 +2546,7 @@ fn f4_uninstall_falls_back_to_runonce_cleanup_for_old_folder() {
     assert!(reboot_required, "reboot_required must be true when RunOnce is scheduled");
 
     let runonce_key = env.ctx.reg_key(RUNONCE_SUBKEY);
-    let val = read_reg_sz(&runonce_key, CLEANUP_VALUE_NAME).unwrap();
+    let val = read_reg_sz(&runonce_key, &format!("{CLEANUP_VALUE_NAME}.1234567890abcdef")).unwrap();
     assert!(val.is_some(), "RunOnce BetterRecallCleanup value must be written");
     let val_str = val.unwrap();
     assert!(
@@ -3370,6 +3373,7 @@ fn n2_delete_data_with_unknown_file_reports_folder_kept() {
             data_folder_kept: Some(env.ctx.home.clone()),
             models_kept: None,
             data_kept: None,
+            data_left: Default::default(),
         }
     );
     assert!(extra.exists(), "unknown file must remain");
@@ -3745,6 +3749,7 @@ fn delete_home_data_removes_capture_monitors_txt_s7_9() {
             data_folder_kept: None,
             models_kept: None,
             data_kept: None,
+            data_left: Default::default(),
         }
     );
     assert!(!monitors.exists());
@@ -4147,6 +4152,7 @@ fn uninstall_delete_data_keep_models_keeps_only_models() {
             data_folder_kept: None,
             models_kept: Some(models.clone()),
             data_kept: None,
+            data_left: Default::default(),
         }
     );
     assert!(models.join("ocr").join("model.onnx").is_file(), "models stay");
@@ -4493,4 +4499,629 @@ fn setup_loads_its_dlls_from_system32_only() {
         .map(|s| load_config - u32_at(s + 12) + u32_at(s + 20))
         .expect("load config section");
     assert_eq!(0x800, u16_at(at + 78));
+}
+
+#[test]
+fn uninstall_removes_old_and_staging_folders_of_earlier_setups() {
+    let _why = br_testwhy::why!("s21 I6: an old install folder kept because betterrecall.exe ran in a terminal during an update, or staging of a stopped Setup, was still there after a later uninstall");
+    let env = TestEnv::new("i6-leftovers");
+    let exe = env.build_installer("setup", b"MZ-STUB", "0.3.0-dev", &[(InstallLayout::AGENT_EXE, b"agent")]);
+    install(&env.ctx, &exe, &InstallOpts::default()).expect("install");
+    let old = env.root.join(format!("{OLD_PREFIX}0011223344556677"));
+    let staging = env.root.join(format!("{STAGING_PREFIX}4294967294"));
+    let other = env.root.join("other app");
+    for dir in [&old, &staging, &other] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("a.exe"), b"x").unwrap();
+    }
+    uninstall(&env.ctx, &UninstallOpts::default()).expect("uninstall");
+    assert!(!old.exists() && !staging.exists());
+    assert!(other.join("a.exe").is_file());
+}
+
+#[test]
+fn install_that_cannot_take_the_setup_mutex_leaves_no_staging_folder() {
+    let _why = br_testwhy::why!("s21 I10: an error between extraction and the swap returned without removing the staging folder, up to a full install in size");
+    let env = TestEnv::new("i10-staging");
+    let exe = env.build_installer("setup", b"MZ-STUB", "0.3.0-dev", &[(InstallLayout::AGENT_EXE, b"agent")]);
+    let name: Vec<u16> = PipeNames::setup_mutex_for(&env.ctx.home).encode_utf16().chain(Some(0)).collect();
+    // SAFETY: name is a NUL-terminated UTF-16 mutex name alive across the call.
+    let held = unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) }.expect("setup mutex");
+    let err = install(&env.ctx, &exe, &InstallOpts::default()).expect_err("mutex is held");
+    assert_eq!(err.exit_code(), exit_code::ALREADY_RUNNING);
+    assert!(!has_prefix_dir(&env.root, STAGING_PREFIX));
+    // SAFETY: held is the handle from CreateMutexW above and is closed once.
+    unsafe {
+        let _ = CloseHandle(held);
+    }
+}
+
+#[test]
+fn setup_puts_the_old_install_back_after_a_stop_between_the_two_renames() {
+    let _why = br_testwhy::why!("s21 I7: power loss between the two renames of an upgrade left no install folder, the next Setup deleted the only copy and accepted an older version");
+    use br_installer::install::restore_interrupted_install;
+    let env = TestEnv::new("i7-restore");
+    let files: &[(&str, &[u8])] = &[(InstallLayout::AGENT_EXE, b"agent"), ("ui/a.dll", b"dll")];
+    let exe = env.build_installer("s1", b"MZ-STUB", "0.9.0", files);
+    install(&env.ctx, &exe, &InstallOpts::default()).expect("install");
+    let dir = &env.ctx.install_dir;
+    assert!(!restore_interrupted_install(&env.ctx), "an install that is there stays");
+    let old = env.root.join(format!("{OLD_PREFIX}0011223344556677"));
+    fs::rename(dir, &old).unwrap();
+
+    let dll = old.join("ui").join("a.dll");
+    fs::remove_file(&dll).unwrap();
+    assert!(!restore_interrupted_install(&env.ctx), "a partly deleted folder is not put back");
+    fs::write(&dll, b"dll").unwrap();
+
+    assert!(restore_interrupted_install(&env.ctx));
+    assert!(dir.join(InstallLayout::AGENT_EXE).is_file() && !old.exists());
+    let older = env.build_installer("s2", b"MZ-STUB", "0.8.0", files);
+    let err = install(&env.ctx, &older, &InstallOpts::default()).expect_err("older Setup");
+    assert_eq!(err.exit_code(), exit_code::DOWNGRADE);
+
+    fs::rename(dir, &old).unwrap();
+    unregister(&env.ctx).expect("unregister");
+    assert!(!restore_interrupted_install(&env.ctx), "an uninstalled copy is not put back");
+    assert!(old.is_dir() && !dir.exists());
+}
+
+#[test]
+fn every_stuck_old_folder_gets_its_own_cleanup_after_a_restart() {
+    let _why = br_testwhy::why!("s21 R6: RunOnce had one value name, so with two stuck old folders only the last was removed after the promised restart");
+    let env = TestEnv::new("r6-runonce");
+    let exe = env.build_installer("setup", b"MZ-STUB", "0.3.0-dev", &[(InstallLayout::AGENT_EXE, b"agent")]);
+    install(&env.ctx, &exe, &InstallOpts::default()).expect("install");
+    let ids = ["0011223344556677", "8899aabbccddeeff"];
+    let _held: Vec<fs::File> = ids
+        .iter()
+        .map(|id| {
+            let dir = env.root.join(format!("{OLD_PREFIX}{id}"));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("open.exe"), b"x").unwrap();
+            OpenOptions::new().read(true).share_mode(1).open(dir.join("open.exe")).unwrap()
+        })
+        .collect();
+    let out = uninstall(&env.ctx, &UninstallOpts::default()).expect("uninstall");
+    assert!(matches!(out, Outcome::Uninstalled { reboot_required: true, .. }), "{out:?}");
+    for id in ids {
+        let command = read_reg_sz(&env.ctx.reg_key(RUNONCE_SUBKEY), &format!("{CLEANUP_VALUE_NAME}.{id}")).unwrap();
+        assert!(command.is_some_and(|c| c.contains(id)), "{id}");
+    }
+}
+
+#[test]
+fn an_interrupted_upgrade_outside_the_default_folder_is_put_back() {
+    let _why = br_testwhy::why!("s21 R7: the restore after a stop between the two renames looked only at the default folder, so an install registered elsewhere stayed lost");
+    use br_installer::install::restore_interrupted_install;
+    let env = TestEnv::new("r7-restore");
+    let mut ctx = env.ctx.clone();
+    ctx.install_dir = env.root.join("apps").join("BetterRecall");
+    let exe = env.build_installer("s1", b"MZ-STUB", "0.9.0", &[(InstallLayout::AGENT_EXE, b"agent"), ("a.dll", b"dll")]);
+    install(&ctx, &exe, &InstallOpts::default()).expect("install");
+    let old = env.root.join("apps").join(format!("{OLD_PREFIX}0011223344556677"));
+    fs::rename(&ctx.install_dir, &old).unwrap();
+    let mut fresh = env.ctx.clone();
+    fresh.use_registered_dir();
+    assert_eq!(fresh.install_dir, env.ctx.install_dir);
+
+    fs::remove_file(old.join("a.dll")).unwrap();
+    assert!(!restore_interrupted_install(&fresh), "a partly deleted folder is not put back");
+    fs::write(old.join("a.dll"), b"dll").unwrap();
+    assert!(restore_interrupted_install(&fresh));
+    fresh.use_registered_dir();
+    assert_eq!(fresh.install_dir, ctx.install_dir);
+}
+
+fn hold_open(path: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    fs::OpenOptions::new().read(true).share_mode(1).open(path).expect("hold file open")
+}
+
+fn make_junction(link: &Path, target: &Path) {
+    let out = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .expect("mklink");
+    assert!(out.status.success(), "{out:?}");
+}
+
+fn write_file(path: &Path) {
+    fs::create_dir_all(path.parent().expect("parent")).expect("create folder");
+    fs::write(path, b"x").expect("write file");
+}
+
+fn install_plain(env: &TestEnv) {
+    let exe = env.build_installer("setup", b"MZ-STUB", "0.3.0-dev", &[(InstallLayout::AGENT_EXE, b"agent")]);
+    install(&env.ctx, &exe, &InstallOpts::default()).expect("install");
+}
+
+fn delete_everything(env: &TestEnv) -> Result<Outcome, InstallError> {
+    uninstall(
+        &env.ctx,
+        &UninstallOpts {
+            delete_data: true,
+            ..Default::default()
+        },
+    )
+}
+
+fn deleted_except(data_left: Vec<PathBuf>) -> Outcome {
+    Outcome::Uninstalled {
+        reboot_required: false,
+        data_folder_kept: None,
+        models_kept: None,
+        data_kept: None,
+        data_left: DataLeft {
+            files: data_left,
+            ..Default::default()
+        },
+    }
+}
+
+fn deleted_except_folders(folders: Vec<PathBuf>) -> Outcome {
+    Outcome::Uninstalled {
+        reboot_required: false,
+        data_folder_kept: None,
+        models_kept: None,
+        data_kept: None,
+        data_left: DataLeft {
+            folders,
+            ..Default::default()
+        },
+    }
+}
+
+fn dead_junction(link: &Path, target: &Path) {
+    fs::create_dir_all(target).expect("create target");
+    make_junction(link, target);
+    fs::remove_dir_all(target).expect("remove target");
+}
+
+const CLIP: &str = "20261212T101112345Z.mp4";
+
+#[test]
+fn delete_everything_goes_on_after_an_open_clip_and_names_it() {
+    let _why = br_testwhy::why!("s21 I1: one open clip stopped Delete everything, so all other clips, gate rules, models and the TPM key stayed after the program was gone; every item is tried and the rest is named");
+    use br_installer::wizard::model::format_finish_outcome;
+    use br_installer::{TestHookEvent, TestHookGuard};
+    let env = TestEnv::new("i1-open-clip");
+    let home = env.ctx.home.clone();
+    for file in ["store.db", "keys/k.bin", "keyframes/2026-12.db", "models/m/w.bin", "gate/rules.toml", "os-integrity/a.json", "replays/20261211T101112345Z.mp4", "replays/20261213T101112345Z.mp4"] {
+        write_file(&home.join(file));
+    }
+    let clip = home.join("replays").join(CLIP);
+    write_file(&clip);
+    install_plain(&env);
+    let held = hold_open(&clip);
+    let hooks = TestHookGuard::install(true);
+    let out = delete_everything(&env).expect("uninstall goes on");
+    assert_eq!(out, deleted_except(vec![clip.clone()]));
+    assert!(hooks.events().contains(&TestHookEvent::DeleteTpmKey), "the TPM key step is reached");
+    let names = |dir: &Path| -> Vec<String> {
+        fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect()
+    };
+    assert_eq!(names(&home), ["replays"]);
+    assert_eq!(names(&home.join("replays")), [CLIP]);
+    let detail = format_finish_outcome(Action::Uninstall, &out).detail;
+    assert!(detail.contains(CLIP) && detail.contains(&home.join("replays").display().to_string()), "{detail}");
+    assert!(!detail.contains("not created by BetterRecall"), "{detail}");
+    drop(held);
+}
+
+#[test]
+fn delete_everything_waits_for_a_file_that_is_closed_soon() {
+    let _why = br_testwhy::why!("s21 I1: a file still open for a moment after the agent quit ended Delete everything; it is tried again for a short time");
+    let env = TestEnv::new("i1-retry");
+    let store = env.ctx.home.join("store.db");
+    write_file(&store);
+    install_plain(&env);
+    let held = hold_open(&store);
+    let closer = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        drop(held);
+    });
+    assert_eq!(delete_everything(&env).expect("uninstall"), deleted_except(Vec::new()));
+    closer.join().unwrap();
+    assert!(!env.ctx.home.exists());
+}
+
+#[test]
+fn delete_everything_reaches_the_data_when_the_shortcut_cannot_be_removed() {
+    let _why = br_testwhy::why!("s21 I1: a shortcut or registry error returned before the data and the TPM key were deleted; the error is reported after them");
+    use br_installer::{TestHookEvent, TestHookGuard};
+    let env = TestEnv::new("i1-shortcut");
+    write_file(&env.ctx.home.join("store.db"));
+    install_plain(&env);
+    let _held = hold_open(&shortcut_path(&env.ctx));
+    let hooks = TestHookGuard::install(true);
+    delete_everything(&env).expect_err("the shortcut error is reported");
+    assert!(!env.ctx.home.exists());
+    assert!(hooks.events().contains(&TestHookEvent::DeleteTpmKey));
+}
+
+#[test]
+fn silent_delete_everything_exits_1_when_data_is_left() {
+    let _why = br_testwhy::why!("s21 I1: a silent uninstall that leaves data must keep failing with exit code 1, not report success");
+    let env = TestEnv::new("i1-silent");
+    let store = env.ctx.home.join("store.db");
+    write_file(&store);
+    install_plain(&env);
+    let _held = hold_open(&store);
+    let args = parse_args(["/S", "/uninstall", "/deletedata"]).expect("args");
+    let err = br_installer::cli::dispatch_silent_for_exe(&env.ctx, &args, Path::new("unused.exe")).expect_err("data left");
+    assert_eq!(err.exit_code(), exit_code::OTHER);
+    assert!(err.to_string().contains("store.db"), "{err}");
+}
+
+#[test]
+fn delete_everything_names_a_relay_an_ai_client_still_runs() {
+    let _why = br_testwhy::why!("s21 I1: a relay in use by an AI client was reported as a file not created by BetterRecall; it is named, and a silent run still exits 0");
+    let env = TestEnv::new("i1-relay");
+    install_plain(&env);
+    let relay = env.ctx.home.join("app").join("bin").join(InstallLayout::MCP_EXE);
+    write_file(&relay);
+    let _held = hold_open(&relay);
+    let args = parse_args(["/S", "/uninstall", "/deletedata"]).expect("args");
+    let out = br_installer::cli::dispatch_silent_for_exe(&env.ctx, &args, Path::new("unused.exe")).expect("exit 0");
+    assert_eq!(out, deleted_except(vec![relay]));
+}
+
+#[test]
+fn delete_everything_never_follows_a_link_and_names_where_it_points() {
+    let _why = br_testwhy::why!("s21 I1/I5: a replays folder moved with a junction lost only the link and uninstall reported that all data was gone; the target stays and is named");
+    let env = TestEnv::new("i1-junction");
+    let home = env.ctx.home.clone();
+    let far = env.root.join("far");
+    write_file(&far.join("replays").join(CLIP));
+    write_file(&far.join("docs").join("mine.txt"));
+    fs::create_dir_all(home.join("gate")).unwrap();
+    make_junction(&home.join("replays"), &far.join("replays"));
+    make_junction(&home.join("gate").join("docs"), &far.join("docs"));
+    write_file(&home.join("gate").join("open.toml"));
+    install_plain(&env);
+    let held = hold_open(&home.join("gate").join("open.toml"));
+    let out = delete_everything(&env).expect("uninstall");
+    assert_eq!(out, deleted_except(vec![far.join("replays").join(CLIP), home.join("gate").join("open.toml")]));
+    assert!(far.join("replays").join(CLIP).is_file());
+    assert!(far.join("docs").join("mine.txt").is_file());
+    assert!(fs::symlink_metadata(home.join("replays")).is_err());
+    assert!(fs::symlink_metadata(home.join("gate").join("docs")).is_err());
+    drop(held);
+}
+
+#[test]
+fn delete_everything_through_a_linked_data_folder_keeps_the_link_while_data_is_left() {
+    let _why = br_testwhy::why!("s21 I1: with the data folder itself moved by a junction, removing the link hid the data that could not be deleted");
+    let env = TestEnv::new("i1-linked-home");
+    let home = env.ctx.home.clone();
+    let far = env.root.join("far-home");
+    fs::create_dir_all(&far).unwrap();
+    if home.exists() {
+        fs::remove_dir_all(&home).unwrap();
+    }
+    make_junction(&home, &far);
+    write_file(&home.join("store.db"));
+    write_file(&home.join("replays").join(CLIP));
+    install_plain(&env);
+    let clip = home.join("replays").join(CLIP);
+    let held = hold_open(&clip);
+    assert_eq!(delete_everything(&env).expect("uninstall"), deleted_except(vec![clip.clone()]));
+    assert!(clip.is_file() && !home.join("store.db").exists());
+    drop(held);
+    assert_eq!(delete_everything(&env).expect("second run"), deleted_except(Vec::new()));
+    assert!(fs::symlink_metadata(&home).is_err());
+}
+
+#[test]
+fn sweep_home_goes_on_after_an_open_file_and_never_enters_a_link() {
+    let _why = br_testwhy::why!("s21 I1: the sweep of the default data folder stopped at the first open file; it must try the rest and must not delete behind a link");
+    use br_installer::install::sweep_home;
+    let env = TestEnv::new("i1-sweep");
+    let home = env.ctx.home.clone();
+    let far = env.root.join("far");
+    write_file(&far.join("models").join("w.bin"));
+    write_file(&far.join("mine.txt"));
+    for file in ["a/open.bin", "a/other.bin", "b/x.bin", "z.bin"] {
+        write_file(&home.join(file));
+    }
+    make_junction(&home.join("data"), &far);
+    let held = hold_open(&home.join("a").join("open.bin"));
+    let _ = sweep_home(&home, Some(&home.join("data").join("models")));
+    assert!(home.join("a").join("open.bin").is_file());
+    for gone in ["a/other.bin", "b", "z.bin"] {
+        assert!(!home.join(gone).exists(), "{gone}");
+    }
+    assert!(far.join("mine.txt").is_file() && far.join("models").join("w.bin").is_file());
+    drop(held);
+}
+
+#[test]
+fn delete_everything_names_an_open_clip_in_a_custom_replay_folder() {
+    let _why = br_testwhy::why!("s21 I2: a clip that could not be deleted in a custom replay folder was only counted in setup.log and Finish reported success; it is named, other files there stay");
+    let env = TestEnv::new("i2-custom-clip");
+    let clips = env.root.join("clips");
+    let other = clips.join("20261213T101112345Z.mp4");
+    for file in [clips.join(CLIP), other.clone(), clips.join("holiday.mp4"), clips.join("sub").join(CLIP)] {
+        write_file(&file);
+    }
+    fs::create_dir_all(&env.ctx.home).unwrap();
+    fs::write(
+        env.ctx.home.join("settings.json"),
+        serde_json::json!({"replay": {"exportDir": clips.to_string_lossy()}}).to_string(),
+    )
+    .unwrap();
+    install_plain(&env);
+    let held = hold_open(&clips.join(CLIP));
+    assert_eq!(delete_everything(&env).expect("uninstall"), deleted_except(vec![clips.join(CLIP)]));
+    assert!(!other.exists() && !env.ctx.home.exists());
+    assert!(clips.join("holiday.mp4").is_file() && clips.join("sub").join(CLIP).is_file());
+    drop(held);
+}
+
+#[test]
+fn delete_everything_removes_read_only_files() {
+    let _why = br_testwhy::why!("s21 I1: checked behaviour, a read-only clip is deleted too");
+    let env = TestEnv::new("i1-readonly");
+    for file in ["replays", "store.db"] {
+        let path = if file == "replays" { env.ctx.home.join(file).join(CLIP) } else { env.ctx.home.join(file) };
+        write_file(&path);
+        let mut perm = fs::metadata(&path).unwrap().permissions();
+        perm.set_readonly(true);
+        fs::set_permissions(&path, perm).unwrap();
+    }
+    install_plain(&env);
+    assert_eq!(delete_everything(&env).expect("uninstall"), deleted_except(Vec::new()));
+    assert!(!env.ctx.home.exists());
+}
+
+struct OpenModel {
+    downloading: AtomicBool,
+    held: Mutex<Option<fs::File>>,
+}
+
+impl Progress for OpenModel {
+    fn step(&self, step: Step) {
+        if step == Step::DownloadingModels {
+            self.downloading.store(true, AtomicOrdering::SeqCst);
+        } else if step == Step::Closing && self.downloading.load(AtomicOrdering::SeqCst) {
+            self.held.lock().unwrap().take();
+        }
+    }
+    fn bytes(&self, _done: u64, _total: u64) {}
+    fn cancelled(&self) -> bool {
+        false
+    }
+}
+
+fn install_with_models(env: &TestEnv, catalog: Catalog, progress: &dyn Progress) -> Outcome {
+    let exe = env.build_installer("setup", b"MZ-STUB", "0.3.0-dev", &[(InstallLayout::AGENT_EXE, b"agent")]);
+    let mut ctx = env.ctx.clone();
+    ctx.start_after = true;
+    install_with_progress(
+        &ctx,
+        &exe,
+        &InstallOpts {
+            model_mode: ModelMode::Minimal,
+            catalog: Some(catalog),
+            ..Default::default()
+        },
+        available_disk_space,
+        progress,
+    )
+    .expect("install")
+}
+
+#[test]
+fn install_closes_the_app_opened_during_the_download_to_replace_a_model() {
+    let _why = br_testwhy::why!("s21 I3 (c399deff): BetterRecall opened during Setup's model download kept an old model open and the install ended with 'is open in another program'; Setup closes it, replaces the file and opens it again");
+    use br_installer::{TestHookEvent, TestHookGuard};
+    let env = TestEnv::new("i3-open-model");
+    let (_server, catalog) = start_tiny_model_server();
+    let comp = catalog.components_for(br_fetch::ModelSet::Minimal)[0];
+    let file = comp.files.iter().find(|f| f.path != "manifest.json").unwrap();
+    let model = env.ctx.home.join("models").join(&comp.id).join(&file.path);
+    write_file(&model);
+    let progress = OpenModel {
+        downloading: AtomicBool::new(false),
+        held: Mutex::new(Some(hold_open(&model))),
+    };
+    let hooks = TestHookGuard::install(true);
+    hooks.pretend_ui_was_open();
+    let out = install_with_models(&env, catalog.clone(), &progress);
+    assert_eq!(out, Outcome::Installed { version: "0.3.0-dev".to_string(), models: ModelsResult::Complete });
+    let events = hooks.events();
+    let after = &events[events.iter().position(|e| *e == TestHookEvent::DownloadModels).unwrap()..];
+    let count = |wanted: TestHookEvent| after.iter().filter(|e| **e == wanted).count();
+    assert_eq!((count(TestHookEvent::StartAgent), count(TestHookEvent::StartUi)), (1, 1), "{events:?}");
+}
+
+#[test]
+fn install_restarts_the_agent_opened_during_the_download() {
+    let _why = br_testwhy::why!("s21 I3 (c399deff): an agent the user started during Setup's model download was not restarted and ran on without the new models");
+    use br_installer::{TestHookEvent, TestHookGuard};
+    let env = TestEnv::new("i3-agent-opened");
+    let (_server, catalog) = start_tiny_model_server();
+    let name: Vec<u16> = PipeNames::agent_mutex_for(&env.ctx.home).encode_utf16().chain(Some(0)).collect();
+    // SAFETY: name is a NUL-terminated UTF-16 mutex name alive across the call.
+    let agent = unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) }.expect("agent mutex");
+    let hooks = TestHookGuard::install(true);
+    install_with_models(&env, catalog, &br_installer::NoProgress);
+    let events = hooks.events();
+    let download = events.iter().position(|e| *e == TestHookEvent::DownloadModels).unwrap();
+    assert_eq!(
+        events[download + 1..],
+        [
+            TestHookEvent::AcquireSetupMutex,
+            TestHookEvent::CloseRunning,
+            TestHookEvent::StartAgent,
+            TestHookEvent::ReleaseSetupMutex
+        ]
+    );
+    // SAFETY: agent is the handle from CreateMutexW above and is closed once.
+    unsafe {
+        let _ = CloseHandle(agent);
+    }
+}
+
+#[test]
+fn delete_everything_names_linked_folders_it_cannot_look_into() {
+    let _why = br_testwhy::why!("s21 R1: a linked replays folder on an unplugged drive counted as empty, so the clips there were reported as deleted; a target that can't be read is named");
+    let env = TestEnv::new("r1-dead-replays");
+    let home = env.ctx.home.clone();
+    let gone = env.root.join("gone");
+    fs::create_dir_all(&home).unwrap();
+    dead_junction(&home.join("replays"), &gone);
+    fs::create_dir_all(env.root.join("empty")).unwrap();
+    make_junction(&home.join("keyframes"), &env.root.join("empty"));
+    install_plain(&env);
+    let out = delete_everything(&env).expect("uninstall");
+    assert_eq!(out, deleted_except_folders(vec![gone]), "an empty target that can be read is not named");
+}
+
+#[test]
+fn delete_everything_names_the_target_of_a_linked_data_folder_that_is_missing() {
+    let _why = br_testwhy::why!("s21 R1: with the data folder linked to a missing drive, Delete everything reported that all data was gone");
+    let env = TestEnv::new("r1-dead-home");
+    let gone = env.root.join("gone");
+    install_plain(&env);
+    fs::remove_dir_all(&env.ctx.home).unwrap();
+    dead_junction(&env.ctx.home, &gone);
+    assert_eq!(delete_everything(&env).expect("uninstall"), deleted_except_folders(vec![gone]));
+    assert!(fs::symlink_metadata(&env.ctx.home).is_ok(), "the link stays while its target can't be read");
+}
+
+#[test]
+fn delete_everything_names_a_custom_replay_folder_behind_a_dead_link() {
+    let _why = br_testwhy::why!("s21 R1: a custom replay folder behind a link to a missing drive counted as deleted by the user; it is named, a folder that is really gone is not");
+    for dead in [true, false] {
+        let env = TestEnv::new("r1-dead-custom");
+        let link = env.root.join("drive");
+        if dead {
+            dead_junction(&link, &env.root.join("gone"));
+        }
+        let clips = link.join("clips");
+        fs::create_dir_all(&env.ctx.home).unwrap();
+        fs::write(
+            env.ctx.home.join("settings.json"),
+            serde_json::json!({"replay": {"exportDir": clips.to_string_lossy()}}).to_string(),
+        )
+        .unwrap();
+        install_plain(&env);
+        let want = if dead { vec![clips] } else { Vec::new() };
+        assert_eq!(delete_everything(&env).expect("uninstall"), deleted_except_folders(want));
+    }
+}
+
+#[test]
+fn delete_everything_never_tells_the_user_to_delete_a_folder_with_his_own_files() {
+    let _why = br_testwhy::why!("s21 R4: the target of a linked folder was named as BetterRecall data to delete, also when it held only the user's own videos");
+    use br_installer::wizard::model::format_finish_outcome;
+    let env = TestEnv::new("r4-own-files");
+    let home = env.ctx.home.clone();
+    let videos = env.root.join("Videos");
+    let frames = env.root.join("frames");
+    write_file(&videos.join("holiday.mp4"));
+    write_file(&frames.join("mine.txt"));
+    fs::create_dir_all(&home).unwrap();
+    make_junction(&home.join("replays"), &videos);
+    make_junction(&home.join("keyframes"), &frames);
+    install_plain(&env);
+    let out = delete_everything(&env).expect("uninstall");
+    assert_eq!(out, deleted_except_folders(vec![frames.clone()]));
+    let detail = format_finish_outcome(Action::Uninstall, &out).detail;
+    assert!(detail.contains("may also hold your own files") && detail.contains(&frames.display().to_string()), "{detail}");
+    assert!(!detail.contains("delete it yourself") && !detail.contains("Videos"), "{detail}");
+    assert!(videos.join("holiday.mp4").is_file() && frames.join("mine.txt").is_file());
+}
+
+#[test]
+fn delete_everything_reports_a_tpm_key_it_could_not_delete() {
+    let _why = br_testwhy::why!("s21 R2: a failed delete of the TPM key was only written to setup.log, which is deleted next, and a TPM that could not be opened counted as no key; PCs without a TPM key still report success");
+    use br_installer::TestHookGuard;
+    use br_installer::tpm::KeyDelete;
+    use br_installer::wizard::model::format_finish_outcome;
+    const NOT_READY: i32 = 0x8009_0030_u32 as i32;
+    let with_tpm_key: &[u8] = b"BRK1\x01\x00\x00";
+    let sealed: &[u8] = b"BRK1\x04\x00\x00";
+    for (key_file, deleted, key_left) in [
+        (Some(with_tpm_key), KeyDelete::Deleted, false),
+        (Some(with_tpm_key), KeyDelete::NoKey, false),
+        (Some(with_tpm_key), KeyDelete::Unreachable(NOT_READY), true),
+        (Some(with_tpm_key), KeyDelete::Failed(5), true),
+        (Some(sealed), KeyDelete::Unreachable(NOT_READY), false),
+        (Some(sealed), KeyDelete::Failed(5), true),
+        (None, KeyDelete::Unreachable(NOT_READY), false),
+    ] {
+        let env = TestEnv::new("r2-tpm");
+        if let Some(bytes) = key_file {
+            let path = DataPaths::key_file(&env.ctx.home);
+            write_file(&path);
+            fs::write(&path, bytes).unwrap();
+        }
+        install_plain(&env);
+        let hooks = TestHookGuard::install(true);
+        hooks.pretend_tpm_delete(deleted);
+        let args = parse_args(["/S", "/uninstall", "/deletedata"]).expect("args");
+        let silent = br_installer::cli::dispatch_silent_for_exe(&env.ctx, &args, Path::new("unused.exe"));
+        assert_eq!(silent.is_err(), key_left, "{deleted:?}: {silent:?}");
+        if let Err(e) = silent {
+            assert_eq!(e.exit_code(), exit_code::OTHER);
+        }
+        assert!(!env.ctx.home.exists());
+    }
+    let mut out = deleted_except(Vec::new());
+    assert_eq!(format_finish_outcome(Action::Uninstall, &out).detail, "");
+    if let Outcome::Uninstalled { data_left, .. } = &mut out {
+        data_left.tpm_key = true;
+    }
+    assert!(format_finish_outcome(Action::Uninstall, &out).detail.contains("TPM"));
+}
+
+#[test]
+fn a_shortcut_error_does_not_hide_the_data_that_is_left() {
+    let _why = br_testwhy::why!("s21 R3: with the shortcut and a clip both open, the error named only the shortcut and the clip that stayed was never named");
+    use br_installer::wizard::model::format_finish_error;
+    let env = TestEnv::new("r3-both");
+    let clip = env.ctx.home.join("replays").join(CLIP);
+    write_file(&clip);
+    install_plain(&env);
+    let shortcut = shortcut_path(&env.ctx);
+    let _held = [hold_open(&clip), hold_open(&shortcut)];
+    let err = delete_everything(&env).expect_err("the shortcut error is reported");
+    assert_eq!(err.exit_code(), exit_code::OTHER);
+    let page = format_finish_error(&err);
+    assert!(page.summary.contains(&shortcut.display().to_string()), "{page:?}");
+    assert!(page.detail.contains(CLIP), "{page:?}");
+    assert!(!page.summary.contains(CLIP) && err.to_string().contains(CLIP), "{err}");
+    assert!(!DataPaths::logs_dir(&env.ctx.home).exists());
+}
+
+#[test]
+fn delete_everything_names_clips_in_an_earlier_replay_folder_it_cannot_delete() {
+    let _why = br_testwhy::why!("s21 R1 with 0.7.1 replay folders: a replay folder used earlier that became a link, or lies behind a link to a missing drive, was skipped without a word");
+    let env = TestEnv::new("r1-earlier");
+    let home = env.ctx.home.clone();
+    fs::create_dir_all(&home).unwrap();
+    let target = env.root.join("target");
+    write_file(&target.join(CLIP));
+    write_file(&target.join("holiday.mp4"));
+    let linked = env.root.join("linked");
+    make_junction(&linked, &target);
+    dead_junction(&env.root.join("drive"), &env.root.join("gone"));
+    let behind = env.root.join("drive").join("clips");
+    for dir in [&linked, &behind, &env.root.join("deleted")] {
+        br_contracts::replay_folders::remember(&home, &dir.to_string_lossy()).unwrap();
+    }
+    br_contracts::replay_folders::forget_cleared(&home, "").unwrap();
+    assert_eq!(br_contracts::replay_folders::known(&home), [behind.to_string_lossy()], "a folder out of reach stays in the list");
+    br_contracts::replay_folders::remember(&home, &linked.to_string_lossy()).unwrap();
+    install_plain(&env);
+    let Outcome::Uninstalled { data_left, .. } = delete_everything(&env).expect("uninstall") else {
+        panic!("not an uninstall");
+    };
+    assert_eq!(data_left, DataLeft { files: vec![linked.join(CLIP)], folders: vec![behind], tpm_key: false });
+    assert!(target.join(CLIP).is_file() && target.join("holiday.mp4").is_file());
 }

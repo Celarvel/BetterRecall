@@ -274,11 +274,7 @@ where
         )
     })?;
 
-    let mut guard = StagingGuard {
-        dir: staging_dir.clone(),
-        home: ctx.home.clone(),
-        keep: false,
-    };
+    let mut guard = StagingGuard::new(&staging_dir, &ctx.home);
 
     progress.step(Step::Extracting);
     let sha256_hex = trailer.sha256_hex();
@@ -473,7 +469,7 @@ fn safe_relative_path(raw: &str, enclosed: Option<PathBuf>) -> Result<PathBuf, I
     Ok(rel)
 }
 
-fn sweep_stale_staging(parent: &Path, home: &Path) {
+pub(crate) fn sweep_stale_staging(parent: &Path, home: &Path) {
     let Ok(entries) = fs::read_dir(parent) else {
         return;
     };
@@ -522,10 +518,20 @@ fn is_process_alive(pid: u32) -> bool {
     ok && exit_code == STILL_ACTIVE.0 as u32
 }
 
-struct StagingGuard {
+pub(crate) struct StagingGuard {
     dir: PathBuf,
     home: PathBuf,
     keep: bool,
+}
+
+impl StagingGuard {
+    pub(crate) fn new(dir: &Path, home: &Path) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+            home: home.to_path_buf(),
+            keep: false,
+        }
+    }
 }
 
 impl Drop for StagingGuard {
