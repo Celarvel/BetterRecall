@@ -2198,12 +2198,21 @@ impl EncryptedStore {
         st: &mut WriteState,
         rids: &[i64],
     ) -> Result<usize, StoreError> {
+        self.delete_rows_skipping_locked(st, rids, &mut HashSet::new())
+    }
+
+    // LOCK: `stuck` holds the months whose image file failed once; a delete in slices waits only once for each.
+    fn delete_rows_skipping_locked(
+        &self,
+        st: &mut WriteState,
+        rids: &[i64],
+        stuck: &mut HashSet<String>,
+    ) -> Result<usize, StoreError> {
         let mut total = 0usize;
         // PRIVACY: stays false when a step below fails, so the sweep looks for keyframes that were left behind.
         let swept = std::mem::replace(&mut st.orphans_swept, false);
         let mut images = 0usize;
         let mut reason = None;
-        let mut stuck: HashSet<String> = HashSet::new();
         for chunk in rids.chunks(500) {
             let list = in_list(chunk);
             Self::delete_chats_citing_locked(st.w()?, chunk)?;
@@ -2249,6 +2258,7 @@ impl EncryptedStore {
             for (m, l) in months {
                 if stuck.contains(&m) {
                     images += l.len();
+                    reason.get_or_insert_with(|| "image file in use".to_string());
                 } else if let Err(e) = self.delete_images_locked(st, &m, &l) {
                     images += l.len();
                     reason.get_or_insert(e.to_string());
@@ -2303,6 +2313,7 @@ impl EncryptedStore {
     fn delete_bulk(&self, batch: i64) -> Result<usize, StoreError> {
         let mut total = 0;
         let mut left = (0usize, None);
+        let mut stuck = HashSet::new();
         loop {
             {
                 let mut st = self.enter_write_priority();
@@ -2319,7 +2330,7 @@ impl EncryptedStore {
                     };
                 }
                 self.fts_bulk_delete_on(st.w()?)?;
-                match self.delete_rows_locked(&mut st, &slice) {
+                match self.delete_rows_skipping_locked(&mut st, &slice, &mut stuck) {
                     Ok(n) => total += n,
                     Err(StoreError::ImagesLeft { rows, images, reason }) => {
                         total += rows;

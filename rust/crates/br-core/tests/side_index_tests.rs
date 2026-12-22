@@ -541,8 +541,8 @@ fn maintenance_finishes_a_stopped_purge_r2() {
 }
 
 #[test]
-fn a_purge_that_fails_before_its_first_row_leaves_nothing_behind_r2() {
-    let _why = br_testwhy::why!("0.8.0 review R2: when the traces of a purge could not be deleted its rows stayed visible and were deleted later without a word; the rows are now saved only after the traces are gone");
+fn a_purge_that_cannot_delete_its_traces_still_deletes_its_rows_at_once_r2() {
+    let _why = br_testwhy::why!("0.8.0 review R2: when the traces of a purge could not be deleted its rows stayed visible and were deleted later without a word; since sweep 21 a failed step does not stop the next one, so the rows go at once, nothing is left for later and the error is reported");
     let t = TempStore::new();
     let s = t.store();
     let from = Utc::now() - ChronoDuration::hours(9);
@@ -554,7 +554,7 @@ fn a_purge_that_fails_before_its_first_row_leaves_nothing_behind_r2() {
     let res = s.purge(&range(from, from + ChronoDuration::hours(2)));
     assert!(matches!(res, Err(StoreError::Sqlite(_))), "{res:?}");
     assert_eq!(0, count(&t, "SELECT count(*) FROM purge_left"));
-    assert_eq!(1100, s.stats().expect("stats").rows);
+    assert_eq!(0, s.stats().expect("stats").rows);
 }
 
 #[test]
