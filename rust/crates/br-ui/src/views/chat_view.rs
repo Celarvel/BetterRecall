@@ -225,8 +225,7 @@ impl ChatView {
             return;
         };
         let remove = self.m.removed_ids();
-        self.m.clear_approval();
-        self.m.busy = true;
+        self.m.answer_approval();
         self.run_stream(StreamRequest::Approve { token, remove }, window, cx);
     }
 
@@ -234,8 +233,7 @@ impl ChatView {
         let Some(token) = self.m.approval_token.clone().filter(|t| !t.is_empty()) else {
             return;
         };
-        self.m.clear_approval();
-        self.m.busy = true;
+        self.m.answer_approval();
         self.run_stream(StreamRequest::Deny { token }, window, cx);
     }
 
@@ -406,7 +404,7 @@ fn local_server_bar(ai: &crate::mock::AiStatus) -> Option<(InfoBarSeverity, &'st
 }
 
 fn scrolled_to_end(offset_y: Pixels, max_y: Pixels) -> bool {
-    max_y + offset_y <= px(16.0)
+    max_y + offset_y <= px(0.01)
 }
 
 impl Render for ChatView {
@@ -948,6 +946,8 @@ mod tests {
         assert!(scrolled_to_end(px(0.0), px(0.0)));
         assert!(scrolled_to_end(px(-500.0), px(500.0)));
         assert!(!scrolled_to_end(px(-400.0), px(500.0)));
+        assert!(!scrolled_to_end(px(-499.5), px(500.0)), "a small touchpad step up from the end must not snap back");
+        assert!(!scrolled_to_end(px(0.0), px(10.0)), "the top of a chat a little taller than the pane must stay reachable");
     }
 
     #[test]

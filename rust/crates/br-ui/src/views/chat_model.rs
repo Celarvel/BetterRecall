@@ -195,6 +195,12 @@ impl ChatModel {
         self.turn_open = false;
     }
 
+    pub fn answer_approval(&mut self) {
+        self.open_ticket += 1;
+        self.clear_approval();
+        self.busy = true;
+    }
+
     pub fn begin_open(&mut self) -> u64 {
         self.open_ticket += 1;
         self.open_ticket
@@ -362,7 +368,7 @@ mod tests {
 
     #[test]
     fn asking_again_drops_a_chat_that_is_still_opening() {
-        let _why = br_testwhy::why!("D25: a chat that loaded late stopped the running answer; a newer open or a new question makes the older ticket stale");
+        let _why = br_testwhy::why!("D25: a chat that loaded late stopped the running answer; a newer open, a new question or an answered share request makes the older ticket stale");
         let mut m = ChatModel::default();
         let first = m.begin_open();
         let second = m.begin_open();
@@ -370,5 +376,9 @@ mod tests {
         assert!(m.is_current_open(second));
         m.begin_send("q");
         assert!(!m.is_current_open(second));
+        let third = m.begin_open();
+        m.answer_approval();
+        assert!(!m.is_current_open(third));
+        assert!(m.busy);
     }
 }
