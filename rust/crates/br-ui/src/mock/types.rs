@@ -733,6 +733,7 @@ pub struct RuleAssistPreview {
     pub docs_version: String,
     pub rule: String,
     pub redacted: usize,
+    pub user_folder_hidden: bool,
     pub message: String,
 }
 

@@ -53,6 +53,12 @@ pub struct Redacted {
     outside_rule: BTreeSet<usize>,
 }
 
+impl Redacted {
+    pub fn hides_user_folder(&self) -> bool {
+        self.folder.is_some()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Restored {

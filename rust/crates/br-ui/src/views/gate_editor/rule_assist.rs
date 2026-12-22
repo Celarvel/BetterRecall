@@ -24,6 +24,7 @@ use crate::mock::{AiStatus, RuleAssistPreview, Settings, model_leaves_pc, provid
 
 pub const NOTICE_WARN: &str = "ruleAssistWarn";
 pub const NOTICE_PREVIEW: &str = "ruleAssistPreview";
+pub const NOTICE_PREVIEW_CLOUD: &str = "ruleAssistPreviewCloud";
 const NOTICES_HIDDEN_MAX: usize = 256;
 const MAX_PLACEHOLDER_INDEX: usize = 10_000;
 
@@ -70,7 +71,8 @@ pub struct RuleAssist {
     pub rule_toml: String,
     pub dont_show_warn: bool,
     pub warn_hidden: bool,
-    pub preview_seen: bool,
+    pub preview_notice: &'static str,
+    pub preview_seen: Option<&'static str>,
     pub redacted_count: usize,
     pub error: Option<String>,
     pub generation: u64,
@@ -94,7 +96,8 @@ impl RuleAssist {
             rule_toml,
             dont_show_warn: false,
             warn_hidden: notice_is_hidden(notices_hidden, NOTICE_WARN),
-            preview_seen: notice_is_hidden(notices_hidden, NOTICE_PREVIEW),
+            preview_notice: NOTICE_PREVIEW_CLOUD,
+            preview_seen: None,
             redacted_count: 0,
             error: None,
             generation,
@@ -104,6 +107,19 @@ impl RuleAssist {
 
 pub fn notice_is_hidden(hidden: &str, id: &str) -> bool {
     hidden.split(',').any(|x| x.trim() == id)
+}
+
+pub fn preview_notice(provider: &str, model: &str) -> &'static str {
+    if provider == br_contracts::AiDefaults::LOCAL && !model_leaves_pc(model) {
+        NOTICE_PREVIEW
+    } else {
+        NOTICE_PREVIEW_CLOUD
+    }
+}
+
+// PRIVACY: the consent text promises the exact message before the first cloud send and whenever details were hidden in it.
+pub fn needs_preview(p: &RuleAssistPreview, notice: &str, notices_hidden: &str, seen: Option<&str>) -> bool {
+    p.redacted > 0 || p.user_folder_hidden || (seen != Some(notice) && !notice_is_hidden(notices_hidden, notice))
 }
 
 pub fn append_notice(hidden: &str, id: &str) -> Option<String> {
@@ -700,6 +716,25 @@ pub fn render_dialog(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_cloud_send_and_hidden_folder_show_the_message_s21h_r3() {
+        let _why = br_testwhy::why!("s21h review R3: the preview seen with Local AI also counted for the first cloud send, and a message with only the user folder replaced went out without a preview; cloud has its own mark and a hidden folder shows the preview");
+        let plain = RuleAssistPreview::default();
+        let local = preview_notice("local", "llama3");
+        let cloud = preview_notice("claude", "");
+        assert!(needs_preview(&plain, local, "", None));
+        assert!(!needs_preview(&plain, local, NOTICE_PREVIEW, None));
+        assert!(needs_preview(&plain, cloud, NOTICE_PREVIEW, Some(local)));
+        assert!(!needs_preview(&plain, cloud, "", Some(cloud)));
+        let folder = RuleAssistPreview { user_folder_hidden: true, ..Default::default() };
+        assert!(needs_preview(&folder, cloud, NOTICE_PREVIEW_CLOUD, Some(cloud)));
+
+        let mut s = br_contracts::settings::Settings::default();
+        s.ui.notices_hidden = append_notice(NOTICE_PREVIEW, cloud).unwrap();
+        assert_eq!(None, br_contracts::validate_settings(&s), "{}", s.ui.notices_hidden);
+        assert!(!needs_preview(&plain, cloud, &s.ui.notices_hidden, None));
+    }
 
     #[test]
     fn closing_rule_assist_cancels_its_request_s20_e15() {

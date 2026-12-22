@@ -22,7 +22,7 @@ use gpui_component::{h_flex, v_flex};
 use crate::args::Page;
 use crate::fluent::controls::{
     FluentButton, FluentDropdownButton, FluentHyperlinkButton, FluentInfoBar, FluentToggleSwitch,
-    InfoBarSeverity, MenuFlyoutEntry, fluent_card, keyboard_target, render_content_dialog, render_content_dialog_async, render_dropdown_popup,
+    InfoBarSeverity, MenuFlyoutEntry, fluent_card, keyboard_target, render_content_dialog, render_content_dialog_scroll, render_content_dialog_async, render_dropdown_popup,
     render_fluent_number_box, render_fluent_text_box, render_menu_flyout,
 };
 use crate::fluent::breadcrumb::FluentBreadcrumb;
@@ -208,6 +208,7 @@ fn key_id(prefix: &'static str, key: &'static str) -> ElementId {
 #[derive(Debug, Clone)]
 enum SettingsDialog {
     ConfirmCloudEnable { provider_label: String },
+    ConfirmCloudProvider { provider: String },
     ConfirmGateEnable,
     ConfirmShotsEnable,
     ConfirmShotsNoConfirm,
@@ -357,11 +358,12 @@ impl TurnOnWarning {
     fn message(&self) -> String {
         match self {
             Self::Cloud { provider_label } => trf(
-                "Turning this on ends the no-network guarantee: BetterRecall will be able to send images to {0} over the internet.\n\n\
-                 - Nothing is sent until you press Describe on a capture and then Send.\n\
-                 - Only the image shown in the preview is sent; when redaction is on, that is the redacted copy.\n\
+                "This ends the no-network guarantee: BetterRecall will be able to send data to {0} over the internet.\n\n\
+                 - Describe sends the image shown in the preview after you press Send. When redaction is on, that is the redacted copy.\n\
+                 - AI Ask sends your question and the chat so far right away. It asks before it sends anything from your captures; with Bypass Permissions on, it asks only for images.\n\
+                 - AI Rule Assist sends your request and the rule you edit. It shows the exact message the first time and whenever it hid details in it.\n\
                  - {1}'s own privacy terms apply to what you send.\n\
-                 - Turn cloud describe off to restore the guarantee.",
+                 - Turn AI Features off to stop all of this.",
                 &[provider_label, provider_label],
             ),
             Self::Local => tr(LOCAL_AI_ENABLE_TEXT).to_string(),
@@ -381,18 +383,26 @@ pub fn render_turn_on_dialog(
     on_ok: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
     on_cancel: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    render_content_dialog(
+    render_content_dialog_scroll(
         w.id(),
         w.title(),
         body(w.message()).text_color(t.text_primary).into_any_element(),
         w.primary(),
         tr("Cancel"),
         true,
-        false,
         t,
         on_ok,
         on_cancel,
     )
+}
+
+// PRIVACY: moving AI Features from this PC to a cloud provider needs the same warning as turning them on with one.
+fn provider_ends_guarantee(original: &crate::mock::Settings, working: &crate::mock::Settings, picked: &str) -> bool {
+    let mut next = working.ai.clone();
+    next.provider = picked.to_string();
+    crate::mock::ai_ends_guarantee(&next)
+        && !crate::mock::ai_ends_guarantee(&working.ai)
+        && !crate::mock::ai_ends_guarantee(&original.ai)
 }
 
 fn dialog_drops_on_lock(d: &SettingsDialog) -> bool {
@@ -3857,6 +3867,8 @@ impl SettingsShellView {
             if let Some(pick) = OcrEngineChoice::from_value(&val) {
                 self.editor.set_ocr_engine(pick.value());
             }
+        } else if key == "ai.provider" && provider_ends_guarantee(&self.editor.original, &self.editor.working, &val) {
+            self.dialog = Some(SettingsDialog::ConfirmCloudProvider { provider: val });
         } else {
             self.editor.set_choice(key, val);
         }
@@ -4038,6 +4050,28 @@ impl SettingsShellView {
                 t,
                 cx,
             )),
+            SettingsDialog::ConfirmCloudProvider { provider } => {
+                let w = TurnOnWarning::Cloud { provider_label: provider_display_name(provider).to_string() };
+                let provider = provider.clone();
+                Some(render_content_dialog_scroll(
+                    "settings-ai-provider-confirm",
+                    w.title(),
+                    body(w.message()).text_color(t.text_primary).into_any_element(),
+                    tr("Switch and end guarantee"),
+                    tr("Cancel"),
+                    true,
+                    t,
+                    cx.listener(move |this, _, _, cx| {
+                        this.dialog = None;
+                        this.editor.set_choice("ai.provider", provider.clone());
+                        cx.notify();
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
             SettingsDialog::ConfirmLocalEnable => Some(self.turn_on_dialog(TurnOnWarning::Local, t, cx)),
             SettingsDialog::ConfirmGateEnable => Some(self.turn_on_dialog(TurnOnWarning::Gate, t, cx)),
             SettingsDialog::ConfirmShotsEnable => Some(self.turn_on_dialog(TurnOnWarning::ScreenshotsOut, t, cx)),
@@ -5141,7 +5175,7 @@ impl SettingsShellView {
             if crate::mock::ai_ends_guarantee(&self.editor.working.ai)
                 && let Some(bar) = self.guarantee_banner(
                     "settings-ai-guarantee-off",
-                    tr("No-network guarantee off: cloud describe is on."),
+                    tr("No-network guarantee off: AI Features uses a cloud provider."),
                     settings_bar_w,
                     cx,
                 )
@@ -5184,8 +5218,8 @@ impl SettingsShellView {
                     FluentInfoBar::new(
                         "settings-ai-note",
                         InfoBarSeverity::Informational,
-                        tr("Sends a screenshot off this PC"),
-                        tr("Nothing is sent unless you press Describe on a capture and then Send in the preview. Each send is listed in the audit log. The provider's own terms and data handling apply."),
+                        tr("Sends data off this PC"),
+                        tr("Describe sends an image only after you press Send in its preview. AI Ask sends your questions right away and asks before it sends anything from your captures; with Bypass Permissions on, it asks only for images. AI Rule Assist sends your request and the rule you edit. Each send is listed in the audit log. The provider's own terms and data handling apply."),
                     )
                 }
                 .closable(false)
@@ -7017,5 +7051,45 @@ mod passphrase_note_tests {
         new.security.key_protection = "passphrase".to_string();
         assert!(saved_text(&old, &new).contains("next time you unlock"));
         assert_eq!(saved_text(&new, &new), "Settings saved.");
+    }
+}
+
+#[cfg(test)]
+mod cloud_consent_tests {
+    use super::{TurnOnWarning, provider_ends_guarantee};
+    use crate::mock::Settings;
+
+    #[test]
+    fn cloud_warning_names_every_feature_that_sends_h1() {
+        let _why = br_testwhy::why!("s21 H1: the warning promised that nothing is sent before Describe and Send, but the same switch turns on AI Ask and AI Rule Assist; it now names all three");
+        let ai = Settings::default().ai;
+        assert!(ai.ask_enabled && ai.rule_assist);
+        let text = TurnOnWarning::for_key("ai.enabled", "claude").unwrap().message();
+        for name in ["Describe", "AI Ask", "AI Rule Assist", "Bypass Permissions", "Anthropic Claude"] {
+            assert!(text.contains(name), "{name}: {text}");
+        }
+        assert!(!text.contains("Nothing is sent"), "{text}");
+    }
+
+    #[test]
+    fn moving_from_local_to_cloud_asks_h2() {
+        let _why = br_testwhy::why!("s21 H2: with Local AI on, picking a cloud provider ended the no-network guarantee without the warning; provider_ends_guarantee now asks for it");
+        let mut saved = Settings::default();
+        saved.ai.enabled = true;
+        saved.ai.provider = "local".to_string();
+        for cloud in ["gemini", "claude", "openai-compatible"] {
+            assert!(provider_ends_guarantee(&saved, &saved, cloud), "{cloud}");
+        }
+        assert!(!provider_ends_guarantee(&saved, &saved, "local"));
+
+        let mut off = saved.clone();
+        off.ai.enabled = false;
+        assert!(!provider_ends_guarantee(&off, &off, "claude"));
+        assert!(provider_ends_guarantee(&off, &saved, "claude"), "turned on but not saved yet");
+
+        let mut cloud = saved.clone();
+        cloud.ai.provider = "gemini".to_string();
+        assert!(!provider_ends_guarantee(&cloud, &cloud, "claude"));
+        assert!(!provider_ends_guarantee(&cloud, &saved, "claude"), "the saved provider is already a cloud one");
     }
 }
