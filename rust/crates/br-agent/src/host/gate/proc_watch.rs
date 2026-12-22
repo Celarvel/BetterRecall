@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 const MIN_INTERVAL: Duration = Duration::from_secs(2);
 const PATH_TRIES: u8 = 3;
+const RETRY_AFTER: u8 = PATH_TRIES + 30;
 const SIGNER_CACHE_MAX: usize = 512;
 
 #[derive(Default)]
@@ -58,9 +59,10 @@ impl ProcWatch {
                 }
                 None => {
                     let tries = self.unreadable.get(&pid).copied().unwrap_or(0);
+                    let tries = if tries >= RETRY_AFTER { PATH_TRIES - 1 } else { tries };
                     let path = if tries < PATH_TRIES { path_of(pid) } else { None };
                     let Some(path) = path else {
-                        unreadable.insert(pid, tries.saturating_add(1).min(PATH_TRIES));
+                        unreadable.insert(pid, tries + 1);
                         continue;
                     };
                     if self.primed {
@@ -120,7 +122,7 @@ mod tests {
 
     #[test]
     fn a_process_without_a_readable_path_is_tried_three_times_l9() {
-        let _why = br_testwhy::why!("0.8.0 L9: protected processes were opened again every 2 s for ever; after 3 failed reads the id is skipped until it ends, a path that becomes readable before that still counts as opened");
+        let _why = br_testwhy::why!("0.8.0 L9: protected processes were opened again every 2 s for ever; after 3 failed reads the id is tried once a minute (review: a new program that took the id in the same tick was never seen), a path that becomes readable before that still counts as opened");
         let mut w = ProcWatch::default();
         let calls = std::cell::Cell::new(0);
         let none = |_: u32| {
@@ -131,9 +133,13 @@ mod tests {
             assert!(w.diff(&[20], none).is_empty());
         }
         assert_eq!(calls.get(), 3);
+        for _ in 0..60 {
+            assert!(w.diff(&[20], none).is_empty());
+        }
+        assert_eq!(calls.get(), 5, "tried again about once a minute, another program can have taken the id");
         assert!(w.diff(&[], none).is_empty());
         let _ = w.diff(&[20], none);
-        assert_eq!(calls.get(), 4, "a new process with the same id is tried again");
+        assert_eq!(calls.get(), 6, "a new process with the same id is tried again");
         let ch = w.diff(&[20], |_| Some("C:\\p.exe".to_string()));
         assert_eq!(ch.len(), 1);
         assert!(!ch[0].exit && ch[0].pid == 20);
