@@ -10,7 +10,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 const SHOW_SETTLE: std::time::Duration = std::time::Duration::from_millis(600);
-const START_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(20);
 
 use chrono::Local;
 use gpui::{
@@ -22,7 +21,7 @@ use gpui::{
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
 
-use crate::agent::AgentStart;
+use crate::agent::start;
 use crate::args::Page;
 use crate::fluent::controls::{
     DropdownNav, FluentButton, FluentDropdownButton, FluentHyperlinkButton, FluentInfoBar, FluentProgressRing,
@@ -120,8 +119,6 @@ pub struct LauncherView {
     search_key: Option<String>,
     detail_seq: u64,
     facets_seq: u64,
-    start_busy: bool,
-    start_gen: u64,
 
     search_input: Entity<InputState>,
     root_focus: FocusHandle,
@@ -343,8 +340,6 @@ impl LauncherView {
             search_key: None,
             detail_seq: 0,
             facets_seq: 0,
-            start_busy: false,
-            start_gen: 0,
             search_input,
             root_focus,
             results_focus,
@@ -716,17 +711,12 @@ impl LauncherView {
     }
 
     pub fn on_connection_changed(&mut self, cx: &mut Context<Self>) {
-        if !matches!(
-            self.agent.connection_state(),
-            AgentErrorKind::NotRunning | AgentErrorKind::NotTrusted
-        ) {
-            self.start_busy = false;
-        }
+        start::note_connection(self.agent.connection_state());
         cx.notify();
     }
 
     pub fn on_reconnected(&mut self, cx: &mut Context<Self>) {
-        self.start_busy = false;
+        start::note_connected();
         self.thumbs.clear_live();
         if self.is_shown && !self.agent.status().locked {
             self.load_side_data(cx);
@@ -3452,44 +3442,19 @@ impl Render for LauncherView {
                 .available_width(bar_avail_w);
                 if conn == AgentErrorKind::NotRunning
                     && let Some(exe_dir) = self.agent.ui_exe_dir()
-                    && !self.start_busy
+                    && !start::is_starting()
                 {
                     bar = bar.action(
                         tr("Start BetterRecall"),
                         cx.listener(move |this, _, _, cx| {
-                            this.start_busy = true;
-                            this.start_gen += 1;
-                            let gen_at_start = this.start_gen;
-                            cx.notify();
-                            let dir = exe_dir.clone();
-                            cx.spawn(async move |weak, cx| {
-                                let ok = cx
-                                    .background_spawn(async move { AgentStart::try_start(&dir) })
-                                    .await;
-                                let _ = weak.update(cx, |this, cx| {
-                                    if !ok {
-                                        this.start_busy = false;
-                                        this.message_text =
-                                            tr("Could not start BetterRecall.").to_string();
-                                    }
-                                    cx.notify();
-                                });
-                                if !ok {
-                                    return;
-                                }
-                                cx.background_executor().timer(START_RETRY_AFTER).await;
-                                let _ = weak.update(cx, |this, cx| {
-                                    if this.start_busy
-                                        && this.start_gen == gen_at_start
-                                        && this.agent.connection_state()
-                                            == AgentErrorKind::NotRunning
-                                    {
-                                        this.start_busy = false;
-                                        cx.notify();
-                                    }
-                                });
-                            })
-                            .detach();
+                            start::start(
+                                &this.agent,
+                                exe_dir.clone(),
+                                |this: &mut Self| {
+                                    this.message_text = tr("Could not start BetterRecall.").to_string();
+                                },
+                                cx,
+                            );
                         }),
                     );
                 }

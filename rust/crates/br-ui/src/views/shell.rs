@@ -17,7 +17,7 @@ use gpui::{
 use gpui_component::input::InputState;
 use gpui_component::{h_flex, v_flex};
 
-use crate::agent::AgentStart;
+use crate::agent::start;
 use crate::args::{LaunchArgs, Page};
 use crate::fluent::controls::{
     FluentButton, FluentInfoBar, InfoBarSeverity, fluent_card, render_fluent_text_box,
@@ -113,8 +113,6 @@ pub struct MainShell {
     gate_callers_hidden: Vec<String>,
     caller_answering: Option<String>,
     caller_presence: PresencePrompt,
-    start_busy: bool,
-    start_gen: u64,
     reset_confirm_open: bool,
     border_dialog: Option<WarningBanner>,
     border_dialog_checked: bool,
@@ -570,8 +568,6 @@ impl MainShell {
             gate_callers_hidden: Vec::new(),
             caller_answering: None,
             caller_presence,
-            start_busy: false,
-            start_gen: 0,
             reset_confirm_open: false,
             border_dialog: None,
             border_dialog_checked: false,
@@ -816,17 +812,12 @@ impl MainShell {
     }
 
     pub fn on_connection_changed(&mut self, cx: &mut Context<Self>) {
-        if !matches!(
-            self.agent.connection_state(),
-            AgentErrorKind::NotRunning | AgentErrorKind::NotTrusted
-        ) {
-            self.start_busy = false;
-        }
+        start::note_connection(self.agent.connection_state());
         cx.notify();
     }
 
     pub fn on_reconnected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.start_busy = false;
+        start::note_connected();
         self.refresh_gate_callers(cx);
         if self.agent.status().locked && is_data_page(self.active_page) && !self.danger_wipe_mode {
             self.unlock_view
@@ -2015,48 +2006,22 @@ impl Render for MainShell {
                 }));
                 if conn == AgentErrorKind::NotRunning
                     && let Some(exe_dir) = self.agent.ui_exe_dir()
-                    && !self.start_busy
+                    && !start::is_starting()
                 {
                     bar = bar.action(
                         tr("Start BetterRecall"),
-                        cx.listener(move |this, _, _window, cx| {
-                            this.start_busy = true;
-                            this.start_gen += 1;
-                            let gen_at_start = this.start_gen;
-                            cx.notify();
-                            let dir = exe_dir.clone();
-                            cx.spawn(async move |weak, cx| {
-                                let ok = cx
-                                    .background_spawn(async move { AgentStart::try_start(&dir) })
-                                    .await;
-                                let _ = weak.update(cx, |this, cx| {
-                                    if !ok {
-                                        this.start_busy = false;
-                                        this.action_bar = Some((
-                                            InfoBarSeverity::Warning,
-                                            tr("Could not start BetterRecall.").to_string(),
-                                        ));
-                                    }
-                                    cx.notify();
-                                });
-                                if !ok {
-                                    return;
-                                }
-                                cx.background_executor()
-                                    .timer(std::time::Duration::from_secs(20))
-                                    .await;
-                                let _ = weak.update(cx, |this, cx| {
-                                    if this.start_busy
-                                        && this.start_gen == gen_at_start
-                                        && this.agent.connection_state()
-                                            == AgentErrorKind::NotRunning
-                                    {
-                                        this.start_busy = false;
-                                        cx.notify();
-                                    }
-                                });
-                            })
-                            .detach();
+                        cx.listener(move |this, _, _, cx| {
+                            start::start(
+                                &this.agent,
+                                exe_dir.clone(),
+                                |this: &mut Self| {
+                                    this.action_bar = Some((
+                                        InfoBarSeverity::Warning,
+                                        tr("Could not start BetterRecall.").to_string(),
+                                    ));
+                                },
+                                cx,
+                            );
                         }),
                     );
                 }
