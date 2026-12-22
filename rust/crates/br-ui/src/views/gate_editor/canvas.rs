@@ -326,7 +326,9 @@ impl GateEditor {
 
     pub(crate) fn select(&mut self, sel: Option<Selection>, window: &mut Window, cx: &mut Context<Self>) {
         if self.selection != sel {
-            self.commit_props(window, cx);
+            if self.hold_invalid(window, cx) {
+                return;
+            }
             self.selection = sel;
             self.props.invalidate();
             self.sync_props(window, cx);
@@ -393,6 +395,9 @@ impl GateEditor {
         let Some(p) = self.cv.palette.take() else {
             return;
         };
+        if self.hold_invalid(window, cx) {
+            return;
+        }
         let Some(g) = self.graph.as_mut() else {
             return;
         };
@@ -435,6 +440,9 @@ impl GateEditor {
     }
 
     pub(super) fn paste_node(&mut self, mut node: StepNode, target: (NodePath, usize), window: &mut Window, cx: &mut Context<Self>) {
+        if self.hold_invalid(window, cx) {
+            return;
+        }
         let Some(g) = self.graph.as_mut() else {
             return;
         };
@@ -558,6 +566,9 @@ impl GateEditor {
                 if let Some(sel) = self.hit_node(at) {
                     let pos = self.node_pos(&sel).unwrap_or(at);
                     self.select(Some(sel.clone()), window, cx);
+                    if self.selection.as_ref() != Some(&sel) {
+                        return;
+                    }
                     self.cv.drag = Some(Drag::Node { sel, start: mouse, pos });
                 } else {
                     self.select(None, window, cx);
@@ -574,7 +585,10 @@ impl GateEditor {
                         Selection::Trigger => MenuTarget::Trigger,
                         Selection::Step(_) => MenuTarget::Step,
                     };
-                    self.select(Some(sel), window, cx);
+                    self.select(Some(sel.clone()), window, cx);
+                    if self.selection.as_ref() != Some(&sel) {
+                        return;
+                    }
                     self.open_node_menu(target, ev.position, false, window, cx);
                 } else {
                     let target = self.default_target();

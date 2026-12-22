@@ -97,6 +97,7 @@ pub struct GateView {
     dialog: Option<GateDialog>,
     editor_input: Entity<TextareaState>,
     editor_base: Option<String>,
+    editor_loaded: String,
     presence_input: Entity<InputState>,
     presence_busy: bool,
     pending_presence: Option<PendingGateAction>,
@@ -106,6 +107,22 @@ pub struct GateView {
 }
 
 impl EventEmitter<ExternalSave> for GateView {}
+
+// PRIVACY: text typed in Edit rules stays in this process's memory only while BetterRecall is locked; deleting everything drops it.
+#[derive(Default)]
+struct KeptRulesText(Option<(String, Option<String>)>);
+
+impl gpui::Global for KeptRulesText {}
+
+pub fn drop_kept_text(cx: &mut App) {
+    if cx.has_global::<KeptRulesText>() {
+        cx.set_global(KeptRulesText(None));
+    }
+}
+
+fn text_to_keep(editing: bool, text: &str, loaded: &str, base: Option<&String>) -> Option<(String, Option<String>)> {
+    (editing && text != loaded).then(|| (text.to_string(), base.cloned()))
+}
 
 fn check_toml_size(toml: &str) -> Result<(), String> {
     let encoded = serde_json::to_string(toml).map_err(|_| tr("Invalid TOML string.").to_string())?;
@@ -184,6 +201,7 @@ impl GateView {
             edit_session: None,
             dialog: None,
             editor_input,
+            editor_loaded: String::new(),
             editor_base: None,
             presence_input,
             presence_busy: false,
@@ -216,6 +234,13 @@ impl GateView {
     }
 
     pub fn on_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let editing = !self.external_save
+            && (matches!(self.dialog, Some(GateDialog::Editor { .. }))
+                || matches!(self.pending_presence, Some(PendingGateAction::SetToml { .. })));
+        let text = self.editor_input.read(cx).value().to_string();
+        if let Some(kept) = text_to_keep(editing, &text, &self.editor_loaded, self.editor_base.as_ref()) {
+            cx.set_global(KeptRulesText(Some(kept)));
+        }
         self.dialog = None;
         self.pending_presence = None;
         self.external_save = false;
@@ -254,6 +279,12 @@ impl GateView {
                             this.banner = None;
                         }
                         this.list = list;
+                        if this.banner.is_none() && cx.try_global::<KeptRulesText>().is_some_and(|k| k.0.is_some()) {
+                            this.banner = Some((
+                                InfoBarSeverity::Informational,
+                                tr("Your unsaved rule changes from before the lock are kept. Press Edit rules to go on.").to_string(),
+                            ));
+                        }
                         this.maybe_locked_notice();
                     }
                     Err(e) => {
@@ -485,14 +516,23 @@ impl GateView {
                 match res {
                     Ok(toml) => {
                         this.editor_base = Some(br_core::rules_hash(&toml));
+                        this.editor_loaded = toml.clone();
+                        let kept = cx
+                            .has_global::<KeptRulesText>()
+                            .then(|| cx.global_mut::<KeptRulesText>().0.take())
+                            .flatten();
+                        let (toml, errors) = match kept {
+                            Some((text, base)) => {
+                                this.editor_base = base;
+                                (text, vec![tr("Your unsaved changes from before the lock are back.").to_string()])
+                            }
+                            None => (toml, Vec::new()),
+                        };
                         this.editor_input.update(cx, |st, cx| {
                             st.set_value(toml, window, cx);
                             st.focus(window, cx);
                         });
-                        this.dialog = Some(GateDialog::Editor {
-                            errors: Vec::new(),
-                            saving: false,
-                        });
+                        this.dialog = Some(GateDialog::Editor { errors, saving: false });
                     }
                     Err(e) => {
                         this.banner = Some((
@@ -539,6 +579,7 @@ impl GateView {
             let _ = weak.update_in(cx, |this, window, cx| {
                 match res {
                     Ok(()) => {
+                        drop_kept_text(cx);
                         this.dialog = None;
                         this.banner = Some((
                             InfoBarSeverity::Success,
@@ -546,6 +587,7 @@ impl GateView {
                         ));
                         this.reload_after_change(cx);
                     }
+                    Err(_) if this.dialog.is_none() && this.agent.status().locked => {}
                     Err(e) if AgentErrors::is_presence_required(&e.message) => {
                         this.pending_presence = Some(PendingGateAction::SetToml { toml, base });
                         this.review_then_presence(&e.message, window, cx);
@@ -1889,5 +1931,19 @@ mod tests {
         let mut s = br_contracts::settings::Settings::default();
         s.ui.notices_hidden = ids.join(",");
         assert_eq!(None, br_contracts::validate_settings(&s), "{}", s.ui.notices_hidden);
+    }
+}
+
+#[cfg(test)]
+mod kept_text_tests {
+    use super::text_to_keep;
+
+    #[test]
+    fn lock_keeps_only_changed_rule_text_h7() {
+        let _why = br_testwhy::why!("s21 H7: a lock wiped the text typed in Edit rules without a word; changed text is kept in memory and comes back with its base");
+        let base = "hash".to_string();
+        assert_eq!(text_to_keep(true, "a = 1", "a = 0", Some(&base)), Some(("a = 1".to_string(), Some(base.clone()))));
+        assert_eq!(text_to_keep(true, "a = 0", "a = 0", Some(&base)), None);
+        assert_eq!(text_to_keep(false, "a = 1", "a = 0", Some(&base)), None);
     }
 }

@@ -316,6 +316,7 @@ pub fn close_now(cx: &mut App) {
 }
 
 pub fn drop_edits(cx: &mut App) {
+    crate::views::gate_page::drop_kept_text(cx);
     if let Some(handle) = cx.try_global::<EditorGlobal>().and_then(|g| g.0.as_ref()).map(|s| s.handle) {
         cx.set_global(EditorGlobal(None));
         let _ = handle.update(cx, |_, window, _| window.remove_window());
@@ -978,8 +979,25 @@ impl GateEditor {
         cx.notify();
     }
 
+    pub(crate) fn hold_invalid(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.view != EditorView::Visual {
+            return false;
+        }
+        self.commit_props(window, cx);
+        if !self.props.has_invalid() {
+            return false;
+        }
+        self.errors = self.props.invalid_lines();
+        self.props.focus_invalid(window, cx);
+        cx.notify();
+        true
+    }
+
     pub fn select_rule_by_name(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let idx = self.doc.as_ref().and_then(|d| graph::rule_index(d, name));
+        if self.hold_invalid(window, cx) {
+            return;
+        }
         if idx.is_some() {
             self.select_rule(idx, window, cx);
         } else {
@@ -1063,6 +1081,9 @@ impl GateEditor {
     }
 
     fn set_rule_enabled(&mut self, idx: usize, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_rule == Some(idx) && self.hold_invalid(window, cx) {
+            return;
+        }
         let Some(doc) = self.doc.as_mut() else {
             return;
         };
@@ -1091,6 +1112,9 @@ impl GateEditor {
     }
 
     fn add_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hold_invalid(window, cx) {
+            return;
+        }
         let Some(doc) = self.doc.as_mut() else {
             return;
         };
@@ -1411,7 +1435,9 @@ impl GateEditor {
                                     return;
                                 }
                                 if this.selected_rule != Some(i) {
-                                    this.commit_props(window, cx);
+                                    if this.hold_invalid(window, cx) {
+                                        return;
+                                    }
                                     this.select_rule(Some(i), window, cx);
                                 }
                                 this.open_node_menu(menu::MenuTarget::Rule, ev.position, false, window, cx);
@@ -1419,7 +1445,7 @@ impl GateEditor {
                         }),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.view == EditorView::Visual || this.parse_error.is_none() {
+                        if (this.view == EditorView::Visual || this.parse_error.is_none()) && !this.hold_invalid(window, cx) {
                             this.select_rule(Some(i), window, cx);
                         }
                     }))

@@ -100,6 +100,14 @@ impl PropsState {
             .collect()
     }
 
+    pub fn focus_invalid(&self, window: &mut Window, cx: &mut gpui::App) {
+        match self.fields.iter().find(|f| f.error.is_some()).map(|f| &f.input) {
+            Some(FieldInput::Line(i)) => i.update(cx, |st, cx| st.focus(window, cx)),
+            Some(FieldInput::Area(i)) => i.update(cx, |st, cx| st.focus(window, cx)),
+            None => {}
+        }
+    }
+
     pub fn focus_first(&self, window: &mut Window, cx: &mut gpui::App) {
         match self.fields.first().map(|f| &f.input) {
             Some(FieldInput::Line(i)) => i.update(cx, |st, cx| st.focus(window, cx)),
@@ -456,6 +464,13 @@ impl GateEditor {
             return;
         }
         self.props.dirty = false;
+        // PRIVACY: a secret typed for one webhook step must not be saved under the name of another.
+        if self.props.built_for.as_ref() != Some(&target) {
+            self.props.secret_error = None;
+            if let Some(input) = self.props.secret_input.clone() {
+                input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+            }
+        }
         self.props.built_for = Some(target);
         let specs: Vec<FieldSpec> = match (&self.selection, self.graph.as_ref()) {
             (Some(Selection::Trigger), Some(g)) => {
@@ -549,15 +564,18 @@ impl GateEditor {
             cx.notify();
             return;
         }
-        input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
         self.props.secret_loading = true;
         let agent = self.agent.clone();
-        cx.spawn(async move |weak, cx| {
+        let sent = value.clone();
+        cx.spawn_in(window, async move |weak, cx| {
             let res = cx.background_spawn(async move { agent.set_integration_secret(&name, &value) }).await;
-            let _ = weak.update(cx, |this, cx| {
+            let _ = weak.update_in(cx, |this, window, cx| {
                 this.props.secret_loading = false;
                 match res {
                     Ok(n) => {
+                        if input.read(cx).value() == sent.as_str() {
+                            input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                        }
                         this.props.secret_names = Some(n);
                         this.props.secret_error = None;
                     }
