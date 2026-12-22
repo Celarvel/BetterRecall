@@ -13,6 +13,7 @@ use crate::native_dll::{NugetNative, load_native_library};
 
 pub const SQLITE_OK: c_int = 0;
 pub const SQLITE_BUSY: c_int = 5;
+pub const SQLITE_CORRUPT: c_int = 11;
 pub const SQLITE_LOCKED: c_int = 6;
 pub const SQLITE_NOMEM: c_int = 7;
 pub const SQLITE_READONLY: c_int = 8;

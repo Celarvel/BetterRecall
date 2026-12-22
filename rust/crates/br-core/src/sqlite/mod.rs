@@ -13,7 +13,7 @@ use std::ptr;
 use thiserror::Error;
 
 use ffi::{
-    SQLITE_BLOB, SQLITE_BUSY, SQLITE_CANTOPEN, SQLITE_DONE, SQLITE_FULL, SQLITE_INTERRUPT,
+    SQLITE_BLOB, SQLITE_BUSY, SQLITE_CANTOPEN, SQLITE_CORRUPT, SQLITE_DONE, SQLITE_FULL, SQLITE_INTERRUPT,
     SQLITE_IOERR, SQLITE_LOCKED, SQLITE_NOMEM, SQLITE_NOTADB, SQLITE_NULL, SQLITE_OK,
     SQLITE_OPEN_CREATE, SQLITE_OPEN_FULLMUTEX, SQLITE_OPEN_READWRITE, SQLITE_PROTOCOL,
     SQLITE_READONLY, SQLITE_ROW, Sqlite3, Sqlite3Stmt, SqliteApi,
@@ -54,6 +54,10 @@ impl SqliteError {
 
     pub fn is_not_a_db(&self) -> bool {
         self.code() == Some(SQLITE_NOTADB)
+    }
+
+    pub fn is_corrupt(&self) -> bool {
+        self.code().is_some_and(|c| c & 0xff == SQLITE_CORRUPT)
     }
 
     pub fn is_busy(&self) -> bool {

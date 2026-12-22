@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Celarvel
+
+//! Damaged keyframe month files are set aside; files that only look unreadable stay.
+
+mod common;
+
+use std::fs::{self, OpenOptions};
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::PathBuf;
+
+use br_contracts::{DataPaths, PurgeScope, Settings};
+use br_core::EncryptedStore;
+use chrono::{DateTime, Duration, Utc};
+use common::{TempStore, screen};
+
+struct Month {
+    t: TempStore,
+    file: PathBuf,
+    first: String,
+    now: DateTime<Utc>,
+}
+
+fn month() -> Month {
+    let t = TempStore::new();
+    let now = Utc::now();
+    let mut first = String::new();
+    for i in 0..40 {
+        let mut c = screen(now + Duration::milliseconds(i), "a.exe", "A", true);
+        c.image = vec![i as u8 + 1; 3000];
+        let id = t.store().add_screen_capture(&c).unwrap();
+        t.store().settle_without_vector(&id).unwrap();
+        if i == 0 {
+            first = id;
+        }
+    }
+    let file = DataPaths::keyframes_dir(t.home.path()).join(format!("{}.db", now.format("%Y-%m")));
+    Month { t, file, first, now }
+}
+
+impl Month {
+    fn change(&mut self, edit: impl FnOnce(&mut Vec<u8>)) {
+        self.t.close();
+        let mut data = fs::read(&self.file).unwrap();
+        assert!(data.len() >= 2 * 4096);
+        edit(&mut data);
+        fs::write(&self.file, data).unwrap();
+        self.t.reopen();
+    }
+
+    fn set_aside(&self) -> Vec<PathBuf> {
+        fs::read_dir(self.file.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                let name = p.file_name().unwrap().to_string_lossy().into_owned();
+                name.contains(".damaged-") && name.ends_with(".db")
+            })
+            .collect()
+    }
+
+    fn add(&self) -> Result<String, String> {
+        let c = screen(self.now + Duration::seconds(1), "b.exe", "B", true);
+        let id = self.t.store().add_screen_capture(&c).map_err(|e| e.to_string())?;
+        self.t.store().settle_without_vector(&id).unwrap();
+        Ok(id)
+    }
+}
+
+#[test]
+fn a_damaged_month_file_no_longer_stops_capture() {
+    let _why = br_testwhy::why!("sweep21 C4: with a damaged keyframe file of the current month every new capture failed until the month ended; the file is set aside, never deleted, and a new one is started");
+    type Edit = fn(&mut Vec<u8>);
+    let edits: [(&str, Edit); 4] = [
+        ("all overwritten", |d| d.fill(7)),
+        ("first page empty", |d| d[..4096].fill(0)),
+        ("first page changed", |d| d[100..2000].iter_mut().for_each(|b| *b ^= 0x55)),
+        ("table page changed", |d| d[2 * 4096 + 100..2 * 4096 + 2000].iter_mut().for_each(|b| *b ^= 0x55)),
+    ];
+    for (what, edit) in edits {
+        let mut m = month();
+        m.change(edit);
+        let damaged = fs::read(&m.file).unwrap();
+        let id = m.add().unwrap_or_else(|e| panic!("{what}: {e}"));
+        let aside = m.set_aside();
+        assert_eq!(1, aside.len(), "{what}");
+        assert_eq!(damaged, fs::read(&aside[0]).unwrap(), "{what}: kept as it was");
+        assert!(m.t.store().get_keyframe(&id).unwrap().is_some(), "{what}");
+        assert!(m.t.store().get_keyframe(&m.first).unwrap().is_none(), "{what}");
+        assert!(m.t.store().get(&m.first).unwrap().is_some(), "{what}: the text stays");
+        m.add().unwrap();
+        m.t.store().run_maintenance(&Settings::default(), true).unwrap();
+        assert_eq!(1, m.set_aside().len(), "{what}: once");
+    }
+}
+
+#[test]
+fn a_month_file_that_is_not_proven_damaged_stays() {
+    let _why = br_testwhy::why!("sweep21 C4: a month file that is locked, belongs to another key or cannot be judged must not be moved, its images may still be fine");
+    let mut m = month();
+    m.t.close();
+    m.t.reopen();
+    {
+        let _held = OpenOptions::new().read(true).share_mode(0).open(&m.file).unwrap();
+        assert!(m.add().is_err());
+    }
+    assert!(m.set_aside().is_empty());
+    m.add().unwrap();
+
+    let other = common::TempHome::new(None);
+    {
+        let s = EncryptedStore::open(other.path(), || vec![9u8; 32], None).unwrap();
+        s.add_screen_capture(&screen(m.now, "a.exe", "A", true)).unwrap();
+        s.close();
+    }
+    let foreign = fs::read(DataPaths::keyframes_dir(other.path()).join(m.file.file_name().unwrap())).unwrap();
+    m.change(|d| *d = foreign);
+    assert!(m.add().is_err());
+    assert!(m.t.store().get_storage_use().unwrap().file_bytes > 0, "one unreadable month does not hide the rest");
+    m.change(|d| {
+        let mut x = 1u32;
+        d.iter_mut().for_each(|b| {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *b = (x >> 24) as u8;
+        });
+    });
+    assert!(m.add().is_err());
+    assert!(m.set_aside().is_empty());
+}
+
+#[test]
+fn a_file_set_aside_goes_with_its_captures() {
+    let _why = br_testwhy::why!("sweep21 C4: images in a damaged file cannot be deleted one by one, so deleting a capture that is in it takes the file, and it does not outlive its captures; newer captures do not touch it");
+    let id_scope = |id: &str| PurgeScope { kind: "id".into(), from: None, to: None, app: None, site: None, id: Some(id.into()) };
+    let mut m = month();
+    m.change(|d| d.fill(7));
+    let new = m.add().unwrap();
+    m.add().unwrap();
+    m.t.store().purge(&id_scope(&new)).unwrap();
+    m.t.store().run_maintenance(&Settings::default(), true).unwrap();
+    assert_eq!(1, m.set_aside().len());
+    m.t.store().purge(&id_scope(&m.first)).unwrap();
+    assert!(m.set_aside().is_empty());
+
+    let mut m = month();
+    m.change(|d| d.fill(7));
+    assert!(m.t.store().purge(&id_scope(&m.first)).is_err(), "the image is left");
+    m.add().unwrap();
+    assert_eq!(1, m.set_aside().len());
+    m.t.store().delete_images_left_in(m.now, m.now).unwrap();
+    assert!(m.set_aside().is_empty(), "the retry of that purge takes the file");
+
+    let mut m = month();
+    m.change(|d| d.fill(7));
+    m.add().unwrap();
+    assert_eq!(1, m.set_aside().len());
+    while m.t.store().delete_for_space(500).unwrap() > 0 {}
+    m.t.store().run_maintenance(&Settings::default(), true).unwrap();
+    assert!(m.set_aside().is_empty());
+}

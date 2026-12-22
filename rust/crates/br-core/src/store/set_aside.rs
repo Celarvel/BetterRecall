@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) Celarvel
+
+//! Damaged keyframe month files: the proof that a file is damaged, moving it aside, and its later removal.
+
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use chrono::Utc;
+use sha2::{Digest, Sha512};
+use zeroize::Zeroizing;
+
+use crate::log::Log;
+use crate::sqlite::Value;
+use crate::store::StoreError;
+use crate::store::encrypted_store::{EncryptedStore, WriteState, db_trio, in_list};
+
+const PAGE: usize = 4096;
+const MAC: usize = 64;
+const SALT: usize = 16;
+const PAGES_CHECKED: usize = 64;
+
+fn hmac_sha512(key: &[u8], parts: &[&[u8]]) -> Zeroizing<[u8; 64]> {
+    let mut block = Zeroizing::new([0u8; 128]);
+    block[..key.len()].copy_from_slice(key);
+    let pad = |x: u8| Zeroizing::new(block.map(|b| b ^ x));
+    let mut inner = Sha512::new();
+    inner.update(*pad(0x36));
+    for p in parts {
+        inner.update(p);
+    }
+    let mut outer = Sha512::new();
+    outer.update(*pad(0x5c));
+    outer.update(inner.finalize());
+    let mut out = Zeroizing::new([0u8; 64]);
+    out.copy_from_slice(&outer.finalize());
+    out
+}
+
+// PRIVACY: a wrong key and a damaged first page give the same SQLite error. Only a page that this key signed, or a salt that no random source makes, proves that the file is ours and damaged; anything else stays where it is.
+pub(crate) fn proves_damage(path: &Path, key: &[u8]) -> bool {
+    let mut data = Vec::new();
+    let read = File::open(path)
+        .and_then(|f| f.take((PAGE * PAGES_CHECKED) as u64).read_to_end(&mut data));
+    if read.is_err() || data.len() < PAGE || key.len() > 128 {
+        return false;
+    }
+    let salt = &data[..SALT];
+    if salt.iter().all(|b| *b == salt[0]) {
+        return true;
+    }
+    let mac_salt: Vec<u8> = salt.iter().map(|b| b ^ 0x3a).collect();
+    let first = hmac_sha512(key, &[&mac_salt, &1u32.to_be_bytes()]);
+    let second = hmac_sha512(key, &[&*first]);
+    let mac_key: Zeroizing<Vec<u8>> =
+        Zeroizing::new(first.iter().zip(second.iter()).take(32).map(|(a, b)| a ^ b).collect());
+    data.as_chunks::<PAGE>().0.iter().zip(1u32..).any(|(page, number)| {
+        let from = if number == 1 { SALT } else { 0 };
+        let (body, mac) = page.split_at(PAGE - MAC);
+        hmac_sha512(&mac_key, &[&body[from..], &number.to_le_bytes()])[..] == *mac
+    })
+}
+
+impl EncryptedStore {
+    pub(crate) fn month_is_damaged(&self, path: &Path, e: &StoreError) -> bool {
+        e.is_corrupt()
+            || (e.is_not_a_db() && (self.key_fn)().is_ok_and(|key| proves_damage(path, &key)))
+    }
+
+    pub(crate) fn set_month_aside(&self, st: &mut WriteState, month: &str) -> Result<(), StoreError> {
+        st.kf.remove(month);
+        if st.rebuild.as_ref().is_some_and(|r| r.month == month) {
+            Self::abort_rebuild_locked(st, Some("the month file is damaged"));
+        }
+        let last = st
+            .w()?
+            .query_scalar_i64(
+                "SELECT max(rid) FROM captures WHERE kf_month=$m AND rid<>$new",
+                &[("$m", Value::Text(month)), ("$new", Value::Int64(st.adding.unwrap_or(-1)))],
+            )?
+            .unwrap_or(0);
+        let name = format!("{month}.damaged-{last}-{}.db", Utc::now().timestamp_millis());
+        let from = db_trio(&self.kf_path(month));
+        let to = db_trio(&self.kf_dir.join(&name));
+        // PRIVACY: the main file goes last, so a new month file never finds the write-ahead log of the damaged one.
+        let mut moved = Vec::new();
+        for (a, b) in from.iter().zip(&to).rev() {
+            if !a.exists() {
+                continue;
+            }
+            if let Err(e) = fs::rename(a, b) {
+                for (a, b) in moved {
+                    let _ = fs::rename(b, a);
+                }
+                Log::warn_err("damaged keyframe file could not be set aside", &e.to_string());
+                return Err(e.into());
+            }
+            moved.push((a, b));
+        }
+        st.unreadable_months.remove(month);
+        Log::error(&format!(
+            "keyframes of {month} are damaged; the file is kept as {name}, new captures go into a new file, older ones of that month have no image"
+        ));
+        Ok(())
+    }
+
+    fn files_set_aside(&self) -> Vec<(String, i64, PathBuf)> {
+        let Ok(entries) = fs::read_dir(&self.kf_dir) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().into_string().ok()?;
+                let (month, rest) = name.strip_suffix(".db")?.split_once(".damaged-")?;
+                let last = rest.split_once('-')?.0.parse().ok()?;
+                Some((month.to_string(), last, e.path()))
+            })
+            .collect()
+    }
+
+    // PRIVACY: single images cannot be deleted from a damaged file, so a purge that covers one of its captures takes the whole file.
+    pub(crate) fn set_aside_with(
+        &self,
+        st: &WriteState,
+        rids: &[i64],
+    ) -> Result<Vec<PathBuf>, StoreError> {
+        let mut out = Vec::new();
+        for (month, last, path) in self.files_set_aside() {
+            for chunk in rids.chunks(500) {
+                let hit = st.w()?.query_scalar_i64(
+                    &format!(
+                        "SELECT 1 FROM captures WHERE rid IN ({}) AND rid<=$last AND +kf_month=$m LIMIT 1",
+                        in_list(chunk)
+                    ),
+                    &[("$last", Value::Int64(last)), ("$m", Value::Text(&month))],
+                )?;
+                if hit.is_some() {
+                    out.push(path);
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn delete_set_aside_in(&self, first: &str, last: &str) -> Result<(), StoreError> {
+        let _st = self.wl.lock();
+        for (month, _, path) in self.files_set_aside() {
+            if (first..=last).contains(&month.as_str()) {
+                delete_set_aside(&path)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn drop_finished_set_aside(&self, st: &WriteState) -> Result<(), StoreError> {
+        for (month, _, path) in self.files_set_aside() {
+            let left = st.w()?.query_scalar_i64(
+                "SELECT 1 FROM captures WHERE kf_month=$m LIMIT 1",
+                &[("$m", Value::Text(&month))],
+            )?;
+            if left.is_none() {
+                delete_set_aside(&path)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn delete_set_aside(path: &Path) -> std::io::Result<()> {
+    for p in db_trio(path).iter().rev().filter(|p| p.exists()) {
+        fs::remove_file(p)?;
+    }
+    Log::info("damaged keyframe file deleted with its captures");
+    Ok(())
+}

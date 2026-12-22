@@ -28,6 +28,7 @@ use crate::crypto::KeyVault;
 use crate::log::Log;
 use crate::sqlite::{Connection, SqliteError, Statement, Transaction, Value};
 use crate::store::ids::Ids;
+use crate::store::set_aside::delete_set_aside;
 use crate::store::storage::MonthRebuild;
 use crate::store::vector_index::{BinaryVectorIndex, VectorFilter, VectorIndex};
 use crate::store::{StoreError, TimedMutex, TimedMutexGuard};
@@ -100,6 +101,7 @@ pub(crate) struct WriteState {
     pub(crate) kf: HashMap<String, Connection>,
     pub(crate) inflight: HashMap<i64, i64>,
     pub(crate) unreadable_months: HashMap<String, i64>,
+    pub(crate) adding: Option<i64>,
     pub(crate) space: Option<EmbeddingInfo>,
     pub(crate) disposed: bool,
     pub(crate) fences: Vec<(i64, i64, i64)>,
@@ -214,6 +216,7 @@ impl EncryptedStore {
                 kf: HashMap::new(),
                 inflight: HashMap::new(),
                 unreadable_months: HashMap::new(),
+                adding: None,
                 space: None,
                 disposed: false,
                 fences: Vec::new(),
@@ -489,13 +492,60 @@ impl EncryptedStore {
             if !create && !exists {
                 return Ok(None);
             }
-            let c = self.open_encrypted(&path, !exists)?;
-            c.exec_batch(
-                "CREATE TABLE IF NOT EXISTS kf(rid INTEGER PRIMARY KEY, mime TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, data BLOB NOT NULL)",
-            )?;
+            let c = match self.open_month(&path, !exists) {
+                Err(e) if create && exists && self.month_is_damaged(&path, &e) => {
+                    if self.set_month_aside(st, month).is_err() {
+                        return Err(e);
+                    }
+                    self.open_month(&path, true)?
+                }
+                c => c?,
+            };
             st.kf.insert(month.to_string(), c);
         }
         Ok(st.kf.get(month))
+    }
+
+    fn open_month(&self, path: &Path, new: bool) -> Result<Connection, StoreError> {
+        let c = self.open_encrypted(path, new)?;
+        c.exec_batch(
+            "CREATE TABLE IF NOT EXISTS kf(rid INTEGER PRIMARY KEY, mime TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, data BLOB NOT NULL)",
+        )?;
+        Ok(c)
+    }
+
+    fn put_keyframe(
+        &self,
+        st: &mut WriteState,
+        month: &str,
+        rid: i64,
+        row: &[(&str, Value<'_>)],
+    ) -> Result<(), StoreError> {
+        let put = |st: &mut WriteState| {
+            let kc = self.kf_conn(st, month, true)?.ok_or_else(|| {
+                StoreError::InvalidArgument("keyframe db missing".to_string())
+            })?;
+            kc.execute(
+                "INSERT OR REPLACE INTO kf(rid, mime, width, height, data) VALUES($rid, $mime, $w, $h, $data)",
+                row,
+            )?;
+            Ok(())
+        };
+        let damaged = |st: &WriteState, r: &Result<(), StoreError>| {
+            st.kf.contains_key(month)
+                && matches!(r, Err(e) if e.is_corrupt() || e.is_not_a_db())
+        };
+        st.adding = Some(rid);
+        let mut res = put(st);
+        if damaged(st, &res) {
+            st.kf.remove(month);
+            res = put(st);
+            if damaged(st, &res) && self.set_month_aside(st, month).is_ok() {
+                res = put(st);
+            }
+        }
+        st.adding = None;
+        res
     }
 
     pub(crate) fn kf_path(&self, month: &str) -> PathBuf {
@@ -1137,20 +1187,18 @@ impl EncryptedStore {
         } else {
             c.image_mime.as_str()
         };
-        let kf_res = self.kf_conn(&mut st, &month, true).and_then(|kc_opt| {
-            let kc = kc_opt.ok_or_else(|| StoreError::InvalidArgument("keyframe db missing".to_string()))?;
-            kc.execute(
-                "INSERT OR REPLACE INTO kf(rid, mime, width, height, data) VALUES($rid, $mime, $w, $h, $data)",
-                &[
-                    ("$rid", Value::Int64(rid)),
-                    ("$mime", Value::Text(mime)),
-                    ("$w", Value::Int(c.width)),
-                    ("$h", Value::Int(c.height)),
-                    ("$data", Value::Blob(&c.image)),
-                ],
-            )?;
-            Ok(())
-        });
+        let kf_res = self.put_keyframe(
+            &mut st,
+            &month,
+            rid,
+            &[
+                ("$rid", Value::Int64(rid)),
+                ("$mime", Value::Text(mime)),
+                ("$w", Value::Int(c.width)),
+                ("$h", Value::Int(c.height)),
+                ("$data", Value::Blob(&c.image)),
+            ],
+        );
         if let Err(e) = kf_res {
             if let Ok(w) = st.w() {
                 let _ = w.execute(
@@ -1228,20 +1276,18 @@ impl EncryptedStore {
         } else {
             f.image_mime.as_str()
         };
-        let kf_res = self.kf_conn(&mut st, &month, true).and_then(|kc_opt| {
-            let kc = kc_opt.ok_or_else(|| StoreError::InvalidArgument("keyframe db missing".to_string()))?;
-            kc.execute(
-                "INSERT OR REPLACE INTO kf(rid, mime, width, height, data) VALUES($rid, $mime, $w, $h, $data)",
-                &[
-                    ("$rid", Value::Int64(rid)),
-                    ("$mime", Value::Text(mime)),
-                    ("$w", Value::Int(f.width)),
-                    ("$h", Value::Int(f.height)),
-                    ("$data", Value::Blob(&f.image)),
-                ],
-            )?;
-            Ok(())
-        });
+        let kf_res = self.put_keyframe(
+            &mut st,
+            &month,
+            rid,
+            &[
+                ("$rid", Value::Int64(rid)),
+                ("$mime", Value::Text(mime)),
+                ("$w", Value::Int(f.width)),
+                ("$h", Value::Int(f.height)),
+                ("$data", Value::Blob(&f.image)),
+            ],
+        );
         if let Err(e) = kf_res {
             let before = st.deleted.len();
             let _ = self.delete_rows_locked(&mut st, &[rid]);
@@ -2155,6 +2201,7 @@ impl EncryptedStore {
             let mut failed = None;
             let mut images_left = None;
             let mut rows_done = true;
+            let set_aside = self.set_aside_with(&st, &rids)?;
             let n = match self.delete_rows_locked(&mut st, &rids) {
                 Ok(n) => n,
                 Err(e @ StoreError::ImagesLeft { rows, .. }) => {
@@ -2167,6 +2214,17 @@ impl EncryptedStore {
                     0
                 }
             };
+            if rows_done {
+                for path in set_aside {
+                    if let Err(e) = delete_set_aside(&path) {
+                        images_left.get_or_insert(StoreError::ImagesLeft {
+                            rows: n,
+                            images: 1,
+                            reason: e.to_string(),
+                        });
+                    }
+                }
+            }
             // PRIVACY: install a purge fence and wipe matching search history, audit hashes, chats, and pause spans before releasing the lock; a step that fails does not stop the next one.
             fence_locked(&mut st, scope);
             if !failed.as_ref().is_some_and(StoreError::is_busy) {
@@ -3417,6 +3475,11 @@ impl EncryptedStore {
             })?;
         }
 
+        self.maintenance_slice(cancel, |st| {
+            keep_first(&mut failed, self.drop_finished_set_aside(st));
+            Ok(())
+        })?;
+
         // PRIVACY: the flag is set before the first month, so an image delete that fails during the sweep asks for another one.
         let need_orphans = self
             .maintenance_slice(cancel, |st| Ok(!std::mem::replace(&mut st.orphans_swept, true)))?;
@@ -3554,6 +3617,8 @@ impl EncryptedStore {
     ) -> Result<usize, StoreError> {
         let first = Self::month_str(from.timestamp_millis());
         let last = Self::month_str(to.timestamp_millis());
+        // PRIVACY: called while images of a purge are left; a damaged file set aside since then may hold them.
+        self.delete_set_aside_in(&first, &last)?;
         let months = self.kf_months().into_iter().filter(|m| (&first..=&last).contains(&m));
         self.sweep_orphan_keyframes(None, months.collect())
     }

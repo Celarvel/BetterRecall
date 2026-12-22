@@ -559,8 +559,10 @@ impl EncryptedStore {
         for m in self.kf_months() {
             let p = self.kf_path(&m);
             files += Self::file_size(&p) + Self::file_size(&wal_path(&p));
-            if let Some(c) = self.kf_conn(&mut st, &m, false)? {
-                free += free_bytes(c);
+            match self.kf_conn(&mut st, &m, false) {
+                Ok(Some(c)) => free += free_bytes(c),
+                Ok(None) => {}
+                Err(e) => Log::warn_err(&format!("keyframes of {m} cannot be read"), &e.to_string()),
             }
         }
         Ok(StorageUse {

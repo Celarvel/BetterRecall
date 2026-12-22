@@ -9,6 +9,7 @@ pub mod encrypted_store;
 pub mod export_journal;
 pub mod ids;
 pub mod pause_spans;
+pub(crate) mod set_aside;
 pub mod storage;
 pub mod vector_index;
 
@@ -70,6 +71,10 @@ pub enum StoreError {
 impl StoreError {
     pub fn is_not_a_db(&self) -> bool {
         matches!(self, Self::Sqlite(e) if e.is_not_a_db())
+    }
+
+    pub(crate) fn is_corrupt(&self) -> bool {
+        matches!(self, Self::Sqlite(e) if e.is_corrupt())
     }
 
     pub(crate) fn is_busy(&self) -> bool {
