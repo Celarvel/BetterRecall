@@ -924,6 +924,7 @@ impl LauncherView {
         if self.agent.status().locked {
             self.drop_data();
             self.clear_query(window, cx);
+            self.unlock_view.update(cx, |v, cx| v.refresh(false, window, cx));
             window.focus(&self.root_focus, cx);
             cx.notify();
             return;
