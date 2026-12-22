@@ -10,17 +10,9 @@ use br_core::store::StoreError;
 use br_core::{Connection, EncryptedStore};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 
-use common::{FAKE_WEBP, TempStore, add_ready, audio, find, hex_upper, insert_synthetic, screen, vec_info, vec_seeded, vec_seeded_dim};
+use common::{FAKE_WEBP, TempStore, add_ready, audio, find, hex_upper, insert_synthetic, raw_conn, screen, vec_info, vec_seeded, vec_seeded_dim};
 
 const TOKEN: &str = "zebrafinch";
-
-fn raw_conn(t: &TempStore) -> Connection {
-    let c = Connection::open(&DataPaths::store_db(t.home.path())).expect("open");
-    c.exec_batch("PRAGMA cipher='sqlcipher'").expect("cipher");
-    c.exec_batch("PRAGMA legacy=4").expect("legacy");
-    c.exec_batch(&format!("PRAGMA key=\"x'{}'\"", hex_upper(&t.key))).expect("key");
-    c
-}
 
 fn count(t: &TempStore, sql: &str) -> i64 {
     raw_conn(t).query_scalar_i64(sql, &[]).expect("count").unwrap_or(-1)

@@ -2310,7 +2310,8 @@ impl EncryptedStore {
         Ok(())
     }
 
-    fn delete_bulk(&self, batch: i64) -> Result<usize, StoreError> {
+    // PRIVACY: the ids go into `gone`, not into st.deleted: while the write lock is free another delete would put them in its own notice, and a running export that holds them would not see a purge.
+    fn delete_bulk(&self, batch: i64, gone: &mut Vec<(String, i64)>) -> Result<usize, StoreError> {
         let mut total = 0;
         let mut left = (0usize, None);
         let mut stuck = HashSet::new();
@@ -2330,7 +2331,10 @@ impl EncryptedStore {
                     };
                 }
                 self.fts_bulk_delete_on(st.w()?)?;
-                match self.delete_rows_skipping_locked(&mut st, &slice, &mut stuck) {
+                let before = st.deleted.len();
+                let res = self.delete_rows_skipping_locked(&mut st, &slice, &mut stuck);
+                gone.extend(st.deleted.drain(before..));
+                match res {
                     Ok(n) => total += n,
                     Err(StoreError::ImagesLeft { rows, images, reason }) => {
                         total += rows;
@@ -2350,6 +2354,7 @@ impl EncryptedStore {
         let mut after = i64::MIN;
         let mut total = 0;
         let mut failed = None;
+        let mut gone = Vec::new();
         loop {
             // LOCK: purge_gate comes before wl; a running purge is not waited for, since the next maintenance run comes back here.
             let gate = match self.purge_gate.try_lock() {
@@ -2362,7 +2367,10 @@ impl EncryptedStore {
                 slice = Self::purge_left(st.w()?, None, after, BULK_SLICE_ROWS)?;
                 if !slice.is_empty() {
                     self.fts_bulk_delete_on(st.w()?)?;
-                    total += self.delete_expired_locked(st, &slice)?;
+                    let before = st.deleted.len();
+                    let res = self.delete_expired_locked(st, &slice);
+                    gone.extend(st.deleted.drain(before..));
+                    total += res?;
                     Self::forget_purge_left(st.w()?, &slice)?;
                 }
                 Ok(())
@@ -2389,6 +2397,20 @@ impl EncryptedStore {
         if let Some(e) = failed.filter(|e| !matches!(e, StoreError::Cancelled)) {
             Log::error_err("stopped purge not finished", &e.to_string());
         }
+        // PRIVACY: these rows belong to a purge of the user, so a running export that holds them is cancelled. While the store opens nobody listens yet; the ids then go with the next notice.
+        let notice = {
+            let mut st = self.wl.lock();
+            if self.listeners.lock().expect("listeners").is_empty() {
+                st.deleted.append(&mut gone);
+                None
+            } else {
+                let others = std::mem::replace(&mut st.deleted, gone);
+                let notice = take_notice_locked(&mut st, "purge", None, None, None);
+                st.deleted = others;
+                notice
+            }
+        };
+        self.raise(notice);
     }
 
     fn scope_parts(c: &Connection, scope: &PurgeScope) -> Result<Vec<ScopePart>, StoreError> {
@@ -2561,8 +2583,10 @@ impl EncryptedStore {
                 images_left = Some(StoreError::ImagesLeft { rows: 0, images: 1, reason: e.to_string() });
             }
             drop(st);
-            let res = self.delete_bulk(batch);
+            let mut gone = Vec::new();
+            let res = self.delete_bulk(batch, &mut gone);
             st = self.enter_write_priority();
+            st.deleted.append(&mut gone);
             n = match res {
                 Ok(n) => n,
                 Err(e @ StoreError::ImagesLeft { rows, .. }) => {
