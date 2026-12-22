@@ -35,6 +35,7 @@ use crate::views::presence::{
 use crate::views::settings::settings_page_width;
 
 const MAX_IMPORT_FILE_BYTES: u64 = 1024 * 1024;
+const GATE_DIALOG_BODY_W: f32 = 498.0;
 
 #[derive(Debug, Clone)]
 enum GateDialog {
@@ -1237,8 +1238,8 @@ impl GateView {
                 saving,
             } => {
                 let body_el = v_flex()
-                    .w(px(600.0))
-                    .max_w(px(640.0))
+                    .w(px(GATE_DIALOG_BODY_W))
+                    .max_w_full()
                     .gap(px(8.0))
                     .child(
                         caption(tr("TOML"))
@@ -1294,7 +1295,8 @@ impl GateView {
             GateDialog::History { rule, runs, error } => {
                 let now = self.agent.now();
                 let body_el = v_flex()
-                    .w(px(540.0))
+                    .w(px(GATE_DIALOG_BODY_W))
+                    .max_w_full()
                     .max_h(px(380.0))
                     .gap(px(8.0))
                     .when_some(error, |col, err| {
@@ -1337,10 +1339,13 @@ impl GateView {
                                                 .gap(px(8.0))
                                                 .child(
                                                     body_strong(run.result)
+                                                        .flex_1()
+                                                        .min_w_0()
                                                         .text_color(result_color),
                                                 )
                                                 .child(
                                                     caption(when_text)
+                                                        .flex_shrink_0()
                                                         .text_color(t.text_secondary),
                                                 ),
                                         )
@@ -1381,8 +1386,8 @@ impl GateView {
             }
             GateDialog::RejectedView { name, toml } => {
                 let body_el = v_flex()
-                    .w(px(600.0))
-                    .max_w(px(640.0))
+                    .w(px(GATE_DIALOG_BODY_W))
+                    .max_w_full()
                     .gap(px(8.0))
                     .child(caption(name).text_color(t.text_secondary))
                     .child(

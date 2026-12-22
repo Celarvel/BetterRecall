@@ -872,6 +872,7 @@ impl GateEditor {
     }
 
     fn after_text_replaced(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.status = None;
         self.reparse(cx);
         self.code_stale = true;
         self.text_changed(window, cx);

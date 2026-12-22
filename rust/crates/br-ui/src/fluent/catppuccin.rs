@@ -215,7 +215,7 @@ impl FluentTheme {
         t.focus_stroke_inner = crust;
 
         t.system_success = green;
-        t.system_caution = yellow;
+        t.system_caution = if light { mix(yellow, opaque(0x000000), 0.4) } else { yellow };
         t.system_critical = readable(red);
         t.system_neutral = overlay1;
         t.system_attention = acc;
@@ -289,11 +289,11 @@ mod tests {
 
     #[test]
     fn latte_text_reads_on_cards_s20() {
-        let _why = br_testwhy::why!("s20 light theme review: accent and error text fell to 4.3:1 on the darker Latte cards; Latte mixes 15 % text colour into them");
+        let _why = br_testwhy::why!("s20 light theme review: accent and error text fell to 4.3:1 on the darker Latte cards; Latte mixes 15 % text colour into them; the yellow warning text was 2.3:1 and is mixed with 40 % black");
         use crate::fluent::tokens::{contrast_ratio, mix};
         let t = FluentTheme::catppuccin(Flavor::Latte, "mauve");
         let card = mix(t.nav_content_bg, Hsla { alpha: 1.0, ..t.card_bg_default }, t.card_bg_default.alpha);
-        for fg in [t.accent_text_primary, t.system_critical, t.text_secondary] {
+        for fg in [t.accent_text_primary, t.system_critical, t.system_caution, t.text_secondary] {
             let ratio = contrast_ratio(card, fg);
             assert!(ratio >= 4.5, "{ratio} for {fg:?}");
         }

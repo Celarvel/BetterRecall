@@ -246,6 +246,12 @@ impl Render for ConsentView {
 
         v_flex()
             .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" && this.pw_dialog.is_some() {
+                    this.cancel_password(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .size_full()
             .min_w_0()
             .min_h_0()

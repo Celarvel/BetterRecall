@@ -5,6 +5,7 @@
 //! the confirm dialog (Windows Hello or the unlock password), the red card border, and the red
 //! banner with **Turn off** shown while it is on.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
@@ -312,7 +313,9 @@ impl BypassFlow {
                 d.child(caption(e).text_color(t.system_critical))
             })
             .into_any_element();
-        Some(render_content_dialog_async(
+        let on_cancel: crate::fluent::controls::DialogHandler = Rc::new(on_cancel);
+        let cancel_click = on_cancel.clone();
+        let dialog = render_content_dialog_async(
             id,
             tr("Turn on Bypass Permissions?"),
             body_el,
@@ -322,8 +325,9 @@ impl BypassFlow {
             self.busy || self.no_method || (self.show_pass && pass_empty),
             t,
             on_confirm,
-            on_cancel,
-        ))
+            move |ev, window, cx| cancel_click(ev, window, cx),
+        );
+        Some(crate::views::presence::escape_cancels(dialog, on_cancel))
     }
 }
 

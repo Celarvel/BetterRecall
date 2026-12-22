@@ -4,19 +4,20 @@
 //! Shared `confirm-presence` (Windows Hello / unlock password) retry helper used by Settings
 //! and About pages so privacy-weakening saves follow one flow without duplicating UI or logic.
 
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui::{
-    AnyElement, AppContext as _, ClickEvent, Context, Entity, IntoElement, ParentElement as _, Styled as _,
-    Subscription, Window, prelude::FluentBuilder as _, px,
+    AnyElement, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement,
+    KeyDownEvent, ParentElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     input::{InputEvent, InputState},
     v_flex,
 };
 
-use crate::fluent::controls::{render_content_dialog_async, render_fluent_text_box};
+use crate::fluent::controls::{DialogHandler, render_content_dialog_async, render_fluent_text_box};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption};
 use crate::i18n::tr;
@@ -91,6 +92,23 @@ pub fn classify_hello_presence(
     }
 }
 
+pub fn escape_cancels(
+    dialog: AnyElement,
+    on_cancel: DialogHandler,
+) -> AnyElement {
+    div()
+        .absolute()
+        .inset_0()
+        .on_key_down(move |ev: &KeyDownEvent, window, cx| {
+            if ev.keystroke.key == "escape" {
+                on_cancel(&ClickEvent::default(), window, cx);
+                cx.stop_propagation();
+            }
+        })
+        .child(dialog)
+        .into_any_element()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_presence_password_dialog<V: 'static>(
     id: &'static str,
@@ -124,7 +142,9 @@ pub fn render_presence_password_dialog<V: 'static>(
         })
         .into_any_element();
 
-    render_content_dialog_async(
+    let on_cancel: DialogHandler = Rc::new(on_cancel);
+    let cancel_click = on_cancel.clone();
+    let dialog = render_content_dialog_async(
         id,
         tr("Confirm it is you"),
         body_el,
@@ -134,8 +154,9 @@ pub fn render_presence_password_dialog<V: 'static>(
         false,
         t,
         on_confirm,
-        on_cancel,
-    )
+        move |ev, window, cx| cancel_click(ev, window, cx),
+    );
+    escape_cancels(dialog, on_cancel)
 }
 
 pub type PresenceDone<V> = fn(&mut V, Result<(), String>, &mut Window, &mut Context<V>);

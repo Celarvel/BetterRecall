@@ -48,6 +48,7 @@ pub struct ChatView {
     stream_cancel: Option<CancelSource>,
     focus_handle: FocusHandle,
     last_lang: &'static str,
+    bars_w: f32,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -95,6 +96,7 @@ impl ChatView {
             stream_cancel: None,
             focus_handle,
             last_lang: crate::i18n::current(),
+            bars_w: 0.0,
             _subscriptions: vec![sub],
         }
     }
@@ -423,10 +425,12 @@ impl Render for ChatView {
             String::new()
         };
 
+        let bars_w = self.bars_w.max(240.0);
         let mut top_bars: Vec<AnyElement> = Vec::new();
         if let Some((severity, text)) = local_bar {
             top_bars.push(
                 FluentInfoBar::new("chat-local-bar", severity, "", text)
+                    .available_width(bars_w)
                     .closable(false)
                     .into_any_element(),
             );
@@ -434,6 +438,7 @@ impl Render for ChatView {
         if let Some(warn) = self.m.warning.clone().filter(|w| !w.is_empty()) {
             top_bars.push(
                 FluentInfoBar::new("chat-warn-bar", InfoBarSeverity::Warning, "", warn)
+                    .available_width(bars_w)
                     .closable(true)
                     .on_close(cx.listener(|this, _, _, cx| {
                         this.m.warning = None;
@@ -449,6 +454,7 @@ impl Render for ChatView {
                 err_title,
                 err_msg,
             )
+            .available_width(bars_w)
             .closable(true)
             .on_close(cx.listener(|this, _, _, cx| {
                 this.m.clear_error();
@@ -719,7 +725,33 @@ impl Render for ChatView {
                 }
             }))
             .when(!top_bars.is_empty(), |col| {
-                col.child(v_flex().w_full().gap(px(4.0)).children(top_bars))
+                let weak = cx.entity().downgrade();
+                col.child(
+                    v_flex()
+                        .relative()
+                        .w_full()
+                        .flex_shrink_0()
+                        .gap(px(4.0))
+                        .child(
+                            gpui::canvas(
+                                move |bounds, window, _| {
+                                    let w = f32::from(bounds.size.width);
+                                    if (w - bars_w).abs() > 0.5 && w >= 240.0 {
+                                        window.on_next_frame(move |_, cx| {
+                                            let _ = weak.update(cx, |this, cx| {
+                                                this.bars_w = w;
+                                                cx.notify();
+                                            });
+                                        });
+                                    }
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                        .children(top_bars),
+                )
             })
             .child(middle)
             .when_some(approval_panel, |col, panel| col.child(panel))

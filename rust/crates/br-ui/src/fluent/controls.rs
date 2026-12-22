@@ -2115,7 +2115,7 @@ fn menu_flyout_div(
 }
 
 type DialogKey = (gpui::WindowId, &'static str);
-type DialogHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+pub(crate) type DialogHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 struct ModalFrame {
     modal: bool,
