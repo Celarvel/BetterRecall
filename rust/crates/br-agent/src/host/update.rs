@@ -882,6 +882,9 @@ impl UpdateManager {
                 if matches!(e, FetchError::Verify { .. }) {
                     let _ = fs::remove_file(&part_path);
                     let _ = fs::remove_file(&meta_path);
+                    let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                    rt.persisted.record_failure(&ver_str, now);
+                    let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
                 }
                 let msg = sanitize_fetch_error(&e);
                 AgentLog::warn(&format!(

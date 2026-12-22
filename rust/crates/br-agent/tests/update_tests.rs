@@ -2402,3 +2402,51 @@ fn a_pause_during_the_download_stops_the_silent_install() {
     assert_eq!(launches.lock().unwrap().len(), 1);
     host.shutdown();
 }
+
+fn ready_updater(name: &str, bytes: &[u8]) -> (TempDir, Arc<br_agent::host::AgentHost>, LocalHttpServer, String, LaunchLog) {
+    let dir = TempDir::new(name);
+    let host = make_test_host(&dir);
+    let (priv_pem, pub_pem) = gen_keypair();
+    let server = LocalHttpServer::start(HashMap::new());
+    serve_version(&server, "0.3.0", bytes, &priv_pem);
+    let (launches, hook) = make_launcher();
+    host.set_update_test_config(Some(UpdateTestConfig {
+        feed_url: server.feed_url(),
+        allowed_prefix: server.release_prefix(),
+        trust_root: Some(pub_pem),
+        current_version: Some("0.2.0".to_string()),
+        fast_retries: true,
+        launcher: Some(hook),
+        now_override: None,
+    }));
+    (dir, host, server, priv_pem, launches)
+}
+
+fn serve_version(server: &LocalHttpServer, version: &str, bytes: &[u8], priv_pem: &str) {
+    let rel = make_signed_release(version, "Setup.exe", bytes.to_vec(), priv_pem);
+    let entry = populate_release(server, &format!("v{version}"), &rel, ReleaseOpts::signed());
+    server.set_file("/releases", serde_json::to_vec(&vec![entry]).unwrap());
+}
+
+#[test]
+fn a_download_that_fails_its_check_waits_before_the_next_try() {
+    let _why = br_testwhy::why!("S21-B3: an installer that did not match its hash (proxy, damaged file on the server) was downloaded in full again every 15 minutes; a failed check now counts as a failure of that version, 1 h doubling to 24 h");
+    let (_dir, host, server, _key, launches) = ready_updater("upd-hash-backoff", b"right-bytes");
+    let exe = "/releases/download/v0.3.0/Setup.exe";
+    server.set_file(exe, b"wrong-bytes".to_vec());
+    let fetched = || server.requests().iter().filter(|r| r.path == exe).count();
+    let t0 = Utc.with_ymd_and_hms(2026, 11, 22, 12, 0, 0).unwrap();
+    let step = |minutes: i64| {
+        let now = t0 + chrono::Duration::minutes(minutes);
+        host.updater().auto_step(now, IDLE, false, true, &CancelToken::none())
+    };
+    assert_eq!(step(0), AutoStepOutcome::Failed);
+    assert_eq!(fetched(), 1);
+    assert_eq!(step(15), AutoStepOutcome::Deferred);
+    assert_eq!(step(45), AutoStepOutcome::Deferred);
+    assert_eq!(fetched(), 1);
+    server.set_file(exe, b"right-bytes".to_vec());
+    assert_eq!(step(61), AutoStepOutcome::Applied);
+    assert_eq!(launches.lock().unwrap().len(), 1);
+    host.shutdown();
+}
