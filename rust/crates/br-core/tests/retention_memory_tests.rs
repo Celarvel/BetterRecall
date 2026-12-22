@@ -134,3 +134,32 @@ fn a_changed_retention_applies_and_is_the_one_remembered() {
     assert!(settle(&s, t.store()));
     assert_eq!(30, s.current().retention.days);
 }
+
+#[test]
+fn a_lost_thinning_value_without_a_copy_stops_thinning() {
+    let _why = br_testwhy::why!("r-s21c R3: without remembered limits a lost progressiveOverDays fell back to 30 days, so a history thinned over 365 days was cut to a third at the next maintenance; thinning is off then");
+    let t = TempStore::new();
+    let s = SettingsStore::load(t.home.path());
+    let chosen = json!({"retention": {"days": 365, "progressiveAfterDays": 7, "progressiveOverDays": 365}});
+    assert_eq!(None, s.try_update(&chosen));
+    for i in 0..40 {
+        let ts = Utc::now() - Duration::days(30) + Duration::seconds(i);
+        let mut c = common::screen(ts, "a.exe", "A", true);
+        c.change = Some(1.0);
+        let id = t.store().add_screen_capture(&c).unwrap();
+        t.store().settle_without_vector(&id).unwrap();
+    }
+    t.store().run_maintenance(&s.current(), true).unwrap();
+    let rows = t.store().stats().unwrap().rows;
+    assert!((30..40).contains(&rows), "{rows}");
+
+    let file = DataPaths::settings_file(t.home.path());
+    let text = fs::read_to_string(&file).unwrap();
+    fs::write(&file, text.replace("\"progressiveOverDays\": 365", "\"progressiveOverDays\": \"365\"")).unwrap();
+    let s = SettingsStore::load(t.home.path());
+    assert_eq!(vec!["retention.progressiveOverDays"], s.lost_limits());
+    assert!(settle(&s, t.store()));
+    t.store().run_maintenance(&s.current(), true).unwrap();
+    assert_eq!(rows, t.store().stats().unwrap().rows);
+    assert_eq!((365, 0), (s.current().retention.days, s.current().retention.progressive_after_days));
+}

@@ -90,22 +90,15 @@ fn limits_of_history(
     lost: &[&'static str],
 ) -> Result<Map<String, Value>, StoreError> {
     let default = Settings::default().retention;
-    let age = store.history_age()?;
     let mut out = Map::new();
-    let Some(oldest) = age.oldest_days else {
+    let Some(oldest) = store.history_days()? else {
         return Ok(out);
     };
     if lost.contains(&"retention.days") && oldest > i64::from(default.days) {
         out.insert("retention.days".to_string(), json!((oldest + 1).min(3650)));
     }
-    if lost.contains(&"retention.progressiveAfterDays") {
-        let default = i64::from(default.progressive_after_days);
-        let after = match (age.thinned_days, age.oldest_unthinned_days) {
-            (Some(newest), _) => newest.clamp(default, 3650),
-            (None, Some(d)) if d > default + 1 => 0,
-            _ => default,
-        };
-        out.insert("retention.progressiveAfterDays".to_string(), json!(after));
+    if lost.iter().any(|k| k.starts_with("retention.progressive")) {
+        out.insert("retention.progressiveAfterDays".to_string(), json!(0));
     }
     if settings.current().storage.overwrite
         && lost.iter().any(|k| matches!(*k, "storage.maxGb" | "storage.minFreeGb"))
