@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use windows::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, ERROR_UNABLE_TO_MOVE_REPLACEMENT,
-    ERROR_UNABLE_TO_REMOVE_REPLACED,
+    ERROR_UNABLE_TO_MOVE_REPLACEMENT_2, ERROR_UNABLE_TO_REMOVE_REPLACED,
 };
 use windows::Win32::Storage::FileSystem::{REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW};
 use windows::core::PCWSTR;
@@ -135,7 +135,9 @@ fn is_blocked(e: &io::Error) -> bool {
 }
 
 fn is_half_replaced(e: &io::Error) -> bool {
-    [ERROR_UNABLE_TO_REMOVE_REPLACED, ERROR_UNABLE_TO_MOVE_REPLACEMENT].iter().any(|c| e.raw_os_error() == Some(c.0 as i32))
+    [ERROR_UNABLE_TO_REMOVE_REPLACED, ERROR_UNABLE_TO_MOVE_REPLACEMENT, ERROR_UNABLE_TO_MOVE_REPLACEMENT_2]
+        .iter()
+        .any(|c| e.raw_os_error() == Some(c.0 as i32))
 }
 
 fn retry(retries: u64, again: impl Fn(&io::Error) -> bool, step: impl Fn() -> io::Result<()>) -> io::Result<()> {
@@ -219,11 +221,11 @@ mod tests {
 
     #[test]
     fn a_replace_that_stopped_halfway_is_tried_again_s22() {
-        let _why = br_testwhy::why!("s22: ReplaceFileW fails with 1175 or 1176 when another write of the same file is under way, and after 1176 the old file can be gone; the publish step tries again instead of deleting the only copy");
+        let _why = br_testwhy::why!("s22: ReplaceFileW fails with 1175, 1176 or 1177 when another write of the same file is under way, and after 1176 and 1177 the old file can be gone; the publish step tries again instead of deleting the only copy");
         let dir = std::env::temp_dir().join(format!("br-atomic-half-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let path = dir.join("a.json");
-        for (code, calls) in [(1175, 2), (1176, 2), (2, 1)] {
+        for (code, calls) in [(1175, 2), (1176, 2), (1177, 2), (2, 1)] {
             let tries = std::cell::Cell::new(0);
             let res = write_with(&path, &temp_path(&path), b"new", false, 2, |tmp, path| {
                 tries.set(tries.get() + 1);
