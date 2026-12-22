@@ -1080,3 +1080,25 @@ fn a_full_mcp_pipe_is_reported_as_busy_e12() {
     drop(held);
     server.stop();
 }
+
+#[test]
+fn every_time_argument_says_what_a_time_without_an_offset_means() {
+    let _why = br_testwhy::why!("sweep21 C12, r-s21c-071 N2: a time without an offset is read as UTC, but the from and to of get_images and the at of get_app_screenshot did not say so, so a client sent local time and got the wrong images");
+    let names: Vec<&str> = br_contracts::mcp_tools::MCP_TOOLS.iter().map(|t| t.name).collect();
+    let enabled = serde_json::to_string(&names).unwrap();
+    let mut s = McpServer::new(move |_: &str| {
+        PipeAnswer::ok(format!(r#"{{"enabled":{enabled},"fullImages":false,"bypassPermissions":false}}"#))
+    });
+    let list = parse(s.handle(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#));
+    let mut seen = 0;
+    for t in list["result"]["tools"].as_array().unwrap() {
+        for (arg, p) in t["inputSchema"]["properties"].as_object().into_iter().flatten() {
+            if p["format"] == "date-time" {
+                seen += 1;
+                let text = p["description"].as_str().unwrap_or_default();
+                assert!(text.contains("UTC without an offset"), "{} {arg}: {text}", t["name"]);
+            }
+        }
+    }
+    assert!(seen >= 11, "{seen}");
+}
