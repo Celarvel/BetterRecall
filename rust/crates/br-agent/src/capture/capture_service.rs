@@ -998,6 +998,11 @@ impl CaptureService {
             .unwrap_or_default();
         let unscanned = self.guard.unscanned_foreground(&snap);
         let mut masks = Self::merge_masks(&snap, s.privacy.redact_passwords, &red_all, unscanned);
+        for r in self.guard.denied_rects() {
+            if !masks.contains(&r) {
+                masks.push(r);
+            }
+        }
         let unchecked = self
             .pipeline
             .as_ref()
@@ -1423,13 +1428,20 @@ impl CaptureService {
         self.request_keyframes_with_snap(snap, force, keyframe, sample, trigger);
     }
 
-    fn grab_check(&self, snap: &GuardSnapshot, monitor: i32, mask_only: bool) -> GrabCheck {
+    fn grab_check(
+        &self,
+        snap: &GuardSnapshot,
+        monitor: i32,
+        bounds: Rect,
+        mask_only: bool,
+    ) -> GrabCheck {
         let guard = self.guard.clone();
         let approval = GrabApproval {
             at_ms: tick_count64(),
             fg_epoch: snap.fg_epoch,
             hwnd: snap.foreground.as_ref().map_or(0, |w| w.hwnd),
             monitor,
+            bounds,
             mask_only,
         };
         Arc::new(move || guard.grab_still_allowed(&approval))
@@ -1542,7 +1554,7 @@ impl CaptureService {
                 bench: false,
                 foreground: snap.foreground.as_ref().is_some_and(|f| is_on_monitor(f, info)),
             };
-            o.set_guarded_keyframe(req, self.grab_check(&snap, key, false));
+            o.set_guarded_keyframe(req, self.grab_check(&snap, key, bounds, false));
         }
     }
 
@@ -1614,7 +1626,7 @@ impl CaptureService {
                 bench: false,
                 foreground: false,
             };
-            o.set_guarded_keyframe(req, self.grab_check(snap, key, true));
+            o.set_guarded_keyframe(req, self.grab_check(snap, key, bounds, true));
         }
     }
 

@@ -77,7 +77,7 @@ impl GuardSnapshot {
 
 pub struct ScanResult {
     pub any_affinity: bool,
-    pub masks: Vec<Rect>,
+    pub denied: Vec<(isize, Rect)>,
     pub per_monitor: HashMap<i32, MonitorTop>,
 }
 
@@ -200,6 +200,15 @@ impl WindowInspector {
         list
     }
 
+    pub fn is_shown(hwnd: isize) -> bool {
+        let h = HWND(hwnd as *mut c_void);
+        // SAFETY: IsWindowVisible validates `h` internally.
+        unsafe { IsWindowVisible(h) }.as_bool()
+            // SAFETY: IsIconic validates `h` internally.
+            && !unsafe { IsIconic(h) }.as_bool()
+            && !is_cloaked(hwnd)
+    }
+
     pub fn try_get_bounds(hwnd: isize) -> Option<Rect> {
         let h = HWND(hwnd as *mut c_void);
         let mut rect = RECT::default();
@@ -234,18 +243,13 @@ impl WindowInspector {
         F: FnMut(&WindowInfo) -> bool,
     {
         let mut any_affinity = false;
-        let mut masks = Vec::new();
+        let mut denied_windows = Vec::new();
         let mut tops: HashMap<i32, WindowInfo> = HashMap::new();
         let mut denied: HashMap<i32, bool> = HashMap::new();
 
         for hwnd in Self::top_level_windows() {
             let h = HWND(hwnd as *mut c_void);
-            // SAFETY: IsWindowVisible validates `h` internally.
-            if !unsafe { IsWindowVisible(h) }.as_bool()
-                // SAFETY: IsIconic validates `h` internally.
-                || unsafe { IsIconic(h) }.as_bool()
-                || is_cloaked(hwnd)
-            {
+            if !Self::is_shown(hwnd) {
                 continue;
             }
             let Some(r) = Self::try_get_bounds(hwnd) else {
@@ -287,7 +291,7 @@ impl WindowInspector {
                 || (!own && is_private.as_mut().is_some_and(|f| f(&info)));
             // PRIVACY: mask every visible denied or private window in replay and mark intersecting monitors as denied_visible.
             if deny {
-                masks.push(r);
+                denied_windows.push((hwnd, r));
             }
             // SAFETY: GetWindowLongPtrW validates `h` internally.
             let ex_style = unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32;
@@ -323,13 +327,13 @@ impl WindowInspector {
         }
         ScanResult {
             any_affinity,
-            masks,
+            denied: denied_windows,
             per_monitor,
         }
     }
 }
 
-fn intersects(a: Rect, b: Rect) -> bool {
+pub(crate) fn intersects(a: Rect, b: Rect) -> bool {
     a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
 }
 

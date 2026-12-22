@@ -8,10 +8,11 @@ use std::thread;
 use br_contracts::{PrivacySettings, Settings};
 
 use br_agent::guardrails::{
-    AudioGate, AudioVerdict, BadgeResult, BrowserBadgeDetector, GrabApproval, GuardDecision,
-    GuardReason, GuardSnapshot, GuardrailPolicy, GuardrailService, MonitorTop, PasswordFieldProbe,
-    WindowInfo,
+    AudioGate, AudioVerdict, BadgeResult, BrowserBadgeDetector, DeniedTrail, GrabApproval,
+    GuardDecision, GuardReason, GuardSnapshot, GuardrailPolicy, GuardrailService, MonitorTop,
+    PasswordFieldProbe, WindowInfo,
 };
+use br_agent::native::Rect;
 use br_agent::native::{session_locked, session_locked_now};
 
 fn win(exe: &str, title: &str) -> WindowInfo {
@@ -471,25 +472,52 @@ fn queued_grab_is_refused_when_the_guard_state_changed_or_it_is_old() {
         fg_epoch: 7,
         hwnd: 100,
         monitor: 3,
+        bounds: Rect::new(0, 0, 1920, 1080),
         mask_only: false,
     };
     let max = GuardrailService::GRAB_MAX_AGE_MS;
     let holds = GuardrailService::approval_holds;
-    assert!(holds(&a, &s, 7, 100, 1_000));
-    assert!(holds(&a, &s, 7, 100, 1_000 + max));
-    assert!(!holds(&a, &s, 7, 100, 1_001 + max), "too old");
-    assert!(!holds(&a, &s, 8, 100, 1_000), "foreground event");
-    assert!(!holds(&a, &s, 7, 200, 1_000), "other window in front");
-    assert!(!holds(&a, &GuardSnapshot::closed(), 7, 100, 1_000), "no guard scan");
-    assert!(!holds(&GrabApproval { monitor: 4, ..a }, &s, 7, 100, 1_000), "layout changed");
+    assert!(holds(&a, &s, &[], 7, 100, 1_000));
+    assert!(holds(&a, &s, &[], 7, 100, 1_000 + max));
+    assert!(!holds(&a, &s, &[], 7, 100, 1_001 + max), "too old");
+    assert!(!holds(&a, &s, &[], 8, 100, 1_000), "foreground event");
+    assert!(!holds(&a, &s, &[], 7, 200, 1_000), "other window in front");
+    assert!(!holds(&a, &GuardSnapshot::closed(), &[], 7, 100, 1_000), "no guard scan");
+    assert!(!holds(&GrabApproval { monitor: 4, ..a }, &s, &[], 7, 100, 1_000), "layout changed");
 
     let mut denied = s.clone();
     denied.decision = GuardDecision::deny(GuardReason::DenyTitle);
-    assert!(!holds(&a, &denied, 7, 100, 1_000), "denied since");
+    assert!(!holds(&a, &denied, &[], 7, 100, 1_000), "denied since");
     let mask_only = GrabApproval { mask_only: true, ..a };
-    assert!(holds(&mask_only, &denied, 7, 100, 1_000), "mask refresh runs while denied");
+    assert!(holds(&mask_only, &denied, &[], 7, 100, 1_000), "mask refresh runs while denied");
     denied.per_monitor.get_mut(&3).expect("entry").denied_visible = true;
-    assert!(!holds(&mask_only, &denied, 7, 100, 1_000), "denied window on this screen");
+    assert!(!holds(&mask_only, &denied, &[], 7, 100, 1_000), "denied window on this screen");
+
+    let trail = [Rect::new(1900, 0, 2000, 100)];
+    assert!(!holds(&a, &s, &trail, 7, 100, 1_000), "s20 G11: denied window was just here");
+    let right = GrabApproval { bounds: Rect::new(2000, 0, 3920, 1080), ..a };
+    assert!(holds(&right, &s, &trail, 7, 100, 1_000), "other screen");
+}
+
+#[test]
+fn denied_window_stays_masked_where_it_was_for_half_a_second() {
+    let _why = br_testwhy::why!("s20 A9/G11: a denied window that was dragged, closed or minimized showed up beside its mask because masks came from a scan up to 500 ms old; DeniedTrail masks every place it was seen in the last KEEP_MS");
+    let a = Rect::new(0, 0, 100, 100);
+    let b = Rect::new(50, 50, 150, 150);
+    let mut t = DeniedTrail::default();
+    t.scanned(&[(7, a)], 1_000);
+    assert_eq!(vec![a], t.refresh(1_000, |_| Some(a)), "not moved");
+    assert_eq!(
+        vec![Rect::new(0, 0, 150, 150)],
+        t.refresh(1_100, |_| Some(b)),
+        "old and new place while it moves"
+    );
+    assert_eq!(vec![b], t.refresh(1_700, |_| Some(b)), "old place expired");
+
+    assert_eq!(vec![b], t.refresh(1_800, |_| None), "closing animation");
+    t.scanned(&[], 1_900);
+    assert_eq!(vec![b], t.refresh(2_200, |_| Some(b)));
+    assert!(t.refresh(2_201, |_| Some(b)).is_empty(), "gone for KEEP_MS");
 }
 
 #[test]

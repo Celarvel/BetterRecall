@@ -2863,6 +2863,26 @@ fn denied_window_clears_the_queued_screenshot_s20_a1() {
 }
 
 #[test]
+fn replay_masks_include_where_a_denied_window_was_just_seen_s20_a9() {
+    let _why = br_testwhy::why!("s20 A9/G11: replay masks were only the rectangles of the last guard scan, so a moved, closed or minimized private window was recorded beside or without its mask; masks() must add the recent places");
+    let guard = make_guard();
+    guard.set_snapshot_for_test(fresh_snap(HashMap::new(), GuardDecision::ALLOWED));
+    let cs = CaptureService::new(
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard.clone(),
+        None,
+        None,
+        false,
+    );
+    let place = Rect::new(-900_100, -900_100, -900_000, -900_000);
+    assert!(!cs.masks().contains(&place));
+    guard.set_denied_for_test(&[(0, place)]);
+    assert!(cs.masks().contains(&place));
+}
+
+#[test]
 fn s9_describe_does_not_hang_behind_a_worker_start() {
     let _why = br_testwhy::why!("S9 (aafcc58): AgentDescribeRedactor must return STARTING after start_wait instead of hanging indefinitely behind a slow worker boot");
     let reader = SwitchReader::with_answer(|| Ok(card_ocr_result(10, 10, false)));

@@ -24,6 +24,7 @@ use crate::capture::image_codec::ImageCodec;
 use crate::guardrails::{
     BadgeResult, BrowserBadgeDetector, GuardReason, GuardrailPolicy, WindowInspector,
 };
+use crate::native::Rect;
 
 const PW_RENDERFULLCONTENT: u32 = 2;
 const MAX_WIDTH: i32 = 2048;
@@ -127,13 +128,27 @@ pub fn capture_app_max(app: &str, privacy: &PrivacySettings, max_width: i32) -> 
     encode_captured(px, width, height, max_width)
 }
 
-pub fn capture_monitor(monitor: u32, privacy: &PrivacySettings, max_width: i32) -> Result<ThumbData, String> {
+pub fn capture_monitor(
+    monitor: u32,
+    privacy: &PrivacySettings,
+    max_width: i32,
+    recently_denied: &[Rect],
+) -> Result<ThumbData, String> {
     let monitors = list_monitors();
     let idx = monitor.checked_sub(1).ok_or("Monitor must be 1 or greater.")? as usize;
     let rect = *monitors
         .get(idx)
         .ok_or_else(|| format!("Monitor {monitor} was not found."))?;
-    let mut masks: Vec<RECT> = Vec::new();
+    // PRIVACY: a denied window that was just closed or moved can still be on screen, so its last places are masked too.
+    let mut masks: Vec<RECT> = recently_denied
+        .iter()
+        .map(|r| RECT {
+            left: r.left,
+            top: r.top,
+            right: r.right,
+            bottom: r.bottom,
+        })
+        .collect();
     let mut detector: Option<BrowserBadgeDetector> = None;
     // PRIVACY: refuse monitor capture on display-affinity-protected windows and mask own, excluded, and private windows including untitled ones.
     for h in WindowInspector::top_level_windows() {
