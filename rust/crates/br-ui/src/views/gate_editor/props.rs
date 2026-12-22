@@ -81,6 +81,25 @@ impl PropsState {
         self.dirty
     }
 
+    pub fn has_invalid(&self) -> bool {
+        self.fields.iter().any(|f| f.error.is_some())
+    }
+
+    pub fn invalid_lines(&self) -> Vec<String> {
+        self.fields
+            .iter()
+            .filter_map(|f| f.error.as_ref().map(|e| format!("{}: {e}", tr(f.label))))
+            .collect()
+    }
+
+    pub fn invalid_texts(&self, cx: &App) -> Vec<(FieldKey, String)> {
+        self.fields
+            .iter()
+            .filter(|f| f.error.is_some())
+            .map(|f| (f.key.clone(), f.input.value(cx)))
+            .collect()
+    }
+
     pub fn focus_first(&self, window: &mut Window, cx: &mut gpui::App) {
         match self.fields.first().map(|f| &f.input) {
             Some(FieldInput::Line(i)) => i.update(cx, |st, cx| st.focus(window, cx)),
@@ -381,6 +400,17 @@ impl GateEditor {
 
     pub(crate) fn commit_props(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for i in 0..self.props.fields.len() {
+            self.commit_field(i, window, cx);
+        }
+    }
+
+    pub(crate) fn restore_props(&mut self, texts: Vec<(FieldKey, String)>, window: &mut Window, cx: &mut Context<Self>) {
+        for (key, text) in texts {
+            let Some(i) = self.props.fields.iter().position(|f| f.key == key) else { continue };
+            match &self.props.fields[i].input {
+                FieldInput::Line(input) => input.update(cx, |st, cx| st.set_value(text, window, cx)),
+                FieldInput::Area(input) => input.update(cx, |st, cx| st.set_value(text, window, cx)),
+            }
             self.commit_field(i, window, cx);
         }
     }

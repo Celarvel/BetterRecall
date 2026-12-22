@@ -540,6 +540,8 @@ impl DangerZoneView {
                 this.purge_all_busy = false;
                 match res {
                     Ok(res) => {
+                        // PRIVACY: unsaved rule text can quote captures; it goes with everything else.
+                        cx.defer(crate::views::gate_editor::drop_edits);
                         this.wipe_only = false;
                         this.all_confirm_open = false;
                         this.force_pass = false;

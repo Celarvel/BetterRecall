@@ -194,6 +194,7 @@ struct KeptEdit {
     base: String,
     view: EditorView,
     rule: Option<String>,
+    invalid: Option<(Selection, Vec<(props::FieldKey, String)>)>,
 }
 
 #[derive(Default)]
@@ -287,6 +288,16 @@ pub fn close_now(cx: &mut App) {
         .flatten();
     if kept.is_some() {
         cx.set_global(KeptGlobal(kept));
+    }
+}
+
+pub fn drop_edits(cx: &mut App) {
+    if let Some(handle) = cx.try_global::<EditorGlobal>().and_then(|g| g.0.as_ref()).map(|s| s.handle) {
+        cx.set_global(EditorGlobal(None));
+        let _ = handle.update(cx, |_, window, _| window.remove_window());
+    }
+    if cx.has_global::<KeptGlobal>() {
+        cx.set_global(KeptGlobal(None));
     }
 }
 
@@ -651,23 +662,39 @@ impl GateEditor {
             base: self.base.clone(),
             view: self.view,
             rule: self.selected_rule_name(),
+            invalid: self
+                .selection
+                .clone()
+                .map(|s| (s, self.props.invalid_texts(cx)))
+                .filter(|(_, texts)| !texts.is_empty()),
         })
     }
 
     fn restore(&mut self, kept: KeptEdit, asked: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        if kept.text == self.text {
+        if kept.text == self.text && kept.invalid.is_none() {
             return;
         }
-        self.push_undo();
-        self.text = kept.text;
-        self.base = kept.base;
+        if kept.text != self.text {
+            self.push_undo();
+            self.text = kept.text;
+            self.base = kept.base;
+        }
         self.view = kept.view;
         self.after_text_replaced(window, cx);
+        let rule = kept.rule.clone();
         let idx = self.doc.as_ref().and_then(|d| {
             [asked, kept.rule].into_iter().flatten().find_map(|name| graph::rule_index(d, &name))
         });
         if idx.is_some() {
             self.select_rule(idx, window, cx);
+        }
+        if let Some((selection, texts)) = kept.invalid
+            && rule == self.selected_rule_name()
+        {
+            self.selection = Some(selection);
+            self.props.invalidate();
+            self.sync_props(window, cx);
+            self.restore_props(texts, window, cx);
         }
         self.status = Some(tr("Your unsaved changes from before the lock are back.").to_string());
     }
@@ -840,7 +867,7 @@ impl GateEditor {
     }
 
     pub(crate) fn is_dirty(&self) -> bool {
-        self.text != self.saved_text
+        self.text != self.saved_text || self.props.has_invalid()
     }
 
     pub(crate) fn push_undo(&mut self) {
@@ -1120,6 +1147,12 @@ impl GateEditor {
         }
         match view {
             EditorView::Code => {
+                self.commit_props(window, cx);
+                if self.props.has_invalid() {
+                    self.errors = self.props.invalid_lines();
+                    cx.notify();
+                    return;
+                }
                 self.view = EditorView::Code;
                 self.sync_code(false, window, cx);
                 self.focus_view(window, cx);
@@ -1159,6 +1192,12 @@ impl GateEditor {
         self.commit_props(window, cx);
         if let Some((msg, _)) = &self.parse_error {
             self.errors = vec![msg.clone()];
+            cx.notify();
+            return;
+        }
+        if self.props.has_invalid() {
+            self.errors = self.props.invalid_lines();
+            self.close_after_save = false;
             cx.notify();
             return;
         }
