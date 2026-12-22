@@ -38,7 +38,7 @@ use crate::i18n::{tr, trf, trn};
 use crate::mock::{
     AgentApi, AgentErrorKind, CaptureItem, DescribePreview, FacetsReply, FreshPurge, KindFilter,
     PURGE_CONFIRM_ROUNDS, PurgeScope, purge_confirm_fresh,
-    ResultGroup, SearchQuery, TimeRange, app_name, friendly_error_text, provider_display_name,
+    ResultGroup, ResultGroupKind, SearchQuery, TimeRange, app_name, friendly_error_text, provider_display_name,
     status_full_parts,
 };
 use crate::platform;
@@ -151,6 +151,8 @@ pub struct LauncherView {
     message_text: String,
     is_busy: bool,
     results_query: String,
+    results_key: Option<String>,
+    rerun_place: Option<ResultsPlace>,
 
     detail: DetailState,
     thumbs: ThumbnailCache,
@@ -172,6 +174,28 @@ pub struct LauncherView {
     close_seq: u64,
 
     _subscriptions: Vec<Subscription>,
+}
+
+#[derive(Debug, Default)]
+struct ResultsPlace {
+    selected: Option<String>,
+    expanded: Vec<ResultGroupKind>,
+}
+
+fn expanded_kinds(groups: &[ResultGroup]) -> Vec<ResultGroupKind> {
+    groups
+        .iter()
+        .filter(|g| g.visible().len() > ResultGroup::PREVIEW)
+        .map(|g| g.kind)
+        .collect()
+}
+
+fn regroup(items: Vec<CaptureItem>, expanded: &[ResultGroupKind]) -> Vec<ResultGroup> {
+    let mut groups = ResultGroup::build(items);
+    for g in groups.iter_mut().filter(|g| expanded.contains(&g.kind)) {
+        g.show_all();
+    }
+    groups
 }
 
 const CARD_H: f32 = 178.0;
@@ -410,6 +434,8 @@ impl LauncherView {
             save_picker_open: false,
             is_busy: false,
             results_query: String::new(),
+            results_key: None,
+            rerun_place: None,
             detail: DetailState::default(),
             thumbs: ThumbnailCache::default(),
             active_dropdown: None,
@@ -816,6 +842,9 @@ impl LauncherView {
         }
         if ev.truncated {
             self.drop_viewer(cx);
+            if !self.flat_results.is_empty() && !self.query_text.trim().is_empty() {
+                self.rerun_place = Some(self.results_place());
+            }
             self.clear_results();
             self.thumbs.clear_live();
             flush_retired_images_later(cx);
@@ -1108,6 +1137,8 @@ impl LauncherView {
         self.facets_seq = self.facets_seq.wrapping_add(1);
         self.detail_seq = self.detail_seq.wrapping_add(1);
         self.search_key = None;
+        self.results_key = None;
+        self.rerun_place = None;
         self.clear_results();
         self.history.clear();
         self.history_selected = None;
@@ -1237,6 +1268,7 @@ impl LauncherView {
         let trimmed = self.query_text.trim();
         if trimmed.is_empty() {
             self.search_key = None;
+            self.results_key = None;
             self.clear_results();
             self.detail.clear();
             self.message_text = tr("Type to search. Arrow keys move, Esc hides.").to_string();
@@ -1272,7 +1304,16 @@ impl LauncherView {
                 if seq != this.search_seq {
                     return;
                 }
-                let open_id = this.viewer.as_ref().and_then(|_| this.viewer_item()).map(|i| i.id);
+                let stored = this.rerun_place.take();
+                let same = this.results_key == this.search_key;
+                let place = if same {
+                    stored.unwrap_or_else(|| this.results_place())
+                } else {
+                    ResultsPlace {
+                        selected: this.viewer.as_ref().and_then(|_| this.viewer_item()).map(|i| i.id),
+                        expanded: Vec::new(),
+                    }
+                };
                 match res {
                     Ok(resp) => {
                         let items: Vec<CaptureItem> = resp
@@ -1280,17 +1321,21 @@ impl LauncherView {
                             .iter()
                             .map(|h| CaptureItem::from_hit(h, &q_text, now))
                             .collect();
-                        this.groups = ResultGroup::build(items);
+                        this.groups = regroup(items, &place.expanded);
                         this.results_query = q_text.clone();
+                        this.results_key = this.search_key.clone();
                         this.rebuild_flat();
                         let total = this.total_result_count();
                         this.message_text = result_message(total, resp.degraded.as_deref());
-                        let open_at = open_id
+                        let kept_at = place
+                            .selected
                             .and_then(|id| this.flat_results.iter().position(|i| i.id == id));
-                        this.set_selected_index(open_at.or(Some(0)), cx);
-                        this.sync_viewer_after_removal(open_at, cx);
-                        this.results_scroll.set_offset(gpui::point(px(0.0), px(0.0)));
-                        this.scroll_selected_into_view();
+                        this.set_selected_index(kept_at.or(Some(0)), cx);
+                        this.sync_viewer_after_removal(kept_at, cx);
+                        if !same || kept_at.is_none() {
+                            this.results_scroll.set_offset(gpui::point(px(0.0), px(0.0)));
+                            this.scroll_selected_into_view();
+                        }
                         if this.pending_open_menu {
                             this.pending_open_menu = false;
                             if let Some(first) = this.flat_results.first().cloned() {
@@ -1313,6 +1358,7 @@ impl LauncherView {
                         this.detail.clear();
                         this.message_text = err.message;
                         this.search_key = None;
+                        this.results_key = None;
                     }
                 }
                 this.is_busy = false;
@@ -2033,6 +2079,13 @@ impl LauncherView {
                 f32::from(self.results_scroll.bounds().origin.y + self.results_scroll.offset().y) + y,
             ),
             None => (280.0, 157.0),
+        }
+    }
+
+    fn results_place(&self) -> ResultsPlace {
+        ResultsPlace {
+            selected: self.viewer_item().map(|i| i.id),
+            expanded: expanded_kinds(&self.groups),
         }
     }
 
@@ -3831,6 +3884,28 @@ mod search_key_tests {
 mod selection_tests {
     use super::*;
     use crate::mock::{MockAgent, MockOptions};
+
+    #[test]
+    fn rerun_of_the_same_search_keeps_expanded_groups_s21_g14() {
+        let _why = br_testwhy::why!("s21 G14 review: a reconnect or a large removal ran the same search again and collapsed Show all, so selection and scroll went back to the top; regroup expands the same groups again");
+        let agent = MockAgent::new(MockOptions::default());
+        let now = agent.now();
+        let items: Vec<CaptureItem> = agent
+            .timeline(now - chrono::Duration::days(7), now, 60)
+            .unwrap()
+            .iter()
+            .map(|m| CaptureItem::from_meta(m, now))
+            .collect();
+        let mut groups = regroup(items.clone(), &[]);
+        assert!(expanded_kinds(&groups).is_empty());
+        let big = groups.iter().position(ResultGroup::has_more).expect("a group with more than three");
+        groups[big].show_all();
+        let open = expanded_kinds(&groups);
+        assert_eq!(vec![groups[big].kind], open);
+        let again = regroup(items, &open);
+        assert!(!again[big].has_more());
+        assert_eq!(open, expanded_kinds(&again));
+    }
 
     #[test]
     fn arrow_keys_scroll_the_selected_result_into_view_s21_g14() {
