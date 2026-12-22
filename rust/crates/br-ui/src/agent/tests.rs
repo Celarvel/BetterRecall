@@ -463,3 +463,25 @@ fn rule_names_go_to_the_agent_as_json_strings() {
     );
     agent.shutdown();
 }
+
+#[test]
+fn a_cancelled_model_download_asks_the_agent_if_it_still_runs_h20() {
+    let _why = br_testwhy::why!("H20 review: after Cancel the page was free while the agent still wound down, so the next download failed as already running; the models list is read again also when the stream ends early");
+    let list = r#"{"modelsDir":"","repo":"","revision":"","components":[],"fullBytes":0,"minimalBytes":0,"freeBytes":0,"downloading":true}"#;
+    let progress = serde_json::to_string(&br_contracts::ModelsProgress {
+        phase: "downloading".to_string(),
+        done_bytes: 1,
+        total_bytes: 10,
+        file: None,
+        error: None,
+    })
+    .unwrap();
+    let server = FakeLineServer::new(move |l| ok(if l == "models list" { list } else { &progress }));
+    let (tx, _rx) = async_channel::unbounded();
+    let agent = PipeAgent::with_pipe(server.name.clone(), PipeTrust::OwnProcess, std::path::PathBuf::new(), tx);
+    let source = br_core::CancelSource::new();
+    let ct = source.token();
+    assert!(agent.models_download_stream("full", &|_| source.cancel(), &ct).is_err());
+    assert!(agent.models_list().downloading, "{:?}", server.received());
+    agent.shutdown();
+}
