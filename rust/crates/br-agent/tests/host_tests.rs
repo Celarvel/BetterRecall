@@ -2273,7 +2273,7 @@ fn a_panic_delete_stays_owed_until_its_images_are_gone() {
     drop((agent, core));
     let month = DataPaths::keyframes_dir(dir.path()).join(format!("{}.db", cap.ts.format("%Y-%m")));
     let bytes = fs::read(&month).unwrap();
-    fs::write(&month, vec![0x5Au8; 8192]).unwrap();
+    fs::write(&month, (0..8192u32).map(|i| (i % 251) as u8).collect::<Vec<u8>>()).unwrap();
 
     let (core, agent) = dpapi_host(dir.path());
     core.open_store(&CancelToken::none()).unwrap();
