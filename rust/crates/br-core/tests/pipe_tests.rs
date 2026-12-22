@@ -797,6 +797,61 @@ fn peer_gone_turns_true_when_the_client_end_closes_sweep11_c4() {
 }
 
 #[test]
+fn a_long_message_is_read_in_parts_from_a_message_pipe_j13() {
+    let _why = br_testwhy::why!("0.8.0 J13: PipeStream::read returned an error when a message was longer than the buffer (ERROR_MORE_DATA); the Gate pipe action uses this stream for other programs' message pipes, so the first part is returned and the next read goes on");
+    use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
+    };
+    use windows::Win32::System::Pipes::{
+        CreateNamedPipeW, PIPE_READMODE_MESSAGE, PIPE_TYPE_MESSAGE, PIPE_WAIT,
+    };
+    use windows::core::HSTRING;
+
+    let name = HSTRING::from(format!(r"\\.\pipe\{}", test_pipe_name("moredata")));
+    // SAFETY: name is a valid NUL-terminated UTF-16 pipe path; server handle is wrapped in PipeStream below.
+    let server = unsafe {
+        CreateNamedPipeW(
+            &name,
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+            PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT,
+            1,
+            4096,
+            4096,
+            0,
+            None,
+        )
+    };
+    assert!(!server.is_invalid(), "CreateNamedPipeW failed: {}", std::io::Error::last_os_error());
+    // SAFETY: server was just created by CreateNamedPipeW with FILE_FLAG_OVERLAPPED and is uniquely owned here.
+    let stream = unsafe { br_core::PipeStream::from_raw_handle(server) }.expect("wrap server");
+    // SAFETY: name is a valid NUL-terminated UTF-16 pipe path; the client handle is owned by the stream below.
+    let client = unsafe {
+        CreateFileW(&name, (GENERIC_READ | GENERIC_WRITE).0, FILE_SHARE_NONE, None, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, None)
+    }
+    .expect("client connect");
+    // SAFETY: client was just opened with FILE_FLAG_OVERLAPPED and is uniquely owned here.
+    let client = unsafe { br_core::PipeStream::from_raw_handle(client) }.expect("wrap client");
+    let ct = CancelToken::none();
+    let wait = Some(Duration::from_secs(5));
+    let mut buf = [0u8; 4];
+
+    client.write_all(b"abcdefg", wait, &ct).unwrap();
+    assert_eq!(4, stream.read(&mut buf, wait, &ct).expect("first part, message already there"));
+    assert_eq!(b"abcd", &buf);
+    assert_eq!(3, stream.read(&mut buf, wait, &ct).unwrap());
+
+    let late = client.clone();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        late.write_all(b"abcdefg", wait, &CancelToken::none()).unwrap();
+    });
+    assert_eq!(4, stream.read(&mut buf, wait, &ct).expect("first part, read was waiting"));
+    assert_eq!(3, stream.read(&mut buf, wait, &ct).unwrap());
+    writer.join().unwrap();
+}
+
+#[test]
 fn image_moved_away_after_start_is_not_still_at_path() {
     let _why = br_testwhy::why!("F1r1 (2cba37b): renamed-away and replaced pipe client passed path/hash trust; pipe trust must compare volume and file ID of the running image (agents.md 3.4, 5)");
     let dir = common::test_tmp_root().join(format!("f1r1-{}", std::process::id()));
