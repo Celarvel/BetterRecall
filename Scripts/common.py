@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) Celarvel
 """Helpers shared by the build and release scripts (dev_build.py, build_installer.py, release_layout.py,
-sandbox_sign_test.py, virustotal_check.py)."""
+virustotal_check.py)."""
 
 import hashlib
 import subprocess
