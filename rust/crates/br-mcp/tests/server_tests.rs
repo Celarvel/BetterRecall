@@ -1080,3 +1080,27 @@ fn a_full_mcp_pipe_is_reported_as_busy_e12() {
     drop(held);
     server.stop();
 }
+
+#[test]
+fn null_arguments_count_as_not_given_s21_e12() {
+    let _why = br_testwhy::why!("s21 E12: models that fill unused arguments with null got 'Invalid limit.' and similar errors; null is the same as leaving the argument out");
+    let sent = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = sent.clone();
+    let mut server = McpServer::new(move |line: &str| {
+        log.lock().unwrap().push(line.to_string());
+        PipeAnswer::ok(r#"{"results":[],"count":0,"hasMore":false}"#)
+    });
+    for (name, args) in [
+        ("search_history", r#"{"q":"acme","limit":null,"from":null,"to":null,"app":null,"kind":null,"mode":null,"cursor":null}"#),
+        ("get_transcript", r#"{"from":"2026-01-01T00:00:00Z","to":null,"source":null}"#),
+    ] {
+        let reply = server
+            .handle(&format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"{name}","arguments":{args}}}}}"#
+            ))
+            .unwrap();
+        assert!(!reply.contains("Invalid"), "{reply}");
+        let line = sent.lock().unwrap().last().cloned().expect("sent to the agent");
+        assert!(!line.contains("null"), "{line}");
+    }
+}
