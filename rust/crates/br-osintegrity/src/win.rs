@@ -103,7 +103,8 @@ const OLE_TO_UNIX_DAYS: i64 = 25_569;
 
 const MAX_TASK_FOLDER_DEPTH: usize = 32;
 
-const MAX_WUA_HISTORY_SCAN: i32 = 50;
+const WUA_HISTORY_PAGE: i32 = 50;
+const MAX_WUA_HISTORY_SCAN: i32 = 4000;
 
 struct ComGuard {
     should_uninit: bool,
@@ -967,6 +968,17 @@ fn security_center_defender_is_active() -> Option<bool> {
     }
 }
 
+fn read_text_lossy(path: &Path) -> std::io::Result<String> {
+    Ok(String::from_utf8_lossy(&fs::read(path)?).into_owned())
+}
+
+fn is_windows_update_title(title: &str) -> bool {
+    let store_app = title.split_once('-').is_some_and(|(id, _)| {
+        id.len() == 12 && id.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    });
+    !store_app && !title.contains("KB2267602") && !title.contains("KB4052623")
+}
+
 fn ole_date_to_ymd(ole_date: f64) -> Option<DateYmd> {
     if !ole_date.is_finite() || ole_date < 1.0 {
         return None;
@@ -1562,41 +1574,52 @@ impl SystemProvider for WindowsProvider {
             return Ok(None);
         }
         let scan = total.min(MAX_WUA_HISTORY_SCAN);
-        // SAFETY: searcher is valid and 0..scan is within 0..total.
-        let history = unsafe { searcher.QueryHistory(0, scan) }
-            .map_err(|e| map_com_err("QueryHistory", &e))?;
-        // SAFETY: history is a valid IUpdateHistoryEntryCollection COM interface.
-        let count = unsafe { history.Count() }.map_err(|e| map_com_err("History::Count", &e))?;
         let mut latest: Option<DateYmd> = None;
-        for idx in 0..count {
-            // SAFETY: history is valid and idx is within 0..count.
-            let Ok(entry) = (unsafe { history.get_Item(idx) }) else {
-                continue;
-            };
-            // SAFETY: entry is a valid IUpdateHistoryEntry COM interface.
-            let op = unsafe { entry.Operation() }.ok();
-            // SAFETY: same live objects and thread as the call above.
-            let res = unsafe { entry.ResultCode() }.ok();
-            if op != Some(uoInstallation) {
-                continue;
+        let mut oldest: Option<DateYmd> = None;
+        let mut start = 0;
+        while start < scan && latest.is_none() {
+            let page = (scan - start).min(WUA_HISTORY_PAGE);
+            // SAFETY: searcher is valid and start..start + page is within 0..total.
+            let history = unsafe { searcher.QueryHistory(start, page) }
+                .map_err(|e| map_com_err("QueryHistory", &e))?;
+            // SAFETY: history is a valid IUpdateHistoryEntryCollection COM interface.
+            let count = unsafe { history.Count() }.map_err(|e| map_com_err("History::Count", &e))?;
+            for idx in 0..count {
+                // SAFETY: history is valid and idx is within 0..count.
+                let Ok(entry) = (unsafe { history.get_Item(idx) }) else {
+                    continue;
+                };
+                // SAFETY: entry is a valid IUpdateHistoryEntry COM interface returning an OLE DATE f64.
+                let Some(ymd) = unsafe { entry.Date() }.ok().and_then(ole_date_to_ymd) else {
+                    continue;
+                };
+                if oldest.is_none_or(|cur| ymd < cur) {
+                    oldest = Some(ymd);
+                }
+                // SAFETY: entry is a valid IUpdateHistoryEntry COM interface.
+                let op = unsafe { entry.Operation() }.ok();
+                // SAFETY: same live objects and thread as the call above.
+                let res = unsafe { entry.ResultCode() }.ok();
+                if op != Some(uoInstallation) {
+                    continue;
+                }
+                if res != Some(orcSucceeded) && res != Some(orcSucceededWithErrors) {
+                    continue;
+                }
+                // SAFETY: same live objects and thread as the call above.
+                let title = unsafe { entry.Title() }.map(|t| t.to_string()).unwrap_or_default();
+                if is_windows_update_title(&title) && latest.is_none_or(|cur| ymd > cur) {
+                    latest = Some(ymd);
+                }
             }
-            if res != Some(orcSucceeded) && res != Some(orcSucceededWithErrors) {
-                continue;
-            }
-            // SAFETY: entry is a valid IUpdateHistoryEntry COM interface returning an OLE DATE f64.
-            if let Ok(ole_date) = unsafe { entry.Date() }
-                && let Some(ymd) = ole_date_to_ymd(ole_date)
-                && latest.is_none_or(|cur| ymd > cur)
-            {
-                latest = Some(ymd);
-            }
+            start += page;
         }
-        Ok(latest)
+        Ok(latest.or(oldest))
     }
 
     fn read_hosts_file(&self) -> Result<Option<String>, ProviderError> {
         let path = self.system32_dir()?.join("drivers").join("etc").join("hosts");
-        match fs::read_to_string(&path) {
+        match read_text_lossy(&path) {
             Ok(text) => Ok(Some(text)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
@@ -1737,7 +1760,7 @@ impl SystemProvider for WindowsProvider {
 
 #[cfg(test)]
 mod tests {
-    use super::{SigState, WindowsProvider, signer_state};
+    use super::{SigState, WindowsProvider, is_windows_update_title, read_text_lossy, signer_state};
     use crate::provider::SystemProvider;
 
     #[test]
@@ -1752,6 +1775,38 @@ mod tests {
             SigState::MicrosoftSigned
         );
         assert_eq!(signer_state(String::new(), false), SigState::Unsigned);
+    }
+
+    #[test]
+    fn defender_and_store_entries_are_not_windows_updates_b10() {
+        let _why = br_testwhy::why!("0.7.1 B10: Defender definitions, installed several times a day, counted as Windows updates, so a PC without updates for 60 days was never reported; they, the Defender platform and Store apps are skipped");
+        for no in [
+            "Security Intelligence Update for Microsoft Defender Antivirus - KB2267602 (Version 1.467.117.0) - Current Channel (Broad)",
+            "Update for Microsoft Defender Antivirus antimalware platform - KB4052623 (Version 4.18.26100.1)",
+            "9NRZT3Q9R3DL-Microsoft.WindowsAppRuntime.2",
+        ] {
+            assert!(!is_windows_update_title(no), "{no}");
+        }
+        for yes in [
+            "Windows 11 Insider Preview 29728.1002 (rs_prerelease)",
+            "2026-12 Cumulative Update for Windows 11 Version 25H2 for x64-based Systems (KB5072033) (26200.7462)",
+            "Advanced Micro Devices, Inc. Driver Update (32.0.21030.2001)",
+            "",
+        ] {
+            assert!(is_windows_update_title(yes), "{yes}");
+        }
+    }
+
+    #[test]
+    fn a_hosts_file_with_other_bytes_is_still_read_b18() {
+        let _why = br_testwhy::why!("0.7.1 B18: one byte that is not UTF-8, for example in a comment, stopped the hosts file check; such bytes are replaced and the entries are still checked");
+        let dir = std::env::var_os("BR_TEST_TMP").map_or_else(std::env::temp_dir, std::path::PathBuf::from);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("br-hosts-{}.txt", std::process::id()));
+        std::fs::write(&path, b"# caf\xE9\r\n0.0.0.0 github.com\r\n").unwrap();
+        let text = read_text_lossy(&path);
+        let _ = std::fs::remove_file(&path);
+        assert!(text.unwrap().contains("0.0.0.0 github.com"));
     }
 
     #[test]
