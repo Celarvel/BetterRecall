@@ -1074,3 +1074,25 @@ fn retention_that_cannot_delete_an_image_still_clears_the_rest() {
     s.run_maintenance(&set, true).expect("next run");
     assert_eq!(s.keyframe_count_for_test().expect("cnt"), 0);
 }
+
+#[test]
+fn deleting_for_space_reports_images_it_could_not_delete() {
+    let _why = br_testwhy::why!("r-embed2 E1: rows whose images stayed on disk counted as freed space, so one storage check deleted a whole month; the error comes back and the guard stops after one batch");
+    let t = TempStore::new();
+    let ts = Utc::now() - ChronoDuration::days(1);
+    for i in 0..6 {
+        t.store()
+            .add_screen_capture(&screen(ts + ChronoDuration::seconds(i), "chrome.exe", "x", true))
+            .expect("add");
+    }
+    let lock = raw_month_db(&t, ts);
+    lock.exec_batch("BEGIN IMMEDIATE").expect("lock");
+    let res = t.store().delete_for_space(2);
+    lock.exec_batch("ROLLBACK").expect("unlock");
+    assert!(
+        matches!(res, Err(br_core::StoreError::ImagesLeft { rows: 2, images: 2, .. })),
+        "{res:?}"
+    );
+    assert_eq!(4, t.store().pending_embedding_count().expect("rows left"));
+    assert_eq!(2, t.store().delete_for_space(2).expect("free again"));
+}

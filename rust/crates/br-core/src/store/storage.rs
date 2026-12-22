@@ -228,7 +228,14 @@ impl EncryptedStore {
                     if rids.is_empty() {
                         break;
                     }
-                    total += self.delete_expired_locked(&mut st, &rids)?;
+                    total += match self.delete_rows_locked(&mut st, &rids) {
+                        Err(StoreError::ImagesLeft { rows, images, reason }) => {
+                            let e = StoreError::ImagesLeft { rows: total + rows, images, reason };
+                            Log::warn_err("storage: no space freed", &e.to_string());
+                            return Err(e);
+                        }
+                        r => r?,
+                    };
                 }
                 if total > 0 {
                     self.drop_empty_month_files_locked(&mut st)?;
