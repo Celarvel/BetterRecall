@@ -13,9 +13,11 @@ with CREATE_NO_WINDOW, cargo gets one hidden console that all children inherit.
 Tests named in Scripts/timing_tests.txt are skipped in the main pass and run afterwards one at a
 time, since they need exact timing. Failed tests are rerun alone once; a test that passes alone
 is reported as FLAKY (congestion), not FAILED. Use --no-retry to turn that off.
+A test program that crashes is listed as CRASHED and always fails the run.
 
-Prints a summary (passed, failed, flaky, failing test names) and the log path.
-Exit 0 when every test passed, 1 on failures, 2 when cargo itself failed.
+Prints a summary (passed, failed, flaky, crashed, failing test names) and the log path.
+Exit 0 when every test passed, 1 on failures, 2 when a test program crashed or cargo itself failed.
+--self-test checks the parser of cargo's output.
 """
 
 import argparse
@@ -24,6 +26,7 @@ import os
 import re
 import subprocess
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -36,6 +39,9 @@ BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
 RESULT_RE = re.compile(r"^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored")
 FAILED_RE = re.compile(r"^test (\S+) \.\.\. FAILED$")
 FAILED_LIST_RE = re.compile(r"^    (\S+)$")
+TARGET_RE = re.compile(r"^\s+(?:Running|Doc-tests) \S")
+TARGET_FAILED_RE = re.compile(r"^error: .* to rerun pass `(.+)`$")
+BAD_EXIT_RE = re.compile(r"^  process didn't exit successfully: .*\((exit code: [^)]*)\)$")
 
 
 def build_env() -> dict:
@@ -77,8 +83,12 @@ def main() -> int:
     ap.add_argument("-p", "--package", action="append", default=[], help="crate to test (repeatable); default: whole workspace")
     ap.add_argument("--fail-fast", action="store_true", help="stop at the first failing test binary")
     ap.add_argument("--no-retry", action="store_true", help="do not rerun failed tests one at a time")
+    ap.add_argument("--self-test", action="store_true", help="check the output parser and exit")
     ap.add_argument("rest", nargs=argparse.REMAINDER, help="after --: arguments passed to cargo test")
     args = ap.parse_args()
+    if args.self_test:
+        self_test()
+        return 0
 
     rest = args.rest[1:] if args.rest[:1] == ["--"] else args.rest
     filtered = any(not r.startswith("-") for r in rest)
@@ -98,23 +108,25 @@ def main() -> int:
 
     passed = failed = ignored = 0
     failing: list[str] = []
+    crashed: list[str] = []
     code = 0
     with open(log_path, "w", encoding="utf-8", errors="replace") as log:
         for label, cmd in passes:
-            p, f, i, names, c = run_pass(cmd, log, label)
-            passed += p
-            failed += f
-            ignored += i
-            failing += [n for n in names if n not in failing]
-            if not names:
-                code = code or c
+            r = run_pass(cmd, log, label)
+            passed += r.passed
+            failed += r.failed
+            ignored += r.ignored
+            failing += [n for n in r.failing if n not in failing]
+            crashed += r.crashed
+            if r.crashed or not r.failing:
+                code = code or r.code
         flaky: list[str] = []
         if failing and not args.no_retry and len(failing) <= 40:
             still: list[str] = []
             for name in failing:
                 cmd = base_cmd(args) + ["--", name, "--exact", "--test-threads=1"]
-                p, f, _, names, _ = run_pass(cmd, log, f"retry {name}")
-                if p > 0 and f == 0 and not names:
+                r = run_pass(cmd, log, f"retry {name}")
+                if r.passed > 0 and r.failed == 0 and r.code == 0:
                     flaky.append(name)
                 else:
                     still.append(name)
@@ -127,6 +139,8 @@ def main() -> int:
         print(f"FLAKY {name} (failed in the full run, passed alone)")
     for name in failing:
         print(f"FAILED {name}")
+    for target in crashed:
+        print(f"CRASHED {target}")
     print(f"log: {log_path}")
     if failing:
         return 1
@@ -136,11 +150,18 @@ def main() -> int:
     return 0
 
 
-def run_pass(cmd: list[str], log, label: str):
+@dataclass
+class Pass:
+    passed: int = 0
+    failed: int = 0
+    ignored: int = 0
+    failing: list[str] = field(default_factory=list)
+    crashed: list[str] = field(default_factory=list)
+    code: int = 0
+
+
+def run_pass(cmd: list[str], log, label: str) -> Pass:
     flags = CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 0
-    passed = failed = ignored = 0
-    failing: list[str] = []
-    in_failures_list = False
     log.write(f"== {label}: " + " ".join(cmd) + "\n")
     log.flush()
     start = os.path.getsize(log.name)
@@ -159,27 +180,107 @@ def run_pass(cmd: list[str], log, label: str):
         f.seek(start)
         text = f.read().decode("utf-8", errors="replace")
     log.seek(0, os.SEEK_END)
-    for line in text.splitlines():
-        s = line.rstrip("\r\n")
+    r = parse_output(text)
+    r.code = code
+    return r
+
+
+def parse_output(text: str) -> Pass:
+    r = Pass()
+    in_failures_list = has_result = False
+    named: set[str] = set()
+    target = ""
+
+    def add(name: str) -> None:
+        named.add(name)
+        if name not in r.failing:
+            r.failing.append(name)
+
+    for s in text.splitlines():
+        if TARGET_RE.match(s):
+            in_failures_list = has_result = False
+            named.clear()
+            target = ""
+            continue
         m = RESULT_RE.match(s)
         if m:
-            passed += int(m.group(1))
-            failed += int(m.group(2))
-            ignored += int(m.group(3))
+            r.passed += int(m.group(1))
+            r.failed += int(m.group(2))
+            r.ignored += int(m.group(3))
             in_failures_list = False
+            has_result = True
+            continue
+        m = TARGET_FAILED_RE.match(s)
+        if m:
+            target = m.group(1)
+            if not (has_result and named):
+                r.crashed.append(target)
+            continue
+        m = BAD_EXIT_RE.match(s)
+        if m and target:
+            if target in r.crashed:
+                r.crashed.remove(target)
+            r.crashed.append(f"{target} ({m.group(1)})")
             continue
         m = FAILED_RE.match(s)
-        if m and m.group(1) not in failing:
-            failing.append(m.group(1))
+        if m:
+            add(m.group(1))
             continue
         if s == "failures:":
             in_failures_list = True
             continue
         if in_failures_list:
             m = FAILED_LIST_RE.match(s)
-            if m and m.group(1) not in failing:
-                failing.append(m.group(1))
-    return passed, failed, ignored, failing, code
+            if m:
+                add(m.group(1))
+    return r
+
+
+def self_test() -> None:
+    flaky = """
+     Running tests\\host_tests.rs (target\\debug\\deps\\host_tests-1.exe)
+
+running 2 tests
+test one ... ok
+test two ... FAILED
+
+failures:
+    two
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+error: test failed, to rerun pass `-p br-agent --test host_tests`
+"""
+    crash = """
+     Running tests\\engine_tests.rs (target\\debug\\deps\\engine_tests-1.exe)
+
+running 9 tests
+test three ... ok
+error: test failed, to rerun pass `-p br-worker --test engine_tests`
+
+Caused by:
+  process didn't exit successfully: `target\\debug\\deps\\engine_tests-1.exe --skip a (b)` (exit code: 0xc0000005, STATUS_ACCESS_VIOLATION)
+note: test exited abnormally; to see the full output pass --no-capture to the harness.
+"""
+    tail = """
+error: 2 targets failed:
+    `-p br-agent --test host_tests`
+    `-p br-worker --test engine_tests`
+"""
+    want = "-p br-worker --test engine_tests (exit code: 0xc0000005, STATUS_ACCESS_VIOLATION)"
+    r = parse_output(flaky + tail)
+    assert (r.passed, r.failed, r.failing, r.crashed) == (1, 1, ["two"], []), r
+    for text in (flaky + crash + tail, crash + flaky + tail):
+        r = parse_output(text)
+        assert r.failing == ["two"] and r.crashed == [want], \
+            f"s20 C3: a crash next to a failed test was lost: {r}"
+    silent = flaky.replace("test two ... FAILED", "").split("failures:")[0] + flaky.split("0.10s")[1]
+    assert parse_output(silent).crashed == ["-p br-agent --test host_tests"], \
+        "s20 C3: a program that ends without a result line counts as crashed"
+    late = flaky + crash.split("engine_tests`\n", 1)[1]
+    assert parse_output(late).crashed == [want.replace("br-worker --test engine", "br-agent --test host")], \
+        "s20 C3: a crash after the summary line counts as crashed"
+    print("run_tests self-test ok")
 
 
 if __name__ == "__main__":
