@@ -2469,3 +2469,26 @@ fn a_check_during_a_download_keeps_the_downloading_state() {
     assert_eq!(host.update_status().unwrap().state, "ready");
     host.shutdown();
 }
+
+#[test]
+fn a_newer_download_forgets_the_older_one_it_deletes() {
+    let _why = br_testwhy::why!("S21-B6: starting the download of a newer version deletes the folder of the older ready one, but the state still named it after a cancel, so the install failed with a missing manifest");
+    let (dir, host, server, key, _launches) = ready_updater("upd-newer-cancel", b"older");
+    host.update_download(&mut |_| {}, &CancelToken::none()).unwrap();
+    assert_eq!(host.update_status().unwrap().downloaded_version.as_deref(), Some("0.3.0"));
+
+    serve_version(&server, "0.3.1", b"newer", &key);
+    let cancel = CancelSource::new();
+    host.update_download(
+        &mut |p| {
+            if p.phase == "downloading" {
+                cancel.cancel();
+            }
+        },
+        &cancel.token(),
+    )
+    .unwrap();
+    assert!(!DataPaths::updates_dir(&dir.path().join("home")).join("0.3.0").exists());
+    assert_eq!(host.update_status().unwrap().downloaded_version, None);
+    host.shutdown();
+}

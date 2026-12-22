@@ -749,6 +749,13 @@ impl UpdateManager {
         }
 
         clean_other_version_dirs(&updates_root, &ver_str);
+        {
+            let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            if rt.persisted.downloaded.as_ref().is_some_and(|d| *d != ver_str) {
+                rt.persisted.downloaded = None;
+                let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
+            }
+        }
 
         let ver_dir = updates_root.join(&ver_str);
         if let Err(e) = fs::create_dir_all(&ver_dir) {
