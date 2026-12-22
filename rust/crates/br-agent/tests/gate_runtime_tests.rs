@@ -357,3 +357,41 @@ fn only_reviewed_file_text_is_saved() {
         assert!(saved().contains(&swapped));
     }
 }
+
+#[test]
+fn deleting_a_capture_leaves_runs_started_without_data_alone() {
+    let _why = br_testwhy::why!("s21 review R1: deleting any capture stopped rules that a script or MCP had started without a payload, because every such run counted as data of unknown source; without a payload there is nothing to drop");
+    let rig = Rig::new("[[rule]]\nname = \"a\"\noutside = true\nmax_running = 2\ntrigger = { manual = true }\nstep = [{ sleep = \"1s\" }, { notify = { text = \"ran {{ payload.payload }}\" } }]\n");
+    let run = |payload: Option<serde_json::Value>| {
+        let call = GateCall::Run { rule: "a".to_string(), dry: false, source: GateSource::Outside, payload, caller: None };
+        rig.rt.call(call, true).unwrap();
+    };
+    run(None);
+    run(Some(json!("SECRET")));
+    rig.rt.on_purged(&PurgeNotice {
+        reason: "purge".to_string(),
+        ids: vec!["other".to_string()],
+        from: None,
+        to: None,
+        newest: None,
+        scope: None,
+    });
+    std::thread::sleep(Duration::from_millis(2_500));
+    let notes = rig.notes.lock().unwrap().clone();
+    assert!(notes.len() == 1 && !notes[0].contains("SECRET"), "{notes:?}");
+}
+
+#[test]
+fn a_harmless_edit_after_a_declined_one_is_saved_without_a_prompt() {
+    let _why = br_testwhy::why!("s21 review R5: after a powerful direct edit was declined and made harmless, applying it still asked for Windows Hello with nothing to review; only changes that need a review ask for one");
+    let rig = Rig::new(TWO_RULES);
+    let begun: serde_json::Value = serde_json::from_str(&rig.rt.call(GateCall::EditBegin, true).unwrap()).unwrap();
+    let file = begun["path"].as_str().unwrap();
+    let apply = || rig.rt.call(GateCall::EditApply { nonce: begun["nonce"].as_str().unwrap().to_string(), presence_ok: false }, true);
+    let powerful = "version = 1\n[[rule]]\nname = \"a\"\ntrigger = { manual = true }\nstep = [{ powershell = { command = \"Write-Output x\" } }]\n";
+    fs::write(file, powerful).unwrap();
+    assert!(apply().unwrap_err().to_string().starts_with("Confirm presence first.\n"));
+    fs::write(file, format!("version = 1\n{TWO_RULES}# harmless\n")).unwrap();
+    apply().unwrap();
+    assert!(rig.rt.call(GateCall::Get, true).unwrap().contains("# harmless"));
+}

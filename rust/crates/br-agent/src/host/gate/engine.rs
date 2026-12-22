@@ -225,7 +225,9 @@ impl HeldDrop {
         if desc.starts_with("transcript:") {
             return (in_window || from.is_some()).then_some(in_window);
         }
-        let never_captured = desc.starts_with("home_assistant:") || matches!(desc, "app_open" | "app_exit" | "file");
+        let never_captured = desc.starts_with("home_assistant:")
+            || matches!(desc, "app_open" | "app_exit" | "file")
+            || (desc.starts_with("manual:") && payload.get("payload").is_none());
         never_captured.then_some(false)
     }
 

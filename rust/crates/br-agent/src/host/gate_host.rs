@@ -1118,11 +1118,11 @@ impl GateRuntime {
     fn apply_file(&self, path: &Path, text: &str, presence_ok: bool, all: bool) -> Result<String, AgentError> {
         let set = self.checked(text)?;
         let hash = br_core::rules_hash(text);
-        let needed = all || self.needs_presence(&set);
-        let shown = self.lock().reviewed.insert(path.to_path_buf(), hash.clone());
-        let same = shown.as_ref() == Some(&hash);
-        if (needed && !(presence_ok && same)) || (shown.is_some() && !same) {
-            return Err(self.presence_error(&set, all));
+        if all || self.needs_presence(&set) {
+            let shown = self.lock().reviewed.insert(path.to_path_buf(), hash.clone());
+            if !presence_ok || shown.as_ref() != Some(&hash) {
+                return Err(self.presence_error(&set, all));
+            }
         }
         let r = self.save(set)?;
         self.lock().reviewed.remove(path);
