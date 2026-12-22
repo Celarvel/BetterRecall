@@ -3270,6 +3270,15 @@ impl AgentHost {
         }
     }
 
+    // PRIVACY: While Windows sends no lock events, the lock state is read once a second instead.
+    pub fn match_lock_state(&self, locked: Option<bool>) {
+        match (self.session_locked.load(Ordering::Acquire), locked) {
+            (false, Some(true)) => self.on_session_changed(WTS_SESSION_LOCK),
+            (true, Some(false)) => self.on_session_changed(WTS_SESSION_UNLOCK),
+            _ => {}
+        }
+    }
+
     pub fn on_session_changed(&self, code: i32) {
         let s = self.settings();
         let connect = matches!(code, WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT);
@@ -3981,6 +3990,15 @@ impl AgentHost {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
         {
+            if !win.session_events_on() {
+                let (me, win_cb) = (Arc::downgrade(self), win.clone());
+                win.invoke(move || {
+                    win_cb.register_session_events();
+                    if let Some(h) = me.upgrade() {
+                        h.match_lock_state(session_locked_now());
+                    }
+                });
+            }
             if check_lock {
                 let me = Arc::downgrade(self);
                 win.invoke(move || {

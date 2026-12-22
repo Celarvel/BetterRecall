@@ -154,6 +154,8 @@ struct WindowCallbacks {
 struct WindowInner {
     hwnd: AtomicIsize,
     win_event_hook: AtomicIsize,
+    session_events_on: AtomicBool,
+    session_fail_logged: AtomicBool,
     icon_added: AtomicBool,
     tray_tried_ms: AtomicI64,
     tray_fail_logged: AtomicBool,
@@ -211,6 +213,8 @@ impl MessageWindow {
         let inner = Arc::new(WindowInner {
             hwnd: AtomicIsize::new(0),
             win_event_hook: AtomicIsize::new(0),
+            session_events_on: AtomicBool::new(false),
+            session_fail_logged: AtomicBool::new(false),
             icon_added: AtomicBool::new(false),
             tray_tried_ms: AtomicI64::new(0),
             tray_fail_logged: AtomicBool::new(false),
@@ -282,9 +286,8 @@ impl MessageWindow {
         })?;
 
         inner.hwnd.store(hwnd.0 as isize, Ordering::Release);
-        // SAFETY: hwnd is a valid top-level window on this STA thread, on_win_event matches WINEVENTPROC, and both registrations are undone in dispose().
+        // SAFETY: hwnd is a valid top-level window on this STA thread, on_win_event matches WINEVENTPROC, and the hook is removed in dispose().
         unsafe {
-            let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
             let hook = SetWinEventHook(
                 EVENT_SYSTEM_FOREGROUND,
                 EVENT_SYSTEM_FOREGROUND,
@@ -297,7 +300,34 @@ impl MessageWindow {
             inner.win_event_hook.store(hook.0 as isize, Ordering::Release);
         }
 
-        Ok(Arc::new(Self { inner }))
+        let win = Arc::new(Self { inner });
+        win.register_session_events();
+        Ok(win)
+    }
+
+    pub fn session_events_on(&self) -> bool {
+        self.inner.session_events_on.load(Ordering::Acquire)
+    }
+
+    pub fn register_session_events(&self) {
+        let hwnd = HWND(self.inner.hwnd.load(Ordering::Acquire) as *mut c_void);
+        if hwnd.0.is_null() || self.session_events_on() {
+            return;
+        }
+        // SAFETY: hwnd is a live window owned by this STA thread; dispose() undoes the registration.
+        match unsafe { WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) } {
+            Ok(()) => {
+                self.inner.session_events_on.store(true, Ordering::Release);
+                if self.inner.session_fail_logged.load(Ordering::Acquire) {
+                    AgentLog::info("lock and unlock events of Windows are on now");
+                }
+            }
+            Err(e) => {
+                if !self.inner.session_fail_logged.swap(true, Ordering::AcqRel) {
+                    AgentLog::warn(&format!("no lock and unlock events from Windows, trying again: {e}"));
+                }
+            }
+        }
     }
 
     pub fn handle(&self) -> isize {

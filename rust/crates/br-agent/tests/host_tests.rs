@@ -2373,3 +2373,21 @@ fn a_connection_to_a_locked_session_stays_paused_until_it_is_unlocked() {
     assert!(paused(), "a real lock event is only ended by an unlock event");
     agent.shutdown();
 }
+
+#[test]
+fn a_lock_without_an_event_from_windows_still_pauses() {
+    let _why = br_testwhy::why!("S21-B9 PRIVACY: when Windows refused WTSRegisterSessionNotification, no lock was ever noticed and nothing was logged; the registration is tried again and the lock state is read each second until it works");
+    let dir = TempDir::new("s21-b9");
+    let agent = common::make_test_host(&dir);
+    let paused = || agent.pause_controller().has("lock");
+    agent.match_lock_state(None);
+    agent.match_lock_state(Some(false));
+    assert!(!paused());
+    agent.match_lock_state(Some(true));
+    assert!(paused());
+    agent.match_lock_state(None);
+    assert!(paused(), "an unknown state changes nothing");
+    agent.match_lock_state(Some(false));
+    assert!(!paused());
+    agent.shutdown();
+}
