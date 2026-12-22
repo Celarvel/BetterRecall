@@ -3,6 +3,7 @@
 
 //! Damaged keyframe month files: the proof that a file is damaged, moving it aside, and its later removal.
 
+use std::collections::{BTreeSet, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -133,6 +134,34 @@ impl EncryptedStore {
         Log::error(&format!(
             "keyframes of {month} are damaged; the file is kept as {name}, new captures go into a new file, older ones of that month have no image"
         ));
+        Ok(())
+    }
+
+    // PRIVACY: a purge deletes the rows, but not the images of a month file that is damaged. Set aside before that, the file goes with them; later nothing would say that it holds purged images.
+    pub(crate) fn set_damaged_months_aside(
+        &self,
+        st: &mut WriteState,
+        rids: &[i64],
+        stuck: &HashSet<String>,
+    ) -> Result<(), StoreError> {
+        let mut months = BTreeSet::new();
+        for chunk in rids.chunks(500) {
+            let mut stmt = st.w()?.prepare(&format!(
+                "SELECT DISTINCT kf_month FROM captures WHERE rid IN ({}) AND kf_month IS NOT NULL",
+                in_list(chunk)
+            ))?;
+            while stmt.step()? {
+                months.insert(stmt.get_string(0)?);
+            }
+        }
+        for m in months.into_iter().filter(|m| !stuck.contains(m)) {
+            // PRIVACY: only a file that cannot be opened. After an error of a single statement other images may still be readable.
+            if let Some(e) = self.kf_conn(st, &m, false).err()
+                && self.month_is_damaged(&self.kf_path(&m), &e)
+            {
+                let _ = self.set_month_aside(st, &m);
+            }
+        }
         Ok(())
     }
 

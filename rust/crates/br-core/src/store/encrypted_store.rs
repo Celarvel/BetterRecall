@@ -2336,7 +2336,7 @@ impl EncryptedStore {
                     };
                 }
                 self.fts_bulk_delete_on(st.w()?)?;
-                if let Some(e) = self.purge_set_aside_of_slice_locked(&st, &slice, &mut stuck)? {
+                if let Some(e) = self.purge_set_aside_of_slice_locked(&mut st, &slice, &mut stuck)? {
                     left.0 += 1;
                     left.1.get_or_insert(e.to_string());
                 }
@@ -2361,10 +2361,11 @@ impl EncryptedStore {
     // PRIVACY: runs before the rows of a slice go, because they are the only link to a damaged file set aside since the purge began. An error means that this file is neither deleted nor written down, so the rows must stay.
     fn purge_set_aside_of_slice_locked(
         &self,
-        st: &WriteState,
+        st: &mut WriteState,
         slice: &[i64],
         stuck: &mut HashSet<String>,
     ) -> Result<Option<StoreError>, StoreError> {
+        self.set_damaged_months_aside(st, slice, stuck)?;
         let mut files = self.set_aside_with(st, slice)?;
         files.retain(|f| !stuck.contains(&*f.to_string_lossy()));
         if files.is_empty() {
@@ -2600,6 +2601,7 @@ impl EncryptedStore {
         let mut st = self.enter_write_priority();
         st.check_open()?;
         let rids = Self::select_scope(st.w()?, scope)?;
+        self.set_damaged_months_aside(&mut st, &rids, &HashSet::new())?;
         let set_aside = self.set_aside_with(&st, &rids)?;
         let (mut failed, mut pending, mut images_left) = (None, None, None);
         let mut rows_done = true;
@@ -3980,7 +3982,7 @@ impl EncryptedStore {
             let mut complete = true;
             for d in first_day..=last_day {
                 match self.maintenance_slice(cancel, |st| {
-                    self.thin_day_locked(st, &settings.retention, now, cutoff, d)
+                    self.thin_day_locked(st, &settings.retention, now, cutoff, d, &mut stuck)
                 }) {
                     Ok(n) => thinned += n,
                     Err(e) if stops_maintenance(&e) => return Err(e),

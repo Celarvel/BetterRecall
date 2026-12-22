@@ -143,6 +143,7 @@ impl EncryptedStore {
         now: DateTime<Utc>,
         cutoff_ms: i64,
         day: i64,
+        stuck: &mut HashSet<String>,
     ) -> Result<usize, StoreError> {
         let now_ms = now.timestamp_millis();
         let over = r.progressive_over_days.max(1);
@@ -188,7 +189,7 @@ impl EncryptedStore {
         if rids.len() > BULK_DELETE_ROWS {
             self.fts_bulk_delete_on(st.w()?)?;
         }
-        self.delete_expired_locked(st, &rids, &mut HashSet::new())
+        self.delete_expired_locked(st, &rids, stuck)
     }
 
     pub(crate) fn thinning_due_locked(w: &Connection, rule: &str, now_ms: i64) -> Result<bool, StoreError> {
@@ -695,8 +696,9 @@ impl EncryptedStore {
         let cutoff = (now - ChronoDuration::days(i64::from(r.days.max(1)))).timestamp_millis();
         let mut deleted = 0usize;
         if let Some((first, last)) = Self::thin_days_locked(st.w()?, r, now, cutoff)? {
+            let mut stuck = HashSet::new();
             for day in first..=last {
-                deleted += self.thin_day_locked(&mut st, r, now, cutoff, day)?;
+                deleted += self.thin_day_locked(&mut st, r, now, cutoff, day, &mut stuck)?;
             }
         }
         Self::migrate_fts(st.w()?)?;
