@@ -1147,3 +1147,17 @@ fn a_busy_image_file_is_waited_for_once_per_purge() {
     s.run_maintenance(&Settings::default(), false).expect("sweep");
     assert_eq!(0, s.keyframe_count_for_test().expect("images"));
 }
+
+#[test]
+fn a_capture_whose_image_is_missing_is_not_tried_again_for_ever() {
+    let _why = br_testwhy::why!("r-embed2 S3: a capture set aside because its image is missing still claimed to have one, so every retry pass queued it again");
+    let t = TempStore::new();
+    let s = t.store();
+    let ts = Utc::now();
+    let id = s.add_screen_capture(&screen(ts, "chrome.exe", "x", true)).expect("add");
+    raw_month_db(&t, ts).exec_batch("DELETE FROM kf").expect("lose the image");
+    assert!(s.take_pending_embeddings(4).expect("take").is_empty());
+    assert_eq!(0, s.pending_embedding_count().expect("jobs"));
+    assert!(s.requeue_set_aside(None, 4).expect("requeue").is_empty());
+    assert_eq!(1, s.count_purge(&PurgeScope::for_id(&id)).expect("row"));
+}

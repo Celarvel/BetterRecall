@@ -1437,6 +1437,11 @@ impl EncryptedStore {
                     if let Err(e) = self.fail_locked(st, rid, "keyframe missing", false) {
                         Log::warn_err("embedding job without its keyframe", &e.to_string());
                         st.inflight.insert(rid, lease_now);
+                    } else {
+                        st.w()?.execute(
+                            "UPDATE captures SET has_keyframe=0 WHERE rid=$rid",
+                            &[("$rid", Value::Int64(rid))],
+                        )?;
                     }
                     continue;
                 }
