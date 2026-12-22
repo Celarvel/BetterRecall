@@ -1364,6 +1364,7 @@ fn a_failed_write_leaves_no_new_backup_s21_e17() {
     assert!(add(&env, "cursor", &sample_relay(), None).is_ok());
 }
 
+#[test]
 fn claude_code_command_puts_the_name_before_the_env_option_s21_e4() {
     let _why = br_testwhy::why!("s21 E4: -e takes several values and swallowed the server name, so with a moved data folder the shown command failed with 'Invalid environment variable format: betterrecall'; the name comes first");
     let tmp = new_test_dir("snippet-env");
