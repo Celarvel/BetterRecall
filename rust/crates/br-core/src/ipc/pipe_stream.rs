@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use br_contracts::LineError;
+use br_contracts::{LineBuffer, LineError};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_BROKEN_PIPE, ERROR_HANDLE_EOF, ERROR_IO_PENDING, ERROR_MORE_DATA,
     ERROR_NO_DATA, ERROR_OPERATION_ABORTED, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE, WAIT_OBJECT_0,
@@ -291,18 +291,14 @@ impl PipeStream {
 
 pub struct PipeLineReader {
     stream: PipeStream,
-    buf: Vec<u8>,
-    start: usize,
-    end: usize,
+    lines: LineBuffer,
 }
 
 impl PipeLineReader {
     pub fn new(stream: PipeStream, capacity: usize) -> Self {
         Self {
             stream,
-            buf: vec![0u8; capacity.max(1)],
-            start: 0,
-            end: 0,
+            lines: LineBuffer::new(capacity),
         }
     }
 
@@ -325,44 +321,8 @@ impl PipeLineReader {
         timeout: Option<Duration>,
         ct: &CancelToken,
     ) -> Result<Option<String>, LineError> {
-        let mut acc = Vec::new();
-        loop {
-            if self.start == self.end {
-                self.start = 0;
-                match self.stream.read(&mut self.buf, timeout, ct) {
-                    Ok(0) => {
-                        self.end = 0;
-                        return if acc.is_empty() {
-                            Ok(None)
-                        } else {
-                            Ok(Some(decode_line(&acc)))
-                        };
-                    }
-                    Ok(n) => self.end = n,
-                    Err(e) => return Err(LineError::Io(e)),
-                }
-            }
-            let slice = &self.buf[self.start..self.end];
-            let nl = slice.iter().position(|&b| b == b'\n');
-            let take = nl.unwrap_or(slice.len());
-            acc.extend_from_slice(&slice[..take]);
-            let max = max_bytes(&acc);
-            if acc.len() > max {
-                return Err(LineError::TooLong(max));
-            }
-            self.start += take;
-            if nl.is_some() {
-                self.start += 1;
-                return Ok(Some(decode_line(&acc)));
-            }
-        }
+        self.lines.read_line(max_bytes, |buf| self.stream.read(buf, timeout, ct))
     }
-}
-
-fn decode_line(bytes: &[u8]) -> String {
-    let s = String::from_utf8_lossy(bytes);
-    let trimmed = s.strip_prefix('\u{FEFF}').unwrap_or(&s);
-    trimmed.replace('\r', "")
 }
 
 fn is_eof_win32(e: &windows::core::Error) -> bool {

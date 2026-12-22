@@ -167,10 +167,6 @@ impl Catalog {
         self.base_url = s;
         self
     }
-
-    pub fn file_url(&self, component_id: &str, file_path: &str) -> String {
-        join_base_url(&self.base_url, component_id, file_path)
-    }
 }
 
 pub(crate) fn join_base_url(base_url: &str, component_id: &str, file_path: &str) -> String {

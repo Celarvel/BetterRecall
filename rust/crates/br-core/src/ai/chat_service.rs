@@ -12,7 +12,8 @@ use br_contracts::{
     AiDefaults, AiShare, CaptureKind, ChatDetail, ChatEvent, ChatMessage, ChatRecord, ChatSource,
     ChatSummary, SearchHit, SearchMode, SearchRequest, Settings, ThumbData,
 };
-use chrono::{DateTime, Duration as ChronoDuration, Local, NaiveDate, NaiveDateTime, Utc};
+use br_contracts::json::utc_timestamp::{self, NoOffset};
+use chrono::{DateTime, Duration as ChronoDuration, Local, Utc};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
@@ -26,6 +27,7 @@ use crate::ai::providers::ChatProviders;
 use crate::ai::providers::sse_reader::{SseReadError, SseReader};
 use crate::cancel::{CancelSource, CancelToken};
 use crate::log::Log;
+use crate::settings_guard::hex_lower;
 use crate::store::EncryptedStore;
 use crate::traits::{QueryEmbedder, Thumbnailer};
 use crate::win32;
@@ -1870,15 +1872,6 @@ fn new_chat_id() -> String {
     format!("c_{}", hex_lower(&b))
 }
 
-fn hex_lower(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        use std::fmt::Write;
-        let _ = write!(&mut s, "{b:02x}");
-    }
-    s
-}
-
 fn arg_str(o: &Map<String, Value>, name: &str) -> String {
     o.get(name)
         .and_then(Value::as_str)
@@ -1910,30 +1903,7 @@ fn bad_chat_dates(args: &Map<String, Value>) -> bool {
 }
 
 fn parse_chat_date(s: &str, end: bool) -> Option<DateTime<Utc>> {
-    if s.is_empty() {
-        return None;
-    }
-    if s.len() == 10
-        && let Ok(day) = NaiveDate::parse_from_str(s, "%Y-%m-%d")
-    {
-        return Some(if end {
-            br_contracts::local_range_end(day.and_hms_opt(23, 59, 59)?)
-        } else {
-            br_contracts::local_range_start(day.and_hms_opt(0, 0, 0)?)
-        });
-    }
-    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
-        return Some(dt.with_timezone(&Utc));
-    }
-    let local = s.replacen(' ', "T", 1);
-    let t = ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M"]
-        .into_iter()
-        .find_map(|f| NaiveDateTime::parse_from_str(&local, f).ok())?;
-    Some(if end {
-        br_contracts::local_range_end(t)
-    } else {
-        br_contracts::local_range_start(t)
-    })
+    utc_timestamp::parse_time(s, if end { NoOffset::LocalEnd } else { NoOffset::LocalStart }).ok()
 }
 
 fn cut_chars(s: &str, n: usize) -> String {

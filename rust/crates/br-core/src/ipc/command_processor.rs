@@ -20,9 +20,9 @@ use br_contracts::{
     ModelsProgress, PurgeConfirmReply, PurgeNotice, PurgeResult, PurgeScope, QueueState,
     RecoveryCodeReply, RecoveryStatus, RemovedEvent, ReplayClip, SearchBench, SearchMode,
     SearchRequest, SearchResponse, Settings, StoreStats, UnlockReply, UpdateProgress, VersionReply,
-    is_abs_path,
+    is_abs_path, utc_timestamp,
 };
-use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, NaiveDateTime, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroize;
@@ -32,6 +32,7 @@ use crate::ai::{
     DescribeRedactor, OutgoingImage, PassThroughRedactor, ProviderFactoryFn, ProviderHttp,
 };
 use crate::cancel::{CancelSource, CancelToken, ListenerGuard};
+use crate::core_host::read_bench_report;
 use crate::core_json::{
     CaptureEvent, CoreJson, HelpData, PongData, SubscribedCaptures, SubscribedStatus,
 };
@@ -46,6 +47,7 @@ use crate::ipc::pipe_server::{PipeConnection, PipeKind};
 use crate::ipc::pipe_stream::{PipeLineReader, PipeStream};
 use crate::log::Log;
 use crate::recommender::Recommender;
+use crate::settings_guard::hex_lower;
 use crate::settings_store::SettingsStore;
 use crate::store::{CaptureExporter, EncryptedStore, StoreError};
 use crate::traits::{
@@ -1090,15 +1092,12 @@ impl CommandProcessor {
             };
 
             if reply.subscribe != Subscription::None {
-                let gate_caller = session.gate_sub_caller.take();
-                self.stream_subscription_inner(
-                    &stream,
-                    reply.subscribe,
-                    &reply.line,
-                    ct,
-                    conn.kind,
-                    gate_caller,
-                );
+                if reply.subscribe == Subscription::Gate {
+                    let (key, was_pinned) = session.gate_sub_caller.take().unwrap_or((None, false));
+                    self.stream_gate(&stream, key, was_pinned, ct);
+                } else {
+                    self.stream_subscription(&stream, reply.subscribe, &reply.line, ct, conn.kind);
+                }
                 return;
             }
             let mut reply = reply;
@@ -1210,25 +1209,13 @@ impl CommandProcessor {
             && parts[1].eq_ignore_ascii_case("full")
     }
 
-    pub fn stream_subscription(
+    fn stream_subscription(
         &self,
         stream: &PipeStream,
         sub: Subscription,
         ack: &str,
         ct: &CancelToken,
         kind: PipeKind,
-    ) {
-        self.stream_subscription_inner(stream, sub, ack, ct, kind, None);
-    }
-
-    fn stream_subscription_inner(
-        &self,
-        stream: &PipeStream,
-        sub: Subscription,
-        ack: &str,
-        ct: &CancelToken,
-        kind: PipeKind,
-        gate_caller: Option<(Option<String>, bool)>,
     ) {
         let _ui_stream = (kind == PipeKind::Ui && sub == Subscription::Status)
             .then(|| UiStreamGuard::new(&self.ui_status_streams, self.d.agent.as_ref()));
@@ -1247,31 +1234,8 @@ impl CommandProcessor {
 
         let mut guards = Vec::new();
         let last_sent = Arc::new(Mutex::new(Option::<String>::None));
-        let gate_epoch = self.gate_sub_epoch.load(Ordering::Acquire);
-        let (gate_key, gate_was_pinned) = gate_caller.unwrap_or((None, false));
 
-        if sub == Subscription::Gate {
-            let push_g = push.clone();
-            let d_settings = self.d.settings.clone();
-            let key_ev = gate_key.clone();
-            let cts_ev = cts.clone();
-            // PRIVACY: the gate stream carries only engine event lines (no payloads of private emits, no capture text).
-            guards.push(self.d.agent.on_gate_event(Arc::new(move |line: &str| {
-                if !gate_sub_allowed(&d_settings.current(), key_ev.as_deref(), gate_was_pinned) {
-                    cts_ev.cancel();
-                    return;
-                }
-                push_g(Envelope::ok_raw(line));
-            })));
-            let key_st = gate_key.clone();
-            let cts_st = cts.clone();
-            // PRIVACY: blocking or unpinning the caller closes its live gate subscription at once.
-            guards.push(self.d.settings.on_changed_guarded(move |st| {
-                if !gate_sub_allowed(st, key_st.as_deref(), gate_was_pinned) {
-                    cts_st.cancel();
-                }
-            }));
-        } else if sub == Subscription::Status {
+        if sub == Subscription::Status {
             let push_s = push.clone();
             let last_s = last_sent.clone();
             let d_settings = self.d.settings.clone();
@@ -1385,20 +1349,7 @@ impl CommandProcessor {
             return;
         }
 
-        let drain_stream = stream.clone();
-        let drain_cts = cts.clone();
-        let drain_ct = sub_ct.clone();
-        let drain_handle = thread::Builder::new()
-            .name("BetterRecall.SubDrain".to_string())
-            .spawn(move || {
-                let mut buf = [0u8; 256];
-                while let Ok(n) = drain_stream.read(&mut buf, None, &drain_ct) {
-                    if n == 0 {
-                        break;
-                    }
-                }
-                drain_cts.cancel();
-            });
+        let drain_handle = cancel_on_close(stream, &cts);
 
         let mut last_status = Instant::now();
         while !sub_ct.is_cancelled() {
@@ -1413,15 +1364,6 @@ impl CommandProcessor {
                 Duration::from_millis(100)
             };
 
-            if sub == Subscription::Gate {
-                let st = self.settings();
-                // PRIVACY: panic, purge, gate off, outside off, or blocking/unpinning the caller drop gate subscriptions.
-                if self.gate_sub_epoch.load(Ordering::Acquire) != gate_epoch
-                    || !gate_sub_allowed(&st, gate_key.as_deref(), gate_was_pinned)
-                {
-                    break;
-                }
-            }
             let msg = match rx.recv_timeout(wait) {
                 Ok(m) => Some(m),
                 Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -2163,21 +2105,7 @@ impl CommandProcessor {
         if trimmed.is_empty() || !trimmed.as_bytes()[0].is_ascii_digit() {
             return None;
         }
-        if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
-            return Some(dt.with_timezone(&Utc));
-        }
-        if let Ok(ndt) = NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S%.f")
-            .or_else(|_| NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%.f"))
-            .or_else(|_| NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S"))
-            .or_else(|_| NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S"))
-        {
-            return Some(DateTime::<Utc>::from_naive_utc_and_offset(ndt, Utc));
-        }
-        if let Ok(d) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
-            let ndt = d.and_hms_opt(0, 0, 0)?;
-            return Some(DateTime::<Utc>::from_naive_utc_and_offset(ndt, Utc));
-        }
-        None
+        utc_timestamp::parse_utc(trimmed).ok()
     }
 
     fn rate_limited(&self, s: &ClientSession) -> bool {
@@ -5034,32 +4962,7 @@ impl CommandProcessor {
         let (Some(blobs), Some(home)) = (self.d.blobs.as_ref(), self.d.home.as_ref()) else {
             return None;
         };
-        if !self.d.keys.key_loaded() {
-            return None;
-        }
-        let path = DataPaths::bench_report(home);
-        if !path.exists() {
-            return None;
-        }
-        let mut r = match blobs.open_read(&path) {
-            Ok(r) => r,
-            Err(e) => {
-                Log::warn_err("bench report unreadable", &e.to_string());
-                return None;
-            }
-        };
-        let mut buf = Vec::new();
-        if std::io::Read::read_to_end(&mut r, &mut buf).is_err() {
-            Log::warn("bench report unreadable");
-            return None;
-        }
-        match serde_json::from_slice(&buf) {
-            Ok(rep) => Some(rep),
-            Err(e) => {
-                Log::warn_err("bench report unreadable", &e.to_string());
-                None
-            }
-        }
+        self.d.keys.key_loaded().then(|| read_bench_report(blobs, home)).flatten()
     }
 
     fn chat_verb(&self, s: &ClientSession, rest: &str, ct: &CancelToken) -> Reply {
@@ -5345,19 +5248,35 @@ impl CommandProcessor {
         }
     }
 
+    fn stream_gate(&self, stream: &PipeStream, caller_key: Option<String>, was_pinned: bool, ct: &CancelToken) {
+        let cts = Arc::new(CancelSource::linked(ct));
+        let sub_ct = cts.token();
+        let producer = self.gate_subscribe_stream(caller_key, was_pinned, cts.clone());
+        let drain_handle = cancel_on_close(stream, &cts);
+        producer(&mut |line| {
+            if stream.write_line(&line, None, &sub_ct).is_err() {
+                cts.cancel();
+            }
+        });
+        cts.cancel();
+        if let Ok(h) = drain_handle {
+            let _ = h.join();
+        }
+    }
+
     fn gate_subscribe_stream(
         &self,
         caller_key: Option<String>,
         was_pinned: bool,
-        ct: &CancelToken,
+        cts: Arc<CancelSource>,
     ) -> StreamProducer {
         let (tx, rx) = mpsc::sync_channel::<String>(64);
-        let cts = Arc::new(CancelSource::linked(ct));
         let sub_ct = cts.token();
         let tx_push = tx.clone();
         let cts_push = cts.clone();
         let push = Arc::new(move |line: String| {
             if tx_push.try_send(line).is_err() && !cts_push.is_cancelled() {
+                Log::info("subscriber too slow, disconnected");
                 cts_push.cancel();
             }
         });
@@ -5384,35 +5303,21 @@ impl CommandProcessor {
             }
         });
         Box::new(move |emit| {
-            let _guards = (event_guard, settings_guard);
-            if gate_sub_epoch.load(Ordering::Acquire) != gate_epoch
-                || !gate_sub_allowed(&d_settings_loop.current(), caller_key.as_deref(), was_pinned)
-            {
-                cts.cancel();
-                return;
+            let _guards = (event_guard, settings_guard, tx);
+            // PRIVACY: panic, purge, gate off, outside off, or blocking/unpinning the caller drop gate subscriptions before the next line.
+            let open = || {
+                !sub_ct.is_cancelled()
+                    && gate_sub_epoch.load(Ordering::Acquire) == gate_epoch
+                    && gate_sub_allowed(&d_settings_loop.current(), caller_key.as_deref(), was_pinned)
+            };
+            if open() {
+                emit(Envelope::ok_raw(r#"{"subscribed":"gate"}"#));
             }
-            emit(Envelope::ok_raw(r#"{"subscribed":"gate"}"#));
-            while !sub_ct.is_cancelled() {
-                if gate_sub_epoch.load(Ordering::Acquire) != gate_epoch
-                    || !gate_sub_allowed(&d_settings_loop.current(), caller_key.as_deref(), was_pinned)
-                {
-                    break;
-                }
+            while open() {
                 match rx.recv_timeout(Duration::from_millis(100)) {
-                    Ok(line) => {
-                        if gate_sub_epoch.load(Ordering::Acquire) != gate_epoch
-                            || !gate_sub_allowed(
-                                &d_settings_loop.current(),
-                                caller_key.as_deref(),
-                                was_pinned,
-                            )
-                        {
-                            break;
-                        }
-                        emit(line);
-                    }
+                    Ok(line) if open() => emit(line),
+                    Ok(_) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
             }
             cts.cancel();
@@ -5526,7 +5431,7 @@ impl CommandProcessor {
                             stream: Some(self.gate_subscribe_stream(
                                 caller_info.key,
                                 was_pinned,
-                                ct,
+                                Arc::new(CancelSource::linked(ct)),
                             )),
                         };
                     }
@@ -6086,13 +5991,21 @@ fn json_str<'a>(root: &'a Value, name: &str) -> Option<&'a str> {
     root.as_object()?.get(name)?.as_str()
 }
 
-fn hex_lower(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        use std::fmt::Write;
-        let _ = write!(&mut s, "{b:02x}");
-    }
-    s
+fn cancel_on_close(stream: &PipeStream, cts: &Arc<CancelSource>) -> std::io::Result<thread::JoinHandle<()>> {
+    let stream = stream.clone();
+    let cts = cts.clone();
+    let ct = cts.token();
+    thread::Builder::new()
+        .name("BetterRecall.SubDrain".to_string())
+        .spawn(move || {
+            let mut buf = [0u8; 256];
+            while let Ok(n) = stream.read(&mut buf, None, &ct) {
+                if n == 0 {
+                    break;
+                }
+            }
+            cts.cancel();
+        })
 }
 
 fn median(v: &mut [f64]) -> f64 {

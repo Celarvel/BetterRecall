@@ -6,23 +6,21 @@ use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use br_contracts::{BinaryFrame, FrameError, InstallLayout, PipeNames, full_path};
+use br_contracts::{BinaryFrame, FrameError, InstallLayout, PipeNames, full_path, open_pipe};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_HANDLE_EOF, ERROR_IO_PENDING,
-    ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY, ERROR_PIPE_NOT_CONNECTED, GENERIC_READ,
-    GENERIC_WRITE, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    CloseHandle, ERROR_BROKEN_PIPE, ERROR_HANDLE_EOF, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED,
+    ERROR_PIPE_NOT_CONNECTED, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED, FILE_FLAGS_AND_ATTRIBUTES,
-    FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_MODE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, GetFinalPathNameByHandleW, OPEN_EXISTING, ReadFile,
-    SECURITY_ANONYMOUS, SECURITY_SQOS_PRESENT, WriteFile,
+    CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFinalPathNameByHandleW,
+    OPEN_EXISTING, ReadFile, WriteFile,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
-use windows::Win32::System::Pipes::{GetNamedPipeServerProcessId, PeekNamedPipe, WaitNamedPipeW};
+use windows::Win32::System::Pipes::{GetNamedPipeServerProcessId, PeekNamedPipe};
 use windows::Win32::System::Threading::{
     CreateEventW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     QueryFullProcessImageNameW, WaitForSingleObject,
@@ -115,52 +113,7 @@ impl AgentPipe {
     }
 
     pub fn connect(name: &str, timeout: Duration) -> io::Result<Self> {
-        let base = PipeNames::base(name);
-        let pipe_path = format!(r"\\.\pipe\{base}");
-        let wide: Vec<u16> = pipe_path.encode_utf16().chain(Some(0)).collect();
-        let flags = FILE_FLAGS_AND_ATTRIBUTES(
-            FILE_FLAG_OVERLAPPED.0 | SECURITY_SQOS_PRESENT.0 | SECURITY_ANONYMOUS.0,
-        );
-        let deadline = Instant::now() + timeout;
-
-        loop {
-            // SAFETY: wide is NUL-terminated UTF-16 and flags restrict pipe impersonation to SECURITY_ANONYMOUS.
-            match unsafe {
-                CreateFileW(
-                    PCWSTR(wide.as_ptr()),
-                    GENERIC_READ.0 | GENERIC_WRITE.0,
-                    FILE_SHARE_MODE(0),
-                    None,
-                    OPEN_EXISTING,
-                    flags,
-                    None,
-                )
-            } {
-                Ok(h) => {
-                    return Ok(Self {
-                        handle: Arc::new(PipeHandle(h)),
-                    });
-                }
-                Err(e) => {
-                    let now = Instant::now();
-                    if now >= deadline {
-                        return Err(win32_to_io(e));
-                    }
-                    if e.code() == ERROR_PIPE_BUSY.to_hresult() {
-                        let rem_ms = (deadline - now)
-                            .as_millis()
-                            .clamp(1, (u32::MAX - 1) as u128)
-                            as u32;
-                        // SAFETY: wide is a valid NUL-terminated UTF-16 named pipe path.
-                        let _ = unsafe { WaitNamedPipeW(PCWSTR(wide.as_ptr()), rem_ms) };
-                    } else if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() {
-                        std::thread::sleep(Duration::from_millis(20).min(deadline - now));
-                    } else {
-                        return Err(win32_to_io(e));
-                    }
-                }
-            }
-        }
+        open_pipe(name, timeout, || false).map(Self::from_handle).map_err(win32_to_io)
     }
 
     pub fn from_handle(handle: HANDLE) -> Self {

@@ -22,7 +22,7 @@ use br_contracts::{
     SearchResponse, Settings, StoreStats, ThumbData,
 };
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::core_json::CoreJson;
 use crate::crypto::KeyVault;
@@ -4221,11 +4221,6 @@ fn is_unicode_mark(c: char) -> bool {
             | 0x20D0..=0x20FF
             | 0xFE20..=0xFE2F
     )
-}
-
-#[allow(dead_code)]
-pub(crate) fn zeroize_bytes(bytes: &mut [u8]) {
-    bytes.zeroize();
 }
 
 fn exe_file_name(path: &str) -> String {

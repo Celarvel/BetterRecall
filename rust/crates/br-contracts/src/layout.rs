@@ -597,17 +597,35 @@ impl PipeNames {
         if DataPaths::is_default_home(home) {
             return name.to_string();
         }
-        let full = full_path(home).unwrap_or_else(|_| home.to_path_buf());
-        let trimmed = full
-            .to_string_lossy()
-            .trim_end_matches(['\\', '/'])
-            .to_uppercase();
-        let digest = Sha256::digest(trimmed.as_bytes());
-        let mut hex = String::with_capacity(16);
-        for &b in &digest[..8] {
-            use std::fmt::Write;
-            let _ = write!(&mut hex, "{b:02X}");
-        }
-        format!("{name}.{hex}")
+        name_for_home(name, home)
     }
+}
+
+pub const LEGACY_TPM_KEY_NAME: &str = "BetterRecall.DataKeyWrap";
+
+pub fn tpm_key_name_for(home: &Path) -> String {
+    name_for_home(LEGACY_TPM_KEY_NAME, home)
+}
+
+fn name_for_home(name: &str, home: &Path) -> String {
+    let full = full_path(home).unwrap_or_else(|_| home.to_path_buf());
+    let trimmed = full
+        .to_string_lossy()
+        .trim_end_matches(['\\', '/'])
+        .to_uppercase();
+    let digest = Sha256::digest(trimmed.as_bytes());
+    let mut hex = String::with_capacity(16);
+    for &b in &digest[..8] {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02X}");
+    }
+    format!("{name}.{hex}")
+}
+
+pub const RELAY_INSTALL_FILE: &str = "install.path";
+
+pub fn read_install_record(relay_dir: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(relay_dir.join(RELAY_INSTALL_FILE)).ok()?;
+    let trimmed = text.trim_start_matches('\u{feff}').trim();
+    (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
 }

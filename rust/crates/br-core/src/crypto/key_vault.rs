@@ -13,15 +13,15 @@ use std::time::Duration;
 use aes_gcm::aead::AeadInPlace;
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce, Tag};
 use argon2::{Algorithm, Argon2, Params, Version};
-use br_contracts::{DataPaths, PipeNames, Settings, full_path};
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use sha2::{Digest, Sha256};
+use br_contracts::{DataPaths, PipeNames, Settings};
+use chrono::{DateTime, Utc};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::{
     CryptoError, HelloInterop, HelloVerifyResult, SecureKey, UnlockPassword, tpm_seal,
 };
 use crate::log::Log;
+use crate::settings_guard::ct_eq;
 use crate::win32;
 
 type SettingsFn = Arc<dyn Fn() -> Settings + Send + Sync>;
@@ -197,7 +197,7 @@ impl KeyVault {
     pub const MODE_DPAPI: &'static str = "dpapi";
 
     pub const TPM_PROVIDER: &'static str = "Microsoft Platform Crypto Provider";
-    pub const LEGACY_TPM_KEY_NAME: &'static str = "BetterRecall.DataKeyWrap";
+    pub const LEGACY_TPM_KEY_NAME: &'static str = br_contracts::LEGACY_TPM_KEY_NAME;
     pub const TPM_TRANSIENT_MAX_RETRIES: u32 = 5;
     pub const ERR_WRONG_ACCOUNT: &'static str =
         "This BetterRecall data belongs to another Windows account.";
@@ -248,15 +248,7 @@ impl KeyVault {
             let hp = hello_provider.clone();
             let _ = thread::Builder::new()
                 .name("BetterRecall.HelloProbe".to_string())
-                .spawn(move || {
-                    let mut ok = hp.check_availability().is_verified();
-                    if !ok {
-                        thread::sleep(hello_retry_delay);
-                        ok = hp.check_availability().is_verified();
-                    }
-                    avail.store(ok, Ordering::Release);
-                    checked.store(true, Ordering::Release);
-                });
+                .spawn(move || probe_with_logon_retry(hp.as_ref(), hello_retry_delay, &avail, &checked));
         }
         Self {
             key_file,
@@ -404,36 +396,16 @@ impl KeyVault {
     }
 
     pub fn probe_hello_with_logon_retry(&self) -> bool {
-        let hp = self.hello_provider();
-        let mut ok = hp.check_availability().is_verified();
-        if !ok {
-            let delay = *self
-                .hello_retry_delay
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if !delay.is_zero() {
-                thread::sleep(delay);
-            }
-            ok = hp.check_availability().is_verified();
-        }
-        self.hello_available.store(ok, Ordering::Release);
-        self.hello_checked.store(true, Ordering::Release);
-        ok
-    }
-
-    pub fn reprobe_hello_async(
-        self: &Arc<Self>,
-        on_done: Option<Arc<dyn Fn(bool) + Send + Sync>>,
-    ) {
-        let me = self.clone();
-        let _ = thread::Builder::new()
-            .name("BetterRecall.HelloReprobe".to_string())
-            .spawn(move || {
-                let avail = me.reprobe_hello();
-                if let Some(cb) = on_done {
-                    cb(avail);
-                }
-            });
+        let delay = *self
+            .hello_retry_delay
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        probe_with_logon_retry(
+            self.hello_provider().as_ref(),
+            delay,
+            &self.hello_available,
+            &self.hello_checked,
+        )
     }
 
     pub fn tpm_key_at_risk(&self) -> bool {
@@ -505,15 +477,11 @@ impl KeyVault {
 
     pub fn passphrase_retry_after_seconds(&self) -> i32 {
         let mut st = self.gate.lock().expect("vault gate");
-        if cap_pass_lockout_locked(&mut st) {
+        let now = (st.now)();
+        if UnlockPassword::cap_lockout(&mut st.pass_locked_until_ms, now) {
             let _ = write_pass_throttle(&self.throttle_file, st.pass_failures, st.pass_locked_until_ms);
         }
-        let wait_ms = st.pass_locked_until_ms - (st.now)().timestamp_millis();
-        if wait_ms > 0 {
-            ((wait_ms as f64) / 1000.0).ceil() as i32
-        } else {
-            0
-        }
+        UnlockPassword::wait_seconds(st.pass_locked_until_ms, now)
     }
 
     pub fn would_set_passphrase(&self) -> bool {
@@ -533,18 +501,7 @@ impl KeyVault {
     }
 
     pub fn tpm_key_name_for(home: &Path) -> String {
-        let full = full_path(home).unwrap_or_else(|_| home.to_path_buf());
-        let trimmed = full
-            .to_string_lossy()
-            .trim_end_matches(['\\', '/'])
-            .to_uppercase();
-        let digest = Sha256::digest(trimmed.as_bytes());
-        let mut hex = String::with_capacity(16);
-        for &b in &digest[..8] {
-            use std::fmt::Write;
-            let _ = write!(&mut hex, "{b:02X}");
-        }
-        format!("{}.{hex}", Self::LEGACY_TPM_KEY_NAME)
+        br_contracts::tpm_key_name_for(home)
     }
 
     pub fn owned_tpm_key(own_name: &str) -> Option<&str> {
@@ -603,19 +560,11 @@ impl KeyVault {
         let Some(mut rec) = read_recovery_record(&self.recovery_file) else {
             return 0;
         };
-        let now_ms = (st.now)().timestamp_millis();
-        let cap = ((st.now)() + ChronoDuration::seconds(UnlockPassword::MAX_WAIT_SECONDS as i64))
-            .timestamp_millis();
-        if rec.locked_until_ms > cap {
-            rec.locked_until_ms = cap;
+        let now = (st.now)();
+        if UnlockPassword::cap_lockout(&mut rec.locked_until_ms, now) {
             let _ = write_recovery_record(&self.recovery_file, &rec);
         }
-        let wait_ms = rec.locked_until_ms - now_ms;
-        if wait_ms > 0 {
-            ((wait_ms as f64) / 1000.0).ceil() as i32
-        } else {
-            0
-        }
+        UnlockPassword::wait_seconds(rec.locked_until_ms, now)
     }
 
     pub fn create_recovery_code(&self) -> Result<String, CryptoError> {
@@ -686,14 +635,10 @@ impl KeyVault {
         let Some(mut rec) = read_recovery_record(&self.recovery_file) else {
             return Ok(None);
         };
-        let now_ms = now.timestamp_millis();
-        let cap = (now + ChronoDuration::seconds(UnlockPassword::MAX_WAIT_SECONDS as i64))
-            .timestamp_millis();
-        if rec.locked_until_ms > cap {
-            rec.locked_until_ms = cap;
+        if UnlockPassword::cap_lockout(&mut rec.locked_until_ms, now) {
             let _ = write_recovery_record(&self.recovery_file, &rec);
         }
-        if now_ms < rec.locked_until_ms {
+        if now.timestamp_millis() < rec.locked_until_ms {
             return Ok(None);
         }
 
@@ -707,13 +652,7 @@ impl KeyVault {
 
         let Some(key) = unwrapped else {
             rec.failures += 1;
-            if rec.failures >= UnlockPassword::FREE_TRIES {
-                let extra = (rec.failures - UnlockPassword::FREE_TRIES).min(5) as u32;
-                let seconds = (30i64 * (1i64 << extra)).min(UnlockPassword::MAX_WAIT_SECONDS as i64);
-                rec.locked_until_ms = (now + ChronoDuration::seconds(seconds)).timestamp_millis();
-            } else {
-                rec.locked_until_ms = 0;
-            }
+            rec.locked_until_ms = UnlockPassword::lockout_until(rec.failures, now);
             let _ = write_recovery_record(&self.recovery_file, &rec);
             Log::info(&format!(
                 "recovery code wrong ({} in a row)",
@@ -830,7 +769,7 @@ impl KeyVault {
             Ok(k) => {
                 let matched = k
                     .derive("tpm-health-check", 32)
-                    .map(|actual| constant_time_eq(&expected_tag, &actual))
+                    .map(|actual| ct_eq(&expected_tag, &actual))
                     .unwrap_or(false);
                 if matched {
                     self.tpm_key_at_risk.store(false, Ordering::Release);
@@ -994,10 +933,11 @@ impl KeyVault {
             return false;
         }
         let mut st = self.gate.lock().expect("vault gate");
-        if cap_pass_lockout_locked(&mut st) {
+        let now = (st.now)();
+        if UnlockPassword::cap_lockout(&mut st.pass_locked_until_ms, now) {
             let _ = write_pass_throttle(&self.throttle_file, st.pass_failures, st.pass_locked_until_ms);
         }
-        if (st.now)().timestamp_millis() < st.pass_locked_until_ms {
+        if now.timestamp_millis() < st.pass_locked_until_ms {
             return false;
         }
         if st.key.is_none()
@@ -1529,17 +1469,20 @@ fn handle_tpm_transient(st: &mut VaultState, hr: i32) -> CryptoError {
     }
 }
 
-fn cap_pass_lockout_locked(st: &mut VaultState) -> bool {
-    if st.pass_locked_until_ms == 0 {
-        return false;
+fn probe_with_logon_retry(
+    hello: &dyn HelloProvider,
+    delay: Duration,
+    available: &AtomicBool,
+    checked: &AtomicBool,
+) -> bool {
+    let mut ok = hello.check_availability().is_verified();
+    if !ok {
+        thread::sleep(delay);
+        ok = hello.check_availability().is_verified();
     }
-    let cap = ((st.now)() + ChronoDuration::seconds(UnlockPassword::MAX_WAIT_SECONDS as i64))
-        .timestamp_millis();
-    if st.pass_locked_until_ms > cap {
-        st.pass_locked_until_ms = cap;
-        return true;
-    }
-    false
+    available.store(ok, Ordering::Release);
+    checked.store(true, Ordering::Release);
+    ok
 }
 
 fn note_passphrase_locked(st: &mut VaultState, ok: bool, throttle_file: &Path) {
@@ -1554,9 +1497,7 @@ fn note_passphrase_locked(st: &mut VaultState, ok: bool, throttle_file: &Path) {
     }
     st.pass_failures += 1;
     if st.pass_failures >= UnlockPassword::FREE_TRIES {
-        let extra = (st.pass_failures - UnlockPassword::FREE_TRIES).min(5) as u32;
-        let seconds = (30i64 * (1i64 << extra)).min(900);
-        st.pass_locked_until_ms = ((st.now)() + ChronoDuration::seconds(seconds)).timestamp_millis();
+        st.pass_locked_until_ms = UnlockPassword::lockout_until(st.pass_failures, (st.now)());
         Log::info(&format!(
             "passphrase wrong ({} in a row), tries paused",
             st.pass_failures
@@ -1732,17 +1673,6 @@ fn shred_file(path: &Path) -> io::Result<()> {
         f.sync_all()?;
     }
     fs::remove_file(path)
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 enum ModeReadError {

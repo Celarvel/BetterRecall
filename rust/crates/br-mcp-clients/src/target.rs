@@ -4,23 +4,14 @@
 //! Which relay a client entry names for one data folder, the `BETTERRECALL_HOME` rule shared by
 //! the CLI and the UI, and the check that the relay can reach an installation for that folder.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
-use br_contracts::{DataPaths, InstallLayout};
+use br_contracts::{DataPaths, InstallLayout, RELAY_INSTALL_FILE, read_install_record};
 
 use crate::{ClientError, MANAGED_HOME_ENV};
 
-pub const RELAY_INSTALL_FILE: &str = "install.path";
-
 pub fn relay_install_file(relay: &Path) -> PathBuf {
     relay.with_file_name(RELAY_INSTALL_FILE)
-}
-
-pub fn read_relay_install_dir(relay: &Path) -> Option<PathBuf> {
-    let text = fs::read_to_string(relay_install_file(relay)).ok()?;
-    let trimmed = text.trim_start_matches('\u{feff}').trim();
-    (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,7 +59,7 @@ impl McpTarget {
                 self.home.display()
             )));
         }
-        match read_relay_install_dir(&self.relay) {
+        match self.relay.parent().and_then(read_install_record) {
             Some(install) => {
                 let complete = install.join(InstallLayout::AGENT_EXE).is_file()
                     && install.join(InstallLayout::MCP_EXE).is_file();

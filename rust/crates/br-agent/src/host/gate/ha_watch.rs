@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+use br_contracts::dotnet_base64;
 use br_core::integration_secrets::IntegrationSecrets;
 use serde_json::{Value, json};
 use zeroize::Zeroize;
@@ -418,7 +419,7 @@ pub(crate) fn state_change(item: &Value, entities: &HashSet<String>) -> Option<H
 fn handshake(conn: &mut Conn, t: &WsTarget, buf: &mut Vec<u8>) -> Result<(), String> {
     let mut raw = [0u8; 16];
     br_core::win32::fill_random(&mut raw);
-    let key = base64(&raw);
+    let key = dotnet_base64::encode(&raw);
     let req = format!(
         "GET {} HTTP/1.1\r\nHost: {}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nUser-Agent: BetterRecall\r\n\r\n",
         t.path, t.host_header
@@ -465,21 +466,7 @@ pub(crate) fn check_upgrade(head: &str, key: &str) -> Result<(), String> {
 }
 
 pub(crate) fn accept_key(key: &str) -> String {
-    base64(&br_core::win32::sha1(format!("{key}{WS_GUID}").as_bytes()))
-}
-
-pub(crate) fn base64(data: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for c in data.chunks(3) {
-        let b = [c[0], *c.get(1).unwrap_or(&0), *c.get(2).unwrap_or(&0)];
-        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
-        out.push(T[(n >> 18) as usize & 63] as char);
-        out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
-    }
-    out
+    dotnet_base64::encode(&br_core::win32::sha1(format!("{key}{WS_GUID}").as_bytes()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

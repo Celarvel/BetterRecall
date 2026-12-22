@@ -92,7 +92,7 @@ fn api_key_encrypted_never_returned_and_legacy_provider_binding() {
     assert!(!DataPaths::ai_key_file(f.home.path()).exists());
 
     let write_legacy_bra1 = |raw: &str| {
-        let blob = ApiKeyStore::protect(raw.as_bytes()).expect("dpapi protect");
+        let blob = br_core::win32::dpapi_protect(raw.as_bytes(), "legacy key").expect("dpapi protect");
         let mut file = Vec::with_capacity(4 + blob.len());
         file.extend_from_slice(b"BRA1");
         file.extend_from_slice(&blob);

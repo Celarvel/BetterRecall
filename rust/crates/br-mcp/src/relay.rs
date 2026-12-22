@@ -112,14 +112,6 @@ struct ChildStdinState {
     stdin: Option<Box<dyn Write + Send>>,
 }
 
-pub const RELAY_INSTALL_FILE: &str = "install.path";
-
-pub fn read_install_record(relay_dir: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(relay_dir.join(RELAY_INSTALL_FILE)).ok()?;
-    let trimmed = text.trim_start_matches('\u{feff}').trim();
-    (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
-}
-
 pub fn resolve_install_dir(
     args: &[String],
     reg_reader: impl FnOnce() -> Option<PathBuf>,

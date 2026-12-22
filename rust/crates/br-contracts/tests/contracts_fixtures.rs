@@ -2,14 +2,14 @@
 // Copyright (c) Celarvel
 
 use std::fs;
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use br_contracts::{
     AgentStatus, BenchDevice, BenchResult, BinaryFrame, DataPaths, Envelope, ErrorReply,
-    FrameError, HotkeySettings, InstallLayout, LineError, LineProtocol, LineReader, McpToolList,
+    FrameError, HotkeySettings, InstallLayout, LineBuffer, LineError, LineProtocol,
     ModelsList, ModelsProgress, OcrEntity, OcrLine, OcrResult, PipeNames, PurgeResult,
     ReindexStatus, SearchResponse, Settings, ThumbData, TokenBench, TranscribeResult,
     TranscriptSegment, UpdateProgress, UpdateStatus, WhisperLanguages, WorkerHello, WorkerRequest,
@@ -115,7 +115,6 @@ fn contract_fixtures_round_trip_identically() {
     assert_fixture_roundtrip::<AgentStatus>("AgentStatus");
     assert_fixture_roundtrip::<SearchResponse>("SearchResponse");
     assert_fixture_roundtrip::<ErrorReply>("ErrorReply");
-    assert_fixture_roundtrip::<McpToolList>("McpToolList");
     assert_fixture_roundtrip::<ModelsList>("ModelsList");
     assert_fixture_roundtrip::<ModelsProgress>("ModelsProgress");
     assert_fixture_roundtrip::<UpdateStatus>("UpdateStatus");
@@ -200,29 +199,35 @@ fn pipe_names_and_layout_paths() {
     assert!(sid.starts_with("S-1-"), "unexpected SID: {sid}");
 }
 
+struct Lines<'a>(Cursor<&'a [u8]>, LineBuffer);
+
+impl<'a> Lines<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self(Cursor::new(bytes), LineBuffer::new(4096))
+    }
+
+    fn read_line(&mut self, max: usize) -> Result<Option<String>, LineError> {
+        self.1.read_line(|_| max, |buf| self.0.read(buf))
+    }
+}
+
 #[test]
 fn exactly_4096_bytes_is_accepted_4097_is_rejected() {
     let _why = br_testwhy::why!("documented: public and MCP line-protocol requests are capped at 4096 bytes with exact TooLong error (agents.md 2.2)");
     let ok = format!("{}\n", "a".repeat(4096));
-    let mut cur = Cursor::new(ok.as_bytes());
+    let mut cur = Lines::new(ok.as_bytes());
     assert_eq!(
         4096,
-        LineProtocol::read_line(&mut cur, 4096)
+        cur.read_line(4096)
             .unwrap()
             .unwrap()
             .len()
     );
 
     let bad = format!("{}\n", "a".repeat(4097));
-    let mut cur = Cursor::new(bad.as_bytes());
-    let err = LineProtocol::read_line(&mut cur, 4096).unwrap_err();
+    let mut cur = Lines::new(bad.as_bytes());
+    let err = cur.read_line(4096).unwrap_err();
     assert!(matches!(err, LineError::TooLong(4096)));
-    assert_eq!(LineProtocol::TOO_LONG_ERROR, err.to_string());
-
-    let mut reader = LineReader::new(Cursor::new(ok.as_bytes()));
-    assert_eq!(4096, reader.read_line(4096).unwrap().unwrap().len());
-    let mut bad_reader = LineReader::new(Cursor::new(bad.as_bytes()));
-    let err = bad_reader.read_line(4096).unwrap_err();
     assert_eq!(LineProtocol::TOO_LONG_ERROR, err.to_string());
 }
 
@@ -231,49 +236,44 @@ fn bom_and_cr_are_stripped() {
     let _why = br_testwhy::why!("documented: line-protocol framing strips UTF-8 BOM and trailing CR on every request line (agents.md 2.2)");
     let mut bytes = vec![0xEFu8, 0xBB, 0xBF];
     bytes.extend_from_slice(b"ping\r\nversion\r\n");
-    let mut cur = Cursor::new(bytes.as_slice());
+    let mut cur = Lines::new(bytes.as_slice());
     assert_eq!(
         Some("ping".to_string()),
-        LineProtocol::read_line(&mut cur, 4096).unwrap()
+        cur.read_line(4096).unwrap()
     );
     assert_eq!(
         Some("version".to_string()),
-        LineProtocol::read_line(&mut cur, 4096).unwrap()
+        cur.read_line(4096).unwrap()
     );
-    assert_eq!(None, LineProtocol::read_line(&mut cur, 4096).unwrap());
-
-    let mut reader = LineReader::new(Cursor::new(bytes.as_slice()));
-    assert_eq!(Some("ping".to_string()), reader.read_line(4096).unwrap());
-    assert_eq!(Some("version".to_string()), reader.read_line(4096).unwrap());
-    assert_eq!(None, reader.read_line(4096).unwrap());
+    assert_eq!(None, cur.read_line(4096).unwrap());
 }
 
 #[test]
 fn last_line_without_newline_and_utf8() {
     let _why = br_testwhy::why!("documented: line-protocol framing accepts UTF-8 requests including a final line without trailing newline (agents.md 2.2)");
-    let mut cur = Cursor::new("search cà phê 東京".as_bytes());
+    let mut cur = Lines::new("search cà phê 東京".as_bytes());
     assert_eq!(
         Some("search cà phê 東京".to_string()),
-        LineProtocol::read_line(&mut cur, 4096).unwrap()
+        cur.read_line(4096).unwrap()
     );
-    assert_eq!(None, LineProtocol::read_line(&mut cur, 4096).unwrap());
+    assert_eq!(None, cur.read_line(4096).unwrap());
 }
 
 #[test]
 fn empty_lines_come_back_empty() {
     let _why = br_testwhy::why!("documented: line-protocol reader returns empty strings for blank lines without closing the stream (agents.md 2.2)");
-    let mut cur = Cursor::new(b"\n\r\nping\n".as_slice());
+    let mut cur = Lines::new(b"\n\r\nping\n");
     assert_eq!(
         Some(String::new()),
-        LineProtocol::read_line(&mut cur, 4096).unwrap()
+        cur.read_line(4096).unwrap()
     );
     assert_eq!(
         Some(String::new()),
-        LineProtocol::read_line(&mut cur, 4096).unwrap()
+        cur.read_line(4096).unwrap()
     );
     assert_eq!(
         Some("ping".to_string()),
-        LineProtocol::read_line(&mut cur, 4096).unwrap()
+        cur.read_line(4096).unwrap()
     );
 }
 

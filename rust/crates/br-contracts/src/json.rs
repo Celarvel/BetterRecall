@@ -157,6 +157,8 @@ pub mod utc_timestamp {
     use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, Utc};
     use serde::{Deserialize, Deserializer, Serializer};
 
+    use crate::local_time::{local_range_end, local_range_start};
+
     pub fn format_utc(dt: &DateTime<Utc>) -> String {
         let base = dt.format("%Y-%m-%dT%H:%M:%S").to_string();
         let ms = dt.timestamp_subsec_millis().min(999);
@@ -169,27 +171,40 @@ pub mod utc_timestamp {
         }
     }
 
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum NoOffset {
+        Utc,
+        LocalStart,
+        LocalEnd,
+    }
+
     pub fn parse_utc(s: &str) -> Result<DateTime<Utc>, &'static str> {
+        parse_time(s, NoOffset::Utc)
+    }
+
+    pub fn parse_time(s: &str, no_offset: NoOffset) -> Result<DateTime<Utc>, &'static str> {
         let t = s.trim();
         if let Ok(dt) = DateTime::<FixedOffset>::parse_from_rfc3339(t) {
             return Ok(dt.with_timezone(&Utc));
         }
-        for fmt in [
-            "%Y-%m-%dT%H:%M:%S%.f",
-            "%Y-%m-%dT%H:%M:%S",
-            "%Y-%m-%d %H:%M:%S%.f",
-            "%Y-%m-%d %H:%M:%S",
-        ] {
-            if let Ok(ndt) = NaiveDateTime::parse_from_str(t, fmt) {
-                return Ok(ndt.and_utc());
-            }
-        }
-        if let Ok(nd) = NaiveDate::parse_from_str(t, "%Y-%m-%d")
-            && let Some(ndt) = nd.and_hms_opt(0, 0, 0)
-        {
-            return Ok(ndt.and_utc());
-        }
-        Err("Bad timestamp.")
+        let day_end = no_offset == NoOffset::LocalEnd;
+        let time = ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M"]
+            .into_iter()
+            .find_map(|fmt| NaiveDateTime::parse_from_str(t, fmt).ok())
+            .or_else(|| {
+                let day = NaiveDate::parse_from_str(t, "%Y-%m-%d").ok()?;
+                if day_end { day.and_hms_opt(23, 59, 59) } else { day.and_hms_opt(0, 0, 0) }
+            })
+            .ok_or("Bad timestamp.")?;
+        Ok(match no_offset {
+            NoOffset::Utc => time.and_utc(),
+            NoOffset::LocalStart => local_range_start(time),
+            NoOffset::LocalEnd => local_range_end(time),
+        })
+    }
+
+    pub fn now_millis() -> String {
+        Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
     }
 
     pub fn serialize<S: Serializer>(dt: &DateTime<Utc>, s: S) -> Result<S::Ok, S::Error> {

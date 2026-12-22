@@ -13,6 +13,7 @@ use br_installer::{SETUP_EXE, SETUP_JSON, SetupManifest, append_payload};
 use br_integrity::{
     INTEGRITY_JSON, INTEGRITY_SIG_JSON, Purpose, UPDATE_JSON, UPDATE_PQ_SIG_JSON, UPDATE_SIG_JSON,
     UpdateManifest, build_manifest, check_dir, is_trust_file_name, load_trust_dir,
+    parse_trust_filename,
 };
 use br_trust::{
     KeyEntry, KeyStatus, RELEASE_THRESHOLD_V1, ReleasePolicy, RevokeReason, Role, RootSet, SigFile,
@@ -874,19 +875,6 @@ fn sig_path_for(trust_path: &Path) -> Result<PathBuf, String> {
         format!("{name}.sig.json")
     };
     Ok(trust_path.with_file_name(sig_name))
-}
-
-fn parse_trust_filename(name: &str) -> Option<u64> {
-    let rest = name.strip_prefix("trust-")?.strip_suffix(".json")?;
-    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let v: u64 = rest.parse().ok()?;
-    if v >= 1 && v.to_string() == rest {
-        Some(v)
-    } else {
-        None
-    }
 }
 
 fn cmd_key_check(args: &[String]) -> Result<(), String> {

@@ -31,6 +31,7 @@ pub mod nsfw;
 pub mod panic_report;
 pub mod ocr_models;
 pub mod performance;
+pub mod pipe_open;
 pub mod privacy_guard;
 pub mod replay_folders;
 pub mod settings;
@@ -43,8 +44,8 @@ pub mod worker_lanes;
 pub use cpu_threads::{CPU_THREADS_MAX, CpuThreadsBench, CpuThreadsRun};
 pub use edition::{Availability, Edition, Feature, InstallChoice};
 pub use framing::{
-    BinaryFrame, Envelope, ErrorReply, Frame, FrameError, LineError, LineProtocol, LineReader,
-    LineTooLongError, PipeEnvelope,
+    BinaryFrame, Envelope, ErrorReply, Frame, FrameError, LineError, LineBuffer,
+    LineProtocol, PipeEnvelope,
 };
 pub use hotkey::Hotkey;
 pub use gpu_adapters::{is_discrete_adapter, is_integrated_gpu};
@@ -58,7 +59,10 @@ pub use json::{
 pub use laptop_power::{
     LAPTOP_MODES, LaptopMode, PowerPlan, PowerState,
 };
-pub use layout::{DataPaths, InstallLayout, PipeNames, full_path};
+pub use layout::{
+    DataPaths, InstallLayout, LEGACY_TPM_KEY_NAME, PipeNames, RELAY_INSTALL_FILE, full_path,
+    read_install_record, tpm_key_name_for,
+};
 pub use local_time::{first_valid_local, local_range_end, local_range_start};
 pub use model_files::ModelFileList;
 pub use models::{
@@ -67,9 +71,7 @@ pub use models::{
     CaptureBench, CaptureDetail, CaptureDrops, CaptureInfo, INDEX_QUEUE_CLEAR_SECS, INDEX_QUEUE_LONG_COUNT, INDEX_QUEUE_LONG_SECS, IndexQueueStatus, index_queue_long, CaptureKind, CaptureMeta, CaptureRecheck, ChatApprovalItem, ChatDetail, ChatEvent,
     ChatMessage, ChatRecord, ChatSource, ChatSummary, CoreHostOptions, DescribePreview,
     DescribeResult, EmbeddingInfo, EmbeddingSwitchEstimate, EncoderBench, ExportRequest, ExportResult, FacetCount,
-    FacetsReply, GpuInfo, HardwareInfo, HistoryEntry, ItemsReply, McpInputSchema,
-    McpOutputProperties, McpOutputProperty, McpOutputSchema, McpSchemaItems, McpSchemaProperties,
-    McpSchemaProperty, McpTool, McpToolAnnotations, McpToolList, ModelComponent, ModelsList,
+    FacetsReply, GpuInfo, HardwareInfo, HistoryEntry, ItemsReply, ModelComponent, ModelsList,
     ModelsProgress, MonitorInfo, NeededModel, NewAudioCapture, NewReplayFrame, NewScreenCapture,
     NpuInfo, NsfwBenchRow, NsfwEngineStatus, OCR_BENCH_BR, OCR_BENCH_WINDOWS, OcrBenchRow, NerBenchRow, WhisperBenchRow, NsfwScores, OcrEntity, OcrLine, OcrResult, OcrRetry, OsIntegrityFinding, OsIntegrityRow,
     OsIntegrityState, PasswordStatus, PauseSpan, PendingJob, PurgeConfirmReply, PurgeNotice,
@@ -84,6 +86,7 @@ pub use ner_models::*;
 pub use performance::{
     PerfBudget, PerfContext, PerfMode, ThreadsRule, WhisperRule, WorkerPriority,
 };
+pub use pipe_open::open_pipe;
 pub use privacy_guard::{
     apply_guarded_key, extract_guarded_values, restore_weakened_keys,
     restore_weakened_keys_trusting, weakened_keys,

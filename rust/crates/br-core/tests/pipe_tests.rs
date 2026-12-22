@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use br_contracts::{CaptureKind, CaptureMeta, Envelope, LineReader, PipeNames, Settings};
+use br_contracts::{CaptureKind, CaptureMeta, Envelope, PipeNames, Settings};
 use br_core::{
     AuditThrottle, CancelToken, CommandDeps, CommandProcessor, KeyVault, PeerInfo, PipeClient,
     PipeConnectResult, PipeKind, PipeManager, PipeServer, ProcessInfo, SettingsStore,
@@ -446,7 +446,6 @@ fn bom_and_crlf_on_the_wire() {
         .unwrap()
         .unwrap();
     assert!(Envelope::parse(&line).unwrap().0);
-    let _ = LineReader::new(std::io::Cursor::new(Vec::<u8>::new()));
 }
 
 #[test]

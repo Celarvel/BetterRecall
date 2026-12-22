@@ -9,10 +9,7 @@ mod npu;
 pub mod speed;
 
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
-use windows::Win32::System::SystemInformation::{
-    GetLogicalProcessorInformationEx, GetPhysicallyInstalledSystemMemory, GlobalMemoryStatusEx,
-    MEMORYSTATUSEX, RelationProcessorCore, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
-};
+use windows::Win32::System::SystemInformation::GetPhysicallyInstalledSystemMemory;
 
 pub use gpu_table::{theoretical_tflops, theoretical_tflops_with_vram};
 pub use speed::SpeedCheck;
@@ -156,50 +153,12 @@ pub fn hardware_profile(hw: &HwInfo, intel_cpu: bool) -> br_fetch::HardwareProfi
 pub fn probe() -> HwInfo {
     let npus = npu::probe_npus();
     HwInfo {
-        cores: probe_cores(),
+        cores: br_contracts::hw_balance::physical_cores().unwrap_or(0),
         ram_mb: probe_ram_mb(),
         gpus: probe_gpus(),
         npu: npus.intel,
         amd_npu: npus.amd,
     }
-}
-
-fn probe_cores() -> u32 {
-    let mut len = 0u32;
-    // SAFETY: passing None buffer queries the required byte length into len.
-    let _ = unsafe { GetLogicalProcessorInformationEx(RelationProcessorCore, None, &mut len) };
-    if len == 0 {
-        return 0;
-    }
-    let mut buf = vec![0u8; len as usize];
-    // SAFETY: buf holds len writable bytes and len is a valid in/out length pointer.
-    let ok = unsafe {
-        GetLogicalProcessorInformationEx(
-            RelationProcessorCore,
-            Some(
-                buf.as_mut_ptr()
-                    .cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(),
-            ),
-            &mut len,
-        )
-    };
-    if ok.is_err() {
-        return 0;
-    }
-    let mut cores = 0u32;
-    let mut offset = 0usize;
-    while offset + 8 <= len as usize {
-        let rel = u32::from_ne_bytes(buf[offset..offset + 4].try_into().unwrap());
-        let size = u32::from_ne_bytes(buf[offset + 4..offset + 8].try_into().unwrap()) as usize;
-        if size == 0 {
-            break;
-        }
-        if rel == RelationProcessorCore.0 as u32 {
-            cores += 1;
-        }
-        offset += size;
-    }
-    cores
 }
 
 fn probe_ram_mb() -> u64 {
@@ -208,16 +167,7 @@ fn probe_ram_mb() -> u64 {
     if unsafe { GetPhysicallyInstalledSystemMemory(&mut kb) }.is_ok() && kb > 0 {
         return kb / 1024;
     }
-    let mut mem = MEMORYSTATUSEX {
-        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: mem.dwLength matches sizeof(MEMORYSTATUSEX) and mem is a valid stack out-pointer.
-    if unsafe { GlobalMemoryStatusEx(&mut mem) }.is_ok() {
-        mem.ullTotalPhys / (1024 * 1024)
-    } else {
-        0
-    }
+    br_contracts::hw_balance::total_ram_mb() as u64
 }
 
 fn probe_gpus() -> Vec<GpuInfo> {

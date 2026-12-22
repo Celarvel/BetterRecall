@@ -3,19 +3,20 @@
 
 //! Localhost API bearer token: shown once, only its SHA-256 kept (DPAPI-protected file), plus live server state.
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use sha2::{Digest, Sha256};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
+use crate::dpapi_file::DpapiFile;
 use crate::log::Log;
+use crate::settings_guard::{ct_eq, hex_lower};
 use crate::win32;
 
 pub struct LocalApiShared {
-    file: Option<PathBuf>,
+    file: Option<DpapiFile>,
     hash: Mutex<Option<Option<[u8; 32]>>>,
     generation: AtomicU64,
     port: AtomicU32,
@@ -27,7 +28,12 @@ impl LocalApiShared {
 
     pub fn new(home: Option<&Path>) -> Self {
         Self {
-            file: home.map(|h| h.join("keys").join("localapi-token.bin")),
+            file: home.map(|h| DpapiFile {
+                path: h.join("keys").join("localapi-token.bin"),
+                magic: Self::MAGIC,
+                description: "BetterRecall localhost API token",
+                label: "local api token",
+            }),
             hash: Mutex::new(None),
             generation: AtomicU64::new(0),
             port: AtomicU32::new(0),
@@ -35,14 +41,7 @@ impl LocalApiShared {
     }
 
     fn load(&self) -> Option<[u8; 32]> {
-        let file = self.file.as_ref()?;
-        let bytes = fs::read(file).ok()?;
-        if bytes.len() < 5 || bytes[..4] != Self::MAGIC {
-            Log::warn("local api token file damaged");
-            return None;
-        }
-        let plain = win32::dpapi_unprotect(&bytes[4..]).ok()?;
-        <[u8; 32]>::try_from(plain.as_slice()).ok()
+        self.file.as_ref()?.read()?.as_slice().try_into().ok()
     }
 
     fn stored_hash(&self) -> Option<[u8; 32]> {
@@ -68,12 +67,7 @@ impl LocalApiShared {
         if presented.is_empty() || presented.len() > 256 {
             return false;
         }
-        let got = Self::hash_token(presented);
-        let mut diff = 0u8;
-        for (a, b) in got.iter().zip(want.iter()) {
-            diff |= a ^ b;
-        }
-        diff == 0
+        ct_eq(&Self::hash_token(presented), &want)
     }
 
     pub fn regenerate(&self) -> Result<String, String> {
@@ -82,25 +76,11 @@ impl LocalApiShared {
         };
         let mut raw = [0u8; 32];
         win32::fill_random(&mut raw);
-        let mut token = String::with_capacity(Self::TOKEN_PREFIX.len() + 64);
-        token.push_str(Self::TOKEN_PREFIX);
-        for b in raw {
-            token.push_str(&format!("{b:02x}"));
-        }
+        let token = format!("{}{}", Self::TOKEN_PREFIX, *Zeroizing::new(hex_lower(&raw)));
         raw.zeroize();
         let hash = Self::hash_token(&token);
         // PRIVACY: only the token's SHA-256 is stored, DPAPI-protected for this user; the token itself is returned once.
-        let blob = win32::dpapi_protect(&hash, "BetterRecall localhost API token")
-            .map_err(|code| format!("DPAPI protect failed ({code})."))?;
-        let mut bytes = Vec::with_capacity(4 + blob.len());
-        bytes.extend_from_slice(&Self::MAGIC);
-        bytes.extend_from_slice(&blob);
-        if let Some(dir) = file.parent() {
-            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        }
-        let tmp = PathBuf::from(format!("{}.tmp", file.display()));
-        fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
-        win32::move_replace(&tmp, file).map_err(|e| e.to_string())?;
+        file.set(Zeroizing::new(hash.to_vec()))?;
         *self.hash.lock().unwrap_or_else(|e| e.into_inner()) = Some(Some(hash));
         self.generation.fetch_add(1, Ordering::AcqRel);
         Log::info("local api token regenerated");

@@ -13,6 +13,8 @@ use br_contracts::json::utc_timestamp;
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 
+use crate::settings_guard::hex_lower;
+
 pub const GENESIS_PREV: &str =
     "0000000000000000000000000000000000000000000000000000000000000000";
 
@@ -130,13 +132,7 @@ fn sanitize_field(s: &str) -> String {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut s = String::with_capacity(64);
-    for &b in &digest {
-        use std::fmt::Write;
-        let _ = write!(&mut s, "{b:02x}");
-    }
-    s
+    hex_lower(&Sha256::digest(bytes))
 }
 
 #[cfg(test)]

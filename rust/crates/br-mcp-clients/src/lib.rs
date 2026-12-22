@@ -9,7 +9,8 @@ mod jsonc;
 mod target;
 mod toml_cfg;
 
-pub use target::{McpTarget, RELAY_INSTALL_FILE, read_relay_install_dir, relay_install_file};
+pub use br_contracts::RELAY_INSTALL_FILE;
+pub use target::{McpTarget, relay_install_file};
 
 use std::env;
 use std::path::{Path, PathBuf};

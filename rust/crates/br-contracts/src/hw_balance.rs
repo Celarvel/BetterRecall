@@ -50,6 +50,43 @@ pub fn load_cap(class: DeviceClass, mode: PerfMode) -> f64 {
     (class.base_load_cap() * mode_load_factor(mode)).min(0.95)
 }
 
+pub fn physical_cores() -> Option<u32> {
+    use windows::Win32::System::SystemInformation::{
+        GetLogicalProcessorInformationEx, RelationProcessorCore,
+        SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
+    };
+    let mut len = 0u32;
+    // SAFETY: passing None queries the required buffer size into the valid stack u32 len.
+    let _ = unsafe { GetLogicalProcessorInformationEx(RelationProcessorCore, None, &mut len) };
+    if len == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; len as usize];
+    // SAFETY: buf has len writable heap bytes and len is a valid in/out byte length pointer.
+    unsafe {
+        GetLogicalProcessorInformationEx(
+            RelationProcessorCore,
+            Some(buf.as_mut_ptr().cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>()),
+            &mut len,
+        )
+    }
+    .ok()?;
+    let mut cores = 0u32;
+    let mut offset = 0usize;
+    while offset + 8 <= len as usize {
+        let rel = u32::from_ne_bytes(buf[offset..offset + 4].try_into().unwrap());
+        let size = u32::from_ne_bytes(buf[offset + 4..offset + 8].try_into().unwrap()) as usize;
+        if size == 0 {
+            break;
+        }
+        if rel == RelationProcessorCore.0 as u32 {
+            cores += 1;
+        }
+        offset += size;
+    }
+    (cores > 0).then_some(cores)
+}
+
 pub fn total_ram_mb() -> f64 {
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut st = MEMORYSTATUSEX {

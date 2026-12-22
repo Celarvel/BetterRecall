@@ -17,10 +17,6 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
-use windows::Win32::System::SystemInformation::{
-    GetLogicalProcessorInformationEx, GlobalMemoryStatusEx, MEMORYSTATUSEX, RelationProcessorCore,
-    SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
-};
 use windows::core::{GUID, Interface};
 
 use crate::host::shell::reg_get_string;
@@ -119,54 +115,14 @@ impl HardwareProbe {
     }
 
     pub fn probe_cores() -> i32 {
-        let fallback = std::thread::available_parallelism()
-            .map(|n| n.get() as i32)
-            .unwrap_or(1);
-        let mut len = 0u32;
-        // SAFETY: Passing None queries the required buffer size into the valid stack u32 len.
-        let _ = unsafe { GetLogicalProcessorInformationEx(RelationProcessorCore, None, &mut len) };
-        if len == 0 {
-            return fallback;
-        }
-        let mut buf = vec![0u8; len as usize];
-        // SAFETY: buf has len writable heap bytes and len is a valid in/out byte length pointer.
-        let ok = unsafe {
-            GetLogicalProcessorInformationEx(
-                RelationProcessorCore,
-                Some(buf.as_mut_ptr().cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>()),
-                &mut len,
-            )
-        };
-        if ok.is_err() {
-            return fallback;
-        }
-        let mut cores = 0i32;
-        let mut offset = 0usize;
-        while offset + 8 <= len as usize {
-            let rel = u32::from_ne_bytes(buf[offset..offset + 4].try_into().unwrap());
-            let size = u32::from_ne_bytes(buf[offset + 4..offset + 8].try_into().unwrap()) as usize;
-            if size == 0 {
-                break;
-            }
-            if rel == RelationProcessorCore.0 as u32 {
-                cores += 1;
-            }
-            offset += size;
-        }
-        if cores > 0 { cores } else { fallback }
+        br_contracts::hw_balance::physical_cores().map_or_else(
+            || std::thread::available_parallelism().map_or(1, |n| n.get() as i32),
+            |n| n as i32,
+        )
     }
 
     pub fn probe_ram_mb() -> i64 {
-        let mut mem = MEMORYSTATUSEX {
-            dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
-            ..Default::default()
-        };
-        // SAFETY: mem is a valid writable MEMORYSTATUSEX with dwLength initialized to size_of::<MEMORYSTATUSEX>().
-        if unsafe { GlobalMemoryStatusEx(&mut mem) }.is_ok() {
-            (mem.ullTotalPhys / (1024 * 1024)) as i64
-        } else {
-            0
-        }
+        br_contracts::hw_balance::total_ram_mb() as i64
     }
 
     pub fn probe_battery() -> bool {
