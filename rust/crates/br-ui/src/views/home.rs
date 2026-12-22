@@ -33,6 +33,7 @@ use crate::mock::{
     format_date_time_g, format_int_commas, format_short_date, friendly_error_text,
     is_user_paused, pause_button_label, provider_display_name, status_state_parts,
 };
+use crate::views::presence::LiveSwitches;
 use crate::views::settings::{TurnOnWarning, render_turn_on_dialog};
 
 thread_local! {
@@ -241,6 +242,7 @@ pub fn render_home_page(
     agent: &Arc<dyn AgentApi>,
     content_width: f32,
     call_busy: bool,
+    switches: &LiveSwitches,
     callbacks: HomeCallbacks,
     window: &mut Window,
     cx: &App,
@@ -598,7 +600,8 @@ pub fn render_home_page(
             let gated = crate::views::edition::key_reason(key, &settings).or_else(|| {
                 crate::views::edition::audio_models_reason(key, &settings, audio_models_missing)
             });
-            let checked = gated.is_none() && settings.get_bool(key).unwrap_or(false);
+            let checked =
+                gated.is_none() && switches.shown(key, settings.get_bool(key).unwrap_or(false));
             let parent_off = gated.is_none()
                 && crate::views::settings_schema::find_descriptor(key)
                     .is_some_and(|d| !d.is_enabled(&settings));

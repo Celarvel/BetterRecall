@@ -4,6 +4,7 @@
 //! Shared `confirm-presence` (Windows Hello / unlock password) retry helper used by Settings
 //! and About pages so privacy-weakening saves follow one flow without duplicating UI or logic.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -163,13 +164,55 @@ pub type PresenceDone<V> = fn(&mut V, Result<(), String>, &mut Window, &mut Cont
 
 pub type PresenceCall = Arc<dyn Fn(&dyn AgentApi) -> Result<(), AgentError> + Send + Sync>;
 
+struct Flight {
+    sent: bool,
+    wanted: bool,
+}
+
+#[derive(Default)]
+pub struct LiveSwitches(HashMap<String, Flight>);
+
+impl LiveSwitches {
+    pub fn want(&mut self, key: &str, value: bool) -> bool {
+        if let Some(f) = self.0.get_mut(key) {
+            f.wanted = value;
+            return false;
+        }
+        self.0.insert(key.to_string(), Flight { sent: value, wanted: value });
+        true
+    }
+
+    pub fn ended(&mut self, key: &str) -> Option<bool> {
+        let f = self.0.remove(key)?;
+        if f.wanted == f.sent {
+            return None;
+        }
+        self.want(key, f.wanted);
+        Some(f.wanted)
+    }
+
+    fn drop_key(&mut self, key: &str) {
+        self.0.remove(key);
+    }
+
+    pub fn shown(&self, key: &str, saved: bool) -> bool {
+        self.0.get(key).map_or(saved, |f| f.wanted)
+    }
+}
+
+struct Pending {
+    switch: Option<String>,
+    call: PresenceCall,
+}
+
 pub struct PresencePrompt {
     input: Entity<InputState>,
     dialog: Option<Option<String>>,
     epoch: DialogEpoch,
     hello: bool,
     busy: bool,
-    pending: Vec<PresenceCall>,
+    pending: Vec<Pending>,
+    switches: LiveSwitches,
 }
 
 fn run_calls(agent: &dyn AgentApi, calls: &[PresenceCall]) -> Result<(), String> {
@@ -194,6 +237,19 @@ impl PresencePrompt {
             hello: false,
             busy: false,
             pending: Vec::new(),
+            switches: LiveSwitches::default(),
+        }
+    }
+
+    pub fn switches(&self) -> &LiveSwitches {
+        &self.switches
+    }
+
+    fn drop_pending(&mut self) {
+        for p in std::mem::take(&mut self.pending) {
+            if let Some(key) = p.switch {
+                self.switches.drop_key(&key);
+            }
         }
     }
 
@@ -224,6 +280,7 @@ impl PresencePrompt {
         self.dialog = Some(error);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn set_bool_with_presence<V: 'static>(
         get: fn(&mut V) -> &mut PresencePrompt,
         agent: Arc<dyn AgentApi>,
@@ -232,9 +289,42 @@ impl PresencePrompt {
         done: PresenceDone<V>,
         window: &mut Window,
         cx: &mut Context<V>,
+        view: &mut V,
     ) {
+        if get(view).switches.want(&key, value) {
+            Self::send_switch(get, agent, key, value, done, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn send_switch<V: 'static>(
+        get: fn(&mut V) -> &mut PresencePrompt,
+        agent: Arc<dyn AgentApi>,
+        key: String,
+        value: bool,
+        done: PresenceDone<V>,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        let switch = Some(key.clone());
         let call: PresenceCall = Arc::new(move |agent| agent.set_bool_setting(&key, value).map(|_| ()));
-        Self::call_with_presence(get, agent, call, done, window, cx);
+        Self::run_pending(get, agent, Pending { switch, call }, done, window, cx);
+    }
+
+    fn switch_ended<V: 'static>(
+        get: fn(&mut V) -> &mut PresencePrompt,
+        agent: Arc<dyn AgentApi>,
+        key: Option<String>,
+        done: PresenceDone<V>,
+        view: &mut V,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        if let Some(key) = key
+            && let Some(next) = get(view).switches.ended(&key)
+        {
+            Self::send_switch(get, agent, key, next, done, window, cx);
+        }
     }
 
     pub fn call_with_presence<V: 'static>(
@@ -245,25 +335,38 @@ impl PresencePrompt {
         window: &mut Window,
         cx: &mut Context<V>,
     ) {
+        Self::run_pending(get, agent, Pending { switch: None, call }, done, window, cx);
+    }
+
+    fn run_pending<V: 'static>(
+        get: fn(&mut V) -> &mut PresencePrompt,
+        agent: Arc<dyn AgentApi>,
+        pending: Pending,
+        done: PresenceDone<V>,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
         cx.spawn_in(window, async move |weak, cx| {
             let res = cx
                 .background_spawn({
                     let agent = agent.clone();
-                    let call = call.clone();
+                    let call = pending.call.clone();
                     async move { call(agent.as_ref()) }
                 })
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| match res {
-                Ok(()) => done(this, Ok(()), window, cx),
                 // PRIVACY: Hold privacy-weakening writes pending until presence is confirmed via Hello or password.
                 Err(e) if AgentErrors::is_presence_required(&e.message) => {
                     let p = get(this);
-                    p.pending.push(call);
+                    p.pending.push(pending);
                     if !p.hello && p.dialog.is_none() {
                         Self::confirm(get, agent, done, this, window, cx);
                     }
                 }
-                Err(e) => done(this, Err(e.message), window, cx),
+                res => {
+                    done(this, res.map_err(|e| e.message), window, cx);
+                    Self::switch_ended(get, agent, pending.switch, done, this, window, cx);
+                }
             });
         })
         .detach();
@@ -299,7 +402,7 @@ impl PresencePrompt {
                         cx.notify();
                     }
                     HelloPresenceOutcome::Cancelled(detail) => {
-                        get(this).pending.clear();
+                        get(this).drop_pending();
                         done(this, Err(detail.unwrap_or_else(|| tr(PRESENCE_CANCEL_TEXT).to_string())), window, cx);
                     }
                 }
@@ -316,16 +419,26 @@ impl PresencePrompt {
         cx: &mut Context<V>,
     ) {
         cx.spawn_in(window, async move |weak, cx| {
-            let calls = weak
+            let pending = weak
                 .update(cx, |this, _| std::mem::take(&mut get(this).pending))
                 .unwrap_or_default();
-            if calls.is_empty() {
+            if pending.is_empty() {
                 return;
             }
+            let (switches, calls): (Vec<_>, Vec<_>) =
+                pending.into_iter().map(|p| (p.switch, p.call)).unzip();
             let res = cx
-                .background_spawn(async move { run_calls(agent.as_ref(), &calls) })
+                .background_spawn({
+                    let agent = agent.clone();
+                    async move { run_calls(agent.as_ref(), &calls) }
+                })
                 .await;
-            let _ = weak.update_in(cx, |this, window, cx| done(this, res, window, cx));
+            let _ = weak.update_in(cx, |this, window, cx| {
+                done(this, res, window, cx);
+                for key in switches {
+                    Self::switch_ended(get, agent.clone(), key, done, this, window, cx);
+                }
+            });
         })
         .detach();
     }
@@ -366,7 +479,7 @@ impl PresencePrompt {
                         p.dialog = None;
                         Self::retry(get, agent, done, window, cx);
                     }
-                    Err(e) => p.dialog = Some(Some(friendly_error_text(e.kind, Some(&e.message)))),
+                    Err(e) => p.open_dialog(Some(friendly_error_text(e.kind, Some(&e.message))), window, cx),
                 }
                 cx.notify();
             });
@@ -387,7 +500,7 @@ impl PresencePrompt {
         p.epoch.close();
         p.dialog = None;
         p.busy = false;
-        p.pending.clear();
+        p.drop_pending();
         done(view, Err(tr(PRESENCE_CANCEL_TEXT).to_string()), window, cx);
         cx.notify();
     }
@@ -453,6 +566,23 @@ mod tests {
         let second = epoch.ticket();
         assert!(!first.is_open());
         assert!(second.is_open());
+    }
+
+    #[test]
+    fn quick_clicks_keep_one_call_and_the_last_value_h37() {
+        let _why = br_testwhy::why!("H37 a quick double click on a live switch sent two calls that could end in the wrong order; one call is in flight and only the last wanted value is sent after it");
+        let mut s = LiveSwitches::default();
+        assert!(!s.shown("audio.mic", false));
+        assert!(s.want("audio.mic", true));
+        assert!(!s.want("audio.mic", false));
+        assert!(!s.shown("audio.mic", true), "the switch shows the last click");
+        assert!(s.want("audio.system", true), "each switch has its own call");
+        assert_eq!(s.ended("audio.mic"), Some(false));
+        assert!(!s.want("audio.mic", true) && !s.want("audio.mic", false));
+        assert_eq!(s.ended("audio.mic"), None, "back at the sent value: nothing more to send");
+        assert!(s.shown("audio.mic", true), "then the saved value counts");
+        s.drop_key("audio.system");
+        assert!(!s.shown("audio.system", false));
     }
 
     #[test]

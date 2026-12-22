@@ -1117,6 +1117,7 @@ impl MainShell {
                 Self::home_presence_done,
                 window,
                 cx,
+                self,
             );
             return;
         }
@@ -1945,6 +1946,7 @@ impl Render for MainShell {
                         &self.agent,
                         content_width,
                         self.agent_call_busy,
+                        self.home_presence.switches(),
                         callbacks,
                         window,
                         cx,
