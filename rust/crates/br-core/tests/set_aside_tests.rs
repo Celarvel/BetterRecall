@@ -194,3 +194,21 @@ fn a_purge_that_could_not_delete_the_file_set_aside_is_not_done() {
     m.t.store().delete_images_left_in(from, to).unwrap();
     assert!(m.set_aside().is_empty());
 }
+
+#[test]
+fn a_write_ahead_log_left_of_a_file_set_aside_is_deleted_too() {
+    let _why = br_testwhy::why!("r-s21c R6: the -wal and -shm of a damaged month file hold images; when only the main file was gone they were never listed, so no purge deleted them");
+    let mut m = month();
+    m.change(|d| d.fill(7));
+    m.add().unwrap();
+    let main = m.set_aside().remove(0);
+    let left = ["-wal", "-shm"].map(|s| PathBuf::from(format!("{}{s}", main.display())));
+    for f in &left {
+        fs::write(f, [1u8]).unwrap();
+    }
+    fs::remove_file(&main).unwrap();
+    m.t.store().run_maintenance(&Settings::default(), true).unwrap();
+    assert!(left.iter().all(|f| f.exists()), "its captures are still there");
+    m.t.store().purge(&PurgeScope::for_app("a.exe")).unwrap();
+    assert!(!left.iter().any(|f| f.exists()));
+}

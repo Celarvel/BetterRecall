@@ -137,20 +137,24 @@ impl EncryptedStore {
         let Ok(entries) = fs::read_dir(&self.kf_dir) else {
             return Vec::new();
         };
-        entries
+        let mut out: Vec<SetAside> = entries
             .flatten()
             .filter_map(|e| {
-                let name = e.file_name().into_string().ok()?;
+                let file = e.file_name().into_string().ok()?;
+                let name = file.strip_suffix("-wal").or(file.strip_suffix("-shm")).unwrap_or(&file);
                 let (month, rest) = name.strip_suffix(".db")?.split_once(".damaged-")?;
                 let (last, at_ms) = rest.split_once('-')?;
                 Some(SetAside {
                     month: month.to_string(),
                     last: last.parse().ok()?,
                     at_ms: at_ms.parse().ok()?,
-                    path: e.path(),
+                    path: self.kf_dir.join(name),
                 })
             })
-            .collect()
+            .collect();
+        out.sort_by(|a, b| a.path.cmp(&b.path));
+        out.dedup_by(|a, b| a.path == b.path);
+        out
     }
 
     // PRIVACY: single images cannot be deleted from a damaged file, so a purge that covers one of its captures takes the whole file.
