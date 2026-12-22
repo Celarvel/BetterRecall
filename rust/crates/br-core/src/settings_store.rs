@@ -49,6 +49,7 @@ struct NotifyState {
 struct State {
     current: Settings,
     load_error: Option<String>,
+    load_retry: bool,
 }
 
 impl SettingsStore {
@@ -65,17 +66,14 @@ impl SettingsStore {
         let mut settings = Settings::default();
         let mut write = false;
         let mut load_error: Option<String> = None;
+        let mut load_retry = false;
 
         if path.exists() {
-            match read_shared(&path) {
-                Ok(json) => match parse_jsonc_object(&json) {
-                    Ok(mut obj) => {
-                        let gate_changed =
-                            Self::migrate_gate_enabled_070(&mut obj, DataPaths::gate_rules_file(home).exists());
-                        let http_changed = Self::migrate_integrations_http_070(&mut obj);
-                        let (loaded, changed) = load_lenient(&mut obj);
+            match read_shared_retry(&path) {
+                Ok(json) => match Self::parse_file(home, &json) {
+                    Ok((loaded, changed)) => {
                         settings = loaded;
-                        write = changed || gate_changed || http_changed;
+                        write = changed;
                     }
                     Err(why) => {
                         Log::warn_err(
@@ -95,6 +93,7 @@ impl SettingsStore {
                     let _ = fs::copy(&path, bad_path(&path));
                     settings = Settings::default();
                     load_error = Some("settings.json could not be read.".to_string());
+                    load_retry = e.kind() != io::ErrorKind::InvalidData;
                 }
             }
         } else {
@@ -106,6 +105,7 @@ impl SettingsStore {
             gate: Mutex::new(State {
                 current: settings,
                 load_error,
+                load_retry,
             }),
             write_gate: Mutex::new(()),
             changed: Arc::new(Mutex::new(Vec::new())),
@@ -128,23 +128,59 @@ impl SettingsStore {
         store
     }
 
-    pub fn read_only(home: &Path) -> Settings {
-        let path = DataPaths::settings_file(home);
-        for attempt in 0..=Self::READ_RETRIES {
-            match read_shared(&path) {
-                Ok(json) => {
-                    return match parse_jsonc_object(&json) {
-                        Ok(mut obj) => load_lenient(&mut obj).0,
-                        Err(_) => Settings::default(),
-                    };
+    fn parse_file(home: &Path, json: &str) -> Result<(Settings, bool), String> {
+        let mut obj = parse_jsonc_object(json)?;
+        let gate_changed =
+            Self::migrate_gate_enabled_070(&mut obj, DataPaths::gate_rules_file(home).exists());
+        let http_changed = Self::migrate_integrations_http_070(&mut obj);
+        let (loaded, changed) = load_lenient(&mut obj);
+        Ok((loaded, changed || gate_changed || http_changed))
+    }
+
+    // PRIVACY: Listeners are not told here. The caller checks the loaded values against the signed baseline first and then calls renotify().
+    pub fn retry_failed_read(&self) -> bool {
+        let _write_guard = self.write_gate.lock().expect("settings write gate");
+        if !self.gate.lock().expect("settings gate").load_retry {
+            return false;
+        }
+        let json = match read_shared(&self.path) {
+            Ok(j) => j,
+            Err(e) => {
+                if e.kind() == io::ErrorKind::InvalidData {
+                    self.gate.lock().expect("settings gate").load_retry = false;
                 }
-                Err(_) if attempt < Self::READ_RETRIES => {
-                    thread::sleep(Duration::from_millis(Self::READ_RETRY_DELAY_MS));
+                return false;
+            }
+        };
+        let home = self.path.parent().unwrap_or(Path::new(""));
+        match Self::parse_file(home, &json) {
+            Ok((loaded, changed)) => {
+                if changed && let Err(e) = self.write_file(&loaded) {
+                    Log::warn_err("settings.json could not be written", &format!("{:?}", e.kind()));
                 }
-                Err(_) => return Settings::default(),
+                let mut st = self.gate.lock().expect("settings gate");
+                st.current = loaded;
+                st.load_error = None;
+                st.load_retry = false;
+                Log::info("settings.json readable again, settings loaded");
+                true
+            }
+            Err(why) => {
+                Log::warn_err("settings.json unreadable, defaults stay until the next save", &why);
+                let mut st = self.gate.lock().expect("settings gate");
+                st.load_error = Some("settings.json is not valid JSON.".to_string());
+                st.load_retry = false;
+                false
             }
         }
-        Settings::default()
+    }
+
+    pub fn read_only(home: &Path) -> Settings {
+        read_shared_retry(&DataPaths::settings_file(home))
+            .ok()
+            .and_then(|json| parse_jsonc_object(&json).ok())
+            .map(|mut obj| load_lenient(&mut obj).0)
+            .unwrap_or_default()
     }
 
     pub fn current(&self) -> Settings {
@@ -248,6 +284,7 @@ impl SettingsStore {
                 let mut st = self.gate.lock().expect("settings gate");
                 st.current = parsed.clone();
                 st.load_error = None;
+                st.load_retry = false;
             }
             let seq = self.commit_seq.fetch_add(1, Ordering::SeqCst);
             (parsed, seq)
@@ -283,6 +320,7 @@ impl SettingsStore {
             {
                 let mut st = self.gate.lock().expect("settings gate");
                 st.load_error = None;
+                st.load_retry = false;
             }
             let seq = self.commit_seq.fetch_add(1, Ordering::SeqCst);
             (snapshot, seq)
@@ -298,6 +336,7 @@ impl SettingsStore {
         self.write_file(&snapshot)?;
         let mut st = self.gate.lock().expect("settings gate");
         st.load_error = None;
+        st.load_retry = false;
         Ok(())
     }
 
@@ -311,6 +350,7 @@ impl SettingsStore {
             let mut st = self.gate.lock().expect("settings gate");
             st.current = next.clone();
             st.load_error = None;
+            st.load_retry = false;
             self.commit_seq.fetch_add(1, Ordering::SeqCst)
         };
         self.raise_changed(seq, &next);
@@ -560,6 +600,19 @@ fn bad_path(path: &Path) -> PathBuf {
     let mut os = path.as_os_str().to_os_string();
     os.push(".bad");
     PathBuf::from(os)
+}
+
+fn read_shared_retry(path: &Path) -> io::Result<String> {
+    let mut attempt = 0;
+    loop {
+        match read_shared(path) {
+            Err(e) if attempt < SettingsStore::READ_RETRIES && e.kind() != io::ErrorKind::InvalidData => {
+                attempt += 1;
+                thread::sleep(Duration::from_millis(SettingsStore::READ_RETRY_DELAY_MS));
+            }
+            r => return r,
+        }
+    }
 }
 
 fn read_shared(path: &Path) -> io::Result<String> {

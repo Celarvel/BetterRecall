@@ -88,6 +88,7 @@ pub struct PipeServer {
 impl PipeServer {
     pub const INSTANCES: usize = 4;
     pub const UI_INSTANCES: usize = 8;
+    pub const MCP_INSTANCES: usize = 8;
 
     pub fn new(
         name: &str,
@@ -135,11 +136,7 @@ impl PipeServer {
     }
 
     pub fn max_instances(&self) -> usize {
-        if self.inner.kind == PipeKind::Ui {
-            Self::UI_INSTANCES
-        } else {
-            Self::INSTANCES
-        }
+        instances_of(self.inner.kind)
     }
 
     pub fn connected(&self) -> i32 {
@@ -237,6 +234,14 @@ impl Drop for PipeServer {
     }
 }
 
+fn instances_of(kind: PipeKind) -> usize {
+    match kind {
+        PipeKind::Ui => PipeServer::UI_INSTANCES,
+        PipeKind::Mcp => PipeServer::MCP_INSTANCES,
+        _ => PipeServer::INSTANCES,
+    }
+}
+
 fn create_pipe_instance(name: &str, max_instances: u32, first: bool) -> io::Result<PipeStream> {
     let sid = ProcessInfo::current_sid();
     let sddl = PipeServer::sddl(sid);
@@ -311,11 +316,7 @@ fn create_pipe_instance(name: &str, max_instances: u32, first: bool) -> io::Resu
 
 fn accept_loop(inner: Arc<ServerInner>, mut next: Option<PipeStream>) {
     let ct = inner.cts.token();
-    let max_instances = if inner.kind == PipeKind::Ui {
-        PipeServer::UI_INSTANCES as u32
-    } else {
-        PipeServer::INSTANCES as u32
-    };
+    let max_instances = instances_of(inner.kind) as u32;
     while !ct.is_cancelled() {
         let stream = match next.take() {
             Some(s) => s,

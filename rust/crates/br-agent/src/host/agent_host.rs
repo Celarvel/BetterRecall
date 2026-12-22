@@ -80,6 +80,7 @@ const HK_PANIC: i32 = 4;
 const HK_TIMELINE: i32 = 5;
 const HK_HOME: i32 = 6;
 const HK_LOCK: i32 = 7;
+const TEXT_INDEX_STEP: Duration = Duration::from_secs(10);
 
 static STARTED_BY_SETUP: AtomicBool = AtomicBool::new(false);
 
@@ -1694,6 +1695,7 @@ impl AgentHost {
             |h| {
                 h.retry_owed_purges();
                 h.storage_check();
+                h.text_index_step();
             },
         ));
         list.push(self.spawn_timer(
@@ -3894,6 +3896,10 @@ impl AgentHost {
     }
 
     fn status_tick(self: &Arc<Self>) {
+        if self.core.settings().retry_failed_read() {
+            self.reconcile_settings_guard();
+            self.core.settings().renotify();
+        }
         self.power_mode_tick();
         let s = self.settings();
         self.laptop_power_tick(&s);
@@ -4136,6 +4142,14 @@ impl AgentHost {
             if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb(&st))).is_err() {
                 AgentLog::warn("StatusChanged handler panicked");
             }
+        }
+    }
+
+    fn text_index_step(&self) {
+        let Some(store) = self.store() else { return };
+        match store.rebuild_text_index(TEXT_INDEX_STEP) {
+            Ok(_) | Err(StoreError::Disposed | StoreError::Cancelled) => {}
+            Err(e) => AgentLog::warn_err("text index", &e.to_string()),
         }
     }
 

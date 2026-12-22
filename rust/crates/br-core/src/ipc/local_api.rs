@@ -18,7 +18,7 @@ use serde_json::Value;
 use zeroize::Zeroize;
 
 use crate::cancel::{CancelSource, CancelToken};
-use crate::ipc::command_processor::{CommandProcessor, Reply, Subscription};
+use crate::ipc::command_processor::{CommandProcessor, Reply, Subscription, valid_gate_message_name};
 use crate::ipc::local_api_token::LocalApiShared;
 use crate::ipc::pipe_server::{ImageAllowedFn, check_peer};
 use crate::ipc::process_info::ProcessInfo;
@@ -676,14 +676,6 @@ fn query_param(query: &str, key: &str) -> Option<String> {
     })
 }
 
-fn valid_name(name: &str) -> bool {
-    (1..=64).contains(&name.len())
-        && !name.contains("..")
-        && name
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
-}
-
 fn compact_payload(body: &[u8], lenient: bool) -> Result<String, (u16, &'static str)> {
     if body.iter().all(u8::is_ascii_whitespace) {
         return Ok(String::new());
@@ -707,7 +699,7 @@ pub fn route(method: &str, path: &str, query: &str, body: &[u8]) -> Result<Route
         .collect::<Option<Vec<_>>>()
         .ok_or((400, "Bad path."))?;
     let segs: Vec<&str> = segs.iter().map(String::as_str).collect();
-    let bad_name = (400, "Names use letters, digits, _ . and - (up to 64).");
+    let bad_name = (400, "Names use letters, digits, _ . : and - (up to 64).");
     let bad_rule = (400, GATE_RULE_NAME_ERROR);
     let line = match (method, segs.as_slice()) {
         ("GET", ["status"]) => "status".to_string(),
@@ -738,10 +730,10 @@ pub fn route(method: &str, path: &str, query: &str, body: &[u8]) -> Result<Route
                 .trim_end()
                 .to_string()
         }
-        ("POST", ["gate", "emit", name]) if valid_name(name) => {
+        ("POST", ["gate", "emit", name]) if valid_gate_message_name(name) => {
             format!("gate emit {name} {}", compact_payload(body, false)?).trim_end().to_string()
         }
-        ("POST", ["hook", name]) if valid_name(name) => {
+        ("POST", ["hook", name]) if valid_gate_message_name(name) => {
             format!("gate emit {name} {}", compact_payload(body, true)?).trim_end().to_string()
         }
         ("GET", ["gate", "subscribe"]) => return Ok(Route::Stream("gate subscribe".to_string())),

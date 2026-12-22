@@ -1025,3 +1025,58 @@ fn long_gate_calls_reach_the_pipe_and_refusals_name_the_limit() {
     assert!(reply.contains("limit 131072."), "{reply}");
     assert_eq!(1, sent.borrow().len());
 }
+
+#[test]
+fn a_failed_poll_keeps_the_last_tool_list_e12() {
+    let _why = br_testwhy::why!("0.7.1 E12: one failed 5 s poll swapped the tool list for the default one and back; the last list from the agent stays, the default list is only for a first answer without the agent");
+    let up = Rc::new(RefCell::new(false));
+    let u = up.clone();
+    let mut s = McpServer::new(move |_: &str| {
+        if *u.borrow() {
+            PipeAnswer::ok(r#"{"enabled":["search_history","gate_run"],"fullImages":false,"bypassPermissions":false}"#)
+        } else {
+            PipeAnswer::err(McpPipe::BUSY)
+        }
+    });
+    let mut names = || {
+        let list = parse(s.handle(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#));
+        list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    let first = names();
+    assert!(first.len() > 2 && !first.contains(&"gate_run".to_string()), "{first:?}");
+    *up.borrow_mut() = true;
+    assert_eq!(vec!["search_history", "gate_run"], names());
+    *up.borrow_mut() = false;
+    assert_eq!(vec!["search_history", "gate_run"], names());
+    thread::sleep(br_mcp::server::LIST_POLL);
+    assert_eq!(None, s.poll());
+}
+
+#[test]
+fn a_full_mcp_pipe_is_reported_as_busy_e12() {
+    let _why = br_testwhy::why!("0.7.1 E12: with all MCP pipe connections in use a tool call said BetterRecall is not running or MCP is off; it says busy now, and the MCP pipe takes 8 connections like the UI pipe");
+    use br_core::ipc::pipe_server::{PipeKind, PipeServer};
+    use br_core::{CancelToken, PipeClient, PipeConnectResult};
+    let name = format!("BRtest.mcp.busy.{}", std::process::id());
+    let exe = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+    let pipe = McpPipe::new(name.as_str(), exe.as_str(), "BRtest.no.such.mutex", false);
+    assert_eq!(McpPipe::NOT_RUNNING, pipe.call("status").text);
+    let server = PipeServer::new(
+        &name,
+        PipeKind::Mcp,
+        |_| true,
+        |_conn, ct| while !ct.wait_timeout(Duration::from_millis(20)) {},
+        None,
+    );
+    server.start().unwrap();
+    assert_eq!(8, server.max_instances());
+    let mut held = Vec::new();
+    for i in 0..8 {
+        let (r, c) = PipeClient::connect(&name, &exe, 2000, &CancelToken::none());
+        assert_eq!(PipeConnectResult::Ok, r, "client {i}");
+        held.push(c);
+    }
+    assert_eq!(McpPipe::BUSY, pipe.call("status").text);
+    drop(held);
+    server.stop();
+}

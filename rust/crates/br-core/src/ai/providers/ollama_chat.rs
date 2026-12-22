@@ -136,7 +136,12 @@ impl ChatProvider for OllamaChat {
             if v.get("done").and_then(Value::as_bool) == Some(true) {
                 input_tokens = v.get("prompt_eval_count").and_then(Value::as_i64).unwrap_or(0);
                 output_tokens = v.get("eval_count").and_then(Value::as_i64).unwrap_or(0);
-                stop_reason = v.get("done_reason").and_then(Value::as_str).unwrap_or("stop").to_string();
+                stop_reason = match v.get("done_reason").and_then(Value::as_str) {
+                    Some("length") => "max_tokens",
+                    Some(r) => r,
+                    None => "stop",
+                }
+                .to_string();
                 break;
             }
         }

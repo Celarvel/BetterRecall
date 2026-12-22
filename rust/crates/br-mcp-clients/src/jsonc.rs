@@ -177,6 +177,10 @@ fn entry_matches(
     true
 }
 
+fn is_blank(text: &str) -> bool {
+    text.trim_start_matches('\u{feff}').trim().is_empty()
+}
+
 pub(crate) fn inspect_json(
     text: &str,
     format: ConfigFormat,
@@ -185,6 +189,9 @@ pub(crate) fn inspect_json(
     relay_str: &str,
     server_env: Option<(&str, &str)>,
 ) -> Result<EntryState, String> {
+    if is_blank(text) {
+        return Ok(EntryState::Absent);
+    }
     let root = CstRootNode::parse(text, &parse_options(format)).map_err(|e| e.to_string())?;
     let Some(root_obj) = root.object_value() else {
         return Err("root JSON value must be an object".to_string());
@@ -212,7 +219,7 @@ pub(crate) fn add_json(
     relay_str: &str,
     server_env: Option<(&str, &str)>,
 ) -> Result<(ChangeKind, Option<String>), String> {
-    let Some(text) = existing else {
+    let Some(text) = existing.filter(|t| !is_blank(t)) else {
         let fresh = render_new_json(
             servers_key,
             extra_kv,
@@ -272,6 +279,9 @@ pub(crate) fn remove_json(
     format: ConfigFormat,
     servers_key: &str,
 ) -> Result<(ChangeKind, Option<String>), String> {
+    if is_blank(text) {
+        return Ok((ChangeKind::NotPresent, None));
+    }
     let root = CstRootNode::parse(text, &parse_options(format)).map_err(|e| e.to_string())?;
     let Some(root_obj) = root.object_value() else {
         return Err("root JSON value must be an object".to_string());

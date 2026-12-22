@@ -1063,3 +1063,38 @@ fn user_edit_survives_mode_change() {
         src2
     );
 }
+
+#[test]
+fn settings_held_by_another_program_at_start_are_loaded_later_b15() {
+    let _why = br_testwhy::why!("0.7.1 B15: one failed read of settings.json at the start left the agent on defaults until a restart; the read is tried again at once and later, a broken file is not");
+    let h = TempHome::new(None);
+    let path = DataPaths::settings_file(h.path());
+    fs::write(&path, r#"{"retention":{"days":7}}"#).unwrap();
+    let hold = |ms: u64| {
+        let f = OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(ms));
+            drop(f);
+        })
+    };
+    let short = hold(30);
+    let s = SettingsStore::load(h.path());
+    short.join().unwrap();
+    assert_eq!((None, 7), (s.load_error(), s.current().retention.days));
+    assert!(!s.retry_failed_read(), "nothing to retry");
+
+    let long = hold(600);
+    let s = SettingsStore::load(h.path());
+    assert!(s.load_error().is_some());
+    assert!(!s.retry_failed_read(), "still held");
+    long.join().unwrap();
+    assert!(s.retry_failed_read());
+    assert_eq!((None, 7), (s.load_error(), s.current().retention.days));
+    assert_eq!(None, s.try_update(&j(r#"{"retention":{"days":8}}"#)));
+
+    fs::write(&path, "{ broken").unwrap();
+    let s = SettingsStore::load(h.path());
+    fs::write(&path, r#"{"retention":{"days":9}}"#).unwrap();
+    assert!(!s.retry_failed_read(), "a broken file waits for the user");
+    assert!(s.load_error().is_some());
+}

@@ -1459,7 +1459,7 @@ pub fn check_os_out_of_support(provider: &dyn SystemProvider) -> Outcome {
                     severity: Severity::Warning,
                     title: format!("No Windows update installed in {days} days"),
                     detail: format!(
-                        "Last installed Windows update was on {last_str} (over {MAX_DAYS_WITHOUT_UPDATE} days ago)"
+                        "No Windows update installed since {last_str} (over {MAX_DAYS_WITHOUT_UPDATE} days ago)"
                     ),
                     value_fingerprint: fingerprint_value(&["os-update-age", &last_str]),
                     manual_steps: Some("Open Settings > Windows Update and install available security updates."),

@@ -139,3 +139,47 @@ fn ollama_ndjson_stream_yields_text_tool_calls_and_usage() {
     assert_eq!((turn.input_tokens, turn.output_tokens), (7, 3));
     assert_eq!(turn.stop_reason, "tool_calls");
 }
+
+#[test]
+fn ollama_length_stop_is_reported_as_cut_off_b11() {
+    let _why = br_testwhy::why!("0.7.1 B11: an Ollama answer that hit the length limit showed no cut-off notice; done_reason length is reported as max_tokens like the other providers do");
+    use br_core::ai::chat_provider::ChatProvider;
+    use br_core::ai::providers::OllamaChat;
+    let read = |reason: &str| {
+        let body = format!("{{\"message\":{{\"role\":\"assistant\",\"content\":\"Hi\"}},\"done\":false}}\n{{\"done\":true,\"done_reason\":\"{reason}\"}}\n");
+        OllamaChat.read_stream(&mut body.as_bytes(), &mut |_| {}, &br_core::cancel::CancelToken::none()).unwrap().stop_reason
+    };
+    assert_eq!("max_tokens", read("length"));
+    assert_eq!("stop", read("stop"));
+}
+
+#[test]
+fn a_local_server_that_never_sends_the_body_times_out_b16() {
+    let _why = br_testwhy::why!("0.7.1 B16: Local AI detect and probe hung for minutes on a server that sent headers and then nothing; the body has the probe time limit too, and Cancel ends the wait");
+    use br_core::ai::local_ai::{PROBE_TIMEOUT, ProbeError, probe};
+    use br_core::ai::provider_http::{HttpRequest, HttpResponse, HttpTransport, TransportError};
+    use br_core::cancel::{CancelSource, CancelToken};
+    use std::time::{Duration, Instant};
+    struct Silent;
+    impl std::io::Read for Silent {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            std::thread::sleep(PROBE_TIMEOUT * 4);
+            Ok(0)
+        }
+    }
+    struct Headers;
+    impl HttpTransport for Headers {
+        fn send(&self, _: HttpRequest, _: Duration, _: &CancelToken) -> Result<HttpResponse, TransportError> {
+            Ok(HttpResponse { status: 200, headers: Vec::new(), body: Box::new(Silent) })
+        }
+    }
+    let t = Instant::now();
+    let r = probe(&Headers, "http://127.0.0.1:11434/v1", None, &CancelToken::none());
+    assert!(matches!(r, Err(ProbeError::Timeout)), "{r:?}");
+    assert!(t.elapsed() < PROBE_TIMEOUT * 3, "{:?}", t.elapsed());
+
+    let ct = CancelSource::new();
+    ct.cancel();
+    let r = probe(&Headers, "http://127.0.0.1:11434/v1", None, &ct.token());
+    assert!(matches!(r, Err(ProbeError::Cancelled)), "{r:?}");
+}
