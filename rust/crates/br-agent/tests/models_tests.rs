@@ -1544,13 +1544,19 @@ fn fetch_nsfw_models_when_missing() {
 #[test]
 fn no_connection_of_its_own_before_the_first_run_is_done() {
     let _why = br_testwhy::why!("s20 G1: the update check and the model downloads ran before consent; they wait for consent and the first-run pages, or one day of run time after consent");
-    use br_agent::host::agent_host::first_run_done;
+    use br_agent::host::agent_host::{first_run_done, time_in_use};
     let day = Duration::from_secs(24 * 60 * 60);
     assert!(!first_run_done(false, "", day * 2));
     assert!(!first_run_done(false, "0.7.0-beta", day * 2));
     assert!(!first_run_done(true, "", Duration::from_secs(600)));
     assert!(first_run_done(true, "0.7.0-beta", Duration::ZERO));
     assert!(first_run_done(true, "", day));
+
+    let now = chrono::Utc::now();
+    let hour = Duration::from_secs(3600);
+    assert_eq!(time_in_use(hour, None, now), hour);
+    assert_eq!(time_in_use(hour, Some(now - chrono::Duration::days(3)), now), day * 3, "a PC that is shut down every night does not wait for ever");
+    assert_eq!(time_in_use(hour, Some(now + chrono::Duration::days(3)), now), hour);
 }
 
 #[test]

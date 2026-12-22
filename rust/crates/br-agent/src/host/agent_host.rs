@@ -116,6 +116,13 @@ pub fn first_run_done(consented: bool, onboarded: &str, run_time: Duration) -> b
     consented && (!onboarded.is_empty() || run_time >= Duration::from_secs(24 * 60 * 60))
 }
 
+// PRIVACY: Captures exist only after consent, so the oldest one also shows how long this copy is in use; a PC that is shut down every night gets its updates too.
+pub fn time_in_use(run_time: Duration, oldest: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Duration {
+    oldest
+        .and_then(|t| (now - t).to_std().ok())
+        .map_or(run_time, |d| d.max(run_time))
+}
+
 #[derive(Debug, Clone)]
 pub struct AgentOptions {
     pub install_dir: PathBuf,
@@ -1667,7 +1674,11 @@ impl AgentHost {
 
     fn is_first_run_done(&self) -> bool {
         let s = self.settings();
-        first_run_done(s.capture.consented, &s.ui.onboarded, self.created_at.elapsed())
+        let mut used = self.created_at.elapsed();
+        if s.capture.consented && s.ui.onboarded.is_empty() {
+            used = time_in_use(used, self.store_stats().oldest, Utc::now());
+        }
+        first_run_done(s.capture.consented, &s.ui.onboarded, used)
     }
 
     fn start_model_fetches(self: &Arc<Self>) {
