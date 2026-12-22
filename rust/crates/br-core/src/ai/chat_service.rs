@@ -67,6 +67,7 @@ struct Turn {
     title: String,
     created: DateTime<Utc>,
     provider: String,
+    wire: String,
     model: String,
     endpoint: String,
     transcript: Vec<Value>,
@@ -498,8 +499,9 @@ impl ChatService {
         let mut messages = rec.as_ref().map(|r| r.messages.clone()).unwrap_or_default();
         let mut fresh = false;
 
+        let wire = AiDefaults::chat_provider(&ai).to_string();
         if let Some(ref r) = rec {
-            if r.provider == ai.provider
+            if r.provider == wire
                 && r.model == model
                 && r.endpoint == endpoint
                 && let Ok(Value::Array(saved)) = serde_json::from_str::<Value>(&r.transcript)
@@ -547,6 +549,7 @@ impl ChatService {
             title,
             created,
             provider: ai.provider,
+            wire,
             model,
             endpoint,
             transcript,
@@ -672,7 +675,7 @@ impl ChatService {
                 return;
             }
         };
-        if pending.turn.provider != ai.provider
+        if pending.turn.wire != AiDefaults::chat_provider(&ai)
             || pending.turn.model != AiDefaults::effective_model(&ai)
             || pending.turn.endpoint != AiDefaults::effective_endpoint(&ai)
         {
@@ -1620,7 +1623,7 @@ impl ChatService {
             title: turn.title.clone(),
             created: turn.created,
             updated: self.now(),
-            provider: turn.provider.clone(),
+            provider: turn.wire.clone(),
             model: turn.model.clone(),
             transcript: Value::Array(turn.transcript.clone()).to_string(),
             messages: turn.messages.clone(),

@@ -1381,3 +1381,24 @@ fn chat_verb_gates_gemini_e2e_lock_endpoint_ai_off_and_panic() {
     let audit_after_401 = f.store.read_audit(50).unwrap();
     assert!(audit_after_401.iter().any(|a| a.verb == "chat gemini" && a.result_count == 0));
 }
+
+#[test]
+fn switching_the_local_server_api_starts_a_fresh_transcript_s21_e9() {
+    let _why = br_testwhy::why!("s21 E9: after ai.localApi changed at the same address the saved messages were sent in the other API's format, which the server refuses; the chat goes on with a fresh transcript");
+    let h = ChatHarness::new(None);
+    {
+        let mut s = h.settings.lock().unwrap();
+        s.ai.provider = AiDefaults::LOCAL.to_string();
+        s.ai.endpoint = "http://127.0.0.1:11434".to_string();
+        s.ai.model = "m".to_string();
+    }
+    let evs = h.send(None, "first question");
+    let chat = evs[0].chat_id.clone().unwrap();
+    let fresh = |evs: &[ChatEvent]| evs.iter().any(|e| e.code.as_deref() == Some("fresh"));
+    assert!(!fresh(&h.send(Some(&chat), "second question")));
+
+    h.settings.lock().unwrap().ai.local_api = "ollama".to_string();
+    assert!(fresh(&h.send(Some(&chat), "third question")));
+    assert!(!h.transport.recorded().last().unwrap().body.contains("first question"));
+    assert!(!fresh(&h.send(Some(&chat), "fourth question")));
+}
