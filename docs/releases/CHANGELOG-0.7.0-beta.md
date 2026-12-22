@@ -183,6 +183,14 @@ Status is "fixed" unless an entry says otherwise. Plan section numbers are shown
 - **G6 review** `9fb378fb`: a pause stays saved after Delete everything.
 - **H7** Gate page: a late password answer after Cancel no longer opens the dialog again. A new API token is not shown after a lock.
 
+### Found by the sandbox check of the sweep 20 build
+
+- **H7** `318cb9d8`: Escape did nothing in the password dialogs of setup consent, MCP, Home and the Gate caller prompt. The shared dialog (`presence.rs::escape_cancels`) now runs the same cancel as the button; on the consent page Escape during the check stops the setup.
+- `318cb9d8`: The AI Ask info bars use their measured width, so the text about the local AI server wraps instead of being cut.
+- `318cb9d8`: The History, Edit rules and Changed rules file dialogs fit inside the dialog; the run time is no longer cut.
+- `318cb9d8`: Catppuccin Latte warning text ("Powerful") is darker: 2.3:1 before, at least 4.5:1 now.
+- `318cb9d8`: "Rules saved." goes away after undo or redo in the rule editor.
+
 ## Tests and harness
 
 - Conformance harness raced on worker start (`wait_for_worker_warm` returned on device "starting") and on agent exit (UI driver killed with exit 0, next call panicked); now waits for a real device and respawns the driver once. `7fa02cd`
