@@ -639,7 +639,7 @@ pub trait AgentApi: Send + Sync {
     fn ai_ruleassist_preview(&self, _req: &serde_json::Value) -> Result<RuleAssistPreview, AgentError> {
         Err(AgentError::server("Not supported."))
     }
-    fn ai_ruleassist_send(&self, _req: &serde_json::Value) -> Result<RuleAssistAnswer, AgentError> {
+    fn ai_ruleassist_send(&self, _req: &serde_json::Value, _ct: &CancelToken) -> Result<RuleAssistAnswer, AgentError> {
         Err(AgentError::server("Not supported."))
     }
     fn ai_ruleassist_result(&self, _name: &str, _accepted: bool) -> Result<(), AgentError> {

@@ -1164,6 +1164,12 @@ impl CommandProcessor {
         if parts.len() >= 2 && parts[0].eq_ignore_ascii_case("search") {
             return true;
         }
+        if parts.len() >= 3
+            && parts[0].eq_ignore_ascii_case("ai")
+            && parts[1].eq_ignore_ascii_case("ruleassist-send")
+        {
+            return true;
+        }
         if parts.len() == 3
             && parts[0].eq_ignore_ascii_case("describe")
             && parts[1].eq_ignore_ascii_case("send")
@@ -6123,6 +6129,14 @@ mod describe_ticket_tests {
         );
         assert_eq!(None, gate_set_payload(r#"{"toml":"a = 1","base":5}"#), "a broken base never saves over newer rules");
         assert_eq!(None, gate_set_payload("a = 1"));
+    }
+
+    #[test]
+    fn rule_assist_send_stops_when_the_client_leaves_s20_e15() {
+        let _why = br_testwhy::why!("s20 E15: Cancel in AI Rule Assist left the request running and billed; the verb is long running, so the agent aborts it when the UI closes the connection");
+        assert!(CommandProcessor::is_long_running(PipeKind::Ui, r#"ai ruleassist-send {"name":"a"}"#));
+        assert!(!CommandProcessor::is_long_running(PipeKind::Ui, r#"ai ruleassist-preview {"name":"a"}"#));
+        assert!(!CommandProcessor::is_long_running(PipeKind::Public, r#"ai ruleassist-send {"name":"a"}"#));
     }
 
     #[test]

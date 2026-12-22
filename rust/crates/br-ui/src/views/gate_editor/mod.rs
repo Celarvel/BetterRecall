@@ -1445,6 +1445,8 @@ impl GateEditor {
         let mark_preview = !a.preview_seen;
         a.preview_seen = true;
         a.error = None;
+        a.cancel = rule_assist::SendCancel::default();
+        let ct = a.cancel.token();
         a.step = rule_assist::RuleAssistStep::Busy(tr("Waiting for AI…").to_string());
         cx.notify();
 
@@ -1469,7 +1471,7 @@ impl GateEditor {
                     if let Some(h) = next_hidden {
                         let _ = agent.set_string_setting("ui.noticesHidden", h);
                     }
-                    agent.ai_ruleassist_send(&payload)
+                    agent.ai_ruleassist_send(&payload, &ct)
                 })
                 .await;
             let _ = weak.update_in(cx, |this, _, cx| {

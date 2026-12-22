@@ -46,8 +46,24 @@ pub enum RuleAssistStep {
     Review(RuleAssistReview),
 }
 
+#[derive(Default)]
+pub struct SendCancel(br_core::CancelSource);
+
+impl SendCancel {
+    pub fn token(&self) -> br_core::CancelToken {
+        self.0.token()
+    }
+}
+
+impl Drop for SendCancel {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 pub struct RuleAssist {
     pub step: RuleAssistStep,
+    pub cancel: SendCancel,
     pub request: Entity<InputState>,
     pub target_idx: Option<usize>,
     pub target_name: String,
@@ -71,6 +87,7 @@ impl RuleAssist {
     ) -> Self {
         Self {
             step: RuleAssistStep::Compose,
+            cancel: SendCancel::default(),
             request,
             target_idx,
             target_name,
@@ -752,5 +769,20 @@ pub fn render_dialog(
                 move |ev, w, cx| on_discard(ev, w, cx),
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_rule_assist_cancels_its_request_s20_e15() {
+        let _why = br_testwhy::why!("s20 E15: Cancel only hid the Rule Assist dialog, the request ran on and was billed; dropping the dialog in any way cancels the token its request runs with");
+        let cancel = SendCancel::default();
+        let ct = cancel.token();
+        assert!(!ct.is_cancelled());
+        drop(cancel);
+        assert!(ct.is_cancelled());
     }
 }

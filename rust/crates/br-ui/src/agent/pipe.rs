@@ -1859,8 +1859,9 @@ impl AgentApi for PipeAgent {
         WireAgentApi::new(&*self.main_client).ai_ruleassist_preview(req, &ct)
     }
 
-    fn ai_ruleassist_send(&self, req: &serde_json::Value) -> Result<ui::RuleAssistAnswer, AgentError> {
-        let ct = self.ct();
+    fn ai_ruleassist_send(&self, req: &serde_json::Value, ct: &CancelToken) -> Result<ui::RuleAssistAnswer, AgentError> {
+        let source = br_core::CancelSource::linked2(&self.ct(), ct);
+        let ct = source.token();
         let run = self.new_run_client();
         let res = WireAgentApi::new(&run).ai_ruleassist_send(req, &ct);
         run.close();

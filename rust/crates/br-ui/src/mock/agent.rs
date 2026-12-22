@@ -3172,7 +3172,7 @@ impl AgentApi for MockAgent {
         })
     }
 
-    fn ai_ruleassist_send(&self, req: &serde_json::Value) -> Result<RuleAssistAnswer, AgentError> {
+    fn ai_ruleassist_send(&self, req: &serde_json::Value, _ct: &br_core::CancelToken) -> Result<RuleAssistAnswer, AgentError> {
         let name = req
             .get("name")
             .and_then(|v| v.as_str())
