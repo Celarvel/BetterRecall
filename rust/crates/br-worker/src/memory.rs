@@ -196,10 +196,6 @@ impl MemProbe {
         });
         self.peak
     }
-
-    pub fn total_mb(&mut self) -> Option<f64> {
-        self.sample().map(|c| c.ram_mb + c.vram_mb)
-    }
 }
 
 fn dedicated_mb() -> i64 {

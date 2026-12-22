@@ -10,7 +10,7 @@ use br_core::store::StoreError;
 use br_core::{Connection, EncryptedStore};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 
-use common::{FAKE_WEBP, TempStore, add_ready, audio, find, hex_upper, screen, vec_info, vec_seeded, vec_seeded_dim};
+use common::{FAKE_WEBP, TempStore, add_ready, audio, find, hex_upper, insert_synthetic, screen, vec_info, vec_seeded, vec_seeded_dim};
 
 const TOKEN: &str = "zebrafinch";
 
@@ -45,13 +45,13 @@ fn assert_side_table_matches(t: &TempStore, vectors: i64, at: &str) {
 }
 
 fn synthetic(s: &EncryptedStore, n: i32, from: DateTime<Utc>, title: &str) {
-    s.insert_synthetic(
+    insert_synthetic(
+        s,
         (0..n).map(|i| {
             (from + ChronoDuration::seconds(i64::from(i)), "bulk.exe".to_string(), format!("{title} {i}"), vec_seeded(i))
         }),
         &vec_info(),
-    )
-    .expect("synthetic");
+    );
 }
 
 fn token_in_text_index(t: &TempStore) -> bool {

@@ -18,10 +18,6 @@ impl AgentLog {
         ALSO_CONSOLE.store(v, Ordering::Relaxed);
     }
 
-    pub fn also_console() -> bool {
-        ALSO_CONSOLE.load(Ordering::Relaxed)
-    }
-
     pub fn init(logs_dir: impl Into<PathBuf>, level: &str) {
         Log::set_level(Log::parse_level(Some(level)));
         Log::init(logs_dir, "agent");

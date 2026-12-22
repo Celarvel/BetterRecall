@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 
@@ -77,10 +77,6 @@ pub struct PipeWorkerStream {
 impl PipeWorkerStream {
     pub fn new(pipe: PipeStream) -> Self {
         Self { pipe }
-    }
-
-    pub fn pipe(&self) -> &PipeStream {
-        &self.pipe
     }
 }
 
@@ -443,11 +439,8 @@ struct ConnInner {
     next_id: AtomicI64,
     write_seq: AtomicI64,
     last_activity_ticks: AtomicI64,
-    last_reply_ticks: AtomicI64,
     lane_reply_ticks: [AtomicI64; 4],
     keepalive_ticks: AtomicI64,
-    consecutive_timeouts: AtomicI32,
-    long_ops: AtomicI32,
     closed: AtomicBool,
     disposed: AtomicBool,
     recycled: AtomicBool,
@@ -611,7 +604,6 @@ impl ConnInner {
             next_id: AtomicI64::new(0),
             write_seq: AtomicI64::new(0),
             last_activity_ticks: AtomicI64::new(tick_count64()),
-            last_reply_ticks: AtomicI64::new(start_reply),
             lane_reply_ticks: [
                 AtomicI64::new(start_reply),
                 AtomicI64::new(start_reply),
@@ -619,8 +611,6 @@ impl ConnInner {
                 AtomicI64::new(start_reply),
             ],
             keepalive_ticks: AtomicI64::new(start_reply),
-            consecutive_timeouts: AtomicI32::new(0),
-            long_ops: AtomicI32::new(0),
             closed: AtomicBool::new(false),
             disposed: AtomicBool::new(false),
             recycled: AtomicBool::new(false),
@@ -720,18 +710,6 @@ impl WorkerConnection {
         tick_count64().saturating_sub(self.inner.last_activity_ticks.load(Ordering::Acquire))
     }
 
-    pub fn no_reply_ms(&self) -> i64 {
-        (self.inner.now)().saturating_sub(self.inner.last_reply_ticks.load(Ordering::Acquire))
-    }
-
-    pub fn consecutive_timeouts(&self) -> i32 {
-        self.inner.consecutive_timeouts.load(Ordering::Acquire)
-    }
-
-    pub fn long_op_pending(&self) -> bool {
-        self.inner.long_ops.load(Ordering::Acquire) > 0
-    }
-
     pub fn recycled(&self) -> bool {
         self.inner.recycled.load(Ordering::Acquire)
     }
@@ -746,10 +724,6 @@ impl WorkerConnection {
 
     pub fn set_shutting_down(&self, v: bool) {
         self.inner.shutting_down.store(v, Ordering::Release);
-    }
-
-    pub fn aborted(&self) -> bool {
-        self.inner.aborted.load(Ordering::Acquire)
     }
 
     pub fn set_aborted(&self, v: bool) {
@@ -800,17 +774,12 @@ impl WorkerConnection {
         }
         let id = self.inner.next_id.fetch_add(1, Ordering::AcqRel) + 1;
         request.id = id;
-        let op = request.op.clone();
-        let long_op = op == "bench" || op == "hello";
         let slot = PendingSlot::new();
         {
             let mut p = self.inner.pending.lock().unwrap_or_else(|e| e.into_inner());
             p.insert(id, slot.clone());
         }
         self.inner.touch();
-        if long_op {
-            self.inner.long_ops.fetch_add(1, Ordering::AcqRel);
-        }
 
         let res = self.send_core(id, &slot, &request, payload, ct, lane);
 
@@ -819,9 +788,6 @@ impl WorkerConnection {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&id);
-        if long_op {
-            self.inner.long_ops.fetch_sub(1, Ordering::AcqRel);
-        }
         res
     }
 
@@ -915,7 +881,6 @@ impl WorkerConnection {
             let mut pend = inner.pending.lock().unwrap_or_else(|e| e.into_inner());
             if pend.remove(&id).is_some() {
                 ab.insert(id, started);
-                inner.consecutive_timeouts.fetch_add(1, Ordering::AcqRel);
             }
         })?;
         self.inner.touch();
@@ -1010,9 +975,7 @@ fn read_loop(inner: Arc<ConnInner>, worker_conn: u64) {
                 inner.touch();
                 crate::host::fallbacks::note_worker_from(worker_conn, header.fallbacks.as_ref());
                 let at = (inner.now)();
-                inner.last_reply_ticks.store(at, Ordering::Release);
                 inner.note_reply(header.id, at);
-                inner.consecutive_timeouts.store(0, Ordering::Release);
 
                 let slot = {
                     let mut ab = inner.abandoned.lock().unwrap_or_else(|e| e.into_inner());

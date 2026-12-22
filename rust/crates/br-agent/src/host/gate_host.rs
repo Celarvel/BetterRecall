@@ -478,10 +478,6 @@ impl GateRuntime {
         AgentLog::info("recall gate turned on");
     }
 
-    pub fn is_enabled(&self) -> bool {
-        self.lock().enabled
-    }
-
     pub fn start(&self) {
         if self.lock().loaded {
             return;

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use br_contracts::{Envelope, PipeNames};
 use chrono::{DateTime, Utc};
-use windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
+use windows::Win32::Foundation::{HLOCAL, LocalFree};
 use windows::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
@@ -31,7 +31,7 @@ use crate::ipc::audit_throttle::AuditThrottle;
 use crate::ipc::pipe_stream::PipeStream;
 use crate::ipc::process_info::{PeerInfo, ProcessInfo};
 use crate::log::Log;
-use crate::win32::{self, SECURITY_MANDATORY_MEDIUM_RID, win32_to_io};
+use crate::win32::{SECURITY_MANDATORY_MEDIUM_RID, win32_to_io};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PipeKind {
@@ -155,11 +155,6 @@ impl PipeServer {
     // PRIVACY: SDDL grants access only to the current user SID at medium integrity or above and denies network logon.
     pub fn sddl(sid: &str) -> String {
         format!("O:{sid}D:P(D;;GA;;;NU)(A;;GRGW;;;{sid})S:(ML;;NWNR;;;ME)")
-    }
-
-    pub unsafe fn read_sddl(handle: HANDLE) -> Option<String> {
-        // SAFETY: caller guarantees handle is a valid live Win32 kernel handle.
-        unsafe { win32::read_kernel_sddl(handle) }
     }
 
     pub fn create_instance(&self, first: bool) -> io::Result<PipeStream> {

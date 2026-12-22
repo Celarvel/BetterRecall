@@ -77,29 +77,6 @@ impl HardwareProbe {
         }
     }
 
-    pub fn intel_igpu_pdh_token() -> Option<String> {
-        // SAFETY: CreateDXGIFactory1 takes no borrowed pointers and returns an owned IDXGIFactory1 COM object.
-        let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.ok()?;
-        let mut idx = 0u32;
-        // SAFETY: factory is a live IDXGIFactory1 and idx enumerates adapters until DXGI_ERROR_NOT_FOUND.
-        while let Ok(adapter) = unsafe { factory.EnumAdapters1(idx) } {
-            idx += 1;
-            // SAFETY: adapter is a live IDXGIAdapter1 returned by EnumAdapters1.
-            let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
-                continue;
-            };
-            if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
-                continue;
-            }
-            if desc.VendorId == VENDOR_INTEL {
-                let high = desc.AdapterLuid.HighPart as u32;
-                let low = desc.AdapterLuid.LowPart;
-                return Some(format!("luid_0x{high:08X}_0x{low:08X}"));
-            }
-        }
-        None
-    }
-
     pub fn discrete_gpu_present() -> bool {
         // SAFETY: CreateDXGIFactory1 takes no borrowed pointers and returns an owned IDXGIFactory1 COM object.
         let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {

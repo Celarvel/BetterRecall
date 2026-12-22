@@ -19,8 +19,6 @@ pub struct AudioTimeline {
     frames_fed: i64,
     last_loud_end: i64,
     runs: i64,
-    filled_frames: i64,
-    trimmed_frames: i64,
 }
 
 impl AudioTimeline {
@@ -34,8 +32,6 @@ impl AudioTimeline {
             frames_fed: 0,
             last_loud_end: 0,
             runs: 0,
-            filled_frames: 0,
-            trimmed_frames: 0,
         }
     }
 
@@ -49,14 +45,6 @@ impl AudioTimeline {
 
     pub fn runs(&self) -> i64 {
         self.runs
-    }
-
-    pub fn filled_frames(&self) -> i64 {
-        self.filled_frames
-    }
-
-    pub fn trimmed_frames(&self) -> i64 {
-        self.trimmed_frames
     }
 
     pub fn expected(&self) -> i64 {
@@ -130,8 +118,6 @@ impl AudioTimeline {
             return;
         }
         self.frames_fed += s.fill_frames + s.feed_frames as i64;
-        self.filled_frames += s.fill_frames;
-        self.trimmed_frames += s.skip_frames as i64;
         if s.feed_frames > 0 && !s.feed_silent {
             self.last_loud_end = self.expected();
         }

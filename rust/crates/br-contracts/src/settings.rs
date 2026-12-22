@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
-use std::sync::LazyLock;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::hotkey::Hotkey;
 use crate::json::dotnet_float;
 use crate::layout::PipeNames;
 use crate::whisper_languages::WhisperLanguages;
@@ -1089,50 +1089,6 @@ impl Default for LogSettings {
     }
 }
 
-const MODIFIERS: [&str; 4] = ["Ctrl", "Alt", "Shift", "Win"];
-
-static NAMED_KEYS: LazyLock<HashSet<String>> = LazyLock::new(|| {
-    [
-        "Space",
-        "PageUp",
-        "PageDown",
-        "Home",
-        "End",
-        "Left",
-        "Up",
-        "Right",
-        "Down",
-        "Insert",
-        "Delete",
-        "Pause",
-        "PrintScreen",
-        "NumPad0",
-        "NumPad1",
-        "NumPad2",
-        "NumPad3",
-        "NumPad4",
-        "NumPad5",
-        "NumPad6",
-        "NumPad7",
-        "NumPad8",
-        "NumPad9",
-        ";",
-        "=",
-        ",",
-        "-",
-        ".",
-        "/",
-        "`",
-        "[",
-        "\\",
-        "]",
-        "'",
-    ]
-    .into_iter()
-    .map(|s| s.to_ascii_lowercase())
-    .collect()
-});
-
 pub fn all_hotkeys(h: &HotkeySettings) -> [&str; 7] {
     [
         &h.search,
@@ -1149,54 +1105,18 @@ pub fn hotkey_ok(h: &HotkeySettings, s: &str) -> bool {
     if s.is_empty() {
         return true;
     }
-    let Some(target) = canonical_hotkey(s) else {
+    let Some(target) = Hotkey::parse(s) else {
         return false;
     };
     all_hotkeys(h)
         .into_iter()
-        .filter(|o| canonical_hotkey(o).as_ref() == Some(&target))
+        .filter(|o| Hotkey::parse(o) == Some(target))
         .count()
         == 1
 }
 
 pub fn valid_hotkey(s: &str) -> bool {
-    canonical_hotkey(s).is_some()
-}
-
-fn canonical_hotkey(s: &str) -> Option<(u8, String)> {
-    if s.trim().is_empty() {
-        return None;
-    }
-    let parts: Vec<&str> = s.split('+').map(str::trim).collect();
-    if parts.len() < 2 {
-        return None;
-    }
-    let mut mods: u8 = 0;
-    for &m in &parts[..parts.len() - 1] {
-        let bit = MODIFIERS
-            .iter()
-            .position(|allowed| allowed.eq_ignore_ascii_case(m))
-            .map(|i| 1u8 << i)?;
-        if (mods & bit) != 0 {
-            return None;
-        }
-        mods |= bit;
-    }
-    let key = parts[parts.len() - 1];
-    let canon_key = if key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric() {
-        key.to_ascii_lowercase()
-    } else if (2..=3).contains(&key.len())
-        && (key.as_bytes()[0] == b'F' || key.as_bytes()[0] == b'f')
-        && let Ok(f) = key[1..].parse::<i32>()
-        && (1..=24).contains(&f)
-    {
-        format!("f{f}")
-    } else if NAMED_KEYS.contains(&key.to_ascii_lowercase()) {
-        key.to_ascii_lowercase()
-    } else {
-        return None;
-    };
-    Some((mods, canon_key))
+    Hotkey::parse(s).is_some()
 }
 
 pub fn valid_ocr_languages(v: &str) -> bool {

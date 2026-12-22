@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use br_contracts::{
     AgentStatus, AudioState, BenchReport, BenchResult, CaptureDrops, CaptureMeta, DataPaths,
-    HotkeySettings, InstallLayout, ModelsList, ModelsProgress, OsIntegrityState, PerfMode,
+    Hotkey, HotkeySettings, InstallLayout, ModelsList, ModelsProgress, OsIntegrityState, PerfMode,
     PipeNames, PrivacySettings, PurgeNotice, PurgeScope, QueueState, ReplayClip,
     ReplayTextStatus, Settings, StorageSettings, StoreStats, UpdateProgress, UpdateStatus,
 };
@@ -44,7 +44,6 @@ use crate::host::agent_state::{PauseController, ReadGate, UiPresence, UiRelock};
 use crate::host::bench::{AgentBenchTarget, BenchError, BenchRunner};
 use crate::host::diagnostics::Diagnostics;
 use crate::host::hardware_probe::HardwareProbe;
-use crate::host::hotkey_parser::HotkeyParser;
 use crate::host::message_window::{MenuStateSnapshot, MessageWindow, TrayCommand};
 use crate::host::os_integrity::OsIntegrityService;
 use crate::host::panic_press::{PanicPresses, PressAction};
@@ -2717,7 +2716,7 @@ impl AgentHost {
             if text.trim().is_empty() {
                 continue;
             }
-            let Some(hk) = HotkeyParser::parse(Some(text)) else {
+            let Some(hk) = Hotkey::parse(text) else {
                 AgentLog::warn(&format!("hotkey {name} invalid"));
                 failed.push(name.to_string());
                 continue;

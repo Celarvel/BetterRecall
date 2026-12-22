@@ -416,16 +416,6 @@ impl GateEngine {
         self.send(SchedMsg::Event(e));
     }
 
-    pub fn run(
-        &self,
-        rule: &str,
-        dry: bool,
-        source: &str,
-        payload: Option<Value>,
-    ) -> Result<u64, String> {
-        self.run_from(rule, dry, source, payload, None)
-    }
-
     pub fn run_from(
         &self,
         rule: &str,

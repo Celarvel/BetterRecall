@@ -397,10 +397,6 @@ impl BorderlessGate {
         Borderless::from_u8(self.state.load(Ordering::Acquire))
     }
 
-    pub fn regs(&self) -> ConsentRegs {
-        *self.regs.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
     pub fn evaluate(&self) -> Borderless {
         let api = api_present();
         let regs = read_consent_regs();

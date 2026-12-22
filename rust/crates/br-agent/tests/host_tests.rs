@@ -17,7 +17,7 @@ use br_core::{AgentControl, CancelToken, CoreHost, SettingsStore};
 use chrono::{DateTime, Duration as ChronoDuration, FixedOffset, TimeZone, Utc};
 
 use br_agent::host::{
-    AgentHost, AgentOptions, Hotkey, HotkeyParser, PauseController, ReadGate, StartupRegistration,
+    AgentHost, AgentOptions, PauseController, ReadGate, StartupRegistration,
     UNLOCK_GRACE_MS, UiPresence, UiRelock,
     StorageGuard, StorageStore,
 };
@@ -105,80 +105,6 @@ fn autostart_exe_always_returns_agent_exe() {
         InstallLayout::full(&install, InstallLayout::AGENT_EXE),
         StartupRegistration::autostart_exe(&install)
     );
-}
-
-#[test]
-fn parses() {
-    let _why = br_testwhy::why!("documented: HotkeyParser parses shortcut strings into Win32 modifier masks and virtual-key codes (System Capabilities.md)");
-    let cases = [
-        ("Ctrl+Alt+Space", Hotkey::MOD_CONTROL | Hotkey::MOD_ALT, 0x20u32),
-        ("Ctrl+Alt+P", Hotkey::MOD_CONTROL | Hotkey::MOD_ALT, b'P' as u32),
-        ("ctrl + alt + shift + x", Hotkey::MOD_CONTROL | Hotkey::MOD_ALT | Hotkey::MOD_SHIFT, b'X' as u32),
-        ("Win+F12", Hotkey::MOD_WIN, 0x7Bu32),
-        ("Alt+1", Hotkey::MOD_ALT, b'1' as u32),
-        ("Ctrl+Plus", Hotkey::MOD_CONTROL, 0xBBu32),
-        ("Ctrl++", Hotkey::MOD_CONTROL, 0xBBu32),
-        ("Shift+PageDown", Hotkey::MOD_SHIFT, 0x22u32),
-        ("F9", 0u32, 0x78u32),
-        ("Ctrl+NumPad7", Hotkey::MOD_CONTROL, 0x67u32),
-        ("Win+Shift+PrintScreen", Hotkey::MOD_WIN | Hotkey::MOD_SHIFT, 0x2Cu32),
-        ("Ctrl+Alt+;", Hotkey::MOD_CONTROL | Hotkey::MOD_ALT, 0xBAu32),
-        ("Ctrl+Alt+=", Hotkey::MOD_CONTROL | Hotkey::MOD_ALT, 0xBBu32),
-        ("Ctrl+Alt+-", Hotkey::MOD_CONTROL | Hotkey::MOD_ALT, 0xBDu32),
-        ("Ctrl+Alt+\\", Hotkey::MOD_CONTROL | Hotkey::MOD_ALT, 0xDCu32),
-        ("Ctrl+Alt+'", Hotkey::MOD_CONTROL | Hotkey::MOD_ALT, 0xDEu32),
-        ("Ctrl+Alt+`", Hotkey::MOD_CONTROL | Hotkey::MOD_ALT, 0xC0u32),
-        ("Alt+Pause", Hotkey::MOD_ALT, 0x13u32),
-    ];
-    for (text, mods, vk) in cases {
-        let hk = HotkeyParser::parse(Some(text))
-            .unwrap_or_else(|| panic!("failed to parse {text}"));
-        assert_eq!(mods, hk.modifiers, "text={text}");
-        assert_eq!(vk, hk.virtual_key, "text={text}");
-    }
-}
-
-#[test]
-fn rejects() {
-    let _why = br_testwhy::why!("documented: HotkeyParser rejects empty, modifier-only, duplicate-modifier, multi-key, unknown, and F25 shortcut strings (agents.md 3.2)");
-    for text in [
-        Some(""),
-        Some("Ctrl+Alt"),
-        Some("Ctrl+Ctrl+A"),
-        Some("Ctrl+A+B"),
-        Some("Ctrl+Foo"),
-        Some("F25"),
-        None,
-    ] {
-        assert!(
-            HotkeyParser::parse(text).is_none(),
-            "expected None for {text:?}"
-        );
-    }
-}
-
-#[test]
-fn round_trips_format() {
-    let _why = br_testwhy::why!("documented: HotkeyParser::format round-trips canonical shortcut strings for Settings and Shortcuts UI (System Capabilities.md)");
-    for s in [
-        "Ctrl+Alt+Space",
-        "Ctrl+Alt+Shift+X",
-        "Win+F12",
-        "Ctrl+NumPad3",
-        "Alt+PageDown",
-        "Ctrl+Alt+;",
-        "Ctrl+Alt+=",
-        "Ctrl+Alt+-",
-        "Shift+/",
-        "Ctrl+Alt+[",
-        "Ctrl+Alt+\\",
-        "Ctrl+'",
-        "Win+PrintScreen",
-        "Ctrl+Insert",
-    ] {
-        let hk = HotkeyParser::parse(Some(s)).unwrap();
-        assert_eq!(s, HotkeyParser::format(hk));
-    }
 }
 
 const RELOCK: UiRelock = UiRelock {

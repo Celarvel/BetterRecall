@@ -106,10 +106,6 @@ impl LatencyStats {
         g.push(ms);
     }
 
-    pub fn count(&self) -> usize {
-        self.ms.lock().unwrap_or_else(|e| e.into_inner()).len()
-    }
-
     pub fn reset(&self) {
         self.ms.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }

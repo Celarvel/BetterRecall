@@ -166,10 +166,6 @@ impl CronExpr {
         &self.raw
     }
 
-    pub fn next_after_ms(&self, after_ms: i64) -> Option<i64> {
-        self.next_after_in(&Local, after_ms)
-    }
-
     fn next_after_in<T: TimeZone>(&self, tz: &T, after_ms: i64) -> Option<i64> {
         let local = tz.timestamp_millis_opt(after_ms).single()?.naive_local();
         let next_min = local.with_second(0)?.with_nanosecond(0)? + Duration::minutes(1);

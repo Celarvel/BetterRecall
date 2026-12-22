@@ -481,15 +481,6 @@ impl OutputCapture {
         Self::with_test_loop(info, devices, on_grab, None, Arc::new(Mutex::new(HashMap::new())), None)
     }
 
-    pub fn with_adapter_memo(
-        info: OutputInfo,
-        devices: Arc<GpuDeviceCache>,
-        on_grab: GrabCallback,
-        adapter_memo: Arc<Mutex<HashMap<String, i64>>>,
-    ) -> Self {
-        Self::with_test_loop(info, devices, on_grab, None, adapter_memo, None)
-    }
-
     pub fn with_adapter_memo_and_borderless(
         info: OutputInfo,
         devices: Arc<GpuDeviceCache>,
@@ -790,10 +781,6 @@ impl OutputCapture {
         self.shared.src_h.load(Ordering::Acquire)
     }
 
-    pub fn rotation(&self) -> i32 {
-        self.shared.rotation.load(Ordering::Acquire)
-    }
-
     pub fn feed_generation(&self) -> i32 {
         self.shared.feed_generation.load(Ordering::Acquire)
     }
@@ -805,15 +792,6 @@ impl OutputCapture {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         std::mem::take(&mut *g)
-    }
-
-    pub fn mark_feed_full(&self) {
-        *self
-            .shared
-            .feed_dirty
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) =
-            Rect::new(0, 0, self.source_width(), self.source_height());
     }
 
     pub fn stop_within(&self, limit: Duration) -> bool {
@@ -992,10 +970,6 @@ impl OutputCapture {
             2 => BackendKind::Wgc,
             _ => BackendKind::Duplication,
         }
-    }
-
-    pub fn wgc_blocked_raw(&self) -> u8 {
-        self.shared.wgc_blocked.load(Ordering::Acquire)
     }
 
     pub fn wgc_blocked(&self) -> Option<Borderless> {

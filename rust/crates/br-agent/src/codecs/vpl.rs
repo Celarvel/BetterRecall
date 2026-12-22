@@ -162,14 +162,6 @@ impl Vpl {
         VPL_STATE.get_or_init(load_vpl).as_ref().map_err(Clone::clone)
     }
 
-    pub fn try_load() -> bool {
-        Self::api().is_ok()
-    }
-
-    pub fn load_error() -> Option<String> {
-        Self::api().err()
-    }
-
     pub unsafe fn set_filter(
         api: &VplApi,
         config: *mut c_void,

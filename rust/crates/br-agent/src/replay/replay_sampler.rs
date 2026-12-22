@@ -68,16 +68,6 @@ impl ReplaySampler {
             .len()
     }
 
-    pub fn bytes(&self) -> usize {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .ring
-            .iter()
-            .map(|s| s.bytes.len())
-            .sum()
-    }
-
     pub fn oldest_time(&self) -> Option<DateTime<Utc>> {
         self.inner
             .lock()

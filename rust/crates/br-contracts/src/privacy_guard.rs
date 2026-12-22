@@ -4,83 +4,185 @@
 //! Direction-aware privacy guard: identifies settings changes that lower privacy protection
 //! and extracts/applies the guarded subset of [`Settings`] for `keys\settings-guard.json`.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::edition::Edition;
 use crate::mcp_tools::{MCP_TOOLS, mcp_tool};
 use crate::settings::{AiDefaults, AiShare, Settings};
 
-pub const GUARDED_PRIVACY_KEYS: &[&str] = &[
-    "security.excludeOwnWindows",
-    "security.requireUnlock",
-    "security.memoryIsolation",
-    "security.lockOnSessionLock",
-    "security.unlockTimeoutMin",
-    "security.foregroundRelockMin",
-    "security.backgroundRelockMin",
-    "privacy.denyProcesses",
-    "privacy.denyPathPrefixes",
-    "privacy.denyTitlePatterns",
-    "privacy.honorDisplayAffinity",
-    "privacy.pauseOnLock",
-    "privacy.browserBadgeDetection",
-    "privacy.nsfwFilter",
-    "privacy.nsfwLevel",
-    "privacy.nsfwPrecision",
-    "privacy.redactPasswords",
-    "privacy.redactCards",
-    "privacy.redactIds",
-    "privacy.redactBirthDates",
-    "privacy.redactEmails",
-    "privacy.redactPhones",
-    "privacy.redactNames",
-    "privacy.redactAddresses",
-    "privacy.nsfwThreshold",
-    "privacy.recordSite",
-    "privacy.searchHistory",
-    "privacy.panicPurgeMinutes",
-    "capture.consented",
-    "ocr.enabled",
-    "inference.edition",
-    "audio.system",
-    "audio.mic",
-    "replay.encryptExports",
-    "ai.enabled",
-    "ai.fullImages",
-    "ai.share",
-    "ai.bypassPermissions",
-    "ai.endpoint",
-    "ai.provider",
-    "ipc.enabled",
-    "ipc.allowControl",
-    "ipc.allowPurge",
-    "ipc.allowThumbnails",
-    "ipc.workWhileLocked",
-    "ipc.allowClients",
-    "gate.enabled",
-    "integrations.http",
-    "integrations.webhooks",
-    "integrations.homeAssistant",
-    "integrations.homeAssistantUrl",
-    "integrations.localApi",
-    "gate.allowOutsideTrigger",
-    "gate.writeFolders",
-    "gate.watchFolders",
-    "gate.allowHosts",
-    "gate.protectSystem",
-    "gate.outsideClients",
-    "gate.screenshotsOut",
-    "gate.screenshotsOutConfirm",
-    "mcp.enabled",
-    "mcp.fullImages",
-    "mcp.bypassPermissions",
-    "mcp.tools",
-    "log.level",
-    "developer.mode",
-    "notifications.muted",
+struct Guarded {
+    key: &'static str,
+    get: fn(&Settings) -> Value,
+    set: fn(&mut Settings, &Value) -> bool,
+    weaker: fn(&Settings, &Settings) -> bool,
+}
+
+macro_rules! guarded {
+    ($key:literal, $section:ident.$field:ident, whole $weaker:ident) => {
+        Guarded {
+            key: $key,
+            get: |s| json!(s.$section.$field),
+            set: |s, v| set_from(&mut s.$section.$field, v),
+            weaker: $weaker,
+        }
+    };
+    ($key:literal, $section:ident.$field:ident, $weaker:ident) => {
+        Guarded {
+            key: $key,
+            get: |s| json!(s.$section.$field),
+            set: |s, v| set_from(&mut s.$section.$field, v),
+            weaker: |old, new| $weaker(&old.$section.$field, &new.$section.$field),
+        }
+    };
+}
+
+// PRIVACY: every weakening transition here requires confirm-presence and is recorded in privacy.log.
+static GUARDED: &[Guarded] = &[
+    guarded!("security.excludeOwnWindows", security.exclude_own_windows, off),
+    guarded!("security.requireUnlock", security.require_unlock, off),
+    guarded!("security.memoryIsolation", security.memory_isolation, off),
+    guarded!("security.lockOnSessionLock", security.lock_on_session_lock, off),
+    guarded!("security.unlockTimeoutMin", security.unlock_timeout_min, larger),
+    guarded!("security.foregroundRelockMin", security.foreground_relock_min, larger),
+    guarded!("security.backgroundRelockMin", security.background_relock_min, larger),
+    guarded!("privacy.denyProcesses", privacy.deny_processes, removed),
+    guarded!("privacy.denyPathPrefixes", privacy.deny_path_prefixes, removed),
+    guarded!("privacy.denyTitlePatterns", privacy.deny_title_patterns, removed),
+    guarded!("privacy.honorDisplayAffinity", privacy.honor_display_affinity, off),
+    guarded!("privacy.pauseOnLock", privacy.pause_on_lock, off),
+    guarded!("privacy.browserBadgeDetection", privacy.browser_badge_detection, off),
+    guarded!("privacy.nsfwFilter", privacy.nsfw_filter, off),
+    guarded!("privacy.nsfwLevel", privacy.nsfw_level, nsfw_level_lower),
+    guarded!("privacy.nsfwPrecision", privacy.nsfw_precision, nsfw_precision_lower),
+    guarded!("privacy.redactPasswords", privacy.redact_passwords, off),
+    guarded!("privacy.redactCards", privacy.redact_cards, off),
+    guarded!("privacy.redactIds", privacy.redact_ids, off),
+    guarded!("privacy.redactBirthDates", privacy.redact_birth_dates, off),
+    guarded!("privacy.redactEmails", privacy.redact_emails, off),
+    guarded!("privacy.redactPhones", privacy.redact_phones, off),
+    guarded!("privacy.redactNames", privacy.redact_names, off),
+    guarded!("privacy.redactAddresses", privacy.redact_addresses, off),
+    guarded!("privacy.nsfwThreshold", privacy.nsfw_threshold, larger),
+    guarded!("privacy.recordSite", privacy.record_site, on),
+    guarded!("privacy.searchHistory", privacy.search_history, on),
+    guarded!("privacy.panicPurgeMinutes", privacy.panic_purge_minutes, smaller),
+    guarded!("capture.consented", capture.consented, on),
+    guarded!("ocr.enabled", ocr.enabled, off),
+    guarded!("inference.edition", inference.edition, edition_lower),
+    guarded!("audio.system", audio.system, on),
+    guarded!("audio.mic", audio.mic, on),
+    guarded!("replay.encryptExports", replay.encrypt_exports, off),
+    guarded!("ai.enabled", ai.enabled, on),
+    guarded!("ai.fullImages", ai.full_images, on),
+    guarded!("ai.share", ai.share, share_wider),
+    guarded!("ai.bypassPermissions", ai.bypass_permissions, on),
+    guarded!("ai.endpoint", ai.endpoint, whole ai_endpoint_changed),
+    guarded!("ai.provider", ai.provider, whole ai_provider_changed),
+    guarded!("ipc.enabled", ipc.enabled, on),
+    guarded!("ipc.allowControl", ipc.allow_control, on),
+    guarded!("ipc.allowPurge", ipc.allow_purge, on),
+    guarded!("ipc.allowThumbnails", ipc.allow_thumbnails, on),
+    guarded!("ipc.workWhileLocked", ipc.work_while_locked, on),
+    guarded!("ipc.allowClients", ipc.allow_clients, clients_wider),
+    guarded!("gate.enabled", gate.enabled, on),
+    guarded!("gate.allowOutsideTrigger", gate.allow_outside_trigger, on),
+    guarded!("gate.writeFolders", gate.write_folders, added),
+    guarded!("gate.watchFolders", gate.watch_folders, added),
+    guarded!("gate.allowHosts", gate.allow_hosts, added),
+    guarded!("gate.protectSystem", gate.protect_system, off),
+    guarded!("gate.outsideClients", gate.outside_clients, added),
+    guarded!("gate.screenshotsOut", gate.screenshots_out, on),
+    guarded!("gate.screenshotsOutConfirm", gate.screenshots_out_confirm, off),
+    guarded!("integrations.http", integrations.http, on),
+    guarded!("integrations.webhooks", integrations.webhooks, on),
+    guarded!("integrations.homeAssistant", integrations.home_assistant, on),
+    guarded!("integrations.homeAssistantUrl", integrations.home_assistant_url, url_changed),
+    guarded!("integrations.localApi", integrations.local_api, on),
+    guarded!("mcp.enabled", mcp.enabled, on),
+    guarded!("mcp.fullImages", mcp.full_images, on),
+    guarded!("mcp.bypassPermissions", mcp.bypass_permissions, on),
+    guarded!("mcp.tools", mcp.tools, whole mcp_tools_weakened),
+    guarded!("log.level", log.level, log_louder),
+    guarded!("developer.mode", developer.mode, on),
+    Guarded {
+        key: "notifications.muted",
+        get: |s| json!(guarded_muted(&s.notifications.muted)),
+        set: set_guarded_muted,
+        weaker: |old, new| {
+            added(
+                &guarded_muted(&old.notifications.muted),
+                &guarded_muted(&new.notifications.muted),
+            )
+        },
+    },
 ];
+
+fn set_from<T: DeserializeOwned>(target: &mut T, value: &Value) -> bool {
+    T::deserialize(value).map(|v| *target = v).is_ok()
+}
+
+fn off(old: &bool, new: &bool) -> bool {
+    *old && !*new
+}
+
+fn on(old: &bool, new: &bool) -> bool {
+    !*old && *new
+}
+
+fn larger<T: PartialOrd>(old: &T, new: &T) -> bool {
+    new > old
+}
+
+fn smaller<T: PartialOrd>(old: &T, new: &T) -> bool {
+    new < old
+}
+
+fn removed(old: &[String], new: &[String]) -> bool {
+    old.iter().any(|item| !new.contains(item))
+}
+
+fn added(old: &[String], new: &[String]) -> bool {
+    removed(new, old)
+}
+
+fn clients_wider(old: &[String], new: &[String]) -> bool {
+    !old.is_empty() && (new.is_empty() || added(old, new))
+}
+
+fn nsfw_level_lower(old: &str, new: &str) -> bool {
+    crate::nsfw::level_rank(new) < crate::nsfw::level_rank(old)
+}
+
+fn nsfw_precision_lower(old: &str, new: &str) -> bool {
+    new == "int8" && old != "int8"
+}
+
+fn edition_lower(old: &str, new: &str) -> bool {
+    Edition::parse(old) == Edition::Full && Edition::parse(new) == Edition::Lite
+}
+
+fn share_wider(old: &str, new: &str) -> bool {
+    AiShare::rank(Some(new)) > AiShare::rank(Some(old))
+}
+
+fn ai_endpoint_changed(old: &Settings, new: &Settings) -> bool {
+    new.ai.enabled && AiDefaults::effective_endpoint(&new.ai) != AiDefaults::effective_endpoint(&old.ai)
+}
+
+fn ai_provider_changed(old: &Settings, new: &Settings) -> bool {
+    new.ai.enabled && !new.ai.provider.eq_ignore_ascii_case(&old.ai.provider)
+}
+
+fn url_changed(old: &str, new: &str) -> bool {
+    old.trim() != new.trim() && !new.trim().is_empty()
+}
+
+fn log_louder(old: &str, new: &str) -> bool {
+    log_level_rank(new) > log_level_rank(old)
+}
 
 fn log_level_rank(level: &str) -> i32 {
     match level.to_ascii_lowercase().as_str() {
@@ -93,33 +195,12 @@ fn log_level_rank(level: &str) -> i32 {
     }
 }
 
-fn any_removed(old: &[String], new: &[String]) -> bool {
-    let new_set: HashSet<&str> = new.iter().map(String::as_str).collect();
-    old.iter().any(|item| !new_set.contains(item.as_str()))
-}
-
 fn guarded_muted(muted: &[String]) -> Vec<String> {
     crate::notifications::GUARDED_IDS
         .iter()
         .filter(|id| muted.iter().any(|m| m == *id))
         .map(|id| id.to_string())
         .collect()
-}
-
-fn any_added(old: &[String], new: &[String]) -> bool {
-    let old_set: HashSet<&str> = old.iter().map(String::as_str).collect();
-    new.iter().any(|item| !old_set.contains(item.as_str()))
-}
-
-fn allow_clients_weakened(old: &[String], new: &[String]) -> bool {
-    if old.is_empty() {
-        return false;
-    }
-    if new.is_empty() {
-        return true;
-    }
-    let old_set: HashSet<&str> = old.iter().map(String::as_str).collect();
-    new.iter().any(|item| !old_set.contains(item.as_str()))
 }
 
 fn mcp_tools_weakened(old: &Settings, new: &Settings) -> bool {
@@ -136,631 +217,30 @@ fn mcp_tools_weakened(old: &Settings, new: &Settings) -> bool {
     false
 }
 
-// PRIVACY: every weakening transition here requires confirm-presence and is recorded in privacy.log.
+fn set_guarded_muted(target: &mut Settings, value: &Value) -> bool {
+    let mut ids = Vec::new();
+    if !set_from(&mut ids, value) {
+        return false;
+    }
+    let muted = &mut target.notifications.muted;
+    muted.retain(|m| !crate::notifications::GUARDED_IDS.contains(&m.as_str()));
+    muted.extend(guarded_muted(&ids));
+    true
+}
+
 pub fn weakened_keys(old: &Settings, new: &Settings) -> Vec<&'static str> {
-    let mut out = Vec::new();
-
-    if old.security.exclude_own_windows && !new.security.exclude_own_windows {
-        out.push("security.excludeOwnWindows");
-    }
-    if old.security.require_unlock && !new.security.require_unlock {
-        out.push("security.requireUnlock");
-    }
-    if old.security.memory_isolation && !new.security.memory_isolation {
-        out.push("security.memoryIsolation");
-    }
-    if old.security.lock_on_session_lock && !new.security.lock_on_session_lock {
-        out.push("security.lockOnSessionLock");
-    }
-    if new.security.unlock_timeout_min > old.security.unlock_timeout_min {
-        out.push("security.unlockTimeoutMin");
-    }
-    if new.security.foreground_relock_min > old.security.foreground_relock_min {
-        out.push("security.foregroundRelockMin");
-    }
-    if new.security.background_relock_min > old.security.background_relock_min {
-        out.push("security.backgroundRelockMin");
-    }
-
-    if any_removed(&old.privacy.deny_processes, &new.privacy.deny_processes) {
-        out.push("privacy.denyProcesses");
-    }
-    if any_removed(&old.privacy.deny_path_prefixes, &new.privacy.deny_path_prefixes) {
-        out.push("privacy.denyPathPrefixes");
-    }
-    if any_removed(&old.privacy.deny_title_patterns, &new.privacy.deny_title_patterns) {
-        out.push("privacy.denyTitlePatterns");
-    }
-    if old.privacy.honor_display_affinity && !new.privacy.honor_display_affinity {
-        out.push("privacy.honorDisplayAffinity");
-    }
-    if old.privacy.pause_on_lock && !new.privacy.pause_on_lock {
-        out.push("privacy.pauseOnLock");
-    }
-    if old.privacy.browser_badge_detection && !new.privacy.browser_badge_detection {
-        out.push("privacy.browserBadgeDetection");
-    }
-    if old.privacy.nsfw_filter && !new.privacy.nsfw_filter {
-        out.push("privacy.nsfwFilter");
-    }
-    if crate::nsfw::level_rank(&new.privacy.nsfw_level)
-        < crate::nsfw::level_rank(&old.privacy.nsfw_level)
-    {
-        out.push("privacy.nsfwLevel");
-    }
-    if new.privacy.nsfw_precision == "int8" && old.privacy.nsfw_precision != "int8" {
-        out.push("privacy.nsfwPrecision");
-    }
-    if old.privacy.redact_passwords && !new.privacy.redact_passwords {
-        out.push("privacy.redactPasswords");
-    }
-    if old.privacy.redact_cards && !new.privacy.redact_cards {
-        out.push("privacy.redactCards");
-    }
-    if old.privacy.redact_ids && !new.privacy.redact_ids {
-        out.push("privacy.redactIds");
-    }
-    if old.privacy.redact_birth_dates && !new.privacy.redact_birth_dates {
-        out.push("privacy.redactBirthDates");
-    }
-    if old.privacy.redact_emails && !new.privacy.redact_emails {
-        out.push("privacy.redactEmails");
-    }
-    if old.privacy.redact_phones && !new.privacy.redact_phones {
-        out.push("privacy.redactPhones");
-    }
-    if old.privacy.redact_names && !new.privacy.redact_names {
-        out.push("privacy.redactNames");
-    }
-    if old.privacy.redact_addresses && !new.privacy.redact_addresses {
-        out.push("privacy.redactAddresses");
-    }
-    if new.privacy.nsfw_threshold > old.privacy.nsfw_threshold {
-        out.push("privacy.nsfwThreshold");
-    }
-    if !old.privacy.record_site && new.privacy.record_site {
-        out.push("privacy.recordSite");
-    }
-    if !old.privacy.search_history && new.privacy.search_history {
-        out.push("privacy.searchHistory");
-    }
-
-    if new.privacy.panic_purge_minutes < old.privacy.panic_purge_minutes {
-        out.push("privacy.panicPurgeMinutes");
-    }
-    if !old.capture.consented && new.capture.consented {
-        out.push("capture.consented");
-    }
-    if old.ocr.enabled && !new.ocr.enabled {
-        out.push("ocr.enabled");
-    }
-    if Edition::parse(&old.inference.edition) == Edition::Full
-        && Edition::parse(&new.inference.edition) == Edition::Lite
-    {
-        out.push("inference.edition");
-    }
-
-    if !old.audio.system && new.audio.system {
-        out.push("audio.system");
-    }
-    if !old.audio.mic && new.audio.mic {
-        out.push("audio.mic");
-    }
-
-    if old.replay.encrypt_exports && !new.replay.encrypt_exports {
-        out.push("replay.encryptExports");
-    }
-
-    if !old.ai.enabled && new.ai.enabled {
-        out.push("ai.enabled");
-    }
-    if !old.ai.full_images && new.ai.full_images {
-        out.push("ai.fullImages");
-    }
-    if AiShare::rank(Some(&new.ai.share)) > AiShare::rank(Some(&old.ai.share)) {
-        out.push("ai.share");
-    }
-    if !old.ai.bypass_permissions && new.ai.bypass_permissions {
-        out.push("ai.bypassPermissions");
-    }
-    if new.ai.enabled {
-        if AiDefaults::effective_endpoint(&new.ai) != AiDefaults::effective_endpoint(&old.ai) {
-            out.push("ai.endpoint");
-        }
-        if !new.ai.provider.eq_ignore_ascii_case(&old.ai.provider) {
-            out.push("ai.provider");
-        }
-    }
-
-    if !old.ipc.enabled && new.ipc.enabled {
-        out.push("ipc.enabled");
-    }
-    if !old.ipc.allow_control && new.ipc.allow_control {
-        out.push("ipc.allowControl");
-    }
-    if !old.ipc.allow_purge && new.ipc.allow_purge {
-        out.push("ipc.allowPurge");
-    }
-    if !old.ipc.allow_thumbnails && new.ipc.allow_thumbnails {
-        out.push("ipc.allowThumbnails");
-    }
-    if !old.ipc.work_while_locked && new.ipc.work_while_locked {
-        out.push("ipc.workWhileLocked");
-    }
-    if allow_clients_weakened(&old.ipc.allow_clients, &new.ipc.allow_clients) {
-        out.push("ipc.allowClients");
-    }
-
-    if !old.gate.enabled && new.gate.enabled {
-        out.push("gate.enabled");
-    }
-    if !old.gate.allow_outside_trigger && new.gate.allow_outside_trigger {
-        out.push("gate.allowOutsideTrigger");
-    }
-    if any_added(&old.gate.write_folders, &new.gate.write_folders) {
-        out.push("gate.writeFolders");
-    }
-    if any_added(&old.gate.watch_folders, &new.gate.watch_folders) {
-        out.push("gate.watchFolders");
-    }
-    if any_added(&old.gate.allow_hosts, &new.gate.allow_hosts) {
-        out.push("gate.allowHosts");
-    }
-    if old.gate.protect_system && !new.gate.protect_system {
-        out.push("gate.protectSystem");
-    }
-    if any_added(&old.gate.outside_clients, &new.gate.outside_clients) {
-        out.push("gate.outsideClients");
-    }
-    if !old.gate.screenshots_out && new.gate.screenshots_out {
-        out.push("gate.screenshotsOut");
-    }
-    if old.gate.screenshots_out_confirm && !new.gate.screenshots_out_confirm {
-        out.push("gate.screenshotsOutConfirm");
-    }
-    if !old.integrations.http && new.integrations.http {
-        out.push("integrations.http");
-    }
-    if !old.integrations.webhooks && new.integrations.webhooks {
-        out.push("integrations.webhooks");
-    }
-    if !old.integrations.home_assistant && new.integrations.home_assistant {
-        out.push("integrations.homeAssistant");
-    }
-    if old.integrations.home_assistant_url.trim() != new.integrations.home_assistant_url.trim()
-        && !new.integrations.home_assistant_url.trim().is_empty()
-    {
-        out.push("integrations.homeAssistantUrl");
-    }
-    if !old.integrations.local_api && new.integrations.local_api {
-        out.push("integrations.localApi");
-    }
-
-    if !old.mcp.enabled && new.mcp.enabled {
-        out.push("mcp.enabled");
-    }
-    if !old.mcp.full_images && new.mcp.full_images {
-        out.push("mcp.fullImages");
-    }
-    if !old.mcp.bypass_permissions && new.mcp.bypass_permissions {
-        out.push("mcp.bypassPermissions");
-    }
-    if mcp_tools_weakened(old, new) {
-        out.push("mcp.tools");
-    }
-
-    if log_level_rank(&new.log.level) > log_level_rank(&old.log.level) {
-        out.push("log.level");
-    }
-
-    if !old.developer.mode && new.developer.mode {
-        out.push("developer.mode");
-    }
-
-    if any_added(
-        &guarded_muted(&old.notifications.muted),
-        &guarded_muted(&new.notifications.muted),
-    ) {
-        out.push("notifications.muted");
-    }
-
-    out
+    GUARDED.iter().filter(|g| (g.weaker)(old, new)).map(|g| g.key).collect()
 }
 
 pub fn extract_guarded_values(s: &Settings) -> BTreeMap<String, Value> {
-    let mut map = BTreeMap::new();
-    map.insert("security.excludeOwnWindows".to_string(), json!(s.security.exclude_own_windows));
-    map.insert("security.requireUnlock".to_string(), json!(s.security.require_unlock));
-    map.insert("security.memoryIsolation".to_string(), json!(s.security.memory_isolation));
-    map.insert("security.lockOnSessionLock".to_string(), json!(s.security.lock_on_session_lock));
-    map.insert("security.unlockTimeoutMin".to_string(), json!(s.security.unlock_timeout_min));
-    map.insert("security.foregroundRelockMin".to_string(), json!(s.security.foreground_relock_min));
-    map.insert("security.backgroundRelockMin".to_string(), json!(s.security.background_relock_min));
-
-    map.insert("privacy.denyProcesses".to_string(), json!(s.privacy.deny_processes));
-    map.insert("privacy.denyPathPrefixes".to_string(), json!(s.privacy.deny_path_prefixes));
-    map.insert("privacy.denyTitlePatterns".to_string(), json!(s.privacy.deny_title_patterns));
-    map.insert("privacy.honorDisplayAffinity".to_string(), json!(s.privacy.honor_display_affinity));
-    map.insert("privacy.pauseOnLock".to_string(), json!(s.privacy.pause_on_lock));
-    map.insert("privacy.browserBadgeDetection".to_string(), json!(s.privacy.browser_badge_detection));
-    map.insert("privacy.nsfwFilter".to_string(), json!(s.privacy.nsfw_filter));
-    map.insert("privacy.nsfwLevel".to_string(), json!(s.privacy.nsfw_level));
-    map.insert("privacy.nsfwPrecision".to_string(), json!(s.privacy.nsfw_precision));
-    map.insert("privacy.redactPasswords".to_string(), json!(s.privacy.redact_passwords));
-    map.insert("privacy.redactCards".to_string(), json!(s.privacy.redact_cards));
-    map.insert("privacy.redactIds".to_string(), json!(s.privacy.redact_ids));
-    map.insert("privacy.redactBirthDates".to_string(), json!(s.privacy.redact_birth_dates));
-    map.insert("privacy.redactEmails".to_string(), json!(s.privacy.redact_emails));
-    map.insert("privacy.redactPhones".to_string(), json!(s.privacy.redact_phones));
-    map.insert("privacy.redactNames".to_string(), json!(s.privacy.redact_names));
-    map.insert("privacy.redactAddresses".to_string(), json!(s.privacy.redact_addresses));
-    map.insert("privacy.nsfwThreshold".to_string(), json!(s.privacy.nsfw_threshold));
-    map.insert("privacy.recordSite".to_string(), json!(s.privacy.record_site));
-    map.insert("privacy.searchHistory".to_string(), json!(s.privacy.search_history));
-    map.insert("privacy.panicPurgeMinutes".to_string(), json!(s.privacy.panic_purge_minutes));
-
-    map.insert("capture.consented".to_string(), json!(s.capture.consented));
-    map.insert("ocr.enabled".to_string(), json!(s.ocr.enabled));
-    map.insert("inference.edition".to_string(), json!(s.inference.edition));
-
-    map.insert("audio.system".to_string(), json!(s.audio.system));
-    map.insert("audio.mic".to_string(), json!(s.audio.mic));
-
-    map.insert("replay.encryptExports".to_string(), json!(s.replay.encrypt_exports));
-
-    map.insert("ai.enabled".to_string(), json!(s.ai.enabled));
-    map.insert("ai.fullImages".to_string(), json!(s.ai.full_images));
-    map.insert("ai.share".to_string(), json!(s.ai.share));
-    map.insert("ai.bypassPermissions".to_string(), json!(s.ai.bypass_permissions));
-    map.insert("ai.endpoint".to_string(), json!(s.ai.endpoint));
-    map.insert("ai.provider".to_string(), json!(s.ai.provider));
-
-    map.insert("ipc.enabled".to_string(), json!(s.ipc.enabled));
-    map.insert("ipc.allowControl".to_string(), json!(s.ipc.allow_control));
-    map.insert("ipc.allowPurge".to_string(), json!(s.ipc.allow_purge));
-    map.insert("ipc.allowThumbnails".to_string(), json!(s.ipc.allow_thumbnails));
-    map.insert("ipc.workWhileLocked".to_string(), json!(s.ipc.work_while_locked));
-    map.insert("ipc.allowClients".to_string(), json!(s.ipc.allow_clients));
-
-    map.insert("gate.enabled".to_string(), json!(s.gate.enabled));
-    map.insert("integrations.http".to_string(), json!(s.integrations.http));
-    map.insert("integrations.webhooks".to_string(), json!(s.integrations.webhooks));
-    map.insert("integrations.homeAssistant".to_string(), json!(s.integrations.home_assistant));
-    map.insert("integrations.homeAssistantUrl".to_string(), json!(s.integrations.home_assistant_url));
-    map.insert("integrations.localApi".to_string(), json!(s.integrations.local_api));
-    map.insert("gate.allowOutsideTrigger".to_string(), json!(s.gate.allow_outside_trigger));
-    map.insert("gate.writeFolders".to_string(), json!(s.gate.write_folders));
-    map.insert("gate.watchFolders".to_string(), json!(s.gate.watch_folders));
-    map.insert("gate.allowHosts".to_string(), json!(s.gate.allow_hosts));
-    map.insert("gate.protectSystem".to_string(), json!(s.gate.protect_system));
-    map.insert("gate.outsideClients".to_string(), json!(s.gate.outside_clients));
-    map.insert("gate.screenshotsOut".to_string(), json!(s.gate.screenshots_out));
-    map.insert("gate.screenshotsOutConfirm".to_string(), json!(s.gate.screenshots_out_confirm));
-
-    map.insert("mcp.enabled".to_string(), json!(s.mcp.enabled));
-    map.insert("mcp.fullImages".to_string(), json!(s.mcp.full_images));
-    map.insert("mcp.bypassPermissions".to_string(), json!(s.mcp.bypass_permissions));
-    map.insert("mcp.tools".to_string(), json!(s.mcp.tools));
-
-    map.insert("log.level".to_string(), json!(s.log.level));
-
-    map.insert("developer.mode".to_string(), json!(s.developer.mode));
-
-    map.insert(
-        "notifications.muted".to_string(),
-        json!(guarded_muted(&s.notifications.muted)),
-    );
-
-    map
-}
-
-fn parse_string_vec(v: &Value) -> Option<Vec<String>> {
-    let arr = v.as_array()?;
-    let mut out = Vec::with_capacity(arr.len());
-    for item in arr {
-        out.push(item.as_str()?.to_string());
-    }
-    Some(out)
-}
-
-fn parse_tools_map(v: &Value) -> Option<BTreeMap<String, bool>> {
-    let obj = v.as_object()?;
-    let mut out = BTreeMap::new();
-    for (k, val) in obj {
-        out.insert(k.clone(), val.as_bool()?);
-    }
-    Some(out)
+    GUARDED.iter().map(|g| (g.key.to_string(), (g.get)(s))).collect()
 }
 
 pub fn apply_guarded_key(target: &mut Settings, key: &str, value: &Value) -> bool {
-    match key {
-        "security.excludeOwnWindows" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.security.exclude_own_windows = v;
-        }
-        "security.requireUnlock" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.security.require_unlock = v;
-        }
-        "security.memoryIsolation" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.security.memory_isolation = v;
-        }
-        "security.lockOnSessionLock" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.security.lock_on_session_lock = v;
-        }
-        "security.unlockTimeoutMin" => {
-            let Some(v) = value.as_i64().and_then(|n| i32::try_from(n).ok()) else {
-                return false;
-            };
-            target.security.unlock_timeout_min = v;
-        }
-        "security.foregroundRelockMin" => {
-            let Some(v) = value.as_i64().and_then(|n| i32::try_from(n).ok()) else {
-                return false;
-            };
-            target.security.foreground_relock_min = v;
-        }
-        "security.backgroundRelockMin" => {
-            let Some(v) = value.as_i64().and_then(|n| i32::try_from(n).ok()) else {
-                return false;
-            };
-            target.security.background_relock_min = v;
-        }
-        "privacy.denyProcesses" => {
-            let Some(v) = parse_string_vec(value) else { return false };
-            target.privacy.deny_processes = v;
-        }
-        "privacy.denyPathPrefixes" => {
-            let Some(v) = parse_string_vec(value) else { return false };
-            target.privacy.deny_path_prefixes = v;
-        }
-        "privacy.denyTitlePatterns" => {
-            let Some(v) = parse_string_vec(value) else { return false };
-            target.privacy.deny_title_patterns = v;
-        }
-        "privacy.honorDisplayAffinity" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.privacy.honor_display_affinity = v;
-        }
-        "privacy.pauseOnLock" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.privacy.pause_on_lock = v;
-        }
-        "privacy.browserBadgeDetection" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.privacy.browser_badge_detection = v;
-        }
-        "privacy.nsfwFilter" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.privacy.nsfw_filter = v;
-        }
-        "privacy.nsfwLevel" => {
-            let Some(v) = value.as_str() else { return false };
-            target.privacy.nsfw_level = v.to_string();
-        }
-        "privacy.nsfwPrecision" => {
-            let Some(v) = value.as_str() else { return false };
-            target.privacy.nsfw_precision = v.to_string();
-        }
-        "privacy.redactPasswords" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.privacy.redact_passwords = v;
-        }
-        "privacy.redactCards" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.privacy.redact_cards = v;
-        }
-        "privacy.redactIds" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.privacy.redact_ids = v;
-        }
-        "privacy.redactBirthDates" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.privacy.redact_birth_dates = v;
-        }
-        "privacy.redactEmails" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.privacy.redact_emails = v;
-        }
-        "privacy.redactPhones" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.privacy.redact_phones = v;
-        }
-        "privacy.redactNames" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.privacy.redact_names = v;
-        }
-        "privacy.redactAddresses" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.privacy.redact_addresses = v;
-        }
-        "privacy.nsfwThreshold" => {
-            let Some(v) = value.as_f64() else { return false };
-            target.privacy.nsfw_threshold = v;
-        }
-        "privacy.recordSite" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.privacy.record_site = v;
-        }
-        "privacy.searchHistory" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.privacy.search_history = v;
-        }
-        "audio.system" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.audio.system = v;
-        }
-        "audio.mic" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.audio.mic = v;
-        }
-        "replay.encryptExports" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.replay.encrypt_exports = v;
-        }
-        "ai.enabled" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.ai.enabled = v;
-        }
-        "ai.fullImages" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.ai.full_images = v;
-        }
-        "ai.share" => {
-            let Some(v) = value.as_str() else { return false };
-            target.ai.share = v.to_string();
-        }
-        "ai.bypassPermissions" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.ai.bypass_permissions = v;
-        }
-        "ai.endpoint" => {
-            let Some(v) = value.as_str() else { return false };
-            target.ai.endpoint = v.to_string();
-        }
-        "ai.provider" => {
-            let Some(v) = value.as_str() else { return false };
-            target.ai.provider = v.to_string();
-        }
-        "ipc.enabled" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.ipc.enabled = v;
-        }
-        "ipc.allowControl" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.ipc.allow_control = v;
-        }
-        "ipc.allowPurge" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.ipc.allow_purge = v;
-        }
-        "ipc.allowThumbnails" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.ipc.allow_thumbnails = v;
-        }
-        "ipc.workWhileLocked" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.ipc.work_while_locked = v;
-        }
-        "ipc.requireUnlocked" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.ipc.work_while_locked = !v;
-        }
-        "ipc.allowClients" => {
-            let Some(v) = parse_string_vec(value) else { return false };
-            target.ipc.allow_clients = v;
-        }
-        "gate.enabled" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.gate.enabled = v;
-        }
-        "integrations.http" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.integrations.http = v;
-        }
-        "integrations.webhooks" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.integrations.webhooks = v;
-        }
-        "integrations.homeAssistant" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.integrations.home_assistant = v;
-        }
-        "privacy.panicPurgeMinutes" => {
-            let Some(v) = value.as_i64().and_then(|n| i32::try_from(n).ok()) else {
-                return false;
-            };
-            target.privacy.panic_purge_minutes = v;
-        }
-        "capture.consented" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.capture.consented = v;
-        }
-        "ocr.enabled" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.ocr.enabled = v;
-        }
-        "inference.edition" => {
-            let Some(v) = value.as_str() else { return false };
-            target.inference.edition = v.to_string();
-        }
-        "integrations.homeAssistantUrl" => {
-            let Some(v) = value.as_str() else { return false };
-            target.integrations.home_assistant_url = v.to_string();
-        }
-        "integrations.localApi" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.integrations.local_api = v;
-        }
-        "gate.allowOutsideTrigger" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.gate.allow_outside_trigger = v;
-        }
-        "gate.writeFolders" => {
-            let Some(v) = parse_string_vec(value) else { return false };
-            target.gate.write_folders = v;
-        }
-        "gate.watchFolders" => {
-            let Some(v) = parse_string_vec(value) else { return false };
-            target.gate.watch_folders = v;
-        }
-        "gate.allowHosts" => {
-            let Some(v) = parse_string_vec(value) else { return false };
-            target.gate.allow_hosts = v;
-        }
-        "gate.protectSystem" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.gate.protect_system = v;
-        }
-        "gate.outsideClients" => {
-            let Some(v) = parse_string_vec(value) else { return false };
-            target.gate.outside_clients = v;
-        }
-        "gate.screenshotsOut" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.gate.screenshots_out = v;
-        }
-        "gate.screenshotsOutConfirm" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.gate.screenshots_out_confirm = v;
-        }
-        "mcp.enabled" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.mcp.enabled = v;
-        }
-        "mcp.fullImages" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.mcp.full_images = v;
-        }
-        "mcp.bypassPermissions" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.mcp.bypass_permissions = v;
-        }
-        "mcp.tools" => {
-            let Some(v) = parse_tools_map(value) else { return false };
-            target.mcp.tools = v;
-        }
-        "log.level" => {
-            let Some(v) = value.as_str() else { return false };
-            target.log.level = v.to_string();
-        }
-        "developer.mode" => {
-            let Some(v) = value.as_bool() else { return false };
-            target.developer.mode = v;
-        }
-        "notifications.muted" => {
-            let Some(v) = parse_string_vec(value) else { return false };
-            let muted = &mut target.notifications.muted;
-            muted.retain(|m| !crate::notifications::GUARDED_IDS.contains(&m.as_str()));
-            for id in guarded_muted(&v) {
-                muted.push(id);
-            }
-        }
-        _ => return false,
+    if key == "ipc.requireUnlocked" {
+        return value.as_bool().map(|v| target.ipc.work_while_locked = !v).is_some();
     }
-    true
+    GUARDED.iter().find(|g| g.key == key).is_some_and(|g| (g.set)(target, value))
 }
 
 pub fn restore_weakened_keys(
@@ -819,11 +299,11 @@ mod tests {
 
     #[test]
     fn guarded_keys_list_matches_extract() {
-        let _why = br_testwhy::why!("documented: extracted HMAC map must cover all 51 GUARDED_PRIVACY_KEYS with no omissions (agents.md 3.4, 3.5)");
+        let _why = br_testwhy::why!("documented: extracted HMAC map must cover every key of the GUARDED table with no omissions (agents.md 3.4, 3.5)");
         let vals = extract_guarded_values(&s());
-        assert_eq!(vals.len(), GUARDED_PRIVACY_KEYS.len());
-        for &k in GUARDED_PRIVACY_KEYS {
-            assert!(vals.contains_key(k), "missing {k}");
+        assert_eq!(vals.len(), GUARDED.len());
+        for g in GUARDED {
+            assert!(vals.contains_key(g.key), "missing {}", g.key);
         }
     }
 
@@ -1185,6 +665,37 @@ mod tests {
         assert_eq!(weakened_keys(&auto_p, &int8_p), vec!["privacy.nsfwPrecision"]);
         assert!(weakened_keys(&int8_p, &fp16_p).is_empty());
         assert!(weakened_keys(&auto_p, &fp16_p).is_empty());
+    }
+
+    #[test]
+    fn gate_and_integration_keys_both_directions() {
+        let _why = br_testwhy::why!("J3 the weaker rules became one table, where a wrong rule for a gate or integrations key would weaken the tamper check unseen; every such key is checked both ways");
+        let on = |k| (k, json!(false), json!(true));
+        let off = |k| (k, json!(true), json!(false));
+        let added = |k| (k, json!(["a"]), json!(["b", "a"]));
+        for (key, strong, weak) in [
+            on("gate.enabled"),
+            on("gate.allowOutsideTrigger"),
+            added("gate.writeFolders"),
+            added("gate.watchFolders"),
+            added("gate.allowHosts"),
+            off("gate.protectSystem"),
+            added("gate.outsideClients"),
+            on("gate.screenshotsOut"),
+            off("gate.screenshotsOutConfirm"),
+            on("integrations.http"),
+            on("integrations.webhooks"),
+            on("integrations.homeAssistant"),
+            ("integrations.homeAssistantUrl", json!(" http://a "), json!("http://b")),
+            on("integrations.localApi"),
+        ] {
+            let (mut a, mut b) = (s(), s());
+            assert!(apply_guarded_key(&mut a, key, &strong) && apply_guarded_key(&mut b, key, &weak));
+            assert_eq!(weakened_keys(&a, &b), vec![key], "weakening {key}");
+            if key != "integrations.homeAssistantUrl" {
+                assert!(weakened_keys(&b, &a).is_empty(), "strengthening {key}");
+            }
+        }
     }
 
     #[test]

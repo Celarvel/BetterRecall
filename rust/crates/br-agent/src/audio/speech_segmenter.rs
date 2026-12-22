@@ -203,10 +203,6 @@ impl SpeechSegmenter {
         }
     }
 
-    pub fn threshold_db(&self) -> f64 {
-        self.threshold_db
-    }
-
     pub fn active(&self) -> bool {
         self.seg.is_some()
     }

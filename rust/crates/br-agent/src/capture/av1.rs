@@ -13,10 +13,6 @@ impl<'a> BitReader<'a> {
         Self { data, bit: 0 }
     }
 
-    pub fn bits_left(&self) -> usize {
-        (self.data.len() * 8).saturating_sub(self.bit)
-    }
-
     pub fn read(&mut self, n: usize) -> Result<u32, String> {
         let mut v = 0u32;
         for _ in 0..n {
@@ -32,13 +28,6 @@ impl<'a> BitReader<'a> {
 
     pub fn flag(&mut self) -> Result<bool, String> {
         Ok(self.read(1)? == 1)
-    }
-
-    pub fn skip(&mut self, n: usize) -> Result<(), String> {
-        for _ in 0..n {
-            self.read(1)?;
-        }
-        Ok(())
     }
 
     pub fn ue(&mut self) -> Result<u32, String> {

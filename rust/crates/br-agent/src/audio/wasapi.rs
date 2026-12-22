@@ -4,7 +4,7 @@
 //! WASAPI shared-mode loopback and microphone capture (`Audio\Wasapi.cs`).
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -95,7 +95,6 @@ struct WasapiShared {
     stop: AtomicBool,
     lost: AtomicBool,
     ended: AtomicBool,
-    packets: AtomicI64,
     format: Mutex<PcmFormat>,
     ready: Mutex<ReadyState>,
     ready_cv: Condvar,
@@ -155,7 +154,6 @@ impl WasapiCapture {
             stop: AtomicBool::new(false),
             lost: AtomicBool::new(false),
             ended: AtomicBool::new(false),
-            packets: AtomicI64::new(0),
             format: Mutex::new(PcmFormat::default()),
             ready: Mutex::new(ReadyState {
                 ready: false,
@@ -209,14 +207,6 @@ impl WasapiCapture {
 
     pub fn lost(&self) -> bool {
         self.shared.lost.load(Ordering::Acquire)
-    }
-
-    pub fn packets(&self) -> i64 {
-        self.shared.packets.load(Ordering::Acquire)
-    }
-
-    pub fn source(&self) -> &str {
-        &self.shared.source
     }
 }
 
@@ -390,7 +380,6 @@ fn run_wasapi(shared: Arc<WasapiShared>) {
             } else {
                 now_100 - (frames as i64) * 10_000_000 / pcm_fmt.sample_rate as i64
             };
-            shared.packets.fetch_add(1, Ordering::Relaxed);
             let byte_len = (frames as usize) * block;
             let slice = if !data.is_null() && byte_len > 0 {
                 // SAFETY: GetBuffer succeeded and keeps `data` readable for `frames * block` bytes until ReleaseBuffer.

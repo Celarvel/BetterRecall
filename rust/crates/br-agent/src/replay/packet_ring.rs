@@ -148,15 +148,6 @@ impl PacketRing {
             .sum()
     }
 
-    pub fn newest_pts(&self) -> Option<i64> {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .packets
-            .back()
-            .map(|p| p.pts)
-    }
-
     pub fn oldest_pts(&self) -> Option<i64> {
         self.inner
             .lock()
@@ -430,7 +421,6 @@ pub struct RingSnapshot {
     packets: Vec<RingPacket>,
     buf: Vec<u8>,
     locked: bool,
-    lock_failed: bool,
 }
 
 impl RingSnapshot {
@@ -439,20 +429,17 @@ impl RingSnapshot {
             packets: Vec::new(),
             buf: Vec::new(),
             locked: false,
-            lock_failed: false,
         }
     }
 
     pub fn new(size: usize, count: usize, lock_memory: bool) -> Self {
         let buf = vec![0u8; size];
         let mut locked = false;
-        let mut lock_failed = false;
         if lock_memory && size > 0 {
             // SAFETY: buf is a live heap allocation of size bytes and Drop unlocks it before buf is freed.
             if unsafe { VirtualLock(buf.as_ptr().cast::<c_void>(), size) }.is_ok() {
                 locked = true;
             } else {
-                lock_failed = true;
                 // SAFETY: GetLastError reads the calling thread's last Win32 error code with no preconditions.
                 let err = unsafe { GetLastError().0 };
                 AgentLog::warn(&format!(
@@ -464,39 +451,11 @@ impl RingSnapshot {
             packets: Vec::with_capacity(count),
             buf,
             locked,
-            lock_failed,
         }
-    }
-
-    pub fn from_packets(items: &[(&[u8], i64, bool, i32)]) -> Self {
-        let total: usize = items.iter().map(|(d, _, _, _)| d.len()).sum();
-        let mut snap = Self::new(total, items.len(), false);
-        let mut pos = 0usize;
-        for &(data, pts, key, format) in items {
-            snap.buf[pos..pos + data.len()].copy_from_slice(data);
-            snap.packets.push(RingPacket {
-                offset: pos,
-                length: data.len(),
-                pts,
-                key,
-                format,
-                seq: snap.packets.len() as u64,
-            });
-            pos += data.len();
-        }
-        snap
-    }
-
-    pub fn lock_failed(&self) -> bool {
-        self.lock_failed
     }
 
     pub fn packets(&self) -> &[RingPacket] {
         &self.packets
-    }
-
-    pub fn size(&self) -> usize {
-        self.buf.len()
     }
 
     pub fn data(&self, p: RingPacket) -> &[u8] {

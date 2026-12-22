@@ -176,10 +176,6 @@ impl ReplayEngine {
         st.pending_config_time = qpc();
     }
 
-    pub fn paused(&self) -> bool {
-        self.shared.paused.load(Ordering::Acquire)
-    }
-
     pub fn set_paused(&self, paused: bool) {
         self.shared.paused.store(paused, Ordering::Release);
     }
@@ -224,17 +220,6 @@ impl ReplayEngine {
             .clone()
     }
 
-    pub fn streams(&self) -> Vec<Arc<VideoStream>> {
-        self.shared
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .streams
-            .values()
-            .cloned()
-            .collect()
-    }
-
     pub fn last_error(&self) -> Option<String> {
         self.shared
             .state
@@ -242,10 +227,6 @@ impl ReplayEngine {
             .unwrap_or_else(|e| e.into_inner())
             .last_error
             .clone()
-    }
-
-    pub fn encoder_failures(&self) -> i32 {
-        self.shared.encoder_failures.load(Ordering::Acquire)
     }
 
     pub fn save<W: Write + ?Sized>(
@@ -263,16 +244,6 @@ impl ReplayEngine {
             return Err("Instant replay is off.".to_string());
         }
         ReplayMux::save(output, &streams, audio, seconds)
-    }
-
-    pub fn is_enabled(&self) -> bool {
-        self.shared
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .current_config
-            .as_ref()
-            .is_some_and(|c| c.enabled)
     }
 
     pub const fn ring_capacity(kbps: i32, seconds: i32) -> i64 {

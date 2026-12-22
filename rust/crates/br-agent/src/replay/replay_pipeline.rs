@@ -403,10 +403,6 @@ impl ReplayPipeline {
         &self.enc_dev
     }
 
-    pub fn gpu_compositing(&self) -> bool {
-        self.gpu.is_some()
-    }
-
     pub fn gpu_path_possible(
         encoder_takes_texture: bool,
         enc_dev: &Arc<GpuDevice>,

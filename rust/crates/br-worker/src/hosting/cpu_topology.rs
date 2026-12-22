@@ -119,10 +119,6 @@ impl CpuTopology {
         format!("cpu threads: {threads} ({})", source.as_str())
     }
 
-    pub fn apply_setting(setting: i32, home: &Path) -> (usize, ThreadSource) {
-        Self::apply_setting_with_rule(setting, br_contracts::ThreadsRule::Auto, home)
-    }
-
     pub fn apply_setting_with_rule(
         setting: i32,
         rule: br_contracts::ThreadsRule,

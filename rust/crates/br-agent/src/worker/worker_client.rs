@@ -240,16 +240,6 @@ impl WorkerClient {
         Ok(image_embed_result(reply))
     }
 
-    pub fn embed_bgra(
-        &self,
-        bgra: &[u8],
-        dims: (i32, i32),
-        nsfw_threshold: Option<f64>,
-        ct: &CancelToken,
-    ) -> Result<ImageEmbedResult, WorkerError> {
-        self.embed_bgra_in(bgra, dims, nsfw_threshold, WorkerLane::Normal, ct)
-    }
-
     pub fn embed_bgra_in(
         &self,
         bgra: &[u8],
