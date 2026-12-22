@@ -1152,6 +1152,7 @@ fn schema_1_store_gains_site_and_history_on_open() {
         c.exec_batch("PRAGMA legacy=4").expect("l");
         c.exec_batch(&format!("PRAGMA key=\"x'{}'\"", hex_upper(&t.key))).expect("k");
         c.exec_batch("DROP INDEX ix_captures_site").expect("drop idx");
+        c.exec_batch("DROP INDEX ix_captures_facets; DROP TRIGGER vectors_side_added; DROP TRIGGER vectors_side_changed; DROP TRIGGER vectors_side_deleted; DROP TABLE vecidx; DELETE FROM meta WHERE k='vecidx'").expect("drop side table");
         c.exec_batch("ALTER TABLE captures DROP COLUMN site").expect("drop col");
         c.exec_batch("DROP TABLE search_history").expect("drop hist");
         c.exec_batch("UPDATE meta SET v='1' WHERE k='schema'").expect("v1");

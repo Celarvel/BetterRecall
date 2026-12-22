@@ -2846,6 +2846,12 @@ fn key_lost_texts(
     recovery_set: bool,
 ) -> (String, String) {
     if !lost {
+        if let Some(mb) = detail.and_then(|d| d.strip_prefix("no-space:")) {
+            return (
+                tr("Storage could not be opened").to_string(),
+                trf("There is not enough free disk space. Capture is paused. Free up at least {0} MB; BetterRecall tries again every 30 seconds.", &[&mb]),
+            );
+        }
         return (
             tr("Storage could not be opened").to_string(),
             tr("Capture is paused. BetterRecall tries again every 30 seconds. If this stays, check the log in the logs folder.").to_string(),
@@ -3719,6 +3725,13 @@ mod warning_banner_tests {
             b[0].title,
             "Program files are damaged or changed (Developer Mode: not enforced)"
         );
+    }
+
+    #[test]
+    fn a_store_without_disk_space_says_how_much_to_free_r3() {
+        let _why = br_testwhy::why!("0.8.0 review R3: a store that could not be updated for lack of disk space showed the general storage error; the amount to free up was only in the log");
+        assert!(key_lost_texts(false, false, Some("no-space:35"), false).1.contains("35 MB"));
+        assert!(!key_lost_texts(false, false, None, false).1.contains("MB"));
     }
 
     #[test]

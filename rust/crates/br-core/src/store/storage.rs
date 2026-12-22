@@ -16,11 +16,12 @@ use crate::log::Log;
 use crate::sqlite::{Connection, Value};
 use crate::store::StoreError;
 use crate::store::encrypted_store::{
-    EncryptedStore, WriteState, db_trio, shm_path, take_notice_locked, wal_path,
+    BULK_DELETE_ROWS, EncryptedStore, WriteState, db_trio, shm_path, take_notice_locked, wal_path,
 };
 use crate::win32;
 
 const DAY_MS: i64 = 86_400_000;
+const THIN_DONE_KEY: &str = "thin_done";
 
 #[derive(Debug, Clone, Copy)]
 struct ScoredRow {
@@ -178,7 +179,30 @@ impl EncryptedStore {
             .take(drop as usize)
             .map(|x| x.rid)
             .collect();
+        if rids.len() > BULK_DELETE_ROWS {
+            self.fts_bulk_delete_on(st.w()?)?;
+        }
         self.delete_rows_locked(st, &rids)
+    }
+
+    pub(crate) fn thinning_due_locked(w: &Connection, rule: &str, now_ms: i64) -> Result<bool, StoreError> {
+        let done = w.query_scalar_string("SELECT v FROM meta WHERE k=$k", &[("$k", Value::Text(THIN_DONE_KEY))])?;
+        Ok(done
+            .as_deref()
+            .and_then(|s| s.split_once('|'))
+            .and_then(|(at, for_rule)| Some((at.parse::<i64>().ok()?, for_rule)))
+            .is_none_or(|(at, for_rule)| for_rule != rule || !(0..DAY_MS).contains(&(now_ms - at))))
+    }
+
+    pub(crate) fn thinning_done_locked(w: &Connection, rule: &str, now_ms: i64) -> Result<(), StoreError> {
+        w.execute(
+            "INSERT OR REPLACE INTO meta(k, v) VALUES($k, $v)",
+            &[
+                ("$k", Value::Text(THIN_DONE_KEY)),
+                ("$v", Value::Text(&format!("{now_ms}|{rule}"))),
+            ],
+        )?;
+        Ok(())
     }
 
     fn space_order_locked(w: &Connection, max: usize) -> Result<Vec<i64>, StoreError> {
@@ -236,6 +260,9 @@ impl EncryptedStore {
                         let _ = self.release_free_pages_one_locked(&mut st, &m, false)?;
                     }
                     Log::info(&format!("storage: {total} oldest rows deleted for space"));
+                }
+                if let Err(e) = Self::migrate_fts(st.w()?) {
+                    Log::warn_err("text index: deleted words not removed yet", &e.to_string());
                 }
                 Ok(total)
             })();
@@ -630,6 +657,7 @@ impl EncryptedStore {
                 deleted += self.thin_day_locked(&mut st, r, now, cutoff, day)?;
             }
         }
+        Self::migrate_fts(st.w()?)?;
         Ok(deleted)
     }
 }

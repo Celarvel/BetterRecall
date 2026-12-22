@@ -2019,6 +2019,13 @@ impl AgentHost {
                 }
                 Err(e) => {
                     AgentLog::error_err("store open failed", &e.to_string());
+                    *self
+                        .key_lost_detail
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = match e {
+                        StoreError::NoSpace(mb) => Some(format!("no-space:{mb}")),
+                        _ => None,
+                    };
                     self.pause.set("storeerror", None);
                     self.pause.clear("keylocked");
                     self.raise_status(true);
@@ -6039,7 +6046,7 @@ impl AgentControl for AgentHost {
             warnings,
             user_paused: self.pause.paused_by_request(),
             unlock_needs: None,
-            pause_detail: if self.pause.has("keylost") {
+            pause_detail: if self.pause.has("keylost") || self.pause.has("storeerror") {
                 self.key_lost_detail
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())

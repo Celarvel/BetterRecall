@@ -9,6 +9,7 @@ pub mod encrypted_store;
 pub mod export_journal;
 pub mod ids;
 pub mod pause_spans;
+mod side_index;
 pub mod storage;
 pub mod vector_index;
 
@@ -43,6 +44,10 @@ pub enum StoreError {
     Disposed,
     #[error("Store is not open.")]
     NotOpen,
+    #[error("Not enough free disk space to update the store. Free up at least {0} MB.")]
+    NoSpace(i64),
+    #[error("Not everything is deleted yet. BetterRecall deletes the rest as soon as it can.")]
+    PurgePending,
     #[error("{0}")]
     KeyLost(String),
     #[error("{0}")]
