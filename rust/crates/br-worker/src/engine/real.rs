@@ -172,6 +172,8 @@ struct RealState {
     out: Vec<Slot>,
 }
 
+type ImageVector = (crate::ZeroOnDrop<Vec<f32>>, i32);
+
 type BalancePickFn = dyn Fn(&[BenchOutcome]) -> Option<usize>;
 
 fn ocr_device_class(d: &DeviceInfo) -> OcrDeviceClass {
@@ -4790,7 +4792,7 @@ impl RealEngine {
         &'g self,
         st: MutexGuard<'g, RealState>,
         rgb: &RgbImage,
-    ) -> (MutexGuard<'g, RealState>, Result<(crate::ZeroOnDrop<Vec<f32>>, i32), WorkerError>) {
+    ) -> (MutexGuard<'g, RealState>, Result<ImageVector, WorkerError>) {
         self.run_embedder(st, true, |emb| {
             let tokens = emb.image_tokens();
             Ok((crate::ZeroOnDrop::new(emb.embed_image(rgb, None)?), tokens))
