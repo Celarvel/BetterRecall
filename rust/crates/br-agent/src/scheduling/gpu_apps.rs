@@ -59,6 +59,7 @@ enum SharedQuery {
 
 static SHARED: Mutex<SharedQuery> = Mutex::new(SharedQuery::Closed);
 const SHARED_MAX_AGE: Duration = Duration::from_millis(2_500);
+const LONGEST_AVERAGE: Duration = Duration::from_secs(60);
 
 pub(crate) fn gpu_counters() -> Option<Arc<GpuCounters>> {
     // LOCK: SHARED is held while PDH collects so two readers never collect twice; no other lock is taken inside.
@@ -238,7 +239,12 @@ impl CounterQuery {
         if unsafe { PdhCollectQueryData(self.query) } != 0 {
             return None;
         }
+        let average_over = self.read_at.elapsed();
         self.read_at = Instant::now();
+        if average_over > LONGEST_AVERAGE {
+            self.last = None;
+            return None;
+        }
         self.last = Some(Arc::new(GpuCounters {
             engines: read_array(self.engines),
             memory: self.memory.map(read_array),
@@ -414,5 +420,23 @@ mod tests {
             });
         assert_eq!(Err(ERROR_BAD_LENGTH.0), exhausted);
         assert_eq!(4, calls);
+    }
+
+    #[test]
+    fn an_average_over_a_long_pause_is_not_used_k3() {
+        let _why = br_testwhy::why!("0.8.0 K3 review: the GPU counter is an average since the last read, and reads are skipped on battery, in full screen and on a busy CPU; the first read after hours gave the average of those hours, it only starts a new measurement now");
+        let Some(mut q) = CounterQuery::open() else {
+            return;
+        };
+        let ago = |s: u64| Instant::now().checked_sub(Duration::from_secs(s));
+        let (Some(gap), Some(own_wait)) = (ago(65), ago(31)) else {
+            return;
+        };
+        q.read_at = gap;
+        assert!(q.read().is_none(), "old average");
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(q.read().is_some(), "the next read is current");
+        q.read_at = own_wait;
+        assert!(q.read().is_some(), "the scheduler's own waits of up to 30 s are no gap");
     }
 }
