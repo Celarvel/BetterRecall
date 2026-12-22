@@ -19,6 +19,21 @@ pub const PENDING_MAX: usize = 16;
 pub const PENDING_PER_IMAGE: usize = 3;
 pub const TOAST_GAP: Duration = Duration::from_secs(30);
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutsideCaller {
+    pub info: McpClientInfo,
+    pub once_key: Option<String>,
+}
+
+impl OutsideCaller {
+    pub fn unknown() -> Self {
+        Self {
+            info: McpClientInfo::unknown(),
+            once_key: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallerVerdict {
     Allowed,
@@ -61,7 +76,7 @@ pub struct PendingCaller {
     #[serde(skip)]
     pub image: String,
     #[serde(skip)]
-    pub process: Option<(i32, u64)>,
+    pub once_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -83,7 +98,7 @@ pub enum AnswerEffect {
 #[derive(Default)]
 pub struct GateCallers {
     pending: Mutex<Vec<PendingCaller>>,
-    once: Mutex<HashMap<(i32, u64), Instant>>,
+    once: Mutex<HashMap<(String, String), Instant>>,
     recent: Mutex<VecDeque<OutsideCall>>,
     next_id: Mutex<u64>,
     toast: Mutex<(Option<Instant>, u32)>,
@@ -98,7 +113,7 @@ impl GateCallers {
         &self,
         info: &McpClientInfo,
         image: &str,
-        process: Option<(i32, u64)>,
+        once_key: Option<&str>,
         pinned: &[String],
         blocked: &[String],
     ) -> (CallerVerdict, Option<PendingCaller>) {
@@ -111,11 +126,11 @@ impl GateCallers {
                 return (CallerVerdict::Allowed, None);
             }
         }
-        // PRIVACY: Allow once is bound to the asking process (pid + creation time), never to a display string.
-        if let Some(proc_key) = process {
+        // PRIVACY: Allow once is bound to the caller key plus the program file, never to a display string.
+        if let Some(k) = once_key {
             let mut once = self.once.lock().unwrap_or_else(|e| e.into_inner());
             once.retain(|_, t| now.duration_since(*t) < ONCE_TTL);
-            if once.remove(&proc_key).is_some() {
+            if once.remove(&once_id(k, image)).is_some() {
                 return (CallerVerdict::Allowed, None);
             }
         }
@@ -124,10 +139,9 @@ impl GateCallers {
         }
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         pending.retain(|p| p.since.is_some_and(|t| now.duration_since(t) < PROMPT_TTL));
-        if pending
-            .iter()
-            .any(|p| p.key == info.key && p.display == info.display)
-        {
+        if pending.iter().any(|p| {
+            p.key == info.key && p.once_key.as_deref() == once_key && p.display == info.display
+        }) {
             return (CallerVerdict::Prompted, None);
         }
         // PRIVACY: a flood of new callers never pushes out a prompt the user may be answering.
@@ -148,7 +162,7 @@ impl GateCallers {
             key: info.key.clone(),
             since: Some(now),
             image: image.to_string(),
-            process,
+            once_key: once_key.map(str::to_string),
         };
         pending.push(p.clone());
         (CallerVerdict::Prompted, Some(p))
@@ -180,7 +194,7 @@ impl GateCallers {
         if matches!(answer, CallerAnswer::Allow | CallerAnswer::Never) && p.key.is_none() {
             return None;
         }
-        if answer == CallerAnswer::AllowOnce && p.process.is_none() {
+        if answer == CallerAnswer::AllowOnce && p.once_key.is_none() {
             return None;
         }
         pending.remove(idx);
@@ -189,11 +203,11 @@ impl GateCallers {
             CallerAnswer::Allow => AnswerEffect::Pin(p.key.unwrap_or_default()),
             CallerAnswer::Never => AnswerEffect::Block(p.key.unwrap_or_default()),
             CallerAnswer::AllowOnce => {
-                if let Some(k) = p.process {
+                if let Some(k) = p.once_key {
                     self.once
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .insert(k, Instant::now());
+                        .insert(once_id(&k, &p.image), Instant::now());
                 }
                 AnswerEffect::None
             }
@@ -222,6 +236,10 @@ impl GateCallers {
         self.pending.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.once.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
+}
+
+fn once_id(key: &str, image: &str) -> (String, String) {
+    (key.to_string(), image.to_lowercase())
 }
 
 pub fn signer_label(info: &McpClientInfo) -> String {
@@ -267,5 +285,27 @@ mod tests {
         assert_eq!(1 + PENDING_PER_IMAGE, pending.len());
         assert_eq!(Some(0), g.toast_allowed());
         assert_eq!(None, g.toast_allowed());
+    }
+
+    #[test]
+    fn allow_once_lets_the_next_run_of_the_same_program_through() {
+        let _why = br_testwhy::why!("s20 B6: Allow once was tied to the process that asked, so curl, scripts and inline code were refused again on every new run; the grant is tied to the caller key plus the program file and lets one call through");
+        const IMAGE: &str = r"C:\tools\python.exe";
+        let ask = |g: &GateCallers, info: &McpClientInfo, image: &str, once: &str| {
+            g.check(info, image, Some(once), &[], &[]).0
+        };
+        let inline = McpClientInfo { key: None, ..caller("python running inline:ab") };
+        for info in [caller("script:one"), inline] {
+            let g = GateCallers::new();
+            assert_eq!(CallerVerdict::Prompted, ask(&g, &info, IMAGE, "one"));
+            assert_eq!(CallerVerdict::Prompted, ask(&g, &info, IMAGE, "one"));
+            let pending = g.pending();
+            assert_eq!(1, pending.len(), "asking again keeps one prompt");
+            assert_eq!(Some(AnswerEffect::None), g.answer(&pending[0].id, CallerAnswer::AllowOnce));
+            assert_eq!(CallerVerdict::Prompted, ask(&g, &info, IMAGE, "two"), "same text, other key");
+            assert_eq!(CallerVerdict::Prompted, ask(&g, &info, r"C:\other\python.exe", "one"));
+            assert_eq!(CallerVerdict::Allowed, ask(&g, &info, r"c:\Tools\Python.exe", "one"));
+            assert_eq!(CallerVerdict::Prompted, ask(&g, &info, IMAGE, "one"), "only one call");
+        }
     }
 }

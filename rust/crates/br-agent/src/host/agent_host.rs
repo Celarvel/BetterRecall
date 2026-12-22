@@ -6020,7 +6020,7 @@ impl AgentControl for AgentHost {
         client_pid: i32,
         created: Option<u64>,
         image: &str,
-    ) -> br_core::ipc::mcp_gate::McpClientInfo {
+    ) -> br_core::ipc::gate_callers::OutsideCaller {
         crate::host::mcp_approval::describe_caller(client_pid, created, image)
     }
 

@@ -37,7 +37,7 @@ use crate::core_json::{
 use crate::crypto::{BlobCipher, HelloVerifyResult, KeyVault, PasswordCheck, UnlockPassword};
 use crate::ipc::audit_throttle::AuditThrottle;
 use crate::ipc::gate_callers::{
-    AnswerEffect, CallerAnswer, CallerVerdict, GateCallers, OutsideCall, signer_label,
+    AnswerEffect, CallerAnswer, CallerVerdict, GateCallers, OutsideCall, OutsideCaller, signer_label,
 };
 use crate::ipc::local_api_token::LocalApiShared;
 use crate::ipc::mcp_gate::{McpClientInfo, McpGate};
@@ -1756,13 +1756,12 @@ impl CommandProcessor {
     ) -> Result<(String, McpClientInfo), Reply> {
         // PRIVACY: outside Recall Gate callers must be pinned in gate.outsideClients (SHA-256 or signer); empty list means nobody.
         // PRIVACY: identity is bound to the process that connected; a reused PID or another image is refused.
-        let info = self.d.agent.gate_caller(s.pid, s.created, &s.image);
+        let OutsideCaller { info, once_key } = self.d.agent.gate_caller(s.pid, s.created, &s.image);
         let st = self.settings();
-        let process = s.created.map(|c| (s.pid, c));
         let (verdict, prompt) = self.gate_callers.check(
             &info,
             &s.image,
-            process,
+            once_key.as_deref(),
             &st.gate.outside_clients,
             &st.gate.outside_blocked,
         );
