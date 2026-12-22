@@ -70,6 +70,11 @@ pub struct PropsState {
     secret_loading: bool,
     secret_input: Option<Entity<InputState>>,
     secret_error: Option<String>,
+    secret_for: Option<String>,
+}
+
+fn step_secret_name(n: &graph::StepNode) -> String {
+    n.action_field("secret").and_then(|v| v.as_str()).unwrap_or("").trim().to_string()
 }
 
 impl PropsState {
@@ -466,17 +471,22 @@ impl GateEditor {
 
     pub(crate) fn sync_props(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let target = (self.selected_rule, self.selection.clone());
-        if !self.props.dirty && self.props.built_for.as_ref() == Some(&target) {
-            return;
-        }
-        self.props.dirty = false;
-        // PRIVACY: a secret typed for one webhook step must not be saved under the name of another.
-        if self.props.built_for.as_ref() != Some(&target) {
+        let secret_for = match (&self.selection, self.graph.as_ref()) {
+            (Some(Selection::Step(p)), Some(g)) => g.node(p).map(step_secret_name),
+            _ => None,
+        };
+        // PRIVACY: a secret typed for one webhook step must not be saved under the name of another, also when undo puts another step in its place.
+        if self.props.built_for.as_ref() != Some(&target) || self.props.secret_for != secret_for {
+            self.props.secret_for = secret_for;
             self.props.secret_error = None;
             if let Some(input) = self.props.secret_input.clone() {
                 input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
             }
         }
+        if !self.props.dirty && self.props.built_for.as_ref() == Some(&target) {
+            return;
+        }
+        self.props.dirty = false;
         self.props.built_for = Some(target);
         let specs: Vec<FieldSpec> = match (&self.selection, self.graph.as_ref()) {
             (Some(Selection::Trigger), Some(g)) => {
@@ -595,7 +605,7 @@ impl GateEditor {
     }
 
     fn render_secret_prompt(&self, n: &graph::StepNode, t: &FluentTheme, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let name = n.action_field("secret").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let name = step_secret_name(n);
         let names = self.props.secret_names.as_ref();
         let named = !name.is_empty() && names.is_some();
         if !named && self.props.secret_error.is_none() {
