@@ -136,6 +136,15 @@ impl MemoryIsolation {
         apply_working_set(locked.total())
     }
 
+    pub fn release_held_frames() {
+        // LOCK: Held while the size is set so an older sum cannot overwrite a newer one.
+        let mut locked = LOCKED_BYTES.lock().unwrap_or_else(|e| e.into_inner());
+        if locked.held_frames != 0 {
+            locked.held_frames = 0;
+            apply_working_set(locked.total());
+        }
+    }
+
     pub fn reserve_replay(bytes: i64) -> bool {
         // LOCK: Held while the size is set so an older sum cannot overwrite a newer one.
         let mut locked = LOCKED_BYTES.lock().unwrap_or_else(|e| e.into_inner());
@@ -220,5 +229,28 @@ fn step(name: &str, action: impl FnOnce() -> bool) {
             .unwrap_or_else(|e| e.into_inner())
             .push(format!("{name} (error {err})"));
         AgentLog::warn(&format!("isolation {name} failed ({err})"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Memory::GetProcessWorkingSetSizeEx;
+
+    fn minimum() -> usize {
+        let (mut min, mut max, mut flags) = (0usize, 0usize, 0u32);
+        // SAFETY: GetCurrentProcess is the current-process pseudo-handle and the three out-pointers are valid.
+        assert!(unsafe { GetProcessWorkingSetSizeEx(GetCurrentProcess(), &mut min, &mut max, &mut flags) }.as_bool());
+        min
+    }
+
+    #[test]
+    fn the_working_set_minimum_falls_when_no_frame_is_held_l17() {
+        let _why = br_testwhy::why!("0.8.0 L17 review: the bytes of held frames only grew, so one busy moment kept the working set minimum raised until restart; it is lowered when the hold is empty");
+        let before = minimum();
+        assert!(MemoryIsolation::reserve_held_frames(200 << 20));
+        assert!(minimum() >= 200 << 20);
+        MemoryIsolation::release_held_frames();
+        assert!(minimum() < 200 << 20, "before {before}, now {}", minimum());
     }
 }
