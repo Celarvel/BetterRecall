@@ -91,6 +91,15 @@ pub fn prune_logs(dir: &Path, prefix: &str, current: Option<&Path>, keep: usize)
 
 pub const MAX_AGE: Duration = Duration::from_secs(3 * 24 * 60 * 60);
 pub const MAX_TOTAL_BYTES: u64 = 50 * 1024 * 1024;
+const INTEGRITY_LOG_MAX_BYTES: u64 = 2 * 1024 * 1024;
+
+// PRIVACY: privacy.log and integrity.log are the trail of lowered protection and failed checks; the clean-up never deletes them. Only integrity.log can grow on its own, so it is moved to integrity.1.log at 2 MB.
+fn is_kept_log(path: &Path, name: &str, len: u64) -> bool {
+    if name == "integrity.log" && len > INTEGRITY_LOG_MAX_BYTES {
+        let _ = fs::rename(path, path.with_file_name("integrity.1.log"));
+    }
+    matches!(name, "privacy.log" | "integrity.log" | "integrity.1.log")
+}
 
 pub fn prune_log_dir(
     dir: &Path,
@@ -114,6 +123,9 @@ pub fn prune_log_dir(
             }
             let meta = e.metadata().ok()?;
             if !meta.is_file() {
+                return None;
+            }
+            if is_kept_log(&e.path(), &name, meta.len()) {
                 return None;
             }
             let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
