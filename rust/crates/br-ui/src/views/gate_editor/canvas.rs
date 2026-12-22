@@ -42,9 +42,19 @@ pub enum Port {
 
 #[derive(Clone, Debug)]
 enum Drag {
-    Pan { start: Point<f32>, pan: Point<f32> },
+    Pan { button: MouseButton, start: Point<f32>, pan: Point<f32> },
     Node { sel: Selection, start: Point<f32>, pos: NodePos },
     Wire { from: Port, at: Point<f32> },
+}
+
+impl Drag {
+    fn held(&self, pressed: Option<MouseButton>) -> bool {
+        let button = match self {
+            Drag::Pan { button, .. } => *button,
+            Drag::Node { .. } | Drag::Wire { .. } => MouseButton::Left,
+        };
+        pressed == Some(button)
+    }
 }
 
 pub struct Palette {
@@ -480,15 +490,7 @@ impl GateEditor {
     pub(crate) fn canvas_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let m = &ev.keystroke.modifiers;
         let key = ev.keystroke.key.as_str();
-        let handled = match (m.control, m.shift, key) {
-            (true, false, "z") => {
-                self.undo(window, cx);
-                true
-            }
-            (true, false, "y") | (true, true, "z") => {
-                self.redo(window, cx);
-                true
-            }
+        let handled = self.undo_key(ev, window, cx) || match (m.control, m.shift, key) {
             (true, false, "c") => {
                 self.copy_selected();
                 true
@@ -559,12 +561,12 @@ impl GateEditor {
                     self.cv.drag = Some(Drag::Node { sel, start: mouse, pos });
                 } else {
                     self.select(None, window, cx);
-                    self.cv.drag = Some(Drag::Pan { start: mouse, pan: self.cv.pan });
+                    self.cv.drag = Some(Drag::Pan { button: ev.button, start: mouse, pan: self.cv.pan });
                 }
             }
             MouseButton::Middle => {
                 window.focus(&self.canvas_focus.clone(), cx);
-                self.cv.drag = Some(Drag::Pan { start: mouse, pan: self.cv.pan });
+                self.cv.drag = Some(Drag::Pan { button: ev.button, start: mouse, pan: self.cv.pan });
             }
             MouseButton::Right => {
                 if let Some(sel) = self.hit_node(at) {
@@ -587,8 +589,12 @@ impl GateEditor {
     fn on_canvas_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
         let mouse = point(f32::from(ev.position.x), f32::from(ev.position.y));
         let zoom = self.cv.zoom;
+        if self.cv.drag.as_ref().is_some_and(|d| !d.held(ev.pressed_button)) {
+            self.drop_drag(cx);
+            return;
+        }
         match self.cv.drag.clone() {
-            Some(Drag::Pan { start, pan }) => {
+            Some(Drag::Pan { start, pan, .. }) => {
                 self.cv.pan = point(pan.x + mouse.x - start.x, pan.y + mouse.y - start.y);
                 cx.notify();
             }
@@ -607,6 +613,13 @@ impl GateEditor {
             }
             None => {}
         }
+    }
+
+    fn drop_drag(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.cv.drag.take(), Some(Drag::Node { .. })) {
+            self.mark_positions();
+        }
+        cx.notify();
     }
 
     fn on_canvas_up(&mut self, ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1089,10 +1102,8 @@ impl GateEditor {
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.on_canvas_move(ev, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, window, cx| this.on_canvas_up(ev, window, cx)))
             .on_mouse_up(MouseButton::Middle, cx.listener(|this, ev: &MouseUpEvent, window, cx| this.on_canvas_up(ev, window, cx)))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                this.cv.drag = None;
-                cx.notify();
-            }))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.drop_drag(cx)))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(|this, _: &MouseUpEvent, _, cx| this.drop_drag(cx)))
             .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| this.on_canvas_wheel(ev, cx)))
             .child(wire_canvas)
             .children(nodes)
@@ -1168,6 +1179,19 @@ impl GateEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drag_ends_when_its_button_is_up_s20_h29() {
+        let _why = br_testwhy::why!("s20 H29: a middle button pan released outside the canvas went on with no button pressed; a move without the button that started the drag ends it");
+        let at = point(0.0, 0.0);
+        let pan = Drag::Pan { button: MouseButton::Middle, start: at, pan: at };
+        assert!(pan.held(Some(MouseButton::Middle)));
+        assert!(!pan.held(None));
+        assert!(!pan.held(Some(MouseButton::Left)));
+        let node = Drag::Node { sel: Selection::Trigger, start: at, pos: NodePos { x: 0.0, y: 0.0 } };
+        assert!(node.held(Some(MouseButton::Left)));
+        assert!(!node.held(None));
+    }
 
     #[test]
     fn a_step_added_after_a_node_never_covers_another_one_s20() {
