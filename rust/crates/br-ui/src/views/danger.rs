@@ -105,6 +105,30 @@ impl DateTimeSelection {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct RangePick {
+    from: DateTimeSelection,
+    to: DateTimeSelection,
+    picked: bool,
+}
+
+impl RangePick {
+    fn today(now: NaiveDateTime) -> Self {
+        let date = now.date();
+        Self {
+            from: DateTimeSelection { date, hour: 0, minute: 0 },
+            to: DateTimeSelection { date, hour: now.hour(), minute: now.minute() },
+            picked: false,
+        }
+    }
+
+    fn refresh(&mut self, now: NaiveDateTime) {
+        if !self.picked {
+            *self = Self::today(now);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum PickerSlot {
     ExportFrom,
@@ -131,16 +155,15 @@ pub struct DangerZoneView {
     result_action: Option<(String, DangerResultAction)>,
     export_cancel: Option<(u64, br_core::CancelSource)>,
     export_seq: u64,
+    export_msg: Option<String>,
     force_pass: bool,
     wipe_refused: bool,
 
-    export_from: DateTimeSelection,
-    export_to: DateTimeSelection,
+    export_range: RangePick,
     export_app_input: Entity<InputState>,
     export_jpeg: bool,
 
-    range_from: DateTimeSelection,
-    range_to: DateTimeSelection,
+    purge_range: RangePick,
     purge_app_input: Entity<InputState>,
 
     open_picker: Option<(PickerSlot, PickerKind)>,
@@ -173,18 +196,9 @@ impl DangerZoneView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let now_local = agent.now().with_timezone(&Local);
-        let today = now_local.date_naive();
-        let start = DateTimeSelection {
-            date: today,
-            hour: 0,
-            minute: 0,
-        };
-        let end = DateTimeSelection {
-            date: today,
-            hour: now_local.hour(),
-            minute: now_local.minute(),
-        };
+        let now_local = agent.now().with_timezone(&Local).naive_local();
+        let today = now_local.date();
+        let day_so_far = RangePick::today(now_local);
 
         let export_app_input = cx.new(|cx| InputState::new(window, cx).placeholder("chrome"));
         let purge_app_input = cx.new(|cx| InputState::new(window, cx).placeholder("chrome.exe"));
@@ -217,14 +231,13 @@ impl DangerZoneView {
             result_action: None,
             export_cancel: None,
             export_seq: 0,
+            export_msg: None,
             force_pass: false,
             wipe_refused: false,
-            export_from: start,
-            export_to: end,
+            export_range: day_so_far,
             export_app_input,
             export_jpeg: false,
-            range_from: start,
-            range_to: end,
+            purge_range: day_so_far,
             purge_app_input,
             open_picker: None,
             cal_year: today.year(),
@@ -255,7 +268,14 @@ impl DangerZoneView {
     }
 
     pub fn reload(&mut self, wipe_only: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.result_bar = None;
+        let now = self.agent.now().with_timezone(&Local).naive_local();
+        self.export_range.refresh(now);
+        self.purge_range.refresh(now);
+        if self.export_cancel.as_ref().is_some_and(|(_, s)| !s.is_cancelled()) {
+            self.show_exporting();
+        } else if !self.shows_export_bar() {
+            self.result_bar = None;
+        }
         self.open_picker = None;
         self.wipe_refused = false;
         self.wipe_only = wipe_only && self.agent.status().locked;
@@ -270,7 +290,28 @@ impl DangerZoneView {
         cx.notify();
     }
 
+    fn shows_export_bar(&self) -> bool {
+        self.result_bar.as_ref().is_some_and(|(_, msg)| self.export_msg.as_ref() == Some(msg))
+    }
+
+    fn set_export_bar(&mut self, severity: InfoBarSeverity, msg: String) {
+        self.export_msg = Some(msg.clone());
+        self.result_bar = Some((severity, msg));
+    }
+
+    fn show_exporting(&mut self) {
+        let msg = tr("Exporting\u{2026} You can keep using the app.").to_string();
+        self.result_action = Some((msg.clone(), DangerResultAction::CancelExport));
+        self.set_export_bar(InfoBarSeverity::Informational, msg);
+    }
+
     pub fn on_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_export();
+        // PRIVACY: the export result names a folder on this PC; it goes with the lock.
+        if self.shows_export_bar() {
+            self.result_bar = None;
+            self.result_action = None;
+        }
         self.dialog = None;
         self.open_picker = None;
         self.all_confirm_open = false;
@@ -297,8 +338,8 @@ impl DangerZoneView {
     }
 
     fn start_export(&mut self, cx: &mut Context<Self>) {
-        let from = self.export_from.start_utc();
-        let to = self.export_to.end_utc();
+        let from = self.export_range.from.start_utc();
+        let to = self.export_range.to.end_utc();
         if from >= to {
             self.result_bar = Some((
                 InfoBarSeverity::Error,
@@ -348,8 +389,8 @@ impl DangerZoneView {
     }
 
     fn start_purge_range(&mut self, cx: &mut Context<Self>) {
-        let from = self.range_from.start_utc();
-        let to = self.range_to.end_utc();
+        let from = self.purge_range.from.start_utc();
+        let to = self.purge_range.to.end_utc();
         if from >= to {
             self.result_bar = Some((
                 InfoBarSeverity::Error,
@@ -613,9 +654,7 @@ impl DangerZoneView {
         self.export_seq += 1;
         let seq = self.export_seq;
         self.export_cancel = Some((seq, source));
-        let msg = tr("Exporting\u{2026} You can keep using the app.").to_string();
-        self.result_action = Some((msg.clone(), DangerResultAction::CancelExport));
-        self.result_bar = Some((InfoBarSeverity::Informational, msg));
+        self.show_exporting();
         cx.notify();
 
         let agent = self.agent.clone();
@@ -648,20 +687,20 @@ impl DangerZoneView {
         }
         self.result_action = None;
         if cancelled {
-            self.result_bar = Some((
+            self.set_export_bar(
                 InfoBarSeverity::Informational,
                 tr("Export cancelled. No file was kept.").to_string(),
-            ));
+            );
             cx.notify();
             return;
         }
         let r = match res {
             Ok(r) => r,
             Err(e) => {
-                self.result_bar = Some((
+                self.set_export_bar(
                     InfoBarSeverity::Error,
                     friendly_error_text(e.kind, Some(&e.message)),
-                ));
+                );
                 cx.notify();
                 return;
             }
@@ -678,13 +717,12 @@ impl DangerZoneView {
         if Path::new(&path).is_file() {
             self.result_action = Some((msg.clone(), DangerResultAction::ShowInFolder(PathBuf::from(&path))));
         }
-        self.result_bar = Some((InfoBarSeverity::Success, msg));
+        self.set_export_bar(InfoBarSeverity::Success, msg);
         cx.notify();
     }
 
     pub fn on_leave(&mut self, cx: &mut Context<Self>) {
         self.open_picker = None;
-        self.cancel_export();
         cx.notify();
     }
 
@@ -723,20 +761,22 @@ impl DangerZoneView {
 
     fn selection(&self, slot: PickerSlot) -> DateTimeSelection {
         match slot {
-            PickerSlot::ExportFrom => self.export_from,
-            PickerSlot::ExportTo => self.export_to,
-            PickerSlot::RangeFrom => self.range_from,
-            PickerSlot::RangeTo => self.range_to,
+            PickerSlot::ExportFrom => self.export_range.from,
+            PickerSlot::ExportTo => self.export_range.to,
+            PickerSlot::RangeFrom => self.purge_range.from,
+            PickerSlot::RangeTo => self.purge_range.to,
         }
     }
 
     fn selection_mut(&mut self, slot: PickerSlot) -> &mut DateTimeSelection {
-        match slot {
-            PickerSlot::ExportFrom => &mut self.export_from,
-            PickerSlot::ExportTo => &mut self.export_to,
-            PickerSlot::RangeFrom => &mut self.range_from,
-            PickerSlot::RangeTo => &mut self.range_to,
-        }
+        let (range, start) = match slot {
+            PickerSlot::ExportFrom => (&mut self.export_range, true),
+            PickerSlot::ExportTo => (&mut self.export_range, false),
+            PickerSlot::RangeFrom => (&mut self.purge_range, true),
+            PickerSlot::RangeTo => (&mut self.purge_range, false),
+        };
+        range.picked = true;
+        if start { &mut range.from } else { &mut range.to }
     }
 
     fn toggle_date_picker(&mut self, slot: PickerSlot, cx: &mut Context<Self>) {
@@ -1669,6 +1709,19 @@ impl Render for DangerZoneView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn untouched_ranges_follow_the_day_d16() {
+        let _why = br_testwhy::why!("D16: the Danger zone kept the day the app was started, so an export or delete the next day covered yesterday; ranges the user did not pick are set again on every visit");
+        let day = |d: u32, h: u32| NaiveDate::from_ymd_opt(2026, 12, d).unwrap().and_hms_opt(h, 5, 0).unwrap();
+        let mut r = RangePick::today(day(21, 9));
+        r.refresh(day(22, 7));
+        assert_eq!(day(22, 7), r.to.naive());
+        assert_eq!((22, 0, 0), (r.from.date.day(), r.from.hour, r.from.minute));
+        r.picked = true;
+        r.refresh(day(23, 8));
+        assert_eq!(day(22, 7), r.to.naive());
+    }
 
     #[test]
     fn refused_wipe_is_recognised_and_never_asks_for_a_passphrase() {
