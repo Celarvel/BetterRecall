@@ -1691,7 +1691,8 @@ impl SettingsShellView {
             self.rebase_on(self.agent.settings(), window, cx);
         }
         match res {
-            Ok(saved) => {
+            Ok(_) => {
+                let saved = self.agent.settings();
                 let new_theme = saved.ui.clone();
                 let sent = sent.unwrap_or_else(|| self.editor.clone());
                 let pending = self.editor.load_saved(saved, sent);
