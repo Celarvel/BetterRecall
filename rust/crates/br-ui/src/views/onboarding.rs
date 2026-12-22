@@ -144,7 +144,7 @@ pub const PAGES: &[OnboardingPage] = &[
     OnboardingPage {
         id: "capture",
         title: "Screen capture",
-        intro: "BetterRecall keeps a screen image about every 2 seconds while the screen changes. Everything stays on this PC.",
+        intro: "BetterRecall keeps a screen image about every 2 seconds while the screen changes. The images are stored encrypted on this PC.",
         art: Art::Capture,
         cards: &[
             card(
@@ -263,7 +263,7 @@ pub const PAGES: &[OnboardingPage] = &[
     OnboardingPage {
         id: "connections",
         title: "AI and connections",
-        intro: "Search and AI Ask run on this PC. Cloud describe and the MCP server stay off unless you turn them on.",
+        intro: "Search runs on this PC. AI Features and the MCP server stay off unless you turn them on.",
         art: Art::Connections,
         cards: &[
             card(

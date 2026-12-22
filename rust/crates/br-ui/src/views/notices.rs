@@ -8,23 +8,44 @@ use crate::mock::Settings;
 
 pub const SNOOZE_DAYS: i64 = 30;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataExit {
+    CloudAi,
+    GateHosts,
+    Integrations,
+    LocalApi,
+    Screenshots,
+}
+
+pub fn data_exits(s: &Settings) -> Vec<DataExit> {
+    [
+        (DataExit::CloudAi, crate::mock::ai_ends_guarantee(&s.ai)),
+        (DataExit::GateHosts, gate_reaches_internet(s)),
+        (DataExit::Integrations, integrations_reach_network(s)),
+        (DataExit::LocalApi, local_api_on(s)),
+        (DataExit::Screenshots, screenshots_reach_network(s)),
+    ]
+    .into_iter()
+    .filter_map(|(exit, on)| on.then_some(exit))
+    .collect()
+}
+
+// PRIVACY: Local AI and MCP clients are separate programs that can send on what they read, so neither counts as staying on this PC.
+pub fn captures_stay_here(s: &Settings) -> bool {
+    !s.ai.enabled && !s.mcp.enabled && data_exits(s).is_empty()
+}
+
 pub fn guarantee_notice_id(s: &Settings) -> Option<String> {
-    let mut reasons = String::new();
-    if crate::mock::ai_ends_guarantee(&s.ai) {
-        reasons.push('c');
-    }
-    if gate_reaches_internet(s) {
-        reasons.push('g');
-    }
-    if integrations_reach_network(s) {
-        reasons.push('i');
-    }
-    if local_api_on(s) {
-        reasons.push('l');
-    }
-    if screenshots_reach_network(s) {
-        reasons.push('s');
-    }
+    let reasons: String = data_exits(s)
+        .into_iter()
+        .map(|e| match e {
+            DataExit::CloudAi => 'c',
+            DataExit::GateHosts => 'g',
+            DataExit::Integrations => 'i',
+            DataExit::LocalApi => 'l',
+            DataExit::Screenshots => 's',
+        })
+        .collect();
     (!reasons.is_empty()).then(|| format!("nonet{reasons}"))
 }
 

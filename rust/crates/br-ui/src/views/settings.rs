@@ -4986,7 +4986,7 @@ impl SettingsShellView {
                         "settings-ai-note",
                         InfoBarSeverity::Informational,
                         tr("Sends a screenshot off this PC"),
-                        tr("This is the only BetterRecall feature that connects to the internet. Nothing is sent unless you press Describe on a capture and then Send in the preview. Each send is listed in the audit log. The provider's own terms and data handling apply."),
+                        tr("Nothing is sent unless you press Describe on a capture and then Send in the preview. Each send is listed in the audit log. The provider's own terms and data handling apply."),
                     )
                 }
                 .closable(false)
