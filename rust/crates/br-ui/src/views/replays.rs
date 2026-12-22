@@ -25,7 +25,7 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
 use crate::i18n::{tr, trf};
 use crate::mock::{
-    AgentApi, AgentError, AgentErrorKind, ReplayClip, format_bytes, format_duration,
+    AgentApi, AgentError, AgentErrorKind, ReplayClip, format_duration,
     format_full_date_time_f, friendly_error_text, parse_replay_link,
 };
 use crate::views::player::PlayerView;
@@ -987,7 +987,7 @@ impl Render for ReplaysView {
                     let details = format!(
                         "{} · {} · {enc}",
                         format_duration(clip.duration_ms),
-                        format_bytes(clip.bytes)
+                        crate::views::settings_schema::format_decimal_size(clip.bytes)
                     );
                     let clip_play = clip.clone();
                     let clip_del = clip.clone();

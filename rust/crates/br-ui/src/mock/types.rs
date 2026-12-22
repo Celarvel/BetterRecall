@@ -948,7 +948,7 @@ impl ModelsList {
         }
         let names: Vec<&str> = self.needed.iter().map(|n| n.title.as_str()).collect();
         let bytes: i64 = self.needed.iter().map(|n| n.bytes).sum();
-        Some(format!("{}, {}", names.join(", "), format_bytes(bytes)))
+        Some(format!("{}, {}", names.join(", "), crate::views::settings_schema::format_decimal_size(bytes)))
     }
 
     pub fn search_models_missing(&self) -> bool {
@@ -1844,26 +1844,6 @@ impl Settings {
     }
 }
 
-pub fn format_bytes(bytes: i64) -> String {
-    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
-    let mut v = bytes.max(0) as f64;
-    let mut i = 0;
-    while v >= 1024.0 && i < UNITS.len() - 1 {
-        v /= 1024.0;
-        i += 1;
-    }
-    if i == 0 {
-        format!("{:.0} {}", v, UNITS[i])
-    } else {
-        let rounded = (v * 10.0).round() / 10.0;
-        if (rounded.fract()).abs() < 1e-6 {
-            format!("{:.0} {}", rounded, UNITS[i])
-        } else {
-            format!("{} {}", crate::i18n::decimal(rounded, 1), UNITS[i])
-        }
-    }
-}
-
 pub fn format_int_commas(n: i64) -> String {
     crate::i18n::group_int(n)
 }
@@ -2008,7 +1988,7 @@ pub fn status_detail_parts(st: &AgentStatus, window_width: f32) -> Vec<String> {
     if window_width >= 1000.0 {
         parts.push(trf(
             "{0} captures, {1}",
-            &[&format_int_commas(st.store.rows), &format_bytes(st.store.bytes)],
+            &[&format_int_commas(st.store.rows), &crate::views::settings_schema::format_decimal_size(st.store.bytes)],
         ));
     }
     parts

@@ -3038,12 +3038,19 @@ pub fn shortcut_used_by(
 pub fn format_decimal_size(bytes: i64) -> String {
     let clamped = bytes.max(0) as f64;
     if clamped >= 1_000_000_000.0 {
-        trf("{0} GB", &[&format!("{:.1}", clamped / 1_000_000_000.0)])
+        trf("{0} GB", &[&crate::i18n::decimal(clamped / 1e9, 1)])
     } else if bytes > 0 && clamped < 100_000.0 {
         trf("{0} KB", &[&((bytes + 999) / 1000)])
     } else {
-        trf("{0} MB", &[&format!("{:.1}", clamped / 1_000_000.0)])
+        trf("{0} MB", &[&crate::i18n::decimal(clamped / 1e6, 1)])
     }
+}
+
+pub fn transfer_text(done: u64, total: u64, bytes_per_second: f64) -> String {
+    let speed = trf("{0} MB/s", &[&crate::i18n::decimal(bytes_per_second.max(0.0) / 1e6, 1)]);
+    let gb = total >= 1_000_000_000;
+    let part = |bytes: u64| crate::i18n::decimal(bytes as f64 / if gb { 1e9 } else { 1e6 }, 1);
+    trf(if gb { "{0} of {1} GB, {2}" } else { "{0} of {1} MB, {2}" }, &[&part(done.min(total)), &part(total), &speed])
 }
 
 pub fn required_free_bytes(download_bytes: i64) -> i64 {

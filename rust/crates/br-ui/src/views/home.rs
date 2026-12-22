@@ -29,7 +29,7 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, subtitle, title};
 use crate::i18n::{tr, trf, trn};
 use crate::mock::{
-    AgentApi, AgentErrorKind, Settings, UpdateStatus, device_display_text, format_bytes,
+    AgentApi, AgentErrorKind, Settings, UpdateStatus, device_display_text,
     format_date_time_g, format_int_commas, format_short_date, friendly_error_text,
     is_user_paused, pause_button_label, provider_display_name, status_state_parts,
 };
@@ -407,7 +407,7 @@ pub fn render_home_page(
     let mut stats: Vec<(&'static str, String)> = Vec::with_capacity(7);
     if !st.locked {
         stats.push(("Captures", format_int_commas(st.store.rows)));
-        stats.push(("Storage", format_bytes(st.store.bytes)));
+        stats.push(("Storage", crate::views::settings_schema::format_decimal_size(st.store.bytes)));
         stats.push((
             "Oldest capture",
             st.store
