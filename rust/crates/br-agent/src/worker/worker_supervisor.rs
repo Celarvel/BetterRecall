@@ -873,6 +873,9 @@ impl WorkerSupervisor {
                 return;
             }
             let mut updated = h.clone();
+            if h.model != model || h.revision != revision {
+                updated.text_revision = None;
+            }
             updated.model = model.to_string();
             updated.revision = revision.to_string();
             updated.device = device.to_string();

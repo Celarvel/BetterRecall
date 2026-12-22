@@ -2655,3 +2655,62 @@ fn captures_given_up_by_an_older_version_come_back_through_the_filter() {
     sched.stop();
     sup.dispose();
 }
+
+#[test]
+fn a_model_switch_during_a_worker_run_leaves_old_text_vectors_stale() {
+    let _why = br_testwhy::why!("sweep21 F2: after a switch from BetterRecall Embedding to SigLIP inside one worker run the old textRevision stayed, so old transcript vectors were relabelled as SigLIP and never embedded again");
+    let rs = RealStore::new("s21f2-switch");
+    let old = EmbeddingInfo {
+        model_id: "gemma".to_string(),
+        revision: "g1".to_string(),
+        dim: 4,
+        text_revision: Some("gtext".to_string()),
+        text_only: false,
+    };
+    rs.store.ensure_embedding_space(&old).expect("space");
+    for _ in 0..3 {
+        let id = rs.store.add_audio_capture(&new_audio_capture("hello")).expect("add");
+        rs.store.set_embedding(&id, &[1.0, 0.0, 0.0, 0.0], &old).expect("embed");
+    }
+    let launcher = FakeWorker::new();
+    launcher.set_handler(move |req, _| {
+        let mut r = resp_ok(req.id);
+        match req.op.as_str() {
+            "hello" => {
+                let mut h = default_hello("gemma", 4, "CPU");
+                h.model = "gemma".to_string();
+                h.revision = "g1".to_string();
+                h.text_revision = Some("gtext".to_string());
+                r.hello = Some(h);
+                Some((r, Vec::new()))
+            }
+            "embed_image" => {
+                r.dim = Some(4);
+                r.model = Some("siglip2".to_string());
+                r.revision = Some("s1".to_string());
+                r.device = Some("CPU".to_string());
+                Some((r, BinaryFrame::floats_to_bytes(&[0.0, 1.0, 0.0, 0.0])))
+            }
+            _ => None,
+        }
+    });
+    let sup = WorkerSupervisor::new(launcher, rs.dir.path().to_path_buf(), || 120);
+    let store = rs.store.clone();
+    let sched = EmbeddingScheduler::new(
+        Arc::new(move || Some(store.clone() as Arc<dyn EmbeddingStore>)),
+        Arc::new(Settings::default),
+        Arc::new(WorkerClient::new(sup.clone())),
+        Arc::new(idle_inputs),
+        Arc::new(|| false),
+        None,
+    );
+    rs.add(1);
+    for _ in 0..3 {
+        sched.step(&CancelToken::none());
+    }
+    assert_eq!("siglip2", sup.hello().unwrap().model);
+    assert_eq!(0, rs.pending());
+    assert_eq!(3, rs.store.count_stale_vectors().unwrap());
+    sched.stop();
+    sup.dispose();
+}
