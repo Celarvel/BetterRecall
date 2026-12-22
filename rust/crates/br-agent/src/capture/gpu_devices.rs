@@ -148,12 +148,6 @@ impl GpuDevices {
         ((luid.HighPart as i64) << 32) | (luid.LowPart as i64)
     }
 
-    pub fn pdh_luid_token(luid: i64) -> String {
-        let hi = (luid >> 32) as u32;
-        let lo = luid as u32;
-        format!("luid_0x{hi:08X}_0x{lo:08X}")
-    }
-
     pub fn adapters() -> Vec<AdapterInfo> {
         let mut list = Vec::new();
         // SAFETY: CreateDXGIFactory1 has no pointer preconditions and returns a fresh DXGI factory.

@@ -1213,15 +1213,6 @@ impl TranscriptSource {
         }
     }
 
-    pub fn try_recv_if(&self, take: impl FnOnce(i64, i32) -> bool) -> Option<SpeechSegment> {
-        let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-        let ok = q
-            .items
-            .front()
-            .is_some_and(|s| take(s.start_qpc_100ns, s.duration_ms));
-        if ok { q.items.pop_front() } else { None }
-    }
-
     pub fn try_recv(&self) -> Option<SpeechSegment> {
         self.queue
             .lock()

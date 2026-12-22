@@ -14,7 +14,7 @@ use crate::util::AgentLog;
 
 static AVIF_SPEED: AtomicI32 = AtomicI32::new(7);
 static AVIF_THREADS: AtomicI32 = AtomicI32::new(1);
-static JXL_EFFORT: AtomicI32 = AtomicI32::new(3);
+const JXL_EFFORT: i32 = 3;
 static WARNED_AVIF: AtomicBool = AtomicBool::new(false);
 static WARNED_JXL: AtomicBool = AtomicBool::new(false);
 
@@ -38,14 +38,6 @@ impl ImageCodec {
 
     pub fn set_avif_threads(threads: i32) {
         AVIF_THREADS.store(threads.max(1), Ordering::Relaxed);
-    }
-
-    pub fn jxl_effort() -> i32 {
-        JXL_EFFORT.load(Ordering::Relaxed)
-    }
-
-    pub fn set_jxl_effort(effort: i32) {
-        JXL_EFFORT.store(effort, Ordering::Relaxed);
     }
 
     pub fn mime(format: &str) -> &'static str {
@@ -142,7 +134,7 @@ impl ImageCodec {
             },
             // SAFETY: caller upholds `bgra` is valid for `height * stride` readable bytes.
             "jxl" => unsafe {
-                Jxl::encode(bgra, width, height, stride, quality, Self::jxl_effort())
+                Jxl::encode(bgra, width, height, stride, quality, JXL_EFFORT)
             },
             // SAFETY: caller upholds `bgra` is valid for `height * stride` readable bytes.
             "jpeg" => unsafe { Skia::encode_jpeg(bgra, width, height, stride, quality, false) },

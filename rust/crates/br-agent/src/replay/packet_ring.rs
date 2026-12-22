@@ -468,25 +468,6 @@ impl RingSnapshot {
         }
     }
 
-    pub fn from_packets(items: &[(&[u8], i64, bool, i32)]) -> Self {
-        let total: usize = items.iter().map(|(d, _, _, _)| d.len()).sum();
-        let mut snap = Self::new(total, items.len(), false);
-        let mut pos = 0usize;
-        for &(data, pts, key, format) in items {
-            snap.buf[pos..pos + data.len()].copy_from_slice(data);
-            snap.packets.push(RingPacket {
-                offset: pos,
-                length: data.len(),
-                pts,
-                key,
-                format,
-                seq: snap.packets.len() as u64,
-            });
-            pos += data.len();
-        }
-        snap
-    }
-
     pub fn lock_failed(&self) -> bool {
         self.lock_failed
     }
