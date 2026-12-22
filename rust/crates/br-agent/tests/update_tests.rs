@@ -2265,3 +2265,186 @@ fn pq_root_uses_pq_chain_and_pq_update_signature() {
 
     host.shutdown();
 }
+
+const IDLE: i64 = br_agent::host::update::AUTO_IDLE_THRESHOLD_MS;
+
+#[test]
+fn a_lost_or_damaged_download_is_reported_and_fetched_again() {
+    let _why = br_testwhy::why!("S21-B1: a downloaded installer that antivirus removed or that changed on disk blocked updates for that version for good, auto-update and the Update button alike, with state 'ready' and no error; apply forgets the broken download, shows the error and the next try after the backoff downloads again");
+    for damage in ["gone", "changed", "folder"] {
+        let dir = TempDir::new("upd-lost");
+        let host = make_test_host(&dir);
+        let (priv_pem, pub_pem) = gen_keypair();
+        let server = LocalHttpServer::start(HashMap::new());
+        let good = b"good-installer".to_vec();
+        let rel = make_signed_release("0.3.0", "Setup.exe", good.clone(), &priv_pem);
+        let entry = populate_release(&server, "v0.3.0", &rel, ReleaseOpts::signed());
+        server.set_file("/releases", serde_json::to_vec(&vec![entry]).unwrap());
+        let (launches, hook) = make_launcher();
+        host.set_update_test_config(Some(UpdateTestConfig {
+            feed_url: server.feed_url(),
+            allowed_prefix: server.release_prefix(),
+            trust_root: Some(pub_pem),
+            current_version: Some("0.2.0".to_string()),
+            fast_retries: true,
+            launcher: Some(hook),
+            now_override: None,
+        }));
+        let t0 = Utc.with_ymd_and_hms(2026, 11, 22, 12, 0, 0).unwrap();
+        let step = |minutes: i64, idle: i64| {
+            host.updater().auto_step(
+                t0 + chrono::Duration::minutes(minutes),
+                idle,
+                false,
+                true,
+                &CancelToken::none(),
+            )
+        };
+        assert_eq!(step(0, 0), AutoStepOutcome::Downloaded, "{damage}");
+
+        let updates = DataPaths::updates_dir(&dir.path().join("home"));
+        let exe = updates.join("0.3.0").join("Setup.exe");
+        match damage {
+            "gone" => fs::remove_file(&exe).unwrap(),
+            "changed" => fs::write(&exe, vec![b'x'; good.len()]).unwrap(),
+            _ => fs::remove_dir_all(updates.join("0.3.0")).unwrap(),
+        }
+
+        assert_eq!(step(15, IDLE), AutoStepOutcome::Failed, "{damage}");
+        let st = host.update_status().unwrap();
+        assert_eq!(st.downloaded_version, None, "{damage}: the UI skips the download while this names the version");
+        assert_eq!(st.state, "error", "{damage}");
+        assert!(st.error.is_some(), "{damage}");
+        assert!(st.available, "{damage}");
+        assert_eq!(step(30, IDLE), AutoStepOutcome::Deferred, "{damage}: backoff");
+        assert!(launches.lock().unwrap().is_empty(), "{damage}");
+
+        assert_eq!(step(80, IDLE), AutoStepOutcome::Applied, "{damage}");
+        assert_eq!(launches.lock().unwrap().len(), 1, "{damage}");
+        assert_eq!(fs::read(&exe).unwrap(), good, "{damage}");
+        host.shutdown();
+    }
+}
+
+#[test]
+fn an_installer_that_is_only_in_use_stays_downloaded() {
+    let _why = br_testwhy::why!("S21-B1: only files that are gone or damaged are downloaded again; an installer another program holds open for a moment (antivirus scan) keeps its download and installs at the next try");
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = TempDir::new("upd-in-use");
+    let host = make_test_host(&dir);
+    let (priv_pem, pub_pem) = gen_keypair();
+    let server = LocalHttpServer::start(HashMap::new());
+    let rel = make_signed_release("0.3.0", "Setup.exe", b"in-use".to_vec(), &priv_pem);
+    let entry = populate_release(&server, "v0.3.0", &rel, ReleaseOpts::signed());
+    server.set_file("/releases", serde_json::to_vec(&vec![entry]).unwrap());
+    let (launches, hook) = make_launcher();
+    host.set_update_test_config(Some(UpdateTestConfig {
+        feed_url: server.feed_url(),
+        allowed_prefix: server.release_prefix(),
+        trust_root: Some(pub_pem),
+        current_version: Some("0.2.0".to_string()),
+        fast_retries: true,
+        launcher: Some(hook),
+        now_override: None,
+    }));
+    host.update_check(&CancelToken::none()).unwrap();
+    host.update_download(&mut |_| {}, &CancelToken::none()).unwrap();
+    let exe = DataPaths::updates_dir(&dir.path().join("home")).join("0.3.0").join("Setup.exe");
+    let held = fs::OpenOptions::new().read(true).share_mode(0).open(&exe).unwrap();
+    host.update_apply().unwrap_err();
+    drop(held);
+    let st = host.update_status().unwrap();
+    assert_eq!(st.state, "ready");
+    assert_eq!(st.downloaded_version.as_deref(), Some("0.3.0"));
+    host.update_apply().unwrap();
+    assert_eq!(launches.lock().unwrap().len(), 1);
+    host.shutdown();
+}
+
+#[test]
+fn a_pause_during_the_download_stops_the_silent_install() {
+    let _why = br_testwhy::why!("S21-B2: idle time, busy and the user's pause or lock were read once before a download of minutes, so Setup restarted BetterRecall although the user came back and paused meanwhile; auto_step asks again right before the install");
+    let dir = TempDir::new("upd-pause-late");
+    let host = make_test_host(&dir);
+    let (priv_pem, pub_pem) = gen_keypair();
+    let server = LocalHttpServer::start(HashMap::new());
+    let rel = make_signed_release("0.3.0", "Setup.exe", b"late-pause".to_vec(), &priv_pem);
+    let entry = populate_release(&server, "v0.3.0", &rel, ReleaseOpts::signed());
+    server.set_file("/releases", serde_json::to_vec(&vec![entry]).unwrap());
+    let (launches, hook) = make_launcher();
+    host.set_update_test_config(Some(UpdateTestConfig {
+        feed_url: server.feed_url(),
+        allowed_prefix: server.release_prefix(),
+        trust_root: Some(pub_pem),
+        current_version: Some("0.2.0".to_string()),
+        fast_retries: true,
+        launcher: Some(hook),
+        now_override: None,
+    }));
+    let exe = DataPaths::updates_dir(&dir.path().join("home")).join("0.3.0").join("Setup.exe");
+    let measure = || {
+        if exe.exists() {
+            host.pause(None, "user");
+        }
+        host.idle_and_busy_for_auto_update(IDLE)
+    };
+    assert_eq!(measure(), (IDLE, false));
+    let t0 = Utc.with_ymd_and_hms(2026, 11, 22, 12, 0, 0).unwrap();
+    let out = host.updater().auto_step_with(t0, &measure, true, &CancelToken::none());
+    assert_eq!(out, AutoStepOutcome::Downloaded);
+    assert!(launches.lock().unwrap().is_empty(), "no install while paused");
+
+    host.resume("user");
+    let resumed = || host.idle_and_busy_for_auto_update(IDLE);
+    let later = t0 + chrono::Duration::minutes(15);
+    let out = host.updater().auto_step_with(later, &resumed, true, &CancelToken::none());
+    assert_eq!(out, AutoStepOutcome::Applied);
+    assert_eq!(launches.lock().unwrap().len(), 1);
+    host.shutdown();
+}
+
+#[test]
+fn a_clock_far_ahead_keeps_the_download_and_does_not_block_updates() {
+    let _why = br_testwhy::why!("S21-B R1/B7: with the clock a year ahead the trust file counted as expired, the good installer was deleted as damaged and the failure stored for that date blocked auto-update for a year; expired trust keeps the download, and a stored check or failure in the future counts as due");
+    let dir = TempDir::new("upd-clock-ahead");
+    let host = make_test_host(&dir);
+    let a = KeyPair::generate();
+    let root = root_of(&TestChain::new(&[(&a, "Alice (@alice)")], "2027-06-01T00:00:00Z"));
+    let server = LocalHttpServer::start(HashMap::new());
+    serve_release(&server, "0.3.0", &a, false);
+    let (launches, hook) = make_launcher();
+    let mut cfg = k3_config(&server, &root, "0.2.0", None);
+    cfg.launcher = Some(hook);
+    host.set_update_test_config(Some(cfg));
+    let now = Utc.with_ymd_and_hms(2026, 11, 22, 12, 0, 0).unwrap();
+    let ahead = now + chrono::Duration::days(365);
+    let step = |at, idle| host.updater().auto_step(at, idle, false, true, &CancelToken::none());
+    assert_eq!(step(now, 0), AutoStepOutcome::Downloaded);
+    let exe = DataPaths::updates_dir(&dir.path().join("home")).join("0.3.0").join("Setup.exe");
+
+    host.updater().apply_at(ahead, true).unwrap_err();
+    assert!(exe.exists(), "expired trust is no damaged download");
+    assert_eq!(host.update_status().unwrap().downloaded_version.as_deref(), Some("0.3.0"));
+
+    let state = DataPaths::updates_dir(&dir.path().join("home")).join("state.json");
+    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    json["lastCheck"] = "2027-11-22T12:00:00Z".into();
+    json["failedVersion"] = "0.3.0".into();
+    json["failedCount"] = 1.into();
+    json["failedAt"] = "2027-11-22T12:00:00Z".into();
+    host.shutdown();
+    fs::write(&state, serde_json::to_vec(&json).unwrap()).unwrap();
+
+    let host = make_test_host(&dir);
+    let (_, hook) = make_launcher();
+    let mut cfg = k3_config(&server, &root, "0.2.0", None);
+    cfg.launcher = Some(hook);
+    host.set_update_test_config(Some(cfg));
+    let checks = || server.request_paths().iter().filter(|p| p.starts_with("/releases") && !p.contains("download")).count();
+    let before = checks();
+    let out = host.updater().auto_step(now, IDLE, false, true, &CancelToken::none());
+    assert_eq!(checks(), before + 1, "a check stored in the future is due");
+    assert_eq!(out, AutoStepOutcome::Applied, "a failure stored in the future is no backoff");
+    assert!(launches.lock().unwrap().is_empty());
+    host.shutdown();
+}
