@@ -851,7 +851,7 @@ impl MainShell {
         if locked {
             // PRIVACY: drop all cached history, thumbnails, replays, and active playback immediately when the store locks.
             self.drop_data_pages(window, cx);
-            // LOCK: the Recall Gate Editor holds the rules text; close it without keeping unsaved edits.
+            // LOCK: the Recall Gate Editor holds the rules text; close it. Unsaved edits stay in this process's memory only and come back after unlock.
             cx.defer(crate::views::gate_editor::close_now);
             if is_data_page(self.active_page) && !self.danger_wipe_mode {
                 self.unlock_view

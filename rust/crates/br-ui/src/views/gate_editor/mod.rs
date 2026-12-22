@@ -189,6 +189,18 @@ struct EditorGlobal(Option<EditorSlot>);
 
 impl Global for EditorGlobal {}
 
+struct KeptEdit {
+    text: String,
+    base: String,
+    view: EditorView,
+    rule: Option<String>,
+}
+
+#[derive(Default)]
+struct KeptGlobal(Option<KeptEdit>);
+
+impl Global for KeptGlobal {}
+
 pub fn open(agent: Arc<dyn AgentApi>, rule: Option<String>, cx: &mut App) {
     if let Some((handle, editor)) = cx
         .try_global::<EditorGlobal>()
@@ -257,11 +269,31 @@ pub fn open(agent: Arc<dyn AgentApi>, rule: Option<String>, cx: &mut App) {
 }
 
 pub fn close_now(cx: &mut App) {
-    let Some(handle) = cx.try_global::<EditorGlobal>().and_then(|g| g.0.as_ref()).map(|s| s.handle) else {
+    let Some((handle, editor)) = cx
+        .try_global::<EditorGlobal>()
+        .and_then(|g| g.0.as_ref())
+        .map(|s| (s.handle, s.editor.clone()))
+    else {
         return;
     };
     cx.set_global(EditorGlobal(None));
-    let _ = handle.update(cx, |_, window, _| window.remove_window());
+    let kept = handle
+        .update(cx, |_, window, cx| {
+            let kept = editor.update(cx, |e, cx| e.unsaved(window, cx));
+            window.remove_window();
+            kept
+        })
+        .ok()
+        .flatten();
+    if kept.is_some() {
+        cx.set_global(KeptGlobal(kept));
+    }
+}
+
+pub fn reopen_kept(agent: Arc<dyn AgentApi>, cx: &mut App) {
+    if cx.try_global::<KeptGlobal>().is_some_and(|k| k.0.is_some()) {
+        open(agent, None, cx);
+    }
 }
 
 pub fn apply_capturable(capturable: bool, cx: &mut App) {
@@ -514,8 +546,12 @@ impl GateEditor {
             let root = this.focus.clone();
             restore_dialog_focus_in(&root, window, cx);
         }));
+        crate::presence::watch(crate::presence::Slot::Editor, window, cx);
         let win = window.window_handle().window_id();
-        subs.push(cx.on_release(move |_, _| forget_window(win)));
+        subs.push(cx.on_release(move |_, cx| {
+            forget_window(win);
+            crate::presence::window_active(crate::presence::Slot::Editor, false, cx);
+        }));
         let mut this = Self {
             agent,
             engine,
@@ -586,9 +622,13 @@ impl GateEditor {
                         this.load_error = None;
                         this.load_locked = false;
                         this.unlock_view = None;
+                        let kept = cx.try_global::<KeptGlobal>().is_some().then(|| std::mem::take(cx.global_mut::<KeptGlobal>()));
+                        let asked = this.initial_rule.clone();
                         this.show_rules(toml, window, cx);
-                        let h = this.canvas_focus.clone();
-                        window.focus(&h, cx);
+                        if let Some(kept) = kept.and_then(|k| k.0) {
+                            this.restore(kept, asked, window, cx);
+                        }
+                        this.focus_view(window, cx);
                     }
                     Err(e) => {
                         this.load_locked = e.kind == AgentErrorKind::Locked;
@@ -599,6 +639,37 @@ impl GateEditor {
             });
         })
         .detach();
+    }
+
+    fn unsaved(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<KeptEdit> {
+        if !self.loaded {
+            return None;
+        }
+        self.commit_props(window, cx);
+        self.is_dirty().then(|| KeptEdit {
+            text: self.text.clone(),
+            base: self.base.clone(),
+            view: self.view,
+            rule: self.selected_rule_name(),
+        })
+    }
+
+    fn restore(&mut self, kept: KeptEdit, asked: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if kept.text == self.text {
+            return;
+        }
+        self.push_undo();
+        self.text = kept.text;
+        self.base = kept.base;
+        self.view = kept.view;
+        self.after_text_replaced(window, cx);
+        let idx = self.doc.as_ref().and_then(|d| {
+            [asked, kept.rule].into_iter().flatten().find_map(|name| graph::rule_index(d, &name))
+        });
+        if idx.is_some() {
+            self.select_rule(idx, window, cx);
+        }
+        self.status = Some(tr("Your unsaved changes from before the lock are back.").to_string());
     }
 
     fn show_rules(&mut self, toml: String, window: &mut Window, cx: &mut Context<Self>) {

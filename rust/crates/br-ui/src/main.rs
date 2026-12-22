@@ -668,6 +668,10 @@ fn main() {
                                         }
                                     });
                                 }
+                                if !locked && mv_vis.get() && !lv_vis.get() {
+                                    let a = agent_ev.clone();
+                                    cx.update(|cx| crate::views::gate_editor::reopen_kept(a, cx));
+                                }
                             }
                             PipeUiEvent::SettingsLoaded => {
                                 let cap = cap_fn();
