@@ -335,13 +335,7 @@ pub fn decode_wire_image(bytes: &[u8]) -> Option<(SharedImage, usize)> {
 }
 
 pub fn wire_image_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
-    let mut rgba = image::load_from_memory(bytes).ok()?.into_rgba8();
-    let (w, h) = (rgba.width(), rgba.height());
-    let raw: &mut [u8] = &mut rgba;
-    for px in raw.as_chunks_mut::<4>().0 {
-        px.swap(0, 2);
-    }
-    Some(encode_bgra_as_png(rgba.as_raw(), w, h))
+    encode_png(&image::load_from_memory(bytes).ok()?.into_rgb8())
 }
 
 pub fn demo_image_path_for_index(assets_dir: &Path, idx: usize) -> Option<PathBuf> {
@@ -381,88 +375,20 @@ fn build_fallback_render_image(id: &str, app: &str, w: u32, h: u32) -> SharedIma
     AtlasImage::new(Arc::new(RenderImage::new(smallvec![Frame::new(buf)])))
 }
 
-pub fn encode_bgra_as_png(bgra: &[u8], width: u32, height: u32) -> Vec<u8> {
-    let w = width as usize;
-    let h = height as usize;
-    let row_bytes = 1 + w * 3;
-    let mut raw = Vec::with_capacity(row_bytes * h);
-    for y in 0..h {
-        raw.push(0);
-        for x in 0..w {
-            let i = (y * w + x) * 4;
-            let b = bgra.get(i).copied().unwrap_or(0);
-            let g = bgra.get(i + 1).copied().unwrap_or(0);
-            let r = bgra.get(i + 2).copied().unwrap_or(0);
-            raw.push(r);
-            raw.push(g);
-            raw.push(b);
-        }
-    }
-
-    let mut zlib = Vec::with_capacity(raw.len() + (raw.len() / 65_535 + 1) * 5 + 6);
-    zlib.push(0x78);
-    zlib.push(0x01);
-    let mut offset = 0usize;
-    while offset < raw.len() {
-        let end = (offset + 65_535).min(raw.len());
-        let is_last = end == raw.len();
-        let len = (end - offset) as u16;
-        zlib.push(u8::from(is_last));
-        zlib.extend_from_slice(&len.to_le_bytes());
-        zlib.extend_from_slice(&(!len).to_le_bytes());
-        zlib.extend_from_slice(&raw[offset..end]);
-        offset = end;
-    }
-    let adler = adler32(&raw);
-    zlib.extend_from_slice(&adler.to_be_bytes());
-
-    let mut png = Vec::with_capacity(zlib.len() + 64);
-    png.extend_from_slice(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
-    let mut ihdr = [0u8; 13];
-    ihdr[0..4].copy_from_slice(&width.to_be_bytes());
-    ihdr[4..8].copy_from_slice(&height.to_be_bytes());
-    ihdr[8] = 8;
-    ihdr[9] = 2;
-    write_png_chunk(&mut png, b"IHDR", &ihdr);
-    write_png_chunk(&mut png, b"IDAT", &zlib);
-    write_png_chunk(&mut png, b"IEND", &[]);
-    png
+fn encode_bgra_as_png(bgra: &[u8], width: u32, height: u32) -> Vec<u8> {
+    let rgb = image::RgbImage::from_fn(width, height, |x, y| {
+        let i = (y as usize * width as usize + x as usize) * 4;
+        image::Rgb([bgra[i + 2], bgra[i + 1], bgra[i]])
+    });
+    encode_png(&rgb).unwrap_or_default()
 }
 
-fn adler32(data: &[u8]) -> u32 {
-    const MOD: u32 = 65_521;
-    let mut s1: u32 = 1;
-    let mut s2: u32 = 0;
-    for &b in data {
-        s1 = (s1 + u32::from(b)) % MOD;
-        s2 = (s2 + s1) % MOD;
-    }
-    (s2 << 16) | s1
-}
-
-fn crc32(parts: &[&[u8]]) -> u32 {
-    let mut crc: u32 = 0xFFFF_FFFF;
-    for part in parts {
-        for &b in *part {
-            crc ^= u32::from(b);
-            for _ in 0..8 {
-                crc = if (crc & 1) != 0 {
-                    0xEDB8_8320 ^ (crc >> 1)
-                } else {
-                    crc >> 1
-                };
-            }
-        }
-    }
-    !crc
-}
-
-fn write_png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
-    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    out.extend_from_slice(kind);
-    out.extend_from_slice(data);
-    let crc = crc32(&[kind, data]);
-    out.extend_from_slice(&crc.to_be_bytes());
+fn encode_png(rgb: &image::RgbImage) -> Option<Vec<u8>> {
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    let mut png = Vec::new();
+    rgb.write_with_encoder(PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Adaptive))
+        .ok()?;
+    Some(png)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -901,6 +827,15 @@ mod tests {
         assert_eq!(u32::from_be_bytes([png[16], png[17], png[18], png[19]]), 64);
         assert_eq!(u32::from_be_bytes([png[20], png[21], png[22], png[23]]), 36);
         assert_eq!(&png[png.len() - 8..png.len() - 4], b"IEND");
+    }
+
+    #[test]
+    fn saved_png_is_compressed_and_keeps_every_pixel_d8() {
+        let _why = br_testwhy::why!("D8: Save as and Copy image wrote the pixels uncompressed (10 MB for a 1440p screen); the png crate compresses them without a change");
+        let rgb = image::RgbImage::from_fn(320, 200, |x, y| image::Rgb([(x / 8) as u8, (y / 8) as u8, 40]));
+        let png = wire_image_to_png(&encode_png(&rgb).unwrap()).unwrap();
+        assert_eq!(rgb, image::load_from_memory(&png).unwrap().into_rgb8());
+        assert!(png.len() < 320 * 200 * 3 / 4, "{} bytes", png.len());
     }
 
     fn tiny_image() -> SharedImage {
