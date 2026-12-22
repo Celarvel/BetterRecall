@@ -2232,3 +2232,35 @@ fn a_removed_lite_model_does_not_keep_the_full_only_models() {
     assert!(!has("siglip2-base") && !has("embeddinggemma-2"));
     host.shutdown();
 }
+
+#[test]
+fn an_automatic_model_download_that_failed_is_tried_again() {
+    let _why = br_testwhy::why!("S21-B12: an automatic download of the explicit-image filter that ended offline or failed was logged as fetched and never tried again until the next start, because models_download reports the end only through its progress events");
+    let dir = TempDir::new("fetch-nsfw-fail");
+    let manifest = br#"{"id":"nsfw-filter"}"#.to_vec();
+    let weights = b"nsfw-cnn-bytes".to_vec();
+    let server = LocalHttpServer::start(HashMap::new());
+    let (core, host) = host_with_core(&dir);
+    host.set_catalog_for_test(Some(make_test_catalog(
+        &server.base_url(),
+        vec![Component {
+            id: "nsfw-filter".to_string(),
+            sets: vec!["full".to_string(), "minimal".to_string(), "lite".to_string()],
+            bytes: (manifest.len() + weights.len()) as u64,
+            files: vec![
+                catalog_file("manifest.json", &manifest),
+                catalog_file("model.fp32.onnx", &weights),
+            ],
+        }],
+    )));
+    assert!(
+        core.settings()
+            .try_update(&serde_json::json!({ "privacy": { "nsfwFilter": true } }))
+            .is_none()
+    );
+    assert!(!host.fetch_nsfw_models(), "a failed download is no success");
+    server.set_file("/nsfw-filter/manifest.json", manifest);
+    server.set_file("/nsfw-filter/model.fp32.onnx", weights);
+    assert!(host.fetch_nsfw_models());
+    host.shutdown();
+}

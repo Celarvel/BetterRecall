@@ -46,6 +46,7 @@ const MAX_DRAIN_PER_PASS: usize = 64;
 const MAX_STEPS_PER_RUN: u32 = 10_000;
 const MAX_STEP_RECORDS: usize = 200;
 const MAX_ERROR_CHARS: usize = 300;
+const OWN_LOCK_GRACE: Duration = Duration::from_secs(1);
 const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(2);
 
 type OldRuleMeta = (Option<i64>, Option<i64>, Option<String>, bool);
@@ -166,6 +167,8 @@ pub enum GateEvent {
     Power {
         on_battery: bool,
         percent: Option<u8>,
+        before: Option<u8>,
+        switched: bool,
     },
     Started,
     AppProcess {
@@ -199,6 +202,68 @@ pub enum GateEvent {
         name: String,
         event: &'static str,
     },
+}
+
+#[derive(Debug, Clone)]
+pub enum HeldDrop {
+    Panic,
+    Purge {
+        ids: HashSet<String>,
+        from: Option<i64>,
+        to: Option<i64>,
+        by_user: bool,
+    },
+}
+
+impl HeldDrop {
+    // PRIVACY: None = the source of the data cannot be told; a purge by the user drops that too.
+    fn is_deleted(&self, desc: &str, payload: &Value) -> Option<bool> {
+        let HeldDrop::Purge { ids, from, to, .. } = self else {
+            return Some(true);
+        };
+        let ts = payload.get("ts").and_then(Value::as_i64);
+        let in_window = matches!((from, to, ts), (Some(f), Some(t), Some(ts)) if ts >= *f && ts <= *t);
+        if desc.starts_with("capture:") {
+            let id = payload.get("id").and_then(Value::as_str);
+            return id.map(|id| in_window || ids.contains(id));
+        }
+        if desc.starts_with("transcript:") {
+            return (in_window || from.is_some()).then_some(in_window);
+        }
+        let never_captured = desc.starts_with("home_assistant:")
+            || matches!(desc, "app_open" | "app_exit" | "file")
+            || (desc.starts_with("manual:") && payload.get("payload").is_none());
+        never_captured.then_some(false)
+    }
+
+    fn unknown(&self) -> bool {
+        matches!(self, HeldDrop::Panic | HeldDrop::Purge { by_user: true, .. })
+    }
+
+    fn hits_firing(&self, fire: &Firing) -> bool {
+        let outside = desc_tainted(&fire.desc) || max_taint(&fire.taint) > Taint::Clean;
+        outside && self.is_deleted(&fire.desc, &fire.payload).unwrap_or(self.unknown())
+    }
+
+    fn hits_run(&self, run: &RunState) -> bool {
+        let read_more = (run.tainted && !desc_tainted(&run.trigger_desc))
+            || !run.images.is_empty()
+            || run.taint.last > Taint::Clean
+            || max_taint(&run.taint.steps) > Taint::Clean;
+        let outside = read_more
+            || run.tainted
+            || max_taint(&run.taint.payload) > Taint::Clean
+            || max_taint(&run.taint.locals) > Taint::Clean
+            || run.stack.iter().any(|f| f.for_each.as_ref().is_some_and(|e| e.taint > Taint::Clean));
+        if !outside {
+            return false;
+        }
+        match self.is_deleted(&run.trigger_desc, &run.payload) {
+            Some(true) => true,
+            Some(false) => read_more && self.unknown(),
+            None => self.unknown(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -310,6 +375,22 @@ struct EngineInner {
     threads: Mutex<Vec<thread::JoinHandle<()>>>,
     switches: Arc<IntegrationSwitches>,
     replies: Arc<ReplyBox>,
+    hold: Arc<HoldFlags>,
+}
+
+#[derive(Default)]
+struct HoldFlags {
+    paused: AtomicBool,
+    locked: AtomicBool,
+    default_while_locked: AtomicBool,
+}
+
+impl HoldFlags {
+    fn held(&self, while_locked: Option<bool>) -> bool {
+        self.paused.load(Ordering::Acquire)
+            || (self.locked.load(Ordering::Acquire)
+                && !while_locked.unwrap_or(self.default_while_locked.load(Ordering::Acquire)))
+    }
 }
 
 #[derive(Clone)]
@@ -333,6 +414,7 @@ impl GateEngine {
         let live = LiveThreads::new();
         let switches = Arc::new(IntegrationSwitches::from_cfg(&cfg));
         let replies = Arc::new(ReplyBox::default());
+        let hold = Arc::new(HoldFlags::default());
         let mut threads = Vec::with_capacity(1 + ACTION_POOL_THREADS + QUICK_POOL_THREADS);
 
         let lanes = [(&act_rx, ACTION_POOL_THREADS), (&quick_rx, QUICK_POOL_THREADS)];
@@ -342,13 +424,14 @@ impl GateEngine {
             let host_c = host.clone();
             let shutdown_c = shutdown.clone();
             let switches_c = switches.clone();
+            let hold_c = hold.clone();
             let live_c = live.clone();
             live_c.inc();
             match thread::Builder::new()
                 .name("BetterRecall.GateAction".to_string())
                 .spawn(move || {
                     let _guard = ThreadGuard(live_c);
-                    action_worker(rx, tx_back, host_c, shutdown_c, switches_c);
+                    action_worker(rx, tx_back, host_c, shutdown_c, switches_c, hold_c);
                 }) {
                 Ok(h) => threads.push(h),
                 Err(_) => live.dec(),
@@ -397,6 +480,7 @@ impl GateEngine {
                 threads: Mutex::new(threads),
                 switches,
                 replies,
+                hold,
             }),
         }
     }
@@ -462,11 +546,11 @@ impl GateEngine {
         }
         reply_rx
             .recv_timeout(Duration::from_secs(5))
-            .map_err(|_| "gate engine did not respond".to_string())
+            .map_err(|_| "gate engine did not respond".to_string())?
     }
 
-    pub fn drop_held(&self) {
-        self.send(SchedMsg::DropHeld);
+    pub fn drop_held(&self, what: HeldDrop) {
+        self.send(SchedMsg::DropHeld { what, again: false });
     }
 
     pub fn set_paused(&self, paused: bool, locked: bool, default_while_locked: bool) {
@@ -475,6 +559,11 @@ impl GateEngine {
             locked,
             default_while_locked,
         });
+        // LOCK: the flags follow the message, so a step a worker hands back reaches a scheduler that already knows it is held.
+        let hold = &self.inner.hold;
+        hold.default_while_locked.store(default_while_locked, Ordering::Release);
+        hold.locked.store(locked, Ordering::Release);
+        hold.paused.store(paused, Ordering::Release);
     }
 
     pub fn wait_reply(&self, run_id: u64, timeout: Duration) -> ReplyOutcome {
@@ -574,9 +663,12 @@ enum SchedMsg {
         name: String,
         origin: MessageOrigin,
         payload: Option<Value>,
-        reply: mpsc::SyncSender<usize>,
+        reply: mpsc::SyncSender<Result<usize, String>>,
     },
-    DropHeld,
+    DropHeld {
+        what: HeldDrop,
+        again: bool,
+    },
     ManualRun {
         rule: String,
         dry: bool,
@@ -596,6 +688,10 @@ enum SchedMsg {
         token: u64,
         timeout: Duration,
     },
+    ActionHeld {
+        run_id: u64,
+        token: u64,
+    },
     ActionDone {
         run_id: u64,
         token: u64,
@@ -608,6 +704,8 @@ struct ActionJob {
     run_id: u64,
     token: u64,
     rule_name: String,
+    while_locked: Option<bool>,
+    own_lock: Option<Instant>,
     cfg: GateConfig,
     timeout: Duration,
     action_cancel: Arc<AtomicBool>,
@@ -857,6 +955,7 @@ fn action_worker(
     host: Arc<dyn GateHost>,
     shutdown: Arc<AtomicBool>,
     switches: Arc<IntegrationSwitches>,
+    hold: Arc<HoldFlags>,
 ) {
     Governance::apply_eco_qos_to_current_thread();
     loop {
@@ -876,6 +975,10 @@ fn action_worker(
                 token: job.token,
                 res: Err("cancelled".to_string()),
             });
+            continue;
+        }
+        if hold.held(job.while_locked) && !in_grace(job.own_lock) {
+            let _ = tx_back.send(SchedMsg::ActionHeld { run_id: job.run_id, token: job.token });
             continue;
         }
         let deadline = Instant::now() + job.timeout;
@@ -1249,6 +1352,7 @@ struct RunState {
     taint: RunTaint,
     images: HashMap<String, Arc<ShotImage>>,
     reply_run: Option<(u64, String)>,
+    own_lock: Option<Instant>,
 }
 
 struct Scheduler {
@@ -1504,17 +1608,8 @@ impl Scheduler {
                 let _ = reply.send(heard);
                 false
             }
-            SchedMsg::DropHeld => {
-                let mut dropped = 0usize;
-                for rt in &mut self.rules {
-                    dropped += rt.queue.len() + usize::from(rt.missed_while_paused.is_some());
-                    rt.queue.retain(|q| q.parent_call.is_some());
-                    rt.missed_while_paused = None;
-                }
-                if dropped > 0 {
-                    self.host.log(GateLogLevel::Info, &format!("gate dropped {dropped} held runs"));
-                }
-                self.publish_snapshot();
+            SchedMsg::DropHeld { what, again } => {
+                self.drop_held_data(&what, again);
                 false
             }
             SchedMsg::ManualRun {
@@ -1549,6 +1644,10 @@ impl Scheduler {
                     let due = now_ms().saturating_add(timeout.as_millis() as i64);
                     self.push_timer(due, TimerKind::ActionTimeout { run_id, token });
                 }
+                false
+            }
+            SchedMsg::ActionHeld { run_id, token } => {
+                self.handle_action_held(run_id, token);
                 false
             }
             SchedMsg::ActionDone { run_id, token, res } => {
@@ -1673,7 +1772,11 @@ impl Scheduler {
         let mut old_missed: HashMap<String, (String, Firing)> = HashMap::new();
         let mut old_debounce: HashMap<String, (String, u64, Firing)> = HashMap::new();
         let mut old_queues: HashMap<String, VecDeque<QueuedTrigger>> = HashMap::new();
+        let mut old_timers: HashMap<String, (String, u64)> = HashMap::new();
         for rt in self.rules.drain(..) {
+            if rt.def.enabled && matches!(rt.def.trigger.kind, TriggerKind::Schedule(_)) {
+                old_timers.insert(rt.def.name.clone(), (rt.def.trigger.trigger_key.clone(), rt.sched_token));
+            }
             old_meta.insert(
                 rt.def.name.clone(),
                 (rt.last_run, rt.last_finished, rt.last_result, rt.locked_run),
@@ -1692,6 +1795,7 @@ impl Scheduler {
         self.rule_index.clear();
 
         let mut enabled_names = HashMap::new();
+        let mut to_schedule = Vec::new();
         for def in set.rules {
             let name = def.name.clone();
             enabled_names.insert(name.clone(), def.enabled);
@@ -1734,6 +1838,10 @@ impl Scheduler {
                 }
             }
             let idx = self.rules.len();
+            match old_timers.remove(&name) {
+                Some((old_key, token)) if rt.def.enabled && old_key == rt.def.trigger.trigger_key => rt.sched_token = token,
+                _ => to_schedule.push(idx),
+            }
             self.rule_index.insert(name, idx);
             self.rules.push(rt);
         }
@@ -1762,8 +1870,10 @@ impl Scheduler {
         }
 
         let now = now_ms();
-        for i in 0..self.rules.len() {
+        for i in to_schedule {
             self.schedule_rule_next(i, now);
+        }
+        for i in 0..self.rules.len() {
             self.drain_rule_queue(i);
         }
         self.maybe_compact_timers();
@@ -1860,6 +1970,67 @@ impl Scheduler {
             self.host.missed_while_paused(&self.rules[idx].def.name);
         }
         self.rules[idx].missed_while_paused = Some(fire);
+    }
+
+    // PRIVACY: panic and purge drop every trigger and run that still carries captured data: debounce, held, queued and parked ones.
+    fn drop_held_data(&mut self, what: &HeldDrop, again: bool) {
+        let all = matches!(what, HeldDrop::Panic) && !again;
+        if matches!(what, HeldDrop::Panic) {
+            for run in self.runs.values_mut() {
+                run.own_lock = None;
+            }
+        }
+        let mut dropped = 0usize;
+        let mut calls = Vec::new();
+        for rt in &mut self.rules {
+            for q in std::mem::take(&mut rt.queue) {
+                let hit = what.hits_firing(&q.fire);
+                match q.parent_call {
+                    Some(call) if hit => calls.push(call),
+                    None if all || hit => {}
+                    _ => {
+                        rt.queue.push_back(q);
+                        continue;
+                    }
+                }
+                dropped += 1;
+            }
+            for slot in [&mut rt.missed_while_paused, &mut rt.debounce_pending] {
+                if slot.as_ref().is_some_and(|f| all || what.hits_firing(f)) {
+                    *slot = None;
+                    dropped += 1;
+                }
+            }
+        }
+        for (caller_id, caller_token) in calls {
+            let stopped = (Value::Null, Taint::Clean);
+            self.on_call_child_done(caller_id, caller_token, false, "cancelled: stopped".to_string(), stopped);
+        }
+        let mut runs: Vec<u64> = Vec::new();
+        for run in self.runs.values().filter(|r| what.hits_run(r)) {
+            let mut top = run;
+            while let Some(parent) = top.parent_parallel.and_then(|(id, ..)| self.runs.get(&id)) {
+                top = parent;
+            }
+            if !runs.contains(&top.run_id) {
+                runs.push(top.run_id);
+            }
+        }
+        dropped += runs.len();
+        for id in runs {
+            self.cancel_run_inner(id, "cancelled: stopped", false);
+        }
+        if dropped > 0 {
+            self.host.log(GateLogLevel::Info, &format!("gate dropped {dropped} held runs"));
+        }
+        for idx in 0..self.rules.len() {
+            self.drain_rule_queue(idx);
+        }
+        // LOCK: a message a run sent just before this one is still in the channel behind it, so a second pass follows.
+        if !again {
+            let _ = self.sched_tx.send(SchedMsg::DropHeld { what: what.clone(), again: true });
+        }
+        self.publish_snapshot();
     }
 
     fn drop_rule_queue(&mut self, idx: usize, reason: &str) {
@@ -1966,6 +2137,19 @@ impl Scheduler {
             self.publish_snapshot();
             return Ok(0);
         }
+        if source != "ui" && !dry && self.active_runs_for_rule(rule) >= self.rules[idx].def.max_running {
+            match self.rules[idx].def.on_busy {
+                OnBusy::Drop => return Err("rule is busy".to_string()),
+                OnBusy::Queue => {
+                    if self.rules[idx].queue.len() >= MAX_RULE_QUEUE {
+                        return Err("rule queue is full".to_string());
+                    }
+                    self.rules[idx].queue.push_back(QueuedTrigger { fire, parent_call: None, call_chain: None });
+                    return Ok(0);
+                }
+                OnBusy::Replace => self.cancel_rule_runs(rule, "cancelled: replaced"),
+            }
+        }
         if self.active_top_runs() >= GateLimits::MAX_RUNS {
             return Err("maximum concurrent runs reached".to_string());
         }
@@ -2010,7 +2194,7 @@ impl Scheduler {
         }
     }
 
-    fn handle_outside_emit(&mut self, name: String, origin: MessageOrigin, payload: Option<Value>) -> usize {
+    fn handle_outside_emit(&mut self, name: String, origin: MessageOrigin, payload: Option<Value>) -> Result<usize, String> {
         let heard = self
             .rules
             .iter()
@@ -2020,17 +2204,17 @@ impl Scheduler {
             })
             .count();
         if heard == 0 {
-            return 0;
+            return Ok(0);
         }
         if !self.rate_limiter.try_take() {
             self.host.log(GateLogLevel::Warn, "gate outside message dropped: rate limited");
-            return 0;
+            return Err(br_core::CommandProcessor::ERR_RATE.to_string());
         }
         let source = if origin == MessageOrigin::Mcp { "mcp" } else { "outside" };
         let payload = json!({ "source": source, "payload": payload.unwrap_or(Value::Null) });
         self.handle_event(GateEvent::Message { name, payload, origin, tainted: true }, 0);
         self.publish_snapshot();
-        heard
+        Ok(heard)
     }
 
     fn deliver_message_to_waiters(&mut self, msg_name: &str, payload: &Value, tainted: bool, taint: Taint) {
@@ -2254,17 +2438,7 @@ impl Scheduler {
                     }
                     return;
                 }
-                OnBusy::Replace => {
-                    let existing: Vec<u64> = self
-                        .runs
-                        .iter()
-                        .filter(|(_, r)| !r.internal && r.rule_name == rule_name)
-                        .map(|(id, _)| *id)
-                        .collect();
-                    for id in existing {
-                        self.cancel_run_inner(id, "cancelled: replaced", false);
-                    }
-                }
+                OnBusy::Replace => self.cancel_rule_runs(&rule_name, "cancelled: replaced"),
             }
         }
         if self.active_top_runs() >= GateLimits::MAX_RUNS {
@@ -2272,6 +2446,18 @@ impl Scheduler {
             return;
         }
         self.start_run(idx, fire, false, None, None);
+    }
+
+    fn cancel_rule_runs(&mut self, rule_name: &str, reason: &str) {
+        let existing: Vec<u64> = self
+            .runs
+            .iter()
+            .filter(|(_, r)| !r.internal && r.rule_name == rule_name)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in existing {
+            self.cancel_run_inner(id, reason, false);
+        }
     }
 
     fn process_due_timers(&mut self) {
@@ -2524,6 +2710,7 @@ impl Scheduler {
             taint: RunTaint { payload: payload_taint, ..RunTaint::default() },
             images: HashMap::new(),
             reply_run: None,
+            own_lock: None,
         };
         if !dry {
             self.public_event(rule_idx, json!({ "event": "started", "runId": run_id, "ts": start_ms }));
@@ -2621,6 +2808,7 @@ impl Scheduler {
             taint,
             images,
             reply_run,
+            own_lock: None,
         };
         self.runs.insert(branch_id, run);
         self.enqueue_ready(branch_id);
@@ -2746,7 +2934,7 @@ impl Scheduler {
         let held = self
             .runs
             .get(&run_id)
-            .is_some_and(|r| self.run_held(&r.rule_name));
+            .is_some_and(|r| self.run_held(&r.rule_name) && !in_grace(r.own_lock));
         if held && !dry && is_pause_gated_action(&step.action) {
             if let Some(run) = self.runs.get_mut(&run_id) {
                 run.wait = WaitState::PausedAtStep;
@@ -3746,22 +3934,25 @@ impl Scheduler {
             .unwrap_or(DEFAULT_ACTION_TIMEOUT_MS)
             .clamp(GateLimits::MIN_TIMER_MS, MAX_ACTION_TIMEOUT_MS);
         let action_cancel = Arc::new(AtomicBool::new(false));
-        let (rule_name, run_cancel) = match self.runs.get_mut(&run_id) {
+        let (rule_name, own_lock, run_cancel) = match self.runs.get_mut(&run_id) {
             Some(run) => {
                 run.wait = WaitState::WaitingForAction {
                     token,
                     action_cancel: action_cancel.clone(),
                 };
-                (run.rule_name.clone(), run.cancel.clone())
+                (run.rule_name.clone(), run.own_lock, run.cancel.clone())
             }
             None => return StepControl::Parked,
         };
         // LOCK: the step's clock starts when a worker takes the job; steps that end quickly have their own worker, so long programs and writes to a network folder never hold them up.
         let lane = if kind.is_quick() { &self.quick_tx } else { &self.act_tx };
+        let while_locked = self.rule_index.get(&rule_name).and_then(|&i| self.rules[i].def.while_locked);
         let job = ActionJob {
             run_id,
             token,
             rule_name,
+            while_locked,
+            own_lock,
             cfg: self.cfg.clone(),
             timeout: Duration::from_millis(eff_ms),
             action_cancel,
@@ -3846,6 +4037,23 @@ impl Scheduler {
         }
     }
 
+    // LOCK: a step that waited for a worker while BetterRecall locked starts over at the unlock.
+    fn handle_action_held(&mut self, run_id: u64, token: u64) {
+        let Some(run) = self.runs.get_mut(&run_id) else { return };
+        if !matches!(run.wait, WaitState::WaitingForAction { token: t, .. } if t == token) {
+            return;
+        }
+        run.wait = WaitState::PausedAtStep;
+        let rule = run.rule_name.clone();
+        self.remote_http.remove(&run_id);
+        if !self.run_held(&rule) {
+            if let Some(run) = self.runs.get_mut(&run_id) {
+                run.wait = WaitState::Ready;
+            }
+            self.enqueue_ready(run_id);
+        }
+    }
+
     fn handle_action_done(&mut self, run_id: u64, token: u64, res: Result<Value, String>) {
         let shot = self
             .shot_slots
@@ -3869,9 +4077,12 @@ impl Scheduler {
             } else {
                 roots_taint(&step_roots(&s.action), r, &self.tainted_vars)
             };
-            Some((step_label(&s.action), s.id.clone(), taint))
+            let locks = matches!(&s.action, ActionDef::Ipc { line }
+                if line.literal_prefix().split_whitespace().next().is_some_and(|v| v.eq_ignore_ascii_case("lock")));
+            let runs_on = self.rule_index.get(&r.rule_name).is_some_and(|&i| self.rules[i].def.while_locked == Some(true));
+            Some((step_label(&s.action), s.id.clone(), taint, locks && runs_on))
         });
-        let Some((label, step_id, taint)) = step_info else {
+        let Some((label, step_id, taint, locked_itself)) = step_info else {
             return;
         };
         match res {
@@ -3896,6 +4107,9 @@ impl Scheduler {
                     }
                     run.last_value = val;
                     run.taint.last = taint;
+                    if locked_itself {
+                        run.own_lock = Some(Instant::now() + OWN_LOCK_GRACE);
+                    }
                     push_step_record(run, label, "ok".to_string());
                     if let Some(frame) = run.stack.last_mut() {
                         frame.idx += 1;
@@ -4620,6 +4834,11 @@ fn protect_blocked(host: &dyn GateHost, rule: &str, reason: &str) -> Result<Valu
     Err(format!("blocked by Recall Gate protection: it {reason}"))
 }
 
+// LOCK: a rule with while_locked = true that locks BetterRecall itself may start its next steps for a moment, as long as no panic came.
+fn in_grace(until: Option<Instant>) -> bool {
+    until.is_some_and(|t| Instant::now() < t)
+}
+
 fn is_shot_action(action: &ActionDef) -> bool {
     matches!(
         action,
@@ -4859,6 +5078,8 @@ fn event_matches(ev: &GateEvent, kind: &TriggerKind) -> bool {
             GateEvent::Power {
                 on_battery,
                 percent,
+                before,
+                switched,
             },
             TriggerKind::Power {
                 on_battery: want_batt,
@@ -4870,12 +5091,8 @@ fn event_matches(ev: &GateEvent, kind: &TriggerKind) -> bool {
             {
                 return false;
             }
-            if let Some(b) = below
-                && !percent.is_some_and(|p| p < *b)
-            {
-                return false;
-            }
-            true
+            let Some(b) = below else { return *switched };
+            percent.is_some_and(|p| p < *b) && (*switched || before.is_some_and(|p| p >= *b))
         }
         (GateEvent::Started, TriggerKind::Started) => true,
         (
@@ -4984,6 +5201,7 @@ fn event_to_payload(ev: &GateEvent) -> Value {
         GateEvent::Power {
             on_battery,
             percent,
+            ..
         } => json!({
             "on_battery": on_battery,
             "percent": percent,
@@ -5293,10 +5511,14 @@ mod tests {
     struct FakeHost {
         notes: Mutex<Vec<String>>,
         vars: Mutex<String>,
+        on_ipc: Mutex<Option<GateEngine>>,
     }
 
     impl GateHost for FakeHost {
         fn ipc(&self, _rule: &str, line: &str, _relock_ok: bool) -> Result<String, String> {
+            if let Some(engine) = &*self.on_ipc.lock().unwrap() {
+                engine.set_paused(true, true, true);
+            }
             Ok(json!({ "line": line, "text": "'; Start-Process calc; '" }).to_string())
         }
         fn notify(&self, _title: &str, text: &str) {
@@ -5544,6 +5766,124 @@ step = [{ powershell = { command = "if ($args[0] -like '*Start-Process*') { exit
         thread::sleep(Duration::from_millis(1_400));
         assert_eq!(rig.host.notes.lock().unwrap().len(), 1, "a changed trigger drops the waiting run");
         assert_eq!(rig.engine.list()[0].last_result.as_deref(), Some("skipped: trigger changed while waiting"));
+    }
+
+    #[test]
+    fn a_step_waiting_for_a_worker_does_not_start_after_the_lock() {
+        let _why = br_testwhy::why!("s21 D7: the lock was checked only when a step was handed out, so a step of a while_locked = false rule that waited for a free worker started seconds after the lock; the worker checks again and the step runs after the unlock");
+        let ping = |name: &str, on: &str, n: u32, extra: &str| {
+            format!("[[rule]]\nname = \"{name}\"\n{extra}trigger = {{ {on} = true }}\nstep = [{{ program = {{ path = \"C:\\\\Windows\\\\System32\\\\PING.EXE\", args = [\"-n\", \"{n}\", \"127.0.0.1\"] }} }}]\n")
+        };
+        let rig = Rig::new("hold", &format!(
+            "{}{}{}",
+            ping("long1", "active", 4, ""),
+            ping("long2", "active", 4, ""),
+            ping("late", "idle", 1, "while_locked = false\n"),
+        ));
+        rig.engine.set_paused(false, false, true);
+        rig.engine.event(GateEvent::Active);
+        thread::sleep(Duration::from_millis(500));
+        rig.engine.event(GateEvent::Idle);
+        thread::sleep(Duration::from_millis(300));
+        rig.engine.set_paused(false, true, true);
+        assert_eq!((rig.result("long1").as_str(), rig.result("long2").as_str()), ("ok", "ok"));
+        thread::sleep(Duration::from_millis(1_500));
+        assert!(rig.engine.history("late").is_empty(), "the step ran while locked");
+        rig.engine.set_paused(false, false, true);
+        assert_eq!(rig.result("late"), "ok");
+    }
+
+    #[test]
+    fn a_rule_that_locks_finishes_its_next_steps() {
+        let _why = br_testwhy::why!("s21 review R3: since a lock holds rules at once, steps after ipc = \"lock\" waited for the unlock even with while_locked = true; the run that locked may start steps for one more second, other runs and later steps wait");
+        let rule = |name: &str, wl: bool, rest: &str| {
+            format!("[[rule]]\nname = \"{name}\"\nwhile_locked = {wl}\ntrigger = {{ active = true }}\nstep = [{{ ipc = \"lock\" }}, {rest}]\n")
+        };
+        let note = |t: &str| format!("{{ notify = {{ text = \"{t}\" }} }}");
+        let rig = Rig::new("ownlock", &format!(
+            "{}{}",
+            rule("yes", true, &format!("{}, {{ sleep = \"2s\" }}, {}", note("next"), note("later"))),
+            rule("no", false, &note("no")),
+        ));
+        *rig.host.on_ipc.lock().unwrap() = Some(rig.engine.clone());
+        rig.engine.event(GateEvent::Active);
+        thread::sleep(Duration::from_millis(3_000));
+        assert_eq!(rig.host.notes.lock().unwrap().as_slice(), ["next"]);
+        *rig.host.on_ipc.lock().unwrap() = None;
+        rig.engine.set_paused(false, false, true);
+        assert_eq!((rig.result("yes").as_str(), rig.result("no").as_str()), ("ok", "ok"));
+    }
+
+    #[test]
+    fn outside_runs_keep_to_max_running() {
+        let _why = br_testwhy::why!("s21 D8: gate run from other programs and MCP ignored max_running and on_busy, so a caller that retried started the same rule several times at once; drop answers busy, queue waits, replace stops the running one");
+        let rule = |name: &str, busy: &str| {
+            format!("[[rule]]\nname = \"{name}\"\noutside = true\non_busy = \"{busy}\"\ntrigger = {{ manual = true }}\nstep = [{{ sleep = \"1s\" }}]\n")
+        };
+        let rig = Rig::new("busy", &["drop", "queue", "replace"].map(|b| rule(b, b)).concat());
+        let run = |rule: &str| rig.engine.run(rule, false, "outside", None);
+        let running = |rule: &str| rig.engine.list().iter().find(|r| r.name == rule).map(|r| r.running);
+        for name in ["drop", "queue", "replace"] {
+            assert!(run(name).unwrap() > 0);
+        }
+        assert_eq!(run("drop"), Err("rule is busy".to_string()));
+        assert_eq!(run("queue"), Ok(0));
+        assert!(run("replace").unwrap() > 0);
+        assert_eq!(rig.result("replace"), "cancelled: replaced");
+        assert_eq!((running("drop"), running("queue"), running("replace")), (Some(1), Some(1), Some(1)));
+        assert!(rig.engine.run("drop", false, "ui", None).unwrap() > 0, "Run in the window still starts it");
+        thread::sleep(Duration::from_millis(2_600));
+        assert_eq!(rig.engine.history("queue").len(), 2, "the queued run follows");
+    }
+
+    #[test]
+    fn saving_rules_does_not_restart_interval_timers() {
+        let _why = br_testwhy::why!("s21 D9: every save started all schedule timers again, so every = \"1h\" never fired while any rule was saved more often than that; a rule keeps its due time while its trigger stays the same");
+        let every = |s: u32| format!("[[rule]]\nname = \"tick\"\ntrigger = {{ schedule = {{ every = \"{s}s\" }} }}\nstep = [{{ notify = {{ text = \"tick\" }} }}]\n");
+        let rig = Rig::new("every", &every(2));
+        for i in 0..5 {
+            thread::sleep(Duration::from_millis(700));
+            rig.load(&format!("{}[[rule]]\nname = \"b{i}\"\ntrigger = {{ manual = true }}\nstep = []\n", every(2)));
+        }
+        let ticks = || rig.host.notes.lock().unwrap().len();
+        assert_eq!(ticks(), 1);
+        rig.load(&every(60));
+        thread::sleep(Duration::from_millis(1_500));
+        assert_eq!(ticks(), 1, "a changed interval drops the old timer");
+        assert_eq!(rig.engine.list()[0].last_result.as_deref(), Some("ok"));
+    }
+
+    #[test]
+    fn a_rate_limited_message_is_an_error() {
+        let _why = br_testwhy::why!("s21 D14: a message over the action limit was dropped with ok and heard 0, which reads as no rule listens; the caller gets the rate limit error, HTTP 429");
+        let rig = Rig::new("rate", "");
+        rig.engine.load(RuleSet::parse("version = 1\n[limits]\nactions_per_minute = 1\n[[rule]]\nname = \"a\"\ntrigger = { message = { name = \"m\", from = \"outside\" } }\nstep = []\n").unwrap());
+        let emit = |name: &str| rig.engine.emit_outside(name, MessageOrigin::Outside, None);
+        assert_eq!(emit("m"), Ok(1));
+        let err = emit("m").unwrap_err();
+        let line = br_contracts::framing::Envelope::error(&err);
+        assert_eq!(br_core::ipc::local_api::status_for_line(&line), 429, "{line}");
+        assert_eq!(emit("nobody"), Ok(0));
+    }
+
+    #[test]
+    fn battery_level_rules_fire_once_when_the_level_is_crossed() {
+        let _why = br_testwhy::why!("s21 D3: the agent sent power events without a battery level and only on plug or unplug, so power = { on_battery = true, below = 20 } never fired; the level is sent, and a rule fires when it falls below its value or the power source changes below it");
+        let kind = |on_battery, below| TriggerKind::Power { on_battery, below };
+        let fires = |k: &TriggerKind, on_battery, switched, before, now| {
+            crate::host::AgentHost::power_event(on_battery, switched, before, now).is_some_and(|e| event_matches(&e, k))
+        };
+        let low = kind(Some(true), Some(20));
+        let falling: Vec<u8> = (16..=22).rev().collect();
+        let hits: Vec<u8> = falling.windows(2).filter(|w| fires(&low, true, false, Some(w[0]), Some(w[1]))).map(|w| w[1]).collect();
+        assert_eq!(hits, [19]);
+        assert!(fires(&low, true, false, Some(50), Some(8)), "a big drop during sleep counts");
+        assert!(fires(&low, true, true, Some(15), Some(15)), "unplugged below the level");
+        assert!(!fires(&low, false, true, Some(15), Some(15)) && !fires(&low, true, true, Some(80), Some(80)));
+        assert!(!fires(&low, true, false, None, Some(15)) && !fires(&low, true, true, Some(15), None));
+        let source = kind(Some(true), None);
+        assert!(fires(&source, true, true, Some(80), Some(80)) && fires(&source, true, true, None, None));
+        assert!(!fires(&source, true, false, Some(80), Some(79)), "a rule without a level fires on the switch only");
     }
 
     #[test]
