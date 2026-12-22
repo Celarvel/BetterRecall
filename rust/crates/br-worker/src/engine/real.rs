@@ -172,6 +172,8 @@ struct RealState {
     out: Vec<Slot>,
 }
 
+type ImageVector = (crate::ZeroOnDrop<Vec<f32>>, i32);
+
 type BalancePickFn = dyn Fn(&[BenchOutcome]) -> Option<usize>;
 
 fn ocr_device_class(d: &DeviceInfo) -> OcrDeviceClass {
@@ -292,7 +294,7 @@ impl Drop for DeviceTurn<'_> {
 pub struct RealEngine {
     state: Arc<Mutex<RealState>>,
     loaded: Arc<Condvar>,
-    embedder_back: Condvar,
+    slot_back: Condvar,
     ner_gate: Mutex<NerGate>,
     idle: Arc<IdleTracker>,
     background: bool,
@@ -356,7 +358,7 @@ impl RealEngine {
         Self {
             state: Arc::new(Mutex::new(state)),
             loaded: Arc::new(Condvar::new()),
-            embedder_back: Condvar::new(),
+            slot_back: Condvar::new(),
             ner_gate: Mutex::new(NerGate::new()),
             idle: Arc::new(IdleTracker::new()),
             background,
@@ -364,18 +366,18 @@ impl RealEngine {
         }
     }
 
-    const EMBEDDER_BACK_WAIT: Duration = Duration::from_secs(60);
+    const SLOT_BACK_WAIT: Duration = Duration::from_secs(60);
 
-    fn wait_embedder_back<'a>(&self, st: MutexGuard<'a, RealState>) -> MutexGuard<'a, RealState> {
-        if !st.out.contains(&Slot::TextTower) {
+    fn wait_slot_back<'a>(&self, st: MutexGuard<'a, RealState>, slot: Slot) -> MutexGuard<'a, RealState> {
+        if !st.out.contains(&slot) {
             return st;
         }
         let (st, waited) = self
-            .embedder_back
-            .wait_timeout_while(st, Self::EMBEDDER_BACK_WAIT, |s| s.out.contains(&Slot::TextTower))
+            .slot_back
+            .wait_timeout_while(st, Self::SLOT_BACK_WAIT, |s| s.out.contains(&slot))
             .unwrap_or_else(|e| e.into_inner());
         if waited.timed_out() {
-            Log::warn("embedder still checked out after 60 s; loading another copy");
+            Log::warn(&format!("{} model still checked out after 60 s; loading another copy", slot.label()));
         }
         st
     }
@@ -394,13 +396,13 @@ impl RealEngine {
     pub fn return_embedder_for_test(&self) {
         let mut st = self.state.lock().expect("real engine lock");
         st.out.retain(|s| *s != Slot::TextTower);
-        self.embedder_back.notify_all();
+        self.slot_back.notify_all();
     }
 
     #[doc(hidden)]
     pub fn embedder_out_after_wait_for_test(&self) -> bool {
         let st = self.state.lock().expect("real engine lock");
-        self.wait_embedder_back(st).out.contains(&Slot::TextTower)
+        self.wait_slot_back(st, Slot::TextTower).out.contains(&Slot::TextTower)
     }
 
     fn spawn_idle_trim_thread(&self) {
@@ -3493,7 +3495,7 @@ impl RealState {
             }
             fn read(&mut self, img: &RgbImage) -> Result<String, String> {
                 self.st
-                    .ocr_onnx_with_limits(img, Some(0), Some(0))
+                    .ocr_onnx(img)
                     .map(joined)
                     .map_err(|e| e.wire_message())
             }
@@ -4041,7 +4043,7 @@ impl RealState {
                 crate::models::needs::need(&m, &[chosen.file(p)]);
             }
         }
-        match self.try_build_ocr(&m, spec, &recs, &cands, chosen, active_model) {
+        match self.try_build_ocr(&m, spec, &recs[0], &cands, chosen, active_model) {
             Ok((o, npu_failed, used)) => {
                 let used: Vec<&str> = used.iter().map(String::as_str).collect();
                 self.record_used(&m, &used);
@@ -4073,7 +4075,7 @@ impl RealState {
         &self,
         m: &ModelManifest,
         spec: &OcrSpec,
-        recs: &[OcrRecSpec],
+        rec: &OcrRecSpec,
         cands: &[BackendCandidate],
         chosen: OcrModel,
         active_model: OcrModel,
@@ -4083,8 +4085,8 @@ impl RealState {
         let mut npu_failed = false;
         for c in cands {
             let started = Instant::now();
-            let mut recs_c = recs.to_vec();
-            if let Some(i) = recs_c.iter().position(|r| !r.model.is_empty()) {
+            let mut rec = rec.clone();
+            if !rec.model.is_empty() {
                 let class = ocr_device_class(&c.device);
                 let (want, pick) = if self.s.ocr_precision_best {
                     let order: &[OcrPrecision] = match class {
@@ -4119,7 +4121,7 @@ impl RealState {
                     (want, pick)
                 };
                 match pick {
-                    Some(f) => recs_c[i].file = f.to_string(),
+                    Some(f) => rec.file = f.to_string(),
                     None => {
                         Log::info(&format!(
                             "ocr: {} {} has no file for {}; next device",
@@ -4134,14 +4136,12 @@ impl RealState {
                     }
                 }
             }
-            let used: Vec<String> = std::iter::once(spec.det.file.clone())
-                .chain(recs_c.iter().flat_map(|r| [r.file.clone(), r.dict.clone()]))
-                .collect();
+            let used = vec![spec.det.file.clone(), rec.file.clone(), rec.dict.clone()];
             match PaddleOcr::new(
                 Arc::clone(&c.backend),
                 c.device.clone(),
                 m,
-                &recs_c,
+                &rec,
                 c.cache_dir.as_deref(),
                 None,
             )
@@ -4151,12 +4151,12 @@ impl RealState {
             }) {
                 Ok(o) => {
                     let label = NsfwDevicePlan::label(&c.device);
-                    let loaded_recs = o.loaded_recognisers().join(", ");
-                    let main_file = recs_c.first().map(|r| r.file.as_str()).unwrap_or("");
                     Log::info(&format!(
-                        "ocr on {label} ({} {}): [{loaded_recs}] main {main_file}, load {} ms",
+                        "ocr on {label} ({} {}): [{}] main {}, load {} ms",
                         c.device.ep,
                         c.device.id,
+                        rec.name,
+                        rec.file,
                         started.elapsed().as_millis()
                     ));
                     return Ok((o, npu_failed, used));
@@ -4188,22 +4188,13 @@ impl RealState {
         ))
     }
 
-    fn ocr_onnx_with_limits(
-        &mut self,
-        rgb: &RgbImage,
-        retry_boxes: Option<u32>,
-        max_explore: Option<u32>,
-    ) -> Result<Vec<OcrLine>, WorkerError> {
+    fn ocr_onnx(&mut self, rgb: &RgbImage) -> Result<Vec<OcrLine>, WorkerError> {
         self.ensure_ocr()?;
         self.residency.touch(Slot::Ocr, Instant::now());
         let dev = self.ocr.as_ref().expect("ocr").device.clone();
         let dev_label = NsfwDevicePlan::label(&dev);
         let res = run_usage("ocr", ModelCatalog::OCR, &dev_label, || {
-            self.ocr.as_mut().expect("ocr").read_with_limits(
-                rgb,
-                retry_boxes,
-                max_explore,
-            )
+            self.ocr.as_mut().expect("ocr").read(rgb)
         });
         match res {
             Ok(lines) => {
@@ -4640,8 +4631,6 @@ impl RealEngine {
         &'g self,
         mut st: MutexGuard<'g, RealState>,
         rgb: &RgbImage,
-        retry_boxes: Option<u32>,
-        max_explore: Option<u32>,
     ) -> (MutexGuard<'g, RealState>, Result<Vec<OcrLine>, WorkerError>) {
         if let Err(e) = st.ensure_ocr() {
             return (st, Err(e));
@@ -4656,9 +4645,7 @@ impl RealEngine {
         let dev_label = NsfwDevicePlan::label(&dev);
         let res = {
             let _turn = self.devices.enter(DeviceGate::key(&dev), true);
-            run_usage("ocr", ModelCatalog::OCR, &dev_label, || {
-                ocr.read_with_limits(rgb, retry_boxes, max_explore)
-            })
+            run_usage("ocr", ModelCatalog::OCR, &dev_label, || ocr.read(rgb))
         };
         let mut st = self.state.lock().expect("real engine lock");
         st.out.retain(|s| *s != Slot::Ocr);
@@ -4673,6 +4660,143 @@ impl RealEngine {
             Err(e) => Err(st.record_failure("ocr", e, &[dev])),
         };
         (st, res)
+    }
+
+    // PRIVACY: true means blocked; every failure is an error, and a filter that is checked out is waited for, never skipped.
+    fn run_cnn_gate<'g>(
+        &'g self,
+        st: MutexGuard<'g, RealState>,
+        rgb: &RgbImage,
+        scores: &mut NsfwScores,
+    ) -> (MutexGuard<'g, RealState>, Result<bool, WorkerError>) {
+        let mut st = self.wait_slot_back(st, Slot::Nsfw);
+        if st.preload.nsfw {
+            return (st, Err(WorkerError::Loading(NSFW_LOADING.to_string())));
+        }
+        if let Err(e) = st.ensure_nsfw() {
+            return (st, Err(e));
+        }
+        st.residency.touch(Slot::Nsfw, Instant::now());
+        let Some(mut gate) = st.nsfw.take() else {
+            return (st, Err(WorkerError::Loading(NSFW_LOADING.to_string())));
+        };
+        st.out.push(Slot::Nsfw);
+        drop(st);
+        let dev = gate.device.clone();
+        let label = gate.device_label.clone();
+        let res = {
+            let _turn = self.devices.enter(DeviceGate::key(&dev), false);
+            run_usage("nsfw_filter", ModelCatalog::NSFW_FILTER, &label, || gate.filter.score(rgb))
+        };
+        let mut st = self.state.lock().expect("real engine lock");
+        st.out.retain(|s| *s != Slot::Nsfw);
+        if st.nsfw.is_none() {
+            st.nsfw = Some(gate);
+        }
+        self.slot_back.notify_all();
+        let res = match res {
+            Ok(s) => {
+                st.run_failures.remove("nsfw");
+                scores.filter_nsfw = Some(round_dp(s.nsfw, 3));
+                scores.filter_border = Some(round_dp(s.border, 3));
+                Ok(s.blocked)
+            }
+            Err(e) => Err(st.record_failure("nsfw", e, &[dev])),
+        };
+        (st, res)
+    }
+
+    fn embedder_ready<'g>(
+        &'g self,
+        st: MutexGuard<'g, RealState>,
+        nsfw: bool,
+    ) -> (MutexGuard<'g, RealState>, Result<(), WorkerError>) {
+        let mut st = self.wait_slot_back(st, Slot::TextTower);
+        let mut res = st.ensure_embedder();
+        if res.is_ok() && nsfw {
+            res = st.refuse_if_head_missing();
+        }
+        (st, res)
+    }
+
+    fn cnn_gate_after_fallback<'g>(
+        &'g self,
+        mut st: MutexGuard<'g, RealState>,
+        pre_level: &str,
+        rgb: &RgbImage,
+        scores: &mut NsfwScores,
+    ) -> (MutexGuard<'g, RealState>, Result<Option<&'static str>, WorkerError>) {
+        let head = st.head_available();
+        let level = br_contracts::nsfw::effective_level(&st.s.nsfw_level, head);
+        if !br_contracts::nsfw::filter_needed_after_load(pre_level, level) {
+            return (st, Ok(None));
+        }
+        let (st, blocked) = self.run_cnn_gate(st, rgb, scores);
+        match blocked {
+            Ok(true) => (st, Ok(Some(level))),
+            Ok(false) => {
+                let (st, ready) = self.embedder_ready(st, true);
+                (st, ready.map(|()| None))
+            }
+            Err(e) => (st, Err(e)),
+        }
+    }
+
+    fn run_embedder<'g, T>(
+        &'g self,
+        mut st: MutexGuard<'g, RealState>,
+        image: bool,
+        run: impl FnOnce(&mut Embedder) -> Result<T, WorkerError>,
+    ) -> (MutexGuard<'g, RealState>, Result<T, WorkerError>) {
+        let vision_marked = image && st.mark_vision_tower();
+        let (op, slot) = if image { ("embed_image", Slot::VisionTower) } else { ("embed_text", Slot::TextTower) };
+        st.residency.touch(slot, Instant::now());
+        let Some(mut emb) = st.embedder.take() else {
+            return (st, Err(WorkerError::Loading(EMBEDDER_LOADING.to_string())));
+        };
+        st.out.extend([Slot::TextTower, Slot::VisionTower]);
+        drop(st);
+        let devs = [emb.device.clone(), emb.text_device.clone()];
+        let model_id = if Log::debug_enabled() {
+            emb.manifest.id.clone()
+        } else {
+            String::new()
+        };
+        let res = {
+            let _turn = image.then(|| self.devices.enter(DeviceGate::key(&devs[0]), false));
+            let label = devs[usize::from(!image)].label();
+            run_usage(op, &model_id, label, || run(&mut emb))
+        };
+        let mut st = self.state.lock().expect("real engine lock");
+        st.out.retain(|s| !matches!(s, Slot::TextTower | Slot::VisionTower));
+        if st.embedder.is_none() {
+            st.embedder = Some(emb);
+        }
+        self.slot_back.notify_all();
+        let res = match res {
+            Ok(v) => {
+                st.run_failures.remove("embedder");
+                Ok(v)
+            }
+            Err(e) => {
+                if vision_marked {
+                    st.residency.unloaded(Slot::VisionTower);
+                }
+                Err(st.record_failure("embedder", e, &devs))
+            }
+        };
+        (st, res)
+    }
+
+    fn run_image_embedder<'g>(
+        &'g self,
+        st: MutexGuard<'g, RealState>,
+        rgb: &RgbImage,
+    ) -> (MutexGuard<'g, RealState>, Result<ImageVector, WorkerError>) {
+        self.run_embedder(st, true, |emb| {
+            let tokens = emb.image_tokens();
+            Ok((crate::ZeroOnDrop::new(emb.embed_image(rgb, None)?), tokens))
+        })
     }
 
     fn windows_read<'g>(
@@ -4876,126 +5000,54 @@ impl IWorkerEngine for RealEngine {
         nsfw_threshold: Option<f64>,
     ) -> Result<ImageEmbedding, WorkerError> {
         let _req = self.idle.begin_request();
-        let mut st = self.state.lock().expect("real engine lock");
-        let text_only = match st.embedder.as_ref() {
-            Some(e) => !e.has_vision(),
-            None => st.effective_text_only(),
+        let nsfw = nsfw_threshold.is_some();
+        let blocked = |scores| ImageEmbedding {
+            vector: None,
+            dropped: Some("nsfw".to_string()),
+            nsfw_scores: Some(scores),
         };
-        if text_only {
-            return Err(Embedder::no_image_model());
-        }
-        if st.image_models_off() {
-            return Err(WorkerError::ModelNotInstalled(
-                "image embedder (laptop mode: NPU only)".to_string(),
-            ));
-        }
-        if st.preload.embedder {
-            return Err(WorkerError::Loading(EMBEDDER_LOADING.to_string()));
-        }
-        let pre_head = st.head_available();
-        let pre_level = br_contracts::nsfw::effective_level(&st.s.nsfw_level, pre_head);
-        if st.preload.nsfw
-            && nsfw_threshold.is_some()
-            && matches!(pre_level, "balanced" | "strongest")
-        {
-            return Err(WorkerError::Loading(NSFW_LOADING.to_string()));
-        }
+        self.state.lock().expect("real engine lock").check_embed_image(nsfw)?;
         let rgb = crate::ZeroOnDrop::new(ImagePipeline::decode(image)?);
-        let mut scores = NsfwScores::default();
-        if nsfw_threshold.is_some() {
-            if st.s.nsfw_level == "strongest"
-                && st.is_betterrecall_vision()
-                && !st.head_available()
-            {
-                return Err(WorkerError::ModelNotInstalled(
-                    ModelCatalog::EMBEDDING_GEMMA.to_string(),
-                ));
-            }
-            if matches!(pre_level, "balanced" | "strongest") && st.run_cnn_gate(&rgb, &mut scores)? {
-                log_nsfw_drop(&scores, pre_level, 0, st.nsfw_precision());
-                return Ok(ImageEmbedding {
-                    vector: None,
-                    dropped: Some("nsfw".to_string()),
-                    nsfw_scores: Some(scores),
-                });
-            }
-        }
-        st = self.wait_embedder_back(st);
-        st.ensure_embedder()?;
-        if nsfw_threshold.is_some()
-            && st.s.nsfw_level == "strongest"
-            && st.is_betterrecall_vision()
-            && !st.head_available()
-        {
-            return Err(WorkerError::ModelNotInstalled(
-                ModelCatalog::EMBEDDING_GEMMA.to_string(),
-            ));
-        }
-        if nsfw_threshold.is_some() {
-            let head_avail = st.head_available();
-            let level = br_contracts::nsfw::effective_level(&st.s.nsfw_level, head_avail);
-            if st.cnn_gate_after_fallback(pre_level, level, &rgb, &mut scores)? {
-                log_nsfw_drop(&scores, level, 0, st.nsfw_precision());
-                return Ok(ImageEmbedding {
-                    vector: None,
-                    dropped: Some("nsfw".to_string()),
-                    nsfw_scores: Some(scores),
-                });
-            }
-        }
-        let vision_marked = st.mark_vision_tower();
-        st.residency.touch(Slot::VisionTower, Instant::now());
-        let (devs, model_id, tokens) = {
-            let emb = st.embedder.as_ref().expect("embedder");
-            let id = if Log::debug_enabled() {
-                emb.manifest.id.clone()
-            } else {
-                String::new()
-            };
-            ([emb.device.clone(), emb.text_device.clone()], id, emb.image_tokens())
-        };
-        let mut emb = st.embedder.take().expect("embedder");
-        st.out.extend([Slot::TextTower, Slot::VisionTower]);
-        drop(st);
-        let res = {
-            let _turn = self.devices.enter(DeviceGate::key(&devs[0]), false);
-            run_usage("embed_image", &model_id, devs[0].label(), || emb.embed_image(&rgb, None))
-        };
         let mut st = self.state.lock().expect("real engine lock");
-        st.out.retain(|s| !matches!(s, Slot::TextTower | Slot::VisionTower));
-        if st.embedder.is_none() {
-            st.embedder = Some(emb);
-        }
-        self.embedder_back.notify_all();
-        let mut vec_guard = match res {
-            Ok(v) => {
-                st.run_failures.remove("embedder");
-                crate::ZeroOnDrop::new(v)
-            }
-            Err(e) => {
-                if vision_marked {
-                    st.residency.unloaded(Slot::VisionTower);
+        let pre_level = st.check_embed_image(nsfw)?;
+        let mut scores = NsfwScores::default();
+        if nsfw {
+            st.refuse_if_head_missing()?;
+            if br_contracts::nsfw::runs_filter(pre_level) {
+                let (guard, hit) = self.run_cnn_gate(st, &rgb, &mut scores);
+                st = guard;
+                if hit? {
+                    log_nsfw_drop(&scores, pre_level, 0, st.nsfw_precision());
+                    return Ok(blocked(scores));
                 }
-                return Err(st.record_failure("embedder", e, &devs));
             }
-        };
+        }
+        let (guard, ready) = self.embedder_ready(st, nsfw);
+        st = guard;
+        ready?;
+        if nsfw {
+            let (guard, hit) = self.cnn_gate_after_fallback(st, pre_level, &rgb, &mut scores);
+            st = guard;
+            if let Some(level) = hit? {
+                log_nsfw_drop(&scores, level, 0, st.nsfw_precision());
+                return Ok(blocked(scores));
+            }
+        }
+        let (guard, res) = self.run_image_embedder(st, &rgb);
+        st = guard;
+        let (mut vector, tokens) = res?;
         if let Some(t) = nsfw_threshold {
             let head_avail = st.head_available();
             let level = br_contracts::nsfw::effective_level(&st.s.nsfw_level, head_avail);
             if matches!(level, "fast" | "strongest")
-                && st.run_head_gate(&vec_guard, tokens, t, &mut scores)?
+                && st.run_head_gate(&vector, tokens, t, &mut scores)?
             {
                 log_nsfw_drop(&scores, level, tokens, st.nsfw_precision());
-                return Ok(ImageEmbedding {
-                    vector: None,
-                    dropped: Some("nsfw".to_string()),
-                    nsfw_scores: Some(scores),
-                });
+                return Ok(blocked(scores));
             }
         }
-        let out_vec = std::mem::take(&mut *vec_guard);
         Ok(ImageEmbedding {
-            vector: Some(out_vec),
+            vector: Some(std::mem::take(&mut *vector)),
             dropped: None,
             nsfw_scores: nsfw_threshold.map(|_| scores),
         })
@@ -5007,8 +5059,12 @@ impl IWorkerEngine for RealEngine {
         threshold: f64,
     ) -> Result<NsfwVerdict, WorkerError> {
         let _req = self.idle.begin_request();
-        let mut st = self.state.lock().expect("real engine lock");
+        let blocked = |scores| NsfwVerdict {
+            dropped: true,
+            scores: Some(scores),
+        };
         let rgb = crate::ZeroOnDrop::new(ImagePipeline::decode(image)?);
+        let mut st = self.state.lock().expect("real engine lock");
         let can_embed = !st.s.lite_edition
             && !st.image_models_off()
             && !ModelCatalog::text_only_for(&st.s.model_dir, st.s.lite_edition);
@@ -5016,93 +5072,38 @@ impl IWorkerEngine for RealEngine {
             return Err(WorkerError::Loading(EMBEDDER_LOADING.to_string()));
         }
         let head_avail = can_embed && st.head_available();
-        // PRIVACY: fail closed when strongest NSFW checking is configured and the vision head is missing rather than letting frames pass unchecked.
-        if can_embed
-            && st.s.nsfw_level == "strongest"
-            && st.is_betterrecall_vision()
-            && !head_avail
-        {
-            return Err(WorkerError::ModelNotInstalled(
-                ModelCatalog::EMBEDDING_GEMMA.to_string(),
-            ));
+        if can_embed {
+            st.refuse_if_head_missing()?;
         }
         let pre_level = br_contracts::nsfw::effective_level(&st.s.nsfw_level, head_avail);
         let mut scores = NsfwScores::default();
-        if matches!(pre_level, "balanced" | "strongest") {
-            if st.preload.nsfw {
-                return Err(WorkerError::Loading(NSFW_LOADING.to_string()));
-            }
-            if st.run_cnn_gate(&rgb, &mut scores)? {
+        if br_contracts::nsfw::runs_filter(pre_level) {
+            let (guard, hit) = self.run_cnn_gate(st, &rgb, &mut scores);
+            st = guard;
+            if hit? {
                 log_nsfw_drop(&scores, pre_level, 0, st.nsfw_precision());
-                return Ok(NsfwVerdict {
-                    dropped: true,
-                    scores: Some(scores),
-                });
+                return Ok(blocked(scores));
             }
         }
         if can_embed && matches!(st.s.nsfw_level.as_str(), "fast" | "strongest") {
-            st = self.wait_embedder_back(st);
-            st.ensure_embedder()?;
-            if st.s.nsfw_level == "strongest"
-                && st.is_betterrecall_vision()
-                && !st.head_available()
-            {
-                return Err(WorkerError::ModelNotInstalled(
-                    ModelCatalog::EMBEDDING_GEMMA.to_string(),
-                ));
+            let (guard, ready) = self.embedder_ready(st, true);
+            st = guard;
+            ready?;
+            let (guard, hit) = self.cnn_gate_after_fallback(st, pre_level, &rgb, &mut scores);
+            st = guard;
+            if let Some(level) = hit? {
+                log_nsfw_drop(&scores, level, 0, st.nsfw_precision());
+                return Ok(blocked(scores));
             }
             let head_avail = st.head_available();
             let level = br_contracts::nsfw::effective_level(&st.s.nsfw_level, head_avail);
-            if st.cnn_gate_after_fallback(pre_level, level, &rgb, &mut scores)? {
-                log_nsfw_drop(&scores, level, 0, st.nsfw_precision());
-                return Ok(NsfwVerdict {
-                    dropped: true,
-                    scores: Some(scores),
-                });
-            }
             if matches!(level, "fast" | "strongest") {
-                let vision_marked = st.mark_vision_tower();
-                st.residency.touch(Slot::VisionTower, Instant::now());
-                let (devs, model_id, tokens) = {
-                    let emb = st.embedder.as_ref().expect("embedder");
-                    let id = if Log::debug_enabled() {
-                        emb.manifest.id.clone()
-                    } else {
-                        String::new()
-                    };
-                    ([emb.device.clone(), emb.text_device.clone()], id, emb.image_tokens())
-                };
-                let mut emb = st.embedder.take().expect("embedder");
-                st.out.extend([Slot::TextTower, Slot::VisionTower]);
-                drop(st);
-                let res = {
-                    let _turn = self.devices.enter(DeviceGate::key(&devs[0]), false);
-                    run_usage("embed_image", &model_id, devs[0].label(), || emb.embed_image(&rgb, None))
-                };
-                st = self.state.lock().expect("real engine lock");
-                st.out.retain(|s| !matches!(s, Slot::TextTower | Slot::VisionTower));
-                if st.embedder.is_none() {
-                    st.embedder = Some(emb);
-                }
-                self.embedder_back.notify_all();
-                let vec_guard = match res {
-                    Ok(v) => {
-                        st.run_failures.remove("embedder");
-                        crate::ZeroOnDrop::new(v)
-                    }
-                    Err(e) => {
-                        if vision_marked {
-                            st.residency.unloaded(Slot::VisionTower);
-                        }
-                        return Err(st.record_failure("embedder", e, &devs));
-                    }
-                };
-                if st.run_head_gate(&vec_guard, tokens, threshold, &mut scores)? {
+                let (guard, res) = self.run_image_embedder(st, &rgb);
+                st = guard;
+                let (vector, tokens) = res?;
+                if st.run_head_gate(&vector, tokens, threshold, &mut scores)? {
                     log_nsfw_drop(&scores, level, tokens, st.nsfw_precision());
-                    return Ok(NsfwVerdict {
-                        dropped: true,
-                        scores: Some(scores),
-                    });
+                    return Ok(blocked(scores));
                 }
             }
         }
@@ -5114,35 +5115,13 @@ impl IWorkerEngine for RealEngine {
 
     fn embed_text(&self, text: &str, kind: TextKind) -> Result<Vec<f32>, WorkerError> {
         let _req = self.idle.begin_request();
-        let mut st = self.state.lock().expect("real engine lock");
+        let st = self.state.lock().expect("real engine lock");
         if st.preload.embedder {
             return Err(WorkerError::Loading(EMBEDDER_LOADING.to_string()));
         }
-        st = self.wait_embedder_back(st);
-        st.ensure_embedder()?;
-        st.residency.touch(Slot::TextTower, Instant::now());
-        let (devs, model_id) = {
-            let emb = st.embedder.as_ref().expect("embedder");
-            let id = if Log::debug_enabled() {
-                emb.manifest.id.clone()
-            } else {
-                String::new()
-            };
-            ([emb.device.clone(), emb.text_device.clone()], id)
-        };
-        let res = run_usage("embed_text", &model_id, devs[1].label(), || {
-            st.embedder
-                .as_mut()
-                .expect("embedder")
-                .embed_text(text, kind)
-        });
-        match res {
-            Ok(v) => {
-                st.run_failures.remove("embedder");
-                Ok(v)
-            }
-            Err(e) => Err(st.record_failure("embedder", e, &devs)),
-        }
+        let (st, ready) = self.embedder_ready(st, false);
+        ready?;
+        self.run_embedder(st, false, |emb| emb.embed_text(text, kind)).1
     }
 
     fn transcribe(
@@ -5353,23 +5332,13 @@ impl IWorkerEngine for RealEngine {
     }
 
     fn ocr(&self, image: &ImageInput<'_>, entities: bool) -> Result<OcrResult, WorkerError> {
-        self.ocr_with_limits(image, entities, None, None)
-    }
-
-    fn ocr_with_limits(
-        &self,
-        image: &ImageInput<'_>,
-        entities: bool,
-        retry_boxes: Option<u32>,
-        max_explore: Option<u32>,
-    ) -> Result<OcrResult, WorkerError> {
         let _req = self.idle.begin_request();
         let started = Instant::now();
         let mut paddle_id = None;
         let (lines, engine) = {
-            let mut st = self.state.lock().expect("real engine lock");
             let guard = crate::ZeroOnDrop::new(ImagePipeline::decode(image)?);
             let rgb = &*guard;
+            let mut st = self.state.lock().expect("real engine lock");
             let wait_until = Instant::now() + OCR_LOAD_WAIT;
             let res = loop {
                 let prefer_windows = st.ocr_prefers_windows();
@@ -5424,7 +5393,7 @@ impl IWorkerEngine for RealEngine {
                         }
                     }
                     OcrRoute::Paddle => {
-                        let (guard, read) = self.paddle_read(st, rgb, retry_boxes, max_explore);
+                        let (guard, read) = self.paddle_read(st, rgb);
                         st = guard;
                         match read {
                             Ok(l) => {
@@ -5832,6 +5801,7 @@ impl RealState {
             "off".to_string()
         } else {
             match self.nsfw.as_ref() {
+                None if self.out.contains(&Slot::Nsfw) => "checked out by a running job".to_string(),
                 Some(g) => format!(
                     "{} on {}, head {}",
                     g.filter.precision,
@@ -5866,41 +5836,38 @@ impl RealState {
             .map_or("none", |g| g.filter.precision.as_str())
     }
 
-    fn cnn_gate_after_fallback(
-        &mut self,
-        pre_level: &str,
-        level: &str,
-        rgb: &RgbImage,
-        scores: &mut NsfwScores,
-    ) -> Result<bool, WorkerError> {
-        if !br_contracts::nsfw::filter_needed_after_load(pre_level, level) {
-            return Ok(false);
+    // PRIVACY: fail closed when strongest NSFW checking is configured and the vision head is missing rather than letting frames pass unchecked.
+    fn refuse_if_head_missing(&mut self) -> Result<(), WorkerError> {
+        if self.s.nsfw_level == "strongest" && self.is_betterrecall_vision() && !self.head_available() {
+            return Err(WorkerError::ModelNotInstalled(
+                ModelCatalog::EMBEDDING_GEMMA.to_string(),
+            ));
         }
-        if self.preload.nsfw {
-            return Err(WorkerError::Loading(NSFW_LOADING.to_string()));
-        }
-        self.run_cnn_gate(rgb, scores)
+        Ok(())
     }
 
-    fn run_cnn_gate(&mut self, rgb: &RgbImage, scores: &mut NsfwScores) -> Result<bool, WorkerError> {
-        self.ensure_nsfw()?;
-        self.residency.touch(Slot::Nsfw, Instant::now());
-        let (gate_dev, gate_label) = {
-            let gate = self.nsfw.as_ref().expect("nsfw gate");
-            (gate.device.clone(), gate.device_label.clone())
+    fn check_embed_image(&mut self, nsfw: bool) -> Result<&'static str, WorkerError> {
+        let text_only = match self.embedder.as_ref() {
+            Some(e) => !e.has_vision(),
+            None => self.effective_text_only(),
         };
-        let res = run_usage("nsfw_filter", ModelCatalog::NSFW_FILTER, &gate_label, || {
-            self.nsfw.as_mut().expect("nsfw gate").filter.score(rgb)
-        });
-        match res {
-            Ok(s) => {
-                self.run_failures.remove("nsfw");
-                scores.filter_nsfw = Some(round_dp(s.nsfw, 3));
-                scores.filter_border = Some(round_dp(s.border, 3));
-                Ok(s.blocked)
-            }
-            Err(e) => Err(self.record_failure("nsfw", e, &[gate_dev])),
+        if text_only {
+            return Err(Embedder::no_image_model());
         }
+        if self.image_models_off() {
+            return Err(WorkerError::ModelNotInstalled(
+                "image embedder (laptop mode: NPU only)".to_string(),
+            ));
+        }
+        if self.preload.embedder {
+            return Err(WorkerError::Loading(EMBEDDER_LOADING.to_string()));
+        }
+        let head = self.head_available();
+        let level = br_contracts::nsfw::effective_level(&self.s.nsfw_level, head);
+        if self.preload.nsfw && nsfw && br_contracts::nsfw::runs_filter(level) {
+            return Err(WorkerError::Loading(NSFW_LOADING.to_string()));
+        }
+        Ok(level)
     }
 
     fn run_head_gate(

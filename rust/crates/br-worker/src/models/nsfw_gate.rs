@@ -231,7 +231,7 @@ impl NsfwGate {
                 if !manifest.files.is_empty() && !manifest.has_file(&file) {
                     continue;
                 }
-                let eval = Self::bench_one(c, manifest, prec, bench_img, fp32_ref, runs);
+                let (eval, _) = Self::bench_one(c, manifest, prec, bench_img, fp32_ref, runs);
                 rows.push(NsfwBenchRow {
                     device: label.clone(),
                     ep: c.device.ep.clone(),
@@ -323,31 +323,12 @@ impl NsfwGate {
         fp32_cpu_ref: Option<(f64, f64)>,
         loaded: &mut HashMap<String, NsfwFilter>,
     ) -> PrecisionEval {
-        let mut filter = match Self::try_load_one(c, manifest, precision) {
-            Ok(f) => f,
-            Err(e) => {
-                return PrecisionEval {
-                    precision: precision.into(),
-                    ok: false,
-                    ms: 0.0,
-                    diff: None,
-                    error: Some(Self::fmt_err(&c.device, &e)),
-                    mem_mb: None,
-                };
-            }
-        };
-        let (ok, ms, diff, error) = Self::time_runs(&mut filter, precision, bench_img, fp32_cpu_ref, 3);
-        if ok {
+        let (mut eval, filter) = Self::bench_one(c, manifest, precision, bench_img, fp32_cpu_ref, 3);
+        eval.mem_mb = None;
+        if eval.ok && let Some(filter) = filter {
             loaded.insert(precision.to_string(), filter);
         }
-        PrecisionEval {
-            precision: precision.into(),
-            ok,
-            ms,
-            diff,
-            error,
-            mem_mb: None,
-        }
+        eval
     }
 
     fn bench_one(
@@ -357,12 +338,12 @@ impl NsfwGate {
         bench_img: &RgbImage,
         fp32_cpu_ref: Option<(f64, f64)>,
         runs: usize,
-    ) -> PrecisionEval {
+    ) -> (PrecisionEval, Option<NsfwFilter>) {
         let before = crate::memory::bench_before(crate::memory::own_private_mb());
         let mut filter = match Self::try_load_one(c, manifest, precision) {
             Ok(f) => f,
             Err(e) => {
-                return PrecisionEval {
+                let failed = PrecisionEval {
                     precision: precision.into(),
                     ok: false,
                     ms: 0.0,
@@ -370,20 +351,22 @@ impl NsfwGate {
                     error: Some(Self::fmt_err(&c.device, &e)),
                     mem_mb: None,
                 };
+                return (failed, None);
             }
         };
         let (ok, ms, diff, error) =
             Self::time_runs(&mut filter, precision, bench_img, fp32_cpu_ref, runs.max(1));
         let after = crate::memory::own_private_mb();
         let mem_mb = (before > 0 && after > 0).then(|| (after - before).max(0) as f64);
-        PrecisionEval {
+        let eval = PrecisionEval {
             precision: precision.into(),
             ok,
             ms,
             diff,
             error,
             mem_mb,
-        }
+        };
+        (eval, Some(filter))
     }
 
     fn time_runs(

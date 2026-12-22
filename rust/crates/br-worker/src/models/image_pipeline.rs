@@ -347,24 +347,38 @@ fn pass(
     let sw_u = src.width as usize;
     let mut dst = vec![0u8; ow_u * oh_u * 3];
     let s = &src.rgb;
-    for y in 0..oh_u {
-        for x in 0..ow_u {
-            let i = if horizontal { x } else { y };
-            let (min, count) = bounds[i];
-            let (mut r, mut g, mut b) = (0.0f64, 0.0f64, 0.0f64);
-            for j in 0..count {
-                let w = weights[i * ksize + j];
-                let sx = if horizontal { min + j } else { x };
-                let sy = if horizontal { y } else { min + j };
-                let p = (sy * sw_u + sx) * 3;
-                r += (s[p] as f64) * w;
-                g += (s[p + 1] as f64) * w;
-                b += (s[p + 2] as f64) * w;
+    if horizontal {
+        let mut wide = crate::ZeroOnDrop::new(vec![[0.0f64; 4]; sw_u]);
+        for (row, out) in s.chunks_exact(sw_u * 3).zip(dst.chunks_exact_mut(ow_u * 3)) {
+            for (wide, px) in wide.iter_mut().zip(row.as_chunks::<3>().0) {
+                *wide = [px[0] as f64, px[1] as f64, px[2] as f64, 0.0];
             }
-            let o = (y * ow_u + x) * 3;
-            dst[o] = clip(r);
-            dst[o + 1] = clip(g);
-            dst[o + 2] = clip(b);
+            for ((&(min, count), w), out) in
+                bounds.iter().zip(weights.chunks_exact(ksize)).zip(out.as_chunks_mut::<3>().0)
+            {
+                let mut sum = [0.0f64; 4];
+                for (px, &w) in wide[min..min + count].iter().zip(w) {
+                    for (sum, &v) in sum.iter_mut().zip(px) {
+                        *sum += v * w;
+                    }
+                }
+                *out = [clip(sum[0]), clip(sum[1]), clip(sum[2])];
+            }
+        }
+    } else {
+        let mut sums = crate::ZeroOnDrop::new(vec![0.0f64; ow_u * 3]);
+        for ((&(min, count), w), out) in
+            bounds.iter().zip(weights.chunks_exact(ksize)).zip(dst.chunks_exact_mut(ow_u * 3))
+        {
+            sums.fill(0.0);
+            for (row, &w) in s[min * sw_u * 3..(min + count) * sw_u * 3].chunks_exact(sw_u * 3).zip(w) {
+                for (sum, &v) in sums.iter_mut().zip(row) {
+                    *sum += v as f64 * w;
+                }
+            }
+            for (o, &sum) in out.iter_mut().zip(sums.iter()) {
+                *o = clip(sum);
+            }
         }
     }
     RgbImage {
@@ -375,5 +389,5 @@ fn pass(
 }
 
 fn clip(v: f64) -> u8 {
-    v.round().clamp(0.0, 255.0) as u8
+    (v.clamp(0.0, 255.0) + 0.5f64.next_down()) as i32 as u8
 }

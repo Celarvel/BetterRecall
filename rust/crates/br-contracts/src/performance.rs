@@ -319,8 +319,6 @@ pub struct PerfBudget {
     pub event_gap_ms: i64,
     pub avif_speed: i32,
     pub avif_threads: i32,
-    pub ocr_retry_boxes: u32,
-    pub ocr_max_explore: u32,
     pub image_tokens_floor: i32,
     pub ocr_precision_best: bool,
     pub batch_active: (usize, u64),
@@ -380,8 +378,6 @@ pub const fn table(mode: PerfMode) -> (ModeValues, PerfBudget) {
                 event_gap_ms: 2_000,
                 avif_speed: 9,
                 avif_threads: 1,
-                ocr_retry_boxes: 8,
-                ocr_max_explore: 1,
                 image_tokens_floor: 0,
                 ocr_precision_best: false,
                 batch_active: (2, 6_000),
@@ -429,8 +425,6 @@ pub const fn table(mode: PerfMode) -> (ModeValues, PerfBudget) {
                 event_gap_ms: 2_000,
                 avif_speed: 8,
                 avif_threads: 1,
-                ocr_retry_boxes: 16,
-                ocr_max_explore: 2,
                 image_tokens_floor: 0,
                 ocr_precision_best: false,
                 batch_active: (4, 4_000),
@@ -478,8 +472,6 @@ pub const fn table(mode: PerfMode) -> (ModeValues, PerfBudget) {
                 event_gap_ms: 1_000,
                 avif_speed: 7,
                 avif_threads: 1,
-                ocr_retry_boxes: 24,
-                ocr_max_explore: 3,
                 image_tokens_floor: 0,
                 ocr_precision_best: false,
                 batch_active: (4, 3_000),
@@ -527,8 +519,6 @@ pub const fn table(mode: PerfMode) -> (ModeValues, PerfBudget) {
                 event_gap_ms: 700,
                 avif_speed: 6,
                 avif_threads: 1,
-                ocr_retry_boxes: 24,
-                ocr_max_explore: 3,
                 image_tokens_floor: 140,
                 ocr_precision_best: false,
                 batch_active: (8, 2_000),
@@ -576,8 +566,6 @@ pub const fn table(mode: PerfMode) -> (ModeValues, PerfBudget) {
                 event_gap_ms: 500,
                 avif_speed: 5,
                 avif_threads: 2,
-                ocr_retry_boxes: 48,
-                ocr_max_explore: 5,
                 image_tokens_floor: 0,
                 ocr_precision_best: true,
                 batch_active: (16, 1_000),
@@ -625,8 +613,6 @@ pub const fn table(mode: PerfMode) -> (ModeValues, PerfBudget) {
                 event_gap_ms: 500,
                 avif_speed: 4,
                 avif_threads: 4,
-                ocr_retry_boxes: 96,
-                ocr_max_explore: 8,
                 image_tokens_floor: 0,
                 ocr_precision_best: true,
                 batch_active: (32, 0),
@@ -843,8 +829,6 @@ pub fn sources(
         ("budget.eventGapMs".into(), b.event_gap_ms.to_string(), Source::Mode(mode)),
         ("budget.avifSpeed".into(), b.avif_speed.to_string(), Source::Mode(mode)),
         ("budget.avifThreads".into(), b.avif_threads.to_string(), Source::Mode(mode)),
-        ("budget.ocrRetryBoxes".into(), b.ocr_retry_boxes.to_string(), Source::Mode(mode)),
-        ("budget.ocrMaxExplore".into(), b.ocr_max_explore.to_string(), Source::Mode(mode)),
         ("budget.imageTokensFloor".into(), b.image_tokens_floor.to_string(), key_src("inference.imageTokens")),
         ("budget.ocrPrecisionBest".into(), b.ocr_precision_best.to_string(), key_src("ocr.precision")),
         ("budget.batchActive".into(), format!("{}/{}ms", b.batch_active.0, b.batch_active.1), Source::Mode(mode)),
@@ -1037,8 +1021,6 @@ mod tests {
         let gaps = [2_000, 2_000, 1_000, 700, 500, 500];
         let speeds = [9, 8, 7, 6, 5, 4];
         let a_threads = [1, 1, 1, 1, 2, 4];
-        let retries = [8, 16, 24, 24, 48, 96];
-        let explore = [1, 2, 3, 3, 5, 8];
         let floors = [0, 0, 0, 140, 0, 0];
         let best_p = [false, false, false, false, true, true];
         let b_act = [(2, 6_000), (4, 4_000), (4, 3_000), (8, 2_000), (16, 1_000), (32, 0)];
@@ -1068,8 +1050,6 @@ mod tests {
             assert_eq!(gaps[i], b.event_gap_ms, "event_gap_ms in {}", m.as_str());
             assert_eq!(speeds[i], b.avif_speed, "avif_speed in {}", m.as_str());
             assert_eq!(a_threads[i], b.avif_threads, "avif_threads in {}", m.as_str());
-            assert_eq!(retries[i], b.ocr_retry_boxes, "ocr_retry_boxes in {}", m.as_str());
-            assert_eq!(explore[i], b.ocr_max_explore, "ocr_max_explore in {}", m.as_str());
             assert_eq!(floors[i], b.image_tokens_floor, "image_tokens_floor in {}", m.as_str());
             assert_eq!(best_p[i], b.ocr_precision_best, "ocr_precision_best in {}", m.as_str());
             assert_eq!(b_act[i], b.batch_active, "batch_active in {}", m.as_str());

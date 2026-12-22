@@ -283,12 +283,7 @@ impl<'a> RequestHandler<'a> {
             }
             "ocr" => {
                 let image = Self::validate_image(r, payload)?;
-                let mut result = self.engine.ocr_with_limits(
-                    &image,
-                    r.entities == Some(true),
-                    r.retry_boxes,
-                    r.max_explore,
-                )?;
+                let mut result = self.engine.ocr(&image, r.entities == Some(true))?;
                 result.ms = ms(sw);
                 let mut resp = WorkerResponse::ok(r.id);
                 resp.ms = Some(ms(sw));

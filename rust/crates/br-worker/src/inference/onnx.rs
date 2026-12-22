@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ffi::CStr;
 use std::path::Path;
@@ -12,8 +13,8 @@ use ort::environment::Environment;
 use ort::ep;
 use ort::memory::DeviceType;
 use ort::session::builder::GraphOptimizationLevel;
-use ort::session::{Session, SessionInputValue};
-use ort::value::{Tensor, TensorElementType, TensorRef, ValueType};
+use ort::session::{Session, SessionInputValue, SessionOutputs};
+use ort::value::{Tensor, TensorElementType, TensorRef, ValueRef, ValueType};
 
 use crate::hosting::{CpuTopology, Log};
 use crate::inference::winml_catalog::{self, CatalogProvider, ReadyState};
@@ -513,6 +514,39 @@ impl IInferenceSession for OrtSession {
     }
 
     fn run(&self, feed: &[HostTensor]) -> Result<HashMap<String, HostTensor>, WorkerError> {
+        self.infer(feed, |outputs| {
+            let mut map = HashMap::new();
+            for (name, val) in outputs.iter() {
+                if let Some((shape, floats)) = self.floats_of(&val)? {
+                    map.insert(name.to_string(), HostTensor::f(name, floats.into_owned(), &shape));
+                }
+            }
+            Ok(map)
+        })
+    }
+
+    fn run_with(&self, feed: &[HostTensor], read: super::OutputReader<'_>) -> Result<(), WorkerError> {
+        self.infer(feed, |outputs| {
+            for (_, val) in outputs.iter() {
+                match self.floats_of(&val)? {
+                    Some((shape, Cow::Borrowed(v))) => return read(&shape, v),
+                    Some((shape, Cow::Owned(v))) => return read(&shape, &crate::ZeroOnDrop::new(v)),
+                    None => {}
+                }
+            }
+            Err(WorkerError::DeviceFailed("output missing".into()))
+        })
+    }
+}
+
+type ShapedFloats<'v> = (Vec<i64>, Cow<'v, [f32]>);
+
+impl OrtSession {
+    fn infer<T>(
+        &self,
+        feed: &[HostTensor],
+        read: impl FnOnce(&SessionOutputs<'_>) -> Result<T, WorkerError>,
+    ) -> Result<T, WorkerError> {
         let mut ort_inputs: Vec<(String, SessionInputValue<'_>)> = Vec::with_capacity(feed.len());
         for t in feed {
             let spec = self
@@ -594,35 +628,31 @@ impl IInferenceSession for OrtSession {
                 return Err(err);
             }
         };
-        let mut map = HashMap::new();
-        for (name, val) in outputs.iter() {
-            match val.dtype() {
-                ValueType::Tensor {
-                    ty: TensorElementType::Float32,
-                    ..
-                } => {
-                    let (shape, data) = val
-                        .try_extract_tensor::<f32>()
-                        .map_err(|e| ort_err(&self.device, e))?;
-                    map.insert(
-                        name.to_string(),
-                        HostTensor::f(name, data.to_vec(), shape),
-                    );
-                }
-                ValueType::Tensor {
-                    ty: TensorElementType::Float16,
-                    ..
-                } => {
-                    let (shape, data) = val
-                        .try_extract_tensor::<f16>()
-                        .map_err(|e| ort_err(&self.device, e))?;
-                    let floats: Vec<f32> = data.iter().map(|x| x.to_f32()).collect();
-                    map.insert(name.to_string(), HostTensor::f(name, floats, shape));
-                }
-                _ => {}
+        read(&outputs)
+    }
+
+    fn floats_of<'v>(&self, val: &'v ValueRef<'_>) -> Result<Option<ShapedFloats<'v>>, WorkerError> {
+        Ok(match val.dtype() {
+            ValueType::Tensor {
+                ty: TensorElementType::Float32,
+                ..
+            } => {
+                let (shape, data) = val
+                    .try_extract_tensor::<f32>()
+                    .map_err(|e| ort_err(&self.device, e))?;
+                Some((shape.to_vec(), Cow::Borrowed(data)))
             }
-        }
-        Ok(map)
+            ValueType::Tensor {
+                ty: TensorElementType::Float16,
+                ..
+            } => {
+                let (shape, data) = val
+                    .try_extract_tensor::<f16>()
+                    .map_err(|e| ort_err(&self.device, e))?;
+                Some((shape.to_vec(), Cow::Owned(data.iter().map(|x| x.to_f32()).collect())))
+            }
+            _ => None,
+        })
     }
 }
 

@@ -23,24 +23,6 @@ pub struct CtcResult {
 
 pub struct OcrMath;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Weakness {
-    None,
-    Weak,
-    Foreign,
-}
-
-const SCRIPT_RANGES: &[(&str, &[(u32, u32)])] = &[
-    ("el", &[(0x0370, 0x03FF), (0x1F00, 0x1FFF)]),
-    ("cyrillic", &[(0x0400, 0x052F), (0x1C80, 0x1C8F), (0x2DE0, 0x2DFF), (0xA640, 0xA69F)]),
-    ("arabic", &[(0x0600, 0x06FF), (0x0750, 0x077F), (0x08A0, 0x08FF), (0xFB50, 0xFDFF), (0xFE70, 0xFEFF)]),
-    ("devanagari", &[(0x0900, 0x097F), (0xA8E0, 0xA8FF)]),
-    ("ta", &[(0x0B80, 0x0BFF)]),
-    ("te", &[(0x0C00, 0x0C7F)]),
-    ("th", &[(0x0E00, 0x0E7F)]),
-    ("korean", &[(0x1100, 0x11FF), (0x3130, 0x318F), (0xA960, 0xA97F), (0xAC00, 0xD7AF), (0xD7B0, 0xD7FF)]),
-];
-
 impl OcrMath {
     pub const DEFAULT_MAX_BOXES: usize = 3000;
     pub const REC_BUCKETS: [i32; 7] = [256, 512, 768, 1024, 1536, 2048, 3200];
@@ -290,6 +272,25 @@ impl OcrMath {
         Ok(t)
     }
 
+    fn peak(row: &[f32]) -> (usize, f32) {
+        const LANES: usize = 16;
+        const EXPONENT: u32 = 0x7F80_0000;
+        let mut top = [f32::NEG_INFINITY; LANES];
+        let mut bad = [0u32; LANES];
+        let (blocks, rest) = row.as_chunks::<LANES>();
+        for block in blocks.iter().map(|b| b.as_slice()).chain([rest]) {
+            for ((top, bad), &v) in top.iter_mut().zip(&mut bad).zip(block) {
+                *top = if v > *top { v } else { *top };
+                *bad |= u32::from(v.to_bits() & EXPONENT == EXPONENT);
+            }
+        }
+        if bad.iter().any(|&b| b != 0) {
+            return (0, f32::NAN);
+        }
+        let top = top.into_iter().fold(f32::NEG_INFINITY, f32::max);
+        (row.iter().position(|&v| v == top).unwrap_or(0), top)
+    }
+
     pub fn ctc(probs: &[f32], steps: usize, classes: usize, table: &[String]) -> CtcResult {
         if classes == 0 {
             return CtcResult {
@@ -307,17 +308,12 @@ impl OcrMath {
         let mut kept = 0usize;
         let mut prev = 0usize;
         let mut last_units = 0usize;
+        let mut finite = true;
 
         for t in 0..safe_steps {
             let row = &probs[t * classes..(t + 1) * classes];
-            let mut best = 0usize;
-            let mut bp = row[0];
-            for (k, &val) in row.iter().enumerate().skip(1) {
-                if val > bp {
-                    bp = val;
-                    best = k;
-                }
-            }
+            let (best, bp) = Self::peak(row);
+            finite &= bp.is_finite();
             if best != 0 && best == prev && last_units > 0 {
                 let len = ends.len();
                 let from = len.saturating_sub(last_units);
@@ -338,7 +334,9 @@ impl OcrMath {
         }
         CtcResult {
             text,
-            confidence: if kept == 0 {
+            confidence: if !finite {
+                f32::NAN
+            } else if kept == 0 {
                 0.0
             } else {
                 (sum / kept as f64) as f32
@@ -394,148 +392,6 @@ impl OcrMath {
         t.extend_from_slice(dict);
         t.push(" ".to_string());
         t
-    }
-
-    pub const COVERAGE_MIN_RATIO: f32 = 2.5;
-    pub const COVERAGE_MIN_CHARS: f32 = 0.6;
-    pub const WEAK_BELOW: f32 = 0.85;
-    pub const FOREIGN_BELOW: f32 = 0.75;
-    pub const EMPTY_MIN_RATIO: f32 = 1.5;
-
-    pub fn coverage_ok(text: &str, w: i32, h: i32) -> bool {
-        if w <= 0 || h <= 0 {
-            return true;
-        }
-        let ratio = w as f32 / h as f32;
-        if ratio < Self::COVERAGE_MIN_RATIO {
-            return true;
-        }
-        text.chars().filter(|c| !c.is_whitespace()).count() as f32 >= ratio * Self::COVERAGE_MIN_CHARS
-    }
-
-    pub fn has_letters(text: &str) -> bool {
-        text.chars().any(char::is_alphabetic)
-    }
-
-    fn script_of(c: char) -> Option<&'static str> {
-        let u = c as u32;
-        SCRIPT_RANGES
-            .iter()
-            .find(|(_, ranges)| ranges.iter().any(|&(a, b)| (a..=b).contains(&u)))
-            .map(|(name, _)| *name)
-    }
-
-    pub fn script_hint(text: &str) -> Option<&'static str> {
-        text.chars().find_map(Self::script_of)
-    }
-
-    pub fn in_own_script(text: &str, name: &str) -> bool {
-        if !SCRIPT_RANGES.iter().any(|(n, _)| *n == name) {
-            return true;
-        }
-        let (mut letters, mut other, mut own) = (0usize, 0usize, 0usize);
-        for c in text.chars().filter(|c| c.is_alphabetic()) {
-            letters += 1;
-            if Self::script_of(c) == Some(name) {
-                own += 1;
-            } else if !Self::is_latin_or_han(c) {
-                other += 1;
-            }
-        }
-        own > 0 && own * 10 >= (own + other) * 6 && own * 10 >= letters * 3
-    }
-
-    fn is_latin_or_han(c: char) -> bool {
-        matches!(c as u32, 0x0041..=0x024F | 0x1E00..=0x1EFF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF)
-    }
-
-    pub fn lookalike_suspect(text: &str) -> bool {
-        const ALL: &str = "aceopxykntmhrbuBHKMTAEOPCX";
-        const CAPS: &str = "BHKMTAEOPCX";
-        let words: Vec<Vec<char>> = text
-            .split(|c: char| !c.is_alphabetic())
-            .map(|w| w.chars().collect::<Vec<char>>())
-            .filter(|w| w.len() >= 2)
-            .collect();
-        let only_lookalike = |w: &Vec<char>| w.iter().all(|c| ALL.contains(*c));
-        let camel = words.iter().any(|w| {
-            w.len() >= 3 && only_lookalike(w) && w.windows(2).any(|p| p[0].is_lowercase() && CAPS.contains(p[1]))
-        });
-        camel && words.iter().filter(|w| only_lookalike(w)).count() * 10 >= words.len() * 7
-    }
-
-    pub fn weakness(read: Option<(&str, f32)>, w: i32, h: i32) -> Weakness {
-        let ratio = if h > 0 { w as f32 / h as f32 } else { 0.0 };
-        let (text, conf) = match read {
-            Some((t, c)) if !t.trim().is_empty() => (t, c),
-            _ => {
-                return if ratio >= Self::EMPTY_MIN_RATIO { Weakness::Foreign } else { Weakness::None };
-            }
-        };
-        if Self::script_hint(text).is_some() || Self::lookalike_suspect(text) || !Self::coverage_ok(text, w, h) {
-            return Weakness::Foreign;
-        }
-        let letters = Self::has_letters(text);
-        if letters && conf < Self::FOREIGN_BELOW && ratio >= 2.0 {
-            return Weakness::Foreign;
-        }
-        if conf < Self::WEAK_BELOW {
-            return Weakness::Weak;
-        }
-        Weakness::None
-    }
-
-    pub fn main_score(read: Option<(&str, f32)>, w: i32, h: i32, bonus: f32) -> f32 {
-        let Some((text, conf)) = read else {
-            return -1.0;
-        };
-        let full = (Self::has_letters(text) || text.chars().any(|c| c.is_ascii_digit())) && Self::coverage_ok(text, w, h);
-        if !full {
-            conf * 0.5
-        } else if Self::script_hint(text).is_none() && !Self::lookalike_suspect(text) {
-            conf + bonus
-        } else {
-            conf
-        }
-    }
-
-    pub fn alt_score(text: &str, conf: f32, name: &str, w: i32, h: i32) -> Option<f32> {
-        if text.trim().is_empty() || !Self::in_own_script(text, name) {
-            return None;
-        }
-        Some(if Self::coverage_ok(text, w, h) { conf } else { conf * 0.5 })
-    }
-
-    pub fn retry_order(
-        names: &[String],
-        hint: Option<&str>,
-        recent: &[usize],
-        offset: usize,
-        cap: usize,
-    ) -> Vec<usize> {
-        let mut out: Vec<usize> = Vec::new();
-        if let Some(h) = hint
-            && let Some(i) = names.iter().position(|n| n == h)
-        {
-            out.push(i);
-        }
-        for &i in recent {
-            if out.len() + 1 >= cap {
-                break;
-            }
-            if i < names.len() && !out.contains(&i) {
-                out.push(i);
-            }
-        }
-        let n = names.len();
-        for k in 0..n {
-            let i = (offset + k) % n;
-            if !out.contains(&i) {
-                out.push(i);
-            }
-        }
-        out.truncate(cap);
-        out
     }
 }
 

@@ -16,7 +16,8 @@ Usage (run on the PC being measured; models root = an install's models folder co
         [--decide-only]
 
 Without --decide-only it calls `cargo test --release -p br-worker --test
-memory_breakdown_tests text_length_latency -- --ignored --nocapture` per layout. Layout A
+--features dev-native-search --test memory_breakdown_tests
+text_length_latency -- --ignored --nocapture` per layout. Layout A
 runs first; B-D are checked against A's vectors (cosine >= 0.999, the test fails otherwise:
 "re-embed needed").
 """
@@ -62,7 +63,7 @@ def run_layout(name: str, args: argparse.Namespace, out_dir: Path) -> Path:
     if args.target_dir:
         env["CARGO_TARGET_DIR"] = str(args.target_dir)
     cmd = [
-        "cargo", "test", "--release", "-p", "br-worker",
+        "cargo", "test", "--release", "-p", "br-worker", "--features", "dev-native-search",
         "--test", "memory_breakdown_tests", "text_length_latency",
         "--", "--ignored", "--nocapture",
     ]

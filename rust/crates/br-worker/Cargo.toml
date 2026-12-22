@@ -9,6 +9,9 @@ license = "AGPL-3.0-only"
 name = "br-worker"
 path = "src/main.rs"
 
+[features]
+dev-native-search = []
+
 [dependencies]
 br-contracts = { path = "../br-contracts" }
 br-integrity = { path = "../br-integrity" }

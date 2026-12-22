@@ -1795,6 +1795,9 @@ struct NsfwTestBackend {
     filter_runs: AtomicUsize,
     head_runs: AtomicUsize,
     embed_runs: AtomicUsize,
+    text_runs: AtomicUsize,
+    filter_hold: std::sync::Mutex<()>,
+    text_hold: std::sync::Mutex<()>,
     last_head_len: std::sync::Mutex<Option<usize>>,
 }
 
@@ -1807,6 +1810,9 @@ impl NsfwTestBackend {
             filter_runs: AtomicUsize::new(0),
             head_runs: AtomicUsize::new(0),
             embed_runs: AtomicUsize::new(0),
+            text_runs: AtomicUsize::new(0),
+            filter_hold: std::sync::Mutex::new(()),
+            text_hold: std::sync::Mutex::new(()),
             last_head_len: std::sync::Mutex::new(None),
         })
     }
@@ -1847,6 +1853,7 @@ impl IInferenceSession for NsfwTestSession {
                     .is_some_and(|v| v.iter().any(|&x| x != 0.0));
                 if non_zero {
                     self.backend.filter_runs.fetch_add(1, Ordering::Relaxed);
+                    drop(self.backend.filter_hold.lock().unwrap());
                 }
                 Ok(HashMap::from([(
                     "frame".into(),
@@ -1878,6 +1885,8 @@ impl IInferenceSession for NsfwTestSession {
                 )]))
             }
             TestSessionKind::Text | TestSessionKind::Fusion => {
+                self.backend.text_runs.fetch_add(1, Ordering::Relaxed);
+                drop(self.backend.text_hold.lock().unwrap());
                 let mut v = vec![0.0f32; 768];
                 v[0] = 1.0;
                 Ok(HashMap::from([(
@@ -2147,6 +2156,83 @@ fn balanced_runs_filter_only() {
     assert!(out.dropped.is_none());
     assert_eq!(1, b.filter_runs.load(Ordering::Relaxed));
     assert_eq!(0, b.head_runs.load(Ordering::Relaxed));
+}
+
+fn wait_for(what: &str, ready: impl Fn() -> bool) {
+    let started = std::time::Instant::now();
+    while !ready() {
+        assert!(started.elapsed() < Duration::from_secs(20), "timed out: {what}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn state_line(e: &Arc<RealEngine>) -> Option<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let e = Arc::clone(e);
+    thread::spawn(move || {
+        let _ = tx.send(e.models_line_for_test());
+    });
+    rx.recv_timeout(Duration::from_secs(3)).ok()
+}
+
+#[test]
+fn a_running_nsfw_filter_leaves_the_engine_free_and_is_never_skipped() {
+    let _why = br_testwhy::why!("K8 the NSFW filter ran while holding the engine lock, so the OCR lane waited; it is checked out now, and a second frame waits for it instead of passing unchecked");
+    let dir = ScopedDir::new("k8-nsfw");
+    let (b, e) = make_nsfw_engine(&dir, "balanced", 768, true, (0.95, 0.1), (5.0, 5.0));
+    let e = Arc::new(e);
+    let hold = b.filter_hold.lock().unwrap();
+    let check = |embed: bool| {
+        let e = Arc::clone(&e);
+        thread::spawn(move || {
+            let px = bgra(8, 8, 10, 20, 30);
+            let img = ImageInput {
+                format: "bgra8",
+                width: 8,
+                height: 8,
+                stride: 32,
+                bytes: &px,
+            };
+            if embed {
+                let r = e.embed_image(&img, Some(0.8)).unwrap();
+                r.dropped.is_some() && r.vector.is_none()
+            } else {
+                e.nsfw_check(&img, 0.8).unwrap().dropped
+            }
+        })
+    };
+    let first = check(false);
+    wait_for("the filter runs", || b.filter_runs.load(Ordering::Relaxed) == 1);
+    let line = state_line(&e);
+    let second = check(true);
+    thread::sleep(Duration::from_millis(300));
+    let (early, runs) = (second.is_finished(), b.filter_runs.load(Ordering::Relaxed));
+    drop(hold);
+    assert!(first.join().unwrap(), "the first frame is blocked");
+    assert!(second.join().unwrap(), "the second frame is blocked too");
+    assert!(line.expect("engine state is free while the filter runs").contains("nsfw checked out"));
+    assert!(!early, "the second frame waits for the filter");
+    assert_eq!((1, 2), (runs, b.filter_runs.load(Ordering::Relaxed)));
+}
+
+#[test]
+fn a_running_text_embed_leaves_the_engine_free() {
+    let _why = br_testwhy::why!("K8 text embedding ran while holding the engine lock, so the OCR lane waited; the embedder is checked out now");
+    let dir = ScopedDir::new("k8-text");
+    let (b, e) = make_nsfw_engine(&dir, "balanced", 768, true, (0.1, 0.1), (5.0, 5.0));
+    let e = Arc::new(e);
+    let want = e.embed_text("a", TextKind::Query).unwrap();
+    let before = b.text_runs.load(Ordering::Relaxed);
+    let hold = b.text_hold.lock().unwrap();
+    let run = {
+        let e = Arc::clone(&e);
+        thread::spawn(move || e.embed_text("a", TextKind::Query).unwrap())
+    };
+    wait_for("the text model runs", || b.text_runs.load(Ordering::Relaxed) > before);
+    let line = state_line(&e);
+    drop(hold);
+    assert_eq!(want, run.join().unwrap());
+    assert!(line.expect("engine state is free while text is embedded").contains("embedder checked out"));
 }
 
 #[test]
