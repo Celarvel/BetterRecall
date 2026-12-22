@@ -735,6 +735,40 @@ fn purge_all_no_rows_in_preview_and_expires_after_61s() {
 }
 
 #[test]
+fn a_clock_set_back_does_not_keep_presence_unlock_or_tokens_alive_s20_g16() {
+    let _why = br_testwhy::why!("s20 G16: presence, the recent unlock and purge tokens were aged by the wall clock, so setting the PC clock back one hour kept them valid for that hour; they use the monotonic clock now");
+    let f = PortFixture::new();
+    let mut ui_s = PortFixture::ui();
+    let mono0 = std::time::Instant::now();
+    let mono = Arc::new(std::sync::Mutex::new(mono0));
+    let mono_p = mono.clone();
+    f.p.set_monotonic_now_for_test(move || *mono_p.lock().unwrap());
+    let weaken = r#"settings set {"privacy":{"redactCards":false}}"#;
+
+    assert!(f.call(&mut ui_s, "unlock").0);
+    let (ok, preview, _) = f.call(&mut ui_s, "purge all");
+    assert!(ok);
+    let tok = preview.unwrap()["confirm"].as_str().unwrap().to_string();
+    assert!(f.call(&mut ui_s, "confirm-presence").0);
+
+    f.advance(ChronoDuration::hours(-1));
+    *mono.lock().unwrap() = mono0 + std::time::Duration::from_secs(300);
+    let (ok, _, err) = f.call(&mut ui_s, weaken);
+    assert!(!ok);
+    assert!(err.unwrap().starts_with(CommandProcessor::ERR_PRESENCE_REQUIRED));
+    let (_, _, err) = f.call(&mut ui_s, &format!("purge confirm {tok}"));
+    assert_eq!(CommandProcessor::ERR_TOKEN, err.unwrap());
+    let (_, _, err) = f.call(&mut ui_s, "purge all");
+    assert_eq!(CommandProcessor::ERR_UNLOCK_REQUIRED, err.unwrap());
+    assert_eq!(0, f.purge_all_calls.load(Ordering::Acquire));
+
+    assert!(f.call(&mut ui_s, "confirm-presence").0);
+    f.advance(ChronoDuration::hours(5));
+    let (ok, _, err) = f.call(&mut ui_s, weaken);
+    assert!(ok, "a clock set ahead does not end a fresh check: {err:?}");
+}
+
+#[test]
 fn settings_get_set_validation_batch4_bad_settings_reserved_pipes_and_chat_bounds() {
     let _why = br_testwhy::why!("d2ac660: settings set partial merge, validation error messages, reserved pipe names rejection, and chat bounds enforcement (agents.md 2.2, 3.10, 5)");
     let f = PortFixture::new();

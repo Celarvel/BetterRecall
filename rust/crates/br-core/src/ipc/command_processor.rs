@@ -151,7 +151,7 @@ impl ClientSession {
 
 struct PurgeTicket {
     scope: Option<PurgeScope>,
-    expires: DateTime<Utc>,
+    expires: Instant,
     span: Option<ChronoDuration>,
 }
 
@@ -173,7 +173,7 @@ impl Drop for ActiveExportGuard<'_> {
 struct DescribeTicket {
     capture_id: String,
     image: OutgoingImage,
-    expires: DateTime<Utc>,
+    expires: Instant,
     drop_at: Instant,
     provider: String,
     endpoint: String,
@@ -381,7 +381,7 @@ pub struct CommandDeps {
 }
 
 type RemovedHandler = Arc<dyn Fn(&PurgeNotice) + Send + Sync>;
-type EpochStamp = Mutex<(DateTime<Utc>, u64)>;
+type EpochStamp = Mutex<(Option<Instant>, u64)>;
 
 pub struct CommandProcessor {
     d: CommandDeps,
@@ -778,10 +778,10 @@ impl CommandProcessor {
             gate_callers,
             local_api,
             connect_audit: AuditThrottle::new(Duration::from_secs(60), 30, 512),
-            last_unlock: Mutex::new((DateTime::<Utc>::MIN_UTC, 0)),
-            last_presence: Mutex::new((DateTime::<Utc>::MIN_UTC, 0)),
-            last_no_hello_purge: Mutex::new((DateTime::<Utc>::MIN_UTC, 0)),
-            last_no_hello_purge_pw: Mutex::new((DateTime::<Utc>::MIN_UTC, 0)),
+            last_unlock: Mutex::new((None, 0)),
+            last_presence: Mutex::new((None, 0)),
+            last_no_hello_purge: Mutex::new((None, 0)),
+            last_no_hello_purge_pw: Mutex::new((None, 0)),
             now: Mutex::new(Arc::new(Utc::now)),
             status_heartbeat_ms: AtomicI64::new(60_000),
             idle_timeout_override_ms: AtomicI64::new(0),
@@ -2851,7 +2851,7 @@ impl CommandProcessor {
     }
 
     fn new_purge_token(&self, s: &mut ClientSession, scope: Option<PurgeScope>) -> String {
-        let now = self.now();
+        let now = self.monotonic_now();
         s.purge_tokens.retain(|_, v| v.expires > now);
         let mut bytes = [0u8; 16];
         win32::fill_random(&mut bytes);
@@ -2869,7 +2869,7 @@ impl CommandProcessor {
             token.clone(),
             PurgeTicket {
                 scope,
-                expires: now + ChronoDuration::seconds(30),
+                expires: now + Duration::from_secs(30),
                 span,
             },
         );
@@ -2917,11 +2917,10 @@ impl CommandProcessor {
                 if args.len() != 2 {
                     return Reply::err(usage);
                 }
-                let now = self.now();
                 let Some(ticket) = s.purge_tokens.remove(args[1]) else {
                     return Reply::err(Self::ERR_TOKEN);
                 };
-                if ticket.expires <= now {
+                if ticket.expires <= self.monotonic_now() {
                     return Reply::err(Self::ERR_TOKEN);
                 }
                 if ui
@@ -3000,16 +2999,10 @@ impl CommandProcessor {
                 if self.d.keys.wrong_account() {
                     return Reply::err(Self::ERR_WRONG_ACCOUNT);
                 }
-                let now = self.now();
                 let pw = self.d.password.as_deref();
-                let last_u = self.stamp(&self.last_unlock);
-                let recent_unlock =
-                    now.signed_duration_since(last_u) <= ChronoDuration::seconds(60);
-                let last_nh = self.stamp(&self.last_no_hello_purge);
-                let recent_nh = now.signed_duration_since(last_nh) <= ChronoDuration::seconds(60);
-                let last_nh_pw = self.stamp(&self.last_no_hello_purge_pw);
-                let recent_nh_pw =
-                    now.signed_duration_since(last_nh_pw) <= ChronoDuration::seconds(60);
+                let recent_unlock = self.recent(&self.last_unlock);
+                let recent_nh = self.recent(&self.last_no_hello_purge);
+                let recent_nh_pw = self.recent(&self.last_no_hello_purge_pw);
 
                 let locked_wipe = self.hello_missing() && recent_nh;
                 if args.len() == 1 {
@@ -3052,7 +3045,7 @@ impl CommandProcessor {
                             };
                         }
                         PasswordCheck::Ok => {
-                            self.set_stamp(&self.last_no_hello_purge_pw, now);
+                            self.set_stamp(&self.last_no_hello_purge_pw);
                         }
                     }
                 } else {
@@ -3293,12 +3286,12 @@ impl CommandProcessor {
         }
         self.unlocked_with_passphrase
             .store(passphrase_checked || rewrap, Ordering::Release);
-        self.set_stamp(&self.last_unlock, self.now());
+        self.set_stamp(&self.last_unlock);
 
         if (key_needs || require_passphrase) && rest.is_empty() {
             if !was_unlocked && self.d.agent.is_unlocked() {
                 self.d.agent.lock();
-                self.set_stamp(&self.last_unlock, self.now());
+                self.set_stamp(&self.last_unlock);
             }
             return Self::unlock_reply(false, None);
         }
@@ -3320,7 +3313,7 @@ impl CommandProcessor {
         let pw = self.d.password.as_deref();
         let pw_set = pw.is_some_and(UnlockPassword::is_set);
         if rest.is_empty() {
-            self.set_stamp(&self.last_no_hello_purge, self.now());
+            self.set_stamp(&self.last_no_hello_purge);
             return if pw_set {
                 Reply::err(Self::ERR_HELLO_MISSING)
             } else {
@@ -3378,7 +3371,7 @@ impl CommandProcessor {
 
     fn open_verified(&self, s: &ClientSession, what: &str) -> Reply {
         self.d.agent.open_read_gate();
-        self.set_stamp(&self.last_unlock, self.now());
+        self.set_stamp(&self.last_unlock);
         self.audit(s, what, 1, "");
         let until = self.d.agent.get_status().unlocked_until;
         Self::unlock_reply(true, until)
@@ -4200,12 +4193,13 @@ impl CommandProcessor {
         }
         let key_needed = !AiDefaults::key_optional(&ai.provider);
         let now = self.now();
+        let mono = self.monotonic_now();
         let mut all_tickets = self
             .describe_tickets
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let tickets = all_tickets.entry(s.id).or_default();
-        tickets.retain(|_, v| v.expires > now);
+        tickets.retain(|_, v| v.expires > mono);
         drop(all_tickets);
 
         match args[0].to_ascii_lowercase().as_str() {
@@ -4300,8 +4294,7 @@ impl CommandProcessor {
                     DescribeTicket {
                         capture_id: id.to_string(),
                         image: outgoing,
-                        expires: now
-                            + ChronoDuration::seconds(Self::DESCRIBE_TICKET_TTL.as_secs() as i64),
+                        expires: mono + Self::DESCRIBE_TICKET_TTL,
                         drop_at: Instant::now()
                             + Self::DESCRIBE_TICKET_TTL
                             + Duration::from_secs(1),
@@ -4328,7 +4321,7 @@ impl CommandProcessor {
                 let Some(ticket) = taken else {
                     return Reply::err(Self::ERR_TOKEN);
                 };
-                if ticket.expires <= now {
+                if ticket.expires <= mono {
                     return Reply::err(Self::ERR_TOKEN);
                 }
                 if let Some(locked) = self.lock_error_for(s) {
@@ -4413,29 +4406,25 @@ impl CommandProcessor {
         false
     }
 
-    fn set_stamp(&self, m: &EpochStamp, at: DateTime<Utc>) {
+    fn set_stamp(&self, m: &EpochStamp) {
         let epoch = self.pipe_lock_epoch.load(Ordering::SeqCst);
-        *m.lock().unwrap_or_else(|e| e.into_inner()) = (at, epoch);
+        *m.lock().unwrap_or_else(|e| e.into_inner()) = (Some(self.monotonic_now()), epoch);
     }
 
-    fn stamp(&self, m: &EpochStamp) -> DateTime<Utc> {
+    // PRIVACY: presence, unlock and token ages use the monotonic clock, so setting the PC clock back never makes an old check count as new.
+    fn recent(&self, m: &EpochStamp) -> bool {
         let (at, epoch) = *m.lock().unwrap_or_else(|e| e.into_inner());
-        if epoch == self.pipe_lock_epoch.load(Ordering::SeqCst) {
-            at
-        } else {
-            DateTime::<Utc>::MIN_UTC
-        }
+        epoch == self.pipe_lock_epoch.load(Ordering::SeqCst)
+            && at.is_some_and(|at| {
+                self.monotonic_now().saturating_duration_since(at) <= Duration::from_secs(60)
+            })
     }
 
     fn fresh_presence(&self) -> bool {
         if br_contracts::developer::active(&self.settings()) {
             return true;
         }
-        let last_u = self.stamp(&self.last_unlock);
-        let last_p = self.stamp(&self.last_presence);
-        let latest = last_u.max(last_p);
-        latest != DateTime::<Utc>::MIN_UTC
-            && self.now().signed_duration_since(latest) <= ChronoDuration::seconds(60)
+        self.recent(&self.last_unlock) || self.recent(&self.last_presence)
     }
 
     // PRIVACY: confirm-presence is accepted only over the trusted UI pipe and gates weakening privacy settings for 60 seconds.
@@ -4467,7 +4456,7 @@ impl CommandProcessor {
                     };
                 }
                 PasswordCheck::Ok => {
-                    self.set_stamp(&self.last_presence, self.now());
+                    self.set_stamp(&self.last_presence);
                     self.audit(s, "confirm-presence password", 1, "");
                     return Reply::ok("null".to_string());
                 }
@@ -4480,7 +4469,7 @@ impl CommandProcessor {
                 .agent
                 .verify_user_message(Self::PRESENCE_HELLO_MESSAGE, ct);
             if res.is_verified() {
-                self.set_stamp(&self.last_presence, self.now());
+                self.set_stamp(&self.last_presence);
                 self.audit(s, "confirm-presence hello", 1, "");
                 return Reply::ok("null".to_string());
             }
@@ -4496,7 +4485,7 @@ impl CommandProcessor {
             return Reply::err(Self::ERR_HELLO_MISSING);
         }
         if self.d.agent.is_unlocked() && !self.key_needs_passphrase() {
-            self.set_stamp(&self.last_presence, self.now());
+            self.set_stamp(&self.last_presence);
             Log::info(
                 "confirm-presence: no Hello or password on this PC; accepted from unlocked UI pipe",
             );
@@ -6118,7 +6107,7 @@ mod describe_ticket_tests {
                 height: 1,
                 redacted: false,
             },
-            expires: Utc::now(),
+            expires: Instant::now(),
             drop_at,
             provider: String::new(),
             endpoint: String::new(),

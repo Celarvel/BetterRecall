@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use br_contracts::{
     AiDefaults, AiShare, CaptureKind, ChatDetail, ChatEvent, ChatMessage, ChatRecord, ChatSource,
@@ -115,6 +115,7 @@ struct Pending {
     plans: Vec<Option<SharePlan>>,
     rank: i32,
     expires: DateTime<Utc>,
+    drop_at: Instant,
 }
 
 struct ApprovalEntry {
@@ -641,7 +642,7 @@ impl ChatService {
                 emit(err_event("token", "Invalid or expired token."));
                 return;
             };
-            if p.expires < self.now() {
+            if p.expires < self.now() || Instant::now() >= p.drop_at {
                 emit(err_event("token", "Invalid or expired token."));
                 return;
             }
@@ -1271,6 +1272,8 @@ impl ChatService {
                             plans,
                             rank,
                             expires,
+                            drop_at: Instant::now()
+                                + Duration::from_secs(Self::APPROVAL_LIFETIME_SECS as u64),
                         },
                     );
                 }
