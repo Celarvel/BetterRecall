@@ -2381,14 +2381,19 @@ fn a_lock_without_an_event_from_windows_still_pauses() {
     let dir = TempDir::new("s21-b9");
     let agent = common::make_test_host(&dir);
     let paused = || agent.pause_controller().has("lock");
-    agent.match_lock_state(None);
-    agent.match_lock_state(Some(false));
+    let now = br_agent::native::tick_count64() + 10_000;
+    agent.match_lock_state(None, now);
+    agent.match_lock_state(Some(false), now);
     assert!(!paused());
-    agent.match_lock_state(Some(true));
+    agent.match_lock_state(Some(true), now);
     assert!(paused());
-    agent.match_lock_state(None);
+    agent.match_lock_state(None, now);
     assert!(paused(), "an unknown state changes nothing");
-    agent.match_lock_state(Some(false));
+    for _ in 0..2 {
+        agent.match_lock_state(Some(false), now);
+        assert!(paused(), "one unlocked reading is not enough (review R6)");
+    }
+    agent.match_lock_state(Some(false), now);
     assert!(!paused());
     agent.shutdown();
 }
