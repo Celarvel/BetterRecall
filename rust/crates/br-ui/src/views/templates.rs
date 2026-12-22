@@ -281,7 +281,9 @@ impl ThumbnailCache {
         if generation != self.live_generation {
             return;
         }
-        self.live_pending.remove(&key);
+        if !self.live_pending.remove(&key) {
+            return;
+        }
         let (img, cost) = match decoded {
             Some((img, cost)) => (Some(img), cost),
             None => (None, 0),
@@ -880,6 +882,20 @@ mod tests {
             Some((tiny_image(), cost)),
             max,
         );
+    }
+
+    #[test]
+    fn image_of_a_removed_capture_is_not_cached_when_it_arrives_late_s21_g5() {
+        let _why = br_testwhy::why!("s21 G5: a thumbnail still loading while its capture was removed entered the cache afterwards; finish_live_fetch drops a result whose key is no longer pending");
+        let mut cache = ThumbnailCache::default();
+        assert!(cache.claim_thumb_fetch("x"));
+        let g = cache.live_generation();
+        cache.invalidate_capture("x");
+        cache.finish_live_fetch(ThumbnailCache::thumb_key("x"), g, Some((tiny_image(), 1)));
+        assert!(!cache.has_live(&ThumbnailCache::thumb_key("x")));
+        assert_eq!(0, cache.live_bytes());
+        fetch(&mut cache, "x", 1, 10);
+        assert!(cache.has_live(&ThumbnailCache::thumb_key("x")));
     }
 
     #[test]
