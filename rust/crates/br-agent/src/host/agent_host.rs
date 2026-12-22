@@ -4054,10 +4054,23 @@ impl AgentHost {
                     }
                 });
             }
-            let tip = format!("BetterRecall: {}", self.status_line());
-            let win_cb = win.clone();
-            win.invoke(move || win_cb.update_tip(&tip));
+            if let Some(tip) = self.status_tip() {
+                let win_cb = win.clone();
+                win.invoke(move || win_cb.update_tip(&tip));
+            }
         }
+    }
+
+    fn status_tip(&self) -> Option<String> {
+        let armed = self
+            .panic_presses
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .armed_at();
+        if armed.is_some_and(|at| at.elapsed() <= PanicPresses::WINDOW) {
+            return None;
+        }
+        Some(format!("BetterRecall: {}", self.status_line()))
     }
 
     pub fn sync_key_lock_pause(pause: &PauseController, store_open: bool, needs_passphrase: bool) {
@@ -7693,5 +7706,34 @@ mod audio_switch_off_tests {
         assert!(matches!(system.recv_timeout(wait), Ok(Some(_))), "system speech stays");
         assert_eq!(1, st.take_unwanted(false, true).len());
         assert!(st.finishing.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod tray_text_tests {
+    use super::*;
+
+    #[test]
+    fn the_press_again_hint_stays_in_the_tray_tip() {
+        let _why = br_testwhy::why!("S21-B15: the status tick replaced the tray tip 'Press the key again to delete' within a second of the first panic press; it leaves the tip alone while the second press is awaited");
+        let base = std::env::var_os("BR_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let home = base.join(format!("s21-b15-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let core = CoreHost::create_with_hello_probe(
+            br_contracts::CoreHostOptions { home: home.clone(), install_dir: home.clone() },
+            false,
+        );
+        let host = AgentHost::new(
+            core,
+            AgentOptions { install_dir: home.clone(), home: home.clone(), autostart: false },
+        );
+        assert!(host.status_tip().is_some());
+        let now = Instant::now();
+        host.panic_presses.lock().unwrap().press(now, 5);
+        assert_eq!(None, host.status_tip());
+        host.panic_presses.lock().unwrap().expire(now);
+        assert!(host.status_tip().is_some());
+        host.shutdown();
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
