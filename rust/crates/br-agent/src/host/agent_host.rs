@@ -216,6 +216,7 @@ struct AudioSourcesState {
     system_no_device: bool,
     mic_no_device: bool,
     device_list_note_logged: bool,
+    finishing: Vec<Arc<TranscriptSource>>,
 }
 
 struct AutoUpdateHandle {
@@ -372,6 +373,7 @@ pub struct AgentHost {
     audio_models_ok: AtomicBool,
     audio_models_checked_at: AtomicI64,
     audio_sync: Mutex<()>,
+    audio_paused_at: AtomicI64,
     save_lock: Mutex<()>,
     bench_lock: Mutex<()>,
     bench_cancels: Mutex<Vec<std::sync::Weak<CancelSource>>>,
@@ -763,9 +765,11 @@ impl AgentHost {
                 system_no_device: false,
                 mic_no_device: false,
                 device_list_note_logged: false,
+                finishing: Vec::new(),
             }),
             session_meter: Mutex::new(Weak::new()),
             audio_sync: Mutex::new(()),
+            audio_paused_at: AtomicI64::new(0),
             save_lock: Mutex::new(()),
             bench_lock: Mutex::new(()),
             bench_cancels: Mutex::new(Vec::new()),
@@ -1528,6 +1532,17 @@ impl AgentHost {
                 }
             });
         }
+        {
+            let me = Arc::downgrade(self);
+            self.pause.on_changed(move || {
+                if let Some(h) = me.upgrade() {
+                    let was_paused = h.audio_paused_at.load(Ordering::Acquire) != 0;
+                    if !h.audio_pause(tick_count64()).0 && was_paused {
+                        h.sync_audio_sources_async();
+                    }
+                }
+            });
+        }
         self.pause.on_expired(|r| {
             if r == "user" || r == "ipc" {
                 AgentLog::info(&format!("resumed ({r} pause ended)"));
@@ -2189,6 +2204,57 @@ impl AgentHost {
         m
     }
 
+    pub const AUDIO_PAUSE_CLOSE_MS: i64 = 10_000;
+
+    pub fn audio_pause_state(paused_at: &AtomicI64, paused: bool, now_ms: i64) -> (bool, bool) {
+        if !paused {
+            paused_at.store(0, Ordering::Release);
+            return (false, false);
+        }
+        let now = now_ms.max(1);
+        let since = match paused_at.compare_exchange(0, now, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => now,
+            Err(at) => at,
+        };
+        (true, now - since >= Self::AUDIO_PAUSE_CLOSE_MS)
+    }
+
+    fn audio_pause(&self, now_ms: i64) -> (bool, bool) {
+        Self::audio_pause_state(&self.audio_paused_at, self.pause.continuous_paused(true), now_ms)
+    }
+
+    // PRIVACY: a pause or lock that lasts closes the microphone and loopback streams and rests the session meter; the meter wakes before any stream opens again.
+    fn sync_audio_pause(&self, paused: bool, close: bool, now_ms: i64) {
+        let meter = self
+            .session_meter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upgrade();
+        if close {
+            self.loopback.set_suspended(true, now_ms);
+            if let Some(m) = meter {
+                m.set_idle(true);
+            }
+        } else if !paused {
+            if let Some(m) = meter {
+                m.set_idle(false);
+            }
+            self.loopback.set_suspended(false, now_ms);
+        }
+    }
+
+    fn drop_finished_audio(&self) {
+        let done: Vec<Arc<TranscriptSource>> = {
+            let mut st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
+            let (done, busy) = std::mem::take(&mut st.finishing)
+                .into_iter()
+                .partition(|s| Arc::strong_count(s) == 1);
+            st.finishing = busy;
+            done
+        };
+        drop(done);
+    }
+
     fn sync_audio_sources(self: &Arc<Self>) {
         if !self.capture_started.load(Ordering::Acquire) {
             return;
@@ -2209,8 +2275,11 @@ impl AgentHost {
         let want_system = s.audio.system && s.capture.consented;
         let want_mic = s.audio.mic && s.capture.consented;
         let now = tick_count64();
+        let (paused, close) = self.audio_pause(now);
+        self.sync_audio_pause(paused, close, now);
 
         let mut to_stop = Vec::new();
+        let mut to_finish = Vec::new();
         let (open_system, open_mic) = {
             let mut st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
             if st.mic_audio.as_ref().is_some_and(|m| m.mic_lost()) {
@@ -2227,13 +2296,28 @@ impl AgentHost {
                 st.mic_retry.succeeded();
                 st.mic_no_device = false;
             }
+            if close {
+                to_finish.extend(st.system_audio.take());
+                to_finish.extend(st.mic_audio.take());
+                st.finishing.extend(to_finish.iter().cloned());
+                st.system_retry.succeeded();
+                st.mic_retry.succeeded();
+                st.system_no_device = false;
+                st.mic_no_device = false;
+            }
             (
-                want_system && st.system_audio.is_none() && st.system_retry.due(now),
-                want_mic && st.mic_audio.is_none() && st.mic_retry.due(now),
+                want_system && !paused && st.system_audio.is_none() && st.system_retry.due(now),
+                want_mic && !paused && st.mic_audio.is_none() && st.mic_retry.due(now),
             )
         };
         for old in to_stop {
             old.stop();
+        }
+        if !to_finish.is_empty() {
+            AgentLog::info("audio streams closed while paused");
+        }
+        for old in to_finish {
+            old.finish();
         }
 
         let open = |name: &str, loopback: Option<Arc<LoopbackHub>>| {
@@ -2305,7 +2389,15 @@ impl AgentHost {
     }
 
     fn audio_needs_sync_now(&self, s: &Settings) -> bool {
+        let (paused, close) = self.audio_pause(tick_count64());
+        let suspended = self.loopback.suspended();
         let st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
+        if paused {
+            return close && (!suspended || st.system_audio.is_some() || st.mic_audio.is_some());
+        }
+        if suspended {
+            return true;
+        }
         Self::audio_needs_sync(
             s.audio.system && s.capture.consented,
             st.system_audio.is_some(),
@@ -2409,15 +2501,13 @@ impl AgentHost {
 
     fn clear_audio(&self) {
         crate::host::gate_signals::clear();
-        let (sys, mic) = {
+        let sources: Vec<Arc<TranscriptSource>> = {
             let st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
-            (st.system_audio.clone(), st.mic_audio.clone())
+            let open = st.system_audio.iter().chain(st.mic_audio.iter());
+            open.chain(st.finishing.iter()).cloned().collect()
         };
-        if let Some(s) = sys {
+        for s in sources {
             s.clear();
-        }
-        if let Some(m) = mic {
-            m.clear();
         }
     }
 
@@ -2433,15 +2523,15 @@ impl AgentHost {
     }
 
     fn stop_audio(&self) {
-        let (sys, mic) = {
+        let sources = {
             let mut st = self.audio_sources.lock().unwrap_or_else(|e| e.into_inner());
-            (st.system_audio.take(), st.mic_audio.take())
+            let mut list = std::mem::take(&mut st.finishing);
+            list.extend(st.system_audio.take());
+            list.extend(st.mic_audio.take());
+            list
         };
-        if let Some(s) = sys {
+        for s in sources {
             s.stop();
-        }
-        if let Some(m) = mic {
-            m.stop();
         }
         self.loopback.stop();
     }
@@ -3800,6 +3890,7 @@ impl AgentHost {
         if cap_started && self.audio_needs_sync_now(&s) {
             self.sync_audio_sources();
         }
+        self.drop_finished_audio();
         let _ = self.loopback.check_health(tick_count64());
         let now_ms = tick_count64();
         let mut dropping_changed = false;
