@@ -76,6 +76,7 @@ struct ServerConfig {
     cut_after: Option<usize>,
     fail_500_remaining: usize,
     fail_503_remaining: usize,
+    fail_429_remaining: usize,
     bad_range_remaining: usize,
     cut_next: Option<usize>,
     requests: Vec<RecordedRequest>,
@@ -207,6 +208,14 @@ fn handle_conn(mut stream: TcpStream, config: &Arc<Mutex<ServerConfig>>) {
         } else {
             false
         };
+        if cfg.fail_429_remaining > 0 {
+            cfg.fail_429_remaining -= 1;
+            let _ = write!(
+                stream,
+                "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            return;
+        }
         let redirect = cfg.redirects.get(&path).cloned();
         let file_data = cfg.files.get(&path).cloned();
         (
@@ -1660,4 +1669,65 @@ fn whole_component_include_keeps_the_backend_filter() {
     assert!(!sel.wants_file("sig", &comp.files[2]), "the ONNX graph stays out");
     sel.include(&catalog, "sig", Some(&["vision.onnx".to_string()]));
     assert!(sel.wants_file("sig", &comp.files[2]), "named after a failover: it comes");
+}
+
+#[test]
+fn a_failed_connection_later_in_the_download_is_retried() {
+    let _why = br_testwhy::why!("C11 one failed connection at the start of any file ended the whole model download as Offline; only the first request of the run gives up at once");
+    let dir = TestDir::new("connect-later");
+    let data: Vec<(&str, &[u8])> = vec![("a.bin", b"first"), ("b.bin", b"second"), ("manifest.json", b"m")];
+    let files = data.iter().map(|(n, d)| (format!("/comp/{n}"), d.to_vec())).collect();
+    let server = LocalHttpServer::start(files);
+    let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    server
+        .config
+        .lock()
+        .unwrap()
+        .redirects
+        .insert("/comp/b.bin".to_string(), format!("http://{closed}/b.bin"));
+    let comp = Component {
+        id: "comp".to_string(),
+        sets: vec!["full".to_string()],
+        bytes: 0,
+        files: data.iter().map(|(n, d)| catalog_file(n, d)).collect(),
+    };
+    let catalog = make_test_catalog(&server.base_url(), vec![comp]);
+    let opts = InstallOptions::for_catalog(&catalog)
+        .with_downloader(Downloader::new().with_retry_delays(vec![Duration::from_secs(1); 3]));
+    let config = Arc::clone(&server.config);
+    let heal = thread::spawn(move || {
+        for _ in 0..1000 {
+            let mut c = config.lock().unwrap();
+            if c.requests.iter().any(|r| r.path == "/comp/b.bin") {
+                c.redirects.clear();
+                return;
+            }
+            drop(c);
+            thread::sleep(Duration::from_millis(10));
+        }
+    });
+    let report = install_components(
+        &dir.path().join("models"),
+        &catalog.components_for(ModelSet::Full),
+        &opts,
+        &NoFetchProgress,
+        &|| false,
+    )
+    .expect("the second try gets the file");
+    heal.join().unwrap();
+    assert_eq!(3, report.downloaded_files);
+}
+
+#[test]
+fn too_many_requests_waits_as_told_and_retries() {
+    let _why = br_testwhy::why!("C11 a 429 from the model host ended the download; 408 and 429 are retried like 5xx and Retry-After is honoured");
+    let dir = TestDir::new("retry-after");
+    let server = LocalHttpServer::start(HashMap::from([("/m.bin".to_string(), b"data".to_vec())]));
+    server.config.lock().unwrap().fail_429_remaining = 1;
+    let started = std::time::Instant::now();
+    Downloader::new()
+        .with_retry_delays(vec![Duration::from_millis(1)])
+        .download_file(&server.url("/m.bin"), &dir.path().join("m.bin"), 4, &sha256_hex(b"data"), &NoFetchProgress, &|| false)
+        .expect("429 once then 200");
+    assert!(started.elapsed() >= Duration::from_secs(1));
 }
