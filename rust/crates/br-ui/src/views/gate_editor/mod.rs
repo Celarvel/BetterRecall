@@ -606,7 +606,9 @@ impl GateEditor {
             .and_then(|n| self.doc.as_ref().and_then(|d| graph::rule_index(d, &n)))
             .or_else(|| self.rule_count().gt(&0).then_some(0));
         self.select_rule(idx, window, cx);
-        self.text_changed(window, cx);
+        if self.view == EditorView::Code {
+            self.sync_code(false, window, cx);
+        }
     }
 
     fn follow_outside_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -792,9 +794,7 @@ impl GateEditor {
     fn after_text_replaced(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reparse(cx);
         self.code_stale = true;
-        if self.view == EditorView::Code {
-            self.sync_code(window, cx);
-        }
+        self.text_changed(window, cx);
         let idx = self.selected_rule;
         self.load_graph(idx, window, cx);
         cx.notify();
@@ -802,7 +802,7 @@ impl GateEditor {
 
     fn text_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.view == EditorView::Code {
-            self.sync_code(window, cx);
+            self.sync_code(true, window, cx);
         }
     }
 
@@ -814,14 +814,20 @@ impl GateEditor {
         }
     }
 
-    fn sync_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn sync_code(&mut self, keep_history: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.code_stale {
             return;
         }
         self.code_stale = false;
         self.suppress_code_event = true;
         let text = self.text.clone();
-        self.code.update(cx, |st, cx| st.set_value(text, window, cx));
+        self.code.update(cx, |st, cx| {
+            if keep_history {
+                st.replace_all(text, window, cx);
+            } else {
+                st.set_value(text, window, cx);
+            }
+        });
         self.suppress_code_event = false;
         self.update_diagnostics(cx);
     }
@@ -996,7 +1002,8 @@ impl GateEditor {
         self.text = text;
         self.reparse(cx);
         self.code_stale = true;
-        self.sync_code(window, cx);
+        self.sync_code(true, window, cx);
+        self.focus_view(window, cx);
         cx.notify();
     }
 
@@ -1021,7 +1028,8 @@ impl GateEditor {
         self.selected_rule = Some(idx);
         self.reparse(cx);
         self.code_stale = true;
-        self.sync_code(window, cx);
+        self.sync_code(true, window, cx);
+        self.focus_view(window, cx);
         cx.notify();
     }
 
@@ -1032,8 +1040,8 @@ impl GateEditor {
         match view {
             EditorView::Code => {
                 self.view = EditorView::Code;
-                self.sync_code(window, cx);
-                self.code.update(cx, |st, cx| st.focus(window, cx));
+                self.sync_code(false, window, cx);
+                self.focus_view(window, cx);
             }
             EditorView::Visual => {
                 if self.parse_error.is_some() {
@@ -1045,11 +1053,18 @@ impl GateEditor {
                 let idx = self.selected_rule.filter(|i| *i < self.rule_count()).or_else(|| (self.rule_count() > 0).then_some(0));
                 self.selected_rule = idx;
                 self.load_graph(idx, window, cx);
-                window.focus(&self.canvas_focus.clone(), cx);
+                self.focus_view(window, cx);
             }
         }
         self.status = None;
         cx.notify();
+    }
+
+    fn focus_view(&self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.view {
+            EditorView::Code => self.code.update(cx, |st, cx| st.focus(window, cx)),
+            EditorView::Visual => window.focus(&self.canvas_focus, cx),
+        }
     }
 
     pub(crate) fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1131,6 +1146,7 @@ impl GateEditor {
         self.errors.clear();
         self.status = None;
         self.after_text_replaced(window, cx);
+        self.focus_view(window, cx);
     }
 
     fn request_close(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> bool {
