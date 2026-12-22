@@ -4543,3 +4543,92 @@ fn delete_everything_removes_read_only_files() {
     assert_eq!(delete_everything(&env).expect("uninstall"), deleted_except(Vec::new()));
     assert!(!env.ctx.home.exists());
 }
+
+struct OpenModel {
+    downloading: AtomicBool,
+    held: Mutex<Option<fs::File>>,
+}
+
+impl Progress for OpenModel {
+    fn step(&self, step: Step) {
+        if step == Step::DownloadingModels {
+            self.downloading.store(true, AtomicOrdering::SeqCst);
+        } else if step == Step::Closing && self.downloading.load(AtomicOrdering::SeqCst) {
+            self.held.lock().unwrap().take();
+        }
+    }
+    fn bytes(&self, _done: u64, _total: u64) {}
+    fn cancelled(&self) -> bool {
+        false
+    }
+}
+
+fn install_with_models(env: &TestEnv, catalog: Catalog, progress: &dyn Progress) -> Outcome {
+    let exe = env.build_installer("setup", b"MZ-STUB", "0.3.0-dev", &[(InstallLayout::AGENT_EXE, b"agent")]);
+    let mut ctx = env.ctx.clone();
+    ctx.start_after = true;
+    install_with_progress(
+        &ctx,
+        &exe,
+        &InstallOpts {
+            model_mode: ModelMode::Minimal,
+            catalog: Some(catalog),
+            ..Default::default()
+        },
+        available_disk_space,
+        progress,
+    )
+    .expect("install")
+}
+
+#[test]
+fn install_closes_the_app_opened_during_the_download_to_replace_a_model() {
+    let _why = br_testwhy::why!("s21 I3 (c399deff): BetterRecall opened during Setup's model download kept an old model open and the install ended with 'is open in another program'; Setup closes it, replaces the file and opens it again");
+    use br_installer::{TestHookEvent, TestHookGuard};
+    let env = TestEnv::new("i3-open-model");
+    let (_server, catalog) = start_tiny_model_server();
+    let comp = catalog.components_for(br_fetch::ModelSet::Minimal)[0];
+    let file = comp.files.iter().find(|f| f.path != "manifest.json").unwrap();
+    let model = env.ctx.home.join("models").join(&comp.id).join(&file.path);
+    write_file(&model);
+    let progress = OpenModel {
+        downloading: AtomicBool::new(false),
+        held: Mutex::new(Some(hold_open(&model))),
+    };
+    let hooks = TestHookGuard::install(true);
+    hooks.pretend_ui_was_open();
+    let out = install_with_models(&env, catalog.clone(), &progress);
+    assert_eq!(out, Outcome::Installed { version: "0.3.0-dev".to_string(), models: ModelsResult::Complete });
+    let events = hooks.events();
+    let after = &events[events.iter().position(|e| *e == TestHookEvent::DownloadModels).unwrap()..];
+    let count = |wanted: TestHookEvent| after.iter().filter(|e| **e == wanted).count();
+    assert_eq!((count(TestHookEvent::StartAgent), count(TestHookEvent::StartUi)), (1, 1), "{events:?}");
+}
+
+#[test]
+fn install_restarts_the_agent_opened_during_the_download() {
+    let _why = br_testwhy::why!("s21 I3 (c399deff): an agent the user started during Setup's model download was not restarted and ran on without the new models");
+    use br_installer::{TestHookEvent, TestHookGuard};
+    let env = TestEnv::new("i3-agent-opened");
+    let (_server, catalog) = start_tiny_model_server();
+    let name: Vec<u16> = PipeNames::agent_mutex_for(&env.ctx.home).encode_utf16().chain(Some(0)).collect();
+    // SAFETY: name is a NUL-terminated UTF-16 mutex name alive across the call.
+    let agent = unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) }.expect("agent mutex");
+    let hooks = TestHookGuard::install(true);
+    install_with_models(&env, catalog, &br_installer::NoProgress);
+    let events = hooks.events();
+    let download = events.iter().position(|e| *e == TestHookEvent::DownloadModels).unwrap();
+    assert_eq!(
+        events[download + 1..],
+        [
+            TestHookEvent::AcquireSetupMutex,
+            TestHookEvent::CloseRunning,
+            TestHookEvent::StartAgent,
+            TestHookEvent::ReleaseSetupMutex
+        ]
+    );
+    // SAFETY: agent is the handle from CreateMutexW above and is closed once.
+    unsafe {
+        let _ = CloseHandle(agent);
+    }
+}

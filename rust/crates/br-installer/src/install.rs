@@ -148,6 +148,7 @@ pub enum TestHookEvent {
     ReleaseSetupMutex,
     CloseRunning,
     StartAgent,
+    StartUi,
     DownloadModels,
     DeleteTpmKey,
 }
@@ -155,6 +156,7 @@ pub enum TestHookEvent {
 struct TestHookState {
     events: Vec<TestHookEvent>,
     stub_start_agent: bool,
+    ui_was_open: bool,
 }
 
 thread_local! {
@@ -174,9 +176,19 @@ impl TestHookGuard {
             *cell.borrow_mut() = Some(TestHookState {
                 events: Vec::new(),
                 stub_start_agent,
+                ui_was_open: false,
             });
         });
         Self { _private: () }
+    }
+
+    #[doc(hidden)]
+    pub fn pretend_ui_was_open(&self) {
+        TEST_HOOKS.with(|cell| {
+            if let Some(s) = cell.borrow_mut().as_mut() {
+                s.ui_was_open = true;
+            }
+        });
     }
 
     #[doc(hidden)]
@@ -216,16 +228,17 @@ fn close_running_hooked(ctx: &Ctx) -> Result<bool, InstallError> {
 
 fn close_running_hooked_report(ctx: &Ctx) -> Result<Closed, InstallError> {
     record_hook(TestHookEvent::CloseRunning);
-    close_running_report(ctx)
+    let mut closed = close_running_report(ctx)?;
+    closed.ui_visible |= TEST_HOOKS.with(|cell| cell.borrow().as_ref().is_some_and(|s| s.ui_was_open));
+    Ok(closed)
 }
 
 fn free_model_files(
     ctx: &Ctx,
     progress: &dyn Progress,
-    may_close: bool,
     early: &std::cell::Cell<Option<bool>>,
 ) -> bool {
-    if !may_close || !ctx.start_after {
+    if !ctx.start_after {
         return false;
     }
     progress.step(Step::Closing);
@@ -577,7 +590,7 @@ where
         (chosen, _) => chosen,
     };
 
-    let agent_started = {
+    {
         // LOCK: hold setup mutex across agent stop, folder swap, and registration so the agent and MCP relay wait for the swap to finish.
         let _mutex = acquire_setup_mutex(&ctx.home)?;
 
@@ -627,23 +640,18 @@ where
         restart_on_exit.armed = false;
         if ctx.start_after && model_plan.is_none() {
             start_agent(ctx)?;
-            true
-        } else {
-            false
         }
-    };
+    }
 
     let models = if let Some((ref cat, set)) = model_plan {
         progress.step(Step::DownloadingModels);
         let early = std::cell::Cell::new(None::<bool>);
-        let free_files = || free_model_files(ctx, progress, agent_started, &early);
-        let (result, mut downloaded_files) =
+        let free_files = || free_model_files(ctx, progress, &early);
+        let (result, downloaded_files) =
             download_models_set(&ctx.home, cat, set, progress, &free_files);
-        if early.get().is_some() {
-            downloaded_files = downloaded_files.max(1);
-        }
         let measure = setup_bench_requested() && downloaded_files > 0 && result == ModelsResult::Complete;
-        if downloaded_files > 0 && agent_started {
+        let opened_meanwhile = early.get().is_some() || (downloaded_files > 0 && agent_running(ctx));
+        if ctx.start_after && opened_meanwhile {
             progress.step(Step::Closing);
             let _mutex = acquire_setup_mutex(&ctx.home)?;
             let closed = close_running_hooked_report(ctx)?;
@@ -1097,7 +1105,7 @@ fn modify_with_progress_inner(
 
             progress.step(Step::DownloadingModels);
             let early = std::cell::Cell::new(None::<bool>);
-            let free_files = || free_model_files(ctx, progress, true, &early);
+            let free_files = || free_model_files(ctx, progress, &early);
             let (result, downloaded_files) =
                 download_models_set(&ctx.home, &cat, set, progress, &free_files);
             let closed_for_replace = early.get().is_some();
@@ -1258,6 +1266,7 @@ fn start_agent(ctx: &Ctx) -> Result<(), InstallError> {
 }
 
 fn start_ui(ctx: &Ctx) {
+    record_hook(TestHookEvent::StartUi);
     let ui = ctx.install_dir.join(InstallLayout::UI_EXE);
     log_line(&ctx.home, &format!("reopening {}", ui.display()));
     if is_start_agent_stubbed() || !ui.is_file() {
