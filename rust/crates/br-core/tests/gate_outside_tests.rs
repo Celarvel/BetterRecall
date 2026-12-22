@@ -133,3 +133,20 @@ fn deleted_rows_do_not_close_a_gate_subscription() {
     let closed = c2.read_line_timeout(Duration::from_secs(5), &CancelToken::none());
     assert!(matches!(closed, Ok(None)), "a purge closes the stream: {closed:?}");
 }
+
+#[test]
+fn localhost_api_and_pipe_accept_the_same_message_names_r10() {
+    let _why = br_testwhy::why!("0.7.1 R10: gate emit on the pipe and gate_emit in MCP accept ':' in message names, the localhost API refused it; all three use one check");
+    let o = Outside::new();
+    let _ = o.ask("gate emit door:open");
+    assert!(matches!(o.calls().as_slice(), [GateCall::Emit { message, .. }] if message == "door:open"));
+    for path in ["/gate/emit/door:open", "/gate/emit/door%3Aopen", "/hook/door:open"] {
+        match route("POST", path, "", b"") {
+            Ok(Route::Line(line)) => assert_eq!("gate emit door:open", line),
+            _ => panic!("{path} was refused"),
+        }
+    }
+    for path in ["/gate/emit/a%20b", "/hook/a%0Ab", "/gate/emit/%C4%91"] {
+        assert!(route("POST", path, "", b"").is_err(), "{path}");
+    }
+}
