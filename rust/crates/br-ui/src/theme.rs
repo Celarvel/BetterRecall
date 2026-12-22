@@ -195,7 +195,7 @@ fn install_fluent(
         c.switch_thumb = fluent.toggle_knob_off;
 
         c.danger = fluent.system_critical;
-        c.danger_foreground = fluent.text_on_accent_primary;
+        c.danger_foreground = fluent.text_inverse;
         c.danger_hover = fluent.system_critical.opacity(0.9);
         c.danger_active = fluent.system_critical.opacity(0.8);
         c.button_danger = fluent.danger_fill;

@@ -113,6 +113,16 @@ fn user_folder_is_hidden_and_comes_back_for_every_name() {
 }
 
 #[test]
+fn a_hidden_user_folder_is_reported_s21h_r3() {
+    let _why = br_testwhy::why!("s21h review R3: only the number of secrets was reported, so a message with just the user folder replaced was sent without the preview that the consent text promises");
+    let folder = "C:\\Users\\Ann";
+    let hidden = redact_rule("a = 'C:\\Users\\Ann\\a.ps1'", Some(folder), None);
+    assert_eq!(0, hidden.count);
+    assert!(hidden.hides_user_folder());
+    assert!(!redact_rule("a = 'D:\\a.ps1'", Some(folder), None).hides_user_folder());
+}
+
+#[test]
 fn values_from_the_request_are_put_back_but_never_reported_missing() {
     let _why = br_testwhy::why!("s20 F3: an address typed in the AI Rule Assist request was sent as [redacted], so the AI could not use it; it is a placeholder that comes back in the answer, and leaving it out is not a dropped value");
     let r = redact_for_send("Door", "a = \"bob@example.com\"", "mail alice@example.com and bob@example.com", true, &BasicTextRedactor);

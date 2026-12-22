@@ -1486,7 +1486,6 @@ impl GateEditor {
         let name = a.target_name.clone();
         let rule = a.rule_toml.clone();
         let hide_warn = a.dont_show_warn && !a.warn_hidden;
-        let preview_seen = a.preview_seen;
         if hide_warn {
             a.warn_hidden = true;
         }
@@ -1524,11 +1523,15 @@ impl GateEditor {
                 }
                 match res {
                     Ok(preview) => {
-                        let count = preview.redacted;
+                        let s = this.agent.settings();
+                        let notice = rule_assist::preview_notice(&preview.provider, &s.ai.model);
+                        let mut show = true;
                         if let Some(a) = this.assist.as_mut() {
-                            a.redacted_count = count;
+                            a.redacted_count = preview.redacted;
+                            a.preview_notice = notice;
+                            show = rule_assist::needs_preview(&preview, notice, &s.ui.notices_hidden, a.preview_seen);
                         }
-                        if !preview_seen || count > 0 {
+                        if show {
                             if let Some(a) = this.assist.as_mut() {
                                 a.step = rule_assist::RuleAssistStep::Preview(preview);
                             }
@@ -1560,22 +1563,15 @@ impl GateEditor {
         let rule = a.rule_toml.clone();
         let target_idx = a.target_idx;
         let placeholder_count = a.redacted_count;
-        let mark_preview = !a.preview_seen;
-        a.preview_seen = true;
+        let notice = a.preview_notice;
+        a.preview_seen = Some(notice);
         a.error = None;
         a.cancel = rule_assist::SendCancel::default();
         let ct = a.cancel.token();
         a.step = rule_assist::RuleAssistStep::Busy(tr("Waiting for AI…").to_string());
         cx.notify();
 
-        let next_hidden = if mark_preview {
-            rule_assist::append_notice(
-                &self.agent.settings().ui.notices_hidden,
-                rule_assist::NOTICE_PREVIEW,
-            )
-        } else {
-            None
-        };
+        let next_hidden = rule_assist::append_notice(&self.agent.settings().ui.notices_hidden, notice);
         let full_doc = self.text.clone();
         let agent = self.agent.clone();
         let payload = serde_json::json!({
