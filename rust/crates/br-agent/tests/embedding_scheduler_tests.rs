@@ -16,6 +16,7 @@ use br_contracts::{
 };
 use br_core::{CancelSource, CancelToken, StoreError};
 
+use br_agent::host::gate_signals;
 use br_agent::scheduling::{
     EmbeddingScheduler, EmbeddingStore, Governance, GovernanceInputs, UserNotificationState,
 };
@@ -2297,7 +2298,7 @@ fn a_locked_store_keeps_the_capture_and_its_image_until_the_vector_is_saved() {
         .expect("space");
     other.exec_batch("BEGIN IMMEDIATE").expect("lock");
     let unlock = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(6500));
+        thread::sleep(Duration::from_secs(9));
         other.exec_batch("ROLLBACK").expect("unlock");
     });
     let wait = sched.step(&CancelToken::none());
@@ -2396,11 +2397,21 @@ fn a_filtered_capture_is_dropped_once_the_store_accepts_it() {
     rs.store.set_embedding_lease_timeout(Duration::ZERO);
     let store = FlakyStore::new(&rs.store, CONSTRAINT, 1);
     let (sched, sup) = flaky_sched(store, Settings::default());
+    gate_signals::set_wanted(gate_signals::WANT_MODEL);
+    let flagged = || {
+        gate_signals::drain()
+            .iter()
+            .filter(|s| matches!(s, gate_signals::Signal::ModelFlagged { .. }))
+            .count()
+    };
     sched.step(&CancelToken::none());
     assert_eq!("store-error", sched.last_decision());
+    assert_eq!(0, flagged(), "rules hear of it once, after the drop");
     assert_eq!(0, sched.dropped());
     assert_eq!(1, rs.pending());
     sched.step(&CancelToken::none());
+    assert_eq!(1, flagged());
+    gate_signals::set_wanted(0);
     assert_eq!(1, sched.dropped());
     assert_eq!(0, rs.pending());
     assert_eq!(0, rs.store.keyframe_count_for_test().unwrap());
@@ -2446,7 +2457,7 @@ fn replay_frames_are_stored_after_a_short_lock() {
     let other = rs.raw_store_db();
     other.exec_batch("BEGIN IMMEDIATE").expect("lock");
     let unlock = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(6500));
+        thread::sleep(Duration::from_secs(9));
         other.exec_batch("ROLLBACK").expect("unlock");
     });
     let f = br_contracts::NewReplayFrame {

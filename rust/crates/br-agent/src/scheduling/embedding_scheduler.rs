@@ -1009,12 +1009,12 @@ impl EmbeddingScheduler {
 
     // PRIVACY: Drop the capture from the store immediately when the NSFW filter rejects it; if the store refuses, the job stays queued there and the filter sees it again.
     fn drop_nsfw(&self, store: &Arc<dyn EmbeddingStore>, job: &PendingJob) -> Result<(), JobErr> {
-        if job.fresh {
-            crate::host::gate_signals::nsfw_flagged();
-        }
         store
             .drop_capture(&job.id, "nsfw")
             .map_err(|e| JobErr::Store(e.to_string()))?;
+        if job.fresh {
+            crate::host::gate_signals::nsfw_flagged();
+        }
         self.inner.store_failures.store(0, Ordering::Release);
         Ok(())
     }
