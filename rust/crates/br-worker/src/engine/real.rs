@@ -5970,6 +5970,13 @@ mod tests {
         let on_npu = Some((ModelCatalog::SIGLIP.to_string(), "NPU".to_string()));
         let on_cpu = Some((gemma.to_string(), "CPU".to_string()));
         assert_eq!(on_npu, chosen(&rows, 1000.0));
+        rows[1].mem_mb = Some(5000.0);
+        assert_eq!(on_npu, chosen(&rows, 1000.0), "a failed row over the budget still counts as failed");
+        assert_eq!(
+            Some(3),
+            DevicePolicy::choose_in_budget(&rows, gemma, ModelCatalog::SIGLIP, 1000.0)
+                .and_then(|p| rows.iter().position(|o| std::ptr::eq(o, p)))
+        );
         rows[3].mem_mb = Some(5000.0);
         assert_eq!(on_cpu, chosen(&rows, 1000.0), "over the memory budget");
         rows[3].ok = false;
