@@ -31,7 +31,9 @@ use gpui_component::{Root, TitleBar};
 
 use crate::agent::{PipeAgent, PipeUiEvent, UiExitPolicy};
 use crate::args::{LaunchArgs, Page, resolve_demo_assets_dir};
-use crate::mock::{AgentApi, MockAgent};
+use crate::mock::AgentApi;
+#[cfg(any(test, mock_agent))]
+use crate::mock::MockAgent;
 use crate::platform::events::{AppSignal, EventListener, EventNames, acquire_single_instance};
 use crate::views::launcher::{LauncherView, ShowMainCallback};
 use crate::views::shell::MainShell;
@@ -105,6 +107,43 @@ fn launcher_settings_changed(
     view.on_settings_changed(window, cx);
 }
 
+#[cfg(any(test, mock_agent))]
+fn start_mock(args: &LaunchArgs, cx: &mut App) -> Option<Arc<dyn AgentApi>> {
+    if !args.mock {
+        return None;
+    }
+    let m: Arc<dyn AgentApi> = match args.mock_now {
+        Some(now) => Arc::new(MockAgent::with_now(args.mock_options(), now)),
+        None => Arc::new(MockAgent::new(args.mock_options())),
+    };
+    if args.mock_theme.is_some() || args.mock_accent.is_some() || args.mock_lang.is_some() {
+        let mut s = m.settings();
+        if let Some(t) = &args.mock_theme {
+            s.ui.theme = t.clone();
+        }
+        if let Some(a) = &args.mock_accent {
+            s.ui.catppuccin_accent = a.clone();
+        }
+        if let Some(l) = &args.mock_lang {
+            s.ui.language = l.clone();
+        }
+        match m.apply_settings(s) {
+            Ok(saved) => {
+                theme::apply_theme_setting(&saved.ui.theme, &saved.ui.catppuccin_accent, cx);
+                crate::i18n::apply_language_setting(&saved.ui.language, cx);
+                motion::apply_setting(&saved.ui.motion, cx);
+            }
+            Err(e) => eprintln!("br-ui: --mock-theme rejected: {}", e.message),
+        }
+    }
+    Some(m)
+}
+
+#[cfg(not(any(test, mock_agent)))]
+fn start_mock(_args: &LaunchArgs, _cx: &mut App) -> Option<Arc<dyn AgentApi>> {
+    None
+}
+
 fn main() {
     integrity_gate::enforce();
     if !std::env::args().any(|a| a == "--mock") {
@@ -156,32 +195,8 @@ fn main() {
             motion::init(args.motion.into(), cx);
 
             let (pipe_tx, pipe_rx) = async_channel::unbounded::<PipeUiEvent>();
-            let (agent, pipe_agent): (Arc<dyn AgentApi>, Option<Arc<PipeAgent>>) = if args.mock {
-                let m: Arc<dyn AgentApi> = match args.mock_now {
-                    Some(now) => Arc::new(MockAgent::with_now(args.mock_options(), now)),
-                    None => Arc::new(MockAgent::new(args.mock_options())),
-                };
-                if args.mock_theme.is_some() || args.mock_accent.is_some() || args.mock_lang.is_some() {
-                    let mut s = m.settings();
-                    if let Some(t) = &args.mock_theme {
-                        s.ui.theme = t.clone();
-                    }
-                    if let Some(a) = &args.mock_accent {
-                        s.ui.catppuccin_accent = a.clone();
-                    }
-                    if let Some(l) = &args.mock_lang {
-                        s.ui.language = l.clone();
-                    }
-                    match m.apply_settings(s) {
-                        Ok(saved) => {
-                            theme::apply_theme_setting(&saved.ui.theme, &saved.ui.catppuccin_accent, cx);
-                            crate::i18n::apply_language_setting(&saved.ui.language, cx);
-                            motion::apply_setting(&saved.ui.motion, cx);
-                        }
-                        Err(e) => eprintln!("br-ui: --mock-theme rejected: {}", e.message),
-                    }
-                }
-                (m, None)
+            let (agent, pipe_agent): (Arc<dyn AgentApi>, Option<Arc<PipeAgent>>) = if let Some(mock) = start_mock(&args, cx) {
+                (mock, None)
             } else {
                 let pipe = PipeAgent::new(platform::current_exe_dir(), pipe_tx);
                 pipe.start();

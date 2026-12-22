@@ -4,10 +4,12 @@
 //! Agent API abstraction (`AgentApi`) and deterministic in-process `MockAgent` ported from
 //! `src/BetterRecall.UI/Logic/Mock/MockAgent.cs` and `MockBench.cs`.
 
+#[cfg(any(test, mock_agent))]
 pub mod agent;
 pub mod types;
 
-pub use agent::{MockAgent, MockOptions, effective_unlock_mode, render_fallback_bgra};
+#[cfg(any(test, mock_agent))]
+pub use agent::{MockAgent, MockOptions};
 pub use types::*;
 
 use std::path::PathBuf;
@@ -126,6 +128,63 @@ pub fn purge_confirm_fresh(agent: &dyn AgentApi, scope: PurgeScope, shown: usize
             }
         }
     }
+}
+
+pub fn effective_unlock_mode(agent: &dyn AgentApi) -> EffectiveUnlockMode {
+    if agent.password_fallback() {
+        return EffectiveUnlockMode::Password;
+    }
+
+    let st = agent.status();
+    let settings = agent.settings();
+    let pw = agent.password_status();
+
+    if st.unlock_needs.eq_ignore_ascii_case("passphrase") {
+        return EffectiveUnlockMode::Passphrase;
+    }
+    if st.unlock_needs.eq_ignore_ascii_case("newpassphrase") {
+        return EffectiveUnlockMode::NewPassphrase;
+    }
+    if st.unlock_needs.eq_ignore_ascii_case("password") {
+        return EffectiveUnlockMode::Password;
+    }
+    if st.unlock_needs.eq_ignore_ascii_case("hello") {
+        if !pw.hello_available && pw.set {
+            return EffectiveUnlockMode::Password;
+        }
+        return EffectiveUnlockMode::Hello;
+    }
+
+    if st.pause_reason.as_deref() == Some("keylocked") {
+        return EffectiveUnlockMode::Passphrase;
+    }
+
+    if settings
+        .security
+        .unlock_method
+        .eq_ignore_ascii_case("password")
+    {
+        return EffectiveUnlockMode::Password;
+    }
+
+    if settings
+        .security
+        .key_protection
+        .eq_ignore_ascii_case("passphrase")
+    {
+        return EffectiveUnlockMode::Passphrase;
+    }
+
+    if settings
+        .security
+        .unlock_method
+        .eq_ignore_ascii_case("password")
+        || (!pw.hello_available && pw.set)
+    {
+        return EffectiveUnlockMode::Password;
+    }
+
+    EffectiveUnlockMode::Hello
 }
 
 impl AgentErrors {

@@ -11,6 +11,7 @@ use chrono::{DateTime, Duration, Local, TimeZone as _, Timelike, Utc};
 
 use super::types::*;
 use super::{AgentApi, AgentError, AgentErrors};
+use crate::views::templates::stable_hash;
 
 pub const WRONG_PASSPHRASE: &str = "wrong";
 
@@ -396,14 +397,6 @@ fn screen_text_for(title: &str) -> &str {
         }
         _ => title,
     }
-}
-
-fn stable_hash(s: &str) -> u32 {
-    let mut h: u32 = 2_166_136_261;
-    for b in s.bytes() {
-        h = (h ^ u32::from(b)).wrapping_mul(16_777_619);
-    }
-    h & 0x7FFF_FFFF
 }
 
 fn sha256_hex(data: &[u8]) -> String {
@@ -1103,69 +1096,6 @@ fn matches_purge_scope(scope: &PurgeScope, m: &CaptureMeta, now: DateTime<Utc>) 
         PurgeScope::Last(secs) => m.ts >= now - Duration::seconds(i64::from(*secs)),
         PurgeScope::All => true,
     }
-}
-
-fn hsv_to_rgb(h: f64, s: f64, v: f64) -> (u8, u8, u8) {
-    let i = ((h * 6.0) as i32) % 6;
-    let f = h * 6.0 - (h * 6.0).floor();
-    let p = v * (1.0 - s);
-    let q = v * (1.0 - f * s);
-    let t = v * (1.0 - (1.0 - f) * s);
-    let (r, g, b) = match i {
-        0 => (v, t, p),
-        1 => (q, v, p),
-        2 => (p, v, t),
-        3 => (p, q, v),
-        4 => (t, p, v),
-        _ => (v, p, q),
-    };
-    ((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
-}
-
-pub fn render_fallback_bgra(id: &str, app: &str, w: u32, h: u32) -> Vec<u8> {
-    let hash = stable_hash(app);
-    let hue = f64::from(hash & 0xFFFF) / 65535.0;
-    let (br, bg, bb) = hsv_to_rgb(hue, 0.35, 0.92);
-    let (tr, tg, tb) = hsv_to_rgb(hue, 0.55, 0.55);
-    let seed = stable_hash(id);
-    let bar = (h / 12).max(4) as i32;
-    let margin = (w / 24).max(3) as i32;
-    let line_h = (h / 28).max(2) as i32;
-    let w_i = w as i32;
-    let h_i = h as i32;
-
-    let mut out = vec![0u8; (w * h * 4) as usize];
-    for y in 0..h_i {
-        for x in 0..w_i {
-            let (r, g, b) = if y < bar {
-                (tr, tg, tb)
-            } else if x < margin || x > w_i - margin {
-                (br, bg, bb)
-            } else {
-                let rel_y = y - bar - margin;
-                let stride = line_h * 2;
-                let row = rel_y / stride;
-                if row < 0 || (rel_y % stride) >= line_h {
-                    (250, 250, 250)
-                } else {
-                    let row_u = row as u64;
-                    let mix = ((u64::from(seed) >> (row_u % 24)) ^ row_u.wrapping_mul(2_654_435_761)) & 0xFF;
-                    let len = (f64::from(w_i) * (0.35 + 0.55 * (mix as f64) / 255.0)) as i32;
-                    if x - margin < len {
-                        (br / 2, bg / 2, bb / 2)
-                    } else {
-                        (250, 250, 250)
-                    }
-                }
-            };
-            let idx = ((y as u32 * w + x as u32) * 4) as usize;
-            out[idx] = b;
-            out[idx + 1] = g;
-            out[idx + 2] = r;
-            out[idx + 3] = 255;
-        }
-    }
-    out
 }
 
 impl AgentApi for MockAgent {
@@ -3859,63 +3789,6 @@ fn build_mock_bench(settings: &Settings, ts: DateTime<Utc>, rows: i64) -> BenchR
     }
 }
 
-pub fn effective_unlock_mode(agent: &dyn AgentApi) -> EffectiveUnlockMode {
-    if agent.password_fallback() {
-        return EffectiveUnlockMode::Password;
-    }
-
-    let st = agent.status();
-    let settings = agent.settings();
-    let pw = agent.password_status();
-
-    if st.unlock_needs.eq_ignore_ascii_case("passphrase") {
-        return EffectiveUnlockMode::Passphrase;
-    }
-    if st.unlock_needs.eq_ignore_ascii_case("newpassphrase") {
-        return EffectiveUnlockMode::NewPassphrase;
-    }
-    if st.unlock_needs.eq_ignore_ascii_case("password") {
-        return EffectiveUnlockMode::Password;
-    }
-    if st.unlock_needs.eq_ignore_ascii_case("hello") {
-        if !pw.hello_available && pw.set {
-            return EffectiveUnlockMode::Password;
-        }
-        return EffectiveUnlockMode::Hello;
-    }
-
-    if st.pause_reason.as_deref() == Some("keylocked") {
-        return EffectiveUnlockMode::Passphrase;
-    }
-
-    if settings
-        .security
-        .unlock_method
-        .eq_ignore_ascii_case("password")
-    {
-        return EffectiveUnlockMode::Password;
-    }
-
-    if settings
-        .security
-        .key_protection
-        .eq_ignore_ascii_case("passphrase")
-    {
-        return EffectiveUnlockMode::Passphrase;
-    }
-
-    if settings
-        .security
-        .unlock_method
-        .eq_ignore_ascii_case("password")
-        || (!pw.hello_available && pw.set)
-    {
-        return EffectiveUnlockMode::Password;
-    }
-
-    EffectiveUnlockMode::Hello
-}
-
 const MOCK_OSI_CHECKS: [(&str, &str, &str); 22] = [
     ("accessibility-binary", "Accessibility binary integrity", "critical"),
     ("ifeo-debugger", "Image File Execution Options debugger", "critical"),
@@ -4086,6 +3959,7 @@ fn has_fresh_presence(st: &MockState) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mock::effective_unlock_mode;
 
     #[test]
     fn bypass_needs_a_fresh_unlock_and_tools_and_approvals_persist() {

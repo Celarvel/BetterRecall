@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::{DateTime, Utc};
 
+#[cfg(any(test, mock_agent))]
 use crate::mock::MockOptions;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,6 +171,7 @@ impl Default for LaunchArgs {
     }
 }
 
+#[cfg(any(test, mock_agent))]
 impl LaunchArgs {
     pub fn mock_options(&self) -> MockOptions {
         MockOptions {
