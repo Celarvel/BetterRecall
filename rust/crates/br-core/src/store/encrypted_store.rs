@@ -2201,7 +2201,7 @@ impl EncryptedStore {
         self.delete_rows_skipping_locked(st, rids, &mut HashSet::new())
     }
 
-    // LOCK: `stuck` holds the months whose image file failed once; a delete in slices waits only once for each.
+    // LOCK: `stuck` holds the months whose image file failed once, and damaged files that could not be deleted; a delete in slices waits only once for each.
     fn delete_rows_skipping_locked(
         &self,
         st: &mut WriteState,
@@ -2312,10 +2312,14 @@ impl EncryptedStore {
     }
 
     // PRIVACY: the ids go into `gone`, not into st.deleted: while the write lock is free another delete would put them in its own notice, and a running export that holds them would not see a purge.
-    fn delete_bulk(&self, batch: i64, gone: &mut Vec<(String, i64)>) -> Result<usize, StoreError> {
+    fn delete_bulk(
+        &self,
+        batch: i64,
+        gone: &mut Vec<(String, i64)>,
+        mut stuck: HashSet<String>,
+    ) -> Result<usize, StoreError> {
         let mut total = 0;
         let mut left = (0usize, None);
-        let mut stuck = HashSet::new();
         loop {
             {
                 let mut st = self.enter_write_priority();
@@ -2332,6 +2336,10 @@ impl EncryptedStore {
                     };
                 }
                 self.fts_bulk_delete_on(st.w()?)?;
+                if let Some(e) = self.purge_set_aside_of_slice_locked(&st, &slice, &mut stuck)? {
+                    left.0 += 1;
+                    left.1.get_or_insert(e.to_string());
+                }
                 let before = st.deleted.len();
                 let res = self.delete_rows_skipping_locked(&mut st, &slice, &mut stuck);
                 gone.extend(st.deleted.drain(before..));
@@ -2347,6 +2355,27 @@ impl EncryptedStore {
                 Self::forget_purge_left(st.w()?, &slice)?;
             }
             thread::sleep(FTS_REBUILD_PAUSE);
+        }
+    }
+
+    // PRIVACY: runs before the rows of a slice go, because they are the only link to a damaged file set aside since the purge began. An error means that this file is neither deleted nor written down, so the rows must stay.
+    fn purge_set_aside_of_slice_locked(
+        &self,
+        st: &WriteState,
+        slice: &[i64],
+        stuck: &mut HashSet<String>,
+    ) -> Result<Option<StoreError>, StoreError> {
+        let mut files = self.set_aside_with(st, slice)?;
+        files.retain(|f| !stuck.contains(&*f.to_string_lossy()));
+        if files.is_empty() {
+            return Ok(None);
+        }
+        match self.purge_set_aside_locked(st, &files) {
+            Err(e @ StoreError::Io(_)) => {
+                stuck.extend(files.iter().map(|f| f.to_string_lossy().into_owned()));
+                Ok(Some(e))
+            }
+            r => r.map(|()| None),
         }
     }
 
@@ -2369,6 +2398,7 @@ impl EncryptedStore {
                 slice = Self::purge_left(st.w()?, None, after, BULK_SLICE_ROWS)?;
                 if !slice.is_empty() {
                     self.fts_bulk_delete_on(st.w()?)?;
+                    self.purge_set_aside_of_slice_locked(st, &slice, &mut stuck)?;
                     let before = st.deleted.len();
                     let res = self.delete_expired_locked(st, &slice, &mut stuck);
                     gone.extend(st.deleted.drain(before..));
@@ -2580,13 +2610,17 @@ impl EncryptedStore {
                 Ok(b) => b,
                 Err(e) => return Err(failed.unwrap_or(e)),
             };
-            // PRIVACY: from here on the rows are written down to go, so a damaged file that holds their images goes now, and a stopped purge needs no list of these files.
+            // PRIVACY: from here on the rows are written down to go, so a damaged file that holds their images goes now. A file that is set aside later is found by the slice that holds its rows.
+            let mut stuck = HashSet::new();
             if let Err(e) = self.purge_set_aside_locked(&st, &set_aside) {
+                if matches!(e, StoreError::Io(_)) {
+                    stuck.extend(set_aside.iter().map(|f| f.to_string_lossy().into_owned()));
+                }
                 images_left = Some(StoreError::ImagesLeft { rows: 0, images: 1, reason: e.to_string() });
             }
             drop(st);
             let mut gone = Vec::new();
-            let res = self.delete_bulk(batch, &mut gone);
+            let res = self.delete_bulk(batch, &mut gone, stuck);
             st = self.enter_write_priority();
             st.deleted.append(&mut gone);
             n = match res {
