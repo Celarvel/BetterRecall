@@ -1311,3 +1311,22 @@ fn d6_claude_desktop_both_configs_removed_and_newest_used() {
     assert_eq!(&removed.path, other);
     assert!(!fs::read_to_string(other).unwrap().contains("betterrecall"));
 }
+
+#[test]
+fn claude_code_command_puts_the_name_before_the_env_option_s21_e4() {
+    let _why = br_testwhy::why!("s21 E4: -e takes several values and swallowed the server name, so with a moved data folder the shown command failed with 'Invalid environment variable format: betterrecall'; the name comes first");
+    let tmp = new_test_dir("snippet-env");
+    let env = env_in(tmp.path());
+    let relay = sample_relay();
+    let cmd = snippet(&env, "claude-code", &relay, Some(("BETTERRECALL_HOME", "D:\\My data")))
+        .unwrap()
+        .command
+        .unwrap();
+    assert_eq!(
+        cmd,
+        format!(
+            "claude mcp add --scope user betterrecall -e BETTERRECALL_HOME=\"D:\\My data\" -- \"{}\"",
+            relay.display()
+        )
+    );
+}

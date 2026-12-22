@@ -576,6 +576,12 @@ impl Render for ChatView {
                                             .overflow_hidden()
                                             .whitespace_nowrap()
                                             .text_ellipsis()
+                                            .when_some(src.num, |row, n| {
+                                                row.child(
+                                                    caption(format!("[S{n}] "))
+                                                        .text_color(t.text_secondary),
+                                                )
+                                            })
                                             .child(caption(header).text_color(t.text_primary))
                                             .child(
                                                 caption(" · ")
