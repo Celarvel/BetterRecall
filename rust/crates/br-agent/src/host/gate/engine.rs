@@ -481,7 +481,7 @@ impl GateEngine {
         }
         reply_rx
             .recv_timeout(Duration::from_secs(5))
-            .map_err(|_| "gate engine did not respond".to_string())
+            .map_err(|_| "gate engine did not respond".to_string())?
     }
 
     pub fn drop_held(&self) {
@@ -598,7 +598,7 @@ enum SchedMsg {
         name: String,
         origin: MessageOrigin,
         payload: Option<Value>,
-        reply: mpsc::SyncSender<usize>,
+        reply: mpsc::SyncSender<Result<usize, String>>,
     },
     DropHeld,
     ManualRun {
@@ -2072,7 +2072,7 @@ impl Scheduler {
         }
     }
 
-    fn handle_outside_emit(&mut self, name: String, origin: MessageOrigin, payload: Option<Value>) -> usize {
+    fn handle_outside_emit(&mut self, name: String, origin: MessageOrigin, payload: Option<Value>) -> Result<usize, String> {
         let heard = self
             .rules
             .iter()
@@ -2082,17 +2082,17 @@ impl Scheduler {
             })
             .count();
         if heard == 0 {
-            return 0;
+            return Ok(0);
         }
         if !self.rate_limiter.try_take() {
             self.host.log(GateLogLevel::Warn, "gate outside message dropped: rate limited");
-            return 0;
+            return Err(br_core::CommandProcessor::ERR_RATE.to_string());
         }
         let source = if origin == MessageOrigin::Mcp { "mcp" } else { "outside" };
         let payload = json!({ "source": source, "payload": payload.unwrap_or(Value::Null) });
         self.handle_event(GateEvent::Message { name, payload, origin, tainted: true }, 0);
         self.publish_snapshot();
-        heard
+        Ok(heard)
     }
 
     fn deliver_message_to_waiters(&mut self, msg_name: &str, payload: &Value, tainted: bool, taint: Taint) {
@@ -5691,6 +5691,19 @@ step = [{ powershell = { command = "if ($args[0] -like '*Start-Process*') { exit
         thread::sleep(Duration::from_millis(1_500));
         assert_eq!(ticks(), 1, "a changed interval drops the old timer");
         assert_eq!(rig.engine.list()[0].last_result.as_deref(), Some("ok"));
+    }
+
+    #[test]
+    fn a_rate_limited_message_is_an_error() {
+        let _why = br_testwhy::why!("s21 D14: a message over the action limit was dropped with ok and heard 0, which reads as no rule listens; the caller gets the rate limit error, HTTP 429");
+        let rig = Rig::new("rate", "");
+        rig.engine.load(RuleSet::parse("version = 1\n[limits]\nactions_per_minute = 1\n[[rule]]\nname = \"a\"\ntrigger = { message = { name = \"m\", from = \"outside\" } }\nstep = []\n").unwrap());
+        let emit = |name: &str| rig.engine.emit_outside(name, MessageOrigin::Outside, None);
+        assert_eq!(emit("m"), Ok(1));
+        let err = emit("m").unwrap_err();
+        let line = br_contracts::framing::Envelope::error(&err);
+        assert_eq!(br_core::ipc::local_api::status_for_line(&line), 429, "{line}");
+        assert_eq!(emit("nobody"), Ok(0));
     }
 
     #[test]
