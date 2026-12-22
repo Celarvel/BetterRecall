@@ -114,10 +114,6 @@ impl TrustRoot {
     }
 }
 
-pub fn embedded_trust_root_bytes() -> Option<(&'static [u8], &'static [u8])> {
-    EMBEDDED_TRUST_ROOT
-}
-
 pub fn embedded_trust_root() -> Option<TrustRoot> {
     EMBEDDED_TRUST_ROOT.map(|(t, s)| TrustRoot::new(t.to_vec(), s.to_vec()))
 }
@@ -454,13 +450,6 @@ pub fn load_startup_trust_with_root(
     Ok(br_trust::newer_of(Some(from_home), from_install))
 }
 
-pub fn load_embedded_startup_trust(home: &Path) -> Result<Option<VerifiedTrust>, IntegrityError> {
-    let Some(v1) = embedded_trust_root() else {
-        return Ok(None);
-    };
-    load_startup_trust(&v1, home, SystemTime::now()).map(Some)
-}
-
 fn load_extra_chain(
     v1: &TrustRoot,
     v1_sig: &SigFile,
@@ -607,7 +596,10 @@ pub fn verify_update_manifest(
 
 pub fn build_manifest(root: &Path, version: &str) -> Result<IntegrityManifest, IntegrityError> {
     let mut rel_paths = Vec::new();
-    collect_files(root, "", &mut rel_paths)?;
+    walk_files(root, "", &mut |rel| {
+        rel_paths.push(rel);
+        Ok(())
+    })?;
     rel_paths.sort_by(|a, b| cmp_ordinal_ignore_case(a, b));
 
     let mut buf = vec![0u8; HASH_BUF_LEN];
@@ -689,7 +681,13 @@ pub fn check_dir_with_exempt(
         .iter()
         .map(|f| f.path.to_ascii_lowercase())
         .collect();
-    check_unlisted(root, "", &listed)?;
+    walk_files(root, "", &mut |rel| {
+        if listed.contains(&rel.to_ascii_lowercase()) {
+            Ok(())
+        } else {
+            Err(IntegrityError::Unlisted(rel))
+        }
+    })?;
 
     Ok(signed_by)
 }
@@ -1037,62 +1035,10 @@ fn hash_file(path: &Path, rel: &str, buf: &mut [u8]) -> Result<String, Integrity
     Ok(encode_hex_lower(&hasher.finalize()))
 }
 
-fn collect_files(root: &Path, prefix: &str, out: &mut Vec<String>) -> Result<(), IntegrityError> {
-    let dir = if prefix.is_empty() {
-        root.to_path_buf()
-    } else {
-        root.join(prefix)
-    };
-    let entries = fs::read_dir(&dir).map_err(|e| IntegrityError::Io {
-        path: if prefix.is_empty() {
-            ".".to_string()
-        } else {
-            prefix.to_string()
-        },
-        source: e,
-    })?;
-
-    let mut children = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|e| IntegrityError::Io {
-            path: if prefix.is_empty() {
-                ".".to_string()
-            } else {
-                prefix.to_string()
-            },
-            source: e,
-        })?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let rel = if prefix.is_empty() {
-            name
-        } else {
-            format!("{prefix}\\{name}")
-        };
-        let ft = entry.file_type().map_err(|e| IntegrityError::Io {
-            path: rel.clone(),
-            source: e,
-        })?;
-        children.push((rel, ft));
-    }
-    children.sort_by(|a, b| cmp_ordinal_ignore_case(&a.0, &b.0));
-
-    for (rel, ft) in children {
-        if ft.is_dir() {
-            collect_files(root, &rel, out)?;
-        } else {
-            if prefix.is_empty() && is_allowed_root_file(&rel) {
-                continue;
-            }
-            out.push(rel);
-        }
-    }
-    Ok(())
-}
-
-fn check_unlisted(
+fn walk_files(
     root: &Path,
     prefix: &str,
-    listed: &HashSet<String>,
+    visit: &mut impl FnMut(String) -> Result<(), IntegrityError>,
 ) -> Result<(), IntegrityError> {
     let dir = if prefix.is_empty() {
         root.to_path_buf()
@@ -1134,14 +1080,12 @@ fn check_unlisted(
 
     for (rel, ft) in children {
         if ft.is_dir() {
-            check_unlisted(root, &rel, listed)?;
+            walk_files(root, &rel, visit)?;
         } else {
             if prefix.is_empty() && is_allowed_root_file(&rel) {
                 continue;
             }
-            if !listed.contains(&rel.to_ascii_lowercase()) {
-                return Err(IntegrityError::Unlisted(rel));
-            }
+            visit(rel)?;
         }
     }
     Ok(())
