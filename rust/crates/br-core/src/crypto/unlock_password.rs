@@ -13,6 +13,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::crypto::{CryptoError, KeyVault};
 use crate::log::Log;
+use crate::settings_guard::ct_eq;
 use crate::win32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +76,27 @@ impl UnlockPassword {
         }
     }
 
+    pub(crate) fn lockout_until(failures: i32, now: DateTime<Utc>) -> i64 {
+        if failures < Self::FREE_TRIES {
+            return 0;
+        }
+        let extra = (failures - Self::FREE_TRIES).min(5) as u32;
+        let seconds = (30i64 * (1i64 << extra)).min(Self::MAX_WAIT_SECONDS as i64);
+        (now + Duration::seconds(seconds)).timestamp_millis()
+    }
+
+    // PRIVACY: Caps stored lockout timestamps to MAX_WAIT_SECONDS ahead of now so clock skew cannot permanently lock the user out.
+    pub(crate) fn cap_lockout(until_ms: &mut i64, now: DateTime<Utc>) -> bool {
+        let cap = (now + Duration::seconds(Self::MAX_WAIT_SECONDS as i64)).timestamp_millis();
+        let over = *until_ms > cap;
+        *until_ms = cap.min(*until_ms);
+        over
+    }
+
+    pub(crate) fn wait_seconds(until_ms: i64, now: DateTime<Utc>) -> i32 {
+        (until_ms.saturating_sub(now.timestamp_millis()).max(0) as f64 / 1000.0).ceil() as i32
+    }
+
     pub fn is_set(&self) -> bool {
         let _g = self.gate.lock().expect("unlock password gate");
         self.read().is_some()
@@ -86,12 +108,7 @@ impl UnlockPassword {
             return 0;
         };
         let rec = self.capped(r);
-        let wait_ms = rec.locked_until_ms - (self.now)().timestamp_millis();
-        if wait_ms > 0 {
-            ((wait_ms as f64) / 1000.0).ceil() as i32
-        } else {
-            0
-        }
+        Self::wait_seconds(rec.locked_until_ms, (self.now)())
     }
 
     pub fn valid_new(password: &str) -> bool {
@@ -124,15 +141,9 @@ impl UnlockPassword {
             return PasswordCheck::Ok;
         }
         let failures = rec.failures + 1;
-        let mut until = 0i64;
-        if failures >= Self::FREE_TRIES {
-            let extra = (failures - Self::FREE_TRIES).min(5) as u32;
-            let seconds = (30i64 * (1i64 << extra)).min(Self::MAX_WAIT_SECONDS as i64);
-            until = ((self.now)() + Duration::seconds(seconds)).timestamp_millis();
-        }
         let updated = Record {
             failures,
-            locked_until_ms: until,
+            locked_until_ms: Self::lockout_until(failures, (self.now)()),
             ..rec
         };
         let _ = self.write(&updated);
@@ -189,15 +200,10 @@ impl UnlockPassword {
         Ok(())
     }
 
-    // PRIVACY: Caps stored lockout timestamps to MAX_WAIT_SECONDS ahead of now so clock skew cannot permanently lock the user out.
     fn capped(&self, mut r: Record) -> Record {
-        let cap = ((self.now)() + Duration::seconds(Self::MAX_WAIT_SECONDS as i64))
-            .timestamp_millis();
-        if r.locked_until_ms <= cap {
-            return r;
-        }
-        r.locked_until_ms = cap;
-        if let Err(e) = self.write(&r) {
+        if Self::cap_lockout(&mut r.locked_until_ms, (self.now)())
+            && let Err(e) = self.write(&r)
+        {
             Log::warn_err(
                 "unlock password file write failed",
                 &format!("{:?}", e.kind()),
@@ -284,18 +290,7 @@ fn matches(r: &Record, password: &str) -> bool {
     let Ok(mut h) = KeyVault::argon(password, &r.salt, r.mem_kib, r.passes, r.lanes) else {
         return false;
     };
-    let eq = constant_time_eq(&h, &r.hash);
+    let eq = ct_eq(&h, &r.hash);
     h.zeroize();
     eq
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
