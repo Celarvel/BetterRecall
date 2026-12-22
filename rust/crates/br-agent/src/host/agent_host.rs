@@ -1101,11 +1101,18 @@ impl AgentHost {
                 "inference.fake=true ignored in release build (turn on Developer Mode to use fake inference)",
             );
         }
-        if StartupRegistration::is_installed(&self.opt.install_dir, &self.opt.home)
-            && let Some(edition) = StartupRegistration::read_setup_edition()
-            && self.apply_setup_edition(&edition)
-        {
-            StartupRegistration::clear_setup_edition();
+        if StartupRegistration::is_installed(&self.opt.install_dir, &self.opt.home) {
+            use br_contracts::{edition::SETUP_EDITION_VALUE, languages::SETUP_LANGUAGE_VALUE};
+            if let Some(edition) = StartupRegistration::read_setup_value(SETUP_EDITION_VALUE)
+                && self.apply_setup_edition(&edition.to_ascii_lowercase())
+            {
+                StartupRegistration::clear_setup_value(SETUP_EDITION_VALUE);
+            }
+            if let Some(code) = StartupRegistration::read_setup_value(SETUP_LANGUAGE_VALUE)
+                && self.apply_setup_language(&code)
+            {
+                StartupRegistration::clear_setup_value(SETUP_LANGUAGE_VALUE);
+            }
         }
         self.prune_stale_models();
         if s.security.memory_isolation && !self.early_isolation_done.swap(true, Ordering::AcqRel) {
@@ -4767,6 +4774,24 @@ impl AgentHost {
     #[doc(hidden)]
     pub fn stop_auto_updater_for_test(&self) {
         self.stop_auto_updater();
+    }
+
+    pub fn apply_setup_language(&self, code: &str) -> bool {
+        if !br_contracts::settings::UI_LANGUAGES.contains(&code) {
+            AgentLog::warn("setup language ignored");
+            return true;
+        }
+        let patch = serde_json::json!({ "ui": { "language": code } });
+        if let Some(err) = self.core.settings().try_update(&patch) {
+            AgentLog::warn_err("setup language", &err);
+            return false;
+        }
+        *self
+            .settings_snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = self.core.settings().effective();
+        AgentLog::info(&format!("language {code} (from Setup)"));
+        true
     }
 
     pub fn apply_setup_edition(&self, edition: &str) -> bool {

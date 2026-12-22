@@ -1,18 +1,48 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Centralized English UI strings and catalog-backed model size labels for the installer wizard.
+//! Setup's UI strings (English source, translated by `lang`) and catalog-backed model size labels.
 
 use std::path::Path;
 use std::time::Duration;
 
 use br_fetch::{Catalog, ModelSet};
 
+use crate::error::InstallError;
 use crate::hwcheck::{self, HwIssue};
 use crate::install::ModelMode;
+use crate::lang::{t, tf};
 use crate::progress::Step;
 
 pub const WINDOW_TITLE: &str = "BetterRecall Setup";
+
+pub const LANGUAGE_LABEL: &str = "Language";
+pub const LANGUAGE_NOTE: &str = "Setup and BetterRecall use this language. You can change it later in Settings.";
+pub const BTN_DARK_THEME: &str = "Dark theme";
+pub const BTN_LIGHT_THEME: &str = "Light theme";
+
+pub const CHOOSE_HEADER: &str = "BetterRecall Is Already Installed";
+pub const CHOOSE_UPGRADE_DESC: &str = "Keeps your data, settings and models.";
+pub const CHOOSE_FULL: &str = "Full setup";
+pub const CHOOSE_FULL_DESC: &str =
+    "Installs again and lets you choose the edition and the models. Your data and settings are kept.";
+pub const CHOOSE_UNINSTALL_DESC: &str = "Removes BetterRecall. You choose what happens to your data next.";
+
+pub fn choose_upgrade_label(incoming: &str) -> String {
+    tf("Upgrade to {0}", &[&incoming])
+}
+
+pub fn choose_installed(version: &str, dir: &Path) -> String {
+    [
+        tf("Installed version: {0}", &[&version]),
+        tf("Install folder: {0}", &[&dir.display()]),
+    ]
+    .join("\r\n")
+}
+
+pub fn step_of(step: usize, steps: usize) -> String {
+    tf("Step {0} of {1}", &[&step, &steps])
+}
 
 pub const LICENCE_HEADER: &str = "Licence Agreement";
 pub const LICENCE_WELCOME: &str =
@@ -36,34 +66,32 @@ pub const SYSCHECK_EDITION_KEPT: &str =
     "An upgrade keeps the installed edition. Change it in BetterRecall under Settings > Models.";
 
 pub fn hw_issue_line(issue: &HwIssue) -> String {
-    match issue {
-        HwIssue::NoAccelerator => {
-            "\u{2022} No Intel NPU and no dedicated graphics card. The AI would run on the CPU or the built-in graphics."
-                .to_string()
-        }
-        HwIssue::WeakGpu { name, tflops } => format!(
-            "\u{2022} {name}: about {tflops:.1} TFLOPS. BetterRecall needs about {:.1} TFLOPS or more.",
-            hwcheck::WEAK_GPU_TFLOPS
+    let text = match issue {
+        HwIssue::NoAccelerator => t("No Intel NPU and no dedicated graphics card. The AI would run on the CPU or the built-in graphics.").to_string(),
+        HwIssue::WeakGpu { name, tflops } => tf(
+            "{0}: about {1} TFLOPS. BetterRecall needs about {2} TFLOPS or more.",
+            &[name, &format!("{tflops:.1}"), &format!("{:.1}", hwcheck::WEAK_GPU_TFLOPS)],
         ),
-        HwIssue::FewCores(n) => format!(
-            "\u{2022} {n} CPU cores. {} or more are recommended.",
-            hwcheck::MIN_CORES
+        HwIssue::FewCores(n) => tf(
+            "{0} CPU cores. {1} or more are recommended.",
+            &[n, &hwcheck::MIN_CORES],
         ),
-        HwIssue::LowRam(mb) => format!(
-            "\u{2022} {} GB of memory. {} GB or more are recommended.",
-            (*mb as f64 / 1024.0).round() as u64,
-            hwcheck::MIN_RAM_MB / 1024
+        HwIssue::LowRam(mb) => tf(
+            "{0} GB of memory. {1} GB or more are recommended.",
+            &[&((*mb as f64 / 1024.0).round() as u64), &(hwcheck::MIN_RAM_MB / 1024)],
         ),
-    }
+    };
+    format!("\u{2022} {text}")
 }
 
 pub fn speed_weak_note(check: &crate::hwcheck::SpeedCheck) -> String {
-    format!(
-        "Measured on this PC: the AI would keep the {} about {:.0} % busy with the default settings \
-         (BetterRecall aims for {:.0} % or less). Expect a performance impact while it records and searches.",
-        check.device,
-        check.share * 100.0,
-        hwcheck::GPU_SHARE * 100.0
+    tf(
+        "Measured on this PC: the AI would keep the {0} about {1} % busy with the default settings (BetterRecall aims for {2} % or less). Expect a performance impact while it records and searches.",
+        &[
+            &check.device,
+            &format!("{:.0}", check.share * 100.0),
+            &format!("{:.0}", hwcheck::GPU_SHARE * 100.0),
+        ],
     )
 }
 
@@ -81,23 +109,23 @@ pub const UPGRADE_HEADER: &str = "Upgrade BetterRecall";
 pub const UPGRADE_EDITION_NOTE: &str =
     "You can switch between the full edition and Lite. Your data and settings are kept.";
 
-pub fn upgrade_versions(installed: &str, incoming: &str) -> String {
-    format!("Installed version: {installed}\r\nNew version: {incoming}")
-}
-
 pub fn upgrade_download_summary(remaining: u64) -> String {
     if remaining == 0 {
-        "Models to download: Nothing to download".to_string()
+        t("Models to download: Nothing to download").to_string()
     } else {
-        format!("Models to download: {}", format_approx_size(remaining))
+        tf("Models to download: {0}", &[&format_approx_size(remaining)])
     }
 }
 
 pub fn downgrade_refused(installed: &str, incoming: &str) -> String {
-    format!(
-        "BetterRecall {installed} is installed, which is newer than this Setup ({incoming}).\r\n\r\n\
-         Use the newer installer, or uninstall BetterRecall first. Uninstalling keeps your data."
-    )
+    [
+        tf(
+            "BetterRecall {0} is installed, which is newer than this Setup ({1}).",
+            &[&installed, &incoming],
+        ),
+        t("Use the newer installer, or uninstall BetterRecall first. Uninstalling keeps your data.").to_string(),
+    ]
+    .join("\r\n\r\n")
 }
 pub const READY_INSTALL_LABEL: &str = "Install folder:";
 pub const READY_DATA_LABEL: &str = "Data folder:";
@@ -156,46 +184,44 @@ pub const HINT_INTEGRITY: &str =
     "BetterRecall's files were changed or are damaged. Download BetterRecall Setup again and reinstall.";
 
 pub fn format_approx_gb(bytes: u64) -> String {
-    format!("about {:.1} GB", bytes as f64 / 1_000_000_000.0)
+    tf("about {0} GB", &[&format!("{:.1}", bytes as f64 / 1_000_000_000.0)])
 }
 
 pub fn format_approx_size(bytes: u64) -> String {
     if bytes >= 100_000_000 {
         format_approx_gb(bytes)
     } else if bytes >= 100_000 {
-        format!("about {:.1} MB", bytes as f64 / 1_000_000.0)
+        tf("about {0} MB", &[&format!("{:.1}", bytes as f64 / 1_000_000.0)])
     } else {
-        "under 1 MB".to_string()
+        t("under 1 MB").to_string()
     }
 }
 
 pub fn modify_removal_notice(component_ids: &[&str], total_bytes: u64) -> String {
-    format!(
-        "Next will remove: {} ({}).",
-        component_ids.join(", "),
-        format_approx_size(total_bytes)
+    tf(
+        "Next will remove: {0} ({1}).",
+        &[&component_ids.join(", "), &format_approx_size(total_bytes)],
     )
 }
 
 pub fn finish_uninstalled_models_kept(dir: &Path) -> String {
-    format!("The downloaded models were kept in {}.", dir.display())
+    tf("The downloaded models were kept in {0}.", &[&dir.display()])
 }
 
 pub fn finish_uninstalled_kept_all(home: &Path, models: Option<&Path>) -> String {
     match models {
-        Some(m) => format!(
-            "Your data is still in {} and your models in {}.",
-            home.display(),
-            m.display()
+        Some(m) => tf(
+            "Your data is still in {0} and your models in {1}.",
+            &[&home.display(), &m.display()],
         ),
-        None => format!("Your data and models are still in {}.", home.display()),
+        None => tf("Your data and models are still in {0}.", &[&home.display()]),
     }
 }
 
 pub fn finish_uninstalled_data_kept(home: &Path) -> String {
-    format!(
-        "Some files were not created by BetterRecall, so {} was kept.",
-        home.display()
+    tf(
+        "Some files were not created by BetterRecall, so {0} was kept.",
+        &[&home.display()],
     )
 }
 
@@ -204,20 +230,17 @@ pub fn model_mode_radio_label(
     catalog: Option<&Catalog>,
     planned: Option<&br_fetch::Selection>,
 ) -> String {
-    let bytes = |c: &Catalog, set| crate::install::set_download_bytes(c, set, planned);
-    match mode {
-        ModelMode::Full => match catalog {
-            Some(c) => format!("Full ({})", format_approx_gb(bytes(c, ModelSet::Full))),
-            None => "Full".to_string(),
-        },
-        ModelMode::Minimal => match catalog {
-            Some(c) => format!(
-                "Minimal ({})",
-                format_approx_gb(bytes(c, ModelSet::Minimal))
-            ),
-            None => "Minimal".to_string(),
-        },
-        ModelMode::Later => "Install models later".to_string(),
+    let size = |set| {
+        catalog.map(|c| format_approx_gb(crate::install::set_download_bytes(c, set, planned)))
+    };
+    let (name, set) = match mode {
+        ModelMode::Full => ("Full", ModelSet::Full),
+        ModelMode::Minimal => ("Minimal", ModelSet::Minimal),
+        ModelMode::Later => return t("Install models later").to_string(),
+    };
+    match size(set) {
+        Some(size) => format!("{} ({size})", t(name)),
+        None => t(name).to_string(),
     }
 }
 
@@ -225,12 +248,13 @@ pub fn lite_models_radio_label(
     catalog: Option<&Catalog>,
     planned: Option<&br_fetch::Selection>,
 ) -> String {
+    let name = t("Lite models");
     match catalog {
         Some(c) => format!(
-            "Lite models ({})",
+            "{name} ({})",
             format_approx_size(crate::install::set_download_bytes(c, ModelSet::Lite, planned))
         ),
-        None => "Lite models".to_string(),
+        None => name.to_string(),
     }
 }
 
@@ -241,14 +265,17 @@ pub fn ready_lite_models_summary(
     catalog: Option<&Catalog>,
     planned: Option<&br_fetch::Selection>,
 ) -> String {
-    match (mode, catalog) {
-        (ModelMode::Later, _) => ready_models_summary(ModelMode::Later, catalog, planned),
-        (_, Some(c)) => format!(
-            "Models to download: Lite ({})",
+    if mode == ModelMode::Later {
+        return ready_models_summary(mode, catalog, planned);
+    }
+    let what = match catalog {
+        Some(c) => format!(
+            "Lite ({})",
             format_approx_size(crate::install::set_download_bytes(c, ModelSet::Lite, planned))
         ),
-        (_, None) => "Models to download: Lite".to_string(),
-    }
+        None => "Lite".to_string(),
+    };
+    tf("Models to download: {0}", &[&what])
 }
 
 pub fn model_mode_description(mode: ModelMode) -> &'static str {
@@ -270,24 +297,13 @@ pub fn ready_models_summary(
     catalog: Option<&Catalog>,
     planned: Option<&br_fetch::Selection>,
 ) -> String {
-    let bytes = |c: &Catalog, set| crate::install::set_download_bytes(c, set, planned);
-    match mode {
-        ModelMode::Full => match catalog {
-            Some(c) => format!(
-                "Models to download: Full ({})",
-                format_approx_gb(bytes(c, ModelSet::Full))
-            ),
-            None => "Models to download: Full".to_string(),
-        },
-        ModelMode::Minimal => match catalog {
-            Some(c) => format!(
-                "Models to download: Minimal ({})",
-                format_approx_gb(bytes(c, ModelSet::Minimal))
-            ),
-            None => "Models to download: Minimal".to_string(),
-        },
-        ModelMode::Later => "Models to download: None (install later)".to_string(),
+    if mode == ModelMode::Later {
+        return t("Models to download: None (install later)").to_string();
     }
+    tf(
+        "Models to download: {0}",
+        &[&model_mode_radio_label(mode, catalog, planned)],
+    )
 }
 
 pub fn format_download_progress(done: u64, total: u64, elapsed: Duration) -> String {
@@ -295,7 +311,7 @@ pub fn format_download_progress(done: u64, total: u64, elapsed: Duration) -> Str
     let secs = elapsed.as_secs_f64();
     if done > 0 && secs >= 0.2 {
         let mb_per_sec = (done as f64 / 1_000_000.0) / secs;
-        format!("{base} ({mb_per_sec:.1} MB/s)")
+        format!("{base} ({})", tf("{0} MB/s", &[&format!("{mb_per_sec:.1}")]))
     } else {
         base
     }
@@ -303,25 +319,25 @@ pub fn format_download_progress(done: u64, total: u64, elapsed: Duration) -> Str
 
 fn format_size(bytes: u64) -> String {
     if bytes >= 1_000_000_000 {
-        format!("{:.2} GB", bytes as f64 / 1_000_000_000.0)
+        tf("{0} GB", &[&format!("{:.2}", bytes as f64 / 1_000_000_000.0)])
     } else {
-        format!("{:.1} MB", bytes as f64 / 1_000_000.0)
+        tf("{0} MB", &[&format!("{:.1}", bytes as f64 / 1_000_000.0)])
     }
 }
 
 pub fn uninstall_keep_label(home: &Path) -> String {
-    format!(
-        "Keep my data and models (they stay in {} for a later install)",
-        home.display()
+    tf(
+        "Keep my data and models (they stay in {0} for a later install)",
+        &[&home.display()],
     )
 }
 
 pub fn finish_installed(version: &str) -> String {
-    format!("BetterRecall {version} is installed.")
+    finish_installed_as("BetterRecall", version)
 }
 
 pub fn finish_installed_as(product_name: &str, version: &str) -> String {
-    format!("{product_name} {version} is installed.")
+    tf("{0} {1} is installed.", &[&product_name, &version])
 }
 
 pub fn short_failure_reason(reason: &str) -> String {
@@ -352,26 +368,64 @@ pub fn short_failure_reason(reason: &str) -> String {
 }
 
 pub fn finish_models_failed(reason: &str) -> String {
-    let reason = short_failure_reason(reason);
-    format!(
-        "Model download did not finish ({reason}). BetterRecall is installed; run Setup again (Apps > Installed apps > Modify) or open Settings > Models in the app to try again."
+    tf(
+        "Model download did not finish ({0}). BetterRecall is installed; run Setup again (Apps > Installed apps > Modify) or open Settings > Models in the app to try again.",
+        &[&short_failure_reason(reason)],
     )
 }
 
 pub fn hint_not_enough_space(needed: u64, available: u64) -> String {
     const GIB: f64 = 1_073_741_824.0;
-    format!(
-        "Need {:.2} GB of free disk space, only {:.2} GB available.",
-        needed as f64 / GIB,
-        available as f64 / GIB
+    tf(
+        "Need {0} GB of free disk space, only {1} GB available.",
+        &[
+            &format!("{:.2}", needed as f64 / GIB),
+            &format!("{:.2}", available as f64 / GIB),
+        ],
     )
 }
 
 pub fn hint_downgrade(installed: &str, incoming: &str) -> String {
-    format!(
-        "BetterRecall {installed} is already installed, which is newer than this installer ({incoming}). \
-         Use the newer installer, or uninstall BetterRecall first (your data is kept)."
+    tf(
+        "BetterRecall {0} is already installed, which is newer than this installer ({1}). Use the newer installer, or uninstall BetterRecall first (your data is kept).",
+        &[&installed, &incoming],
     )
+}
+
+pub fn unsupported_windows(min_build: u32, build: u32) -> String {
+    tf(
+        "BetterRecall needs Windows 10 version 2004 (build {0}) or later. This PC runs build {1}.",
+        &[&min_build, &build],
+    )
+}
+
+pub fn error_summary(err: &InstallError) -> String {
+    match err {
+        InstallError::InUse { path } => {
+            tf("BetterRecall is still in use: {0}", &[&path.display()])
+        }
+        InstallError::Downgrade { installed, incoming } => tf(
+            "installed version {0} is newer than {1} (pass /allowdowngrade to override)",
+            &[installed, incoming],
+        ),
+        InstallError::Payload(reason) => {
+            tf("installer payload is missing or damaged: {0}", &[reason])
+        }
+        InstallError::NotEnoughSpace { needed, available } => tf(
+            "not enough disk space: need {0} bytes, only {1} bytes available",
+            &[needed, available],
+        ),
+        InstallError::AlreadyRunning => {
+            t("another BetterRecall installer is already running").to_string()
+        }
+        InstallError::Models(reason) => tf("model download failed: {0}", &[reason]),
+        InstallError::Integrity(reason) => tf("integrity check failed: {0}", &[reason]),
+        InstallError::Cancelled
+        | InstallError::Other(_)
+        | InstallError::Usage(_)
+        | InstallError::UnsupportedWindows(_)
+        | InstallError::Io { .. } => err.to_string(),
+    }
 }
 
 pub fn step_label(step: Step) -> &'static str {

@@ -87,14 +87,11 @@ impl StartupRegistration {
         reg_get_string(HKEY_CURRENT_USER, Self::RUN_KEY, Self::VALUE_NAME).is_some()
     }
 
-    pub fn read_setup_edition() -> Option<String> {
-        let name = br_contracts::edition::SETUP_EDITION_VALUE;
-        let value = reg_get_string(HKEY_CURRENT_USER, Self::APP_KEY, name)?;
-        Some(value.trim().to_ascii_lowercase())
+    pub fn read_setup_value(name: &str) -> Option<String> {
+        Some(reg_get_string(HKEY_CURRENT_USER, Self::APP_KEY, name)?.trim().to_string())
     }
 
-    pub fn clear_setup_edition() {
-        let name = br_contracts::edition::SETUP_EDITION_VALUE;
+    pub fn clear_setup_value(name: &str) {
         let key_w = to_wide_z(Self::APP_KEY);
         let val_w = to_wide_z(name);
         let mut hkey = HKEY::default();

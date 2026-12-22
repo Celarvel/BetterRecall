@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Fluent look for Setup (plan 0.7.0 section 1): colours from the app theme (light, dark, high
-//! contrast, Catppuccin flavor and accent), the Mica backdrop, reduced motion, fonts, and a
+//! Fluent look for Setup (plan 0.7.0 section 1): light and dark colours from Windows or the
+//! switch on the first page, high contrast, the Mica backdrop, reduced motion, fonts, and a
 //! software canvas that draws antialiased Fluent shapes with GDI text on top.
 
 use std::ffi::c_void;
@@ -10,8 +10,8 @@ use std::path::Path;
 
 use windows::Win32::Foundation::{COLORREF, HWND, RECT};
 use windows::Win32::Graphics::Dwm::{
-    DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT,
-    DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMSBT_MAINWINDOW, DWMSBT_NONE,
+    DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
@@ -32,11 +32,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
     SystemParametersInfoW,
 };
+use br_contracts::languages::LANGUAGES;
 use windows::core::{BOOL, PCWSTR, w};
 
 const DARK_MIN_BUILD: u32 = 18362;
 const MICA_MIN_BUILD: u32 = 22621;
-const CAPTION_COLOR_MIN_BUILD: u32 = 22000;
 const VARIABLE_FONT_MIN_BUILD: u32 = 22000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,99 +63,23 @@ impl Rgb {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Flavor {
-    Latte,
-    Frappe,
-    Macchiato,
-    Mocha,
-}
-
-impl Flavor {
-    fn column(self) -> usize {
-        match self {
-            Self::Latte => 0,
-            Self::Frappe => 1,
-            Self::Macchiato => 2,
-            Self::Mocha => 3,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeKind {
     Light,
     Dark,
     HighContrast,
-    Catppuccin(Flavor),
-}
-
-pub const ACCENT_NAMES: [&str; 14] = [
-    "rosewater", "flamingo", "pink", "mauve", "red", "maroon", "peach", "yellow", "green", "teal",
-    "sky", "sapphire", "blue", "lavender",
-];
-
-const ACCENTS: [[u32; 4]; 14] = [
-    [0xdc8a78, 0xf2d5cf, 0xf4dbd6, 0xf5e0dc],
-    [0xdd7878, 0xeebebe, 0xf0c6c6, 0xf2cdcd],
-    [0xea76cb, 0xf4b8e4, 0xf5bde6, 0xf5c2e7],
-    [0x8839ef, 0xca9ee6, 0xc6a0f6, 0xcba6f7],
-    [0xd20f39, 0xe78284, 0xed8796, 0xf38ba8],
-    [0xe64553, 0xea999c, 0xee99a0, 0xeba0ac],
-    [0xfe640b, 0xef9f76, 0xf5a97f, 0xfab387],
-    [0xdf8e1d, 0xe5c890, 0xeed49f, 0xf9e2af],
-    [0x40a02b, 0xa6d189, 0xa6da95, 0xa6e3a1],
-    [0x179299, 0x81c8be, 0x8bd5ca, 0x94e2d5],
-    [0x04a5e5, 0x99d1db, 0x91d7e3, 0x89dceb],
-    [0x209fb5, 0x85c1dc, 0x7dc4e4, 0x74c7ec],
-    [0x1e66f5, 0x8caaee, 0x8aadf4, 0x89b4fa],
-    [0x7287fd, 0xbabbf1, 0xb7bdf8, 0xb4befe],
-];
-
-const YELLOW: usize = 7;
-
-struct Neutrals {
-    text: [u32; 4],
-    subtext1: [u32; 4],
-    overlay0: [u32; 4],
-    overlay1: [u32; 4],
-    surface0: [u32; 4],
-    surface1: [u32; 4],
-    surface2: [u32; 4],
-    base: [u32; 4],
-    mantle: [u32; 4],
-    crust: [u32; 4],
-}
-
-const NEUTRALS: Neutrals = Neutrals {
-    text: [0x4c4f69, 0xc6d0f5, 0xcad3f5, 0xcdd6f4],
-    subtext1: [0x5c5f77, 0xb5bfe2, 0xb8c0e0, 0xbac2de],
-    overlay0: [0x9ca0b0, 0x737994, 0x6e738d, 0x6c7086],
-    overlay1: [0x8c8fa1, 0x838ba7, 0x8087a2, 0x7f849c],
-    surface0: [0xccd0da, 0x414559, 0x363a4f, 0x313244],
-    surface1: [0xbcc0cc, 0x51576d, 0x494d64, 0x45475a],
-    surface2: [0xacb0be, 0x626880, 0x5b6078, 0x585b70],
-    base: [0xeff1f5, 0x303446, 0x24273a, 0x1e1e2e],
-    mantle: [0xe6e9ef, 0x292c3c, 0x1e2030, 0x181825],
-    crust: [0xdce0e8, 0x232634, 0x181926, 0x11111b],
-};
-
-pub fn accent_index(name: &str) -> usize {
-    ACCENT_NAMES.iter().position(|n| *n == name).unwrap_or(3)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiPrefs {
-    pub theme: String,
-    pub accent: String,
     pub motion: String,
+    pub language: String,
 }
 
 impl Default for UiPrefs {
     fn default() -> Self {
         Self {
-            theme: "system".to_string(),
-            accent: "mauve".to_string(),
             motion: "system".to_string(),
+            language: "auto".to_string(),
         }
     }
 }
@@ -177,12 +101,7 @@ pub fn prefs_from_settings(raw: &str) -> UiPrefs {
             *out = v.to_string();
         }
     };
-    pick("theme", br_contracts::settings::UI_THEMES, &mut prefs.theme);
-    pick(
-        "catppuccinAccent",
-        br_contracts::settings::CATPPUCCIN_ACCENTS,
-        &mut prefs.accent,
-    );
+    pick("language", br_contracts::settings::UI_LANGUAGES, &mut prefs.language);
     pick("motion", br_contracts::settings::UI_MOTIONS, &mut prefs.motion);
     prefs
 }
@@ -193,19 +112,15 @@ pub fn read_prefs(home: &Path) -> UiPrefs {
         .unwrap_or_default()
 }
 
-pub fn resolve_kind(theme: &str, apps_use_light: Option<u32>, os_high_contrast: bool, build: u32) -> ThemeKind {
-    if os_high_contrast || theme == "high-contrast" {
+pub fn resolve_kind(picked_dark: Option<bool>, apps_use_light: Option<u32>, os_high_contrast: bool, build: u32) -> ThemeKind {
+    if os_high_contrast {
         return ThemeKind::HighContrast;
     }
-    match theme {
-        "light" => ThemeKind::Light,
-        "dark" => ThemeKind::Dark,
-        "catppuccin-latte" => ThemeKind::Catppuccin(Flavor::Latte),
-        "catppuccin-frappe" => ThemeKind::Catppuccin(Flavor::Frappe),
-        "catppuccin-macchiato" => ThemeKind::Catppuccin(Flavor::Macchiato),
-        "catppuccin-mocha" => ThemeKind::Catppuccin(Flavor::Mocha),
-        _ if apps_use_light == Some(0) && build >= DARK_MIN_BUILD => ThemeKind::Dark,
-        _ => ThemeKind::Light,
+    match picked_dark {
+        Some(true) => ThemeKind::Dark,
+        Some(false) => ThemeKind::Light,
+        None if apps_use_light == Some(0) && build >= DARK_MIN_BUILD => ThemeKind::Dark,
+        None => ThemeKind::Light,
     }
 }
 
@@ -253,12 +168,11 @@ pub struct Palette {
     pub scroll_thumb: Rgb,
 }
 
-pub fn palette(kind: ThemeKind, accent_name: &str, system_accent: Option<[Rgb; 7]>, mica: bool) -> Palette {
+pub fn palette(kind: ThemeKind, system_accent: Option<[Rgb; 7]>, mica: bool) -> Palette {
     match kind {
         ThemeKind::Light => light_palette(system_accent.map_or(Rgb::hex(0x005fb8), |p| p[4]), mica),
         ThemeKind::Dark => dark_palette(system_accent.map_or(Rgb::hex(0x60cdff), |p| p[1]), mica),
         ThemeKind::HighContrast => high_contrast_palette(high_contrast_on()),
-        ThemeKind::Catppuccin(flavor) => catppuccin_palette(flavor, accent_name),
     }
 }
 
@@ -398,59 +312,6 @@ fn high_contrast_palette(use_system: bool) -> Palette {
     }
 }
 
-fn catppuccin_palette(flavor: Flavor, accent_name: &str) -> Palette {
-    let col = flavor.column();
-    let n = |c: [u32; 4]| Rgb::hex(c[col]);
-    let light = flavor == Flavor::Latte;
-    let text = n(NEUTRALS.text);
-    let base = n(NEUTRALS.base);
-    let mantle = n(NEUTRALS.mantle);
-    let crust = n(NEUTRALS.crust);
-    let surface0 = n(NEUTRALS.surface0);
-    let surface1 = n(NEUTRALS.surface1);
-    let surface2 = n(NEUTRALS.surface2);
-    let overlay0 = n(NEUTRALS.overlay0);
-    let overlay1 = n(NEUTRALS.overlay1);
-    let acc = Rgb::hex(ACCENTS[accent_index(accent_name)][col]);
-    let on_accent = if light { base } else { crust };
-    let bg = base;
-    let stroke = bg.lerp(surface1, if light { 0.9 } else { 0.7 });
-    Palette {
-        kind: ThemeKind::Catppuccin(flavor),
-        dark: !light,
-        mica: false,
-        bg,
-        footer: mantle,
-        divider: stroke,
-        card: if light { bg.lerp(crust, 0.35) } else { bg.lerp(surface0, 0.5) },
-        card_hover: bg.lerp(surface0, 0.7),
-        card_pressed: bg.lerp(surface0, 0.45),
-        card_stroke: stroke,
-        text,
-        text2: n(NEUTRALS.subtext1),
-        text_disabled: overlay0,
-        accent: acc,
-        accent_hover: bg.lerp(acc, 0.9),
-        accent_pressed: bg.lerp(acc, 0.8),
-        accent_disabled: bg.lerp(overlay0, 0.5),
-        on_accent,
-        on_accent_disabled: overlay1,
-        control: bg.lerp(surface0, if light { 0.55 } else { 0.7 }),
-        control_hover: surface1,
-        control_pressed: bg.lerp(surface0, 0.45),
-        control_stroke: stroke,
-        control_stroke_bottom: bg.lerp(surface2, 0.8),
-        control_alt: if light { base } else { mantle },
-        strong_stroke: overlay1,
-        strong_stroke_disabled: bg.lerp(overlay0, 0.5),
-        caution_bg: bg.lerp(Rgb::hex(ACCENTS[YELLOW][col]), if light { 0.14 } else { 0.18 }),
-        focus_outer: text,
-        focus_inner: crust,
-        track: overlay1,
-        scroll_thumb: overlay1,
-    }
-}
-
 fn reg_dword(subkey: PCWSTR, value: PCWSTR) -> Option<u32> {
     let mut v = 0u32;
     let mut size = std::mem::size_of::<u32>() as u32;
@@ -532,12 +393,12 @@ pub fn system_animations_on() -> bool {
     !ok.is_ok() || on.as_bool()
 }
 
-pub fn current(home: &Path, build: u32) -> (Palette, bool) {
+pub fn current(home: &Path, build: u32, picked_dark: Option<bool>) -> (Palette, bool) {
     let prefs = read_prefs(home);
     let hc = high_contrast_on();
-    let kind = resolve_kind(&prefs.theme, apps_use_light_theme(), hc, build);
+    let kind = resolve_kind(picked_dark, apps_use_light_theme(), hc, build);
     let mica = build >= MICA_MIN_BUILD && matches!(kind, ThemeKind::Light | ThemeKind::Dark);
-    let p = palette(kind, &prefs.accent, system_accent_palette(), mica);
+    let p = palette(kind, system_accent_palette(), mica);
     (p, reduced_motion(&prefs.motion, system_animations_on()))
 }
 
@@ -551,38 +412,6 @@ pub fn apply_window(hwnd: HWND, p: &Palette, build: u32) {
             std::ptr::from_ref(&dark).cast(),
             std::mem::size_of::<BOOL>() as u32,
         );
-        if build >= CAPTION_COLOR_MIN_BUILD {
-            if matches!(p.kind, ThemeKind::Catppuccin(_)) {
-                let caption = p.footer.colorref();
-                let text = p.text.colorref();
-                let _ = DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_CAPTION_COLOR,
-                    std::ptr::from_ref(&caption).cast(),
-                    std::mem::size_of::<COLORREF>() as u32,
-                );
-                let _ = DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_TEXT_COLOR,
-                    std::ptr::from_ref(&text).cast(),
-                    std::mem::size_of::<COLORREF>() as u32,
-                );
-            } else {
-                let default_color = DWMWA_COLOR_DEFAULT;
-                let _ = DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_CAPTION_COLOR,
-                    std::ptr::from_ref(&default_color).cast(),
-                    std::mem::size_of::<u32>() as u32,
-                );
-                let _ = DwmSetWindowAttribute(
-                    hwnd,
-                    DWMWA_TEXT_COLOR,
-                    std::ptr::from_ref(&default_color).cast(),
-                    std::mem::size_of::<u32>() as u32,
-                );
-            }
-        }
         if p.mica {
             let margins = MARGINS {
                 cxLeftWidth: -1,
@@ -623,13 +452,23 @@ pub struct Fonts {
     pub caption: HFONT,
     pub subtitle: HFONT,
     pub icons: HFONT,
+    pub languages: Vec<HFONT>,
+}
+
+fn faces(code: &str, variable: bool) -> (PCWSTR, PCWSTR) {
+    match code {
+        "ja" => (w!("Yu Gothic UI"), w!("Yu Gothic UI")),
+        "ko" => (w!("Malgun Gothic"), w!("Malgun Gothic")),
+        "zh-CN" => (w!("Microsoft YaHei UI"), w!("Microsoft YaHei UI")),
+        _ if variable => (w!("Segoe UI Variable Text"), w!("Segoe UI Variable Display")),
+        _ => (w!("Segoe UI"), w!("Segoe UI")),
+    }
 }
 
 impl Fonts {
     pub fn new(scale: f32, build: u32) -> Self {
         let variable = build >= VARIABLE_FONT_MIN_BUILD;
-        let text_face = if variable { w!("Segoe UI Variable Text") } else { w!("Segoe UI") };
-        let display_face = if variable { w!("Segoe UI Variable Display") } else { w!("Segoe UI") };
+        let (text_face, display_face) = faces(LANGUAGES[crate::lang::current()].0, variable);
         let icon_face = if variable { w!("Segoe Fluent Icons") } else { w!("Segoe MDL2 Assets") };
         let px = |dip: f32| -((dip * scale).round() as i32);
         Self {
@@ -638,13 +477,18 @@ impl Fonts {
             caption: make_font(px(12.0), FW_NORMAL.0 as i32, text_face),
             subtitle: make_font(px(20.0), FW_SEMIBOLD.0 as i32, display_face),
             icons: make_font(px(12.0), FW_NORMAL.0 as i32, icon_face),
+            languages: LANGUAGES
+                .iter()
+                .map(|(code, _)| make_font(px(14.0), FW_NORMAL.0 as i32, faces(code, variable).0))
+                .collect(),
         }
     }
 }
 
 impl Drop for Fonts {
     fn drop(&mut self) {
-        for f in [self.body, self.body_strong, self.caption, self.subtitle, self.icons] {
+        let own = [self.body, self.body_strong, self.caption, self.subtitle, self.icons];
+        for f in own.into_iter().chain(self.languages.drain(..)) {
             // SAFETY: every font is owned by this struct and no longer selected into a DC once Fonts is dropped.
             let _ = unsafe { DeleteObject(HGDIOBJ(f.0)) };
         }
@@ -849,6 +693,13 @@ impl Painter {
 
     pub fn text(&mut self, op: TextOp) {
         self.texts.push(op);
+    }
+
+    pub fn drop_texts_under(&mut self, r: RectF) {
+        let r = r.to_rect();
+        self.texts.retain(|t| {
+            t.rect.right <= r.left || t.rect.left >= r.right || t.rect.bottom <= r.top || t.rect.top >= r.bottom
+        });
     }
 
     pub fn image(&mut self, op: ImageOp) {
@@ -1105,11 +956,11 @@ mod tests {
 
     #[test]
     fn dark_only_when_apps_are_dark_without_high_contrast_on_1903_or_later() {
-        let _why = br_testwhy::why!("documented: dark Setup activates only when AppsUseLightTheme=0, High Contrast is off, and Windows is 1903+ (agents.md 3.9); r01 2026-12-21 moved from the Aero wizard to the Fluent theme resolver");
-        assert_eq!(ThemeKind::Dark, resolve_kind("system", Some(0), false, 26100));
-        assert_eq!(ThemeKind::Light, resolve_kind("system", Some(1), false, 26100), "apps light");
-        assert_eq!(ThemeKind::Light, resolve_kind("system", None, false, 26100), "value missing");
-        assert_eq!(ThemeKind::HighContrast, resolve_kind("system", Some(0), true, 26100), "high contrast");
-        assert_eq!(ThemeKind::Light, resolve_kind("system", Some(0), false, 17763), "before 1903");
+        let _why = br_testwhy::why!("documented: dark Setup activates only when AppsUseLightTheme=0, High Contrast is off, and Windows is 1903+ (agents.md 3.9); r01 2026-12-21 moved from the Aero wizard to the Fluent theme resolver; 0.7.0 hand test round 1: Setup follows Windows only, not the app theme");
+        assert_eq!(ThemeKind::Dark, resolve_kind(None, Some(0), false, 26100));
+        assert_eq!(ThemeKind::Light, resolve_kind(None, Some(1), false, 26100), "apps light");
+        assert_eq!(ThemeKind::Light, resolve_kind(None, None, false, 26100), "value missing");
+        assert_eq!(ThemeKind::HighContrast, resolve_kind(None, Some(0), true, 26100), "high contrast");
+        assert_eq!(ThemeKind::Light, resolve_kind(None, Some(0), false, 17763), "before 1903");
     }
 }

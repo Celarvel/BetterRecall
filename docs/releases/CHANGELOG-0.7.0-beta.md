@@ -199,6 +199,16 @@ Status is "fixed" unless an entry says otherwise. Plan section numbers are shown
 - Home no longer has the "No-network guarantee" button (asked for in hand test round 1). Settings > About has a card with the state, every reason it is off, and a button to the matching settings (`notices.rs::guarantee_status`).
 - **R12**: Local AI with a model known to run in the cloud (for example `gpt-oss:120b-cloud`) turns the guarantee off: banner in Settings > AI Features (id letter `m`) and the About card. A model on this PC keeps the guarantee.
 
+### Hand test round 1 notes that were still open
+
+- **Webhook without a secret.** The `secret` of a webhook step is optional: without one the message is sent unsigned, and a new step no longer names a secret. The value box in the editor stays after saving, so the value can be replaced.
+- **False "locked" on Run.** Run in Recall Gate said "Rule does not run while BetterRecall is locked" while the window was unlocked: the engine only looked at the separate unlock time of scripts and AI tools. An unlocked window now counts too (`agent_state.rs::is_open_for_rules`).
+- **Setup: language page.** First page, header "BetterRecall Setup": preselects the app's language, else the Windows language, with a list of 10 languages. Setup is translated; a changed language is handed to the app (`SetupLanguage`).
+- **Setup: only light and dark.** Setup follows Windows; a button at the bottom left of the first page switches it. The app's Catppuccin theme and accent no longer apply to Setup. High contrast stays.
+- **Setup: choice page.** When BetterRecall is installed: Upgrade (only with a newer Setup), Full setup or Uninstall.
+- **Setup: install in another folder.** Setup looked only in the default folder, so an install elsewhere got a second copy. The registered folder is used when it holds BetterRecall and nothing else (`ctx.rs::use_registered_dir`).
+- Setup's last page drew its tick dark on the blue circle; it is white now.
+
 ## Tests and harness
 
 - Conformance harness raced on worker start (`wait_for_worker_warm` returned on device "starting") and on agent exit (UI driver killed with exit 0, next call panicked); now waits for a real device and respawns the driver once. `7fa02cd`
@@ -216,5 +226,5 @@ Status is "fixed" unless an entry says otherwise. Plan section numbers are shown
 ## Checked
 
 - Sweep 19 findings confirmed by reading the code; no tester run.
-- Setup upgrade mode, Full/Lite switch and downgrade refusal: not hand-tested yet.
+- Setup upgrade mode, Full/Lite switch and downgrade refusal: not hand-tested yet. The new Setup pages: hand test round 2.
 - Not checked: (filled in after the hand test).

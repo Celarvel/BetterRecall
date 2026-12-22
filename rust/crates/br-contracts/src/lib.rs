@@ -13,6 +13,7 @@ pub mod gate_names;
 pub mod gpu_yield;
 pub mod hw_balance;
 pub mod json;
+pub mod languages;
 pub mod laptop_power;
 pub mod layout;
 pub mod local_time;

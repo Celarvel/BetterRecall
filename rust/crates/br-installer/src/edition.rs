@@ -39,9 +39,7 @@ pub fn effective_build(dev_override: Option<u32>) -> u32 {
 }
 
 pub fn unsupported_windows_message(build: u32) -> String {
-    format!(
-        "BetterRecall needs Windows 10 version 2004 (build {MIN_BUILD_LITE}) or later. This PC runs build {build}."
-    )
+    crate::strings::unsupported_windows(MIN_BUILD_LITE, build)
 }
 
 pub fn full_needs_windows_11_message(build: u32) -> String {

@@ -4245,3 +4245,35 @@ fn shell_trace_matching() {
     assert!(!is_trace_of(r"C:\Users\x\AppData\Local\Programs\BetterRecall", dir, lad));
     assert!(!is_trace_of(r"C:\Tools\BetterRecall-notes.txt", dir, lad));
 }
+
+#[test]
+fn install_in_another_folder_is_upgraded_and_removed_there() {
+    let _why = br_testwhy::why!("0.7.0 hand test round 1: Setup only looked in the default folder, so an install in another folder got a second copy; the registered folder is used when it holds only BetterRecall");
+    let mut env = TestEnv::new("other-dir");
+    let default_dir = env.ctx.install_dir.clone();
+    let other = env.root.join("Apps").join("My BetterRecall");
+    env.ctx.install_dir = other.clone();
+    let v1 = env.build_installer("v1", b"MZ-STUB-V1", "0.6.1", &[(InstallLayout::AGENT_EXE, b"agent-v1")]);
+    let args = lite_silent_args(&env, &["/dev-windows-build=26100"]);
+    br_installer::cli::dispatch_silent_for_exe(&env.ctx, &args, &v1).expect("install");
+
+    let args = lite_silent_args(&env, &["/dev-windows-build=26100"]);
+    let ctx = br_installer::cli::build_ctx(&args).expect("ctx");
+    assert_eq!(ctx.install_dir, other);
+    let v2 = env.build_installer("v2", b"MZ-STUB-V2", "0.7.0", &[(InstallLayout::AGENT_EXE, b"agent-v2")]);
+    br_installer::cli::dispatch_silent_for_exe(&ctx, &args, &v2).expect("upgrade");
+    assert_eq!(read_install_marker(&other).map(|m| m.version), Some("0.7.0".to_string()));
+    assert!(!default_dir.exists());
+
+    for i in 0..30 {
+        fs::write(other.join(format!("mine-{i}.txt")), b"x").unwrap();
+    }
+    let mixed = br_installer::cli::build_ctx(&args).expect("ctx");
+    assert_eq!(mixed.install_dir, default_dir, "a folder with other files must not be replaced");
+    for i in 0..30 {
+        fs::remove_file(other.join(format!("mine-{i}.txt"))).unwrap();
+    }
+
+    uninstall(&ctx, &UninstallOpts::default()).expect("uninstall");
+    assert!(!other.exists());
+}

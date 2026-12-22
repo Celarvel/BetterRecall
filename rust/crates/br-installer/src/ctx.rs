@@ -8,7 +8,7 @@ use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
-use br_contracts::{DataPaths, full_path};
+use br_contracts::{DataPaths, InstallLayout, full_path};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{
     FOLDERID_LocalAppData, FOLDERID_Programs, FOLDERID_UserProgramFiles, KF_FLAG_DEFAULT,
@@ -19,6 +19,8 @@ use windows::core::GUID;
 use crate::InstallError;
 
 pub const TEST_REG_PREFIX: &str = r"Software\BetterRecallTests\";
+
+const EXTRA_INSTALL_FILES: u64 = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ctx {
@@ -80,6 +82,38 @@ impl Ctx {
             .unwrap_or_else(|e| panic!("invalid Ctx::for_test parameters: {e}"))
     }
 
+    // PRIVACY: Upgrade and uninstall replace the whole folder, so a registered folder is only used when it holds BetterRecall and nothing else.
+    pub fn use_registered_dir(&mut self) {
+        let same = |a: &Path, b: &Path| InstallLayout::real_path(a) == InstallLayout::real_path(b);
+        let found = crate::registry::registered_install_dirs(self)
+            .into_iter()
+            .filter(|dir| dir.is_absolute() && dir.join(InstallLayout::AGENT_EXE).is_file())
+            .find_map(|dir| Some((crate::read_install_marker(&dir)?.file_count, dir)));
+        let Some((payload_files, dir)) = found else {
+            return;
+        };
+        if same(&dir, &self.install_dir) {
+            return;
+        }
+        let real_home = InstallLayout::real_path(&self.home);
+        let real_dir = InstallLayout::real_path(&dir);
+        let alone = dir.parent().is_some()
+            && !real_home.starts_with(&real_dir)
+            && !real_dir.starts_with(&real_home)
+            && count_files(&dir, payload_files + EXTRA_INSTALL_FILES) <= payload_files + EXTRA_INSTALL_FILES;
+        crate::log_line(
+            &self.home,
+            &format!(
+                "registered install folder {}: {}",
+                dir.display(),
+                if alone { "used" } else { "not used, it holds other files" }
+            ),
+        );
+        if alone {
+            self.install_dir = dir;
+        }
+    }
+
     pub fn is_dev(&self) -> bool {
         !self.reg_prefix.is_empty()
     }
@@ -107,6 +141,23 @@ impl Ctx {
             format!("{}\\{clean_sub}", self.reg_prefix.trim_end_matches('\\'))
         }
     }
+}
+
+fn count_files(dir: &Path, stop_above: u64) -> u64 {
+    let mut count = 0;
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        for entry in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            match entry.file_type() {
+                Ok(t) if t.is_dir() => dirs.push(entry.path()),
+                _ => count += 1,
+            }
+            if count > stop_above {
+                return count;
+            }
+        }
+    }
+    count
 }
 
 fn known_folder(id: &GUID) -> Option<PathBuf> {

@@ -350,11 +350,12 @@ pub fn run_main() -> i32 {
     code
 }
 
-fn build_ctx(args: &CliArgs) -> Result<Ctx, InstallError> {
+pub fn build_ctx(args: &CliArgs) -> Result<Ctx, InstallError> {
     let mut ctx = match (&args.dev_root, &args.dev_reg_prefix) {
         (Some(root), Some(prefix)) => Ctx::from_dev_root(root, prefix)?,
         _ => Ctx::production(),
     };
+    ctx.use_registered_dir();
     if args.no_run {
         ctx.start_after = false;
     }

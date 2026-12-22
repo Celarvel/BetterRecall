@@ -719,6 +719,20 @@ fn setup_edition_becomes_the_setting_and_junk_is_ignored() {
 }
 
 #[test]
+fn setup_language_reaches_the_app_settings() {
+    let _why = br_testwhy::why!("0.7.0 hand test round 1: the language picked in Setup is used by the app; unknown codes are dropped");
+    let dir = TempDir::new("setup-edition");
+    let host = make_test_host(&dir);
+    let file = DataPaths::settings_file(&dir.path().join("home"));
+    assert!(host.apply_setup_language("xx"));
+    assert!(!fs::read_to_string(&file).unwrap_or_default().contains("xx"));
+    assert!(host.apply_setup_language("de"));
+    let raw = fs::read_to_string(&file).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&br_contracts::strip_jsonc(&raw)).unwrap();
+    assert_eq!("de", v["ui"]["language"]);
+}
+
+#[test]
 fn ocr_retry_keeps_the_warning_without_the_ocr_model_and_restarts_the_worker_with_it() {
     let _why = br_testwhy::why!("23b6c48: ocr_retry must report retried = false with models_missing = [ocr] when OCR is not installed, and restart the worker once OCR is present (agents.md 3.2)");
     let dir = TempDir::new("ocr-retry");

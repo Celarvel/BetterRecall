@@ -10,6 +10,7 @@ pub mod error;
 pub mod extract;
 pub mod hwcheck;
 pub mod install;
+pub mod lang;
 pub mod log;
 pub mod payload;
 pub mod progress;

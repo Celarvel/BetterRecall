@@ -19,6 +19,8 @@ use crate::wizard::ids::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PageId {
+    Language,
+    Choose,
     Licence,
     SystemCheck,
     Models,
@@ -31,6 +33,7 @@ pub enum PageId {
 impl PageId {
     pub fn dialog_id(self) -> u16 {
         match self {
+            Self::Language | Self::Choose => 0,
             Self::Licence => IDD_LICENCE,
             Self::SystemCheck => IDD_SYSCHECK,
             Self::Models => IDD_MODELS,
@@ -56,6 +59,8 @@ impl PageId {
 
     pub fn header_title(self, action: Action) -> &'static str {
         match self {
+            Self::Language => strings::WINDOW_TITLE,
+            Self::Choose => strings::CHOOSE_HEADER,
             Self::Licence => strings::LICENCE_HEADER,
             Self::SystemCheck => strings::SYSCHECK_HEADER,
             Self::Models => strings::MODELS_HEADER,
@@ -112,6 +117,13 @@ pub fn pages_for(action: Action, system_check: bool) -> Vec<PageId> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartChoice {
+    Upgrade,
+    Full,
+    Uninstall,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WizardButtons {
     pub back: bool,
     pub next: bool,
@@ -136,6 +148,7 @@ pub struct WizardInit {
     pub installed_edition: Edition,
     pub cli_edition: Option<Edition>,
     pub upgrade_detected: bool,
+    pub installed: bool,
 }
 
 impl Default for WizardInit {
@@ -154,6 +167,7 @@ impl Default for WizardInit {
             installed_edition: Edition::Full,
             cli_edition: None,
             upgrade_detected: false,
+            installed: false,
         }
     }
 }
@@ -175,6 +189,9 @@ pub struct WizardModel {
     pub install_choice: InstallChoice,
     pub edition_locked: bool,
     pub upgrade: bool,
+    pub can_upgrade: bool,
+    pub installed: bool,
+    pub start: StartChoice,
 }
 
 impl WizardModel {
@@ -206,8 +223,11 @@ impl WizardModel {
         Self {
             edition,
             install_choice,
-            edition_locked: !fresh && !upgrade && init.cli_edition.is_none(),
+            edition_locked: !fresh && !upgrade && !init.installed && init.cli_edition.is_none(),
             upgrade,
+            can_upgrade: upgrade,
+            installed: init.installed,
+            start: if upgrade { StartChoice::Upgrade } else { StartChoice::Full },
             action: init.action,
             licence_found: init.licence_found,
             licence_accepted: false,
@@ -221,6 +241,31 @@ impl WizardModel {
             swap_started: false,
             work_done: false,
         }
+    }
+
+    pub fn choose_start(&mut self, start: StartChoice) {
+        if start == StartChoice::Upgrade && !self.can_upgrade {
+            return;
+        }
+        self.start = start;
+        self.upgrade = start == StartChoice::Upgrade;
+        self.action = match start {
+            StartChoice::Uninstall => Action::Uninstall,
+            StartChoice::Upgrade | StartChoice::Full => Action::Install,
+        };
+    }
+
+    pub fn pages_from_start(&self, system_check: bool) -> Vec<PageId> {
+        let mut pages = vec![PageId::Language];
+        if self.installed {
+            pages.push(PageId::Choose);
+        }
+        pages.extend(match self.start {
+            StartChoice::Upgrade => pages_for_upgrade(),
+            StartChoice::Full => pages_for(Action::Install, system_check || self.installed),
+            StartChoice::Uninstall => pages_for(Action::Uninstall, false),
+        });
+        pages
     }
 
     // PRIVACY: The tick confirms the warning shown for one choice, so another choice needs a new tick.
@@ -260,6 +305,14 @@ impl WizardModel {
 
     pub fn buttons_for(&self, page: PageId) -> WizardButtons {
         match page {
+            PageId::Language | PageId::Choose => WizardButtons {
+                back: page == PageId::Choose,
+                next: true,
+                finish: false,
+                cancel: true,
+                next_label: None,
+                cancel_label: None,
+            },
             PageId::Licence => WizardButtons {
                 back: false,
                 next: self.licence_found && self.licence_accepted,
@@ -341,7 +394,7 @@ impl WizardModel {
     }
 
     pub fn edition_for_install(&self) -> Option<Edition> {
-        let full_blocked = self.upgrade
+        let full_blocked = (self.upgrade || self.installed)
             && self.edition == Edition::Full
             && self.install_choice != InstallChoice::Both;
         (!self.edition_locked && !full_blocked).then_some(self.edition)
@@ -546,12 +599,12 @@ pub fn format_finish_error(err: &InstallError) -> FinishMessage {
         },
         InstallError::InUse { .. } => FinishMessage {
             header: strings::FINISH_HEADER_ERROR,
-            summary: err.to_string(),
+            summary: strings::error_summary(err),
             detail: strings::HINT_IN_USE.to_string(),
         },
         InstallError::NotEnoughSpace { needed, available } => FinishMessage {
             header: strings::FINISH_HEADER_ERROR,
-            summary: err.to_string(),
+            summary: strings::error_summary(err),
             detail: strings::hint_not_enough_space(*needed, *available),
         },
         InstallError::Downgrade {
@@ -559,27 +612,27 @@ pub fn format_finish_error(err: &InstallError) -> FinishMessage {
             incoming,
         } => FinishMessage {
             header: strings::FINISH_HEADER_ERROR,
-            summary: err.to_string(),
+            summary: strings::error_summary(err),
             detail: strings::hint_downgrade(installed, incoming),
         },
         InstallError::AlreadyRunning => FinishMessage {
             header: strings::FINISH_HEADER_ERROR,
-            summary: err.to_string(),
+            summary: strings::error_summary(err),
             detail: strings::HINT_ALREADY_RUNNING.to_string(),
         },
         InstallError::Payload(_) => FinishMessage {
             header: strings::FINISH_HEADER_ERROR,
-            summary: err.to_string(),
+            summary: strings::error_summary(err),
             detail: strings::HINT_PAYLOAD.to_string(),
         },
         InstallError::Models(_) => FinishMessage {
             header: strings::FINISH_HEADER_ERROR,
-            summary: err.to_string(),
+            summary: strings::error_summary(err),
             detail: strings::HINT_MODELS.to_string(),
         },
         InstallError::Integrity(_) => FinishMessage {
             header: strings::FINISH_HEADER_ERROR,
-            summary: err.to_string(),
+            summary: strings::error_summary(err),
             detail: strings::HINT_INTEGRITY.to_string(),
         },
         InstallError::Other(_)
@@ -588,7 +641,7 @@ pub fn format_finish_error(err: &InstallError) -> FinishMessage {
         | InstallError::Io { .. } => {
             FinishMessage {
                 header: strings::FINISH_HEADER_ERROR,
-                summary: err.to_string(),
+                summary: strings::error_summary(err),
                 detail: String::new(),
             }
         }
