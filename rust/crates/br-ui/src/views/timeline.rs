@@ -762,7 +762,7 @@ impl TimelineView {
         self.all_items.retain(|it| !matches(&it.id, it.ts));
         self.items_rev = self.items_rev.wrapping_add(1);
         self.hour_counts = compute_hour_counts(&self.filter.apply(&self.all_items));
-        self.apply_hour_filter(cx);
+        self.apply_hour_filter(false, cx);
         cx.notify();
     }
 
@@ -803,6 +803,12 @@ impl TimelineView {
         self.detail.clear();
         self.grid_scroll.set_offset(point(px(0.0), px(0.0)));
         self.scroll_velocity.reset();
+        self.all_items.clear();
+        self.items_rev = self.items_rev.wrapping_add(1);
+        self.visible.clear();
+        self.pauses.clear();
+        self.period_total = 0;
+        self.hour_counts = [0; 24];
         self.load_day(cx);
         cx.notify();
     }
@@ -908,7 +914,7 @@ impl TimelineView {
                 self.load_more_failed = false;
                 self.hour_counts = compute_hour_counts(&self.filter.apply(&self.all_items));
                 if first {
-                    self.apply_hour_filter(cx);
+                    self.apply_hour_filter(true, cx);
                 } else {
                     self.refresh_visible();
                 }
@@ -955,12 +961,14 @@ impl TimelineView {
         pause_marker_text(&self.pauses, self.day, self.selected_hour)
     }
 
-    fn apply_hour_filter(&mut self, cx: &mut Context<Self>) {
+    fn apply_hour_filter(&mut self, reload: bool, cx: &mut Context<Self>) {
         self.visible = filter_items_by_hour(&self.filter.apply(&self.all_items), self.selected_hour);
         self.period_total = count_items_in_hour(&self.all_items, self.selected_hour);
         if let Some(ref sel_id) = self.selected_id.clone() {
             if let Some(item) = self.visible.iter().find(|i| &i.id == sel_id).cloned() {
-                self.load_detail_for(item, cx);
+                if reload || self.detail.item.as_ref().is_none_or(|d| d.id != item.id) {
+                    self.load_detail_for(item, cx);
+                }
             } else {
                 self.selected_id = None;
                 self.detail.clear();
@@ -974,7 +982,7 @@ impl TimelineView {
             self.slider_hour = h.min(23);
         }
         self.card_menu = None;
-        self.apply_hour_filter(cx);
+        self.apply_hour_filter(false, cx);
         cx.notify();
     }
 
@@ -1470,7 +1478,7 @@ impl TimelineView {
 
     fn refilter(&mut self, cx: &mut Context<Self>) {
         self.hour_counts = compute_hour_counts(&self.filter.apply(&self.all_items));
-        self.apply_hour_filter(cx);
+        self.apply_hour_filter(false, cx);
         cx.notify();
     }
 
@@ -1736,6 +1744,9 @@ impl TimelineView {
             };
         }
         let count = self.visible.len();
+        if count == 0 && self.busy {
+            return String::new();
+        }
         if count == 0 {
             if self.pending_count > 0 {
                 trf(
