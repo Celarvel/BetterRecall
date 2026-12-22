@@ -1130,14 +1130,15 @@ fn is_ocr_language_code(p: &str) -> bool {
     }
 }
 
-fn is_valid_pipe_base(s: &str) -> bool {
-    let b = s.as_bytes();
+pub fn valid_pipe_name(name: &str) -> bool {
+    let b = PipeNames::base(name).as_bytes();
     (1..=64).contains(&b.len())
         && b.iter()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+        && !PipeNames::reserved(name)
 }
 
-fn is_valid_ai_model(s: &str) -> bool {
+pub fn valid_ai_model(s: &str) -> bool {
     let b = s.as_bytes();
     (1..=128).contains(&b.len())
         && b[0].is_ascii_alphanumeric()
@@ -1512,11 +1513,7 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
         ("hotkeys.timeline", hotkey_ok(&s.hotkeys, &s.hotkeys.timeline)),
         ("hotkeys.home", hotkey_ok(&s.hotkeys, &s.hotkeys.home)),
         ("hotkeys.lock", hotkey_ok(&s.hotkeys, &s.hotkeys.lock)),
-        (
-            "ipc.pipeName",
-            is_valid_pipe_base(PipeNames::base(&s.ipc.pipe_name))
-                && !PipeNames::reserved(&s.ipc.pipe_name),
-        ),
+        ("ipc.pipeName", valid_pipe_name(&s.ipc.pipe_name)),
         ("ipc.allowClients", strings_ok(&s.ipc.allow_clients, is_abs_path)),
         ("ipc.maxResults", range_i32(s.ipc.max_results, 1, 200)),
         ("ipc.defaultResults", range_i32(s.ipc.default_results, 1, s.ipc.max_results)),
@@ -1581,7 +1578,7 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
         ),
         (
             "ai.model",
-            s.ai.model.is_empty() || is_valid_ai_model(&s.ai.model),
+            s.ai.model.is_empty() || valid_ai_model(&s.ai.model),
         ),
         (
             "retention.progressiveAfterDays",

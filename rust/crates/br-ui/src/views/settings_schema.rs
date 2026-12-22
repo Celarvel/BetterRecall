@@ -2515,96 +2515,6 @@ fn is_valid_audio_lang(v: &str) -> bool {
     v == "auto" || ((2..=3).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_lowercase()))
 }
 
-fn is_valid_ocr_langs(v: &str) -> bool {
-    if v == "auto" {
-        return true;
-    }
-    let parts: Vec<&str> = v.split(',').map(str::trim).collect();
-    if parts.is_empty() || parts.len() > 16 {
-        return false;
-    }
-    parts.into_iter().all(|tok| {
-        let mut segs = tok.split('-');
-        let Some(base) = segs.next() else {
-            return false;
-        };
-        let base_ok =
-            (2..=3).contains(&base.len()) && base.bytes().all(|b| b.is_ascii_lowercase());
-        if !base_ok {
-            return false;
-        }
-        match segs.next() {
-            None => true,
-            Some(region) => {
-                segs.next().is_none()
-                    && (2..=4).contains(&region.len())
-                    && region.bytes().all(|b| b.is_ascii_alphabetic())
-            }
-        }
-    })
-}
-
-fn is_valid_pipe_name(v: &str) -> bool {
-    if v.is_empty() || v.len() > 64 {
-        return false;
-    }
-    if !v
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-    {
-        return false;
-    }
-    let lower = v.to_ascii_lowercase();
-    !(lower.starts_with("betterrecall.ui")
-        || lower.starts_with("betterrecall.mcp")
-        || lower.starts_with("betterrecall.worker"))
-}
-
-fn is_valid_ai_model(v: &str) -> bool {
-    if v.is_empty() {
-        return true;
-    }
-    let bytes = v.as_bytes();
-    bytes.len() <= 128
-        && bytes[0].is_ascii_alphanumeric()
-        && bytes.iter().all(|&b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'@' | b'-')
-        })
-}
-
-fn is_valid_ai_endpoint(v: &str) -> bool {
-    if v.is_empty() {
-        return true;
-    }
-    if v.chars().any(char::is_whitespace) {
-        return false;
-    }
-    if v.starts_with("https://") && v.len() > "https://".len() {
-        return true;
-    }
-    for prefix in [
-        "http://localhost",
-        "http://127.0.0.1",
-        "http://[::1]",
-    ] {
-        if let Some(rest) = v.strip_prefix(prefix) {
-            if rest.is_empty() || rest.starts_with('/') {
-                return true;
-            }
-            if let Some(after_colon) = rest.strip_prefix(':') {
-                let port_end = after_colon
-                    .find('/')
-                    .unwrap_or(after_colon.len());
-                let port = &after_colon[..port_end];
-                if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
 fn parse_decimal(text: &str) -> Option<f64> {
     if !text.contains('.') && text.matches(',').count() == 1 {
         text.replace(',', ".").parse::<f64>().ok()
@@ -2669,10 +2579,10 @@ pub fn validate_descriptor(
                 .unwrap_or_else(|| get_string(s, d.key));
             match d.key {
                 "audio.language" => is_valid_audio_lang(&v),
-                "ocr.languages" => is_valid_ocr_langs(&v),
-                "ipc.pipeName" => is_valid_pipe_name(&v),
-                "ai.model" => is_valid_ai_model(&v),
-                "ai.endpoint" => is_valid_ai_endpoint(&v),
+                "ocr.languages" => br_contracts::valid_ocr_languages(&v),
+                "ipc.pipeName" => br_contracts::valid_pipe_name(&v),
+                "ai.model" => v.is_empty() || br_contracts::valid_ai_model(&v),
+                "ai.endpoint" => v.is_empty() || br_contracts::valid_ai_endpoint(&v),
                 "integrations.homeAssistantUrl" => is_valid_home_assistant_url(&v),
                 _ => true,
             }

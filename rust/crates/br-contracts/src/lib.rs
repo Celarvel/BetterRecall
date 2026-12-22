@@ -94,7 +94,7 @@ pub use settings::{
     PrivacySettings,
     ReplaySettings, RetentionSettings, SecuritySettings, Settings, StorageSettings, UiSettings,
     UpdateSettings, all_hotkeys, format_image_tokens, hotkey_ok, is_abs_path, is_loopback_endpoint, valid_ai_endpoint,
-    valid_hotkey, valid_ocr_languages, validate_settings,
+    valid_ai_model, valid_hotkey, valid_ocr_languages, valid_pipe_name, validate_settings,
 };
 pub use text::strip_suffix_ci;
 pub use whisper_languages::WhisperLanguages;
