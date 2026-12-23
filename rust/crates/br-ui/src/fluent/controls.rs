@@ -2052,41 +2052,64 @@ pub fn render_context_menu(
         .into_any_element()
 }
 
-type DismissHandler = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>;
+type DismissHandler = Rc<dyn Fn(&(), &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
-struct DismissLayer {
+struct PopupLayer {
     id: &'static str,
+    own_box: Option<Bounds<Pixels>>,
+    placed: AnyElement,
     close: DismissHandler,
 }
 
-impl RenderOnce for DismissLayer {
-    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+impl RenderOnce for PopupLayer {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let layer = div().absolute().inset_0();
+        let close = self.close;
+        if modal_shown(window) {
+            window.defer(cx, move |window, cx| close(&(), window, cx));
+            return layer;
+        }
         let vp = window.viewport_size();
-        deferred(
-            anchored().position(point(px(0.0), px(0.0))).child(
-                div()
-                    .id(self.id)
-                    .w(vp.width)
-                    .h(vp.height)
-                    .on_mouse_down(MouseButton::Left, self.close),
-            ),
-        )
-        .priority(4)
+        let own_box = self.own_box;
+        let (on_down, on_scroll, on_modal) = (close.clone(), close.clone(), close);
+        let dismiss = div()
+            .id(self.id)
+            .w(vp.width)
+            .h(vp.height)
+            .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+                if own_box.is_some_and(|b| b.contains(&ev.position)) {
+                    cx.stop_propagation();
+                }
+                on_down(&(), window, cx);
+            })
+            .on_scroll_wheel(move |_, window, cx| on_scroll(&(), window, cx))
+            .child(canvas(
+                move |_, window, cx| {
+                    if modal_shown(window) {
+                        window.defer(cx, move |window, cx| on_modal(&(), window, cx));
+                    }
+                },
+                |_, _, _, _| {},
+            ));
+        layer
+            .child(deferred(anchored().position(point(px(0.0), px(0.0))).child(dismiss)).priority(4))
+            .child(deferred(self.placed).priority(5))
     }
 }
 
 pub fn render_popup_layer(
     id: &'static str,
-    placed: impl IntoElement + 'static,
-    close: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    own_box: Option<Bounds<Pixels>>,
+    placed: impl IntoElement,
+    close: impl Fn(&(), &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    div()
-        .absolute()
-        .inset_0()
-        .child(DismissLayer { id, close: Box::new(close) })
-        .child(deferred(placed).priority(5))
-        .into_any_element()
+    PopupLayer { id, own_box, placed: placed.into_any_element(), close: Rc::new(close) }.into_any_element()
+}
+
+pub fn bounds_probe(cell: &Rc<Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement {
+    let cell = cell.clone();
+    canvas(move |b, _, _| cell.set(Some(b)), |_, _, _, _| {}).absolute().inset_0()
 }
 
 pub fn below_anchor(anchor: Option<Bounds<Pixels>>, gap: f32, popup: impl IntoElement) -> AnyElement {

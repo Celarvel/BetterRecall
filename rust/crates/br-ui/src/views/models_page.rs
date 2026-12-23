@@ -996,6 +996,7 @@ impl ModelsView {
 
         Some(crate::fluent::controls::render_popup_layer(
             "models-ocr-combo-backdrop",
+            anchor,
             crate::fluent::controls::below_anchor(anchor, COMBO_POPUP_GAP, popup),
             cx.listener(|this, _, _, cx| {
                 this.open_dropdown = None;

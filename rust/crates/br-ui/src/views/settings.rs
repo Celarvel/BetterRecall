@@ -491,6 +491,7 @@ pub struct SettingsShellView {
     search_sel: usize,
     search_narrow_open: bool,
     search_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    overflow_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     nav_focus: FocusHandle,
     pending_scroll_key: std::cell::Cell<Option<&'static str>>,
     highlight: std::cell::Cell<Option<(&'static str, std::time::Instant)>>,
@@ -653,6 +654,7 @@ impl SettingsShellView {
             search_sel: 0,
             search_narrow_open: false,
             search_bounds: Rc::new(std::cell::Cell::new(None)),
+            overflow_bounds: Rc::default(),
             nav_focus: cx.focus_handle().tab_stop(true),
             pending_scroll_key: std::cell::Cell::new(match route {
                 SettingsRoute::Setting { key, .. } => Some(key),
@@ -4266,6 +4268,7 @@ impl SettingsShellView {
 
         Some(crate::fluent::controls::render_popup_layer(
             "settings-combo-backdrop",
+            anchor,
             crate::fluent::controls::below_anchor(anchor, COMBO_POPUP_GAP, popup),
             cx.listener(|this, _, _, cx| {
                 this.open_dropdown = None;
@@ -6055,6 +6058,7 @@ impl SettingsShellView {
         );
         Some(crate::fluent::controls::render_popup_layer(
             "settings-search-backdrop",
+            None,
             crate::fluent::controls::below_anchor(Some(anchor), 4.0, list),
             cx.listener(|this, _, _, cx| {
                 this.search_open = false;
@@ -6365,6 +6369,7 @@ impl Render for SettingsShellView {
                     .collect();
                 crate::fluent::controls::render_popup_layer(
                     "settings-overflow-backdrop",
+                    self.overflow_bounds.get(),
                     div()
                         .absolute()
                         .top(px(48.0))
@@ -6398,16 +6403,21 @@ impl Render for SettingsShellView {
                     .children(top_tabs)
                     .when(!overflow_indices.is_empty(), |row| {
                         row.child(
-                            FluentButton::new("settings-top-overflow")
-                                .accessible_name(tr("More options"))
-                                .subtle()
-                                .size(px(40.0), px(40.0))
-                                .padding(px(0.0), px(0.0), px(0.0), px(0.0))
-                                .content(glyph_icon(MORE, 15.0).text_color(t.text_primary))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.overflow_open = !this.overflow_open;
-                                    cx.notify();
-                                })),
+                            div()
+                                .relative()
+                                .child(
+                                    FluentButton::new("settings-top-overflow")
+                                        .accessible_name(tr("More options"))
+                                        .subtle()
+                                        .size(px(40.0), px(40.0))
+                                        .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                                        .content(glyph_icon(MORE, 15.0).text_color(t.text_primary))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.overflow_open = !this.overflow_open;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(crate::fluent::controls::bounds_probe(&self.overflow_bounds)),
                         )
                     })
                     .into_any_element()

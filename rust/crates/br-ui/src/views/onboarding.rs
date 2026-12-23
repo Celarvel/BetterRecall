@@ -1556,6 +1556,7 @@ impl OnboardingView {
         );
         Some(crate::fluent::controls::render_popup_layer(
             "onb-dropdown-backdrop",
+            anchor,
             crate::fluent::controls::below_anchor(anchor, 4.0, popup),
             cx.listener(|this, _, _, cx| {
                 this.open_dropdown = None;
