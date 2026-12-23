@@ -782,7 +782,7 @@ impl McpView {
             self.bypass.close(window, cx);
             cx.notify();
         }
-        if self.presence.is_open() {
+        if self.presence.is_waiting() {
             PresencePrompt::cancel(
                 |v: &mut Self| &mut v.presence,
                 Self::presence_done,

@@ -896,16 +896,8 @@ impl MainShell {
 
     // PRIVACY: a lock wipes typed passwords and drops the actions that wait for them.
     fn drop_password_prompts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.home_presence.is_open() {
-            PresencePrompt::cancel(
-                |v: &mut Self| &mut v.home_presence,
-                Self::home_presence_done,
-                window,
-                cx,
-                self,
-            );
-        }
-        if self.caller_presence.is_open() {
+        self.cancel_home_presence(window, cx);
+        if self.caller_presence.is_waiting() {
             PresencePrompt::cancel(
                 |v: &mut Self| &mut v.caller_presence,
                 Self::caller_presence_done,
@@ -915,6 +907,19 @@ impl MainShell {
             );
         }
         self.consent_view.update(cx, |v, cx| v.on_lock(window, cx));
+    }
+
+    // PRIVACY: a check that is still running when Home is left must not change a switch there.
+    fn cancel_home_presence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.home_presence.is_waiting() {
+            PresencePrompt::cancel(
+                |v: &mut Self| &mut v.home_presence,
+                Self::home_presence_done,
+                window,
+                cx,
+                self,
+            );
+        }
     }
 
     fn run_intro_after_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1384,6 +1389,9 @@ impl MainShell {
 
     fn drop_left_prompts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let page = self.active_page;
+        if page != Page::Home {
+            self.cancel_home_presence(window, cx);
+        }
         if !in_settings(page) {
             self.settings_view.update(cx, |v, cx| v.on_leave(window, cx));
         }
@@ -2458,6 +2466,24 @@ impl Render for MainShell {
             shell_settings.inference.fake,
             br_core::install_integrity::is_release_build(),
         );
+        let page_area = div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .relative()
+            .child(
+                div()
+                    .size_full()
+                    .when(dim_data_page, |d| d.opacity(0.5))
+                    .child(page_body),
+            )
+            .when(donate, |d| {
+                if !self.donate_focus.contains(window) {
+                    window.focus(&self.donate_focus.buttons.1, cx);
+                }
+                d.child(self.render_donate(&t, cx))
+            })
+            .when_some(bench_question, |d, q| d.child(q));
         let content_host = v_flex()
             .id("content-host")
             .size_full()
@@ -2507,25 +2533,19 @@ impl Render for MainShell {
             })
             .child(
                 div()
+                    .flex()
+                    .flex_col_reverse()
                     .flex_1()
+                    .w_full()
                     .min_w_0()
                     .min_h_0()
-                    .relative()
                     .child(
-                        div()
-                            .size_full()
-                            .when(dim_data_page, |d| d.opacity(0.5))
-                            .child(page_body),
+                        banner_stack
+                            .tab_group()
+                            .child(crate::fluent::controls::modal_smoke_layer(&t)),
                     )
-                    .when(donate, |d| {
-                        if !self.donate_focus.contains(window) {
-                            window.focus(&self.donate_focus.buttons.1, cx);
-                        }
-                        d.child(self.render_donate(&t, cx))
-                    })
-                    .when_some(bench_question, |d, q| d.child(q)),
+                    .child(page_area),
             )
-            .child(banner_stack.child(crate::fluent::controls::modal_smoke_layer(&t)))
             .when(show_status_bar, |d| {
                 d.child(
                     div()

@@ -1061,7 +1061,7 @@ impl SettingsShellView {
     }
 
     fn cancel_outside_presence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.outside_presence.is_open() {
+        if self.outside_presence.is_waiting() {
             PresencePrompt::cancel(
                 |v: &mut Self| &mut v.outside_presence,
                 Self::outside_presence_done,
