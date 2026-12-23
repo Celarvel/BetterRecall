@@ -507,6 +507,33 @@ fn a_download_the_agent_started_has_progress_and_cancel_h22() {
 }
 
 #[test]
+fn a_closed_dialog_ends_the_connection_of_its_presence_check_ui_5() {
+    let _why = br_testwhy::why!("UI-5: a cancelled change left the Windows prompt open, and confirming it counted as a fresh presence check; the check has its own connection, which ends when the dialog is closed");
+    let (asked_tx, asked) = std::sync::mpsc::channel();
+    let server = FakeLineServer::new(move |l| {
+        if l == "confirm-presence secret" {
+            asked_tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        ok("null")
+    });
+    let (tx, _rx) = async_channel::unbounded();
+    let agent = PipeAgent::with_pipe(server.name.clone(), PipeTrust::OwnProcess, std::path::PathBuf::new(), tx);
+    let source = br_core::CancelSource::new();
+    let ct = source.token();
+    std::thread::scope(|s| {
+        let check = s.spawn(|| agent.confirm_presence_until(Some("secret"), &ct));
+        asked.recv_timeout(Duration::from_secs(5)).unwrap();
+        let start = std::time::Instant::now();
+        source.cancel();
+        assert!(check.join().unwrap().is_err());
+        assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+    });
+    assert_eq!(AgentErrorKind::None, agent.connection_state(), "a cancelled check is no lost agent");
+    agent.shutdown();
+}
+
+#[test]
 fn an_export_to_a_full_drive_says_so() {
     let _why = br_testwhy::why!("r-s21c-071 N5: an export that did not fit on the drive only said that it failed, so the user could not know what to do; the text names the full drive");
     let shown = |code: i32| {

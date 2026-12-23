@@ -403,8 +403,9 @@ impl AboutView {
                                 let agent = this.agent.clone();
                                 cx.spawn_in(window, async move |weak, cx| {
                                     let confirm_res = cx
-                                        .background_spawn(async move {
-                                            agent.confirm_presence(None)
+                                        .background_spawn({
+                                            let ticket = ticket.clone();
+                                            async move { agent.confirm_presence_until(None, ticket.cancel_token()) }
                                         })
                                         .await;
                                     let _ = weak.update_in(cx, |this, window, cx| {

@@ -1063,6 +1063,11 @@ impl AgentApi for PipeAgent {
     }
 
     fn confirm_presence(&self, secret: Option<&str>) -> Result<(), AgentError> {
+        self.confirm_presence_until(secret, &CancelToken::none())
+    }
+
+    // PRIVACY: the check has its own connection; when the dialog is closed the connection ends, so the agent closes the Windows prompt and counts no presence.
+    fn confirm_presence_until(&self, secret: Option<&str>, ct: &CancelToken) -> Result<(), AgentError> {
         let _topmost = secret
             .is_none_or(str::is_empty)
             .then(|| self.before_hello());
@@ -1071,7 +1076,14 @@ impl AgentApi for PipeAgent {
             line.push(' ');
             line.push_str(p);
         }
-        self.send_main_raw(&line).into_unit()
+        let source = br_core::CancelSource::linked2(&self.ct(), ct);
+        let run = self.new_run_client();
+        let r = run.send(&line, &source.token());
+        if !source.token().is_cancelled() {
+            self.on_classified(r.kind, run.server_pid());
+        }
+        run.close();
+        r.into_unit()
     }
 
     fn ui_presence(&self, presence: &'static str) {

@@ -110,6 +110,27 @@ fn confirm_presence_is_ui_only_and_supports_password() {
 }
 
 #[test]
+fn a_presence_check_whose_dialog_was_closed_counts_as_none_ui_5() {
+    let _why = br_testwhy::why!("UI-5: confirming the Windows prompt of a cancelled change recorded a fresh presence check, so the next protected change did not ask; a check whose connection ended records nothing");
+    let weaken = r#"settings set {"audio":{"mic":true}}"#;
+    let gone = br_core::CancelSource::cancelled().token();
+    for line in ["confirm-presence", "confirm-presence correct-pass"] {
+        assert!(CommandProcessor::is_long_running(br_core::PipeKind::Ui, line), "the end of the connection is seen");
+        let f = PortFixture::new();
+        f.password.set("correct-pass").unwrap();
+        let mut ui = PortFixture::ui();
+        let r = f.p.handle(&mut ui, line, &gone);
+        assert!(r.line.contains(CommandProcessor::ERR_UNLOCK_CANCELLED), "{}", r.line);
+        let (ok, _, err) = f.call(&mut ui, weaken);
+        assert!(!ok, "{line}");
+        assert_eq!(CommandProcessor::ERR_PRESENCE_REQUIRED, err.unwrap());
+        assert!(f.call(&mut ui, line).0);
+        let (ok, _, err) = f.call(&mut ui, weaken);
+        assert!(ok, "{err:?}");
+    }
+}
+
+#[test]
 fn consent_requires_presence_when_hello_or_password_exists_and_allows_when_neither() {
     let _why = br_testwhy::why!("documented: consent verb requires fresh confirm-presence when Hello or unlock password exists, and allows direct consent when neither exists (agents.md 2.2, 3.4)");
     let f_hello = PortFixture::new();
