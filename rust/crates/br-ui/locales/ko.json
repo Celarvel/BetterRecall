@@ -1871,7 +1871,7 @@
  "The confirmation expired. Start again.": "확인 시간이 만료되었습니다. 처음부터 다시 시작하세요.",
  "The current rules file cannot be parsed: {0}": "현재 규칙 파일을 구문 분석할 수 없습니다: {0}",
  "The export is not encrypted": "내보낸 파일은 암호화되지 않습니다",
- "The first press locks at once; a second press within 10 seconds deletes recent history.": "한 번 누르면 즉시 잠기고, 10초 안에 한 번 더 누르면 최근 기록을 삭제합니다.",
+ "The first press locks at once. A second press within 10 seconds deletes recent history only if Panic purge is set in Settings.": "한 번 누르면 즉시 잠깁니다. 10초 안에 한 번 더 누를 때 최근 기록이 삭제되는 것은 설정에서 긴급 삭제 시간을 지정한 경우뿐입니다.",
  "The full edition needs {0} or later.": "전체 에디션에는 {0} 이상이 필요합니다.",
  "The full model, on the processor or on graphics.": "전체 모델. 프로세서 또는 그래픽에서 실행됩니다.",
  "The full models are deleted once the smaller Lite models are downloaded.": "경량 Lite 모델이 다운로드되면 전체 모델은 삭제됩니다.",

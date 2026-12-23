@@ -1871,7 +1871,7 @@
  "The confirmation expired. Start again.": "A confirmação expirou. Comece de novo.",
  "The current rules file cannot be parsed: {0}": "Não é possível analisar o arquivo de regras atual: {0}",
  "The export is not encrypted": "A exportação não é criptografada",
- "The first press locks at once; a second press within 10 seconds deletes recent history.": "O primeiro toque bloqueia na hora; o segundo em até 10 s apaga o histórico recente.",
+ "The first press locks at once. A second press within 10 seconds deletes recent history only if Panic purge is set in Settings.": "O primeiro toque bloqueia na hora. O segundo em até 10 s apaga o histórico recente só se a purga de emergência estiver definida nas Configurações.",
  "The full edition needs {0} or later.": "A edição completa exige {0} ou posterior.",
  "The full model, on the processor or on graphics.": "O modelo completo, no processador ou nos gráficos.",
  "The full models are deleted once the smaller Lite models are downloaded.": "Os modelos completos são excluídos após baixar os modelos Lite.",
