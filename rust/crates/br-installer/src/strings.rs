@@ -82,7 +82,7 @@ pub fn hw_issue_line(issue: &HwIssue) -> String {
         ),
         HwIssue::LowRam(mb) => tf(
             "{0} GB of memory. {1} GB or more are recommended.",
-            &[&((*mb as f64 / 1024.0).round() as u64), &(hwcheck::MIN_RAM_MB / 1024)],
+            &[&hwcheck::ram_gb(*mb), &hwcheck::MIN_RAM_GB],
         ),
     };
     format!("\u{2022} {text}")
