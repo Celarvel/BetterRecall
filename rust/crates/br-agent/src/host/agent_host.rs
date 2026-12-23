@@ -478,10 +478,11 @@ impl AgentHost {
     fn check_ocr_drop_balloon(&self) {
         let s = self.settings();
         let paused = self.pause.current().0.is_some();
+        let missing = self.keyframes().is_some_and(|k| k.ocr_not_installed());
         let currently_failing = !paused
             && s.ocr.enabled
             && ocr_failure_drops_keyframes(&s)
-            && self.keyframes().is_some_and(|k| k.ocr_failing());
+            && (missing || self.keyframes().is_some_and(|k| k.ocr_failing()));
         let show = {
             let mut st = self
                 .ocr_drop_balloon
@@ -495,7 +496,11 @@ impl AgentHost {
             && self.notify(
                 Notification::OcrDropped,
                 "BetterRecall is not saving new screens",
-                "Text recognition keeps failing, so new screens are dropped to protect your privacy. Open BetterRecall to retry.",
+                if missing {
+                    "Text recognition is not installed, so new screens are dropped to protect your privacy. Open BetterRecall to download it."
+                } else {
+                    "Text recognition keeps failing, so new screens are dropped to protect your privacy. Open BetterRecall to retry."
+                },
                 None,
             )
         {
@@ -3999,6 +4004,11 @@ impl AgentHost {
             {
                 return "Not capturing: no images from the screen".to_string();
             }
+            if s.ocr.enabled
+                && self.keyframes().is_some_and(|k| ocr_missing_warning(k.ocr_not_installed(), &s))
+            {
+                return "Not saving new screens: text recognition not installed".to_string();
+            }
             if s.ocr.enabled && self.keyframes().is_some_and(|k| k.ocr_failing()) {
                 return if ocr_failure_drops_keyframes(&s) {
                     "Not saving new screens: text recognition failing".to_string()
@@ -7310,7 +7320,7 @@ pub fn ocr_failure_drops_keyframes(s: &Settings) -> bool {
         || s.privacy.redact_addresses
 }
 
-// PRIVACY: without the text recognition model screens are stored unredacted (user decision 2026-12-07), so the user must see it while a text redaction is on.
+// PRIVACY: without the text recognition model screens are dropped while a text redaction is on (user decision 2026-12-23), so the user must see it.
 pub fn ocr_missing_warning(not_installed: bool, s: &Settings) -> bool {
     not_installed && ocr_failure_drops_keyframes(s)
 }

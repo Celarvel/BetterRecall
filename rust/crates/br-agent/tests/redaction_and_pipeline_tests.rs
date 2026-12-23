@@ -991,18 +991,46 @@ fn ocr_failure_stores_without_text_when_no_text_detector_is_on() {
 }
 
 #[test]
-fn missing_ocr_model_stores_without_text() {
-    let _why = br_testwhy::why!("documented: when the OCR model is not installed, KeyframePipeline stores keyframes without text and increments ocr_unavailable (agents.md 3.2)");
-    let reader = SwitchReader::with_answer(|| Err(WorkerError::Reply("Model not installed: ocr.".to_string())));
+fn missing_ocr_model_drops_the_screen_unless_nothing_is_redacted() {
+    let _why = br_testwhy::why!("B17 / user decision 2026-12-23: without the OCR model screens were stored with readable passwords and card numbers; they are dropped while a text redaction is on and stored without text only when every text redaction is off");
+    let missing = || SwitchReader::with_answer(|| Err(WorkerError::Reply("Model not installed: ocr.".to_string())));
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(Settings::default),
+        Arc::new(|_| {}),
+        Some(missing()),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    pipe.post(white_grab(0, 64, 32, None, 0, None));
+    assert!(until(|| pipe.redact_dropped() == 1, Duration::from_secs(5)));
+    assert!(pipe.ocr_not_installed());
+    assert_eq!(1, pipe.ocr_unavailable());
+    assert_eq!(0, pipe.kept());
+    assert!(store.inner.lock().unwrap().screens.is_empty());
+    pipe.stop();
+
+    let mut open = Settings::default();
+    open.privacy.redact_passwords = false;
+    open.privacy.redact_cards = false;
+    open.privacy.redact_ids = false;
+    open.privacy.redact_birth_dates = false;
+    open.privacy.redact_emails = false;
+    open.privacy.redact_phones = false;
+    open.privacy.redact_names = false;
+    open.privacy.redact_addresses = false;
     let (store, pipe) = run_pipe_once(
-        Settings::default(),
-        reader,
+        open,
+        missing(),
         Arc::new(RedactionMasks::new()),
         white_grab(0, 64, 32, None, 0, None),
         1,
     );
     assert!(store.inner.lock().unwrap().screens.values().next().unwrap().text.is_none());
     assert_eq!(1, pipe.ocr_unavailable());
+    assert!(!pipe.masks_unchecked());
     pipe.stop();
 }
 
@@ -2304,8 +2332,8 @@ fn c2_th1_masks_are_unchecked_until_ocr_reads_and_again_while_it_fails() {
 }
 
 #[test]
-fn c2_ocr_not_installed_turns_the_text_mask_check_off() {
-    let _why = br_testwhy::why!("C2 (aafcc58): when OCR is not installed, masks_unchecked clears so replay is not permanently black-masked");
+fn ocr_not_installed_keeps_the_text_masks_unchecked() {
+    let _why = br_testwhy::why!("B17 / user decision 2026-12-23: C2 (aafcc58) cleared masks_unchecked without the OCR model, so replays showed text nobody had checked; it stays unchecked and the replay stays black");
     let reader = SwitchReader::with_answer(|| {
         Err(WorkerError::Reply("Model not installed: ocr.".to_string()))
     });
@@ -2320,7 +2348,8 @@ fn c2_ocr_not_installed_turns_the_text_mask_check_off() {
         None,
     );
     pipe.post(non_forced_grab(0, 64, 32, 255, true, false, None));
-    assert!(until(|| !pipe.masks_unchecked(), Duration::from_secs(5)));
+    assert!(until(|| pipe.ocr_not_installed(), Duration::from_secs(5)));
+    assert!(pipe.masks_unchecked());
     pipe.stop();
 }
 
@@ -2447,6 +2476,45 @@ fn c2_replay_masks_the_foreground_while_text_masks_are_unchecked_and_warns() {
     settings.lock().unwrap().ocr.enabled = false;
     assert!(cs.replay_text_state().is_none());
     assert_eq!(checked_masks.len(), cs.masks().len());
+    pipe.stop();
+}
+
+#[test]
+fn replay_stays_black_without_the_ocr_model_and_only_one_banner_says_so() {
+    let _why = br_testwhy::why!("B17 / user decision 2026-12-23: without the OCR model replays showed text nobody had checked; the whole picture is masked while a text redaction is on, and the ocr-missing banner replaces the replay text warning");
+    let settings = Arc::new(Mutex::new(Settings::default()));
+    let s1 = settings.clone();
+    let s2 = settings.clone();
+    let guard = make_guard();
+    guard.set_snapshot_for_test(fresh_snap(HashMap::new(), GuardDecision::ALLOWED));
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s1.lock().unwrap().clone()),
+        Arc::new(|_| {}),
+        Some(SwitchReader::with_answer(|| {
+            Err(WorkerError::Reply("Model not installed: ocr.".to_string()))
+        })),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    let cs = CaptureService::new(
+        Arc::new(move || s2.lock().unwrap().clone()),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard,
+        Some(pipe.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        false,
+    );
+    pipe.post(non_forced_grab(0, 64, 32, 255, true, false, None));
+    assert!(until(|| pipe.ocr_not_installed(), Duration::from_secs(5)));
+    assert_eq!(Some(&CaptureService::MASK_EVERYTHING), cs.masks().last());
+    pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_BEHIND_MS);
+    assert!(cs.replay_text_state().is_none());
+    settings.lock().unwrap().ocr.enabled = false;
+    assert!(!cs.masks().contains(&CaptureService::MASK_EVERYTHING));
     pipe.stop();
 }
 

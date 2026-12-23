@@ -3203,8 +3203,8 @@ pub fn warning_banners(codes: &[String], build: u32) -> Vec<WarningBanner> {
                 false,
             ),
             "ocr-missing" => (
-                tr("Screens are saved without text redaction").to_string(),
-                tr("Text recognition is not installed, so passwords, card numbers and other private text stay readable in the saved pictures. Download it in Settings > Inference & Performance > Models.").to_string(),
+                tr("New screens are not being saved").to_string(),
+                tr("Text recognition is not installed, so BetterRecall cannot hide passwords, card numbers and other private text. Until you download it in Settings > Inference & Performance > Models, new screens are dropped and replays stay black.").to_string(),
                 true,
                 false,
             ),
@@ -3504,10 +3504,10 @@ mod warning_banner_tests {
 
     #[test]
     fn a_missing_text_recognition_model_is_named_as_a_privacy_problem() {
-        let _why = br_testwhy::why!("B17: with 'models later' screens were stored with readable passwords and card numbers while the Redaction page said On, and only the log knew; the banner says it on every page");
+        let _why = br_testwhy::why!("B17: with 'models later' screens were stored with readable passwords and card numbers while the Redaction page said On, and only the log knew; since 2026-12-23 they are dropped, and the banner says it on every page");
         let b = banners(&["ocr-missing".to_string()]);
         assert_eq!(1, b.len());
-        assert_eq!("Screens are saved without text redaction", b[0].title);
+        assert_eq!("New screens are not being saved", b[0].title);
         assert_eq!(InfoBarSeverity::Error, b[0].severity);
         assert!(b[0].message.contains("Settings > Inference & Performance > Models"));
         assert!(!is_text_recognition_warning("ocr-missing"), "a retry cannot help");
