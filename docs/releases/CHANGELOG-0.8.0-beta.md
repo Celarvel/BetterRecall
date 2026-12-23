@@ -1,6 +1,6 @@
 # BetterRecall 0.8.0-beta: changelog (optimizations, fixes and problems)
 
-Covers `v080` after 0.7.1-beta. Contains all of 0.7.1 (`docs\releases\CHANGELOG-0.7.1-beta.md`); fixes that 0.7.1 also has are listed there (here as `85cc0db7` settings after a crash and `3d0f3642` "Delete everything" without Windows Hello). The passphrase without Windows Hello, the recovery code on the locked screen and the fixes of dialogs, lists, text wrap and the search shortcut are there too. Sources: `docs\v0.8.0-plan.md`, the commit log, the measurements and the reviews of 2026-12-22 and 2026-12-23.
+Covers `v080` after 0.7.1-beta. Contains all of 0.7.1 (`docs\releases\CHANGELOG-0.7.1-beta.md`); fixes that 0.7.1 also has are listed there (here as `85cc0db7` settings after a crash and `3d0f3642` "Delete everything" without Windows Hello). The passphrase without Windows Hello, the recovery code on the locked screen and the fixes of dialogs, lists, text wrap and the search shortcut are there too, and so are the new passphrase that is asked for twice, the pages after a passphrase unlock, the menus and the Timeline filter text. Sources: `docs\v0.8.0-plan.md`, the commit log, the measurements and the reviews of 2026-12-22 and 2026-12-23.
 
 Status is "fixed" unless an entry says otherwise. "Review" marks a correction the second agent asked for. IDs start again in every sweep and batch. Optimization and duplicate IDs are those of `docs\v0.8.0-plan.md` section 3.
 
@@ -207,6 +207,7 @@ Collected in `docs\v0.8.0-plan.md` section 4.
 - **R4** `bdd1e59a`: Another cloud provider, or a cloud model under Local AI, asks before it is used. **Review G-R1** `b9eaf0c8`: A local model that the server runs elsewhere, or a typed one, asks before it is saved.
 - **W2-1** `f12a396b`: A delete also stops runs that read a changed variable.
 - **W2-3, G1, G2, R7** `6afdfc9d`: Capture rules that read captures wait for the stored capture. `%USERPROFILE%` in a write path (G2) and the marks for rules that never run in Lite (G1) are also in 0.7.1. A switch of the power source counts with the last known battery level.
+- **G2, filled-in path** `a343c0aa`: A write path was expanded a second time after its values were filled in, so a value from outside that begins with `%USERPROFILE%` was expanded too. It stays text now, and the step is refused because the path is not absolute.
 - `d4e18569`: The last own write of the rules counts per data folder.
 - **B11** `1f638ce7`: The note that Recall Gate stays on waits for the tray icon.
 
@@ -251,6 +252,7 @@ Collected in `docs\v0.8.0-plan.md` section 4.
 - B16 rest: all Windows notifications share one click target.
 - E7 rest: the MCP server handles one request at a time.
 - Limits that 0.7.1 has too: on a PC with neither Windows Hello nor an unlock password, anyone at the unlocked PC can set a passphrase and shut the owner out; a recovery code can't be checked while `store.db` is missing (`docs\releases\CHANGELOG-0.7.1-beta.md`, "Missing store").
+- Limit that 0.7.1 has too: if you put an old `keys\recovery.bin` back after "Delete everything", Settings says "A recovery code is set.", but that code does not open the new history.
 
 ## Checked
 
