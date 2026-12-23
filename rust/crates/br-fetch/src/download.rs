@@ -1136,8 +1136,17 @@ pub fn installed_state(models_dir: &Path, catalog: &Catalog) -> Vec<(String, Com
 }
 
 pub fn remaining_bytes(models_dir: &Path, comp: &Component, verify_hash: bool) -> u64 {
-    let comp_dir = models_dir.join(&comp.id);
     let selection = crate::selection::Selection::load(models_dir);
+    remaining_bytes_with(models_dir, comp, &selection, verify_hash)
+}
+
+pub fn remaining_bytes_with(
+    models_dir: &Path,
+    comp: &Component,
+    selection: &crate::selection::Selection,
+    verify_hash: bool,
+) -> u64 {
+    let comp_dir = models_dir.join(&comp.id);
     if !selection.wants_component(&comp.id) {
         return 0;
     }
