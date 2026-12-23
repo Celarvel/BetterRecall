@@ -289,9 +289,9 @@ Read-only pass over the whole app in 9 areas (A to I); every finding checked by 
 - `a2a03d6e`: A stray wake-up no longer ends a scheduler wait.
 - `ec8e333a`: A stray wake-up no longer ends the worker start wait.
 
-## After sweep 21 (`bda8cd46`..`616e44de`)
+## After sweep 21 (`bda8cd46`..`5d294bc1`)
 
-Sources: sweep 22, sandbox test of Lite (F1 to F18), first pass on the Optiplex (B1 to B17, i5-7500, HD 630, Windows LTSC without video decoders), decisions of the user (D-4).
+Sources: sweep 22, sandbox test of Lite (F1 to F18), first pass on the Optiplex (B1 to B18, i5-7500, HD 630, Windows LTSC without video decoders), decisions of the user (D-4).
 
 ### Privacy and Recall Gate
 
@@ -318,8 +318,9 @@ Sources: sweep 22, sandbox test of Lite (F1 to F18), first pass on the Optiplex 
 - **L5** `0fc950ce`: The benchmark proposes only settings that the edition has.
 - **L6** `f1216321` `51c2a00e`: Search, AI Ask, What's new and the settings texts claim no sound or image tools in Lite.
 
-### Store, Setup and build
+### Store, models, Setup and build
 
+- **B18** (medium) `87f5f878`: Uninstalling a model in use always failed on the Optiplex ("used by another process"). Cause: the ended worker needed 0.2 s more, and the folder was removed in one try. Fix: wait up to 5 s for the worker to end and try again for up to 5 s while files are open. Also used when old models are removed.
 - `5c970410`: A purge keeps a good month file that has the log of another file next to it (review of R1).
 - `1beb364a`: Setup could crash (0xc0000409) while it created a shortcut, because another thread closed COM. COM stays open now.
 - **F2, F8** `899858d7` `c9eb7643`: The memory check compares the value it shows; numbers use the decimal mark of the language.
@@ -341,14 +342,16 @@ Sources: sweep 22, sandbox test of Lite (F1 to F18), first pass on the Optiplex 
 - s23: the catalog has no separate switches for MCP approvals or update available.
 - Low findings of sweep 21, the rule text in a temp file after a crash and a rule save during Delete everything: fixed in 0.7.1 (`docs\v0.7.1-plan.md` section 3).
 - Left for 0.7.1: B2, B7 to B10, B13, B15, F1, F9 to F18.
-- B16 (the worker in Lite uses more than its own limit of 1 GB) and B18 (uninstall of a model fails while the file is in use): open.
+- B16 (the worker in Lite uses more than its own limit of 1 GB): open.
+- **B19** (low to medium): with a backlog on a slow PC, the query of a search by meaning times out behind other work. The search window says "try again in a few seconds" but does not repeat the search. Fix planned for 0.7.1.
 - Recall Gate built-in docs (`docs/recall-gate/*.md`) are English only.
 
 ## Checked
 
 - Sweep 19 findings confirmed by reading the code; no tester run.
-- Full run at `616e44de` (final code commit): 2705 passed, 0 failed, 23 ignored; clippy clean; conformance 44 passed, 0 failed. No user name found in the built programs.
-- Optiplex, first pass with `1beb364a`: install, onboarding, capture, private windows and exclusions in replays, pause across a restart, outside callers, webhook alerts, screenshots out, panic key, MCP, themes and AI Ask with a local server passed. Second pass with `616e44de`: B17 passed; B1, B3, B4, B5, B6, B11, B12 and B14 were still open when this was written.
+- Final code commit: `5d294bc1`. It adds only B18 to `616e44de`; its own full run was not finished when this was written.
+- Full run at `616e44de`: 2705 passed, 0 failed, 23 ignored; clippy clean; conformance 44 passed, 0 failed. No user name found in the built programs.
+- Optiplex, first pass with `1beb364a`: install, onboarding, capture, private windows and exclusions in replays, pause across a restart, outside callers, webhook alerts, screenshots out, panic key, MCP, themes and AI Ask with a local server passed. Second pass with `616e44de`: B1, B3, B4, B5, B6, B11, B12 and B17 passed; that a rule waits for the image check (B4) was not shown separately. B14 has no result yet, and B18 was not run again with its fix. B19 was found in this pass.
 - Not tested by hand: the checks in `docs\v0.7.0-plan.md` section 25.
 - Setup upgrade mode, Full/Lite switch and downgrade refusal: not hand-tested yet. The new Setup pages: hand test round 2.
 - Not checked: (filled in after the hand test).
