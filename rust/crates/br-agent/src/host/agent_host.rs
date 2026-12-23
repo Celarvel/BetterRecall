@@ -427,6 +427,8 @@ pub struct AgentHost {
     storage_gate: Mutex<()>,
     session_locked: AtomicBool,
     connect_checks_left: AtomicU32,
+    session_locks: AtomicU32,
+    maintaining: Mutex<()>,
     connected_at_ms: AtomicI64,
     capture_started: AtomicBool,
     early_isolation_done: AtomicBool,
@@ -842,6 +844,8 @@ impl AgentHost {
             storage_gate: Mutex::new(()),
             session_locked: AtomicBool::new(false),
             connect_checks_left: AtomicU32::new(0),
+            session_locks: AtomicU32::new(0),
+            maintaining: Mutex::new(()),
             connected_at_ms: AtomicI64::new(0),
             capture_started: AtomicBool::new(false),
             early_isolation_done: AtomicBool::new(false),
@@ -2125,7 +2129,7 @@ impl AgentHost {
                 let _ = worker.prewarm(&CancelToken::none());
             });
         self.gate_start();
-        self.maintenance();
+        self.maintenance_beside();
         if let Some(sc) = self.scheduler() {
             sc.signal();
         }
@@ -3457,6 +3461,26 @@ impl AgentHost {
         }
     }
 
+    pub fn lock_before_prompt(&self) -> Option<u32> {
+        self.session_locked
+            .load(Ordering::Acquire)
+            .then(|| self.session_locks.load(Ordering::Acquire))
+    }
+
+    // PRIVACY: Windows shows its sign-in prompt for an app only on an unlocked desktop. After a remote connection without an unlock event a passed prompt ends the lock pause, but not when a new lock came while it was open, and not while Windows sends no lock events at all.
+    pub fn end_stale_lock(&self, before: Option<u32>) {
+        let events = self
+            .window
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_none_or(|w| w.session_events_on());
+        if before.is_some() && events && self.lock_before_prompt() == before {
+            AgentLog::info("session is unlocked: the sign-in prompt was passed");
+            self.on_session_changed(WTS_SESSION_UNLOCK);
+        }
+    }
+
     // PRIVACY: While Windows sends no lock events, the lock state is read once a second instead.
     pub fn match_lock_state(&self, locked: Option<bool>, now_ms: i64) {
         if self.session_locked.load(Ordering::Acquire) {
@@ -3480,6 +3504,7 @@ impl AgentHost {
                     self.pause.set("lock", None);
                 }
                 self.flush_audio();
+                self.session_locks.fetch_add(1, Ordering::AcqRel);
                 self.session_locked.store(true, Ordering::Release);
                 if s.security.lock_on_session_lock {
                     if let Some(g) = self.gate_rt() {
@@ -4466,7 +4491,23 @@ impl AgentHost {
         }
     }
 
+    // LOCK: the store-open steps run in the reply to a recovery code and on the status timer, and a maintenance can take minutes, so it gets its own thread.
+    fn maintenance_beside(&self) {
+        let me = self.weak_self.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Err(e) = thread::Builder::new()
+            .name("BetterRecall.Maintenance".to_string())
+            .spawn(move || {
+                if let Some(h) = me.upgrade() {
+                    h.maintenance();
+                }
+            })
+        {
+            AgentLog::warn_err("maintenance not started, the next one is in an hour", &e.to_string());
+        }
+    }
+
     fn maintenance(&self) {
+        let _one = self.maintaining.lock().unwrap_or_else(|e| e.into_inner());
         self.daily_tpm_check();
         let Some(store) = self.store() else { return };
         let sw = Instant::now();
@@ -6839,6 +6880,7 @@ impl AgentControl for AgentHost {
             return HelloVerifyResult::Verified;
         }
         let locks = self.gate.locks();
+        let lock_before = self.lock_before_prompt();
         let hwnd = self.hello_hwnd();
         let cancel_flag = Arc::new(AtomicBool::new(ct.is_cancelled()));
         let flag_cb = cancel_flag.clone();
@@ -6848,6 +6890,9 @@ impl AgentControl for AgentHost {
             "Unlock BetterRecall to view your history",
             Some(&cancel_flag),
         );
+        if res.is_verified() {
+            self.end_stale_lock(lock_before);
+        }
         if res.is_verified() && !self.core.keys().needs_passphrase() {
             if self
                 .gate
@@ -6876,9 +6921,15 @@ impl AgentControl for AgentHost {
         let cancel_flag = Arc::new(AtomicBool::new(ct.is_cancelled()));
         let flag_cb = cancel_flag.clone();
         let _reg = ct.on_cancel(move || flag_cb.store(true, Ordering::Release));
-        self.core
+        let lock_before = self.lock_before_prompt();
+        let res = self
+            .core
             .keys()
-            .verify_user_detailed(hwnd, message, Some(&cancel_flag))
+            .verify_user_detailed(hwnd, message, Some(&cancel_flag));
+        if res.is_verified() {
+            self.end_stale_lock(lock_before);
+        }
+        res
     }
 
     fn gate(&self, call: br_core::GateCall) -> Result<String, AgentError> {
