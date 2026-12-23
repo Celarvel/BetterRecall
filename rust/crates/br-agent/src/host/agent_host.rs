@@ -474,6 +474,7 @@ pub struct AgentHost {
     fallback_gen_seen: AtomicU64,
     capture_stall_balloon: Mutex<(bool, Option<Instant>)>,
     balloon_click_page: Mutex<&'static str>,
+    gate_stays_on_due: AtomicBool,
     notify_held: AtomicU32,
     ocr_auto_fetch_tried: Mutex<HashSet<Vec<String>>>,
     ocr_auto_fetch_failed: Mutex<Option<OcrFetchFailed>>,
@@ -535,6 +536,14 @@ impl AgentHost {
         self.check_capture_stall_balloon();
         self.check_fallbacks();
         self.flush_held_notifications();
+        if self.can_notify() && self.gate_stays_on_due.swap(false, Ordering::AcqRel) {
+            self.notify(
+                Notification::RecallGate,
+                "Recall Gate stays on",
+                "Recall Gate is now off by default, but it stays on because you have saved rules. Rules can run programs and reach the internet. Turn it off in Settings > Recall Gate.",
+                None,
+            );
+        }
     }
 
     fn can_notify(&self) -> bool {
@@ -891,6 +900,7 @@ impl AgentHost {
             fallback_gen_seen: AtomicU64::new(0),
             capture_stall_balloon: Mutex::new((false, None)),
             balloon_click_page: Mutex::new("home"),
+            gate_stays_on_due: AtomicBool::new(false),
             notify_held: AtomicU32::new(0),
             ocr_auto_fetch_tried: Mutex::new(HashSet::new()),
             ocr_auto_fetch_failed: Mutex::new(None),
@@ -4050,12 +4060,7 @@ impl AgentHost {
         })));
         *self.gate_rt.lock().unwrap_or_else(|e| e.into_inner()) = Some(rt.clone());
         if SettingsStore::gate_auto_enabled() {
-            self.notify(
-                Notification::RecallGate,
-                "Recall Gate stays on",
-                "Recall Gate is now off by default, but it stays on because you have saved rules. Rules can run programs and reach the internet. Turn it off in Settings > Recall Gate.",
-                None,
-            );
+            self.gate_stays_on_due.store(true, Ordering::Release);
         }
         let mut guards = Vec::new();
         {
