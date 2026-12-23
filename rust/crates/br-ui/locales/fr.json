@@ -1920,6 +1920,7 @@
  "The full edition needs {0} or later.": "L'édition complète requiert {0} ou ultérieur.",
  "The full model, on the processor or on graphics.": "Le modèle complet, sur le processeur ou sur la puce graphique.",
  "The full models are deleted once the smaller Lite models are downloaded.": "Les modèles complets sont supprimés dès que les modèles Lite sont téléchargés.",
+ "The key file could not be written.": "Impossible d'écrire le fichier de clé.",
  "The key is still in memory, so nothing is lost yet. Protect it with a passphrase now; after a restart the history may not open otherwise.": "La clé reste en mémoire ; rien n'est perdu. Protégez-la maintenant par phrase secrète ou l'historique pourrait ne plus s'ouvrir après redémarrage.",
  "The last 20 calls from other programs since BetterRecall started, newest first.": "Les 20 derniers appels d'autres programmes depuis le démarrage de BetterRecall, les plus récents en premier.",
  "The limit": "La limite",

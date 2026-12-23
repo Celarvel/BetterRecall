@@ -1920,6 +1920,7 @@
  "The full edition needs {0} or later.": "フル エディションには {0} 以降が必要です。",
  "The full model, on the processor or on graphics.": "フルモデル。プロセッサーまたはグラフィックスで動作します。",
  "The full models are deleted once the smaller Lite models are downloaded.": "軽量な Lite モデルをダウンロードすると、フル モデルは削除されます。",
+ "The key file could not be written.": "キーファイルを書き込めませんでした。",
  "The key is still in memory, so nothing is lost yet. Protect it with a passphrase now; after a restart the history may not open otherwise.": "キーはまだメモリ上にあるためデータは失われていません。今すぐパスフレーズで保護してください。そうしないと再起動後に履歴を開けなくなる可能性があります。",
  "The last 20 calls from other programs since BetterRecall started, newest first.": "BetterRecall の起動以降に他のプログラムから受けた直近 20 件の呼び出し (新しい順)。",
  "The limit": "保護の限界",

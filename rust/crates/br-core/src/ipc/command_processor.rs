@@ -535,6 +535,7 @@ impl CommandProcessor {
     pub const ERR_WRONG_RECOVERY_CODE: &'static str = "Wrong recovery code.";
     pub const ERR_NO_RECOVERY_CODE: &'static str = "No recovery code is set.";
     pub const ERR_EARLIER_RECOVERY_CODE: &'static str = "This code belongs to an earlier history.";
+    pub const ERR_KEY_FILE_WRITE: &'static str = "The key file could not be written.";
     pub const ERR_RECOVERY_BUSY: &'static str = "A file of your history is in use. Try again.";
     pub const ERR_PURGE_CONFIRM_DELETE: &'static str =
         "Type DELETE to confirm purging without Windows Hello.";
@@ -2224,13 +2225,13 @@ impl CommandProcessor {
     }
 
     pub fn export_io_error(e: &std::io::Error) -> &'static str {
+        if Self::disk_full(e) { Self::ERR_DRIVE_FULL } else { "Export failed." }
+    }
+
+    fn disk_full(e: &std::io::Error) -> bool {
         const HANDLE_DISK_FULL: i32 = 39;
         const DISK_FULL: i32 = 112;
-        if matches!(e.raw_os_error(), Some(HANDLE_DISK_FULL | DISK_FULL)) {
-            Self::ERR_DRIVE_FULL
-        } else {
-            "Export failed."
-        }
+        matches!(e.raw_os_error(), Some(HANDLE_DISK_FULL | DISK_FULL))
     }
 
     fn rate_limited(&self, s: &ClientSession) -> bool {
@@ -3758,6 +3759,7 @@ impl CommandProcessor {
         Log::warn_err(what, &e.to_string());
         Reply::err(match e {
             CryptoError::EarlierKey => Self::ERR_EARLIER_RECOVERY_CODE,
+            CryptoError::Io(e) if Self::disk_full(e) => Self::ERR_KEY_FILE_WRITE,
             CryptoError::Io(_) => Self::ERR_RECOVERY_BUSY,
             _ => Self::ERR_INTERNAL,
         })

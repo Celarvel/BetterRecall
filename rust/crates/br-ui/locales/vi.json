@@ -1920,6 +1920,7 @@
  "The full edition needs {0} or later.": "Phiên bản đầy đủ cần {0} trở lên.",
  "The full model, on the processor or on graphics.": "Mô hình đầy đủ, chạy trên bộ xử lý hoặc đồ họa.",
  "The full models are deleted once the smaller Lite models are downloaded.": "Mô hình đầy đủ sẽ bị xóa sau khi tải xong mô hình Lite nhẹ hơn.",
+ "The key file could not be written.": "Không thể ghi tệp khóa.",
  "The key is still in memory, so nothing is lost yet. Protect it with a passphrase now; after a restart the history may not open otherwise.": "Khóa vẫn còn trong RAM nên chưa mất dữ liệu. Hãy bảo vệ ngay bằng cụm mật khẩu, nếu không lịch sử có thể không mở được sau khi khởi động lại.",
  "The last 20 calls from other programs since BetterRecall started, newest first.": "20 lệnh gọi gần nhất từ các chương trình khác kể từ khi BetterRecall khởi động, mới nhất trước.",
  "The limit": "Giới hạn bảo vệ",

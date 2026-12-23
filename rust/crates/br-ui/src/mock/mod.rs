@@ -55,6 +55,7 @@ impl AgentErrors {
     pub const HELLO_MISSING: &'static str =
         "Windows Hello is not available: unlock with the password (config security.unlockMethod).";
     pub const EARLIER_RECOVERY_CODE: &'static str = br_core::CommandProcessor::ERR_EARLIER_RECOVERY_CODE;
+    pub const KEY_FILE_WRITE: &'static str = br_core::CommandProcessor::ERR_KEY_FILE_WRITE;
     pub const RECOVERY_BUSY: &'static str = br_core::CommandProcessor::ERR_RECOVERY_BUSY;
     pub const DRIVE_FULL: &'static str = "Export failed: the drive is full.";
     pub const PURGED_DURING: &'static str = "A purge ran during the export; nothing was written.";
@@ -181,6 +182,7 @@ pub fn friendly_server_error(error: Option<&str>) -> String {
         Some(AgentErrors::EARLIER_RECOVERY_CODE) => {
             tr("This code belongs to an earlier history.").to_string()
         }
+        Some(AgentErrors::KEY_FILE_WRITE) => tr("The key file could not be written.").to_string(),
         Some(AgentErrors::RECOVERY_BUSY) => {
             tr("A file of your history is in use. Try again.").to_string()
         }

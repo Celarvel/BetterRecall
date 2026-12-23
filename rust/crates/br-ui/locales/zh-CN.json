@@ -1920,6 +1920,7 @@
  "The full edition needs {0} or later.": "完整版需要 {0} 或更高版本。",
  "The full model, on the processor or on graphics.": "完整模型，可在处理器或显卡上运行。",
  "The full models are deleted once the smaller Lite models are downloaded.": "下载更轻量的 Lite 模型后，完整模型将被删除。",
+ "The key file could not be written.": "无法写入密钥文件。",
  "The key is still in memory, so nothing is lost yet. Protect it with a passphrase now; after a restart the history may not open otherwise.": "密钥仍在内存中，尚未丢失数据。请立即用密码短语保护，否则重启后可能无法打开历史记录。",
  "The last 20 calls from other programs since BetterRecall started, newest first.": "自 BetterRecall 启动以来其他程序的最近 20 次调用，最新的在前。",
  "The limit": "防护边界",
