@@ -17,7 +17,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use crate::audio::{AudioReplayEncoder, LoopbackHub, SessionMeter};
 use crate::capture::change_map::CapturePolicy;
 use crate::capture::gpu_devices::{AdapterInfo, GpuDeviceCache, GpuDevices, OutputInfo};
-use crate::capture::keyframe_pipeline::KeyframePipeline;
+use crate::capture::keyframe_pipeline::{KeyframePipeline, UncheckedMonitors};
 use crate::capture::monitor_selection::MonitorSelection;
 use crate::capture::output_capture::{
     BackendKind, DownReason, GrabCheck, KeyframeRequest, OutputCapture,
@@ -104,6 +104,7 @@ pub struct CaptureService {
     replay_text_behind_ms: AtomicI64,
     guard_held: Mutex<Vec<i32>>,
     excluded_visible: AtomicBool,
+    keyframe_owed: AtomicBool,
     bench_hold: AtomicBool,
     last_guard_reason: Mutex<GuardReason>,
     lock_memory: AtomicBool,
@@ -290,6 +291,7 @@ impl CaptureService {
             replay_text_behind_ms: AtomicI64::new(0),
             guard_held: Mutex::new(Vec::new()),
             excluded_visible: AtomicBool::new(false),
+            keyframe_owed: AtomicBool::new(false),
             bench_hold: AtomicBool::new(false),
             last_guard_reason: Mutex::new(GuardReason::None),
             lock_memory: AtomicBool::new(opts.lock_memory),
@@ -982,6 +984,12 @@ impl CaptureService {
         eng.save(output, audio_src.as_ref(), s.replay.seconds.clamp(15, 600))
     }
 
+    pub fn black_out_replay(&self) {
+        if let Some(eng) = self.engine() {
+            eng.black_out();
+        }
+    }
+
     pub fn audio_ring_bytes(&self) -> usize {
         self.audio().map_or(0, |a| a.ring().committed_bytes())
     }
@@ -1013,11 +1021,12 @@ impl CaptureService {
     pub fn masks(&self) -> Vec<Rect> {
         let snap = self.guard.current(2000);
         let s = (self.settings)();
-        let red_all = self
-            .redactions
-            .as_ref()
-            .map(|r| r.all())
-            .unwrap_or_default();
+        let no_reader = self.pipeline.as_ref().is_some_and(|p| p.no_text_reader(s.ocr.engine == "windows") || Self::no_windows_language(p, &s));
+        let (red_all, unchecked) = match (&self.redactions, &self.pipeline) {
+            (Some(r), Some(p)) => p.boxes_with_state(r),
+            (None, Some(p)) => p.boxes_with_state(&RedactionMasks::new()),
+            (r, None) => (r.as_ref().map(|r| r.all()).unwrap_or_default(), UncheckedMonitors::default()),
+        };
         let unscanned = self.guard.unscanned_foreground(&snap);
         let mut masks = Self::merge_masks(&snap, s.privacy.redact_passwords, &red_all, unscanned);
         for r in self.guard.denied_rects() {
@@ -1026,17 +1035,14 @@ impl CaptureService {
             }
         }
         // PRIVACY: without the text recognition model nothing on any window can be checked, so the replay stays black (user decision 2026-12-23).
-        if Self::text_masks_needed(&s)
-            && self.pipeline.as_ref().is_some_and(|p| p.no_text_reader(s.ocr.engine == "windows") || Self::no_windows_language(p, &s))
-        {
+        if Self::text_masks_needed(&s) && no_reader {
             masks.push(Self::MASK_EVERYTHING);
             return masks;
         }
-        let unchecked = self
-            .pipeline
-            .as_ref()
-            .is_some_and(|p| p.masks_unchecked());
-        if !unchecked || !Self::text_masks_needed(&s) {
+        if Self::text_masks_needed(&s) {
+            masks.extend(self.hidden_rects(&unchecked.hidden));
+        }
+        if !unchecked.any() || !Self::text_masks_needed(&s) {
             return masks;
         }
         // PRIVACY: when text masks are unchecked, fail closed by blacking out the whole desktop if foreground bounds are unavailable, or the foreground window on unchecked monitors.
@@ -1049,13 +1055,27 @@ impl CaptureService {
             masks.push(Self::MASK_EVERYTHING);
             return masks;
         };
-        if self.foreground_on_unchecked_monitor(b) {
+        if self.foreground_on_unchecked_monitor(b, &unchecked) {
             masks.push(b);
         }
         masks
     }
 
-    fn foreground_on_unchecked_monitor(&self, w: Rect) -> bool {
+    // PRIVACY: a hidden monitor that is not in the list hides everything.
+    fn hidden_rects(&self, hidden: &[i32]) -> Vec<Rect> {
+        let st = self.outputs.lock().unwrap_or_else(|e| e.into_inner());
+        hidden
+            .iter()
+            .map(|&m| {
+                st.outputs.iter().map(|o| o.info()).find(|i| i.index == m).map_or(
+                    Self::MASK_EVERYTHING,
+                    |i| Rect::new(i.left, i.top, i.left + i.width, i.top + i.height),
+                )
+            })
+            .collect()
+    }
+
+    fn foreground_on_unchecked_monitor(&self, w: Rect, unchecked: &UncheckedMonitors) -> bool {
         let st = self.outputs.lock().unwrap_or_else(|e| e.into_inner());
         if st.outputs.is_empty() {
             return true;
@@ -1066,10 +1086,7 @@ impl CaptureService {
                 && i.left < w.right
                 && w.top < i.top + i.height
                 && i.top < w.bottom
-                && self
-                    .pipeline
-                    .as_ref()
-                    .is_some_and(|p| p.monitor_unchecked(i.index))
+                && unchecked.contains(i.index)
             {
                 return true;
             }
@@ -1388,7 +1405,7 @@ impl CaptureService {
             samples_paused,
             pipelines,
             since_last_sample,
-            kf_paused && Self::text_masks_needed(&s),
+            self.mask_refresh_wanted(kf_paused, &s),
             sample_interval,
         );
         if kf_paused {
@@ -1410,7 +1427,8 @@ impl CaptureService {
         let (due, trigger) = {
             let mut guard = self.tick_state.lock().unwrap_or_else(|e| e.into_inner());
             let ts = &mut *guard;
-            let due = now - ts.last_keyframe_tick >= interval;
+            let due = now - ts.last_keyframe_tick >= interval
+                || self.keyframe_owed.load(Ordering::Acquire);
             let mut trigger = false;
             if s.capture.event_triggers {
                 let pending = self.pending_trigger_at.load(Ordering::Acquire);
@@ -1494,6 +1512,14 @@ impl CaptureService {
     ) {
         let s = (self.settings)();
         self.update_guard_held(&snap);
+        if keyframe
+            && !matches!(
+                snap.decision.reason,
+                GuardReason::ForegroundChanged | GuardReason::NoForeground
+            )
+        {
+            self.keyframe_owed.store(false, Ordering::Release);
+        }
         // PRIVACY: refuse keyframe capture when the guardrail snapshot denies capture, or on any monitor missing a guard entry or showing a denied window.
         if !snap.decision.allow {
             for o in self.outputs() {
@@ -1623,9 +1649,44 @@ impl CaptureService {
             GuardReason::DenyProcess
                 | GuardReason::DenyPath
                 | GuardReason::DenyTitle
+                | GuardReason::DisplayAffinity
                 | GuardReason::PrivateBadge
                 | GuardReason::BadgeCheckFailed
         )
+    }
+
+    fn waits_for_read(&self) -> bool {
+        let hidden = self.pipeline.as_ref().map_or_else(Vec::new, |p| p.hidden_monitors());
+        if hidden.is_empty() {
+            return false;
+        }
+        let snap = self.guard.current(2000);
+        let layout = self.outputs.lock().unwrap_or_else(|e| e.into_inner()).layout_gen;
+        hidden.iter().any(|&m| {
+            snap.per_monitor
+                .get(&Self::guard_key(layout, m))
+                .is_none_or(|t| !t.denied_visible)
+        })
+    }
+
+    fn mask_refresh_wanted(&self, keyframes_paused: bool, s: &Settings) -> bool {
+        (keyframes_paused || self.waits_for_read()) && Self::text_masks_needed(s)
+    }
+
+    pub fn read_soon(&self) {
+        self.keyframe_owed.store(true, Ordering::Release);
+        self.tick_state.lock().unwrap_or_else(|e| e.into_inner()).last_sample_tick = 0;
+    }
+
+    // PRIVACY: screenshots asked for before the change do not say where the password fields are, so they are dropped at every step and taken again.
+    pub fn drop_screenshots_in_flight(&self) {
+        for o in self.outputs() {
+            o.discard_pending_keyframe();
+        }
+        if let Some(ref p) = self.pipeline {
+            p.flush();
+            p.reset_dedup();
+        }
     }
 
     fn request_mask_refresh(&self, snap: &GuardSnapshot, s: &Settings) {
@@ -2040,4 +2101,93 @@ fn is_on_monitor(w: &WindowInfo, o: &OutputInfo) -> bool {
             && r.top < o.top + o.height
             && o.top < r.bottom
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::guardrails::{GuardDecision, MonitorTop};
+
+    #[test]
+    fn a_screenshot_that_waited_for_the_scan_is_taken_right_after_it() {
+        let _why = br_testwhy::why!("D-15 follow-up: a screenshot refused while the scan after a privacy change runs was only taken an interval later; it stays due until the scan is done. A monitor that waits for its first read asks for one even when replay search is off, unless an excluded window keeps it from being read");
+        let mut s = Settings::default();
+        s.capture.interval_ms = 600_000;
+        s.capture.event_triggers = false;
+        s.ocr.enabled = true;
+        s.privacy.redact_emails = true;
+        let guard = GuardrailService::new(Settings::default, || false, Vec::new, std::path::Path::new("C:\\none"));
+        let pipe = KeyframePipeline::new(Arc::new(|| None), Arc::new(Settings::default), Arc::new(|_| {}), None, None, None);
+        let st = s.clone();
+        let cs = CaptureService::new(
+            Arc::new(move || st.clone()),
+            Arc::new(|| false),
+            Arc::new(|| true),
+            guard.clone(),
+            Some(pipe.clone()),
+            None,
+            false,
+        );
+        let output = Arc::new(OutputCapture::new(
+            OutputInfo {
+                index: 0,
+                device_name: r"\\.\DISPLAY1".to_string(),
+                adapter_luid: 1,
+                vendor_id: 0x8086,
+                adapter_name: "gpu".to_string(),
+                left: 0,
+                top: 0,
+                width: 1920,
+                height: 1080,
+                monitor: 0,
+                refresh_hz: 60,
+            },
+            cs.devices().clone(),
+            Arc::new(|_| {}),
+        ));
+        cs.set_outputs_for_test(vec![output.clone()], false);
+        pipe.track_monitors(&[0]);
+        let scanned = |refused: Option<GuardReason>, excluded: bool| {
+            let front = WindowInspector::foreground_root();
+            guard.set_snapshot_for_test(GuardSnapshot {
+                taken_at_ms: tick_count64(),
+                foreground: WindowInspector::describe(front),
+                decision: refused.map_or(GuardDecision::ALLOWED, GuardDecision::deny),
+                per_monitor: HashMap::from([(
+                    CaptureService::guard_key(0, 0),
+                    MonitorTop { monitor: 0, window: None, denied_visible: excluded },
+                )]),
+                is_closed_sentinel: false,
+                ..GuardSnapshot::closed()
+            });
+        };
+        cs.tick_state.lock().unwrap().last_keyframe_tick = tick_count64();
+        scanned(None, false);
+        cs.tick();
+        assert!(output.pending_keyframe().is_none(), "control: not due");
+        cs.read_soon();
+        for refused in [GuardReason::ForegroundChanged, GuardReason::NoForeground] {
+            scanned(Some(refused), false);
+            cs.tick();
+            cs.tick();
+        }
+        assert!(output.pending_keyframe().is_none());
+        scanned(None, false);
+        cs.tick();
+        assert!(output.pending_keyframe().is_some_and(|k| k.keyframe));
+        output.set_pending_keyframe(None);
+        cs.tick();
+        assert!(output.pending_keyframe().is_none(), "once is enough");
+
+        assert!(!cs.mask_refresh_wanted(false, &s));
+        pipe.hide_until_read();
+        assert!(cs.mask_refresh_wanted(false, &s));
+        scanned(None, true);
+        assert!(!cs.mask_refresh_wanted(false, &s), "a monitor with an excluded window is not read anyway");
+        scanned(None, false);
+        s.privacy = Default::default();
+        s.ocr.enabled = false;
+        assert!(!cs.mask_refresh_wanted(false, &s));
+        pipe.stop();
+    }
 }

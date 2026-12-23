@@ -15,6 +15,8 @@ use crate::replay::video_encoders::CodecBits;
 #[derive(Clone)]
 struct StreamState {
     formats: HashMap<i32, VideoFormat>,
+    black: HashMap<i32, Vec<u8>>,
+    black_pts: Option<i64>,
     current_session: i32,
     fps: i32,
     last_key_pts: i64,
@@ -44,6 +46,8 @@ impl VideoStream {
             ring,
             state: Mutex::new(StreamState {
                 formats: HashMap::new(),
+                black: HashMap::new(),
+                black_pts: None,
                 current_session: 0,
                 fps: 0,
                 last_key_pts: i64::MIN / 2,
@@ -110,12 +114,25 @@ impl VideoStream {
         let in_use = self.ring.formats_in_use();
         st.formats
             .retain(|&id, _| id == current || in_use.contains(&id));
+        st.black.retain(|id, _| in_use.contains(id));
+        st.black_pts = None;
         current
+    }
+
+    pub fn expect_black(&self, pts: i64) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).black_pts = Some(pts);
     }
 
     pub fn on_packet(&self, session: i32, data: &[u8], pts: i64, key: bool) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if session != st.current_session {
+            return;
+        }
+        if st.black_pts.is_some_and(|b| (b - pts).abs() < BLACK_PTS_TOLERANCE) {
+            st.black_pts = None;
+            if key {
+                st.black.insert(session, data.to_vec());
+            }
             return;
         }
         if !st.formats.contains_key(&session) {
@@ -184,4 +201,13 @@ impl VideoStream {
         self.ring.clear();
         st.current_session += 1;
     }
+
+    // PRIVACY: the new session number drops pictures that are still in the encoder.
+    pub fn black_out(&self) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.ring.black_out(&st.black);
+        st.current_session += 1;
+    }
 }
+
+const BLACK_PTS_TOLERANCE: i64 = 10_000;

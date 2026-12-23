@@ -73,12 +73,14 @@ pub struct ReplayPipeline {
     gpu: Option<GpuComposite>,
     slots: Vec<Slot>,
     pool_index: isize,
+    black_sent: bool,
     canvas_changed: bool,
     last_submit_pts: i64,
     last_forced_pts: i64,
     painter: CursorPainter,
     cursor: CursorState,
     needs_rebuild: bool,
+    pub masks_now: Option<MasksProvider>,
     encoder_failure: Option<String>,
     watchdog: EncoderWatchdog,
     pub synthetic_motion: AtomicBool,
@@ -91,6 +93,8 @@ pub struct ReplayPipeline {
     pub repeat_count: i64,
     pub busy_count: i64,
 }
+
+pub type MasksProvider = Arc<dyn Fn() -> Vec<Rect> + Send + Sync>;
 
 // SAFETY: ReplayPipeline is owned and ticked exclusively by the single replay-engine thread, and all D3D11 context calls serialize on device gates.
 unsafe impl Send for ReplayPipeline {}
@@ -371,12 +375,14 @@ impl ReplayPipeline {
             gpu,
             slots,
             pool_index: -1,
+            black_sent: false,
             canvas_changed: true,
             last_submit_pts: i64::MIN / 2,
             last_forced_pts: i64::MIN / 2,
             painter: CursorPainter::new(),
             cursor: CursorState::HIDDEN,
             needs_rebuild: false,
+            masks_now: None,
             encoder_failure: None,
             watchdog: EncoderWatchdog::new(tick_count64(), EncoderWatchdog::DEFAULT_STALL_MS),
             synthetic_motion: AtomicBool::new(false),
@@ -502,6 +508,20 @@ impl ReplayPipeline {
                 }
             }
         }
+        // PRIVACY: the picture can be newer than the masks of this tick (a window that opened in between), so it also gets the masks of now before it is encoded; the next tick draws it afresh.
+        // LOCK: the masks are asked for without the device gate.
+        if copied_anything && let (Some(gpu), Some(now)) = (self.gpu.as_ref(), self.masks_now.as_ref()) {
+            let now = now();
+            let _g = self.enc_dev.gate.lock().unwrap_or_else(|e| e.into_inner());
+            for slot in self.slots.iter_mut() {
+                for m in Self::slot_masks(slot, &now) {
+                    if !slot.masks.contains(&m) {
+                        gpu.fill_black(m);
+                        slot.force_full = true;
+                    }
+                }
+            }
+        }
         if copied_anything {
             self.copy_ticks += qpc() - t0;
             self.copy_count += 1;
@@ -567,6 +587,11 @@ impl ReplayPipeline {
         {
             self.encoder_failure = Some(failure);
             self.needs_rebuild = true;
+            return;
+        }
+
+        if !self.black_sent {
+            self.submit_black(pts_100ns);
             return;
         }
 
@@ -869,27 +894,7 @@ impl ReplayPipeline {
             || pts_100ns - self.stream.last_key_pts().max(self.last_forced_pts)
                 >= 10_000_000 - half_frame;
 
-        let submitted = if self.encoder.copies_input() {
-            self.encoder.try_submit(&self.mirror, pts_100ns, force_key)
-        } else {
-            let next_pool = ((self.pool_index + 1) % 4) as usize;
-            let tex = &self.pool.as_ref().unwrap()[next_pool];
-            {
-                let _g = self.enc_dev.gate.lock().unwrap_or_else(|e| e.into_inner());
-                if let (Ok(dst_res), Ok(src_res)) =
-                    (tex.cast::<ID3D11Resource>(), self.mirror.cast::<ID3D11Resource>())
-                {
-                    // SAFETY: enc_dev.gate is held and dst_res and src_res are matching surf_w x surf_h NV12 textures on enc_dev.
-                    unsafe {
-                        self.enc_dev.context.CopyResource(&dst_res, &src_res);
-                    }
-                }
-            }
-            self.pool_index = next_pool as isize;
-            self.encoder.try_submit(tex, pts_100ns, force_key)
-        };
-
-        if submitted {
+        if self.submit_mirror(pts_100ns, force_key) {
             self.canvas_changed = false;
             self.last_submit_pts = pts_100ns;
             if force_key {
@@ -897,6 +902,38 @@ impl ReplayPipeline {
             }
             self.submit_count += 1;
         }
+    }
+
+    fn submit_mirror(&mut self, pts_100ns: i64, force_key: bool) -> bool {
+        if self.encoder.copies_input() {
+            return self.encoder.try_submit(&self.mirror, pts_100ns, force_key);
+        }
+        let next_pool = ((self.pool_index + 1) % 4) as usize;
+        let tex = &self.pool.as_ref().unwrap()[next_pool];
+        {
+            let _g = self.enc_dev.gate.lock().unwrap_or_else(|e| e.into_inner());
+            if let (Ok(dst_res), Ok(src_res)) =
+                (tex.cast::<ID3D11Resource>(), self.mirror.cast::<ID3D11Resource>())
+            {
+                // SAFETY: enc_dev.gate is held and dst_res and src_res are matching surf_w x surf_h NV12 textures on enc_dev.
+                unsafe {
+                    self.enc_dev.context.CopyResource(&dst_res, &src_res);
+                }
+            }
+        }
+        self.pool_index = next_pool as isize;
+        self.encoder.try_submit(tex, pts_100ns, force_key)
+    }
+
+    // PRIVACY: the first picture of every encoder is the still empty mirror; the stream keeps it to black out older video later and never plays it.
+    fn submit_black(&mut self, pts_100ns: i64) {
+        self.watchdog.attempt(tick_count64());
+        if !self.encoder.ready_for_input() {
+            self.busy_count += 1;
+            return;
+        }
+        self.stream.expect_black(pts_100ns);
+        self.black_sent = self.submit_mirror(pts_100ns, true);
     }
 }
 
@@ -952,6 +989,7 @@ mod tests {
     struct FakeEncoder {
         copies: bool,
         last: Arc<Mutex<Option<ID3D11Texture2D>>>,
+        keys: Arc<Mutex<Vec<(i64, bool)>>>,
         latency: LatencyStats,
     }
 
@@ -983,7 +1021,8 @@ mod tests {
         fn ready_for_input(&self) -> bool {
             true
         }
-        fn try_submit(&self, nv12: &ID3D11Texture2D, _pts: i64, _key: bool) -> bool {
+        fn try_submit(&self, nv12: &ID3D11Texture2D, pts: i64, key: bool) -> bool {
+            self.keys.lock().unwrap().push((pts, key));
             *self.last.lock().unwrap() = Some(nv12.clone());
             true
         }
@@ -1064,6 +1103,7 @@ mod tests {
         feed: FrameFeed,
         pipe: ReplayPipeline,
         last: Arc<Mutex<Option<ID3D11Texture2D>>>,
+        keys: Arc<Mutex<Vec<(i64, bool)>>>,
         pts: i64,
     }
 
@@ -1104,9 +1144,11 @@ mod tests {
         let mut feed = FrameFeed::new(&source, &dev);
         feed.backend_up();
         let last = Arc::new(Mutex::new(None));
+        let keys = Arc::new(Mutex::new(Vec::new()));
         let encoder = Box::new(FakeEncoder {
             copies: !gpu_path,
             last: last.clone(),
+            keys: keys.clone(),
             latency: LatencyStats::new(),
         });
         let layout = CanvasLayout::compute(
@@ -1200,12 +1242,14 @@ mod tests {
             gpu,
             slots: vec![slot],
             pool_index: -1,
+            black_sent: false,
             canvas_changed: true,
             last_submit_pts: i64::MIN / 2,
             last_forced_pts: i64::MIN / 2,
             painter: CursorPainter::new(),
             cursor: CursorState::HIDDEN,
             needs_rebuild: false,
+            masks_now: None,
             encoder_failure: None,
             watchdog: EncoderWatchdog::new(tick_count64(), i64::MAX / 4),
             synthetic_motion: AtomicBool::new(false),
@@ -1218,7 +1262,7 @@ mod tests {
             repeat_count: 0,
             busy_count: 0,
         };
-        Some(Rig { dev, feed, pipe, last, pts: 0 })
+        Some(Rig { dev, feed, pipe, last, keys, pts: 0 })
     }
 
     fn closed_window_stays_black(gpu_path: bool, restarted: bool) {
@@ -1251,6 +1295,43 @@ mod tests {
     }
 
     #[test]
+    fn the_first_picture_of_an_encoder_is_black() {
+        let _why = br_testwhy::why!("D-15 (P4): the stream needs a black picture of every encoder to black out older video; the first one submitted is black at the time the stream was told, and the first real one after it is a key picture");
+        for gpu_path in [true, false] {
+            let Some(mut r) = rig(gpu_path) else {
+                eprintln!("no GPU with a video processor: skipped");
+                return;
+            };
+            // SAFETY: the mirror is a read-write staging texture of the rig and is unmapped before release.
+            unsafe {
+                let _g = r.dev.gate.lock().unwrap();
+                let res: ID3D11Resource = r.pipe.mirror.cast().unwrap();
+                let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+                r.dev.context.Map(&res, 0, D3D11_MAP_READ_WRITE, 0, Some(&mut m)).unwrap();
+                CanvasBlit::clear(
+                    Nv12Mut {
+                        ptr: m.pData.cast::<u8>(),
+                        pitch: m.RowPitch as usize,
+                        plane_height: H as usize,
+                    },
+                    W as usize,
+                );
+                r.dev.context.Unmap(&res, 0);
+            }
+            let white = solid(&r.dev, 255);
+            r.feed.frame(&white);
+            r.pipe.tick(10_000_000, &[], false);
+            let t = r.last.lock().unwrap().clone().unwrap();
+            assert_eq!(16, luma(&r.dev, &t, 300, 200));
+            r.pts = 10_000_000;
+            assert!(r.run(&[]) > 200);
+            let keys = r.keys.lock().unwrap().clone();
+            assert_eq!((10_000_000, true), keys[0]);
+            assert_eq!((20_000_000, true), keys[1]);
+        }
+    }
+
+    #[test]
     fn gpu_canvas_keeps_a_mask_until_a_new_picture_arrives() {
         let _why = br_testwhy::why!("S21-A1: a hidden window closed while screen capture was down showed up in the replay from the old picture (GPU canvas); masks are only removed with a new picture");
         closed_window_stays_black(true, false);
@@ -1262,5 +1343,23 @@ mod tests {
         let _why = br_testwhy::why!("S21-A1: a hidden window closed while screen capture was down showed up in the replay from the old picture (CPU canvas); masks are only removed with a new picture");
         closed_window_stays_black(false, false);
         closed_window_stays_black(false, true);
+    }
+
+    #[test]
+    fn a_picture_newer_than_the_masks_gets_the_masks_of_now() {
+        let _why = br_testwhy::why!("D-15 C5: the replay read its masks before it took the picture, so a window that opened in between was in one frame without its mask; the masks are asked for again after the picture is copied");
+        let Some(mut r) = rig(true) else {
+            eprintln!("no GPU with a video processor: skipped");
+            return;
+        };
+        let white = solid(&r.dev, 255);
+        r.feed.frame(&white);
+        assert!(r.run(&[]) > 200, "control: without a mask the picture is visible");
+        r.pipe.masks_now = Some(Arc::new(|| vec![Rect::new(LEFT + 200, 100, LEFT + 400, 300)]));
+        r.feed.frame(&white);
+        let luma = r.run(&[]);
+        assert!(luma < 30, "the new window shows: luma {luma}");
+        r.pipe.masks_now = None;
+        assert!(r.run(&[]) > 200, "the next tick draws the picture afresh");
     }
 }
