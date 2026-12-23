@@ -141,7 +141,7 @@ impl WindowsWindowState {
         let border_offset = WindowBorderOffset::default();
         let restore_from_minimized = None;
         let renderer = DirectXRenderer::new(hwnd, directx_devices, disable_direct_composition)
-            .context("Creating DirectX renderer")?;
+            .context(RendererCreationError)?;
         let callbacks = Callbacks::default();
         let input_handler = None;
         let pending_surrogate = None;
@@ -436,7 +436,7 @@ struct WindowCreateContext {
 impl WindowsWindow {
     pub(crate) fn new(
         handle: AnyWindowHandle,
-        params: WindowParams,
+        params: &WindowParams,
         creation_info: WindowCreationInfo,
     ) -> Result<Self> {
         // Native popups are not implemented on Windows yet. Rejecting lets callers fall back to

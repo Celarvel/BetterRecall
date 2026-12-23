@@ -410,12 +410,32 @@ impl WindowsPlatform {
     /// Creates the DirectX devices that windows draw with, and starts vsync.
     fn attach_gpu(&self) -> Result<()> {
         let devices = DirectXDevices::new().context("Creating DirectX devices")?;
+        self.use_devices(devices)
+    }
+
+    fn use_devices(&self, devices: DirectXDevices) -> Result<()> {
         if let Some(text_system) = &self.direct_write_text_system {
             text_system.handle_gpu_lost(&devices)?;
         }
         *self.inner.state.directx_devices.borrow_mut() = Some(devices);
         self.begin_vsync_thread();
         Ok(())
+    }
+
+    /// Moves to the next adapter after no window could be opened on the current one. No window may
+    /// be open. Returns false when no adapter is left.
+    fn change_adapter(&self, error: &anyhow::Error) -> bool {
+        let Some(current) = self.inner.state.directx_devices.borrow().clone() else {
+            return false;
+        };
+        let Some(next) = current.next_after(error).log_err() else {
+            return false;
+        };
+        // The vsync thread watches the device it was started with for a device loss.
+        if let Some(stop) = self.vsync_stop.borrow_mut().take() {
+            stop.store(true, Ordering::Release);
+        }
+        self.use_devices(next).log_err().is_some()
     }
 
     /// Stops vsync and releases the DirectX devices. No window may be open.
@@ -462,6 +482,7 @@ impl WindowsPlatform {
                     {
                         if let Err(err) = handle_gpu_device_lost(
                             &mut directx_device,
+                            &stop,
                             platform_window.as_raw(),
                             validation_number,
                             &all_windows,
@@ -750,7 +771,21 @@ impl Platform for WindowsPlatform {
         if !self.is_windowed() {
             return Err(anyhow!("cannot open windows while headless"));
         }
-        let window = WindowsWindow::new(handle, options, self.generate_creation_info())?;
+        let mut adapter_changes = 0;
+        let window = loop {
+            match WindowsWindow::new(handle, &options, self.generate_creation_info()) {
+                Ok(window) => break window,
+                Err(error)
+                    if error.is::<RendererCreationError>()
+                        && adapter_changes < MAX_ADAPTER_CHANGES
+                        && self.raw_window_handles.read().is_empty()
+                        && self.change_adapter(&error) =>
+                {
+                    adapter_changes += 1;
+                }
+                Err(error) => return Err(error),
+            }
+        };
         let handle = window.get_raw_handle();
         self.raw_window_handles.write().push(TrackedWindow {
             handle: handle.into(),
@@ -1707,6 +1742,7 @@ fn is_window_station_visible() -> bool {
 
 fn handle_gpu_device_lost(
     directx_devices: &mut DirectXDevices,
+    stop: &AtomicBool,
     platform_window: HWND,
     validation_number: usize,
     all_windows: &std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
@@ -1717,8 +1753,15 @@ fn handle_gpu_device_lost(
     std::thread::sleep(std::time::Duration::from_millis(350));
 
     *directx_devices = try_to_recover_from_device_lost(|| {
-        DirectXDevices::new().context("Failed to recreate new DirectX devices after device lost")
-    })?;
+        directx_devices
+            .recreate(false)
+            .context("Failed to recreate new DirectX devices after device lost")
+    })
+    .or_else(|error| directx_devices.recreate(true).map_err(|_| error))?;
+    // The app moved to another adapter or closed its windows meanwhile.
+    if stop.load(Ordering::Acquire) {
+        return Ok(());
+    }
     log::info!("DirectX devices successfully recreated.");
 
     let lparam = LPARAM(directx_devices as *const _ as _);
