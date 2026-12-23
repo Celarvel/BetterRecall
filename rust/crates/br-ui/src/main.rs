@@ -599,7 +599,7 @@ fn main() {
                                 launcher.with(cx, |v, _, cx| v.on_reconnected(cx));
                                 main_win.with(cx, |s, window, cx| s.on_reconnected(window, cx));
                             }
-                            PipeUiEvent::LockedChanged(locked) => {
+                            PipeUiEvent::LockedChanged { locked, first } => {
                                 {
                                     let a = agent_ev.clone();
                                     let _ = std::thread::Builder::new()
@@ -608,7 +608,7 @@ fn main() {
                                             let _ = a.refresh_settings();
                                         });
                                 }
-                                launcher.with(cx, |v, window, cx| v.on_locked_changed(locked, window, cx));
+                                launcher.with(cx, |v, window, cx| v.on_locked_changed(locked, first, window, cx));
                                 main_win.with(cx, |s, window, cx| s.on_locked_changed(locked, window, cx));
                                 if !locked && mv_vis.get() && !lv_vis.get() {
                                     let a = agent_ev.clone();

@@ -609,15 +609,20 @@ impl LauncherView {
     pub fn on_locked_changed(
         &mut self,
         locked: bool,
+        first: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if locked {
-            // PRIVACY: clear search results, query text, and thumbnails on lock and hide the launcher window.
+            // PRIVACY: clear search results, query text, and thumbnails on lock and hide the launcher window. The first answer after a start is not a new lock: the window was just asked for, so it stays and shows the unlock page.
             self.drop_data();
             self.clear_query(window, cx);
             flush_retired_images_later(cx);
-            if self.is_shown {
+            if self.is_shown && first {
+                self.unlock_view.update(cx, |v, cx| v.refresh(false, window, cx));
+                window.focus(&self.root_focus, cx);
+            } else if self.is_shown {
+                br_core::Log::debug("search window: hidden by a lock");
                 self.hide_launcher(window, cx);
             }
         } else if self.is_shown {
