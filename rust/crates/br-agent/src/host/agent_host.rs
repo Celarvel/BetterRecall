@@ -412,6 +412,8 @@ pub struct AgentHost {
     hello_owner: Mutex<Option<(isize, i32)>>,
     last_ui_pid: AtomicU32,
     ui_tether: crate::host::ui_tether::UiTether,
+    ui_restarted_at: Mutex<Option<i64>>,
+    ui_restart_pid: AtomicU32,
     resource_monitor: Mutex<(
         crate::host::diag_log::ResourceMonitor,
         Option<(u64, std::time::Instant)>,
@@ -824,6 +826,8 @@ impl AgentHost {
             hello_owner: Mutex::new(None),
             last_ui_pid: AtomicU32::new(0),
             ui_tether: crate::host::ui_tether::UiTether::new(),
+            ui_restarted_at: Mutex::new(None),
+            ui_restart_pid: AtomicU32::new(0),
             resource_monitor: Mutex::new(Default::default()),
             usage_prev: Mutex::new(None),
             laptop_power: crate::host::laptop_power::LaptopPower::new(),
@@ -5305,6 +5309,82 @@ impl AgentHost {
         Some(target)
     }
 
+    fn ui_leaving(&self) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
+        self.quit_requested_at.load(Ordering::Acquire) != 0
+            || self.loop_ended.load(Ordering::Acquire)
+            || self.updater.is_applying()
+            || crate::setup_running(&self.opt.home)
+            // SAFETY: GetSystemMetrics takes only a constant index.
+            || unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) } != 0
+    }
+
+    fn on_ui_ended(self: &Arc<Self>, pid: u32, code: u32) {
+        use crate::host::ui_tether::{UiEndAction, ui_end_action};
+        let leaving = self.ui_leaving();
+        let action = {
+            let mut at = self.ui_restarted_at.lock().unwrap_or_else(|e| e.into_inner());
+            let now = tick_count64();
+            let action = ui_end_action(code, leaving, *at, now);
+            if action == UiEndAction::Restart {
+                *at = Some(now);
+            }
+            action
+        };
+        if action == UiEndAction::Restart {
+            AgentLog::warn(&format!(
+                "UI pid {pid} crashed (exit code 0x{code:08X}); starting it again once"
+            ));
+            if self.restart_crashed_ui() {
+                return;
+            }
+        }
+        AgentLog::info(&format!(
+            "UI pid {pid} ended (exit code 0x{code:08X}); quitting with it"
+        ));
+        self.request_quit_with_source("UI ended");
+    }
+
+    fn restart_crashed_ui(self: &Arc<Self>) -> bool {
+        // PRIVACY: the unlock belonged to the window that crashed; the new one asks again.
+        if let Some(g) = self.gate_rt() {
+            g.cancel_shots();
+        }
+        self.gate.close();
+        self.gate_lock_now();
+        self.thumbs.clear_cache();
+        self.raise_status(true);
+        let Some(mut child) = UiLauncher::spawn(&self.opt.install_dir, &["--hidden"]) else {
+            return false;
+        };
+        let pid = child.id();
+        self.ui_restart_pid.store(pid, Ordering::Release);
+        if self.ui_tether.tracked() == pid {
+            self.ui_restart_pid.store(0, Ordering::Release);
+        }
+        let weak = Arc::downgrade(self);
+        let spawned = thread::Builder::new()
+            .name("BetterRecall.UiRestart".to_string())
+            .spawn(move || {
+                let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(0) as u32;
+                let Some(h) = weak.upgrade() else { return };
+                let never_connected = h
+                    .ui_restart_pid
+                    .compare_exchange(pid, 0, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok();
+                if never_connected && code != 0 {
+                    AgentLog::warn(&format!(
+                        "UI pid {pid} ended before it connected (exit code 0x{code:08X}); quitting with it"
+                    ));
+                    h.request_quit_with_source("UI ended");
+                }
+            });
+        if spawned.is_err() {
+            AgentLog::warn("UI restart: wait thread did not start");
+        }
+        true
+    }
+
     fn models_download_to_end(&self, target: &str) -> Result<(), AgentError> {
         let mut last = None;
         self.models_download(target, &mut |p| last = Some(p), &self.cts.token())?;
@@ -6487,12 +6567,12 @@ impl AgentControl for AgentHost {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        let _ = self
+            .ui_restart_pid
+            .compare_exchange(pid, 0, Ordering::AcqRel, Ordering::Acquire);
         self.ui_tether.attach(pid, move |pid, code| {
-            AgentLog::info(&format!(
-                "UI pid {pid} ended (exit code {code}); quitting with it"
-            ));
             if let Some(h) = weak.upgrade() {
-                h.request_quit_with_source("UI ended");
+                h.on_ui_ended(pid, code);
             }
         });
     }
