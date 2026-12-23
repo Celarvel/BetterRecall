@@ -2365,6 +2365,7 @@
 "Winlogon Userinit modified",
 "Winlogon shell and logon hooks",
 "With a capture every {0} ms, an image takes {1} ms and about {2} keyframes per second keep the AI device busy {3}% of the time (the limit is 50%).",
+"With a capture every {0} ms, reading the text on a screen takes {1} ms, and about {2} keyframes per second keep this PC busy with it {3}% of the time (the limit is 50%).",
 "With a cloud provider, turning this on ends BetterRecall's no-network guarantee: BetterRecall can then send your questions, captures and rules to the AI provider. Local AI keeps the guarantee, unless its model runs in the cloud.",
 "With the choices you made, this is what protects your history.",
 "Without its key the saved history cannot be read. To start over with an empty history, delete everything in Danger zone.",

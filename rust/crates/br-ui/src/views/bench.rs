@@ -1132,6 +1132,7 @@ fn reason_for<'a>(reason: &'a str, args: &[String], image_search: bool) -> &'a s
     let measured = args.get(1).is_some_and(|ms| ms != "0");
     match reason {
         "R_device_fastest" | "R_gpu_fastest" if !image_search || !measured => "device_picked",
+        "R_interval_slow_inference" if !image_search => "interval_text",
         other => other,
     }
 }
@@ -1171,6 +1172,9 @@ fn format_reason(reason: &str, args: &[String]) -> String {
         "R_whisper_faster" => "Whisper {0} needs {1} s for 10 s of audio here. Whisper {2} is faster; download it (about {3} MB).",
         "R_interval_slow_inference" => {
             "With a capture every {0} ms, an image takes {1} ms and about {2} keyframes per second keep the AI device busy {3}% of the time (the limit is 50%)."
+        }
+        "interval_text" => {
+            "With a capture every {0} ms, reading the text on a screen takes {1} ms, and about {2} keyframes per second keep this PC busy with it {3}% of the time (the limit is 50%)."
         }
         "R_layout" => "Replays use the {0} layout at {1}.",
         "R_resolution_realtime" => "{0} ({1}x{2}) encodes a frame in {3} ms here, fast enough for real time.",
@@ -2182,6 +2186,15 @@ mod reason_tests {
             }
             assert!(text(key, "41.5", true).contains("41.5 ms"));
         }
+    }
+
+    #[test]
+    fn the_interval_reason_names_text_reading_in_lite_l80_35() {
+        let _why = br_testwhy::why!("L80-35: in Lite the reason for the keyframe interval said 'an image takes 10125.5 ms'; Lite has no image search and the value is the time to read the text on a screen");
+        let args = ["10000", "10125.5", "0.1", "50"].map(str::to_string);
+        let text = |image_search| super::format_reason(super::reason_for("R_interval_slow_inference", &args, image_search), &args);
+        assert!(text(true).contains("an image takes"), "{}", text(true));
+        assert!(text(false).contains("reading the text on a screen takes 10125.5 ms") && !text(false).contains("image"), "{}", text(false));
     }
 
     #[test]
