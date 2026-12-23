@@ -668,10 +668,7 @@ impl MainShell {
     pub fn show_unlock_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.danger_wipe_mode = false;
         if self.agent.is_live()
-            && asks_hello(
-                crate::mock::effective_unlock_mode(self.agent.as_ref()),
-                &self.agent.password_status(),
-            )
+            && crate::mock::effective_unlock_mode(self.agent.as_ref()) == crate::mock::EffectiveUnlockMode::Hello
         {
             if self.hello_in_flight {
                 return;
@@ -684,6 +681,7 @@ impl MainShell {
                     this.hello_in_flight = false;
                     match res {
                         Ok(_) => this.after_unlock(window, cx),
+                        Err(e) if needs_first_password(&e.message) => this.open_unlock_panel(window, cx),
                         Err(e) => {
                             this.action_bar = Some((
                                 InfoBarSeverity::Warning,
@@ -697,6 +695,10 @@ impl MainShell {
             .detach();
             return;
         }
+        self.open_unlock_panel(window, cx);
+    }
+
+    fn open_unlock_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.explicit_unlock_overlay = true;
         self.unlock_view
             .update(cx, |v, cx| v.refresh(true, window, cx));
@@ -2908,8 +2910,16 @@ fn border_switch(code: &str) -> Option<&'static str> {
 
 pub const SCREENSHOT_BORDERS_URI: &str = "ms-settings:privacy-graphicscapturewithoutborder";
 pub const SCREENSHOT_BORDERS_MIN_BUILD: u32 = 22621;
-fn asks_hello(mode: crate::mock::EffectiveUnlockMode, pw: &crate::mock::PasswordStatus) -> bool {
-    mode == crate::mock::EffectiveUnlockMode::Hello && (pw.hello_available || pw.set)
+fn needs_first_password(message: &str) -> bool {
+    use crate::mock::AgentErrors;
+    crate::views::bypass::error_is_one_of(
+        message,
+        &[
+            AgentErrors::NO_PASSWORD,
+            AgentErrors::HELLO_NOT_CONFIGURED,
+            AgentErrors::HELLO_DISABLED_BY_POLICY,
+        ],
+    )
 }
 
 pub const NOTICE_CAPTURE_BORDER: &str = "captureBorder";
@@ -3527,13 +3537,15 @@ mod warning_banner_tests {
 
     #[test]
     fn unlock_opens_the_password_form_when_nothing_is_set_f6() {
-        let _why = br_testwhy::why!("0.7.0 sandbox F6: Unlock on Home asked a missing Windows Hello and showed no form on a PC without Hello and without a password; it opens the set-password form like Timeline");
-        use crate::mock::{EffectiveUnlockMode, PasswordStatus};
-        let none = PasswordStatus { set: false, hello_available: false, retry_after_s: 0 };
-        assert!(!asks_hello(EffectiveUnlockMode::Hello, &none));
-        let hello = PasswordStatus { hello_available: true, ..none };
-        assert!(asks_hello(EffectiveUnlockMode::Hello, &hello));
-        assert!(!asks_hello(EffectiveUnlockMode::Password, &hello));
+        let _why = br_testwhy::why!("0.7.0 sandbox F6 and Lite review L2: Unlock on Home showed no form on a PC without Hello and without a password; judging by the cached status showed the form on PCs with Hello while the agent was still looking for it, so the agent's answer decides");
+        use crate::mock::AgentErrors;
+        for none in [AgentErrors::NO_PASSWORD, AgentErrors::HELLO_NOT_CONFIGURED, AgentErrors::HELLO_DISABLED_BY_POLICY] {
+            assert!(needs_first_password(none), "{none}");
+            assert!(needs_first_password(&crate::mock::friendly_server_error(Some(none))), "{none}");
+        }
+        for other in [AgentErrors::UNLOCK_CANCELLED, AgentErrors::HELLO_MISSING, AgentErrors::WRONG_PASSWORD] {
+            assert!(!needs_first_password(other), "{other}");
+        }
     }
 
     #[test]
