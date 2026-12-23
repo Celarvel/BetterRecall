@@ -2204,6 +2204,7 @@
  "Windows OCR reads a screen in {0} ms here; BetterRecall OCR takes {1} ms.": "この PC では Windows OCR が 1 画面を {0} ms で読み取ります。BetterRecall OCR は {1} ms かかります。",
  "Windows OCR stands in for BetterRecall OCR.": "BetterRecall OCR の代わりに Windows OCR を使用しています。",
  "Windows has no decoder for this video. Install the HEVC or AV1 video extension from the Microsoft Store to watch it.": "Windows にこの動画のデコーダーがありません。再生するには、Microsoft Store から HEVC または AV1 のビデオ拡張機能をインストールしてください。",
+ "Windows has no language with text recognition installed, so private text cannot be found. Add a language in Windows Settings > Time & language > Language & region, or choose BetterRecall OCR in Settings > Capture & Search > Text recognition.": "テキスト認識に対応した言語が Windows にインストールされていないため、個人的なテキストを見つけられません。Windows の設定 > 時刻と言語 > 言語と地域で言語を追加するか、設定 > キャプチャと検索 > テキスト認識で BetterRecall OCR を選択してください。",
  "Windows keeps refusing one of your screens to BetterRecall, so nothing new is stored from it. BetterRecall keeps trying. The log names the screen.": "Windows がいずれかの画面の提供を拒否し続けているため、その画面からは新しいデータが保存されません。再試行を続けています。画面名はログに記録されています。",
  "Windows keeps refusing the screen to BetterRecall, so nothing new is stored. BetterRecall keeps trying. If this lasts, restart the PC. The log has details.": "Windows が BetterRecall への画面提供を拒否し続けているため、新しいデータが保存されません。再試行を続けています。改善しない場合は PC を再起動してください。詳細はログを確認してください。",
  "Windows light or dark, or a Catppuccin flavor, for the BetterRecall windows. The tray icon follows the taskbar.": "BetterRecall ウィンドウの配色 (Windows のライト/ダークまたは Catppuccin テーマ) です。トレイ アイコンはタスク バーに従います。",

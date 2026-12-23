@@ -25,10 +25,13 @@ pub struct ProtectionContext {
 
 pub const NO_UNLOCK: &str = "no-unlock";
 
-pub fn ocr_ready(s: &Settings, models: &crate::mock::ModelsList) -> bool {
+pub fn ocr_ready(s: &Settings, models: &crate::mock::ModelsList, warnings: &[String]) -> bool {
     s.ocr.enabled
-        && (s.ocr.engine == "windows"
-            || models.components.iter().any(|c| c.id == "ocr" && c.state == "complete"))
+        && if s.ocr.engine == "windows" {
+            !warnings.iter().any(|w| w.starts_with("ocr-windows-language"))
+        } else {
+            models.components.iter().any(|c| c.id == "ocr" && c.state == "complete")
+        }
 }
 
 // PRIVACY: Report only enforced protections; omit unlock in dev mode, redaction without OCR, and local-only if anything can send captures out.
@@ -275,6 +278,32 @@ mod tests {
         assert!(ids(&protection_lines(&s, ready())).contains(&"redaction"));
         let no_ocr = ProtectionContext { ocr_ready: false, ..ready() };
         assert!(!ids(&protection_lines(&s, no_ocr)).contains(&"redaction"));
+    }
+
+    #[test]
+    fn windows_text_recognition_without_a_language_is_not_ready() {
+        let _why = br_testwhy::why!("V4 (B17): the protections list promised blacked out text for Windows OCR although Windows had no usable language");
+        let mut s = Settings::default();
+        s.ocr.enabled = true;
+        s.ocr.engine = "windows".to_string();
+        let models = crate::mock::ModelsList {
+            models_dir: String::new(),
+            repo: String::new(),
+            revision: String::new(),
+            components: Vec::new(),
+            full_bytes: 0,
+            minimal_bytes: 0,
+            lite_bytes: 0,
+            variant_bytes: 0,
+            free_bytes: 0,
+            downloading: false,
+            needed: Vec::new(),
+            waits_for_unmetered: Vec::new(),
+        };
+        assert!(ocr_ready(&s, &models, &[]));
+        for code in ["ocr-windows-language", "ocr-windows-language-dropping"] {
+            assert!(!ocr_ready(&s, &models, &[code.to_string()]));
+        }
     }
 
     #[test]

@@ -2658,7 +2658,7 @@ impl SettingsShellView {
                 s.developer.mode,
                 br_contracts::developer::machine_flag_present(),
             ),
-            ocr_ready: ocr_ready(&s, &self.agent.models_list()),
+            ocr_ready: ocr_ready(&s, &self.agent.models_list(), &self.agent.status().warnings),
             hello_available: self.pw_status.hello_available,
             password_set: self.pw_status.set,
         };

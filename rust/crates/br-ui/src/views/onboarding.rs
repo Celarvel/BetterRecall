@@ -1396,7 +1396,7 @@ impl OnboardingView {
                 preview.developer.mode,
                 br_contracts::developer::machine_flag_present(),
             ),
-            ocr_ready: crate::views::protections::ocr_ready(&preview, &self.agent.models_list()),
+            ocr_ready: crate::views::protections::ocr_ready(&preview, &self.agent.models_list(), &self.agent.status().warnings),
             hello_available: pw.hello_available,
             password_set: pw.set,
         };

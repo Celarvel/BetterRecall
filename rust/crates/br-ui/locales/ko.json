@@ -2204,6 +2204,7 @@
  "Windows OCR reads a screen in {0} ms here; BetterRecall OCR takes {1} ms.": "이 PC에서 Windows OCR은 화면 하나를 {0}ms에 읽습니다. BetterRecall OCR은 {1}ms가 걸립니다.",
  "Windows OCR stands in for BetterRecall OCR.": "BetterRecall OCR 대신 Windows OCR을 사용합니다.",
  "Windows has no decoder for this video. Install the HEVC or AV1 video extension from the Microsoft Store to watch it.": "Windows에 이 동영상의 디코더가 없습니다. 재생하려면 Microsoft Store에서 HEVC 또는 AV1 비디오 확장을 설치하세요.",
+ "Windows has no language with text recognition installed, so private text cannot be found. Add a language in Windows Settings > Time & language > Language & region, or choose BetterRecall OCR in Settings > Capture & Search > Text recognition.": "Windows에 텍스트 인식을 지원하는 언어가 설치되어 있지 않아 개인 텍스트를 찾을 수 없습니다. Windows 설정 > 시간 및 언어 > 언어 및 지역에서 언어를 추가하거나, 설정 > 캡처 및 검색 > 텍스트 인식에서 BetterRecall OCR을 선택하세요.",
  "Windows keeps refusing one of your screens to BetterRecall, so nothing new is stored from it. BetterRecall keeps trying. The log names the screen.": "Windows가 화면 중 하나의 접근을 계속 거부해 해당 화면의 새 항목이 저장되지 않습니다. 계속 재시도하며 화면 이름은 로그에 기록됩니다.",
  "Windows keeps refusing the screen to BetterRecall, so nothing new is stored. BetterRecall keeps trying. If this lasts, restart the PC. The log has details.": "Windows가 BetterRecall의 화면 접근을 계속 거부해 새 항목이 저장되지 않습니다. 계속 재시도하며, 지속되면 PC를 다시 시작하세요. 자세한 내용은 로그를 확인하세요.",
  "Windows light or dark, or a Catppuccin flavor, for the BetterRecall windows. The tray icon follows the taskbar.": "BetterRecall 창의 Windows 밝음/어두움 또는 Catppuccin 테마입니다. 트레이 아이콘은 작업 표시줄을 따릅니다.",

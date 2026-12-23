@@ -4829,11 +4829,13 @@ impl AgentHost {
         }
         let s = self.settings();
         if s.ocr.enabled {
+            let no_windows_language =
+                s.ocr.engine == "windows" && self.keyframes().is_some_and(|k| k.windows_ocr_unusable());
             if self.keyframes().is_some_and(|k| k.ocr_failing()) {
-                list.push(ocr_failure_warning_code(&s).to_string());
+                list.push(windows_language_code(ocr_failure_warning_code(&s), no_windows_language).to_string());
             }
             if self.keyframes().is_some_and(|k| ocr_missing_warning(k.ocr_not_installed(), &s)) {
-                list.push("ocr-missing".to_string());
+                list.push(windows_language_code("ocr-missing", no_windows_language).to_string());
             }
             if self.keyframes().is_some_and(|k| k.entities_missing()) {
                 list.push("ner-unavailable".to_string());
@@ -7941,6 +7943,14 @@ pub fn ocr_failure_warning_code(s: &Settings) -> &'static str {
     }
 }
 
+fn windows_language_code(code: &'static str, no_windows_language: bool) -> &'static str {
+    match code {
+        "ocr-missing" if no_windows_language => "ocr-windows-language",
+        "ocr-failing-dropping" if no_windows_language => "ocr-windows-language-dropping",
+        _ => code,
+    }
+}
+
 fn caller_prompt_text(display: &str, extra: &str) -> String {
     const BALLOON_UNITS: usize = 255;
     let rest = format!(" was refused. Open BetterRecall to allow it or not.{extra}");
@@ -8099,6 +8109,17 @@ mod ocr_alert_tests {
             assert_eq!(ocr_failure_warning_code(&s), "ocr-failing-dropping");
             assert!(ocr_missing_warning(true, &s) && !ocr_missing_warning(false, &s));
         }
+    }
+
+    #[test]
+    fn a_missing_windows_text_language_has_its_own_warning() {
+        let _why = br_testwhy::why!("V4 (B17): with Windows OCR chosen and no usable Windows language the banner said to download the model, which did not help and then dropped every screen; this case has its own codes");
+        assert_eq!("ocr-windows-language", windows_language_code("ocr-missing", true));
+        assert_eq!("ocr-windows-language-dropping", windows_language_code("ocr-failing-dropping", true));
+        for code in ["ocr-missing", "ocr-failing-dropping", "ocr-failing"] {
+            assert_eq!(code, windows_language_code(code, false));
+        }
+        assert_eq!("ocr-failing", windows_language_code("ocr-failing", true));
     }
 
     #[test]
