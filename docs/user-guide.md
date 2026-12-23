@@ -40,7 +40,7 @@ Change them on the Shortcuts page. A key that another app already holds shows a 
 
 - **Search:** type what you remember, in your own words. Results come in three groups: text on screen, what the screen looked like, and speech. Filter by time, kind, app or website. Right-click a result to copy it, save it or delete it.
 - **Timeline:** browse a day hour by hour.
-- **Replays:** saved replay clips. Play them, export them or delete them.
+- **Replays:** saved replay clips. Play them, export them or delete them. Private text that has just appeared stays readable in a replay until text recognition has read the screen (up to several seconds on a slow PC). Look through a replay before you share it.
 - **Home:** what is running, with switches for each feature.
 - **Animations:** windows, pages, dialogs, menus and buttons animate at your screen's refresh rate (up to 120 Hz and above). Turn off **Animation effects** in Windows (Settings > Accessibility > Visual effects) and BetterRecall stops animating too.
 
