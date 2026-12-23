@@ -1862,6 +1862,8 @@
  "Text recognition is failing": "テキスト認識に失敗しています",
  "Text recognition is not installed, so passwords, card numbers and other private text stay readable in the saved pictures. Download it in Settings > Inference & Performance > Models.": "テキスト認識がインストールされていないため、保存された画像ではパスワード、カード番号などの個人的なテキストが読める状態のままです。設定 > 推論とパフォーマンス > モデルからダウンロードしてください。",
  "Text recognition is not working, so the replay cannot find what to hide. The window in front is hidden in the replay until it works again.": "テキスト認識が動作していないため、リプレイで隠す対象を見つけられません。動作が戻るまで、前面のウィンドウはリプレイで隠されます。",
+ "Text recognition is off. Redaction covers window titles and password boxes, but not other text in saved pictures.": "テキスト認識はオフです。墨消しの対象はウィンドウのタイトルとパスワード欄で、保存された画像内のその他のテキストは対象外です。",
+ "Text recognition is off. Redaction covers window titles, speech and password boxes, but not other text in saved pictures.": "テキスト認識はオフです。墨消しの対象はウィンドウのタイトル、音声、パスワード欄で、保存された画像内のその他のテキストは対象外です。",
  "Text recognition is starting": "テキスト認識を起動しています",
  "Text recognition is tried again now. If it still fails, the warning comes back.": "テキスト認識を再試行しています。再度失敗した場合は警告が再表示されます。",
  "Text recognition is tried again, but the personal data detector (BetterRecall NER 1.0) is not installed. Download it in Settings > Inference & Performance > Models.": "テキスト認識を再試行しますが、個人情報検出モデル (BetterRecall NER 1.0) がインストールされていません。設定 > 推論とパフォーマンス > モデルからダウンロードしてください。",

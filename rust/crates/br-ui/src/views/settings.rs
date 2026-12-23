@@ -5105,6 +5105,17 @@ impl SettingsShellView {
             );
         }
 
+        if group == "redaction"
+            && let Some(note) = crate::views::protections::text_reading_off_note(&self.editor.working)
+        {
+            cards.push(
+                FluentInfoBar::new("settings-redaction-no-ocr", InfoBarSeverity::Warning, "", note)
+                    .closable(false)
+                    .available_width(settings_bar_w)
+                    .into_any_element(),
+            );
+        }
+
         if group == "audio" {
             let audio = self.agent.status().audio;
             if audio.dropping {

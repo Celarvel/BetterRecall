@@ -1360,6 +1360,12 @@ impl OnboardingView {
                         .text_color(t.text_secondary),
                 )
             })
+            .when_some(
+                (c.title == "Redaction")
+                    .then(|| crate::views::protections::text_reading_off_note(s))
+                    .flatten(),
+                |d, note| d.child(caption(note).text_color(t.system_caution)),
+            )
             .when(hello_missing, |d| {
                 d.child(
                     caption(tr("Windows Hello is not set up on this PC.")).text_color(t.text_secondary),

@@ -1862,6 +1862,8 @@
  "Text recognition is failing": "文本识别失败",
  "Text recognition is not installed, so passwords, card numbers and other private text stay readable in the saved pictures. Download it in Settings > Inference & Performance > Models.": "未安装文本识别，因此密码、卡号和其他隐私文字在已保存的图片中仍可读。请在“设置 > 推理和性能 > 模型”中下载。",
  "Text recognition is not working, so the replay cannot find what to hide. The window in front is hidden in the replay until it works again.": "文本识别无法工作，因此回放无法找出需要遮盖的内容。在恢复工作之前，前台窗口会在回放中被遮盖。",
+ "Text recognition is off. Redaction covers window titles and password boxes, but not other text in saved pictures.": "文本识别已关闭。遮盖涵盖窗口标题和密码框，但不涵盖已保存图片中的其他文字。",
+ "Text recognition is off. Redaction covers window titles, speech and password boxes, but not other text in saved pictures.": "文本识别已关闭。遮盖涵盖窗口标题、语音和密码框，但不涵盖已保存图片中的其他文字。",
  "Text recognition is starting": "文本识别正在启动",
  "Text recognition is tried again now. If it still fails, the warning comes back.": "正在重试文本识别。如果仍失败，警告将再次显示。",
  "Text recognition is tried again, but the personal data detector (BetterRecall NER 1.0) is not installed. Download it in Settings > Inference & Performance > Models.": "正在重试文本识别，但未安装个人信息检测器 (BetterRecall NER 1.0)。请在“设置 > 推理和性能 > 模型”中下载。",

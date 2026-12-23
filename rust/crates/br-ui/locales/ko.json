@@ -1862,6 +1862,8 @@
  "Text recognition is failing": "텍스트 인식 실패",
  "Text recognition is not installed, so passwords, card numbers and other private text stay readable in the saved pictures. Download it in Settings > Inference & Performance > Models.": "텍스트 인식이 설치되지 않아 저장된 이미지에서 비밀번호, 카드 번호 및 기타 개인 텍스트를 읽을 수 있습니다. 설정 > 추론 및 성능 > 모델에서 다운로드하세요.",
  "Text recognition is not working, so the replay cannot find what to hide. The window in front is hidden in the replay until it works again.": "텍스트 인식이 작동하지 않아 리플레이에서 가릴 대상을 찾을 수 없습니다. 다시 작동할 때까지 앞에 있는 창은 리플레이에서 가려집니다.",
+ "Text recognition is off. Redaction covers window titles and password boxes, but not other text in saved pictures.": "텍스트 인식이 꺼져 있습니다. 가리기는 창 제목과 비밀번호 상자에 적용되지만 저장된 이미지의 다른 텍스트에는 적용되지 않습니다.",
+ "Text recognition is off. Redaction covers window titles, speech and password boxes, but not other text in saved pictures.": "텍스트 인식이 꺼져 있습니다. 가리기는 창 제목, 음성, 비밀번호 상자에 적용되지만 저장된 이미지의 다른 텍스트에는 적용되지 않습니다.",
  "Text recognition is starting": "텍스트 인식을 시작하는 중입니다",
  "Text recognition is tried again now. If it still fails, the warning comes back.": "지금 텍스트 인식을 다시 시도합니다. 계속 실패하면 경고가 다시 표시됩니다.",
  "Text recognition is tried again, but the personal data detector (BetterRecall NER 1.0) is not installed. Download it in Settings > Inference & Performance > Models.": "텍스트 인식을 다시 시도하지만 개인정보 감지기(BetterRecall NER 1.0)가 설치되지 않았습니다. 설정 > 추론 및 성능 > 모델에서 다운로드하세요.",

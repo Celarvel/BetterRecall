@@ -165,6 +165,25 @@ pub fn protection_lines(s: &Settings, ctx: ProtectionContext) -> Vec<ProtectionL
 }
 
 
+pub fn text_reading_off_note(s: &Settings) -> Option<&'static str> {
+    let names = crate::views::edition::is_on(Feature::NameRedaction, s);
+    let p = &s.privacy;
+    let redacts = p.redact_passwords
+        || p.redact_cards
+        || p.redact_ids
+        || p.redact_birth_dates
+        || p.redact_emails
+        || p.redact_phones
+        || (names && (p.redact_names || p.redact_addresses));
+    (!s.ocr.enabled && redacts).then(|| {
+        if crate::views::edition::is_on(Feature::Audio, s) {
+            tr("Text recognition is off. Redaction covers window titles, speech and password boxes, but not other text in saved pictures.")
+        } else {
+            tr("Text recognition is off. Redaction covers window titles and password boxes, but not other text in saved pictures.")
+        }
+    })
+}
+
 pub fn redaction_limits_bar(id: &'static str) -> crate::fluent::controls::FluentInfoBar {
     crate::fluent::controls::FluentInfoBar::new(
         id,
@@ -268,6 +287,33 @@ mod tests {
         let no_hello = ProtectionContext { hello_available: false, ..ready() };
         let line = protection_lines(&s, no_hello).into_iter().find(|l| l.id == "unlock").unwrap();
         assert!(!line.text.contains("Windows Hello"), "{}", line.text);
+    }
+
+    #[test]
+    fn redaction_says_what_it_covers_while_text_reading_is_off() {
+        let _why = br_testwhy::why!("V2 (B17): with 'Read text in screenshots' off screens were saved with readable text while the Redaction page showed the switches as On and said nothing");
+        let mut s = Settings::default();
+        s.ocr.enabled = true;
+        assert_eq!(None, text_reading_off_note(&s));
+        s.ocr.enabled = false;
+        assert!(text_reading_off_note(&s).unwrap().contains("speech"));
+        s.inference.edition = "lite".to_string();
+        assert!(!text_reading_off_note(&s).unwrap().contains("speech"));
+        s.inference.edition = "full".to_string();
+        let p = &mut s.privacy;
+        for on in [
+            &mut p.redact_passwords,
+            &mut p.redact_cards,
+            &mut p.redact_ids,
+            &mut p.redact_birth_dates,
+            &mut p.redact_emails,
+            &mut p.redact_phones,
+            &mut p.redact_names,
+            &mut p.redact_addresses,
+        ] {
+            *on = false;
+        }
+        assert_eq!(None, text_reading_off_note(&s));
     }
 
     #[test]
