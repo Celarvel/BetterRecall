@@ -52,6 +52,21 @@ pub fn keyed_focus_handle(
         .clone()
 }
 
+pub fn list_step(key: &str, at: Option<usize>, len: usize, page: usize) -> Option<usize> {
+    let last = len.checked_sub(1)?;
+    let to = match (key, at) {
+        ("home", _) => 0,
+        ("end", _) => last,
+        ("up" | "down" | "pageup" | "pagedown", None) => 0,
+        ("up", Some(i)) => i.saturating_sub(1),
+        ("down", Some(i)) => i + 1,
+        ("pageup", Some(i)) => i.saturating_sub(page),
+        ("pagedown", Some(i)) => i + page,
+        _ => return None,
+    };
+    Some(to.min(last))
+}
+
 pub fn keyboard_target(
     el: gpui::Stateful<Div>,
     focus: &FocusHandle,
@@ -3483,10 +3498,141 @@ pub fn render_calendar_popup(
     on_next_month: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_select: impl Fn(NaiveDate, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let popup = calendar_popup_div(
-        id, view_year, view_month, selected, today, t, on_prev_month, on_next_month, on_select,
-    );
-    motion::enter(popup, (id, usize::MAX), motion::FLYOUT_ENTER_DY, motion::FAST).into_any_element()
+    let _ = t;
+    CalendarPopup {
+        id,
+        view_year,
+        view_month,
+        selected,
+        today,
+        on_prev_month: Rc::new(on_prev_month),
+        on_next_month: Rc::new(on_next_month),
+        on_select: Rc::new(on_select),
+    }
+    .into_any_element()
+}
+
+type DayHandler = Rc<dyn Fn(NaiveDate, &mut Window, &mut App)>;
+
+#[derive(IntoElement)]
+struct CalendarPopup {
+    id: &'static str,
+    view_year: i32,
+    view_month: u32,
+    selected: NaiveDate,
+    today: NaiveDate,
+    on_prev_month: ClickHandler,
+    on_next_month: ClickHandler,
+    on_select: DayHandler,
+}
+
+struct CalendarKeys {
+    focus: FocusHandle,
+    back: Option<FocusHandle>,
+    day: Rc<Cell<NaiveDate>>,
+    opened: Cell<bool>,
+}
+
+fn calendar_day_in_view(day: NaiveDate, year: i32, month: u32, today: NaiveDate) -> NaiveDate {
+    if (day.year(), day.month()) == (year, month) {
+        return day;
+    }
+    NaiveDate::from_ymd_opt(year, month, 1).unwrap_or(today).min(today)
+}
+
+fn calendar_step(key: &str, day: NaiveDate, today: NaiveDate) -> Option<NaiveDate> {
+    let days = |n| day.checked_add_signed(chrono::Duration::days(n));
+    let first = day.with_day(1)?;
+    let to = match key {
+        "left" => days(-1),
+        "right" => days(1),
+        "up" => days(-7),
+        "down" => days(7),
+        "home" => Some(first),
+        "end" => first.checked_add_months(chrono::Months::new(1))?.pred_opt(),
+        "pageup" => day.checked_sub_months(chrono::Months::new(1)),
+        "pagedown" => day.checked_add_months(chrono::Months::new(1)),
+        _ => return None,
+    };
+    to.map(|d| d.min(today))
+}
+
+impl RenderOnce for CalendarPopup {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = FluentTheme::of(cx);
+        let (id, today, view) = (self.id, self.today, (self.view_year, self.view_month));
+        let keys = window.use_keyed_state((id, 102usize), cx, |window, cx| CalendarKeys {
+            focus: cx.focus_handle().tab_stop(true),
+            back: window.focused(cx),
+            day: Rc::new(Cell::new(self.selected)),
+            opened: Cell::new(false),
+        });
+        let (focus, back, day, opened) = {
+            let k = keys.read(cx);
+            (k.focus.clone(), k.back.clone(), k.day.clone(), k.opened.replace(true))
+        };
+        if !opened {
+            let focus = focus.clone();
+            window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        }
+        day.set(calendar_day_in_view(day.get(), view.0, view.1, today));
+        let ring = (focus.is_focused(window) && window.last_input_was_keyboard()).then(|| day.get());
+        let give_back = move |window: &mut Window, cx: &mut App| {
+            if let Some(f) = &back {
+                window.focus(f, cx);
+            }
+        };
+        let select: DayHandler = {
+            let (give_back, on_select) = (give_back.clone(), self.on_select);
+            Rc::new(move |d, window, cx| {
+                give_back(window, cx);
+                on_select(d, window, cx);
+            })
+        };
+        let (prev, next) = (self.on_prev_month, self.on_next_month);
+        let popup = {
+            let (prev, next, select) = (prev.clone(), next.clone(), select.clone());
+            calendar_popup_div(
+                id,
+                view.0,
+                view.1,
+                self.selected,
+                today,
+                &t,
+                (&focus, ring),
+                move |ev, window, cx| prev(ev, window, cx),
+                move |ev, window, cx| next(ev, window, cx),
+                move |d, window, cx| select(d, window, cx),
+            )
+        };
+        let popup = popup.on_key_down(move |ev: &KeyDownEvent, window, cx| {
+            let key = ev.keystroke.key.as_str();
+            if key == "escape" {
+                give_back(window, cx);
+                return;
+            }
+            if ev.keystroke.modifiers.modified() || !focus.is_focused(window) {
+                return;
+            }
+            if matches!(key, "enter" | "space") {
+                if !ev.is_held {
+                    select(day.get(), window, cx);
+                }
+            } else if let Some(to) = calendar_step(key, day.get(), today) {
+                day.set(to);
+                match (to.year(), to.month()).cmp(&view) {
+                    std::cmp::Ordering::Less => prev(&ClickEvent::default(), window, cx),
+                    std::cmp::Ordering::Greater => next(&ClickEvent::default(), window, cx),
+                    std::cmp::Ordering::Equal => {}
+                }
+                window.refresh();
+            } else {
+                return;
+            }
+            cx.stop_propagation();
+        });
+        motion::enter(popup, (id, usize::MAX), motion::FLYOUT_ENTER_DY, motion::FAST)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3497,6 +3643,7 @@ fn calendar_popup_div(
     selected: NaiveDate,
     today: NaiveDate,
     t: &FluentTheme,
+    (focus, ring): (&FocusHandle, Option<NaiveDate>),
     on_prev_month: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_next_month: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_select: impl Fn(NaiveDate, &mut Window, &mut App) + 'static,
@@ -3540,6 +3687,11 @@ fn calendar_popup_div(
 
             let mut cell = div()
                 .id((id, (week * 7 + dow) as usize))
+                .role(Role::GridCell)
+                .aria_label(crate::i18n::long_date(day))
+                .aria_selected(is_selected)
+                .aria_disabled(is_future)
+                .when(ring == Some(day), |d| d.shadow(focus_visual_shadows(t)))
                 .w(px(36.0))
                 .h(px(36.0))
                 .rounded_full()
@@ -3596,6 +3748,7 @@ fn calendar_popup_div(
                         .gap(px(2.0))
                         .child(
                             FluentButton::new((id, 100usize))
+                                .accessible_name(crate::i18n::tr("Previous month"))
                                 .subtle()
                                 .size(px(32.0), px(32.0))
                                 .padding(px(0.0), px(0.0), px(0.0), px(0.0))
@@ -3604,6 +3757,7 @@ fn calendar_popup_div(
                         )
                         .child(
                             FluentButton::new((id, 101usize))
+                                .accessible_name(crate::i18n::tr("Next month"))
                                 .subtle()
                                 .size(px(32.0), px(32.0))
                                 .padding(px(0.0), px(0.0), px(0.0), px(0.0))
@@ -3631,7 +3785,15 @@ fn calendar_popup_div(
                         .child(caption(wd).text_color(t.text_secondary))
                 })),
         )
-        .child(v_flex().gap(px(2.0)).children(rows))
+        .child(
+            v_flex()
+                .id((id, 103usize))
+                .role(Role::Grid)
+                .aria_label(crate::i18n::month_year(first_of_month))
+                .track_focus(focus)
+                .gap(px(2.0))
+                .children(rows),
+        )
 }
 
 pub(crate) fn format_time_picker_hour(hour: u32, use_12h: bool) -> (String, Option<&'static str>) {
@@ -4427,6 +4589,27 @@ mod tests {
         m.forget(editor);
         assert!(m.closing.is_empty(), "a closed window leaves no closing dialog behind");
         assert!(!m.frame(editor).dialog);
+    }
+
+    #[test]
+    fn calendar_and_list_keys_g14() {
+        let _why = br_testwhy::why!("G14/H19: calendar days, saved chats and audit rows could only be reached with the mouse; arrow, page, Home and End keys move between them and stop at today and at the list ends");
+        let d = |y, m, d| chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let today = d(2026, 3, 10);
+        let step = |key, from| super::calendar_step(key, from, today);
+        assert_eq!(step("left", d(2026, 3, 1)), Some(d(2026, 2, 28)));
+        assert_eq!(step("down", d(2026, 3, 9)), Some(today), "days after today cannot be chosen");
+        assert_eq!(step("pageup", d(2025, 3, 31)), Some(d(2025, 2, 28)));
+        assert_eq!(step("end", d(2025, 2, 5)), Some(d(2025, 2, 28)));
+        assert_eq!(step("home", d(2025, 2, 5)), Some(d(2025, 2, 1)));
+        assert_eq!(step("enter", today), None);
+        assert_eq!(super::calendar_day_in_view(today, 2025, 12, today), d(2025, 12, 1));
+        assert_eq!(super::calendar_day_in_view(today, 2026, 3, today), today);
+
+        let row = |key, at| super::list_step(key, at, 20, 8);
+        assert_eq!((row("down", None), row("down", Some(19)), row("up", Some(0))), (Some(0), Some(19), Some(0)));
+        assert_eq!((row("pagedown", Some(15)), row("pageup", Some(5)), row("end", Some(1))), (Some(19), Some(0), Some(19)));
+        assert_eq!((row("a", Some(1)), super::list_step("down", None, 0, 8)), (None, None));
     }
 
     #[test]

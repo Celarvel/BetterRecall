@@ -20,7 +20,7 @@ use gpui_component::{h_flex, v_flex};
 use crate::args::Page;
 use crate::fluent::controls::{
     FluentButton, MenuFlyoutEntry, render_content_dialog, render_fluent_text_box,
-    render_context_menu, render_menu_flyout,
+    keyboard_target, list_step, render_context_menu, render_menu_flyout,
 };
 use crate::fluent::icons::{ADD, DELETE, DISMISS, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
@@ -85,6 +85,8 @@ pub struct ChatPageView {
     describe_seq: u64,
     rename_input: Entity<InputState>,
     focus_handle: FocusHandle,
+    row_focus: std::collections::HashMap<String, FocusHandle>,
+    list_scroll: gpui::ScrollHandle,
     list_error: Option<(ListError, String)>,
     list_seq: u64,
 }
@@ -157,6 +159,8 @@ impl ChatPageView {
             describe_seq: 0,
             rename_input,
             focus_handle,
+            row_focus: std::collections::HashMap::new(),
+            list_scroll: gpui::ScrollHandle::new(),
             list_error: None,
             list_seq: 0,
         };
@@ -699,6 +703,19 @@ impl Render for ChatPageView {
         let hover_bg = t.subtle_fill_secondary;
         let sel_bg = t.subtle_fill_secondary;
 
+        self.row_focus.retain(|id, _| self.saved.iter().any(|c| c.id == *id));
+        for c in &self.saved {
+            if !self.row_focus.contains_key(&c.id) {
+                self.row_focus.insert(c.id.clone(), cx.focus_handle());
+            }
+        }
+        let tab_row = self
+            .saved
+            .iter()
+            .position(|c| self.row_focus[&c.id].is_focused(window))
+            .or_else(|| self.saved.iter().position(|c| self.selected_id.as_deref() == Some(c.id.as_str())))
+            .unwrap_or(0);
+
         let saved_items: Vec<AnyElement> = self
             .saved
             .iter()
@@ -707,8 +724,35 @@ impl Render for ChatPageView {
                 let is_sel = self.selected_id.as_deref() == Some(c.id.as_str());
                 let id_click = c.id.clone();
                 let summary_ctx = c.clone();
-                v_flex()
-                    .id(("chat-saved-item", i))
+                let row_focus = self.row_focus[&c.id].clone().tab_stop(i == tab_row);
+                let summary_key = c.clone();
+                let name = format!("{}, {}", c.title, format_date_time_g(c.updated));
+                keyboard_target(v_flex().id(("chat-saved-item", i)), &row_focus, gpui::Role::ListBoxOption, name, &t)
+                    .aria_selected(is_sel)
+                    .flex_none()
+                    .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                        if ev.keystroke.modifiers.modified() {
+                            return;
+                        }
+                        match ev.keystroke.key.as_str() {
+                            "f2" => this.start_rename(&summary_key, window, cx),
+                            "delete" => {
+                                this.dialog = Some(ChatDialog::DeleteOne { id: summary_key.id.clone() });
+                                cx.notify();
+                            }
+                            key => {
+                                let Some(to) = list_step(key, Some(i), this.saved.len(), 8) else {
+                                    return;
+                                };
+                                if let Some(f) = this.saved.get(to).and_then(|c| this.row_focus.get(&c.id)) {
+                                    window.focus(f, cx);
+                                    this.list_scroll.scroll_to_item(to);
+                                    cx.notify();
+                                }
+                            }
+                        }
+                        cx.stop_propagation();
+                    }))
                     .bg(crate::motion::clear_of(hover_bg))
                     .relative()
                     .w_full()
@@ -811,13 +855,17 @@ impl Render for ChatPageView {
                     })),
             )
             .child(
-                div()
+                v_flex()
                     .id("chat-saved-list")
+                    .role(gpui::Role::ListBox)
+                    .aria_label(tr("Saved chats"))
                     .flex_1()
                     .min_h_0()
                     .w_full()
+                    .gap(px(2.0))
                     .overflow_y_scroll()
-                    .child(v_flex().w_full().gap(px(2.0)).children(saved_items)),
+                    .track_scroll(&self.list_scroll)
+                    .children(saved_items),
             )
             .child(
                 FluentButton::new("chat-delete-all-btn")

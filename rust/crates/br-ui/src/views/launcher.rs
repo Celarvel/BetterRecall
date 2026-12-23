@@ -2246,6 +2246,8 @@ impl LauncherView {
 
             return div()
                 .id("launcher-results-grid")
+                .role(gpui::Role::ListBox)
+                .aria_label(tr("Results"))
                 .track_focus(&self.results_focus)
                 .track_scroll(&self.results_scroll)
                 .focus_visible({

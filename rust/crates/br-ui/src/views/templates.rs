@@ -646,6 +646,9 @@ pub fn render_result_card(
 
     v_flex()
         .id(("result-card", flat_idx))
+        .role(gpui::Role::ListBoxOption)
+        .aria_label(item.name_lines().replace('\n', ", "))
+        .aria_selected(selected)
         .w(px(264.0))
         .h(px(178.0))
         .flex_shrink_0()
@@ -720,6 +723,9 @@ pub fn render_capture_tile(
 
     v_flex()
         .id(("capture-tile", idx))
+        .role(gpui::Role::ListBoxOption)
+        .aria_label(item.name_lines().replace('\n', ", "))
+        .aria_selected(selected)
         .w(px(232.0))
         .h(px(180.0))
         .flex_shrink_0()

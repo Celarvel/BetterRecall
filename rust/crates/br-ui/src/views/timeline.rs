@@ -2016,6 +2016,8 @@ impl Render for TimelineView {
 
         let grid_scroll = div()
             .id("timeline-grid-scroll")
+            .role(gpui::Role::ListBox)
+            .aria_label(tr("Timeline"))
             .flex_1()
             .min_h_0()
             .w_full()
