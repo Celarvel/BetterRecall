@@ -394,12 +394,13 @@ impl BenchTarget for AgentBenchTarget {
 
     fn encoder_options(&self) -> Vec<EncoderOption> {
         let mut list = Vec::new();
-        let codecs = [VideoCodec::Av1, VideoCodec::Hevc, VideoCodec::H264];
+        let mut codecs = vec![VideoCodec::Av1, VideoCodec::Hevc, VideoCodec::H264];
+        codecs.retain(|c| *c == VideoCodec::H264 || crate::replay::mf_video_encoder::can_play(*c));
         for adapter in GpuDevices::adapters() {
             if adapter.software {
                 continue;
             }
-            for codec in codecs {
+            for &codec in &codecs {
                 for api in EncoderPlan::apis(&adapter, codec) {
                     if EncoderFactory::available(&adapter, codec, api) {
                         list.push((adapter.clone(), codec, api.to_string()));

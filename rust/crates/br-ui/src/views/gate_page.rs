@@ -135,13 +135,13 @@ fn split_error_lines(msg: &str) -> Vec<String> {
 }
 
 fn format_unix_relative(ts: i64, now: DateTime<Utc>) -> String {
-    DateTime::from_timestamp(ts, 0)
+    DateTime::from_timestamp_millis(ts)
         .map(|dt| format_relative_time(dt, now))
         .unwrap_or_default()
 }
 
 fn format_unix_datetime(ts: i64) -> String {
-    DateTime::from_timestamp(ts, 0)
+    DateTime::from_timestamp_millis(ts)
         .map(format_date_time_g)
         .unwrap_or_default()
 }
@@ -2002,6 +2002,16 @@ mod tests {
         assert!(changed(base.replace("\n[[rule", "\n\n\n[[rule")).is_empty(), "blank lines are no change");
         assert_eq!(changed(tables("", "x", "[vars]\nn = 2\n")), [row("[limits] actions_per_minute", "Removed"), row("[vars] last", "Removed"), row("[vars] n", "Updated")]);
         assert!(super::replaced_rules("", &old).is_empty() && super::replaced_rules("version = 1\n", &old).is_empty());
+    }
+
+    #[test]
+    fn run_times_are_read_as_milliseconds() {
+        let _why = br_testwhy::why!("B12: the agent sends run times in milliseconds and the page read seconds, so every run was 'just now' and History showed the year 58946");
+        let now = chrono::DateTime::from_timestamp(1_798_000_000, 0).unwrap();
+        let two_hours_ago = (now - chrono::Duration::hours(2)).timestamp_millis();
+        assert_eq!(super::format_unix_relative(two_hours_ago, now), super::format_relative_time(now - chrono::Duration::hours(2), now));
+        assert_ne!(super::format_unix_relative(two_hours_ago, now), super::format_unix_relative(now.timestamp_millis(), now));
+        assert!(super::format_unix_datetime(two_hours_ago).contains("2026"));
     }
 
     #[test]
