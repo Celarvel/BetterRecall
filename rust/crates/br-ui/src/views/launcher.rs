@@ -910,6 +910,7 @@ impl LauncherView {
                 self.rerun_place = Some(self.results_place());
             }
             self.clear_results();
+            self.card_menu = None;
             self.thumbs.clear_live();
             flush_retired_images_later(cx);
             self.detail.clear();
@@ -920,6 +921,9 @@ impl LauncherView {
             return;
         }
         let matches = crate::agent::removed_match(ev);
+        if self.card_menu.as_ref().is_some_and(|m| matches(&m.item.id, m.item.ts)) {
+            self.card_menu = None;
+        }
         for id in &ev.ids {
             self.thumbs.invalidate_capture(id);
         }
