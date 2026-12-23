@@ -595,6 +595,23 @@ fn readonly_during_saves_never_returns_defaults() {
 }
 
 #[test]
+fn a_read_waits_for_a_save_that_is_halfway() {
+    let _why = br_testwhy::why!("W2 readonly_during_saves failed now and then: a save that has moved the old file away tries for about a second, but a read gave up after 75 ms and returned the default settings; a read waits as long as the new file lies next to it");
+    let h = TempHome::new(Some("dpapi"));
+    let s = SettingsStore::load(h.path());
+    assert_eq!(None, s.try_update(&j(r#"{"ui":{"theme":"dark"}}"#)));
+    let path = DataPaths::settings_file(h.path());
+    let tmp = br_contracts::atomic_file::temp_path(&path);
+    fs::rename(&path, &tmp).unwrap();
+    let save = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(400));
+        fs::rename(&tmp, &path).unwrap();
+    });
+    assert_eq!("dark", SettingsStore::read_only(h.path()).ui.theme);
+    save.join().unwrap();
+}
+
+#[test]
 fn save_succeeds_while_a_reader_holds_the_file() {
     let _why = br_testwhy::why!("documented: atomic settings save succeeds while a reader holds settings.json open with shared or read-only lock (agents.md 3.4)");
     let h = TempHome::new(Some("dpapi"));
