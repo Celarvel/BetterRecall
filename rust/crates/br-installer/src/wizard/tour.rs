@@ -3,6 +3,7 @@
 
 //! Feature tour on the Progress page while models download (plan 0.4.2 item 3).
 
+use br_contracts::{Edition, edition::EDITIONS};
 use serde::Deserialize;
 
 pub const TOUR_DIR: &str = "tour";
@@ -21,8 +22,12 @@ pub struct TourSlide {
     pub id: String,
     pub title: String,
     pub text: String,
-    pub image: String,
+    #[serde(default)]
+    pub image: Option<String>,
+    #[serde(default)]
     pub alt: String,
+    #[serde(default)]
+    pub editions: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -32,6 +37,14 @@ pub struct TourDeck {
     #[serde(default = "default_slide_ms")]
     pub slide_ms: u32,
     pub slides: Vec<TourSlide>,
+}
+
+impl TourDeck {
+    pub fn for_edition(mut self, edition: Edition) -> Self {
+        self.slides
+            .retain(|s| s.editions.is_empty() || s.editions.iter().any(|e| e == edition.as_str()));
+        self
+    }
 }
 
 fn default_slide_ms() -> u32 {
@@ -70,11 +83,21 @@ pub fn parse_tour(json: &str) -> Result<TourDeck, String> {
         if s.text.trim().is_empty() || s.text.chars().count() > MAX_TEXT {
             return Err(format!("tour.json: slide '{}' text", s.id));
         }
-        if s.alt.trim().is_empty() {
-            return Err(format!("tour.json: slide '{}' needs alt text", s.id));
+        if let Some(image) = &s.image {
+            if s.alt.trim().is_empty() {
+                return Err(format!("tour.json: slide '{}' needs alt text", s.id));
+            }
+            if !safe_file_name(image) {
+                return Err(format!("tour.json: slide '{}' image name", s.id));
+            }
         }
-        if !safe_file_name(&s.image) {
-            return Err(format!("tour.json: slide '{}' image name", s.id));
+        if s.editions.iter().any(|e| !EDITIONS.contains(&e.as_str())) {
+            return Err(format!("tour.json: slide '{}' editions", s.id));
+        }
+    }
+    for edition in EDITIONS {
+        if deck.clone().for_edition(Edition::parse(edition)).slides.is_empty() {
+            return Err(format!("tour.json: no slide for {edition}"));
         }
     }
     Ok(deck)
@@ -149,7 +172,7 @@ impl TourState {
     }
 
     pub fn counter(&self) -> String {
-        format!("{} of {}", self.index + 1, self.slides)
+        crate::strings::tour_counter(self.index + 1, self.slides)
     }
 }
 
@@ -183,6 +206,7 @@ mod tests {
         let _why = br_testwhy::why!("documented: shipped assets/tour/tour.json must parse cleanly and match the 11-slide feature tour order (agents.md 3.9)");
         let json = include_str!("../../../../../assets/tour/tour.json");
         let d = parse_tour(json).unwrap();
+        let d = d.for_edition(Edition::Full);
         let ids: Vec<&str> = d.slides.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(
             vec![
@@ -191,6 +215,24 @@ mod tests {
             ],
             ids
         );
+    }
+
+    #[test]
+    fn lite_sees_only_slides_that_are_true_for_lite() {
+        let _why = br_testwhy::why!("sandbox F3: Setup's tour with Lite chosen promised instant replay, audio search and search by looks, and the counter said 11");
+        let deck = parse_tour(include_str!("../../../../../assets/tour/tour.json")).unwrap().for_edition(Edition::Lite);
+        let ids: Vec<&str> = deck.slides.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(
+            vec!["search-lite", "timeline", "ask", "privacy", "security", "os-integrity", "mcp", "ipc"],
+            ids
+        );
+        assert_eq!("1 of 8", TourState::new(deck.slides.len(), deck.slide_ms, true).counter());
+        assert!(parse_tour(&deck_json(&ONE.replace("\"id\"", "\"editions\":[\"pro\"],\"id\""))).is_err());
+        assert!(parse_tour(&deck_json(&ONE.replace("\"id\"", "\"editions\":[\"full\"],\"id\""))).is_err(), "nothing for Lite");
+        for catalog in crate::lang::CATALOGS {
+            let words: std::collections::HashMap<String, String> = serde_json::from_str(catalog).unwrap();
+            assert!(words.contains_key("{0} of {1}"));
+        }
     }
 
     const FRAME: Tick = Tick {

@@ -44,6 +44,10 @@ pub fn step_of(step: usize, steps: usize) -> String {
     tf("Step {0} of {1}", &[&step, &steps])
 }
 
+pub fn tour_counter(slide: usize, slides: usize) -> String {
+    tf("{0} of {1}", &[&slide, &slides])
+}
+
 pub const LICENCE_HEADER: &str = "Licence Agreement";
 pub const LICENCE_WELCOME: &str =
     "Welcome to BetterRecall Setup. Please review the licence agreement before continuing.";

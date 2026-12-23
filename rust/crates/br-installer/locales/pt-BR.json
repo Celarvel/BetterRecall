@@ -30,6 +30,7 @@
  "Everything is encrypted on this PC and locked behind Windows Hello or your password. The panic key locks it at once.": "Tudo é criptografado neste PC e protegido pelo Windows Hello ou pela sua senha. A tecla de pânico bloqueia na hora.",
  "Everything, including instant replay, sound and search by picture.": "Tudo, incluindo replay instantâneo, som e pesquisa por imagem.",
  "Extracting files...": "Extraindo arquivos...",
+ "Find anything that was on your screen by the words in it or by what they mean, even text inside images and videos.": "Encontre qualquer coisa que esteve na sua tela pelas palavras ou pelo significado delas, até texto dentro de imagens e vídeos.",
  "Find anything that was on your screen by the words in it, even text inside images and videos, or by what it looked like.": "Encontre qualquer coisa que esteve na sua tela pelas palavras, até por texto em imagens e vídeos, ou pela aparência.",
  "Finish": "Concluir",
  "Finishing up...": "Finalizando...",
@@ -155,6 +156,7 @@
  "{0} GB of memory. {1} GB or more are recommended.": "{0} GB de memória. Recomendado: {1} GB ou mais.",
  "{0} MB": "{0} MB",
  "{0} MB/s": "{0} MB/s",
+ "{0} of {1}": "{0} de {1}",
  "{0} {1} is installed.": "O {0} {1} está instalado.",
  "{0}: about {1} TFLOPS. BetterRecall needs about {2} TFLOPS or more.": "{0}: cerca de {1} TFLOPS. O BetterRecall precisa de cerca de {2} TFLOPS ou mais."
 }

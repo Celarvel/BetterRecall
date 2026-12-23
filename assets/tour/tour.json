@@ -7,7 +7,14 @@
       "title": "Search what you saw",
       "text": "Find anything that was on your screen by the words in it, even text inside images and videos, or by what it looked like.",
       "image": "01-search.gif",
-      "alt": "The search window opens, a word is typed and text, visual and audio matches with thumbnails appear."
+      "alt": "The search window opens, a word is typed and text, visual and audio matches with thumbnails appear.",
+      "editions": ["full"]
+    },
+    {
+      "id": "search-lite",
+      "title": "Search what you saw",
+      "text": "Find anything that was on your screen by the words in it or by what they mean, even text inside images and videos.",
+      "editions": ["lite"]
     },
     {
       "id": "timeline",
@@ -21,14 +28,16 @@
       "title": "Instant replay",
       "text": "Missed something? Save the last minutes of your screen and sound with one key, then play it inside BetterRecall.",
       "image": "03-replay.gif",
-      "alt": "A replay is saved and played in the built-in player."
+      "alt": "A replay is saved and played in the built-in player.",
+      "editions": ["full"]
     },
     {
       "id": "audio",
       "title": "Search what you heard",
       "text": "Speech from your mic and your PC's sound is transcribed on this PC, so you can search what was said. Off until you turn it on.",
       "image": "04-audio.gif",
-      "alt": "Transcript lines and a search hit on a spoken word."
+      "alt": "Transcript lines and a search hit on a spoken word.",
+      "editions": ["full"]
     },
     {
       "id": "ask",
@@ -63,7 +72,8 @@
       "title": "On your PC, your choice",
       "text": "AI runs on this PC's NPU or GPU. Cloud AI is off unless you turn it on.",
       "image": "09-local-ai.gif",
-      "alt": "The Models page, then the inference settings that choose the NPU, GPU or CPU."
+      "alt": "The Models page, then the inference settings that choose the NPU, GPU or CPU.",
+      "editions": ["full"]
     },
     {
       "id": "mcp",

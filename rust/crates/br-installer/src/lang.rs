@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use br_contracts::languages::{LANGUAGES, supported_code};
 use windows::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
 
-const CATALOGS: [&str; 9] = [
+pub(crate) const CATALOGS: [&str; 9] = [
     include_str!("../locales/ja.json"),
     include_str!("../locales/ko.json"),
     include_str!("../locales/de.json"),

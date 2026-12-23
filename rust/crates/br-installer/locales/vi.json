@@ -30,6 +30,7 @@
  "Everything is encrypted on this PC and locked behind Windows Hello or your password. The panic key locks it at once.": "Mọi thứ được mã hóa trên PC này và khóa bằng Windows Hello hoặc mật khẩu của bạn. Phím khẩn cấp sẽ khóa ngay lập tức.",
  "Everything, including instant replay, sound and search by picture.": "Mọi tính năng, gồm phát lại tức thì, âm thanh và tìm theo hình ảnh.",
  "Extracting files...": "Đang giải nén tệp...",
+ "Find anything that was on your screen by the words in it or by what they mean, even text inside images and videos.": "Tìm mọi thứ từng có trên màn hình theo từ ngữ trong đó hoặc theo ý nghĩa, kể cả chữ trong hình ảnh và video.",
  "Find anything that was on your screen by the words in it, even text inside images and videos, or by what it looked like.": "Tìm mọi thứ từng hiện trên màn hình theo chữ trong đó, kể cả chữ trong ảnh và video, hoặc theo hình dáng của nó.",
  "Finish": "Hoàn tất",
  "Finishing up...": "Đang hoàn tất...",
@@ -155,6 +156,7 @@
  "{0} GB of memory. {1} GB or more are recommended.": "{0} GB bộ nhớ. Nên có từ {1} GB trở lên.",
  "{0} MB": "{0} MB",
  "{0} MB/s": "{0} MB/s",
+ "{0} of {1}": "{0} / {1}",
  "{0} {1} is installed.": "Đã cài đặt {0} {1}.",
  "{0}: about {1} TFLOPS. BetterRecall needs about {2} TFLOPS or more.": "{0}: khoảng {1} TFLOPS. BetterRecall cần khoảng {2} TFLOPS trở lên."
 }
