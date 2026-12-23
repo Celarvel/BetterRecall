@@ -14,7 +14,7 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::ProcessStatus::{
-    GetProcessMemoryInfo, K32EnumProcesses, PROCESS_MEMORY_COUNTERS_EX,
+    GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX,
 };
 use windows::Win32::System::RemoteDesktop::{
     WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSFreeMemory, WTSQuerySessionInformationW,
@@ -556,21 +556,54 @@ pub fn process_parents() -> HashMap<u32, (u32, String)> {
     out
 }
 
-pub fn list_pids() -> Option<Vec<u32>> {
-    let mut pids = vec![0u32; 1024];
-    loop {
-        let room = (pids.len() * size_of::<u32>()) as u32;
-        let mut used = 0u32;
-        // SAFETY: `pids` is writable for `room` bytes and `used` is a valid out-pointer.
-        if !unsafe { K32EnumProcesses(pids.as_mut_ptr(), room, &mut used) }.as_bool() {
-            return None;
-        }
-        if used < room {
-            pids.truncate(used as usize / size_of::<u32>());
-            return Some(pids);
-        }
-        pids.resize(pids.len() * 2, 0);
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtQuerySystemInformation(class: i32, info: *mut core::ffi::c_void, len: u32, used: *mut u32) -> i32;
+}
+
+pub fn list_pids_with_start() -> Option<Vec<(u32, i64)>> {
+    const BASIC_PROCESS_INFORMATION: i32 = 252;
+    const PROCESS_INFORMATION: i32 = 5;
+    const STATUS_INVALID_INFO_CLASS: i32 = 0xC000_0003_u32 as i32;
+    match process_table(BASIC_PROCESS_INFORMATION, 1, 3) {
+        Err(STATUS_INVALID_INFO_CLASS) => process_table(PROCESS_INFORMATION, 10, 4).ok(),
+        other => other.ok(),
     }
+}
+
+fn process_table(class: i32, pid_at: usize, start_at: usize) -> Result<Vec<(u32, i64)>, i32> {
+    const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004_u32 as i32;
+    static LAST_LEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(64 * 1024);
+    let mut buf = Vec::<u64>::new();
+    for _ in 0..8 {
+        buf.resize(LAST_LEN.load(std::sync::atomic::Ordering::Relaxed), 0);
+        let mut used = 0u32;
+        // SAFETY: `buf` is 8-byte aligned and writable for the length passed, `used` is a valid out-pointer.
+        let status = unsafe {
+            NtQuerySystemInformation(class, buf.as_mut_ptr().cast(), (buf.len() * 8) as u32, &mut used)
+        };
+        if status == STATUS_INFO_LENGTH_MISMATCH {
+            LAST_LEN.store((used as usize / 8).max(buf.len()) + 8 * 1024, std::sync::atomic::Ordering::Relaxed);
+            continue;
+        }
+        if status < 0 {
+            return Err(status);
+        }
+        let mut out = Vec::with_capacity(512);
+        let mut at = 0usize;
+        loop {
+            let Some(entry) = buf.get(at..).filter(|e| e.len() > pid_at.max(start_at)) else {
+                return Err(STATUS_INFO_LENGTH_MISMATCH);
+            };
+            out.push((entry[pid_at] as u32, entry[start_at] as i64));
+            let next = (entry[0] & 0xFFFF_FFFF) as usize;
+            if next == 0 {
+                return Ok(out);
+            }
+            at += next / 8;
+        }
+    }
+    Err(STATUS_INFO_LENGTH_MISMATCH)
 }
 
 fn for_each_process(mut visit: impl FnMut(&PROCESSENTRY32W, String)) {
