@@ -1736,6 +1736,7 @@ impl AgentHost {
             Duration::from_secs(30),
             |h| {
                 h.retry_owed_purges();
+                h.tell_months_set_aside();
                 h.storage_check();
                 h.text_index_step();
             },
@@ -3351,6 +3352,16 @@ impl AgentHost {
         if e.0 > 2 {
             e.1 = tick_count64() + (30_000i64 << (e.0 - 2).min(6)).min(1_800_000);
         }
+    }
+
+    fn tell_months_set_aside(&self) {
+        for month in self.store().map(|st| st.take_months_set_aside()).unwrap_or_default() {
+            self.notify_privacy("Some images cannot be shown", &Self::month_set_aside_text(&month));
+        }
+    }
+
+    pub fn month_set_aside_text(month: &str) -> String {
+        format!("The image file of {month} is damaged or cannot be read. Captures up to now from that month have no image any more, but you can still search their text. New captures are not affected.")
     }
 
     // PRIVACY: A panic delete that failed or found the store closed stays owed, also across a restart, until it went through.

@@ -272,6 +272,22 @@ fn a_purge_of_all_its_captures_takes_an_unreadable_file_st2() {
 }
 
 #[test]
+fn a_month_file_set_aside_is_told_once_st5() {
+    let _why = br_testwhy::why!("ST-5: when a month file was set aside its images disappeared from the app and only the log said so; the agent asks for such months and tells the user once for each file");
+    let mut m = month();
+    assert!(m.t.store().take_months_set_aside().is_empty());
+    m.scramble();
+    m.add().unwrap();
+    m.add().unwrap();
+    assert_eq!(vec![m.now.format("%Y-%m").to_string()], m.t.store().take_months_set_aside());
+    m.t.store().run_maintenance(&Settings::default(), true).unwrap();
+    m.t.close();
+    m.t.reopen();
+    m.add().unwrap();
+    assert!(m.t.store().take_months_set_aside().is_empty());
+}
+
+#[test]
 fn the_retry_of_a_panic_delete_sees_an_unreadable_file_set_aside_before_it_st3() {
     let _why = br_testwhy::why!("ST-3: the retry of a panic delete looked only at files set aside after its window, so with an unreadable file set aside inside the window it told the user that the minutes are deleted while their images were still there; it fails until that file is gone");
     let mut m = month();

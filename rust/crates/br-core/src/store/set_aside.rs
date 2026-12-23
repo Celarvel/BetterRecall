@@ -199,7 +199,12 @@ impl EncryptedStore {
         Log::error(&format!(
             "keyframes of {month} cannot be read; the file is kept as {name}, new captures go into a new file, older ones of that month have no image"
         ));
+        self.months_set_aside.lock().unwrap_or_else(|e| e.into_inner()).push(month.to_string());
         Ok(())
+    }
+
+    pub fn take_months_set_aside(&self) -> Vec<String> {
+        std::mem::take(&mut *self.months_set_aside.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     // PRIVACY: a purge deletes the rows, but not the images of a month file that is damaged. Set aside before that, the file goes with them; later nothing would say that it holds purged images.
