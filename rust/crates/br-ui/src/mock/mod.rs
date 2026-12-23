@@ -698,6 +698,9 @@ pub trait AgentApi: Send + Sync {
     fn models_remove(&self, _id: &str) -> Result<ModelsList, AgentError> {
         Err(AgentError::server("Not supported."))
     }
+    fn models_cancel(&self) -> Result<ModelsList, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
     fn models_download_stream(
         &self,
         target: &str,

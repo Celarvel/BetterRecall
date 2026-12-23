@@ -438,6 +438,7 @@ impl Default for CachedState {
                 downloading: false,
                 needed: Vec::new(),
                 waits_for_unmetered: Vec::new(),
+                agent_progress: None,
             },
             update_status: ui::UpdateStatus {
                 current_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -982,10 +983,7 @@ impl AgentApi for PipeAgent {
     }
 
     fn try_refresh_models_list(&self) -> Result<ui::ModelsList, AgentError> {
-        let m = self.send_main_raw("models list").into_typed(|d| {
-            let m: c::ModelsList = serde_json::from_value(d.clone()).map_err(|_| ())?;
-            Ok(convert::to_ui_models_list(m))
-        })?;
+        let m = self.send_main_raw("models list").into_typed(convert::read_models_list)?;
         self.state.write().unwrap().models_list = m.clone();
         Ok(m)
     }
@@ -1863,10 +1861,13 @@ impl AgentApi for PipeAgent {
 
     fn models_remove(&self, id: &str) -> Result<ui::ModelsList, AgentError> {
         let line = format!("models remove {}", crate::agent::convert::one_line(id));
-        let m = self.send_main_raw(&line).into_typed(|d| {
-            let m: c::ModelsList = serde_json::from_value(d.clone()).map_err(|_| ())?;
-            Ok(convert::to_ui_models_list(m))
-        })?;
+        let m = self.send_main_raw(&line).into_typed(convert::read_models_list)?;
+        self.state.write().unwrap().models_list = m.clone();
+        Ok(m)
+    }
+
+    fn models_cancel(&self) -> Result<ui::ModelsList, AgentError> {
+        let m = self.send_main_raw("models cancel").into_typed(convert::read_models_list)?;
         self.state.write().unwrap().models_list = m.clone();
         Ok(m)
     }

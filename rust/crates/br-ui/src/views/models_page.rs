@@ -214,6 +214,7 @@ pub struct ModelsView {
     progress: Option<br_contracts::ModelsProgress>,
     bytes_per_second: f64,
     download_cancel: Option<br_core::CancelSource>,
+    cancelling_elsewhere: bool,
     result_banner: Option<(InfoBarSeverity, String)>,
     load_failed: bool,
     confirm_dialog: Option<DownloadConfirm>,
@@ -328,6 +329,7 @@ impl ModelsView {
             progress: None,
             bytes_per_second: 0.0,
             download_cancel: None,
+            cancelling_elsewhere: false,
             result_banner: None,
             load_failed: false,
             confirm_dialog: None,
@@ -1110,9 +1112,15 @@ impl ModelsView {
             return;
         }
         self.polling = true;
+        self.bytes_per_second = 0.0;
         let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
+            let mut rate = TransferRate::new();
             for polls in 0.. {
+                let shows_progress = weak
+                    .update(cx, |this, _| this.list.agent_progress.is_some())
+                    .unwrap_or(false);
+                let polls = if shows_progress { 0 } else { polls };
                 cx.background_executor().timer(busy_poll_delay(polls)).await;
                 let still = weak
                     .update(cx, |this, _| this.download_elsewhere() && std::mem::take(&mut this.drawn))
@@ -1124,6 +1132,9 @@ impl ModelsView {
                 let res = cx.background_spawn(async move { a.try_refresh_models_list() }).await;
                 let _ = weak.update(cx, |this, cx| {
                     if let Ok(list) = res {
+                        if let Some(p) = list.agent_progress.as_ref().filter(|_| !this.downloading) {
+                            rate.sample(std::time::Instant::now(), p.done_bytes, &mut this.bytes_per_second);
+                        }
                         this.list = list;
                     }
                     cx.notify();
@@ -1132,6 +1143,75 @@ impl ModelsView {
             let _ = weak.update(cx, |this, _| this.polling = false);
         })
         .detach();
+    }
+
+    fn cancel_download_elsewhere(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.cancelling_elsewhere, true) {
+            return;
+        }
+        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx.background_spawn(async move { agent.models_cancel() }).await;
+            let _ = weak.update(cx, |this, cx| {
+                match res {
+                    Ok(list) => {
+                        this.list = list;
+                        this.result_banner = Some((
+                            InfoBarSeverity::Informational,
+                            tr("Download cancelled. Partial files were kept so you can resume later.").to_string(),
+                        ));
+                    }
+                    Err(e) => this.result_banner = Some((InfoBarSeverity::Error, e.message)),
+                }
+                this.cancelling_elsewhere = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_progress(
+        &self,
+        ids: (&'static str, &'static str),
+        p: Option<&br_contracts::ModelsProgress>,
+        cancel_disabled: bool,
+        on_cancel: fn(&mut Self, &mut Context<Self>),
+        t: &FluentTheme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let progress = p.and_then(|p| progress_text(p, self.bytes_per_second));
+        v_flex()
+            .w_full()
+            .gap(px(6.0))
+            .child(match &progress {
+                Some((frac, _)) => FluentProgressBar::new(ids.0, *frac),
+                None => FluentProgressBar::new(ids.0, 0.0).indeterminate(true),
+            })
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(8.0))
+                    .items_center()
+                    .child(
+                        caption(progress.map(|(_, text)| text).unwrap_or_else(|| {
+                            if p.is_some_and(|p| p.phase == WAITING_PHASE) {
+                                tr("Waiting for another model download to finish\u{2026}").to_string()
+                            } else {
+                                tr("Checking installed files\u{2026}").to_string()
+                            }
+                        }))
+                        .text_color(t.text_secondary)
+                        .flex_1(),
+                    )
+                    .child(
+                        FluentButton::new(ids.1)
+                            .label(tr("Cancel"))
+                            .disabled(cancel_disabled)
+                            .on_click(cx.listener(move |this, _, _, cx| on_cancel(this, cx))),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn request_download(&mut self, target: String, target_label: String, cx: &mut Context<Self>) {
@@ -1353,7 +1433,6 @@ impl Render for ModelsView {
         let can_full = !is_busy && self.list.full_bytes > 0;
         let lite = self.edition() == Edition::Lite;
         let can_lite = !is_busy && self.list.lite_bytes > 0;
-        let progress = self.progress_text();
         let edition_card = self.render_edition_card(&t, is_busy, cx);
 
         let actions_card = fluent_card(&t).py(px(12.0)).px(px(16.0)).child(
@@ -1421,49 +1500,29 @@ impl Render for ModelsView {
                         }),
                 )
                 .when(self.downloading, |d| {
-                    d.child(
-                        v_flex()
-                            .w_full()
-                            .gap(px(6.0))
-                            .child(match &progress {
-                                Some((frac, _)) => FluentProgressBar::new("models-progress-bar", *frac),
-                                None => FluentProgressBar::new("models-progress-bar", 0.0)
-                                    .indeterminate(true),
-                            })
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .gap(px(8.0))
-                                    .items_center()
-                                    .child(
-                                        caption(
-                                            progress
-                                                .as_ref()
-                                                .map(|(_, text)| text.clone())
-                                                .unwrap_or_else(|| {
-                                                    if self.progress.as_ref().is_some_and(|p| p.phase == WAITING_PHASE) {
-                                                        tr("Waiting for another model download to finish\u{2026}").to_string()
-                                                    } else {
-                                                        tr("Checking installed files\u{2026}").to_string()
-                                                    }
-                                                }),
-                                        )
-                                        .text_color(t.text_secondary)
-                                        .flex_1(),
-                                    )
-                                    .child(
-                                        FluentButton::new("models-cancel-btn")
-                                            .label(tr("Cancel"))
-                                            .disabled(self.download_cancel.as_ref().is_none_or(|c| c.is_cancelled()))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                if let Some(c) = &this.download_cancel {
-                                                    c.cancel();
-                                                }
-                                                cx.notify();
-                                            })),
-                                    ),
-                            ),
-                    )
+                    d.child(self.render_progress(
+                        ("models-progress-bar", "models-cancel-btn"),
+                        self.progress.as_ref(),
+                        self.download_cancel.as_ref().is_none_or(|c| c.is_cancelled()),
+                        |this, cx| {
+                            if let Some(c) = &this.download_cancel {
+                                c.cancel();
+                            }
+                            cx.notify();
+                        },
+                        &t,
+                        cx,
+                    ))
+                })
+                .when_some(self.list.agent_progress.as_ref().filter(|_| self.download_elsewhere()), |d, p| {
+                    d.child(self.render_progress(
+                        ("models-elsewhere-progress", "models-elsewhere-cancel"),
+                        Some(p),
+                        self.cancelling_elsewhere,
+                        Self::cancel_download_elsewhere,
+                        &t,
+                        cx,
+                    ))
                 }),
         );
 
@@ -1962,15 +2021,14 @@ impl ModelsView {
         })
         .detach();
     }
+}
 
-    fn progress_text(&self) -> Option<(f32, String)> {
-        let p = self.progress.as_ref()?;
-        if p.phase == "checking" || p.total_bytes == 0 {
-            return None;
-        }
-        let text = transfer_text(p.done_bytes, p.total_bytes, self.bytes_per_second);
-        Some((p.done_bytes.min(p.total_bytes) as f32 / p.total_bytes as f32, text))
+fn progress_text(p: &br_contracts::ModelsProgress, bytes_per_second: f64) -> Option<(f32, String)> {
+    if p.phase == "checking" || p.total_bytes == 0 {
+        return None;
     }
+    let text = transfer_text(p.done_bytes, p.total_bytes, bytes_per_second);
+    Some((p.done_bytes.min(p.total_bytes) as f32 / p.total_bytes as f32, text))
 }
 
 pub fn set_button_label(set: &str, bytes: i64, list_loaded: bool) -> String {
@@ -2057,6 +2115,7 @@ mod edition_tests {
             downloading: false,
             needed: Vec::new(),
             waits_for_unmetered: Vec::new(),
+            agent_progress: None,
         };
         let problem = super::edition_space_problem(&list, Edition::Full);
         assert!(

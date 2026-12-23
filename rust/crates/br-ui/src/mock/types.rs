@@ -928,6 +928,7 @@ pub struct ModelsList {
     pub downloading: bool,
     pub needed: Vec<NeededModel>,
     pub waits_for_unmetered: Vec<String>,
+    pub agent_progress: Option<br_contracts::ModelsProgress>,
 }
 
 #[derive(Debug, Clone)]
@@ -1640,6 +1641,7 @@ mod models_missing_tests {
             downloading: false,
             needed: Vec::new(),
             waits_for_unmetered: Vec::new(),
+            agent_progress: None,
         }
     }
 
