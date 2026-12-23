@@ -2051,7 +2051,7 @@ fn replaced_rules(old: &str, new: &str) -> Vec<(String, String)> {
         let added = new.iter().filter(|(n, _, rule)| *rule && !old.iter().any(|(o, _, _)| o == n));
         lines.extend(added.map(|(n, _, _)| (n.clone(), tr("Added").to_string())));
     }
-    lines
+    lines.into_iter().map(|(n, what)| (br_contracts::gate_names::gate_name_shown(&n), what)).collect()
 }
 
 fn review_lines(message: &str) -> Vec<(String, String)> {
@@ -2113,6 +2113,20 @@ mod tests {
         assert!(changed(base.replace("\n[[rule", "\n\n\n[[rule")).is_empty(), "blank lines are no change");
         assert_eq!(changed(tables("", "x", "[vars]\nn = 2\n")), [row("[limits] actions_per_minute", "Removed"), row("[vars] last", "Removed"), row("[vars] n", "Updated")]);
         assert!(super::replaced_rules("", &old).is_empty() && super::replaced_rules("version = 1\n", &old).is_empty());
+    }
+
+    #[test]
+    fn a_rule_name_cannot_fake_a_row_in_the_import_question() {
+        let _why = br_testwhy::why!("review W4 of 0.7.1: the import question showed names as they are in the file, so line breaks or text direction characters in a name could fake another row; every name is one short line of visible characters");
+        let rule = |name: &str, text: &str| format!("[[rule]]\nname = \"{name}\"\ntrigger = {{ manual = true }}\nstep = [{{ notify = {{ text = \"{text}\" }} }}]\n");
+        let long = "n".repeat(200);
+        let old = format!("version = 1\n{}{}", rule("gone\\nb\\tUpdated", "x"), rule("b\\u202Ec", "x"));
+        let new = format!("version = 1\n{}{}", rule("b\\u202Ec", "y"), rule(&format!("new\\r\\n\\u2028{long}"), "x"));
+        let lines = super::replaced_rules(&old, &new);
+        assert_eq!(lines[0], ("gone b Updated".to_string(), "Removed".to_string()));
+        assert_eq!(lines[1], ("b[U+202E]c".to_string(), "Updated".to_string()));
+        assert_eq!((lines[2].0.chars().count(), lines[2].1.as_str()), (60, "Added"));
+        assert!(lines[2].0.starts_with("new nnn") && lines[2].0.ends_with('\u{2026}'));
     }
 
     #[test]
