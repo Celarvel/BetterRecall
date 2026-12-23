@@ -477,10 +477,8 @@ impl DangerZoneView {
         self.open_picker = None;
         self.all_confirm_open = true;
         let mode = effective_unlock_mode(self.agent.as_ref());
-        self.force_pass = self.agent.is_live()
-            && mode == EffectiveUnlockMode::Hello
-            && !self.agent.password_status().hello_available;
-        self.all_pass_hint = if mode == EffectiveUnlockMode::Password || self.force_pass {
+        self.force_pass = false;
+        self.all_pass_hint = if mode == EffectiveUnlockMode::Password {
             "Unlock password"
         } else {
             "Passphrase"
@@ -593,7 +591,7 @@ impl DangerZoneView {
                         }
                     }
                     Err(e) => {
-                        let fallback = !wipe_only && !pass_shown && hello_could_not_unlock(&e);
+                        let fallback = !wipe_only && !pass_shown && this.agent.password_status().set && hello_could_not_unlock(&e);
                         this.result_bar = Some((InfoBarSeverity::Error, e.message));
                         if fallback {
                             this.force_pass = true;
