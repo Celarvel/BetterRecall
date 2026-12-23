@@ -725,3 +725,205 @@ fn open_store(h: &TempHome, v: &Arc<KeyVault>) -> Result<br_core::EncryptedStore
     let v = v.clone();
     br_core::EncryptedStore::open(h.path(), move || v.derive("betterrecall-sqlite").unwrap().to_vec(), None)
 }
+
+fn reopened(f: &PortFixture) -> KeyVault {
+    let s = f.settings.clone();
+    KeyVault::new(f.home.path(), move || s.current(), None, false)
+}
+
+#[test]
+fn passphrase_can_be_set_without_hello_g6() {
+    let _why = br_testwhy::why!("G6: without Windows Hello a passphrase could never be set, Save asked for a Hello unlock first; passphrase rescue sets it after the presence check, and the password, the passphrase and the recovery code all keep working");
+    let f = PortFixture::with_opts(common::ports::PortFixtureOpts { hello_available: false, ..Default::default() });
+    let mut ui = PortFixture::ui();
+    f.password.set("unlock-pw-1").unwrap();
+    f.set_settings(serde_json::json!({"security": {"unlockMethod": "password"}}));
+    f.agent.unlock_result.store(false, Ordering::Release);
+    let code = f.vault.create_recovery_code().unwrap();
+    let fp = fingerprint(&f.vault);
+    let key_file = DataPaths::key_file(f.home.path());
+    let before = fs::read(&key_file).unwrap();
+    let save = r#"settings set {"security":{"keyProtection":"passphrase"}}"#;
+    let set = r#"passphrase rescue {"passphrase":"my-long-passphrase"}"#;
+
+    let (ok, _, err) = f.call(&mut ui, save);
+    assert!(!ok);
+    assert_eq!(CommandProcessor::ERR_PASSPHRASE_FIRST, err.unwrap());
+    let (ok, _, err) = f.call(&mut ui, set);
+    assert!(!ok, "no presence check yet");
+    assert_eq!(CommandProcessor::ERR_PRESENCE_REQUIRED, err.unwrap());
+    assert!(!f.call(&mut ui, "confirm-presence wrong-pw").0);
+    assert!(!f.call(&mut ui, set).0, "a wrong password confirms nothing");
+    assert_eq!(before, fs::read(&key_file).unwrap());
+
+    assert!(f.call(&mut ui, "confirm-presence unlock-pw-1").0);
+    let blocked = key_file.with_file_name(format!("{}.tmp", key_file.file_name().unwrap().to_string_lossy()));
+    fs::create_dir(&blocked).unwrap();
+    assert!(!f.call(&mut ui, set).0, "the new file cannot be written");
+    assert_eq!(before, fs::read(&key_file).unwrap(), "the old protection stays");
+    assert_eq!("dpapi", f.current_settings().security.key_protection);
+    assert!(reopened(&f).try_load_silent().unwrap());
+    fs::remove_dir(&blocked).unwrap();
+
+    let (ok, _, err) = f.call(&mut ui, set);
+    assert!(ok, "{err:?}");
+    assert_eq!(KeyVault::MODE_PASSPHRASE, f.vault.protection());
+    assert_eq!("passphrase", f.current_settings().security.key_protection);
+    assert_eq!("password", f.current_settings().security.unlock_method);
+    assert!(f.call(&mut ui, save).0, "Save goes through afterwards");
+
+    f.agent.unlocked.store(false, Ordering::Release);
+    assert!(!f.call(&mut ui, "unlock my-long-passphrase").0, "the unlock password stays the unlock password");
+    assert!(f.call(&mut ui, "unlock unlock-pw-1").0);
+
+    let next = reopened(&f);
+    assert!(next.needs_passphrase());
+    assert!(!next.unlock_with_passphrase("unlock-pw-1"));
+    assert!(next.unlock_with_passphrase("my-long-passphrase"));
+    assert_eq!(fp, fingerprint(&next));
+    let rescued = reopened(&f);
+    assert!(rescued.unlock_with_recovery_code(&code).unwrap());
+    assert_eq!(fp, fingerprint(&rescued));
+}
+
+#[test]
+fn passphrase_can_be_set_without_hello_and_password_g6() {
+    let _why = br_testwhy::why!("G6: with neither Windows Hello nor an unlock password the passphrase set in the app is also what unlocks, so nobody is shut out");
+    let f = PortFixture::with_opts(common::ports::PortFixtureOpts { hello_available: false, ..Default::default() });
+    let mut ui = PortFixture::ui();
+    f.agent.unlock_result.store(false, Ordering::Release);
+    *f.agent.unlock_detailed_result.lock().unwrap() = Some(br_core::HelloVerifyResult::DeviceNotPresent);
+    assert!(f.call(&mut ui, "confirm-presence").0);
+    let (ok, _, err) = f.call(&mut ui, r#"passphrase rescue {"passphrase":"my-long-passphrase"}"#);
+    assert!(ok, "{err:?}");
+    assert!(f.call(&mut ui, r#"settings set {"security":{"keyProtection":"passphrase"}}"#).0);
+    f.agent.unlocked.store(false, Ordering::Release);
+    assert!(!f.call(&mut ui, "unlock wrong-passphrase").0);
+    let (ok, _, err) = f.call(&mut ui, "unlock my-long-passphrase");
+    assert!(ok, "{err:?}");
+}
+
+#[test]
+fn a_key_the_tpm_is_losing_can_be_saved_without_hello_g6() {
+    let _why = br_testwhy::why!("G6: passphrase rescue needs the presence check now, but a cleared TPM can break Windows Hello too; a key at risk must still be saved");
+    let f = PortFixture::with_opts(common::ports::PortFixtureOpts { key_protection: "tpm", ..Default::default() });
+    let tpm = Arc::new(FakeTpm::default());
+    f.vault.set_tpm_provider_for_test(tpm.clone());
+    assert!(f.vault.try_load_silent().unwrap());
+    let mut ui = PortFixture::ui();
+    let set = r#"passphrase rescue {"passphrase":"my-long-passphrase"}"#;
+    assert_eq!(CommandProcessor::ERR_PRESENCE_REQUIRED, f.call(&mut ui, set).2.unwrap());
+    tpm.fail(win32::NTE_BAD_KEYSET, u32::MAX);
+    assert!(!f.vault.check_tpm_health());
+    assert!(f.call(&mut ui, set).0);
+    assert_eq!(KeyVault::MODE_PASSPHRASE, f.vault.protection());
+}
+
+#[test]
+fn only_the_tpm_can_skip_the_presence_check_k1() {
+    let _why = br_testwhy::why!("K1: renaming, blocking or changing datakey.bin also raised the key-at-risk flag and so skipped the presence check of passphrase rescue; only a permanent refusal by the TPM of our own file does now");
+    let f = PortFixture::with_opts(common::ports::PortFixtureOpts { key_protection: "tpm", ..Default::default() });
+    let tpm = Arc::new(FakeTpm::default());
+    f.vault.set_tpm_provider_for_test(tpm.clone());
+    f.vault.set_keylost_retry_delay_for_test(Duration::ZERO);
+    assert!(f.vault.try_load_silent().unwrap());
+    let mut ui = PortFixture::ui();
+    let key_file = DataPaths::key_file(f.home.path());
+    let own = fs::read(&key_file).unwrap();
+    let mut refused = |what: &str| {
+        assert!(!f.vault.check_tpm_health(), "{what}");
+        assert!(f.vault.tpm_key_at_risk(), "{what}: the warning stays");
+        let err = f.call(&mut ui, r#"passphrase rescue {"passphrase":"my-long-passphrase"}"#).2;
+        assert_eq!(Some(CommandProcessor::ERR_PRESENCE_REQUIRED.to_string()), err, "{what}");
+        assert_eq!(KeyVault::MODE_TPM, f.vault.protection());
+    };
+
+    fs::remove_file(&key_file).unwrap();
+    refused("missing file");
+    let mut other = own.clone();
+    *other.last_mut().unwrap() ^= 1;
+    fs::write(&key_file, &other).unwrap();
+    refused("changed file");
+    tpm.fail(win32::NTE_BAD_KEYSET, u32::MAX);
+    refused("changed file the TPM refuses");
+    fs::write(&key_file, &own).unwrap();
+    tpm.fail(win32::TPM_E_RETRY, u32::MAX);
+    refused("busy TPM");
+    tpm.fail(win32::NTE_BAD_KEYSET, u32::MAX);
+    assert!(!f.vault.check_tpm_health());
+    assert!(f.vault.tpm_key_lost());
+    fs::remove_file(&key_file).unwrap();
+    refused("missing file after a real loss");
+}
+
+#[test]
+fn rescue_never_replaces_a_passphrase_k2() {
+    let _why = br_testwhy::why!("K2: passphrase rescue replaced an existing passphrase without the old one and so got around D-9; it sets the first passphrase only");
+    let f = PortFixture::new();
+    let mut ui = PortFixture::ui();
+    assert!(f.call(&mut ui, "confirm-presence").0);
+    assert!(f.call(&mut ui, r#"passphrase rescue {"passphrase":"first-passphrase"}"#).0);
+    let before = fs::read(DataPaths::key_file(f.home.path())).unwrap();
+    let (ok, _, err) = f.call(&mut ui, r#"passphrase rescue {"passphrase":"second-passphrase"}"#);
+    assert!(!ok);
+    assert_eq!(CommandProcessor::ERR_PASSPHRASE_NEEDED, err.unwrap());
+    assert!(f.vault.rewrap_to_passphrase("second-passphrase").is_err());
+    assert_eq!(before, fs::read(DataPaths::key_file(f.home.path())).unwrap());
+    assert!(f.vault.unlock_with_passphrase("first-passphrase"));
+}
+
+#[test]
+fn a_recovered_key_the_tpm_lost_can_be_saved_l1() {
+    let _why = br_testwhy::why!("L1: after a recovery code unlock whose new TPM file could not be written, the old file was not known as ours, so the rescue asked for a check a user without Hello may not pass; a whole file of this account and folder counts now");
+    for (case, ours) in [("own file", true), ("other account", false), ("other folder", false), ("damaged", false), ("missing", false)] {
+        let h = TempHome::new(None);
+        let tpm = Arc::new(FakeTpm::default());
+        let c = clock();
+        let v = vault(&h, "tpm", &tpm, SID_A, &c);
+        assert!(v.try_load_silent().unwrap());
+        let code = v.create_recovery_code().unwrap();
+        let key_file = DataPaths::key_file(h.path());
+        let mut bytes = fs::read(&key_file).unwrap();
+        match case {
+            "other folder" => bytes[7] ^= 1,
+            "damaged" => bytes.truncate(bytes.len() - 1),
+            _ => {}
+        }
+        fs::write(&key_file, &bytes).unwrap();
+        tpm.fail(win32::NTE_BAD_KEYSET, u32::MAX);
+        let back = vault(&h, "tpm", &tpm, if case == "other account" { SID_B } else { SID_A }, &c);
+        if case == "missing" {
+            fs::remove_file(&key_file).unwrap();
+        }
+        let blocked = key_file.with_file_name(format!("{}.tmp", key_file.file_name().unwrap().to_string_lossy()));
+        fs::create_dir(&blocked).unwrap();
+        assert!(back.unlock_with_recovery_code(&code).unwrap(), "{case}");
+        if case == "missing" {
+            fs::write(&key_file, &bytes).unwrap();
+        }
+        let _ = back.check_tpm_health();
+        assert_eq!(ours, back.tpm_key_lost(), "{case}");
+    }
+}
+
+#[test]
+fn a_lost_tpm_key_still_asks_for_the_unlock_password_l2() {
+    let _why = br_testwhy::why!("L2: the Windows user can delete a named TPM key and then set a passphrase without any check; when an unlock password exists it is asked for, without one the key can still be saved");
+    let f = PortFixture::with_opts(common::ports::PortFixtureOpts { key_protection: "tpm", ..Default::default() });
+    let tpm = Arc::new(FakeTpm::default());
+    f.vault.set_tpm_provider_for_test(tpm.clone());
+    f.vault.set_keylost_retry_delay_for_test(Duration::ZERO);
+    assert!(f.vault.try_load_silent().unwrap());
+    f.password.set("unlock-pw-1").unwrap();
+    f.agent.unlock_result.store(false, Ordering::Release);
+    tpm.fail(win32::NTE_BAD_KEYSET, u32::MAX);
+    assert!(!f.vault.check_tpm_health());
+    assert!(f.vault.tpm_key_lost());
+    let mut ui = PortFixture::ui();
+    let set = r#"passphrase rescue {"passphrase":"my-long-passphrase"}"#;
+    assert_eq!(CommandProcessor::ERR_PRESENCE_REQUIRED, f.call(&mut ui, set).2.unwrap());
+    assert!(!f.call(&mut ui, "confirm-presence").0, "Hello is broken too");
+    assert!(f.call(&mut ui, "confirm-presence unlock-pw-1").0, "the password works although Hello is the unlock method");
+    assert!(f.call(&mut ui, set).0);
+    assert_eq!(KeyVault::MODE_PASSPHRASE, f.vault.protection());
+}

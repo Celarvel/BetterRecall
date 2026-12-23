@@ -20,6 +20,7 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
 
 use crate::args::Page;
+use br_core::Zeroizing;
 use crate::fluent::controls::{
     FluentButton, FluentDropdownButton, FluentHyperlinkButton, FluentInfoBar, FluentToggleSwitch,
     InfoBarSeverity, MenuFlyoutEntry, fluent_card, keyboard_target, render_content_dialog, render_content_dialog_scroll, render_content_dialog_async, render_dropdown_popup,
@@ -225,7 +226,7 @@ enum SettingsDialog {
     PasswordRemove { error: Option<String> },
     PassphrasePrompt { error: Option<String> },
     PresencePrompt { error: Option<String> },
-    PassphraseRescue { error: Option<String> },
+    PassphraseRescue { for_save: bool, error: Option<String> },
     RecoveryShow { code: String },
     RecoveryRemove { error: Option<String> },
     RecoveryReplace,
@@ -420,6 +421,22 @@ fn local_model_ends_guarantee(
         && !(local(&original.ai) && original.ai.model.trim() == picked)
 }
 
+fn password_after_hello(passphrase_for_save: Option<bool>, password_set: bool) -> bool {
+    password_set && passphrase_for_save == Some(false)
+}
+
+fn drops_on_leave(d: Option<&SettingsDialog>, passphrase_waits: bool) -> bool {
+    passphrase_waits
+        || matches!(
+            d,
+            Some(
+                SettingsDialog::PresencePrompt { .. }
+                    | SettingsDialog::PassphrasePrompt { .. }
+                    | SettingsDialog::PassphraseRescue { .. }
+            )
+        )
+}
+
 fn dialog_drops_on_lock(d: &SettingsDialog) -> bool {
     matches!(
         d,
@@ -521,6 +538,8 @@ pub struct SettingsShellView {
     outside_undo: Option<(String, bool)>,
     outside_error: Option<String>,
     outside_presence: PresencePrompt,
+    new_passphrase: Option<(Zeroizing<String>, bool)>,
+    visit: DialogEpoch,
     outside_editing: bool,
     outside_answering: Option<String>,
     local_api: LocalApiState,
@@ -691,6 +710,8 @@ impl SettingsShellView {
             outside_undo: None,
             outside_error: None,
             outside_presence: PresencePrompt::new(window, cx),
+            new_passphrase: None,
+            visit: DialogEpoch::default(),
             outside_editing: false,
             outside_answering: None,
         };
@@ -1013,6 +1034,7 @@ impl SettingsShellView {
             if matches!(self.dialog, Some(SettingsDialog::RecoveryShow { .. })) {
                 self.save_bar = Some((InfoBarSeverity::Warning, tr(RECOVERY_LOST_TEXT).to_string()));
             }
+            self.visit.close();
             if self.dialog.as_ref().is_some_and(dialog_drops_on_lock) {
                 self.dialog = None;
                 self.dialog_epoch.close();
@@ -1032,7 +1054,8 @@ impl SettingsShellView {
         }
     }
 
-    fn clear_secret_inputs(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn clear_secret_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_passphrase = None;
         for input in [
             &self.pw_current_input,
             &self.passphrase_input,
@@ -1071,7 +1094,8 @@ impl SettingsShellView {
 
     // PRIVACY: A check that is still running when Settings is left must not save or turn anything on.
     pub fn on_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.dialog, Some(SettingsDialog::PresencePrompt { .. })) {
+        self.visit.close();
+        if drops_on_leave(self.dialog.as_ref(), self.new_passphrase.is_some()) {
             self.cancel_dialog(window, cx);
         }
         self.cancel_page_presence(window, cx);
@@ -1587,13 +1611,7 @@ impl SettingsShellView {
 
     pub fn open_passphrase_rescue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show_group(Some("security"), window, cx);
-        self.pw_new_input
-            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
-        self.pw_again_input
-            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
-        self.dialog = Some(SettingsDialog::PassphraseRescue { error: None });
-        self.pw_new_input.update(cx, |i, cx| i.focus(window, cx));
-        cx.notify();
+        self.open_new_passphrase(false, window, cx);
     }
 
     fn create_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1786,10 +1804,12 @@ impl SettingsShellView {
             download_target_after_save(&self.editor.original, &self.editor.working);
         let working = self.editor.working.clone();
         self.sent = Some(self.editor.clone());
+        let visit = self.visit.ticket();
         self.run_agent_call(
             move |agent| agent.apply_settings(working),
             move |this, res, window, cx| {
                 let saved = res.is_ok();
+                let allow_presence_retry = allow_presence_retry && visit.is_open();
                 this.finish_save(
                     res,
                     theme_changed,
@@ -1851,49 +1871,10 @@ impl SettingsShellView {
                 self.save_bar = Some((InfoBarSeverity::Success, done_text.to_string()));
             }
             Err(err) if allow_presence_retry && AgentErrors::is_presence_required(&err.message) => {
-                match decide_presence_start(self.agent.as_ref()) {
-                    PresenceStart::NeedsPassword => {
-                        self.passphrase_input.update(cx, |i, cx| {
-                            i.set_value(String::new(), window, cx);
-                            i.set_placeholder(tr("Unlock password"), window, cx);
-                            i.focus(window, cx);
-                        });
-                        self.dialog = Some(SettingsDialog::PresencePrompt { error: None });
-                    }
-                    PresenceStart::RunHello => {
-                        self.run_agent_call(
-                            move |agent| agent.confirm_presence(None),
-                            |this, confirm_res, window, cx| {
-                                match classify_hello_presence(
-                                    confirm_res,
-                                    this.agent.password_status().set,
-                                ) {
-                                    HelloPresenceOutcome::Confirmed => {
-                                        this.save_changes_inner(false, window, cx);
-                                    }
-                                    HelloPresenceOutcome::FallbackToPassword => {
-                                        this.passphrase_input.update(cx, |i, cx| {
-                                            i.set_value(String::new(), window, cx);
-                                            i.set_placeholder(tr("Unlock password"), window, cx);
-                                            i.focus(window, cx);
-                                        });
-                                        this.dialog =
-                                            Some(SettingsDialog::PresencePrompt { error: None });
-                                    }
-                                    HelloPresenceOutcome::Cancelled(detail) => {
-                                        this.reembed_confirmed = None;
-                                        this.save_bar = Some((
-                                            InfoBarSeverity::Warning,
-                                            detail.unwrap_or_else(|| tr(PRESENCE_CANCEL_TEXT).to_string()),
-                                        ));
-                                    }
-                                }
-                            },
-                            window,
-                            cx,
-                        );
-                    }
-                }
+                self.ask_presence(window, cx);
+            }
+            Err(err) if is_passphrase_missing(&err.message) => {
+                self.open_new_passphrase(true, window, cx);
             }
             Err(err) if is_passphrase_needed(&err.message) => {
                 self.dialog = Some(SettingsDialog::PassphrasePrompt { error: None });
@@ -1923,6 +1904,133 @@ impl SettingsShellView {
             }
         }
         cx.notify();
+    }
+
+    fn ask_presence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match decide_presence_start(self.agent.as_ref()) {
+            PresenceStart::NeedsPassword => self.ask_presence_password(window, cx),
+            PresenceStart::RunHello => {
+                let visit = self.visit.ticket();
+                self.run_agent_call(
+                    move |agent| agent.confirm_presence(None),
+                    move |this, confirm_res, window, cx| {
+                        if !visit.is_open() {
+                            this.reembed_confirmed = None;
+                            this.save_bar = Some((
+                                InfoBarSeverity::Warning,
+                                tr(PRESENCE_CANCEL_TEXT).to_string(),
+                            ));
+                            return;
+                        }
+                        let password_set = this.agent.password_status().set;
+                        let for_save = this.new_passphrase.as_ref().map(|(_, for_save)| *for_save);
+                        match classify_hello_presence(confirm_res, password_set) {
+                            HelloPresenceOutcome::Cancelled(_) if password_after_hello(for_save, password_set) => {
+                                this.ask_presence_password(window, cx);
+                            }
+                            HelloPresenceOutcome::Confirmed => this.presence_confirmed(window, cx),
+                            HelloPresenceOutcome::FallbackToPassword => {
+                                this.ask_presence_password(window, cx);
+                            }
+                            HelloPresenceOutcome::Cancelled(detail) => {
+                                this.new_passphrase = None;
+                                this.reembed_confirmed = None;
+                                this.save_bar = Some((
+                                    InfoBarSeverity::Warning,
+                                    detail.unwrap_or_else(|| tr(PRESENCE_CANCEL_TEXT).to_string()),
+                                ));
+                            }
+                        }
+                    },
+                    window,
+                    cx,
+                );
+            }
+        }
+    }
+
+    fn ask_presence_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.passphrase_input.update(cx, |i, cx| {
+            i.set_value(String::new(), window, cx);
+            i.set_placeholder(tr("Unlock password"), window, cx);
+            i.focus(window, cx);
+        });
+        self.dialog = Some(SettingsDialog::PresencePrompt { error: None });
+    }
+
+    fn presence_confirmed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.new_passphrase.take() {
+            Some((pass, for_save)) => self.set_key_passphrase(pass, for_save, false, window, cx),
+            None => self.save_changes_inner(false, window, cx),
+        }
+    }
+
+    fn open_new_passphrase(&mut self, for_save: bool, window: &mut Window, cx: &mut Context<Self>) {
+        for input in [&self.pw_new_input, &self.pw_again_input] {
+            input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        }
+        self.dialog = Some(SettingsDialog::PassphraseRescue { for_save, error: None });
+        self.pw_new_input.update(cx, |i, cx| i.focus(window, cx));
+        cx.notify();
+    }
+
+    fn set_key_passphrase(
+        &mut self,
+        pass: Zeroizing<String>,
+        for_save: bool,
+        allow_presence_retry: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ticket = self.dialog_epoch.ticket();
+        let visit = self.visit.ticket();
+        self.run_agent_call(
+            move |agent| {
+                let res = agent.passphrase_rescue(&pass);
+                if res.is_ok() {
+                    let _ = agent.refresh_settings();
+                }
+                (res, pass)
+            },
+            move |this, (res, pass), window, cx| match res {
+                Ok(()) => {
+                    let still_open = ticket.is_open();
+                    this.dialog_done(&ticket);
+                    if !still_open {
+                        this.reload_from_agent(window, cx);
+                        return;
+                    }
+                    this.save_bar = Some((
+                        InfoBarSeverity::Success,
+                        tr("Your data key is now protected by the passphrase.").to_string(),
+                    ));
+                    if for_save && visit.is_open() {
+                        this.rebase_on(this.agent.settings(), window, cx);
+                        this.save_changes_inner(true, window, cx);
+                    } else {
+                        this.reload_from_agent(window, cx);
+                    }
+                }
+                Err(err)
+                    if allow_presence_retry
+                        && ticket.is_open()
+                        && AgentErrors::is_presence_required(&err.message) =>
+                {
+                    this.dialog = None;
+                    this.new_passphrase = Some((pass, for_save));
+                    this.ask_presence(window, cx);
+                }
+                Err(err) => this.dialog_failed(
+                    &ticket,
+                    SettingsDialog::PassphraseRescue {
+                        for_save,
+                        error: Some(friendly_error_text(err.kind, Some(&err.message))),
+                    },
+                ),
+            },
+            window,
+            cx,
+        );
     }
 
     fn discard_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4454,11 +4562,12 @@ impl SettingsShellView {
                 window,
                 cx,
             )),
-            SettingsDialog::PassphraseRescue { error } => {
+            SettingsDialog::PassphraseRescue { for_save, error } => {
+                let for_save = *for_save;
                 let body_el = v_flex()
                     .min_w(px(320.0))
                     .gap(px(8.0))
-                    .child(body(tr(RESCUE_TEXT)).text_color(t.text_primary))
+                    .child(body(tr(if for_save { NEW_PASSPHRASE_TEXT } else { RESCUE_TEXT })).text_color(t.text_primary))
                     .child(caption(tr("New passphrase")).text_color(t.text_secondary))
                     .child(render_fluent_text_box(
                         "rescue-dlg-new",
@@ -4492,9 +4601,9 @@ impl SettingsShellView {
                     false,
                     self.agent_busy,
                     t,
-                    cx.listener(|this, _, window, cx| {
-                        let next = this.pw_new_input.read(cx).value().to_string();
-                        let again = this.pw_again_input.read(cx).value().to_string();
+                    cx.listener(move |this, _, window, cx| {
+                        let next = Zeroizing::new(this.pw_new_input.read(cx).value().to_string());
+                        let again = Zeroizing::new(this.pw_again_input.read(cx).value().to_string());
                         let err = if next != again {
                             Some(tr("The passphrases do not match."))
                         } else if next.chars().count() < 8 {
@@ -4504,6 +4613,7 @@ impl SettingsShellView {
                         };
                         if let Some(e) = err {
                             this.dialog = Some(SettingsDialog::PassphraseRescue {
+                                for_save,
                                 error: Some(e.to_string()),
                             });
                             cx.notify();
@@ -4513,31 +4623,7 @@ impl SettingsShellView {
                             .update(cx, |i, cx| i.set_value(String::new(), window, cx));
                         this.pw_again_input
                             .update(cx, |i, cx| i.set_value(String::new(), window, cx));
-                        let ticket = this.dialog_epoch.ticket();
-                        this.run_agent_call(
-                            move |agent| agent.passphrase_rescue(&next),
-                            move |this, res, window, cx| match res {
-                                Ok(()) => {
-                                    this.dialog_done(&ticket);
-                                    this.save_bar = Some((
-                                        InfoBarSeverity::Success,
-                                        tr("Your data key is now protected by the passphrase.").to_string(),
-                                    ));
-                                    this.reload_from_agent(window, cx);
-                                }
-                                Err(err) => this.dialog_failed(
-                                    &ticket,
-                                    SettingsDialog::PassphraseRescue {
-                                        error: Some(friendly_error_text(
-                                            err.kind,
-                                            Some(&err.message),
-                                        )),
-                                    },
-                                ),
-                            },
-                            window,
-                            cx,
-                        );
+                        this.set_key_passphrase(next, for_save, true, window, cx);
                     }),
                     cx.listener(|this, _, window, cx| this.cancel_dialog(window, cx)),
                 ))
@@ -4743,7 +4829,7 @@ impl SettingsShellView {
                 _ if !ticket.is_open() => {}
                 Ok(()) => {
                     this.dialog = None;
-                    this.save_changes_inner(false, window, cx);
+                    this.presence_confirmed(window, cx);
                 }
                 Err(err) => {
                     this.dialog = Some(SettingsDialog::PresencePrompt {
@@ -5677,6 +5763,7 @@ const LOCKED_SECURITY_TEXT: &str = "Unlock BetterRecall to change this.";
 const RECOVERY_CARD_TEXT: &str = "Data protected by the TPM or by Windows cannot be opened on another PC, after a TPM clear or after Windows is reinstalled. A recovery code still opens it; keep the code somewhere safe outside this PC. Without a TPM there is no security guarantee; a passphrase is the strongest protection then.";
 const RECOVERY_SHOW_TEXT: &str = "Write this code down and keep it somewhere safe outside this PC. It is shown only once. With it you can open your history if the TPM or Windows loses the key.";
 const RESCUE_TEXT: &str = "The TPM can no longer unlock the key that protects your history. The key is still in memory, so protect it with a passphrase now; you will type it when BetterRecall starts. 8 to 1024 characters. A forgotten passphrase cannot be recovered.";
+const NEW_PASSPHRASE_TEXT: &str = "Choose a passphrase for the key that protects your history. BetterRecall asks for it when it starts. It is separate from the unlock password. 8 to 1024 characters. If you forget it, only a recovery code opens your history.";
 
 fn input_placeholder(d: &SettingDescriptor) -> String {
     match d.kind {
@@ -5709,6 +5796,12 @@ fn saved_text(old: &crate::mock::Settings, new: &crate::mock::Settings) -> &'sta
 // PRIVACY: Save adds only the text typed on the page that is open; a half-typed host or program elsewhere is not a permission.
 fn typed_by_page(typed: Vec<&'static str>, group: &str) -> (Vec<&'static str>, Vec<&'static str>) {
     typed.into_iter().partition(|k| find_descriptor(k).is_some_and(|d| d.group == group))
+}
+
+fn is_passphrase_missing(message: &str) -> bool {
+    [AgentErrors::PASSPHRASE_FIRST, AgentErrors::PASSPHRASE_NEEDS_HELLO]
+        .into_iter()
+        .any(|m| message == m || message == crate::mock::friendly_server_error(Some(m)))
 }
 
 fn is_passphrase_needed(message: &str) -> bool {
@@ -7169,7 +7262,32 @@ mod password_text_tests {
 
 #[cfg(test)]
 mod s19_lock_tests {
-    use super::{SettingsDialog, dialog_drops_on_lock};
+    use super::{SettingsDialog, dialog_drops_on_lock, drops_on_leave, password_after_hello};
+
+    #[test]
+    fn leaving_settings_drops_a_waiting_passphrase_k3() {
+        let _why = br_testwhy::why!("K3: leaving Settings while the Windows Hello window was open still set the new passphrase; a passphrase that waits for the check, and its dialog, are dropped on leave");
+        assert!(drops_on_leave(None, true), "Hello is open: no dialog, the passphrase waits");
+        assert!(drops_on_leave(Some(&SettingsDialog::PassphraseRescue { for_save: true, error: None }), false));
+        assert!(drops_on_leave(Some(&SettingsDialog::PresencePrompt { error: None }), false));
+        assert!(!drops_on_leave(None, false));
+        assert!(!drops_on_leave(Some(&SettingsDialog::RecoveryShow { code: "x".into() }), false));
+    }
+
+    #[test]
+    fn leaving_settings_drops_a_save_that_waits_for_the_old_passphrase_l3() {
+        let _why = br_testwhy::why!("L3: leaving Settings while a check was still running saved the settings when its answer came; the passphrase question of a save ends on leave like the other checks");
+        assert!(drops_on_leave(Some(&SettingsDialog::PassphrasePrompt { error: None }), false));
+    }
+
+    #[test]
+    fn a_lost_key_offers_the_password_only_after_hello_failed_m1() {
+        let _why = br_testwhy::why!("M1: with a lost TPM key the dialog asked for the unlock password although Windows Hello worked; Hello goes first, and only the lost key falls back to the password when Hello fails or is cancelled");
+        assert!(password_after_hello(Some(false), true));
+        assert!(!password_after_hello(Some(false), false), "no password to ask for");
+        assert!(!password_after_hello(Some(true), true), "a save ends when Hello is cancelled");
+        assert!(!password_after_hello(None, true));
+    }
 
     #[test]
     fn password_dialogs_close_on_lock_s19_a03() {
@@ -7184,8 +7302,20 @@ mod s19_lock_tests {
 
 #[cfg(test)]
 mod passphrase_note_tests {
-    use super::{saved_text, typed_by_page};
-    use crate::mock::Settings;
+    use super::{is_passphrase_missing, is_passphrase_needed, saved_text, typed_by_page};
+    use crate::mock::{AgentErrors, Settings, friendly_server_error};
+
+    #[test]
+    fn save_asks_for_a_new_passphrase_instead_of_failing_g6() {
+        let _why = br_testwhy::why!("G6: without Windows Hello, Save only said to unlock with Hello first; the answers that mean no passphrase is set yet open the passphrase dialog, also in the translated form the pipe client returns");
+        for m in [AgentErrors::PASSPHRASE_FIRST, AgentErrors::PASSPHRASE_NEEDS_HELLO] {
+            assert!(is_passphrase_missing(m) && is_passphrase_missing(&friendly_server_error(Some(m))));
+            assert!(!is_passphrase_needed(m));
+        }
+        assert_eq!(br_core::CommandProcessor::ERR_PASSPHRASE_FIRST, AgentErrors::PASSPHRASE_FIRST);
+        assert_eq!(br_core::CommandProcessor::ERR_PASSPHRASE_NEEDS_HELLO, AgentErrors::PASSPHRASE_NEEDS_HELLO);
+        assert!(!is_passphrase_missing(AgentErrors::PASSPHRASE_NEEDED));
+    }
 
     #[test]
     fn save_adds_typed_text_of_the_open_page_only_s21h_r6() {

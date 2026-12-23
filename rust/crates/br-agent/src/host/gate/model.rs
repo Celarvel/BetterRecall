@@ -2443,7 +2443,7 @@ impl<'a> DocParser<'a> {
                             continue;
                         };
                         if let (Some(path), Some(text)) = (
-                            self.req_template_item(pi, "path"),
+                            self.req_template_item(pi, "path").map(with_user_folder),
                             self.req_template_item(ti, "text"),
                         ) {
                             set_action(
@@ -3118,6 +3118,15 @@ fn find_largest_string_mut(v: &mut Value) -> Option<&mut String> {
     }
 }
 
+// PRIVACY: only the text the user wrote is expanded, and here, so every path guard sees the real folder; filled-in values never are.
+fn with_user_folder(path: Template) -> Template {
+    let profile = std::env::var("USERPROFILE").unwrap_or_default();
+    crate::host::gate_host::expand_write_folder(path.raw(), &profile)
+        .filter(|p| p.as_os_str() != path.raw())
+        .and_then(|p| Template::parse(&p.to_string_lossy()).ok())
+        .unwrap_or(path)
+}
+
 fn trigger_summary(kind: &TriggerKind) -> String {
     match kind {
         TriggerKind::Capture {
@@ -3356,6 +3365,43 @@ mod tests {
         assert_eq!(p("capture = { entity = [\"email\", \"Phone\"] }").unwrap().wanted_signals(), gs::WANT_ENTITY);
         assert_eq!(p("capture = { app = \"x\" }").unwrap().wanted_signals(), 0);
         assert_eq!(p("model = { kind = \"nsfw\", result = \"flagged\" }").unwrap().wanted_signals(), gs::WANT_MODEL);
+    }
+
+    #[test]
+    fn write_paths_take_the_user_folder_like_file_triggers_g2() {
+        let _why = br_testwhy::why!("G2: a write path with %USERPROFILE% was accepted and then failed at every run with 'must be absolute', although file triggers take it; the rule now holds the real folder before review and protection look at it");
+        let profile = std::env::var("USERPROFILE").unwrap();
+        let p = |kind: &str, path: &str| {
+            RuleSet::parse(&format!("version = 1\n\n[[rule]]\nname = \"r\"\n[rule.trigger]\nmanual = true\n[[rule.step]]\n{kind} = {{ path = '{path}', text = \"x\" }}\n"))
+                .unwrap_or_else(|e| panic!("{e:?}"))
+        };
+        let path = |s: &RuleSet| match &s.rules[0].steps[0].action {
+            ActionDef::WriteFile { path, .. } => path.raw().to_string(),
+            a => panic!("{a:?}"),
+        };
+        for kind in ["write", "append"] {
+            let s = p(kind, r"%UserProfile%\Documents\BetterRecall Gate\{{ payload.app }}.txt");
+            assert_eq!(path(&s), format!(r"{profile}\Documents\BetterRecall Gate\{{{{ payload.app }}}}.txt"));
+            assert!(s.text.contains("%UserProfile%"), "the user's own file is not rewritten");
+        }
+        let home = std::path::Path::new(&profile).join("br-data-g2");
+        assert_eq!(p("write", r"%USERPROFILE%\br-data-g2\x.txt").protect_violations(&home).len(), 1, "protection sees the real folder");
+        assert_eq!(p("write", r"%USERPROFILE%\other\..\br-data-g2\x.txt").protect_violations(&home).len(), 1);
+        for same in [r"%APPDATA%\x.txt", r"C:\out\%USERPROFILE%\x.txt", "{{ payload.path }}", r"C:\out\x.txt"] {
+            assert_eq!(path(&p("write", same)), same);
+        }
+    }
+
+    #[test]
+    fn trigger_text_the_rules_page_reads_for_lite_g1() {
+        let _why = br_testwhy::why!("G1: the rules page finds rules that never run in Lite by their trigger text, so the start of that text must stay as it is");
+        let t = |trig: &str| {
+            let s = RuleSet::parse(&format!("version = 1\n\n[[rule]]\nname = \"r\"\n[rule.trigger]\n{trig}\n[[rule.step]]\nnotify = {{ text = \"x\" }}\n")).unwrap();
+            trigger_summary(&s.rules[0].trigger.kind)
+        };
+        assert_eq!(t("transcript = true"), "transcript");
+        assert_eq!(t("transcript = { source = \"mic\" }"), "transcript source=mic");
+        assert_eq!(t("capture = { app = \"x\", entity = [\"Person\", \"location\"] }"), "capture entity=person,address app=x");
     }
 
     fn rules(command: &str, while_locked: Option<bool>) -> RuleSet {
