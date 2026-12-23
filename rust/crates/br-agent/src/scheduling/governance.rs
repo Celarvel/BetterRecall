@@ -139,10 +139,6 @@ impl Governance {
         }
     }
 
-    pub fn defer_image_embedding(defer_images: bool, user_idle_ms: i64) -> bool {
-        defer_images && user_idle_ms < Self::IDLE_DRAIN_MS
-    }
-
     pub fn pause_keyframes(n: UserNotificationState, c: &CaptureSettings) -> bool {
         c.pause_on_fullscreen
             && matches!(

@@ -4,7 +4,7 @@
 //! 0.4.5: background re-OCR and re-embedding of older captures after a model update.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -186,9 +186,6 @@ pub fn reindex_allowed(s: &Settings, release_build: bool) -> bool {
 pub fn map_gate_state(
     paused: bool,
     decision: &GovernanceDecision,
-    defer_images: bool,
-    user_idle_ms: i64,
-    is_embed_image_phase: bool,
 ) -> Option<&'static str> {
     if paused {
         return Some("paused");
@@ -199,9 +196,6 @@ pub fn map_gate_state(
             "fullscreen" | "cpu" | "gpu" => "busy",
             _ => "busy",
         });
-    }
-    if is_embed_image_phase && Governance::defer_image_embedding(defer_images, user_idle_ms) {
-        return Some("battery");
     }
     None
 }
@@ -323,7 +317,6 @@ struct RunnerInner {
     state: Mutex<RunnerState>,
     wake: Mutex<WakeState>,
     wake_cv: Condvar,
-    defer_images: AtomicBool,
     cts: CancelSource,
     hello_listener_id: AtomicI64,
 }
@@ -391,7 +384,6 @@ impl ReindexRunner {
             state: Mutex::new(RunnerState::new()),
             wake: Mutex::new(WakeState { signaled: false }),
             wake_cv: Condvar::new(),
-            defer_images: AtomicBool::new(false),
             cts: CancelSource::new(),
             hello_listener_id: AtomicI64::new(0),
         });
@@ -427,13 +419,6 @@ impl ReindexRunner {
         let mut w = self.inner.wake.lock().unwrap_or_else(|e| e.into_inner());
         w.signaled = true;
         self.inner.wake_cv.notify_all();
-    }
-
-    pub fn set_defer_images(&self, on: bool) {
-        let was = self.inner.defer_images.swap(on, Ordering::AcqRel);
-        if was && !on {
-            self.signal();
-        }
     }
 
     pub fn on_hello(&self, h: &WorkerHello) {
@@ -806,16 +791,7 @@ impl ReindexRunner {
         let paused = (self.inner.paused)();
         let inputs = (self.inner.probe)();
         let decision = Governance::decide(inputs, &s.governance, &s.capture, &s.budget);
-        let defer_images = self.inner.defer_images.load(Ordering::Acquire);
-        let is_embed_image_phase =
-            ocr_phase_done && embeds_screen_images(&s, image_embedding);
-        if let Some(gate) = map_gate_state(
-            paused,
-            &decision,
-            defer_images,
-            inputs.user_idle_ms,
-            is_embed_image_phase,
-        ) {
+        if let Some(gate) = map_gate_state(paused, &decision) {
             let changed = {
                 let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
                 let c = st.state != Some(gate);

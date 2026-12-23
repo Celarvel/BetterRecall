@@ -166,7 +166,6 @@ struct SchedulerInner {
     takes: AtomicI64,
     takes_behind: AtomicI64,
     near_dup_text: AtomicI64,
-    defer_images: AtomicBool,
     on_space_ensured: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     rate: Mutex<RateTracker>,
 }
@@ -266,7 +265,6 @@ impl EmbeddingScheduler {
             takes: AtomicI64::new(0),
             takes_behind: AtomicI64::new(0),
             near_dup_text: AtomicI64::new(0),
-            defer_images: AtomicBool::new(false),
             on_space_ensured: Mutex::new(None),
             rate: Mutex::new(RateTracker::default()),
         });
@@ -469,13 +467,6 @@ impl EmbeddingScheduler {
     pub fn enqueue_for_test(&self, jobs: impl IntoIterator<Item = PendingJob>) {
         let mut q = self.inner.qstate.lock().unwrap_or_else(|e| e.into_inner());
         q.queue.extend(jobs);
-    }
-
-    pub fn set_defer_images(&self, on: bool) {
-        let was = self.inner.defer_images.swap(on, Ordering::AcqRel);
-        if was && !on {
-            self.signal();
-        }
     }
 
     pub fn set_on_space_ensured(&self, cb: Arc<dyn Fn() + Send + Sync>) {
@@ -805,7 +796,6 @@ impl EmbeddingScheduler {
         matches!(
             d,
             "battery"
-                | "battery-image"
                 | "fullscreen"
                 | "cpu"
                 | "gpu"
@@ -949,10 +939,6 @@ impl EmbeddingScheduler {
         if !decision.run {
             return decision.next_check;
         }
-        let hold_images = Governance::defer_image_embedding(
-            self.inner.defer_images.load(Ordering::Acquire),
-            inputs.user_idle_ms,
-        );
 
         if !self.has_accepted_space() {
             if let Err(e) = self.inner.worker.prewarm(ct) {
@@ -988,15 +974,7 @@ impl EmbeddingScheduler {
         for _ in 0..decision.batch_size {
             let mut job = {
                 let mut q = self.inner.qstate.lock().unwrap_or_else(|e| e.into_inner());
-                let next = if hold_images {
-                    q.queue.iter().position(|j| !self.embeds_image(j, &s))
-                } else if q.queue.is_empty() {
-                    None
-                } else {
-                    Some(0)
-                };
-                if let Some(i) = next
-                    && !q.queue[i].fresh
+                if q.queue.front().is_some_and(|j| !j.fresh)
                     && self.inner.worker.keyframe_waiting()
                     && !self.inner.worker.parallel_lanes()
                 {
@@ -1004,12 +982,7 @@ impl EmbeddingScheduler {
                         self.set_decision("keyframe-first");
                         return Self::KEYFRAME_FIRST_RETRY;
                     }
-                let Some(j) = next.and_then(|i| q.queue.remove(i)) else {
-                    if hold_images && !q.queue.is_empty() {
-                        drop(q);
-                        self.set_decision("battery-image");
-                        return Duration::from_secs(30);
-                    }
+                let Some(j) = q.queue.pop_front() else {
                     break;
                 };
                 q.in_flight = Some(j.id.clone());

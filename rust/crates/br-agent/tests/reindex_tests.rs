@@ -49,8 +49,8 @@ fn rate_tracker_requires_30s_window_and_computes_ewma_eta() {
 }
 
 #[test]
-fn map_gate_state_maps_paused_governance_and_laptop_deferral() {
-    let _why = br_testwhy::why!("documented: 1c31ecf map_gate_state maps pause, battery, fullscreen, CPU/GPU load, and laptop battery deferral into reindex UI states (agents.md 3.2)");
+fn map_gate_state_maps_pause_and_governance() {
+    let _why = br_testwhy::why!("documented: 1c31ecf map_gate_state maps pause, battery, fullscreen and CPU/GPU load into reindex UI states (agents.md 3.2)");
     let ok = GovernanceDecision {
         run: true,
         reason: "ok",
@@ -68,19 +68,14 @@ fn map_gate_state_maps_paused_governance_and_laptop_deferral() {
     let cpu = GovernanceDecision::defer("cpu", Duration::from_secs(10));
     let gpu = GovernanceDecision::defer("gpu", Duration::from_secs(10));
 
-    assert_eq!(Some("paused"), map_gate_state(true, &ok, false, 0, false));
-    assert_eq!(Some("battery"), map_gate_state(false, &battery, false, 0, false));
-    assert_eq!(Some("busy"), map_gate_state(false, &fullscreen, false, 0, false));
-    assert_eq!(Some("busy"), map_gate_state(false, &cpu, false, 0, false));
-    assert_eq!(Some("busy"), map_gate_state(false, &gpu, false, 0, false));
+    assert_eq!(Some("paused"), map_gate_state(true, &ok));
+    assert_eq!(Some("battery"), map_gate_state(false, &battery));
+    assert_eq!(Some("busy"), map_gate_state(false, &fullscreen));
+    assert_eq!(Some("busy"), map_gate_state(false, &cpu));
+    assert_eq!(Some("busy"), map_gate_state(false, &gpu));
 
-    assert_eq!(Some("battery"), map_gate_state(false, &ok, true, 1_000, true));
-    assert_eq!(None, map_gate_state(false, &ok, true, 1_000, false));
-    assert_eq!(
-        None,
-        map_gate_state(false, &idle, true, Governance::IDLE_DRAIN_MS, true)
-    );
-    assert_eq!(None, map_gate_state(false, &ok, false, 0, true));
+    assert_eq!(None, map_gate_state(false, &idle));
+    assert_eq!(None, map_gate_state(false, &ok));
 }
 
 #[derive(Default)]
