@@ -2483,7 +2483,7 @@ pub fn modal_shown(window: &Window) -> bool {
     modals(|m| m.frame(window_id(window)).modal)
 }
 
-pub fn dialog_shown(window: &Window) -> bool {
+fn dialog_shown(window: &Window) -> bool {
     modals(|m| m.frame(window_id(window)).dialog)
 }
 
