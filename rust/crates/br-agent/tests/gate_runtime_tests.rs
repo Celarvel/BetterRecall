@@ -292,7 +292,7 @@ fn waiting_captures_are_discarded_with_their_reason() {
     let wait = |title: &str| {
         let m = store_screen(&rig, title, Some(&format!("Invoice {title}")));
         rig.rt.capture_event(&m);
-        assert!(until(|| rig.saw(&format!("title {title}")), Duration::from_secs(10)));
+        assert!(until(|| rig.saw(&format!("title {title}")), Duration::from_secs(10)), "{title}");
         m
     };
     let late = |m: &CaptureMeta| {
@@ -327,6 +327,10 @@ fn waiting_captures_are_discarded_with_their_reason() {
     let panicked = wait("panicked");
     rig.rt.on_panic();
     rig.rt.update_lock(false, false, true);
+    // LOCK: a panic drops held runs in two passes, and the second one also takes a run that started in between; each question is answered only after the pass before it.
+    for _ in 0..2 {
+        send_outside(&rig);
+    }
     late(&panicked);
 
     let last = wait("last");
@@ -515,7 +519,28 @@ fn own_saves_are_never_taken_for_outside_changes() {
     assert!(notes.is_empty(), "{} notices", notes.len());
     fs::write(DataPaths::gate_rules_file(rig.dir.path()), "# planted\n").unwrap();
     rig.rt.check_rules_file();
-    assert!(rig.notes.lock().unwrap().iter().any(|n| n.contains("was changed outside BetterRecall")));
+    // LOCK: the folder watcher may have undone the change first; it tells the user after it let go of the file.
+    let told = || rig.notes.lock().unwrap().iter().any(|n| n.contains("was changed outside BetterRecall"));
+    assert!(until(told, Duration::from_secs(10)));
+}
+
+#[test]
+fn an_outside_change_in_a_file_that_is_still_open_is_undone_and_told() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let _why = br_testwhy::why!("verified 2026-12-23: while another program holds the changed rules file open, putting the rules back fails, but the attempt itself wakes the folder watcher again, so the change is undone and told once the file is free");
+    let rig = Rig::new(TWO_RULES);
+    let path = DataPaths::gate_rules_file(rig.dir.path());
+    rig.rt.call(GateCall::Enable { rule: "a".to_string(), on: false, presence_ok: true }, true).unwrap();
+    let good = fs::read(&path).unwrap();
+    fs::write(&path, "# planted\n").unwrap();
+    let held = fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+    std::thread::scope(|s| {
+        s.spawn(|| rig.rt.check_rules_file());
+        std::thread::sleep(Duration::from_millis(500));
+        drop(held);
+    });
+    assert!(until(|| rig.notes.lock().unwrap().iter().any(|n| n.contains("The change was undone")), Duration::from_secs(10)));
+    assert_eq!(fs::read(&path).unwrap(), good);
 }
 
 #[test]
@@ -721,6 +746,11 @@ trigger = { active = true }
 step = [{ let = { x = "state.last" } }, { sleep = "1s" }, { set = { last = "x" } }, { emit = { message = "m", payload = { x = "{{ x }}" } } }, { notify = { text = "sent" } }]
 
 [[rule]]
+name = "blind"
+trigger = { active = true }
+step = [{ sleep = "1s" }, { set = { via = "\"late\"" } }]
+
+[[rule]]
 name = "hears"
 trigger = { message = "m" }
 step = [{ set = { via = "payload.x" } }, { notify = { text = "heard" } }]
@@ -733,7 +763,7 @@ step = [{ set = { via = "\"fresh\"" } }]
 
 #[test]
 fn a_waiting_run_never_writes_a_deleted_value_back_c1() {
-    let _why = br_testwhy::why!("D-1 review C1: a run of another capture, or of a trigger without a capture, that had read a rule variable wrote the deleted text back after its sleep step, itself or by a message to another rule; marked runs stop and no run from before the delete changes a variable");
+    let _why = br_testwhy::why!("D-1 review C1: a run of another capture, or of a trigger without a capture, that had read a rule variable wrote the deleted text back after its sleep step, itself or by a message to another rule; marked runs and runs that read a changed variable stop, and no run from before the delete changes a variable");
     let notice = PurgeNotice {
         reason: "purge".to_string(),
         ids: vec!["a".to_string()],
@@ -759,7 +789,12 @@ fn a_waiting_run_never_writes_a_deleted_value_back_c1() {
     rig.rt.event(GateEvent::Active);
     std::thread::sleep(Duration::from_millis(400));
     rig.rt.on_purged(&notice);
-    assert!(until(|| rig.saw("sent") && rig.saw("heard"), Duration::from_secs(10)));
+    std::thread::sleep(Duration::from_millis(3_000));
+    assert!(!rig.saw("sent") && !rig.saw("heard"), "a run that read the variable without a mark is stopped too");
+    let history = |rule: &str| rig.rt.call(GateCall::History { rule: rule.to_string() }, true).unwrap();
+    assert!(history("unmarked").contains("cancelled: stopped"), "{}", history("unmarked"));
+    assert!(history("blind").contains("skipped: variables were cleared"), "{}", history("blind"));
+    assert!(!saved().contains("late"), "a run from before the delete that read nothing: {}", saved());
     rig.rt.set_enabled(false);
     assert!(!saved().contains("SECRET"), "saved without a mark: {}", saved());
 

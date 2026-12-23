@@ -384,6 +384,61 @@ fn panicking_pipe_call_is_answered_with_internal_error() {
 }
 
 #[test]
+fn a_cancelled_request_stops_and_gets_no_answer_e7() {
+    let _why = br_testwhy::why!("E7: notifications/cancelled was ignored, so an approval prompt stayed open up to 60 s and Allow still ran the tool; the reader cancels the running call, skips a waiting one, and neither is answered");
+    struct WaitFor(Arc<AtomicBool>);
+    impl Read for WaitFor {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            while !self.0.load(Ordering::Acquire) {
+                thread::sleep(Duration::from_millis(2));
+            }
+            Ok(0)
+        }
+    }
+    struct Fresh(Arc<br_mcp::host::CallState>);
+    impl StaleState for Fresh {
+        fn is_stale_now(&self) -> bool {
+            false
+        }
+        fn marked_stale(&self) -> bool {
+            false
+        }
+        fn relayed(&self) -> bool {
+            false
+        }
+        fn calls(&self) -> Arc<br_mcp::host::CallState> {
+            self.0.clone()
+        }
+    }
+    let state = Fresh(Arc::default());
+    let calls = state.0.clone();
+    let running = Arc::new(AtomicBool::new(false));
+    let mut asked = 0;
+    let mut server = McpServer::new(|_| {
+        asked += 1;
+        running.store(true, Ordering::Release);
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while asked == 1 && !calls.token().is_cancelled() && std::time::Instant::now() < end {
+            thread::sleep(Duration::from_millis(5));
+        }
+        PipeAnswer::ok("{}")
+    });
+    let call = |id: u32| format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"tools/call\",\"params\":{{\"name\":\"recall_status\"}}}}\n");
+    let cancel = |id: u32| format!("{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{{\"requestId\":{id}}}}}\n");
+    let calls_in = Cursor::new([call(1), call(2), call(3)].concat().into_bytes());
+    let cancels_in = Cursor::new([cancel(2), cancel(1)].concat().into_bytes());
+    let input = calls_in.chain(WaitFor(running.clone())).chain(cancels_in);
+    let mut out = Vec::new();
+    let started = std::time::Instant::now();
+    McpHost::run(BufReader::new(input), &mut out, &mut server, &state, HostOptions::default());
+    drop(server);
+    assert!(started.elapsed() < Duration::from_secs(8), "the running call did not stop");
+    assert_eq!(asked, 2);
+    let out = String::from_utf8(out).unwrap();
+    assert!(out.lines().count() == 1 && out.contains("\"id\":3"), "{out}");
+}
+
+#[test]
 fn stale_server_with_setup_mutex_relayed_exits_75_without_answering() {
     let _why = br_testwhy::why!("documented: LOCK setup mutex gate (host.rs) makes relayed MCP server exit 75 with no reply so the relay restarts and resends (agents.md 2.1, 3.8)");
     let mutex = TestMutex::create();

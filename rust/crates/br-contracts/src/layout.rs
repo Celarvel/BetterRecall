@@ -115,6 +115,7 @@ impl InstallLayout {
     pub const CLI_SHIM: &'static str = "betterrecall.cmd";
 
     pub const MCP_RELAY_ENV: &'static str = "BETTERRECALL_MCP_RELAY";
+    pub const MCP_STARTED_ENV: &'static str = "BETTERRECALL_MCP_STARTED";
     pub const MCP_RESTART_EXIT_CODE: i32 = 75;
 
     pub const DEV_BUILD_MARKER: &'static str = ".devbuild";

@@ -3,7 +3,7 @@
 
 //! `betterrecall-mcp.exe`: MCP server (inside install folder) or MCP relay (outside install folder).
 
-use std::io::{self, BufReader};
+use std::io::{self, BufReader, Write};
 use std::path::{Path, PathBuf};
 
 use br_contracts::{DataPaths, InstallLayout, PipeNames};
@@ -40,12 +40,18 @@ fn run_server(exe_dir: &Path) -> i32 {
     let setup_mutex = PipeNames::setup_mutex_for(&home);
     let relayed = std::env::var(InstallLayout::MCP_RELAY_ENV).is_ok_and(|v| v == "1");
 
-    let pipe = McpPipe::new(
+    let mut pipe = McpPipe::new(
         pipe_name,
         agent_exe.to_string_lossy().into_owned(),
         setup_mutex,
         relayed,
     );
+    if relayed && std::env::var_os(InstallLayout::MCP_STARTED_ENV).is_some() {
+        pipe = pipe.with_started_note(|line| {
+            let mut out = io::stdout();
+            let _ = writeln!(out, "{line}").and_then(|()| out.flush());
+        });
+    }
     let pipe_ref = &pipe;
     let mut server = McpServer::new(|line| pipe_ref.call(line));
 

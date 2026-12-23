@@ -209,6 +209,7 @@ fn key_id(prefix: &'static str, key: &'static str) -> ElementId {
 enum SettingsDialog {
     ConfirmCloudEnable { provider_label: String },
     ConfirmCloudProvider { provider: String },
+    ConfirmCloudModel { model: String, save: bool },
     ConfirmGateEnable,
     ConfirmShotsEnable,
     ConfirmShotsNoConfirm,
@@ -396,13 +397,27 @@ pub fn render_turn_on_dialog(
     )
 }
 
-// PRIVACY: moving AI Features from this PC to a cloud provider needs the same warning as turning them on with one.
+// PRIVACY: moving AI Features to a cloud provider the user has not accepted yet needs the same warning as turning them on with it.
 fn provider_ends_guarantee(original: &crate::mock::Settings, working: &crate::mock::Settings, picked: &str) -> bool {
     let mut next = working.ai.clone();
     next.provider = picked.to_string();
-    crate::mock::ai_ends_guarantee(&next)
-        && !crate::mock::ai_ends_guarantee(&working.ai)
-        && !crate::mock::ai_ends_guarantee(&original.ai)
+    let accepted = |ai: &crate::mock::AiSettings| crate::mock::ai_ends_guarantee(ai) && ai.provider == picked;
+    crate::mock::ai_ends_guarantee(&next) && !accepted(&working.ai) && !accepted(&original.ai)
+}
+
+// PRIVACY: `leaves_pc` comes from the server's own list when it has the model, since a name alone does not show every model that runs in the cloud.
+fn local_model_ends_guarantee(
+    original: &crate::mock::Settings,
+    working: &crate::mock::Settings,
+    picked: &str,
+    leaves_pc: bool,
+    accepted: Option<&str>,
+) -> bool {
+    let local = |ai: &crate::mock::AiSettings| ai.enabled && ai.provider == br_contracts::AiDefaults::LOCAL;
+    leaves_pc
+        && local(&working.ai)
+        && accepted != Some(picked)
+        && !(local(&original.ai) && original.ai.model.trim() == picked)
 }
 
 fn dialog_drops_on_lock(d: &SettingsDialog) -> bool {
@@ -492,6 +507,7 @@ pub struct SettingsShellView {
     ai_key_error: Option<String>,
     local_key_input: Entity<InputState>,
     local_probe: Option<crate::mock::LocalAiProbe>,
+    cloud_model_accepted: Option<String>,
     local_error: Option<String>,
     local_found: Option<Vec<crate::mock::LocalAiFound>>,
     local_sync_pending: bool,
@@ -648,6 +664,7 @@ impl SettingsShellView {
             ai_key_error: None,
             local_key_input,
             local_probe: None,
+            cloud_model_accepted: None,
             local_error: None,
             local_found: None,
             local_sync_pending: false,
@@ -1715,6 +1732,13 @@ impl SettingsShellView {
             };
             self.save_bar = Some((InfoBarSeverity::Error, msg));
             self.reembed_confirmed = None;
+            cx.notify();
+            return;
+        }
+
+        let model = self.editor.working.ai.model.trim().to_string();
+        if self.cloud_model_needs_consent(&model) {
+            self.dialog = Some(SettingsDialog::ConfirmCloudModel { model, save: true });
             cx.notify();
             return;
         }
@@ -3434,7 +3458,20 @@ impl SettingsShellView {
     }
 
     fn local_model_leaves_pc(&self) -> bool {
-        let model = self.editor.working.ai.model.trim();
+        self.model_leaves_pc(self.editor.working.ai.model.trim())
+    }
+
+    fn cloud_model_needs_consent(&self, model: &str) -> bool {
+        local_model_ends_guarantee(
+            &self.editor.original,
+            &self.editor.working,
+            model,
+            self.model_leaves_pc(model),
+            self.cloud_model_accepted.as_deref(),
+        )
+    }
+
+    fn model_leaves_pc(&self, model: &str) -> bool {
         self.local_probe
             .as_ref()
             .and_then(|p| p.models.iter().find(|m| m.id == model))
@@ -3872,7 +3909,9 @@ impl SettingsShellView {
     }
 
     fn pick_dropdown(&mut self, key: &'static str, val: String) {
-        if key == LOCAL_MODEL_KEY {
+        if key == LOCAL_MODEL_KEY && self.cloud_model_needs_consent(&val) {
+            self.dialog = Some(SettingsDialog::ConfirmCloudModel { model: val, save: false });
+        } else if key == LOCAL_MODEL_KEY {
             self.pick_local_model(&val);
         } else if key == "ocr.engine" {
             if let Some(pick) = OcrEngineChoice::from_value(&val) {
@@ -4075,6 +4114,34 @@ impl SettingsShellView {
                     cx.listener(move |this, _, _, cx| {
                         this.dialog = None;
                         this.editor.set_choice("ai.provider", provider.clone());
+                        cx.notify();
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
+            SettingsDialog::ConfirmCloudModel { model, save } => {
+                let save = *save;
+                let w = TurnOnWarning::Cloud { provider_label: model.clone() };
+                let model = model.clone();
+                Some(render_content_dialog_scroll(
+                    "settings-ai-model-confirm",
+                    w.title(),
+                    body(w.message()).text_color(t.text_primary).into_any_element(),
+                    tr("Switch and end guarantee"),
+                    tr("Cancel"),
+                    true,
+                    t,
+                    cx.listener(move |this, _, window, cx| {
+                        this.dialog = None;
+                        this.cloud_model_accepted = Some(model.clone());
+                        if save {
+                            this.save_changes(window, cx);
+                        } else {
+                            this.pick_local_model(&model);
+                        }
                         cx.notify();
                     }),
                     cx.listener(|this, _, _, cx| {
@@ -7130,7 +7197,7 @@ mod passphrase_note_tests {
 
 #[cfg(test)]
 mod cloud_consent_tests {
-    use super::{TurnOnWarning, provider_ends_guarantee};
+    use super::{TurnOnWarning, local_model_ends_guarantee, provider_ends_guarantee};
     use crate::mock::Settings;
 
     #[test]
@@ -7163,7 +7230,29 @@ mod cloud_consent_tests {
 
         let mut cloud = saved.clone();
         cloud.ai.provider = "gemini".to_string();
-        assert!(!provider_ends_guarantee(&cloud, &cloud, "claude"));
-        assert!(!provider_ends_guarantee(&cloud, &saved, "claude"), "the saved provider is already a cloud one");
+        assert!(!provider_ends_guarantee(&cloud, &saved, "gemini"), "back to the saved provider");
+    }
+
+    #[test]
+    fn another_cloud_provider_or_a_cloud_model_asks_again_r4() {
+        let _why = br_testwhy::why!("s21 H review R4: the accepted warning names one provider, but moving to another cloud provider, or picking a model that runs in the cloud under Local AI, asked nothing");
+        let mut saved = Settings::default();
+        saved.ai.enabled = true;
+        saved.ai.provider = "gemini".to_string();
+        assert!(provider_ends_guarantee(&saved, &saved, "claude"));
+        assert!(!provider_ends_guarantee(&saved, &saved, "gemini"));
+        saved.ai.provider = "local".to_string();
+        saved.ai.model = "llama3.2:3b".to_string();
+        let mut typed = saved.clone();
+        typed.ai.model = "my-proxy-model".to_string();
+        assert!(local_model_ends_guarantee(&saved, &saved, "my-proxy-model", true, None), "the server says it runs elsewhere");
+        assert!(local_model_ends_guarantee(&saved, &typed, "my-proxy-model", true, None), "typed, asked on Save");
+        assert!(!local_model_ends_guarantee(&saved, &typed, "my-proxy-model", true, Some("my-proxy-model")));
+        assert!(!local_model_ends_guarantee(&saved, &saved, "qwen3:8b", false, None));
+        assert!(!local_model_ends_guarantee(&typed, &typed, "my-proxy-model", true, None), "saved before");
+        let mut off = saved.clone();
+        off.ai.enabled = false;
+        assert!(!local_model_ends_guarantee(&off, &off, "my-proxy-model", true, None));
+        assert!(local_model_ends_guarantee(&off, &typed, "my-proxy-model", true, None), "turned on with it");
     }
 }
