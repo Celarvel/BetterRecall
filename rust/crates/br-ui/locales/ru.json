@@ -390,6 +390,7 @@
  "Checking…": "Проверка…",
  "Checks Windows for signs of backdoors at start and once a day.": "Проверяет Windows на признаки бэкдоров при запуске и раз в день.",
  "Choose a new unlock password. Windows Hello confirms it is you.": "Задайте новый пароль разблокировки. Windows Hello подтвердит личность.",
+ "Choose a passphrase for the key that protects your history. BetterRecall asks for it when it starts. It is separate from the unlock password. 8 to 1024 characters. If you forget it, only a recovery code opens your history.": "Выберите кодовую фразу для ключа, который защищает вашу историю. BetterRecall запрашивает её при запуске. Она не связана с паролем разблокировки. От 8 до 1024 символов. Если вы её забудете, историю откроет только код восстановления.",
  "Choose a passphrase for your history. Windows Hello confirms it is you.": "Задайте кодовую фразу для истории. Windows Hello подтвердит личность.",
  "Choose file": "Выбрать файл",
  "Choose how much processor, graphics, and storage BetterRecall uses": "Выберите, сколько ресурсов процессора, графики и диска использует BetterRecall",
