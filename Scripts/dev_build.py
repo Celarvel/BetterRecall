@@ -14,7 +14,8 @@ CARGO_TARGET_DIR overrides both.
 The output folder gets a .devbuild marker: an agent started from it refuses the real data folder
 (%LOCALAPPDATA%\BetterRecall) unless given --allow-default-home.
 --release (implied for an output folder under artifacts/release): no marker, third-party
-licence notices in LICENSES/third-party, no .pdb, .lib or createdump.exe (Scripts/release_layout.py).
+licence notices in LICENSES/third-party, no .pdb, .lib or createdump.exe (Scripts/release_layout.py), and no folder or
+account name of the build PC in any program (build_env.shipped_env, checked after the build).
 --trust-root DIR embeds trust-1.json and trust-1.sig.json (sets BR_TRUST_ROOT for Rust builds).
 """
 import argparse
@@ -52,6 +53,7 @@ RUST_EXES = {
 TRAY_ICONS = ("tray-dark.ico", "tray-light.ico")
 UI_EXE = "BetterRecall.UI.exe"  # InstallLayout.UiExe; the agent trusts and starts ui\BetterRecall.UI.exe
 DEV_MARKER = release_layout.DEV_MARKER  # InstallLayout.DevBuildMarker
+DEV_ENV = "BR_DEV_BUILD"  # set by build_installer.py --dev
 
 
 def dev_home() -> Path:
@@ -122,6 +124,10 @@ def _self_test() -> None:
     print("dev_build self-test ok")
 
 
+def program_files(layout: Path) -> list[Path]:
+    return sorted(p for p in layout.rglob("*") if p.suffix.lower() in (".exe", ".dll"))
+
+
 def crt_static_target_dir(env: dict[str, str]) -> Path:
     """Own target dir for static-CRT builds (RUSTFLAGS differ, so sharing would rebuild everything each time)."""
     base = Path(env["CARGO_TARGET_DIR"]) if env.get("CARGO_TARGET_DIR") else (ROOT / "artifacts" / "cargo")
@@ -137,13 +143,15 @@ def ui_build_env(env: dict[str, str], trust_root: Path | None) -> dict[str, str]
     return ui_env
 
 
-def build_ui(dest: Path, config: str, env: dict[str, str], trust_root: Path | None = None) -> None:
+def build_ui(dest: Path, config: str, env: dict[str, str], trust_root: Path | None = None, shipped: bool = False) -> None:
     """br-ui with a static CRT: the UI then starts on a PC without the VC++ runtime (docs/gpui-spike-report.md)."""
     if not shutil.which("cargo"):
         sys.exit("cargo not found on PATH; install Rust via rustup (https://rustup.rs)")
     ui_env = ui_build_env(env, trust_root)
     ui_env["RUSTFLAGS"] = (ui_env.get("RUSTFLAGS", "").strip() + " -C target-feature=+crt-static").strip()
     target = crt_static_target_dir(env)
+    if shipped:
+        ui_env = build_env.shipped_env(ui_env, cargo_target_dir(env))
     release = config.lower() == "release"
     run(["cargo", "build", "-p", "br-ui", "-j", build_jobs(), "--target-dir", str(target), *(["--release"] if release else [])],
         ui_env, cwd=ROOT / "rust")
@@ -162,7 +170,7 @@ def cargo_target_dir(env: dict[str, str]) -> Path:
     return (Path(env["CARGO_TARGET_DIR"]) if env.get("CARGO_TARGET_DIR") else (ROOT / "artifacts" / "cargo")).resolve()
 
 
-def build_rust(projects: list[str], dest_root: Path, config: str, env: dict[str, str]) -> None:
+def build_rust(projects: list[str], dest_root: Path, config: str, env: dict[str, str], shipped: bool = False) -> None:
     """One cargo run for every selected non-UI exe, then each exe, its native DLLs and the tray icons into the layout."""
     selected = [p for p in projects if p in RUST_EXES]
     if not selected:
@@ -171,6 +179,8 @@ def build_rust(projects: list[str], dest_root: Path, config: str, env: dict[str,
         sys.exit("cargo not found on PATH; install Rust via rustup (https://rustup.rs)")
     release = config.lower() == "release"
     target = cargo_target_dir(env)
+    if shipped:
+        env = build_env.shipped_env(env, target)
     pkgs = [arg for p in selected for arg in ("-p", RUST_EXES[p][0])]
     run(["cargo", "build", *pkgs, "-j", build_jobs(), "--target-dir", str(target), *(["--release"] if release else [])],
         env, cwd=ROOT / "rust")
@@ -233,7 +243,9 @@ def main() -> None:
         build_env.dev_env(rust_env)
         run(["cargo", "test", "--workspace"], rust_env, cwd=ROOT / "rust")
 
-    if not (a.release or (ROOT / "artifacts" / "release") in out.parents):
+    release_out = a.release or (ROOT / "artifacts" / "release") in out.parents
+    shipped = release_out and not env.get(DEV_ENV)
+    if not release_out:
         env["CARGO_TARGET_DIR"] = str(build_env.target_dir(env=env))
     publish_env = strip_trust_root_env(env)
     trust_root: Path | None = None
@@ -252,16 +264,18 @@ def main() -> None:
         dest.mkdir(parents=True, exist_ok=True)
     # The UI builds into its own static-CRT target folder, so both cargo runs can go at once.
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        jobs = [pool.submit(build_rust, only, out, a.config, publish_env)]
+        jobs = [pool.submit(build_rust, only, out, a.config, publish_env, shipped)]
         if "UI" in only:
-            jobs.append(pool.submit(build_ui, out / LAYOUT["UI"], a.config, env, trust_root))
+            jobs.append(pool.submit(build_ui, out / LAYOUT["UI"], a.config, env, trust_root, shipped))
         for job in jobs:
             job.result()
 
-    if a.release or (ROOT / "artifacts" / "release") in out.parents:
+    if release_out:
         if a.run:
             sys.exit("--run needs a dev build (a release layout has no .devbuild marker)")
         release_layout.finish(out)
+        if shipped:
+            build_env.assert_no_build_paths(program_files(out), cargo_target_dir(env))
         print(f"\nrelease layout: {out}")
         return
 
