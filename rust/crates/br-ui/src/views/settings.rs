@@ -408,7 +408,14 @@ fn provider_ends_guarantee(original: &crate::mock::Settings, working: &crate::mo
 
 fn drops_on_leave(d: Option<&SettingsDialog>, passphrase_waits: bool) -> bool {
     passphrase_waits
-        || matches!(d, Some(SettingsDialog::PresencePrompt { .. } | SettingsDialog::PassphraseRescue { .. }))
+        || matches!(
+            d,
+            Some(
+                SettingsDialog::PresencePrompt { .. }
+                    | SettingsDialog::PassphrasePrompt { .. }
+                    | SettingsDialog::PassphraseRescue { .. }
+            )
+        )
 }
 
 fn dialog_drops_on_lock(d: &SettingsDialog) -> bool {
@@ -512,6 +519,7 @@ pub struct SettingsShellView {
     outside_error: Option<String>,
     outside_presence: PresencePrompt,
     new_passphrase: Option<(Zeroizing<String>, bool)>,
+    visit: DialogEpoch,
     outside_editing: bool,
     outside_answering: Option<String>,
     local_api: LocalApiState,
@@ -682,6 +690,7 @@ impl SettingsShellView {
             outside_error: None,
             outside_presence: PresencePrompt::new(window, cx),
             new_passphrase: None,
+            visit: DialogEpoch::default(),
             outside_editing: false,
             outside_answering: None,
         };
@@ -995,6 +1004,7 @@ impl SettingsShellView {
             if matches!(self.dialog, Some(SettingsDialog::RecoveryShow { .. })) {
                 self.save_bar = Some((InfoBarSeverity::Warning, tr(RECOVERY_LOST_TEXT).to_string()));
             }
+            self.visit.close();
             if self.dialog.as_ref().is_some_and(dialog_drops_on_lock) {
                 self.dialog = None;
                 self.dialog_epoch.close();
@@ -1054,6 +1064,7 @@ impl SettingsShellView {
 
     // PRIVACY: A check that is still running when Settings is left must not save or turn anything on.
     pub fn on_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.visit.close();
         if drops_on_leave(self.dialog.as_ref(), self.new_passphrase.is_some()) {
             self.cancel_dialog(window, cx);
         }
@@ -1751,10 +1762,12 @@ impl SettingsShellView {
             download_target_after_save(&self.editor.original, &self.editor.working);
         let working = self.editor.working.clone();
         self.sent = Some(self.editor.clone());
+        let visit = self.visit.ticket();
         self.run_agent_call(
             move |agent| agent.apply_settings(working),
             move |this, res, window, cx| {
                 let saved = res.is_ok();
+                let allow_presence_retry = allow_presence_retry && visit.is_open();
                 this.finish_save(
                     res,
                     theme_changed,
@@ -1852,14 +1865,24 @@ impl SettingsShellView {
     }
 
     fn ask_presence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rescue = self.new_passphrase.as_ref().is_some_and(|(_, for_save)| !for_save);
+        if rescue && self.agent.password_status().set {
+            self.ask_presence_password(window, cx);
+            return;
+        }
         match decide_presence_start(self.agent.as_ref()) {
             PresenceStart::NeedsPassword => self.ask_presence_password(window, cx),
             PresenceStart::RunHello => {
-                let for_passphrase = self.new_passphrase.is_some();
+                let visit = self.visit.ticket();
                 self.run_agent_call(
                     move |agent| agent.confirm_presence(None),
                     move |this, confirm_res, window, cx| {
-                        if for_passphrase && this.new_passphrase.is_none() {
+                        if !visit.is_open() {
+                            this.reembed_confirmed = None;
+                            this.save_bar = Some((
+                                InfoBarSeverity::Warning,
+                                tr(PRESENCE_CANCEL_TEXT).to_string(),
+                            ));
                             return;
                         }
                         match classify_hello_presence(
@@ -1921,6 +1944,7 @@ impl SettingsShellView {
         cx: &mut Context<Self>,
     ) {
         let ticket = self.dialog_epoch.ticket();
+        let visit = self.visit.ticket();
         self.run_agent_call(
             move |agent| {
                 let res = agent.passphrase_rescue(&pass);
@@ -1941,7 +1965,7 @@ impl SettingsShellView {
                         InfoBarSeverity::Success,
                         tr("Your data key is now protected by the passphrase.").to_string(),
                     ));
-                    if for_save {
+                    if for_save && visit.is_open() {
                         this.rebase_on(this.agent.settings(), window, cx);
                         this.save_changes_inner(true, window, cx);
                     } else {
@@ -7166,6 +7190,12 @@ mod s19_lock_tests {
         assert!(drops_on_leave(Some(&SettingsDialog::PresencePrompt { error: None }), false));
         assert!(!drops_on_leave(None, false));
         assert!(!drops_on_leave(Some(&SettingsDialog::RecoveryShow { code: "x".into() }), false));
+    }
+
+    #[test]
+    fn leaving_settings_drops_a_save_that_waits_for_the_old_passphrase_l3() {
+        let _why = br_testwhy::why!("L3: leaving Settings while a check was still running saved the settings when its answer came; the passphrase question of a save ends on leave like the other checks");
+        assert!(drops_on_leave(Some(&SettingsDialog::PassphrasePrompt { error: None }), false));
     }
 
     #[test]
