@@ -1281,6 +1281,7 @@ pub struct SwitchReader {
     worker_free_flag: AtomicBool,
     delay_ms: AtomicU64,
     never_ends: AtomicUsize,
+    pub cut_off_after: Mutex<Vec<Duration>>,
     pub calls: AtomicUsize,
     pub last_w: Mutex<i32>,
     pub last_h: Mutex<i32>,
@@ -1304,6 +1305,7 @@ impl SwitchReader {
             worker_free_flag: AtomicBool::new(true),
             delay_ms: AtomicU64::new(0),
             never_ends: AtomicUsize::new(0),
+            cut_off_after: Mutex::new(Vec::new()),
             calls: AtomicUsize::new(0),
             last_w: Mutex::new(0),
             last_h: Mutex::new(0),
@@ -1371,7 +1373,9 @@ impl KeyframeReader for SwitchReader {
             .try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1))
             .is_ok();
         let d = if stuck { 120_000 } else { self.delay_ms.load(Ordering::Acquire) };
+        let started = std::time::Instant::now();
         if d > 0 && ct.wait_timeout(Duration::from_millis(d)) {
+            self.cut_off_after.lock().unwrap_or_else(|e| e.into_inner()).push(started.elapsed());
             return Err(WorkerError::Cancelled);
         }
         if ct.is_cancelled() {

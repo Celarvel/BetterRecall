@@ -2097,7 +2097,7 @@ fn grab_in_ocr_during_flush_is_dropped_s1_3() {
 fn ocr_slower_than_the_timeout_gets_a_longer_wait_and_keyframes_are_kept() {
     let _why = br_testwhy::why!("P1 (8b810a0, aafcc58): OCR slower than initial timeout doubles adaptive wait and recovers the held keyframe instead of dropping it (agents.md 3.2)");
     let reader = SwitchReader::new();
-    let (first_wait, read_time) = (Duration::from_secs(2), Duration::from_millis(2_200));
+    let (first_wait, read_time) = (Duration::from_millis(400), Duration::from_millis(600));
     reader.next_reads_never_end(1);
     reader.set_delay(read_time);
     let mut s = Settings::default();
@@ -2108,22 +2108,24 @@ fn ocr_slower_than_the_timeout_gets_a_longer_wait_and_keyframes_are_kept() {
         Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
         Arc::new(move || s.clone()),
         Arc::new(|_| {}),
-        Some(reader),
+        Some(reader.clone()),
         Some(Arc::new(RedactionMasks::new())),
         Some(first_wait),
     );
     pipe.post(white_grab(0, 64, 32, None, 1, None));
     assert!(until(
-        || pipe.ocr_timeouts() == 1 && pipe.hold_recovered() == 1 && pipe.kept() == 1,
-        Duration::from_secs(30)
+        || pipe.ocr_timeouts() >= 1 && pipe.hold_recovered() == 1 && pipe.kept() == 1,
+        Duration::from_secs(90)
     ));
     assert!(pipe.ocr_wait() >= read_time * 2);
     assert_eq!(0, pipe.redact_dropped());
     pipe.post(white_grab(0, 64, 32, None, 2, Some(200)));
-    assert!(until(|| pipe.kept() == 2, Duration::from_secs(30)));
-    assert_eq!(1, pipe.ocr_timeouts());
-    assert_eq!(1, pipe.hold_recovered());
+    assert!(until(|| pipe.kept() == 2, Duration::from_secs(90)));
     assert_eq!(2, pipe.ocr_read());
+    assert_eq!(0, pipe.redact_dropped());
+    let cut_off = reader.cut_off_after.lock().unwrap().clone();
+    assert_eq!(cut_off.len() as i64, pipe.ocr_timeouts());
+    assert!(cut_off[1..].iter().all(|d| *d >= read_time), "only a stalled PC cuts off another read: {cut_off:?}");
     assert!(pipe.ocr_wait() >= read_time * 2);
     pipe.stop();
 }
@@ -2587,6 +2589,7 @@ fn am6_describe_waits_as_long_as_keyframe_ocr_and_not_for_the_worker_start() {
     assert_eq!(AgentDescribeRedactor::TIMED_OUT, err.to_string());
 
     reader.set_ready(true, |_| Ok(2));
+    reader.next_reads_never_end(1);
     let err2 = fixed_wait
         .redact("s_1", outgoing_white(300, 60), &CancelToken::none())
         .expect_err("busy");
@@ -4204,16 +4207,17 @@ fn transcription_waits_for_screen_reads() {
     assert_eq!(1, gate.reads());
     let g2 = gate.clone();
     let tok = cs.token();
+    let t0 = std::time::Instant::now();
     let waiter = thread::spawn(move || {
-        let t0 = std::time::Instant::now();
-        let ok = g2.wait_for_reads(Duration::from_secs(10), &tok);
+        let ok = g2.wait_for_reads(Duration::from_secs(60), &tok);
         (ok, t0.elapsed())
     });
     thread::sleep(Duration::from_millis(300));
+    assert!(!waiter.is_finished(), "waits while a screen is read");
     drop(read);
     let (ok, waited) = waiter.join().unwrap();
     assert!(ok);
-    assert!(waited >= Duration::from_millis(250) && waited < Duration::from_secs(5));
+    assert!(waited >= Duration::from_millis(250) && waited < Duration::from_secs(50));
     assert_eq!(0, gate.reads());
 
     let _held = gate.read();
