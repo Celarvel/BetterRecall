@@ -29,7 +29,7 @@
  "Deleting BetterRecall data...": "BetterRecall 데이터를 삭제하는 중...",
  "Downloading models...": "모델을 다운로드하는 중...",
  "Everything is encrypted on this PC and locked behind Windows Hello or your password. The panic key locks it at once.": "모든 데이터는 이 PC에서 암호화되고 Windows Hello 또는 비밀번호로 잠깁니다. 긴급 키를 누르면 즉시 잠깁니다.",
- "Everything, including instant replay, sound and search by picture.": "인스턴트 리플레이, 소리, 이미지 검색을 포함한 모든 기능.",
+ "Everything, including search by picture, sound, and instant replay, which keeps the last 2 minutes of screen and sound in memory.": "이미지 검색, 소리, 그리고 화면과 소리의 최근 2분을 메모리에 보관하는 인스턴트 리플레이를 포함한 모든 기능.",
  "Extracting files...": "파일 압축을 푸는 중...",
  "Find anything that was on your screen by the words in it or by what they mean, even text inside images and videos.": "화면에 있었던 내용을 그 안의 단어나 뜻으로 찾을 수 있습니다. 이미지와 동영상 속 텍스트도 포함됩니다.",
  "Find anything that was on your screen by the words in it, even text inside images and videos, or by what it looked like.": "화면에 표시된 모든 것을 그 안의 단어나 생김새로 찾을 수 있습니다. 이미지와 동영상 속 텍스트도 찾습니다.",

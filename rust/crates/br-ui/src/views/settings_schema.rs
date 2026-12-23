@@ -1326,7 +1326,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "privacy.redactPasswords", group: "redaction", kind: SettingKind::Bool,
         label: "Hide passwords",
-        description: Some("Black out password boxes in the active window and text after labels such as \"Password:\" in screenshots and replays."),
+        description: Some("Black out password boxes in the active window and text after labels such as \"Password:\" in everything BetterRecall saves."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
