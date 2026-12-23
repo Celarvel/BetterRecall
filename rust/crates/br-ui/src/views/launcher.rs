@@ -1471,7 +1471,9 @@ impl LauncherView {
                         this.results_key = this.search_key.clone();
                         this.rebuild_flat();
                         let total = this.total_result_count();
-                        this.message_text = result_message(total, resp.degraded.as_deref());
+                        let images = crate::views::edition::is_on(br_contracts::Feature::ImageSearch, &this.agent.settings());
+                        let message = if images { result_message } else { result_message_without_images };
+                        this.message_text = message(total, resp.degraded.as_deref());
                         let kept_at = place
                             .selected
                             .and_then(|id| this.flat_results.iter().position(|i| i.id == id));
@@ -3909,6 +3911,17 @@ fn result_message(total: usize, degraded: Option<&str>) -> String {
     }
 }
 
+fn result_message_without_images(total: usize, degraded: Option<&str>) -> String {
+    let count = trn(total as i64, "1 result", "{0} results");
+    match (total, degraded) {
+        (0, Some("vector")) => tr("No text matches. Search by meaning is starting; try again in a few seconds.").to_string(),
+        (0, Some("vector-unavailable")) => tr("No text matches. Search by meaning is unavailable right now.").to_string(),
+        (_, Some("vector")) => trf("{0}, text matches only: search by meaning is starting, try again in a few seconds", &[&count]),
+        (_, Some("vector-unavailable")) => trf("{0}, text matches only: search by meaning is unavailable", &[&count]),
+        _ => result_message(total, degraded),
+    }
+}
+
 fn results_are_stale(busy: bool, results_query: &str, current: &str) -> bool {
     busy && !results_query.is_empty() && results_query != current
 }
@@ -3966,6 +3979,18 @@ mod search_key_tests {
         assert!(!results_are_stale(false, "settings", "BetterRecall"));
         assert!(!results_are_stale(true, "BetterRecall", "BetterRecall"));
         assert!(!results_are_stale(true, "", "BetterRecall"));
+    }
+
+    #[test]
+    fn lite_result_line_names_no_visual_search() {
+        let _why = br_testwhy::why!("0.8.0 Optiplex, 0.7.1 too: without the search model the search window of Lite said that visual search is unavailable, but Lite has none");
+        for total in [0, 1, 60] {
+            for degraded in ["vector", "vector-unavailable"] {
+                let text = super::result_message_without_images(total, Some(degraded));
+                assert!(text.to_lowercase().contains("search by meaning") && !text.to_lowercase().contains("visual"), "{text}");
+            }
+            assert_eq!(super::result_message(total, None), super::result_message_without_images(total, None));
+        }
     }
 
     #[test]

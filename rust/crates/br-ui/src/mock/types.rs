@@ -965,7 +965,7 @@ impl ModelsList {
 }
 
 pub const SEARCH_MODELS_MISSING_TITLE: &str = "Search models are not installed";
-pub const SEARCH_MODELS_MISSING_TEXT: &str = "Captures are not indexed, so the timeline and search stay empty. Download the models in Settings > Inference & Performance > Models.";
+pub const SEARCH_MODELS_MISSING_TEXT: &str = "New screens do not show in Timeline and Search until the models are installed. Until then, search finds older captures by their words only. Download the models in Settings > Inference & Performance > Models.";
 
 #[derive(Debug, Clone)]
 pub struct UpdateStatus {
