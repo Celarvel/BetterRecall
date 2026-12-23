@@ -218,10 +218,11 @@ pub fn find_native_dll(file_name: &str) -> Option<PathBuf> {
         }
     }
 
-    for anchor in [Some(PathBuf::from(env!("CARGO_MANIFEST_DIR"))), Some(exe_dir.to_path_buf())]
-        .into_iter()
-        .flatten()
-    {
+    #[cfg(debug_assertions)]
+    let source_dir = Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+    #[cfg(not(debug_assertions))]
+    let source_dir: Option<PathBuf> = None;
+    for anchor in [source_dir, Some(exe_dir.to_path_buf())].into_iter().flatten() {
         let mut cur: Option<&Path> = Some(anchor.as_path());
         while let Some(d) = cur {
             let bin_dir = d.join("artifacts").join("bin").join("BetterRecall.Worker");
