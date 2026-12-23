@@ -42,7 +42,9 @@ fn error_field(msg: &str) -> ErrField {
 
 fn error_field_in<'a>(msg: &str, tr: impl Fn(&'static str) -> &'a str) -> ErrField {
     let is = |en: &'static str| msg == en || msg == tr(en);
-    if is("Enter your recovery code.") || msg.to_ascii_lowercase().contains("recovery code") {
+    if is("Enter your recovery code.")
+        || is("This code belongs to an earlier history.")
+        || msg.to_ascii_lowercase().contains("recovery code") {
         ErrField::Code
     } else if is("The new passwords do not match.") {
         ErrField::Confirm
@@ -222,6 +224,14 @@ impl UnlockPanelView {
             &self.code_input,
         ] {
             inp.update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
+        }
+    }
+
+    pub fn on_reconnected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.last_mode == Some(effective_unlock_mode(self.agent.as_ref())) {
+            self.load_code_status(cx);
+        } else {
+            self.refresh(true, window, cx);
         }
     }
 
@@ -545,7 +555,7 @@ impl Render for UnlockPanelView {
         } else if reset_mode {
             if pw_status.hello_available {
                 "Choose a new unlock password. Windows Hello confirms it is you."
-            } else if self.recovery_set == Some(true) {
+            } else if self.recovery_set != Some(false) {
                 "Enter your recovery code and choose a new unlock password."
             } else {
                 "This PC has no Windows Hello and no recovery code, so the password cannot be reset. You can delete everything and start over."
@@ -553,7 +563,7 @@ impl Render for UnlockPanelView {
         } else {
             body_text
         };
-        let reset_possible = pw_status.hello_available || self.recovery_set == Some(true);
+        let reset_possible = pw_status.hello_available || self.recovery_set != Some(false);
         let new_form = setup_mode || (reset_mode && reset_possible);
         let pass_mode = mode != EffectiveUnlockMode::Hello && !reset_mode && !code_mode;
         let offer = code_offer(mode, self.recovery_set);
