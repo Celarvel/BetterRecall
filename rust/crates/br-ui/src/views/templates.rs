@@ -857,36 +857,31 @@ pub fn spawn_live_image_fetch<V: 'static>(
     .detach();
 }
 
+#[derive(Default)]
 pub struct TransferRate {
-    last_bytes: u64,
-    last_at: std::time::Instant,
-}
-
-impl Default for TransferRate {
-    fn default() -> Self {
-        Self::new()
-    }
+    last: Option<(u64, std::time::Instant)>,
 }
 
 impl TransferRate {
     pub fn new() -> Self {
-        Self {
-            last_bytes: 0,
-            last_at: std::time::Instant::now(),
-        }
+        Self::default()
     }
 
     pub fn sample(&mut self, now: std::time::Instant, done_bytes: u64, bps: &mut f64) {
-        let dt = now.duration_since(self.last_at).as_secs_f64();
-        if dt >= 0.1 && done_bytes >= self.last_bytes {
-            let instant = (done_bytes - self.last_bytes) as f64 / dt;
+        let Some((last_bytes, last_at)) = self.last.filter(|(b, _)| done_bytes >= *b) else {
+            self.last = Some((done_bytes, now));
+            *bps = 0.0;
+            return;
+        };
+        let dt = now.duration_since(last_at).as_secs_f64();
+        if dt >= 0.1 {
+            let instant = (done_bytes - last_bytes) as f64 / dt;
             *bps = if *bps <= 0.0 {
                 instant
             } else {
                 *bps * 0.6 + instant * 0.4
             };
-            self.last_bytes = done_bytes;
-            self.last_at = now;
+            self.last = Some((done_bytes, now));
         }
     }
 }
@@ -894,6 +889,22 @@ impl TransferRate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bytes_of_an_earlier_download_are_no_speed_ui_1() {
+        let _why = br_testwhy::why!("UI-1 (4bd6e7ab): the first poll of a download the agent started counted everything downloaded so far as one second (3000 MB/s); the first sample, and one with fewer bytes, only store the start");
+        let t0 = std::time::Instant::now();
+        let at = |s: u64| t0 + std::time::Duration::from_secs(s);
+        let (mut rate, mut bps) = (TransferRate::new(), 5.0);
+        rate.sample(at(1), 3_000_000_000, &mut bps);
+        assert_eq!(0.0, bps);
+        rate.sample(at(2), 3_001_000_000, &mut bps);
+        assert_eq!(1_000_000.0, bps);
+        rate.sample(at(3), 500_000, &mut bps);
+        assert_eq!(0.0, bps, "a new download starts again");
+        rate.sample(at(4), 2_500_000, &mut bps);
+        assert_eq!(2_000_000.0, bps);
+    }
 
     #[test]
     fn fallback_png_encoder_produces_valid_png_header() {
