@@ -112,7 +112,7 @@ impl RenderOnce for FluentBreadcrumb {
                 CrumbKind::Heading => item
                     .role(Role::Heading)
                     .aria_level(1)
-                    .flex_none()
+                    .flex_shrink(0.001)
                     .max_w_full()
                     .text_color(t.text_primary)
                     .when_some(self.heading_focus.clone(), |d, h| d.track_focus(&h)),

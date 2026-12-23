@@ -1691,8 +1691,10 @@ impl MainShell {
             .child(
                 caption(state_str)
                     .text_color(t.text_secondary)
-                    .flex_shrink_0()
-                    .whitespace_nowrap(),
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis(),
             )
             .child(
                 caption(status_str)
