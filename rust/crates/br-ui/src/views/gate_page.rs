@@ -58,6 +58,10 @@ enum GateDialog {
     Review {
         lines: Vec<(String, String)>,
     },
+    ImportReplace {
+        toml: String,
+        lines: Vec<(String, String)>,
+    },
     LockedNotice,
 }
 
@@ -666,6 +670,31 @@ impl GateView {
         self.banner = None;
         cx.notify();
         let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let old = cx.background_spawn(async move { agent.gate_get() }).await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                match old.map(|old| replaced_rules(&old, &toml)) {
+                    Ok(lines) if lines.is_empty() => this.import_now(toml, window, cx),
+                    Ok(lines) => this.dialog = Some(GateDialog::ImportReplace { toml, lines }),
+                    Err(e) => {
+                        this.banner = Some((
+                            InfoBarSeverity::Error,
+                            friendly_error_text(e.kind, Some(&e.message)),
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn import_now(&mut self, toml: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.busy = true;
+        self.banner = None;
+        cx.notify();
+        let agent = self.agent.clone();
         let toml_call = toml.clone();
         cx.spawn_in(window, async move |weak, cx| {
             let res = cx
@@ -1231,6 +1260,35 @@ impl GateView {
                         this.start_presence(window, cx);
                     }),
                     cx.listener(|this, _, window, cx| this.cancel_presence(None, window, cx)),
+                ))
+            }
+            GateDialog::ImportReplace { toml, lines } => {
+                let mut col = v_flex()
+                    .id("gate-import-list")
+                    .overflow_y_scroll()
+                    .w(px(GATE_DIALOG_BODY_W))
+                    .max_w_full()
+                    .max_h(px(list_h))
+                    .gap(px(6.0));
+                for (rule, what) in lines {
+                    col = col
+                        .child(body_strong(rule).text_color(t.text_primary))
+                        .child(caption(what).text_color(t.text_secondary));
+                }
+                Some(render_content_dialog_async(
+                    "gate-import-dialog",
+                    tr("Import rules (.toml)"),
+                    col.into_any_element(),
+                    tr("Replace"),
+                    tr("Cancel"),
+                    true,
+                    false,
+                    t,
+                    cx.listener(move |this, _, window, cx| {
+                        this.dialog = None;
+                        this.import_now(toml.clone(), window, cx);
+                    }),
+                    cx.listener(|this, _, window, cx| this.close_dialog(window, cx)),
                 ))
             }
             GateDialog::Presence { error } => Some(render_presence_password_dialog(
@@ -1839,6 +1897,32 @@ impl Render for GateView {
     }
 }
 
+fn replaced_rules(old: &str, new: &str) -> Vec<(String, String)> {
+    let rules = |text: &str| -> Option<Vec<(String, String)>> {
+        let doc = text.parse::<toml_edit::DocumentMut>().ok()?;
+        let named = |t: &dyn toml_edit::TableLike, text: String| {
+            (t.get("name").and_then(|n| n.as_str()).unwrap_or_default().trim().to_string(), text.trim().to_string())
+        };
+        Some(match doc.get("rule") {
+            Some(toml_edit::Item::ArrayOfTables(a)) => a.iter().map(|t| named(t, t.to_string())).collect(),
+            Some(toml_edit::Item::Value(toml_edit::Value::Array(a))) => {
+                a.iter().filter_map(|v| v.as_inline_table()).map(|t| named(t, t.to_string())).collect()
+            }
+            _ => Vec::new(),
+        })
+    };
+    let (Some(old), Some(new)) = (rules(old), rules(new)) else {
+        return Vec::new();
+    };
+    old.into_iter()
+        .filter_map(|(name, text)| match new.iter().find(|(n, _)| *n == name) {
+            None => Some((name, tr("Removed").to_string())),
+            Some((_, t)) if *t != text => Some((name, tr("Updated").to_string())),
+            Some(_) => None,
+        })
+        .collect()
+}
+
 fn review_lines(message: &str) -> Vec<(String, String)> {
     message
         .lines()
@@ -1876,6 +1960,20 @@ fn review_lines(message: &str) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_import_names_the_rules_it_replaces() {
+        let _why = br_testwhy::why!("B5: Import on the Recall Gate page replaced every saved rule without a word, 7 rules became 3; the page lists the rules that go or change and asks first");
+        let rule = |name: &str, text: &str| format!("[[rule]]\nname = \"{name}\"\ntrigger = {{ manual = true }}\nstep = [{{ notify = {{ text = \"{text}\" }} }}]\n\n");
+        let old = format!("version = 1\n\n{}{}{}", rule("a", "x"), rule("b", "x"), rule("c", "x"));
+        let lines = |new: &str| super::replaced_rules(&old, new);
+        let row = |name: &str, what: &str| (name.to_string(), what.to_string());
+        assert_eq!(lines(&format!("version = 1\n{}{}", rule("d", "x"), rule("b", "y"))), [row("a", "Removed"), row("b", "Updated"), row("c", "Removed")]);
+        assert_eq!(lines("version = 1\n").len(), 3);
+        assert!(lines(&old).is_empty() && lines(&format!("{old}{}", rule("d", "x"))).is_empty(), "nothing is lost");
+        assert!(lines("not toml [").is_empty(), "the agent names the error");
+        assert!(super::replaced_rules("", &old).is_empty() && super::replaced_rules("version = 1\n", &old).is_empty());
+    }
+
     #[test]
     fn notice_ids_pass_the_agent_validator() {
         let _why = br_testwhy::why!("S18-4-01: notice id gate-locked failed ui.noticesHidden validation, so OK never stuck and Turn off never cleared ipc.workWhileLocked; ids are alphanumeric now");
