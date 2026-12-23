@@ -4624,8 +4624,9 @@ impl SettingsShellView {
             return;
         };
         let ticket = self.dialog_epoch.ticket();
+        let to = self.editor.working.security.key_protection.clone();
         self.run_agent_call(
-            move |agent| agent.verify_passphrase(&pass),
+            move |agent| agent.verify_passphrase(&pass, &to),
             move |this, res, window, cx| match res {
                 _ if !ticket.is_open() => {}
                 Ok(()) => {

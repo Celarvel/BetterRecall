@@ -651,7 +651,7 @@ fn passphrase_rewrap_hello_gate_spaces_short_rule_b7_b16_and_b4_inline_verify() 
 
     let (ok, _, _) = f.call(
         &mut ui_s,
-        r#"passphrase verify {"passphrase":"my long passphrase with spaces"}"#,
+        r#"passphrase verify {"passphrase":"my long passphrase with spaces","keyProtection":"dpapi"}"#,
     );
     assert!(ok);
 

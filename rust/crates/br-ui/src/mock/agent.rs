@@ -2648,7 +2648,7 @@ impl AgentApi for MockAgent {
         Ok(())
     }
 
-    fn verify_passphrase(&self, pass: &str) -> Result<(), AgentError> {
+    fn verify_passphrase(&self, pass: &str, _key_protection: &str) -> Result<(), AgentError> {
         if pass.is_empty() || pass == WRONG_PASSPHRASE {
             return Err(AgentError::server("That passphrase is not correct."));
         }

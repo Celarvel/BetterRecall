@@ -136,14 +136,16 @@ pub fn chat_rename_line(id: &str, title: &str) -> String {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct PassphraseVerifyReq<'a> {
     passphrase: &'a str,
+    key_protection: &'a str,
 }
 
-pub fn passphrase_verify_line(passphrase: &str) -> String {
+pub fn passphrase_verify_line(passphrase: &str, key_protection: &str) -> String {
     format!(
         "passphrase verify {}",
-        serde_json::to_string(&PassphraseVerifyReq { passphrase }).unwrap_or_default()
+        serde_json::to_string(&PassphraseVerifyReq { passphrase, key_protection }).unwrap_or_default()
     )
 }
 
