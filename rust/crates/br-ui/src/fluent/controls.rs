@@ -2053,7 +2053,7 @@ impl RenderOnce for PopupLayer {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let layer = div().absolute().inset_0();
         let close = self.close;
-        if modal_shown(window) {
+        if dialog_shown(window) {
             window.defer(cx, move |window, cx| close(&(), window, cx));
             return layer;
         }
@@ -2074,7 +2074,7 @@ impl RenderOnce for PopupLayer {
             .on_scroll_wheel(move |_, window, cx| on_scroll(&(), window, cx))
             .child(canvas(
                 move |_, window, cx| {
-                    if modal_shown(window) {
+                    if dialog_shown(window) {
                         window.defer(cx, move |window, cx| on_modal(&(), window, cx));
                     }
                 },
@@ -2569,6 +2569,10 @@ pub fn note_modal() {
 
 pub fn modal_shown(window: &Window) -> bool {
     modals(|m| m.frame(window_id(window)).modal)
+}
+
+fn dialog_shown(window: &Window) -> bool {
+    modals(|m| m.frame(window_id(window)).dialog)
 }
 
 pub fn modal_smoke_layer(t: &FluentTheme) -> impl IntoElement {
