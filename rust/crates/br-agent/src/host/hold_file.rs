@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Pauses and the user lock that outlive the agent process (`holds.json` in the data folder).
+//! Pauses, the user lock and screens still to be read that outlive the agent process (`holds.json` in the data folder).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -36,6 +36,8 @@ pub struct HoldExtra {
     pub paused_by: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub owed_purges: Vec<(i64, i64)>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub screens_unread: bool,
 }
 
 pub struct HoldFile {
@@ -96,7 +98,11 @@ impl HoldFile {
                 .collect(),
             extra: extra(),
         };
-        let res = if !holds.locked && holds.pauses.is_empty() && holds.extra.owed_purges.is_empty() {
+        let res = if !holds.locked
+            && holds.pauses.is_empty()
+            && holds.extra.owed_purges.is_empty()
+            && !holds.extra.screens_unread
+        {
             match fs::remove_file(&self.path) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
                 _ => Ok(()),
