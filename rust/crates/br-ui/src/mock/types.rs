@@ -1950,6 +1950,14 @@ pub fn pause_button_label(st: &AgentStatus) -> &'static str {
     }
 }
 
+pub fn drops_without_text(st: &AgentStatus) -> bool {
+    st.capturing
+        && st
+            .warnings
+            .iter()
+            .any(|w| matches!(w.as_str(), "ocr-missing" | "ocr-windows-language" | "ocr-failing-dropping"))
+}
+
 pub fn status_state_parts(st: &AgentStatus, now: DateTime<Utc>) -> Vec<String> {
     let mut parts = Vec::with_capacity(2);
     if st.paused {
@@ -1971,6 +1979,8 @@ pub fn status_state_parts(st: &AgentStatus, now: DateTime<Utc>) -> Vec<String> {
     } else {
         parts.push(if st.capturing && st.excluded_visible {
             tr("Not saving: an excluded window is visible").to_string()
+        } else if drops_without_text(st) {
+            tr("Not saving: text recognition is not working").to_string()
         } else if st.capturing {
             tr("Capturing").to_string()
         } else {
@@ -2348,6 +2358,21 @@ mod tests {
         assert_eq!("Not saving: an excluded window is visible", first(&st));
         st.capturing = false;
         assert_eq!("Not capturing", first(&st));
+    }
+
+    #[test]
+    fn status_tells_that_missing_text_recognition_stops_saving() {
+        let _why = br_testwhy::why!("B17, Optiplex 2026-12-23: the status bar said Capturing while every new screen was dropped because text recognition was missing");
+        use crate::mock::{AgentApi, MockAgent, MockOptions};
+        let mut st = MockAgent::new(MockOptions::default()).status();
+        st.paused = false;
+        st.capturing = true;
+        for code in ["ocr-missing", "ocr-windows-language", "ocr-failing-dropping"] {
+            st.warnings = vec![code.to_string()];
+            assert_eq!("Not saving: text recognition is not working", status_state_parts(&st, Utc::now())[0]);
+        }
+        st.warnings = vec!["ocr-missing-saving".to_string(), "ocr-failing".to_string()];
+        assert_eq!("Capturing", status_state_parts(&st, Utc::now())[0]);
     }
 
     #[test]

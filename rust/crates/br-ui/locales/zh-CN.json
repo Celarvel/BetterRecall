@@ -1209,6 +1209,7 @@
  "Not running": "未运行",
  "Not saved: lowering privacy protection needs you to confirm it is you.": "未保存：降低隐私保护需要确认是您本人。",
  "Not saving: an excluded window is visible": "未保存：有已排除的窗口可见",
+ "Not saving: text recognition is not working": "未保存：文本识别未工作",
  "Not set": "未设置",
  "Not working: Windows or another app took this combination. Pick another.": "不可用：Windows 或其他应用已占用此组合键。请另选一个。",
  "Nothing captured in this period.": "此时间段内无捕获内容。",
