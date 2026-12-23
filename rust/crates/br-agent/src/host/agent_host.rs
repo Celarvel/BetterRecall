@@ -1427,6 +1427,12 @@ impl AgentHost {
                     rx.on_space_changed();
                 }
             }));
+            let me = Arc::downgrade(self);
+            scheduler.set_on_job_done(Arc::new(move |id: &str| {
+                if let Some(rt) = me.upgrade().and_then(|h| h.gate_rt()) {
+                    rt.capture_checked(id);
+                }
+            }));
         }
         *self.reindex.lock().unwrap_or_else(|e| e.into_inner()) = Some(reindex.clone());
 

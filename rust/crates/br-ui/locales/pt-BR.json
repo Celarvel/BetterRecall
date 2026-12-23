@@ -2189,6 +2189,7 @@
  "Windows OCR has no language pack for one of your languages; BetterRecall OCR reads a screen in {1} ms.": "O Windows OCR não tem pacote de idioma para um dos seus idiomas; o BetterRecall OCR lê uma tela em {1} ms.",
  "Windows OCR reads a screen in {0} ms here; BetterRecall OCR takes {1} ms.": "O Windows OCR lê uma tela em {0} ms aqui; o BetterRecall OCR leva {1} ms.",
  "Windows OCR stands in for BetterRecall OCR.": "O Windows OCR substitui o BetterRecall OCR.",
+ "Windows has no decoder for this video. Install the HEVC or AV1 video extension from the Microsoft Store to watch it.": "O Windows não tem um decodificador para este vídeo. Instale a extensão de vídeo HEVC ou AV1 da Microsoft Store para assistir.",
  "Windows keeps refusing one of your screens to BetterRecall, so nothing new is stored from it. BetterRecall keeps trying. The log names the screen.": "O Windows continua negando uma das telas ao BetterRecall; nada é salvo dela. Ele segue tentando. O log indica qual.",
  "Windows keeps refusing the screen to BetterRecall, so nothing new is stored. BetterRecall keeps trying. If this lasts, restart the PC. The log has details.": "O Windows continua negando acesso à tela ao BetterRecall; nada novo é salvo. Ele segue tentando; se persistir, reinicie o PC. Veja detalhes no log.",
  "Windows light or dark, or a Catppuccin flavor, for the BetterRecall windows. The tray icon follows the taskbar.": "Claro ou escuro do Windows, ou estilo Catppuccin para as janelas. O ícone da bandeja segue a barra de tarefas.",

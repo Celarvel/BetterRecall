@@ -880,7 +880,7 @@ impl MockAgent {
                         name: "invoice-alert".to_string(),
                         enabled: true,
                         trigger: "capture: Telegram.exe".to_string(),
-                        last_run: Some((now - Duration::minutes(14)).timestamp()),
+                        last_run: Some((now - Duration::minutes(14)).timestamp_millis()),
                         last_result: Some("ok".to_string()),
                         running: 0,
                         locked_run: false,
@@ -891,7 +891,7 @@ impl MockAgent {
                         name: "daily-backup".to_string(),
                         enabled: true,
                         trigger: "schedule: weekdays 08:00".to_string(),
-                        last_run: Some((now - Duration::hours(2)).timestamp()),
+                        last_run: Some((now - Duration::hours(2)).timestamp_millis()),
                         last_result: Some("ok".to_string()),
                         running: 0,
                         locked_run: true,
@@ -916,8 +916,8 @@ impl MockAgent {
                     GateRunRecord {
                         run_id: 2,
                         rule: "daily-backup".to_string(),
-                        start: (now - Duration::hours(2)).timestamp(),
-                        end: (now - Duration::hours(2) + Duration::seconds(4)).timestamp(),
+                        start: (now - Duration::hours(2)).timestamp_millis(),
+                        end: (now - Duration::hours(2) + Duration::seconds(4)).timestamp_millis(),
                         result: "ok".to_string(),
                         dry: false,
                         trigger: "schedule: weekdays 08:00".to_string(),
@@ -935,8 +935,8 @@ impl MockAgent {
                     GateRunRecord {
                         run_id: 1,
                         rule: "daily-backup".to_string(),
-                        start: (now - Duration::hours(26)).timestamp(),
-                        end: (now - Duration::hours(26) + Duration::seconds(1)).timestamp(),
+                        start: (now - Duration::hours(26)).timestamp_millis(),
+                        end: (now - Duration::hours(26) + Duration::seconds(1)).timestamp_millis(),
                         result: "dry".to_string(),
                         dry: true,
                         trigger: "manual".to_string(),
@@ -2792,7 +2792,7 @@ impl AgentApi for MockAgent {
         let mut st = self.state.lock().unwrap();
         let now_ts = (st.clock_base
             + Duration::milliseconds(st.started_at.elapsed().as_millis() as i64))
-        .timestamp();
+        .timestamp_millis();
         st.gate_run_seq += 1;
         let run_id = st.gate_run_seq;
         let result = if dry { "dry" } else { "ok" }.to_string();

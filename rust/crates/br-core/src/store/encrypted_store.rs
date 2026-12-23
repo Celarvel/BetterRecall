@@ -2798,6 +2798,33 @@ impl EncryptedStore {
         }))
     }
 
+    // PRIVACY: None = gone, Some(None) = hidden until the sensitive-image check and indexing are done, Some(Some(false)) = set aside unchecked, Some(Some(true)) = visible.
+    pub fn capture_visible(&self, id: &str) -> Result<Option<Option<bool>>, StoreError> {
+        let rl = self.rl.lock().expect("rl");
+        let r = rl.as_ref().ok_or(StoreError::Disposed)?;
+        let mut stmt = r.prepare("SELECT state FROM captures WHERE id=$id")?;
+        stmt.bind_named("$id", Value::Text(id))?;
+        if !stmt.step()? {
+            return Ok(None);
+        }
+        Ok(Some(match stmt.get_i32(0)? {
+            STATE_PENDING => None,
+            STATE_FAILED => Some(false),
+            _ => Some(true),
+        }))
+    }
+
+    pub fn get_stored_text(&self, id: &str) -> Result<Option<String>, StoreError> {
+        let rl = self.rl.lock().expect("rl");
+        let r = rl.as_ref().ok_or(StoreError::Disposed)?;
+        let mut stmt = r.prepare("SELECT text FROM captures WHERE id=$id")?;
+        stmt.bind_named("$id", Value::Text(id))?;
+        if !stmt.step()? {
+            return Ok(None);
+        }
+        Ok(Some(stmt.get_opt_string(0)?.unwrap_or_default()))
+    }
+
     pub fn get_info(&self, id: &str) -> Result<Option<CaptureInfo>, StoreError> {
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;

@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 use br_agent::host::gate::{GateEvent, RuleSet};
 use br_agent::host::gate::shots::{ERR_SHOT_BLOCKED, ERR_SHOTS_OFF};
 use br_agent::host::gate_host::{GateRuntime, ShotHooks, WaitReason};
-use br_contracts::{CaptureKind, CaptureMeta, CoreHostOptions, DataPaths, PurgeNotice};
+use br_contracts::{CaptureKind, CaptureMeta, CoreHostOptions, DataPaths, EmbeddingInfo, PurgeNotice};
 use br_core::{CancelToken, CoreHost, GateCall, GateSource};
-use common::{TempDir, until};
+use common::{TempDir, new_screen_capture, until};
 use serde_json::json;
 
 static ONE_RUNTIME: Mutex<()> = Mutex::new(());
@@ -202,6 +202,198 @@ fn seen(id: &str, text: &str) -> GateEvent {
 fn send_outside(rig: &Rig) {
     let call = GateCall::Emit { message: "m".to_string(), source: GateSource::Outside, payload: Some(json!("SECRET")) };
     rig.rt.call(call, true).unwrap();
+}
+
+fn store_screen(rig: &Rig, title: &str, text: Option<&str>) -> CaptureMeta {
+    let mut cap = new_screen_capture(vec![1, 2, 3]);
+    cap.title = title.to_string();
+    cap.text = text.map(str::to_string);
+    let id = rig.core.store().unwrap().add_screen_capture(&cap).unwrap();
+    CaptureMeta {
+        id,
+        ts: cap.ts,
+        kind: CaptureKind::Screen,
+        app: cap.app.clone(),
+        title: cap.title.clone(),
+        monitor: 0,
+        duration_ms: 0,
+        has_thumb: true,
+        embedded: false,
+        site: String::new(),
+        replay_id: None,
+        replay_offset_ms: None,
+    }
+}
+
+fn set_filter(rig: &Rig, on: bool) {
+    assert!(rig.core.settings().try_update(&json!({ "privacy": { "nsfwFilter": on } })).is_none());
+}
+
+fn pass_check(rig: &Rig, m: &CaptureMeta) {
+    let store = rig.core.store().unwrap();
+    let info = EmbeddingInfo { model_id: "m".to_string(), revision: "r".to_string(), dim: 4, text_revision: None, text_only: false };
+    store.ensure_embedding_space(&info).unwrap();
+    store.set_embedding(&m.id, &[1.0, 0.0, 0.0, 0.0], &info).unwrap();
+}
+
+const CHECK_RULES: &str = r#"
+[[rule]]
+name = "title"
+on_busy = "queue"
+trigger = { capture = true }
+step = [{ notify = { text = "title {{ payload.title }}" } }]
+
+[[rule]]
+name = "whole"
+on_busy = "queue"
+trigger = { capture = true }
+step = [{ let = { p = "payload" } }, { notify = { text = "whole {{ p.text }}" } }]
+
+[[rule]]
+name = "contains"
+on_busy = "queue"
+trigger = { capture = { text_contains = "invoice" } }
+step = [{ notify = { text = "contains {{ payload.title }}" } }]
+"#;
+
+#[test]
+fn rules_that_use_screen_text_wait_for_the_image_check() {
+    let _why = br_testwhy::why!("B4 review G1: the text of a capture reached rules before the explicit-content filter looked at it, also when the check could not run at all; with the filter on, rules that use the text run once after the capture is visible, other rules run at once without it");
+    let rig = Rig::new(CHECK_RULES);
+    let seen = |t: &str| rig.notes.lock().unwrap().iter().filter(|n| *n == t).count();
+    let one = store_screen(&rig, "one", Some("Invoice 1"));
+    rig.rt.capture_event(&one);
+    assert!(until(|| rig.saw("title one"), Duration::from_secs(10)));
+    rig.rt.capture_checked(&one.id);
+    std::thread::sleep(Duration::from_millis(500));
+    let early = rig.notes.lock().unwrap().clone();
+    assert_eq!(early, ["title one"], "unchecked");
+    pass_check(&rig, &one);
+    rig.rt.capture_checked(&one.id);
+    rig.rt.capture_checked(&one.id);
+    assert!(until(|| rig.saw("whole Invoice 1") && rig.saw("contains one"), Duration::from_secs(10)));
+
+    let fast = store_screen(&rig, "fast", Some("Invoice 2"));
+    pass_check(&rig, &fast);
+    rig.rt.capture_checked(&fast.id);
+    rig.rt.capture_event(&fast);
+    assert!(until(|| rig.saw("title fast") && rig.saw("whole Invoice 2") && rig.saw("contains fast"), Duration::from_secs(10)), "checked before the event came");
+    std::thread::sleep(Duration::from_millis(300));
+    for t in ["title one", "whole Invoice 1", "contains one", "title fast", "whole Invoice 2", "contains fast"] {
+        assert_eq!(seen(t), 1, "{t}");
+    }
+}
+
+#[test]
+fn waiting_captures_are_discarded_with_their_reason() {
+    let _why = br_testwhy::why!("B4 review G1: a capture that waits for the image check must never reach a rule after the filter dropped it, it was set aside unchecked, deleted, purged or panicked, or after its rule was changed or switched off");
+    let rig = Rig::new(CHECK_RULES);
+    let store = rig.core.store().unwrap();
+    let wait = |title: &str| {
+        let m = store_screen(&rig, title, Some(&format!("Invoice {title}")));
+        rig.rt.capture_event(&m);
+        assert!(until(|| rig.saw(&format!("title {title}")), Duration::from_secs(10)));
+        m
+    };
+    let late = |m: &CaptureMeta| {
+        pass_check(&rig, m);
+        rig.rt.capture_checked(&m.id);
+    };
+    let dropped = wait("dropped");
+    store.drop_capture(&dropped.id, "nsfw").unwrap();
+    rig.rt.capture_checked(&dropped.id);
+
+    let aside = wait("aside");
+    store.set_aside_unchecked(&aside.id, "no model").unwrap();
+    rig.rt.capture_checked(&aside.id);
+    store.requeue_set_aside(None, 10).unwrap();
+    late(&aside);
+
+    let purged = wait("purged");
+    let notice = PurgeNotice { reason: "purge".to_string(), ids: vec![purged.id.clone()], from: None, to: None, newest: None, scope: None };
+    rig.rt.on_purged(&notice);
+    late(&purged);
+
+    let changed = wait("changed");
+    let enable = |on: bool| {
+        for rule in ["whole", "contains"] {
+            rig.rt.call(GateCall::Enable { rule: rule.to_string(), on, presence_ok: true }, true).unwrap();
+        }
+    };
+    enable(false);
+    enable(true);
+    late(&changed);
+
+    let panicked = wait("panicked");
+    rig.rt.on_panic();
+    rig.rt.update_lock(false, false, true);
+    late(&panicked);
+
+    let last = wait("last");
+    late(&last);
+    assert!(until(|| rig.saw("contains last") && rig.saw("whole Invoice last"), Duration::from_secs(10)));
+    std::thread::sleep(Duration::from_millis(300));
+    let notes = rig.notes.lock().unwrap().clone();
+    let leaked: Vec<&String> = notes.iter().filter(|n| !n.starts_with("title ") && !n.ends_with("last")).collect();
+    assert!(leaked.is_empty(), "{leaked:?}");
+}
+
+const TEXT_RULES: &str = r#"
+[[rule]]
+name = "contains"
+on_busy = "queue"
+trigger = { capture = { text_contains = "invoice" } }
+step = [{ notify = { text = "contains {{ payload.text }}" } }]
+
+[[rule]]
+name = "matches"
+on_busy = "queue"
+trigger = { capture = { text_matches = "no\\. [0-9]+" } }
+step = [{ notify = { text = "matches {{ payload.title }}" } }]
+
+[[rule]]
+name = "any"
+on_busy = "queue"
+trigger = { capture = true }
+step = [{ notify = { text = "any {{ payload.title }}|{{ payload.text }}" } }]
+"#;
+
+#[test]
+fn capture_rules_get_the_text_of_a_capture_without_a_vector() {
+    let _why = br_testwhy::why!("B4: capture rules with text_contains or text_matches never ran and payload.text was empty, because the text was read with EncryptedStore::get, which hides a capture until its vector is stored (never, without a model); the text is read whatever the vector state, and a capture runs a rule once");
+    let rig = Rig::new(TEXT_RULES);
+    set_filter(&rig, false);
+    let store = rig.core.store().unwrap();
+    let m = store_screen(&rig, "one", Some("Invoice no. 42"));
+    assert!(store.get(&m.id).unwrap().is_none(), "no vector yet");
+    rig.rt.capture_event(&m);
+    let all = ["contains Invoice no. 42", "matches one", "any one|Invoice no. 42"];
+    assert!(until(|| all.iter().all(|t| rig.saw(t)), Duration::from_secs(10)));
+    let info = EmbeddingInfo { model_id: "m".to_string(), revision: "r".to_string(), dim: 4, text_revision: None, text_only: false };
+    store.ensure_embedding_space(&info).unwrap();
+    store.set_embedding(&m.id, &[1.0, 0.0, 0.0, 0.0], &info).unwrap();
+    assert!(store.get(&m.id).unwrap().is_some());
+    let plain = store_screen(&rig, "invoice no. 7", None);
+    rig.rt.capture_event(&plain);
+    assert!(until(|| rig.saw("any invoice no. 7|"), Duration::from_secs(10)));
+    std::thread::sleep(Duration::from_millis(300));
+    let ran = rig.notes.lock().unwrap().clone();
+    assert_eq!(ran.len(), 4, "once per capture; the title is not the screen text");
+}
+
+#[test]
+fn a_capture_dropped_before_its_event_reaches_no_rule() {
+    let _why = br_testwhy::why!("B4: a capture that the explicit-content filter or a delete removed right after it was stored still reached capture rules with its title; a capture that is gone starts no rule");
+    let rig = Rig::new(TEXT_RULES);
+    set_filter(&rig, false);
+    let store = rig.core.store().unwrap();
+    let gone = store_screen(&rig, "gone", Some("Invoice no. 1"));
+    store.drop_capture(&gone.id, "nsfw").unwrap();
+    rig.rt.capture_event(&gone);
+    rig.rt.capture_event(&store_screen(&rig, "kept", Some("Invoice no. 2")));
+    assert!(until(|| rig.saw("any kept|Invoice no. 2"), Duration::from_secs(10)));
+    let notes = rig.notes.lock().unwrap().clone();
+    assert!(!notes.iter().any(|n| n.contains("gone") || n.contains("no. 1")), "{notes:?}");
 }
 
 const HELD_RULES: &str = r#"

@@ -16,7 +16,7 @@ use windows::Win32::Media::MediaFoundation::{
     IMFMediaType, IMFSample, IMFSourceReader, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
     MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
     MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_MINIMUM_DISPLAY_APERTURE,
-    MF_MT_SUBTYPE, MF_PD_DURATION, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
+    MF_E_TOPO_CODEC_NOT_FOUND, MF_MT_SUBTYPE, MF_PD_DURATION, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
     MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_AUDIO_STREAM,
     MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READER_MEDIASOURCE,
     MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION,
@@ -402,6 +402,9 @@ fn configure_video_stream(reader: &IMFSourceReader, nv12: bool) -> Result<VideoF
                 &out_type,
             )
             .map_err(|e| {
+                if e.code() == MF_E_TOPO_CODEC_NOT_FOUND {
+                    return crate::i18n::tr("Windows has no decoder for this video. Install the HEVC or AV1 video extension from the Microsoft Store to watch it.").to_string();
+                }
                 format!(
                     "SetCurrentMediaType({}) failed (missing codec/decoder?): {e}",
                     if nv12 { "NV12" } else { "RGB32" }

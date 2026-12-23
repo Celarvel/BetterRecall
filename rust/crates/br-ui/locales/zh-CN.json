@@ -2189,6 +2189,7 @@
  "Windows OCR has no language pack for one of your languages; BetterRecall OCR reads a screen in {1} ms.": "Windows OCR 缺少你所用语言之一的语言包；BetterRecall OCR 读取一屏需要 {1} 毫秒。",
  "Windows OCR reads a screen in {0} ms here; BetterRecall OCR takes {1} ms.": "在这台电脑上 Windows OCR 读取一屏需要 {0} 毫秒；BetterRecall OCR 需要 {1} 毫秒。",
  "Windows OCR stands in for BetterRecall OCR.": "Windows OCR 正在代替 BetterRecall OCR。",
+ "Windows has no decoder for this video. Install the HEVC or AV1 video extension from the Microsoft Store to watch it.": "Windows 没有此视频的解码器。请从 Microsoft Store 安装 HEVC 或 AV1 视频扩展后观看。",
  "Windows keeps refusing one of your screens to BetterRecall, so nothing new is stored from it. BetterRecall keeps trying. The log names the screen.": "Windows 持续拒绝 BetterRecall 访问某台显示器，未从该屏幕保存新内容。应用仍在重试，日志中记录了屏幕名称。",
  "Windows keeps refusing the screen to BetterRecall, so nothing new is stored. BetterRecall keeps trying. If this lasts, restart the PC. The log has details.": "Windows 持续拒绝 BetterRecall 访问屏幕，未保存任何新内容。应用仍在持续重试；若持续如此，请重启电脑。详情请见日志。",
  "Windows light or dark, or a Catppuccin flavor, for the BetterRecall windows. The tray icon follows the taskbar.": "为 BetterRecall 窗口选择 Windows 浅色/深色或 Catppuccin 配色。托盘图标跟随任务栏。",

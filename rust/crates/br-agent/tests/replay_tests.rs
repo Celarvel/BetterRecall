@@ -20,7 +20,7 @@ use br_agent::host::{AgentHost, AgentOptions};
 use br_agent::native::Rect;
 use br_agent::replay::{
     AnnexB, Av1, CanvasBlit, CanvasLayout, CursorDrawParams, CursorPainter, CursorShape, CursorState,
-    DirtyMapper, EncoderPlan, EncoderWatchdog, Fmp4Writer, FramePacer, MonitorPlacement, MuxTrack,
+    DirtyMapper, EncoderCandidate, EncoderPlan, EncoderWatchdog, Fmp4Writer, FramePacer, MonitorPlacement, MuxTrack,
     Nv12Mut, Nv12Ref, PacketRing, ReplayBlobCipher, ReplayBlobWriter, ReplayEngine, ReplayMux,
     ReplayEngineConfig, ReplayLibrary,
     ReplayRate, ReplaySampler, ReplayScaling, Sample, TrackKind, VideoCodec, VideoStream,
@@ -2172,6 +2172,30 @@ fn adapter_order_uses_effective_adapter_of_output() {
         Some("auto"),
     );
     assert_eq!(vec![intel, nvidia], order);
+}
+
+#[test]
+fn automatic_records_in_a_format_windows_can_play() {
+    let _why = br_testwhy::why!("B14: automatic took HEVC because the GPU encodes it, on a Windows without an HEVC decoder, so no saved replay could be watched; playable formats come first, a chosen format stays");
+    let cand = |luid: i64, codec: VideoCodec| EncoderCandidate {
+        adapter: AdapterInfo { luid, vendor_id: 0, name: String::new(), software: false, integrated: true, vram_mb: 0, device_id: 0 },
+        codec,
+        api: "mf".to_string(),
+    };
+    let all = [cand(1, VideoCodec::Av1), cand(1, VideoCodec::Hevc), cand(1, VideoCodec::H264), cand(2, VideoCodec::H264)];
+    let order = |setting: &str, plays: &[VideoCodec]| {
+        let mut l = all.to_vec();
+        EncoderPlan::playable_first(&mut l, Some(setting), |c| plays.contains(&c));
+        l.iter().map(|c| (c.adapter.luid, c.codec)).collect::<Vec<_>>()
+    };
+    let as_given: Vec<_> = all.iter().map(|c| (c.adapter.luid, c.codec)).collect();
+    assert_eq!(
+        order("auto", &[VideoCodec::H264]),
+        [(1, VideoCodec::H264), (2, VideoCodec::H264), (1, VideoCodec::Av1), (1, VideoCodec::Hevc)]
+    );
+    assert_eq!(order("auto", &[VideoCodec::Av1, VideoCodec::Hevc, VideoCodec::H264]), as_given);
+    assert_eq!(order("auto", &[]), as_given);
+    assert_eq!(order("hevc", &[VideoCodec::H264]), as_given);
 }
 
 #[test]
