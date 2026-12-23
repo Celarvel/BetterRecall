@@ -15,6 +15,7 @@ use gpui::{
     div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::InputState;
+use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_component::{h_flex, v_flex};
 
 use crate::agent::AgentStart;
@@ -59,7 +60,10 @@ use crate::views::update_page::SettingsChangedCallback;
 
 pub type ShowLauncherCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
-const BANNER_STACK_MAX_FRACTION: f32 = 0.25;
+fn banner_stack_max_h(viewport_h: f32) -> f32 {
+    let host_h = (viewport_h - crate::fluent::title_bar::FLUENT_TITLE_BAR_HEIGHT).max(0.0);
+    (host_h * 0.25).max((host_h * 0.5).min(216.0))
+}
 
 const NAV_MENU: [(Page, &str, &str, &str); 7] = [
     (Page::Home, "home", "Home", HOME),
@@ -104,6 +108,7 @@ pub struct MainShell {
     storage_bar_closed: bool,
     offline_bar_closed: bool,
     store_bar_closed: bool,
+    banner_scroll: gpui::ScrollHandle,
     closed_warnings: Vec<(String, std::time::Instant)>,
     reindex_dismissed: bool,
     last_reindex: Option<crate::mock::ReindexStatus>,
@@ -565,6 +570,7 @@ impl MainShell {
             storage_bar_closed: false,
             offline_bar_closed: false,
             store_bar_closed: false,
+            banner_scroll: gpui::ScrollHandle::new(),
             closed_warnings: Vec::new(),
             reindex_dismissed: false,
             last_reindex: None,
@@ -2021,14 +2027,14 @@ impl Render for MainShell {
         };
 
         let bar_avail_w = (content_width - 48.0).max(240.0);
+        let banner_thumb = t.control_strong_fill_default;
         let bench_running = self.bench_running(cx);
         let banner_stack = v_flex()
             .id("content-banners")
-            .relative()
             .w_full()
-            .flex_shrink_0()
-            .max_h(gpui::relative(BANNER_STACK_MAX_FRACTION))
+            .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.banner_scroll)
             .when(bench_running && show_banners, |d| {
                 let bar = FluentInfoBar::new(
                     "main-bench-bar",
@@ -2588,7 +2594,21 @@ impl Render for MainShell {
                     })
                     .when_some(bench_question, |d, q| d.child(q)),
             )
-            .child(banner_stack.child(crate::fluent::controls::modal_smoke_layer(&t)))
+            .child(
+                v_flex()
+                    .relative()
+                    .w_full()
+                    .flex_shrink_0()
+                    .max_h(px(banner_stack_max_h(f32::from(window.viewport_size().height))))
+                    .child(banner_stack)
+                    .child(
+                        Scrollbar::vertical(&self.banner_scroll)
+                            .id("content-banners-scrollbar")
+                            .mode(ScrollbarMode::Always)
+                            .styles(move |s| s.thumb(move |b| b.bg(banner_thumb))),
+                    )
+                    .child(crate::fluent::controls::modal_smoke_layer(&t)),
+            )
             .when(show_status_bar, |d| {
                 d.child(
                     div()
@@ -3485,6 +3505,15 @@ fn bench_question_shown(asks: bool, locked: bool, other_dialog: bool) -> bool {
 #[cfg(test)]
 mod warning_banner_tests {
     use super::*;
+
+    #[test]
+    fn a_small_window_leaves_room_for_a_whole_banner_u3() {
+        let _why = br_testwhy::why!("U3: at 480 px height the banner stack was capped at a quarter of the window (108 px), so the last lines of nearly every banner were hidden behind the status bar; the cap is up to 216 px and at most half of a small window");
+        assert!(banner_stack_max_h(480.0) >= 205.0, "a German banner with five lines and a button");
+        assert!(banner_stack_max_h(480.0) <= (480.0 - 48.0) / 2.0);
+        assert_eq!(216.0, banner_stack_max_h(800.0));
+        assert_eq!(300.0, banner_stack_max_h(1248.0));
+    }
 
     const BUILD_24H2: u32 = 26100;
 
