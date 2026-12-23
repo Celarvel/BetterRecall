@@ -524,7 +524,7 @@ pub trait AgentApi: Send + Sync {
     fn password_reset(&self, _code: Option<&str>, _next: &str) -> Result<bool, AgentError> {
         Err(AgentError::server("Not supported."))
     }
-    fn verify_passphrase(&self, pass: &str) -> Result<(), AgentError>;
+    fn verify_passphrase(&self, pass: &str, key_protection: &str) -> Result<(), AgentError>;
     fn recovery_status(&self) -> RecoveryStatus {
         RecoveryStatus::default()
     }

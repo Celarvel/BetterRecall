@@ -485,6 +485,7 @@ fn password_method_guard_unlock_change_clear_first_gate_and_rate_limit() {
     assert!(ok);
     assert_eq!(true, st.unwrap()["set"]);
 
+    assert!(f.call(&mut ui_s, "confirm-presence").0);
     let (ok, _, _) = f.call(&mut ui_s, r#"settings set {"security":{"unlockMethod":"password"}}"#);
     assert!(ok);
 
@@ -650,7 +651,7 @@ fn passphrase_rewrap_hello_gate_spaces_short_rule_b7_b16_and_b4_inline_verify() 
 
     let (ok, _, _) = f.call(
         &mut ui_s,
-        r#"passphrase verify {"passphrase":"my long passphrase with spaces"}"#,
+        r#"passphrase verify {"passphrase":"my long passphrase with spaces","keyProtection":"dpapi"}"#,
     );
     assert!(ok);
 
@@ -842,6 +843,7 @@ fn no_hello_t5_fallback_b15_damaged_password_file_and_b3_stuck_setup() {
     assert_eq!(CommandProcessor::ERR_PASSPHRASE_FIRST, err.unwrap());
     assert_eq!("dpapi", f3.current_settings().security.key_protection);
 
+    assert!(f3.call(&mut ui_s3, "confirm-presence").0);
     let (ok, _, _) = f3.call(&mut ui_s3, r#"settings set {"security":{"unlockMethod":"hello"}}"#);
     assert!(ok);
     let (ok, _, _) = f3.call(
@@ -1265,4 +1267,41 @@ fn unlock_needs_status_table_follows_method_password_and_hello() {
     let (ok, st, _) = f.call(&mut ui_s, "status");
     assert!(ok);
     assert_eq!("newpassphrase", st.unwrap()["unlockNeeds"]);
+}
+
+#[test]
+fn weaker_unlock_integrity_ai_and_update_settings_ask_first_d3() {
+    let _why = br_testwhy::why!("D-3: settings set changed the unlock method, OS Integrity, local vision, rule placeholders and automatic updates without a check; each needs presence when weakened and none when made stronger");
+    for (weak, strong, key) in [
+        (json!({"security": {"osIntegrity": false}}), json!({"security": {"osIntegrity": true}}), "security.osIntegrity"),
+        (json!({"ai": {"localVision": true}}), json!({"ai": {"localVision": false}}), "ai.localVision"),
+        (json!({"ai": {"rulePlaceholders": false}}), json!({"ai": {"rulePlaceholders": true}}), "ai.rulePlaceholders"),
+        (json!({"update": {"auto": false}}), json!({"update": {"auto": true}}), "update.auto"),
+    ] {
+        let f = PortFixture::new();
+        let mut ui = PortFixture::ui();
+        let (ok, _, err) = f.call(&mut ui, &format!("settings set {strong}"));
+        assert!(ok, "stronger {key}: {err:?}");
+        let (ok, _, err) = f.call(&mut ui, &format!("settings set {weak}"));
+        assert!(!ok, "{key}");
+        assert!(err.unwrap().contains(key), "{key}");
+        let (ok, _, err) = f.call(&mut ui, "confirm-presence");
+        assert!(ok, "{err:?}");
+        let (ok, _, err) = f.call(&mut ui, &format!("settings set {weak}"));
+        assert!(ok, "{key}: {err:?}");
+    }
+    let f = PortFixture::new();
+    let mut ui = PortFixture::ui();
+    assert!(f.call(&mut ui, r#"password set {"new":"pw-123456"}"#).0);
+    for method in ["password", "hello"] {
+        let line = format!("settings set {}", json!({"security": {"unlockMethod": method}}));
+        let (ok, _, err) = f.call(&mut ui, &line);
+        assert!(!ok && err.unwrap().contains("security.unlockMethod"), "{method}");
+        assert!(f.call(&mut ui, "confirm-presence").0 || f.call(&mut ui, "confirm-presence pw-123456").0);
+        assert!(f.call(&mut ui, &line).0, "{method}");
+        f.advance(ChronoDuration::seconds(61));
+    }
+    let log = fs::read_to_string(DataPaths::privacy_log_file(f.home.path())).unwrap();
+    assert_eq!(2, log.matches("unlock_method_changed").count(), "{log}");
+    assert!(!log.contains("settings_weakened"), "another method is not called weaker: {log}");
 }

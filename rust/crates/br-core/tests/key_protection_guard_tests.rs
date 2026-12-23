@@ -310,7 +310,7 @@ fn automatic_chosen_in_the_app_replaces_the_passphrase() {
                 let code = f.vault.create_recovery_code().unwrap();
                 format!("recovery unlock {}", json!({ "code": code }))
             } else {
-                format!("passphrase verify {}", json!({ "passphrase": PASS }))
+                format!("passphrase verify {}", json!({ "passphrase": PASS, "keyProtection": "auto" }))
             };
             let (ok, _, err) = f.call(&mut ui, &line);
             assert!(ok, "{err:?}");
@@ -539,7 +539,7 @@ fn the_recovery_code_keeps_the_wrap_and_still_falls_back_without_a_tpm() {
 
 #[test]
 fn the_app_still_changes_the_protection_in_both_directions() {
-    let _why = br_testwhy::why!("keyprot-070: only a change made in the app, after the passphrase and a presence check, may weaken the wrap");
+    let _why = br_testwhy::why!("keyprot-070: only a change made in the app may weaken the wrap; D-9: the passphrase typed for it is the one confirmation, no second prompt");
     let f = PortFixture::with_opts(PortFixtureOpts {
         key_protection: "passphrase",
         load_silent: false,
@@ -554,15 +554,8 @@ fn the_app_still_changes_the_protection_in_both_directions() {
     let (ok, _, err) = f.call(&mut ui, to_dpapi);
     assert!(!ok);
     assert_eq!(CommandProcessor::ERR_PASSPHRASE_NEEDED, err.unwrap());
-    let verify = format!("passphrase verify {}", json!({ "passphrase": PASS }));
+    let verify = format!("passphrase verify {}", json!({ "passphrase": PASS, "keyProtection": "dpapi" }));
     let (ok, _, err) = f.call(&mut ui, &verify);
-    assert!(ok, "{err:?}");
-    let (ok, _, err) = f.call(&mut ui, to_dpapi);
-    assert!(!ok);
-    let msg = err.unwrap();
-    assert!(msg.starts_with(CommandProcessor::ERR_PRESENCE_REQUIRED) && msg.contains(KEY), "{msg}");
-    assert_eq!("passphrase", wrap(&f.home));
-    let (ok, _, err) = f.call(&mut ui, "confirm-presence");
     assert!(ok, "{err:?}");
     let (ok, _, err) = f.call(&mut ui, to_dpapi);
     assert!(ok, "{err:?}");
@@ -576,4 +569,62 @@ fn the_app_still_changes_the_protection_in_both_directions() {
     let (ok, _, err) = f.call(&mut ui, &format!("unlock {PASS}"));
     assert!(ok, "{err:?}");
     assert_eq!(KeyVault::MODE_PASSPHRASE, wrap(&f.home));
+}
+
+#[test]
+fn the_typed_passphrase_confirms_one_change_only_d9() {
+    let _why = br_testwhy::why!("D-9: leaving the passphrase asked twice; one prompt is left, the passphrase, and it is good for one change to the value it was typed for, within 60 seconds and until a lock; Hello or an earlier passphrase unlock alone does not do it");
+    let open = || {
+        let f = PortFixture::with_opts(PortFixtureOpts {
+            key_protection: "passphrase",
+            load_silent: false,
+            ..Default::default()
+        });
+        f.vault.set_argon_params_for_test(8192, 1, 1);
+        f.agent.unlocked.store(true, Ordering::Release);
+        f.agent.unlock_result.store(true, Ordering::Release);
+        assert!(f.vault.unlock_with_passphrase(PASS));
+        f
+    };
+    let set = |f: &PortFixture, patch: Value| f.call(&mut PortFixture::ui(), &format!("settings set {patch}"));
+    let to = |mode: &str| json!({ "security": { "keyProtection": mode } });
+    let verify = |f: &PortFixture, body: Value| {
+        let (ok, _, err) = f.call(&mut PortFixture::ui(), &format!("passphrase verify {body}"));
+        assert!(ok, "{err:?}");
+    };
+    let refused = |f: &PortFixture, mode: &str, what: &str| {
+        let (ok, _, err) = set(f, to(mode));
+        assert!(!ok, "{what}");
+        assert_eq!(CommandProcessor::ERR_PASSPHRASE_NEEDED, err.unwrap(), "{what}");
+        assert_eq!("passphrase", wrap(&f.home), "{what}");
+    };
+
+    let f = open();
+    let (ok, _, err) = f.call(&mut PortFixture::ui(), &format!("unlock {PASS}"));
+    assert!(ok, "{err:?}");
+    let (ok, _, err) = f.call(&mut PortFixture::ui(), "confirm-presence");
+    assert!(ok, "{err:?}");
+    refused(&f, "auto", "passphrase unlock and Hello");
+    verify(&f, json!({ "passphrase": PASS }));
+    refused(&f, "auto", "typed without a change");
+    verify(&f, json!({ "passphrase": PASS, "keyProtection": "auto" }));
+    refused(&f, "dpapi", "typed for another value");
+    f.advance(chrono::Duration::seconds(61));
+    refused(&f, "auto", "61 seconds later");
+    verify(&f, json!({ "passphrase": PASS, "keyProtection": "auto" }));
+    let (ok, _, _) = f.call(&mut PortFixture::ui(), "lock");
+    assert!(ok);
+    f.agent.unlocked.store(true, Ordering::Release);
+    refused(&f, "auto", "after a lock");
+
+    let f = open();
+    verify(&f, json!({ "passphrase": PASS, "keyProtection": "dpapi" }));
+    let both = json!({ "security": { "keyProtection": "dpapi", "requireUnlock": false } });
+    let (ok, _, err) = set(&f, both.clone());
+    assert!(!ok);
+    let msg = err.unwrap();
+    assert!(msg.contains("security.requireUnlock") && !msg.contains(KEY), "other settings still ask: {msg}");
+    let (ok, _, err) = set(&f, to("dpapi"));
+    assert!(ok, "one prompt is enough: {err:?}");
+    wait_wrap(&f.home, "dpapi");
 }

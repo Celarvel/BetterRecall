@@ -1576,9 +1576,9 @@ impl AgentApi for PipeAgent {
         Ok(())
     }
 
-    fn verify_passphrase(&self, pass: &str) -> Result<(), AgentError> {
+    fn verify_passphrase(&self, pass: &str, key_protection: &str) -> Result<(), AgentError> {
         let ct = self.ct();
-        WireAgentApi::new(&*self.main_client).verify_passphrase(pass, &ct)
+        WireAgentApi::new(&*self.main_client).verify_passphrase(pass, key_protection, &ct)
     }
 
     fn recovery_status(&self) -> ui::RecoveryStatus {
