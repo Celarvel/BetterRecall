@@ -255,13 +255,46 @@ fn boxes_follow_character_cuts_with_padding() {
     assert_eq!(1, r.boxes.len());
     assert_eq!(
         PixelBox::new(
-            200 - Redactor::PAD,
+            193 - Redactor::PAD,
             50 - Redactor::PAD,
-            70 + 2 * Redactor::PAD,
+            77 + 2 * Redactor::PAD,
             20 + 2 * Redactor::PAD
         ),
         r.boxes[0]
     );
+}
+
+#[test]
+fn boxes_cover_the_first_and_last_character_when_cuts_are_late() {
+    let _why = br_testwhy::why!("O-BAR: the black bar over an e-mail address, password or card number left up to half of the first character visible, because text recognition reports characters late in proportion to the line height and the box only added 2 px; the box now reaches a share of the line height into the neighbour character, never past it");
+    for h in [12, 20, 40, 90] {
+        let at = |share: i32| h * share / 100;
+        let line = |text: &str, cuts: Vec<i32>| OcrLine {
+            text: text.to_string(),
+            x: 0,
+            y: 0,
+            w: cuts.iter().copied().max().unwrap_or(0),
+            h,
+            confidence: 0.99,
+            cuts,
+            entities: None,
+        };
+        let (left, right) = (h * 3, h * 5);
+        let spaced = line("a bc d", vec![0, left - at(30), left + at(30), h * 4, right - at(8), right + at(30), h * 6]);
+        let b = Redactor::span_box(&spaced, 2, 4);
+        assert!(b.x <= left && b.right() >= right, "h {h}: spaces, {b:?}");
+        assert!(b.x >= left - at(30) - Redactor::PAD, "h {h}: the word before stays, {b:?}");
+        assert!(b.right() <= right + at(10) + 1 + Redactor::PAD, "h {h}: the word after stays, {b:?}");
+        let marks = line("a:bc,d", vec![0, left - at(20), left + at(45), h * 4, right - at(40), right + at(20), h * 6]);
+        let b = Redactor::span_box(&marks, 2, 4);
+        assert!(b.x <= left && b.right() >= right, "h {h}: marks, {b:?}");
+        assert!(
+            b.x >= left - at(20) - Redactor::PAD && b.right() <= right + at(20) + Redactor::PAD,
+            "h {h}: at most the mark itself, {b:?}"
+        );
+        let falling = line("d cb a", spaced.cuts.iter().rev().copied().collect());
+        assert_eq!(Redactor::span_box(&spaced, 2, 4), Redactor::span_box(&falling, 2, 4), "h {h}: falling cuts");
+    }
 }
 
 #[test]
