@@ -2756,6 +2756,8 @@ impl AgentHost {
     fn text_reader_changed(old: &Settings, s: &Settings) -> bool {
         s.ocr.enabled
             && (old.ocr.engine != s.ocr.engine
+                || old.ocr.device != s.ocr.device
+                || old.ocr.languages != s.ocr.languages
                 || old.inference.laptop_mode != s.inference.laptop_mode)
     }
 
@@ -8341,7 +8343,7 @@ mod tray_text_tests {
 
     #[test]
     fn screens_are_read_again_when_another_engine_reads_text() {
-        let _why = br_testwhy::why!("B20-N4: after ocr.engine or inference.laptopMode changed, screens checked by the other engine still counted as checked, so what Windows OCR had missed stayed readable in replays; all screens are read again");
+        let _why = br_testwhy::why!("B20-N4: after ocr.engine or inference.laptopMode changed (P3: or ocr.device or ocr.languages, which decide in laptop mode whether Windows OCR reads), screens checked by the other engine still counted as checked, so what Windows OCR had missed stayed readable in replays; all screens are read again");
         let base = std::env::var_os("BR_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
         let home = base.join(format!("b20-n4-{}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
@@ -8364,10 +8366,12 @@ mod tray_text_tests {
         pipe.track_monitors(&[0]);
         *host.keyframes.lock().unwrap() = Some(pipe.clone());
         let mut s = Settings::default();
-        let changes: [fn(&mut Settings); 4] = [
+        let changes: [fn(&mut Settings); 6] = [
             |s| s.ocr.engine = "windows".to_string(),
             |s| s.ocr.engine = "onnx".to_string(),
             |s| s.inference.laptop_mode = "npuElseWindowsOcr".to_string(),
+            |s| s.ocr.device = "cpu".to_string(),
+            |s| s.ocr.languages = "ja".to_string(),
             |s| s.inference.laptop_mode = "npuElseCpu".to_string(),
         ];
         host.on_settings_changed(s.clone());
