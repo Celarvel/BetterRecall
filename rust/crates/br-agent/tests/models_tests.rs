@@ -1581,7 +1581,13 @@ fn an_automatic_model_download_waits_for_an_unmetered_connection() {
     let metered = Arc::new(AtomicBool::new(true));
     let probe = metered.clone();
     host.updater().metered().set_probe_for_test(
-        Arc::new(move || probe.load(Ordering::SeqCst)),
+        Arc::new(move || {
+            if probe.load(Ordering::SeqCst) {
+                br_agent::host::metered::Connection::Metered
+            } else {
+                br_agent::host::metered::Connection::Free
+            }
+        }),
         Duration::from_millis(20),
     );
     let done = DataPaths::models_dir(&dir.path().join("home"), &Default::default())
@@ -1626,7 +1632,7 @@ fn a_model_that_the_user_chooses_is_downloaded_on_a_metered_connection() {
     fs::write(models.join("ocr").join("manifest.json"), b"manifest.json").unwrap();
     host.updater()
         .metered()
-        .set_probe_for_test(Arc::new(|| true), Duration::from_millis(10));
+        .set_probe_for_test(Arc::new(|| br_agent::host::metered::Connection::Metered), Duration::from_millis(10));
     let on_disk = || fs::read_dir(models.join("ocr")).unwrap().count();
     assert_eq!(1, on_disk());
     let h = host.clone();

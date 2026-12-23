@@ -704,7 +704,13 @@ fn an_automatic_update_download_waits_for_an_unmetered_connection() {
     let metered = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let probe = metered.clone();
     host.updater().metered().set_probe_for_test(
-        Arc::new(move || probe.load(std::sync::atomic::Ordering::SeqCst)),
+        Arc::new(move || {
+            if probe.load(std::sync::atomic::Ordering::SeqCst) {
+                br_agent::host::metered::Connection::Metered
+            } else {
+                br_agent::host::metered::Connection::Free
+            }
+        }),
         std::time::Duration::from_secs(30),
     );
     let now = Utc.with_ymd_and_hms(2026, 11, 22, 12, 0, 0).unwrap();
@@ -744,7 +750,7 @@ fn an_update_download_that_the_user_starts_runs_on_a_metered_connection() {
     }));
     host.updater()
         .metered()
-        .set_probe_for_test(Arc::new(|| true), std::time::Duration::from_millis(10));
+        .set_probe_for_test(Arc::new(|| br_agent::host::metered::Connection::Metered), std::time::Duration::from_millis(10));
     let mut last = String::new();
     host.updater()
         .download(&mut |p| last = p.phase, &CancelToken::none())

@@ -112,6 +112,7 @@ pub struct ClientSession {
     relock_ok: bool,
     pub(crate) http: bool,
     gate_sub_caller: Option<(Option<String>, bool)>,
+    gate_locks: u64,
 }
 
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
@@ -131,6 +132,7 @@ impl ClientSession {
             relock_ok: false,
             http: false,
             gate_sub_caller: None,
+            gate_locks: 0,
         }
     }
 
@@ -1487,6 +1489,7 @@ impl CommandProcessor {
         if s.kind == PipeKind::Ui {
             self.d.agent.ui_client_seen(s.pid);
         }
+        s.gate_locks = self.d.agent.read_gate_locks();
         let args: Vec<&str> = rest.split_whitespace().collect();
         match verb.as_str() {
             "ping" => Reply::ok(CoreJson::to_string(&PongData { pong: true }).unwrap()),
@@ -3430,7 +3433,10 @@ impl CommandProcessor {
     }
 
     fn open_verified(&self, s: &ClientSession, what: &str) -> Reply {
-        self.d.agent.open_read_gate();
+        if !self.d.agent.open_read_gate_since(s.gate_locks) {
+            Log::info(&format!("{what}: BetterRecall was locked meanwhile and stays locked"));
+            return Self::unlock_reply(false, None);
+        }
         self.set_stamp(&self.last_unlock);
         self.audit(s, what, 1, "");
         let until = self.d.agent.get_status().unlocked_until;

@@ -21,7 +21,20 @@ pub const EDITION: &str = "edition";
 pub const OCR: &str = "ocr";
 pub const NEEDED: &str = "needed";
 
-pub type MeteredProbe = Arc<dyn Fn() -> bool + Send + Sync>;
+const RETRY_MINUTES: [u64; 5] = [1, 5, 15, 60, 360];
+
+pub fn retry_pause(failures: usize) -> Duration {
+    Duration::from_secs(60 * RETRY_MINUTES[failures.min(RETRY_MINUTES.len() - 1)])
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Connection {
+    None,
+    Metered,
+    Free,
+}
+
+pub type MeteredProbe = Arc<dyn Fn() -> Connection + Send + Sync>;
 
 pub struct Metered {
     probe: Mutex<MeteredProbe>,
@@ -39,11 +52,21 @@ impl Drop for CancelOnDrop {
     }
 }
 
-fn windows_says_metered() -> bool {
-    NetworkInformation::GetInternetConnectionProfile()
-        .and_then(|p| p.GetConnectionCost())
+fn windows_connection() -> Connection {
+    let profile = match NetworkInformation::GetInternetConnectionProfile() {
+        Ok(p) => p,
+        Err(e) if e.code().is_ok() => return Connection::None,
+        Err(_) => return Connection::Free,
+    };
+    let metered = profile
+        .GetConnectionCost()
         .and_then(|c| c.NetworkCostType())
-        .is_ok_and(is_metered_cost)
+        .is_ok_and(is_metered_cost);
+    if metered {
+        Connection::Metered
+    } else {
+        Connection::Free
+    }
 }
 
 fn is_metered_cost(cost: NetworkCostType) -> bool {
@@ -53,7 +76,7 @@ fn is_metered_cost(cost: NetworkCostType) -> bool {
 impl Default for Metered {
     fn default() -> Self {
         Self {
-            probe: Mutex::new(Arc::new(windows_says_metered)),
+            probe: Mutex::new(Arc::new(windows_connection)),
             poll: Mutex::new(METERED_POLL),
             waiting: Mutex::new(BTreeSet::new()),
             user_started: Mutex::new(BTreeSet::new()),
@@ -69,9 +92,13 @@ impl Metered {
         *self.poll.lock().unwrap_or_else(|e| e.into_inner()) = poll;
     }
 
-    pub fn is_metered(&self) -> bool {
+    fn connection(&self) -> Connection {
         let probe = self.probe.lock().unwrap_or_else(|e| e.into_inner()).clone();
         probe()
+    }
+
+    pub fn is_metered(&self) -> bool {
+        self.connection() == Connection::Metered
     }
 
     fn poll(&self) -> Duration {
@@ -88,12 +115,14 @@ impl Metered {
     }
 
     pub fn holds(&self, target: &str) -> bool {
-        let by_user = self
-            .user_started
+        !self.is_user_started(target) && self.is_metered()
+    }
+
+    fn is_user_started(&self, target: &str) -> bool {
+        self.user_started
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .contains(target);
-        !by_user && self.is_metered()
+            .contains(target)
     }
 
     pub fn waiting(&self) -> Vec<String> {
@@ -130,23 +159,34 @@ impl Metered {
             if ct.wait_timeout(poll.min(WAIT_TICK)) {
                 break false;
             }
-            let by_user = self
-                .user_started
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .contains(target);
-            if by_user || self.changes.load(Ordering::Acquire) != changes {
+            if self.is_user_started(target) || self.changes.load(Ordering::Acquire) != changes {
                 break true;
             }
             if probed.elapsed() >= poll {
                 probed = Instant::now();
-                if !self.is_metered() {
+                if self.connection() == Connection::Free {
                     break true;
                 }
             }
         };
         self.set_waiting(target, false);
         go
+    }
+
+    pub fn pause(&self, target: &str, pause: Duration, ct: &CancelToken) -> bool {
+        let changes = self.changes.load(Ordering::Acquire);
+        let mut left = pause;
+        while !left.is_zero() {
+            let tick = left.min(WAIT_TICK);
+            if ct.wait_timeout(tick) {
+                return false;
+            }
+            left -= tick;
+            if self.is_user_started(target) || self.changes.load(Ordering::Acquire) != changes {
+                return true;
+            }
+        }
+        true
     }
 
     pub fn run_unmetered<T>(
@@ -196,7 +236,16 @@ mod tests {
         let m = Metered::default();
         let on = Arc::new(AtomicBool::new(metered));
         let probe = on.clone();
-        m.set_probe_for_test(Arc::new(move || probe.load(Ordering::Acquire)), POLL);
+        m.set_probe_for_test(
+            Arc::new(move || {
+                if probe.load(Ordering::Acquire) {
+                    Connection::Metered
+                } else {
+                    Connection::Free
+                }
+            }),
+            POLL,
+        );
         (m, on)
     }
 
@@ -258,6 +307,38 @@ mod tests {
         let (m, _on) = switched(true);
         assert!(wait_while(&m, OCR, || m.models_changed()));
         assert!(m.waiting().is_empty());
+    }
+
+    #[test]
+    fn no_connection_does_not_end_the_wait_for_an_unmetered_one() {
+        let _why = br_testwhy::why!("D-7 A1 a wait on a hotspot ended while the PC changed networks, because no connection counted as not metered; the download started offline and failed; only a connection that is not metered ends the wait");
+        let m = Metered::default();
+        let now = Arc::new(Mutex::new(Connection::Metered));
+        let probe = now.clone();
+        m.set_probe_for_test(Arc::new(move || *probe.lock().unwrap()), POLL);
+        thread::scope(|s| {
+            let limit = CancelSource::with_timeout(&CancelToken::none(), Duration::from_secs(20));
+            let ct = limit.token();
+            let m = &m;
+            let wait = s.spawn(move || m.wait(OCR, &ct));
+            *now.lock().unwrap() = Connection::None;
+            thread::sleep(Duration::from_millis(300));
+            assert!(!wait.is_finished());
+            *now.lock().unwrap() = Connection::Free;
+            assert!(wait.join().unwrap());
+        });
+    }
+
+    #[test]
+    fn a_failed_download_pauses_longer_each_time() {
+        let _why = br_testwhy::why!("D-7 A1 an automatic model download that failed was not tried again until the agent restarted; it is tried again after a growing pause, and at once when the user chooses it");
+        let minutes: Vec<u64> = (0..7).map(|n| retry_pause(n).as_secs() / 60).collect();
+        assert_eq!(vec![1, 5, 15, 60, 360, 360, 360], minutes);
+        let (m, _on) = switched(false);
+        assert!(m.pause(OCR, Duration::from_millis(20), &CancelToken::none()));
+        assert!(!m.pause(OCR, Duration::from_secs(60), &CancelToken::cancelled()));
+        m.set_user_started(OCR, true);
+        assert!(m.pause(OCR, Duration::from_secs(60), &CancelToken::none()));
     }
 
     #[test]

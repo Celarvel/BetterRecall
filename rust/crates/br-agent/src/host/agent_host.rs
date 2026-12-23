@@ -477,6 +477,8 @@ pub struct AgentHost {
     balloon_click_page: Mutex<&'static str>,
     notify_held: AtomicU32,
     ocr_auto_fetch_tried: Mutex<HashSet<Vec<String>>>,
+    ocr_auto_fetch_failed: Mutex<Option<OcrFetchFailed>>,
+    edition_fetches: Mutex<Vec<&'static str>>,
     update_downloading: Arc<AtomicBool>,
     updater: Arc<UpdateManager>,
     auto_update_thread: Mutex<Option<AutoUpdateHandle>>,
@@ -891,6 +893,8 @@ impl AgentHost {
             balloon_click_page: Mutex::new("home"),
             notify_held: AtomicU32::new(0),
             ocr_auto_fetch_tried: Mutex::new(HashSet::new()),
+            ocr_auto_fetch_failed: Mutex::new(None),
+            edition_fetches: Mutex::new(Vec::new()),
             update_downloading,
             updater,
             auto_update_thread: Mutex::new(None),
@@ -5291,7 +5295,6 @@ impl AgentHost {
     }
 
     fn edition_download_target(&self) -> Option<&'static str> {
-        static TRIED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
         let Ok((catalog, _)) = self.effective_catalog() else {
             return None;
         };
@@ -5310,7 +5313,7 @@ impl AgentHost {
             ));
             return None;
         }
-        let mut tried = TRIED.lock().unwrap_or_else(|e| e.into_inner());
+        let mut tried = self.edition_fetches.lock().unwrap_or_else(|e| e.into_inner());
         if tried.contains(&target) {
             return None;
         }
@@ -5415,6 +5418,14 @@ impl AgentHost {
         }
     }
 
+    fn fetch_later(&self, target: &str, failures: &mut usize) -> bool {
+        let metered = self.updater.metered();
+        metered.set_user_started(target, false);
+        let pause = crate::host::metered::retry_pause(*failures);
+        *failures += 1;
+        metered.pause(target, pause, &self.cts.token())
+    }
+
     fn is_edition_set_pending(&self) -> bool {
         let Ok((catalog, _)) = self.effective_catalog() else {
             return false;
@@ -5428,9 +5439,18 @@ impl AgentHost {
     }
 
     fn download_edition_set(&self, target: &str) {
+        self.fetch_edition_set(target);
+        self.edition_fetches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|t| *t != target);
+    }
+
+    fn fetch_edition_set(&self, target: &str) {
         let ct = self.cts.token();
         let mut busy = 0;
-        while busy < 30 {
+        let mut failures = 0;
+        loop {
             if self.updater.metered().holds(EDITION_SET_TARGET) {
                 if !self.updater.metered().wait(EDITION_SET_TARGET, &ct)
                     || !self.is_edition_set_pending()
@@ -5446,7 +5466,7 @@ impl AgentHost {
                     return;
                 }
                 Err(AgentError::InvalidOperation(ref m))
-                    if m == br_core::CommandProcessor::ERR_MODELS_BUSY =>
+                    if m == br_core::CommandProcessor::ERR_MODELS_BUSY && busy < 30 =>
                 {
                     busy += 1;
                     if ct.wait_timeout(Duration::from_secs(10)) {
@@ -5455,14 +5475,18 @@ impl AgentHost {
                 }
                 Err(ref e) if stopped_metered(e) => {}
                 Err(e) => {
-                    AgentLog::warn(&format!("edition {target}: model set not fetched: {e}"));
-                    return;
+                    AgentLog::warn(&format!(
+                        "edition {target}: model set not fetched, trying again later: {e}"
+                    ));
+                    busy = 0;
+                    if !self.fetch_later(EDITION_SET_TARGET, &mut failures)
+                        || !self.is_edition_set_pending()
+                    {
+                        return;
+                    }
                 }
             }
         }
-        AgentLog::warn(&format!(
-            "edition {target}: model set not fetched: another model download kept running"
-        ));
     }
 
     pub fn fetch_nsfw_models(&self) -> bool {
@@ -5560,39 +5584,54 @@ impl AgentHost {
         }
     }
 
-    pub fn fetch_missing_ocr_scripts(&self) {
+    fn missing_ocr_scripts(&self) -> Vec<String> {
         let Ok((catalog, _)) = self.effective_catalog() else {
-            return;
+            return Vec::new();
         };
         let live = self.core.settings().current();
-        let models_dir = DataPaths::models_dir(&self.opt.home, &live);
-        let ocr_dir = models_dir.join("ocr");
+        let ocr_dir = DataPaths::models_dir(&self.opt.home, &live).join("ocr");
         let Some(comp) = catalog.component("ocr") else {
-            return;
+            return Vec::new();
         };
         if !ocr_dir.join("manifest.json").is_file() {
-            return;
+            return Vec::new();
         }
-        let missing: Vec<&str> = comp
-            .files
+        comp.files
             .iter()
-            .map(|f| f.path.as_str())
+            .map(|f| f.path.clone())
             .filter(|p| !ocr_dir.join(p).is_file())
-            .collect();
-        if missing.is_empty() {
-            return;
-        }
-        if self.updater.metered().holds("ocr") {
-            if self.updater.metered().wait("ocr", &self.cts.token()) {
-                self.fetch_missing_ocr_scripts();
+            .collect()
+    }
+
+    pub fn fetch_missing_ocr_scripts(&self) {
+        let mut failures = 0;
+        loop {
+            let missing = self.missing_ocr_scripts();
+            if missing.is_empty() {
+                return;
             }
-            return;
-        }
-        AgentLog::info(&format!("models: fetching OCR recognisers: {}", missing.join(", ")));
-        match self.models_download_to_end("ocr") {
-            Ok(()) => AgentLog::info("models: OCR recognisers fetched"),
-            Err(ref e) if stopped_metered(e) => self.fetch_missing_ocr_scripts(),
-            Err(e) => AgentLog::warn(&format!("models: OCR recognisers not fetched: {e}")),
+            if self.updater.metered().holds("ocr") {
+                if !self.updater.metered().wait("ocr", &self.cts.token()) {
+                    return;
+                }
+                continue;
+            }
+            AgentLog::info(&format!("models: fetching OCR recognisers: {}", missing.join(", ")));
+            match self.models_download_to_end("ocr") {
+                Ok(()) => {
+                    AgentLog::info("models: OCR recognisers fetched");
+                    return;
+                }
+                Err(ref e) if stopped_metered(e) => {}
+                Err(e) => {
+                    AgentLog::warn(&format!(
+                        "models: OCR recognisers not fetched, trying again later: {e}"
+                    ));
+                    if !self.fetch_later("ocr", &mut failures) {
+                        return;
+                    }
+                }
+            }
         }
     }
 
@@ -5623,6 +5662,14 @@ impl AgentHost {
             .ocr_auto_fetch_tried
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        if let Some(ref f) = *self
+            .ocr_auto_fetch_failed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            && tick_count64() >= f.again_at
+        {
+            tried.remove(&f.files);
+        }
         let Some(files) = crate::host::models::auto_fetch_ocr(
             &raw_needed,
             &catalog,
@@ -5648,6 +5695,24 @@ impl AgentHost {
         }
         tried.insert(files.clone());
         Some(files)
+    }
+
+    fn ocr_fetch_failed(&self, files: &[String]) {
+        self.updater.metered().set_user_started("ocr", false);
+        let mut slot = self
+            .ocr_auto_fetch_failed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let failures = slot
+            .take()
+            .filter(|f| f.files == files)
+            .map_or(0, |f| f.failures + 1);
+        let pause = crate::host::metered::retry_pause(failures);
+        *slot = Some(OcrFetchFailed {
+            files: files.to_vec(),
+            failures,
+            again_at: tick_count64() + pause.as_millis() as i64,
+        });
     }
 
     fn download_needed_ocr(&self, files: &[String]) {
@@ -5696,8 +5761,9 @@ impl AgentHost {
             audio: &[],
         };
         let ct = self.cts.token();
+        let mut last_phase = String::new();
         let (res, stopped) = self.updater.metered().run_unmetered("ocr", &ct, |ct| {
-            crate::host::models::download_models(&ctx, "needed", &mut |_| {}, ct, || {
+            crate::host::models::download_models(&ctx, "needed", &mut |p| last_phase = p.phase, ct, || {
                 if let Some(ref hook) = *self
                     .on_worker_restart_for_test
                     .lock()
@@ -5716,7 +5782,11 @@ impl AgentHost {
         }
         if let Err(e) = res {
             AgentLog::warn(&format!("models: auto-download ocr failed: {e}"));
+            self.ocr_fetch_failed(files);
             return;
+        }
+        if !stopped && last_phase != "done" {
+            self.ocr_fetch_failed(files);
         }
 
         let mut ocr_only = br_contracts::ModelFileList::default();
@@ -5724,6 +5794,10 @@ impl AgentHost {
         ocr_only.add("ocr", &refs);
         if crate::host::models::needed_models(&models_dir, &catalog, &ocr_only).is_empty() {
             self.updater.metered().set_user_started("ocr", false);
+            *self
+                .ocr_auto_fetch_failed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = None;
             let mut current = br_contracts::ModelFileList::load(&needed_path);
             if let Some(set) = current.components.get_mut("ocr") {
                 for f in files {
@@ -6096,10 +6170,14 @@ impl AgentHost {
                     AgentLog::info("models: chosen OCR files fetched");
                 }
                 Err(ref e) if stopped_metered(e) => return self.apply_model_choice(false, false),
-                Err(e) => AgentLog::warn(&format!("models: chosen OCR files not fetched: {e}")),
+                Err(e) => {
+                    self.updater.metered().set_user_started("ocr", false);
+                    AgentLog::warn(&format!("models: chosen OCR files not fetched: {e}"));
+                }
             }
         }
         if let Some(target) = self.edition_download_target() {
+            self.refresh_ocr_installed();
             self.download_edition_set(target);
         }
         self.refresh_ocr_installed();
@@ -6686,19 +6764,27 @@ impl AgentControl for AgentHost {
             self.raise_status(true);
             return HelloVerifyResult::Verified;
         }
+        let locks = self.gate.locks();
         let hwnd = self.hello_hwnd();
         let cancel_flag = Arc::new(AtomicBool::new(ct.is_cancelled()));
         let flag_cb = cancel_flag.clone();
         let _reg = ct.on_cancel(move || flag_cb.store(true, Ordering::Release));
-        let res = self.core.keys().verify_user_detailed(
+        let mut res = self.core.keys().verify_user_detailed(
             hwnd,
             "Unlock BetterRecall to view your history",
             Some(&cancel_flag),
         );
         if res.is_verified() && !self.core.keys().needs_passphrase() {
-            self.gate.open(s.security.unlock_timeout_min, ui_relock(&s));
-            self.pause.clear("panic");
-            self.save_holds();
+            if self
+                .gate
+                .open_since(locks, s.security.unlock_timeout_min, ui_relock(&s))
+            {
+                self.pause.clear("panic");
+                self.save_holds();
+            } else {
+                AgentLog::info("unlock: BetterRecall was locked meanwhile and stays locked");
+                res = HelloVerifyResult::Canceled;
+            }
         }
         self.raise_status(true);
         res
@@ -6999,11 +7085,25 @@ impl AgentControl for AgentHost {
     }
 
     fn open_read_gate(&self) {
+        self.open_read_gate_since(self.gate.locks());
+    }
+
+    fn read_gate_locks(&self) -> u64 {
+        self.gate.locks()
+    }
+
+    fn open_read_gate_since(&self, locks: u64) -> bool {
         let s = self.settings();
-        self.gate.open(s.security.unlock_timeout_min, ui_relock(&s));
+        if !self
+            .gate
+            .open_since(locks, s.security.unlock_timeout_min, ui_relock(&s))
+        {
+            return false;
+        }
         self.pause.clear("panic");
         self.save_holds();
         self.raise_status(true);
+        true
     }
 
     // PRIVACY: Lock the read gate and flush thumbnails, replay samples, and held keyframes from RAM.
@@ -7459,8 +7559,10 @@ impl AgentControl for AgentHost {
         {
             let _ = std::fs::remove_file(&needed_path);
         }
-        if res.is_ok() {
+        if held_done.is_some() {
             self.updater.metered().models_changed();
+        }
+        if res.is_ok() {
             if ["lite", "full"].iter().any(|t| target.eq_ignore_ascii_case(t)) {
                 self.prune_stale_models();
             } else if target.eq_ignore_ascii_case("ocr")
@@ -7711,6 +7813,12 @@ fn window_shown(hwnd: isize) -> bool {
     let h = HWND(hwnd as *mut std::ffi::c_void);
     // SAFETY: Win32 visibility queries validate h and safely return false if the window has closed.
     unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() }
+}
+
+struct OcrFetchFailed {
+    files: Vec<String>,
+    failures: usize,
+    again_at: i64,
 }
 
 const STOPPED_METERED: &str = "The connection became metered.";
