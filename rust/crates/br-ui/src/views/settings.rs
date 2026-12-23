@@ -761,7 +761,10 @@ impl SettingsShellView {
             window,
             |this, _state, ev: &InputEvent, window, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. })
-                    && matches!(this.dialog, Some(SettingsDialog::PassphraseRescue { .. }))
+                    && matches!(
+                        this.dialog,
+                        Some(SettingsDialog::PassphraseRescue { .. } | SettingsDialog::PasswordSet { .. })
+                    )
                 {
                     this.pw_again_input.update(cx, |i, cx| i.focus(window, cx));
                 }
@@ -773,7 +776,11 @@ impl SettingsShellView {
             window,
             |this, _state, ev: &InputEvent, window, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
-                    this.submit_new_passphrase(window, cx);
+                    match this.dialog {
+                        Some(SettingsDialog::PassphraseRescue { .. }) => this.submit_new_passphrase(window, cx),
+                        Some(SettingsDialog::PasswordSet { .. }) => this.submit_new_password(window, cx),
+                        _ => {}
+                    }
                 }
             },
         );
@@ -1988,6 +1995,42 @@ impl SettingsShellView {
         self.dialog = Some(SettingsDialog::PassphraseRescue { for_save, error: None });
         self.pw_new_input.update(cx, |i, cx| i.focus(window, cx));
         cx.notify();
+    }
+
+    fn submit_new_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(SettingsDialog::PasswordSet { is_change, .. }) = self.dialog else { return };
+        if self.agent_busy {
+            return;
+        }
+        let cur = self.pw_current_input.read(cx).value().to_string();
+        let next = self.pw_new_input.read(cx).value().to_string();
+        let again = self.pw_again_input.read(cx).value().to_string();
+        for input in [&self.pw_current_input, &self.pw_new_input, &self.pw_again_input] {
+            input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        }
+        if let Some(problem) = crate::views::unlock::new_password_problem(&next, &again) {
+            self.dialog = Some(SettingsDialog::PasswordSet { is_change, error: Some(tr(problem).to_string()) });
+            let first = if is_change { &self.pw_current_input } else { &self.pw_new_input };
+            first.update(cx, |i, cx| i.focus(window, cx));
+            cx.notify();
+            return;
+        }
+        let ticket = self.dialog_epoch.ticket();
+        self.run_agent_call(
+            move |agent| agent.password_set(is_change.then_some(cur.as_str()), &next),
+            move |this, res, _window, _cx| match res {
+                Ok(()) => {
+                    this.dialog_done(&ticket);
+                    this.pw_status = this.agent.password_status();
+                }
+                Err(err) => this.dialog_failed(
+                    &ticket,
+                    SettingsDialog::PasswordSet { is_change, error: Some(err.message) },
+                ),
+            },
+            window,
+            cx,
+        );
     }
 
     fn submit_new_passphrase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4450,49 +4493,7 @@ impl SettingsShellView {
                     false,
                     self.agent_busy,
                     t,
-                    cx.listener(move |this, _, window, cx| {
-                        if this.agent_busy {
-                            return;
-                        }
-                        let cur = this.pw_current_input.read(cx).value().to_string();
-                        let next = this.pw_new_input.read(cx).value().to_string();
-                        let again = this.pw_again_input.read(cx).value().to_string();
-                        this.pw_current_input.update(cx, |i, cx| {
-                            i.set_value(String::new(), window, cx);
-                        });
-                        this.pw_new_input.update(cx, |i, cx| {
-                            i.set_value(String::new(), window, cx);
-                        });
-                        this.pw_again_input.update(cx, |i, cx| {
-                            i.set_value(String::new(), window, cx);
-                        });
-                        if let Some(problem) =
-                            crate::views::unlock::new_password_problem(&next, &again)
-                        {
-                            this.dialog = Some(SettingsDialog::PasswordSet {
-                                is_change,
-                                error: Some(tr(problem).to_string()),
-                            });
-                            cx.notify();
-                            return;
-                        }
-                        let ticket = this.dialog_epoch.ticket();
-                        this.run_agent_call(
-                            move |agent| agent.password_set(is_change.then_some(cur.as_str()), &next),
-                            move |this, res, _window, _cx| match res {
-                                Ok(()) => {
-                                    this.dialog_done(&ticket);
-                                    this.pw_status = this.agent.password_status();
-                                }
-                                Err(err) => this.dialog_failed(
-                                    &ticket,
-                                    SettingsDialog::PasswordSet { is_change, error: Some(err.message) },
-                                ),
-                            },
-                            window,
-                            cx,
-                        );
-                    }),
+                    cx.listener(|this, _, window, cx| this.submit_new_password(window, cx)),
                     cx.listener(|this, _, window, cx| this.cancel_dialog(window, cx)),
                 ))
             }
