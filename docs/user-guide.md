@@ -70,7 +70,7 @@ The CLI lives at `%LOCALAPPDATA%\BetterRecall\app\bin\betterrecall.cmd` and is n
 & "$env:LOCALAPPDATA\BetterRecall\app\bin\betterrecall.cmd" mcp add <client>
 ```
 
-`betterrecall mcp snippet <client>` prints the config to paste by hand. Each tool has its own switch in the Tools list on the MCP page; change settings is off by default. An AI tool's request asks you first in a Windows dialog (Allow once, Allow for 15 minutes when BetterRecall can identify the program by its path, signer or file hash, or Deny); script hosts such as PowerShell only get Allow once. Image, pause and settings requests always ask, even with Bypass Permissions on; a settings request lists what it will change and can only make BetterRecall more private. Locking or panic ends every standing approval and cancels an open request.
+`betterrecall mcp snippet <client>` prints the config to paste by hand. Each tool has its own switch in the Tools list on the MCP page; change settings is off by default. Tools that only read text, such as search, one capture, the app timeline and transcripts, never ask once the MCP server is on; turn off the ones you don't want to share. A request to save a replay, send images, pause capture or change settings asks you first in a Windows dialog (Allow once, Allow for 15 minutes when BetterRecall can identify the program by its path, signer or file hash, or Deny); script hosts such as PowerShell only get Allow once. Image, pause and settings requests always ask, even with Bypass Permissions on; a settings request lists what it will change and can only make BetterRecall more private. Locking or panic ends every standing approval and cancels an open request.
 
 ## Recall Gate
 
