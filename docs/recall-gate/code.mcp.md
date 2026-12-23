@@ -5,7 +5,7 @@ One TOML file. Rule = trigger + steps (in order). gate_set takes ONE `[[rule]]` 
 ## Top keys
 - `version = 1` required.
 - `[limits] actions_per_minute` int, def 60; counts ipc/notify/powershell/program/write/http across rules.
-- `[vars]` saved vars + start values; read `state.x`, change via `set`; survive restarts; 64 KB.
+- `[vars]` saved vars + start values; read `state.x`, change via `set`; survive restarts; user delete of captures resets them to start values; 64 KB.
 - `[[rule]]` max 200, names unique.
 
 ## Rule keys

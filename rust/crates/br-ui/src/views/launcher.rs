@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 const SHOW_SETTLE: std::time::Duration = std::time::Duration::from_millis(600);
 const TYPING_PAUSE: std::time::Duration = std::time::Duration::from_millis(120);
+const VISUAL_RETRY_SECS: [u64; 3] = [4, 8, 16];
 
 use chrono::Local;
 use gpui::{
@@ -119,6 +120,11 @@ impl SearchSlot {
     }
 }
 
+fn visual_retry_wait(degraded: Option<&str>, tries: usize) -> Option<std::time::Duration> {
+    let secs = VISUAL_RETRY_SECS.get(tries).filter(|_| degraded == Some("vector"))?;
+    Some(std::time::Duration::from_secs(*secs))
+}
+
 fn search_wanted(query: &str, ask_mode: bool) -> bool {
     !ask_mode && !query.trim().is_empty()
 }
@@ -135,6 +141,7 @@ pub struct LauncherView {
     search_seq: u64,
     search_key: Option<String>,
     search_slot: SearchSlot,
+    visual_tries: usize,
     detail_seq: u64,
     facets_seq: u64,
 
@@ -210,6 +217,13 @@ fn regroup(items: Vec<CaptureItem>, expanded: &[ResultGroupKind]) -> Vec<ResultG
         g.show_all();
     }
     groups
+}
+
+fn show_selected(groups: &mut [ResultGroup], selected: Option<&str>) {
+    let holds = |items: &[CaptureItem]| items.iter().any(|i| Some(i.id.as_str()) == selected);
+    if let Some(g) = groups.iter_mut().find(|g| holds(&g.all) && !holds(g.visible())) {
+        g.show_all();
+    }
 }
 
 const CARD_H: f32 = 178.0;
@@ -418,6 +432,7 @@ impl LauncherView {
             search_seq: 0,
             search_key: None,
             search_slot: SearchSlot::default(),
+            visual_tries: 0,
             detail_seq: 0,
             facets_seq: 0,
             search_input,
@@ -932,6 +947,7 @@ impl LauncherView {
         self.search_seq = self.search_seq.wrapping_add(1);
         self.search_slot.forget();
         self.search_key = None;
+        self.visual_tries = 0;
         self.is_busy = false;
     }
 
@@ -1068,6 +1084,29 @@ impl LauncherView {
         .detach();
     }
 
+    fn retry_visual_search(&mut self, degraded: Option<&str>, cx: &mut Context<Self>) {
+        let Some(wait) = visual_retry_wait(degraded, self.visual_tries) else {
+            return;
+        };
+        self.visual_tries += 1;
+        let seq = self.search_seq;
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = weak.update(cx, |this, cx| {
+                if seq != this.search_seq || !this.is_shown || this.agent.status().locked {
+                    return;
+                }
+                if this.viewer.is_some() {
+                    this.visual_tries -= 1;
+                    this.retry_visual_search(Some("vector"), cx);
+                } else {
+                    this.start_search(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     fn expect_search(&mut self, cx: &mut Context<Self>) -> bool {
         self.forget_search();
         let empty = self.query_text.trim().is_empty();
@@ -1119,6 +1158,12 @@ impl LauncherView {
                 if seq != this.search_seq {
                     return;
                 }
+                let retry = this.visual_tries > 0;
+                if retry && this.viewer.is_some() {
+                    this.visual_tries -= 1;
+                    this.retry_visual_search(Some("vector"), cx);
+                    return;
+                }
                 let stored = this.rerun_place.take();
                 let same = this.results_key == this.search_key;
                 let place = if same {
@@ -1137,6 +1182,9 @@ impl LauncherView {
                             .map(|h| CaptureItem::from_hit(h, &q_text, now))
                             .collect();
                         this.groups = regroup(items, &place.expanded);
+                        if retry && this.selected_index != Some(0) {
+                            show_selected(&mut this.groups, place.selected.as_deref());
+                        }
                         this.results_query = q_text.clone();
                         this.results_key = this.search_key.clone();
                         this.rebuild_flat();
@@ -1145,7 +1193,11 @@ impl LauncherView {
                         let kept_at = place
                             .selected
                             .and_then(|id| this.flat_results.iter().position(|i| i.id == id));
-                        this.set_selected_index(kept_at.or(Some(0)), cx);
+                        if retry && kept_at.is_some() {
+                            this.selected_index = kept_at;
+                        } else {
+                            this.set_selected_index(kept_at.or(Some(0)), cx);
+                        }
                         this.sync_viewer_after_removal(kept_at, cx);
                         if !same || kept_at.is_none() {
                             this.results_scroll.set_offset(gpui::point(px(0.0), px(0.0)));
@@ -1165,7 +1217,9 @@ impl LauncherView {
                                 });
                             }
                         }
+                        this.retry_visual_search(resp.degraded.as_deref(), cx);
                     }
+                    Err(_) if retry => this.retry_visual_search(Some("vector"), cx),
                     Err(err) => {
                         this.pending_open_menu = false;
                         this.drop_viewer(cx);
@@ -3382,6 +3436,15 @@ mod search_key_tests {
     }
 
     #[test]
+    fn a_search_without_pictures_is_repeated_three_times_b19() {
+        let _why = br_testwhy::why!("B19: behind a long worker job the query embedding timed out and the search window said 'try again in a few seconds' but never did; it repeats the search after 4, 8 and 16 s, and only while visual search is starting");
+        let waits: Vec<u64> = (0..5).filter_map(|n| super::visual_retry_wait(Some("vector"), n)).map(|d| d.as_secs()).collect();
+        assert_eq!(vec![4, 8, 16], waits);
+        assert_eq!(None, super::visual_retry_wait(Some("vector-unavailable"), 0));
+        assert_eq!(None, super::visual_retry_wait(None, 0));
+    }
+
+    #[test]
     fn a_cleared_box_starts_no_search_d36() {
         let _why = br_testwhy::why!("D36: the X button and Ask emptied the box while a newer text waited, so an empty search went to the agent and 'Invalid q.' showed; clearing forgets the waiting text, and an empty box or Ask mode never searches");
         let mut slot = super::SearchSlot::default();
@@ -3407,6 +3470,28 @@ mod search_key_tests {
 mod selection_tests {
     use super::*;
     use crate::mock::{MockAgent, MockOptions};
+
+    #[test]
+    fn a_repeated_search_keeps_a_selected_result_in_view_b19() {
+        let _why = br_testwhy::why!("B19: the search window repeats a search by itself; a selected result that moved below the first few of its group must stay selected, so the group opens");
+        let agent = MockAgent::new(MockOptions::default());
+        let now = agent.now();
+        let items: Vec<CaptureItem> = agent
+            .timeline(now - chrono::Duration::days(7), now, 60)
+            .unwrap()
+            .iter()
+            .map(|m| CaptureItem::from_meta(m, now))
+            .collect();
+        let mut groups = regroup(items, &[]);
+        let big = groups.iter().position(ResultGroup::has_more).expect("a group with more than three");
+        let first = groups[big].all[0].id.clone();
+        show_selected(&mut groups, Some(&first));
+        show_selected(&mut groups, None);
+        assert!(groups[big].has_more(), "nothing hidden, nothing opened");
+        let last = groups[big].all.last().unwrap().id.clone();
+        show_selected(&mut groups, Some(&last));
+        assert!(groups[big].visible().iter().any(|i| i.id == last));
+    }
 
     #[test]
     fn rerun_of_the_same_search_keeps_expanded_groups_s21_g14() {

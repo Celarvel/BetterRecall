@@ -1016,6 +1016,13 @@ impl CaptureService {
                 masks.push(r);
             }
         }
+        // PRIVACY: without the text recognition model nothing on any window can be checked, so the replay stays black (user decision 2026-12-23).
+        if Self::text_masks_needed(&s)
+            && self.pipeline.as_ref().is_some_and(|p| p.no_text_reader() || Self::no_windows_language(p, &s))
+        {
+            masks.push(Self::MASK_EVERYTHING);
+            return masks;
+        }
         let unchecked = self
             .pipeline
             .as_ref()
@@ -1061,6 +1068,10 @@ impl CaptureService {
         false
     }
 
+    fn no_windows_language(p: &KeyframePipeline, s: &Settings) -> bool {
+        s.ocr.engine == "windows" && p.windows_ocr_unusable()
+    }
+
     pub fn text_masks_needed(s: &Settings) -> bool {
         s.ocr.enabled && RedactionOptions::from_privacy(&s.privacy).any_text()
     }
@@ -1069,7 +1080,11 @@ impl CaptureService {
         let s = (self.settings)();
         let enabled = s.replay.enabled
             && !self.replay_paused_cached.load(Ordering::Acquire)
-            && Self::text_masks_needed(&s);
+            && Self::text_masks_needed(&s)
+            && !self
+                .pipeline
+                .as_ref()
+                .is_some_and(|p| p.ocr_not_installed() || Self::no_windows_language(p, &s));
         let (input, screens, unchecked_secs) = if enabled
             && let Some(ref p) = self.pipeline
         {

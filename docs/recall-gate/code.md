@@ -26,7 +26,7 @@ notify = { title = "Recall Gate", text = "Time for a break" }
 |---|---|---|---|
 | `version` | integer | required | Must be `1`. |
 | `[limits] actions_per_minute` | integer | 60 | Steps that do something (IPC, notify, PowerShell, program, write, HTTP) allowed per minute across all rules. |
-| `[vars]` | table | empty | Saved variables with their starting values. Read with `state.name`, change with `set`. Values survive restarts. 64 KB total. |
+| `[vars]` | table | empty | Saved variables with their starting values. Read with `state.name`, change with `set`. Values survive restarts. Deleting captures or a panic delete sets them back to their starting values. 64 KB total. |
 | `[[rule]]` | array of tables | | Up to 200 rules, names unique. |
 
 ## Rule keys

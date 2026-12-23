@@ -289,8 +289,47 @@ Read-only pass over the whole app in 9 areas (A to I); every finding checked by 
 - `a2a03d6e`: A stray wake-up no longer ends a scheduler wait.
 - `ec8e333a`: A stray wake-up no longer ends the worker start wait.
 
+## After sweep 21 (`bda8cd46`..`5d294bc1`)
+
+Sources: sweep 22, sandbox test of Lite (F1 to F18), first pass on the Optiplex (B1 to B18, i5-7500, HD 630, Windows LTSC without video decoders), decisions of the user (D-4).
+
+### Privacy and Recall Gate
+
+- **B17** (high, privacy) `c8bbfb97`: Without the text recognition model, screens were saved unredacted and no page said so. Fix: red banner on every page while a text redaction is on, with a button to the Models page. Seen working on the Optiplex. Decision of the user 2026-12-23 (replaces the one of 2026-12-07): fail closed. While the model is missing and a text redaction is on, screens are dropped, replays are fully black (`MASK_EVERYTHING`), and banner, status text and tray notification say so. With every text redaction off, screens are stored without text as before. Pictures saved by earlier versions stay unredacted.
+- **B4** (medium, since 0.6.1) `f2ffadee` `6b8a54ab`: Capture rules with `text_contains` or `text_matches` never ran, `payload.text` was empty. Cause: the text was read from the store before the capture was visible there. Fix: the text goes along with the event. With the explicit-content filter on, rules that use the text wait until the image check has let the capture through; other rules run at once.
+- `c2ee4ffb`: A step that ended in time could be recorded as timed out, and a retry ran it again. Cause: timers were read before results already waiting. Found through the test `long_steps`.
+- **B5** (low to medium) `60d1f4b0` `87c26dac`: Import replaced all rules without a question. Fix: the dialog names changed and removed rules, variables and limits; newer rules are never overwritten.
+- **B12** (low to medium) `d3d4a601`: Run times in milliseconds were read as seconds: always "just now", year 58946 in the history.
+
+### Search, replay and windows
+
+- **B11** (high, usability; D36) `aa96cc3c` `8bd1c6fb`: The search window started a search on every key and then showed "BetterRecall is busy". Fix: a typing pause of 120 ms and one search at a time. Taken back from 0.8.0.
+- **B14** (medium to high) `02c2e94d` `6f0a40e3`: Automatic recorded HEVC on a Windows that has no HEVC decoder. Fix: formats this Windows can decode come first (AV1 and HEVC before H.264 only then), and the player names the missing extension.
+- **B1, B3** (medium) `8080b50a`: "Run the test" in the guide waited for a question on a hidden page; Escape in that question started the benchmark. Fix: the question is drawn over every page, and Escape backs out.
+- **B6** (medium, text) `c96eb857`: The panic key card promised a delete that is off by default.
+
+### Lite
+
+- **F3, L7** `f3a2dd99` `762cc46c`: Setup's tour shows only what the chosen edition has.
+- **F4, L3** `a8a2db1b` `7c0fefeb`: The consent page names what the installed edition keeps, the website of browser captures and the audit log.
+- **F5, L4** `01a54a26` `94055147`: The protections page says when no unlock password is set and names the passphrase.
+- **F6, L2** `947f5c5e` `bb39d356`: Unlock opens the set-password form when the agent says that nothing can unlock yet.
+- **L1** `5fd5762e`: Switching to Full says that instant replay starts.
+- **L5** `0fc950ce`: The benchmark proposes only settings that the edition has.
+- **L6** `f1216321` `51c2a00e`: Search, AI Ask, What's new and the settings texts claim no sound or image tools in Lite.
+
+### Store, models, Setup and build
+
+- **B18** (medium) `87f5f878`: Uninstalling a model in use always failed on the Optiplex ("used by another process"). Cause: the ended worker needed 0.2 s more, and the folder was removed in one try. Fix: wait up to 5 s for the worker to end and try again for up to 5 s while files are open. Also used when old models are removed.
+- `5c970410`: A purge keeps a good month file that has the log of another file next to it (review of R1).
+- `1beb364a`: Setup could crash (0xc0000409) while it created a shortcut, because another thread closed COM. COM stays open now.
+- **F2, F8** `899858d7` `c9eb7643`: The memory check compares the value it shows; numbers use the decimal mark of the language.
+- **D-4** `966c960b` `e429e036`: Program files name no account or folder of the build PC, and the build stops when one still does. Crash addresses still resolve to function names. The public GitHub owner name stays in the trust file.
+- `6dd72d63`: The licence list includes the crates in `rust/vendor` (the user interface library was missing).
+
 ## Tests and harness
 
+- Crashed test programs are reported as crashed `7ae167a3`; race fixes in tests: `931d7219` `fda6c9a8` `fbb9bbff`.
 - Conformance harness raced on worker start (`wait_for_worker_warm` returned on device "starting") and on agent exit (UI driver killed with exit 0, next call panicked); now waits for a real device and respawns the driver once. `7fa02cd`
 - Fixtures follow the merged Settings and MCP tools. `7d3f616`
 - Release prep: workspace clippy with `-D warnings` clean (22 lints in 0.7.0 code, incl. the 2 old br-installer warnings: unused `ControlKind`, needless `mut`).
@@ -302,11 +341,17 @@ Read-only pass over the whole app in 9 areas (A to I); every finding checked by 
 - s20: showing BetterRecall state to Home Assistant as entities (optional in the plan) is not built.
 - s23: the catalog has no separate switches for MCP approvals or update available.
 - Low findings of sweep 21, the rule text in a temp file after a crash and a rule save during Delete everything: fixed in 0.7.1 (`docs\v0.7.1-plan.md` section 3).
+- Left for 0.7.1: B2, B7 to B10, B13, B15, F1, F9 to F18.
+- B16 (the worker in Lite uses more than its own limit of 1 GB): open.
+- **B19** (low to medium): with a backlog on a slow PC, the query of a search by meaning times out behind other work. The search window says "try again in a few seconds" but does not repeat the search. Fix planned for 0.7.1.
 - Recall Gate built-in docs (`docs/recall-gate/*.md`) are English only.
 
 ## Checked
 
 - Sweep 19 findings confirmed by reading the code; no tester run.
-- Sweep 21: full test run at `bda8cd46`: 2676 passed, 0 failed, 23 ignored; conformance 44 passed, 0 failed. `87e4871f` (R1 of sweep 22) came later: run both again on the commit that gets signed. Nothing from sweep 21 was tested by hand; the hand checks are in `docs\v0.7.0-plan.md` section 25.
+- Final code commit: `5d294bc1`. It adds only B18 to `616e44de`.
+- Full run at `5d294bc1`: 2706 passed, 0 failed, 23 ignored (one test passed on its own only); clippy clean; conformance 44 passed, 0 failed. No user name found in the built programs.
+- Optiplex, first pass with `1beb364a`: install, onboarding, capture, private windows and exclusions in replays, pause across a restart, outside callers, webhook alerts, screenshots out, panic key, MCP, themes and AI Ask with a local server passed. Second pass with `616e44de`: B1, B3, B4, B5, B6, B11, B12, B14 and B17 passed; that a rule waits for the image check (B4) was not shown separately. B18 was not run again with its fix. B19 was found in this pass.
+- Not tested by hand: the checks in `docs\v0.7.0-plan.md` section 25.
 - Setup upgrade mode, Full/Lite switch and downgrade refusal: not hand-tested yet. The new Setup pages: hand test round 2.
 - Not checked: (filled in after the hand test).

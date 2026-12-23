@@ -506,13 +506,20 @@ pub struct AgentHost {
 type PerfSnapshot = (PerfMode, bool, Vec<(String, String, String)>);
 
 impl AgentHost {
+    fn no_windows_language(&self, s: &Settings) -> bool {
+        s.ocr.engine == "windows" && self.keyframes().is_some_and(|k| k.windows_ocr_unusable())
+    }
+
     fn check_ocr_drop_balloon(&self) {
         let s = self.settings();
         let paused = self.pause.current().0.is_some();
+        let no_language = self.no_windows_language(&s);
+        let missing = no_language || self.keyframes().is_some_and(|k| k.ocr_not_installed());
         let currently_failing = !paused
             && s.ocr.enabled
             && ocr_failure_drops_keyframes(&s)
-            && self.keyframes().is_some_and(|k| k.ocr_failing());
+            && !(missing && !no_language && self.models_downloading.load(Ordering::Acquire))
+            && (missing || self.keyframes().is_some_and(|k| k.ocr_failing()));
         let show = self.can_notify() && {
             let mut st = self
                 .ocr_drop_balloon
@@ -526,7 +533,13 @@ impl AgentHost {
             && self.notify(
                 Notification::OcrDropped,
                 "BetterRecall is not saving new screens",
-                "Text recognition keeps failing, so new screens are dropped to protect your privacy. Open BetterRecall to retry.",
+                if no_language {
+                    "Windows has no language with text recognition installed, so new screens are dropped to protect your privacy. Open BetterRecall to see how to fix it."
+                } else if missing {
+                    "Text recognition is not installed, so new screens are dropped to protect your privacy. Open BetterRecall to download it."
+                } else {
+                    "Text recognition keeps failing, so new screens are dropped to protect your privacy. Open BetterRecall to retry."
+                },
                 None,
             )
         {
@@ -4272,6 +4285,18 @@ impl AgentHost {
             {
                 return "Not capturing: no images from the screen".to_string();
             }
+            if s.ocr.enabled
+                && self.keyframes().is_some_and(|k| {
+                    ocr_missing_warning(k.ocr_not_installed() || self.no_windows_language(&s), &s)
+                })
+            {
+                return if self.no_windows_language(&s) {
+                    "Not saving new screens: no Windows language with text recognition"
+                } else {
+                    "Not saving new screens: text recognition not installed"
+                }
+                .to_string();
+            }
             if s.ocr.enabled && self.keyframes().is_some_and(|k| k.ocr_failing()) {
                 return if ocr_failure_drops_keyframes(&s) {
                     "Not saving new screens: text recognition failing".to_string()
@@ -4841,11 +4866,11 @@ impl AgentHost {
         }
         let s = self.settings();
         if s.ocr.enabled {
-            if self.keyframes().is_some_and(|k| k.ocr_failing()) {
+            let no_language = self.no_windows_language(&s);
+            if self.keyframes().is_some_and(|k| ocr_missing_warning(k.ocr_not_installed() || no_language, &s)) {
+                list.push(ocr_missing_code(no_language).to_string());
+            } else if self.keyframes().is_some_and(|k| k.ocr_failing()) {
                 list.push(ocr_failure_warning_code(&s).to_string());
-            }
-            if self.keyframes().is_some_and(|k| ocr_missing_warning(k.ocr_not_installed(), &s)) {
-                list.push("ocr-missing".to_string());
             }
             if self.keyframes().is_some_and(|k| k.entities_missing()) {
                 list.push("ner-unavailable".to_string());
@@ -7919,7 +7944,7 @@ pub fn ocr_failure_drops_keyframes(s: &Settings) -> bool {
         || s.privacy.redact_addresses
 }
 
-// PRIVACY: without the text recognition model screens are stored unredacted (user decision 2026-12-07), so the user must see it while a text redaction is on.
+// PRIVACY: without the text recognition model screens are dropped while a text redaction is on (user decision 2026-12-23), so the user must see it.
 pub fn ocr_missing_warning(not_installed: bool, s: &Settings) -> bool {
     not_installed && ocr_failure_drops_keyframes(s)
 }
@@ -7930,6 +7955,10 @@ pub fn ocr_failure_warning_code(s: &Settings) -> &'static str {
     } else {
         "ocr-failing"
     }
+}
+
+fn ocr_missing_code(no_windows_language: bool) -> &'static str {
+    if no_windows_language { "ocr-windows-language" } else { "ocr-missing" }
 }
 
 fn caller_prompt_text(display: &str, extra: &str) -> String {
@@ -8090,6 +8119,13 @@ mod ocr_alert_tests {
             assert_eq!(ocr_failure_warning_code(&s), "ocr-failing-dropping");
             assert!(ocr_missing_warning(true, &s) && !ocr_missing_warning(false, &s));
         }
+    }
+
+    #[test]
+    fn a_missing_windows_text_language_has_its_own_warning() {
+        let _why = br_testwhy::why!("V4 (B17): with Windows OCR chosen and no usable Windows language the banner said to download the model, which did not help and then dropped every screen; this case has its own code");
+        assert_eq!("ocr-windows-language", ocr_missing_code(true));
+        assert_eq!("ocr-missing", ocr_missing_code(false));
     }
 
     #[test]

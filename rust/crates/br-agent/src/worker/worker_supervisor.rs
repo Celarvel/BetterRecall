@@ -32,6 +32,8 @@ use windows::Win32::System::Pipes::{
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::core::PCWSTR;
 
+const KILLED_EXIT_WAIT: Duration = Duration::from_secs(5);
+
 use crate::native::{liveness_now_ms, tick_count64, to_wide_z};
 use crate::scheduling::Governance;
 use crate::util::AgentLog;
@@ -1202,6 +1204,7 @@ impl WorkerSupervisor {
             }
         }
         self.shutdown();
+        self.wait_for_retired();
         hold
     }
 
@@ -1245,7 +1248,7 @@ impl WorkerSupervisor {
             if self.wait_exited(pid, RETIRE_WAIT) {
                 if sw.elapsed() >= Duration::from_millis(100) {
                     AgentLog::info(&format!(
-                        "worker start waited {} ms for the old worker (pid {pid}) to exit",
+                        "waited {} ms for the old worker (pid {pid}) to exit",
                         sw.elapsed().as_millis()
                     ));
                 }
@@ -1254,7 +1257,7 @@ impl WorkerSupervisor {
             self.inner.launcher.kill(pid);
             if !self.wait_exited(pid, Duration::from_secs(2)) {
                 AgentLog::warn(&format!(
-                    "old worker (pid {pid}) still running after kill; starting the new one anyway"
+                    "old worker (pid {pid}) still running after kill; going on without it"
                 ));
             }
         }
@@ -1265,12 +1268,18 @@ impl WorkerSupervisor {
             return;
         }
         self.inner.launcher.kill(pid);
-        for _ in 0..20 {
-            if self.inner.launcher.has_exited(pid) {
-                break;
+        self.wait_exit(pid, KILLED_EXIT_WAIT);
+    }
+
+    fn wait_exit(&self, pid: u32, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        while !self.inner.launcher.has_exited(pid) {
+            if Instant::now() >= deadline {
+                return false;
             }
-            thread::sleep(Duration::from_millis(100));
+            thread::sleep(Duration::from_millis(50));
         }
+        true
     }
 
     // LOCK: Take shutdown_gate before start_gate, then release start_gate before blocking pipe I/O or waiting for worker exit.
@@ -1306,16 +1315,8 @@ impl WorkerSupervisor {
             )
         });
         c.dispose();
-        if pid != 0 {
-            for _ in 0..20 {
-                if self.inner.launcher.has_exited(pid) {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(100));
-            }
-            if !self.inner.launcher.has_exited(pid) {
-                self.inner.launcher.kill(pid);
-            }
+        if pid != 0 && !self.wait_exit(pid, Duration::from_secs(2)) {
+            self.stop_process(pid);
         }
     }
 

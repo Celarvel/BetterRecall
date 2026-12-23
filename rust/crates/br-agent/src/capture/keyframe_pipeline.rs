@@ -301,6 +301,7 @@ struct MaskState {
     ocr_loading: bool,
     all_unchecked_since: i64,
     no_text_masks: bool,
+    ocr_missing: bool,
     tracked: bool,
     unchecked_at: HashMap<i32, i64>,
     read_ok_at: HashMap<i32, i64>,
@@ -426,6 +427,7 @@ struct PipelineInner {
     hold_dropped_age: AtomicI64,
     hold_cleared: AtomicI64,
     ocr_installed: Arc<AtomicBool>,
+    windows_ocr_unusable: AtomicBool,
     agent_eco_qos: AtomicBool,
     governor: Mutex<Option<EncodeGovernor<PendingEncode>>>,
     budget_deferred: AtomicU64,
@@ -722,13 +724,25 @@ impl PipelineInner {
         accepted
     }
 
-    fn set_no_text_masks(&self, on: bool) {
+    fn set_ocr_missing(&self, missing: bool, any_text: bool) {
+        let on = missing && !any_text;
         let mut ms = self.mask_state.lock().unwrap_or_else(|e| e.into_inner());
+        ms.ocr_missing = missing;
         if ms.no_text_masks == on {
             return;
         }
         ms.no_text_masks = on;
         self.recompute_masks_locked(&mut ms);
+    }
+
+    fn keep_ocr_missing(&self, any_text: bool) {
+        let missing = !self.ocr_installed.load(Ordering::Acquire)
+            && self
+                .mask_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .ocr_missing;
+        self.set_ocr_missing(missing, any_text);
     }
 
     fn monitor_tracked(&self, monitor: i32) -> bool {
@@ -945,6 +959,7 @@ impl KeyframePipeline {
                 ocr_loading: false,
                 all_unchecked_since: 0,
                 no_text_masks: false,
+                ocr_missing: false,
                 tracked: false,
                 unchecked_at: HashMap::new(),
                 read_ok_at: HashMap::new(),
@@ -987,6 +1002,7 @@ impl KeyframePipeline {
             hold_dropped_age: AtomicI64::new(0),
             hold_cleared: AtomicI64::new(0),
             ocr_installed: Arc::new(AtomicBool::new(false)),
+            windows_ocr_unusable: AtomicBool::new(false),
             agent_eco_qos: AtomicBool::new(true),
             governor: Mutex::new(None),
             budget_deferred: AtomicU64::new(0),
@@ -1281,9 +1297,10 @@ impl KeyframePipeline {
             })
             .collect();
         format!(
-            "masks: [{}], no_text_masks {}, worker_starting {}, ocr_loading {}, reader {}",
+            "masks: [{}], no_text_masks {}, ocr_missing {}, worker_starting {}, ocr_loading {}, reader {}",
             monitors.join(", "),
             ms.no_text_masks,
+            ms.ocr_missing,
             ms.worker_starting,
             ms.ocr_loading,
             self.inner.reader.is_some()
@@ -1440,7 +1457,17 @@ impl KeyframePipeline {
             .mask_state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .no_text_masks
+            .ocr_missing
+    }
+
+    pub fn no_text_reader(&self) -> bool {
+        self.ocr_not_installed()
+            || (!self.inner.ocr_installed.load(Ordering::Acquire)
+                && self.inner.last_read_ok_ms.load(Ordering::Acquire) < 0)
+    }
+
+    pub fn windows_ocr_unusable(&self) -> bool {
+        self.inner.windows_ocr_unusable.load(Ordering::Acquire)
     }
 
     pub fn waiting_lanes_summary(&self) -> String {
@@ -1553,6 +1580,10 @@ impl KeyframeSubsystem for KeyframePipeline {
 
     fn ocr_not_installed(&self) -> bool {
         KeyframePipeline::ocr_not_installed(self)
+    }
+
+    fn windows_ocr_unusable(&self) -> bool {
+        KeyframePipeline::windows_ocr_unusable(self)
     }
 
     fn drop_counts(&self) -> KeyframeDropCounts {
@@ -1852,11 +1883,16 @@ fn secret_boxes(req: &crate::capture::output_capture::KeyframeRequest, g: &Keyfr
     }
 }
 
-fn log_ocr_unavailable(last_missing_log: &mut i64, now: i64, why: &str) {
+fn log_ocr_unavailable(last_missing_log: &mut i64, now: i64, why: &str, any_text: bool) {
     if *last_missing_log < 0 || now - *last_missing_log > 600_000 {
         *last_missing_log = now;
         AgentLog::warn(&format!(
-            "ocr unavailable ({why}): keyframes stored without text; text redaction off until it is installed"
+            "ocr unavailable ({why}): {}",
+            if any_text {
+                "keyframes are dropped and replays stay black until it is installed"
+            } else {
+                "keyframes stored without text until it is installed"
+            }
         ));
     }
 }
@@ -1973,7 +2009,7 @@ fn process_grab(
             return;
         }
         if let Some(res) = outcome.result {
-            inner.set_no_text_masks(false);
+            inner.set_ocr_missing(false, red.any_text());
             mask_fresh = inner.mark_checked(p.grab.monitor, p.grab.grab_ticks);
             inner.ocr_read.fetch_add(1, Ordering::AcqRel);
             inner.last_read_ok_ms.store(tick_count64(), Ordering::Release);
@@ -1988,11 +2024,21 @@ fn process_grab(
             ocr = Some(res);
         } else if outcome.permanent {
             inner.ocr_health.reset();
-            inner.set_no_text_masks(true);
+            inner.set_ocr_missing(true, red.any_text());
             inner.ocr_unavailable.fetch_add(1, Ordering::AcqRel);
-            log_ocr_unavailable(last_missing_log, tick_count64(), &outcome.why);
+            log_ocr_unavailable(last_missing_log, tick_count64(), &outcome.why, red.any_text());
+            // PRIVACY: without the text recognition model nothing can be redacted, so fail closed: drop the frame while a text redaction is on (user decision 2026-12-23).
+            if red.any_text() {
+                inner.mark_unchecked(p.grab.monitor, p.grab.grab_ticks);
+                if let Some(ref mut m) = p.map {
+                    m.clear();
+                }
+                crate::host::gate_signals::blocked(&p.grab.request.app, "no_ocr");
+                inner.notify_ocr_dropped(p.grab.monitor);
+                return;
+            }
         } else {
-            inner.set_no_text_masks(false);
+            inner.keep_ocr_missing(red.any_text());
             if red.any_text() {
                 inner.mark_unchecked(p.grab.monitor, p.grab.grab_ticks);
             }
@@ -2095,7 +2141,7 @@ fn retry_held_frame(
             return;
         }
         if let Some(res) = outcome.result {
-            inner.set_no_text_masks(false);
+            inner.set_ocr_missing(false, red.any_text());
             mask_fresh = inner.mark_checked(held.p.grab.monitor, held.p.grab.grab_ticks);
             inner.ocr_read.fetch_add(1, Ordering::AcqRel);
             inner.last_read_ok_ms.store(tick_count64(), Ordering::Release);
@@ -2108,11 +2154,22 @@ fn retry_held_frame(
             ocr = Some(res);
         } else if outcome.permanent {
             inner.ocr_health.reset();
-            inner.set_no_text_masks(true);
+            inner.set_ocr_missing(true, red.any_text());
             inner.ocr_unavailable.fetch_add(1, Ordering::AcqRel);
-            log_ocr_unavailable(last_missing_log, tick_count64(), &outcome.why);
+            log_ocr_unavailable(last_missing_log, tick_count64(), &outcome.why, red.any_text());
+            // PRIVACY: a held frame cannot be redacted once the text recognition model is gone, so it is dropped while a text redaction is on (user decision 2026-12-23).
+            if red.any_text() {
+                let monitor = held.p.grab.monitor;
+                inner.mark_unchecked(monitor, held.p.grab.grab_ticks);
+                crate::host::gate_signals::blocked(&held.p.grab.request.app, "no_ocr");
+                if let Some(ref mut m) = held.p.map {
+                    m.clear();
+                }
+                inner.notify_ocr_dropped(monitor);
+                return;
+            }
         } else {
-            inner.set_no_text_masks(false);
+            inner.keep_ocr_missing(red.any_text());
             if red.any_text() {
                 inner.mark_unchecked(held.p.grab.monitor, held.p.grab.grab_ticks);
             }
@@ -2468,7 +2525,7 @@ fn read_ocr(
     entities: bool,
     ct: &CancelToken,
 ) -> OcrReadOutcome {
-    (|| -> OcrReadOutcome {
+    let outcome = (|| -> OcrReadOutcome {
         let needs_start = !reader.is_ready();
         if needs_start {
             let mut ms = inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
@@ -2557,7 +2614,13 @@ fn read_ocr(
             }
             Err(e) => map_worker_err(e, inner.ocr_installed.load(Ordering::Acquire)),
         }
-    })()
+    })();
+    if outcome.result.is_some() || outcome.why.starts_with("Model not installed") {
+        inner
+            .windows_ocr_unusable
+            .store(outcome.result.is_none() && outcome.why.contains("windows-ocr"), Ordering::Release);
+    }
+    outcome
 }
 
 fn map_worker_err(e: WorkerError, ocr_installed: bool) -> OcrReadOutcome {
