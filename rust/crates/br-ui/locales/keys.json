@@ -2208,6 +2208,7 @@
 "Until a password is set, anyone who uses this Windows account can set one and open your history.",
 "Until it is ready, the window in front is hidden in the replay. If you just turned on a redaction, whole screens stay black.",
 "Until then, new screens are not saved, because BetterRecall cannot hide private text in them.",
+"Until then, new screens are saved with passwords, card numbers and other private text readable in the pictures, because BetterRecall cannot hide it.",
 "Up to date",
 "Update",
 "Update available",

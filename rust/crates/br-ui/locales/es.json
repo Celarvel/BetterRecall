@@ -2208,6 +2208,7 @@
  "Until a password is set, anyone who uses this Windows account can set one and open your history.": "Hasta que haya una contraseña, cualquiera que use esta cuenta de Windows puede crear una y abrir tu historial.",
  "Until it is ready, the window in front is hidden in the replay. If you just turned on a redaction, whole screens stay black.": "Hasta que esté listo, la ventana en primer plano se oculta en la repetición. Si acabas de activar una censura, las pantallas se quedan completamente en negro.",
  "Until then, new screens are not saved, because BetterRecall cannot hide private text in them.": "Hasta entonces no se guardan pantallas nuevas, porque BetterRecall no puede ocultar los textos privados que contienen.",
+ "Until then, new screens are saved with passwords, card numbers and other private text readable in the pictures, because BetterRecall cannot hide it.": "Hasta entonces, las pantallas nuevas se guardan con contraseñas, números de tarjeta y otros textos privados legibles en las imágenes, porque BetterRecall no puede ocultarlos.",
  "Up to date": "Actualizado",
  "Update": "Actualizar",
  "Update available": "Actualización disponible",

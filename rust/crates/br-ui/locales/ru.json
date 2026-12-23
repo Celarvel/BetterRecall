@@ -2208,6 +2208,7 @@
  "Until a password is set, anyone who uses this Windows account can set one and open your history.": "Пока пароль не задан, любой, кто пользуется этой учётной записью Windows, может задать его и открыть историю.",
  "Until it is ready, the window in front is hidden in the replay. If you just turned on a redaction, whole screens stay black.": "Пока оно не готово, окно на переднем плане скрыто в повторе. Если вы только что включили скрытие, экраны целиком остаются чёрными.",
  "Until then, new screens are not saved, because BetterRecall cannot hide private text in them.": "До этого новые экраны не сохраняются, так как BetterRecall не может скрыть в них личный текст.",
+ "Until then, new screens are saved with passwords, card numbers and other private text readable in the pictures, because BetterRecall cannot hide it.": "До этого новые экраны сохраняются, а пароли, номера карт и другой личный текст остаются читаемыми на снимках, так как BetterRecall не может их скрыть.",
  "Up to date": "Актуально",
  "Update": "Обновить",
  "Update available": "Доступно обновление",
