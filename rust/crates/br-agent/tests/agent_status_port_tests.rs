@@ -201,6 +201,37 @@ fn agent_status_over_command_processor_reports_unlock_needs_transitions() {
 }
 
 #[test]
+fn an_unlock_with_the_passphrase_answers_after_the_store_is_open() {
+    let _why = br_testwhy::why!("Optiplex A: after a restart the passphrase was accepted while the store was still opening, so Timeline, Replays and AI Ask loaded once, got 'Store is not open.' and stayed empty; unlock answers when the store is open");
+    for security in [
+        json!({"keyProtection": "passphrase", "requireUnlock": false}),
+        json!({"keyProtection": "passphrase", "unlockMethod": "password"}),
+    ] {
+        let dir = TempDir::new("unlock-store-open");
+        std::fs::write(
+            br_contracts::DataPaths::settings_file(dir.path()),
+            json!({ "security": security }).to_string(),
+        )
+        .unwrap();
+        let (core, agent, _) = make_agent(&dir);
+        assert!(core.keys().unlock_with_passphrase("correct-passphrase-123"));
+        core.open_store(&CancelToken::none()).unwrap();
+        agent.shutdown();
+        core.shutdown();
+
+        let (core, agent, proc) = make_agent(&dir);
+        let mut ui = ClientSession::new(PipeKind::Ui, 1, r"C:\app\BetterRecall.UI.exe");
+        assert!(core.keys().needs_passphrase() && core.store().is_none());
+        let reply = proc.handle(&mut ui, "unlock correct-passphrase-123", &CancelToken::none());
+        let (ok, _, err) = Envelope::parse(&reply.line).unwrap();
+        assert!(ok, "{security}: {err:?}");
+        assert!(core.store().is_some(), "{security}: the answer came before the store was open");
+        agent.shutdown();
+        core.shutdown();
+    }
+}
+
+#[test]
 fn amd_driver_state_from_the_worker_shows_only_while_the_setting_is_on() {
     let _why = br_testwhy::why!("documented: status.amdEp reflects cache/amd-ep-status.json only when inference.amdExperimental is enabled (b0b8815, agents.md 2.2, 3.3)");
     let write_status = |home: &std::path::Path, json: &[u8]| {

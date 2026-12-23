@@ -275,6 +275,8 @@ pub trait AgentControl: Send + Sync {
 
     fn on_key_recovered(&self) {}
 
+    fn open_store_now(&self) {}
+
     fn on_warnings_changed(&self) {}
 
     fn on_panicked(&self, _cb: Arc<dyn Fn() + Send + Sync>) -> ListenerGuard {

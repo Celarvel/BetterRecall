@@ -3234,6 +3234,7 @@ impl CommandProcessor {
                 if let Err(reply) = self.take_passphrase(rest) {
                     return reply;
                 }
+                self.d.agent.open_store_now();
                 passphrase_checked = true;
                 if uses_pw {
                     return self.open_verified(s, "unlock passphrase");
