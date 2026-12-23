@@ -596,6 +596,7 @@ pub struct AgentStatus {
     pub nsfw_engine: Option<br_contracts::NsfwEngineStatus>,
     pub amd_ep: Option<br_contracts::AmdEpStatus>,
     pub fallbacks: Vec<br_contracts::ActiveFallback>,
+    pub excluded_visible: bool,
 }
 
 pub fn unchecked_drops_line(st: &AgentStatus) -> Option<String> {
@@ -1966,7 +1967,9 @@ pub fn status_state_parts(st: &AgentStatus, now: DateTime<Utc>) -> Vec<String> {
             parts.push(trf("Paused: {0}", &[&reason]));
         }
     } else {
-        parts.push(if st.capturing {
+        parts.push(if st.capturing && st.excluded_visible {
+            tr("Not saving: an excluded window is visible").to_string()
+        } else if st.capturing {
             tr("Capturing").to_string()
         } else {
             tr("Not capturing").to_string()
@@ -2328,6 +2331,21 @@ mod tests {
         assert_eq!(device_display_text("starting"), "Starting AI models");
         assert_eq!(device_display_text("none"), "Not loaded");
         assert_eq!(device_display_text("GPU"), "GPU");
+    }
+
+    #[test]
+    fn status_tells_that_an_excluded_window_stops_saving() {
+        let _why = br_testwhy::why!("Optiplex 2026-12-23: Home said Capturing while a visible excluded window kept every screen out of the history");
+        use crate::mock::{AgentApi, MockAgent, MockOptions};
+        let mut st = MockAgent::new(MockOptions::default()).status();
+        st.paused = false;
+        st.capturing = true;
+        let first = |st: &AgentStatus| status_state_parts(st, Utc::now()).remove(0);
+        assert_eq!("Capturing", first(&st));
+        st.excluded_visible = true;
+        assert_eq!("Not saving: an excluded window is visible", first(&st));
+        st.capturing = false;
+        assert_eq!("Not capturing", first(&st));
     }
 
     #[test]

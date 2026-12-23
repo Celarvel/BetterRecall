@@ -4338,7 +4338,7 @@ impl AgentHost {
             })
             .unwrap_or_default();
         let key = format!(
-            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}|{reindex_key}|{gpu_key}|{:?}|{:?}|{}",
+            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}|{reindex_key}|{gpu_key}|{:?}|{:?}|{}|{}",
             st.capturing,
             st.paused,
             st.pause_reason,
@@ -4350,7 +4350,8 @@ impl AgentHost {
             st.user_paused,
             st.wgc_border,
             st.amd_ep,
-            super::fallbacks::generation()
+            super::fallbacks::generation(),
+            st.excluded_visible
         );
         {
             let mut last = self
@@ -6343,6 +6344,7 @@ impl AgentControl for AgentHost {
                 None
             },
             fallbacks: Some(super::fallbacks::snapshot()).filter(|f| !f.is_empty()),
+            excluded_visible: self.capture().is_some_and(|c| c.excluded_visible()),
         }
     }
 
