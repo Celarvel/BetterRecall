@@ -991,6 +991,49 @@ fn ocr_failure_stores_without_text_when_no_text_detector_is_on() {
 }
 
 #[test]
+fn a_loading_model_drops_the_screen_and_asks_for_it_again_without_redaction() {
+    let _why = br_testwhy::why!("B20-N3: with every text redaction off, a screen read while the OCR model was loading was stored without text for good; it is dropped and grabbed again");
+    let mut s = Settings::default();
+    s.privacy.redact_passwords = false;
+    s.privacy.redact_cards = false;
+    s.privacy.redact_ids = false;
+    s.privacy.redact_birth_dates = false;
+    s.privacy.redact_emails = false;
+    s.privacy.redact_phones = false;
+    s.privacy.redact_names = false;
+    s.privacy.redact_addresses = false;
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let asked = Arc::new(Mutex::new(Vec::<i32>::new()));
+    let asked_cb = asked.clone();
+    let reader = SwitchReader::with_answer(|| {
+        Err(WorkerError::Reply("Model loading: ocr.".to_string()))
+    });
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    pipe.set_ocr_dropped(Some(Arc::new(move |m| asked_cb.lock().unwrap().push(m))));
+    pipe.post(non_forced_grab(0, 64, 32, 255, true, false, None));
+    assert!(until(
+        || pipe.kept() == 1 || asked.lock().unwrap().as_slice() == [0],
+        Duration::from_secs(5)
+    ));
+    assert_eq!(0, pipe.kept());
+    assert_eq!(&[0], asked.lock().unwrap().as_slice());
+
+    reader.set_answer(|| Ok(card_ocr_result(10, 10, false)));
+    pipe.post(non_forced_grab(0, 64, 32, 255, true, false, None));
+    assert!(until(|| pipe.kept() == 1, Duration::from_secs(5)));
+    assert!(store.inner.lock().unwrap().screens.values().next().unwrap().text.is_some());
+    pipe.stop();
+}
+
+#[test]
 fn missing_ocr_model_drops_the_screen_unless_nothing_is_redacted() {
     let _why = br_testwhy::why!("B17 / user decision 2026-12-23: without the OCR model screens were stored with readable passwords and card numbers; they are dropped while a text redaction is on and stored without text only when every text redaction is off");
     let missing = || SwitchReader::with_answer(|| Err(WorkerError::Reply("Model not installed: ocr.".to_string())));

@@ -2101,8 +2101,8 @@ fn process_grab(
                 inner.mark_unchecked(p.grab.monitor, p.grab.grab_ticks);
             }
             log_ocr_failing_if_due(inner, &outcome.why, red.any_text());
-            // PRIVACY: OCR failed while text redaction is enabled, so fail closed: hold only eligible timeouts for retry and drop everything else so nothing unredacted is stored.
-            if red.any_text() {
+            // PRIVACY: OCR failed while text redaction is enabled, so fail closed: hold only eligible timeouts for retry and drop everything else so nothing unredacted is stored. While the model loads, the frame is dropped with redaction off too and grabbed again, so it is not saved without text.
+            if red.any_text() || outcome.loading {
                 if outcome.timed_out
                     && p.keep
                     && !inner.flushed_since(p.flush_gen)
@@ -2232,8 +2232,8 @@ fn retry_held_frame(
                 inner.mark_unchecked(held.p.grab.monitor, held.p.grab.grab_ticks);
             }
             log_ocr_failing_if_due(inner, &outcome.why, red.any_text());
-            // PRIVACY: if retry OCR fails while text redaction is required, re-hold only within `max_age` and otherwise drop the frame rather than storing it unredacted.
-            if red.any_text() {
+            // PRIVACY: if retry OCR fails while text redaction is required, re-hold only within `max_age` and otherwise drop the frame rather than storing it unredacted. A model that still loads is no reason to store it without text either.
+            if red.any_text() || outcome.loading {
                 let now = inner.now();
                 let max_age = inner.hold_max_age_ms.load(Ordering::Acquire);
                 if now - held.held_at_ms < max_age {
@@ -2576,6 +2576,7 @@ struct OcrReadOutcome {
     result: Option<OcrResult>,
     permanent: bool,
     timed_out: bool,
+    loading: bool,
     why: String,
 }
 
@@ -2653,6 +2654,7 @@ fn read_ocr(
                     result: Some(r),
                     permanent: false,
                     timed_out: false,
+                    loading: false,
                     why: String::new(),
                 }
             }
@@ -2673,6 +2675,7 @@ fn read_ocr(
                     result: None,
                     permanent: false,
                     timed_out: true,
+                    loading: false,
                     why: format!("timeout after {:.0} s", wait.as_secs_f64()),
                 }
             }
@@ -2695,6 +2698,7 @@ fn map_worker_err(e: WorkerError, ocr_installed: bool) -> OcrReadOutcome {
         result: None,
         permanent,
         timed_out: false,
+        loading: e.model_loading(),
         why: msg,
     }
 }
