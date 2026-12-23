@@ -1248,6 +1248,10 @@ impl KeyframePipeline {
     }
 
     pub fn mark_all_unchecked(&self) {
+        self.uncheck_all(false);
+    }
+
+    fn uncheck_all(&self, hide: bool) {
         let stamp = Self::next_stamp();
         let mut ms = self
             .inner
@@ -1258,18 +1262,15 @@ impl KeyframePipeline {
         for v in ms.by_monitor.values_mut() {
             *v = stamp;
         }
+        if hide {
+            ms.hidden = MaskState::hide_keys(ms.by_monitor.keys());
+        }
         self.inner.recompute_masks_locked(&mut ms);
     }
 
     // PRIVACY: a new redaction has not been looked for anywhere yet, so whole monitors stay black in the replay until a read that began after this call.
     pub fn hide_until_read(&self) {
-        self.mark_all_unchecked();
-        let mut ms = self
-            .inner
-            .mask_state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        ms.hidden = MaskState::hide_keys(ms.by_monitor.keys());
+        self.uncheck_all(true);
     }
 
     pub fn hidden_monitors(&self) -> Vec<i32> {
