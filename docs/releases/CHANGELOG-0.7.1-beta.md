@@ -258,7 +258,7 @@ IDs: `D-` = decision of the user on 2026-12-23; `F` = sandbox test of Lite; `B` 
 - **V1** (medium, B13) `aa437dfa`: A failed question to Windows about MP4 files counted as "there is a video app", so Play opened nothing. No program for the type now means the own player.
 - **V2** (low, B17) `9a40dec8`: With text recognition off, the Redaction page and the guide say what redaction still covers (window titles, password boxes, speech in Full).
 - **V3** (low, B17) `619f731c`: The banner about missing text recognition can't be closed while it lasts.
-- **V4** (low, B17) `1017a096`: Windows text recognition without a usable language has its own warnings, `ocr-windows-language` (screens saved unredacted) and `ocr-windows-language-dropping` (screens not saved), with a button to the setting. It no longer counts as ready in the protections list.
+- **V4** (low, B17) `1017a096`: Windows text recognition without a usable language has its own warning, `ocr-windows-language`, with a button to the setting. As with a missing model, screens are dropped and replays stay black while a text redaction is on (decision of the user 2026-12-23). It no longer counts as ready in the protections list.
 - **V5** (low, B15) `3457d4db`: When the pictures end before the clip does, the player looks once more 5 s earlier instead of staying black.
 - **B18** (medium, from 0.7.0) `87f5f878`: Uninstalling a model waits for the worker and tries again while files are open.
 - **B19** (low to medium) `00805d60`: The search window repeats a search whose meaning part timed out after 4, 8 and 16 s, as long as the same text stands there. Selection and scroll position stay. While the viewer is open it waits.

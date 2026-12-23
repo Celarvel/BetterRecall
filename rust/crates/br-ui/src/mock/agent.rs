@@ -3977,7 +3977,6 @@ fn mock_ocr_warnings(st: &MockState) -> Vec<String> {
         Some("ner") => &["ner-unavailable"],
         Some("missing") => &["ocr-missing"],
         Some("windows") => &["ocr-windows-language"],
-        Some("windows-dropping") => &["ocr-windows-language-dropping"],
         _ => &[],
     };
     codes.iter().map(|c| c.to_string()).collect()
