@@ -3974,6 +3974,102 @@ fn setup_theme_is_handed_over_on_a_new_install_only() {
     assert_eq!(value(), None, "the app has its own theme");
 }
 
+struct MappedDll(isize);
+
+impl MappedDll {
+    fn new(dll: &Path) -> Self {
+        use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_AS_IMAGE_RESOURCE, LoadLibraryExW};
+        // SAFETY: the path is a NUL-terminated string that lives for the call; the DLL is mapped without running code.
+        let module = unsafe {
+            LoadLibraryExW(&windows::core::HSTRING::from(dll.as_os_str()), None, LOAD_LIBRARY_AS_IMAGE_RESOURCE)
+        };
+        Self(module.expect("map the DLL").0 as isize)
+    }
+}
+
+impl Drop for MappedDll {
+    fn drop(&mut self) {
+        // SAFETY: the module was mapped by LoadLibraryExW in new and is freed once.
+        unsafe {
+            let _ = windows::Win32::Foundation::FreeLibrary(windows::Win32::Foundation::HMODULE(self.0 as *mut _));
+        }
+    }
+}
+
+fn upgrade_with_a_mapped_worker_dll(env: &TestEnv, hold: Option<Duration>) -> Option<MappedDll> {
+    let files: &[(&str, &[u8])] = &[(InstallLayout::AGENT_EXE, b"agent")];
+    let v1 = env.build_installer("v1", b"MZ-STUB", "0.7.0", files);
+    install(&env.ctx, &v1, &InstallOpts::default()).expect("install");
+    let dll = env.ctx.install_dir.join(r"worker\worker.dll");
+    fs::create_dir_all(dll.parent().unwrap()).unwrap();
+    fs::copy(r"C:\Windows\System32\version.dll", &dll).unwrap();
+    let mut mapped = Some(MappedDll::new(&dll));
+    let v2 = env.build_installer("v2", b"MZ-STUB", "0.7.1", files);
+    let done = Arc::new(AtomicBool::new(false));
+    let release = hold.map(|time| {
+        let (root, mapped, done) = (env.root.clone(), mapped.take(), Arc::clone(&done));
+        thread::spawn(move || {
+            let limit = Instant::now() + Duration::from_secs(10);
+            while !has_prefix_dir(&root, OLD_PREFIX) && !done.load(AtomicOrdering::Acquire) && Instant::now() < limit {
+                thread::sleep(Duration::from_millis(5));
+            }
+            thread::sleep(time);
+            drop(mapped);
+        })
+    });
+    let result = install(&env.ctx, &v2, &InstallOpts::default());
+    done.store(true, AtomicOrdering::Release);
+    if let Some(release) = release {
+        release.join().unwrap();
+    }
+    result.expect("upgrade");
+    mapped
+}
+
+#[test]
+fn an_upgrade_waits_for_the_files_of_the_ended_worker() {
+    let _why = br_testwhy::why!("B10: an upgrade over the running app left .BetterRecall.old-<id>\\worker behind, because the files of the ended worker were still in use for a moment");
+    let env = TestEnv::new("b10-wait");
+    upgrade_with_a_mapped_worker_dll(&env, Some(Duration::from_millis(1200)));
+    assert!(!has_prefix_dir(&env.root, OLD_PREFIX), "the old folder must be gone after the upgrade");
+}
+
+#[test]
+fn a_leftover_old_folder_is_planned_for_removal_and_foreign_folders_stay() {
+    let _why = br_testwhy::why!("B10: a leftover .BetterRecall.old-<id> stayed until the user ran Setup again; Windows removes it at the next sign-in, the next Setup sooner, and only folders with a name that Setup gives");
+    let env = TestEnv::new("b10-left");
+    let foreign = [format!("{OLD_PREFIX}notes"), format!("{OLD_PREFIX}0011223344556677-copy")];
+    for name in &foreign {
+        fs::create_dir_all(env.root.join(name)).unwrap();
+        fs::write(env.root.join(name).join("mine.txt"), b"x").unwrap();
+    }
+    let ours = || -> Vec<PathBuf> {
+        fs::read_dir(&env.root)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                name.starts_with(OLD_PREFIX) && !foreign.contains(&name)
+            })
+            .map(|e| e.path())
+            .collect()
+    };
+    let held = upgrade_with_a_mapped_worker_dll(&env, None);
+    let left = ours();
+    let [left] = left.as_slice() else { panic!("one leftover expected: {left:?}") };
+    let name = left.file_name().unwrap().to_str().unwrap();
+    let command = read_reg_sz(&env.ctx.reg_key(RUNONCE_SUBKEY), &br_installer::registry::cleanup_value_name(name)).unwrap();
+    assert!(command.is_some_and(|c| c.contains(name)), "removal at the next sign-in");
+    drop(held);
+
+    let v3 = env.build_installer("v3", b"MZ-STUB", "0.7.2", &[(InstallLayout::AGENT_EXE, b"agent")]);
+    install(&env.ctx, &v3, &InstallOpts::default()).expect("next Setup");
+    assert_eq!(ours(), Vec::<PathBuf>::new(), "the next Setup removes the leftover");
+    for name in &foreign {
+        assert!(env.root.join(name).join("mine.txt").is_file(), "{name} is not ours");
+    }
+}
+
 fn lite_silent_args(env: &TestEnv, extra: &[&str]) -> br_installer::CliArgs {
     let mut args: Vec<String> = vec![
         "/S".into(),

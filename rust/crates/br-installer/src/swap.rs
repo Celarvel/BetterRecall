@@ -22,6 +22,8 @@ pub const OLD_PREFIX: &str = ".BetterRecall.old-";
 
 const RENAME_RETRIES: usize = 10;
 const RENAME_DELAY: Duration = Duration::from_millis(250);
+const REMOVE_RETRIES: usize = 20;
+const REMOVE_DELAY: Duration = Duration::from_millis(250);
 
 // LOCK: Caller must hold SETUP_LOCK and SETUP_MUTEX with running processes closed before swapping folders.
 pub fn swap_into_place(ctx: &Ctx, staged: Staged) -> Result<(), InstallError> {
@@ -33,7 +35,7 @@ pub fn swap_into_place(ctx: &Ctx, staged: Staged) -> Result<(), InstallError> {
     sweep_old_folders(parent, &ctx.home);
 
     let moved_old = if ctx.install_dir.exists() {
-        let old_dir = parent.join(format!("{OLD_PREFIX}{}", random_hex_16()));
+        let old_dir = old_folder_path(parent);
         if let Err(e) = rename_with_retry(&ctx.install_dir, &old_dir) {
             log_line(
                 &ctx.home,
@@ -79,8 +81,14 @@ pub fn swap_into_place(ctx: &Ctx, staged: Staged) -> Result<(), InstallError> {
         ));
     }
 
-    if let Some(old_dir) = moved_old {
-        remove_dir_logged(&old_dir, &ctx.home, "old install folder");
+    if let Some(old_dir) = moved_old
+        && let Err(e) = remove_with_retry(&old_dir)
+    {
+        log_line(
+            &ctx.home,
+            &format!("cleanup: failed to remove old install folder {}: {e}", old_dir.display()),
+        );
+        crate::install::schedule_old_folder_cleanup(ctx, &old_dir);
     }
 
     Ok(())
@@ -95,6 +103,23 @@ pub(crate) fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
         }
     }
     unreachable!("RENAME_RETRIES > 0")
+}
+
+fn remove_with_retry(dir: &Path) -> io::Result<()> {
+    for attempt in 0..REMOVE_RETRIES {
+        match fs::remove_dir_all(dir) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !dir.exists() => return Ok(()),
+            Err(_) if attempt + 1 < REMOVE_RETRIES => thread::sleep(REMOVE_DELAY),
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!("REMOVE_RETRIES > 0")
+}
+
+fn is_our_old_folder(name: &str) -> bool {
+    name.strip_prefix(OLD_PREFIX)
+        .is_some_and(|id| id.len() == 16 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
 }
 
 pub(crate) fn old_folder_path(parent: &Path) -> PathBuf {
@@ -135,7 +160,7 @@ pub(crate) fn old_folders(parent: &Path) -> Vec<PathBuf> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(OLD_PREFIX)))
+        .filter(|e| e.file_name().to_str().is_some_and(is_our_old_folder))
         .map(|e| e.path())
         .collect()
 }

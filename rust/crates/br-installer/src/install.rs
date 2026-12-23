@@ -2223,7 +2223,7 @@ pub fn schedule_old_folder_cleanup(ctx: &Ctx, old_dir: &Path) -> bool {
                 log_line(
                     &ctx.home,
                     &format!(
-                        "uninstall: scheduled RunOnce cleanup for {}",
+                        "cleanup: scheduled RunOnce cleanup for {}",
                         old_dir.display()
                     ),
                 );
@@ -2232,7 +2232,7 @@ pub fn schedule_old_folder_cleanup(ctx: &Ctx, old_dir: &Path) -> bool {
             Err(e) => {
                 log_line(
                     &ctx.home,
-                    &format!("uninstall: failed to write RunOnce cleanup: {e}"),
+                    &format!("cleanup: failed to write RunOnce cleanup: {e}"),
                 );
             }
         }
@@ -2240,7 +2240,7 @@ pub fn schedule_old_folder_cleanup(ctx: &Ctx, old_dir: &Path) -> bool {
     log_line(
         &ctx.home,
         &format!(
-            "uninstall: folder {} left behind (could not schedule cleanup)",
+            "cleanup: folder {} left behind (could not schedule cleanup)",
             old_dir.display()
         ),
     );
