@@ -2332,6 +2332,32 @@ fn dialog_scroll(id_prefix: &'static str) -> gpui::ScrollHandle {
     DIALOG_SCROLLS.with(|m| m.borrow_mut().entry(id_prefix).or_default().clone())
 }
 
+pub fn dialog_list(dialog: &'static str, max_h: Pixels, content: Div, t: &FluentTheme) -> AnyElement {
+    let scroll = dialog_scroll(dialog);
+    div()
+        .relative()
+        .child(
+            div()
+                .id((dialog, 7usize))
+                .max_h(max_h)
+                .mr(px(-24.0))
+                .pr(px(24.0))
+                .overflow_y_scroll()
+                .track_scroll(&scroll)
+                .child(content),
+        )
+        .child(dialog_scrollbar(dialog, &scroll, t))
+        .into_any_element()
+}
+
+fn dialog_scrollbar(dialog: &'static str, scroll: &gpui::ScrollHandle, t: &FluentTheme) -> Scrollbar {
+    let thumb = t.control_strong_fill_default;
+    Scrollbar::vertical(scroll)
+        .id((dialog, 10usize))
+        .mode(ScrollbarMode::Always)
+        .styles(move |s| s.thumb(move |b| b.bg(thumb)))
+}
+
 const DIALOG_SCROLL_LINE: f32 = 48.0;
 
 fn scrolled_by_key(key: &str, top: f32, view: f32, max: f32) -> Option<f32> {
@@ -2824,13 +2850,7 @@ fn render_content_dialog_with(
         .child(subtitle(title_text).text_color(t.text_primary).when(scrolls, |d| d.flex_none()))
         .child(body_el)
         .when_some(scroll.as_ref(), |d, scroll| {
-            let thumb = t.control_strong_fill_default;
-            d.relative().child(
-                Scrollbar::vertical(scroll)
-                    .id((id_prefix, 10usize))
-                    .mode(ScrollbarMode::Always)
-                    .styles(move |s| s.thumb(move |b| b.bg(thumb))),
-            )
+            d.relative().child(dialog_scrollbar(id_prefix, scroll, t))
         });
     let buttons = h_flex()
         .w_full()
@@ -2896,6 +2916,14 @@ fn render_content_dialog_with(
             )
             .into_any_element();
     }
+    if let Some(scroll) = DIALOG_SCROLLS.with(|m| m.borrow().get(id_prefix).cloned()) {
+        backdrop = backdrop.on_key_down(move |ev: &KeyDownEvent, window, cx| {
+            if !ev.keystroke.modifiers.modified() && scroll_dialog(&scroll, &ev.keystroke.key) {
+                window.refresh();
+                cx.stop_propagation();
+            }
+        });
+    }
     if focus.is_none() {
         if handle_keys {
             let esc_cb = close_click;
@@ -2927,12 +2955,6 @@ fn render_content_dialog_with(
                             enter_cb(&ClickEvent::default(), window, cx);
                             cx.stop_propagation();
                         }
-                    }
-                    key if !m.modified()
-                        && scroll.as_ref().is_some_and(|s| scroll_dialog(s, key)) =>
-                    {
-                        window.refresh();
-                        cx.stop_propagation();
                     }
                     _ => {}
                 }

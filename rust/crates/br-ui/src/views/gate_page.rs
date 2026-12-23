@@ -17,7 +17,7 @@ use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::controls::{
-    FluentButton, FluentInfoBar, FluentToggleSwitch, InfoBarSeverity, render_content_dialog_async,
+    FluentButton, FluentInfoBar, FluentToggleSwitch, InfoBarSeverity, dialog_list, render_content_dialog_async,
 };
 use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, glyph_icon};
 use crate::fluent::page::row_width;
@@ -1286,11 +1286,8 @@ impl GateView {
             )),
             GateDialog::Review { lines } => {
                 let mut col = v_flex()
-                    .id("gate-review-list")
-                    .overflow_y_scroll()
                     .w(px(GATE_DIALOG_BODY_W))
                     .max_w_full()
-                    .max_h(px(list_h))
                     .gap(px(6.0))
                     .child(
                         body(tr("Check what these rules will do. Only continue if you wrote them or trust where they came from."))
@@ -1307,7 +1304,7 @@ impl GateView {
                 Some(render_content_dialog_async(
                     "gate-review-dialog",
                     tr("Review rule actions"),
-                    col.into_any_element(),
+                    dialog_list("gate-review-dialog", px(list_h), col, t),
                     tr("Continue"),
                     tr("Cancel"),
                     false,
@@ -1322,11 +1319,8 @@ impl GateView {
             }
             GateDialog::ImportReplace { toml, base, lines } => {
                 let mut col = v_flex()
-                    .id("gate-import-list")
-                    .overflow_y_scroll()
                     .w(px(GATE_DIALOG_BODY_W))
                     .max_w_full()
-                    .max_h(px(list_h))
                     .gap(px(6.0));
                 for (rule, what) in lines {
                     col = col
@@ -1336,7 +1330,7 @@ impl GateView {
                 Some(render_content_dialog_async(
                     "gate-import-dialog",
                     tr("Import rules (.toml)"),
-                    col.into_any_element(),
+                    dialog_list("gate-import-dialog", px(list_h), col, t),
                     tr("Replace"),
                     tr("Cancel"),
                     true,
