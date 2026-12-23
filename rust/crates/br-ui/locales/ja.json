@@ -342,7 +342,7 @@
  "Capture and search": "キャプチャと検索",
  "Capture details to share": "共有するキャプチャの詳細",
  "Capture id": "キャプチャ ID",
- "Capture is paused while BetterRecall tests this PC. It resumes when the test is done, with the new settings.": "BetterRecall がこの PC をテストしている間、キャプチャは一時停止しています。テストが終わると新しい設定で再開します。",
+ "Capture is paused while BetterRecall tests this PC. It resumes when the test is done. The proposed settings are used only after you apply them.": "BetterRecall がこの PC をテストしている間、キャプチャは一時停止しています。テストが終わると再開します。推奨設定は、適用するまで使われません。",
  "Capture is paused. BetterRecall tries again every 30 seconds. If this stays, check the log in the logs folder.": "キャプチャを一時停止しています。30 秒ごとに再試行します。解消しない場合は logs フォルダー内のログを確認してください。",
  "Capture is paused: storage limit": "キャプチャ一時停止中: ストレージ上限",
  "Capture keyframes": "キーフレームをキャプチャ",

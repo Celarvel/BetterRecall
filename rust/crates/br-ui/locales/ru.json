@@ -342,7 +342,7 @@
  "Capture and search": "Запись и поиск",
  "Capture details to share": "Данные для отправки",
  "Capture id": "ID снимка",
- "Capture is paused while BetterRecall tests this PC. It resumes when the test is done, with the new settings.": "Запись приостановлена, пока BetterRecall тестирует этот ПК. Она продолжится после теста с новыми настройками.",
+ "Capture is paused while BetterRecall tests this PC. It resumes when the test is done. The proposed settings are used only after you apply them.": "Запись приостановлена, пока BetterRecall тестирует этот ПК. Она продолжится после теста. Предложенные параметры начнут действовать, только когда вы их примените.",
  "Capture is paused. BetterRecall tries again every 30 seconds. If this stays, check the log in the logs folder.": "Запись на паузе. Повторная попытка каждые 30 секунд. Если проблема остаётся, проверьте журнал в папке logs.",
  "Capture is paused: storage limit": "Запись на паузе: лимит места",
  "Capture keyframes": "Ключевые кадры",

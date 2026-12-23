@@ -342,7 +342,7 @@
  "Capture and search": "捕获与搜索",
  "Capture details to share": "共享的捕获详情",
  "Capture id": "捕获 ID",
- "Capture is paused while BetterRecall tests this PC. It resumes when the test is done, with the new settings.": "BetterRecall 测试这台电脑期间，捕获已暂停。测试完成后将使用新设置恢复。",
+ "Capture is paused while BetterRecall tests this PC. It resumes when the test is done. The proposed settings are used only after you apply them.": "BetterRecall 测试这台电脑期间，捕获已暂停。测试完成后将恢复。建议的设置只有在你应用后才会使用。",
  "Capture is paused. BetterRecall tries again every 30 seconds. If this stays, check the log in the logs folder.": "捕获已暂停。BetterRecall 每 30 秒重试一次。若持续出现，请查看 logs 文件夹中的日志。",
  "Capture is paused: storage limit": "捕获已暂停：存储已达上限",
  "Capture keyframes": "捕获关键帧",
