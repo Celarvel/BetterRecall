@@ -2563,7 +2563,6 @@
 "{0} days",
 "{0} doesn't work on this Windows version",
 "{0} embeds an image in {1} ms, the fastest device whose output matches the CPU.",
-"{0} entity={1}",
 "{0} fps keeps up in real time ({1} ms per frame, frame time {2} ms) and uses {3}% of the processor.",
 "{0} h",
 "{0} h {1} min",
