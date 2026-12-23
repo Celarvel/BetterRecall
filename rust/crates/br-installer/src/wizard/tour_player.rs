@@ -20,6 +20,8 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
 };
 
+use br_contracts::Edition;
+
 use crate::wizard::tour::{TOUR_DIR, TOUR_JSON, TourDeck, TourSlide, TourState, parse_tour};
 
 const MAX_FRAMES: u32 = 120;
@@ -35,9 +37,9 @@ pub struct TourPlayer {
 }
 
 impl TourPlayer {
-    pub fn load(exe: &Path, still: bool) -> Option<Self> {
+    pub fn load(exe: &Path, edition: Edition, still: bool) -> Option<Self> {
         let json = crate::payload::read_payload_entry(exe, TOUR_JSON).ok()??;
-        let deck = parse_tour(&String::from_utf8(json).ok()?).ok()?;
+        let deck = parse_tour(&String::from_utf8(json).ok()?).ok()?.for_edition(edition);
         let state = TourState::new(deck.slides.len(), deck.slide_ms, still);
         Some(Self {
             deck,
@@ -101,9 +103,9 @@ impl TourPlayer {
         let image = self.slide().image.clone();
         self.free_frames();
         let (w, h) = self.box_size;
-        let name = format!("{TOUR_DIR}/{image}");
         let max = if self.state.still { 1 } else { MAX_FRAMES };
-        if let Ok(Some(bytes)) = crate::payload::read_payload_entry(&self.exe, &name)
+        if let Some(image) = image
+            && let Ok(Some(bytes)) = crate::payload::read_payload_entry(&self.exe, &format!("{TOUR_DIR}/{image}"))
             && let Ok((frames, size)) = decode_gif(&bytes, w, h, max)
         {
             self.frames = frames;

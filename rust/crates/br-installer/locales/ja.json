@@ -31,6 +31,7 @@
  "Everything is encrypted on this PC and locked behind Windows Hello or your password. The panic key locks it at once.": "すべてこの PC 上で暗号化され、Windows Hello またはパスワードで保護されます。緊急キーを押すとすぐにロックします。",
  "Everything, including instant replay, sound and search by picture.": "インスタント リプレイ、音声、画像検索を含むすべての機能。",
  "Extracting files...": "ファイルを展開しています...",
+ "Find anything that was on your screen by the words in it or by what they mean, even text inside images and videos.": "画面に表示されたものを、含まれる言葉やその意味から探せます。画像や動画の中の文字も対象です。",
  "Find anything that was on your screen by the words in it, even text inside images and videos, or by what it looked like.": "画面に表示されたものを、含まれていた言葉や見た目から探せます。画像や動画の中の文字も対象です。",
  "Finish": "完了",
  "Finishing up...": "最後の処理をしています...",
@@ -156,6 +157,7 @@
  "{0} GB of memory. {1} GB or more are recommended.": "メモリ: {0} GB。{1} GB 以上を推奨します。",
  "{0} MB": "{0} MB",
  "{0} MB/s": "{0} MB/s",
+ "{0} of {1}": "{0} / {1}",
  "{0} {1} is installed.": "{0} {1} をインストールしました。",
  "{0}: about {1} TFLOPS. BetterRecall needs about {2} TFLOPS or more.": "{0}: 約 {1} TFLOPS。BetterRecall には約 {2} TFLOPS 以上が必要です。"
 }

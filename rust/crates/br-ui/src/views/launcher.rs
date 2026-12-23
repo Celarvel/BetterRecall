@@ -167,7 +167,7 @@ pub struct LauncherView {
 
     last_viewport_w: f32,
     last_viewport_h: f32,
-    last_lang: &'static str,
+    last_hint: &'static str,
     viewer: Option<ViewerState>,
     show_gen: u64,
     closing: Option<std::time::Instant>,
@@ -246,9 +246,10 @@ impl LauncherView {
     ) -> Self {
         crate::presence::watch(crate::presence::Slot::Search, window, cx);
         let query_str = initial_query.clone().unwrap_or_default();
+        let hint = crate::views::edition::search_hint(&agent.settings());
         let search_input = cx.new(|cx| {
             let mut st = InputState::new(window, cx)
-                .placeholder(tr("Search everything you have seen or heard"));
+                .placeholder(hint);
             if !query_str.is_empty() {
                 st.set_value(query_str.clone(), window, cx);
             }
@@ -447,7 +448,7 @@ impl LauncherView {
             focus_region: FocusRegion::Search,
             last_viewport_w: 1204.0,
             last_viewport_h: 732.0,
-            last_lang: crate::i18n::current(),
+            last_hint: hint,
             viewer: None,
             show_gen: 0,
             closing: None,
@@ -3399,11 +3400,11 @@ impl Render for LauncherView {
             }
             _ => {}
         }
-        let lang = crate::i18n::current();
-        if self.last_lang != lang {
-            self.last_lang = lang;
+        let hint = crate::views::edition::search_hint(&self.agent.settings());
+        if self.last_hint != hint {
+            self.last_hint = hint;
             self.search_input.update(cx, |inp, cx| {
-                inp.set_placeholder(tr("Search everything you have seen or heard"), window, cx)
+                inp.set_placeholder(hint, window, cx)
             });
         }
         if !window.is_window_hovered() {
