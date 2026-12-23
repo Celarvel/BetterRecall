@@ -214,7 +214,7 @@ pub struct ModelsView {
     progress: Option<br_contracts::ModelsProgress>,
     bytes_per_second: f64,
     download_cancel: Option<br_core::CancelSource>,
-    cancelling_elsewhere: bool,
+    cancelling_elsewhere: Option<String>,
     result_banner: Option<(InfoBarSeverity, String)>,
     load_failed: bool,
     confirm_dialog: Option<DownloadConfirm>,
@@ -329,7 +329,7 @@ impl ModelsView {
             progress: None,
             bytes_per_second: 0.0,
             download_cancel: None,
-            cancelling_elsewhere: false,
+            cancelling_elsewhere: None,
             result_banner: None,
             load_failed: false,
             confirm_dialog: None,
@@ -1072,7 +1072,7 @@ impl ModelsView {
                 match res {
                     Ok(list) => {
                         this.load_failed = false;
-                        this.list = list;
+                        this.show_list(list);
                         if matches!(this.result_banner, Some((InfoBarSeverity::Error, _))) {
                             this.result_banner = None;
                         }
@@ -1116,9 +1116,10 @@ impl ModelsView {
         let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
             let mut rate = TransferRate::new();
+            let mut target = None;
             for polls in 0.. {
                 let shows_progress = weak
-                    .update(cx, |this, _| this.list.agent_progress.is_some())
+                    .update(cx, |this, _| this.list.agent_download.is_some())
                     .unwrap_or(false);
                 let polls = if shows_progress { 0 } else { polls };
                 cx.background_executor().timer(busy_poll_delay(polls)).await;
@@ -1132,10 +1133,15 @@ impl ModelsView {
                 let res = cx.background_spawn(async move { a.try_refresh_models_list() }).await;
                 let _ = weak.update(cx, |this, cx| {
                     if let Ok(list) = res {
-                        if let Some(p) = list.agent_progress.as_ref().filter(|_| !this.downloading) {
-                            rate.sample(std::time::Instant::now(), p.done_bytes, &mut this.bytes_per_second);
+                        let running = list.agent_download.as_ref().map(|d| d.target.clone());
+                        if running != target {
+                            rate = TransferRate::new();
+                            target = running;
                         }
-                        this.list = list;
+                        if let Some(d) = list.agent_download.as_ref().filter(|_| !this.downloading) {
+                            rate.sample(std::time::Instant::now(), d.progress.done_bytes, &mut this.bytes_per_second);
+                        }
+                        this.show_list(list);
                     }
                     cx.notify();
                 });
@@ -1146,29 +1152,40 @@ impl ModelsView {
     }
 
     fn cancel_download_elsewhere(&mut self, cx: &mut Context<Self>) {
-        if std::mem::replace(&mut self.cancelling_elsewhere, true) {
+        let Some(d) = self.list.agent_download.as_ref().filter(|_| self.cancelling_elsewhere.is_none()) else {
             return;
-        }
+        };
+        self.cancelling_elsewhere = Some(d.target.clone());
         cx.notify();
         let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
             let res = cx.background_spawn(async move { agent.models_cancel() }).await;
             let _ = weak.update(cx, |this, cx| {
                 match res {
-                    Ok(list) => {
-                        this.list = list;
-                        this.result_banner = Some((
-                            InfoBarSeverity::Informational,
-                            tr("Download cancelled. Partial files were kept so you can resume later.").to_string(),
-                        ));
+                    Ok(list) => this.show_list(list),
+                    Err(e) => {
+                        this.cancelling_elsewhere = None;
+                        this.result_banner = Some((InfoBarSeverity::Error, e.message));
                     }
-                    Err(e) => this.result_banner = Some((InfoBarSeverity::Error, e.message)),
                 }
-                this.cancelling_elsewhere = false;
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn show_list(&mut self, list: ModelsList) {
+        self.list = list;
+        let running = self.list.agent_download.as_ref().map(|d| &d.target);
+        if running != self.cancelling_elsewhere.as_ref()
+            && let Some(target) = self.cancelling_elsewhere.take()
+            && is_target_missing(&self.list, &target, self.edition())
+        {
+            self.result_banner = Some((
+                InfoBarSeverity::Informational,
+                tr("Download cancelled. Partial files were kept so you can resume later.").to_string(),
+            ));
+        }
     }
 
     fn render_progress(
@@ -1238,7 +1255,7 @@ impl ModelsView {
         }
         match self.agent.models_download(target) {
             Ok(updated) => {
-                self.list = updated;
+                self.show_list(updated);
                 self.result_banner = Some((
                     InfoBarSeverity::Success,
                     tr("Models downloaded and verified.").to_string(),
@@ -1260,7 +1277,7 @@ impl ModelsView {
         if !self.agent.is_live() {
             match self.agent.models_remove(&id) {
                 Ok(list) => {
-                    self.list = list;
+                    self.show_list(list);
                     self.result_banner =
                         Some((InfoBarSeverity::Success, trf("{0} was uninstalled.", &[&title])));
                 }
@@ -1285,7 +1302,7 @@ impl ModelsView {
                 this.busy = false;
                 match res {
                     Ok(list) => {
-                        this.list = list;
+                        this.show_list(list);
                         this.result_banner =
                             Some((InfoBarSeverity::Success, trf("{0} was uninstalled.", &[&title])));
                     }
@@ -1514,11 +1531,11 @@ impl Render for ModelsView {
                         cx,
                     ))
                 })
-                .when_some(self.list.agent_progress.as_ref().filter(|_| self.download_elsewhere()), |d, p| {
+                .when_some(self.list.agent_download.as_ref().filter(|_| self.download_elsewhere()), |d, a| {
                     d.child(self.render_progress(
                         ("models-elsewhere-progress", "models-elsewhere-cancel"),
-                        Some(p),
-                        self.cancelling_elsewhere,
+                        Some(&a.progress),
+                        self.cancelling_elsewhere.is_some(),
                         Self::cancel_download_elsewhere,
                         &t,
                         cx,
@@ -1897,6 +1914,19 @@ fn retry_while_busy<T>(
     }
 }
 
+fn is_target_missing(list: &ModelsList, target: &str, edition: Edition) -> bool {
+    match target {
+        "ocr" => list.needed.iter().any(|n| n.id == "ocr") || !is_component_complete(list, "ocr"),
+        "edition" if edition == Edition::Lite => list.lite_bytes > 0,
+        "edition" => list.full_bytes > 0,
+        id => !is_component_complete(list, id),
+    }
+}
+
+fn is_component_complete(list: &ModelsList, id: &str) -> bool {
+    list.components.iter().any(|c| c.id == id && c.state == "complete")
+}
+
 fn next_queued(queue: &mut Vec<String>, cancelled: bool) -> Option<String> {
     if cancelled {
         queue.clear();
@@ -2007,9 +2037,10 @@ impl ModelsView {
                 let result = with_earlier_failure(this.failed_download.take(), result);
                 this.result_banner = Some(result.clone());
                 if let Ok(list) = res {
-                    this.list = list;
+                    this.show_list(list);
                 } else {
-                    this.list = this.agent.models_list();
+                    let list = this.agent.models_list();
+                    this.show_list(list);
                 }
                 this.progress = None;
                 if let Some(next) = next_queued(&mut this.queued_downloads, cancelled) {
@@ -2115,7 +2146,7 @@ mod edition_tests {
             downloading: false,
             needed: Vec::new(),
             waits_for_unmetered: Vec::new(),
-            agent_progress: None,
+            agent_download: None,
         };
         let problem = super::edition_space_problem(&list, Edition::Full);
         assert!(
@@ -2125,6 +2156,25 @@ mod edition_tests {
         assert_eq!(None, super::edition_space_problem(&list, Edition::Lite));
         list.free_bytes = 3_000_000_000;
         assert_eq!(None, super::edition_space_problem(&list, Edition::Full));
+
+        let _why = br_testwhy::why!("UI-3 (4bd6e7ab): 'Download cancelled' was also shown when the download had just finished; it is shown only when the model is still missing");
+        let missing = |l: &crate::mock::ModelsList, t: &str, e| super::is_target_missing(l, t, e);
+        assert!(missing(&list, "edition", Edition::Full) && missing(&list, "edition", Edition::Lite));
+        list.full_bytes = 0;
+        assert!(!missing(&list, "edition", Edition::Full) && missing(&list, "edition", Edition::Lite));
+        assert!(missing(&list, "nsfw-filter", Edition::Full));
+        for (state, still_missing) in [("partial", true), ("complete", false)] {
+            list.components = vec![crate::mock::ModelComponent {
+                id: "nsfw-filter".to_string(),
+                title: String::new(),
+                description: String::new(),
+                sets: Vec::new(),
+                bytes: 5,
+                state: state.to_string(),
+                update_pending: false,
+            }];
+            assert_eq!(still_missing, missing(&list, "nsfw-filter", Edition::Full), "{state}");
+        }
     }
 }
 

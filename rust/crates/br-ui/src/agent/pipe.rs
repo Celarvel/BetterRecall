@@ -438,7 +438,7 @@ impl Default for CachedState {
                 downloading: false,
                 needed: Vec::new(),
                 waits_for_unmetered: Vec::new(),
-                agent_progress: None,
+                agent_download: None,
             },
             update_status: ui::UpdateStatus {
                 current_version: env!("CARGO_PKG_VERSION").to_string(),

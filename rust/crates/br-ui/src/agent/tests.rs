@@ -497,9 +497,11 @@ fn a_download_the_agent_started_has_progress_and_cancel_h22() {
     let server = FakeLineServer::new(move |l| ok(if l == "models cancel" { &ended } else { &running }));
     let (tx, _rx) = async_channel::unbounded();
     let agent = PipeAgent::with_pipe(server.name.clone(), PipeTrust::OwnProcess, std::path::PathBuf::new(), tx);
-    let p = agent.try_refresh_models_list().unwrap().agent_progress.expect("progress");
+    let d = agent.try_refresh_models_list().unwrap().agent_download.expect("progress");
+    assert_eq!("lite", d.target);
+    let p = d.progress;
     assert_eq!((3, 10), (p.done_bytes, p.total_bytes));
-    assert!(agent.models_cancel().unwrap().agent_progress.is_none());
+    assert!(agent.models_cancel().unwrap().agent_download.is_none());
     assert!(server.received().iter().any(|l| l == "models cancel"));
     agent.shutdown();
 }
