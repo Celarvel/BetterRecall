@@ -1230,6 +1230,7 @@ mod tests {
         let path = dir.join(format!("br-ui-still-{}.mp4", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&path, include_bytes!("testdata/still.mp4")).unwrap();
+        let started = std::time::Instant::now();
         let player = super::MediaPlayer::open(path.clone(), 2_500);
         let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
         let end = loop {
@@ -1248,6 +1249,7 @@ mod tests {
         }
         assert!(end.eof);
         assert_eq!((4_000, 4_000), (end.position_ms, end.duration_ms));
+        assert!(started.elapsed() >= std::time::Duration::from_millis(1_400), "the rest is played, not skipped");
     }
 
     #[test]
