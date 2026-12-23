@@ -6171,24 +6171,35 @@ step = [{ powershell = { command = "if ($args[0] -like '*Start-Process*') { exit
     #[test]
     fn a_step_waiting_for_a_worker_does_not_start_after_the_lock() {
         let _why = br_testwhy::why!("s21 D7: the lock was checked only when a step was handed out, so a step of a while_locked = false rule that waited for a free worker started seconds after the lock; the worker checks again and the step runs after the unlock");
-        let ping = |name: &str, on: &str, n: u32, extra: &str| {
-            format!("[[rule]]\nname = \"{name}\"\n{extra}trigger = {{ {on} = true }}\nstep = [{{ program = {{ path = \"C:\\\\Windows\\\\System32\\\\PING.EXE\", args = [\"-n\", \"{n}\", \"127.0.0.1\"] }} }}]\n")
+        let web = HeldServer::start();
+        let get = |name: &str, on: &str, extra: &str| {
+            format!("[[rule]]\nname = \"{name}\"\n{extra}trigger = {{ {on} = true }}\nstep = [{{ timeout = \"60s\", http = {{ url = \"http://{}/{name}\" }} }}]\n", web.addr)
         };
         let rig = Rig::new("hold", &format!(
-            "{}{}{}",
-            ping("long1", "active", 4, ""),
-            ping("long2", "active", 4, ""),
-            ping("late", "idle", 1, "while_locked = false\n"),
+            "{}{}{}{}",
+            get("long1", "active", ""),
+            get("long2", "active", ""),
+            get("late", "idle", "while_locked = false\n"),
+            get("next", "locked", "while_locked = true\n"),
         ));
         rig.engine.set_paused(false, false, true);
         rig.engine.event(GateEvent::Active);
-        thread::sleep(Duration::from_millis(500));
+        web.wait_for(&["/long1", "/long2"]);
         rig.engine.event(GateEvent::Idle);
-        thread::sleep(Duration::from_millis(300));
+        let begin = Instant::now();
+        while !rig.engine.list().iter().any(|r| r.name == "late" && r.running == 1) {
+            assert!(begin.elapsed() < Duration::from_secs(20), "the late step waits for a worker");
+            thread::sleep(Duration::from_millis(5));
+        }
         rig.engine.set_paused(false, true, true);
-        assert_eq!((rig.result("long1").as_str(), rig.result("long2").as_str()), ("ok", "ok"));
-        thread::sleep(Duration::from_millis(1_500));
-        assert!(rig.engine.history("late").is_empty(), "the step ran while locked");
+        rig.engine.event(GateEvent::Locked);
+        web.answer("/long1");
+        web.answer("/long2");
+        web.wait_for(&["/next"]);
+        thread::sleep(Duration::from_millis(500));
+        assert!(!web.asked("/late") && rig.engine.history("late").is_empty(), "the step ran while locked");
+        web.answer("/next");
+        web.answer("/late");
         rig.engine.set_paused(false, false, true);
         assert_eq!(rig.result("late"), "ok");
     }
