@@ -314,6 +314,11 @@ pub fn switch_lines(to: Edition, build: u32, replay: &br_contracts::ReplaySettin
                 tr("The full models are deleted once the smaller Lite models are downloaded.")
                     .to_string(),
             );
+            if br_contracts::edition::is_on(br_contracts::Feature::InstantReplay, Edition::Full, build) {
+                lines.push(
+                    tr("Saved replays stay on this PC. You can open them again after you switch back to the full BetterRecall.").to_string(),
+                );
+            }
         }
         Edition::Full => {
             lines.push(trf("Adds: {0}.", &[&changed.join(", ")]));
@@ -2123,6 +2128,16 @@ mod edition_tests {
         assert!(lite.last().unwrap().contains("history, keys and settings stay"));
         let full = switch_lines(Edition::Full, 26100, &replay);
         assert!(full[0].starts_with("Adds: Instant replay"));
+    }
+
+    #[test]
+    fn switch_to_lite_says_that_saved_replays_stay_l80_33() {
+        let _why = br_testwhy::why!("L80-33: the question before Lite did not say that saved replays stay on disk while Lite has no Replays page; the dialog names them where the full edition has replays");
+        let replay = crate::mock::Settings::default().replay;
+        let says = |to, build| switch_lines(to, build, &replay).iter().any(|l| l.starts_with("Saved replays stay on this PC."));
+        assert!(says(Edition::Lite, 26100));
+        assert!(!says(Edition::Full, 26100));
+        assert!(!says(Edition::Lite, 18363));
     }
 
     #[test]

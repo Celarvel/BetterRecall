@@ -1688,6 +1688,7 @@
  "Saved chats": "Chats salvos",
  "Saved replays": "Replays salvos",
  "Saved replays are encrypted on disk.": "Replays salvos são criptografados no disco.",
+ "Saved replays stay on this PC. You can open them again after you switch back to the full BetterRecall.": "Os replays salvos ficam neste PC. Você poderá abri-los de novo depois de voltar para o BetterRecall completo.",
  "Saved the last {0}.": "Salvos os últimos {0}.",
  "Saved to {0}. This copy is not encrypted.": "Salvo em {0}. Esta cópia não é criptografada.",
  "Saved {0} ({1} KB, {2} log files).": "{0} salvo ({1} KB, {2} arquivos de log).",
