@@ -271,11 +271,11 @@ impl OsIntegrityView {
                             .min_w_0()
                             .gap(px(2.0))
                             .child(caption(sev_text).text_color(sev_color))
-                            .child(body_strong(agent_text(&f.title)).text_color(t.text_primary))
-                            .child(caption(agent_text(&f.detail)).text_color(t.text_secondary))
+                            .child(body_strong(shown_text(&f.title)).text_color(t.text_primary))
+                            .child(caption(shown_text(&f.detail)).text_color(t.text_secondary))
                             .when_some(f.manual.clone(), |d, m| {
                                 d.child(
-                                    caption(trf("What you can do: {0}", &[&agent_text(&m)]))
+                                    caption(trf("What you can do: {0}", &[&shown_text(&m)]))
                                         .text_color(t.text_primary)
                                         .mt(px(4.0)),
                                 )
@@ -452,8 +452,8 @@ impl Render for OsIntegrityView {
                 col = col.child(
                     caption(format!(
                         "{}: {}",
-                        agent_text(&r.title),
-                        r.reason.as_deref().map(agent_text).unwrap_or_default()
+                        shown_text(&r.title),
+                        r.reason.as_deref().map(shown_text).unwrap_or_default()
                     ))
                     .text_color(t.text_secondary),
                 );
@@ -497,8 +497,8 @@ impl Render for OsIntegrityView {
                                     v_flex()
                                         .flex_1()
                                         .min_w_0()
-                                        .child(body(agent_text(&f.title)).text_color(t.text_primary))
-                                        .child(caption(agent_text(&f.detail)).text_color(t.text_secondary)),
+                                        .child(body(shown_text(&f.title)).text_color(t.text_primary))
+                                        .child(caption(shown_text(&f.detail)).text_color(t.text_secondary)),
                                 )
                                 .child(
                                     FluentButton::new(("osi-unignore", i))
@@ -531,6 +531,10 @@ impl Render for OsIntegrityView {
                     ),
             )
     }
+}
+
+fn shown_text(text: &str) -> String {
+    crate::views::detail_pane::breakable(&agent_text(text))
 }
 
 fn last_check_text(iso: &str) -> String {
