@@ -5,6 +5,7 @@
 
 use std::ffi::c_void;
 use std::path::Path;
+use std::process::Child;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
@@ -65,6 +66,38 @@ pub fn ui_end_action(
         UiEndAction::Quit
     } else {
         UiEndAction::Restart
+    }
+}
+
+pub const UI_CONNECT_WAIT: Duration = Duration::from_secs(60);
+const CONNECT_TICK: Duration = Duration::from_millis(250);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestartedUi {
+    Connected,
+    Ended(u32),
+    Hung,
+}
+
+pub fn wait_for_restarted_ui(
+    child: &mut Child,
+    limit: Duration,
+    still_waits: &dyn Fn() -> bool,
+) -> RestartedUi {
+    let mut left = limit;
+    loop {
+        if !still_waits() {
+            return RestartedUi::Connected;
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            return RestartedUi::Ended(status.code().unwrap_or(0) as u32);
+        }
+        if left.is_zero() {
+            return RestartedUi::Hung;
+        }
+        let tick = left.min(CONNECT_TICK);
+        thread::sleep(tick);
+        left -= tick;
     }
 }
 
@@ -194,6 +227,32 @@ impl UiTether {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_restarted_ui_that_never_connects_is_given_up() {
+        let _why = br_testwhy::why!("D-5 A5 a restarted window that hung before it connected kept the single-instance lock, so Open did nothing; after a limit it counts as a second crash");
+        let run = |line: &str| {
+            std::process::Command::new("cmd")
+                .args(["/d", "/c", line])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let long = Duration::from_secs(30);
+        assert_eq!(
+            RestartedUi::Ended(101),
+            wait_for_restarted_ui(&mut run("exit 101"), long, &|| true)
+        );
+        let mut hung = run("pause");
+        assert_eq!(RestartedUi::Connected, wait_for_restarted_ui(&mut hung, long, &|| false));
+        assert_eq!(
+            RestartedUi::Hung,
+            wait_for_restarted_ui(&mut hung, Duration::from_millis(300), &|| true)
+        );
+        hung.kill().unwrap();
+        hung.wait().unwrap();
+    }
 
     #[test]
     fn a_crashed_ui_starts_again_once_and_a_quit_never() {

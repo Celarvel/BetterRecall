@@ -5359,6 +5359,7 @@ impl AgentHost {
     }
 
     fn restart_crashed_ui(self: &Arc<Self>) -> bool {
+        use crate::host::ui_tether::{RestartedUi, UI_CONNECT_WAIT, wait_for_restarted_ui};
         // PRIVACY: the unlock belonged to the window that crashed; the new one asks again.
         if let Some(g) = self.gate_rt() {
             g.cancel_shots();
@@ -5379,18 +5380,32 @@ impl AgentHost {
         let spawned = thread::Builder::new()
             .name("BetterRecall.UiRestart".to_string())
             .spawn(move || {
-                let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(0) as u32;
+                let waits = || {
+                    weak.upgrade()
+                        .is_some_and(|h| h.ui_restart_pid.load(Ordering::Acquire) == pid)
+                };
+                let end = wait_for_restarted_ui(&mut child, UI_CONNECT_WAIT, &waits);
+                let why = match end {
+                    RestartedUi::Connected | RestartedUi::Ended(0) => return,
+                    RestartedUi::Ended(code) => {
+                        format!("ended before it connected (exit code 0x{code:08X})")
+                    }
+                    RestartedUi::Hung => {
+                        format!("did not connect within {} s", UI_CONNECT_WAIT.as_secs())
+                    }
+                };
                 let Some(h) = weak.upgrade() else { return };
-                let never_connected = h
-                    .ui_restart_pid
+                if h.ui_restart_pid
                     .compare_exchange(pid, 0, Ordering::AcqRel, Ordering::Acquire)
-                    .is_ok();
-                if never_connected && code != 0 {
-                    AgentLog::warn(&format!(
-                        "UI pid {pid} ended before it connected (exit code 0x{code:08X}); quitting with it"
-                    ));
-                    h.request_quit_with_source("UI ended");
+                    .is_err()
+                {
+                    return;
                 }
+                if end == RestartedUi::Hung {
+                    let _ = child.kill();
+                }
+                AgentLog::warn(&format!("UI pid {pid} {why}; quitting with it"));
+                h.request_quit_with_source("UI ended");
             });
         if spawned.is_err() {
             AgentLog::warn("UI restart: wait thread did not start");
