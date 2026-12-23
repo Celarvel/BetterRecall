@@ -14,6 +14,7 @@ use gpui::{
     Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState, Textarea, TextareaState};
+use br_contracts::edition::Edition;
 use gpui_component::{h_flex, v_flex};
 
 use crate::fluent::controls::{
@@ -135,6 +136,15 @@ fn check_toml_size(toml: &str) -> Result<(), String> {
         return Err(tr("This rules file is too large (limit 60 KB).").to_string());
     }
     Ok(())
+}
+
+fn needs_full(trigger: &str) -> bool {
+    let mut words = trigger.split(' ');
+    match (words.next(), words.next().and_then(|w| w.split_once('='))) {
+        (Some("transcript"), _) => true,
+        (Some("capture"), Some(("entity", kinds))) => !kinds.split(',').any(|k| ["email", "phone", "card"].contains(&k)),
+        _ => false,
+    }
 }
 
 fn split_error_lines(msg: &str) -> Vec<String> {
@@ -286,6 +296,7 @@ impl GateView {
                             this.banner = None;
                         }
                         this.list = list;
+                        this.hint_lite_rules();
                         if this.banner.is_none() && cx.try_global::<KeptRulesText>().is_some_and(|k| k.0.is_some()) {
                             this.banner = Some((
                                 InfoBarSeverity::Informational,
@@ -305,6 +316,20 @@ impl GateView {
             });
         })
         .detach();
+    }
+
+    fn never_runs_here(&self, r: &GateRuleInfo) -> bool {
+        needs_full(&r.trigger) && crate::views::edition::edition(&self.agent.settings()) == Edition::Lite
+    }
+
+    fn hint_lite_rules(&mut self) {
+        if self.list.rules.iter().any(|r| r.enabled && self.never_runs_here(r))
+            && let Some((severity @ InfoBarSeverity::Success, text)) = &mut self.banner
+        {
+            *severity = InfoBarSeverity::Warning;
+            text.push(' ');
+            text.push_str(tr("Some rules never run in BetterRecall Lite; they are marked below."));
+        }
     }
 
     pub fn reload_after_change(&mut self, cx: &mut Context<Self>) {
@@ -1659,7 +1684,10 @@ impl GateView {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .text_ellipsis(),
-                            ),
+                            )
+                            .when(self.never_runs_here(rule), |col| {
+                                col.child(caption(tr("Never runs in BetterRecall Lite")).text_color(t.system_caution))
+                            }),
                     )
                     .child(
                         h_flex()
@@ -2091,6 +2119,22 @@ mod tests {
         let mut s = br_contracts::settings::Settings::default();
         s.ui.notices_hidden = ids.join(",");
         assert_eq!(None, br_contracts::validate_settings(&s), "{}", s.ui.notices_hidden);
+    }
+}
+
+#[cfg(test)]
+mod lite_rule_tests {
+    use super::needs_full;
+
+    #[test]
+    fn rules_that_never_run_in_lite_are_found_g1() {
+        let _why = br_testwhy::why!("G1: rules on speech or on names were saved in Lite without a word and never ran; the page marks them, while email, phone and card rules work in Lite and stay unmarked");
+        for t in ["transcript", "transcript source=mic", "capture entity=person", "capture entity=person,address app=x"] {
+            assert!(needs_full(t), "{t}");
+        }
+        for t in ["capture", "capture entity=email", "capture entity=person,phone text", "capture entity=card app=x", "capture app=x entity=person", "schedule every 5m", "file transcript"] {
+            assert!(!needs_full(t), "{t}");
+        }
     }
 }
 

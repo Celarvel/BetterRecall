@@ -3295,6 +3295,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn trigger_text_the_rules_page_reads_for_lite_g1() {
+        let _why = br_testwhy::why!("G1: the rules page finds rules that never run in Lite by their trigger text, so the start of that text must stay as it is");
+        let t = |trig: &str| {
+            let s = RuleSet::parse(&format!("version = 1\n\n[[rule]]\nname = \"r\"\n[rule.trigger]\n{trig}\n[[rule.step]]\nnotify = {{ text = \"x\" }}\n")).unwrap();
+            trigger_summary(&s.rules[0].trigger.kind)
+        };
+        assert_eq!(t("transcript = true"), "transcript");
+        assert_eq!(t("transcript = { source = \"mic\" }"), "transcript source=mic");
+        assert_eq!(t("capture = { app = \"x\", entity = [\"Person\", \"location\"] }"), "capture entity=person,address app=x");
+    }
+
     fn rules(command: &str, while_locked: Option<bool>) -> RuleSet {
         let wl = while_locked.map(|b| format!("while_locked = {b}\n")).unwrap_or_default();
         let text = format!(
