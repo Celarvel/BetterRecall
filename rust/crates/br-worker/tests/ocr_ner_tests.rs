@@ -1619,8 +1619,8 @@ fn ocr_input(bytes: &[u8], w: i32, h: i32) -> ImageInput<'_> {
 }
 
 #[test]
-fn ocr_route_uses_windows_ocr_only_while_paddle_loads() {
-    let _why = br_testwhy::why!("0130716: OCR blocked startup while ONNX OCR loaded; ocr_route must stand in with Windows OCR only while Paddle loads and languages are covered");
+fn ocr_route_waits_while_paddle_loads() {
+    let _why = br_testwhy::why!("B20 (from 0130716): Windows OCR stood in while our OCR loaded and left out a card number, which stayed readable in replays and saved screens; reads wait for our OCR");
     use br_worker::engine::real::OcrRoute;
     let route = RealEngine::ocr_route;
     assert_eq!(OcrRoute::Windows, route("windows", false, true, None));
@@ -1628,8 +1628,8 @@ fn ocr_route_uses_windows_ocr_only_while_paddle_loads() {
     assert_eq!(OcrRoute::Paddle, route("onnx", true, false, None));
     assert_eq!(OcrRoute::Paddle, route("onnx", true, true, Some(true)));
     assert_eq!(OcrRoute::Paddle, route("onnx", false, false, Some(true)));
-    assert_eq!(OcrRoute::WindowsStandIn, route("onnx", false, true, None));
-    assert_eq!(OcrRoute::WindowsStandIn, route("onnx", false, true, Some(true)));
+    assert_eq!(OcrRoute::WaitForPaddle, route("onnx", false, true, None));
+    assert_eq!(OcrRoute::WaitForPaddle, route("onnx", false, true, Some(true)));
     assert_eq!(OcrRoute::WaitForPaddle, route("onnx", false, true, Some(false)));
 }
 
@@ -1763,8 +1763,8 @@ fn bench_waits_for_the_nsfw_preload_not_only_the_embedder() {
 }
 
 #[test]
-fn windows_ocr_stands_in_while_paddle_ocr_loads() {
-    let _why = br_testwhy::why!("0130716: screen reads stalled while ONNX OCR preloaded; Windows OCR must stand in until preload completes, then switch to ONNX OCR");
+fn a_read_waits_while_paddle_ocr_loads() {
+    let _why = br_testwhy::why!("B20 (from 0130716): the first read after a start came from Windows OCR, which leaves out lines; it waits until our OCR is loaded");
     let dir = ScopedDir::new("preload-ocr");
     let models = dir.path().join("models");
     install_mock_ocr(&models, vec![0.5, 0.5, 0.5], vec![0.5, 0.5, 0.5]);
@@ -1794,24 +1794,15 @@ fn windows_ocr_stands_in_while_paddle_ocr_loads() {
     assert!(gate.wait_reached(Duration::from_secs(30)), "PaddleOCR load never started");
     assert!(engine.preload().ocr);
 
-    let windows_here = WindowsOcr::try_create(&[]).is_some();
-    if !windows_here {
-        let g = Arc::clone(&gate);
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
-            g.open();
-        });
-    }
+    let g = Arc::clone(&gate);
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        g.open();
+    });
     let bytes = bgra_pixel_bytes(64, 64);
     let first = engine.ocr(&ocr_input(&bytes, 64, 64), false).expect("ocr while loading");
-    if windows_here {
-        assert_eq!("windows", first.engine, "Windows OCR stands in");
-        assert!(engine.preload().ocr, "the stand-in did not wait for PaddleOCR");
-    } else {
-        assert_eq!("onnx", first.engine);
-    }
+    assert_eq!("onnx", first.engine);
 
-    gate.open();
     assert!(engine.wait_preloaded(Duration::from_secs(30)));
     let after = engine.ocr(&ocr_input(&bytes, 64, 64), false).expect("ocr after load");
     assert_eq!("onnx", after.engine);
