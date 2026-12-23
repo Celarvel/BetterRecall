@@ -272,6 +272,26 @@ fn a_purge_of_all_its_captures_takes_an_unreadable_file_st2() {
 }
 
 #[test]
+fn a_reused_row_number_does_not_keep_a_file_set_aside_st2() {
+    let _why = br_testwhy::why!("ST-2: SQLite gives the highest row number again after its row was deleted, so a new capture could look like one from before the file was set aside and keep it; the file goes in the step that deletes the last row");
+    let mut m = month();
+    m.scramble();
+    let new = m.add().unwrap();
+    m.t.store().purge(&PurgeScope::for_id(&new)).unwrap();
+    let c = common::raw_conn(&m.t);
+    let ids: Vec<String> = (1..=40)
+        .map(|rid| c.query_scalar_string(&format!("SELECT id FROM captures WHERE rid={rid}"), &[]).unwrap().unwrap())
+        .collect();
+    drop(c);
+    for id in &ids {
+        assert_eq!(1, m.named(".unreadable-"));
+        m.t.store().drop_capture(id, "test").unwrap();
+    }
+    assert_eq!(0, m.named(".unreadable-"));
+    m.add().unwrap();
+}
+
+#[test]
 fn a_month_file_set_aside_is_told_once_st5() {
     let _why = br_testwhy::why!("ST-5: when a month file was set aside its images disappeared from the app and only the log said so; the agent asks for such months and tells the user once for each file");
     let mut m = month();
