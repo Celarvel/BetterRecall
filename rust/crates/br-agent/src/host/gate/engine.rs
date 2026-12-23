@@ -5010,6 +5010,8 @@ fn classify_error(err: &str) -> String {
         "max runs reached".to_string()
     } else if lower.contains("reparse") {
         "reparse point blocked".to_string()
+    } else if lower.contains("write path must be absolute") {
+        "write path not absolute".to_string()
     } else if lower.contains("write") || lower.contains("parent directory") {
         "write error".to_string()
     } else if lower.contains("program path must be absolute") {
@@ -6117,6 +6119,13 @@ step = [{ powershell = { command = "if ($args[0] -like '*Start-Process*') { exit
             })
             .collect();
         assert_eq!(hits, [false, false, true, false, false, false]);
+    }
+
+    #[test]
+    fn a_write_path_that_is_not_absolute_is_named_in_the_log() {
+        let _why = br_testwhy::why!("hand check 54: the log said only 'write error' when a filled in write path was not absolute; the reason is logged, never the path");
+        assert_eq!(classify_error("write path must be absolute"), "write path not absolute");
+        assert_eq!(classify_error("parent directory does not exist"), "write error");
     }
 
     #[test]

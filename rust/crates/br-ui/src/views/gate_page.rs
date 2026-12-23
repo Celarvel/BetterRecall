@@ -108,6 +108,7 @@ pub struct GateView {
     presence_busy: bool,
     pending_presence: Option<PendingGateAction>,
     external_save: bool,
+    settling: usize,
     _presence_sub: Subscription,
     _activation_sub: Subscription,
 }
@@ -145,6 +146,10 @@ fn needs_full(trigger: &str) -> bool {
         (Some("capture"), Some(("entity", kinds))) => !kinds.split(',').any(|k| ["email", "phone", "card"].contains(&k)),
         _ => false,
     }
+}
+
+pub(crate) fn never_runs(trigger: &str, s: &crate::mock::Settings) -> bool {
+    needs_full(trigger) && crate::views::edition::edition(s) == Edition::Lite
 }
 
 fn split_error_lines(msg: &str) -> Vec<String> {
@@ -222,6 +227,7 @@ impl GateView {
             presence_busy: false,
             pending_presence: None,
             external_save: false,
+            settling: 0,
             _presence_sub: presence_sub,
             _activation_sub: activation_sub,
         }
@@ -319,11 +325,12 @@ impl GateView {
     }
 
     fn never_runs_here(&self, r: &GateRuleInfo) -> bool {
-        needs_full(&r.trigger) && crate::views::edition::edition(&self.agent.settings()) == Edition::Lite
+        never_runs(&r.trigger, &self.agent.settings())
     }
 
     fn hint_lite_rules(&mut self) {
-        if self.list.rules.iter().any(|r| r.enabled && self.never_runs_here(r))
+        if self.settling == 0
+            && self.list.rules.iter().any(|r| r.enabled && self.never_runs_here(r))
             && let Some((severity @ InfoBarSeverity::Success, text)) = &mut self.banner
         {
             *severity = InfoBarSeverity::Warning;
@@ -333,10 +340,14 @@ impl GateView {
     }
 
     pub fn reload_after_change(&mut self, cx: &mut Context<Self>) {
+        self.settling += 1;
         self.reload(cx);
         cx.spawn(async move |weak, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
-            let _ = weak.update(cx, |this, cx| this.reload(cx));
+            let _ = weak.update(cx, |this, cx| {
+                this.settling -= 1;
+                this.reload(cx);
+            });
         })
         .detach();
     }
@@ -2000,7 +2011,7 @@ impl Render for GateView {
 
 fn replaced_rules(old: &str, new: &str) -> Vec<(String, String)> {
     let text = |s: String| s.lines().map(str::trim_end).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
-    let parts = |toml: &str| -> Option<Vec<(String, String)>> {
+    let parts = |toml: &str| -> Option<Vec<(String, String, bool)>> {
         let doc = toml.parse::<toml_edit::DocumentMut>().ok()?;
         let name = |t: &dyn toml_edit::TableLike| t.get("name").and_then(|n| n.as_str()).unwrap_or_default().trim().to_string();
         let mut out = Vec::new();
@@ -2010,16 +2021,16 @@ fn replaced_rules(old: &str, new: &str) -> Vec<(String, String)> {
                     for t in a.iter() {
                         let mut one = toml_edit::DocumentMut::new();
                         one.insert("rule", toml_edit::Item::Table(t.clone()));
-                        out.push((name(t), text(one.to_string())));
+                        out.push((name(t), text(one.to_string()), true));
                     }
                 }
                 toml_edit::Item::Value(toml_edit::Value::Array(a)) if key == "rule" => {
-                    out.extend(a.iter().filter_map(|v| v.as_inline_table()).map(|t| (name(t), text(t.to_string()))));
+                    out.extend(a.iter().filter_map(|v| v.as_inline_table()).map(|t| (name(t), text(t.to_string()), true)));
                 }
                 _ if key == "version" => {}
                 _ => match item.as_table_like() {
-                    Some(t) => out.extend(t.iter().map(|(k, v)| (format!("[{key}] {k}"), text(v.to_string()).trim().to_string()))),
-                    None => out.push((key.to_string(), text(item.to_string()).trim().to_string())),
+                    Some(t) => out.extend(t.iter().map(|(k, v)| (format!("[{key}] {k}"), text(v.to_string()).trim().to_string(), false))),
+                    None => out.push((key.to_string(), text(item.to_string()).trim().to_string(), false)),
                 },
             }
         }
@@ -2028,13 +2039,19 @@ fn replaced_rules(old: &str, new: &str) -> Vec<(String, String)> {
     let (Some(old), Some(new)) = (parts(old), parts(new)) else {
         return Vec::new();
     };
-    old.into_iter()
-        .filter_map(|(name, text)| match new.iter().find(|(n, _)| *n == name) {
-            None => Some((name, tr("Removed").to_string())),
-            Some((_, t)) if *t != text => Some((name, tr("Updated").to_string())),
+    let mut lines: Vec<(String, String)> = old
+        .iter()
+        .filter_map(|(name, text, _)| match new.iter().find(|(n, _, _)| n == name) {
+            None => Some((name.clone(), tr("Removed").to_string())),
+            Some((_, t, _)) if t != text => Some((name.clone(), tr("Updated").to_string())),
             Some(_) => None,
         })
-        .collect()
+        .collect();
+    if !lines.is_empty() {
+        let added = new.iter().filter(|(n, _, rule)| *rule && !old.iter().any(|(o, _, _)| o == n));
+        lines.extend(added.map(|(n, _, _)| (n.clone(), tr("Added").to_string())));
+    }
+    lines.into_iter().map(|(n, what)| (br_contracts::gate_names::gate_name_shown(&n), what)).collect()
 }
 
 fn review_lines(message: &str) -> Vec<(String, String)> {
@@ -2081,7 +2098,7 @@ mod tests {
         let old = format!("version = 1\n\n{}{}{}", rule("a", "x"), rule("b", "x"), rule("c", "x"));
         let lines = |new: &str| super::replaced_rules(&old, new);
         let row = |name: &str, what: &str| (name.to_string(), what.to_string());
-        assert_eq!(lines(&format!("version = 1\n{}{}", rule("d", "x"), rule("b", "y"))), [row("a", "Removed"), row("b", "Updated"), row("c", "Removed")]);
+        assert_eq!(lines(&format!("version = 1\n{}{}", rule("d", "x"), rule("b", "y"))), [row("a", "Removed"), row("b", "Updated"), row("c", "Removed"), row("d", "Added")]);
         assert_eq!(lines("version = 1\n").len(), 3);
         assert!(lines(&old).is_empty() && lines(&format!("{old}{}", rule("d", "x"))).is_empty(), "nothing is lost");
         assert!(lines("not toml [").is_empty(), "the agent names the error");
@@ -2096,6 +2113,20 @@ mod tests {
         assert!(changed(base.replace("\n[[rule", "\n\n\n[[rule")).is_empty(), "blank lines are no change");
         assert_eq!(changed(tables("", "x", "[vars]\nn = 2\n")), [row("[limits] actions_per_minute", "Removed"), row("[vars] last", "Removed"), row("[vars] n", "Updated")]);
         assert!(super::replaced_rules("", &old).is_empty() && super::replaced_rules("version = 1\n", &old).is_empty());
+    }
+
+    #[test]
+    fn a_rule_name_cannot_fake_a_row_in_the_import_question() {
+        let _why = br_testwhy::why!("review W4 of 0.7.1: the import question showed names as they are in the file, so line breaks or text direction characters in a name could fake another row; every name is one short line of visible characters");
+        let rule = |name: &str, text: &str| format!("[[rule]]\nname = \"{name}\"\ntrigger = {{ manual = true }}\nstep = [{{ notify = {{ text = \"{text}\" }} }}]\n");
+        let long = "n".repeat(200);
+        let old = format!("version = 1\n{}{}", rule("gone\\nb\\tUpdated", "x"), rule("b\\u202Ec", "x"));
+        let new = format!("version = 1\n{}{}", rule("b\\u202Ec", "y"), rule(&format!("new\\r\\n\\u2028{long}"), "x"));
+        let lines = super::replaced_rules(&old, &new);
+        assert_eq!(lines[0], ("gone b Updated".to_string(), "Removed".to_string()));
+        assert_eq!(lines[1], ("b[U+202E]c".to_string(), "Updated".to_string()));
+        assert_eq!((lines[2].0.chars().count(), lines[2].1.as_str()), (60, "Added"));
+        assert!(lines[2].0.starts_with("new nnn") && lines[2].0.ends_with('\u{2026}'));
     }
 
     #[test]
@@ -2114,6 +2145,7 @@ mod tests {
         let ids = [
             super::NOTICE_GATE_LOCKED,
             crate::views::home::NOTICE_BENCH_OFFER,
+            crate::views::home::NOTICE_BENCH_REPLAY,
             crate::views::models_page::NOTICE_EMB_PRECISION,
             crate::views::shell::NOTICE_CAPTURE_BORDER,
         ];

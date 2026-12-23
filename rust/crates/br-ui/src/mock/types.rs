@@ -906,6 +906,7 @@ pub struct BenchReport {
     pub hardware: HardwareInfo,
     pub inference: Option<BenchResult>,
     pub encoders: Vec<EncoderBench>,
+    pub replay_skipped: bool,
     pub capture: Option<CaptureBench>,
     pub search: Option<SearchBench>,
     pub recommendations: Vec<Recommendation>,

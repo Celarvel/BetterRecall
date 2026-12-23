@@ -112,11 +112,11 @@ impl RenderOnce for FluentBreadcrumb {
                 CrumbKind::Heading => item
                     .role(Role::Heading)
                     .aria_level(1)
-                    .flex_none()
+                    .flex_shrink(1.0)
                     .max_w_full()
                     .text_color(t.text_primary)
                     .when_some(self.heading_focus.clone(), |d, h| d.track_focus(&h)),
-                CrumbKind::Text => item.flex_shrink(1.0).text_color(t.text_secondary),
+                CrumbKind::Text => item.flex_shrink(1000.0).min_w(px(28.0)).text_color(t.text_secondary),
                 CrumbKind::Link => {
                     let focus = window
                         .use_keyed_state(
@@ -131,7 +131,8 @@ impl RenderOnce for FluentBreadcrumb {
                     let cb_mouse = on_click.clone();
                     let cb_key = on_click;
                     item.role(Role::Link)
-                        .flex_shrink(1.0)
+                        .flex_shrink(1000.0)
+                        .min_w(px(28.0))
                         .text_color(t.text_secondary)
                         .cursor_pointer()
                         .track_focus(&focus)

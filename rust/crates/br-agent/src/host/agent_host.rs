@@ -7500,6 +7500,7 @@ impl AgentControl for AgentHost {
             hardware: br_contracts::HardwareInfo::default(),
             inference: None,
             encoders: Vec::new(),
+            replay_skipped: false,
             capture: None,
             search: None,
             recommendations: Vec::new(),

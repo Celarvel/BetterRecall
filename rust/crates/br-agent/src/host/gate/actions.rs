@@ -1059,7 +1059,6 @@ fn http_send_bytes(
         )
         .build();
     let agent = ureq::Agent::new_with_config(config);
-    let started = Instant::now();
     let payload: &[u8] = body.unwrap_or(&[]);
     macro_rules! with_headers {
         ($rb:expr) => {{
@@ -1094,8 +1093,8 @@ fn http_send_bytes(
     }
     let mut reader = resp.into_body().into_reader().take(MAX_HTTP_BODY_BYTES);
     let mut bytes = Vec::new();
-    let broke = reader.read_to_end(&mut bytes).is_err().then(|| {
-        if started.elapsed() >= timeout {
+    let broke = reader.read_to_end(&mut bytes).err().map(|e| {
+        if e.get_ref().is_some_and(|e| matches!(e.downcast_ref(), Some(ureq::Error::Timeout(_)))) {
             "timed out".to_string()
         } else {
             format!("http response broke off after {} bytes", bytes.len())
@@ -1177,7 +1176,13 @@ mod program_io_tests {
             for hold_ms in [0u64, 0, 2_500] {
                 let (mut conn, _) = server.accept().unwrap();
                 let mut buf = [0u8; 4096];
-                let _ = conn.read(&mut buf);
+                let mut asked = Vec::new();
+                while !asked.ends_with(if asked.starts_with(b"POST") { b"\r\n\r\n{}" } else { &b"\r\n\r\n"[..] }) {
+                    match conn.read(&mut buf) {
+                        Ok(n) if n > 0 => asked.extend_from_slice(&buf[..n]),
+                        _ => break,
+                    }
+                }
                 let _ = conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n{\"a\":1}");
                 let _ = conn.flush();
                 std::thread::sleep(Duration::from_millis(hold_ms));

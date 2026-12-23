@@ -17,6 +17,7 @@ use gpui::{
     point, prelude::FluentBuilder as _, px, Role, Toggled,
 };
 use gpui_component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_component::{h_flex, v_flex};
 
 use crate::motion;
@@ -2246,6 +2247,7 @@ impl Default for ModalFrame {
 #[derive(Default)]
 struct ModalFrames {
     drawing: Option<gpui::WindowId>,
+    height: f32,
     frames: std::collections::HashMap<gpui::WindowId, ModalFrame>,
     closing: std::collections::HashMap<DialogKey, std::time::Instant>,
 }
@@ -2283,6 +2285,8 @@ thread_local! {
     static DIALOG_TRAPS: std::cell::RefCell<std::collections::HashMap<&'static str, FocusHandle>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
     static DIALOG_DEFAULT_FOCUS: std::cell::RefCell<std::collections::HashMap<&'static str, FocusHandle>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    static DIALOG_SCROLLS: std::cell::RefCell<std::collections::HashMap<&'static str, gpui::ScrollHandle>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
     static TAB_ACTIONS: std::cell::RefCell<Option<TabActions>> = const { std::cell::RefCell::new(None) };
 
@@ -2365,6 +2369,43 @@ fn dialog_default_focus(id_prefix: &'static str) -> Option<FocusHandle> {
     DIALOG_DEFAULT_FOCUS.with(|m| m.borrow().get(id_prefix).cloned())
 }
 
+fn dialog_scroll(id_prefix: &'static str) -> gpui::ScrollHandle {
+    DIALOG_SCROLLS.with(|m| m.borrow_mut().entry(id_prefix).or_default().clone())
+}
+
+fn dialog_scrollbar(dialog: &'static str, scroll: &gpui::ScrollHandle, t: &FluentTheme) -> Scrollbar {
+    let thumb = t.control_strong_fill_default;
+    Scrollbar::vertical(scroll)
+        .id((dialog, 10usize))
+        .mode(ScrollbarMode::Always)
+        .styles(move |s| s.thumb(move |b| b.bg(thumb)))
+}
+
+const DIALOG_SCROLL_LINE: f32 = 48.0;
+
+fn scrolled_by_key(key: &str, top: f32, view: f32, max: f32) -> Option<f32> {
+    let to = match key {
+        "up" => top - DIALOG_SCROLL_LINE,
+        "down" => top + DIALOG_SCROLL_LINE,
+        "pageup" => top - view,
+        "pagedown" => top + view,
+        "home" => 0.0,
+        "end" => max,
+        _ => return None,
+    };
+    Some(to.clamp(0.0, max.max(0.0)))
+}
+
+fn scroll_dialog(scroll: &gpui::ScrollHandle, key: &str) -> bool {
+    let at = scroll.offset();
+    let view = f32::from(scroll.bounds().size.height);
+    let Some(top) = scrolled_by_key(key, -f32::from(at.y), view, f32::from(scroll.max_offset().y)) else {
+        return false;
+    };
+    scroll.set_offset(gpui::point(at.x, px(-top)));
+    true
+}
+
 fn ensure_dialog_trap(id_prefix: &'static str, use_default_btn: bool, window: &mut Window, cx: &mut App) {
     if TAB_ACTIONS.with(|a| a.borrow().is_none()) {
         let actions: Vec<_> = [("root::Tab", false), ("root::TabPrev", true)]
@@ -2396,6 +2437,9 @@ fn ensure_dialog_trap(id_prefix: &'static str, use_default_btn: bool, window: &m
             return;
         };
         if !trap.contains_focused(window, cx) {
+            if let Some(scroll) = DIALOG_SCROLLS.with(|m| m.borrow().get(id_prefix).cloned()) {
+                scroll.set_offset(gpui::Point::default());
+            }
             window.focus(&initial, cx);
         }
     });
@@ -2467,7 +2511,10 @@ fn closing_frame(id_prefix: &'static str) -> Option<(f32, f32)> {
 }
 
 pub fn begin_modal_frame(window: &Window) {
-    modals(|m| m.begin(window_id(window)));
+    modals(|m| {
+        m.begin(window_id(window));
+        m.height = f32::from(window.viewport_size().height);
+    });
 }
 
 pub fn note_modal() {
@@ -2713,6 +2760,12 @@ pub fn trap_tab<E: gpui::InteractiveElement>(
     el
 }
 
+const DIALOG_SCROLL_BELOW_H: f32 = 720.0;
+
+fn low_window() -> bool {
+    modals(|m| m.drawing.is_some() && m.height < DIALOG_SCROLL_BELOW_H)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DialogSize {
     Content,
@@ -2810,14 +2863,17 @@ fn render_content_dialog_with(
         .border_color(t.surface_stroke_default)
         .overflow_hidden()
         .shadow(flyout_shadows(t));
-    let scrolls = size == DialogSize::Scroll;
-    let body_el = if scrolls {
+    let scroll = (size == DialogSize::Scroll || (size == DialogSize::Content && low_window())).then(|| dialog_scroll(id_prefix));
+    let scrolls = scroll.is_some();
+    let body_el = if let Some(scroll) = &scroll {
         div()
             .id((id_prefix, 7usize))
-            .w_full()
+            .mr(px(-24.0))
+            .pr(px(24.0))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(scroll)
             .child(body_el)
             .into_any_element()
     } else {
@@ -2828,23 +2884,28 @@ fn render_content_dialog_with(
         .bg(t.solid_bg_tertiary)
         .gap(px(12.0))
         .child(subtitle(title_text).text_color(t.text_primary).when(scrolls, |d| d.flex_none()))
-        .child(body_el);
+        .child(body_el)
+        .when_some(scroll.as_ref(), |d, scroll| {
+            d.relative().child(dialog_scrollbar(id_prefix, scroll, t))
+        });
     let buttons = h_flex()
         .w_full()
         .bg(t.solid_bg_base)
         .border_t_1()
         .border_color(t.card_stroke_default)
         .gap(px(8.0));
+    let pad_y = if low_window() { 16.0 } else { 24.0 };
     let card = match size {
         DialogSize::Content | DialogSize::Scroll => card
             .min_w(px(340.0))
             .max_w(px(548.0))
             .when(scrolls, |c| c.max_h(gpui::relative(0.95)))
-            .child(content.when(scrolls, |c| c.flex_1().min_h_0()).p(px(24.0)))
+            .child(content.when(scrolls, |c| c.flex_1().min_h_0()).px(px(24.0)).py(px(pad_y)))
             .child(
                 buttons
                     .when(scrolls, |b| b.flex_none())
-                    .p(px(24.0))
+                    .px(px(24.0))
+                    .py(px(pad_y))
                     .child(div().flex_1().min_w_0().child(primary_btn))
                     .children(secondary_btn.map(|b| div().flex_1().min_w_0().child(b)))
                     .children(close_btn.map(|b| div().flex_1().min_w_0().child(b))),
@@ -2892,6 +2953,14 @@ fn render_content_dialog_with(
                     .size_0(),
             )
             .into_any_element();
+    }
+    if let Some(scroll) = DIALOG_SCROLLS.with(|m| m.borrow().get(id_prefix).cloned()) {
+        backdrop = backdrop.on_key_down(move |ev: &KeyDownEvent, window, cx| {
+            if !ev.keystroke.modifiers.modified() && scroll_dialog(&scroll, &ev.keystroke.key) {
+                window.refresh();
+                cx.stop_propagation();
+            }
+        });
     }
     if focus.is_none() {
         if handle_keys {
@@ -4471,6 +4540,20 @@ mod tests {
         m.forget(editor);
         assert!(m.closing.is_empty(), "a closed window leaves no closing dialog behind");
         assert!(!m.frame(editor).dialog);
+    }
+
+    #[test]
+    fn long_dialogs_scroll_by_key_w2() {
+        let _why = br_testwhy::why!("0.8.0 Dialogs, review X2 of 0.7.1: a warning longer than the window could only be read with the mouse wheel; arrow, page, Home and End keys move it and stop at both ends");
+        let at = |key, top| super::scrolled_by_key(key, top, 200.0, 500.0);
+        assert_eq!(at("down", 0.0), Some(48.0));
+        assert_eq!(at("down", 480.0), Some(500.0));
+        assert_eq!(at("up", 20.0), Some(0.0));
+        assert_eq!(at("pagedown", 100.0), Some(300.0));
+        assert_eq!(at("pageup", 100.0), Some(0.0));
+        assert_eq!((at("end", 3.0), at("home", 300.0)), (Some(500.0), Some(0.0)));
+        assert_eq!(at("enter", 0.0), None);
+        assert_eq!(super::scrolled_by_key("end", 0.0, 200.0, 0.0), Some(0.0), "a short text stays");
     }
 
     #[test]
