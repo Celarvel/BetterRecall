@@ -3114,8 +3114,11 @@ impl AgentHost {
     }
 
     fn save_replay_from_hotkey(self: &Arc<Self>) {
-        if !self.settings().replay.enabled {
+        let s = self.settings();
+        if !s.replay.enabled {
             AgentLog::warn("replay hotkey: Instant replay is off.");
+            let (text, page) = replay_off_note(&s.inference.edition);
+            self.notify(Notification::ReplayFailed, "Replay not saved", text, Some(page));
             return;
         }
         let me = self.clone();
@@ -7922,6 +7925,14 @@ pub fn ocr_failure_drops_keyframes(s: &Settings) -> bool {
 // PRIVACY: without the text recognition model screens are stored unredacted (user decision 2026-12-07), so the user must see it while a text redaction is on.
 pub fn ocr_missing_warning(not_installed: bool, s: &Settings) -> bool {
     not_installed && ocr_failure_drops_keyframes(s)
+}
+
+fn replay_off_note(edition: &str) -> (&'static str, &'static str) {
+    if br_contracts::Edition::parse(edition) == br_contracts::Edition::Lite {
+        ("Instant replay is not in BetterRecall Lite.", "home")
+    } else {
+        ("Instant replay is off. You can turn it on in Settings.", "settings:replay")
+    }
 }
 
 pub fn ocr_failure_warning_code(s: &Settings) -> &'static str {
