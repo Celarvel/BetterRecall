@@ -785,12 +785,21 @@ fn stale_mask_samples_are_not_exported_while_text_redaction_is_on() {
     assert!(ReplaySampler::masks_fresh(&fresh, 5, true));
     assert!(!ReplaySampler::masks_fresh(&stale, 5, true));
     assert!(ReplaySampler::masks_fresh(&stale, 5, false));
-    assert!(ReplaySampler::masks_fresh(&no_text, 5, true));
+    assert!(!ReplaySampler::masks_fresh(&no_text, 5, true));
 
     let all = vec![fresh, stale, read_now, no_text];
     let kept = ReplaySampler::drop_stale_masks(all.clone(), 5, true);
-    assert_eq!(vec![0, 2, 3], kept.iter().map(|s| s.monitor).collect::<Vec<_>>());
+    assert_eq!(vec![0, 2], kept.iter().map(|s| s.monitor).collect::<Vec<_>>());
     assert_eq!(4, ReplaySampler::drop_stale_masks(all, 5, false).len());
+}
+
+#[test]
+fn a_sample_without_a_mask_age_is_not_fresh_while_a_redaction_is_on() {
+    let _why = br_testwhy::why!("B20-N5: samples taken while every redaction was off have no mask age and counted as fresh, so a replay saved after a redaction was turned on put them into the history; an unknown age is not fresh");
+    let no_age = make_sample(t0(), 0, 1);
+    assert!(ReplaySampler::masks_fresh(&no_age, 5, false));
+    assert!(!ReplaySampler::masks_fresh(&no_age, 5, true));
+    assert!(ReplaySampler::drop_stale_masks(vec![no_age], 5, true).is_empty());
 }
 
 #[test]
@@ -811,7 +820,7 @@ fn index_replay_frames_skips_samples_with_stale_masks() {
     s.replay.sample_seconds = 5;
     let kept = AgentHost::replay_index_samples(&sampler, start, now, &s);
     assert_eq!(
-        vec![0, 2, 3],
+        vec![0, 2],
         kept.iter().map(|x| x.monitor).collect::<Vec<_>>()
     );
 

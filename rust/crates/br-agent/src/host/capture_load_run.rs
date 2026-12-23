@@ -261,6 +261,10 @@ impl KeyframeReader for MeasuredReader {
         self.inner.ready(ct)
     }
 
+    fn worker_run(&self) -> u64 {
+        self.inner.worker_run()
+    }
+
     fn ocr_model(&self) -> Option<String> {
         self.inner.ocr_model()
     }

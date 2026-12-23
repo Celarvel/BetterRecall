@@ -1282,6 +1282,7 @@ pub struct SwitchReader {
     delay_ms: AtomicU64,
     never_ends: AtomicUsize,
     pub cut_off_after: Mutex<Vec<Duration>>,
+    run: AtomicU64,
     pub calls: AtomicUsize,
     pub last_w: Mutex<i32>,
     pub last_h: Mutex<i32>,
@@ -1306,6 +1307,7 @@ impl SwitchReader {
             delay_ms: AtomicU64::new(0),
             never_ends: AtomicUsize::new(0),
             cut_off_after: Mutex::new(Vec::new()),
+            run: AtomicU64::new(1),
             calls: AtomicUsize::new(0),
             last_w: Mutex::new(0),
             last_h: Mutex::new(0),
@@ -1347,6 +1349,10 @@ impl SwitchReader {
 
     pub fn next_reads_never_end(&self, n: usize) {
         self.never_ends.store(n, Ordering::Release);
+    }
+
+    pub fn set_run(&self, run: u64) {
+        self.run.store(run, Ordering::Release);
     }
 
     pub fn set_worker_free(&self, free: bool) {
@@ -1399,6 +1405,10 @@ impl KeyframeReader for SwitchReader {
             Some(cb) => cb(ct),
             None => Ok(0),
         }
+    }
+
+    fn worker_run(&self) -> u64 {
+        self.run.load(Ordering::Acquire)
     }
 
     fn worker_free(&self) -> bool {

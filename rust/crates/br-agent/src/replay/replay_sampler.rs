@@ -186,10 +186,10 @@ impl ReplaySampler {
             return true;
         }
         s.masks_age_ms
-            .is_none_or(|age| age <= i64::from(sample_seconds.max(0)) * 1000)
+            .is_some_and(|age| age <= i64::from(sample_seconds.max(0)) * 1000)
     }
 
-    // PRIVACY: Fail closed by dropping and zeroizing samples whose redaction masks are older than one sample interval when text redaction is on.
+    // PRIVACY: Fail closed by dropping and zeroizing samples whose redaction masks are missing or older than one sample interval when text redaction is on.
     pub fn drop_stale_masks(
         samples: Vec<Sample>,
         sample_seconds: i32,

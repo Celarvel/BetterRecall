@@ -71,6 +71,10 @@ pub trait KeyframeReader: Send + Sync {
         Ok(0)
     }
 
+    fn worker_run(&self) -> u64 {
+        0
+    }
+
     fn ocr_model(&self) -> Option<String> {
         None
     }
@@ -141,6 +145,10 @@ impl KeyframeReader for WorkerKeyframeReader {
     fn ready(&self, ct: &CancelToken) -> Result<i32, WorkerError> {
         let conn = self.worker.supervisor().ensure(ct)?;
         Ok(conn.pending() as i32)
+    }
+
+    fn worker_run(&self) -> u64 {
+        u64::from(self.worker.supervisor().pid())
     }
 
     fn ocr_model(&self) -> Option<String> {
@@ -299,6 +307,7 @@ struct MaskState {
     queued: HashMap<i32, (usize, i64)>,
     worker_starting: bool,
     ocr_loading: bool,
+    answered_run: Option<u64>,
     all_unchecked_since: i64,
     no_text_masks: bool,
     ocr_missing: bool,
@@ -959,6 +968,7 @@ impl KeyframePipeline {
                 queued: HashMap::new(),
                 worker_starting: false,
                 ocr_loading: false,
+                answered_run: None,
                 all_unchecked_since: 0,
                 no_text_masks: false,
                 ocr_missing: false,
@@ -1493,6 +1503,11 @@ impl KeyframePipeline {
         *self.inner.now_ms.lock().unwrap_or_else(|e| e.into_inner()) = now_ms;
     }
 
+    #[cfg(test)]
+    pub fn mark_checked_for_test(&self, monitor: i32) -> bool {
+        self.inner.mark_checked(monitor, Self::next_stamp())
+    }
+
     pub fn set_read_ok_at_for_test(&self, monitor: i32, ms: i64) {
         self.inner
             .mask_state
@@ -1928,7 +1943,7 @@ fn run_ocr_for_grab(
     let outcome = read_ocr(inner, reader, g, ner_wanted, ct);
     let ocr_ms = ocr_sw.elapsed().as_secs_f64() * 1000.0;
     inner.last_ocr_ms.store(ocr_ms.to_bits(), Ordering::Relaxed);
-    if warm && !outcome.permanent && !ct.is_cancelled() {
+    if warm && outcome.result.is_some() && !outcome.first && !ct.is_cancelled() {
         inner.note_ocr_time(ocr_ms);
     }
     add_f64_atomic(&inner.ocr_ms_total, ocr_ms);
@@ -2046,8 +2061,8 @@ fn process_grab(
                 inner.mark_unchecked(p.grab.monitor, p.grab.grab_ticks);
             }
             log_ocr_failing_if_due(inner, &outcome.why, red.any_text());
-            // PRIVACY: OCR failed while text redaction is enabled, so fail closed: hold only eligible timeouts for retry and drop everything else so nothing unredacted is stored.
-            if red.any_text() {
+            // PRIVACY: OCR failed while text redaction is enabled, so fail closed: hold only eligible timeouts for retry and drop everything else so nothing unredacted is stored. While the model loads, the frame is dropped with redaction off too and grabbed again, so it is not saved without text.
+            if red.any_text() || outcome.loading {
                 if outcome.timed_out
                     && p.keep
                     && !inner.flushed_since(p.flush_gen)
@@ -2178,8 +2193,8 @@ fn retry_held_frame(
                 inner.mark_unchecked(held.p.grab.monitor, held.p.grab.grab_ticks);
             }
             log_ocr_failing_if_due(inner, &outcome.why, red.any_text());
-            // PRIVACY: if retry OCR fails while text redaction is required, re-hold only within `max_age` and otherwise drop the frame rather than storing it unredacted.
-            if red.any_text() {
+            // PRIVACY: if retry OCR fails while text redaction is required, re-hold only within `max_age` and otherwise drop the frame rather than storing it unredacted. A model that still loads is no reason to store it without text either.
+            if red.any_text() || outcome.loading {
                 let now = inner.now();
                 let max_age = inner.hold_max_age_ms.load(Ordering::Acquire);
                 if now - held.held_at_ms < max_age {
@@ -2519,6 +2534,8 @@ struct OcrReadOutcome {
     result: Option<OcrResult>,
     permanent: bool,
     timed_out: bool,
+    loading: bool,
+    first: bool,
     why: String,
 }
 
@@ -2529,7 +2546,8 @@ fn read_ocr(
     entities: bool,
     ct: &CancelToken,
 ) -> OcrReadOutcome {
-    let outcome = (|| -> OcrReadOutcome {
+    let mut first_read = false;
+    let mut outcome = (|| -> OcrReadOutcome {
         let needs_start = !reader.is_ready();
         if needs_start {
             let mut ms = inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
@@ -2555,6 +2573,16 @@ fn read_ocr(
             return map_worker_err(e, inner.ocr_installed.load(Ordering::Acquire));
         }
 
+        let run = reader.worker_run();
+        let first = {
+            let mut ms = inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
+            let first = ms.answered_run != Some(run);
+            if first && !inner.ocr_health.failing() {
+                ms.ocr_loading = true;
+            }
+            first
+        };
+        first_read = first;
         let wait = Duration::from_millis(inner.ocr_wait_ms.load(Ordering::Acquire));
         let cs = CancelSource::with_timeout(ct, wait);
         let tok = cs.token();
@@ -2570,13 +2598,11 @@ fn read_ocr(
             &tok,
         );
         cs.cancel();
-        if !matches!(read_res, Err(WorkerError::Cancelled)) {
+        if first || !matches!(read_res, Err(WorkerError::Cancelled)) {
             let loading = matches!(read_res, Err(ref e) if e.model_loading());
-            inner
-                .mask_state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .ocr_loading = loading;
+            let mut ms = inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
+            ms.ocr_loading = loading;
+            ms.answered_run = (!loading).then_some(run);
         }
         match read_res {
             Ok(r) => {
@@ -2593,6 +2619,8 @@ fn read_ocr(
                     result: Some(r),
                     permanent: false,
                     timed_out: false,
+                    loading: false,
+                    first: false,
                     why: String::new(),
                 }
             }
@@ -2613,12 +2641,15 @@ fn read_ocr(
                     result: None,
                     permanent: false,
                     timed_out: true,
+                    loading: false,
+                    first: false,
                     why: format!("timeout after {:.0} s", wait.as_secs_f64()),
                 }
             }
             Err(e) => map_worker_err(e, inner.ocr_installed.load(Ordering::Acquire)),
         }
     })();
+    outcome.first = first_read;
     if outcome.result.is_some() || outcome.why.starts_with("Model not installed") {
         inner
             .windows_ocr_unusable
@@ -2635,6 +2666,8 @@ fn map_worker_err(e: WorkerError, ocr_installed: bool) -> OcrReadOutcome {
         result: None,
         permanent,
         timed_out: false,
+        loading: e.model_loading(),
+        first: false,
         why: msg,
     }
 }

@@ -991,6 +991,49 @@ fn ocr_failure_stores_without_text_when_no_text_detector_is_on() {
 }
 
 #[test]
+fn a_loading_model_drops_the_screen_and_asks_for_it_again_without_redaction() {
+    let _why = br_testwhy::why!("B20-N3: with every text redaction off, a screen read while the OCR model was loading was stored without text for good; it is dropped and grabbed again");
+    let mut s = Settings::default();
+    s.privacy.redact_passwords = false;
+    s.privacy.redact_cards = false;
+    s.privacy.redact_ids = false;
+    s.privacy.redact_birth_dates = false;
+    s.privacy.redact_emails = false;
+    s.privacy.redact_phones = false;
+    s.privacy.redact_names = false;
+    s.privacy.redact_addresses = false;
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let asked = Arc::new(Mutex::new(Vec::<i32>::new()));
+    let asked_cb = asked.clone();
+    let reader = SwitchReader::with_answer(|| {
+        Err(WorkerError::Reply("Model loading: ocr.".to_string()))
+    });
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    pipe.set_ocr_dropped(Some(Arc::new(move |m| asked_cb.lock().unwrap().push(m))));
+    pipe.post(non_forced_grab(0, 64, 32, 255, true, false, None));
+    assert!(until(
+        || pipe.kept() == 1 || asked.lock().unwrap().as_slice() == [0],
+        Duration::from_secs(5)
+    ));
+    assert_eq!(0, pipe.kept());
+    assert_eq!(&[0], asked.lock().unwrap().as_slice());
+
+    reader.set_answer(|| Ok(card_ocr_result(10, 10, false)));
+    pipe.post(non_forced_grab(0, 64, 32, 255, true, false, None));
+    assert!(until(|| pipe.kept() == 1, Duration::from_secs(5)));
+    assert!(store.inner.lock().unwrap().screens.values().next().unwrap().text.is_some());
+    pipe.stop();
+}
+
+#[test]
 fn missing_ocr_model_drops_the_screen_unless_nothing_is_redacted() {
     let _why = br_testwhy::why!("B17 / user decision 2026-12-23: without the OCR model screens were stored with readable passwords and card numbers; they are dropped while a text redaction is on and stored without text only when every text redaction is off");
     let missing = || SwitchReader::with_answer(|| Err(WorkerError::Reply("Model not installed: ocr.".to_string())));
@@ -1365,12 +1408,14 @@ fn sample_skips_ocr_when_monitor_read_recently() {
     let times_cb = times.clone();
     pipe.set_ocr_time(Some(Arc::new(move |ms| times_cb.lock().unwrap().push(ms))));
     p3_read_keyframe(&pipe, &reader, &masks);
+    pipe.post(white_grab(0, 400, 200, None, 1, None));
+    assert!(until(|| pipe.ocr_read() == 2, Duration::from_secs(5)));
     assert_eq!(1, times.lock().unwrap().len());
 
     pipe.post(p3_sample_grab(0));
     assert!(until(|| sink.count() > 0, Duration::from_secs(5)));
     pipe.stop();
-    assert_eq!(1, reader.calls.load(Ordering::Acquire));
+    assert_eq!(2, reader.calls.load(Ordering::Acquire));
     assert_eq!(1, pipe.sample_ocr_skipped());
     assert_eq!(1, times.lock().unwrap().len());
     let sample = &sink.snapshot()[0];
@@ -1378,6 +1423,56 @@ fn sample_skips_ocr_when_monitor_read_recently() {
     assert!((0..5_000).contains(&age));
     assert!(decode_pixel_r(&sample.bytes, 100, 20) < 40);
     assert!(decode_pixel_r(&sample.bytes, 380, 150) > 200);
+}
+
+#[test]
+fn only_a_finished_read_of_a_loaded_model_counts_as_ocr_time() {
+    let _why = br_testwhy::why!("B20-N2: failed reads, 'Model loading' answers and the slow first read after a load went into the OCR time estimate, so replay samples came less often; only finished reads after the first one count");
+    let failed = || Err(WorkerError::Reply("Device failed: busy.".to_string()));
+    let loading = || Err(WorkerError::Reply("Model loading: ocr.".to_string()));
+    let good = || Ok(card_ocr_result(10, 10, false));
+    let reader = SwitchReader::new();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(p3_settings),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    let times = Arc::new(AtomicUsize::new(0));
+    let times_cb = times.clone();
+    pipe.set_ocr_time(Some(Arc::new(move |_| {
+        times_cb.fetch_add(1, Ordering::AcqRel);
+    })));
+    let mut n = 0;
+    let mut read = |ok: bool| {
+        n += 1;
+        let before = pipe.ocr_read() + pipe.redact_dropped();
+        pipe.post(white_grab(0, 64, 32, None, n, None));
+        assert!(until(
+            || pipe.ocr_read() + pipe.redact_dropped() == before + 1,
+            Duration::from_secs(20)
+        ));
+        assert_eq!(ok, !pipe.masks_unchecked());
+        times.load(Ordering::Acquire)
+    };
+    reader.set_answer(good);
+    assert_eq!(0, read(true), "first read of the worker");
+    assert_eq!(1, read(true));
+    reader.set_answer(failed);
+    assert_eq!(1, read(false), "a failed read");
+    reader.set_answer(loading);
+    assert_eq!(1, read(false), "the model loads again");
+    reader.set_answer(good);
+    assert_eq!(1, read(true), "first read after that load");
+    assert_eq!(2, read(true));
+    reader.set_run(2);
+    assert_eq!(2, read(true), "first read of the next worker");
+    assert_eq!(3, read(true));
+    pipe.stop();
 }
 
 #[test]
@@ -4077,6 +4172,56 @@ fn ocr_model_still_loading_counts_as_starting_for_the_replay_text_warning() {
     let ok_now = tick_count64();
     assert!(cs.replay_text_state_at(ok_now).is_some());
     assert!(cs.replay_text_state_at(ok_now + CaptureService::CLEAR_AFTER_OK_MS).is_none());
+    pipe.stop();
+}
+
+#[test]
+fn the_first_read_of_a_worker_counts_as_starting_while_it_waits_for_the_model() {
+    let _why = br_testwhy::why!("B20-N1: the first read waits up to 20 s in the worker while the OCR model loads, and the replay showed 'cannot check screen text' after 5 s; that wait counts as starting, a later failure does not");
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let loaded = Arc::new(AtomicBool::new(false));
+    let loaded_cb = loaded.clone();
+    let reader = SwitchReader::with_answer(move || {
+        assert!(until(|| loaded_cb.load(Ordering::Acquire), Duration::from_secs(20)));
+        Err(WorkerError::Reply("Device failed: busy.".to_string()))
+    });
+    let s1 = s.clone();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s1.clone()),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    let cs = CaptureService::new(
+        Arc::new(move || s.clone()),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        make_guard(),
+        Some(pipe.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        false,
+    );
+    pipe.track_monitors(&[0]);
+    pipe.post(non_forced_grab(0, 64, 32, 10, true, false, None));
+    assert!(until(|| reader.calls.load(Ordering::Acquire) == 1, Duration::from_secs(5)));
+    pipe.set_any_unchecked_at_ms_for_test(tick_count64() - 4 * CaptureService::WARN_AFTER_MS);
+    assert!(pipe.masks_unchecked(), "the replay stays black while the model loads");
+    assert!(cs.replay_text_state().is_none());
+
+    loaded.store(true, Ordering::Release);
+    assert!(until(|| pipe.redact_dropped() == 1, Duration::from_secs(5)));
+    assert!(!pipe.worker_starting());
+    assert!(pipe.masks_unchecked());
+    pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_MS);
+    assert_eq!(
+        Some(br_contracts::ReplayTextReason::Failing),
+        cs.replay_text_state().map(|s| s.reason)
+    );
     pipe.stop();
 }
 
