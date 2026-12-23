@@ -402,7 +402,11 @@ impl BenchView {
         .detach();
     }
 
-    fn render_prep_dialog(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub fn asks_to_download(&self) -> bool {
+        self.prep_prompt.is_some()
+    }
+
+    pub fn render_prep_dialog(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (kind, list) = self.prep_prompt.as_ref()?;
         let size = prep_download_bytes(*kind, list);
         let free = list.free_bytes;
@@ -457,7 +461,7 @@ impl BenchView {
                 )
             })
             .into_any_element();
-        Some(render_content_dialog(
+        let dialog = render_content_dialog(
             "bench-prep-download",
             title,
             body_el,
@@ -472,7 +476,24 @@ impl BenchView {
             cx.listener(|this, _, _, cx| {
                 this.skip_prep_prompt(cx);
             }),
-        ))
+        );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                    let m = &ev.keystroke.modifiers;
+                    if ev.keystroke.key == "escape" && !m.control && !m.alt && !m.platform {
+                        if !ev.is_held {
+                            this.prep_prompt = None;
+                            cx.notify();
+                        }
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(dialog)
+                .into_any_element(),
+        )
     }
 
     fn start_live_run(&mut self, cx: &mut Context<Self>) {
@@ -1814,7 +1835,6 @@ impl Render for BenchView {
             )
         });
 
-        let prep_dialog = self.render_prep_dialog(&t, cx);
         let busy = self.running || self.checking || self.downloading;
 
         let page = v_flex()
@@ -1931,16 +1951,8 @@ impl Render for BenchView {
         div()
             .relative()
             .size_full()
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                if ev.keystroke.key.as_str() == "escape" && this.prep_prompt.is_some() {
-                    this.prep_prompt = None;
-                    cx.notify();
-                    cx.stop_propagation();
-                }
-            }))
             .child(page)
             .when_some(reembed_dialog, |d, el| d.child(el))
-            .when_some(prep_dialog, |d, el| d.child(el))
     }
 }
 
