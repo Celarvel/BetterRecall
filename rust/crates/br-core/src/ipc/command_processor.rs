@@ -6116,7 +6116,7 @@ fn unlock_needs_parts(
     password: Option<&UnlockPassword>,
 ) -> &'static str {
     if key_locked {
-        return "passphrase";
+        return if keys.would_set_passphrase() { "newpassphrase" } else { "passphrase" };
     }
     if agent.is_unlocked() {
         return "none";

@@ -1305,3 +1305,50 @@ fn weaker_unlock_integrity_ai_and_update_settings_ask_first_d3() {
     assert_eq!(2, log.matches("unlock_method_changed").count(), "{log}");
     assert!(!log.contains("settings_weakened"), "another method is not called weaker: {log}");
 }
+
+#[test]
+fn a_key_that_does_not_exist_yet_asks_for_a_new_passphrase() {
+    let _why = br_testwhy::why!("Optiplex 0.7.1: after Delete everything, and on a fresh install, with key protection passphrase the page asked for \"your passphrase\" in one box although no key existed, and took any typing mistake as the new one; without key and data it asks for a new passphrase, with either of them for the present one");
+    for method in ["hello", "password"] {
+        let f = PortFixture::with_opts(PortFixtureOpts {
+            key_protection: "passphrase",
+            load_silent: false,
+            ..Default::default()
+        });
+        f.password.set("pw-123456").unwrap();
+        f.set_settings(json!({"security": {"unlockMethod": method}}));
+        f.agent.unlocked.store(false, Ordering::Release);
+        let mut ui_s = PortFixture::ui();
+        let needs = |f: &PortFixture, ui_s: &mut _| {
+            f.call(ui_s, "status").1.unwrap()["unlockNeeds"].as_str().unwrap().to_string()
+        };
+        let key_file = DataPaths::key_file(f.home.path());
+        assert_eq!("newpassphrase", needs(&f, &mut ui_s), "{method}: fresh install");
+
+        let db = DataPaths::store_db(f.home.path());
+        fs::create_dir_all(key_file.parent().unwrap()).unwrap();
+        fs::write(&key_file, b"put back while running").unwrap();
+        assert_eq!("passphrase", needs(&f, &mut ui_s), "{method}: a key file is there");
+        assert!(!f.call(&mut ui_s, "unlock first-passphrase").0, "{method}");
+        assert_eq!(b"put back while running".to_vec(), fs::read(&key_file).unwrap(), "{method}: never replaced");
+        fs::remove_file(&key_file).unwrap();
+
+        fs::write(&db, b"data").unwrap();
+        assert_ne!("newpassphrase", needs(&f, &mut ui_s), "{method}: data without a key");
+        f.call(&mut ui_s, "unlock first-passphrase");
+        assert!(!key_file.exists(), "{method}: no key for data that is there");
+        fs::remove_file(&db).unwrap();
+
+        assert_eq!(CommandProcessor::ERR_PASSPHRASE_RULE, f.call(&mut ui_s, "unlock short").2.unwrap(), "{method}");
+        assert!(f.call(&mut ui_s, "unlock first-passphrase").0, "{method}");
+        f.agent.unlocked.store(false, Ordering::Release);
+        assert_eq!(if method == "hello" { "passphrase" } else { "password" }, needs(&f, &mut ui_s), "{method}");
+
+        f.vault.destroy_key().unwrap();
+        assert_eq!("newpassphrase", needs(&f, &mut ui_s), "{method}: after Delete everything");
+        assert!(f.call(&mut ui_s, "unlock second-passphrase").0, "{method}");
+        let s = f.settings.clone();
+        let next = KeyVault::new(f.home.path(), move || s.current(), None, false);
+        assert!(next.needs_passphrase() && !next.would_set_passphrase(), "{method}: next start");
+    }
+}

@@ -26,7 +26,7 @@ fn first_run_status_and_passphrase_setup_validate_and_unlock_store() {
     assert_eq!(st.pause_reason.as_deref(), Some("consent"));
     assert!(st.locked);
     assert_eq!(st.unlocked_until, None);
-    assert_eq!(st.unlock_needs.as_deref(), Some("passphrase"));
+    assert_eq!(st.unlock_needs.as_deref(), Some("newpassphrase"));
     assert_eq!(st.store.rows, 0);
     assert_eq!(st.store.vectors, 0);
 
