@@ -2732,6 +2732,108 @@ fn a_new_monitor_does_not_shorten_the_clip_of_the_others_s21_a4() {
     assert_eq!(1280, width, "the player shows the first track");
 }
 
+fn sound_track(samples: &dyn PacketSource) -> MuxTrack<'_> {
+    MuxTrack {
+        kind: TrackKind::Audio,
+        codec: "mp4a".to_string(),
+        video_codec: None,
+        width: 0,
+        height: 0,
+        sample_rate: 48_000,
+        channels: 2,
+        config: vec![0x11, 0x90],
+        default_duration_100ns: 1024 * SEC / 48_000,
+        samples,
+        formats: None,
+        fps: 0,
+    }
+}
+
+#[test]
+fn black_out_keeps_the_time_line_and_nothing_of_the_picture_d15() {
+    let _why = br_testwhy::why!("D-15 (P4): video recorded before a redaction was turned on stayed in the replay buffer; black_out puts the black picture of the same encoder in its place in every stream, also an ended one and one with two formats, wipes the memory and drops late packets, while length, sound and later video stay");
+    let seq = av1_seq_header_obu();
+    let eng = ReplayEngine::new(
+        Arc::new(br_agent::capture::GpuDeviceCache::new()),
+        Arc::new(Vec::new),
+        Arc::new(Vec::new),
+    );
+    let black = make_av1_frame(&seq, true, 0xB1);
+    let record = |v: &VideoStream, from: i64, count: i64| {
+        let s = v.begin_session(VideoCodec::Av1, 1280, 720, 10);
+        v.expect_black(from - SEC / 10);
+        v.on_packet(s, &black, from - SEC / 10 + 5, true);
+        for i in 0..count {
+            v.on_packet(s, &make_av1_frame(&seq, i % 10 == 0, 7), from + i * SEC / 10, i % 10 == 0);
+        }
+        s
+    };
+    let new = |key: &str| Arc::new(VideoStream::new(key, 1 << 20, Duration::from_secs(60), false).unwrap());
+    let (live, ended) = (new("live"), new("ended"));
+    record(&live, 1000 * SEC, 105);
+    let running = record(&live, 1011 * SEC, 95);
+    record(&ended, 1000 * SEC, 43);
+    assert_eq!((200, 43), (live.ring().count(), ended.ring().count()), "the black picture itself is not recorded");
+    eng.insert_stream_for_test(live.clone(), true);
+    eng.insert_stream_for_test(ended.clone(), true);
+    let sound = PacketRing::new(1 << 20, Duration::ZERO, false).unwrap();
+    for i in 0..(20 * 48_000 / 1024) as i64 {
+        sound.write(&[0x21, 0x10, i as u8], 1000 * SEC + i * 1024 * SEC / 48_000, true, 0);
+    }
+    let clip = || {
+        let (a, b, c) = (live.ring().snapshot(0), ended.ring().snapshot(0), sound.snapshot(0));
+        let mut data = Vec::new();
+        let tracks = [live.to_mux_track(&a).unwrap(), ended.to_mux_track(&b).unwrap(), sound_track(&c)];
+        let ms = Fmp4Writer::write(&mut data, &tracks).unwrap();
+        (ms, samples_per_fragment(&data))
+    };
+    let (ms, _) = clip();
+    let ends = |v: &VideoStream| (v.ring().oldest_pts(), v.ring().newest_pts());
+    let before = (ends(&live), ends(&ended));
+
+    eng.black_out();
+    assert_eq!(before, (ends(&live), ends(&ended)));
+    for v in [&live, &ended] {
+        let s = v.ring().snapshot(0);
+        assert!(s.packets().iter().all(|p| p.key && s.data(*p) == black.as_slice()));
+        assert!(s.packets().windows(2).all(|w| w[1].pts - w[0].pts <= SEC));
+        assert_eq!(s.size(), v.ring().nonzero_span_for_test(), "nothing else is left in memory");
+    }
+    assert_eq!(2, live.ring().formats_in_use().len());
+    let (black_ms, fragments) = clip();
+    assert_eq!(ms, black_ms);
+    assert_eq!(20 * 48_000 / 1024, fragments.iter().sum::<u32>() as usize - live.ring().count() - ended.ring().count());
+    assert!(fragments.iter().all(|&n| n <= 60), "{fragments:?}");
+
+    live.on_packet(running, &make_av1_frame(&seq, true, 7), 1021 * SEC, true);
+    assert_eq!(before.0, ends(&live), "a picture still in the old encoder is dropped");
+    let count = live.ring().count();
+    eng.black_out();
+    eng.black_out();
+    assert_eq!(count, live.ring().count(), "nothing piles up");
+
+    record(&live, 1022 * SEC, 20);
+    assert_eq!(count + 20, live.ring().count(), "later video is recorded as always");
+    let s = live.ring().snapshot(0);
+    assert!(s.packets()[count..].iter().all(|p| s.data(*p) != black.as_slice()));
+}
+
+#[test]
+fn black_out_drops_video_without_a_black_picture_d15() {
+    let _why = br_testwhy::why!("D-15 (P4): when the encoder never delivered its black picture, or only a normal one arrived in its place, the older video is dropped, never kept and never used as the black picture");
+    let seq = av1_seq_header_obu();
+    let v = VideoStream::new("0", 1 << 20, Duration::from_secs(60), false).unwrap();
+    let s = v.begin_session(VideoCodec::Av1, 1280, 720, 10);
+    v.expect_black(1000 * SEC);
+    for i in 1..30i64 {
+        v.on_packet(s, &make_av1_frame(&seq, i % 10 == 1, 7), 1000 * SEC + i * SEC / 10, i % 10 == 1);
+    }
+    assert_eq!(29, v.ring().count());
+    v.black_out();
+    assert_eq!(0, v.ring().count());
+    assert!(v.ring().committed_bytes_all_zero_for_test());
+}
+
 #[test]
 fn a_monitor_that_stopped_early_does_not_make_one_huge_fragment_s21_a4() {
     let _why = br_testwhy::why!("S21-A4: fragments followed only the first video track, so the rest of the clip after its last picture went into one fragment held in memory");

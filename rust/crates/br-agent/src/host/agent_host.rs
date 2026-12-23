@@ -456,6 +456,8 @@ pub struct AgentHost {
     stats_cache: Mutex<Option<(StoreStats, i64)>>,
     index_queue_long: AtomicBool,
     settings_snapshot: Mutex<Settings>,
+    replay_blackouts: AtomicU64,
+    replay_blackouts_open: AtomicU32,
     stored_snapshot: Mutex<Settings>,
     status_listeners: Arc<Mutex<Vec<(u64, StatusListener)>>>,
     capture_listeners: Arc<Mutex<Vec<(u64, CaptureListener)>>>,
@@ -882,6 +884,8 @@ impl AgentHost {
             stats_cache: Mutex::new(None),
             index_queue_long: AtomicBool::new(false),
             settings_snapshot: Mutex::new(initial_settings),
+            replay_blackouts: AtomicU64::new(0),
+            replay_blackouts_open: AtomicU32::new(0),
             stored_snapshot: Mutex::new(initial_stored),
             status_listeners: Arc::new(Mutex::new(Vec::new())),
             capture_listeners: Arc::new(Mutex::new(Vec::new())),
@@ -2773,6 +2777,67 @@ impl AgentHost {
                 || old.inference.laptop_mode != s.inference.laptop_mode)
     }
 
+    // PRIVACY: password fields are blacked out in the replay without text recognition too.
+    fn replay_got_stricter(old: &Settings, s: &Settings) -> bool {
+        Self::text_detection_turned_on(old, s)
+            || (s.privacy.redact_passwords && !old.privacy.redact_passwords)
+    }
+
+    // PRIVACY: a clip that was started before the older video turned black is thrown away and saved again.
+    fn write_replay_clip(
+        &self,
+        save: impl Fn(&mut dyn std::io::Write) -> Result<i32, String>,
+        ct: &CancelToken,
+    ) -> Result<(DateTime<Utc>, String, PathBuf, bool, i32), AgentError> {
+        let replays = self.replays();
+        let mut tries = 0;
+        loop {
+            let ts = Utc::now();
+            let id = replays.unique_id(ts);
+            let (path, encrypted) = replays.target_for(&id);
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let seen = self.replay_blackouts.load(Ordering::SeqCst);
+            let stale = || {
+                self.replay_blackout_due() || self.replay_blackouts.load(Ordering::SeqCst) != seen
+            };
+            let moved = || "The replay moved on while saving; try again.".to_string();
+            let res = replays.write_clip(
+                &path,
+                encrypted,
+                |out| {
+                    if stale() {
+                        return Err(moved());
+                    }
+                    let ms = save(out)?;
+                    if stale() { Err(moved()) } else { Ok(ms) }
+                },
+                ct,
+            );
+            if !stale() {
+                return res.map(|ms| (ts, id, path, encrypted, ms));
+            }
+            if res.is_ok() {
+                std::fs::remove_file(&path).map_err(|e| AgentError::Other(e.to_string()))?;
+            }
+            tries += 1;
+            if ct.is_cancelled() {
+                return Err(AgentError::Cancelled);
+            }
+            if tries >= 100 {
+                return Err(AgentError::InvalidOperation(moved()));
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    // PRIVACY: true from the moment a stricter setting is saved until the video recorded before it is black.
+    fn replay_blackout_due(&self) -> bool {
+        Self::replay_got_stricter(&self.settings(), &self.core.settings().effective())
+            || self.replay_blackouts_open.load(Ordering::SeqCst) > 0
+    }
+
     fn read_screens_again(&self) {
         if let Some(kf) = self.keyframes() {
             kf.mark_all_unchecked();
@@ -2868,13 +2933,28 @@ impl AgentHost {
         let stored = s;
         let ctx = self.core.settings().perf_context();
         let s = self.core.settings().effective_of(&stored);
-        let old = {
+        let (old, stricter) = {
             let mut snap = self
                 .settings_snapshot
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            std::mem::replace(&mut *snap, s.clone())
+            let stricter = Self::replay_got_stricter(&snap, &s);
+            // LOCK: counted before the snapshot is released, so a save that reads the new settings also sees that the old video is not black yet.
+            if stricter {
+                self.replay_blackouts_open.fetch_add(1, Ordering::SeqCst);
+            }
+            (std::mem::replace(&mut *snap, s.clone()), stricter)
         };
+        if stricter {
+            // PRIVACY: samples and video recorded before the change lack the redaction that is on now, so neither the history nor a replay saved later may show them (B20-N5, D-15).
+            self.sampler.clear();
+            self.read_screens_again();
+            if let Some(c) = self.capture() {
+                c.black_out_replay();
+            }
+            self.replay_blackouts.fetch_add(1, Ordering::SeqCst);
+            self.replay_blackouts_open.fetch_sub(1, Ordering::SeqCst);
+        }
         let old_stored = {
             let mut snap = self
                 .stored_snapshot
@@ -2985,11 +3065,6 @@ impl AgentHost {
             let _ = thread::Builder::new()
                 .name("BetterRecall.StorageCheck".to_string())
                 .spawn(move || me.storage_check());
-        }
-        if Self::text_detection_turned_on(&old, &s) {
-            // PRIVACY: samples taken before the change lack the redaction that is on now, so a replay saved later must not bring them into the history (B20-N5).
-            self.sampler.clear();
-            self.read_screens_again();
         }
         let bench = self.current_bench();
         if let Some(key) = WorkerSettingsDiff::changed_with_bench(&old, &s, bench.as_ref()) {
@@ -7273,16 +7348,9 @@ impl AgentControl for AgentHost {
             .ok_or_else(|| AgentError::InvalidOperation("Replay is not running.".to_string()))?;
         // LOCK: Serialize replay saves via save_lock so concurrent saves do not collide on export scratch or clip IDs.
         let guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let replays = self.replays();
-        let ts = Utc::now();
-        let id = replays.unique_id(ts);
-        let (path, encrypted) = replays.target_for(&id);
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         let sw = Instant::now();
-        let duration_ms =
-            replays.write_clip(&path, encrypted, |out| capture.save_replay(out), ct)?;
+        let (ts, id, path, encrypted, duration_ms) =
+            self.write_replay_clip(|out| capture.save_replay(out), ct)?;
         let bytes = std::fs::metadata(&path)
             .map(|m| m.len() as i64)
             .unwrap_or(0);
@@ -8438,6 +8506,150 @@ mod tray_text_tests {
         s.privacy.redact_emails = true;
         host.on_settings_changed(s);
         assert_eq!(0, host.sampler.count());
+        host.shutdown();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    fn h264(key: bool, picture: &[u8]) -> Vec<u8> {
+        let mut v = Vec::new();
+        if key {
+            v.extend_from_slice(&[0, 0, 0, 1, 0x67, 0x64, 0x01, 0x28, 0x11, 0, 0, 0, 1, 0x68, 0x11, 0x12]);
+        }
+        v.extend_from_slice(&[0, 0, 0, 1, if key { 0x65 } else { 0x41 }]);
+        v.extend_from_slice(picture);
+        v
+    }
+
+    fn holds(data: &[u8], what: &[u8]) -> bool {
+        data.windows(what.len()).any(|w| w == what)
+    }
+
+    #[test]
+    fn older_video_is_black_after_a_redaction_was_turned_on() {
+        let _why = br_testwhy::why!("D-15 (P4): video recorded before a redaction was turned on stayed readable in every replay saved later, also in one that was being saved; the older video turns black, a running save starts again, and other changes leave the video alone");
+        let base = std::env::var_os("BR_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let home = base.join(format!("d15-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let core = CoreHost::create_with_hello_probe(
+            br_contracts::CoreHostOptions { home: home.clone(), install_dir: home.clone() },
+            false,
+        );
+        let mut s = Settings::default();
+        s.ocr.enabled = true;
+        s.privacy.redact_cards = true;
+        s.privacy.redact_emails = false;
+        s.privacy.redact_phones = false;
+        s.replay.enabled = true;
+        s.replay.seconds = 30;
+        s.replay.encrypt_exports = false;
+        core.settings().replace(s.clone()).unwrap();
+        let host = AgentHost::new(
+            core.clone(),
+            AgentOptions { install_dir: home.clone(), home: home.clone(), autostart: false },
+        );
+        let store = core.settings().clone();
+        let guard = GuardrailService::new(
+            move || store.current(),
+            || false,
+            Vec::new,
+            &home,
+        );
+        let store = core.settings().clone();
+        let capture = CaptureService::new(
+            Arc::new(move || store.current()),
+            Arc::new(|| true),
+            Arc::new(|| true),
+            guard,
+            None,
+            None,
+            false,
+        );
+        let eng = crate::replay::ReplayEngine::new(
+            Arc::new(crate::capture::GpuDeviceCache::new()),
+            Arc::new(Vec::new),
+            Arc::new(Vec::new),
+        );
+        let stream = Arc::new(
+            crate::replay::VideoStream::new("0", 1 << 20, Duration::from_secs(30), false).unwrap(),
+        );
+        let now = crate::capture::OutputCapture::qpc_100ns(crate::native::qpc());
+        let session = stream.begin_session(crate::replay::VideoCodec::H264, 640, 480, 10);
+        let start = now - 100_000_000;
+        stream.expect_black(start - 1_000_000);
+        stream.on_packet(session, &h264(true, b"BLACK-PICTURE"), start - 1_000_000, true);
+        for i in 0..100i64 {
+            stream.on_packet(
+                session,
+                &h264(i % 10 == 0, b"SECRET-PICTURE"),
+                start + i * 1_000_000,
+                i % 10 == 0,
+            );
+        }
+        eng.insert_stream_for_test(stream.clone(), true);
+        capture.attach_engine_for_test(eng);
+        host.set_capture_for_test(capture.clone());
+
+        let clip = |host: &AgentHost| {
+            let c = host.save_replay(&CancelToken::none()).unwrap();
+            (c.duration_ms, std::fs::read(&c.path).unwrap())
+        };
+        let (long, before) = clip(&host);
+        assert!(holds(&before, b"SECRET-PICTURE") && !holds(&before, b"BLACK-PICTURE"));
+
+        s.ui.theme = "dark".to_string();
+        host.on_settings_changed(s.clone());
+        s.privacy.redact_cards = false;
+        host.on_settings_changed(s.clone());
+        assert_eq!(100, stream.ring().count(), "turning one off or another setting changes nothing");
+
+        s.ocr.enabled = false;
+        s.privacy.redact_passwords = false;
+        let mut with_passwords = s.clone();
+        with_passwords.privacy.redact_passwords = true;
+        assert!(AgentHost::replay_got_stricter(&s, &with_passwords), "password fields need no text recognition");
+        assert!(!AgentHost::replay_got_stricter(&with_passwords, &s));
+        s.ocr.enabled = true;
+        s.privacy.redact_passwords = true;
+
+        s.privacy.redact_emails = true;
+        core.settings().replace(s.clone()).unwrap();
+        let saving = {
+            let host = host.clone();
+            thread::spawn(move || {
+                let c = host.save_replay(&CancelToken::none()).unwrap();
+                (c.duration_ms, std::fs::read(&c.path).unwrap())
+            })
+        };
+        thread::sleep(Duration::from_millis(300));
+        assert!(!saving.is_finished(), "no clip between the saved setting and the black video");
+        host.on_settings_changed(s.clone());
+        let (ms, black) = saving.join().unwrap();
+        assert!(!holds(&black, b"SECRET-PICTURE") && holds(&black, b"BLACK-PICTURE"));
+        assert_eq!(long, ms, "the clip keeps its length");
+
+        let runs = std::cell::Cell::new(0);
+        s.privacy.redact_phones = true;
+        core.settings().replace(s.clone()).unwrap();
+        host.settings_snapshot.lock().unwrap().privacy.redact_phones = true;
+        let (_, id, path, _, _) = host
+            .write_replay_clip(
+                |out| {
+                    runs.set(runs.get() + 1);
+                    if runs.get() == 1 {
+                        host.settings_snapshot.lock().unwrap().privacy.redact_phones = false;
+                        host.on_settings_changed(s.clone());
+                        out.write_all(b"SECRET-PICTURE").map_err(|e| e.to_string())?;
+                    }
+                    out.write_all(b"new").map_err(|e| e.to_string())?;
+                    Ok(1)
+                },
+                &CancelToken::none(),
+            )
+            .unwrap();
+        assert_eq!(2, runs.get(), "a save that runs during the change starts again");
+        assert_eq!(b"new".to_vec(), std::fs::read(&path).unwrap());
+        assert_eq!(1, host.list_replays().iter().filter(|c| c.id == id).count());
+        assert_eq!(3, host.list_replays().len());
         host.shutdown();
         let _ = std::fs::remove_dir_all(&home);
     }

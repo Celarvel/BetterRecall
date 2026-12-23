@@ -982,6 +982,12 @@ impl CaptureService {
         eng.save(output, audio_src.as_ref(), s.replay.seconds.clamp(15, 600))
     }
 
+    pub fn black_out_replay(&self) {
+        if let Some(eng) = self.engine() {
+            eng.black_out();
+        }
+    }
+
     pub fn audio_ring_bytes(&self) -> usize {
         self.audio().map_or(0, |a| a.ring().committed_bytes())
     }

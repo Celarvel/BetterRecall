@@ -356,6 +356,18 @@ impl ReplayEngine {
         self.request_rebuild("panic");
     }
 
+    // PRIVACY: pictures recorded before a stricter setting turn black, also in ended streams, and the running encoders are thrown away.
+    pub fn black_out(&self) {
+        {
+            let st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            for s in st.streams.values() {
+                s.black_out();
+            }
+        }
+        self.shared.panic_requested.store(true, Ordering::Release);
+        self.request_rebuild("protection");
+    }
+
     pub fn ring_bytes(&self) -> usize {
         self.shared
             .state
