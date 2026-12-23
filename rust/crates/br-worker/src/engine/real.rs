@@ -117,7 +117,6 @@ impl PreloadStep {
 pub enum OcrRoute {
     Windows,
     WindowsForPower,
-    WindowsStandIn,
     Paddle,
     WaitForPaddle,
 }
@@ -157,7 +156,6 @@ struct RealState {
     preload_trimmed: bool,
     win_ocr_missing: bool,
     win_ocr_lacks: Option<bool>,
-    stand_in_logged: bool,
     power: Arc<PowerWatch>,
     paddle_deferred: bool,
     paddle_npu_failed: bool,
@@ -569,10 +567,9 @@ impl RealEngine {
             OcrRoute::WindowsForPower
         } else if paddle_ready || !paddle_loading {
             OcrRoute::Paddle
-        } else if windows_ocr == Some(false) {
-            OcrRoute::WaitForPaddle
         } else {
-            OcrRoute::WindowsStandIn
+            // PRIVACY: Windows OCR leaves out some lines without an error (B20: 4111 1111 1111 1111), so it must not stand in for the engine that redaction relies on.
+            OcrRoute::WaitForPaddle
         }
     }
 
@@ -738,7 +735,6 @@ impl RealState {
             preload_trimmed: false,
             win_ocr_missing: false,
             win_ocr_lacks: None,
-            stand_in_logged: false,
             power: Arc::new(PowerWatch::fixed(LaptopMode::default(), PowerState::default())),
             paddle_deferred: false,
             paddle_npu_failed: false,
@@ -5395,20 +5391,6 @@ impl IWorkerEngine for RealEngine {
                         self.spawn_preload(vec![PreloadStep::Ocr]);
                         st = self.state.lock().expect("real engine lock");
                         continue;
-                    }
-                    OcrRoute::WindowsStandIn => {
-                        if let Err(e) = st.ensure_windows_ocr() {
-                            st.win_ocr_missing = true;
-                            Log::info(&format!(
-                                "ocr: Windows OCR cannot stand in while BetterRecall OCR loads ({}): reads wait for BetterRecall OCR",
-                                e.wire_message()
-                            ));
-                            continue;
-                        }
-                        if !st.stand_in_logged {
-                            st.stand_in_logged = true;
-                            Log::info("ocr: Windows OCR reads while BetterRecall OCR loads");
-                        }
                     }
                     OcrRoute::Paddle => {
                         let (guard, read) = self.paddle_read(st, rgb, retry_boxes, max_explore);
