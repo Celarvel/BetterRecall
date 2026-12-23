@@ -798,7 +798,7 @@ impl FluentApp {
         self.model.on_step(step);
         if step == Step::DownloadingModels {
             if self.tour.is_none() {
-                self.tour = TourPlayer::load(&self.exe, self.reduced_motion);
+                self.tour = TourPlayer::load(&self.exe, self.model.edition, self.reduced_motion);
             }
             let box_size = self.estimate_tour_box();
             if let Some(tour) = self.tour.as_mut() {
@@ -2327,14 +2327,16 @@ impl FluentApp {
             let max_img_h = (avail_h - pad_in * 2.0).max(self.px(80.0));
             let img_h = max_img_h.min(max_img_w * 9.0 / 16.0);
             let img_w = (img_h * 16.0 / 9.0).min(max_img_w);
-            let img_y = y + (avail_h - img_h) / 2.0;
-            let img_rect = RectF::new(x + pad_in, img_y, img_w, img_h);
-            painter.fill(img_rect.inflate(1.0), self.px(4.0), p.card_stroke);
-            scene.tour_image = Some(img_rect);
-
-            let tx = x + pad_in * 2.0 + img_w;
-            let tw = (x + w - pad_in - tx).max(1.0);
             let slide = tour.slide();
+            let mut tx = x + pad_in;
+            if slide.image.is_some() {
+                let img_y = y + (avail_h - img_h) / 2.0;
+                let img_rect = RectF::new(tx, img_y, img_w, img_h);
+                painter.fill(img_rect.inflate(1.0), self.px(4.0), p.card_stroke);
+                scene.tour_image = Some(img_rect);
+                tx += pad_in + img_w;
+            }
+            let tw = (x + w - pad_in - tx).max(1.0);
             let th = measure_height(dc, f_strong, &slide.title, tw.round() as i32) as f32;
             painter.text(TextOp {
                 font: f_strong,

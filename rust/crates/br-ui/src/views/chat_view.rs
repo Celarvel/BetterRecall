@@ -51,7 +51,7 @@ pub struct ChatView {
     on_turn_done: Option<ChatTurnDoneCb>,
     stream_cancel: Option<CancelSource>,
     focus_handle: FocusHandle,
-    last_lang: &'static str,
+    last_hint: &'static str,
     bars_w: f32,
     msgs_scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
@@ -72,8 +72,9 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let hint = crate::views::edition::ask_hint(&agent.settings());
         let input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(tr("Ask about anything you saw or heard..."))
+            InputState::new(window, cx).placeholder(hint)
         });
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
             match ev {
@@ -100,7 +101,7 @@ impl ChatView {
             on_turn_done,
             stream_cancel: None,
             focus_handle,
-            last_lang: crate::i18n::current(),
+            last_hint: hint,
             bars_w: 0.0,
             msgs_scroll: ScrollHandle::new(),
             _subscriptions: vec![sub],
@@ -413,11 +414,11 @@ fn scrolled_to_end(offset_y: Pixels, max_y: Pixels) -> bool {
 
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let lang = crate::i18n::current();
-        if self.last_lang != lang {
-            self.last_lang = lang;
+        let hint = crate::views::edition::ask_hint(&self.agent.settings());
+        if self.last_hint != hint {
+            self.last_hint = hint;
             self.input.update(cx, |inp, cx| {
-                inp.set_placeholder(tr("Ask about anything you saw or heard..."), window, cx)
+                inp.set_placeholder(hint, window, cx)
             });
         }
         let t = FluentTheme::of(cx);

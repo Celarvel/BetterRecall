@@ -676,7 +676,10 @@ impl MainShell {
     pub fn show_unlock_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.danger_wipe_mode = false;
         if self.agent.is_live()
-            && crate::mock::effective_unlock_mode(self.agent.as_ref()) == crate::mock::EffectiveUnlockMode::Hello
+            && asks_hello(
+                crate::mock::effective_unlock_mode(self.agent.as_ref()),
+                &self.agent.password_status(),
+            )
         {
             if self.hello_in_flight {
                 return;
@@ -2914,6 +2917,10 @@ fn border_switch(code: &str) -> Option<&'static str> {
 
 pub const SCREENSHOT_BORDERS_URI: &str = "ms-settings:privacy-graphicscapturewithoutborder";
 pub const SCREENSHOT_BORDERS_MIN_BUILD: u32 = 22621;
+fn asks_hello(mode: crate::mock::EffectiveUnlockMode, pw: &crate::mock::PasswordStatus) -> bool {
+    mode == crate::mock::EffectiveUnlockMode::Hello && (pw.hello_available || pw.set)
+}
+
 pub const NOTICE_CAPTURE_BORDER: &str = "captureBorder";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -3526,6 +3533,17 @@ mod warning_banner_tests {
             assert!(!older[0].message.contains(switch), "{code}");
             assert!(older[0].message.contains("Power saving"), "{code}");
         }
+    }
+
+    #[test]
+    fn unlock_opens_the_password_form_when_nothing_is_set_f6() {
+        let _why = br_testwhy::why!("0.7.0 sandbox F6: Unlock on Home asked a missing Windows Hello and showed no form on a PC without Hello and without a password; it opens the set-password form like Timeline");
+        use crate::mock::{EffectiveUnlockMode, PasswordStatus};
+        let none = PasswordStatus { set: false, hello_available: false, retry_after_s: 0 };
+        assert!(!asks_hello(EffectiveUnlockMode::Hello, &none));
+        let hello = PasswordStatus { hello_available: true, ..none };
+        assert!(asks_hello(EffectiveUnlockMode::Hello, &hello));
+        assert!(!asks_hello(EffectiveUnlockMode::Password, &hello));
     }
 
     #[test]

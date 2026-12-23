@@ -31,6 +31,7 @@
  "Everything is encrypted on this PC and locked behind Windows Hello or your password. The panic key locks it at once.": "Alles ist auf diesem PC verschlüsselt und durch Windows Hello oder Ihr Passwort geschützt. Die Notfall-Taste sperrt sofort.",
  "Everything, including instant replay, sound and search by picture.": "Alles, auch Sofort-Replay, Ton und Bildsuche.",
  "Extracting files...": "Dateien werden entpackt...",
+ "Find anything that was on your screen by the words in it or by what they mean, even text inside images and videos.": "Finden Sie alles, was auf Ihrem Bildschirm war: über die Wörter darin oder ihre Bedeutung, auch Text in Bildern und Videos.",
  "Find anything that was on your screen by the words in it, even text inside images and videos, or by what it looked like.": "Finden Sie alles, was auf Ihrem Bildschirm war: über die Wörter darin, auch in Bildern und Videos, oder danach, wie es aussah.",
  "Finish": "Fertigstellen",
  "Finishing up...": "Wird abgeschlossen...",
@@ -156,6 +157,7 @@
  "{0} GB of memory. {1} GB or more are recommended.": "{0} GB Arbeitsspeicher. Empfohlen sind {1} GB oder mehr.",
  "{0} MB": "{0} MB",
  "{0} MB/s": "{0} MB/s",
+ "{0} of {1}": "{0} von {1}",
  "{0} {1} is installed.": "{0} {1} ist installiert.",
  "{0}: about {1} TFLOPS. BetterRecall needs about {2} TFLOPS or more.": "{0}: etwa {1} TFLOPS. BetterRecall benötigt etwa {2} TFLOPS oder mehr."
 }
