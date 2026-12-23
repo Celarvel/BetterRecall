@@ -296,6 +296,7 @@ IDs: F15 and F16 continue the sandbox test. G1, G2, G6 to G8, T1, T2 and U2 to U
 
 - **G6** (medium, security) `21f5aff5` `5d96c5f4` `c5f0578d`: On a PC without Windows Hello a key passphrase could not be set; Save only said to unlock with Windows Hello first. Save opens a dialog for the new passphrase now. Setting it needs a check that it is you, with Windows Hello or the unlock password. A passphrase that exists is not replaced without the old one, and leaving Settings cancels the change. The new key file is read back before it replaces the old one and the TPM key is deleted. Only a key the TPM is losing can be saved without the check. Limit: see "Not done or deferred".
 - **Forgotten passphrase** (since 0.4.2) `7acbc674` `2eee5710` `a86c23dc`: With a key passphrase, the locked screen offered no recovery code, only wiping all data. Now it offers the code in the main window, the search window and the Recall Gate Editor, or says that none is set. The locked page scrolls in a small window, and typed codes and passphrases are cleared when the window hides or another window unlocks.
+- **After the recovery code** `8ff2b2e2` `e53c6df0`: A kept copy of an earlier key file is also removed when the history opens, once the key protection was changed after the copy. A key file that cannot be written has its own message. "Wrong recovery code." is shown in the language of the app.
 - **Recovery code checks** (security) `77575ae2` `a86c23dc`: A code is checked against the history before anything changes, also when it resets the unlock password. A correct code of an earlier key says "This code belongs to an earlier history." When a file of the history cannot be read, the message is "A file of your history is in use. Try again." "Delete everything" removes the recovery file before a new key is written, and tries again when the file is in use.
 - **Missing store** `77575ae2` `044a76ee`: If `store.db` is missing, a recovery code cannot be checked. The key file is then kept as `keys\datakey.bin.kept-<time>` before a new one replaces it; if it cannot be copied, it is not replaced. The kept file is deleted by "Delete everything", and by a change of Key protection when the store is there and the present key opens it.
 - **Key file in use** `044a76ee`: A key file in use is no longer called a wrong passphrase. Read-only key files can be deleted.
@@ -309,6 +310,16 @@ IDs: F15 and F16 continue the sandbox test. G1, G2, G6 to G8, T1, T2 and U2 to U
 - **OS Integrity** (low) `30e55ca9`: Long registry and file paths in findings wrap in narrow windows.
 - **Restored settings** (low) `d7e75f7f`: The banner about restored privacy settings uses the names shown in Settings.
 - **V2, guide** (low) `10adbe56`: The last page of the guide says why redaction is missing when text recognition is not installed or Windows has no language for it.
+- **New passphrase** (security) `23b1531e` `b1bd6347`: After "Delete everything", or on a new install, with a key passphrase, one box took any text as the new passphrase without saying so. Now BetterRecall asks for a new passphrase, twice. A key is created only when it is certain that there is no key file and no data, and never while the data folder is missing.
+- **Key file comes back** `b1bd6347`: A key file that is put back while BetterRecall runs is read without a restart, and no new key replaces it.
+- **Empty pages after a passphrase** `84ac4a70` `2c8b2f89`: After a passphrase unlock at start, Timeline, Replays and AI Ask could stay empty although the history was open. The unlock now opens the history before it answers, and a page that asked too early loads again. A lock that comes while the history opens is no longer undone.
+- **Search window, unlock** (low) `1ebd6ff8`: The password box has the focus when the search window opens locked. Before, typed text went nowhere.
+- **Recall Gate Editor** (low) `07447baf`: With Developer Mode on and a key passphrase not yet typed, the editor showed "Try again" without Unlock. The rules count as locked now.
+- **Menus and lists** (low) `87d841dc` `f42a66d4` `ed8572a0` `31dec848` `95b6529d`: Right-click menus close on scrolling and when a dialog opens. Lists and menus also close for the questions of the whole window. The search window closes the menu of a capture that was removed.
+- **Timeline filter** (low) `be4f2f68`: The box says "Filter by title, app or website". It promised text, which the filter never searched.
+- **Current password** (low) `dd810f45`: Enter goes to the next box.
+- **Log** (low) `dce325f3` `2db93596`: In Lite, a dropped image is logged with the filter level that applied, and no replay sample interval is logged while replay is off.
+- **Recall Gate docs** `31db5837`: `%USERPROFILE%` is filled in only when it stands in the path itself, not when a value brings it.
 - **G2** (low) `db5c3737`: `%USERPROFILE%` at the start of a write or append path is filled in when the rule is read, before the review, the protection and the write folder checks. Only text you wrote is filled in, not a value from a step or an event.
 - **G1** (low) `94d1098d`: The Recall Gate page marks rules that never run in Lite: rules on speech, and rules only on kinds that the name and address detector finds. After a save or an import, the message says so if such a rule is on. The rules are still saved.
 - **G8** (low) `af2252ab` `15b73f20`: "Delete everything" and the removal in Setup name what they delete, also AI chats and Recall Gate rules. "Delete everything" also says what stays: settings, downloaded models, the unlock password and saved keys for AI and integrations.
@@ -338,6 +349,7 @@ IDs: F15 and F16 continue the sandbox test. G1, G2, G6 to G8, T1, T2 and U2 to U
 - Windows text recognition, when chosen, leaves out lines made mostly of ones. Open; BetterRecall OCR reads them.
 - G5, downgrade: 0.5.0 to 0.6.1 mark a screen that could not be read as read, and it is not offered again after the next upgrade.
 - G6, limit: on a PC with neither Windows Hello nor an unlock password nothing can check who sets a passphrase. Anyone at the unlocked PC can set one and shut the owner out. An unlock password prevents it; a recovery code still opens the history.
+- Limit: if you put an old `keys\recovery.bin` back after "Delete everything", Settings says "A recovery code is set.", but that code does not open the new history.
 - Low, open: "Set a password" in the question of D-10 leaves the focus on Next, not in the password box.
 - G3: a window process ended by another program with an error code counts as a crash and comes back once. Stays as it is.
 - An update that replaces a withdrawn signing key also waits on a metered connection; the warning is shown.
@@ -345,8 +357,8 @@ IDs: F15 and F16 continue the sandbox test. G1, G2, G6 to G8, T1, T2 and U2 to U
 
 ## Checked
 
-- Code: `59aee6ad`; after the full run only `f972e02d` (one error message of the player).
-- Full run at `59aee6ad`: 2976 passed, 0 failed, 23 ignored (one test passed on its own only), clippy clean, conformance 44 passed, 0 failed.
+- Code: `e53c6df0`; after the full run only docs changed.
+- Full run at `e53c6df0`: 3017 passed, 0 failed, 23 ignored, clippy clean, conformance 44 passed, 0 failed.
 - Earlier full run at `a9824a3d`: 2917 passed, 0 failed; clippy clean; conformance 44 passed, 0 failed.
 - Optiplex, first pass with `1f5335df`: update from 0.7.0, refused downgrade, pause by an AI client, menus, export, long rule prompt, text recognition in five languages, Lite install, guide, search, MCP tools and greyed settings passed.
 - Not tested by hand: the fixes after the first pass and the checks in `docs\v0.7.1-plan.md`, after those of 0.7.0.
