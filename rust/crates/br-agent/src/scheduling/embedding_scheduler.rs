@@ -1291,10 +1291,14 @@ impl EmbeddingScheduler {
         let v = self.check_nsfw_only(img, mime, s.privacy.nsfw_threshold, Self::lane_for(job), ct)?;
         if v.dropped {
             self.drop_nsfw(store, job)?;
-            AgentLog::info(&nsfw_drop_line(v.scores.as_ref(), s));
+            AgentLog::info(&nsfw_drop_line(v.scores.as_ref(), self.applied_nsfw_level().as_deref(), s));
             self.inner.dropped.fetch_add(1, Ordering::AcqRel);
         }
         Ok(v.dropped)
+    }
+
+    fn applied_nsfw_level(&self) -> Option<String> {
+        self.inner.worker.supervisor().hello().and_then(|h| h.nsfw_level)
     }
 
     fn process_job(
@@ -1335,7 +1339,7 @@ impl EmbeddingScheduler {
             };
             if r.dropped_nsfw {
                 self.drop_nsfw(store, job)?;
-                AgentLog::info(&nsfw_drop_line(r.nsfw_scores.as_ref(), s));
+                AgentLog::info(&nsfw_drop_line(r.nsfw_scores.as_ref(), self.applied_nsfw_level().as_deref(), s));
                 self.inner.dropped.fetch_add(1, Ordering::AcqRel);
                 return Ok(());
             }
@@ -1484,14 +1488,14 @@ pub fn index_queue_status(
     (Some(status), long)
 }
 
-pub fn nsfw_drop_line(scores: Option<&NsfwScores>, s: &Settings) -> String {
+pub fn nsfw_drop_line(scores: Option<&NsfwScores>, applied_level: Option<&str>, s: &Settings) -> String {
     fn score(v: Option<f64>) -> String {
         v.map_or_else(|| "not run".to_string(), |x| format!("{x:.3}"))
     }
     let p = &s.privacy;
     format!(
         "nsfw drop (level {}, precision {}, threshold {:.2}): head yes {}, head border {}, filter nsfw {}, filter border {}",
-        p.nsfw_level,
+        applied_level.unwrap_or(&p.nsfw_level),
         p.nsfw_precision,
         p.nsfw_threshold,
         score(scores.and_then(|x| x.head_yes)),
