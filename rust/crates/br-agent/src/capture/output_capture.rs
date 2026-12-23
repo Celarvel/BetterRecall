@@ -2534,6 +2534,15 @@ impl CaptureWorker {
             .grab_ticks
             .fetch_add((qpc() - t0).max(0) as u64, Ordering::Relaxed);
         self.shared.grab_count.fetch_add(1, Ordering::Relaxed);
+        self.deliver(grab, pg.epoch);
+    }
+
+    fn deliver(&self, grab: KeyframeGrab, epoch: u64) {
+        // PRIVACY: a panic or a stricter privacy setting while the picture was copied drops it too.
+        if !grab.request.bench && epoch != self.shared.panic_epoch.load(Ordering::Acquire) {
+            self.shared.drop_panic.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
         let deliver = self
             .shared
             .grab_override
@@ -2768,6 +2777,27 @@ mod tests {
         assert_eq!(1, out.drop_panic());
         assert_eq!(0, delivered.load(Ordering::Acquire));
         assert_eq!(0, override_delivered.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn a_picture_copied_during_a_panic_is_not_delivered() {
+        let _why = br_testwhy::why!("D-15 C2: a screenshot that was being copied when screenshots were dropped was still delivered, because the check ran only before the copy; it runs again right before delivery");
+        let delivered = Arc::new(AtomicU64::new(0));
+        let cb = delivered.clone();
+        let out = OutputCapture::new(
+            test_output_info(),
+            Arc::new(GpuDeviceCache::new()),
+            Arc::new(move |_| {
+                cb.fetch_add(1, Ordering::AcqRel);
+            }),
+        );
+        let worker = CaptureWorker::new(out.shared.clone());
+        let epoch = out.shared.panic_epoch.load(Ordering::Acquire);
+        worker.deliver(KeyframeGrab::alloc(0, test_request(), 64, 64, 1), epoch);
+        assert_eq!(1, delivered.load(Ordering::Acquire));
+        out.discard_pending_keyframe();
+        worker.deliver(KeyframeGrab::alloc(0, test_request(), 64, 64, 2), epoch);
+        assert_eq!((1, 1), (delivered.load(Ordering::Acquire), out.drop_panic()));
     }
 
     #[test]

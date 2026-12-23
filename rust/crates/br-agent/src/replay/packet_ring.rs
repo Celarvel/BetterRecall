@@ -3,7 +3,7 @@
 
 //! Native-memory ring buffer for encoded video/audio packets.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_void;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -192,12 +192,16 @@ impl PacketRing {
             return false;
         }
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        self.write_locked(&mut g, data, pts, key, format)
+    }
+
+    fn write_locked(&self, g: &mut RingInner, data: &[u8], pts: i64, key: bool, format: i32) -> bool {
         if g.base.is_null() {
             return false;
         }
-        self.evict_by_time(&mut g, pts);
+        self.evict_by_time(g, pts);
         let offset = loop {
-            if let Some(off) = self.try_place(&mut g, data.len()) {
+            if let Some(off) = self.try_place(g, data.len()) {
                 break off;
             }
             if g.packets.is_empty() {
@@ -206,7 +210,7 @@ impl PacketRing {
             }
             g.packets.pop_front();
         };
-        if !self.ensure_committed(&mut g, offset + data.len()) {
+        if !self.ensure_committed(g, offset + data.len()) {
             return false;
         }
         // SAFETY: ensure_committed verified offset + data.len() <= g.committed <= capacity, inner is locked, and data does not overlap g.base.
@@ -399,7 +403,10 @@ impl PacketRing {
 
     // PRIVACY: Zeroize all committed replay ring memory on clear or panic so video packets cannot linger in RAM.
     pub fn clear(&self) {
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        Self::wipe(&mut self.inner.lock().unwrap_or_else(|e| e.into_inner()));
+    }
+
+    fn wipe(g: &mut RingInner) {
         if !g.base.is_null() && g.committed > 0 {
             // SAFETY: g.base is non-null with g.committed writable committed bytes held exclusively under inner.
             unsafe {
@@ -408,6 +415,41 @@ impl PacketRing {
         }
         g.packets.clear();
         g.head = 0;
+    }
+
+    // PRIVACY: every recorded picture is wiped from memory; black key pictures at the old key times and at the end of each run keep the time line, and a format without a black picture is dropped.
+    pub fn black_out(&self, black: &HashMap<i32, Vec<u8>>) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let marks: Vec<(i64, i32)> = g
+            .packets
+            .iter()
+            .enumerate()
+            .filter(|(i, p)| {
+                p.key
+                    || g.packets.get(i + 1).is_none_or(|n| {
+                        n.format != p.format || n.pts - p.pts > PAUSE_GAP_TICKS
+                    })
+            })
+            .map(|(_, p)| (p.pts, p.format))
+            .collect();
+        Self::wipe(&mut g);
+        for (pts, format) in marks {
+            if let Some(data) = black.get(&format).filter(|d| (1..=self.capacity).contains(&d.len())) {
+                self.write_locked(&mut g, data, pts, true, format);
+            }
+        }
+    }
+
+    pub fn nonzero_span_for_test(&self) -> usize {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.base.is_null() || g.committed == 0 {
+            return 0;
+        }
+        // SAFETY: g.base is non-null with g.committed committed initialized bytes and inner prevents concurrent writes.
+        unsafe { std::slice::from_raw_parts(g.base, g.committed) }
+            .iter()
+            .rposition(|&b| b != 0)
+            .map_or(0, |i| i + 1)
     }
 
     pub fn committed_bytes_all_zero_for_test(&self) -> bool {
