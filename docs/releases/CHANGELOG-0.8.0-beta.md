@@ -1,6 +1,6 @@
 # BetterRecall 0.8.0-beta: changelog (optimizations, fixes and problems)
 
-Covers `v080` after 0.7.1-beta. Contains all of 0.7.1 (`docs\releases\CHANGELOG-0.7.1-beta.md`); fixes that 0.7.1 also has are listed there (here as `85cc0db7` settings after a crash and `3d0f3642` "Delete everything" without Windows Hello). Sources: `docs\v0.8.0-plan.md`, the commit log, the measurements and the reviews of 2026-12-22 and 2026-12-23.
+Covers `v080` after 0.7.1-beta. Contains all of 0.7.1 (`docs\releases\CHANGELOG-0.7.1-beta.md`); fixes that 0.7.1 also has are listed there (here as `85cc0db7` settings after a crash and `3d0f3642` "Delete everything" without Windows Hello). The passphrase without Windows Hello, the recovery code on the locked screen and the fixes of dialogs, lists, text wrap and the search shortcut are there too. Sources: `docs\v0.8.0-plan.md`, the commit log, the measurements and the reviews of 2026-12-22 and 2026-12-23.
 
 Status is "fixed" unless an entry says otherwise. "Review" marks a correction the second agent asked for. IDs start again in every sweep and batch. Optimization and duplicate IDs are those of `docs\v0.8.0-plan.md` section 3.
 
@@ -84,6 +84,8 @@ L13 (filter of a text search answered from memory, `13cc93ad`) is no gain: a fil
 | D36 | `8e1cfd58` | searches for a word of 10 letters | 10 | 1 | search starts 120 ms after the last key |
 | M3 | `0a097d17` | size of BetterRecall.UI.exe | 64,898 KB | 58,932 KB | |
 
+D36 is also in 0.7.0 and 0.7.1; the 0.7.1 value was measured before that.
+
 ### Setup, start and build
 
 | ID | Commit | Measured | 0.7.1 | 0.8.0 | Cost |
@@ -137,7 +139,7 @@ F9 on a hard disk with a cold file cache stays the same (9.6 and 9.3 s).
 - **F13** `18a6a220` `20013864`: One atomic file writer, and a lock around the shared model lists.
 - **F14** `46faaa7c` `abfd537f`: The window uses the settings types of the agent.
 - **F15** `7f66465b`: One table of model memory estimates.
-- **F17** `c5963490` `d717e472` `abe5d2c5` `70a482cd` `82252d13`: One text for sizes with the decimal mark of the language. Sizes compared with the storage limit stay in its 1,024 units.
+- **F17** `c5963490` `d717e472` `abe5d2c5` `70a482cd` `82252d13`: One text for sizes with the decimal mark of the Windows region. Sizes compared with the storage limit stay in its 1,024 units.
 - **F20, J5, K15** `d675d081` `79b0ecf7` `743ff760` `5685ca44` `4ae57ea2`: Unused functions removed; release builds leave the mock agent out.
 - **H23** `c1edaf68`: One Start BetterRecall action for both windows.
 - **H24, F21** `ddf8a471`: One module for copy, save, delete and describe. "Save as" in Timeline checks the lock before it writes. Copying a sound capture without a transcript no longer puts an empty text on the clipboard.
@@ -201,10 +203,10 @@ Collected in `docs\v0.8.0-plan.md` section 4.
 ### AI, MCP and Recall Gate
 
 - **E7, E14** `0f25791a`: A cancelled request stops. A request that changes something is not sent twice after an update.
-- **D13, W2-2** `6933b090`: Timers run on a steady clock, and an answer that came in time beats its time limit. **Review G-R2** `5fd8e976`: A rule that is already due runs when the clock goes back a little.
+- **D13, W2-2** `6933b090`: Timers run on a steady clock, and an answer that came in time beats its time limit (that part is also in 0.7.0). **Review G-R2** `5fd8e976`: A rule that is already due runs when the clock goes back a little.
 - **R4** `bdd1e59a`: Another cloud provider, or a cloud model under Local AI, asks before it is used. **Review G-R1** `b9eaf0c8`: A local model that the server runs elsewhere, or a typed one, asks before it is saved.
 - **W2-1** `f12a396b`: A delete also stops runs that read a changed variable.
-- **W2-3, G1, G2, R7** `6afdfc9d`: Capture rules that read captures wait for the stored capture. `%USERPROFILE%` works in a write path. The rule list names triggers that Lite doesn't have. A switch of the power source counts with the last known battery level.
+- **W2-3, G1, G2, R7** `6afdfc9d`: Capture rules that read captures wait for the stored capture. `%USERPROFILE%` in a write path (G2) and the marks for rules that never run in Lite (G1) are also in 0.7.1. A switch of the power source counts with the last known battery level.
 - `d4e18569`: The last own write of the rules counts per data folder.
 - **B11** `1f638ce7`: The note that Recall Gate stays on waits for the tray icon.
 
@@ -248,6 +250,7 @@ Collected in `docs\v0.8.0-plan.md` section 4.
 - An image file that was set aside is not tried again.
 - B16 rest: all Windows notifications share one click target.
 - E7 rest: the MCP server handles one request at a time.
+- Limits that 0.7.1 has too: on a PC with neither Windows Hello nor an unlock password, anyone at the unlocked PC can set a passphrase and shut the owner out; a recovery code can't be checked while `store.db` is missing (`docs\releases\CHANGELOG-0.7.1-beta.md`, "Missing store").
 
 ## Checked
 
