@@ -1278,6 +1278,7 @@ pub struct SwitchReader {
     is_ready_flag: AtomicBool,
     worker_free_flag: AtomicBool,
     delay_ms: AtomicU64,
+    run: AtomicU64,
     pub calls: AtomicUsize,
     pub last_w: Mutex<i32>,
     pub last_h: Mutex<i32>,
@@ -1300,6 +1301,7 @@ impl SwitchReader {
             is_ready_flag: AtomicBool::new(true),
             worker_free_flag: AtomicBool::new(true),
             delay_ms: AtomicU64::new(0),
+            run: AtomicU64::new(1),
             calls: AtomicUsize::new(0),
             last_w: Mutex::new(0),
             last_h: Mutex::new(0),
@@ -1337,6 +1339,10 @@ impl SwitchReader {
 
     pub fn set_delay(&self, d: Duration) {
         self.delay_ms.store(d.as_millis() as u64, Ordering::Release);
+    }
+
+    pub fn set_run(&self, run: u64) {
+        self.run.store(run, Ordering::Release);
     }
 
     pub fn set_worker_free(&self, free: bool) {
@@ -1383,6 +1389,10 @@ impl KeyframeReader for SwitchReader {
             Some(cb) => cb(ct),
             None => Ok(0),
         }
+    }
+
+    fn worker_run(&self) -> u64 {
+        self.run.load(Ordering::Acquire)
     }
 
     fn worker_free(&self) -> bool {

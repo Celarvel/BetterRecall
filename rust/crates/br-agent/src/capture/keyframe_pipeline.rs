@@ -1994,7 +1994,7 @@ fn run_ocr_for_grab(
     let outcome = read_ocr(inner, reader, g, ner_wanted, ct);
     let ocr_ms = ocr_sw.elapsed().as_secs_f64() * 1000.0;
     inner.last_ocr_ms.store(ocr_ms.to_bits(), Ordering::Relaxed);
-    if warm && !outcome.permanent && !ct.is_cancelled() {
+    if warm && outcome.result.is_some() && !outcome.first && !ct.is_cancelled() {
         inner.note_ocr_time(ocr_ms);
     }
     add_f64_atomic(&inner.ocr_ms_total, ocr_ms);
@@ -2587,6 +2587,7 @@ struct OcrReadOutcome {
     permanent: bool,
     timed_out: bool,
     loading: bool,
+    first: bool,
     why: String,
 }
 
@@ -2597,7 +2598,8 @@ fn read_ocr(
     entities: bool,
     ct: &CancelToken,
 ) -> OcrReadOutcome {
-    let outcome = (|| -> OcrReadOutcome {
+    let mut first_read = false;
+    let mut outcome = (|| -> OcrReadOutcome {
         let needs_start = !reader.is_ready();
         if needs_start {
             let mut ms = inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
@@ -2632,6 +2634,7 @@ fn read_ocr(
             }
             first
         };
+        first_read = first;
         let wait = Duration::from_millis(inner.ocr_wait_ms.load(Ordering::Acquire));
         let cs = CancelSource::with_timeout(ct, wait);
         let tok = cs.token();
@@ -2672,6 +2675,7 @@ fn read_ocr(
                     permanent: false,
                     timed_out: false,
                     loading: false,
+                    first: false,
                     why: String::new(),
                 }
             }
@@ -2693,12 +2697,14 @@ fn read_ocr(
                     permanent: false,
                     timed_out: true,
                     loading: false,
+                    first: false,
                     why: format!("timeout after {:.0} s", wait.as_secs_f64()),
                 }
             }
             Err(e) => map_worker_err(e, inner.ocr_installed.load(Ordering::Acquire)),
         }
     })();
+    outcome.first = first_read;
     if outcome.result.is_some() || outcome.why.starts_with("Model not installed") {
         inner
             .windows_ocr_unusable
@@ -2716,6 +2722,7 @@ fn map_worker_err(e: WorkerError, ocr_installed: bool) -> OcrReadOutcome {
         permanent,
         timed_out: false,
         loading: e.model_loading(),
+        first: false,
         why: msg,
     }
 }

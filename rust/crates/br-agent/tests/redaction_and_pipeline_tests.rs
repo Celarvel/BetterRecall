@@ -1408,12 +1408,14 @@ fn sample_skips_ocr_when_monitor_read_recently() {
     let times_cb = times.clone();
     pipe.set_ocr_time(Some(Arc::new(move |ms| times_cb.lock().unwrap().push(ms))));
     p3_read_keyframe(&pipe, &reader, &masks);
+    pipe.post(white_grab(0, 400, 200, None, 1, None));
+    assert!(until(|| pipe.ocr_read() == 2, Duration::from_secs(5)));
     assert_eq!(1, times.lock().unwrap().len());
 
     pipe.post(p3_sample_grab(0));
     assert!(until(|| sink.count() > 0, Duration::from_secs(5)));
     pipe.stop();
-    assert_eq!(1, reader.calls.load(Ordering::Acquire));
+    assert_eq!(2, reader.calls.load(Ordering::Acquire));
     assert_eq!(1, pipe.sample_ocr_skipped());
     assert_eq!(1, times.lock().unwrap().len());
     let sample = &sink.snapshot()[0];
@@ -1421,6 +1423,56 @@ fn sample_skips_ocr_when_monitor_read_recently() {
     assert!((0..5_000).contains(&age));
     assert!(decode_pixel_r(&sample.bytes, 100, 20) < 40);
     assert!(decode_pixel_r(&sample.bytes, 380, 150) > 200);
+}
+
+#[test]
+fn only_a_finished_read_of_a_loaded_model_counts_as_ocr_time() {
+    let _why = br_testwhy::why!("B20-N2: failed reads, 'Model loading' answers and the slow first read after a load went into the OCR time estimate, so replay samples came less often; only finished reads after the first one count");
+    let failed = || Err(WorkerError::Reply("Device failed: busy.".to_string()));
+    let loading = || Err(WorkerError::Reply("Model loading: ocr.".to_string()));
+    let good = || Ok(card_ocr_result(10, 10, false));
+    let reader = SwitchReader::new();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(p3_settings),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    let times = Arc::new(AtomicUsize::new(0));
+    let times_cb = times.clone();
+    pipe.set_ocr_time(Some(Arc::new(move |_| {
+        times_cb.fetch_add(1, Ordering::AcqRel);
+    })));
+    let mut n = 0;
+    let mut read = |ok: bool| {
+        n += 1;
+        let before = pipe.ocr_read() + pipe.redact_dropped();
+        pipe.post(white_grab(0, 64, 32, None, n, None));
+        assert!(until(
+            || pipe.ocr_read() + pipe.redact_dropped() == before + 1,
+            Duration::from_secs(20)
+        ));
+        assert_eq!(ok, !pipe.masks_unchecked());
+        times.load(Ordering::Acquire)
+    };
+    reader.set_answer(good);
+    assert_eq!(0, read(true), "first read of the worker");
+    assert_eq!(1, read(true));
+    reader.set_answer(failed);
+    assert_eq!(1, read(false), "a failed read");
+    reader.set_answer(loading);
+    assert_eq!(1, read(false), "the model loads again");
+    reader.set_answer(good);
+    assert_eq!(1, read(true), "first read after that load");
+    assert_eq!(2, read(true));
+    reader.set_run(2);
+    assert_eq!(2, read(true), "first read of the next worker");
+    assert_eq!(3, read(true));
+    pipe.stop();
 }
 
 #[test]
