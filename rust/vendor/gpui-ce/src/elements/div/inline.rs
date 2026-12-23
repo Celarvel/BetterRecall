@@ -242,11 +242,54 @@ struct InlineParagraph {
     document: Rc<InlineDocument>,
     measurement: Rc<RefCell<Option<InlineParagraphMeasurement>>>,
     paint_origin: Point<Pixels>,
+    /// BetterRecall patch: font size, line height, metrics and whether the text wraps, so
+    /// `fit_to_box` can wrap again at the painted width.
+    source: (Pixels, Pixels, InlineTextMetrics, bool),
 }
 
 impl InlineParagraph {
     fn measurement(&self) -> Option<Ref<'_, InlineParagraphMeasurement>> {
         Ref::filter_map(self.measurement.borrow(), Option::as_ref).ok()
+    }
+
+    /// BetterRecall patch: the measurement is the one of the last measure call. Taffy can answer
+    /// the final size from its cache after a wider probe, so the lines may be wider than the box.
+    /// Then the text is wrapped again at the box.
+    fn fit_to_box(&self, window: &mut Window) {
+        let (font_size, line_height, text_metrics, wraps) = self.source;
+        let width = window.layout_bounds(self.layout_id).size.width;
+        let mut slot = self.measurement.borrow_mut();
+        let Some(measurement) = slot.as_mut() else {
+            return;
+        };
+        if !wraps
+            || measurement.truncate_width.is_some()
+            || measurement.layout.size.width <= width + crate::px(0.5)
+            || measurement
+                .options
+                .wrap_width
+                .is_some_and(|w| (w - width).abs() <= crate::px(1.0))
+        {
+            return;
+        }
+        let options = crate::TextLayoutOptions {
+            wrap_width: Some(width),
+            alignment_width: Some(width),
+            ..measurement.options
+        };
+        measurement.layout = window.text_system().layout_inline(InlineLayoutRequest {
+            text: &self.document.text,
+            runs: &self.document.runs,
+            text_styles: &self.document.text_styles,
+            boxes: &self.document.boxes,
+            font_size,
+            line_height,
+            text_metrics,
+            options,
+            bidi_scopes: &measurement.bidi_scopes,
+        });
+        measurement.document = self.document.clone();
+        measurement.options = options;
     }
 }
 
@@ -426,6 +469,7 @@ impl InlineParagraphCollector<'_> {
         let measured_document = document.clone();
         let measurement_cache = measurement.clone();
         let unicode_bidi = self.unicode_bidi;
+        let wraps = matches!(text_style.white_space, crate::WhiteSpace::Normal);
 
         let style = Style {
             display: Display::Block,
@@ -492,6 +536,7 @@ impl InlineParagraphCollector<'_> {
             document,
             measurement,
             paint_origin: Point::default(),
+            source: (font_size, line_height, text_metrics, wraps),
         });
     }
 }
@@ -562,6 +607,7 @@ impl InlineDivFrameState {
             .collect();
 
         for paragraph in &self.paragraphs {
+            paragraph.fit_to_box(window);
             let Some(measurement) = paragraph.measurement() else {
                 continue;
             };

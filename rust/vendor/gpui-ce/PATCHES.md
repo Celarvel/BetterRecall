@@ -41,3 +41,13 @@ Symptom: the UI linked an AVIF encoder and the EXR, TIFF, DDS, HDR, PNM, QOI, TG
 Cause: `image-default-formats` is in gpui-ce's default features, and gpui_ce_components also asks for those defaults, so br-ui cannot turn it off.
 
 Fix: `image-default-formats` is no longer a default feature, and the `image` dependency names GIF, JPEG, PNG and WebP. An image in another format fails to decode with an error.
+
+## 4. Wrapped paragraph painted at another width (0.7.1)
+
+File: `src/elements/div/inline.rs` (`InlineParagraph::source`, `InlineParagraph::fit_to_box`, `InlineDivFrameState::prepare_layout`).
+
+Symptom: on Settings > OS Integrity and Security, descriptions ran out of the card on one line in some openings; the card kept the height of the wrapped text.
+
+Cause: same cache split as the two text patches above, in the second text path. A block element with text in it (`body`, `caption`) lays its text out as an inline paragraph, which keeps only the layout of the last measure call. When a page is laid out again after its width settled (end of the pane animation), Taffy measures at the max-content width and then answers the real width from its cache, so the one-line layout stays.
+
+Fix: in `prepare_layout`, a layout that is wider than its box, is not truncated and was not wrapped at the width of the box (within 1 px) is laid out again at that width, if the style wraps.
