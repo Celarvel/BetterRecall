@@ -87,6 +87,10 @@ impl StartupRegistration {
         Some(reg_get_string(HKEY_CURRENT_USER, Self::APP_KEY, name)?.trim().to_string())
     }
 
+    pub fn write_setup_value(name: &str, value: &str) -> Result<(), String> {
+        reg_set_string(HKEY_CURRENT_USER, Self::APP_KEY, name, value)
+    }
+
     pub fn clear_setup_value(name: &str) {
         let key_w = to_wide_z(Self::APP_KEY);
         let val_w = to_wide_z(name);

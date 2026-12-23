@@ -5332,6 +5332,21 @@ impl AgentHost {
         }
     }
 
+    fn tell_setup_model_mode(&self, models_dir: &std::path::Path, catalog: &br_fetch::Catalog, lite: bool, target: &str) {
+        use br_contracts::edition::SETUP_MODEL_MODE_VALUE;
+        if !StartupRegistration::is_installed(&self.opt.install_dir, &self.opt.home) {
+            return;
+        }
+        let stored = StartupRegistration::read_setup_value(SETUP_MODEL_MODE_VALUE);
+        if let Some(mode) =
+            crate::host::models::setup_mode_after_download(models_dir, catalog, lite, target, stored.as_deref())
+            && stored.as_deref() != Some(mode)
+            && let Err(e) = StartupRegistration::write_setup_value(SETUP_MODEL_MODE_VALUE, mode)
+        {
+            AgentLog::warn_err("model set for Setup not saved", &e);
+        }
+    }
+
     fn finish_model_updates(&self) {
         let Ok((catalog, _)) = self.effective_catalog() else {
             return;
@@ -7640,6 +7655,7 @@ impl AgentControl for AgentHost {
         }
         if held_done.is_some() {
             self.updater.metered().models_changed();
+            self.tell_setup_model_mode(&models_dir, &catalog, lite_edition, target);
         }
         if res.is_ok() {
             if ["lite", "full"].iter().any(|t| target.eq_ignore_ascii_case(t)) {
