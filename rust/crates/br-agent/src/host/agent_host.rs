@@ -2838,6 +2838,21 @@ impl AgentHost {
             || self.replay_blackouts_open.load(Ordering::SeqCst) > 0
     }
 
+    // PRIVACY: while on_settings_changed listens it alone replaces the snapshot, because it compares the old one with the new one to see that a redaction was turned on.
+    fn snapshot_without_listener(&self) {
+        let listening = self
+            .settings_guard
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some();
+        if !listening {
+            *self
+                .settings_snapshot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = self.core.settings().effective();
+        }
+    }
+
     fn read_screens_again(&self) {
         if let Some(kf) = self.keyframes() {
             kf.mark_all_unchecked();
@@ -2948,6 +2963,12 @@ impl AgentHost {
         if stricter {
             // PRIVACY: samples and video recorded before the change lack the redaction that is on now, so neither the history nor a replay saved later may show them (B20-N5, D-15).
             self.sampler.clear();
+            if let Some(g) = self.guard() {
+                g.require_rescan();
+            }
+            if let Some(kf) = self.keyframes() {
+                kf.hide_until_read();
+            }
             self.read_screens_again();
             if let Some(c) = self.capture() {
                 c.black_out_replay();
@@ -4762,10 +4783,7 @@ impl AgentHost {
                 guard_tampered,
                 ..
             } => {
-                *self
-                    .settings_snapshot
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner()) = self.core.settings().effective();
+                self.snapshot_without_listener();
                 let keys_str = keys.join(", ");
                 *self
                     .privacy_guard_notice
@@ -5333,10 +5351,7 @@ impl AgentHost {
             AgentLog::warn_err("setup language", &err);
             return false;
         }
-        *self
-            .settings_snapshot
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = self.core.settings().effective();
+        self.snapshot_without_listener();
         AgentLog::info(&format!("language {code} (from Setup)"));
         true
     }
@@ -5351,10 +5366,7 @@ impl AgentHost {
             AgentLog::warn_err("setup theme", &err);
             return false;
         }
-        *self
-            .settings_snapshot
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = self.core.settings().effective();
+        self.snapshot_without_listener();
         AgentLog::info(&format!("theme {theme} (from Setup)"));
         true
     }
@@ -5384,10 +5396,7 @@ impl AgentHost {
                 AgentLog::warn_err("privacy.log append failed", &e.to_string());
             }
         }
-        *self
-            .settings_snapshot
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = self.core.settings().effective();
+        self.snapshot_without_listener();
         AgentLog::info(&format!("edition {edition} (from Setup)"));
         true
     }
@@ -7327,10 +7336,7 @@ impl AgentControl for AgentHost {
             AgentLog::warn_err("consent update failed", &err);
             return;
         }
-        *self
-            .settings_snapshot
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = self.core.settings().effective();
+        self.snapshot_without_listener();
         self.pause.clear("consent");
         self.raise_status(true);
     }
@@ -8650,6 +8656,73 @@ mod tray_text_tests {
         assert_eq!(b"new".to_vec(), std::fs::read(&path).unwrap());
         assert_eq!(1, host.list_replays().iter().filter(|c| c.id == id).count());
         assert_eq!(3, host.list_replays().len());
+        host.shutdown();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn settings_restored_during_a_change_are_seen_as_stricter() {
+        let _why = br_testwhy::why!("D-15 B2: when Developer Mode went off, the restored privacy settings were written over the last known ones before their own notification came, so it saw no change and neither blacked out the older video nor cleared the samples nor read the screens again");
+        let base = std::env::var_os("BR_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let home = base.join(format!("d15-b2-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(DataPaths::settings_file(&home), r#"{"security":{"keyProtection":"dpapi"}}"#).unwrap();
+        let open = || {
+            let core = CoreHost::create_with_hello_probe(
+                br_contracts::CoreHostOptions { home: home.clone(), install_dir: home.clone() },
+                false,
+            );
+            core.open_store(&CancelToken::none()).unwrap();
+            core
+        };
+        let core = open();
+        let mut s = core.settings().current();
+        s.ocr.enabled = true;
+        s.privacy.redact_emails = true;
+        core.settings().replace(s.clone()).unwrap();
+        br_core::SettingsGuard::check_and_reconcile(&home, core.keys(), core.settings(), core.store().as_deref());
+        core.shutdown();
+        drop(core);
+        s.privacy.redact_emails = false;
+        std::fs::write(DataPaths::settings_file(&home), serde_json::to_string(&s).unwrap()).unwrap();
+        let core = open();
+        let host = AgentHost::new(
+            core.clone(),
+            AgentOptions { install_dir: home.clone(), home: home.clone(), autostart: false },
+        );
+        assert!(!host.settings().privacy.redact_emails);
+
+        let pipe = KeyframePipeline::new(
+            Arc::new(|| None),
+            Arc::new(Settings::default),
+            Arc::new(|_| {}),
+            None,
+            None,
+            None,
+        );
+        pipe.track_monitors(&[0]);
+        *host.keyframes.lock().unwrap() = Some(pipe.clone());
+        let guard = GuardrailService::new(Settings::default, || false, Vec::new, &home);
+        *host.guard.lock().unwrap() = Some(guard.clone());
+        let me = Arc::downgrade(&host);
+        let listener = core.settings().on_changed_guarded(move |next| {
+            if let Some(h) = me.upgrade() {
+                h.on_settings_changed(next.clone());
+            }
+        });
+        *host.settings_guard.lock().unwrap() = Some(listener);
+        host.reapply_settings();
+        assert_eq!(0, host.replay_blackouts.load(Ordering::SeqCst));
+        assert!(pipe.hidden_monitors().is_empty() && !guard.rescan_due());
+
+        host.dev_mode_active.store(true, Ordering::Release);
+        host.reapply_settings();
+        assert!(core.settings().current().privacy.redact_emails, "control: the guard restored it");
+        assert!(host.settings().privacy.redact_emails);
+        assert_eq!(1, host.replay_blackouts.load(Ordering::SeqCst));
+        assert_eq!(vec![0], pipe.hidden_monitors());
+        assert!(guard.rescan_due());
+        pipe.stop();
         host.shutdown();
         let _ = std::fs::remove_dir_all(&home);
     }

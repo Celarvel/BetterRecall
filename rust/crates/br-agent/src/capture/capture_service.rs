@@ -1017,6 +1017,8 @@ impl CaptureService {
     }
 
     pub fn masks(&self) -> Vec<Rect> {
+        // PRIVACY: asked before the snapshot is taken, so a scan that ends in between cannot lift the mask while the older snapshot is still used.
+        let rescan = self.guard.rescan_due();
         let snap = self.guard.current(2000);
         let s = (self.settings)();
         let red_all = self
@@ -1031,12 +1033,21 @@ impl CaptureService {
                 masks.push(r);
             }
         }
+        // PRIVACY: the last scan did not look for password fields, so the window in front stays black until one did.
+        if rescan && s.privacy.redact_passwords {
+            masks.push(GuardrailService::front_window());
+        }
         // PRIVACY: without the text recognition model nothing on any window can be checked, so the replay stays black (user decision 2026-12-23).
         if Self::text_masks_needed(&s)
             && self.pipeline.as_ref().is_some_and(|p| p.no_text_reader(s.ocr.engine == "windows") || Self::no_windows_language(p, &s))
         {
             masks.push(Self::MASK_EVERYTHING);
             return masks;
+        }
+        if Self::text_masks_needed(&s)
+            && let Some(ref p) = self.pipeline
+        {
+            masks.extend(self.hidden_rects(&p.hidden_monitors()));
         }
         let unchecked = self
             .pipeline
@@ -1059,6 +1070,20 @@ impl CaptureService {
             masks.push(b);
         }
         masks
+    }
+
+    // PRIVACY: a hidden monitor that is not in the list hides everything.
+    fn hidden_rects(&self, hidden: &[i32]) -> Vec<Rect> {
+        let st = self.outputs.lock().unwrap_or_else(|e| e.into_inner());
+        hidden
+            .iter()
+            .map(|&m| {
+                st.outputs.iter().map(|o| o.info()).find(|i| i.index == m).map_or(
+                    Self::MASK_EVERYTHING,
+                    |i| Rect::new(i.left, i.top, i.left + i.width, i.top + i.height),
+                )
+            })
+            .collect()
     }
 
     fn foreground_on_unchecked_monitor(&self, w: Rect) -> bool {

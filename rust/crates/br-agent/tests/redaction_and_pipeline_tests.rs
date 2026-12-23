@@ -3007,6 +3007,150 @@ fn s1_text_masks_are_checked_per_monitor() {
 }
 
 #[test]
+fn whole_monitors_stay_black_until_they_are_read_for_a_new_redaction() {
+    let _why = br_testwhy::why!("D-15 B1: after a redaction was turned on only the window in front was black in the new replay video, so a mail window beside it was recorded before the first text read; whole monitors stay black until a read that began after the change, for at most five minutes of recording");
+    let settings = Arc::new(Mutex::new(Settings::default()));
+    settings.lock().unwrap().ocr.enabled = true;
+    settings.lock().unwrap().privacy.redact_emails = true;
+    let store = FakeStore::new();
+    let (st, se) = (store.clone(), settings.clone());
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || se.lock().unwrap().clone()),
+        Arc::new(|_| {}),
+        Some(SwitchReader::new()),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    let clock = Arc::new(AtomicI64::new(1_000_000));
+    let c = clock.clone();
+    pipe.set_clock_for_test(Arc::new(move || c.load(Ordering::Acquire)));
+    let guard = make_guard();
+    guard.set_snapshot_for_test(fresh_snap(HashMap::new(), GuardDecision::ALLOWED));
+    let se = settings.clone();
+    let cs = CaptureService::new(
+        Arc::new(move || se.lock().unwrap().clone()),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard,
+        Some(pipe.clone()),
+        None,
+        false,
+    );
+    let monitor = |index: i32| Rect::new(20_000 + index * 2000, 0, 21_920 + index * 2000, 1080);
+    let outputs = (0..2)
+        .map(|index| {
+            let r = monitor(index);
+            Arc::new(OutputCapture::new(
+                OutputInfo {
+                    index,
+                    device_name: format!(r"\\.\DISPLAY{}", index + 1),
+                    adapter_luid: 1,
+                    vendor_id: 0x8086,
+                    adapter_name: "gpu".to_string(),
+                    left: r.left,
+                    top: r.top,
+                    width: 1920,
+                    height: 1080,
+                    monitor: 0,
+                    refresh_hz: 60,
+                },
+                cs.devices().clone(),
+                Arc::new(|_| {}),
+            ))
+        })
+        .collect();
+    cs.set_outputs_for_test(outputs, false);
+    pipe.track_monitors(&[0, 1]);
+    let black = || {
+        let m = cs.masks();
+        (m.contains(&monitor(0)), m.contains(&monitor(1)))
+    };
+    let read = |m: i32| {
+        pipe.post(non_forced_grab(m, 64, 32, 255, true, false, None));
+        assert!(until(|| !pipe.monitor_unchecked(m), Duration::from_secs(5)));
+    };
+    assert_eq!((false, false), black(), "a monitor that is only unchecked is not blacker than before");
+    read(0);
+    read(1);
+    pipe.mark_all_unchecked();
+    assert_eq!((false, false), black());
+
+    let before = non_forced_grab(0, 64, 32, 10, true, false, None);
+    pipe.hide_until_read();
+    assert_eq!((true, true), black());
+    let reads = pipe.ocr_read();
+    pipe.post(before);
+    assert!(until(|| pipe.ocr_read() > reads, Duration::from_secs(5)));
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!((true, true), black(), "a read from before the change does not count");
+    read(0);
+    assert!(until(|| black() == (false, true), Duration::from_secs(5)));
+    pipe.track_monitors(&[0, 1]);
+    assert_eq!((true, true), black(), "new monitor numbers are not known to be read");
+    settings.lock().unwrap().privacy = PrivacySettings {
+        redact_passwords: false,
+        redact_cards: false,
+        redact_ids: false,
+        redact_birth_dates: false,
+        redact_emails: false,
+        redact_phones: false,
+        redact_names: false,
+        redact_addresses: false,
+        ..PrivacySettings::default()
+    };
+    assert_eq!((false, false), black(), "no redaction, nothing to wait for");
+    settings.lock().unwrap().privacy.redact_emails = true;
+    pipe.hide_until_read();
+    pipe.track_monitors(&[1]);
+    assert_eq!((false, true), black(), "an unplugged monitor is forgotten");
+
+    pipe.hide_until_read();
+    black();
+    clock.fetch_add(3_600_000, Ordering::AcqRel);
+    assert_eq!((false, true), black(), "an hour in which nothing was recorded does not count");
+    for _ in 0..297 {
+        clock.fetch_add(1000, Ordering::AcqRel);
+        assert_eq!((false, true), black());
+    }
+    clock.fetch_add(1000, Ordering::AcqRel);
+    black();
+    clock.fetch_add(1000, Ordering::AcqRel);
+    assert_eq!((false, false), black(), "text recognition that never answers does not keep it black for ever");
+    pipe.stop();
+}
+
+#[test]
+fn the_front_window_stays_black_until_password_fields_were_looked_for() {
+    let _why = br_testwhy::why!("D-15 B3: after password redaction was turned on the last scan had not looked for password fields, which counted as none, so a field was readable in the replay for up to half a second; the window in front stays black until a scan that began after the change");
+    let settings = Arc::new(Mutex::new(Settings::default()));
+    settings.lock().unwrap().ocr.enabled = false;
+    settings.lock().unwrap().privacy.redact_passwords = true;
+    let guard = make_guard();
+    guard.set_snapshot_for_test(fresh_snap(HashMap::new(), GuardDecision::ALLOWED));
+    let se = settings.clone();
+    let cs = CaptureService::new(
+        Arc::new(move || se.lock().unwrap().clone()),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard.clone(),
+        None,
+        None,
+        false,
+    );
+    let masks = cs.masks().len();
+    guard.require_rescan();
+    assert_eq!(masks + 1, cs.masks().len());
+    settings.lock().unwrap().privacy.redact_passwords = false;
+    assert_eq!(masks, cs.masks().len());
+    guard.start();
+    assert!(until(|| !guard.rescan_due(), Duration::from_secs(20)), "the scan ends the mask");
+    guard.require_rescan();
+    assert!(until(|| !guard.rescan_due(), Duration::from_secs(20)));
+    guard.stop();
+}
+
+#[test]
 fn s2_denied_foreground_still_refreshes_the_masks_of_other_monitors() {
     let _why = br_testwhy::why!("PRIVACY / S2 (aafcc58): while a denied window is foreground on one monitor, capture still posts mask-only grabs for other visible monitors except on session lock");
     assert!(CaptureService::refresh_masks_while_denied(GuardReason::DenyProcess));

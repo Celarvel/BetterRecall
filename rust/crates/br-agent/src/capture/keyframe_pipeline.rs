@@ -4,7 +4,7 @@
 //! Keyframe processing pipeline: dedup, OCR, redaction, replay sample hook, CPU-governed encode,
 //! and encrypted store persistence.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -365,10 +365,18 @@ struct MaskState {
     unchecked_at: HashMap<i32, i64>,
     read_ok_at: HashMap<i32, i64>,
     checked_stamp: HashMap<i32, i64>,
+    hidden: HashSet<i32>,
+    hidden_ms: i64,
+    hidden_seen: Option<i64>,
 }
 
 impl MaskState {
     const UNTRACKED_KEY: i32 = i32::MIN;
+
+    fn hide_keys<'a>(monitors: impl Iterator<Item = &'a i32>) -> HashSet<i32> {
+        let keys: HashSet<i32> = monitors.copied().collect();
+        if keys.is_empty() { HashSet::from([Self::UNTRACKED_KEY]) } else { keys }
+    }
 
     fn untracked(&self, monitor: i32) -> bool {
         self.tracked && !self.by_monitor.contains_key(&monitor)
@@ -784,6 +792,14 @@ impl PipelineInner {
         accepted
     }
 
+    // PRIVACY: called once the text masks of the read are set, so nothing shows between the two.
+    fn show_read(&self, monitor: i32) {
+        let mut ms = self.mask_state.lock().unwrap_or_else(|e| e.into_inner());
+        if ms.by_monitor.get(&monitor) == Some(&MASK_CHECKED) {
+            ms.hidden.remove(&monitor);
+        }
+    }
+
     fn set_ocr_missing(&self, missing: bool, any_text: bool) {
         let on = missing && !any_text;
         let mut ms = self.mask_state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1028,6 +1044,9 @@ impl KeyframePipeline {
                 unchecked_at: HashMap::new(),
                 read_ok_at: HashMap::new(),
                 checked_stamp: HashMap::new(),
+                hidden: HashSet::new(),
+                hidden_ms: 0,
+                hidden_seen: None,
             }),
             any_unchecked: AtomicBool::new(true),
             any_unchecked_at_ms: AtomicI64::new(tick_count64()),
@@ -1234,6 +1253,9 @@ impl KeyframePipeline {
         for &m in monitors {
             ms.by_monitor.insert(m, since);
         }
+        if !ms.hidden.is_empty() {
+            ms.hidden = MaskState::hide_keys(monitors.iter());
+        }
         self.inner.recompute_masks_locked(&mut ms);
     }
 
@@ -1249,6 +1271,39 @@ impl KeyframePipeline {
             *v = stamp;
         }
         self.inner.recompute_masks_locked(&mut ms);
+    }
+
+    // PRIVACY: a new redaction has not been looked for anywhere yet, so whole monitors stay black in the replay until a read that began after this call.
+    pub fn hide_until_read(&self) {
+        self.mark_all_unchecked();
+        let mut ms = self
+            .inner
+            .mask_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        ms.hidden = MaskState::hide_keys(ms.by_monitor.keys());
+        ms.hidden_ms = 0;
+        ms.hidden_seen = None;
+    }
+
+    pub fn hidden_monitors(&self) -> Vec<i32> {
+        let mut ms = self
+            .inner
+            .mask_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if ms.hidden.is_empty() {
+            return Vec::new();
+        }
+        let now = self.inner.now();
+        let step = ms.hidden_seen.map_or(0, |t| (now - t).clamp(0, 1000));
+        ms.hidden_seen = Some(now);
+        ms.hidden_ms += step;
+        if ms.hidden_ms >= Self::LOADING_FAILS_AFTER_MS {
+            ms.hidden.clear();
+            AgentLog::warn("no text read since a redaction was turned on: only the window in front stays black in the replay");
+        }
+        ms.hidden.iter().copied().collect()
     }
 
     pub fn masks_unchecked(&self) -> bool {
@@ -2382,6 +2437,9 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
             grab.monitor,
             RedactionMasks::to_desktop(&r.boxes, grab.width, grab.height, req.bounds),
         );
+    }
+    if mask_fresh && ocr.is_some() {
+        inner.show_read(grab.monitor);
     }
     inner
         .redacted_spans
