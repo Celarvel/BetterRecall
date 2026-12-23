@@ -8,6 +8,7 @@ use chrono::Timelike as _;
 use unicode_normalization::UnicodeNormalization;
 use crate::i18n::{tr, trf};
 use crate::mock::CaptureKind;
+use br_contracts::Feature;
 
 use crate::mock::CaptureItem;
 
@@ -32,8 +33,18 @@ impl TypeFilter {
         }
     }
 
-    pub fn from_index(idx: usize) -> Self {
-        Self::ALL.get(idx).copied().unwrap_or_default()
+    pub fn offered(current: Self, items: &[CaptureItem], on: impl Fn(Feature) -> bool) -> Vec<Self> {
+        Self::ALL
+            .into_iter()
+            .filter(|k| {
+                let feature = match k {
+                    Self::All | Self::Screen => return true,
+                    Self::Audio => Feature::Audio,
+                    Self::Replay => Feature::InstantReplay,
+                };
+                *k == current || on(feature) || items.iter().any(|i| k.matches(i.kind))
+            })
+            .collect()
     }
 
     fn matches(self, kind: CaptureKind) -> bool {
@@ -200,6 +211,21 @@ mod accent_tests {
         }
         let f = TimelineFilter { text: "Ecrira".into(), ..Default::default() };
         assert!(!f.matches(&item));
+    }
+
+    #[test]
+    fn lite_offers_only_types_it_can_have_w2() {
+        let _why = br_testwhy::why!("L80-16: the Timeline filter of BetterRecall Lite offered Audio and Replays, which it never saves; they are offered only when the edition has them or the day still holds some");
+        let agent = crate::mock::MockAgent::new(crate::mock::MockOptions::default());
+        let now = crate::mock::AgentApi::now(&agent);
+        let meta = crate::mock::AgentApi::timeline(&agent, now - chrono::Duration::days(7), now, 1).unwrap().remove(0);
+        let mut old = CaptureItem::from_meta(&meta, now);
+        old.kind = CaptureKind::Audio;
+        use TypeFilter::*;
+        assert_eq!(vec![All, Screen], TypeFilter::offered(All, &[], |_| false));
+        assert_eq!(vec![All, Screen, Audio], TypeFilter::offered(All, &[old], |_| false));
+        assert_eq!(vec![All, Screen, Replay], TypeFilter::offered(Replay, &[], |_| false));
+        assert_eq!(TypeFilter::ALL.to_vec(), TypeFilter::offered(All, &[], |_| true));
     }
 
     #[test]

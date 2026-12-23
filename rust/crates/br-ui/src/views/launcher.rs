@@ -1323,11 +1323,12 @@ impl LauncherView {
                 (items, sel)
             }
             ActiveDropdown::Kind => {
-                let items = KindFilter::ALL
+                let hears = crate::views::edition::hears(&self.agent.settings());
+                let items = KindFilter::offered(hears)
                     .iter()
-                    .map(|k| SharedString::from(k.label()))
+                    .map(|k| SharedString::from(k.label(hears)))
                     .collect();
-                let sel = KindFilter::ALL
+                let sel = KindFilter::offered(hears)
                     .iter()
                     .position(|&k| k == self.kind)
                     .unwrap_or(0);
@@ -2024,6 +2025,7 @@ impl LauncherView {
         };
 
         let open_kind = self.active_dropdown.map(|(w, _)| w);
+        let hears = crate::views::edition::hears(&self.agent.settings());
 
         let toggle = |which: ActiveDropdown| {
             cx.listener(move |this, _, _, cx| {
@@ -2060,7 +2062,7 @@ impl LauncherView {
                 div()
                     .relative()
                     .child(
-                        self.keyed_dropdown(FluentDropdownButton::new("filter-kind", self.kind.label()), ActiveDropdown::Kind, cx)
+                        self.keyed_dropdown(FluentDropdownButton::new("filter-kind", self.kind.label(hears)), ActiveDropdown::Kind, cx)
                             .min_w(px(130.0))
                             .open(open_kind == Some(ActiveDropdown::Kind))
                             .on_click(toggle(ActiveDropdown::Kind)),
@@ -2125,6 +2127,10 @@ impl LauncherView {
             let mut flat_cursor = 0usize;
             let mut sections: Vec<AnyElement> = Vec::with_capacity(self.groups.len());
 
+            let image_search = crate::views::edition::is_on(
+                br_contracts::Feature::ImageSearch,
+                &self.agent.settings(),
+            );
             let groups_snapshot: Vec<_> = self
                 .groups
                 .iter()
@@ -2132,7 +2138,7 @@ impl LauncherView {
                 .map(|(gi, g)| {
                     (
                         gi,
-                        g.kind.header(),
+                        g.kind.header(image_search),
                         g.total(),
                         g.has_more(),
                         g.visible().to_vec(),
