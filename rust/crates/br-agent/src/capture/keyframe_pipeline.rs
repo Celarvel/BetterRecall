@@ -75,6 +75,10 @@ pub trait KeyframeReader: Send + Sync {
         0
     }
 
+    fn restart_if_outdated(&self) -> bool {
+        false
+    }
+
     fn ocr_model(&self) -> Option<String> {
         None
     }
@@ -149,6 +153,10 @@ impl KeyframeReader for WorkerKeyframeReader {
 
     fn worker_run(&self) -> u64 {
         u64::from(self.worker.supervisor().pid())
+    }
+
+    fn restart_if_outdated(&self) -> bool {
+        self.worker.supervisor().drain_if_pending()
     }
 
     fn ocr_model(&self) -> Option<String> {
@@ -308,6 +316,7 @@ struct MaskState {
     worker_starting: bool,
     ocr_loading: bool,
     answered_run: Option<u64>,
+    loading_since: Option<(u64, i64)>,
     all_unchecked_since: i64,
     no_text_masks: bool,
     ocr_missing: bool,
@@ -883,6 +892,7 @@ pub struct KeyframePipeline {
 impl KeyframePipeline {
     pub const OCR_TIMEOUT: Duration = Duration::from_secs(30);
     pub const READS_WORKING_MS: i64 = 60_000;
+    pub const LOADING_FAILS_AFTER_MS: i64 = 300_000;
     pub const MAX_OCR_TIMEOUT_FACTOR: u32 = 4;
     pub const CHANNEL_CAPACITY: usize = 6;
     pub const HOLD_PER_MONITOR: usize = 3;
@@ -969,6 +979,7 @@ impl KeyframePipeline {
                 worker_starting: false,
                 ocr_loading: false,
                 answered_run: None,
+                loading_since: None,
                 all_unchecked_since: 0,
                 no_text_masks: false,
                 ocr_missing: false,
@@ -1914,9 +1925,10 @@ fn log_ocr_unavailable(last_missing_log: &mut i64, now: i64, why: &str, any_text
     }
 }
 
-fn log_ocr_failing_if_due(inner: &PipelineInner, why: &str, any_text: bool) {
+fn log_ocr_failing_if_due(inner: &PipelineInner, outcome: &OcrReadOutcome, any_text: bool) {
+    let why = &outcome.why;
     let held = why.contains(crate::worker::worker_supervisor::MODELS_REMOVED_PAUSE)
-        || why.starts_with(crate::worker::worker_connection::MODEL_LOADING);
+        || outcome.loading;
     if !held && inner.ocr_health.failed() {
         AgentLog::warn(&format!(
             "text recognition failing ({}+ reads in a row, last: {why}): {}",
@@ -2060,7 +2072,7 @@ fn process_grab(
             if red.any_text() {
                 inner.mark_unchecked(p.grab.monitor, p.grab.grab_ticks);
             }
-            log_ocr_failing_if_due(inner, &outcome.why, red.any_text());
+            log_ocr_failing_if_due(inner, &outcome, red.any_text());
             // PRIVACY: OCR failed while text redaction is enabled, so fail closed: hold only eligible timeouts for retry and drop everything else so nothing unredacted is stored. While the model loads, the frame is dropped with redaction off too and grabbed again, so it is not saved without text.
             if red.any_text() || outcome.loading {
                 if outcome.timed_out
@@ -2192,7 +2204,7 @@ fn retry_held_frame(
             if red.any_text() {
                 inner.mark_unchecked(held.p.grab.monitor, held.p.grab.grab_ticks);
             }
-            log_ocr_failing_if_due(inner, &outcome.why, red.any_text());
+            log_ocr_failing_if_due(inner, &outcome, red.any_text());
             // PRIVACY: if retry OCR fails while text redaction is required, re-hold only within `max_age` and otherwise drop the frame rather than storing it unredacted. A model that still loads is no reason to store it without text either.
             if red.any_text() || outcome.loading {
                 let now = inner.now();
@@ -2577,6 +2589,9 @@ fn read_ocr(
         let first = {
             let mut ms = inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
             let first = ms.answered_run != Some(run);
+            if first && ms.loading_since.is_none_or(|(r, _)| r != run) {
+                ms.loading_since = Some((run, inner.now()));
+            }
             if first && !inner.ocr_health.failing() {
                 ms.ocr_loading = true;
             }
@@ -2598,11 +2613,44 @@ fn read_ocr(
             &tok,
         );
         cs.cancel();
+        let mut stuck = false;
         if first || !matches!(read_res, Err(WorkerError::Cancelled)) {
             let loading = matches!(read_res, Err(ref e) if e.model_loading());
             let mut ms = inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
-            ms.ocr_loading = loading;
+            if loading {
+                let now = inner.now();
+                let (_, since) = *ms.loading_since.get_or_insert((run, now));
+                stuck = now - since >= KeyframePipeline::LOADING_FAILS_AFTER_MS;
+            } else if !matches!(read_res, Err(WorkerError::Cancelled)) {
+                ms.loading_since = None;
+            }
+            ms.ocr_loading = loading && !stuck;
             ms.answered_run = (!loading).then_some(run);
+        }
+        // PRIVACY: this worker may have started with the settings from before a change, so another engine can have read. The screen is grabbed again; that grab waits for the new worker, which starts with no restart pending.
+        if read_res.is_ok() && reader.restart_if_outdated() {
+            return OcrReadOutcome {
+                result: None,
+                permanent: false,
+                timed_out: false,
+                loading: true,
+                first: false,
+                why: "the settings changed during the read".to_string(),
+            };
+        }
+        // PRIVACY: a load that never ends would drop every screen in silence, so after a while it counts as a failed read, which has a banner and a notification.
+        if stuck {
+            return OcrReadOutcome {
+                result: None,
+                permanent: false,
+                timed_out: false,
+                loading: false,
+                first: false,
+                why: format!(
+                    "the model is still loading after {} minutes",
+                    KeyframePipeline::LOADING_FAILS_AFTER_MS / 60_000
+                ),
+            };
         }
         match read_res {
             Ok(r) => {

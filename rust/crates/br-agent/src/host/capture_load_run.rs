@@ -265,6 +265,10 @@ impl KeyframeReader for MeasuredReader {
         self.inner.worker_run()
     }
 
+    fn restart_if_outdated(&self) -> bool {
+        self.inner.restart_if_outdated()
+    }
+
     fn ocr_model(&self) -> Option<String> {
         self.inner.ocr_model()
     }
