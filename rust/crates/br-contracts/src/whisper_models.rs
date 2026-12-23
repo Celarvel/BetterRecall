@@ -25,6 +25,10 @@ pub fn component_id(model: &str) -> &'static str {
     }
 }
 
+pub fn is_speech_component(id: &str) -> bool {
+    id == VAD_COMPONENT || MODELS.iter().any(|m| component_id(m) == id)
+}
+
 pub fn audio_model(setting: &str, cap: WhisperRule, installed: &dyn Fn(&str) -> bool) -> &'static str {
     let s = setting.trim().to_ascii_lowercase();
     if let Some(m) = MODELS.iter().copied().find(|m| *m == s) {
