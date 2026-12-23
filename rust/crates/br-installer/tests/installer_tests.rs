@@ -4578,6 +4578,24 @@ fn uninstall_everything(env: &TestEnv, settings: serde_json::Value) -> Outcome {
 }
 
 #[test]
+fn data_kept_by_an_uninstall_is_deleted_without_the_app_w2() {
+    let _why = br_testwhy::why!("PRIVACY / W2: data kept by an uninstall could not be deleted with Setup; Setup sees it and the same delete works while no app is installed");
+    let env = TestEnv::new("data-only");
+    assert!(!br_installer::edition::has_kept_data(&env.ctx));
+    fs::create_dir_all(&env.ctx.home).unwrap();
+    fs::write(DataPaths::settings_file(&env.ctx.home), "{}").unwrap();
+    fs::write(DataPaths::store_db(&env.ctx.home), b"rows").unwrap();
+    assert!(br_installer::edition::has_kept_data(&env.ctx) && !env.ctx.install_dir.exists());
+    let opts = UninstallOpts { delete_data: true, ..Default::default() };
+    let Outcome::Uninstalled { data_left, .. } = uninstall(&env.ctx, &opts).expect("delete") else {
+        panic!("not an uninstall")
+    };
+    assert!(data_left.is_empty(), "{data_left:?}");
+    assert!(!DataPaths::store_db(&env.ctx.home).exists());
+    assert!(!br_installer::edition::has_kept_data(&env.ctx));
+}
+
+#[test]
 fn delete_everything_clears_replays_in_a_folder_used_earlier() {
     let _why = br_testwhy::why!("R3 uninstall with data removal missed clips in a replay folder used before the setting changed; it reads the remembered folders");
     let env = TestEnv::new("r3-old-replays");
