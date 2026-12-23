@@ -151,6 +151,8 @@ pub struct KeyVault {
     hello_available: Arc<AtomicBool>,
     hello_checked: Arc<AtomicBool>,
     tpm_key_at_risk: AtomicBool,
+    tpm_key_lost: AtomicBool,
+    own_file: Mutex<Vec<u8>>,
     dpapi_fallback_notice: AtomicBool,
     wrong_account: AtomicBool,
     tpm: Mutex<Arc<dyn TpmProvider>>,
@@ -283,6 +285,8 @@ impl KeyVault {
             hello_available,
             hello_checked,
             tpm_key_at_risk: AtomicBool::new(false),
+            tpm_key_lost: AtomicBool::new(false),
+            own_file: Mutex::new(Vec::new()),
             dpapi_fallback_notice: AtomicBool::new(false),
             wrong_account: AtomicBool::new(false),
             tpm: Mutex::new(Arc::new(Win32TpmProvider)),
@@ -441,6 +445,19 @@ impl KeyVault {
 
     pub fn tpm_key_at_risk(&self) -> bool {
         self.tpm_key_at_risk.load(Ordering::Acquire)
+    }
+
+    // PRIVACY: true only when the TPM refused the very file this process wrote or loaded; a missing, blocked or changed file does not count, because anyone at the PC can cause that.
+    pub fn tpm_key_lost(&self) -> bool {
+        self.tpm_key_at_risk() && self.tpm_key_lost.load(Ordering::Acquire)
+    }
+
+    fn is_own_file(&self, bytes: &[u8]) -> bool {
+        *self.own_file.lock().unwrap_or_else(|e| e.into_inner()) == bytes
+    }
+
+    fn note_own_file(&self, bytes: Vec<u8>) {
+        *self.own_file.lock().unwrap_or_else(|e| e.into_inner()) = bytes;
     }
 
     pub fn dpapi_fallback_notice(&self) -> bool {
@@ -822,6 +839,7 @@ impl KeyVault {
             Err(_) => return true,
         };
         let Ok(bytes) = fs::read(&self.key_file) else {
+            self.tpm_key_lost.store(false, Ordering::Release);
             self.tpm_key_at_risk.store(true, Ordering::Release);
             Log::warn("TPM health check failed: key file could not be read");
             return false;
@@ -849,6 +867,11 @@ impl KeyVault {
         if replaced {
             return !self.tpm_key_at_risk.load(Ordering::Acquire);
         }
+        let refused = !matches!(
+            unwrapped,
+            Err(UnwrapTpmErr::Transient(_) | UnwrapTpmErr::Damaged(_))
+        );
+        self.tpm_key_lost.store(refused && self.is_own_file(&bytes), Ordering::Release);
         match unwrapped {
             Ok(k) => {
                 let matched = k
@@ -879,6 +902,11 @@ impl KeyVault {
             ));
         }
         let mut st = self.gate.lock().expect("vault gate");
+        if st.file_mode == Some(Self::MODE_PASSPHRASE) {
+            return Err(CryptoError::InvalidState(
+                "The key already has a passphrase.".to_string(),
+            ));
+        }
         let was_tpm = st.file_mode == Some(Self::MODE_TPM);
         {
             let Some(ref key) = st.key else {
@@ -988,6 +1016,7 @@ impl KeyVault {
                 self.wrong_account.store(false, Ordering::Release);
                 st.tpm_transient_attempts = 0;
                 self.set_loaded_locked(&mut st, loaded, mode);
+                self.note_own_file(bytes.clone());
                 self.ensure_owner_sid_written();
                 Log::info(&format!("data key loaded, protection {mode}"));
                 self.reseal_rsa_file_locked(&st);
@@ -1501,6 +1530,7 @@ impl KeyVault {
             ));
         }
         win32::move_durable(&tmp, &self.key_file)?;
+        self.note_own_file(file);
         self.write_owner_sid();
         Ok(())
     }
