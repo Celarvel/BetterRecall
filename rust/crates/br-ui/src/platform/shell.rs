@@ -111,7 +111,19 @@ fn toml_handler() -> Option<String> {
 }
 
 pub fn has_video_app() -> bool {
-    !handler(w!(".mp4"), PCWSTR::null()).is_some_and(|exe| is_app_picker(&exe))
+    opens_in_an_app(w!(".mp4"))
+}
+
+fn opens_in_an_app(ext: PCWSTR) -> bool {
+    use windows::Win32::UI::Shell::{ASSOCSTR_EXECUTABLE, ASSOCSTR_PROGID};
+    names_an_app(
+        assoc(ASSOCSTR_PROGID, ext, PCWSTR::null()).as_deref(),
+        assoc(ASSOCSTR_EXECUTABLE, ext, PCWSTR::null()).as_deref(),
+    )
+}
+
+fn names_an_app(prog_id: Option<&str>, exe: Option<&str>) -> bool {
+    prog_id.is_some_and(|id| !id.eq_ignore_ascii_case("Unknown")) && !exe.is_some_and(is_app_picker)
 }
 
 fn is_app_picker(exe: &str) -> bool {
@@ -119,14 +131,18 @@ fn is_app_picker(exe: &str) -> bool {
 }
 
 fn handler(ext: PCWSTR, verb: PCWSTR) -> Option<String> {
-    use windows::Win32::UI::Shell::{ASSOCF_NONE, ASSOCSTR_EXECUTABLE, AssocQueryStringW};
+    assoc(windows::Win32::UI::Shell::ASSOCSTR_EXECUTABLE, ext, verb)
+}
+
+fn assoc(what: windows::Win32::UI::Shell::ASSOCSTR, ext: PCWSTR, verb: PCWSTR) -> Option<String> {
+    use windows::Win32::UI::Shell::{ASSOCF_NONE, AssocQueryStringW};
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
     // SAFETY: ext is a static UTF-16 literal, verb is one or null; buf holds len writable UTF-16 units.
     let hr = unsafe {
         AssocQueryStringW(
             ASSOCF_NONE,
-            ASSOCSTR_EXECUTABLE,
+            what,
             ext,
             verb,
             Some(windows::core::PWSTR(buf.as_mut_ptr())),
@@ -222,5 +238,20 @@ pub fn windows_build_string() -> String {
             "{}.{}.{}",
             info.dwMajorVersion, info.dwMinorVersion, info.dwBuildNumber
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_type_without_an_app_is_told_apart() {
+        let _why = br_testwhy::why!("V1 (B13): a failing file type query counted as 'there is a video app', so Play opened nothing; no program id or 'Unknown' means no app, and a Store app has a program id but no executable");
+        assert!(names_an_app(Some("AppX6eg8h5sxqq90pv53845wmnbewywdqq5h"), None));
+        assert!(names_an_app(Some("VLC.mp4"), Some(r"C:\Program Files\VideoLAN\VLC\vlc.exe")));
+        assert!(!names_an_app(Some("Unknown"), Some(r"C:\Windows\System32\OpenWith.exe")));
+        assert!(!names_an_app(None, None));
+        assert!(!names_an_app(Some("some.id"), Some(r"C:\Windows\System32\OpenWith.exe")));
     }
 }

@@ -53,6 +53,7 @@ pub trait KeyframeSubsystem: Send + Sync {
     fn mark_all_unchecked(&self);
     fn clear_hold(&self, why: &str);
     fn ocr_not_installed(&self) -> bool;
+    fn windows_ocr_unusable(&self) -> bool;
     fn drop_counts(&self) -> KeyframeDropCounts;
     fn ocr_failing(&self) -> bool;
     fn entities_missing(&self) -> bool;

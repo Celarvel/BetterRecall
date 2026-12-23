@@ -468,6 +468,7 @@ struct PipelineInner {
     hold_dropped_age: AtomicI64,
     hold_cleared: AtomicI64,
     ocr_installed: Arc<AtomicBool>,
+    windows_ocr_unusable: AtomicBool,
     agent_eco_qos: AtomicBool,
     governor: Mutex<Option<EncodeGovernor<PendingEncode>>>,
     budget_deferred: AtomicU64,
@@ -1030,6 +1031,7 @@ impl KeyframePipeline {
             hold_dropped_age: AtomicI64::new(0),
             hold_cleared: AtomicI64::new(0),
             ocr_installed: Arc::new(AtomicBool::new(false)),
+            windows_ocr_unusable: AtomicBool::new(false),
             agent_eco_qos: AtomicBool::new(true),
             governor: Mutex::new(None),
             budget_deferred: AtomicU64::new(0),
@@ -1503,6 +1505,10 @@ impl KeyframePipeline {
             .no_text_masks
     }
 
+    pub fn windows_ocr_unusable(&self) -> bool {
+        self.inner.windows_ocr_unusable.load(Ordering::Acquire)
+    }
+
     pub fn waiting_lanes_summary(&self) -> String {
         self.inner
             .reader
@@ -1613,6 +1619,10 @@ impl KeyframeSubsystem for KeyframePipeline {
 
     fn ocr_not_installed(&self) -> bool {
         KeyframePipeline::ocr_not_installed(self)
+    }
+
+    fn windows_ocr_unusable(&self) -> bool {
+        KeyframePipeline::windows_ocr_unusable(self)
     }
 
     fn drop_counts(&self) -> KeyframeDropCounts {
@@ -2528,7 +2538,7 @@ fn read_ocr(
     entities: bool,
     ct: &CancelToken,
 ) -> OcrReadOutcome {
-    (|| -> OcrReadOutcome {
+    let outcome = (|| -> OcrReadOutcome {
         let needs_start = !reader.is_ready();
         if needs_start {
             let mut ms = inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
@@ -2620,7 +2630,13 @@ fn read_ocr(
             }
             Err(e) => map_worker_err(e, inner.ocr_installed.load(Ordering::Acquire)),
         }
-    })()
+    })();
+    if outcome.result.is_some() || outcome.why.starts_with("Model not installed") {
+        inner
+            .windows_ocr_unusable
+            .store(outcome.result.is_none() && outcome.why.contains("windows-ocr"), Ordering::Release);
+    }
+    outcome
 }
 
 fn map_worker_err(e: WorkerError, ocr_installed: bool) -> OcrReadOutcome {

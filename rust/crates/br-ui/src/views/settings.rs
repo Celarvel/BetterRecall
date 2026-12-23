@@ -2658,7 +2658,7 @@ impl SettingsShellView {
                 s.developer.mode,
                 br_contracts::developer::machine_flag_present(),
             ),
-            ocr_ready: ocr_ready(&s, &self.agent.models_list()),
+            ocr_ready: ocr_ready(&s, &self.agent.models_list(), &self.agent.status().warnings),
             hello_available: self.pw_status.hello_available,
             password_set: self.pw_status.set,
         };
@@ -5100,6 +5100,17 @@ impl SettingsShellView {
         if matches!(group, "redaction" | "privacy") {
             cards.push(
                 crate::views::protections::redaction_limits_bar("settings-redaction-limits")
+                    .available_width(settings_bar_w)
+                    .into_any_element(),
+            );
+        }
+
+        if group == "redaction"
+            && let Some(note) = crate::views::protections::text_reading_off_note(&self.editor.working)
+        {
+            cards.push(
+                FluentInfoBar::new("settings-redaction-no-ocr", InfoBarSeverity::Warning, "", note)
+                    .closable(false)
                     .available_width(settings_bar_w)
                     .into_any_element(),
             );

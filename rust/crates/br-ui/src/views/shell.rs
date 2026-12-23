@@ -2301,6 +2301,14 @@ impl Render for MainShell {
                             }),
                         );
                     }
+                    if w.code.starts_with("ocr-windows-language") {
+                        bar = bar.action(
+                            tr("Text recognition"),
+                            cx.listener(|this, _, window, cx| {
+                                this.navigate(Page::Settings, Some("ocr".to_string()), window, cx);
+                            }),
+                        );
+                    }
                     if is_text_recognition_warning(&w.code) {
                         bar = bar.action(
                             if ocr_retry_busy { tr("Retrying...") } else { tr("Retry") },
@@ -3279,6 +3287,16 @@ pub fn warning_banners(codes: &[String], build: u32) -> Vec<WarningBanner> {
                 true,
                 false,
             ),
+            "ocr-windows-language" | "ocr-windows-language-dropping" => (
+                if c == "ocr-windows-language" {
+                    tr("Screens are saved without text redaction").to_string()
+                } else {
+                    tr("New screens are not being saved").to_string()
+                },
+                tr("Windows has no language with text recognition installed, so private text cannot be found. Add a language in Windows Settings > Time & language > Language & region, or choose BetterRecall OCR in Settings > Capture & Search > Text recognition.").to_string(),
+                true,
+                false,
+            ),
             "ocr-failing" => (
                 tr("Text recognition is failing").to_string(),
                 tr("Screens are saved without their text, so text search and on-screen redaction miss them. Retry, or open the log for details.").to_string(),
@@ -3415,7 +3433,10 @@ pub fn warning_banners(codes: &[String], build: u32) -> Vec<WarningBanner> {
                 false,
             ),
         };
-        let closable = c != "ocr-failing-dropping";
+        let closable = !matches!(
+            c,
+            "ocr-failing-dropping" | "ocr-missing" | "ocr-windows-language" | "ocr-windows-language-dropping"
+        );
         let severity = if is_informational_warning(c) {
             InfoBarSeverity::Informational
         } else if error {
@@ -3593,6 +3614,22 @@ mod warning_banner_tests {
         assert_eq!(InfoBarSeverity::Error, b[0].severity);
         assert!(b[0].message.contains("Settings > Inference & Performance > Models"));
         assert!(!is_text_recognition_warning("ocr-missing"), "a retry cannot help");
+        assert!(!b[0].closable, "V3: the banner could be closed while screens were still saved unredacted");
+    }
+
+    #[test]
+    fn a_missing_windows_text_language_gets_advice_that_helps() {
+        let _why = br_testwhy::why!("V4 (B17): with Windows OCR and no usable language the banner said 'download the model', which did not help and then dropped every screen; it names the language and BetterRecall OCR instead");
+        for (code, title) in [
+            ("ocr-windows-language", "Screens are saved without text redaction"),
+            ("ocr-windows-language-dropping", "New screens are not being saved"),
+        ] {
+            let b = banners(&[code.to_string()]);
+            assert_eq!(title, b[0].title);
+            assert_eq!(InfoBarSeverity::Error, b[0].severity);
+            assert!(b[0].message.contains("Language & region") && b[0].message.contains("BetterRecall OCR"));
+            assert!(!b[0].closable && !is_text_recognition_warning(code));
+        }
     }
 
     #[test]

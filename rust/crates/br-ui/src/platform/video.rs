@@ -547,6 +547,10 @@ fn seek_start_ms(target_ms: i64, duration_ms: i64) -> i64 {
     if duration_ms > 0 { target_ms.min(duration_ms - 1_000).max(0) } else { target_ms.max(0) }
 }
 
+fn still_retry_ms(at_ms: i64, duration_ms: i64, has_picture: bool, retried: bool) -> Option<i64> {
+    (!has_picture && !retried && at_ms > 0).then(|| (seek_start_ms(at_ms, duration_ms) - 5_000).max(0))
+}
+
 fn seek_reader(reader: &IMFSourceReader, target_ms: i64, duration_ms: i64) -> Result<(), String> {
     let pos_100ns = seek_start_ms(target_ms, duration_ms).saturating_mul(10_000);
     let prop = PROPVARIANT {
@@ -764,6 +768,7 @@ fn decode_loop(
     let mut sound = audio_timeline(audio.as_ref(), mono_base_ms);
     let mut still_at: Option<i64> = None;
     let mut still_last: Option<IMFSample> = None;
+    let mut still_retried = false;
     let mut needs_frame = true;
     let mut mono_start = Instant::now();
 
@@ -835,6 +840,7 @@ fn decode_loop(
                     }
                     if needs_frame {
                         still_at = Some(mono_base_ms);
+                        still_retried = false;
                     }
                 }
                 PlayAction::Restart => {
@@ -868,6 +874,7 @@ fn decode_loop(
                     }
                     needs_frame = true;
                     still_at = Some(clamped);
+                    still_retried = false;
                     still_last = None;
                     mono_base_ms = clamped;
                     mono_start = Instant::now();
@@ -917,6 +924,7 @@ fn decode_loop(
                     sound = audio_timeline(a.as_ref(), target);
                     needs_frame = true;
                     still_at = Some(target);
+                    still_retried = false;
                     still_last = None;
                     audio = a;
                     reader = Some(r);
@@ -1049,6 +1057,13 @@ fn decode_loop(
                 continue;
             }
             if let Some(at) = still_at.take() {
+                if let Some(earlier) = still_retry_ms(at, duration_ms, still_last.is_some(), still_retried)
+                    && seek_reader(rd, earlier, duration_ms).is_ok()
+                {
+                    still_retried = true;
+                    still_at = Some(at);
+                    continue;
+                }
                 if let Some(image) = still_last.take().and_then(|s| convert_sample(&s, video_fmt)) {
                     show_still(shared, image, at);
                     needs_frame = false;
@@ -1190,7 +1205,7 @@ fn current_clock_ms(
 
 #[cfg(test)]
 mod tests {
-    use super::clamp_offset_ms;
+    use super::{clamp_offset_ms, still_retry_ms};
 
     #[test]
     fn clamp_offset_respects_known_duration() {
@@ -1200,6 +1215,16 @@ mod tests {
         assert_eq!(clamp_offset_ms(4_200, 10_000), 4_200);
         assert_eq!(clamp_offset_ms(10_000, 10_000), 10_000);
         assert_eq!(clamp_offset_ms(25_000, 10_000), 10_000);
+    }
+
+    #[test]
+    fn a_still_past_the_last_picture_looks_once_more_earlier() {
+        let _why = br_testwhy::why!("V5 (B15): when the pictures end more than a second before the clip, a still at the end found none and stayed black; it seeks once more a few seconds earlier and never loops");
+        assert_eq!(Some(3_000), still_retry_ms(9_000, 9_000, false, false));
+        assert_eq!(Some(0), still_retry_ms(2_000, 2_000, false, false));
+        assert_eq!(None, still_retry_ms(9_000, 9_000, false, true));
+        assert_eq!(None, still_retry_ms(9_000, 9_000, true, false));
+        assert_eq!(None, still_retry_ms(0, 9_000, false, false));
     }
 
     #[test]

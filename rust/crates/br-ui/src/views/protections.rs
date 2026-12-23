@@ -25,10 +25,13 @@ pub struct ProtectionContext {
 
 pub const NO_UNLOCK: &str = "no-unlock";
 
-pub fn ocr_ready(s: &Settings, models: &crate::mock::ModelsList) -> bool {
+pub fn ocr_ready(s: &Settings, models: &crate::mock::ModelsList, warnings: &[String]) -> bool {
     s.ocr.enabled
-        && (s.ocr.engine == "windows"
-            || models.components.iter().any(|c| c.id == "ocr" && c.state == "complete"))
+        && if s.ocr.engine == "windows" {
+            !warnings.iter().any(|w| w.starts_with("ocr-windows-language"))
+        } else {
+            models.components.iter().any(|c| c.id == "ocr" && c.state == "complete")
+        }
 }
 
 // PRIVACY: Report only enforced protections; omit unlock in dev mode, redaction without OCR, and local-only if anything can send captures out.
@@ -162,6 +165,25 @@ pub fn protection_lines(s: &Settings, ctx: ProtectionContext) -> Vec<ProtectionL
 }
 
 
+pub fn text_reading_off_note(s: &Settings) -> Option<&'static str> {
+    let names = crate::views::edition::is_on(Feature::NameRedaction, s);
+    let p = &s.privacy;
+    let redacts = p.redact_passwords
+        || p.redact_cards
+        || p.redact_ids
+        || p.redact_birth_dates
+        || p.redact_emails
+        || p.redact_phones
+        || (names && (p.redact_names || p.redact_addresses));
+    (!s.ocr.enabled && redacts).then(|| {
+        if crate::views::edition::is_on(Feature::Audio, s) {
+            tr("Text recognition is off. Redaction covers window titles, speech and password boxes, but not other text in saved pictures.")
+        } else {
+            tr("Text recognition is off. Redaction covers window titles and password boxes, but not other text in saved pictures.")
+        }
+    })
+}
+
 pub fn redaction_limits_bar(id: &'static str) -> crate::fluent::controls::FluentInfoBar {
     crate::fluent::controls::FluentInfoBar::new(
         id,
@@ -268,6 +290,33 @@ mod tests {
     }
 
     #[test]
+    fn redaction_says_what_it_covers_while_text_reading_is_off() {
+        let _why = br_testwhy::why!("V2 (B17): with 'Read text in screenshots' off screens were saved with readable text while the Redaction page showed the switches as On and said nothing");
+        let mut s = Settings::default();
+        s.ocr.enabled = true;
+        assert_eq!(None, text_reading_off_note(&s));
+        s.ocr.enabled = false;
+        assert!(text_reading_off_note(&s).unwrap().contains("speech"));
+        s.inference.edition = "lite".to_string();
+        assert!(!text_reading_off_note(&s).unwrap().contains("speech"));
+        s.inference.edition = "full".to_string();
+        let p = &mut s.privacy;
+        for on in [
+            &mut p.redact_passwords,
+            &mut p.redact_cards,
+            &mut p.redact_ids,
+            &mut p.redact_birth_dates,
+            &mut p.redact_emails,
+            &mut p.redact_phones,
+            &mut p.redact_names,
+            &mut p.redact_addresses,
+        ] {
+            *on = false;
+        }
+        assert_eq!(None, text_reading_off_note(&s));
+    }
+
+    #[test]
     fn redaction_line_needs_ocr() {
         let _why = br_testwhy::why!("documented: Protections summary claims redaction protection only when OCR is ready so users are not misled (agents.md 3.12)");
         let mut s = Settings::default();
@@ -275,6 +324,32 @@ mod tests {
         assert!(ids(&protection_lines(&s, ready())).contains(&"redaction"));
         let no_ocr = ProtectionContext { ocr_ready: false, ..ready() };
         assert!(!ids(&protection_lines(&s, no_ocr)).contains(&"redaction"));
+    }
+
+    #[test]
+    fn windows_text_recognition_without_a_language_is_not_ready() {
+        let _why = br_testwhy::why!("V4 (B17): the protections list promised blacked out text for Windows OCR although Windows had no usable language");
+        let mut s = Settings::default();
+        s.ocr.enabled = true;
+        s.ocr.engine = "windows".to_string();
+        let models = crate::mock::ModelsList {
+            models_dir: String::new(),
+            repo: String::new(),
+            revision: String::new(),
+            components: Vec::new(),
+            full_bytes: 0,
+            minimal_bytes: 0,
+            lite_bytes: 0,
+            variant_bytes: 0,
+            free_bytes: 0,
+            downloading: false,
+            needed: Vec::new(),
+            waits_for_unmetered: Vec::new(),
+        };
+        assert!(ocr_ready(&s, &models, &[]));
+        for code in ["ocr-windows-language", "ocr-windows-language-dropping"] {
+            assert!(!ocr_ready(&s, &models, &[code.to_string()]));
+        }
     }
 
     #[test]

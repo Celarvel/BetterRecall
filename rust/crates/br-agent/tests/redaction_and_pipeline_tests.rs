@@ -4595,6 +4595,51 @@ fn no_text_redaction_stores_without_text_unchanged() {
 }
 
 #[test]
+fn a_missing_windows_text_language_is_remembered_until_a_read_works() {
+    let _why = br_testwhy::why!("V4 (B17): the agent did not tell a missing Windows text recognition language from a missing model, so the banner gave advice that did not help; the pipeline remembers which one the worker named");
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let reader = SwitchReader::with_answer(|| Err(WorkerError::Reply("Model not installed: windows-ocr.".to_string())));
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(Settings::default),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    assert!(!pipe.windows_ocr_unusable());
+    pipe.post(white_grab(0, 64, 32, None, 1, None));
+    assert!(until(|| pipe.ocr_unavailable() == 1, Duration::from_secs(5)));
+    assert!(pipe.ocr_not_installed() && pipe.windows_ocr_unusable());
+
+    reader.set_answer(|| Err(WorkerError::Reply("Model not installed: ocr.".to_string())));
+    pipe.post(white_grab(0, 64, 32, None, 2, Some(10)));
+    assert!(until(|| pipe.ocr_unavailable() == 2, Duration::from_secs(5)));
+    assert!(pipe.ocr_not_installed() && !pipe.windows_ocr_unusable());
+
+    pipe.set_ocr_installed(true);
+    reader.set_answer(|| Err(WorkerError::Reply("Model not installed: windows-ocr.".to_string())));
+    pipe.post(white_grab(0, 64, 32, None, 3, Some(20)));
+    assert!(until(|| pipe.windows_ocr_unusable(), Duration::from_secs(5)));
+    assert!(until(|| !pipe.ocr_not_installed(), Duration::from_secs(5)));
+
+    reader.set_answer(|| {
+        Ok(OcrResult {
+            lines: Vec::new(),
+            engine: "windows".to_string(),
+            ms: 1.0,
+            entities_missing: false,
+            model: None,
+        })
+    });
+    pipe.post(white_grab(0, 64, 32, None, 4, Some(30)));
+    assert!(until(|| pipe.ocr_read() == 1, Duration::from_secs(5)));
+    assert!(!pipe.windows_ocr_unusable());
+    pipe.stop();
+}
+
+#[test]
 fn permanent_missing_ocr_sets_ocr_not_installed() {
     let _why = br_testwhy::why!("P1 (8b810a0): Model not installed: ocr. sets ocr_not_installed() for UI/status reporting and clears it once a subsequent OCR read succeeds (agents.md 3.2)");
     let mut s = Settings::default();
