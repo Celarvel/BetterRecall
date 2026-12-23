@@ -539,7 +539,7 @@ impl RuleGraph {
             Some(Value::String(s)) => vec![s.value().to_ascii_lowercase()],
             _ => Vec::new(),
         };
-        if kinds.is_empty() { source.to_string() } else { [source, "entity="].join(" ") + &kinds.join(",") }
+        if kinds.is_empty() { source.to_string() } else { format!("{source} {}={}", "entity", kinds.join(",")) }
     }
 
     pub fn set_trigger(&mut self, key: &str, v: Option<Value>) {
