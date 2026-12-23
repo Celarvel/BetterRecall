@@ -214,6 +214,7 @@ pub struct TimelineView {
     filter_open: Option<FilterBox>,
     filter_hi: Option<usize>,
     filter_bounds: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<FilterBox, gpui::Bounds<gpui::Pixels>>>>,
+    cal_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     filter_input: Option<(gpui::Entity<InputState>, gpui::Subscription)>,
     last_lang: &'static str,
     scroll_velocity: ScrollVelocity,
@@ -272,6 +273,7 @@ impl TimelineView {
             filter_open: None,
             filter_hi: None,
             filter_bounds: Default::default(),
+            cal_bounds: Default::default(),
             filter_input: None,
             last_lang: crate::i18n::current(),
             scroll_velocity: ScrollVelocity::default(),
@@ -1711,6 +1713,7 @@ impl TimelineView {
         );
         Some(crate::fluent::controls::render_popup_layer(
             "timeline-filter-backdrop",
+            anchor,
             crate::fluent::controls::below_anchor(anchor, 4.0, popup),
             cx.listener(|this, _, _, cx| {
                 this.filter_open = None;
@@ -2265,19 +2268,24 @@ impl Render for TimelineView {
                     })),
             )
             .child(
-                FluentCalendarDatePicker::new(
-                    "timeline-day-picker",
-                    format_short_naive_date(self.day),
-                )
-                .open(self.cal_open)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.cal_open = !this.cal_open;
-                    this.cal_year = this.day.year();
-                    this.cal_month = this.day.month();
-                    this.card_menu = None;
-                    this.filter_open = None;
-                    cx.notify();
-                })),
+                div()
+                    .relative()
+                    .child(
+                        FluentCalendarDatePicker::new(
+                            "timeline-day-picker",
+                            format_short_naive_date(self.day),
+                        )
+                        .open(self.cal_open)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.cal_open = !this.cal_open;
+                            this.cal_year = this.day.year();
+                            this.cal_month = this.day.month();
+                            this.card_menu = None;
+                            this.filter_open = None;
+                            cx.notify();
+                        })),
+                    )
+                    .child(crate::fluent::controls::bounds_probe(&self.cal_bounds)),
             )
             .child(
                 FluentButton::new("timeline-next-day")
@@ -2670,6 +2678,7 @@ impl Render for TimelineView {
             );
             crate::fluent::controls::render_popup_layer(
                 "timeline-cal-backdrop",
+                self.cal_bounds.get(),
                 div().absolute().left(px(70.0)).top(px(94.0)).occlude().child(popup),
                 cx.listener(|this, _, _, cx| {
                     this.cal_open = false;
