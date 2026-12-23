@@ -540,7 +540,7 @@
  "Description ({0})": "説明 ({0})",
  "Desktop duplication keeps failing, so Windows screen capture is used instead. This goes away by itself when desktop duplication works again.": "デスクトップ複製が繰り返し失敗しているため、代わりに Windows の画面キャプチャを使用しています。デスクトップ複製が復旧すると、この表示は自動的に消えます。",
  "Destination: {0}": "保存先: {0}",
- "Destroys the encryption key and deletes every capture, keyframe, transcript and saved replay, all AI chats, all Recall Gate rules with their saved variables, the search history and the audit log. Nothing can be recovered.": "暗号化キーを破棄し、すべてのキャプチャ、キーフレーム、文字起こし、保存済みリプレイ、すべての AI チャット、すべての Recall Gate ルールとその保存済み変数、検索履歴、監査ログを削除します。復元はできません。",
+ "Destroys the encryption key and deletes every capture, keyframe, transcript and saved replay, all AI chats, all Recall Gate rules with their saved variables, the search history and the audit log. Nothing can be recovered. Settings, downloaded models, the unlock password and saved keys for AI and integrations stay.": "暗号化キーを破棄し、すべてのキャプチャ、キーフレーム、文字起こし、保存済みリプレイ、すべての AI チャット、すべての Recall Gate ルールとその保存済み変数、検索履歴、監査ログを削除します。復元はできません。設定、ダウンロード済みのモデル、ロック解除パスワード、AI と連携機能の保存済みキーは残ります。",
  "Details": "詳細",
  "Detect": "検出",
  "Detect found no server.": "検出でサーバーが見つかりませんでした。",
