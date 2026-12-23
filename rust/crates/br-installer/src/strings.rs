@@ -28,6 +28,21 @@ pub const CHOOSE_FULL_DESC: &str =
     "Installs again and lets you choose the edition and the models. Your data and settings are kept.";
 pub const CHOOSE_UNINSTALL_DESC: &str = "Removes BetterRecall. You choose what happens to your data next.";
 
+pub const CHOOSE_INSTALL: &str = "Install BetterRecall";
+pub const CHOOSE_INSTALL_DESC: &str = "Uses the data and settings that are still on this PC.";
+pub const CHOOSE_DELETE_DATA: &str = "Delete my data";
+pub const CHOOSE_DELETE_DATA_DESC: &str = "Deletes the BetterRecall data on this PC. The app is not installed.";
+pub const DELETE_DATA_HEADER: &str = "Delete BetterRecall Data";
+pub const PROGRESS_HEADER_DELETE_DATA: &str = "Deleting Data";
+pub const FINISH_HEADER_DELETE_DATA: &str = "Data Deleted";
+pub const FINISH_DATA_DELETED: &str = "The BetterRecall data has been deleted.";
+pub const FINISH_DATA_NOT_ALL_DELETED: &str = "Some BetterRecall data could not be deleted.";
+pub const BTN_DELETE: &str = "Delete";
+
+pub fn choose_data_only(home: &Path) -> String {
+    tf("BetterRecall is not installed, but its data is still on this PC: {0}", &[&home.display()])
+}
+
 pub fn choose_upgrade_label(incoming: &str) -> String {
     tf("Upgrade to {0}", &[&incoming])
 }

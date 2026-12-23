@@ -75,6 +75,10 @@ pub fn kept_data_edition(ctx: &Ctx) -> Option<Edition> {
         .and_then(|raw| edition_from_settings(&raw))
 }
 
+pub fn has_kept_data(ctx: &Ctx) -> bool {
+    DataPaths::settings_file(&ctx.home).is_file() || DataPaths::store_db(&ctx.home).is_file()
+}
+
 pub fn edition_from_settings(raw: &str) -> Option<Edition> {
     let value: serde_json::Value = serde_json::from_str(&strip_jsonc(raw)).ok()?;
     value
