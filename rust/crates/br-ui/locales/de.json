@@ -1890,7 +1890,7 @@
  "The current rules file cannot be parsed: {0}": "Die aktuelle Regeldatei kann nicht verarbeitet werden: {0}",
  "The drive you are exporting to is full. Nothing was exported.": "Das Laufwerk, auf das exportiert wird, ist voll. Es wurde nichts exportiert.",
  "The export is not encrypted": "Der Export ist unverschlüsselt",
- "The first press locks at once; a second press within 10 seconds deletes recent history.": "Erstes Drücken sperrt sofort; ein zweites innerhalb von 10 Sekunden löscht den jüngsten Verlauf.",
+ "The first press locks at once. A second press within 10 seconds deletes recent history only if Panic purge is set in Settings.": "Erstes Drücken sperrt sofort. Ein zweites innerhalb von 10 Sekunden löscht den jüngsten Verlauf nur, wenn die Notfall-Bereinigung in den Einstellungen festgelegt ist.",
  "The full edition needs {0} or later.": "Die Vollversion erfordert {0} oder neuer.",
  "The full model, on the processor or on graphics.": "Das volle Modell, auf dem Prozessor oder auf der Grafik.",
  "The full models are deleted once the smaller Lite models are downloaded.": "Die Vollmodelle werden gelöscht, sobald die kleineren Lite-Modelle geladen sind.",

@@ -1890,7 +1890,7 @@
  "The current rules file cannot be parsed: {0}": "Не удаётся разобрать текущий файл правил: {0}",
  "The drive you are exporting to is full. Nothing was exported.": "Диск, на который выполняется экспорт, заполнен. Ничего не экспортировано.",
  "The export is not encrypted": "Экспорт не зашифрован",
- "The first press locks at once; a second press within 10 seconds deletes recent history.": "Первое нажатие сразу блокирует; повторное в течение 10 с удаляет недавнюю историю.",
+ "The first press locks at once. A second press within 10 seconds deletes recent history only if Panic purge is set in Settings.": "Первое нажатие сразу блокирует. Повторное в течение 10 с удаляет недавнюю историю, только если в параметрах задано экстренное удаление.",
  "The full edition needs {0} or later.": "Для полной версии требуется {0} или новее.",
  "The full model, on the processor or on graphics.": "Полная модель, на процессоре или на видеокарте.",
  "The full models are deleted once the smaller Lite models are downloaded.": "Полные модели удаляются после загрузки компактных моделей Lite.",

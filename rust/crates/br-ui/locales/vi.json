@@ -1890,7 +1890,7 @@
  "The current rules file cannot be parsed: {0}": "Không thể phân tích tệp quy tắc hiện tại: {0}",
  "The drive you are exporting to is full. Nothing was exported.": "Ổ đĩa bạn xuất đến đã đầy. Không có gì được xuất.",
  "The export is not encrypted": "Tệp xuất không được mã hóa",
- "The first press locks at once; a second press within 10 seconds deletes recent history.": "Nhấn lần đầu để khóa ngay; nhấn lần hai trong vòng 10 giây sẽ xóa lịch sử gần đây.",
+ "The first press locks at once. A second press within 10 seconds deletes recent history only if Panic purge is set in Settings.": "Nhấn lần đầu để khóa ngay. Nhấn lần hai trong vòng 10 giây chỉ xóa lịch sử gần đây nếu bạn đã đặt Xóa khẩn cấp trong Cài đặt.",
  "The full edition needs {0} or later.": "Phiên bản đầy đủ cần {0} trở lên.",
  "The full model, on the processor or on graphics.": "Mô hình đầy đủ, chạy trên bộ xử lý hoặc đồ họa.",
  "The full models are deleted once the smaller Lite models are downloaded.": "Mô hình đầy đủ sẽ bị xóa sau khi tải xong mô hình Lite nhẹ hơn.",
