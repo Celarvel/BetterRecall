@@ -588,7 +588,7 @@ fn main() {
                     while let Ok(ev) = pipe_rx.recv().await {
                         match ev {
                             PipeUiEvent::StatusChanged => {
-                                launcher.with(cx, |v, _, cx| v.on_status_changed(cx));
+                                launcher.with(cx, |v, window, cx| v.on_status_changed(window, cx));
                                 main_win.with(cx, |s, window, cx| s.on_status_changed(window, cx));
                             }
                             PipeUiEvent::StoreRetry => {

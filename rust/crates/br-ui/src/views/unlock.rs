@@ -236,6 +236,13 @@ impl UnlockPanelView {
         }
     }
 
+    pub fn follow_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let idle = !self.busy && self.error.is_none() && !self.code_open && !self.reset_open;
+        if idle && self.last_mode != Some(effective_unlock_mode(self.agent.as_ref())) {
+            self.refresh(true, window, cx);
+        }
+    }
+
     pub fn load_code_status(&mut self, cx: &mut Context<Self>) {
         if self.agent.is_live() {
             let agent = self.agent.clone();
