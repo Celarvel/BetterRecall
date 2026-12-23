@@ -204,6 +204,15 @@ pub trait AgentControl: Send + Sync {
 
     fn open_read_gate(&self) {}
 
+    fn read_gate_locks(&self) -> u64 {
+        0
+    }
+
+    fn open_read_gate_since(&self, _locks: u64) -> bool {
+        self.open_read_gate();
+        true
+    }
+
     fn os_integrity_state(&self) -> Result<OsIntegrityState, AgentError> {
         Err(AgentError::NotSupported)
     }

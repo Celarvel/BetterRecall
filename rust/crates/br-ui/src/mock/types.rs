@@ -936,6 +936,7 @@ pub struct ModelsList {
     pub free_bytes: i64,
     pub downloading: bool,
     pub needed: Vec<NeededModel>,
+    pub waits_for_unmetered: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -986,6 +987,7 @@ pub struct UpdateStatus {
     pub trust_expiring_soon: bool,
     pub installed_signed_by: Option<String>,
     pub latest_signed_by: Option<String>,
+    pub waits_for_unmetered: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -2438,6 +2440,7 @@ mod models_missing_tests {
             free_bytes: 0,
             downloading: false,
             needed: Vec::new(),
+            waits_for_unmetered: Vec::new(),
         }
     }
 

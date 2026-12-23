@@ -34,6 +34,7 @@ fn sample_models_list() -> ModelsList {
         free_bytes: 50_000_000_000,
         downloading: false,
         needed: Vec::new(),
+        waits_for_unmetered: Vec::new(),
     }
 }
 

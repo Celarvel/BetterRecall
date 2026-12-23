@@ -624,6 +624,12 @@ impl Render for UpdateView {
                 .when_some(detail, |d, det| {
                     d.child(caption(det).text_color(t.text_secondary))
                 })
+                .when(st.waits_for_unmetered && !busy, |d| {
+                    d.child(
+                        caption(tr("The automatic download waits for an unmetered connection."))
+                            .text_color(t.text_secondary),
+                    )
+                })
                 .when(!st.can_install, |d| {
                     d.when_some(st.reason.clone(), |d2, reason| {
                         d2.child(caption(reason).text_color(t.text_secondary))

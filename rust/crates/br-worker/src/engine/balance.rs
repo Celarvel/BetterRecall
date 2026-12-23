@@ -27,6 +27,8 @@ pub struct BalanceStore {
     pub key: String,
     pub rows: Vec<BalanceOption>,
     pub base_mb: f64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub at_load: Vec<String>,
 }
 
 static DEFERRED: Mutex<Vec<(PathBuf, Option<BalanceStore>)>> = Mutex::new(Vec::new());
@@ -55,6 +57,14 @@ impl BalanceStore {
             .iter()
             .find(|(h, _)| h == home)
             .and_then(|(_, s)| s.clone())
+    }
+
+    fn in_benchmark(home: &Path) -> bool {
+        DEFERRED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|(h, _)| h == home)
     }
 
     fn keep(self, home: &Path) {
@@ -110,6 +120,10 @@ impl BalanceStore {
         let mut store = Self::load(home, key);
         let n = rows.len();
         store.replace_kind(kind, rows);
+        store.at_load.retain(|k| k != kind);
+        if !Self::in_benchmark(home) {
+            store.at_load.push(kind.to_string());
+        }
         store.keep(home);
         Log::info(&format!("balance: {n} measured {kind} rows stored"));
     }
@@ -579,6 +593,25 @@ mod tests {
         s.nsfw_filter = false;
         let _ = std::fs::remove_dir_all(&dir);
         assert!(!demands(&s, 1.0).iter().any(|d| d.kind == KIND_NSFW));
+    }
+
+    #[test]
+    fn rows_measured_at_load_are_no_benchmark() {
+        let _why = br_testwhy::why!("B4b rows that the worker measured while it loaded a model looked like a finished benchmark, so the agent deleted model versions although the benchmark was cancelled; they are marked until a benchmark measures the kind");
+        let dir = tmp_home("at-load");
+        BalanceStore::record(&dir, "k", KIND_OCR, vec![placeholder(KIND_OCR)]);
+        assert_eq!(vec![KIND_OCR.to_string()], BalanceStore::load(&dir, "k").at_load);
+        let saved = std::fs::read_to_string(DataPaths::balance_cache(&dir)).unwrap();
+        assert!(saved.contains("\"atLoad\""));
+        BalanceStore::defer_writes(&dir);
+        BalanceStore::record(&dir, "k", KIND_OCR, vec![placeholder(KIND_OCR)]);
+        BalanceStore::end_deferred(&dir, false);
+        assert_eq!(1, BalanceStore::load(&dir, "k").at_load.len(), "a cancelled benchmark measured nothing");
+        BalanceStore::defer_writes(&dir);
+        BalanceStore::record(&dir, "k", KIND_OCR, vec![placeholder(KIND_OCR)]);
+        BalanceStore::end_deferred(&dir, true);
+        assert!(BalanceStore::load(&dir, "k").at_load.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

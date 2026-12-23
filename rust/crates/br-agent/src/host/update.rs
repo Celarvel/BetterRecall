@@ -37,6 +37,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{PCWSTR, PWSTR};
 
+use crate::host::metered::Metered;
 use crate::util::AgentLog;
 
 pub const PROD_FEED_URL: &str =
@@ -256,6 +257,7 @@ pub struct UpdateManager {
     update_downloading: Arc<AtomicBool>,
     models_downloading: Arc<AtomicBool>,
     installed_key_revoked: Arc<AtomicBool>,
+    metered: Metered,
 }
 
 impl UpdateManager {
@@ -360,7 +362,22 @@ impl UpdateManager {
             update_downloading,
             models_downloading,
             installed_key_revoked: Arc::new(AtomicBool::new(br_integrity::startup_key_revoked())),
+            metered: Metered::default(),
         }
+    }
+
+    pub fn metered(&self) -> &Metered {
+        &self.metered
+    }
+
+    fn with_metered_wait(&self, mut st: UpdateStatus) -> UpdateStatus {
+        st.waits_for_unmetered = st.auto
+            && st.available
+            && st.can_install
+            && st.downloaded_version != st.latest_version
+            && !matches!(st.state.as_str(), "downloading" | "applying")
+            && self.metered.is_metered();
+        st
     }
 
     pub fn with_install_dir(mut self, dir: PathBuf) -> Self {
@@ -445,8 +462,11 @@ impl UpdateManager {
     pub fn status(&self, auto_enabled: bool) -> UpdateStatus {
         let cfg = self.effective_config();
         let now = cfg.now_override.unwrap_or_else(Utc::now);
-        let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
-        self.build_status(&cfg, &rt, auto_enabled, now)
+        let st = {
+            let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            self.build_status(&cfg, &rt, auto_enabled, now)
+        };
+        self.with_metered_wait(st)
     }
 
     pub fn check(&self, auto_enabled: bool, ct: &CancelToken) -> Result<UpdateStatus, AgentError> {
@@ -573,7 +593,9 @@ impl UpdateManager {
                 }
             }
         }
-        Ok(self.build_status(&cfg, &rt, auto_enabled, now))
+        let st = self.build_status(&cfg, &rt, auto_enabled, now);
+        drop(rt);
+        Ok(self.with_metered_wait(st))
     }
 
     pub fn download(
@@ -1265,9 +1287,19 @@ impl UpdateManager {
             if idle_and_busy().1 {
                 return AutoStepOutcome::Deferred;
             }
+            if self.metered.is_metered() {
+                AgentLog::info("auto-update: the download waits for an unmetered connection");
+                return AutoStepOutcome::Deferred;
+            }
             let mut last_phase = String::new();
-            if let Err(e) = self.download_at(now, &mut |p| last_phase = p.phase, ct) {
+            let (res, stopped) = self
+                .metered
+                .run_unmetered("update", ct, |ct| self.download_at(now, &mut |p| last_phase = p.phase, ct));
+            if let Err(e) = res {
                 AgentLog::warn(&format!("auto-update download refused: {e}"));
+                return AutoStepOutcome::Deferred;
+            }
+            if stopped && last_phase == "cancelled" {
                 return AutoStepOutcome::Deferred;
             }
             if last_phase != "done" {
@@ -1437,6 +1469,7 @@ impl UpdateManager {
             trust_expiring_soon,
             installed_signed_by,
             latest_signed_by,
+            waits_for_unmetered: false,
         }
     }
 

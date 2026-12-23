@@ -3377,6 +3377,7 @@ fn build_models_list(st: &MockState) -> ModelsList {
         free_bytes: 128_000_000_000,
         downloading: false,
         needed: Vec::new(),
+        waits_for_unmetered: Vec::new(),
     }
 }
 
@@ -3400,6 +3401,7 @@ fn build_update_status(st: &MockState) -> UpdateStatus {
         trust_expiring_soon: false,
         installed_signed_by: Some("Jane Doe (@jdoe)".to_string()),
         latest_signed_by: Some("Jane Doe (@jdoe)".to_string()),
+        waits_for_unmetered: false,
     }
 }
 

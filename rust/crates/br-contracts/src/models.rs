@@ -1812,6 +1812,8 @@ pub struct ModelsList {
     pub downloading: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needed: Vec<NeededModel>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waits_for_unmetered: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1877,6 +1879,8 @@ pub struct UpdateStatus {
     pub installed_signed_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_signed_by: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub waits_for_unmetered: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

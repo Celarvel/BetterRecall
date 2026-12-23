@@ -201,6 +201,21 @@ fn advance_min(mono: &AtomicI64, min: i64) {
 }
 
 #[test]
+fn a_check_that_began_before_a_lock_does_not_open_the_gate() {
+    let _why = br_testwhy::why!("D-5 A2 a Windows Hello prompt that was open when the window crashed could unlock BetterRecall after the crash had locked it; every lock is counted, and a check that began before the last one opens nothing");
+    let (gate, _mono) = mono_gate();
+    let locks: [fn(&ReadGate); 2] = [ReadGate::close, ReadGate::lock_by_user];
+    for lock in locks {
+        let before = gate.locks();
+        lock(&gate);
+        assert!(!gate.open_since(before, 15, RELOCK));
+        assert!(!gate.is_open(true) && !gate.is_ui_open(true));
+        assert!(gate.open_since(gate.locks(), 15, RELOCK));
+        assert!(gate.is_open(true) && gate.is_ui_open(true));
+    }
+}
+
+#[test]
 fn ui_gate_follows_idle_time_in_front_and_pipes_keep_their_window() {
     let _why = br_testwhy::why!("documented: two-sided ReadGate keeps UI open via foregroundRelockMin activity while MCP/CLI pipe window expires at unlockTimeoutMin (88e8163, agents.md 3.2)");
     let (gate, mono) = mono_gate();
@@ -1062,6 +1077,10 @@ fn pause_panic_and_user_lock_survive_a_restart() {
     let (core, agent) = restart(core, agent);
     assert!(agent.pause_controller().has("panic") && agent.is_user_locked());
     assert!(!agent.is_unlocked_for_pipes());
+    let locks = agent.read_gate_locks();
+    agent.lock();
+    assert!(!agent.open_read_gate_since(locks));
+    assert!(agent.is_user_locked() && file.exists());
     agent.open_read_gate();
     assert!(!agent.held_by_user() && !file.exists());
     agent.lock();

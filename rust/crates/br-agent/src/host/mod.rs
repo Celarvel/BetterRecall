@@ -21,6 +21,7 @@ pub mod keyframe_budget_run;
 pub mod laptop_power;
 pub mod mcp_approval;
 pub mod message_window;
+pub mod metered;
 pub mod models;
 pub mod os_integrity;
 pub mod panic_press;

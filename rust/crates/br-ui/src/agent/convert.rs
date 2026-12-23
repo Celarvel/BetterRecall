@@ -687,6 +687,7 @@ pub fn to_ui_models_list(m: c::ModelsList) -> ui::ModelsList {
                 bytes: n.bytes.min(i64::MAX as u64) as i64,
             })
             .collect(),
+        waits_for_unmetered: m.waits_for_unmetered,
     }
 }
 
@@ -710,5 +711,6 @@ pub fn to_ui_update_status(u: c::UpdateStatus) -> ui::UpdateStatus {
         trust_expiring_soon: u.trust_expiring_soon,
         installed_signed_by: u.installed_signed_by,
         latest_signed_by: u.latest_signed_by,
+        waits_for_unmetered: u.waits_for_unmetered,
     }
 }
