@@ -711,7 +711,7 @@
  "File triggers can also watch folders rules can write to.": "Gatilhos de arquivo também podem monitorar pastas em que as regras podem gravar.",
  "File {0}": "Arquivo {0}",
  "Files are checked against pinned SHA-256 hashes before use.": "Arquivos são validados com hashes SHA-256 fixos antes do uso.",
- "Filter by title, app or text": "Filtrar: título, app ou texto",
+ "Filter by title, app or website": "Filtrar: título, app ou site",
  "Filter device": "Dispositivo do filtro",
  "Filter explicit images": "Filtrar imagens explícitas",
  "Filter strength": "Intensidade do filtro",
