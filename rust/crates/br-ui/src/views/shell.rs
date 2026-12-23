@@ -1783,12 +1783,14 @@ impl Render for MainShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::views::frame_stats::tick(self.active_page, window);
         flush_retired_images(Some(window), cx);
-        let had_modal = crate::fluent::controls::modal_shown(window);
+        let had_dialog = crate::fluent::controls::dialog_shown(window);
         crate::fluent::controls::begin_modal_frame(window);
-        if self.recovery_open || self.reset_confirm_open || self.border_dialog.is_some() || self.donate_open {
+        let has_dialog =
+            self.recovery_open || self.reset_confirm_open || self.border_dialog.is_some() || self.donate_open;
+        if has_dialog {
             crate::fluent::controls::note_dialog();
         }
-        if had_modal {
+        if had_dialog || has_dialog {
             window.rerender_retained_views();
         }
         if !window.is_window_hovered() {
@@ -1959,6 +1961,10 @@ impl Render for MainShell {
                 self.border_dialog = warning_banners(&st.warnings, win_build)
                     .into_iter()
                     .find(|w| border_switch(&w.code).is_some());
+                if self.border_dialog.is_some() {
+                    crate::fluent::controls::note_dialog();
+                    window.rerender_retained_views();
+                }
                 let agent = self.agent.clone();
                 cx.background_spawn(async move {
                     let _ = hide_notice(&*agent, NOTICE_CAPTURE_BORDER);
