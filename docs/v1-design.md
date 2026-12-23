@@ -279,6 +279,7 @@ Guardrails (agent), checked on every foreground change and again at each keyfram
 | `privacy.redactPhones` | false | 9 to 15 digit phone numbers (shaped like a phone or after a phone label; dates excluded) |
 | `privacy.redactNames` | false | person names from the NER model; needs `ocr.enabled` |
 | `privacy.redactAddresses` | false | street, building number, postcode and city from the NER model; needs `ocr.enabled` |
+| `privacy.requireTextRecognition` | true | while the text recognition model (or a Windows language for Windows OCR) is missing and a text redaction is on, screens are dropped and replays are black; off = saved without text redaction, with a banner |
 
 Window titles go through the deny lists before they are stored (`design.md` note 14).
 

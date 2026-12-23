@@ -28,7 +28,7 @@ pub const NO_UNLOCK: &str = "no-unlock";
 pub fn ocr_ready(s: &Settings, models: &crate::mock::ModelsList, warnings: &[String]) -> bool {
     s.ocr.enabled
         && if s.ocr.engine == "windows" {
-            !warnings.iter().any(|w| w == "ocr-windows-language")
+            !warnings.iter().any(|w| w.starts_with("ocr-windows-language"))
         } else {
             models.components.iter().any(|c| c.id == "ocr" && c.state == "complete")
         }

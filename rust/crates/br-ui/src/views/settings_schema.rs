@@ -1331,6 +1331,13 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         enabled_when: Some(("privacy.searchHistory", "true")),
     },
     SettingDescriptor {
+        key: "privacy.requireTextRecognition", group: "redaction", kind: SettingKind::Bool,
+        label: "Save only with text recognition",
+        description: Some("While text recognition is not installed, private text cannot be hidden, so new screens are not saved and replays stay black. When off, they are saved without text redaction."),
+        min: None, max: None, choices: &[], warning: None,
+        enabled_when: Some(("ocr.enabled", "true")),
+    },
+    SettingDescriptor {
         key: "privacy.redactPasswords", group: "redaction", kind: SettingKind::Bool,
         label: "Hide passwords",
         description: Some("Black out password boxes in the active window and text after labels such as \"Password:\" in everything BetterRecall saves."),
@@ -2172,6 +2179,7 @@ pub fn set_bool(s: &mut Settings, key: &str, v: bool) {
         "privacy.redactPhones" => s.privacy.redact_phones = v,
         "privacy.redactNames" => s.privacy.redact_names = v,
         "privacy.redactAddresses" => s.privacy.redact_addresses = v,
+        "privacy.requireTextRecognition" => s.privacy.require_text_recognition = v,
         "ocr.enabled" => s.ocr.enabled = v,
         "inference.fake" => s.inference.fake = v,
         "inference.amdExperimental" => s.inference.amd_experimental = v,

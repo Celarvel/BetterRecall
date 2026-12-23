@@ -109,6 +109,7 @@ impl Settings {
             "privacy.redactPhones" => self.privacy.redact_phones,
             "privacy.redactNames" => self.privacy.redact_names,
             "privacy.redactAddresses" => self.privacy.redact_addresses,
+            "privacy.requireTextRecognition" => self.privacy.require_text_recognition,
             "inference.fake" => self.inference.fake,
             "inference.amdExperimental" => self.inference.amd_experimental,
             "developer.mode" => self.developer.mode,
@@ -702,6 +703,7 @@ pub struct PrivacySettings {
     pub redact_phones: bool,
     pub redact_names: bool,
     pub redact_addresses: bool,
+    pub require_text_recognition: bool,
 }
 
 impl Default for PrivacySettings {
@@ -759,6 +761,7 @@ impl Default for PrivacySettings {
             redact_phones: false,
             redact_names: false,
             redact_addresses: false,
+            require_text_recognition: true,
         }
     }
 }

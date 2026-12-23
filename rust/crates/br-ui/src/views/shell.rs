@@ -2249,7 +2249,7 @@ impl Render for MainShell {
                             }),
                         );
                     }
-                    if w.code == "ocr-missing" {
+                    if w.code.starts_with("ocr-missing") {
                         bar = bar.action(
                             tr("Open Models"),
                             cx.listener(|this, _, window, cx| {
@@ -2257,7 +2257,7 @@ impl Render for MainShell {
                             }),
                         );
                     }
-                    if w.code == "ocr-windows-language" {
+                    if w.code.starts_with("ocr-windows-language") {
                         bar = bar.action(
                             tr("Text recognition"),
                             cx.listener(|this, _, window, cx| {
@@ -3245,6 +3245,18 @@ pub fn warning_banners(codes: &[String], build: u32) -> Vec<WarningBanner> {
                 true,
                 false,
             ),
+            "ocr-missing-saving" => (
+                tr("Screens are saved without text redaction").to_string(),
+                tr("Text recognition is not installed, so passwords, card numbers and other private text stay readable in the saved pictures. Download it in Settings > Inference & Performance > Models.").to_string(),
+                true,
+                false,
+            ),
+            "ocr-windows-language-saving" => (
+                tr("Screens are saved without text redaction").to_string(),
+                tr("Windows has no language with text recognition installed, so private text cannot be found. Add a language in Windows Settings > Time & language > Language & region, or choose BetterRecall OCR in Settings > Capture & Search > Text recognition.").to_string(),
+                true,
+                false,
+            ),
             "ocr-failing" => (
                 tr("Text recognition is failing").to_string(),
                 tr("Screens are saved without their text, so text search and on-screen redaction miss them. Retry, or open the log for details.").to_string(),
@@ -3383,7 +3395,11 @@ pub fn warning_banners(codes: &[String], build: u32) -> Vec<WarningBanner> {
         };
         let closable = !matches!(
             c,
-            "ocr-failing-dropping" | "ocr-missing" | "ocr-windows-language"
+            "ocr-failing-dropping"
+                | "ocr-missing"
+                | "ocr-missing-saving"
+                | "ocr-windows-language"
+                | "ocr-windows-language-saving"
         );
         let severity = if is_informational_warning(c) {
             InfoBarSeverity::Informational

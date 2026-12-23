@@ -820,6 +820,10 @@ fn turning_text_detection_on_is_noticed() {
     let mut s2 = s.clone();
     s2.privacy.redact_emails = true;
     assert!(AgentHost::text_detection_turned_on(&s, &s2));
+    let mut open = s.clone();
+    open.privacy.require_text_recognition = false;
+    assert!(AgentHost::text_detection_turned_on(&open, &s), "the kept screen is read again");
+    assert!(!AgentHost::text_detection_turned_on(&s, &open));
 }
 
 #[test]

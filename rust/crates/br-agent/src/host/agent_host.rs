@@ -514,7 +514,8 @@ impl AgentHost {
         let s = self.settings();
         let paused = self.pause.current().0.is_some();
         let no_language = self.no_windows_language(&s);
-        let missing = no_language || self.keyframes().is_some_and(|k| k.ocr_not_installed());
+        let missing = s.privacy.require_text_recognition
+            && (no_language || self.keyframes().is_some_and(|k| k.ocr_not_installed()));
         let currently_failing = !paused
             && s.ocr.enabled
             && ocr_failure_drops_keyframes(&s)
@@ -2767,6 +2768,7 @@ impl AgentHost {
             || (b.redact_phones && !a.redact_phones)
             || (b.redact_names && !a.redact_names)
             || (b.redact_addresses && !a.redact_addresses)
+            || (b.require_text_recognition && !a.require_text_recognition)
     }
 
     fn retry_failed_hotkeys(self: &Arc<Self>) {
@@ -4290,7 +4292,9 @@ impl AgentHost {
                     ocr_missing_warning(k.ocr_not_installed() || self.no_windows_language(&s), &s)
                 })
             {
-                return if self.no_windows_language(&s) {
+                return if !s.privacy.require_text_recognition {
+                    "Capturing (screens saved without text redaction: text recognition not installed)"
+                } else if self.no_windows_language(&s) {
                     "Not saving new screens: no Windows language with text recognition"
                 } else {
                     "Not saving new screens: text recognition not installed"
@@ -4868,7 +4872,7 @@ impl AgentHost {
         if s.ocr.enabled {
             let no_language = self.no_windows_language(&s);
             if self.keyframes().is_some_and(|k| ocr_missing_warning(k.ocr_not_installed() || no_language, &s)) {
-                list.push(ocr_missing_code(no_language).to_string());
+                list.push(ocr_missing_code(no_language, s.privacy.require_text_recognition).to_string());
             } else if self.keyframes().is_some_and(|k| k.ocr_failing()) {
                 list.push(ocr_failure_warning_code(&s).to_string());
             }
@@ -7957,8 +7961,13 @@ pub fn ocr_failure_warning_code(s: &Settings) -> &'static str {
     }
 }
 
-fn ocr_missing_code(no_windows_language: bool) -> &'static str {
-    if no_windows_language { "ocr-windows-language" } else { "ocr-missing" }
+fn ocr_missing_code(no_windows_language: bool, drops: bool) -> &'static str {
+    match (no_windows_language, drops) {
+        (true, true) => "ocr-windows-language",
+        (true, false) => "ocr-windows-language-saving",
+        (false, true) => "ocr-missing",
+        (false, false) => "ocr-missing-saving",
+    }
 }
 
 fn caller_prompt_text(display: &str, extra: &str) -> String {
@@ -8124,8 +8133,10 @@ mod ocr_alert_tests {
     #[test]
     fn a_missing_windows_text_language_has_its_own_warning() {
         let _why = br_testwhy::why!("V4 (B17): with Windows OCR chosen and no usable Windows language the banner said to download the model, which did not help and then dropped every screen; this case has its own code");
-        assert_eq!("ocr-windows-language", ocr_missing_code(true));
-        assert_eq!("ocr-missing", ocr_missing_code(false));
+        assert_eq!("ocr-windows-language", ocr_missing_code(true, true));
+        assert_eq!("ocr-missing", ocr_missing_code(false, true));
+        assert_eq!("ocr-windows-language-saving", ocr_missing_code(true, false));
+        assert_eq!("ocr-missing-saving", ocr_missing_code(false, false));
     }
 
     #[test]

@@ -1409,6 +1409,7 @@ impl AgentApi for MockAgent {
             "privacy.redactPhones" => s.privacy.redact_phones = value,
             "privacy.redactNames" => s.privacy.redact_names = value,
             "privacy.redactAddresses" => s.privacy.redact_addresses = value,
+            "privacy.requireTextRecognition" => s.privacy.require_text_recognition = value,
             "inference.fake" => s.inference.fake = value,
             "governance.ecoQos" => s.governance.eco_qos = value,
             "governance.pauseOnBattery" => s.governance.pause_on_battery = value,
@@ -3785,6 +3786,7 @@ fn mock_ocr_warnings(st: &MockState) -> Vec<String> {
         Some("starting") => &["replay-text-starting"],
         Some("ner") => &["ner-unavailable"],
         Some("missing") => &["ocr-missing"],
+        Some("missing-saving") => &["ocr-missing-saving"],
         Some("windows") => &["ocr-windows-language"],
         _ => &[],
     };

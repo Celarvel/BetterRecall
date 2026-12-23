@@ -2555,12 +2555,56 @@ fn replay_stays_black_when_windows_ocr_has_no_language() {
         Some(Arc::new(RedactionMasks::new())),
         false,
     );
+    assert_eq!(Some(&CaptureService::MASK_EVERYTHING), cs.masks().last(), "black before the first read");
     pipe.post(white_grab(0, 64, 32, None, 0, None));
     assert!(until(|| pipe.windows_ocr_unusable(), Duration::from_secs(5)));
     assert_eq!(Some(&CaptureService::MASK_EVERYTHING), cs.masks().last());
     assert!(cs.replay_text_state().is_none());
     pipe.stop();
     assert_eq!(0, pipe.kept());
+}
+
+#[test]
+fn screens_without_text_recognition_are_saved_only_when_the_setting_is_off() {
+    let _why = br_testwhy::why!("user decision 2026-12-23: privacy.requireTextRecognition (default on) decides alone whether screens and replays are kept without the OCR model; a passing read error still drops them");
+    assert!(Settings::default().privacy.require_text_recognition);
+    let mut s = Settings::default();
+    s.privacy.require_text_recognition = false;
+    let (s1, s2) = (s.clone(), s);
+    let guard = make_guard();
+    guard.set_snapshot_for_test(fresh_snap(HashMap::new(), GuardDecision::ALLOWED));
+    let reader = SwitchReader::with_answer(|| {
+        Err(WorkerError::Reply("Model not installed: ocr.".to_string()))
+    });
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s1.clone()),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    let cs = CaptureService::new(
+        Arc::new(move || s2.clone()),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard,
+        Some(pipe.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        false,
+    );
+    pipe.post(white_grab(0, 64, 32, None, 0, None));
+    assert!(until(|| pipe.kept() == 1, Duration::from_secs(5)));
+    assert!(pipe.ocr_not_installed() && !pipe.masks_unchecked());
+    assert!(!cs.masks().contains(&CaptureService::MASK_EVERYTHING));
+    reader.set_answer(|| Err(WorkerError::Transport("Worker pipe closed.".to_string())));
+    pipe.post(non_forced_grab(0, 64, 32, 0, true, false, None));
+    assert!(until(|| pipe.redact_dropped() == 1, Duration::from_secs(5)));
+    assert_eq!(1, pipe.kept());
+    assert!(!pipe.ocr_not_installed() && pipe.masks_unchecked(), "dropped screens and an open replay would follow different rules");
+    pipe.stop();
 }
 
 #[test]
@@ -4735,7 +4779,8 @@ fn a_missing_windows_text_language_is_remembered_until_a_read_works() {
     reader.set_answer(|| Err(WorkerError::Reply("Model not installed: windows-ocr.".to_string())));
     pipe.post(white_grab(0, 64, 32, None, 3, Some(20)));
     assert!(until(|| pipe.windows_ocr_unusable(), Duration::from_secs(5)));
-    assert!(until(|| !pipe.ocr_not_installed(), Duration::from_secs(5)));
+    assert!(until(|| pipe.ocr_unavailable() == 3, Duration::from_secs(5)));
+    assert!(pipe.ocr_not_installed(), "our own model does not help while Windows OCR is chosen");
 
     reader.set_answer(|| {
         Ok(OcrResult {
@@ -4748,7 +4793,7 @@ fn a_missing_windows_text_language_is_remembered_until_a_read_works() {
     });
     pipe.post(white_grab(0, 64, 32, None, 4, Some(30)));
     assert!(until(|| pipe.ocr_read() == 1, Duration::from_secs(5)));
-    assert!(!pipe.windows_ocr_unusable());
+    assert!(!pipe.windows_ocr_unusable() && !pipe.ocr_not_installed());
     pipe.stop();
 }
 
