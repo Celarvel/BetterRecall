@@ -851,6 +851,7 @@ impl LauncherView {
             self.message_text.clear();
         }
         self.thumbs.clear_live();
+        self.unlock_view.update(cx, |v, cx| v.load_code_status(cx));
         if self.is_shown && !self.agent.status().locked {
             self.load_side_data(cx);
             if !self.query_text.trim().is_empty() {
@@ -874,7 +875,10 @@ impl LauncherView {
             if self.is_shown {
                 self.hide_launcher(window, cx);
             }
-        } else if self.is_shown {
+        } else {
+            self.unlock_view.update(cx, |v, cx| v.wipe_inputs(window, cx));
+        }
+        if !locked && self.is_shown {
             self.load_side_data(cx);
             if !self.query_text.trim().is_empty() {
                 self.run_search(cx);

@@ -23,7 +23,7 @@ use crate::fluent::icons::{LOCK, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption, subtitle};
 use crate::i18n::tr;
-use crate::mock::{AgentApi, AgentErrorKind, EffectiveUnlockMode, effective_unlock_mode};
+use crate::mock::{AgentApi, EffectiveUnlockMode, effective_unlock_mode};
 
 pub type UnlockCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -211,6 +211,9 @@ impl UnlockPanelView {
 
     // PRIVACY: a half-typed password or recovery code does not outlive the hidden window.
     pub fn wipe_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.code_open = false;
+        self.reset_open = false;
+        self.error = None;
         for inp in [
             &self.pass_input,
             &self.pass_confirm_input,
@@ -222,7 +225,7 @@ impl UnlockPanelView {
         }
     }
 
-    fn load_code_status(&mut self, cx: &mut Context<Self>) {
+    pub fn load_code_status(&mut self, cx: &mut Context<Self>) {
         if self.agent.is_live() {
             let agent = self.agent.clone();
             cx.spawn(async move |weak, cx| {
@@ -230,12 +233,11 @@ impl UnlockPanelView {
                     .background_spawn(async move {
                         agent.refresh_password_status();
                         agent.refresh_status();
-                        let set = agent.recovery_status().set;
-                        (set || agent.connection_state() == AgentErrorKind::None).then_some(set)
+                        agent.recovery_status_checked().map(|r| r.set)
                     })
                     .await;
                 let _ = weak.update(cx, |this, cx| {
-                    this.recovery_set = recovery_set;
+                    this.recovery_set = recovery_set.or(this.recovery_set);
                     cx.notify();
                 });
             })

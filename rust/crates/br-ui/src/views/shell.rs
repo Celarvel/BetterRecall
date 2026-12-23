@@ -727,6 +727,12 @@ impl MainShell {
         cx.notify();
     }
 
+    fn close_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.recovery_open = false;
+        self.recovery_error = None;
+        self.recovery_input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+    }
+
     pub fn on_hidden(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.intro_after_unlock = false;
         self.shown = false;
@@ -753,6 +759,7 @@ impl MainShell {
         }
         self.explicit_unlock_overlay = false;
         self.unlock_view.update(cx, |v, cx| v.wipe_inputs(window, cx));
+        self.close_recovery(window, cx);
         self.reset_confirm_open = false;
         cx.notify();
     }
@@ -871,6 +878,7 @@ impl MainShell {
             self.unlock_view
                 .update(cx, |v, cx| v.refresh(true, window, cx));
         } else {
+            self.unlock_view.update(cx, |v, cx| v.load_code_status(cx));
             self.reload_active_data_page(window, cx);
             if self.active_page == Page::Settings {
                 self.settings_view
@@ -906,6 +914,8 @@ impl MainShell {
             }
         } else {
             self.explicit_unlock_overlay = false;
+            self.unlock_view.update(cx, |v, cx| v.wipe_inputs(window, cx));
+            self.close_recovery(window, cx);
             self.reload_active_data_page(window, cx);
             self.run_bench_after_unlock(cx);
             self.run_intro_after_unlock(window, cx);

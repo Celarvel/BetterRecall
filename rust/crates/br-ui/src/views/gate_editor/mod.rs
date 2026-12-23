@@ -327,6 +327,35 @@ pub fn drop_edits(cx: &mut App) {
     }
 }
 
+fn with_editor(cx: &mut App, f: impl FnOnce(&mut GateEditor, &mut Window, &mut Context<GateEditor>)) {
+    let Some((handle, editor)) = cx
+        .try_global::<EditorGlobal>()
+        .and_then(|g| g.0.as_ref())
+        .map(|s| (s.handle, s.editor.clone()))
+    else {
+        return;
+    };
+    let _ = handle.update(cx, |_, window, cx| editor.update(cx, |e, cx| f(e, window, cx)));
+}
+
+pub fn on_reconnected(cx: &mut App) {
+    with_editor(cx, |e, _, cx| {
+        if let Some(v) = &e.unlock_view {
+            v.update(cx, |v, cx| v.load_code_status(cx));
+        }
+    });
+}
+
+// PRIVACY: an unlock in another window ends the question here, with whatever was typed.
+pub fn on_unlocked(cx: &mut App) {
+    with_editor(cx, |e, window, cx| {
+        if e.unlock_view.take().is_some() {
+            e.load(window, cx);
+            cx.notify();
+        }
+    });
+}
+
 pub fn reopen_kept(agent: Arc<dyn AgentApi>, cx: &mut App) {
     if cx.try_global::<KeptGlobal>().is_some_and(|k| k.0.is_some()) {
         open(agent, None, cx);

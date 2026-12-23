@@ -1584,10 +1584,12 @@ impl AgentApi for PipeAgent {
     }
 
     fn recovery_status(&self) -> ui::RecoveryStatus {
+        self.recovery_status_checked().unwrap_or_default()
+    }
+
+    fn recovery_status_checked(&self) -> Option<ui::RecoveryStatus> {
         let ct = self.ct();
-        WireAgentApi::new(&*self.main_client)
-            .recovery_status(&ct)
-            .unwrap_or_default()
+        WireAgentApi::new(&*self.main_client).recovery_status(&ct).ok()
     }
 
     fn recovery_create(&self) -> Result<String, AgentError> {

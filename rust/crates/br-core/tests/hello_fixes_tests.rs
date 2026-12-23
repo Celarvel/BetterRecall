@@ -700,6 +700,44 @@ fn a_recovery_code_still_brings_back_a_history_whose_key_is_gone() {
     }
 }
 
+#[test]
+fn an_earlier_code_never_reaches_a_passphrase_key_r2() {
+    let _why = br_testwhy::why!("r-s21c-071 N3 with a passphrase (0.7.0 review R2): the locked screen now takes a recovery code, and the code of an earlier key was accepted: the wrong key sat in memory, and choosing Automatic as the page says wrote it over the key of the history");
+    let old_home = TempHome::new(None);
+    let tpm = Arc::new(FakeTpm::default());
+    let c = clock();
+    let old = vault(&old_home, "dpapi", &tpm, SID_A, &c);
+    assert!(old.try_load_silent().unwrap());
+    let code = old.create_recovery_code().unwrap();
+    let kept = fs::read(DataPaths::recovery_key_file(old_home.path())).unwrap();
+
+    let f = PortFixture::with_opts(common::ports::PortFixtureOpts {
+        key_protection: "passphrase",
+        load_silent: false,
+        ..Default::default()
+    });
+    f.vault.set_tpm_provider_for_test(tpm.clone());
+    assert!(f.vault.unlock_with_passphrase("my-long-passphrase"));
+    open_store(&f.home, &f.vault).unwrap().close();
+    let fp = fingerprint(&f.vault);
+    let key_file = DataPaths::key_file(f.home.path());
+    let before = fs::read(&key_file).unwrap();
+    fs::write(DataPaths::recovery_key_file(f.home.path()), &kept).unwrap();
+
+    let mut ui = PortFixture::ui();
+    let line = format!("recovery unlock {}", serde_json::json!({ "code": code }));
+    f.agent.unlocked.store(false, Ordering::Release);
+    let (ok, _, err) = f.call(&mut ui, &line);
+    assert!(!ok);
+    assert_eq!(CommandProcessor::ERR_WRONG_RECOVERY_CODE, err.unwrap());
+    assert_eq!(fp, fingerprint(&f.vault), "the right key stays loaded");
+    assert_eq!(before, fs::read(&key_file).unwrap());
+    let next = reopened(&f);
+    assert!(!next.unlock_with_recovery_code(&code).unwrap(), "after a restart too");
+    assert!(!next.key_loaded());
+    assert!(next.unlock_with_passphrase("my-long-passphrase"));
+}
+
 fn open_store(h: &TempHome, v: &Arc<KeyVault>) -> Result<br_core::EncryptedStore, br_core::StoreError> {
     let v = v.clone();
     br_core::EncryptedStore::open(h.path(), move || v.derive("betterrecall-sqlite").unwrap().to_vec(), None)
