@@ -108,6 +108,7 @@ pub struct GateView {
     presence_busy: bool,
     pending_presence: Option<PendingGateAction>,
     external_save: bool,
+    settling: usize,
     _presence_sub: Subscription,
     _activation_sub: Subscription,
 }
@@ -226,6 +227,7 @@ impl GateView {
             presence_busy: false,
             pending_presence: None,
             external_save: false,
+            settling: 0,
             _presence_sub: presence_sub,
             _activation_sub: activation_sub,
         }
@@ -327,7 +329,8 @@ impl GateView {
     }
 
     fn hint_lite_rules(&mut self) {
-        if self.list.rules.iter().any(|r| r.enabled && self.never_runs_here(r))
+        if self.settling == 0
+            && self.list.rules.iter().any(|r| r.enabled && self.never_runs_here(r))
             && let Some((severity @ InfoBarSeverity::Success, text)) = &mut self.banner
         {
             *severity = InfoBarSeverity::Warning;
@@ -337,10 +340,14 @@ impl GateView {
     }
 
     pub fn reload_after_change(&mut self, cx: &mut Context<Self>) {
+        self.settling += 1;
         self.reload(cx);
         cx.spawn(async move |weak, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
-            let _ = weak.update(cx, |this, cx| this.reload(cx));
+            let _ = weak.update(cx, |this, cx| {
+                this.settling -= 1;
+                this.reload(cx);
+            });
         })
         .detach();
     }
