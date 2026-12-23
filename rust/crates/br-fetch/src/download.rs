@@ -1049,7 +1049,7 @@ pub fn remove_components_from_catalog(
                 target.display()
             )));
         }
-        match fs::remove_dir_all(&target) {
+        match remove_dir_patiently(&target, REMOVE_WAIT) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => {
@@ -1279,6 +1279,20 @@ fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
     diff == 0
 }
 
+pub(crate) const REMOVE_WAIT: Duration = Duration::from_secs(5);
+
+pub(crate) fn remove_dir_patiently(dir: &Path, limit: Duration) -> io::Result<()> {
+    let deadline = Instant::now() + limit;
+    loop {
+        match fs::remove_dir_all(dir) {
+            Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33 | 145)) && Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(100));
+            }
+            done => return done,
+        }
+    }
+}
+
 fn is_replace_blocked(e: &io::Error) -> bool {
     matches!(e.raw_os_error(), Some(5 | 32 | 33 | 1224))
 }
@@ -1352,6 +1366,27 @@ mod tests {
         rename_part(&part, &dest).unwrap();
         assert_eq!(b"new".as_slice(), fs::read(&dest).unwrap().as_slice());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_still_open_for_a_moment_is_removed_anyway() {
+        let _why = br_testwhy::why!("B18: Uninstall of a model failed with 'used by another process' because the worker needed 0.2 s more to end; the removal waits for the files instead of failing at once");
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::var_os("BR_TEST_TMP")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("br-fetch-b18-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("model.onnx"), b"x").unwrap();
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(dir.join("model.onnx")).unwrap();
+        assert!(remove_dir_patiently(&dir, Duration::ZERO).is_err(), "a file that stays open is still an error");
+        let t = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(400));
+            drop(held);
+        });
+        remove_dir_patiently(&dir, Duration::from_secs(10)).unwrap();
+        t.join().unwrap();
+        assert!(!dir.exists());
     }
 
     #[test]
