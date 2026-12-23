@@ -3321,13 +3321,13 @@ pub fn warning_banners(codes: &[String], build: u32) -> Vec<WarningBanner> {
             ),
             "ocr-missing" => (
                 tr("New screens are not being saved").to_string(),
-                tr("Text recognition is not installed, so BetterRecall cannot hide passwords, card numbers and other private text. Until you download it in Settings > Inference & Performance > Models, new screens are dropped and replays stay black.").to_string(),
+                crate::views::protections::not_saved_text(false).to_string(),
                 true,
                 false,
             ),
             "ocr-windows-language" => (
                 tr("New screens are not being saved").to_string(),
-                tr("Windows has no language with text recognition installed, so private text cannot be found. Add a language in Windows Settings > Time & language > Language & region, or choose BetterRecall OCR in Settings > Capture & Search > Text recognition.").to_string(),
+                crate::views::protections::not_saved_text(true).to_string(),
                 true,
                 false,
             ),
