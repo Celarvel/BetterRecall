@@ -1274,10 +1274,12 @@ fn the_search_vector_of_the_old_picture_does_not_come_back_g5_2() {
     let rid = t.store().stale_ocr_batch(MODEL, 10).expect("batch")[0].rid;
     assert!(redact(&t, rid, &id, b"black").expect("redact"));
     assert_eq!(0, t.store().count_stale_vectors().expect("stale"), "the old vector is gone at once");
+    assert_eq!(0, t.store().stats().expect("stats").vectors, "G5-5: the shown number of vectors counts the deleted one");
     t.store().set_embedding(&id, &vec_seeded(1), &newer).expect("late result");
     assert_eq!(1, t.store().stats().expect("stats").pending_embeddings, "the late result must not end the job");
     let job = t.store().take_pending_embeddings(10).expect("take").remove(0);
     assert_eq!(b"black".to_vec(), job.image.expect("image"));
     t.store().set_embedding(&id, &vec_seeded(2), &newer).expect("new result");
     assert_eq!(0, t.store().stats().expect("stats").pending_embeddings);
+    assert_eq!(1, t.store().stats().expect("stats").vectors, "G5-5");
 }

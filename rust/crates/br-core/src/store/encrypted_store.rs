@@ -1129,6 +1129,7 @@ impl EncryptedStore {
             }
         }
         // PRIVACY: the vector of the old picture goes and a new one is queued before the picture is written; a stop in between leaves the row unread, so all of it runs again.
+        let mut vectors = 0;
         {
             let w = st.w()?;
             let tx = Self::begin_write(w)?;
@@ -1137,7 +1138,7 @@ impl EncryptedStore {
                 &[("$title", Value::Text(title)), ("$rid", Value::Int64(rid))],
             )?;
             if picture.is_some() {
-                w.execute("DELETE FROM vectors WHERE rid=$rid", &[("$rid", Value::Int64(rid))])?;
+                vectors = w.execute("DELETE FROM vectors WHERE rid=$rid", &[("$rid", Value::Int64(rid))])?;
                 w.execute(
                     "INSERT OR IGNORE INTO jobs(rid, created) VALUES($rid, $now)",
                     &[
@@ -1148,6 +1149,7 @@ impl EncryptedStore {
             }
             tx.commit()?;
         }
+        self.vectors.fetch_sub(vectors as i64, Ordering::Relaxed);
         let Some(p) = picture else {
             return Ok(true);
         };
