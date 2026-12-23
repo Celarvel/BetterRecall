@@ -1407,6 +1407,7 @@ impl OnboardingView {
             password_set: pw.set,
         };
         let lines = protection_lines(&preview, ctx);
+        let note = crate::views::protections::missing_redaction_note(&preview, ctx);
         let weak = cx.entity().downgrade();
         let weak2 = weak.clone();
         v_flex()
@@ -1434,6 +1435,7 @@ impl OnboardingView {
                     })),
                 ),
             )
+            .when_some(note, |d, note| d.child(caption(note).text_color(t.system_caution)))
             .child(
                 caption(tr("Change any of these later in Settings > Privacy & Security."))
                     .text_color(t.text_secondary),
