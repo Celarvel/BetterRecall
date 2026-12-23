@@ -2963,8 +2963,8 @@ fn e2_mode_from_disk_only_without_stored_mode() {
 }
 
 #[test]
-fn setup_keeps_the_stored_choice_when_the_app_added_models() {
-    let _why = br_testwhy::why!("B9: an upgrade of a Minimal install downloaded 1.1 GB of speech models with audio off, because one added model preselected Full; the stored ModelMode decides, models on disk only without one");
+fn setup_preselects_full_once_every_full_model_is_installed() {
+    let _why = br_testwhy::why!("5910a2f: Setup preselects Full once Full models are installed on disk while stored ModelMode still governs Modify removals");
     use br_installer::{detect_existing_model_mode, preselected_model_mode};
 
     let env = TestEnv::new("e2-stored-min");
@@ -2980,21 +2980,19 @@ fn setup_keeps_the_stored_choice_when_the_app_added_models() {
     }
     assert_eq!(
         preselected_model_mode(&env.ctx, Some(&raw_cat)),
-        Some(ModelMode::Minimal),
-        "models added in the app do not change the choice made in Setup"
+        Some(ModelMode::Full),
+        "the app switched to Full after a Minimal install: Setup preselects Full"
     );
     assert_eq!(
         detect_existing_model_mode(&env.ctx, Some(&raw_cat)),
         Some(ModelMode::Minimal),
         "the stored mode still decides what Modify removes"
     );
-    br_installer::registry::write_model_mode(&env.ctx, ModelMode::Later).unwrap();
-    assert_eq!(preselected_model_mode(&env.ctx, Some(&raw_cat)), Some(ModelMode::Later));
 }
 
 #[test]
 fn setup_preselects_full_when_the_audio_models_were_never_fetched() {
-    let _why = br_testwhy::why!("659e08b: Setup missed Full preselection when audio models were absent; without a stored choice any installed Full-only model preselects Full (B9: a stored choice wins)");
+    let _why = br_testwhy::why!("659e08b: Setup missed Full preselection when audio models were absent; any installed Full-only model preselects Full");
     use br_installer::preselected_model_mode;
 
     let env = TestEnv::new("e2-full-no-audio");
@@ -3007,7 +3005,8 @@ fn setup_preselects_full_when_the_audio_models_were_never_fetched() {
         files: Vec::new(),
     });
     let models_dir = resolve_models_dir(&env.ctx.home);
-    assert_eq!(preselected_model_mode(&env.ctx, Some(&cat)), None);
+    br_installer::registry::write_model_mode(&env.ctx, ModelMode::Minimal).unwrap();
+    assert_eq!(preselected_model_mode(&env.ctx, Some(&cat)), Some(ModelMode::Minimal));
     for (url_path, bytes) in &files {
         let rel = url_path.trim_start_matches('/');
         let dest = models_dir.join(rel.replace('/', "\\"));
@@ -3019,6 +3018,39 @@ fn setup_preselects_full_when_the_audio_models_were_never_fetched() {
         Some(ModelMode::Full),
         "one Full-only model installed by the app is enough: audio models come only when audio is on"
     );
+}
+
+#[test]
+fn speech_models_on_disk_do_not_turn_minimal_into_full() {
+    let _why = br_testwhy::why!("B9: an upgrade of a Minimal install downloaded 1.1 GB of speech models with audio off, because one speech model added in the app preselected Full; a stored Later wins too");
+    use br_installer::preselected_model_mode;
+
+    let env = TestEnv::new("b9-speech");
+    let (mut cat, _) = tiny_catalog_data();
+    for id in ["silero-vad", "whisper-base", "whisper-small", "whisper-large-v3-turbo"] {
+        cat.components.push(Component {
+            id: id.to_string(),
+            sets: vec!["full".to_string()],
+            bytes: 0,
+            files: Vec::new(),
+        });
+    }
+    let models_dir = resolve_models_dir(&env.ctx.home);
+    let add = |id: &str| {
+        fs::create_dir_all(models_dir.join(id)).unwrap();
+        fs::write(models_dir.join(id).join("manifest.json"), b"{}").unwrap();
+    };
+    let mode = || preselected_model_mode(&env.ctx, Some(&cat));
+    let store = |m| br_installer::registry::write_model_mode(&env.ctx, m).unwrap();
+    add("silero-vad");
+    add("whisper-base");
+    assert_eq!(mode(), None, "no stored choice");
+    store(ModelMode::Minimal);
+    assert_eq!(mode(), Some(ModelMode::Minimal));
+    add("comp-full");
+    assert_eq!(mode(), Some(ModelMode::Full), "every Full model but the speech ones is there");
+    store(ModelMode::Later);
+    assert_eq!(mode(), Some(ModelMode::Later));
 }
 
 #[test]
