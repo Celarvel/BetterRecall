@@ -733,6 +733,28 @@ impl SettingsShellView {
         );
         view._subscriptions.push(enter);
         let enter = cx.subscribe_in(
+            &view.pw_new_input,
+            window,
+            |this, _state, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. })
+                    && matches!(this.dialog, Some(SettingsDialog::PassphraseRescue { .. }))
+                {
+                    this.pw_again_input.update(cx, |i, cx| i.focus(window, cx));
+                }
+            },
+        );
+        view._subscriptions.push(enter);
+        let enter = cx.subscribe_in(
+            &view.pw_again_input,
+            window,
+            |this, _state, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.submit_new_passphrase(window, cx);
+                }
+            },
+        );
+        view._subscriptions.push(enter);
+        let enter = cx.subscribe_in(
             &view.bypass.pass_input,
             window,
             |this, _state, ev: &InputEvent, window, cx| {
@@ -1934,6 +1956,31 @@ impl SettingsShellView {
         self.dialog = Some(SettingsDialog::PassphraseRescue { for_save, error: None });
         self.pw_new_input.update(cx, |i, cx| i.focus(window, cx));
         cx.notify();
+    }
+
+    fn submit_new_passphrase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(SettingsDialog::PassphraseRescue { for_save, .. }) = self.dialog else { return };
+        if self.agent_busy {
+            return;
+        }
+        let next = Zeroizing::new(self.pw_new_input.read(cx).value().to_string());
+        let again = Zeroizing::new(self.pw_again_input.read(cx).value().to_string());
+        let err = if next != again {
+            Some(tr("The passphrases do not match."))
+        } else if next.chars().count() < 8 {
+            Some(tr("A new passphrase must be 8 to 1024 characters."))
+        } else {
+            None
+        };
+        if let Some(e) = err {
+            self.dialog = Some(SettingsDialog::PassphraseRescue { for_save, error: Some(e.to_string()) });
+            cx.notify();
+            return;
+        }
+        for input in [&self.pw_new_input, &self.pw_again_input] {
+            input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        }
+        self.set_key_passphrase(next, for_save, true, window, cx);
     }
 
     fn set_key_passphrase(
@@ -4520,30 +4567,7 @@ impl SettingsShellView {
                     false,
                     self.agent_busy,
                     t,
-                    cx.listener(move |this, _, window, cx| {
-                        let next = Zeroizing::new(this.pw_new_input.read(cx).value().to_string());
-                        let again = Zeroizing::new(this.pw_again_input.read(cx).value().to_string());
-                        let err = if next != again {
-                            Some(tr("The passphrases do not match."))
-                        } else if next.chars().count() < 8 {
-                            Some(tr("A new passphrase must be 8 to 1024 characters."))
-                        } else {
-                            None
-                        };
-                        if let Some(e) = err {
-                            this.dialog = Some(SettingsDialog::PassphraseRescue {
-                                for_save,
-                                error: Some(e.to_string()),
-                            });
-                            cx.notify();
-                            return;
-                        }
-                        this.pw_new_input
-                            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
-                        this.pw_again_input
-                            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
-                        this.set_key_passphrase(next, for_save, true, window, cx);
-                    }),
+                    cx.listener(|this, _, window, cx| this.submit_new_passphrase(window, cx)),
                     cx.listener(|this, _, window, cx| this.cancel_dialog(window, cx)),
                 ))
             }
