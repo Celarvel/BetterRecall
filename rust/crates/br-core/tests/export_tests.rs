@@ -524,6 +524,56 @@ fn an_export_is_cancelled_by_a_purge_in_slices_s22_s1() {
 }
 
 #[test]
+fn an_export_does_not_end_between_a_delete_and_its_notice() {
+    let _why = br_testwhy::why!("C6: an export that ended between two steps of a running delete kept the deleted captures, because the delete tells what goes only at its end; the export waits for a running delete before the file gets its name");
+    let t = TempStore::new();
+    let s = t.store();
+    let mut c = screen(Utc::now() - ChronoDuration::minutes(4), "chrome.exe", "SECRET", true);
+    c.image = IMAGE.to_vec();
+    let id = s.add_screen_capture(&c).expect("add");
+    s.set_embedding(&id, &vec_seeded(5), &vec_info()).expect("embed");
+    let out = TempHome::new(None);
+    let path = out.path().join("out.zip");
+    let req = ExportRequest {
+        from: Utc::now() - ChronoDuration::hours(1),
+        to: Utc::now(),
+        path: path.to_string_lossy().into_owned(),
+        app: None,
+        jpeg: true,
+        dry_run: false,
+    };
+    let wait = |f: &AtomicBool| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !f.load(Ordering::Acquire) && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let (deleted, exported) = (std::sync::Arc::new(AtomicBool::new(false)), std::sync::Arc::new(AtomicBool::new(false)));
+    let (d, e) = (deleted.clone(), exported.clone());
+    s.on_purged(move |_| {
+        d.store(true, Ordering::Release);
+        wait(&e);
+    });
+    let res = std::thread::scope(|sc| {
+        let res = CaptureExporter::write(
+            s,
+            &req,
+            |kf, _| {
+                sc.spawn(|| s.purge(&PurgeScope::for_id(&id)).expect("purge"));
+                wait(&deleted);
+                kf
+            },
+            None,
+        );
+        exported.store(true, Ordering::Release);
+        res
+    });
+    assert!(deleted.load(Ordering::Acquire));
+    assert!(matches!(res, Err(StoreError::ExportPurged)), "{res:?}");
+    assert!(!path.exists());
+}
+
+#[test]
 fn a_purge_that_stops_early_tells_which_rows_go_s22_r4() {
     let _why = br_testwhy::why!("s22 R4: a big purge that stopped before its first row raised no notice, so thumbnails and the replay ring kept the purged captures for up to an hour and a running export wrote them out; the notice names the rows that are still to go");
     for stop_row in [0, 1500] {

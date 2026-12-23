@@ -11,7 +11,7 @@ use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -176,6 +176,7 @@ pub struct EncryptedStore {
     pub(crate) rebuild_batch_rows: AtomicUsize,
     // LOCK: taken before wl and held for a whole purge; the purge gives wl back between slices.
     purge_gate: Mutex<()>,
+    user_delete: Mutex<()>,
     closing_for_purge_all: AtomicBool,
     rows: AtomicI64,
     vectors: AtomicI64,
@@ -273,6 +274,7 @@ impl EncryptedStore {
             legacy_rebuild_min_free_bytes: AtomicI64::new(64 * 1024 * 1024),
             rebuild_batch_rows: AtomicUsize::new(32),
             purge_gate: Mutex::new(()),
+            user_delete: Mutex::new(()),
             closing_for_purge_all: AtomicBool::new(false),
             rows: AtomicI64::new(0),
             vectors: AtomicI64::new(0),
@@ -2611,7 +2613,13 @@ impl EncryptedStore {
         failed.map_or(Ok(()), Err)
     }
 
+    // LOCK: user_delete comes before purge_gate and wl. While it is held no delete by the user is between its first row and its notice.
+    pub(crate) fn between_user_deletes(&self) -> MutexGuard<'_, ()> {
+        self.user_delete.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn purge(&self, scope: &PurgeScope) -> Result<usize, StoreError> {
+        let _user_delete = self.between_user_deletes();
         let gate = self.purge_gate.lock().unwrap_or_else(|e| e.into_inner());
         let mut st = self.enter_write_priority();
         st.check_open()?;
