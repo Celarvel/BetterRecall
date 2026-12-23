@@ -68,7 +68,7 @@ pub const CHECKS: &[CheckSpec] = &[
     CheckSpec {
         id: CheckId::SystemShellService,
         severity: Severity::Critical,
-        title: "LocalSystem shell or user-writable service",
+        title: "Services that run as LocalSystem",
         reads: r"HKLM\SYSTEM\CurrentControlSet\Services\*\ImagePath with LocalSystem",
         finding_rule: "Runs cmd.exe, powershell -enc, or rundll32/binary from a user-writable folder",
         run: check_system_shell_service,
@@ -76,7 +76,7 @@ pub const CHECKS: &[CheckSpec] = &[
     CheckSpec {
         id: CheckId::SystemShellTask,
         severity: Severity::Warning,
-        title: "SYSTEM scheduled task running shell command",
+        title: "Scheduled tasks that run as SYSTEM",
         reads: "Task Scheduler (COM) readable tasks running as SYSTEM",
         finding_rule: "Exec action runs cmd/powershell with an encoded command or user-writable path",
         run: check_system_shell_task,
@@ -84,7 +84,7 @@ pub const CHECKS: &[CheckSpec] = &[
     CheckSpec {
         id: CheckId::WmiPersistence,
         severity: Severity::Critical,
-        title: "WMI CommandLineEventConsumer persistence",
+        title: "WMI command line event consumers",
         reads: r"WMI root\subscription CommandLineEventConsumer",
         finding_rule: "Any CommandLineEventConsumer present (NotChecked if access denied)",
         run: check_wmi_persistence,
@@ -108,7 +108,7 @@ pub const CHECKS: &[CheckSpec] = &[
     CheckSpec {
         id: CheckId::BuiltinAdmin,
         severity: Severity::Warning,
-        title: "Built-in Administrator or Guest enabled",
+        title: "Built-in Administrator and Guest accounts",
         reads: "Local accounts RID 500 and RID 501 (NetUserEnum)",
         finding_rule: "Built-in Administrator (RID 500) or Guest (RID 501) is enabled",
         run: check_builtin_admin,
@@ -116,7 +116,7 @@ pub const CHECKS: &[CheckSpec] = &[
     CheckSpec {
         id: CheckId::AdminNoPassword,
         severity: Severity::Warning,
-        title: "Local admin with password not required",
+        title: "Password requirement of local administrators",
         reads: "Enabled local administrator accounts",
         finding_rule: "UF_PASSWD_NOTREQD flag set on an enabled local admin account",
         run: check_admin_no_password,
@@ -124,7 +124,7 @@ pub const CHECKS: &[CheckSpec] = &[
     CheckSpec {
         id: CheckId::UacOff,
         severity: Severity::Warning,
-        title: "User Account Control disabled or silent",
+        title: "User Account Control settings",
         reads: r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System (EnableLUA, ConsentPromptBehaviorAdmin)",
         finding_rule: "EnableLUA is 0 or ConsentPromptBehaviorAdmin is 0",
         run: check_uac_off,
@@ -132,7 +132,7 @@ pub const CHECKS: &[CheckSpec] = &[
     CheckSpec {
         id: CheckId::Wdigest,
         severity: Severity::Warning,
-        title: "WDigest plaintext credential caching",
+        title: "WDigest credential caching",
         reads: r"HKLM\SYSTEM\CurrentControlSet\Control\SecurityProviders\WDigest\UseLogonCredential",
         finding_rule: "UseLogonCredential is 1",
         run: check_wdigest,
@@ -164,7 +164,7 @@ pub const CHECKS: &[CheckSpec] = &[
     CheckSpec {
         id: CheckId::RdpNoNla,
         severity: Severity::Warning,
-        title: "Remote Desktop without Network Level Authentication",
+        title: "Network Level Authentication for Remote Desktop",
         reads: r"Terminal Server\fDenyTSConnections and WinStations\RDP-Tcp\UserAuthentication",
         finding_rule: "RDP is enabled (fDenyTSConnections=0) while NLA is off (UserAuthentication!=1)",
         run: check_rdp_no_nla,
@@ -172,7 +172,7 @@ pub const CHECKS: &[CheckSpec] = &[
     CheckSpec {
         id: CheckId::Smb1,
         severity: Severity::Warning,
-        title: "SMBv1 protocol enabled",
+        title: "SMBv1 protocol",
         reads: r"Services\LanmanServer\Parameters\SMB1 and Services\mrxsmb10\Start",
         finding_rule: "SMB1 server or client driver is enabled",
         run: check_smb1,
@@ -180,7 +180,7 @@ pub const CHECKS: &[CheckSpec] = &[
     CheckSpec {
         id: CheckId::SecureBootOff,
         severity: Severity::Info,
-        title: "UEFI Secure Boot disabled",
+        title: "UEFI Secure Boot",
         reads: r"Firmware type and HKLM\SYSTEM\CurrentControlSet\Control\SecureBoot\State\UEFISecureBootEnabled",
         finding_rule: "UEFISecureBootEnabled is 0 on a UEFI PC",
         run: check_secure_boot_off,
@@ -196,7 +196,7 @@ pub const CHECKS: &[CheckSpec] = &[
     CheckSpec {
         id: CheckId::HostsRedirect,
         severity: Severity::Warning,
-        title: "Hosts file redirects for update, Hugging Face, or GitHub",
+        title: "Hosts file entries for updates, Hugging Face and GitHub",
         reads: r"%SystemRoot%\System32\drivers\etc\hosts",
         finding_rule: "Active hosts entry redirects a Microsoft Update, Hugging Face, or GitHub domain",
         run: check_hosts_redirect,
@@ -256,7 +256,7 @@ pub fn run_all(provider: &dyn SystemProvider, budget: Duration) -> Report {
 
     for spec in CHECKS {
         let outcome = if start.elapsed() >= budget {
-            Outcome::NotChecked("time budget".to_string())
+            Outcome::NotChecked("time limit reached".to_string())
         } else {
             (spec.run)(provider)
         };
@@ -503,7 +503,7 @@ pub fn check_winlogon(provider: &dyn SystemProvider) -> Outcome {
                 title: "Winlogon Userinit modified".to_string(),
                 detail: format!(r"HKLM\{KEY}\Userinit = {trimmed}"),
                 value_fingerprint: fingerprint_value(&["winlogon-userinit", trimmed]),
-                manual_steps: Some(r"Restore HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\Userinit to C:\Windows\system32\userinit.exe,."),
+                manual_steps: Some(r"Set HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\Userinit back to this value, including the comma at its end: C:\Windows\system32\userinit.exe,"),
             });
         }
     }
