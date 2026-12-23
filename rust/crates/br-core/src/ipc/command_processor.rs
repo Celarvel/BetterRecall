@@ -3692,6 +3692,14 @@ impl CommandProcessor {
             if !keys.key_loaded() {
                 return Reply::err(Self::ERR_NOT_OPEN);
             }
+            // PRIVACY: a new passphrase can shut the owner out, so it needs the presence check; only a key the TPM refuses to give back may be saved without one.
+            if !keys.tpm_key_lost() && !self.fresh_presence() {
+                return Reply::err(Self::ERR_PRESENCE_REQUIRED);
+            }
+            // PRIVACY: this sets the first passphrase only; replacing one goes through settings set, which asks for the old passphrase.
+            if keys.protection() == KeyVault::MODE_PASSPHRASE {
+                return Reply::err(Self::ERR_PASSPHRASE_NEEDED);
+            }
             if !KeyVault::valid_new_passphrase(pass) {
                 return Reply::err(Self::ERR_PASSPHRASE_RULE);
             }
