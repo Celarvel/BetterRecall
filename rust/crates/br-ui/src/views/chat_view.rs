@@ -29,7 +29,7 @@ use crate::mock::{
     AgentApi, AgentErrorKind, AiUsage, ChatDetail, ChatSource, app_name, format_date_time_g,
     format_int_commas, format_short_time, provider_display_name,
 };
-use crate::views::chat_model::{ChatModel, status_text};
+use crate::views::chat_model::{ChatModel, route, status_text};
 use crate::i18n::{tr, trf};
 use crate::views::templates::decode_wire_image;
 
@@ -147,6 +147,7 @@ impl ChatView {
         }
         self.stop();
         let loaded = self.m.load_if_current(ticket, detail);
+        self.m.bind_route(route(&self.agent.settings().ai));
         self.msgs_scroll.scroll_to_bottom();
         cx.notify();
         loaded
@@ -155,6 +156,7 @@ impl ChatView {
     pub fn load_detail(&mut self, detail: ChatDetail, cx: &mut Context<Self>) {
         self.stop();
         self.m.load(detail);
+        self.m.bind_route(route(&self.agent.settings().ai));
         self.msgs_scroll.scroll_to_bottom();
         cx.notify();
     }
@@ -314,6 +316,9 @@ impl ChatView {
         if !self.m.handle_at(generation, e) {
             return;
         }
+        if e.event_type == "start" {
+            self.m.bind_route(route(&self.agent.settings().ai));
+        }
         if e.event_type == "error"
             && let Some(q) = self.m.last_question.clone()
         {
@@ -330,6 +335,25 @@ impl ChatView {
         if matches!(e.event_type.as_str(), "done" | "approval") {
             self.turn_done(window, cx);
         }
+    }
+
+    fn refetch_shared(&mut self, ai: &crate::mock::AiSettings, cx: &mut Context<Self>) {
+        let now = route(ai);
+        let Some(id) = self.m.route_to_refetch(now.clone()) else {
+            return;
+        };
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let fetch_id = id.clone();
+            let res = cx.background_spawn(async move { agent.chat_detail(&fetch_id) }).await;
+            let _ = weak.update(cx, |this, cx| {
+                if let Ok(d) = res {
+                    this.m.refetched(&id, &now, d.shared);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn turn_done(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -450,11 +474,9 @@ impl Render for ChatView {
                     .into_any_element(),
             );
         }
-        let ai_now = self.agent.settings().ai;
-        if self.m.shared.is_some() && self.m.shared_with.is_none() {
-            self.m.shared_with = Some(super::chat_model::route(&ai_now));
-        }
-        if ai_on && self.m.sends_more_than_shared_now(&ai_now) {
+        let settings_now = self.agent.settings();
+        self.refetch_shared(&settings_now.ai, cx);
+        if ai_on && self.m.sends_more_than_shared_now(&settings_now) {
             top_bars.push(
                 FluentInfoBar::new(
                     "chat-shared-more-bar",
