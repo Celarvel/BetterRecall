@@ -540,7 +540,6 @@ pub fn free_disk_bytes(dir: &Path) -> Option<i64> {
     Some(free.min(i64::MAX as u64) as i64)
 }
 
-// The serial number of the volume, only for drives of this PC: a network folder can answer with another one each time.
 pub fn local_volume_serial(path: &Path) -> Option<u32> {
     const DRIVE_REMOVABLE: u32 = 2;
     const DRIVE_FIXED: u32 = 3;
