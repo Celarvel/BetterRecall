@@ -381,6 +381,7 @@ mod tests {
             downloading: false,
             needed: Vec::new(),
             waits_for_unmetered: Vec::new(),
+            agent_download: None,
         };
         assert!(ocr_ready(&s, &models, &[]));
         assert!(!ocr_ready(&s, &models, &["ocr-windows-language".to_string()]));
