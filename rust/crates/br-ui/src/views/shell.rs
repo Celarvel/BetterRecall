@@ -1891,8 +1891,11 @@ impl Render for MainShell {
             }
         }
         let warnings: Vec<WarningBanner> = if show_banners && !is_offline {
+            let lite = st.warnings.iter().any(|c| c == "ocr-missing")
+                && !crate::views::edition::is_on(br_contracts::Feature::InstantReplay, &self.agent.settings());
             warning_banners(&st.warnings, win_build)
                 .into_iter()
+                .map(|w| if lite { without_replays(w) } else { w })
                 .filter(|w| !self.closed_warnings.iter().any(|(c, _)| *c == w.code))
                 .chain(fallback_banners(&st.fallbacks))
                 .collect()
@@ -3233,6 +3236,13 @@ pub fn fallback_banners(active: &[br_contracts::ActiveFallback]) -> Vec<WarningB
         .collect()
 }
 
+fn without_replays(mut w: WarningBanner) -> WarningBanner {
+    if w.code == "ocr-missing" {
+        w.message = tr("Text recognition cannot run: its model (OCR) is not installed. Download it in Settings > Inference & Performance > Models.").to_string();
+    }
+    w
+}
+
 pub fn warning_banners(codes: &[String], build: u32) -> Vec<WarningBanner> {
     let mut seen: Vec<&str> = Vec::new();
     let mut out = Vec::new();
@@ -3611,6 +3621,17 @@ mod warning_banner_tests {
         assert!(b[0].message.contains("Settings > Inference & Performance > Models"));
         assert!(!is_text_recognition_warning("ocr-missing"), "a retry cannot help");
         assert!(!b[0].closable, "V3: the banner could be closed while screens were still saved unredacted");
+    }
+
+    #[test]
+    fn a_missing_text_recognition_model_says_nothing_of_replays_in_lite() {
+        let _why = br_testwhy::why!("0.7.1: in Lite, which has no replays, the banner about missing text recognition said that replays stay black; it uses a text without them");
+        let b = banners(&["ocr-missing".to_string(), "ocr-failing".to_string()]);
+        let failing = b[1].message.clone();
+        let b: Vec<_> = b.into_iter().map(without_replays).collect();
+        assert_eq!("New screens are not being saved", b[0].title);
+        assert!(!b[0].message.contains("replay") && b[0].message.contains("Settings > Inference & Performance > Models"));
+        assert_eq!(failing, b[1].message);
     }
 
     #[test]
