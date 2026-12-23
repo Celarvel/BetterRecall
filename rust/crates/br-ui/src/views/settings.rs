@@ -35,7 +35,7 @@ use crate::fluent::tokens::{FluentTheme, ThemeVariant};
 use crate::fluent::typography::{body, body_strong, caption, subtitle};
 use crate::i18n::{tr, trf, trn};
 use crate::mock::{
-    AgentApi, AgentErrors, AiStatus, BenchResult, GateCallerAnswer, GateCallersReply, LocalApiState,
+    AgentApi, AgentErrorKind, AgentErrors, AiStatus, BenchResult, GateCallerAnswer, GateCallersReply, LocalApiState,
     PasswordStatus, format_int_commas, format_relative_time, friendly_error_text,
     gate_caller_key_label, gate_outside_result_label, provider_display_name,
 };
@@ -504,6 +504,7 @@ pub struct SettingsShellView {
 
     recovery_set: Option<bool>,
     recovery_read: bool,
+    security_ask: u32,
 
     ai_status: AiStatus,
     ai_key_input: Entity<InputState>,
@@ -664,6 +665,7 @@ impl SettingsShellView {
             pw_again_input,
             recovery_set: None,
             recovery_read: false,
+            security_ask: 0,
             ai_status,
             ai_key_input,
             ai_key_error: None,
@@ -940,21 +942,31 @@ impl SettingsShellView {
         self.ai_status = self.agent.ai_status();
         if self.agent.is_live() {
             let agent = self.agent.clone();
+            self.security_ask = self.security_ask.wrapping_add(1);
+            let ask = self.security_ask;
             cx.spawn(async move |weak, cx| {
-                let recovery = cx
-                    .background_spawn(async move {
-                        agent.refresh_password_status();
-                        agent.refresh_ai_status();
-                        agent.recovery_status_checked()
-                    })
-                    .await;
-                let _ = weak.update(cx, |this, cx| {
-                    this.pw_status = this.agent.password_status();
-                    this.ai_status = this.agent.ai_status();
-                    this.recovery_set = recovery.map(|r| r.set).or(this.recovery_set);
-                    this.recovery_read = true;
-                    cx.notify();
-                });
+                loop {
+                    let agent = agent.clone();
+                    let recovery = cx
+                        .background_spawn(async move {
+                            agent.refresh_password_status();
+                            agent.refresh_ai_status();
+                            agent.recovery_status_checked()
+                        })
+                        .await;
+                    let again = weak.update(cx, |this, cx| {
+                        this.pw_status = this.agent.password_status();
+                        this.ai_status = this.agent.ai_status();
+                        this.recovery_set = recovery.map(|r| r.set).or(this.recovery_set);
+                        this.recovery_read = this.agent.connection_state() == AgentErrorKind::None;
+                        cx.notify();
+                        this.recovery_set.is_none() && this.recovery_read && this.security_ask == ask
+                    });
+                    if !again.unwrap_or(false) {
+                        break;
+                    }
+                    cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
+                }
             })
             .detach();
         } else {
@@ -1635,7 +1647,7 @@ impl SettingsShellView {
                             (true, _) => tr(LOCKED_SECURITY_TEXT),
                             (false, Some(true)) => tr("A recovery code is set."),
                             (false, Some(false)) => tr("No recovery code is set."),
-                            (false, None) if self.recovery_read => tr("BetterRecall is busy. Try again in a moment."),
+                            (false, None) if self.recovery_read => tr("A file of your history is in use. Try again."),
                             (false, None) => "",
                         })
                         .text_color(t.text_secondary),
