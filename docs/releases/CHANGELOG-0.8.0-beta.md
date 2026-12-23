@@ -190,6 +190,7 @@ Collected in `docs\v0.8.0-plan.md` section 4.
 - **Review ST-4** `8dfe2d42`: A log moved away goes with a delete of its captures.
 - **Review ST-5** `9b95f213`: One notification when a month file is set aside. Bringing such a file back is not built.
 - **G5-5** `e067b775`: The shown number of search vectors counts the one deleted with a redacted picture.
+- **D-15, restart** `1efb0d47`: When BetterRecall restarts after a redaction was turned on and before every screen was read, the unread screens start black. Before, only the window in front was hidden. With "Save only with text recognition" off and no model, they open after the first try.
 - **N4** `81609282`: An unfinished export is remembered with the serial number of its drive. `d18f10bb` drops a comment.
 - **N6** `125df0ea`: Wrong tries are kept in a second file while the first one is held. **Review ST-6** `bb988e8d`: A count that can't be read gives no free tries.
 - **I rest** `67d3feac`: An earlier replay folder that became a link stays known after "Delete everything".
