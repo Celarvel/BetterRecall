@@ -688,6 +688,7 @@
  "Errors": "エラー",
  "Español": "Español",
  "Estimated capture storage: about {0} GB a day": "推定キャプチャ容量: 1 日あたり約 {0} GB",
+ "Estimated capture storage: less than {0} GB a day": "推定キャプチャ容量: 1 日あたり {0} GB 未満",
  "Event": "イベント",
  "Event name sent in the body": "本文で送信されるイベント名",
  "Events": "イベント",

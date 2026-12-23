@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window, div,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState};
@@ -51,6 +51,8 @@ fn error_field_in<'a>(msg: &str, tr: impl Fn(&'static str) -> &'a str) -> ErrFie
         ErrField::Panel
     }
 }
+
+const LOCK_ICON_MIN_H: f32 = 560.0;
 
 pub fn panel_top(viewport_h: f32) -> f32 {
     (viewport_h * 0.18).clamp(24.0, 160.0)
@@ -475,7 +477,8 @@ impl Render for UnlockPanelView {
             field_err(ErrField::Confirm),
             field_err(ErrField::Secret),
         );
-        let top = panel_top(f32::from(window.viewport_size().height));
+        let viewport_h = f32::from(window.viewport_size().height);
+        let top = panel_top(viewport_h);
 
         let unlock_mode_key: usize = if reset_mode {
             2
@@ -493,15 +496,19 @@ impl Render for UnlockPanelView {
             .flex()
             .flex_col()
             .items_center()
-            .pt(px(top))
+            .overflow_y_scroll()
+            .child(div().h(px(top)).min_h_0().flex_shrink_1())
             .child(crate::motion::rise_in(
                 v_flex()
                     .w_full()
+                    .flex_shrink_0()
                     .max_w(px(440.0))
                     .p(px(24.0))
                     .gap(px(12.0))
                     .items_center()
-                    .child(glyph_icon(LOCK, 40.0).text_color(t.text_primary))
+                    .when(viewport_h >= LOCK_ICON_MIN_H, |d| {
+                        d.child(glyph_icon(LOCK, 40.0).text_color(t.text_primary))
+                    })
                     .child(
                         subtitle(tr("BetterRecall is locked"))
                             .text_color(t.text_primary)

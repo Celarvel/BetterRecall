@@ -456,7 +456,7 @@ impl BenchView {
                 .text_color(t.text_primary),
             )
             .child(body(trf("Size: {0}", &[&size_text])).text_color(t.text_primary))
-            .child(body(trf("Destination: {0}", &[&list.models_dir])).text_color(t.text_primary))
+            .child(body(trf("Destination: {0}", &[&crate::views::detail_pane::breakable(&list.models_dir)])).text_color(t.text_primary))
             .child(
                 body(trf("Free space on drive: {0}", &[&format_decimal_size(free)]))
                     .text_color(t.text_primary),
@@ -1505,7 +1505,7 @@ impl Render for BenchView {
                                         .text_color(t.text_primary),
                                 )
                                 .child(
-                                    body(format!("{:.4}", dev.cosine))
+                                    body(crate::i18n::decimal(dev.cosine, 4))
                                         .w(px(80.0))
                                         .text_color(t.text_primary),
                                 )

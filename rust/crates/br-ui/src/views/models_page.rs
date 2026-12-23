@@ -1345,7 +1345,7 @@ impl ModelsView {
             .child(
                 body(trf(
                     "Deletes {0} ({1}) from {2}.",
-                    &[&r.title, &format_decimal_size(r.bytes), &self.list.models_dir],
+                    &[&r.title, &format_decimal_size(r.bytes), &crate::views::detail_pane::breakable(&self.list.models_dir)],
                 ))
                 .text_color(t.text_primary),
             )
@@ -1410,7 +1410,7 @@ impl ModelsView {
                 body(trf("Size: {0}", &[&format_decimal_size(size)])).text_color(t.text_primary),
             )
             .child(
-                body(trf("Destination: {0}", &[&self.list.models_dir])).text_color(t.text_primary),
+                body(trf("Destination: {0}", &[&crate::views::detail_pane::breakable(&self.list.models_dir)])).text_color(t.text_primary),
             )
             .child(
                 body(trf(
@@ -1719,7 +1719,7 @@ impl Render for ModelsView {
                 .gap(px(8.0))
                 .child(body_strong(tr("Models folder")).text_color(t.text_primary))
                 .child(
-                    caption(self.list.models_dir.clone())
+                    caption(crate::views::detail_pane::breakable(&self.list.models_dir))
                         .font_family(SharedString::new_static("Consolas"))
                         .text_color(t.text_primary),
                 )

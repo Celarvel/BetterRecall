@@ -3035,6 +3035,17 @@ pub fn transfer_text(done: u64, total: u64, bytes_per_second: f64) -> String {
     trf(if gb { "{0} of {1} GB, {2}" } else { "{0} of {1} MB, {2}" }, &[&part(done.min(total)), &part(total), &speed])
 }
 
+pub fn day_estimate_gb(bytes: u64) -> Option<String> {
+    (bytes as f64 >= 0.1 * 1024f64.powi(3)).then(|| size_in(bytes, 1024.0, 3, 1))
+}
+
+pub fn day_estimate_text(bytes: u64) -> String {
+    match day_estimate_gb(bytes) {
+        Some(gb) => trf("Estimated capture storage: about {0} GB a day", &[&gb]),
+        None => trf("Estimated capture storage: less than {0} GB a day", &[&crate::i18n::decimal(0.1, 1)]),
+    }
+}
+
 pub fn required_free_bytes(download_bytes: i64) -> i64 {
     let clamped = download_bytes.max(0);
     clamped + (clamped + 19) / 20
@@ -3071,6 +3082,18 @@ pub fn download_size_for(list: &ModelsList, target: &str) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_small_day_estimate_is_not_zero_u4() {
+        let _why = br_testwhy::why!("U4: the Performance mode page said 'about 0.0 GB a day' for a small estimate; below 0.1 GB it says less than 0.1 GB, and the mode notes leave the number out");
+        const MB: u64 = 1_048_576;
+        for small in [0, 30 * MB, 102 * MB] {
+            assert_eq!("Estimated capture storage: less than 0.1 GB a day", day_estimate_text(small));
+            assert_eq!(None, day_estimate_gb(small));
+        }
+        assert_eq!("Estimated capture storage: about 0.1 GB a day", day_estimate_text(103 * MB));
+        assert_eq!("Estimated capture storage: about 1.5 GB a day", day_estimate_text(1536 * MB));
+    }
 
     #[test]
     fn recorder_needs_ctrl_alt_or_win() {

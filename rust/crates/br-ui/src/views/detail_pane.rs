@@ -410,7 +410,7 @@ fn is_junk_char(c: char) -> bool {
 const LONG_WORD: usize = 24;
 const BREAK_EVERY: usize = 12;
 
-fn breakable(text: &str) -> String {
+pub fn breakable(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for word in text.split_inclusive(char::is_whitespace) {
         if word.chars().count() <= LONG_WORD {

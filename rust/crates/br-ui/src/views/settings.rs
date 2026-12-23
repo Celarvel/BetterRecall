@@ -2649,7 +2649,7 @@ impl SettingsShellView {
                                                     &crate::views::engine_choice::ep_label(&dev.ep),
                                                     &crate::i18n::decimal(dev.image_ms, 1),
                                                     &crate::i18n::decimal(dev.text_ms, 1),
-                                                    &format!("{:.4}", dev.cosine),
+                                                    &crate::i18n::decimal(dev.cosine, 4),
                                                 ],
                                             )
                                         } else {
@@ -5037,7 +5037,7 @@ impl SettingsShellView {
             .perf_estimate
             .as_ref()
             .is_some_and(|e| e.hwcheck_weak || e.bench_duty.is_some_and(|d| d > 0.20));
-        let format_gb = |bytes: u64| crate::views::settings_schema::size_in(bytes, 1024.0, 3, 1);
+        let est_gb = est_bytes.and_then(crate::views::settings_schema::day_estimate_gb);
 
         let notice = match active {
             PerfMode::Throttled => Some((
@@ -5047,10 +5047,10 @@ impl SettingsShellView {
             PerfMode::Low | PerfMode::Normal => None,
             PerfMode::High | PerfMode::Highest => {
                 let mode_name = crate::views::settings_schema::perf_mode_label(active);
-                let mut msg = match est_bytes {
-                    Some(b) => trf(
+                let mut msg = match &est_gb {
+                    Some(gb) => trf(
                         "{0} uses more processor, graphics and memory than Normal. Other apps may feel slower, and captures use more disk space (about {1} GB a day here).",
-                        &[&mode_name, &format_gb(b)],
+                        &[&mode_name, gb],
                     ),
                     None => trf(
                         "{0} uses more processor, graphics and memory than Normal. Other apps may feel slower, and captures use more disk space.",
@@ -5064,10 +5064,10 @@ impl SettingsShellView {
                 Some((InfoBarSeverity::Warning, msg))
             }
             PerfMode::FullSteam => {
-                let mut msg = match est_bytes {
-                    Some(b) => trf(
+                let mut msg = match &est_gb {
+                    Some(gb) => trf(
                         "Full Steam Ahead uses as much of this PC as BetterRecall can. Expect higher power use, heat and fan noise, and about {0} GB of captures a day. Privacy protection is unchanged.",
-                        &[&format_gb(b)],
+                        &[gb],
                     ),
                     None => tr("Full Steam Ahead uses as much of this PC as BetterRecall can. Expect higher power use, heat and fan noise. Privacy protection is unchanged.").to_string(),
                 };
@@ -5092,7 +5092,7 @@ impl SettingsShellView {
         }
 
         let storage_text = match est_bytes {
-            Some(b) => trf("Estimated capture storage: about {0} GB a day", &[&format_gb(b)]),
+            Some(b) => crate::views::settings_schema::day_estimate_text(b),
             None => tr("Not enough captures yet to estimate.").to_string(),
         };
         cards.push(
