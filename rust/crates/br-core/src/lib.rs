@@ -40,6 +40,7 @@ pub use ai::{
     ToolOutput, ToolSpec, TransportError, UreqTransport,
 };
 pub use cancel::{CancelReg, CancelSource, CancelToken, ListenerGuard};
+pub use zeroize::Zeroizing;
 pub use core_host::CoreHost;
 pub use core_json::{
     CaptureEvent, CoreJson, ExportEntry, HelpData, PongData, SubscribedCaptures, SubscribedStatus,

@@ -716,3 +716,56 @@ fn a_key_the_tpm_is_losing_can_be_saved_without_hello_g6() {
     assert!(f.call(&mut ui, set).0);
     assert_eq!(KeyVault::MODE_PASSPHRASE, f.vault.protection());
 }
+
+#[test]
+fn only_the_tpm_can_skip_the_presence_check_k1() {
+    let _why = br_testwhy::why!("K1: renaming, blocking or changing datakey.bin also raised the key-at-risk flag and so skipped the presence check of passphrase rescue; only a permanent refusal by the TPM of our own file does now");
+    let f = PortFixture::with_opts(common::ports::PortFixtureOpts { key_protection: "tpm", ..Default::default() });
+    let tpm = Arc::new(FakeTpm::default());
+    f.vault.set_tpm_provider_for_test(tpm.clone());
+    f.vault.set_keylost_retry_delay_for_test(Duration::ZERO);
+    assert!(f.vault.try_load_silent().unwrap());
+    let mut ui = PortFixture::ui();
+    let key_file = DataPaths::key_file(f.home.path());
+    let own = fs::read(&key_file).unwrap();
+    let mut refused = |what: &str| {
+        assert!(!f.vault.check_tpm_health(), "{what}");
+        assert!(f.vault.tpm_key_at_risk(), "{what}: the warning stays");
+        let err = f.call(&mut ui, r#"passphrase rescue {"passphrase":"my-long-passphrase"}"#).2;
+        assert_eq!(Some(CommandProcessor::ERR_PRESENCE_REQUIRED.to_string()), err, "{what}");
+        assert_eq!(KeyVault::MODE_TPM, f.vault.protection());
+    };
+
+    fs::remove_file(&key_file).unwrap();
+    refused("missing file");
+    let mut other = own.clone();
+    *other.last_mut().unwrap() ^= 1;
+    fs::write(&key_file, &other).unwrap();
+    refused("changed file");
+    tpm.fail(win32::NTE_BAD_KEYSET, u32::MAX);
+    refused("changed file the TPM refuses");
+    fs::write(&key_file, &own).unwrap();
+    tpm.fail(win32::TPM_E_RETRY, u32::MAX);
+    refused("busy TPM");
+    tpm.fail(win32::NTE_BAD_KEYSET, u32::MAX);
+    assert!(!f.vault.check_tpm_health());
+    assert!(f.vault.tpm_key_lost());
+    fs::remove_file(&key_file).unwrap();
+    refused("missing file after a real loss");
+}
+
+#[test]
+fn rescue_never_replaces_a_passphrase_k2() {
+    let _why = br_testwhy::why!("K2: passphrase rescue replaced an existing passphrase without the old one and so got around D-9; it sets the first passphrase only");
+    let f = PortFixture::new();
+    let mut ui = PortFixture::ui();
+    assert!(f.call(&mut ui, "confirm-presence").0);
+    assert!(f.call(&mut ui, r#"passphrase rescue {"passphrase":"first-passphrase"}"#).0);
+    let before = fs::read(DataPaths::key_file(f.home.path())).unwrap();
+    let (ok, _, err) = f.call(&mut ui, r#"passphrase rescue {"passphrase":"second-passphrase"}"#);
+    assert!(!ok);
+    assert_eq!(CommandProcessor::ERR_PASSPHRASE_NEEDED, err.unwrap());
+    assert!(f.vault.rewrap_to_passphrase("second-passphrase").is_err());
+    assert_eq!(before, fs::read(DataPaths::key_file(f.home.path())).unwrap());
+    assert!(f.vault.unlock_with_passphrase("first-passphrase"));
+}
