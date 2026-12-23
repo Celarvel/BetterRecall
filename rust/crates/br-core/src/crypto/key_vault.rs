@@ -238,7 +238,7 @@ impl KeyVault {
         let tpm_name = tpm_key_name.unwrap_or_else(|| Self::tpm_key_name_for(home));
         let file_mode = mode_from_read(read_file_mode(&key_file));
         let (pass_failures, pass_locked_until_ms) =
-            with_kept_count(&throttle_file, read_pass_throttle(&throttle_file).unwrap_or((0, 0)));
+            with_kept_count(&throttle_file, kept_tries(&throttle_file));
         let hello_available = Arc::new(AtomicBool::new(false));
         let hello_checked = Arc::new(AtomicBool::new(!probe_hello));
         let hello_provider: Arc<dyn HelloProvider> = if probe_hello {
@@ -1542,12 +1542,23 @@ pub(crate) fn keep_count(file: &Path, unsaved: Option<(i32, i64)>) {
 }
 
 pub(crate) fn with_kept_count(file: &Path, (failures, until): (i32, i64)) -> (i32, i64) {
-    let kept = read_pass_throttle(&with_suffix(file, ".tries")).unwrap_or((0, 0));
+    let kept = kept_tries(&with_suffix(file, ".tries"));
     (failures.max(kept.0), until.max(kept.1))
 }
 
-fn read_pass_throttle(path: &Path) -> Option<(i32, i64)> {
-    let b = fs::read(path).ok()?;
+// PRIVACY: a count file that another program holds must not give new free tries. No file means that nothing was counted, as in a new install.
+fn kept_tries(path: &Path) -> (i32, i64) {
+    match fs::read(path) {
+        Ok(b) => parse_pass_throttle(&b).unwrap_or((0, 0)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (0, 0),
+        Err(e) => {
+            Log::warn_err("count of wrong tries not read", &e.to_string());
+            (UnlockPassword::FREE_TRIES, 0)
+        }
+    }
+}
+
+fn parse_pass_throttle(b: &[u8]) -> Option<(i32, i64)> {
     if b.len() != KeyVault::THROTTLE_FILE_LEN || b[..4] != KeyVault::THROTTLE_MAGIC {
         return None;
     }
