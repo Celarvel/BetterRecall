@@ -2223,6 +2223,7 @@
  "Zoom out": "Diminuir zoom",
  "[[rule]]\nname = \"{0}\"\nenabled = true\n[rule.trigger]\n{1}\n[[rule.step]]\nnotify = { title = \"Recall Gate\", text = \"Rule ran\" }\n": "[[rule]]\nname = \"{0}\"\nenabled = true\n[rule.trigger]\n{1}\n[[rule.step]]\nnotify = { title = \"Recall Gate\", text = \"Rule ran\" }\n",
  "[rule.trigger] must be a table": "[rule.trigger] deve ser uma tabela",
+ "[{0}] {1}": "[{0}] {1}",
  "about {0} left": "cerca de {0} restantes",
  "action-more-{0}": "action-more-{0}",
  "administrator approval was not given": "administrator approval was not given",

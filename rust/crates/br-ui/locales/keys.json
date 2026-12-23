@@ -2223,6 +2223,7 @@
 "Zoom out",
 "[[rule]]\nname = \"{0}\"\nenabled = true\n[rule.trigger]\n{1}\n[[rule.step]]\nnotify = { title = \"Recall Gate\", text = \"Rule ran\" }\n",
 "[rule.trigger] must be a table",
+"[{0}] {1}",
 "about {0} left",
 "action-more-{0}",
 "administrator approval was not given",

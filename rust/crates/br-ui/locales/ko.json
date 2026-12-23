@@ -2223,6 +2223,7 @@
  "Zoom out": "축소",
  "[[rule]]\nname = \"{0}\"\nenabled = true\n[rule.trigger]\n{1}\n[[rule.step]]\nnotify = { title = \"Recall Gate\", text = \"Rule ran\" }\n": "[[rule]]\nname = \"{0}\"\nenabled = true\n[rule.trigger]\n{1}\n[[rule.step]]\nnotify = { title = \"Recall Gate\", text = \"Rule ran\" }\n",
  "[rule.trigger] must be a table": "[rule.trigger]은 테이블이어야 합니다",
+ "[{0}] {1}": "[{0}] {1}",
  "about {0} left": "약 {0} 남음",
  "action-more-{0}": "action-more-{0}",
  "administrator approval was not given": "administrator approval was not given",
