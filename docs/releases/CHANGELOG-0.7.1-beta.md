@@ -127,7 +127,7 @@ What was wrong, file and fix for each ID: `docs\v0.7.1-plan.md` section 1.
 - **C13** `5910f803`: A write error inside the ZIP is passed on as a file error.
 - `26292229`: Unfinished exports are cleaned up beside the start, not before it.
 - `3747d5ff`: MCP image tools say that a time without an offset is UTC.
-- `8bed062d`: A recovery code of an earlier data key is refused.
+- `8bed062d`: A recovery code of an earlier key was accepted. If you then switched Key protection to Automatic, it could overwrite the key file, and the history no longer opened. Such a code is refused now.
 - **R5** `0293f5fa`: Putting lost limits back does not overwrite a limit set meanwhile.
 - **R6** `8715ff32`: A write-ahead log left of a damaged month file is deleted with its captures.
 - **R7** `4db67a87`: A month file cut below one page no longer stops capture.
@@ -295,6 +295,7 @@ IDs: `D-` = decision of the user on 2026-12-23; `F` = sandbox test of Lite; `B` 
 IDs: F15 and F16 continue the sandbox test. G1, G2, G6 to G8, T1, T2 and U2 to U5 are from the last look at small windows and texts, and are not the IDs of sweep 21.
 
 - **G6** (medium, security) `21f5aff5` `5d96c5f4` `c5f0578d`: On a PC without Windows Hello a key passphrase could not be set; Save only said to unlock with Windows Hello first. Save opens a dialog for the new passphrase now. Setting it needs a check that it is you, with Windows Hello or the unlock password. A passphrase that exists is not replaced without the old one, and leaving Settings cancels the change. The new key file is read back before it replaces the old one and the TPM key is deleted. Only a key the TPM is losing can be saved without the check. Limit: see "Not done or deferred".
+- **Forgotten passphrase** (since 0.4.2) `8af5be3c`: With a key passphrase, the locked screen offered no recovery code, only wiping all data. Now it offers the code in the main window, the search window and the Recall Gate Editor, or says that none is set. The locked page scrolls in a small window, and typed codes and passphrases are cleared when the window hides or another window unlocks.
 - **G2** (low) `db5c3737`: `%USERPROFILE%` at the start of a write or append path is filled in when the rule is read, before the review, the protection and the write folder checks. Only text you wrote is filled in, not a value from a step or an event.
 - **G1** (low) `94d1098d`: The Recall Gate page marks rules that never run in Lite: rules on speech, and rules only on kinds that the name and address detector finds. After a save or an import, the message says so if such a rule is on. The rules are still saved.
 - **G8** (low) `af2252ab` `15b73f20`: "Delete everything" and the removal in Setup name what they delete, also AI chats and Recall Gate rules. "Delete everything" also says what stays: settings, downloaded models, the unlock password and saved keys for AI and integrations.
