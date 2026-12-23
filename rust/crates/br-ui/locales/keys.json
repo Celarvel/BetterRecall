@@ -1151,6 +1151,7 @@
 "No text matches. Visual search is starting; try again in a few seconds.",
 "No text matches. Visual search is unavailable right now.",
 "No trigger",
+"No unlock password is set yet. Your history is encrypted on this PC and stays locked. BetterRecall asks you to set a password when you open your history, or you can set it in Settings > Privacy & Security > Security. Until then, anyone who uses this Windows account can set it.",
 "No unlock password is set. Set one in Settings > Privacy & Security > Security first.",
 "No unsaved changes",
 "No webhook secrets saved.",

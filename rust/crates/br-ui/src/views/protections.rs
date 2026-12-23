@@ -20,7 +20,10 @@ pub struct ProtectionContext {
     pub dev_active: bool,
     pub ocr_ready: bool,
     pub hello_available: bool,
+    pub password_set: bool,
 }
+
+pub const NO_UNLOCK: &str = "no-unlock";
 
 pub fn ocr_ready(s: &Settings, models: &crate::mock::ModelsList) -> bool {
     s.ocr.enabled
@@ -37,8 +40,16 @@ pub fn protection_lines(s: &Settings, ctx: ProtectionContext) -> Vec<ProtectionL
     let lite_ok = |f: Feature| crate::views::edition::is_on(f, s);
 
     let unlock = !ctx.dev_active && s.security.require_unlock;
-    if unlock {
-        let with = if s.security.unlock_method == "hello" && ctx.hello_available {
+    let no_method =
+        !ctx.hello_available && !ctx.password_set && s.security.key_protection != "passphrase";
+    if unlock && no_method {
+        push(
+            NO_UNLOCK,
+            tr("No unlock password is set yet. Your history is encrypted on this PC and stays locked. BetterRecall asks you to set a password when you open your history, or you can set it in Settings > Privacy & Security > Security. Until then, anyone who uses this Windows account can set it.").to_string(),
+            "security.unlockMethod",
+        );
+    } else if unlock {
+        let with = if ctx.hello_available && (s.security.unlock_method == "hello" || !ctx.password_set) {
             tr("Windows Hello")
         } else {
             tr("your password")
@@ -154,7 +165,7 @@ mod tests {
     }
 
     fn ready() -> ProtectionContext {
-        ProtectionContext { dev_active: false, ocr_ready: true, hello_available: true }
+        ProtectionContext { dev_active: false, ocr_ready: true, hello_available: true, password_set: true }
     }
 
     #[test]
@@ -178,6 +189,25 @@ mod tests {
             );
         }
         assert!(full.contains(&"encrypted") || full.contains(&"unlock"));
+    }
+
+    #[test]
+    fn no_unlock_method_is_said_f5() {
+        let _why = br_testwhy::why!("0.7.0 sandbox F5: without Windows Hello and without a password the last onboarding page still said the history opens with your password; it now says that no password is set");
+        let mut s = Settings::default();
+        s.security.require_unlock = true;
+        let none = ProtectionContext { hello_available: false, password_set: false, ..ready() };
+        for method in ["hello", "password"] {
+            s.security.unlock_method = method.to_string();
+            let lines = protection_lines(&s, none);
+            let line = lines.iter().find(|l| l.id == NO_UNLOCK).unwrap();
+            assert!(line.text.contains("No unlock password"), "{}", line.text);
+            assert!(!ids(&lines).contains(&"unlock"));
+        }
+        let hello = ProtectionContext { password_set: false, ..ready() };
+        let lines = protection_lines(&s, hello);
+        let line = lines.iter().find(|l| l.id == "unlock").unwrap();
+        assert!(line.text.contains("Windows Hello"), "{}", line.text);
     }
 
     #[test]

@@ -1151,6 +1151,7 @@
  "No text matches. Visual search is starting; try again in a few seconds.": "テキスト一致はありません。画像検索を起動中です。数秒後に再試行してください。",
  "No text matches. Visual search is unavailable right now.": "テキスト一致はありません。現在、画像検索は利用できません。",
  "No trigger": "トリガーなし",
+ "No unlock password is set yet. Your history is encrypted on this PC and stays locked. BetterRecall asks you to set a password when you open your history, or you can set it in Settings > Privacy & Security > Security. Until then, anyone who uses this Windows account can set it.": "ロック解除パスワードがまだ設定されていません。履歴はこの PC 上で暗号化され、ロックされたままです。履歴を開くときに BetterRecall がパスワードの設定を求めます。設定 > プライバシーとセキュリティ > セキュリティ でも設定できます。それまでは、この Windows アカウントを使う人なら誰でも設定できます。",
  "No unlock password is set. Set one in Settings > Privacy & Security > Security first.": "ロック解除パスワードが設定されていません。先に 設定 > プライバシーとセキュリティ > セキュリティ で設定してください。",
  "No unsaved changes": "未保存の変更はありません",
  "No webhook secrets saved.": "Webhook シークレットは保存されていません。",

@@ -1151,6 +1151,7 @@
  "No text matches. Visual search is starting; try again in a few seconds.": "Текстовых совпадений нет. Визуальный поиск запускается; попробуйте через пару секунд.",
  "No text matches. Visual search is unavailable right now.": "Текстовых совпадений нет. Визуальный поиск сейчас недоступен.",
  "No trigger": "Без триггера",
+ "No unlock password is set yet. Your history is encrypted on this PC and stays locked. BetterRecall asks you to set a password when you open your history, or you can set it in Settings > Privacy & Security > Security. Until then, anyone who uses this Windows account can set it.": "Пароль разблокировки ещё не задан. История зашифрована на этом ПК и остаётся заблокированной. BetterRecall предложит задать пароль, когда вы откроете историю; его также можно задать в разделе Параметры > Конфиденциальность и защита > Безопасность. До этого пароль может задать любой, кто пользуется этой учётной записью Windows.",
  "No unlock password is set. Set one in Settings > Privacy & Security > Security first.": "Пароль разблокировки не задан. Сначала задайте его в разделе Параметры > Конфиденциальность и защита > Безопасность.",
  "No unsaved changes": "Нет несохранённых изменений",
  "No webhook secrets saved.": "Секреты веб-хуков не сохранены.",

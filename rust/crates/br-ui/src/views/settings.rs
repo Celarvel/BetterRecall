@@ -2497,6 +2497,7 @@ impl SettingsShellView {
             ),
             ocr_ready: ocr_ready(&s, &self.agent.models_list()),
             hello_available: self.pw_status.hello_available,
+            password_set: self.pw_status.set,
         };
         let rows: Vec<AnyElement> = protection_lines(&s, ctx)
             .into_iter()

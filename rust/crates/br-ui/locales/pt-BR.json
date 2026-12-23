@@ -1151,6 +1151,7 @@
  "No text matches. Visual search is starting; try again in a few seconds.": "Sem texto correspondente. Pesquisa visual iniciando; tente em segundos.",
  "No text matches. Visual search is unavailable right now.": "Sem texto correspondente. Pesquisa visual indisponível agora.",
  "No trigger": "Sem gatilho",
+ "No unlock password is set yet. Your history is encrypted on this PC and stays locked. BetterRecall asks you to set a password when you open your history, or you can set it in Settings > Privacy & Security > Security. Until then, anyone who uses this Windows account can set it.": "Nenhuma senha de desbloqueio foi definida ainda. Seu histórico é criptografado neste PC e continua bloqueado. O BetterRecall pede que você defina uma senha ao abrir o histórico; você também pode defini-la em Configurações > Privacidade e segurança > Segurança. Até lá, qualquer pessoa que use esta conta do Windows pode defini-la.",
  "No unlock password is set. Set one in Settings > Privacy & Security > Security first.": "Nenhuma senha de desbloqueio definida. Defina uma primeiro em Configurações > Privacidade e segurança > Segurança.",
  "No unsaved changes": "Sem alterações não salvas",
  "No webhook secrets saved.": "Nenhum segredo de webhook salvo.",
