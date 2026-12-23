@@ -44,7 +44,14 @@
       "title": "Ask your history",
       "text": "Ask questions about your history; answers link to the moments they came from. Needs a cloud AI key you add in Settings.",
       "image": "05-ask.gif",
-      "alt": "The Ask page answering a question with cited captures."
+      "alt": "The Ask page answering a question with cited captures.",
+      "editions": ["full"]
+    },
+    {
+      "id": "ask-lite",
+      "title": "Ask your history",
+      "text": "Ask questions about your history; answers link to the moments they came from. Needs a cloud AI key you add in Settings.",
+      "editions": ["lite"]
     },
     {
       "id": "privacy",

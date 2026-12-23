@@ -28,7 +28,7 @@
  "Deleting BetterRecall data...": "Suppression des données de BetterRecall...",
  "Downloading models...": "Téléchargement des modèles...",
  "Everything is encrypted on this PC and locked behind Windows Hello or your password. The panic key locks it at once.": "Tout est chiffré sur ce PC et protégé par Windows Hello ou votre mot de passe. La touche d'urgence verrouille immédiatement.",
- "Everything, including instant replay, sound and search by picture.": "Tout, y compris le replay instantané, le son et la recherche par image.",
+ "Everything, including search by picture, sound, and instant replay, which keeps the last 2 minutes of screen and sound in memory.": "Tout, y compris la recherche par image, le son et le replay instantané, qui garde en mémoire les 2 dernières minutes d'écran et de son.",
  "Extracting files...": "Extraction des fichiers...",
  "Find anything that was on your screen by the words in it or by what they mean, even text inside images and videos.": "Retrouvez tout ce qui est passé à l'écran grâce aux mots affichés ou à leur sens, même le texte dans les images et les vidéos.",
  "Find anything that was on your screen by the words in it, even text inside images and videos, or by what it looked like.": "Retrouvez tout ce qui est passé à l'écran grâce aux mots affichés, même dans les images et les vidéos, ou à son apparence.",

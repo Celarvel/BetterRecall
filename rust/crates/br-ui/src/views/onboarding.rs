@@ -731,6 +731,12 @@ impl OnboardingView {
         self.finish_busy = false;
         self.presence_dialog = None;
         self.presence_epoch.close();
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            cx.background_spawn(async move { agent.refresh_password_status() }).await;
+            let _ = weak.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
         cx.notify();
     }
 
