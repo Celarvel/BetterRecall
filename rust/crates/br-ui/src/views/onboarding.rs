@@ -61,6 +61,9 @@ fn adapted_text(text: &'static str, lite: bool, hello_available: bool) -> &'stat
         "Finds captures by their text and by what they look like." if lite => {
             "Finds captures by their text."
         }
+        "Each MCP tool has its own switch, and new tools can read timelines, transcripts and images. Image tools always ask." if lite => {
+            "Each MCP tool has its own switch. BetterRecall Lite has no tools for images, transcripts or replays."
+        }
         "Unlock again with Hello or your password." if !hello_available => {
             "Unlock again with your password."
         }
