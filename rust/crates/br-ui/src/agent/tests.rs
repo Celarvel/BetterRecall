@@ -479,3 +479,20 @@ fn an_agent_out_of_reach_does_not_say_there_is_no_recovery_code_n2() {
         agent.shutdown();
     }
 }
+
+#[test]
+fn a_new_passphrase_is_asked_twice_also_after_hello_was_missing_p3() {
+    let _why = br_testwhy::why!("0.7.0 review P3: without a key, an empty try to unlock on a PC without Windows Hello but with an unlock password turned the page into one password box, and the text typed there became the new passphrase");
+    let server = FakeLineServer::new(|l| match l {
+        "status" => ok(r#"{"capturing":false,"paused":false,"locked":true,"audio":{"system":false,"mic":false},"queue":{"pending":0},"device":"NPU","store":{"rows":0,"bytes":0,"thumbBytes":0,"pendingEmbeddings":0,"vectors":0},"retentionDays":30,"warnings":[],"userPaused":false,"unlockNeeds":"newpassphrase"}"#),
+        "unlock" => Some(serde_json::json!({ "ok": false, "error": crate::mock::AgentErrors::HELLO_MISSING }).to_string()),
+        _ => ok("null"),
+    });
+    let (tx, _rx) = async_channel::unbounded();
+    let agent = PipeAgent::with_pipe(server.name.clone(), PipeTrust::OwnProcess, std::path::PathBuf::new(), tx);
+    agent.refresh_status();
+    assert!(agent.unlock(None).is_err());
+    assert!(agent.password_fallback());
+    assert_eq!(crate::mock::EffectiveUnlockMode::NewPassphrase, crate::mock::effective_unlock_mode(agent.as_ref()));
+    agent.shutdown();
+}
