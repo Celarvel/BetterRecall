@@ -8,7 +8,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use br_contracts::InstallLayout;
 use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
@@ -32,6 +32,11 @@ pub fn swap_into_place(ctx: &Ctx, staged: Staged) -> Result<(), InstallError> {
         .parent()
         .ok_or_else(|| InstallError::Other("install_dir has no parent directory".to_string()))?;
 
+    let started = Instant::now();
+    match flush_tree(&staged.dir) {
+        Ok(n) => log_line(&ctx.home, &format!("swap: {n} new files on disk after {} ms", started.elapsed().as_millis())),
+        Err(e) => log_line(&ctx.home, &format!("swap: writing the new files through failed: {e}")),
+    }
     sweep_old_folders(parent, &ctx.home);
 
     let moved_old = if ctx.install_dir.exists() {
@@ -92,6 +97,23 @@ pub fn swap_into_place(ctx: &Ctx, staged: Staged) -> Result<(), InstallError> {
     }
 
     Ok(())
+}
+
+fn flush_tree(dir: &Path) -> io::Result<usize> {
+    let mut count = 0;
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        for entry in fs::read_dir(&d)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                dirs.push(entry.path());
+            } else {
+                fs::OpenOptions::new().write(true).open(entry.path())?.sync_all()?;
+                count += 1;
+            }
+        }
+    }
+    Ok(count)
 }
 
 pub(crate) fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
