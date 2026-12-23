@@ -3460,6 +3460,7 @@ impl AgentHost {
 
     // PRIVACY: A console or remote connection can end on the Windows lock screen, so only an unlock event, or CONNECT_UNLOCKED_CHECKS unlocked readings in a row and CONNECT_MIN_MS since the connection, end the lock pause. An unknown state is no unlock.
     pub fn check_lock_after_connect(&self, locked: Option<bool>, now_ms: i64) {
+        let locks = self.session_locks.load(Ordering::SeqCst);
         let left = self.connect_checks_left.load(Ordering::Acquire);
         if left == 0 {
             return;
@@ -3474,14 +3475,27 @@ impl AgentHost {
                 self.connect_checks_left.store(left - 1, Ordering::Release);
             }
             Some(false) if now_ms.saturating_sub(connected) < CONNECT_MIN_MS => {}
-            Some(false) => self.on_session_changed(WTS_SESSION_UNLOCK),
+            Some(false) => self.session_changed(WTS_SESSION_UNLOCK, Some(locks)),
+        }
+    }
+
+    // PRIVACY: an unlock that was only inferred is taken back when Windows locked at the same moment.
+    fn end_lock(&self, locks_seen: Option<u32>, pause_on_lock: bool) {
+        self.connect_checks_left.store(0, Ordering::SeqCst);
+        self.session_locked.store(false, Ordering::SeqCst);
+        self.pause.clear("lock");
+        if locks_seen.is_some_and(|n| n != self.session_locks.load(Ordering::SeqCst)) {
+            self.session_locked.store(true, Ordering::SeqCst);
+            if pause_on_lock {
+                self.pause.set("lock", None);
+            }
         }
     }
 
     pub fn lock_before_prompt(&self) -> Option<u32> {
         self.session_locked
             .load(Ordering::Acquire)
-            .then(|| self.session_locks.load(Ordering::Acquire))
+            .then(|| self.session_locks.load(Ordering::SeqCst))
     }
 
     // PRIVACY: Windows shows its sign-in prompt for an app only on an unlocked desktop. After a remote connection without an unlock event a passed prompt ends the lock pause, but not when a new lock came while it was open, and not while Windows sends no lock events at all.
@@ -3494,7 +3508,7 @@ impl AgentHost {
             .is_none_or(|w| w.session_events_on());
         if before.is_some() && events && self.lock_before_prompt() == before {
             AgentLog::info("session is unlocked: the sign-in prompt was passed");
-            self.on_session_changed(WTS_SESSION_UNLOCK);
+            self.session_changed(WTS_SESSION_UNLOCK, before);
         }
     }
 
@@ -3512,17 +3526,22 @@ impl AgentHost {
     }
 
     pub fn on_session_changed(&self, code: i32) {
+        self.session_changed(code, None);
+    }
+
+    fn session_changed(&self, code: i32, locks_seen: Option<u32>) {
         let s = self.settings();
         let connect = matches!(code, WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT);
         match code {
             WTS_SESSION_LOCK | WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT => {
-                self.connect_checks_left.store(0, Ordering::Release);
+                self.connect_checks_left.store(0, Ordering::SeqCst);
+                // LOCK: counted before the pause is set; end_lock looks at the count after it cleared the pause, so one of the two always leaves it set. No mutex, because the listeners of the pause run inside set and clear.
+                self.session_locks.fetch_add(1, Ordering::SeqCst);
+                self.session_locked.store(true, Ordering::SeqCst);
                 if s.privacy.pause_on_lock {
                     self.pause.set("lock", None);
                 }
                 self.flush_audio();
-                self.session_locks.fetch_add(1, Ordering::AcqRel);
-                self.session_locked.store(true, Ordering::Release);
                 if s.security.lock_on_session_lock {
                     if let Some(g) = self.gate_rt() {
                         g.cancel_shots();
@@ -3540,9 +3559,7 @@ impl AgentHost {
                     self.connect_checks_left
                         .store(CONNECT_UNLOCKED_CHECKS, Ordering::Release);
                 } else {
-                    self.connect_checks_left.store(0, Ordering::Release);
-                    self.session_locked.store(false, Ordering::Release);
-                    self.pause.clear("lock");
+                    self.end_lock(locks_seen, s.privacy.pause_on_lock);
                 }
                 if let Some(c) = self.capture() {
                     if code == WTS_SESSION_UNLOCK {
