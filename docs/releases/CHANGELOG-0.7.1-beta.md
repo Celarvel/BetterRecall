@@ -319,6 +319,11 @@ IDs: F15 and F16 continue the sandbox test. G1, G2, G6 to G8, T1, T2 and U2 to U
 - **Timeline filter** (low) `be4f2f68`: The box says "Filter by title, app or website". It promised text, which the filter never searched.
 - **Current password** (low) `dd810f45`: Enter goes to the next box.
 - **Log** (low) `dce325f3` `2db93596`: In Lite, a dropped image is logged with the filter level that applied, and no replay sample interval is logged while replay is off.
+- **First page** (low, since the Rust port or earlier) `6e5fdf58` `e87460f3`: When a new window opened straight on Models, the list stayed empty until Refresh. The window never loaded the page it started with. Other Settings sections had the same fault, for example OS Integrity with a grey switch. The first page is loaded now, and the shown section again after a lost connection comes back. "Store is locked." on Integrations goes away after an unlock.
+- **Dialogs in low windows** (low) `9004669a` `01e0007e` `5828e5e7` `a0c82a9e` `504d1327`: At the smallest window size the title and buttons of Bypass Permissions, screenshots without asking, change password and the new passphrase could be outside the window. The text scrolls now, with a scroll bar and by key, and the buttons stay. The note about blacked-out text stands above the picture before an image is sent. Long page titles and the status text end with dots `d4d18ea2`.
+- **Import of rules** (low) `9213eff1` `18a95941` `736cd170`: The question also lists the new rules. Control and hidden characters in rule names are shown as such, and long names are cut, so a name cannot look like another row. The note about rules that never run in Lite looks at the imported rules.
+- **Recall Gate** (low) `e7dab0ea` `47653a01` `64ff4c30`: An answer that ran into the time limit could be reported as broken off. The editor says when a trigger never runs in Lite. The log says when a write path is not absolute, without the path.
+- **PC test** (low) `26521f56` `c3a22102` `5a2eb4e4` `dfcc7f18` `f506541c`: The banner no longer promises new settings. In Lite the test skips the replay encoders and names text reading, not an image. After a change to the full edition Home offers the test once more.
 - **Download size** (low) `4e0195eb`: The question before a change of edition said "Download: 0.0 MB", and then 547 MB were downloaded. A model with one of its two versions on disk counted as complete, and the size used the old choice of files. The size and the free space check now count every file that the change downloads. Before a benchmark, the button can say "Download Full (547 MB)" although search already works.
 - **Texts on AI tools** (low) `be79b933` `0956f7f6`: Bypass Permissions for MCP said that BetterRecall stops asking before it shares your history. Tools that only read text never ask; the switch acts only on saving a replay. The texts say so.
 - **Missing search models** (low) `be79b933`: The banner said that Timeline and search stay empty. New screens wait, older captures are still found by their words. In Lite the search window no longer speaks of visual search.
@@ -361,9 +366,9 @@ IDs: F15 and F16 continue the sandbox test. G1, G2, G6 to G8, T1, T2 and U2 to U
 
 ## Checked
 
-- Code: `79742fc1`; after the full run only docs changed.
-- Full run at `79742fc1`: 3024 passed, 0 failed, 23 ignored, clippy clean, conformance 44 passed, 0 failed.
+- Code: `a80f1925`; after the full run only docs changed.
+- Full run at `a80f1925`: 3029 passed (one timing test only on its own), 0 failed, 23 ignored, clippy clean, conformance 44 passed, 0 failed.
 - Earlier full run at `a9824a3d`: 2917 passed, 0 failed; clippy clean; conformance 44 passed, 0 failed.
 - Optiplex, first pass with `1f5335df`: update from 0.7.0, refused downgrade, pause by an AI client, menus, export, long rule prompt, text recognition in five languages, Lite install, guide, search, MCP tools and greyed settings passed.
-- Optiplex, `79742fc1` (final code): update over a running agent with settings, history and keys kept, and hand checks 116 to 126 passed. The replay start test (5 of 5 clean) ran on `e53c6df0`. Not checked: the reset question over an open Settings list. Known: when an old key file is put back while the page asks for a new passphrase, the two boxes can stay for up to about 40 s; a text typed there is refused and the file stays.
+- Optiplex, `79742fc1`: update over a running agent with settings, history and keys kept, and hand checks 116 to 126 passed. The replay start test (5 of 5 clean) ran on `e53c6df0`. Not checked: the reset question over an open Settings list. Known: when an old key file is put back while the page asks for a new passphrase, the two boxes can stay for up to about 40 s; a text typed there is refused and the file stays.
 - Not tested by hand: the fixes after the first pass and the checks in `docs\v0.7.1-plan.md`, after those of 0.7.0.

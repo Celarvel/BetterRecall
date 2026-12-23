@@ -257,6 +257,6 @@ Collected in `docs\v0.8.0-plan.md` section 4.
 
 ## Checked
 
-- Code: `3823d63e`; later commits change docs only.
+- Code: `0cd74fcf`; later commits change docs only.
 - Full run at `3823d63e`: 3146 passed, 0 failed, 23 ignored; clippy clean; conformance 44 passed, 0 failed.
 - Not tested by hand: the checks in `docs\v0.8.0-plan.md` section 5.
