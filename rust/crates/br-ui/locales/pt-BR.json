@@ -2243,6 +2243,7 @@
  "Write this code down and keep it somewhere safe outside this PC. It is shown only once. With it you can open your history if the TPM or Windows loses the key.": "Anote este código e guarde em local seguro fora deste PC. Ele aparece só uma vez. Com ele você abre seu histórico se o TPM ou Windows perderem a chave.",
  "Writes the captures of a time range, optionally of one app, to a zip file: the images plus captures.json with time, app, title and text.": "Grava capturas de um período (opcionalmente de um app) em um zip: imagens e captures.json com hora, app, título e texto.",
  "Writes to the file {0}": "Grava no arquivo {0}",
+ "Wrong recovery code.": "Código de recuperação incorreto.",
  "Yellow": "Yellow",
  "Yes": "Sim",
  "You can change this in Settings > IPC and MCP, or for each rule with \"Run while BetterRecall is locked\".": "Você pode mudar isso em Configurações > IPC e MCP, ou em cada regra com \"Executar enquanto o BetterRecall está bloqueado\".",

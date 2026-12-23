@@ -55,6 +55,7 @@ impl AgentErrors {
     pub const HELLO_MISSING: &'static str =
         "Windows Hello is not available: unlock with the password (config security.unlockMethod).";
     pub const EARLIER_RECOVERY_CODE: &'static str = br_core::CommandProcessor::ERR_EARLIER_RECOVERY_CODE;
+    pub const WRONG_RECOVERY_CODE: &'static str = br_core::CommandProcessor::ERR_WRONG_RECOVERY_CODE;
     pub const KEY_FILE_WRITE: &'static str = br_core::CommandProcessor::ERR_KEY_FILE_WRITE;
     pub const RECOVERY_BUSY: &'static str = br_core::CommandProcessor::ERR_RECOVERY_BUSY;
     pub const DRIVE_FULL: &'static str = "Export failed: the drive is full.";
@@ -179,6 +180,7 @@ pub fn friendly_server_error(error: Option<&str>) -> String {
             tr("Settings cannot be saved because settings.json could not be read. Reset the settings from the banner at the top of the window, or fix the file and restart BetterRecall.")
                 .to_string()
         }
+        Some(AgentErrors::WRONG_RECOVERY_CODE) => tr("Wrong recovery code.").to_string(),
         Some(AgentErrors::EARLIER_RECOVERY_CODE) => {
             tr("This code belongs to an earlier history.").to_string()
         }

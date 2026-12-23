@@ -2243,6 +2243,7 @@
  "Write this code down and keep it somewhere safe outside this PC. It is shown only once. With it you can open your history if the TPM or Windows loses the key.": "Запишите этот код и храните в надёжном месте вне этого ПК. Он показан один раз. С ним вы откроете историю при потере ключа TPM или Windows.",
  "Writes the captures of a time range, optionally of one app, to a zip file: the images plus captures.json with time, app, title and text.": "Сохраняет снимки за период (или одного приложения) в zip-файл: изображения и captures.json со временем, приложением, заголовком и текстом.",
  "Writes to the file {0}": "Записывает в файл {0}",
+ "Wrong recovery code.": "Неверный код восстановления.",
  "Yellow": "Yellow",
  "Yes": "Да",
  "You can change this in Settings > IPC and MCP, or for each rule with \"Run while BetterRecall is locked\".": "Это можно изменить в разделе Параметры > IPC и MCP или для каждого правила с помощью «Выполнять, пока BetterRecall заблокирован».",

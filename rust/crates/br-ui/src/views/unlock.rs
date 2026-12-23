@@ -43,6 +43,7 @@ fn error_field(msg: &str) -> ErrField {
 fn error_field_in<'a>(msg: &str, tr: impl Fn(&'static str) -> &'a str) -> ErrField {
     let is = |en: &'static str| msg == en || msg == tr(en);
     if is("Enter your recovery code.")
+        || is("Wrong recovery code.")
         || is("This code belongs to an earlier history.")
         || msg.to_ascii_lowercase().contains("recovery code") {
         ErrField::Code

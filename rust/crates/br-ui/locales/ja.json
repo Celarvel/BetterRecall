@@ -2243,6 +2243,7 @@
  "Write this code down and keep it somewhere safe outside this PC. It is shown only once. With it you can open your history if the TPM or Windows loses the key.": "このコードを書き留め、この PC 以外の安全な場所に保管してください。表示されるのは一度きりです。TPM や Windows がキーを失った場合、これで履歴を開けます。",
  "Writes the captures of a time range, optionally of one app, to a zip file: the images plus captures.json with time, app, title and text.": "指定期間 (任意で特定アプリのみ) のキャプチャを zip ファイルに出力します。画像と、時刻・アプリ・タイトル・テキストを含む captures.json が含まれます。",
  "Writes to the file {0}": "ファイル {0} に書き込みます",
+ "Wrong recovery code.": "回復コードが正しくありません。",
  "Yellow": "Yellow",
  "Yes": "はい",
  "You can change this in Settings > IPC and MCP, or for each rule with \"Run while BetterRecall is locked\".": "これは 設定 > IPC と MCP で変更できます。ルールごとに「BetterRecall のロック中も実行」で変更することもできます。",

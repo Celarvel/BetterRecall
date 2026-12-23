@@ -2243,6 +2243,7 @@
  "Write this code down and keep it somewhere safe outside this PC. It is shown only once. With it you can open your history if the TPM or Windows loses the key.": "Hãy ghi mã này lại và cất ở nơi an toàn ngoài PC này. Mã chỉ hiện một lần. Bạn dùng mã để mở lịch sử nếu TPM hoặc Windows làm mất khóa.",
  "Writes the captures of a time range, optionally of one app, to a zip file: the images plus captures.json with time, app, title and text.": "Ghi các bản ghi trong khoảng thời gian (tùy chọn một ứng dụng) ra tệp zip gồm ảnh và captures.json chứa thời gian, ứng dụng, tiêu đề, văn bản.",
  "Writes to the file {0}": "Ghi vào tệp {0}",
+ "Wrong recovery code.": "Mã khôi phục không đúng.",
  "Yellow": "Yellow",
  "Yes": "Có",
  "You can change this in Settings > IPC and MCP, or for each rule with \"Run while BetterRecall is locked\".": "Bạn có thể thay đổi trong Cài đặt > IPC và MCP, hoặc cho từng quy tắc bằng \"Chạy khi BetterRecall bị khóa\".",
