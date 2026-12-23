@@ -30,7 +30,7 @@ use crate::i18n::{tr, trf};
 use crate::mock::{AgentApi, AgentErrorKind, ModelComponent, Settings};
 use crate::views::onboarding_art::{ART_H, ART_W, Art, render_art};
 use crate::views::presence::{
-    DialogEpoch, HelloPresenceOutcome, PRESENCE_CANCEL_TEXT, PresenceStart, classify_hello_presence,
+    DialogEpoch, HelloPresenceOutcome, PRESENCE_CANCEL_TEXT, PRESENCE_QUESTION_TEXT, PresenceStart, classify_hello_presence,
     decide_presence_start, render_presence_password_dialog,
 };
 use crate::views::protections::{NO_UNLOCK, ProtectionContext, protection_lines};
@@ -1925,6 +1925,7 @@ impl Render for OnboardingView {
             Some(render_presence_password_dialog(
                 "onb-presence-dialog",
                 "onb-presence-input",
+                PRESENCE_QUESTION_TEXT,
                 &input,
                 err,
                 &t,
