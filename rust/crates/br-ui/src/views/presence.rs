@@ -29,6 +29,7 @@ use crate::views::bypass::error_is_one_of;
 
 pub const PRESENCE_CANCEL_TEXT: &str =
     "Not saved: lowering privacy protection needs you to confirm it is you.";
+pub const PRESENCE_QUESTION_TEXT: &str = "Lowering privacy protection needs your unlock password.";
 
 // PRIVACY: A closed dialog cancels its action; every call that follows a presence check tests its ticket first.
 #[derive(Debug, Clone, Default)]
@@ -114,6 +115,7 @@ pub fn escape_cancels(
 pub fn render_presence_password_dialog<V: 'static>(
     id: &'static str,
     input_id: &'static str,
+    question: &'static str,
     input: &Entity<InputState>,
     error: Option<String>,
     t: &FluentTheme,
@@ -126,7 +128,7 @@ pub fn render_presence_password_dialog<V: 'static>(
         .min_w(px(320.0))
         .gap(px(8.0))
         .child(
-            body(tr("Lowering privacy protection needs your unlock password."))
+            body(tr(question))
                 .text_color(t.text_primary),
         )
         .child(render_fluent_text_box(
@@ -532,6 +534,7 @@ impl PresencePrompt {
         Some(render_presence_password_dialog(
             id,
             input_id,
+            PRESENCE_QUESTION_TEXT,
             &self.input,
             error,
             t,

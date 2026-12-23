@@ -30,7 +30,7 @@ use crate::mock::{
     GateRuleInfo, GateRunRecord, format_date_time_g, format_relative_time, friendly_error_text,
 };
 use crate::views::presence::{
-    HelloPresenceOutcome, PRESENCE_CANCEL_TEXT, PresenceStart, classify_hello_presence,
+    HelloPresenceOutcome, PRESENCE_CANCEL_TEXT, PRESENCE_QUESTION_TEXT, PresenceStart, classify_hello_presence,
     decide_presence_start, render_presence_password_dialog,
 };
 use crate::views::settings::settings_page_width;
@@ -1383,6 +1383,7 @@ impl GateView {
             GateDialog::Presence { error } => Some(render_presence_password_dialog(
                 "gate-presence-dialog",
                 "gate-presence-input",
+                PRESENCE_QUESTION_TEXT,
                 &self.presence_input,
                 error,
                 t,

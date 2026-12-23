@@ -44,7 +44,7 @@ use crate::theme;
 use crate::views::gate_page::GateView;
 use crate::views::models_page::ModelsView;
 use crate::views::presence::{
-    DialogEpoch, DialogTicket, HelloPresenceOutcome, PRESENCE_CANCEL_TEXT, PresenceCall,
+    DialogEpoch, DialogTicket, HelloPresenceOutcome, PRESENCE_CANCEL_TEXT, PRESENCE_QUESTION_TEXT, PresenceCall,
     PresencePrompt, PresenceStart, classify_hello_presence, decide_presence_start, render_presence_password_dialog,
 };
 use crate::views::settings_schema::{
@@ -408,6 +408,22 @@ fn provider_ends_guarantee(original: &crate::mock::Settings, working: &crate::mo
 
 fn password_after_hello(passphrase_for_save: Option<bool>, password_set: bool) -> bool {
     password_set && passphrase_for_save == Some(false)
+}
+
+fn presence_texts(new_passphrase: bool) -> (&'static str, &'static str) {
+    if new_passphrase {
+        (NEW_PASSPHRASE_QUESTION_TEXT, NEW_PASSPHRASE_CANCEL_TEXT)
+    } else {
+        (PRESENCE_QUESTION_TEXT, PRESENCE_CANCEL_TEXT)
+    }
+}
+
+fn new_secret_hints(passphrase: bool) -> [&'static str; 2] {
+    if passphrase {
+        ["New passphrase", "New passphrase again"]
+    } else {
+        ["New password", "New password again"]
+    }
 }
 
 fn drops_on_leave(d: Option<&SettingsDialog>, passphrase_waits: bool) -> bool {
@@ -1081,7 +1097,7 @@ impl SettingsShellView {
         if matches!(self.dialog.take(), Some(SettingsDialog::PresencePrompt { .. })) {
             self.save_bar = Some((
                 InfoBarSeverity::Warning,
-                tr(PRESENCE_CANCEL_TEXT).to_string(),
+                tr(presence_texts(self.new_passphrase.is_some()).1).to_string(),
             ));
         }
         self.clear_secret_inputs(window, cx);
@@ -1221,6 +1237,12 @@ impl SettingsShellView {
         cx.notify();
     }
 
+    fn set_new_secret_hints(&self, passphrase: bool, window: &mut Window, cx: &mut Context<Self>) {
+        for (input, hint) in [&self.pw_new_input, &self.pw_again_input].into_iter().zip(new_secret_hints(passphrase)) {
+            input.update(cx, |i, cx| i.set_placeholder(tr(hint), window, cx));
+        }
+    }
+
     fn refresh_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let lang = crate::i18n::current();
         if self.last_lang == lang {
@@ -1229,9 +1251,7 @@ impl SettingsShellView {
         self.last_lang = lang;
         for (inp, text) in [
             (&self.pw_current_input, "Current password"),
-            (&self.pw_new_input, "New password"),
             (&self.passphrase_input, "Passphrase"),
-            (&self.pw_again_input, "New password again"),
             (&self.ai_key_input, "Paste the API key"),
             (&self.local_key_input, "API key, only if your server needs one"),
             (&self.ha_token_input, "Paste the access token"),
@@ -1241,6 +1261,8 @@ impl SettingsShellView {
         ] {
             inp.update(cx, |inp, cx| inp.set_placeholder(tr(text), window, cx));
         }
+        let passphrase = matches!(self.dialog, Some(SettingsDialog::PassphraseRescue { .. }));
+        self.set_new_secret_hints(passphrase, window, cx);
         for (key, inp) in &self.inputs {
             if let Some(d) = find_descriptor(key) {
                 let hint = input_placeholder(d);
@@ -1895,6 +1917,7 @@ impl SettingsShellView {
             PresenceStart::NeedsPassword => self.ask_presence_password(window, cx),
             PresenceStart::RunHello => {
                 let visit = self.visit.ticket();
+                let cancel_text = presence_texts(self.new_passphrase.is_some()).1;
                 self.run_agent_call(
                     move |agent| agent.confirm_presence(None),
                     move |this, confirm_res, window, cx| {
@@ -1902,7 +1925,7 @@ impl SettingsShellView {
                             this.reembed_confirmed = None;
                             this.save_bar = Some((
                                 InfoBarSeverity::Warning,
-                                tr(PRESENCE_CANCEL_TEXT).to_string(),
+                                tr(cancel_text).to_string(),
                             ));
                             return;
                         }
@@ -1921,7 +1944,7 @@ impl SettingsShellView {
                                 this.reembed_confirmed = None;
                                 this.save_bar = Some((
                                     InfoBarSeverity::Warning,
-                                    detail.unwrap_or_else(|| tr(PRESENCE_CANCEL_TEXT).to_string()),
+                                    detail.unwrap_or_else(|| tr(cancel_text).to_string()),
                                 ));
                             }
                         }
@@ -1953,6 +1976,7 @@ impl SettingsShellView {
         for input in [&self.pw_new_input, &self.pw_again_input] {
             input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
         }
+        self.set_new_secret_hints(true, window, cx);
         self.dialog = Some(SettingsDialog::PassphraseRescue { for_save, error: None });
         self.pw_new_input.update(cx, |i, cx| i.focus(window, cx));
         cx.notify();
@@ -2906,6 +2930,7 @@ impl SettingsShellView {
                                         this.pw_again_input.update(cx, |i, cx| {
                                             i.set_value(String::new(), window, cx);
                                         });
+                                        this.set_new_secret_hints(false, window, cx);
                                         this.dialog = Some(SettingsDialog::PasswordSet {
                                             is_change: is_set,
                                             error: None,
@@ -4520,6 +4545,7 @@ impl SettingsShellView {
             SettingsDialog::PresencePrompt { error } => Some(render_presence_password_dialog(
                 "settings-presence-dlg",
                 "settings-presence-box",
+                presence_texts(self.new_passphrase.is_some()).0,
                 &self.passphrase_input,
                 error.clone(),
                 t,
@@ -5705,6 +5731,8 @@ const LOCKED_SECURITY_TEXT: &str = "Unlock BetterRecall to change this.";
 
 const RECOVERY_CARD_TEXT: &str = "Data protected by the TPM or by Windows cannot be opened on another PC, after a TPM clear or after Windows is reinstalled. A recovery code still opens it; keep the code somewhere safe outside this PC. Without a TPM there is no security guarantee; a passphrase is the strongest protection then.";
 const RECOVERY_SHOW_TEXT: &str = "Write this code down and keep it somewhere safe outside this PC. It is shown only once. With it you can open your history if the TPM or Windows loses the key.";
+const NEW_PASSPHRASE_QUESTION_TEXT: &str = "Enter your unlock password to set the new passphrase.";
+const NEW_PASSPHRASE_CANCEL_TEXT: &str = "Not saved: setting a new passphrase needs you to confirm it is you.";
 const RESCUE_TEXT: &str = "The TPM can no longer unlock the key that protects your history. The key is still in memory, so protect it with a passphrase now; you will type it when BetterRecall starts. 8 to 1024 characters. A forgotten passphrase cannot be recovered.";
 const NEW_PASSPHRASE_TEXT: &str = "Choose a passphrase for the key that protects your history. BetterRecall asks for it when it starts. It is separate from the unlock password. 8 to 1024 characters. If you forget it, only a recovery code opens your history.";
 
@@ -7230,6 +7258,18 @@ mod s19_lock_tests {
         assert!(!password_after_hello(Some(false), false), "no password to ask for");
         assert!(!password_after_hello(Some(true), true), "a save ends when Hello is cancelled");
         assert!(!password_after_hello(None, true));
+    }
+
+    #[test]
+    fn a_new_passphrase_is_not_called_lower_protection_n71() {
+        let _why = br_testwhy::why!("0.7.1 hand check: the check before a new passphrase said that lowering privacy protection needs the unlock password, and its boxes said New password; both name the passphrase now");
+        let (question, cancelled) = super::presence_texts(true);
+        for text in [question, cancelled].into_iter().chain(super::new_secret_hints(true)) {
+            assert!(text.contains("new passphrase") || text.contains("New passphrase"), "{text}");
+            assert!(!text.to_lowercase().contains("lowering"), "{text}");
+        }
+        assert_eq!(super::presence_texts(false), (super::PRESENCE_QUESTION_TEXT, super::PRESENCE_CANCEL_TEXT));
+        assert_eq!(super::new_secret_hints(false), ["New password", "New password again"]);
     }
 
     #[test]
