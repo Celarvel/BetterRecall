@@ -69,6 +69,9 @@ fn utf16_offset_to_char_index(chars: &[char], utf16_offset: usize) -> usize {
 
 impl Redactor {
     pub const PAD: i32 = 2;
+    const REACH_LEFT_SPACE: i32 = 35;
+    const REACH_RIGHT_SPACE: i32 = 10;
+    const REACH_GLYPH: i32 = 50;
 
     pub fn apply(
         lines: &[OcrLine],
@@ -369,7 +372,7 @@ impl Redactor {
         best
     }
 
-    // PRIVACY: Fail closed to the full OCR line width when per-character cuts are absent or mismatched, and pad all sides by PAD px.
+    // PRIVACY: Fail closed to the full OCR line width when per-character cuts are absent or mismatched, and pad all sides by PAD px. Text recognition reports characters late, so each side reaches a share (percent) of the line height into the one neighbour character, never past its far cut.
     pub fn span_box(l: &OcrLine, s: usize, e: usize) -> PixelBox {
         let mut x0 = l.x;
         let mut x1 = l.x + l.w;
@@ -380,6 +383,21 @@ impl Redactor {
         {
             x0 = cuts[s].min(cuts[e]);
             x1 = cuts[s].max(cuts[e]);
+            let (near_left, near_right) = (x0, x1);
+            let before = s.checked_sub(1).map(|i| (i, cuts[i]));
+            let after = cuts.get(e + 1).map(|&c| (e, c));
+            for (i, far) in [before, after].into_iter().flatten() {
+                let space = l.text.chars().nth(i).is_some_and(char::is_whitespace);
+                let reach = |space_share: i32| {
+                    let share = if space { space_share } else { Self::REACH_GLYPH };
+                    (l.h.max(0) * share + 99) / 100
+                };
+                if far < near_left {
+                    x0 = x0.min(far.max(near_left - reach(Self::REACH_LEFT_SPACE)));
+                } else if far > near_right {
+                    x1 = x1.max(far.min(near_right + reach(Self::REACH_RIGHT_SPACE)));
+                }
+            }
         }
         PixelBox::new(
             x0 - Self::PAD,
