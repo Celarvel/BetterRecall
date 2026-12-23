@@ -349,9 +349,9 @@ Sources: sweep 22, sandbox test of Lite (F1 to F18), first pass on the Optiplex 
 ## Checked
 
 - Sweep 19 findings confirmed by reading the code; no tester run.
-- Final code commit: `5d294bc1`. It adds only B18 to `616e44de`; its own full run was not finished when this was written.
-- Full run at `616e44de`: 2705 passed, 0 failed, 23 ignored; clippy clean; conformance 44 passed, 0 failed. No user name found in the built programs.
-- Optiplex, first pass with `1beb364a`: install, onboarding, capture, private windows and exclusions in replays, pause across a restart, outside callers, webhook alerts, screenshots out, panic key, MCP, themes and AI Ask with a local server passed. Second pass with `616e44de`: B1, B3, B4, B5, B6, B11, B12 and B17 passed; that a rule waits for the image check (B4) was not shown separately. B14 has no result yet, and B18 was not run again with its fix. B19 was found in this pass.
+- Final code commit: `5d294bc1`. It adds only B18 to `616e44de`.
+- Full run at `5d294bc1`: 2706 passed, 0 failed, 23 ignored (one test passed on its own only); clippy clean; conformance 44 passed, 0 failed. No user name found in the built programs.
+- Optiplex, first pass with `1beb364a`: install, onboarding, capture, private windows and exclusions in replays, pause across a restart, outside callers, webhook alerts, screenshots out, panic key, MCP, themes and AI Ask with a local server passed. Second pass with `616e44de`: B1, B3, B4, B5, B6, B11, B12, B14 and B17 passed; that a rule waits for the image check (B4) was not shown separately. B18 was not run again with its fix. B19 was found in this pass.
 - Not tested by hand: the checks in `docs\v0.7.0-plan.md` section 25.
 - Setup upgrade mode, Full/Lite switch and downgrade refusal: not hand-tested yet. The new Setup pages: hand test round 2.
 - Not checked: (filled in after the hand test).
