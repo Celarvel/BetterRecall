@@ -842,12 +842,8 @@ impl RealState {
             absorbed = Some(Slot::Whisper);
         }
         self.paddle_npu_failed |= o.paddle_npu_failed;
-        if self.s.residency_enabled
-            && let Some(in_use) = absorbed
-        {
-            for slot in self.eviction(0, in_use) {
-                self.unload(slot);
-            }
+        if let Some(in_use) = absorbed {
+            self.evict_over_budget(in_use);
         }
     }
 
@@ -1524,6 +1520,15 @@ impl RealState {
         let evict = self.eviction(Residency::estimate_mb(slot), slot);
         for s in evict {
             self.unload(s);
+        }
+    }
+
+    fn evict_over_budget(&mut self, in_use: Slot) {
+        if !self.s.residency_enabled {
+            return;
+        }
+        for slot in self.eviction(0, in_use) {
+            self.unload(slot);
         }
     }
 
@@ -2872,7 +2877,6 @@ impl RealState {
             return Ok(());
         }
         let (_, p0) = crate::memory::process_memory_mb();
-        self.make_room_for(Slot::Nsfw);
         let res = self.ensure_nsfw_inner();
         crate::memory::log_step("load_nsfw");
         if res.is_ok() {
@@ -2919,6 +2923,7 @@ impl RealState {
     fn ensure_nsfw_inner(&mut self) -> Result<(), WorkerError> {
         let m = ModelCatalog::load(&self.s.model_dir, ModelCatalog::NSFW_FILTER)
             .ok_or_else(|| WorkerError::ModelNotInstalled(ModelCatalog::NSFW_FILTER.to_string()))?;
+        self.make_room_for(Slot::Nsfw);
         if self.nsfw.take().is_some() {
             crate::memory::log_step("drop_nsfw");
             crate::memory::trim_working_set("drop nsfw");
@@ -3906,7 +3911,6 @@ impl RealState {
             return Ok(());
         }
         let (_, p0) = crate::memory::process_memory_mb();
-        self.make_room_for(Slot::Ocr);
         let saved = (
             self.s.ocr_model.clone(),
             self.s.ocr_precision.clone(),
@@ -4047,6 +4051,7 @@ impl RealState {
                 crate::models::needs::need(&m, &[chosen.file(p)]);
             }
         }
+        self.make_room_for(Slot::Ocr);
         match self.try_build_ocr(&m, spec, &recs[0], &cands, chosen, active_model) {
             Ok((o, npu_failed, used)) => {
                 let used: Vec<&str> = used.iter().map(String::as_str).collect();
@@ -4214,7 +4219,6 @@ impl RealState {
             return Ok(());
         }
         let (_, p0) = crate::memory::process_memory_mb();
-        self.make_room_for(Slot::Ner);
         let res = self.ensure_ner_inner();
         if matches!(res, Err(WorkerError::ModelNotInstalled(_))) {
             if !self.ner_missing_noted {
@@ -4241,6 +4245,7 @@ impl RealState {
             crate::models::needs::need(&m, &[spec.tokenizer.as_str()]);
             return Err(WorkerError::ModelNotInstalled(ModelCatalog::NER.to_string()));
         }
+        self.make_room_for(Slot::Ner);
         let ner_pick = if self.s.ner_precision.trim() == "auto" {
             self.pick_key(&m.hash).and_then(|key| {
                 br_contracts::model_pick::read_pick(
@@ -4390,7 +4395,6 @@ impl RealState {
             return Ok(());
         }
         let (_, p0) = crate::memory::process_memory_mb();
-        self.make_room_for(Slot::Whisper);
         let res = self.load_whisper_inner();
         *self.whisper_loading.lock().unwrap_or_else(|e| e.into_inner()) = None;
         crate::memory::log_step("load_whisper");
@@ -4412,6 +4416,7 @@ impl RealState {
                 "OpenVINO GenAI runtime not found".to_string(),
             ));
         }
+        self.make_room_for(Slot::Whisper);
         let main = self.main_backend()?;
         let ov_devs = whisper_ov_devices(main.as_ref());
         let mut devices = self.without_failed(&DevicePolicy::whisper_allowed(&self.s.device, &ov_devs));
@@ -4663,6 +4668,7 @@ impl RealEngine {
             }
             Err(e) => Err(st.record_failure("ocr", e, &[dev])),
         };
+        st.evict_over_budget(Slot::Ocr);
         (st, res)
     }
 
@@ -4707,6 +4713,7 @@ impl RealEngine {
             }
             Err(e) => Err(st.record_failure("nsfw", e, &[dev])),
         };
+        st.evict_over_budget(Slot::Nsfw);
         (st, res)
     }
 
@@ -4789,6 +4796,7 @@ impl RealEngine {
                 Err(st.record_failure("embedder", e, &devs))
             }
         };
+        st.evict_over_budget(slot);
         (st, res)
     }
 
@@ -5136,7 +5144,9 @@ impl IWorkerEngine for RealEngine {
         let mut st = self.state.lock().expect("real engine lock");
         if st.vad.is_none() {
             let (_, p0) = crate::memory::process_memory_mb();
-            st.make_room_for(Slot::Vad);
+            if ModelCatalog::vad_path(&st.s.model_dir).is_some() {
+                st.make_room_for(Slot::Vad);
+            }
             let vad_res = (|| -> Result<SileroVad, WorkerError> {
                 let vad_path = ModelCatalog::vad_path(&st.s.model_dir)
                     .ok_or_else(|| WorkerError::ModelNotInstalled(ModelCatalog::VAD.to_string()))?;
@@ -5220,7 +5230,7 @@ impl IWorkerEngine for RealEngine {
         if st.whisper.is_none() {
             st.whisper = Some(whisper);
         }
-        match res {
+        let res = match res {
             Ok(mut r) => {
                 st.run_failures.remove("whisper");
                 r.speech_ms = speech_ms;
@@ -5230,7 +5240,9 @@ impl IWorkerEngine for RealEngine {
                 let devs: Vec<DeviceInfo> = st.whisper_device.clone().into_iter().collect();
                 Err(st.record_failure("whisper", e, &devs))
             }
-        }
+        };
+        st.evict_over_budget(Slot::Whisper);
+        res
     }
 
     fn bench(&self) -> Result<BenchResult, WorkerError> {
@@ -5896,6 +5908,42 @@ impl RealState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn full_budget_state() -> RealState {
+        let home = std::env::temp_dir().join("br-no-such-home");
+        let mut s = WorkerSettings::from(&br_contracts::Settings::default(), &home);
+        s.residency_enabled = true;
+        let mut st = RealState::fresh(s, home, None, None, false);
+        st.residency.budget_mb = 700;
+        let start = Instant::now();
+        st.residency.loaded(Slot::VisionTower, 450, start);
+        st.residency.loaded(Slot::Vad, 250, start + Duration::from_secs(1));
+        st
+    }
+
+    #[test]
+    fn a_missing_model_pushes_no_other_model_out_x5() {
+        let _why = br_testwhy::why!("X5: room was made for a model before it was known to be installed, so every read without the OCR model pushed other models out; the files are checked first");
+        let mut st = full_budget_state();
+        assert!(matches!(st.ensure_ocr(), Err(WorkerError::ModelNotInstalled(_))));
+        assert!(matches!(st.ensure_ner(), Err(WorkerError::ModelNotInstalled(_))));
+        assert!(matches!(st.ensure_nsfw(), Err(WorkerError::ModelNotInstalled(_))));
+        assert!(matches!(st.load_whisper(), Err(WorkerError::ModelNotInstalled(_))));
+        assert_eq!(700, st.residency.resident_mb());
+    }
+
+    #[test]
+    fn a_model_that_was_busy_goes_when_its_run_ends_s22_w2() {
+        let _why = br_testwhy::why!("s22 W2: a model in use cannot be pushed out while another one loads, and nothing did it later, so the worker stayed over its budget; it is checked again when a run ends");
+        let mut st = full_budget_state();
+        st.out.extend([Slot::VisionTower, Slot::Vad]);
+        st.make_room_for(Slot::Ocr);
+        st.residency.loaded(Slot::Ocr, 400, Instant::now() + Duration::from_secs(2));
+        assert_eq!(1100, st.residency.resident_mb());
+        st.out.clear();
+        st.evict_over_budget(Slot::Ocr);
+        assert_eq!(650, st.residency.resident_mb());
+    }
 
     #[test]
     fn siglip_on_the_npu_goes_before_the_balancer() {
