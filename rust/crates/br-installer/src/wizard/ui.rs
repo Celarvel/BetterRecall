@@ -594,7 +594,9 @@ impl FluentApp {
             };
             if action == Action::Install && result.is_err() {
                 crate::registry::clear_setup_language(&ctx);
-                crate::registry::clear_setup_theme(&ctx);
+                if picked_dark.is_some() {
+                    crate::registry::clear_setup_theme(&ctx);
+                }
             }
             let ptr = Box::into_raw(Box::new(result));
             let target = HWND(hwnd_raw as *mut c_void);

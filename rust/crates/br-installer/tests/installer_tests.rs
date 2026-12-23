@@ -3949,7 +3949,7 @@ fn lite_setup_edition_registry_round_trip_and_unregister() {
 
 #[test]
 fn setup_theme_is_handed_over_on_a_new_install_only() {
-    let _why = br_testwhy::why!("D-8: the theme picked in Setup never reached the app; it is handed over on a new install, never by an update, a repair or over kept settings");
+    let _why = br_testwhy::why!("D-8: the theme picked in Setup never reached the app; it is handed over until the app has a settings file, never over an existing one; T1: Setup run again before the first app start lost the pick");
     use br_installer::hand_over_setup_theme;
 
     let env = TestEnv::new("setup-theme");
@@ -3961,17 +3961,16 @@ fn setup_theme_is_handed_over_on_a_new_install_only() {
     hand_over_setup_theme(&env.ctx, Some(false)).unwrap();
     assert_eq!(value().as_deref(), Some("light"));
 
+    fs::create_dir_all(&env.ctx.install_dir).unwrap();
+    fs::write(env.ctx.install_dir.join(InstallLayout::INSTALL_MARKER), "0.7.0\nab\n3\n").unwrap();
+    hand_over_setup_theme(&env.ctx, None).unwrap();
+    assert_eq!(value().as_deref(), Some("light"), "Setup again before the app ever started");
+
     let settings = br_contracts::DataPaths::settings_file(&env.ctx.home);
     fs::create_dir_all(settings.parent().unwrap()).unwrap();
     fs::write(&settings, "{}").unwrap();
     hand_over_setup_theme(&env.ctx, Some(true)).unwrap();
-    assert_eq!(value(), None, "kept settings");
-    fs::remove_file(&settings).unwrap();
-
-    fs::create_dir_all(&env.ctx.install_dir).unwrap();
-    fs::write(env.ctx.install_dir.join(InstallLayout::INSTALL_MARKER), "0.7.0\nab\n3\n").unwrap();
-    hand_over_setup_theme(&env.ctx, Some(true)).unwrap();
-    assert_eq!(value(), None, "installed already");
+    assert_eq!(value(), None, "the app has its own theme");
 }
 
 fn lite_silent_args(env: &TestEnv, extra: &[&str]) -> br_installer::CliArgs {

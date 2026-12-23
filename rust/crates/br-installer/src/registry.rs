@@ -128,18 +128,17 @@ pub fn clear_setup_language(ctx: &Ctx) {
 }
 
 pub fn hand_over_setup_theme(ctx: &Ctx, picked_dark: Option<bool>) -> Result<(), InstallError> {
-    let new_install = !DataPaths::settings_file(&ctx.home).exists()
-        && crate::extract::read_install_marker(&ctx.install_dir).is_none();
-    match picked_dark.filter(|_| new_install) {
+    if DataPaths::settings_file(&ctx.home).exists() {
+        clear_setup_theme(ctx);
+        return Ok(());
+    }
+    match picked_dark {
         Some(dark) => write_reg_sz(
             &ctx.reg_key(APP_SUBKEY),
             SETUP_THEME_VALUE,
             if dark { "dark" } else { "light" },
         ),
-        None => {
-            clear_setup_theme(ctx);
-            Ok(())
-        }
+        None => Ok(()),
     }
 }
 
