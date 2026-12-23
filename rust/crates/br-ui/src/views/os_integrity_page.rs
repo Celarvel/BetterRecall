@@ -25,6 +25,7 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, subtitle};
 use crate::i18n::{tr, trf};
 use crate::mock::{AgentApi, friendly_error_text};
+use crate::agent_text::agent_text;
 use crate::views::presence::PresencePrompt;
 
 pub type SettingsChangedCallback = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -270,11 +271,11 @@ impl OsIntegrityView {
                             .min_w_0()
                             .gap(px(2.0))
                             .child(caption(sev_text).text_color(sev_color))
-                            .child(body_strong(f.title.clone()).text_color(t.text_primary))
-                            .child(caption(f.detail.clone()).text_color(t.text_secondary))
+                            .child(body_strong(agent_text(&f.title)).text_color(t.text_primary))
+                            .child(caption(agent_text(&f.detail)).text_color(t.text_secondary))
                             .when_some(f.manual.clone(), |d, m| {
                                 d.child(
-                                    caption(trf("What you can do: {0}", &[&m]))
+                                    caption(trf("What you can do: {0}", &[&agent_text(&m)]))
                                         .text_color(t.text_primary)
                                         .mt(px(4.0)),
                                 )
@@ -451,8 +452,8 @@ impl Render for OsIntegrityView {
                 col = col.child(
                     caption(format!(
                         "{}: {}",
-                        r.title,
-                        r.reason.clone().unwrap_or_default()
+                        agent_text(&r.title),
+                        r.reason.as_deref().map(agent_text).unwrap_or_default()
                     ))
                     .text_color(t.text_secondary),
                 );
@@ -496,8 +497,8 @@ impl Render for OsIntegrityView {
                                     v_flex()
                                         .flex_1()
                                         .min_w_0()
-                                        .child(body(f.title.clone()).text_color(t.text_primary))
-                                        .child(caption(f.detail.clone()).text_color(t.text_secondary)),
+                                        .child(body(agent_text(&f.title)).text_color(t.text_primary))
+                                        .child(caption(agent_text(&f.detail)).text_color(t.text_secondary)),
                                 )
                                 .child(
                                     FluentButton::new(("osi-unignore", i))

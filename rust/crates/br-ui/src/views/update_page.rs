@@ -240,7 +240,7 @@ impl UpdateView {
         if st.state == "error"
             && let Some(err) = st.error.as_deref().filter(|e| !e.trim().is_empty())
         {
-            self.result_banner = Some((InfoBarSeverity::Error, crate::agent_text::agent_text(err).to_string()));
+            self.result_banner = Some((InfoBarSeverity::Error, crate::agent_text::agent_text(err)));
         }
         self.status = st;
         cx.notify();

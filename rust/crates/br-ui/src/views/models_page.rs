@@ -1536,7 +1536,7 @@ impl Render for ModelsView {
                     id: c.id.clone(),
                     title: c.title.clone(),
                     bytes: c.bytes,
-                    description: crate::agent_text::agent_text(&c.description).to_string(),
+                    description: crate::agent_text::agent_text(&c.description),
                 };
 
                 fluent_card(&t)
@@ -1562,7 +1562,7 @@ impl Render for ModelsView {
                                             }),
                                     )
                                     .child(
-                                        caption(crate::agent_text::agent_text(&c.description).to_string())
+                                        caption(crate::agent_text::agent_text(&c.description))
                                             .text_color(t.text_secondary),
                                     )
                                     .child(
