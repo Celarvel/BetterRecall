@@ -46,6 +46,7 @@ const IPC_VERBS: [&str; 14] = [
 ];
 const ERR_PRESENCE: &str = "Confirm presence first.";
 const ERR_LOCKED: &str = "Store is locked.";
+const ERR_NOT_OPEN: &str = "Store is not open.";
 const ERR_NOT_RUNNING: &str = "Recall Gate is not running.";
 pub const ERR_GATE_OFF: &str = "Recall Gate is off.";
 
@@ -1323,9 +1324,14 @@ impl GateRuntime {
         }
     }
 
+    fn not_open_error(&self) -> AgentError {
+        let text = if self.core.keys().needs_passphrase() { ERR_LOCKED } else { ERR_NOT_OPEN };
+        AgentError::InvalidOperation(text.to_string())
+    }
+
     fn save(&self, set: RuleSet) -> Result<String, AgentError> {
         let Some(store) = self.core.store() else {
-            return Err(AgentError::InvalidOperation("Store is not open.".to_string()));
+            return Err(self.not_open_error());
         };
         if let Some(e) = self.protect_error(&set) {
             return Err(e);
@@ -1408,7 +1414,7 @@ impl GateRuntime {
             return Err(AgentError::InvalidOperation(ERR_LOCKED.to_string()));
         }
         if self.core.store().is_none() {
-            return Err(AgentError::InvalidOperation("Store is not open.".to_string()));
+            return Err(self.not_open_error());
         }
         let ser = |v: Value| Ok(v.to_string());
         let _file = matches!(
@@ -1994,6 +2000,32 @@ pub fn ask_shot_prompt(
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn rules_are_locked_while_the_store_waits_for_the_passphrase() {
+        let _why = br_testwhy::why!("Optiplex 0.7.1 D1: with Developer Mode on and a key passphrase, the Recall Gate Editor said after a restart that the store is not open and had no Unlock; the gate commands answer locked while the key waits for its passphrase");
+        for (mode, expected) in [("passphrase", ERR_LOCKED), ("dpapi", ERR_NOT_OPEN)] {
+            let home = std::env::var_os("BR_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir)
+                .join(format!("gate-passphrase-{mode}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&home);
+            std::fs::create_dir_all(&home).unwrap();
+            std::fs::write(DataPaths::settings_file(&home), format!(r#"{{"security":{{"keyProtection":"{mode}"}}}}"#)).unwrap();
+            let options = br_contracts::CoreHostOptions { home: home.clone(), install_dir: home.clone() };
+            let core = CoreHost::create_with_hello_probe(options, false);
+            let hooks = ShotHooks {
+                take: Arc::new(|_, _, _| Err(String::new())),
+                confirm: Arc::new(|_, _, _, _| Err(String::new())),
+            };
+            let rt = GateRuntime::new(core.clone(), Arc::new(|_, _| {}), hooks);
+            let answer = rt.call(GateCall::Get, true);
+            assert!(
+                matches!(&answer, Err(AgentError::InvalidOperation(m)) if m == expected),
+                "{mode}: {answer:?}"
+            );
+            core.shutdown();
+            let _ = std::fs::remove_dir_all(&home);
+        }
+    }
 
     #[test]
     fn delete_everything_during_a_rule_save_leaves_no_rules_s22_b1() {
