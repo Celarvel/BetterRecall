@@ -640,7 +640,7 @@ impl MainShell {
         cx.notify();
     }
 
-    fn reload_active_data_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn reload_active_data_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.active_page {
             Page::Timeline => self.timeline_view.update(cx, |v, cx| v.reload(cx)),
             Page::Chat => self.chat_view.update(cx, |v, cx| v.reload(cx)),

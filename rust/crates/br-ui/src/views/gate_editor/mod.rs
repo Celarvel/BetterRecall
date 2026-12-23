@@ -309,6 +309,14 @@ pub fn on_reconnected(cx: &mut App) {
     });
 }
 
+pub fn on_store_retry(cx: &mut App) {
+    with_editor(cx, |e, window, cx| {
+        if !e.loaded && e.load_error.is_some() && e.unlock_view.is_none() {
+            e.load(window, cx);
+        }
+    });
+}
+
 // PRIVACY: an unlock in another window ends the question here, with whatever was typed.
 pub fn on_unlocked(cx: &mut App) {
     with_editor(cx, |e, window, cx| {
