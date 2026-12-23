@@ -12,6 +12,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use br_contracts::edition::Edition;
 use br_contracts::{
     CaptureDetail, CaptureKind, CoreHostOptions, Envelope, ExportRequest, NewReplayFrame,
     PurgeNotice, ReplayClip, ThumbData,
@@ -694,6 +695,42 @@ fn a_range_or_app_delete_says_which_saved_replays_stay() {
     f.agent.replays.lock().unwrap().clear();
     purge(&range);
     assert!(told(&f).is_empty());
+}
+
+#[test]
+fn in_lite_the_notice_about_kept_replays_names_no_replays_page_l80_33() {
+    let _why = br_testwhy::why!("L80-33: in Lite the notice after a delete sent people to the Replays page, which Lite does not have; it names the ways that work there and fits a Windows notification");
+    let f = PortFixture::new();
+    f.set_settings(json!({"inference": {"edition": "lite"}}));
+    let mut ui_s = PortFixture::ui();
+    let t = *f.now.lock().unwrap();
+    f.store.add_screen_capture(&screen(t, "b.exe", "c", false)).unwrap();
+    *f.agent.replays.lock().unwrap() = vec![ReplayClip {
+        id: "c1".to_string(),
+        ts: t,
+        duration_ms: 120_000,
+        bytes: 1,
+        encrypted: true,
+        path: String::new(),
+    }];
+    let (ok, p, err) = f.call(&mut ui_s, "purge app b.exe");
+    assert!(ok, "{err:?}");
+    let tok = p.unwrap()["confirm"].as_str().unwrap().to_string();
+    assert!(f.call(&mut ui_s, &format!("purge confirm {tok}")).0);
+    let said: Vec<String> =
+        f.agent.calls.lock().unwrap().iter().filter(|c| c.starts_with("notify_privacy")).cloned().collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(!said[0].contains("on the Replays page") && said[0].contains("Delete everything"), "{said:?}");
+
+    for count in [Some(1), Some(99_999), None] {
+        let text = |edition, build| CommandProcessor::replays_kept_text(count, edition, build);
+        assert!(text(Edition::Full, 26100).ends_with("on the Replays page."));
+        assert!(text(Edition::Lite, 26100).contains("switch to the full BetterRecall"));
+        assert!(!text(Edition::Lite, 19045).contains("Replays page"), "{}", text(Edition::Lite, 19045));
+        for build in [19045, 26100] {
+            assert!(text(Edition::Lite, build).encode_utf16().count() < 256);
+        }
+    }
 }
 
 #[test]
