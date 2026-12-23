@@ -1434,6 +1434,18 @@ impl AgentHost {
             }
         }
         {
+            let thumbs = self.thumbs.clone();
+            let sched = Arc::downgrade(&scheduler);
+            reindex.set_on_picture(
+                Arc::new(move |id: &str| {
+                    if let Some(sc) = sched.upgrade() {
+                        let _ = sc.remove(&HashSet::from([id.to_string()]));
+                    }
+                }),
+                Arc::new(move || thumbs.clear_cache()),
+            );
+        }
+        {
             let rx_weak = Arc::downgrade(&reindex);
             scheduler.set_on_space_ensured(Arc::new(move || {
                 if let Some(rx) = rx_weak.upgrade() {
@@ -4735,13 +4747,14 @@ impl AgentHost {
                 ) {
                     AgentLog::warn_err("privacy.log append failed", &e.to_string());
                 }
+                let names = br_contracts::guarded_key_names(&keys);
                 let toast_body = if guard_tampered {
                     format!(
-                        "BetterRecall's privacy record was changed outside the app. Restored: {keys_str}"
+                        "BetterRecall's privacy record was changed outside the app. Restored: {names}"
                     )
                 } else {
                     format!(
-                        "Privacy settings were changed outside BetterRecall and were restored: {keys_str}"
+                        "Privacy settings were changed outside BetterRecall and were restored: {names}"
                     )
                 };
                 self.notify_privacy("BetterRecall privacy restored", &toast_body);

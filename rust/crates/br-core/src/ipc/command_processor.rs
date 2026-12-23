@@ -1899,7 +1899,7 @@ impl CommandProcessor {
             }
             self.d.agent.notify_privacy(
                 "BetterRecall privacy changed",
-                &format!("Privacy protection was lowered: {keys_str}"),
+                &format!("Privacy protection was lowered: {}", br_contracts::guarded_key_names(&weakened)),
             );
             self.confirm_guarded(s, &weakened);
         }

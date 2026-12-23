@@ -91,6 +91,96 @@ pub const GUARDED_PRIVACY_KEYS: &[&str] = &[
     "notifications.muted",
 ];
 
+pub fn guarded_key_label(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "security.excludeOwnWindows" => "Hide BetterRecall windows from capture",
+        "security.requireUnlock" => "Require unlock to view history",
+        "security.memoryIsolation" => "Memory isolation",
+        "security.lockOnSessionLock" => "Lock when the PC is locked",
+        "security.unlockTimeoutMin" => "MCP and command line stay unlocked for (minutes)",
+        "security.foregroundRelockMin" => "Relock while open after",
+        "security.backgroundRelockMin" => "Relock after closing or minimizing",
+        KEY_PROTECTION => "Key protection",
+        UNLOCK_METHOD => "Unlock method",
+        "security.osIntegrity" => "OS Integrity",
+        "privacy.denyProcesses" => "Never capture these apps",
+        "privacy.denyPathPrefixes" => "Never capture apps in these folders",
+        "privacy.denyTitlePatterns" => "Never capture windows whose title contains",
+        "privacy.honorDisplayAffinity" => "Respect apps that hide from capture",
+        "privacy.pauseOnLock" => "Pause when the PC is locked",
+        "privacy.browserBadgeDetection" => "Detect private browser windows",
+        "privacy.nsfwFilter" => "Filter explicit images",
+        "privacy.nsfwLevel" => "Filter strength",
+        "privacy.nsfwPrecision" => "Image filter precision",
+        "privacy.redactPasswords" => "Hide passwords",
+        "privacy.redactCards" => "Hide card numbers",
+        "privacy.redactIds" => "Hide IBANs and ID numbers",
+        "privacy.redactBirthDates" => "Hide birth dates",
+        "privacy.redactEmails" => "Hide email addresses",
+        "privacy.redactPhones" => "Hide phone numbers",
+        "privacy.redactNames" => "Hide people's names",
+        "privacy.redactAddresses" => "Hide street addresses",
+        "privacy.nsfwThreshold" => "Sensitivity of the search-vector check",
+        "privacy.recordSite" => "Record the website",
+        "privacy.searchHistory" => "Search history",
+        "privacy.panicPurgeMinutes" => "Panic purge (minutes)",
+        "capture.consented" => "Consent given",
+        "ocr.enabled" => "Read text in screenshots",
+        "inference.edition" => "Edition",
+        "audio.system" => "Transcribe system audio",
+        "audio.mic" => "Transcribe microphone",
+        "replay.encryptExports" => "Encrypt saved replays",
+        "ai.enabled" => "AI Features",
+        "ai.fullImages" => "Full-size images",
+        "ai.share" => "Capture details to share",
+        "ai.bypassPermissions" => "Bypass Permissions",
+        "ai.endpoint" => "Endpoint",
+        "ai.provider" => "Provider",
+        "ai.localVision" => "Local model can read images",
+        "ai.rulePlaceholders" => "Hide secrets in rules sent to Local AI",
+        "ipc.enabled" => "Allow scripts (IPC)",
+        "ipc.allowControl" => "Allow pause and resume",
+        "ipc.allowPurge" => "Allow deleting",
+        "ipc.allowThumbnails" => "Allow previews",
+        "ipc.workWhileLocked" => "Keep scripts, MCP and Recall Gate working while BetterRecall locks itself",
+        "ipc.allowClients" => "Allowed programs",
+        "gate.enabled" => "Recall Gate",
+        "integrations.http" => "HTTP to other hosts",
+        "integrations.webhooks" => "Webhooks",
+        "integrations.homeAssistant" => "Home Assistant",
+        "integrations.homeAssistantUrl" => "Home Assistant URL",
+        "integrations.localApi" => "Localhost API",
+        "gate.allowOutsideTrigger" => "Let other programs run rules",
+        "gate.writeFolders" => "Folders rules can write to",
+        "gate.watchFolders" => "Folders rules can watch",
+        "gate.allowHosts" => "Websites rules can call",
+        "gate.protectSystem" => "Block system changes",
+        "gate.outsideClients" => "Allowed programs",
+        "gate.screenshotsOut" => "Let rules send screenshots",
+        "gate.screenshotsOutConfirm" => "Ask before each screenshot is sent",
+        "mcp.enabled" => "Allow AI assistants (MCP)",
+        "mcp.fullImages" => "Full-size images",
+        "mcp.bypassPermissions" => "Bypass Permissions",
+        "mcp.tools" => "MCP tools and approvals",
+        "log.level" => "Log level",
+        "developer.mode" => "Developer Mode",
+        "update.auto" => "Install updates automatically",
+        "notifications.muted" => "Notifications",
+        _ => return None,
+    })
+}
+
+pub fn guarded_key_names(keys: &[&str]) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    for &k in keys {
+        let name = guarded_key_label(k).unwrap_or(k);
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names.join(", ")
+}
+
 fn key_protection_rank(mode: &str) -> i32 {
     match mode {
         "passphrase" => 2,

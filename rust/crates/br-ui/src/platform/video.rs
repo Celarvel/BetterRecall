@@ -762,6 +762,7 @@ fn decode_loop(
 
     let mut playing = true;
     let mut eof = false;
+    let mut video_done = false;
     let mut eof_at = Instant::now();
     let mut released: Option<bool> = None;
     let mut mono_base_ms = clamp_offset_ms(start_offset_ms, duration_ms);
@@ -844,6 +845,7 @@ fn decode_loop(
                     }
                 }
                 PlayAction::Restart => {
+                    video_done = false;
                     needs_frame = true;
                     if let Some(ref mut s) = sound {
                         s.restart(0);
@@ -862,6 +864,7 @@ fn decode_loop(
                     }
                 }
                 PlayAction::SeekTo(target) => {
+                    video_done = false;
                     let clamped = clamp_offset_ms(target, duration_ms);
                     if let Ok(mut q) = shared.frames.lock() {
                         q.clear();
@@ -905,6 +908,7 @@ fn decode_loop(
                     log_release(if state == PlayState::Eof { "eof" } else { "leave" });
                 }
                 PlayAction::Reopen { at_ms, play } => {
+                    video_done = false;
                     let (r, fmt, a, dur) = open_reader(path, Some(video_fmt.nv12))?;
                     video_fmt = fmt;
                     if dur > 0 {
@@ -999,6 +1003,22 @@ fn decode_loop(
             continue;
         };
 
+        if video_done && still_at.is_none() && clock_ms >= duration_ms {
+            mono_base_ms = if duration_ms > 0 { duration_ms } else { clock_ms };
+            eof = true;
+            eof_at = Instant::now();
+            playing = false;
+            if let Some(ref a) = audio {
+                a.set_playing(false);
+            }
+            if let Ok(mut snap) = shared.snapshot.lock() {
+                snap.eof = true;
+                snap.playing = false;
+                snap.position_ms = mono_base_ms;
+            }
+            continue;
+        }
+
         let vq_len = shared.frames.lock().map(|q| q.len()).unwrap_or(0);
         let audio_low = still_at.is_none()
             && audio.as_ref().is_some_and(|a| {
@@ -1014,7 +1034,7 @@ fn decode_loop(
         }
         let is_video = if audio_low {
             false
-        } else if vq_len < MAX_QUEUED_FRAMES {
+        } else if vq_len < MAX_QUEUED_FRAMES && !(video_done && still_at.is_none()) {
             true
         } else {
             thread::sleep(Duration::from_millis(4));
@@ -1070,31 +1090,7 @@ fn decode_loop(
                 }
                 continue;
             }
-            if audio.is_none() {
-                let end_ms = current_clock_ms(None, mono_base_ms, mono_start, true);
-                mono_base_ms = if duration_ms > 0 {
-                    end_ms.min(duration_ms)
-                } else {
-                    end_ms
-                };
-            }
-            eof = true;
-            eof_at = Instant::now();
-            playing = false;
-            if let Some(ref a) = audio {
-                a.set_playing(false);
-            }
-            if let Ok(mut snap) = shared.snapshot.lock() {
-                snap.eof = true;
-                snap.playing = false;
-                let end_clock_ms =
-                    current_clock_ms(audio.as_ref(), mono_base_ms, mono_start, false);
-                snap.position_ms = if duration_ms > 0 {
-                    end_clock_ms.min(duration_ms)
-                } else {
-                    end_clock_ms
-                };
-            }
+            video_done = true;
             continue;
         }
 
@@ -1225,6 +1221,35 @@ mod tests {
         assert_eq!(None, still_retry_ms(9_000, 9_000, false, true));
         assert_eq!(None, still_retry_ms(9_000, 9_000, true, false));
         assert_eq!(None, still_retry_ms(0, 9_000, false, false));
+    }
+
+    #[test]
+    fn a_clip_of_a_still_screen_plays_to_its_end() {
+        let _why = br_testwhy::why!("0.7.1 Optiplex: a 36.5 s clip of a still screen stopped at 0:34, because playback ended when the last picture was read, not when its time was over");
+        let dir = std::env::var_os("BR_TEST_TMP").map_or_else(std::env::temp_dir, std::path::PathBuf::from);
+        let path = dir.join(format!("br-ui-still-{}.mp4", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, include_bytes!("testdata/still.mp4")).unwrap();
+        let started = std::time::Instant::now();
+        let player = super::MediaPlayer::open(path.clone(), 2_500);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let end = loop {
+            let _ = player.take_due_frame();
+            let s = player.snapshot();
+            if s.eof || s.error.is_some() || std::time::Instant::now() > until {
+                break s;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        drop(player);
+        let _ = std::fs::remove_file(&path);
+        if let Some(e) = end.error {
+            eprintln!("skipped, this PC cannot decode H.264: {e}");
+            return;
+        }
+        assert!(end.eof);
+        assert_eq!((4_000, 4_000), (end.position_ms, end.duration_ms));
+        assert!(started.elapsed() >= std::time::Duration::from_millis(1_400), "the rest is played, not skipped");
     }
 
     #[test]

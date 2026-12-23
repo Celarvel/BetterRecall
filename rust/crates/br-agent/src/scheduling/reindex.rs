@@ -3,19 +3,21 @@
 
 //! 0.4.5: background re-OCR and re-embedding of older captures after a model update.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use br_contracts::ocr_models::unread_failed_rev;
 use br_contracts::{Edition, Feature, ReindexStatus, Settings, ThumbData, WorkerHello};
-use br_core::{CancelSource, CancelToken, EncryptedStore, StaleOcrRow};
-use zeroize::Zeroize;
+use br_core::{CancelSource, CancelToken, EncryptedStore, RedactedPicture, StaleOcrRow};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::capture::keyframe_pipeline::KeyframeReader;
+use crate::capture::{EncodeLevel, ImageCodec, KeyframeEncoder};
 use crate::native::tick_count64;
-use crate::privacy::{RedactionOptions, Redactor};
+use crate::privacy::{PixelBox, RedactionMasks, RedactionOptions, Redactor};
 use crate::scheduling::embedding_scheduler::EmbeddingScheduler;
 use crate::scheduling::governance::{Governance, GovernanceDecision, GovernanceInputs};
 use crate::seams::ImageDecoder;
@@ -24,11 +26,26 @@ use crate::worker::{WorkerError, WorkerLane};
 
 pub const META_REINDEX_ACTIVE: &str = "reindex_active";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PictureWrite {
+    Stored,
+    Gone,
+    Damaged,
+}
+
 pub trait ReindexStore: Send + Sync {
     fn store_identity(&self) -> usize;
     fn count_stale_ocr(&self, cur: &str) -> Result<i64, String>;
     fn stale_ocr_batch(&self, cur: &str, limit: usize) -> Result<Vec<StaleOcrRow>, String>;
     fn get_keyframe(&self, id: &str) -> Result<Option<ThumbData>, String>;
+    fn picture_damaged(&self, id: &str) -> bool;
+    fn redact_unread_capture(
+        &self,
+        rid: i64,
+        id: &str,
+        title: &str,
+        picture: Option<&RedactedPicture<'_>>,
+    ) -> Result<PictureWrite, String>;
     fn replace_capture_text(
         &self,
         rid: i64,
@@ -63,6 +80,37 @@ impl ReindexStore for EncryptedStore {
 
     fn get_keyframe(&self, id: &str) -> Result<Option<ThumbData>, String> {
         self.get_keyframe(id).map_err(|e| e.to_string())
+    }
+
+    fn picture_damaged(&self, id: &str) -> bool {
+        match self.get_keyframe(id) {
+            Ok(t) => {
+                // PRIVACY: only the error matters here, so the decrypted picture is wiped at once.
+                if let Some(mut t) = t {
+                    t.bytes.zeroize();
+                }
+                false
+            }
+            Err(e) => !e.is_temporary(),
+        }
+    }
+
+    fn redact_unread_capture(
+        &self,
+        rid: i64,
+        id: &str,
+        title: &str,
+        picture: Option<&RedactedPicture<'_>>,
+    ) -> Result<PictureWrite, String> {
+        match self.redact_unread_capture(rid, id, title, picture) {
+            Ok(true) => Ok(PictureWrite::Stored),
+            Ok(false) => Ok(PictureWrite::Gone),
+            Err(e) if e.is_temporary() => Err(e.to_string()),
+            Err(e) => {
+                AgentLog::warn_err("reindex redact_unread_capture", &e.to_string());
+                Ok(PictureWrite::Damaged)
+            }
+        }
     }
 
     fn replace_capture_text(
@@ -216,6 +264,27 @@ pub fn is_transient_ocr_error(err: &WorkerError) -> bool {
         )
 }
 
+type EncodedPicture = (Zeroizing<Vec<u8>>, &'static str, i32, i32);
+
+fn redact_picture(
+    bgra: &mut [u8],
+    w: i32,
+    h: i32,
+    boxes: &[PixelBox],
+    s: &Settings,
+) -> Result<EncodedPicture, String> {
+    if w <= 0 || h <= 0 || (bgra.len() as i64) < i64::from(w) * i64::from(h) * 4 {
+        return Err("the picture has no pixels".to_string());
+    }
+    // PRIVACY: paint every redacted region black before the picture is encoded again.
+    // SAFETY: the length check above proves `h * w * 4` writable BGRA bytes with stride `w * 4`.
+    unsafe { RedactionMasks::fill(bgra.as_mut_ptr(), w, h, w * 4, boxes) };
+    // SAFETY: the length check above proves `h * w * 4` readable BGRA bytes with stride `w * 4`.
+    let encode = |level| unsafe { KeyframeEncoder::encode(bgra.as_ptr(), w, h, w * 4, s, level) };
+    let (bytes, format, w, h) = encode(EncodeLevel::Normal).or_else(|_| encode(EncodeLevel::WebP))?;
+    Ok((Zeroizing::new(bytes), ImageCodec::mime(format), w, h))
+}
+
 fn embeds_screen_images(s: &Settings, worker_image_embedding: bool) -> bool {
     br_contracts::edition::is_on(
         Feature::ImageSearch,
@@ -228,6 +297,7 @@ type StoreProvider = Arc<dyn Fn() -> Option<Arc<dyn ReindexStore>> + Send + Sync
 type SettingsProvider = Arc<dyn Fn() -> Settings + Send + Sync>;
 type ProbeProvider = Arc<dyn Fn() -> GovernanceInputs + Send + Sync>;
 type PausedProvider = Arc<dyn Fn() -> bool + Send + Sync>;
+type PictureFn = Arc<dyn Fn(&str) + Send + Sync>;
 type Callback = Arc<dyn Fn() + Send + Sync>;
 type ClockFn = Arc<dyn Fn() -> i64 + Send + Sync>;
 
@@ -253,6 +323,9 @@ struct RunnerState {
     fake_skip_logged: bool,
     start_pending_until: i64,
     ocr_attempts: HashMap<String, i32>,
+    ocr_suspect: Option<String>,
+    ocr_check_fails: i32,
+    ocr_skip: HashSet<String>,
 }
 
 impl RunnerState {
@@ -279,6 +352,9 @@ impl RunnerState {
             fake_skip_logged: false,
             start_pending_until: 0,
             ocr_attempts: HashMap::new(),
+            ocr_suspect: None,
+            ocr_check_fails: 0,
+            ocr_skip: HashSet::new(),
         }
     }
 
@@ -326,6 +402,7 @@ struct RunnerInner {
     defer_images: AtomicBool,
     cts: CancelSource,
     hello_listener_id: AtomicI64,
+    on_picture: Mutex<Option<(PictureFn, Callback)>>,
 }
 
 pub struct ReindexRunner {
@@ -394,6 +471,7 @@ impl ReindexRunner {
             defer_images: AtomicBool::new(false),
             cts: CancelSource::new(),
             hello_listener_id: AtomicI64::new(0),
+            on_picture: Mutex::new(None),
         });
         Arc::new(Self {
             inner,
@@ -405,6 +483,10 @@ impl ReindexRunner {
         self.inner
             .hello_listener_id
             .store(id as i64, Ordering::Release);
+    }
+
+    pub fn set_on_picture(&self, before: PictureFn, after: Callback) {
+        *self.inner.on_picture.lock().unwrap_or_else(|e| e.into_inner()) = Some((before, after));
     }
 
     pub fn take_hello_listener_id(&self) -> u64 {
@@ -498,7 +580,7 @@ impl ReindexRunner {
         let stale_ocr = if s.ocr.enabled
             && let Some(ref cur) = ocr_model
         {
-            store.count_stale_ocr(cur).unwrap_or(0)
+            self.stale_ocr(&store, cur)
         } else {
             0
         };
@@ -538,6 +620,7 @@ impl ReindexRunner {
             st.ocr_phase_done = stale_ocr == 0;
             st.embed_queued = false;
             st.ocr_attempts.clear();
+            st.ocr_suspect = None;
             st.rate.reset();
             st.checked_persisted = true;
             st.snapshot()
@@ -568,7 +651,7 @@ impl ReindexRunner {
             let o = if s.ocr.enabled
                 && let Some(ref cur) = ocr_model
             {
-                store.count_stale_ocr(cur).unwrap_or(0)
+                self.stale_ocr(store, cur)
             } else {
                 0
             };
@@ -656,6 +739,7 @@ impl ReindexRunner {
                 st.last_store_id = Some(store_id);
                 st.checked_persisted = false;
                 st.offers_dirty = true;
+                st.ocr_skip.clear();
             }
             if !fake_blocked {
                 st.fake_skip_logged = false;
@@ -725,7 +809,7 @@ impl ReindexRunner {
                 let stale_ocr = if s.ocr.enabled
                     && let Some(ref cur) = ocr_model
                 {
-                    store.count_stale_ocr(cur).unwrap_or(0)
+                    self.stale_ocr(&store, cur)
                 } else {
                     0
                 };
@@ -776,7 +860,7 @@ impl ReindexRunner {
                 let offer_ocr = if s.ocr.enabled
                     && let Some(ref cur) = ocr_model
                 {
-                    store.count_stale_ocr(cur).unwrap_or(0)
+                    self.stale_ocr(&store, cur)
                 } else {
                     0
                 };
@@ -883,7 +967,7 @@ impl ReindexRunner {
             return Duration::ZERO;
         };
 
-        let batch = match store.stale_ocr_batch(cur, Self::OCR_BATCH_SIZE) {
+        let batch = match self.stale_batch(store, cur, Self::OCR_BATCH_SIZE) {
             Ok(b) => b,
             Err(e) => {
                 AgentLog::warn_err("reindex stale_ocr_batch", &e);
@@ -940,11 +1024,41 @@ impl ReindexRunner {
                 return Duration::from_secs(5);
             }
 
+            let failed_rev = if row.unread { unread_failed_rev(cur) } else { cur.to_string() };
+            if row.unread && self.is_suspect(&row.id) {
+                match self.read_test_picture(reader, s, ct) {
+                    Ok(true) => {
+                        AgentLog::warn(&format!("reindex: {} cannot be read; it stays without text", row.id));
+                        self.clear_suspect();
+                        let _ = store.mark_ocr_rev(row.rid, &row.id, &failed_rev);
+                        self.record_ocr_item();
+                        continue;
+                    }
+                    Err(WorkerError::Cancelled) => return Duration::ZERO,
+                    Err(ref e) if !e.model_loading() && (e.model_missing() || self.check_failed_too_often()) => {
+                        AgentLog::info("reindex: text recognition does not work now, skipping OCR phase");
+                        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                        st.ocr_suspect = None;
+                        st.ocr_phase_done = true;
+                        st.phase = Some("embed");
+                        drop(st);
+                        (self.inner.on_progress)();
+                        return Duration::ZERO;
+                    }
+                    _ => return self.wait_and_retry(),
+                }
+            }
+
             let thumb = match store.get_keyframe(&row.id) {
                 Ok(Some(t)) => t,
                 Ok(None) => {
-                    let _ = store.mark_ocr_rev(row.rid, &row.id, cur);
+                    let _ = store.mark_ocr_rev(row.rid, &row.id, &failed_rev);
                     self.record_ocr_item();
+                    continue;
+                }
+                Err(e) if row.unread && store.picture_damaged(&row.id) => {
+                    AgentLog::warn_err("reindex: the picture is damaged and stays as it is", &e);
+                    self.skip_row(&row.id);
                     continue;
                 }
                 Err(e) => {
@@ -963,13 +1077,13 @@ impl ReindexRunner {
             // PRIVACY: Zeroize decrypted keyframe bytes immediately after decoding to BGRA.
             thumb_bytes.zeroize();
             let (mut bgra, w, h) = match decoded {
-                Ok(v) => v,
+                Ok((b, w, h)) => (Zeroizing::new(b), w, h),
                 Err(e) => {
                     AgentLog::debug(&format!(
                         "reindex decode failed for {} ({e}); marking ocr_rev",
                         row.id
                     ));
-                    let _ = store.mark_ocr_rev(row.rid, &row.id, cur);
+                    let _ = store.mark_ocr_rev(row.rid, &row.id, &failed_rev);
                     self.record_ocr_item();
                     continue;
                 }
@@ -986,8 +1100,10 @@ impl ReindexRunner {
                 Some(s.budget.ocr_max_explore),
                 ct,
             );
-            // PRIVACY: Zeroize decoded BGRA pixels as soon as worker OCR returns.
-            bgra.zeroize();
+            // PRIVACY: Zeroize decoded BGRA pixels as soon as worker OCR returns; a screen that was never read keeps them until its picture is redacted.
+            if !row.unread || ocr_res.is_err() {
+                bgra.zeroize();
+            }
             match ocr_res {
                 Ok(res) => {
                     if res.engine != "onnx" {
@@ -1014,6 +1130,58 @@ impl ReindexRunner {
                     }
                     // PRIVACY: Apply redaction to re-OCR text before writing it back into the encrypted store.
                     let redacted = Redactor::apply(&res.lines, &[], red, &row.title);
+                    let mut picture_redacted = false;
+                    // PRIVACY: a screen that was never read has its secrets in the picture too. Picture first, then text and mark, so a stop in between leaves it unread.
+                    if row.unread {
+                        if !self.redaction_is_still(red) {
+                            return Duration::ZERO;
+                        }
+                        let picture = if red.any_text() && !redacted.boxes.is_empty() {
+                            match redact_picture(&mut bgra, w, h, &redacted.boxes, s) {
+                                Ok(p) => Some(p),
+                                Err(e) => {
+                                    AgentLog::warn_err("reindex: the redacted picture could not be encoded", &e);
+                                    let _ = store.mark_ocr_rev(row.rid, &row.id, &failed_rev);
+                                    self.record_ocr_item();
+                                    continue;
+                                }
+                            }
+                        } else {
+                            None
+                        };
+                        bgra.zeroize();
+                        if picture.is_some() || (red.any_text() && redacted.title != row.title) {
+                            let p = picture.as_ref().map(|(bytes, mime, width, height)| RedactedPicture {
+                                bytes,
+                                mime,
+                                width: *width,
+                                height: *height,
+                            });
+                            // PRIVACY: a queued embedding job still holds the old picture.
+                            if p.is_some() && let Some((before, _)) = self.picture_hooks() {
+                                before(&row.id);
+                            }
+                            match store.redact_unread_capture(row.rid, &row.id, &redacted.title, p.as_ref()) {
+                                Ok(PictureWrite::Stored) => {}
+                                Ok(PictureWrite::Gone) => continue,
+                                Ok(PictureWrite::Damaged) => {
+                                    self.skip_row(&row.id);
+                                    continue;
+                                }
+                                Err(e) => {
+                                    AgentLog::warn_err("reindex redact_unread_capture", &e);
+                                    return self.wait_and_retry();
+                                }
+                            }
+                        }
+                        if picture.is_some() && let Some((_, after)) = self.picture_hooks() {
+                            after();
+                        }
+                        picture_redacted = picture.is_some();
+                        if !self.redaction_is_still(red) {
+                            return Duration::ZERO;
+                        }
+                    }
                     if let Err(e) = store.replace_capture_text(
                         row.rid,
                         &row.id,
@@ -1029,7 +1197,7 @@ impl ReindexRunner {
                         (self.inner.on_progress)();
                         return Self::TRANSIENT_BACKOFF;
                     }
-                    if requeue_embedding {
+                    if requeue_embedding || picture_redacted {
                         (self.inner.on_queue_embeddings)();
                     }
                     self.record_ocr_item();
@@ -1046,13 +1214,16 @@ impl ReindexRunner {
                 }
                 Err(ref e) if is_transient_ocr_error(e) => {
                     AgentLog::debug(&format!("reindex ocr transient error: {}", e.message()));
-                    if self.failed_too_often(&row.id, e) {
+                    let too_often = self.failed_too_often(&row.id, e);
+                    if too_often && row.unread {
+                        self.set_suspect(&row.id);
+                    } else if too_often {
                         AgentLog::warn(&format!(
                             "reindex: {} could not be read again ({}); it keeps its old text",
                             row.id,
                             e.message()
                         ));
-                        let _ = store.mark_ocr_rev(row.rid, &row.id, cur);
+                        let _ = store.mark_ocr_rev(row.rid, &row.id, &failed_rev);
                         self.record_ocr_item();
                         continue;
                     }
@@ -1069,7 +1240,7 @@ impl ReindexRunner {
                         row.id,
                         e.message()
                     ));
-                    let _ = store.mark_ocr_rev(row.rid, &row.id, cur);
+                    let _ = store.mark_ocr_rev(row.rid, &row.id, &failed_rev);
                     self.record_ocr_item();
                 }
             }
@@ -1081,6 +1252,103 @@ impl ReindexRunner {
         }
 
         Duration::ZERO
+    }
+
+    fn stale_ocr(&self, store: &Arc<dyn ReindexStore>, cur: &str) -> i64 {
+        let skips = !self.inner.state.lock().unwrap_or_else(|e| e.into_inner()).ocr_skip.is_empty();
+        if skips {
+            return self.stale_batch(store, cur, i32::MAX as usize).map_or(0, |b| b.len() as i64);
+        }
+        store.count_stale_ocr(cur).unwrap_or(0)
+    }
+
+    fn stale_batch(
+        &self,
+        store: &Arc<dyn ReindexStore>,
+        cur: &str,
+        limit: usize,
+    ) -> Result<Vec<StaleOcrRow>, String> {
+        let skip = self.inner.state.lock().unwrap_or_else(|e| e.into_inner()).ocr_skip.clone();
+        let mut rows = store.stale_ocr_batch(cur, limit + skip.len())?;
+        rows.retain(|r| !skip.contains(&r.id));
+        rows.truncate(limit);
+        Ok(rows)
+    }
+
+    fn skip_row(&self, id: &str) {
+        self.inner
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .ocr_skip
+            .insert(id.to_string());
+        self.record_ocr_item();
+    }
+
+    fn wait_and_retry(&self) -> Duration {
+        {
+            let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.state = Some("waiting");
+            st.rate.pause();
+        }
+        (self.inner.on_progress)();
+        Self::TRANSIENT_BACKOFF
+    }
+
+    fn redaction_is_still(&self, red: RedactionOptions) -> bool {
+        let now = (self.inner.settings)();
+        now.ocr.enabled && RedactionOptions::from_privacy(&now.privacy) == red
+    }
+
+    fn picture_hooks(&self) -> Option<(PictureFn, Callback)> {
+        self.inner.on_picture.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn is_suspect(&self, id: &str) -> bool {
+        self.inner.state.lock().unwrap_or_else(|e| e.into_inner()).ocr_suspect.as_deref() == Some(id)
+    }
+
+    fn set_suspect(&self, id: &str) {
+        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.ocr_suspect = Some(id.to_string());
+        st.ocr_check_fails = 0;
+    }
+
+    fn clear_suspect(&self) {
+        self.inner.state.lock().unwrap_or_else(|e| e.into_inner()).ocr_suspect = None;
+    }
+
+    fn check_failed_too_often(&self) -> bool {
+        let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.ocr_check_fails += 1;
+        st.ocr_check_fails >= EmbeddingScheduler::MAX_TRANSIENT_ATTEMPTS
+    }
+
+    // PRIVACY: the test picture holds one word; an empty one would pass although reading itself is broken, and every unread screen would be written off.
+    fn read_test_picture(
+        &self,
+        reader: &Arc<dyn KeyframeReader>,
+        s: &Settings,
+        ct: &CancelToken,
+    ) -> Result<bool, WorkerError> {
+        let (picture, w, h) = ImageCodec::decode_bgra(include_bytes!("ocr_check.png"), "image/png")
+            .map_err(WorkerError::Reply)?;
+        let r = reader
+            .read_in_with_limits(
+                &picture,
+                w,
+                h,
+                w * 4,
+                false,
+                WorkerLane::Backlog,
+                Some(s.budget.ocr_retry_boxes),
+                Some(s.budget.ocr_max_explore),
+                ct,
+            )?;
+        if r.lines.is_empty() {
+            return Err(WorkerError::Reply("the test picture was read without its text".to_string()));
+        }
+        Ok(r.engine == "onnx")
     }
 
     fn failed_too_often(&self, id: &str, err: &WorkerError) -> bool {
