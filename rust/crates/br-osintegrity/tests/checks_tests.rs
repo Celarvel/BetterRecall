@@ -689,14 +689,14 @@ fn read_error_gives_not_checked() {
 
 #[test]
 fn budget_exhaustion_marks_remaining_not_checked() {
-    let _why = br_testwhy::why!("documented: run_all stops once its time budget is spent and marks remaining checks NotChecked(\"time budget\") (agents.md 3.13)");
+    let _why = br_testwhy::why!("documented: run_all stops once its time budget is spent and marks remaining checks NotChecked(\"time limit reached\") (agents.md 3.13)");
     let provider = FakeProvider::clean();
     let zero_report = run_all(&provider, Duration::ZERO);
     assert_eq!(zero_report.results.len(), CHECKS.len());
     assert!(zero_report
         .results
         .iter()
-        .all(|r| r.outcome == Outcome::NotChecked("time budget".to_string())));
+        .all(|r| r.outcome == Outcome::NotChecked("time limit reached".to_string())));
 
     let slow = FakeProvider::clean().with_per_read_delay(Duration::from_millis(5));
     let partial = run_all(&slow, Duration::from_millis(30));
@@ -706,7 +706,7 @@ fn budget_exhaustion_marks_remaining_not_checked() {
         partial
             .results
             .iter()
-            .any(|r| r.outcome == Outcome::NotChecked("time budget".to_string()))
+            .any(|r| r.outcome == Outcome::NotChecked("time limit reached".to_string()))
     );
 }
 
@@ -837,4 +837,15 @@ fn lsa_packages_shows_a_read_error_next_to_a_finding_l14() {
     assert_eq!(2, findings.len());
     assert_eq!(Severity::Critical, findings[0].severity);
     assert_eq!(br_osintegrity::checks::READ_ERROR_FINGERPRINT, findings[1].value_fingerprint);
+}
+
+#[test]
+fn check_titles_state_no_fault() {
+    let _why = br_testwhy::why!("0.8.0 texts: titles such as \"SMBv1 protocol enabled\" also name checks in the Not checked list, where they read as if the fault was found; a check has a neutral name, only a finding states the fault");
+    for spec in CHECKS {
+        let title = spec.title.to_lowercase();
+        for word in ["enabled", "disabled", "silent", "without", "not required", "running", "persistence", "redirects"] {
+            assert!(!title.contains(word), "{}", spec.title);
+        }
+    }
 }
