@@ -39,7 +39,7 @@ pub enum PipeUiEvent {
     StatusChanged,
     ConnectionChanged,
     Reconnected,
-    LockedChanged(bool),
+    LockedChanged { locked: bool, first: bool },
     SettingsLoaded,
     ConsentNeeded,
     Removed(c::RemovedEvent),
@@ -351,6 +351,7 @@ impl Drop for AgentExitWatch {
 struct CachedState {
     status: ui::AgentStatus,
     has_status: bool,
+    lock_known: bool,
     settings: ui::Settings,
     settings_loaded: bool,
     password_status: ui::PasswordStatus,
@@ -408,6 +409,7 @@ impl Default for CachedState {
             },
 
             has_status: false,
+            lock_known: false,
             settings: ui::Settings::default(),
             settings_loaded: false,
             password_status: ui::PasswordStatus {
@@ -695,20 +697,19 @@ impl PipeAgent {
     }
 
     fn set_locked(&self, locked: bool) {
-        let changed = {
+        let first = {
             let mut st = self.state.write().unwrap();
+            let first = !std::mem::replace(&mut st.lock_known, true);
             if st.status.locked == locked {
                 return;
             }
             st.status.locked = locked;
-            true
+            first
         };
-        if changed {
-            if locked {
-                self.close_describe_session();
-            }
-            self.emit(PipeUiEvent::LockedChanged(locked));
+        if locked {
+            self.close_describe_session();
         }
+        self.emit(PipeUiEvent::LockedChanged { locked, first });
     }
 
     fn close_describe_session(&self) {
@@ -721,18 +722,19 @@ impl PipeAgent {
     fn apply_status(&self, status: ui::AgentStatus, pid: i32) {
         self.watch_pid(pid);
         let locked = status.locked;
-        let lock_changed = {
+        let (lock_changed, first) = {
             let mut st = self.state.write().unwrap();
             let lc = st.status.locked != locked;
+            let first = !std::mem::replace(&mut st.lock_known, true);
             st.status = status;
             st.has_status = true;
-            lc
+            (lc, first)
         };
         if lock_changed {
             if locked {
                 self.close_describe_session();
             }
-            self.emit(PipeUiEvent::LockedChanged(locked));
+            self.emit(PipeUiEvent::LockedChanged { locked, first });
         }
         self.emit(PipeUiEvent::StatusChanged);
     }
