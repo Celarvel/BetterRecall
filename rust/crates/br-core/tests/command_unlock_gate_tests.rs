@@ -1308,7 +1308,16 @@ fn weaker_unlock_integrity_ai_and_update_settings_ask_first_d3() {
 
 #[test]
 fn a_key_that_does_not_exist_yet_asks_for_a_new_passphrase() {
-    let _why = br_testwhy::why!("Optiplex 0.7.1: after Delete everything, and on a fresh install, with key protection passphrase the page asked for \"your passphrase\" in one box although no key existed, and took any typing mistake as the new one; without key and data it asks for a new passphrase, with either of them for the present one");
+    let _why = br_testwhy::why!("Optiplex 0.7.1: after Delete everything, and on a fresh install, with key protection passphrase the page asked for \"your passphrase\" in one box although no key existed, and took any typing mistake as the new one; without key and data it asks for a new passphrase, with either of them for the present one (P1: also when the key file comes back while the agent runs; P2: not when the data folder is missing)");
+    let old_key = {
+        let old = PortFixture::with_opts(PortFixtureOpts {
+            key_protection: "passphrase",
+            load_silent: false,
+            ..Default::default()
+        });
+        assert!(old.vault.unlock_with_passphrase("an-old-passphrase"));
+        fs::read(DataPaths::key_file(old.home.path())).unwrap()
+    };
     for method in ["hello", "password"] {
         let f = PortFixture::with_opts(PortFixtureOpts {
             key_protection: "passphrase",
@@ -1326,12 +1335,29 @@ fn a_key_that_does_not_exist_yet_asks_for_a_new_passphrase() {
         assert_eq!("newpassphrase", needs(&f, &mut ui_s), "{method}: fresh install");
 
         let db = DataPaths::store_db(f.home.path());
-        fs::create_dir_all(key_file.parent().unwrap()).unwrap();
-        fs::write(&key_file, b"put back while running").unwrap();
-        assert_eq!("passphrase", needs(&f, &mut ui_s), "{method}: a key file is there");
+        let away = f.home.path().with_extension("away");
+        fs::rename(f.home.path(), &away).unwrap();
+        assert_eq!("passphrase", needs(&f, &mut ui_s), "{method}: the data folder is missing");
         assert!(!f.call(&mut ui_s, "unlock first-passphrase").0, "{method}");
-        assert_eq!(b"put back while running".to_vec(), fs::read(&key_file).unwrap(), "{method}: never replaced");
-        fs::remove_file(&key_file).unwrap();
+        assert!(!key_file.exists(), "{method}: no key without the data folder");
+        let _ = fs::remove_dir_all(f.home.path());
+        fs::rename(&away, f.home.path()).unwrap();
+
+        fs::create_dir_all(key_file.parent().unwrap()).unwrap();
+        fs::write(&key_file, &old_key).unwrap();
+        {
+            let _held = std::os::windows::fs::OpenOptionsExt::share_mode(fs::OpenOptions::new().read(true), 0)
+                .open(&key_file)
+                .unwrap();
+            assert_eq!("passphrase", needs(&f, &mut ui_s), "{method}: the key file cannot be read");
+            assert_eq!(CommandProcessor::ERR_RECOVERY_BUSY, f.call(&mut ui_s, "unlock first-passphrase").2.unwrap(), "{method}");
+        }
+        assert_eq!("passphrase", needs(&f, &mut ui_s), "{method}: a key file came back");
+        assert_eq!(CommandProcessor::ERR_WRONG_PASSPHRASE, f.call(&mut ui_s, "unlock first-passphrase").2.unwrap(), "{method}");
+        assert_eq!(old_key, fs::read(&key_file).unwrap(), "{method}: never replaced");
+        assert!(f.call(&mut ui_s, "unlock an-old-passphrase").0, "{method}: it opens without a restart");
+        f.vault.destroy_key().unwrap();
+        f.agent.unlocked.store(false, Ordering::Release);
 
         fs::write(&db, b"data").unwrap();
         assert_ne!("newpassphrase", needs(&f, &mut ui_s), "{method}: data without a key");
