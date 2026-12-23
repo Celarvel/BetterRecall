@@ -2845,16 +2845,18 @@ fn render_content_dialog_with(
         .border_t_1()
         .border_color(t.card_stroke_default)
         .gap(px(8.0));
+    let pad_y = if low_window() { 16.0 } else { 24.0 };
     let card = match size {
         DialogSize::Content | DialogSize::Scroll => card
             .min_w(px(340.0))
             .max_w(px(548.0))
             .when(scrolls, |c| c.max_h(gpui::relative(0.95)))
-            .child(content.when(scrolls, |c| c.flex_1().min_h_0()).p(px(24.0)))
+            .child(content.when(scrolls, |c| c.flex_1().min_h_0()).px(px(24.0)).py(px(pad_y)))
             .child(
                 buttons
                     .when(scrolls, |b| b.flex_none())
-                    .p(px(24.0))
+                    .px(px(24.0))
+                    .py(px(pad_y))
                     .child(div().flex_1().min_w_0().child(primary_btn))
                     .children(secondary_btn.map(|b| div().flex_1().min_w_0().child(b)))
                     .children(close_btn.map(|b| div().flex_1().min_w_0().child(b))),
