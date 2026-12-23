@@ -778,7 +778,8 @@ impl PipelineInner {
     }
 
     fn keep_ocr_missing(&self, any_text: bool) {
-        let missing = !self.ocr_installed.load(Ordering::Acquire)
+        let missing = (!self.ocr_installed.load(Ordering::Acquire)
+            || self.windows_ocr_unusable.load(Ordering::Acquire))
             && self
                 .mask_state
                 .lock()
@@ -1520,9 +1521,9 @@ impl KeyframePipeline {
             .ocr_missing
     }
 
-    pub fn no_text_reader(&self) -> bool {
+    pub fn no_text_reader(&self, windows_ocr: bool) -> bool {
         self.ocr_not_installed()
-            || (!self.inner.ocr_installed.load(Ordering::Acquire)
+            || ((windows_ocr || !self.inner.ocr_installed.load(Ordering::Acquire))
                 && self.inner.last_read_ok_ms.load(Ordering::Acquire) < 0)
     }
 
@@ -2688,7 +2689,8 @@ fn read_ocr(
 
 fn map_worker_err(e: WorkerError, ocr_installed: bool) -> OcrReadOutcome {
     let msg = e.message().to_string();
-    let permanent = msg.starts_with("Model not installed") && !ocr_installed;
+    let permanent =
+        msg.starts_with("Model not installed") && (!ocr_installed || msg.contains("windows-ocr"));
     OcrReadOutcome {
         result: None,
         permanent,

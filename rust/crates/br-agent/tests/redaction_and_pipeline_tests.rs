@@ -2555,6 +2555,7 @@ fn replay_stays_black_when_windows_ocr_has_no_language() {
         Some(Arc::new(RedactionMasks::new())),
         false,
     );
+    assert_eq!(Some(&CaptureService::MASK_EVERYTHING), cs.masks().last(), "black before the first read");
     pipe.post(white_grab(0, 64, 32, None, 0, None));
     assert!(until(|| pipe.windows_ocr_unusable(), Duration::from_secs(5)));
     assert_eq!(Some(&CaptureService::MASK_EVERYTHING), cs.masks().last());
@@ -4735,7 +4736,9 @@ fn a_missing_windows_text_language_is_remembered_until_a_read_works() {
     reader.set_answer(|| Err(WorkerError::Reply("Model not installed: windows-ocr.".to_string())));
     pipe.post(white_grab(0, 64, 32, None, 3, Some(20)));
     assert!(until(|| pipe.windows_ocr_unusable(), Duration::from_secs(5)));
-    assert!(until(|| !pipe.ocr_not_installed(), Duration::from_secs(5)));
+    assert!(until(|| pipe.ocr_unavailable() == 3, Duration::from_secs(5)));
+    assert!(pipe.ocr_not_installed(), "our own model does not help while Windows OCR is chosen");
+    assert_eq!(0, pipe.redact_dropped());
 
     reader.set_answer(|| {
         Ok(OcrResult {
@@ -4748,7 +4751,7 @@ fn a_missing_windows_text_language_is_remembered_until_a_read_works() {
     });
     pipe.post(white_grab(0, 64, 32, None, 4, Some(30)));
     assert!(until(|| pipe.ocr_read() == 1, Duration::from_secs(5)));
-    assert!(!pipe.windows_ocr_unusable());
+    assert!(!pipe.windows_ocr_unusable() && !pipe.ocr_not_installed());
     pipe.stop();
 }
 
