@@ -85,7 +85,7 @@ impl Recommender {
         interval_rules(report, settings, &mut list);
         ocr_rules(report, settings, &mut list);
         whisper_rules(report, settings, &mut list);
-        let replay_supported = replay_rules(report, settings, limits, &mut list);
+        let replay_supported = !report.replay_skipped && replay_rules(report, settings, limits, &mut list);
 
         if hw.ram_mb > 0
             && hw.ram_mb < Self::LOW_RAM_MB

@@ -58,6 +58,9 @@ pub trait BenchTarget {
     ) -> Result<Option<CpuThreadsBench>, BenchError> {
         Ok(None)
     }
+    fn has_replay(&self) -> bool {
+        true
+    }
     fn encoder_options(&self) -> Vec<EncoderOption>;
     fn max_refresh_hz(&self) -> i32;
     fn monitor_count(&self) -> i32;
@@ -137,6 +140,7 @@ impl BenchRunner {
             sw.elapsed().as_millis()
         ));
 
+        let has_replay = target.has_replay();
         let mut encoders: Vec<EncoderBench> = Vec::new();
         let mut capture: Option<CaptureBench> = None;
 
@@ -183,7 +187,7 @@ impl BenchRunner {
             };
 
             let mut passed: Vec<(EncoderOption, i32)> = Vec::new();
-            for opt in target.encoder_options() {
+            for opt in if has_replay { target.encoder_options() } else { Vec::new() } {
                 let r = run_one(EncoderBenchSpec {
                     adapter: opt.0.clone(),
                     codec: opt.1,
@@ -265,6 +269,7 @@ impl BenchRunner {
             hardware,
             inference,
             encoders,
+            replay_skipped: !has_replay,
             capture,
             search: None,
             recommendations: Vec::new(),
@@ -390,6 +395,12 @@ impl BenchTarget for AgentBenchTarget {
             Some(ref f) => f(ct),
             None => Ok(None),
         }
+    }
+
+    fn has_replay(&self) -> bool {
+        use br_contracts::edition::{Edition, Feature, is_on};
+        let edition = Edition::parse(&(self.settings)().inference.edition);
+        is_on(Feature::InstantReplay, edition, br_core::win32::windows_build())
     }
 
     fn encoder_options(&self) -> Vec<EncoderOption> {

@@ -177,6 +177,7 @@ fn automatic_image_tokens_sends_concrete_budget_to_worker() {
         search: None,
         recommendations: Vec::new(),
         cpu_threads: None,
+        replay_skipped: false,
         undo: None,
     };
     let root_fast: serde_json::Value =

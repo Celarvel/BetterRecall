@@ -1084,6 +1084,8 @@ pub struct BenchReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inference: Option<BenchResult>,
     pub encoders: Vec<EncoderBench>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replay_skipped: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture: Option<CaptureBench>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
