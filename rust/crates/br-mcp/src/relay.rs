@@ -28,6 +28,8 @@ use windows::Win32::System::Registry::{
 };
 use windows::core::PCWSTR;
 
+use crate::host::{STARTED_METHOD, cancelled_key, request_key_of};
+
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const APP_SUBKEY: &str = r"Software\BetterRecall";
 const INSTALL_PATH_VALUE: &str = "InstallPath";
@@ -106,6 +108,7 @@ struct Pending {
     raw_id: String,
     line: Vec<u8>,
     is_init: bool,
+    started: bool,
 }
 
 struct ChildStdinState {
@@ -279,6 +282,7 @@ pub fn start_real_server(install_dir: &Path, args: &[String]) -> Result<ChildHan
     let mut child = Command::new(&mcp_exe)
         .args(args)
         .env(InstallLayout::MCP_RELAY_ENV, "1")
+        .env(InstallLayout::MCP_STARTED_ENV, "1")
         .current_dir(DataPaths::ensure_run_dir(&home))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -357,7 +361,10 @@ where
                         raw_id,
                         line: line.clone(),
                         is_init,
+                        started: false,
                     });
+            } else if let Some(key) = cancelled_key(&line) {
+                pending_in.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| p.key != key || p.is_init);
             }
             if let Some(ref mut stdin) = st.stdin {
                 send_line(stdin, &line);
@@ -493,6 +500,11 @@ where
         let pump_handle = thread::spawn(move || {
             let mut splitter = LineSplitter::new(stdout);
             while let Some(line) = splitter.read_line() {
+                if let Some(key) = request_key_of(&line, STARTED_METHOD) {
+                    let mut guard = pending_pump.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.iter_mut().filter(|p| p.key == key).for_each(|p| p.started = true);
+                    continue;
+                }
                 if let Some((key, _)) = message_id(&line, false) {
                     if reinit_pending && key == REINIT_KEY {
                         reinit_pending = false;
@@ -586,6 +598,13 @@ where
             };
         }
 
+        fail_requests(
+            &pending_gate,
+            &out_gate,
+            "BetterRecall was updated while this request ran, so its result is unknown. Check before you send it again.",
+            |p| p.started,
+        );
+
         restarts_log.push_back(now);
         restarts += 1;
         last_exit_code = code;
@@ -676,10 +695,19 @@ fn write_client<W: Write>(out_gate: &Mutex<W>, line: &[u8]) {
 }
 
 fn fail_pending<W: Write>(pending_gate: &Mutex<Vec<Pending>>, out_gate: &Mutex<W>, message: &str) {
+    fail_requests(pending_gate, out_gate, message, |_| true);
+}
+
+fn fail_requests<W: Write>(
+    pending_gate: &Mutex<Vec<Pending>>,
+    out_gate: &Mutex<W>,
+    message: &str,
+    which: impl Fn(&Pending) -> bool,
+) {
     // LOCK: drain pending_gate and release its lock before acquiring out_gate for client writes.
     let left: Vec<Pending> = {
         let mut guard = pending_gate.lock().unwrap_or_else(|e| e.into_inner());
-        std::mem::take(&mut *guard)
+        guard.extract_if(.., |p| which(p)).collect()
     };
     let encoded_msg = serde_json::to_string(message).expect("string serialize");
     for p in left {

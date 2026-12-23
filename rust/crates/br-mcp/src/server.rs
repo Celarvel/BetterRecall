@@ -962,6 +962,10 @@ fn tool_schema(name: &str) -> Option<&'static Value> {
         .find(|t| t["name"].as_str() == Some(name))
 }
 
+pub fn tool_changes_something(name: &str) -> bool {
+    tool_schema(name).is_none_or(|t| t["annotations"]["readOnlyHint"].as_bool() != Some(true))
+}
+
 fn tools_list_reply(
     id: Option<&Value>,
     modern: bool,

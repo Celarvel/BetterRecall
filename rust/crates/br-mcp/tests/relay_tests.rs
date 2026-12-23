@@ -332,6 +332,66 @@ fn unanswered_requests_are_resent_after_exit_75_and_notifications_are_not() {
 }
 
 #[test]
+fn a_changing_request_that_ran_is_not_resent_and_a_cancelled_one_is_forgotten_e7_e14() {
+    let _why = br_testwhy::why!("E14: after an update the relay sent every unanswered request again, so gate_run or save_replay ran twice; the server says when a changing tool starts and the relay answers it with result unknown. E7: a request the client cancelled stayed pending and was sent again");
+    let (mut client_w, relay_in) = mem_pipe();
+    let (relay_out, client_r) = mem_pipe();
+    let mut client_reader = io::BufReader::new(client_r);
+    let second_saw = Arc::new(Mutex::new(Vec::<String>::new()));
+    let saw = Arc::clone(&second_saw);
+    let generation = Arc::new(Mutex::new(0usize));
+
+    let relay_thread = thread::spawn(move || {
+        let mut stderr = Vec::new();
+        run_relay(RelayDeps {
+            client_in: relay_in,
+            client_out: relay_out,
+            stderr: &mut stderr,
+            install_dir: PathBuf::from(r"C:\fake\install"),
+            mutex_exists: || false,
+            start_child: move |_: &Path| {
+                let mut g = generation.lock().unwrap();
+                *g += 1;
+                let (first, saw) = (*g == 1, Arc::clone(&saw));
+                Ok(script_child(move |line| {
+                    let v: Value = serde_json::from_str(line).unwrap();
+                    let Some(id) = v["id"].as_i64() else {
+                        return (None, None);
+                    };
+                    if !first {
+                        saw.lock().unwrap().push(line.to_string());
+                        return (Some(format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{}}}}"#)), None);
+                    }
+                    match id {
+                        1 => (Some(format!(r#"{{"jsonrpc":"2.0","method":"{}","params":{{"requestId":1}}}}"#, br_mcp::host::STARTED_METHOD)), None),
+                        3 => (None, Some(InstallLayout::MCP_RESTART_EXIT_CODE)),
+                        _ => (None, None),
+                    }
+                }))
+            },
+            config: fast_config(),
+        })
+    });
+
+    for line in [
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"gate_run"}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"recall_status"}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#,
+    ] {
+        writeln!(client_w, "{line}").unwrap();
+    }
+    let unknown = read_json_line(&mut client_reader);
+    assert_eq!(unknown["id"].as_i64(), Some(1), "{unknown}");
+    assert!(unknown["error"]["message"].as_str().unwrap().contains("result is unknown"));
+    assert_eq!(read_json_line(&mut client_reader)["id"].as_i64(), Some(3));
+    drop(client_w);
+    assert_eq!(relay_thread.join().unwrap().exit_code, 0);
+    let saw = second_saw.lock().unwrap();
+    assert!(saw.len() == 1 && saw[0].contains(r#""id":3"#), "{saw:?}");
+}
+
+#[test]
 fn restart_waits_while_setup_mutex_exists() {
     let _why = br_testwhy::why!("documented: relay waits for the scoped setup mutex to clear before spawning the replacement MCP server after exit 75 (agents.md 2.1, 3.8)");
     let (mut client_w, relay_in) = mem_pipe();
