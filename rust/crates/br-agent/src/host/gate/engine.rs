@@ -1976,7 +1976,7 @@ impl Scheduler {
         let shift = wall - steady_ms();
         let zone = Local::now().offset().local_minus_utc();
         let jump = shift - self.clock_shift;
-        let far = !(-CLOCK_JUMP_MS..=SMALL_CLOCK_CHANGE_MS).contains(&jump);
+        let far = jump > SMALL_CLOCK_CHANGE_MS;
         let again = jump.abs() > CLOCK_JUMP_MS || zone != self.clock_zone;
         self.clock_shift = shift;
         self.clock_zone = zone;
@@ -6129,6 +6129,26 @@ step = [{ powershell = { command = "if ($args[0] -like '*Start-Process*') { exit
         assert_eq!(set_clock(6), 1, "the same time does not run twice");
         assert_eq!(set_clock(-60), 1);
         assert_eq!(set_clock(60), 1, "a time the clock jumped over is left out");
+    }
+
+    #[test]
+    fn a_due_rule_still_runs_when_the_clock_goes_back_a_little() {
+        let _why = br_testwhy::why!("0.8.0 review G-R2: a rule that was already due when the clock went back a few seconds, as after sleep and a time sync, moved to the next day; only a big step forward leaves a passed time out");
+        let rig = Rig::new("clockback", "");
+        let ahead = 60_000 - now_ms().rem_euclid(60_000) - 3_000;
+        rig.host.clock_moved.store(ahead, Ordering::Release);
+        let at = (Local::now() + chrono::Duration::milliseconds(ahead + 4_000)).format("%H:%M").to_string();
+        rig.load(&format!("[[rule]]\nname = \"at\"\ntrigger = {{ schedule = {{ at = \"{at}\" }} }}\nstep = [{{ notify = {{ text = \"at\" }} }}]\n[[rule]]\nname = \"block\"\ntrigger = {{ idle = true }}\nstep = []\n"));
+        thread::sleep(Duration::from_millis(300));
+        let (held, release) = (mpsc::channel(), mpsc::channel());
+        *rig.host.hold_log.lock().unwrap() = Some(("gate run block".to_string(), held.0, release.1));
+        rig.engine.event(GateEvent::Idle);
+        held.1.recv_timeout(Duration::from_secs(20)).expect("the scheduler thread is held in its log call");
+        assert!(rig.host.notes.lock().unwrap().is_empty(), "not due yet");
+        thread::sleep(Duration::from_millis(7_000));
+        rig.host.clock_moved.store(ahead - 3_000, Ordering::Release);
+        release.0.send(()).unwrap();
+        assert_eq!(rig.result("at"), "ok");
     }
 
     #[test]
