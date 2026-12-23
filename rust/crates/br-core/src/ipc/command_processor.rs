@@ -3250,6 +3250,7 @@ impl CommandProcessor {
                 if !keys.unlock_with_passphrase(rest) {
                     return Reply::err(Self::ERR_WRONG_PASSPHRASE);
                 }
+                self.d.agent.open_store_now();
                 passphrase_checked = true;
                 if uses_pw {
                     self.unlocked_with_passphrase.store(true, Ordering::Release);
