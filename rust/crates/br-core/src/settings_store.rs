@@ -440,6 +440,10 @@ impl SettingsStore {
         self.approved.lock().unwrap_or_else(|e| e.into_inner()).extend(keys);
     }
 
+    pub(crate) fn approved(&self, key: &str) -> bool {
+        self.approved.lock().unwrap_or_else(|e| e.into_inner()).contains(key)
+    }
+
     pub(crate) fn take_approved(&self) -> BTreeSet<&'static str> {
         std::mem::take(&mut *self.approved.lock().unwrap_or_else(|e| e.into_inner()))
     }

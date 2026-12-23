@@ -33,11 +33,11 @@ pub fn remember(home: &Path, dir: &str) -> io::Result<()> {
     write(home, &list)
 }
 
-// PRIVACY: Once every clip is deleted, only the current folder and folders that could not be looked into, such as on an unplugged drive, stay in the list.
+// PRIVACY: Once every clip is deleted, only the current folder, folders that have become a link (their clips are left alone) and folders that could not be looked into, such as on an unplugged drive, stay in the list.
 pub fn forget_cleared(home: &Path, current: &str) -> io::Result<()> {
     let _turn = GATE.lock().unwrap_or_else(PoisonError::into_inner);
     let mut list = known(home);
-    list.retain(|d| same(d, current.trim()) || out_of_reach(Path::new(d)));
+    list.retain(|d| same(d, current.trim()) || is_link(Path::new(d)) || out_of_reach(Path::new(d)));
     if !list.is_empty() {
         return write(home, &list);
     }
@@ -122,6 +122,7 @@ mod tests {
             .unwrap_or_else(std::env::temp_dir)
             .join(format!("br-replay-folders-{}", std::process::id()));
         let [home, old, new, linked, target] = ["home", "old", "new", "linked", "target"].map(|n| base.join(n));
+        let text = |p: &Path| p.to_string_lossy().to_string();
         for d in [&home, &old, &new, &target] {
             fs::create_dir_all(d).unwrap();
         }
@@ -146,6 +147,8 @@ mod tests {
 
         let found = clips(&home, &new.to_string_lossy());
         assert_eq!(vec![new.join(clip), old.join(clip)], found);
+        forget_cleared(&home, &text(&new)).unwrap();
+        assert_eq!(vec![text(&linked)], known(&home), "I rest: its clips are still there, so the folder is not forgotten");
         let _ = fs::remove_dir(&linked);
         let _ = fs::remove_dir_all(&base);
     }

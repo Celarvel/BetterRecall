@@ -4,6 +4,7 @@
 //! Tamper-evident Recall Gate rules file guard (`keys\recall-gate-guard.json` mirrored in
 //! `EncryptedStore` `meta.recall_gate_guard` and `meta.recall_gate_rules`).
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
@@ -32,7 +33,7 @@ const MAX_REJECTED_BYTES: u64 = 1024 * 1024;
 const PRIVACY_RESTORED: &str = "rules file changed outside BetterRecall; restored";
 const PRIVACY_SET_ASIDE: &str = "rules file changed outside BetterRecall; set aside";
 
-static LAST_WRITE: Mutex<Option<[u8; 32]>> = Mutex::new(None);
+static LAST_WRITE: Mutex<BTreeMap<PathBuf, [u8; 32]>> = Mutex::new(BTreeMap::new());
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct GateGuardFile {
@@ -79,9 +80,9 @@ impl GateGuard {
         let rules_path = DataPaths::gate_rules_file(home);
         let before = fs::read(&rules_path).ok();
 
-        set_last_write(digest);
+        set_last_write(home, digest);
         if let Err(e) = atomic_file::write(&rules_path, bytes) {
-            set_last_write(sha256_bytes(before.as_deref().unwrap_or_default()));
+            set_last_write(home, sha256_bytes(before.as_deref().unwrap_or_default()));
             return Err(e);
         }
 
@@ -116,7 +117,7 @@ impl GateGuard {
             }
             // PRIVACY: Without a guard for the new text the next start would set the rules aside, so the old file goes back.
             Err(e) => {
-                set_last_write(sha256_bytes(before.as_deref().unwrap_or_default()));
+                set_last_write(home, sha256_bytes(before.as_deref().unwrap_or_default()));
                 let undo = match &before {
                     Some(old) => atomic_file::write(&rules_path, old),
                     None => fs::remove_file(&rules_path),
@@ -237,7 +238,7 @@ impl GateGuard {
         {
             let actual_hash = sha256_bytes(text.as_bytes());
             if ct_eq(&expected_hash, &actual_hash) {
-                set_last_write(actual_hash);
+                set_last_write(home, actual_hash);
                 if let Some(store) = db {
                     let meta_matches = meta_rules.as_ref().is_some_and(|m| {
                         let mh = sha256_bytes(m.as_bytes());
@@ -267,7 +268,7 @@ impl GateGuard {
 
         if let Some(text) = meta_rules {
             let digest = sha256_bytes(text.as_bytes());
-            set_last_write(digest);
+            set_last_write(home, digest);
             if let Err(e) = atomic_file::write(&rules_path, text.as_bytes()) {
                 Log::warn_err("recall-gate rules restore write failed", &e.to_string());
             }
@@ -283,7 +284,7 @@ impl GateGuard {
     }
 
     pub fn delete_files(home: &Path) {
-        set_last_write(sha256_bytes(b""));
+        set_last_write(home, sha256_bytes(b""));
         let rules = DataPaths::gate_rules_file(home);
         let temps = br_contracts::atomic_file::temps_of(&rules);
         for path in [rules, DataPaths::gate_guard_file(home)].into_iter().chain(temps) {
@@ -303,10 +304,10 @@ impl GateGuard {
         remove_dir(&DataPaths::gate_dir(home).join("run"));
     }
 
-    pub fn is_own_write(_home: &Path, bytes: &[u8]) -> bool {
+    pub fn is_own_write(home: &Path, bytes: &[u8]) -> bool {
         let digest = sha256_bytes(bytes);
         let g = LAST_WRITE.lock().unwrap_or_else(|e| e.into_inner());
-        g.as_ref().is_some_and(|last| ct_eq(last, &digest))
+        g.get(home).is_some_and(|last| ct_eq(last, &digest))
     }
 
     pub fn restore_last_good(
@@ -329,7 +330,7 @@ impl GateGuard {
             return Ok(None);
         };
         let digest = sha256_bytes(text.as_bytes());
-        set_last_write(digest);
+        set_last_write(home, digest);
         atomic_file::write(&DataPaths::gate_rules_file(home), text.as_bytes())?;
 
         if let Ok(subkey) = vault.derive(GATE_GUARD_KEY_LABEL)
@@ -410,9 +411,9 @@ fn remove_dir(dir: &Path) {
     }
 }
 
-fn set_last_write(digest: [u8; 32]) {
+fn set_last_write(home: &Path, digest: [u8; 32]) {
     let mut g = LAST_WRITE.lock().unwrap_or_else(|e| e.into_inner());
-    *g = Some(digest);
+    g.insert(home.to_path_buf(), digest);
 }
 
 pub const ERR_RULES_CHANGED: &str = "The rules changed since you opened them.";
@@ -603,7 +604,9 @@ mod tests {
         GateGuard::delete_files(&home);
         assert!(!DataPaths::gate_rules_file(&home).exists());
         assert!(!DataPaths::gate_guard_file(&home).exists());
-        assert!(GateGuard::is_own_write(&home, b""));
+        let other = temp_home("other");
+        GateGuard::write(&other, &kv, None, "[[rule]]\n").unwrap();
+        assert!(GateGuard::is_own_write(&home, b""), "the last write counts per data folder");
         drop(db);
         let fresh = temp_home("purge_fresh_store");
         let db2 = open_store(&fresh, &kv);
@@ -613,8 +616,9 @@ mod tests {
         );
         assert!(GateGuard::rejected_files(&home).is_empty());
         drop(db2);
-        let _ = fs::remove_dir_all(&home);
-        let _ = fs::remove_dir_all(&fresh);
+        for d in [&home, &fresh, &other] {
+            let _ = fs::remove_dir_all(d);
+        }
     }
 
     #[test]

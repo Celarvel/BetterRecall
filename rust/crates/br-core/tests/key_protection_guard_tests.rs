@@ -219,8 +219,8 @@ fn a_baseline_without_the_key_takes_the_wrap_as_the_truth() {
     for (first, edited, restored, want_wrap, want_setting) in [
         ("passphrase", Some("dpapi"), true, "passphrase", "passphrase"),
         ("passphrase", Some("tpm"), true, "passphrase", "passphrase"),
-        ("passphrase", Some("auto"), false, "passphrase", "auto"),
-        ("passphrase", Some("deleted"), false, "passphrase", "auto"),
+        ("passphrase", Some("auto"), false, "passphrase", "passphrase"),
+        ("passphrase", Some("deleted"), false, "passphrase", "passphrase"),
         ("tpm", Some("dpapi"), true, "tpm", "auto"),
         ("passphrase", None, false, "passphrase", "passphrase"),
         ("dpapi", None, false, "dpapi", "dpapi"),
@@ -277,7 +277,7 @@ fn automatic_chosen_on_an_older_version_gives_no_notice_and_keeps_the_passphrase
                 assert_eq!(GuardCheckOutcome::Unchanged, outcome);
                 stop(host);
                 assert_eq!("passphrase", wrap(&h));
-                assert_eq!("auto", on_disk(&h));
+                assert_eq!("passphrase", on_disk(&h), "K-R1: the settings name the protection in use");
             }
             edit(&h, later);
             let (host, outcome) = started(&h, &tpm);
@@ -321,6 +321,11 @@ fn automatic_chosen_in_the_app_replaces_the_passphrase() {
                 f.call(&mut ui, r#"settings set {"security":{"keyProtection":"auto"}}"#);
             assert!(ok, "{err:?}");
             wait_wrap(&f.home, if dead { "dpapi" } else { "tpm" });
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while f.vault.protection() == "passphrase" && std::time::Instant::now() < end {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(dead, f.vault.dpapi_fallback_notice(), "K-R3: without a TPM the change ended in Windows protection with no word about it");
 
             for _ in 0..3 {
                 let settings = SettingsStore::load(f.home.path());
@@ -494,6 +499,7 @@ fn an_approved_auto_over_a_passphrase_does_not_open_the_way_to_tpm() {
     let (host, outcome) = started(&h, &tpm);
     assert_eq!(GuardCheckOutcome::Unchanged, outcome);
     assert_eq!("passphrase", wrap(&h));
+    assert_eq!("passphrase", on_disk(&h), "K-R1: a change to Automatic that was cut off showed Automatic for good");
     stop(host);
     edit(&h, "tpm");
     let (host, outcome) = started(&h, &tpm);

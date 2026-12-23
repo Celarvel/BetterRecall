@@ -178,6 +178,15 @@ impl PacketRing {
             .map(|p| p.pts)
     }
 
+    pub fn newest_pts(&self) -> Option<i64> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .packets
+            .back()
+            .map(|p| p.pts)
+    }
+
     pub fn write(&self, data: &[u8], pts: i64, key: bool, format: i32) -> bool {
         if data.is_empty() || data.len() > self.capacity {
             return false;

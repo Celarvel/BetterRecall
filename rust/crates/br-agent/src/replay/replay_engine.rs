@@ -90,6 +90,7 @@ struct EngineState {
     encoder_backoff: RetryBackoff,
     built_at_ms: i64,
     streams: HashMap<String, Arc<VideoStream>>,
+    recording: HashSet<String>,
     last_signatures: Vec<OutputSignature>,
     pipeline_stats: Vec<PipelineDiagStats>,
 }
@@ -113,6 +114,7 @@ pub const EXPORT_SCRATCH: i64 = 16 << 20;
 pub const AUDIO_RING_BYTES: i64 = 8 << 20;
 pub const RING_BUDGET_NORMAL: i64 = 256 << 20;
 const MIN_REPLAY_KBPS: i32 = 500;
+const MONITOR_KEY: &str = "mon:";
 static LAST_BUDGET_LOG: AtomicI32 = AtomicI32::new(0);
 
 pub struct ReplayEngine {
@@ -150,6 +152,7 @@ impl ReplayEngine {
                     encoder_backoff: RetryBackoff::new(1000, 60_000),
                     built_at_ms: 0,
                     streams: HashMap::new(),
+                    recording: HashSet::new(),
                     last_signatures: Vec::new(),
                     pipeline_stats: Vec::new(),
                 }),
@@ -352,6 +355,7 @@ impl ReplayEngine {
     #[doc(hidden)]
     pub fn insert_stream_for_test(&self, stream: Arc<VideoStream>, enabled: bool) {
         let mut st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.recording.insert(stream.key().to_string());
         st.streams.insert(stream.key().to_string(), stream);
         let cfg = st.current_config.get_or_insert(ReplayEngineConfig {
             enabled,
@@ -420,6 +424,7 @@ fn run_engine(shared: Arc<EngineShared>) {
             shared.pipelines_count.store(0, Ordering::Release);
         }
 
+        drop_ended_streams(&shared);
         if !shared.suspended.load(Ordering::Acquire) {
             apply_pending_config(&shared, &mut pipelines, freq);
         }
@@ -646,6 +651,22 @@ fn check_rebuild(shared: &EngineShared, pipelines: &mut Vec<ReplayPipeline>, fre
     build_pipelines(shared, pipelines);
 }
 
+// PRIVACY: the video of a monitor that is gone stays for the replay length and not longer, as no new packet pushes it out.
+fn drop_ended_streams(shared: &EngineShared) {
+    let mut guard = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+    let st = &mut *guard;
+    if st.streams.keys().all(|k| st.recording.contains(k)) {
+        return;
+    }
+    let seconds = st.current_config.as_ref().map_or(0, |c| c.seconds);
+    let from = OutputCapture::qpc_100ns(qpc()) - i64::from(seconds) * 10_000_000;
+    st.streams.retain(|k, s| st.recording.contains(k) || still_in_replay(k, s, from));
+}
+
+pub fn still_in_replay(key: &str, stream: &VideoStream, from: i64) -> bool {
+    key.starts_with(MONITOR_KEY) && stream.ring().newest_pts().is_some_and(|p| p >= from)
+}
+
 pub fn stream_for(
     old: Option<&Arc<VideoStream>>,
     key: &str,
@@ -743,7 +764,7 @@ fn build_pipelines(shared: &EngineShared, pipelines: &mut Vec<ReplayPipeline>) {
     let mut groups: Vec<(String, Vec<Arc<OutputCapture>>, i32)> = Vec::new();
     if per_monitor {
         for o in &outputs {
-            let key = format!("mon:{}", o.info().device_name);
+            let key = format!("{MONITOR_KEY}{}", o.info().device_name);
             let fps = ReplayRate::effective(cfg.fps, o.info().refresh_hz);
             groups.push((key, vec![o.clone()], fps));
         }
@@ -839,12 +860,22 @@ fn build_pipelines(shared: &EngineShared, pipelines: &mut Vec<ReplayPipeline>) {
     }
 
     let active_keys: HashSet<String> = groups.iter().map(|(k, _, _)| k.clone()).collect();
+    let mut ended_bytes = 0;
     if failure_error.is_none() {
         let mut st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.streams.retain(|k, _| active_keys.contains(k));
+        let from = OutputCapture::qpc_100ns(qpc()) - i64::from(cfg.seconds) * 10_000_000;
+        st.streams
+            .retain(|k, s| active_keys.contains(k) || (per_monitor && still_in_replay(k, s, from)));
+        ended_bytes = st
+            .streams
+            .iter()
+            .filter(|(k, _)| !active_keys.contains(*k))
+            .map(|(_, s)| s.ring().committed_bytes() as i64)
+            .sum();
+        st.recording = active_keys;
     }
     if cfg.lock_memory {
-        MemoryIsolation::reserve_replay(locked_bytes);
+        MemoryIsolation::reserve_replay(locked_bytes + ended_bytes);
     }
 
     if let Some(err) = failure_error {

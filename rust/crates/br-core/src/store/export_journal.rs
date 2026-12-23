@@ -11,8 +11,10 @@ use std::sync::Mutex;
 use br_contracts::{DataPaths, full_path};
 
 use crate::log::Log;
+use crate::win32;
 
 const SUFFIX: &str = ".partial";
+const VOLUME_MARK: char = '>';
 static GATE: Mutex<Sweeps> = Mutex::new(Sweeps { sweeps: 0, started: Vec::new() });
 
 struct Sweeps {
@@ -58,14 +60,14 @@ impl ExportJournal {
         if !Self::deletable(home, &full) {
             return;
         }
-        let full_str = full.to_string_lossy().into_owned();
+        let entry = Entry::of(&full);
         let mut g = GATE.lock().expect("export journal gate");
         if g.sweeps > 0 {
-            g.started.push(full_str.clone());
+            g.started.push(entry.path.clone());
         }
         let mut list = read_entries(home);
-        if !list.iter().any(|p| p.eq_ignore_ascii_case(&full_str)) {
-            list.push(full_str);
+        if !list.iter().any(|e| e.same(&entry)) {
+            list.push(entry);
         }
         if let Err(e) = write_entries(home, &list) {
             Log::warn_err("export journal", &e.to_string());
@@ -73,35 +75,22 @@ impl ExportJournal {
     }
 
     pub fn remove(home: Option<&Path>, partial: &Path) {
-        let Some(home) = home else {
-            return;
-        };
         let full = full_path(partial).unwrap_or_else(|_| partial.to_path_buf());
         if full.exists() || folder_missing(&full) {
             return;
         }
-        let full_str = full.to_string_lossy().into_owned();
-        let _guard = GATE.lock().expect("export journal gate");
-        let mut list = read_entries(home);
-        let before = list.len();
-        list.retain(|p| !p.eq_ignore_ascii_case(&full_str));
-        if list.len() != before
-            && let Err(e) = write_entries(home, &list)
-        {
-            Log::warn_err("export journal", &e.to_string());
-        }
+        Self::forget(home, partial);
     }
 
     pub fn forget(home: Option<&Path>, partial: &Path) {
         let Some(home) = home else {
             return;
         };
-        let full = full_path(partial).unwrap_or_else(|_| partial.to_path_buf());
-        let full_str = full.to_string_lossy().into_owned();
+        let entry = Entry::of(&full_path(partial).unwrap_or_else(|_| partial.to_path_buf()));
         let _guard = GATE.lock().expect("export journal gate");
         let mut list = read_entries(home);
         let before = list.len();
-        list.retain(|p| !p.eq_ignore_ascii_case(&full_str));
+        list.retain(|e| !e.same(&entry));
         if list.len() != before
             && let Err(e) = write_entries(home, &list)
         {
@@ -128,7 +117,7 @@ impl ExportJournal {
         }
     }
 
-    fn begin_sweep(home: &Path) -> Option<Vec<String>> {
+    fn begin_sweep(home: &Path) -> Option<Vec<Entry>> {
         let mut g = GATE.lock().expect("export journal gate");
         let list = read_entries(home);
         if list.is_empty() {
@@ -138,13 +127,17 @@ impl ExportJournal {
         Some(list)
     }
 
-    fn finish_sweep(home: &Path, list: Vec<String>) -> usize {
+    fn finish_sweep(home: &Path, list: Vec<Entry>) -> usize {
         let mut n = 0usize;
         let mut done = Vec::new();
         for p in list {
-            let path = PathBuf::from(&p);
+            let path = PathBuf::from(&p.path);
             if !Self::deletable(home, &path) {
                 done.push(p);
+                continue;
+            }
+            // PRIVACY: another drive has this letter now; the unfinished file is still on the first one.
+            if p.volume.is_some() && p.volume != win32::local_volume_serial(&path) {
                 continue;
             }
             if !path.exists() {
@@ -155,7 +148,7 @@ impl ExportJournal {
             }
             // PRIVACY: an export that started meanwhile may write to the same name; its file is not a leftover.
             let g = GATE.lock().expect("export journal gate");
-            if g.started.iter().any(|s| s.eq_ignore_ascii_case(&p)) {
+            if g.started.iter().any(|s| s.eq_ignore_ascii_case(&p.path)) {
                 continue;
             }
             match fs::remove_file(&path) {
@@ -169,8 +162,7 @@ impl ExportJournal {
         let mut g = GATE.lock().expect("export journal gate");
         let mut left = read_entries(home);
         left.retain(|p| {
-            let same = |s: &String| s.eq_ignore_ascii_case(p);
-            g.started.iter().any(same) || !done.iter().any(same)
+            g.started.iter().any(|s| s.eq_ignore_ascii_case(&p.path)) || !done.iter().any(|d| d.same(p))
         });
         if !done.is_empty()
             && let Err(e) = write_entries(home, &left)
@@ -196,20 +188,44 @@ fn folder_missing(path: &Path) -> bool {
     path.parent().is_some_and(|p| !p.exists())
 }
 
-fn read_entries(home: &Path) -> Vec<String> {
+struct Entry {
+    path: String,
+    volume: Option<u32>,
+}
+
+impl Entry {
+    fn of(path: &Path) -> Self {
+        Self {
+            path: path.to_string_lossy().into_owned(),
+            volume: win32::local_volume_serial(path),
+        }
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        self.path.eq_ignore_ascii_case(&other.path)
+            && (self.volume == other.volume || self.volume.is_none() || other.volume.is_none())
+    }
+}
+
+fn read_entries(home: &Path) -> Vec<Entry> {
     let f = ExportJournal::path_for(home);
     let Ok(content) = fs::read_to_string(&f) else {
         return Vec::new();
     };
-    content
-        .lines()
-        .map(|l| l.trim_end_matches('\r'))
-        .filter(|l| !l.is_empty())
-        .map(ToOwned::to_owned)
-        .collect()
+    let mut list: Vec<Entry> = Vec::new();
+    for line in content.lines().map(|l| l.trim_end_matches('\r')).filter(|l| !l.is_empty()) {
+        if let Some(serial) = line.strip_prefix(VOLUME_MARK) {
+            if let Some(e) = list.last_mut() {
+                e.volume = u32::from_str_radix(serial, 16).ok();
+            }
+        } else {
+            list.push(Entry { path: line.to_owned(), volume: None });
+        }
+    }
+    list
 }
 
-fn write_entries(home: &Path, list: &[String]) -> std::io::Result<()> {
+fn write_entries(home: &Path, list: &[Entry]) -> std::io::Result<()> {
     let f = ExportJournal::path_for(home);
     if list.is_empty() {
         if f.exists() {
@@ -218,9 +234,12 @@ fn write_entries(home: &Path, list: &[String]) -> std::io::Result<()> {
         return Ok(());
     }
     let mut text = String::new();
-    for line in list {
-        text.push_str(line);
+    for e in list {
+        text.push_str(&e.path);
         text.push_str("\r\n");
+        if let Some(v) = e.volume {
+            text.push_str(&format!("{VOLUME_MARK}{v:08X}\r\n"));
+        }
     }
     crate::atomic_file::write_unsynced(&f, text.as_bytes())
 }
@@ -244,9 +263,42 @@ mod tests {
         ExportJournal::add(Some(&home), &again);
         assert_eq!(1, ExportJournal::finish_sweep(&home, list));
         assert!(!old.exists() && again.exists());
-        assert_eq!(vec![full_path(&again).unwrap().to_string_lossy().into_owned()], read_entries(&home));
+        assert_eq!(
+            vec![full_path(&again).unwrap().to_string_lossy().into_owned()],
+            read_entries(&home).into_iter().map(|e| e.path).collect::<Vec<_>>()
+        );
         assert_eq!(1, ExportJournal::sweep(&home), "the next start takes it if it was not finished");
         assert!(read_entries(&home).is_empty());
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn another_drive_with_the_same_letter_does_not_clear_the_list() {
+        let _why = br_testwhy::why!("N4: with another USB stick under the same drive letter the folder was there and the unfinished export was not, so it was taken from the list and stayed unencrypted on the first stick; the serial number of the volume is written down too");
+        let home = PathBuf::from(std::env::var("BR_TEST_TMP").unwrap_or_else(|_| std::env::temp_dir().display().to_string()))
+            .join(format!("volume-{}", std::process::id()));
+        fs::create_dir_all(&home).unwrap();
+        let partial = home.join("a.partial");
+        let text = partial.to_string_lossy().into_owned();
+        ExportJournal::add(Some(&home), &partial);
+        let own = read_entries(&home).remove(0).volume.expect("the test folder is on a local drive");
+        let volumes = |home: &Path| read_entries(home).into_iter().map(|e| e.volume).collect::<Vec<_>>();
+        write_entries(&home, &[Entry { path: text.clone(), volume: Some(!own) }]).unwrap();
+
+        assert_eq!(0, ExportJournal::sweep(&home));
+        ExportJournal::remove(Some(&home), &partial);
+        assert_eq!(vec![Some(!own)], volumes(&home), "the file on the other drive is not forgotten");
+
+        fs::write(&partial, "plain").unwrap();
+        assert_eq!(0, ExportJournal::sweep(&home));
+        assert!(partial.exists(), "a file of the same name on this drive is not ours");
+        ExportJournal::add(Some(&home), &partial);
+        assert_eq!(1, ExportJournal::sweep(&home));
+        assert_eq!(vec![Some(!own)], volumes(&home));
+
+        fs::write(ExportJournal::path_for(&home), format!("{text}\r\n")).unwrap();
+        assert_eq!(0, ExportJournal::sweep(&home));
+        assert!(read_entries(&home).is_empty(), "a list of an older version still works");
         fs::remove_dir_all(&home).unwrap();
     }
 }

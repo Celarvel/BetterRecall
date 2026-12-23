@@ -2773,19 +2773,20 @@ mod tests {
     #[test]
     fn attaching_to_the_input_desktop_keeps_one_handle() {
         let _why = br_testwhy::why!("A2: every capture start closed the desktop handle while the thread was still on that desktop, which Windows refuses, so each start leaked one handle; ThreadDesktop closes the previous handle after the switch and the last one at thread end");
-        let handles = || {
-            let mut n = 0u32;
-            // SAFETY: GetCurrentProcess returns a pseudo-handle and n is a valid out-pointer.
-            unsafe {
-                windows::Win32::System::Threading::GetProcessHandleCount(
-                    windows::Win32::System::Threading::GetCurrentProcess(),
-                    &mut n,
-                )
-            }
-            .unwrap();
-            i64::from(n)
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::StationsAndDesktops::{GetUserObjectInformationW, UOI_TYPE};
+        let desktops = || {
+            let is_desktop = |h: &usize| {
+                let mut name = [0u16; 16];
+                // SAFETY: only asks for the type of a handle value, which fails for one that is not a desktop or station; name is a valid buffer of the given size.
+                let known = unsafe {
+                    GetUserObjectInformationW(HANDLE(*h as *mut _), UOI_TYPE, Some(name.as_mut_ptr().cast()), 32, None)
+                };
+                known.is_ok() && String::from_utf16_lossy(&name).starts_with("Desktop")
+            };
+            (4..0x40000usize).step_by(4).filter(is_desktop).count() as i64
         };
-        let before = handles();
+        let before = desktops();
         thread::spawn(|| {
             let mut d = ThreadDesktop::new();
             for _ in 0..2000 {
@@ -2794,8 +2795,8 @@ mod tests {
         })
         .join()
         .unwrap();
-        let grown = handles() - before;
-        assert!(grown < 1000, "{grown} handles left");
+        let grown = desktops() - before;
+        assert!(grown < 100, "{grown} desktop handles left");
     }
 
     #[test]

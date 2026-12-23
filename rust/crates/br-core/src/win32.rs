@@ -22,7 +22,7 @@ use windows::Win32::Security::Cryptography::{
     NCryptOpenKey, NCryptOpenStorageProvider, NCryptSetProperty,
 };
 use windows::Win32::Storage::FileSystem::{
-    GetDiskFreeSpaceExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeInformationW, GetVolumePathNameW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
 };
 use windows::Win32::System::Memory::{
     MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualLock,
@@ -549,6 +549,24 @@ pub fn free_disk_bytes(dir: &Path) -> Option<i64> {
     // SAFETY: path is NUL-terminated UTF-16 alive for the call, free is a writable u64, and Win32 keeps neither pointer.
     unsafe { GetDiskFreeSpaceExW(PCWSTR(path.as_ptr()), Some(&mut free), None, None) }.ok()?;
     Some(free.min(i64::MAX as u64) as i64)
+}
+
+pub fn local_volume_serial(path: &Path) -> Option<u32> {
+    const DRIVE_REMOVABLE: u32 = 2;
+    const DRIVE_FIXED: u32 = 3;
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut root = vec![0u16; wide.len().max(261)];
+    let mut serial = 0u32;
+    // SAFETY: wide and root are NUL-terminated UTF-16 buffers alive for the calls, serial is a valid writable u32.
+    unsafe {
+        GetVolumePathNameW(PCWSTR(wide.as_ptr()), &mut root).ok()?;
+        let root = PCWSTR(root.as_ptr());
+        if !matches!(GetDriveTypeW(root), DRIVE_REMOVABLE | DRIVE_FIXED) {
+            return None;
+        }
+        GetVolumeInformationW(root, None, Some(&mut serial), None, None, None).ok()?;
+    }
+    Some(serial)
 }
 
 pub fn tick_count64() -> i64 {

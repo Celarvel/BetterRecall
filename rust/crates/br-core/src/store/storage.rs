@@ -263,14 +263,14 @@ impl EncryptedStore {
                     for (m, l) in Self::images_by_month(st.w()?, &rids)? {
                         if let Err(e) = self.delete_images_locked(&mut st, &m, &l) {
                             let reason = e.to_string();
-                            let e = StoreError::ImagesLeft { rows: total, images: l.len(), reason };
+                            let e = StoreError::ImagesLeft { rows: total, images: l.len(), unreadable: false, reason };
                             Log::warn_err("storage: no space freed", &e.to_string());
                             return Err(e);
                         }
                     }
                     total += match self.delete_rows_locked(&mut st, &rids) {
-                        Err(StoreError::ImagesLeft { rows, images, reason }) => {
-                            let e = StoreError::ImagesLeft { rows: total + rows, images, reason };
+                        Err(StoreError::ImagesLeft { rows, images, unreadable, reason }) => {
+                            let e = StoreError::ImagesLeft { rows: total + rows, images, unreadable, reason };
                             Log::warn_err("storage: no space freed", &e.to_string());
                             return Err(e);
                         }
@@ -601,7 +601,7 @@ impl EncryptedStore {
         let mut st = self.wl.lock();
         st.check_open()?;
         let db = DataPaths::store_db(&self.home);
-        let mut files = Self::file_size(&db) + Self::file_size(&wal_path(&db));
+        let mut files = Self::file_size(&db) + Self::file_size(&wal_path(&db)) + self.set_aside_bytes();
         let mut free = free_bytes(st.w()?);
         for m in self.kf_months() {
             let p = self.kf_path(&m);

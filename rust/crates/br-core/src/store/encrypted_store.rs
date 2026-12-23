@@ -11,7 +11,7 @@ use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -29,6 +29,7 @@ use crate::crypto::KeyVault;
 use crate::log::Log;
 use crate::sqlite::{Connection, SqliteError, Statement, Transaction, Value};
 use crate::store::ids::Ids;
+use crate::store::set_aside::is_unreadable;
 use crate::store::side_index::OCR_ROWS;
 use crate::store::storage::MonthRebuild;
 use crate::store::vector_index::{BinaryVectorIndex, VectorFilter, VectorIndex};
@@ -177,11 +178,13 @@ pub struct EncryptedStore {
     pub(crate) rebuild_batch_rows: AtomicUsize,
     // LOCK: taken before wl and held for a whole purge; the purge gives wl back between slices.
     purge_gate: Mutex<()>,
+    user_delete: Mutex<()>,
     closing_for_purge_all: AtomicBool,
     rows: AtomicI64,
     vectors: AtomicI64,
     listeners: Mutex<Vec<(u64, PurgeListener)>>,
     next_listener_id: AtomicU64,
+    pub(crate) months_set_aside: Mutex<Vec<String>>,
     last_timings: Mutex<Option<String>>,
     last_vector_timings: Mutex<Option<String>>,
     boot_instant: Instant,
@@ -274,11 +277,13 @@ impl EncryptedStore {
             legacy_rebuild_min_free_bytes: AtomicI64::new(64 * 1024 * 1024),
             rebuild_batch_rows: AtomicUsize::new(32),
             purge_gate: Mutex::new(()),
+            user_delete: Mutex::new(()),
             closing_for_purge_all: AtomicBool::new(false),
             rows: AtomicI64::new(0),
             vectors: AtomicI64::new(0),
             listeners: Mutex::new(Vec::new()),
             next_listener_id: AtomicU64::new(1),
+            months_set_aside: Mutex::new(Vec::new()),
             last_timings: Mutex::new(None),
             last_vector_timings: Mutex::new(None),
             boot_instant,
@@ -680,11 +685,11 @@ impl EncryptedStore {
                 return Ok(None);
             }
             let c = match self.open_month(&path, !exists) {
-                Err(e) if create && exists && self.month_is_damaged(&path, &e) => {
-                    if self.set_month_aside(st, month).is_err() {
+                Err(e) if exists => {
+                    if !self.make_month_usable(st, month, &e, create) {
                         return Err(e);
                     }
-                    self.open_month(&path, true)?
+                    self.open_month(&path, !path.exists())?
                 }
                 c => c?,
             };
@@ -2276,10 +2281,14 @@ impl EncryptedStore {
             }
         }
         st.orphans_swept = swept && reason.is_none();
+        if let Err(e) = self.drop_set_aside_without_rows(st) {
+            Log::warn_err("damaged keyframe file not deleted, tried again later", &e.to_string());
+        }
         match reason {
             Some(reason) => Err(StoreError::ImagesLeft {
                 rows: total,
                 images,
+                unreadable: false,
                 reason,
             }),
             None => Ok(total),
@@ -2339,8 +2348,17 @@ impl EncryptedStore {
                 }
                 let slice = Self::purge_left(st.w()?, Some(batch), i64::MIN, BULK_SLICE_ROWS)?;
                 if slice.is_empty() {
+                    let kept: Vec<PathBuf> = stuck.iter().map(PathBuf::from).filter(|p| is_unreadable(p)).collect();
+                    let mut unreadable = false;
+                    if !kept.is_empty()
+                        && let Err(e) = self.purge_set_aside_locked(&st, &kept)
+                    {
+                        unreadable = matches!(e, StoreError::ImagesUnreadable);
+                        left.0 += usize::from(!unreadable);
+                        left.1.get_or_insert(e.to_string());
+                    }
                     return match left {
-                        (images, Some(reason)) => Err(StoreError::ImagesLeft { rows: total, images, reason }),
+                        (images, Some(reason)) => Err(StoreError::ImagesLeft { rows: total, images, unreadable, reason }),
                         _ => Ok(total),
                     };
                 }
@@ -2354,7 +2372,7 @@ impl EncryptedStore {
                 gone.extend(st.deleted.drain(before..));
                 match res {
                     Ok(n) => total += n,
-                    Err(StoreError::ImagesLeft { rows, images, reason }) => {
+                    Err(StoreError::ImagesLeft { rows, images, reason, .. }) => {
                         total += rows;
                         left.0 += images;
                         left.1.get_or_insert(reason);
@@ -2367,7 +2385,7 @@ impl EncryptedStore {
         }
     }
 
-    // PRIVACY: runs before the rows of a slice go, because they are the only link to a damaged file set aside since the purge began. An error means that this file is neither deleted nor written down, so the rows must stay.
+    // PRIVACY: runs before the rows of a slice go, because they are the only link to a damaged file set aside since the purge began. An error means that this file is neither deleted nor written down, so the rows must stay. An unreadable file is only noted in `stuck`: whether it can go is known after the last slice.
     fn purge_set_aside_of_slice_locked(
         &self,
         st: &mut WriteState,
@@ -2377,6 +2395,7 @@ impl EncryptedStore {
         self.set_damaged_months_aside(st, slice, stuck)?;
         let mut files = self.set_aside_with(st, slice)?;
         files.retain(|f| !stuck.contains(&*f.to_string_lossy()));
+        stuck.extend(files.extract_if(.., |f| is_unreadable(f)).map(|f| f.to_string_lossy().into_owned()));
         if files.is_empty() {
             return Ok(None);
         }
@@ -2616,7 +2635,21 @@ impl EncryptedStore {
         failed.map_or(Ok(()), Err)
     }
 
+    // LOCK: user_delete comes before purge_gate and wl. While it is held no delete by the user is between its first row and its notice.
+    pub(crate) fn try_between_user_deletes(&self) -> Option<MutexGuard<'_, ()>> {
+        match self.user_delete.try_lock() {
+            Ok(g) => Some(g),
+            Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+
+    pub(crate) fn between_user_deletes(&self) -> MutexGuard<'_, ()> {
+        self.user_delete.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn purge(&self, scope: &PurgeScope) -> Result<usize, StoreError> {
+        let _user_delete = self.between_user_deletes();
         let gate = self.purge_gate.lock().unwrap_or_else(|e| e.into_inner());
         let mut st = self.enter_write_priority();
         st.check_open()?;
@@ -2633,12 +2666,14 @@ impl EncryptedStore {
                 Err(e) => return Err(failed.unwrap_or(e)),
             };
             // PRIVACY: from here on the rows are written down to go, so a damaged file that holds their images goes now. A file that is set aside later is found by the slice that holds its rows.
-            let mut stuck = HashSet::new();
-            if let Err(e) = self.purge_set_aside_locked(&st, &set_aside) {
+            let (unreadable, damaged): (Vec<PathBuf>, Vec<PathBuf>) =
+                set_aside.iter().cloned().partition(|f| is_unreadable(f));
+            let mut stuck: HashSet<String> = unreadable.iter().map(|f| f.to_string_lossy().into_owned()).collect();
+            if let Err(e) = self.purge_set_aside_locked(&st, &damaged) {
                 if matches!(e, StoreError::Io(_)) {
-                    stuck.extend(set_aside.iter().map(|f| f.to_string_lossy().into_owned()));
+                    stuck.extend(damaged.iter().map(|f| f.to_string_lossy().into_owned()));
                 }
-                images_left = Some(StoreError::ImagesLeft { rows: 0, images: 1, reason: e.to_string() });
+                images_left = Some(StoreError::ImagesLeft { rows: 0, images: 1, unreadable: false, reason: e.to_string() });
             }
             drop(st);
             let mut gone = Vec::new();
@@ -2647,8 +2682,9 @@ impl EncryptedStore {
             st.deleted.append(&mut gone);
             n = match res {
                 Ok(n) => n,
-                Err(e @ StoreError::ImagesLeft { rows, .. }) => {
-                    images_left = Some(e);
+                Err(StoreError::ImagesLeft { rows, images, unreadable, reason }) => {
+                    let before = usize::from(images_left.is_some());
+                    images_left = Some(StoreError::ImagesLeft { rows, images: images + before, unreadable, reason });
                     rows
                 }
                 Err(e) => {
@@ -2683,11 +2719,18 @@ impl EncryptedStore {
             if (rows_done || n > 0)
                 && let Err(e) = self.purge_set_aside_locked(&st, &set_aside)
             {
-                images_left.get_or_insert(StoreError::ImagesLeft {
-                    rows: n,
-                    images: 1,
-                    reason: e.to_string(),
-                });
+                let file = matches!(e, StoreError::ImagesUnreadable);
+                if let Some(StoreError::ImagesLeft { images, unreadable, .. }) = &mut images_left {
+                    *images += usize::from(!file);
+                    *unreadable |= file;
+                } else {
+                    images_left = Some(StoreError::ImagesLeft {
+                        rows: n,
+                        images: usize::from(!file),
+                        unreadable: file,
+                        reason: e.to_string(),
+                    });
+                }
             }
             let wipe = !failed.as_ref().is_some_and(StoreError::is_busy);
             keep_first(&mut failed, Self::fence_and_wipe_traces_locked(&mut st, scope, wipe, n > 0));
@@ -3884,7 +3927,7 @@ impl EncryptedStore {
             let p = self.kf_path(&m);
             t += Self::file_size(&p) + Self::file_size(&wal_path(&p));
         }
-        t
+        t + self.set_aside_bytes()
     }
 
     pub fn stats(&self) -> Result<StoreStats, StoreError> {
@@ -4054,6 +4097,17 @@ impl EncryptedStore {
                     .unwrap_or(0);
                 if left == 0 {
                     self.delete_kf_file(st, &m);
+                }
+                Ok(())
+            })?;
+        }
+
+        let this_month = Self::month_str(now.timestamp_millis());
+        let months = self.maintenance_slice(cancel, |_| Ok(self.kf_months()))?;
+        for m in months.into_iter().filter(|m| *m < this_month) {
+            self.maintenance_slice(cancel, |st| {
+                if let Some(e) = self.kf_conn(st, &m, false).err() {
+                    self.set_damaged_month_aside(st, &m, &e);
                 }
                 Ok(())
             })?;
@@ -4229,7 +4283,7 @@ impl EncryptedStore {
         let first = Self::month_str(from.timestamp_millis());
         let last = Self::month_str(to.timestamp_millis());
         // PRIVACY: called while images of a purge are left; a damaged file set aside since then may hold them.
-        self.delete_set_aside_since(&first, &last, to.timestamp_millis())?;
+        self.delete_set_aside_since(&first, &last, from.timestamp_millis(), to.timestamp_millis())?;
         let months = self.kf_months().into_iter().filter(|m| (&first..=&last).contains(&m));
         self.sweep_orphan_keyframes(None, months.collect())
     }

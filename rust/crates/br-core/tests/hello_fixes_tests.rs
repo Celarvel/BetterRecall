@@ -393,6 +393,27 @@ fn passphrase_throttle_survives_restart() {
 }
 
 #[test]
+fn a_held_count_of_wrong_tries_gives_no_free_tries_st6() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let _why = br_testwhy::why!("ST-6: a program that kept the file with the count of wrong passphrases open while the agent restarted got five free tries again; a file that cannot be read counts as if they were used, a missing one as none");
+    let h = TempHome::new(None);
+    let tpm = Arc::new(FakeTpm::default());
+    let c = clock();
+    assert!(vault(&h, "passphrase", &tpm, SID_A, &c).unlock_with_passphrase("good-passphrase-1"));
+    let fresh = vault(&h, "passphrase", &tpm, SID_A, &c);
+    assert!(!fresh.unlock_with_passphrase("bad-passphrase-1"));
+    assert_eq!(0, fresh.passphrase_retry_after_seconds(), "no file: the first tries are free");
+
+    let file = DataPaths::passphrase_throttle_file(h.path());
+    let held = fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
+    let v = vault(&h, "passphrase", &tpm, SID_A, &c);
+    assert_eq!(0, v.passphrase_retry_after_seconds(), "the right passphrase can still be entered");
+    assert!(!v.unlock_with_passphrase("bad-passphrase-1"));
+    assert!(v.passphrase_retry_after_seconds() > 0);
+    drop(held);
+}
+
+#[test]
 fn owner_sid_mismatch_reports_wrong_account() {
     let _why = br_testwhy::why!("documented: keys/owner.sid records creator SID and opening under another Windows account fails closed with ERR_WRONG_ACCOUNT (agents.md 3.4)");
     let h = TempHome::new(None);

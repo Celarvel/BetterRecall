@@ -45,8 +45,11 @@ pub enum StoreError {
     ImagesLeft {
         rows: usize,
         images: usize,
+        unreadable: bool,
         reason: String,
     },
+    #[error("the images are in a file that this key does not open")]
+    ImagesUnreadable,
     #[error("Store is disposed.")]
     Disposed,
     #[error("Store is not open.")]
@@ -89,7 +92,7 @@ impl StoreError {
     pub fn is_temporary(&self) -> bool {
         match self {
             Self::Sqlite(e) => e.is_temporary(),
-            Self::ImagesLeft { .. } | Self::Io(_) | Self::Disposed | Self::NotOpen | Self::Cancelled => true,
+            Self::ImagesLeft { .. } | Self::ImagesUnreadable | Self::Io(_) | Self::Disposed | Self::NotOpen | Self::Cancelled => true,
             _ => false,
         }
     }

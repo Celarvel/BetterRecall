@@ -2376,6 +2376,30 @@ fn a_connection_to_a_locked_session_stays_paused_until_it_is_unlocked() {
 }
 
 #[test]
+fn a_passed_sign_in_prompt_ends_a_lock_that_windows_did_not_end() {
+    let _why = br_testwhy::why!("remote connection: when Windows sent no unlock event and kept saying locked, capture stayed paused until the next Win+L and unlock; the Windows prompt that the user passes in the app proves an unlocked desktop. A lock that comes during the prompt still counts");
+    use br_agent::native::{WTS_REMOTE_CONNECT, WTS_SESSION_LOCK};
+    let dir = TempDir::new("w2-remote");
+    let agent = common::make_test_host(&dir);
+    let paused = || agent.pause_controller().has("lock");
+    agent.end_stale_lock(agent.lock_before_prompt());
+    let open_when_unlocked = agent.lock_before_prompt();
+    agent.on_session_changed(WTS_SESSION_LOCK);
+    agent.end_stale_lock(open_when_unlocked);
+    assert!(paused(), "locked while the prompt was open");
+    let old = agent.lock_before_prompt();
+    agent.on_session_changed(WTS_SESSION_LOCK);
+    agent.end_stale_lock(old);
+    assert!(paused(), "locked again while the prompt was open");
+    agent.on_session_changed(WTS_REMOTE_CONNECT);
+    agent.check_lock_after_connect(Some(true), br_agent::native::tick_count64() + 10_000);
+    assert!(paused());
+    agent.end_stale_lock(agent.lock_before_prompt());
+    assert!(!paused());
+    agent.shutdown();
+}
+
+#[test]
 fn a_lock_without_an_event_from_windows_still_pauses() {
     let _why = br_testwhy::why!("S21-B9 PRIVACY: when Windows refused WTSRegisterSessionNotification, no lock was ever noticed and nothing was logged; the registration is tried again and the lock state is read each second until it works");
     let dir = TempDir::new("s21-b9");

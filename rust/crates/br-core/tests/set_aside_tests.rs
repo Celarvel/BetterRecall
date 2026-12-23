@@ -97,8 +97,8 @@ fn a_damaged_month_file_no_longer_stops_capture() {
 }
 
 #[test]
-fn a_month_file_that_is_not_proven_damaged_stays() {
-    let _why = br_testwhy::why!("sweep21 C4: a month file that is locked, belongs to another key or cannot be judged must not be moved, its images may still be fine");
+fn a_month_file_that_is_not_proven_damaged_keeps_its_images() {
+    let _why = br_testwhy::why!("sweep21 C4: a month file that is locked must not be moved, its images are fine. One of another key, or with a random start, stopped every new capture of the month (C4 rest); it keeps its bytes under another name, no purge of single captures deletes it, and the purge says that images are left");
     let mut m = month();
     m.t.close();
     m.t.reopen();
@@ -116,9 +116,34 @@ fn a_month_file_that_is_not_proven_damaged_stays() {
         s.close();
     }
     let foreign = fs::read(DataPaths::keyframes_dir(other.path()).join(m.file.file_name().unwrap())).unwrap();
-    m.change(|d| *d = foreign);
-    assert!(m.add().is_err());
-    assert!(m.t.store().get_storage_use().unwrap().file_bytes > 0, "one unreadable month does not hide the rest");
+    m.change(|d| d.clone_from(&foreign));
+    let before = m.t.store().get_storage_use().unwrap().file_bytes;
+    assert!(before > foreign.len() as i64, "one unreadable month does not hide the rest");
+    let kept = |m: &Month| -> Vec<Vec<u8>> {
+        fs::read_dir(m.file.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".unreadable-"))
+            .map(|e| fs::read(e.path()).unwrap())
+            .collect()
+    };
+    let new = m.add().unwrap();
+    assert_eq!(vec![foreign], kept(&m));
+    let on_disk: u64 = fs::read_dir(m.file.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .filter(|e| !e.file_name().to_string_lossy().ends_with("-shm"))
+        .map(|e| fs::metadata(e.path()).unwrap().len())
+        .sum();
+    assert_eq!(on_disk as i64, m.t.store().stats().unwrap().thumb_bytes, "R8: a file set aside still counts for the size");
+    assert_eq!(m.t.store().stats().unwrap().bytes, m.t.store().get_storage_use().unwrap().file_bytes, "R8: and for the limit");
+    m.t.store().purge(&PurgeScope::for_id(&new)).unwrap();
+    let res = m.t.store().purge(&PurgeScope::for_id(&m.first));
+    assert!(matches!(res, Err(br_core::StoreError::ImagesLeft { rows: 1, .. })), "{res:?}");
+    m.t.store().run_maintenance(&Settings::default(), true).unwrap();
+    assert_eq!(1, kept(&m).len());
+
+    let mut m = month();
     m.change(|d| {
         let mut x = 1u32;
         d.iter_mut().for_each(|b| {
@@ -126,7 +151,8 @@ fn a_month_file_that_is_not_proven_damaged_stays() {
             *b = (x >> 24) as u8;
         });
     });
-    assert!(m.add().is_err());
+    m.add().unwrap();
+    assert_eq!(1, kept(&m).len());
     assert!(m.set_aside().is_empty());
 }
 
@@ -165,14 +191,158 @@ fn a_file_set_aside_goes_with_its_captures() {
 
 #[test]
 fn making_room_removes_the_file_set_aside_with_its_last_capture() {
-    let _why = br_testwhy::why!("r-s21c R2: a damaged file stayed until the hourly maintenance, so a storage check deleted its captures, gained nothing and went on with newer history; the file goes with the last capture of its month");
+    let _why = br_testwhy::why!("r-s21c R2: a damaged file stayed until the hourly maintenance, so a storage check deleted its captures, gained nothing and went on with newer history; the file goes with the last capture that can have an image in it");
     let mut m = month();
     m.change(|d| d.fill(7));
     m.add().unwrap();
     assert_eq!(40, m.t.store().delete_for_space(40).unwrap());
-    assert_eq!(1, m.set_aside().len(), "one capture of the month is left");
-    assert_eq!(1, m.t.store().delete_for_space(40).unwrap());
-    assert!(m.set_aside().is_empty());
+    assert!(m.set_aside().is_empty(), "the capture that is left came after the file was set aside");
+}
+
+impl Month {
+    fn scramble(&mut self) {
+        self.change(|d| {
+            let mut x = 1u32;
+            d.iter_mut().for_each(|b| {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *b = (x >> 24) as u8;
+            });
+        });
+    }
+
+    fn named(&self, mark: &str) -> usize {
+        fs::read_dir(self.file.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(mark))
+            .count()
+    }
+}
+
+#[test]
+fn making_room_does_not_delete_captures_made_after_an_unreadable_file_st1() {
+    let _why = br_testwhy::why!("ST-1: files set aside count for the size limit, but one stayed while the month had any capture, so a storage check freed nothing and went on into the captures taken afterwards; the file goes with the last capture made before it was set aside");
+    let mut m = month();
+    m.scramble();
+    let new = m.add().unwrap();
+    let before = m.t.store().get_storage_use().unwrap().file_bytes;
+    assert_eq!(1, m.named(".unreadable-"));
+    assert_eq!(40, m.t.store().delete_for_space(40).unwrap());
+    assert_eq!(0, m.named(".unreadable-"));
+    assert!(m.t.store().get_storage_use().unwrap().file_bytes < before);
+    assert!(m.t.store().get_keyframe(&new).unwrap().is_some());
+}
+
+#[test]
+fn a_purge_of_all_its_captures_takes_an_unreadable_file_st2() {
+    let _why = br_testwhy::why!("ST-2: an unreadable month file outlived a delete that covered all its captures, because one newer capture of the month kept it, and the user read that BetterRecall tries again within the hour; it goes in the same delete, and a delete of only some of its captures says so with its own text");
+    for bulk in [false, true] {
+        let mut m = month();
+        let rows = if bulk { 1100 } else { 0 };
+        for i in 0..rows {
+            let c = screen(m.now + Duration::milliseconds(100 + i), "a.exe", "A", true);
+            m.t.store().add_screen_capture(&c).unwrap();
+        }
+        let other = m.t.store().add_screen_capture(&screen(m.now, "c.exe", "C", true)).unwrap();
+        m.scramble();
+        let new = m.add().unwrap();
+        assert_eq!(1, m.named(".unreadable-"));
+        match m.t.store().purge(&PurgeScope::for_app("a.exe")) {
+            Err(br_core::StoreError::ImagesLeft { rows: n, images: 0, unreadable: true, .. }) => assert_eq!(40 + rows as usize, n),
+            r => panic!("bulk {bulk}: {r:?}"),
+        }
+        assert_eq!(1, m.named(".unreadable-"), "another capture has its image in it");
+        m.t.store().purge(&PurgeScope::for_id(&other)).unwrap();
+        assert_eq!(0, m.named(".unreadable-"), "bulk {bulk}");
+        assert!(m.t.store().get_keyframe(&new).unwrap().is_some());
+
+        let mut m = month();
+        for i in 0..rows {
+            let c = screen(m.now + Duration::milliseconds(100 + i), "a.exe", "A", true);
+            m.t.store().add_screen_capture(&c).unwrap();
+        }
+        m.scramble();
+        let new = m.add().unwrap();
+        assert_eq!(40 + rows as usize, m.t.store().purge(&PurgeScope::for_app("a.exe")).unwrap(), "bulk {bulk}");
+        assert_eq!(0, m.named(".unreadable-"), "bulk {bulk}");
+        assert!(m.t.store().get_keyframe(&new).unwrap().is_some());
+    }
+    let text = br_core::CommandProcessor::images_left_text(0, true);
+    assert!(!text.contains("within the hour"), "{text}");
+}
+
+#[test]
+fn a_reused_row_number_does_not_keep_a_file_set_aside_st2() {
+    let _why = br_testwhy::why!("ST-2: SQLite gives the highest row number again after its row was deleted, so a new capture could look like one from before the file was set aside and keep it; the file goes in the step that deletes the last row");
+    let mut m = month();
+    m.scramble();
+    let new = m.add().unwrap();
+    m.t.store().purge(&PurgeScope::for_id(&new)).unwrap();
+    let c = common::raw_conn(&m.t);
+    let ids: Vec<String> = (1..=40)
+        .map(|rid| c.query_scalar_string(&format!("SELECT id FROM captures WHERE rid={rid}"), &[]).unwrap().unwrap())
+        .collect();
+    drop(c);
+    for id in &ids {
+        assert_eq!(1, m.named(".unreadable-"));
+        m.t.store().drop_capture(id, "test").unwrap();
+    }
+    assert_eq!(0, m.named(".unreadable-"));
+    m.add().unwrap();
+}
+
+#[test]
+fn a_month_file_set_aside_is_told_once_st5() {
+    let _why = br_testwhy::why!("ST-5: when a month file was set aside its images disappeared from the app and only the log said so; the agent asks for such months and tells the user once for each file");
+    let mut m = month();
+    assert!(m.t.store().take_months_set_aside().is_empty());
+    m.scramble();
+    m.add().unwrap();
+    m.add().unwrap();
+    assert_eq!(vec![m.now.format("%Y-%m").to_string()], m.t.store().take_months_set_aside());
+    m.t.store().run_maintenance(&Settings::default(), true).unwrap();
+    m.t.close();
+    m.t.reopen();
+    m.add().unwrap();
+    assert!(m.t.store().take_months_set_aside().is_empty());
+}
+
+#[test]
+fn the_retry_of_a_panic_delete_sees_an_unreadable_file_set_aside_before_it_st3() {
+    let _why = br_testwhy::why!("ST-3: the retry of a panic delete looked only at files set aside after its window, so with an unreadable file set aside inside the window it told the user that the minutes are deleted while their images were still there; it fails until that file is gone");
+    let mut m = month();
+    m.scramble();
+    m.add().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let (from, to) = (m.now + Duration::milliseconds(20), Utc::now());
+    let res = m.t.store().purge(&PurgeScope::range(from, to));
+    assert!(matches!(res, Err(br_core::StoreError::ImagesLeft { unreadable: true, .. })), "{res:?}");
+    assert!(m.t.store().delete_images_left_in(from, to).is_err());
+    let later = Utc::now() + Duration::seconds(5);
+    m.t.store().delete_images_left_in(later, later).unwrap();
+    m.t.store().purge(&PurgeScope::for_app("a.exe")).unwrap();
+    m.t.store().delete_images_left_in(from, to).unwrap();
+}
+
+#[test]
+fn a_log_moved_away_goes_with_a_purge_of_its_captures_st4() {
+    let _why = br_testwhy::why!("ST-4: the write-ahead log of another month file was moved away under a name that no delete matched, so deleting a capture reported success while its image stayed in that log; the name says which captures it may hold");
+    let mut m = month();
+    m.t.close();
+    let wal = PathBuf::from(format!("{}-wal", m.file.display()));
+    let other = common::TempHome::new(None);
+    let s = EncryptedStore::open(other.path(), || vec![9u8; 32], None).unwrap();
+    s.add_screen_capture(&screen(m.now, "a.exe", "A", true)).unwrap();
+    fs::copy(DataPaths::keyframes_dir(other.path()).join(wal.file_name().unwrap()), &wal).unwrap();
+    s.close();
+    m.t.reopen();
+    let new = m.add().unwrap();
+    assert!(m.named(".damaged-") > 0);
+    m.t.store().run_maintenance(&Settings::default(), true).unwrap();
+    m.t.store().purge(&PurgeScope::for_id(&new)).unwrap();
+    assert!(m.named(".damaged-") > 0, "a newer capture has nothing in it");
+    m.t.store().purge(&PurgeScope::for_id(&m.first)).unwrap();
+    assert_eq!(0, m.named(".damaged-"));
 }
 
 #[test]
@@ -449,19 +619,45 @@ fn a_purge_keeps_a_good_month_file_with_the_log_of_another_file() {
     s.add_screen_capture(&screen(m.now, "a.exe", "A", true)).unwrap();
     let foreign = DataPaths::keyframes_dir(other.path()).join(wal.file_name().unwrap());
     fs::copy(&foreign, &wal).unwrap();
+    let foreign_log = fs::read(&foreign).unwrap();
     s.close();
     assert!(fs::metadata(&wal).unwrap().len() > 4096);
     m.t.reopen();
     let one = PurgeScope { kind: "id".into(), from: None, to: None, app: None, site: None, id: Some(m.first.clone()) };
     let res = m.t.store().purge(&one);
-    assert!(matches!(res, Err(br_core::StoreError::ImagesLeft { rows: 1, .. })), "{res:?}");
+    assert_eq!(1, res.unwrap(), "the log of the other file is moved away, so the image can be deleted");
     assert!(m.set_aside().is_empty());
-    m.t.close();
-    assert_eq!(good, fs::read(&m.file).unwrap());
-    let _ = fs::remove_file(&wal);
-    let _ = fs::remove_file(m.file.with_extension("db-shm"));
-    m.t.reopen();
     assert!(m.t.store().get_keyframe(&second).unwrap().is_some(), "the other images are still there");
-    m.t.store().run_maintenance(&Settings::default(), true).unwrap();
-    assert_eq!(40, m.t.store().keyframe_count_for_test().unwrap(), "the purged image goes with the next sweep");
+    assert_eq!(40, m.t.store().keyframe_count_for_test().unwrap());
+
+    m.t.close();
+    fs::write(&m.file, &good).unwrap();
+    fs::write(&wal, foreign_log).unwrap();
+    m.t.reopen();
+    m.add().unwrap();
+    assert!(m.set_aside().is_empty(), "a capture does not put the good file away either");
+    assert_eq!(42, m.t.store().keyframe_count_for_test().unwrap());
+}
+
+#[test]
+fn a_damaged_older_month_does_not_keep_its_captures_waiting() {
+    let _why = br_testwhy::why!("C4 rest: the captures of a damaged month that is over waited forever for their search data, because only a new capture put the file away; the maintenance does it too");
+    let mut t = TempStore::new();
+    let old = Utc::now() - Duration::days(40);
+    for i in 0..40 {
+        let mut c = screen(old + Duration::milliseconds(i), "a.exe", "A", true);
+        c.image = vec![i as u8 + 1; 3000];
+        t.store().add_screen_capture(&c).unwrap();
+    }
+    t.close();
+    let file = DataPaths::keyframes_dir(t.home.path()).join(format!("{}.db", old.format("%Y-%m")));
+    let len = fs::metadata(&file).unwrap().len();
+    fs::write(&file, vec![7u8; len as usize]).unwrap();
+    t.reopen();
+    assert!(t.store().take_pending_embeddings(100).unwrap().is_empty());
+    assert_eq!(40, t.store().pending_embedding_count().unwrap());
+    t.store().run_maintenance(&Settings::default(), true).unwrap();
+    assert!(t.store().take_pending_embeddings(100).unwrap().is_empty());
+    assert_eq!(0, t.store().pending_embedding_count().unwrap());
+    assert!(!file.exists());
 }

@@ -2955,10 +2955,10 @@ impl CommandProcessor {
                 let (mut n, mut undeleted, mut failed) = (None, None, Self::ERR_INTERNAL.to_string());
                 match st.purge(&scope2) {
                     Ok(rows) => n = Some(rows),
-                    Err(StoreError::ImagesLeft { rows, images, reason }) => {
+                    Err(StoreError::ImagesLeft { rows, images, unreadable, reason }) => {
                         Log::warn_err("purge: images left on disk", &reason);
                         n = Some(rows);
-                        undeleted = Some(images);
+                        undeleted = Some((images, unreadable));
                     }
                     Err(e @ StoreError::PurgePending) => failed = e.to_string(),
                     Err(e) => Log::warn_err("purge", &e.to_string()),
@@ -2988,10 +2988,10 @@ impl CommandProcessor {
                         if window { scope2.to } else { None },
                     );
                 }
-                if let Some(images) = undeleted {
+                if let Some((images, unreadable)) = undeleted {
                     self.d.agent.notify_privacy(
                         "Some images are not deleted yet",
-                        &Self::images_left_text(images),
+                        &Self::images_left_text(images, unreadable),
                     );
                 }
                 let Some(n) = n else {
@@ -3002,7 +3002,7 @@ impl CommandProcessor {
                 return Reply::ok(
                     CoreJson::to_string(&PurgeResult {
                         purged: n as i32,
-                        undeleted: undeleted.map(|v| v as i32),
+                        undeleted: undeleted.map(|(images, unreadable)| images as i32 + i32::from(unreadable)),
                     })
                     .unwrap(),
                 );
@@ -3149,13 +3149,22 @@ impl CommandProcessor {
         )
     }
 
-    pub fn images_left_text(images: usize) -> String {
+    pub const IMAGES_UNREADABLE: &str = "The captures are gone, but some of their images can still be in a file that BetterRecall cannot read. That file also belongs to other captures. BetterRecall deletes it when those are deleted.";
+
+    pub fn images_left_text(images: usize, unreadable: bool) -> String {
+        if unreadable && images == 0 {
+            return Self::IMAGES_UNREADABLE.to_string();
+        }
         let what = if images == 1 {
             "The captures are gone, but 1 of their images is".to_string()
         } else {
             format!("The captures are gone, but {images} of their images are")
         };
-        format!("{what} still on disk. BetterRecall tries again within the hour and at the next start.")
+        let mut text = format!("{what} still on disk. BetterRecall tries again within the hour and at the next start.");
+        if unreadable {
+            text.push_str(" Others can still be in a file that BetterRecall cannot read; it is deleted together with the other captures it belongs to.");
+        }
+        text
     }
 
     fn tell_replays_kept(&self, scope: &PurgeScope, purged: usize) {

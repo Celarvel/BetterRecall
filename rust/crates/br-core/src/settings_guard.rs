@@ -152,6 +152,25 @@ impl SettingsGuard {
         settings_store: &SettingsStore,
         db: Option<&EncryptedStore>,
     ) -> GuardCheckOutcome {
+        let changing = settings_store.approved(KEY_PROTECTION);
+        let outcome = Self::reconcile(home, keys, settings_store, db);
+        if !changing
+            && matches!(
+                outcome,
+                GuardCheckOutcome::FirstUseWritten | GuardCheckOutcome::UpdatedStronger | GuardCheckOutcome::Unchanged
+            )
+        {
+            show_passphrase_in_use(home, keys, settings_store, db);
+        }
+        outcome
+    }
+
+    fn reconcile(
+        home: &Path,
+        keys: &KeyVault,
+        settings_store: &SettingsStore,
+        db: Option<&EncryptedStore>,
+    ) -> GuardCheckOutcome {
         if settings_store.load_error().is_some() {
             return GuardCheckOutcome::Skipped("settings.json unreadable".to_string());
         }
@@ -435,6 +454,34 @@ fn read_guard_file(path: &Path) -> std::io::Result<String> {
             other => return other,
         }
     }
+}
+
+// PRIVACY: a change from the passphrase to Automatic that was cut off left the passphrase in use while the settings said Automatic. The settings follow the key file, so the change can be made again; nothing is re-wrapped here.
+fn show_passphrase_in_use(
+    home: &Path,
+    keys: &KeyVault,
+    settings_store: &SettingsStore,
+    db: Option<&EncryptedStore>,
+) {
+    let mut s = settings_store.current();
+    if keys.protection() != KeyVault::MODE_PASSPHRASE || s.security.key_protection != "auto" {
+        return;
+    }
+    let Ok(subkey) = keys.derive(GUARD_KEY_LABEL) else {
+        return;
+    };
+    s.security.key_protection = KeyVault::MODE_PASSPHRASE.to_string();
+    match settings_store.replace(s) {
+        Ok(None) => {}
+        Ok(Some(msg)) => return Log::warn(&format!("key protection in use not shown: {msg}")),
+        Err(e) => return Log::warn_err("key protection in use not shown", &e.to_string()),
+    }
+    let _g = BASELINE_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let seq = newest_valid(home, &subkey, db).map_or(0, |g| g.seq);
+    if let Err(e) = write_with_seq(home, &subkey, db, seq.saturating_add(1), &settings_store.current()) {
+        Log::warn_err("settings-guard update for the key protection in use failed", &e);
+    }
+    Log::info("key protection setting set to passphrase, which the key file uses");
 }
 
 fn newest_valid(home: &Path, subkey: &[u8], db: Option<&EncryptedStore>) -> Option<GuardFile> {

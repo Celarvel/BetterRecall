@@ -227,7 +227,15 @@ impl CaptureExporter {
                 zip.finish().map_err(zip_error)?;
             }
 
-            check_abort(cancel, &purged, &mut is_locked)?;
+            // PRIVACY: a delete that is running now has not told which captures go; wait for its notice before the file gets its name.
+            let _no_delete = loop {
+                let free = store.try_between_user_deletes();
+                check_abort(cancel, &purged, &mut is_locked)?;
+                match free {
+                    Some(g) => break g,
+                    None => std::thread::sleep(std::time::Duration::from_millis(50)),
+                }
+            };
             win32::move_replace(&partial, &target)?;
             ExportJournal::remove(home, &partial);
 

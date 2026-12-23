@@ -427,6 +427,8 @@ pub struct AgentHost {
     storage_gate: Mutex<()>,
     session_locked: AtomicBool,
     connect_checks_left: AtomicU32,
+    session_locks: AtomicU32,
+    maintaining: Mutex<()>,
     connected_at_ms: AtomicI64,
     capture_started: AtomicBool,
     early_isolation_done: AtomicBool,
@@ -867,6 +869,8 @@ impl AgentHost {
             storage_gate: Mutex::new(()),
             session_locked: AtomicBool::new(false),
             connect_checks_left: AtomicU32::new(0),
+            session_locks: AtomicU32::new(0),
+            maintaining: Mutex::new(()),
             connected_at_ms: AtomicI64::new(0),
             capture_started: AtomicBool::new(false),
             early_isolation_done: AtomicBool::new(false),
@@ -1761,6 +1765,7 @@ impl AgentHost {
             Duration::from_secs(30),
             |h| {
                 h.retry_owed_purges();
+                h.tell_months_set_aside();
                 h.storage_check();
                 h.text_index_step();
             },
@@ -2154,7 +2159,7 @@ impl AgentHost {
                 let _ = worker.prewarm(&CancelToken::none());
             });
         self.gate_start();
-        self.maintenance();
+        self.maintenance_beside();
         if let Some(sc) = self.scheduler() {
             sc.signal();
         }
@@ -3364,7 +3369,13 @@ impl AgentHost {
             .iter()
             .filter(|c| c.overlaps(from, to))
             .count();
-        let text = Self::panic_result_text(done, minutes, res.is_ok(), kept);
+        let unreadable = matches!(res, Err(StoreError::ImagesLeft { unreadable: true, .. }));
+        let only_unreadable = matches!(res, Err(StoreError::ImagesLeft { images: 0, unreadable: true, .. }));
+        let mut text = Self::panic_result_text(done, minutes, res.is_ok() || only_unreadable, kept);
+        if unreadable {
+            text.push(' ');
+            text.push_str(br_core::CommandProcessor::IMAGES_UNREADABLE);
+        }
         let rows = match res {
             Ok(n) | Err(StoreError::ImagesLeft { rows: n, .. }) => n,
             Err(_) => 0,
@@ -3393,6 +3404,16 @@ impl AgentHost {
         if e.0 > 2 {
             e.1 = tick_count64() + (30_000i64 << (e.0 - 2).min(6)).min(1_800_000);
         }
+    }
+
+    fn tell_months_set_aside(&self) {
+        for month in self.store().map(|st| st.take_months_set_aside()).unwrap_or_default() {
+            self.notify_privacy("Some images cannot be shown", &Self::month_set_aside_text(&month));
+        }
+    }
+
+    pub fn month_set_aside_text(month: &str) -> String {
+        format!("The image file of {month} is damaged or cannot be read. Captures up to now from that month have no image any more, but you can still search their text. New captures are not affected.")
     }
 
     // PRIVACY: A panic delete that failed or found the store closed stays owed, also across a restart, until it went through.
@@ -3491,6 +3512,7 @@ impl AgentHost {
 
     // PRIVACY: A console or remote connection can end on the Windows lock screen, so only an unlock event, or CONNECT_UNLOCKED_CHECKS unlocked readings in a row and CONNECT_MIN_MS since the connection, end the lock pause. An unknown state is no unlock.
     pub fn check_lock_after_connect(&self, locked: Option<bool>, now_ms: i64) {
+        let locks = self.session_locks.load(Ordering::SeqCst);
         let left = self.connect_checks_left.load(Ordering::Acquire);
         if left == 0 {
             return;
@@ -3505,7 +3527,40 @@ impl AgentHost {
                 self.connect_checks_left.store(left - 1, Ordering::Release);
             }
             Some(false) if now_ms.saturating_sub(connected) < CONNECT_MIN_MS => {}
-            Some(false) => self.on_session_changed(WTS_SESSION_UNLOCK),
+            Some(false) => self.session_changed(WTS_SESSION_UNLOCK, Some(locks)),
+        }
+    }
+
+    // PRIVACY: an unlock that was only inferred is taken back when Windows locked at the same moment.
+    fn end_lock(&self, locks_seen: Option<u32>, pause_on_lock: bool) {
+        self.connect_checks_left.store(0, Ordering::SeqCst);
+        self.session_locked.store(false, Ordering::SeqCst);
+        self.pause.clear("lock");
+        if locks_seen.is_some_and(|n| n != self.session_locks.load(Ordering::SeqCst)) {
+            self.session_locked.store(true, Ordering::SeqCst);
+            if pause_on_lock {
+                self.pause.set("lock", None);
+            }
+        }
+    }
+
+    pub fn lock_before_prompt(&self) -> Option<u32> {
+        self.session_locked
+            .load(Ordering::Acquire)
+            .then(|| self.session_locks.load(Ordering::SeqCst))
+    }
+
+    // PRIVACY: Windows shows its sign-in prompt for an app only on an unlocked desktop. After a remote connection without an unlock event a passed prompt ends the lock pause, but not when a new lock came while it was open, and not while Windows sends no lock events at all.
+    pub fn end_stale_lock(&self, before: Option<u32>) {
+        let events = self
+            .window
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_none_or(|w| w.session_events_on());
+        if before.is_some() && events && self.lock_before_prompt() == before {
+            AgentLog::info("session is unlocked: the sign-in prompt was passed");
+            self.session_changed(WTS_SESSION_UNLOCK, before);
         }
     }
 
@@ -3523,16 +3578,22 @@ impl AgentHost {
     }
 
     pub fn on_session_changed(&self, code: i32) {
+        self.session_changed(code, None);
+    }
+
+    fn session_changed(&self, code: i32, locks_seen: Option<u32>) {
         let s = self.settings();
         let connect = matches!(code, WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT);
         match code {
             WTS_SESSION_LOCK | WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT => {
-                self.connect_checks_left.store(0, Ordering::Release);
+                self.connect_checks_left.store(0, Ordering::SeqCst);
+                // LOCK: counted before the pause is set; end_lock looks at the count after it cleared the pause, so one of the two always leaves it set. No mutex, because the listeners of the pause run inside set and clear.
+                self.session_locks.fetch_add(1, Ordering::SeqCst);
+                self.session_locked.store(true, Ordering::SeqCst);
                 if s.privacy.pause_on_lock {
                     self.pause.set("lock", None);
                 }
                 self.flush_audio();
-                self.session_locked.store(true, Ordering::Release);
                 if s.security.lock_on_session_lock {
                     if let Some(g) = self.gate_rt() {
                         g.cancel_shots();
@@ -3550,9 +3611,7 @@ impl AgentHost {
                     self.connect_checks_left
                         .store(CONNECT_UNLOCKED_CHECKS, Ordering::Release);
                 } else {
-                    self.connect_checks_left.store(0, Ordering::Release);
-                    self.session_locked.store(false, Ordering::Release);
-                    self.pause.clear("lock");
+                    self.end_lock(locks_seen, s.privacy.pause_on_lock);
                 }
                 if let Some(c) = self.capture() {
                     if code == WTS_SESSION_UNLOCK {
@@ -4527,7 +4586,23 @@ impl AgentHost {
         }
     }
 
+    // LOCK: the store-open steps run in the reply to a recovery code and on the status timer, and a maintenance can take minutes, so it gets its own thread.
+    fn maintenance_beside(&self) {
+        let me = self.weak_self.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Err(e) = thread::Builder::new()
+            .name("BetterRecall.Maintenance".to_string())
+            .spawn(move || {
+                if let Some(h) = me.upgrade() {
+                    h.maintenance();
+                }
+            })
+        {
+            AgentLog::warn_err("maintenance not started, the next one is in an hour", &e.to_string());
+        }
+    }
+
     fn maintenance(&self) {
+        let _one = self.maintaining.lock().unwrap_or_else(|e| e.into_inner());
         self.daily_tpm_check();
         let Some(store) = self.store() else { return };
         let sw = Instant::now();
@@ -6994,6 +7069,7 @@ impl AgentControl for AgentHost {
             return HelloVerifyResult::Verified;
         }
         let locks = self.gate.locks();
+        let lock_before = self.lock_before_prompt();
         let hwnd = self.hello_hwnd();
         let cancel_flag = Arc::new(AtomicBool::new(ct.is_cancelled()));
         let flag_cb = cancel_flag.clone();
@@ -7003,6 +7079,9 @@ impl AgentControl for AgentHost {
             "Unlock BetterRecall to view your history",
             Some(&cancel_flag),
         );
+        if res.is_verified() {
+            self.end_stale_lock(lock_before);
+        }
         if res.is_verified() && !self.core.keys().needs_passphrase() {
             if self
                 .gate
@@ -7031,9 +7110,15 @@ impl AgentControl for AgentHost {
         let cancel_flag = Arc::new(AtomicBool::new(ct.is_cancelled()));
         let flag_cb = cancel_flag.clone();
         let _reg = ct.on_cancel(move || flag_cb.store(true, Ordering::Release));
-        self.core
+        let lock_before = self.lock_before_prompt();
+        let res = self
+            .core
             .keys()
-            .verify_user_detailed(hwnd, message, Some(&cancel_flag))
+            .verify_user_detailed(hwnd, message, Some(&cancel_flag));
+        if res.is_verified() {
+            self.end_stale_lock(lock_before);
+        }
+        res
     }
 
     fn gate(&self, call: br_core::GateCall) -> Result<String, AgentError> {
@@ -7423,10 +7508,10 @@ impl AgentControl for AgentHost {
             && let Err(e) = st.delete_replay_frames(id)
         {
             AgentLog::warn_err("replay frames delete", &e.to_string());
-            if let StoreError::ImagesLeft { images, .. } = e {
+            if let StoreError::ImagesLeft { images, unreadable, .. } = e {
                 self.notify_privacy(
                     "Some images are not deleted yet",
-                    &br_core::CommandProcessor::images_left_text(images),
+                    &br_core::CommandProcessor::images_left_text(images, unreadable),
                 );
             }
         }
