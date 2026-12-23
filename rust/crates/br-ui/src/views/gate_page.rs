@@ -147,6 +147,10 @@ fn needs_full(trigger: &str) -> bool {
     }
 }
 
+pub(crate) fn never_runs(trigger: &str, s: &crate::mock::Settings) -> bool {
+    needs_full(trigger) && crate::views::edition::edition(s) == Edition::Lite
+}
+
 fn split_error_lines(msg: &str) -> Vec<String> {
     let lines: Vec<String> = msg
         .lines()
@@ -319,7 +323,7 @@ impl GateView {
     }
 
     fn never_runs_here(&self, r: &GateRuleInfo) -> bool {
-        needs_full(&r.trigger) && crate::views::edition::edition(&self.agent.settings()) == Edition::Lite
+        never_runs(&r.trigger, &self.agent.settings())
     }
 
     fn hint_lite_rules(&mut self) {
