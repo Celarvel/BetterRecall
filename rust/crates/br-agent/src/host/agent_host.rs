@@ -1182,6 +1182,7 @@ impl AgentHost {
                 StartupRegistration::clear_setup_value(SETUP_THEME_VALUE);
             }
         }
+        self.finish_model_updates();
         self.prune_stale_models();
         if s.security.memory_isolation && !self.early_isolation_done.swap(true, Ordering::AcqRel) {
             MemoryIsolation::apply_early(&self.opt.install_dir);
@@ -5331,6 +5332,21 @@ impl AgentHost {
         }
     }
 
+    fn finish_model_updates(&self) {
+        let Ok((catalog, _)) = self.effective_catalog() else {
+            return;
+        };
+        let models_dir = DataPaths::models_dir(&self.opt.home, &self.core.settings().current());
+        match br_fetch::finish_model_updates(&models_dir, &catalog) {
+            Ok(ids) if ids.is_empty() => {}
+            Ok(ids) => AgentLog::info(&format!(
+                "models: finished an update that had stopped halfway: {}",
+                ids.join(", ")
+            )),
+            Err(e) => AgentLog::warn(&format!("models: finishing an update failed: {e}")),
+        }
+    }
+
     pub fn prune_stale_models(&self) {
         let Ok((catalog, _)) = self.effective_catalog() else {
             return;
@@ -5834,6 +5850,7 @@ impl AgentHost {
             update_applying: Some(&|| self.updater.is_applying()),
             needed: Some(&needed_ids),
             audio: &[],
+            worker: Some(&self.supervisor),
         };
         let ct = self.cts.token();
         let mut last_phase = String::new();
@@ -7516,6 +7533,7 @@ impl AgentControl for AgentHost {
             update_applying: Some(&|| self.updater.is_applying()),
             needed: Some(&needed_ids),
             audio: &audio_ids,
+            worker: Some(&self.supervisor),
         };
         let variants = target.eq_ignore_ascii_case("variants");
         let mut components = if variants {

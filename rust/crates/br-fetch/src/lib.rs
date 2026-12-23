@@ -11,8 +11,8 @@ pub mod selection;
 pub use catalog::{Catalog, CatalogFile, Component, LITE_EMBEDDER, ModelSet};
 pub use download::{
     ComponentState, DOWNLOAD_LOCK_FILE, Downloader, FetchProgress, FreeSpaceFn, InstallOptions,
-    InstallReport, ModelsDirLock, NoFetchProgress, StallPolicy, available_disk_space, install_components,
-    installed_state, is_allowed_url, models_download_running, remaining_bytes,
+    InstallReport, ModelsDirLock, NoFetchProgress, StallPolicy, available_disk_space,
+    finish_model_updates, install_components, installed_state, is_allowed_url, models_download_running, remaining_bytes,
     remove_components, remove_components_from_catalog,
 };
 pub use error::FetchError;

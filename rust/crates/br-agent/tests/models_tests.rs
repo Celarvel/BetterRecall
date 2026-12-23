@@ -487,6 +487,7 @@ fn c7_models_download_rechecks_update_downloading_and_clears_flag() {
         update_applying: None,
         needed: None,
         audio: &[],
+        worker: None,
     };
 
     let err = match br_agent::host::download_models(
@@ -536,6 +537,7 @@ fn models_download_refused_while_update_applies_s2_9p3() {
         update_applying: Some(&applying),
         needed: None,
         audio: &[],
+        worker: None,
     };
     let res = br_agent::host::download_models(
         &ctx,

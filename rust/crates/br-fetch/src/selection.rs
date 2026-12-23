@@ -355,6 +355,14 @@ pub fn remove_from_shared_folder(models_dir: &Path, catalog: &Catalog) -> bool {
     for comp in &catalog.components {
         let dir = models_dir.join(&comp.id);
         if validate_component_id(&comp.id).is_ok() && is_plain_dir(&dir) {
+            for staged in update_dirs(&dir) {
+                remove_listed_files(&staged, comp);
+                let ready = staged.join(crate::download::UPDATE_READY_FILE);
+                if fs::symlink_metadata(&ready).is_ok_and(|m| m.is_file() && m.len() == 0) {
+                    let _ = fs::remove_file(&ready);
+                }
+                let _ = fs::remove_dir(&staged);
+            }
             remove_listed_files(&dir, comp);
             let _ = fs::remove_dir(&dir);
         }
@@ -437,7 +445,20 @@ fn remove_own_state_files(models_dir: &Path) {
     }
 }
 
-fn old_manifest_in_use(dir: &Path, comp: &Component) -> bool {
+pub(crate) fn update_dirs(comp_dir: &Path) -> Vec<PathBuf> {
+    fs::read_dir(comp_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            e.file_name().to_string_lossy().starts_with(crate::download::UPDATE_DIR_PREFIX)
+                && e.file_type().is_ok_and(|t| t.is_dir())
+        })
+        .map(|e| e.path())
+        .collect()
+}
+
+pub(crate) fn old_manifest_in_use(dir: &Path, comp: &Component) -> bool {
     let Some(want) = comp.files.iter().find(|f| f.path == "manifest.json") else {
         return false;
     };

@@ -152,7 +152,10 @@ pub struct InstallOptions {
     pub downloader: Downloader,
     pub free_space: FreeSpaceFn,
     pub wait_for_other_download: bool,
+    pub switch_with: Option<SwitchFn>,
 }
+
+pub type SwitchFn = Box<dyn Fn(&mut dyn FnMut())>;
 
 pub const DOWNLOAD_LOCK_FILE: &str = ".download.lock";
 
@@ -224,11 +227,17 @@ impl InstallOptions {
             }),
             free_space: Box::new(available_disk_space),
             wait_for_other_download: false,
+            switch_with: None,
         }
     }
 
     pub fn waiting_for_other_download(mut self) -> Self {
         self.wait_for_other_download = true;
+        self
+    }
+
+    pub fn switching_with(mut self, run: impl Fn(&mut dyn FnMut()) + 'static) -> Self {
+        self.switch_with = Some(Box::new(run));
         self
     }
 
@@ -557,7 +566,7 @@ impl Downloader {
                 }
             }
 
-            out.flush()
+            out.sync_all()
                 .map_err(|e| FetchError::io(format!("flushing {}", part.display()), e))?;
             drop(out);
 
@@ -996,10 +1005,17 @@ pub fn install_components(
     let mut pending: Vec<PendingFile<'_>> = Vec::new();
     let mut skipped_files = 0usize;
     let mut bytes_to_fetch = 0u64;
+    let mut updates: Vec<(&Component, PathBuf)> = Vec::new();
 
     for comp in &components {
         validate_component_id(&comp.id)?;
         let comp_dir = models_dir.join(&comp.id);
+        let staged = update_dir(&comp_dir, comp);
+        drop_other_updates(&comp_dir, staged.as_deref())?;
+        if let Some(dir) = &staged {
+            remove_file_if_exists(&dir.join(UPDATE_READY_FILE))?;
+            updates.push((comp, dir.clone()));
+        }
 
         let ordered = comp
             .files
@@ -1014,6 +1030,14 @@ pub fn install_components(
             validate_rel_path(&file.path)?;
             let dest = comp_dir.join(&file.path);
             if file_matches_catalog(&dest, file.size, &file.sha256, cancel)? {
+                skipped_files += 1;
+                continue;
+            }
+            let dest = match &staged {
+                Some(dir) => dir.join(&file.path),
+                None => dest,
+            };
+            if staged.is_some() && file_matches_catalog(&dest, file.size, &file.sha256, cancel)? {
                 skipped_files += 1;
                 continue;
             }
@@ -1075,11 +1099,105 @@ pub fn install_components(
         bytes_downloaded = bytes_downloaded.saturating_add(item.remaining);
     }
 
+    if !updates.is_empty() {
+        for (_, staged) in &updates {
+            write_synced(&staged.join(UPDATE_READY_FILE))?;
+        }
+        let mut switched = Ok(());
+        let mut switch = || {
+            switched = updates
+                .iter()
+                .try_for_each(|(comp, staged)| switch_update(&models_dir.join(&comp.id), staged, comp));
+        };
+        match &opts.switch_with {
+            Some(run) => run(&mut switch),
+            None => switch(),
+        }
+        switched?;
+    }
+
     Ok(InstallReport {
         downloaded_files,
         skipped_files,
         bytes_downloaded,
     })
+}
+
+pub(crate) const UPDATE_DIR_PREFIX: &str = ".update-";
+pub(crate) const UPDATE_READY_FILE: &str = "ready";
+const SWITCH_RETRY_FOR: Duration = Duration::from_secs(5);
+
+fn update_dir(comp_dir: &Path, comp: &Component) -> Option<PathBuf> {
+    let manifest = comp.files.iter().find(|f| f.path == "manifest.json")?;
+    crate::selection::old_manifest_in_use(comp_dir, comp)
+        .then(|| comp_dir.join(format!("{UPDATE_DIR_PREFIX}{}", manifest.sha256.get(..12).unwrap_or("0"))))
+}
+
+fn drop_other_updates(comp_dir: &Path, current: Option<&Path>) -> Result<(), FetchError> {
+    for dir in crate::selection::update_dirs(comp_dir) {
+        if Some(dir.as_path()) != current {
+            fs::remove_dir_all(&dir)
+                .map_err(|e| FetchError::io(format!("removing {}", dir.display()), e))?;
+        }
+    }
+    Ok(())
+}
+
+fn write_synced(path: &Path) -> Result<(), FetchError> {
+    path.parent()
+        .map_or(Ok(()), fs::create_dir_all)
+        .and_then(|()| File::create(path))
+        .and_then(|f| f.sync_all())
+        .map_err(|e| FetchError::io(format!("creating {}", path.display()), e))
+}
+
+fn switch_update(comp_dir: &Path, staged: &Path, comp: &Component) -> Result<(), FetchError> {
+    let started = Instant::now();
+    let last = |f: &&crate::CatalogFile| f.path == "manifest.json";
+    let ordered = comp.files.iter().filter(|f| !last(f)).chain(comp.files.iter().filter(last));
+    for file in ordered {
+        validate_rel_path(&file.path)?;
+        let from = staged.join(&file.path);
+        if !from.is_file() {
+            continue;
+        }
+        let to = comp_dir.join(&file.path);
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| FetchError::io(format!("creating {}", parent.display()), e))?;
+        }
+        loop {
+            match rename_part(&from, &to) {
+                Err(FetchError::FileOpen { .. }) if started.elapsed() < SWITCH_RETRY_FOR => {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                other => break other?,
+            }
+        }
+    }
+    fs::remove_dir_all(staged).map_err(|e| FetchError::io(format!("removing {}", staged.display()), e))
+}
+
+pub fn finish_model_updates(models_dir: &Path, catalog: &Catalog) -> Result<Vec<String>, FetchError> {
+    let ready: Vec<(&Component, PathBuf)> = catalog
+        .components
+        .iter()
+        .filter(|c| validate_component_id(&c.id).is_ok())
+        .filter_map(|c| Some((c, update_dir(&models_dir.join(&c.id), c)?)))
+        .filter(|(_, staged)| staged.join(UPDATE_READY_FILE).is_file())
+        .collect();
+    if ready.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(_lock) = ModelsDirLock::try_acquire(models_dir)? else {
+        return Err(FetchError::InUse);
+    };
+    let mut done = Vec::new();
+    for (comp, staged) in ready {
+        switch_update(&models_dir.join(&comp.id), &staged, comp)?;
+        done.push(comp.id.clone());
+    }
+    Ok(done)
 }
 
 pub fn remove_components(models_dir: &Path, ids: &[&str]) -> Result<(), FetchError> {
@@ -1141,18 +1259,27 @@ pub fn remaining_bytes(models_dir: &Path, comp: &Component, verify_hash: bool) -
     if !selection.wants_component(&comp.id) {
         return 0;
     }
+    let staged = update_dir(&comp_dir, comp);
+    let done = |dest: &Path, f: &crate::CatalogFile| {
+        if verify_hash {
+            file_matches_catalog(dest, f.size, &f.sha256, &|| false).unwrap_or(false)
+        } else {
+            fs::metadata(dest).is_ok_and(|m| m.is_file() && m.len() == f.size)
+        }
+    };
     comp.files
         .iter()
         .filter(|f| selection.wants_file(&comp.id, f))
         .map(|f| {
-            let dest = comp_dir.join(&f.path);
-            let done = if verify_hash {
-                file_matches_catalog(&dest, f.size, &f.sha256, &|| false).unwrap_or(false)
-            } else {
-                fs::metadata(&dest).is_ok_and(|m| m.is_file() && m.len() == f.size)
-            };
-            if done {
+            let mut dest = comp_dir.join(&f.path);
+            if done(&dest, f) {
                 return 0;
+            }
+            if let Some(dir) = &staged {
+                dest = dir.join(&f.path);
+                if done(&dest, f) {
+                    return 0;
+                }
             }
             let part_len = fs::metadata(part_path(&dest)).map_or(0, |m| m.len());
             if part_len <= f.size {

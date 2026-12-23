@@ -6,6 +6,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -19,6 +20,7 @@ use br_fetch::{
 };
 
 use crate::util::AgentLog;
+use crate::worker::WorkerSupervisor;
 
 const COMPONENT_META: [(&str, &str, &str); 10] = [
     ("embeddinggemma-2", "BetterRecall Embedding 1.0", "Search"),
@@ -591,6 +593,7 @@ pub struct DownloadContext<'a> {
     pub update_applying: Option<&'a dyn Fn() -> bool>,
     pub needed: Option<&'a [String]>,
     pub audio: &'a [&'a str],
+    pub worker: Option<&'a Arc<WorkerSupervisor>>,
 }
 
 pub fn resolve_download<'a>(
@@ -674,6 +677,15 @@ pub fn download_claimed(
         opts = opts.with_downloader(
             Downloader::new().with_retry_delays(vec![Duration::from_millis(10)]),
         );
+    }
+
+    if let Some(worker) = ctx.worker {
+        let worker = Arc::clone(worker);
+        opts = opts.switching_with(move |switch| {
+            AgentLog::info("models: stopping the worker to put the new model files in place");
+            let _hold = worker.hold_stopped();
+            switch();
+        });
     }
 
     let before: HashMap<String, ComponentState> = installed_state(ctx.models_dir, ctx.catalog)
