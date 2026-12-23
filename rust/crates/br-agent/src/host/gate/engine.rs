@@ -474,6 +474,10 @@ impl GateEngine {
         self.send(SchedMsg::Event(e));
     }
 
+    pub fn event_for(&self, e: GateEvent, rules: Vec<String>) {
+        self.send(SchedMsg::EventFor(e, rules));
+    }
+
     pub fn run(
         &self,
         rule: &str,
@@ -623,6 +627,7 @@ enum SchedMsg {
     Load(RuleSet),
     SetConfig(GateConfig),
     Event(GateEvent),
+    EventFor(GateEvent, Vec<String>),
     EmittedMessage {
         name: String,
         payload: Value,
@@ -674,6 +679,7 @@ struct ActionJob {
     cfg: GateConfig,
     timeout: Duration,
     action_cancel: Arc<AtomicBool>,
+    action_done: Arc<AtomicBool>,
     run_cancel: Arc<AtomicBool>,
     kind: ActionJobKind,
 }
@@ -1123,6 +1129,7 @@ fn action_worker(
             host.audit(&line, res.is_ok());
         }
 
+        job.action_done.store(true, Ordering::Release);
         let _ = tx_back.send(SchedMsg::ActionDone {
             run_id: job.run_id,
             token: job.token,
@@ -1234,6 +1241,7 @@ enum WaitState {
     WaitingForAction {
         token: u64,
         action_cancel: Arc<AtomicBool>,
+        done: Arc<AtomicBool>,
     },
     WaitingForMsg {
         token: u64,
@@ -1521,6 +1529,11 @@ impl Scheduler {
                 self.handle_event(ev, 0);
                 false
             }
+            SchedMsg::EventFor(ev, rules) => {
+                let taint = event_taint(&ev);
+                self.dispatch_event(ev, 0, taint, Some(&rules));
+                false
+            }
             SchedMsg::EmittedMessage { name, payload, hop, tainted, taint } => {
                 if hop > MAX_MESSAGE_HOPS {
                     self.host.log(
@@ -1533,6 +1546,7 @@ impl Scheduler {
                     GateEvent::Message { name, payload, origin: MessageOrigin::Rule, tainted },
                     hop,
                     taint,
+                    None,
                 );
                 false
             }
@@ -2069,10 +2083,10 @@ impl Scheduler {
 
     fn handle_event(&mut self, ev: GateEvent, hop: u8) {
         let taint = event_taint(&ev);
-        self.dispatch_event(ev, hop, taint);
+        self.dispatch_event(ev, hop, taint, None);
     }
 
-    fn dispatch_event(&mut self, ev: GateEvent, hop: u8, taint: TaintMap) {
+    fn dispatch_event(&mut self, ev: GateEvent, hop: u8, taint: TaintMap, only: Option<&[String]>) {
         let payload = clamp_json_payload(event_to_payload(&ev));
         // PRIVACY: messages from other programs or MCP reach only triggers that opt in; never wait_for or cancel_on.
         if let GateEvent::Message { ref name, origin: MessageOrigin::Rule, tainted, .. } = ev {
@@ -2086,6 +2100,7 @@ impl Scheduler {
             .iter()
             .enumerate()
             .filter(|(_, rt)| rt.def.enabled && event_matches(&ev, &rt.def.trigger.kind))
+            .filter(|(_, rt)| only.is_none_or(|names| names.contains(&rt.def.name)))
             .map(|(i, _)| i)
             .collect();
 
@@ -2453,11 +2468,13 @@ impl Scheduler {
                         let WaitState::WaitingForAction {
                             token: t,
                             ref action_cancel,
+                            ref done,
                         } = r.wait
                         else {
                             return None;
                         };
-                        if t != token {
+                        // LOCK: a step that has ended keeps its result, also when this thread was held up and its timer is read before that result.
+                        if t != token || done.load(Ordering::Acquire) {
                             return None;
                         }
                         let label = r
@@ -3830,11 +3847,13 @@ impl Scheduler {
             .unwrap_or(DEFAULT_ACTION_TIMEOUT_MS)
             .clamp(GateLimits::MIN_TIMER_MS, MAX_ACTION_TIMEOUT_MS);
         let action_cancel = Arc::new(AtomicBool::new(false));
+        let action_done = Arc::new(AtomicBool::new(false));
         let (rule_name, run_cancel) = match self.runs.get_mut(&run_id) {
             Some(run) => {
                 run.wait = WaitState::WaitingForAction {
                     token,
                     action_cancel: action_cancel.clone(),
+                    done: action_done.clone(),
                 };
                 (run.rule_name.clone(), run.cancel.clone())
             }
@@ -3852,6 +3871,7 @@ impl Scheduler {
             cfg: self.cfg.clone(),
             timeout: Duration::from_millis(eff_ms),
             action_cancel,
+            action_done,
             run_cancel,
             kind,
         };
@@ -3867,7 +3887,7 @@ impl Scheduler {
         let mut hits: Vec<(u64, u64)> = Vec::new();
         for (id, run) in self.runs.iter_mut() {
             run.images.clear();
-            let WaitState::WaitingForAction { token, action_cancel } = &run.wait else {
+            let WaitState::WaitingForAction { token, action_cancel, .. } = &run.wait else {
                 continue;
             };
             let Some(step) = run.stack.last().and_then(|f| f.steps.get(f.idx)) else {
@@ -3887,7 +3907,7 @@ impl Scheduler {
     fn drop_integration_sends(&mut self, webhooks_off: bool, home_assistant_off: bool) {
         let mut hits: Vec<(u64, u64, &'static str)> = Vec::new();
         for (id, run) in &self.runs {
-            let WaitState::WaitingForAction { token, action_cancel } = &run.wait else {
+            let WaitState::WaitingForAction { token, action_cancel, .. } = &run.wait else {
                 continue;
             };
             let Some(step) = run.stack.last().and_then(|f| f.steps.get(f.idx)) else {
@@ -3912,7 +3932,7 @@ impl Scheduler {
         for (run_id, (token, host)) in self.remote_http.drain() {
             let disallowed = all || !allow_hosts.iter().any(|h| h.trim().eq_ignore_ascii_case(&host));
             if disallowed {
-                if let Some(RunState { wait: WaitState::WaitingForAction { token: t, action_cancel }, .. }) = self.runs.get(&run_id)
+                if let Some(RunState { wait: WaitState::WaitingForAction { token: t, action_cancel, .. }, .. }) = self.runs.get(&run_id)
                     && *t == token
                 {
                     action_cancel.store(true, Ordering::Release);
@@ -5379,6 +5399,60 @@ mod tests {
     struct FakeHost {
         notes: Mutex<Vec<String>>,
         vars: Mutex<String>,
+        hold_log: Mutex<Option<HeldLog>>,
+    }
+
+    type HeldLog = (String, mpsc::Sender<()>, mpsc::Receiver<()>);
+    type HeldState = Arc<(Mutex<(Vec<String>, Vec<String>)>, std::sync::Condvar)>;
+
+    struct HeldServer {
+        addr: std::net::SocketAddr,
+        state: HeldState,
+    }
+
+    impl HeldServer {
+        fn start() -> HeldServer {
+            use std::io::{Read, Write};
+            let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = server.local_addr().unwrap();
+            let state = Arc::new((Mutex::new((Vec::new(), Vec::new())), std::sync::Condvar::new()));
+            let shared = state.clone();
+            thread::spawn(move || {
+                for mut conn in server.incoming().flatten() {
+                    let shared: HeldState = shared.clone();
+                    thread::spawn(move || {
+                        let mut buf = [0u8; 4096];
+                        let n = conn.read(&mut buf).unwrap_or(0);
+                        let path = String::from_utf8_lossy(&buf[..n]).split(' ').nth(1).unwrap_or("").to_string();
+                        let mut g = shared.0.lock().unwrap();
+                        g.0.push(path.clone());
+                        shared.1.notify_all();
+                        let (g, out) = shared.1.wait_timeout_while(g, Duration::from_secs(60), |s| !s.1.contains(&path)).unwrap();
+                        drop(g);
+                        if !out.timed_out() {
+                            let _ = conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+                        }
+                    });
+                }
+            });
+            HeldServer { addr, state }
+        }
+
+        fn wait_for(&self, paths: &[&str]) {
+            let g = self.state.0.lock().unwrap();
+            let all = |s: &mut (Vec<String>, Vec<String>)| !paths.iter().all(|p| s.0.iter().any(|x| x == p));
+            let timed_out = self.state.1.wait_timeout_while(g, Duration::from_secs(20), all).unwrap().1.timed_out();
+            assert!(!timed_out, "{paths:?} not asked for");
+        }
+
+        fn asked(&self, path: &str) -> bool {
+            self.state.0.lock().unwrap().0.iter().any(|p| p == path)
+        }
+
+        fn answer(&self, path: &str) {
+            self.state.0.lock().unwrap().1.push(path.to_string());
+            self.state.1.notify_all();
+        }
     }
 
     impl GateHost for FakeHost {
@@ -5388,7 +5462,13 @@ mod tests {
         fn notify(&self, _title: &str, text: &str) {
             self.notes.lock().unwrap().push(text.to_string());
         }
-        fn log(&self, _level: GateLogLevel, _line: &str) {}
+        fn log(&self, _level: GateLogLevel, line: &str) {
+            let hold = self.hold_log.lock().unwrap().take_if(|h| line.starts_with(&h.0) && line.contains(" ms"));
+            if let Some((_, held, release)) = hold {
+                let _ = held.send(());
+                let _ = release.recv_timeout(Duration::from_secs(20));
+            }
+        }
         fn save_vars(&self, vars_json: &str) {
             *self.vars.lock().unwrap() = vars_json.to_string();
         }
@@ -5579,26 +5659,53 @@ step = [{ powershell = { command = "if ($args[0] -like '*Start-Process*') { exit
     #[test]
     fn long_steps_neither_time_out_nor_block_other_rules() {
         let _why = br_testwhy::why!("s20 E11: two long program steps held both workers while every other step's timeout already ran in the queue, so notifications of other rules failed with 'timed out' without ever running; the clock starts when a worker takes the step and quick steps have their own worker");
-        let ping = |name: &str, n: u32, timeout: &str| {
-            format!("[[rule]]\nname = \"{name}\"\ntrigger = {{ active = true }}\nstep = [{{ timeout = \"{timeout}\", program = {{ path = \"C:\\\\Windows\\\\System32\\\\PING.EXE\", args = [\"-n\", \"{n}\", \"127.0.0.1\"] }} }}]\n")
+        let web = HeldServer::start();
+        let get = |name: &str, on: &str, timeout: &str| {
+            format!("[[rule]]\nname = \"{name}\"\ntrigger = {{ {on} = true }}\nstep = [{{ timeout = \"{timeout}\", http = {{ url = \"http://{}/{name}\" }} }}]\n", web.addr)
         };
-        let rig = Rig::new("lanes", &format!("{}{}", ping("long1", 5, "30s"), ping("long2", 5, "30s")));
-        rig.engine.event(GateEvent::Active);
-        thread::sleep(Duration::from_millis(500));
-        rig.load(&format!(
+        let rig = Rig::new("lanes", &format!(
             "{}{}{}{}[[rule]]\nname = \"note\"\ntrigger = {{ idle = true }}\nstep = [{{ notify = {{ text = \"quick\" }} }}]\n",
-            ping("long1", 5, "30s"),
-            ping("long2", 5, "30s"),
-            ping("queued", 1, "1s").replace("active", "idle"),
-            ping("slow", 9, "1s").replace("active", "locked"),
+            get("long1", "active", "60s"),
+            get("long2", "active", "60s"),
+            get("queued", "idle", "5s"),
+            get("slow", "locked", "1s"),
         ));
+        rig.engine.event(GateEvent::Active);
+        web.wait_for(&["/long1", "/long2"]);
+        let queued_at = Instant::now();
         rig.engine.event(GateEvent::Idle);
         assert_eq!(rig.result("note"), "ok");
         assert!(rig.engine.history("long1").is_empty() && rig.engine.history("long2").is_empty(), "the notification ran beside the long steps");
+        thread::sleep(Duration::from_millis(5_500).saturating_sub(queued_at.elapsed()));
+        assert!(!web.asked("/queued") && rig.engine.history("queued").is_empty(), "it waits for a worker, longer than its own timeout");
+        web.answer("/queued");
+        web.answer("/long1");
+        web.answer("/long2");
         assert_eq!(rig.result("queued"), "ok", "waiting for a worker does not count as run time");
         assert_eq!((rig.result("long1").as_str(), rig.result("long2").as_str()), ("ok", "ok"));
         rig.engine.event(GateEvent::Locked);
         assert_eq!(rig.result("slow"), "error: timed out", "a running step still ends at its timeout");
+    }
+
+    #[test]
+    fn a_finished_step_never_times_out_because_the_scheduler_was_held_up() {
+        let _why = br_testwhy::why!("long_steps review 2026-12-23: the scheduler reads due timers before waiting results, so a step that had ended in time was recorded as 'timed out' (and could be retried, sent twice) when the scheduler thread was held up; a worker marks the step as ended before it sends the result");
+        let web = HeldServer::start();
+        let rig = Rig::new("heldup", &format!(
+            "[[rule]]\nname = \"step\"\ntrigger = {{ active = true }}\nstep = [{{ timeout = \"4s\", http = {{ url = \"http://{}/step\" }} }}]\n[[rule]]\nname = \"block\"\ntrigger = {{ idle = true }}\nstep = []\n",
+            web.addr
+        ));
+        rig.engine.event(GateEvent::Active);
+        web.wait_for(&["/step"]);
+        let asked_at = Instant::now();
+        let (held, release) = (mpsc::channel(), mpsc::channel());
+        *rig.host.hold_log.lock().unwrap() = Some(("gate run block".to_string(), held.0, release.1));
+        rig.engine.event(GateEvent::Idle);
+        held.1.recv_timeout(Duration::from_secs(20)).expect("the scheduler thread is held in its log call");
+        web.answer("/step");
+        thread::sleep(Duration::from_millis(4_500).saturating_sub(asked_at.elapsed()));
+        release.0.send(()).unwrap();
+        assert_eq!(rig.result("step"), "ok");
     }
 
     #[test]

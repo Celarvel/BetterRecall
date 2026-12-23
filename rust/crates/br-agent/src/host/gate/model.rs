@@ -647,6 +647,26 @@ impl RuleSet {
         self.rules.iter().find(|r| r.name == name).map(|r| r.mcp)
     }
 
+    // PRIVACY: a capture rule counts as free of screen text only when every mention of the payload names a field that is not the text; anything else, also the whole payload, waits for the sensitive-image check.
+    pub fn capture_rules(&self, uses_text: bool) -> Vec<(String, String)> {
+        self.rules
+            .iter()
+            .filter(|r| r.enabled)
+            .filter_map(|r| {
+                let TriggerKind::Capture { text_contains, text_matches, .. } = &r.trigger.kind else {
+                    return None;
+                };
+                let shape = format!("{r:?}");
+                let mut rest = shape.clone();
+                for field in ["id", "ts", "delay_ms", "kind", "app", "title", "entities"] {
+                    rest = rest.replace(&format!("Field(Ident(\"payload\"), \"{field}\")"), "");
+                }
+                let text = text_contains.is_some() || text_matches.is_some() || rest.contains("Ident(\"payload\")");
+                (text == uses_text).then(|| (r.name.clone(), shape))
+            })
+            .collect()
+    }
+
     pub fn has_capture_rules(&self) -> bool {
         self.rules
             .iter()
@@ -3165,6 +3185,41 @@ fn trigger_summary(kind: &TriggerKind) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_rules_that_mention_the_text_in_any_way_are_told_apart() {
+        let _why = br_testwhy::why!("B4 review G1: a rule counts as free of screen text only when it names other payload fields; the whole payload, an index, a condition, an error step or a nested step must count as using the text");
+        let uses = |rule: &str| {
+            let set = RuleSet::parse(&format!("version = 1\n[vars]\nv = \"\"\n[[rule]]\nname = \"r\"\n{rule}\n")).unwrap_or_else(|e| panic!("{e:?} {rule}"));
+            let (text, plain) = (set.capture_rules(true).len(), set.capture_rules(false).len());
+            assert_eq!(text + plain, 1, "{rule}");
+            text == 1
+        };
+        let step = |s: &str| format!("trigger = {{ capture = true }}\nstep = [{s}]");
+        for rule in [
+            "trigger = { capture = { text_contains = \"a\" } }\nstep = []".to_string(),
+            "trigger = { capture = { text_matches = \"a\" } }\nstep = []".to_string(),
+            "trigger = { capture = true, when = \"len(payload.text) > 3\" }\nstep = []".to_string(),
+            step("{ notify = { text = \"{{ payload.text }}\" } }"),
+            step("{ notify = { text = \"{{ payload }}\" } }"),
+            step("{ notify = { text = \"{{ payload['te' + 'xt'] }}\" } }"),
+            step("{ set = { v = \"payload\" } }"),
+            step("{ if = \"payload.text contains 'a'\", notify = { text = \"x\" } }"),
+            step("{ powershell = { command = \"exit 0\", args = [\"{{ payload.text }}\"] } }"),
+            step("{ emit = { message = \"m\", payload = { a = \"{{ payload.text }}\" } } }"),
+            step("{ notify = { text = \"x\" }, on_error = [{ notify = { text = \"{{ payload.text }}\" } }] }"),
+            step("{ parallel = [[{ notify = { text = \"{{ payload.text }}\" } }]] }"),
+        ] {
+            assert!(uses(&rule), "{rule}");
+        }
+        for rule in [
+            step("{ notify = { text = \"{{ payload.title }} {{ payload.app }} {{ payload.id }} {{ payload.ts }}\" } }"),
+            "trigger = { capture = { app = \"a.exe\", title_contains = \"text\", entity = \"email\" }, when = \"payload.delay_ms < 5\" }\nstep = []".to_string(),
+            step("{ notify = { text = \"payload.text\" } }"),
+        ] {
+            assert!(!uses(&rule), "{rule}");
+        }
+    }
 
     #[test]
     fn text_matches_and_model_trigger_limits() {
