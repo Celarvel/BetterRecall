@@ -209,6 +209,7 @@ fn key_id(prefix: &'static str, key: &'static str) -> ElementId {
 enum SettingsDialog {
     ConfirmCloudEnable { provider_label: String },
     ConfirmCloudProvider { provider: String },
+    ConfirmCloudModel { model: String },
     ConfirmGateEnable,
     ConfirmShotsEnable,
     ConfirmShotsNoConfirm,
@@ -396,13 +397,19 @@ pub fn render_turn_on_dialog(
     )
 }
 
-// PRIVACY: moving AI Features from this PC to a cloud provider needs the same warning as turning them on with one.
+// PRIVACY: moving AI Features to a cloud provider the user has not accepted yet needs the same warning as turning them on with it.
 fn provider_ends_guarantee(original: &crate::mock::Settings, working: &crate::mock::Settings, picked: &str) -> bool {
     let mut next = working.ai.clone();
     next.provider = picked.to_string();
-    crate::mock::ai_ends_guarantee(&next)
-        && !crate::mock::ai_ends_guarantee(&working.ai)
-        && !crate::mock::ai_ends_guarantee(&original.ai)
+    let accepted = |ai: &crate::mock::AiSettings| crate::mock::ai_ends_guarantee(ai) && ai.provider == picked;
+    crate::mock::ai_ends_guarantee(&next) && !accepted(&working.ai) && !accepted(&original.ai)
+}
+
+fn local_model_ends_guarantee(original: &crate::mock::Settings, working: &crate::mock::Settings, picked: &str) -> bool {
+    let mut next = working.ai.clone();
+    next.model = picked.to_string();
+    let accepted = |ai: &crate::mock::AiSettings| crate::mock::local_ai_in_cloud(ai) && ai.model == picked;
+    crate::mock::local_ai_in_cloud(&next) && !accepted(&working.ai) && !accepted(&original.ai)
 }
 
 fn dialog_drops_on_lock(d: &SettingsDialog) -> bool {
@@ -3872,7 +3879,9 @@ impl SettingsShellView {
     }
 
     fn pick_dropdown(&mut self, key: &'static str, val: String) {
-        if key == LOCAL_MODEL_KEY {
+        if key == LOCAL_MODEL_KEY && local_model_ends_guarantee(&self.editor.original, &self.editor.working, &val) {
+            self.dialog = Some(SettingsDialog::ConfirmCloudModel { model: val });
+        } else if key == LOCAL_MODEL_KEY {
             self.pick_local_model(&val);
         } else if key == "ocr.engine" {
             if let Some(pick) = OcrEngineChoice::from_value(&val) {
@@ -4075,6 +4084,28 @@ impl SettingsShellView {
                     cx.listener(move |this, _, _, cx| {
                         this.dialog = None;
                         this.editor.set_choice("ai.provider", provider.clone());
+                        cx.notify();
+                    }),
+                    cx.listener(|this, _, _, cx| {
+                        this.dialog = None;
+                        cx.notify();
+                    }),
+                ))
+            }
+            SettingsDialog::ConfirmCloudModel { model } => {
+                let w = TurnOnWarning::Cloud { provider_label: model.clone() };
+                let model = model.clone();
+                Some(render_content_dialog_scroll(
+                    "settings-ai-model-confirm",
+                    w.title(),
+                    body(w.message()).text_color(t.text_primary).into_any_element(),
+                    tr("Switch and end guarantee"),
+                    tr("Cancel"),
+                    true,
+                    t,
+                    cx.listener(move |this, _, _, cx| {
+                        this.dialog = None;
+                        this.pick_local_model(&model);
                         cx.notify();
                     }),
                     cx.listener(|this, _, _, cx| {
@@ -7119,7 +7150,7 @@ mod passphrase_note_tests {
 
 #[cfg(test)]
 mod cloud_consent_tests {
-    use super::{TurnOnWarning, provider_ends_guarantee};
+    use super::{TurnOnWarning, local_model_ends_guarantee, provider_ends_guarantee};
     use crate::mock::Settings;
 
     #[test]
@@ -7152,7 +7183,24 @@ mod cloud_consent_tests {
 
         let mut cloud = saved.clone();
         cloud.ai.provider = "gemini".to_string();
-        assert!(!provider_ends_guarantee(&cloud, &cloud, "claude"));
-        assert!(!provider_ends_guarantee(&cloud, &saved, "claude"), "the saved provider is already a cloud one");
+        assert!(!provider_ends_guarantee(&cloud, &saved, "gemini"), "back to the saved provider");
+    }
+
+    #[test]
+    fn another_cloud_provider_or_a_cloud_model_asks_again_r4() {
+        let _why = br_testwhy::why!("s21 H review R4: the accepted warning names one provider, but moving to another cloud provider, or picking a model that runs in the cloud under Local AI, asked nothing");
+        let mut saved = Settings::default();
+        saved.ai.enabled = true;
+        saved.ai.provider = "gemini".to_string();
+        assert!(provider_ends_guarantee(&saved, &saved, "claude"));
+        assert!(!provider_ends_guarantee(&saved, &saved, "gemini"));
+        saved.ai.provider = "local".to_string();
+        saved.ai.model = "llama3.2:3b".to_string();
+        assert!(local_model_ends_guarantee(&saved, &saved, "gpt-oss:120b-cloud"));
+        assert!(!local_model_ends_guarantee(&saved, &saved, "qwen3:8b"));
+        saved.ai.model = "gpt-oss:120b-cloud".to_string();
+        assert!(!local_model_ends_guarantee(&saved, &saved, "gpt-oss:120b-cloud"));
+        saved.ai.enabled = false;
+        assert!(!local_model_ends_guarantee(&saved, &saved, "qwen3:480b-cloud"));
     }
 }
