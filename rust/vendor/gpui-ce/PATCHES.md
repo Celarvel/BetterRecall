@@ -32,16 +32,6 @@ Cause: same cache split as patch 1, but the layout left in `layout` came from a 
 
 Fix: `layout` stores the text, runs, font size and whether the style wraps. In prepaint, after patch 1, if the stored layout is still wider than the box, is not truncated and was not wrapped at the box's width (within 1 px), and the style wraps, the text is shaped again at the box's width and that layout is painted.
 
-## 4. Only the image formats BetterRecall uses (0.8.0)
-
-File: `Cargo.toml` (`default` features, `[dependencies.image]`).
-
-Symptom: the UI linked an AVIF encoder and the EXR, TIFF, DDS, HDR, PNM, QOI, TGA, farbfeld, BMP and ICO codecs.
-
-Cause: `image-default-formats` is in gpui-ce's default features, and gpui_ce_components also asks for those defaults, so br-ui cannot turn it off.
-
-Fix: `image-default-formats` is no longer a default feature, and the `image` dependency names GIF, JPEG, PNG and WebP. An image in another format fails to decode with an error.
-
 ## 4. Wrapped paragraph painted at another width (0.7.1)
 
 File: `src/elements/div/inline.rs` (`InlineParagraph::source`, `InlineParagraph::fit_to_box`, `InlineDivFrameState::prepare_layout`).
@@ -63,3 +53,13 @@ Symptom: the dim behind a dialog flashed when only the status bar was drawn agai
 Cause: gpui-ce keeps the output of page views between frames. In a frame where only the shell renders, the page with the dialog is skipped, so the shell read "no dialog" for that frame.
 
 Fix: a new method marks every kept view to render again in the frame being drawn, without scheduling another frame. The shell calls it when a dialog was shown in the last frame.
+
+## 6. Only the image formats BetterRecall uses (0.8.0)
+
+File: `Cargo.toml` (`default` features, `[dependencies.image]`).
+
+Symptom: the UI linked an AVIF encoder and the EXR, TIFF, DDS, HDR, PNM, QOI, TGA, farbfeld, BMP and ICO codecs.
+
+Cause: `image-default-formats` is in gpui-ce's default features, and gpui_ce_components also asks for those defaults, so br-ui cannot turn it off.
+
+Fix: `image-default-formats` is no longer a default feature, and the `image` dependency names GIF, JPEG, PNG and WebP. An image in another format fails to decode with an error.
