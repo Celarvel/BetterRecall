@@ -31,6 +31,10 @@ Measured on the development PC at `abfd537f` against 0.7.1 at `454ef67b`, median
 | B2 | `13cc93ad` | next jobs, short queue | 369 ms | 0.04 ms | |
 | F22 | `13cc93ad` | longest wait of a capture while vectors are shortened | 9,051 ms | 88.5 ms | whole run 9,051 to 10,865 ms |
 | F22 | `13cc93ad` | extra memory while vectors are shortened | 309 MB | 0.9 MB | |
+| L11 | `13cc93ad` | delete 6 days of captures | 82,970 ms | 9,620 ms | delete 2 hours 1,331 to 1,485 ms |
+| L11 | `13cc93ad` | longest wait of a capture during that delete | 82,970 ms | 2,590 ms | |
+| B3 | `13cc93ad` | hourly thinning after the first of the day | 319 ms | 0.21 ms | first of the day 4,628 to 5,065 ms |
+| L7 | `13cc93ad` | count the store for the status, every 5 s | 1.24 ms | 0.1 ms | store one capture 0.169 to 0.187 ms |
 
 L13 (filter of a text search answered from memory, `13cc93ad`) is no gain: a filtered text search takes 10.2 ms instead of 9.83 ms.
 
@@ -97,7 +101,6 @@ F9 on a hard disk with a cold file cache stays the same (9.6 and 9.3 s).
 
 ### Built, no gain claimed
 
-- B3 (thinning once a day), L7 (counters instead of counting) and L11 (large deletes in steps), all `13cc93ad`: faster in some measured cases and slower in others.
 - C17 (`ef8facd2`): not counted as a gain of its own.
 - A8 (`2dd0011d`) and F13 (`18a6a220`) remove duplicates. A8 is not slower. In F13 the update of the shared model lists is slower.
 
