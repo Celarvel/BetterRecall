@@ -1075,11 +1075,11 @@ impl KeyVault {
             return;
         };
         let want_str = (self.settings)().security.key_protection;
-        let want: &'static str = match want_str.as_str() {
-            Self::MODE_TPM => Self::MODE_TPM,
-            Self::MODE_DPAPI => Self::MODE_DPAPI,
+        let (want, fell_back_dpapi) = match want_str.as_str() {
+            Self::MODE_TPM => (Self::MODE_TPM, false),
+            Self::MODE_DPAPI => (Self::MODE_DPAPI, false),
             "auto" if approved && st.file_mode == Some(Self::MODE_PASSPHRASE) => {
-                self.resolve_new_mode("auto", true)
+                self.resolve_new_mode_detailed("auto", true)
             }
             _ => return,
         };
@@ -1104,6 +1104,7 @@ impl KeyVault {
                     self.delete_own_tpm_key();
                 }
                 self.tpm_key_at_risk.store(false, Ordering::Release);
+                self.dpapi_fallback_notice.store(fell_back_dpapi, Ordering::Release);
                 st.file_mode = Some(want);
             }
             Err(e) => {
