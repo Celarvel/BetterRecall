@@ -10,7 +10,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use br_contracts::gate_names::{GATE_RULE_NAME_ERROR, gate_rule_name_ok};
-use br_contracts::{CaptureMeta, DataPaths, PrivacySettings, PurgeNotice, Settings};
+use br_contracts::edition::is_on;
+use br_contracts::{CaptureMeta, DataPaths, Edition, PrivacySettings, PurgeNotice, Settings};
 use br_core::{
     AgentError, ClientSession, CoreHost, GateCall, GateGuard, GateSource, GateStartOutcome,
     PipeKind,
@@ -748,22 +749,25 @@ impl GateRuntime {
     pub fn capture_event(&self, m: &CaptureMeta) {
         let entities = crate::host::gate_signals::take_entities(m.ts.timestamp_millis(), m.monitor);
         let filter_on = self.core.settings().current().privacy.nsfw_filter;
-        if filter_on {
+        let split = |g: &Inner| g.rules.as_ref().map(|r| r.split_capture_rules(filter_on)).unwrap_or_default();
+        let waits = {
             let mut g = self.lock();
             if g.engine.is_none() || m.ts.timestamp_millis() <= g.ignore_until {
                 return;
             }
-            let rules = g.rules.as_ref().map(|r| r.capture_rules(true)).unwrap_or_default();
-            if !rules.is_empty() {
+            let rules = split(&g).0;
+            let waits = !rules.is_empty();
+            if waits {
                 if g.waiting.len() >= MAX_WAITING_CAPTURES {
                     g.waiting.pop_front();
                     if !std::mem::replace(&mut g.told_waiting_full, true) {
-                        AgentLog::warn("recall gate: too many captures wait for the image check, rules that use screen text miss the oldest");
+                        AgentLog::warn("recall gate: too many captures wait to be indexed, rules that wait for them miss the oldest");
                     }
                 }
                 g.waiting.push_back(WaitingCapture { meta: m.clone(), entities: entities.clone(), rules });
             }
-        }
+            waits
+        };
         // PRIVACY: a capture that is gone reaches no rule, and a purge during the read makes it read again; the text stays out of logs.
         loop {
             let purges = self.lock().purges;
@@ -776,7 +780,10 @@ impl GateRuntime {
                     _ => None,
                 },
                 Some(s) if self.lock().rules.as_ref().is_some_and(|r| r.has_capture_rules()) => match s.get_stored_text(&m.id) {
-                    Ok(None) => return,
+                    Ok(None) => {
+                        self.lock().waiting.retain(|w| w.meta.id != m.id);
+                        return;
+                    }
                     Ok(Some(t)) => Some(t).filter(|t| !t.is_empty()),
                     Err(_) => None,
                 },
@@ -791,16 +798,11 @@ impl GateRuntime {
             }
             let Some(engine) = &g.engine else { return };
             let event = capture_gate_event(m, entities, text);
-            if filter_on {
-                let rules = g.rules.as_ref().map(|r| r.capture_rules(false)).unwrap_or_default();
-                engine.event_for(event, rules.into_iter().map(|(name, _)| name).collect());
-            } else {
-                engine.event(event);
-            }
+            engine.event_for(event, split(&g).1);
             break;
         }
         // LOCK: indexing may have finished before the capture was put on the list, so it is looked at once here.
-        if filter_on {
+        if waits {
             self.capture_checked(&m.id);
         }
     }
@@ -1334,7 +1336,7 @@ impl GateRuntime {
         if let Some(engine) = &g.engine {
             engine.load(set.clone());
         }
-        let now = set.capture_rules(true);
+        let now = [set.capture_rules(true), set.capture_rules(false)].concat();
         for w in &mut g.waiting {
             w.rules.retain(|r| now.contains(r));
         }
@@ -1348,11 +1350,17 @@ impl GateRuntime {
 
     fn list_json(&self) -> Value {
         let g = self.lock();
-        let default_wl = self.core.settings().current().ipc.work_while_locked;
-        let (rules, status) = match &g.engine {
-            Some(e) => (json!(e.list()), json!(e.status())),
-            None => (json!(rule_statuses_off(g.rules.as_ref(), default_wl)), Value::Null),
+        let s = self.core.settings().current();
+        let default_wl = s.ipc.work_while_locked;
+        let (mut rules, status) = match &g.engine {
+            Some(e) => (e.list(), json!(e.status())),
+            None => (rule_statuses_off(g.rules.as_ref(), default_wl), Value::Null),
         };
+        let edition = Edition::parse(&s.inference.edition);
+        let never = g.rules.as_ref().map(|r| r.rules_that_never_start(|f| is_on(f, edition, 0))).unwrap_or_default();
+        for r in rules.iter_mut().filter(|r| r.last_result.is_none() && never.contains(&r.name)) {
+            r.last_result = Some("never runs: its trigger is not part of BetterRecall Lite".to_string());
+        }
         let powerful = g.rules.as_ref().map(|r| r.powerful_rules()).unwrap_or_default();
         drop(g);
         json!({
@@ -1903,6 +1911,11 @@ pub fn app_switch_title(snap: &GuardSnapshot, w: &WindowInfo, p: &PrivacySetting
         return String::new();
     }
     Redactor::apply(&[], &[], RedactionOptions::from_privacy(p), &GuardrailPolicy::filter_title(&w.title, p)).title
+}
+
+pub fn expand_profile(path: &str) -> String {
+    let profile = std::env::var("USERPROFILE").unwrap_or_default();
+    expand_write_folder(path, &profile).map_or_else(|| path.to_string(), |p| p.to_string_lossy().into_owned())
 }
 
 pub fn expand_write_folder(f: &str, profile: &str) -> Option<PathBuf> {

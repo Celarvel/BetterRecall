@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
+use br_contracts::Feature;
 use serde::Serialize;
 use serde_json::{Map, Number, Value};
 use toml_edit::{DocumentMut, Item, Table, Value as TomlValue};
@@ -667,6 +668,57 @@ impl RuleSet {
             .collect()
     }
 
+    // PRIVACY: a rule that uses the text waits only for the sensitive-image check; a rule that reads the stored capture waits always, since nothing can be read before the capture is indexed.
+    pub fn split_capture_rules(&self, filter_on: bool) -> (Vec<(String, String)>, Vec<String>) {
+        let text = self.capture_rules(true).into_iter().map(|r| (r, filter_on));
+        let plain = self.capture_rules(false).into_iter().map(|r| (r, false));
+        let (mut waiting, mut at_once) = (Vec::new(), Vec::new());
+        for (rule, waits) in text.chain(plain) {
+            if waits || self.reads_stored_capture(&rule.0, &mut HashSet::new()) {
+                waiting.push(rule);
+            } else {
+                at_once.push(rule.0);
+            }
+        }
+        (waiting, at_once)
+    }
+
+    fn reads_stored_capture(&self, rule: &str, seen: &mut HashSet<String>) -> bool {
+        seen.insert(rule.to_string())
+            && self.rules.iter().find(|r| r.name == rule).is_some_and(|r| self.steps_read_stored(&r.steps, seen))
+    }
+
+    fn steps_read_stored(&self, steps: &[StepDef], seen: &mut HashSet<String>) -> bool {
+        steps.iter().any(|step| {
+            let here = match &step.action {
+                ActionDef::Ipc { line } => {
+                    let start = line.literal_prefix().to_ascii_lowercase();
+                    let verb = start.split_whitespace().next().unwrap_or("");
+                    matches!(verb, "get" | "thumb" | "latest" | "search" | "timeline") || (line.has_expr() && !start.trim_start().contains(char::is_whitespace))
+                }
+                ActionDef::Screenshot { source, .. } => *source == super::shots::ShotSource::Capture,
+                ActionDef::Call { rule, .. } => self.reads_stored_capture(rule, seen),
+                ActionDef::ForEach { body, .. } => self.steps_read_stored(body, seen),
+                ActionDef::Parallel { branches, .. } => branches.iter().any(|b| self.steps_read_stored(b, seen)),
+                _ => false,
+            };
+            here || self.steps_read_stored(&step.on_error, seen)
+        })
+    }
+
+    pub fn rules_that_never_start(&self, on: impl Fn(Feature) -> bool) -> Vec<String> {
+        let never = |r: &&RuleDef| match &r.trigger.kind {
+            TriggerKind::Transcript { .. } => !on(Feature::Audio),
+            TriggerKind::Capture { kind, entity, .. } => {
+                let audio = kind.as_deref().is_some_and(|k| k.eq_ignore_ascii_case("audio"));
+                let names_only = !entity.is_empty() && !entity.iter().any(|k| matches!(k.as_str(), "email" | "phone" | "card"));
+                (audio && !on(Feature::Audio)) || (names_only && !on(Feature::NameRedaction))
+            }
+            _ => false,
+        };
+        self.rules.iter().filter(|r| r.enabled).filter(never).map(|r| r.name.clone()).collect()
+    }
+
     pub fn has_capture_rules(&self) -> bool {
         self.rules
             .iter()
@@ -1007,7 +1059,10 @@ fn collect_protect(steps: &[StepDef], data_home: &std::path::Path, out: &mut Vec
                 }
                 ProtectScan::program(path.raw(), &raw_args)
             }
-            ActionDef::WriteFile { path, .. } => ProtectScan::write_path(std::path::Path::new(path.raw()), data_home),
+            ActionDef::WriteFile { path, .. } => {
+                let path = crate::host::gate_host::expand_profile(path.raw());
+                ProtectScan::write_path(std::path::Path::new(&path), data_home)
+            },
             ActionDef::ForEach { body, .. } => {
                 collect_protect(body, data_home, out);
                 None
@@ -3219,6 +3274,48 @@ mod tests {
         ] {
             assert!(!uses(&rule), "{rule}");
         }
+    }
+
+    #[test]
+    fn capture_rules_that_read_the_stored_capture_wait_for_it() {
+        let _why = br_testwhy::why!("0.8.0 gate wave 2: a capture rule with a get, latest or stored screenshot step ran before the capture was indexed, so the step found nothing; such a rule waits, also with the sensitive-image filter off and also when a called rule reads it");
+        let waits = |step: &str, filter_on: bool| {
+            let set = RuleSet::parse(&format!("version = 1\n[[rule]]\nname = \"r\"\ntrigger = {{ capture = true }}\nstep = [{step}]\n[[rule]]\nname = \"reader\"\ntrigger = {{ manual = true }}\nstep = [{{ ipc = \"latest\" }}]\n")).unwrap_or_else(|e| panic!("{e:?} {step}"));
+            let (waiting, at_once) = set.split_capture_rules(filter_on);
+            assert_eq!(waiting.len() + at_once.len(), 1, "{step}");
+            waiting.len() == 1
+        };
+        for step in [
+            "{ ipc = \"get {{ payload.id }}\" }",
+            "{ ipc = \"latest\" }",
+            "{ ipc = \"{{ payload.app }} x\" }",
+            "{ call = \"reader\" }",
+            "{ parallel = [[{ ipc = \"thumb {{ payload.id }}\" }]] }",
+            "{ notify = { text = \"x\" }, on_error = [{ ipc = \"get {{ payload.id }}\" }] }",
+            "{ id = \"s\", screenshot = { source = \"capture\", id = \"{{ payload.id }}\" } }",
+        ] {
+            assert!(waits(step, false) && waits(step, true), "{step}");
+        }
+        for step in ["{ ipc = \"pause {{ payload.kind }}\" }", "{ notify = { text = \"{{ payload.app }}\" } }"] {
+            assert!(!waits(step, false) && !waits(step, true), "{step}");
+        }
+        let text = "{ notify = { text = \"{{ payload.text }}\" } }";
+        assert!(!waits(text, false) && waits(text, true));
+    }
+
+    #[test]
+    fn rules_that_cannot_start_in_lite_are_named() {
+        let _why = br_testwhy::why!("sandbox G1: Lite accepted rules for a transcript or for a person or address on screen and never said that they cannot run; the rule list says so");
+        let rule = |name: &str, trigger: &str| format!("[[rule]]\nname = \"{name}\"\ntrigger = {{ {trigger} }}\nstep = []\n");
+        let set = RuleSet::parse(&format!(
+            "version = 1\n{}{}{}{}",
+            rule("speech", "transcript = true"),
+            rule("person", "capture = { entity = \"person\" }"),
+            rule("mixed", "capture = { entity = [\"person\", \"email\"] }"),
+            rule("any", "capture = true"),
+        )).unwrap();
+        assert_eq!(set.rules_that_never_start(|_| false), ["speech", "person"]);
+        assert!(set.rules_that_never_start(|_| true).is_empty());
     }
 
     #[test]

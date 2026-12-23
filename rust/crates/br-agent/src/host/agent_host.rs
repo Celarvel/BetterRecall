@@ -3718,7 +3718,7 @@ impl AgentHost {
 
     pub fn power_event(on_battery: bool, switched: bool, before: Option<u8>, percent: Option<u8>) -> Option<crate::host::gate::GateEvent> {
         let fell = matches!((before, percent), (Some(b), Some(p)) if p < b);
-        (switched || fell).then_some(crate::host::gate::GateEvent::Power { on_battery, percent, before, switched })
+        (switched || fell).then_some(crate::host::gate::GateEvent::Power { on_battery, percent: percent.or(before), before, switched })
     }
 
     pub fn power_mode_tick_at(self: &Arc<Self>, has_battery: bool, raw_on_battery: bool, now: Instant) {

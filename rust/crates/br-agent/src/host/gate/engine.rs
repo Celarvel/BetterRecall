@@ -581,16 +581,23 @@ impl GateEngine {
     }
 
     pub fn set_paused(&self, paused: bool, locked: bool, default_while_locked: bool) {
+        let hold = &self.inner.hold;
+        let flags = [(&hold.default_while_locked, default_while_locked, true), (&hold.locked, locked, false), (&hold.paused, paused, false)];
+        // LOCK: a flag that holds steps follows the message and one that frees them goes before it; a worker that hands a step back always meets a scheduler that knows why, else the two pass the step to and fro and use up the action limit.
+        let store = |frees: bool| {
+            for (flag, value, free_value) in flags {
+                if (value == free_value) == frees {
+                    flag.store(value, Ordering::Release);
+                }
+            }
+        };
+        store(true);
         self.send(SchedMsg::SetPaused {
             paused,
             locked,
             default_while_locked,
         });
-        // LOCK: the flags follow the message, so a step a worker hands back reaches a scheduler that already knows it is held.
-        let hold = &self.inner.hold;
-        hold.default_while_locked.store(default_while_locked, Ordering::Release);
-        hold.locked.store(locked, Ordering::Release);
-        hold.paused.store(paused, Ordering::Release);
+        store(false);
     }
 
     pub fn wait_reply(&self, run_id: u64, timeout: Duration) -> ReplyOutcome {
@@ -3382,7 +3389,7 @@ impl Scheduler {
             }
             ActionDef::WriteFile { path, image: Some(img_id), .. } => {
                 let p = match self.render_tpl(run_id, path, &now_str) {
-                    Ok(s) => s,
+                    Ok(s) => crate::host::gate_host::expand_profile(&s),
                     Err(e) => return StepControl::Failed("write".to_string(), e),
                 };
                 self.dispatch_shot(run_id, step, img_id, "write", dry, ShotOut::File { path: p })
@@ -3393,7 +3400,7 @@ impl Scheduler {
                     self.render_tpl(run_id, path, &now_str),
                     self.render_tpl(run_id, text, &now_str),
                 ) {
-                    (Ok(a), Ok(b)) => (a, b),
+                    (Ok(a), Ok(b)) => (crate::host::gate_host::expand_profile(&a), b),
                     (Err(e), _) | (_, Err(e)) => return StepControl::Failed(label.to_string(), e),
                 };
                 if dry {
@@ -6280,7 +6287,7 @@ step = [{ sleep = "3s" }, { notify = { text = "other" } }]
 
     #[test]
     fn battery_level_rules_fire_once_when_the_level_is_crossed() {
-        let _why = br_testwhy::why!("s21 D3: the agent sent power events without a battery level and only on plug or unplug, so power = { on_battery = true, below = 20 } never fired; the level is sent, and a rule fires when it falls below its value or the power source changes below it");
+        let _why = br_testwhy::why!("s21 D3: the agent sent power events without a battery level and only on plug or unplug, so power = { on_battery = true, below = 20 } never fired; the level is sent, and a rule fires when it falls below its value or the power source changes below it; R7: a switch while the level cannot be read counts with the last known level");
         let kind = |on_battery, below| TriggerKind::Power { on_battery, below };
         let fires = |k: &TriggerKind, on_battery, switched, before, now| {
             crate::host::AgentHost::power_event(on_battery, switched, before, now).is_some_and(|e| event_matches(&e, k))
@@ -6292,7 +6299,7 @@ step = [{ sleep = "3s" }, { notify = { text = "other" } }]
         assert!(fires(&low, true, false, Some(50), Some(8)), "a big drop during sleep counts");
         assert!(fires(&low, true, true, Some(15), Some(15)), "unplugged below the level");
         assert!(!fires(&low, false, true, Some(15), Some(15)) && !fires(&low, true, true, Some(80), Some(80)));
-        assert!(!fires(&low, true, false, None, Some(15)) && !fires(&low, true, true, Some(15), None));
+        assert!(!fires(&low, true, false, None, Some(15)) && fires(&low, true, true, Some(15), None));
         let source = kind(Some(true), None);
         assert!(fires(&source, true, true, Some(80), Some(80)) && fires(&source, true, true, None, None));
         assert!(!fires(&source, true, false, Some(80), Some(79)), "a rule without a level fires on the switch only");
@@ -6311,6 +6318,23 @@ step = [{ sleep = "3s" }, { notify = { text = "other" } }]
             })
             .collect();
         assert_eq!(hits, [false, false, true, false, false, false]);
+    }
+
+    #[test]
+    fn a_write_path_may_start_with_the_profile_folder() {
+        let _why = br_testwhy::why!("sandbox G2: a write path with %USERPROFILE% passed the import and failed at each run with 'write path must be absolute'; the path is filled in before the folder and protection checks");
+        let profile = std::env::var("USERPROFILE").unwrap();
+        let rig = Rig::new("profile", "");
+        let out = rig.dir.join("out").to_string_lossy().into_owned();
+        assert_eq!(crate::host::gate_host::expand_profile("%UserProfile%\\a.txt"), format!("{profile}\\a.txt"));
+        assert_eq!(crate::host::gate_host::expand_profile(&out), out);
+        rig.load("[[rule]]\nname = \"w\"\ntrigger = { manual = true }\nstep = [{ write = { path = \"%USERPROFILE%\\\\br-not-allowed\\\\a.txt\", text = \"x\" } }]\n");
+        rig.engine.run_from("w", false, "ui", None, None).unwrap();
+        rig.result("w");
+        let steps = format!("{:?}", rig.engine.history("w")[0].steps);
+        assert!(!steps.contains("absolute") && steps.contains("parent directory"), "{steps}");
+        let set = RuleSet::parse("version = 1\n[[rule]]\nname = \"p\"\ntrigger = { manual = true }\nstep = [{ write = { path = \"%USERPROFILE%\\\\home\\\\a.txt\", text = \"x\" } }]\n").unwrap();
+        assert_eq!(set.protect_violations(&Path::new(&profile).join("home")).len(), 1);
     }
 
     #[test]
