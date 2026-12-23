@@ -35,7 +35,7 @@ use crate::cancel::{CancelSource, CancelToken, ListenerGuard};
 use crate::core_json::{
     CaptureEvent, CoreJson, HelpData, PongData, SubscribedCaptures, SubscribedStatus,
 };
-use crate::crypto::{BlobCipher, HelloVerifyResult, KeyVault, PasswordCheck, UnlockPassword};
+use crate::crypto::{BlobCipher, CryptoError, HelloVerifyResult, KeyVault, PasswordCheck, UnlockPassword};
 use crate::ipc::audit_throttle::AuditThrottle;
 use crate::ipc::gate_callers::{
     AnswerEffect, CallerAnswer, CallerVerdict, GateCallers, OutsideCall, OutsideCaller, signer_label,
@@ -534,6 +534,8 @@ impl CommandProcessor {
     pub const USAGE_OS_INTEGRITY: &'static str = "Usage: os-integrity | os-integrity run | os-integrity ignore <check> <fingerprint> | os-integrity unignore <check> <fingerprint> | os-integrity ignore-all";
     pub const ERR_WRONG_RECOVERY_CODE: &'static str = "Wrong recovery code.";
     pub const ERR_NO_RECOVERY_CODE: &'static str = "No recovery code is set.";
+    pub const ERR_EARLIER_RECOVERY_CODE: &'static str = "This code belongs to an earlier history.";
+    pub const ERR_RECOVERY_BUSY: &'static str = "A file of your history is in use. Try again.";
     pub const ERR_PURGE_CONFIRM_DELETE: &'static str =
         "Type DELETE to confirm purging without Windows Hello.";
     pub const ERR_WRONG_ACCOUNT: &'static str = KeyVault::ERR_WRONG_ACCOUNT;
@@ -3287,8 +3289,8 @@ impl CommandProcessor {
 
         if key_needs {
             if !rest.is_empty() {
-                if !keys.unlock_with_passphrase(rest) {
-                    return Reply::err(Self::ERR_WRONG_PASSPHRASE);
+                if let Err(reply) = self.take_passphrase(rest) {
+                    return reply;
                 }
                 passphrase_checked = true;
                 if uses_pw {
@@ -3337,8 +3339,8 @@ impl CommandProcessor {
             }
         } else if !rest.is_empty() && keys.key_loaded() {
             if keys.protection() == KeyVault::MODE_PASSPHRASE {
-                if !keys.unlock_with_passphrase(rest) {
-                    return Reply::err(Self::ERR_WRONG_PASSPHRASE);
+                if let Err(reply) = self.take_passphrase(rest) {
+                    return reply;
                 }
                 passphrase_checked = true;
             } else {
@@ -3364,8 +3366,8 @@ impl CommandProcessor {
             return Reply::err(hello_result_error(hello_res));
         }
 
-        if rewrap && !keys.unlock_with_passphrase(rest) {
-            return Reply::err(Self::ERR_WRONG_PASSPHRASE);
+        if rewrap && let Err(reply) = self.take_passphrase(rest) {
+            return reply;
         }
         if hello_fallback {
             self.audit(s, "unlock hello (no password file)", 1, "");
@@ -3418,9 +3420,9 @@ impl CommandProcessor {
             && self.d.keys.key_loaded()
             && self.d.keys.would_set_passphrase()
         {
-            if !self.d.keys.unlock_with_passphrase(rest) {
+            if let Err(reply) = self.take_passphrase(rest) {
                 self.audit(s, "unlock passphrase (new)", 0, "");
-                return Reply::err(Self::ERR_INTERNAL);
+                return reply;
             }
             return self.open_verified(s, "unlock passphrase (new, no Hello)");
         }
@@ -3608,8 +3610,10 @@ impl CommandProcessor {
         let keys = &self.d.keys;
         let by_code = json_str(&root, "code");
         if let Some(code) = by_code {
-            if !keys.has_recovery_code() {
-                return Reply::err(Self::ERR_NO_RECOVERY_CODE);
+            match keys.has_recovery_code() {
+                Ok(true) => {}
+                Ok(false) => return Reply::err(Self::ERR_NO_RECOVERY_CODE),
+                Err(e) => return Self::key_file_error("password reset: recovery code check failed", &e),
             }
             let wait = keys.recovery_retry_after_seconds();
             if wait > 0 {
@@ -3627,8 +3631,8 @@ impl CommandProcessor {
                     };
                 }
                 Err(e) => {
-                    Log::warn_err("password reset: recovery code check failed", &e.to_string());
-                    return Reply::err(Self::ERR_INTERNAL);
+                    self.audit(s, "password reset", 0, "");
+                    return Self::key_file_error("password reset: recovery code check failed", &e);
                 }
             }
         } else {
@@ -3704,9 +3708,8 @@ impl CommandProcessor {
                 return Reply::err(Self::ERR_PASSPHRASE_RULE);
             }
             if let Err(e) = keys.rewrap_to_passphrase(pass) {
-                Log::warn_err("passphrase rescue failed", &e.to_string());
                 self.audit(s, "passphrase rescue", 0, "");
-                return Reply::err(Self::ERR_INTERNAL);
+                return Self::key_file_error("passphrase rescue failed", &e);
             }
             let patch = serde_json::json!({ "security": { "keyProtection": "passphrase" } });
             if let Some(e) = self.d.settings.try_update(&patch) {
@@ -3729,14 +3732,10 @@ impl CommandProcessor {
         }
         // LOCK: read before the slow check, so a lock while it runs ends the permission it gives.
         let epoch = self.pipe_lock_epoch.load(Ordering::SeqCst);
-        if !keys.unlock_with_passphrase(pass) {
+        if let Err(reply) = self.take_passphrase(pass) {
             self.audit(s, "unlock passphrase", 0, "");
             let after = keys.passphrase_retry_after_seconds();
-            return if after > 0 {
-                Reply::err(&Self::err_too_many(after))
-            } else {
-                Reply::err(Self::ERR_WRONG_PASSPHRASE)
-            };
+            return if after > 0 { Reply::err(&Self::err_too_many(after)) } else { reply };
         }
         // PRIVACY: the typed passphrase confirms one change of the key protection to the value named with it, once, within 60 seconds.
         if let Some(to) = json_str(&root, "keyProtection") {
@@ -3747,17 +3746,37 @@ impl CommandProcessor {
         Reply::ok("null".to_string())
     }
 
+    fn take_passphrase(&self, passphrase: &str) -> Result<(), Reply> {
+        match self.d.keys.try_unlock_with_passphrase(passphrase) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(Reply::err(Self::ERR_WRONG_PASSPHRASE)),
+            Err(e) => Err(Self::key_file_error("passphrase unlock failed", &e)),
+        }
+    }
+
+    fn key_file_error(what: &str, e: &CryptoError) -> Reply {
+        Log::warn_err(what, &e.to_string());
+        Reply::err(match e {
+            CryptoError::EarlierKey => Self::ERR_EARLIER_RECOVERY_CODE,
+            CryptoError::Io(_) => Self::ERR_RECOVERY_BUSY,
+            _ => Self::ERR_INTERNAL,
+        })
+    }
+
     fn recovery_verb(&self, s: &ClientSession, rest: &str) -> Reply {
         let keys = &self.d.keys;
         let (sub, arg) = split_verb(rest);
         match sub.to_ascii_lowercase().as_str() {
-            "" if arg.is_empty() => Reply::ok(
-                CoreJson::to_string(&RecoveryStatus {
-                    set: keys.has_recovery_code(),
-                    retry_after_s: keys.recovery_retry_after_seconds(),
-                })
-                .unwrap(),
-            ),
+            "" if arg.is_empty() => match keys.has_recovery_code() {
+                Ok(set) => Reply::ok(
+                    CoreJson::to_string(&RecoveryStatus {
+                        set,
+                        retry_after_s: keys.recovery_retry_after_seconds(),
+                    })
+                    .unwrap(),
+                ),
+                Err(e) => Self::key_file_error("recovery status not read", &e),
+            },
             "create" if arg.is_empty() => {
                 if let Some(locked) = self.lock_error_for(s) {
                     return Reply::err(locked);
@@ -3803,8 +3822,10 @@ impl CommandProcessor {
                 let Some(code) = json_str(&root, "code") else {
                     return Reply::err(Self::USAGE_RECOVERY);
                 };
-                if !keys.has_recovery_code() {
-                    return Reply::err(Self::ERR_NO_RECOVERY_CODE);
+                match keys.has_recovery_code() {
+                    Ok(true) => {}
+                    Ok(false) => return Reply::err(Self::ERR_NO_RECOVERY_CODE),
+                    Err(e) => return Self::key_file_error("recovery unlock failed", &e),
                 }
                 let wait = keys.recovery_retry_after_seconds();
                 if wait > 0 {
@@ -3827,8 +3848,8 @@ impl CommandProcessor {
                         }
                     }
                     Err(e) => {
-                        Log::warn_err("recovery unlock failed", &e.to_string());
-                        Reply::err(Self::ERR_INTERNAL)
+                        self.audit(s, "recovery unlock", 0, "");
+                        Self::key_file_error("recovery unlock failed", &e)
                     }
                 }
             }

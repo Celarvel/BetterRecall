@@ -35,8 +35,8 @@ use crate::fluent::tokens::{FluentTheme, ThemeVariant};
 use crate::fluent::typography::{body, body_strong, caption, subtitle};
 use crate::i18n::{tr, trf, trn};
 use crate::mock::{
-    AgentApi, AgentErrors, AiStatus, BenchResult, GateCallerAnswer, GateCallersReply, LocalApiState,
-    PasswordStatus, RecoveryStatus, format_int_commas, format_relative_time, friendly_error_text,
+    AgentApi, AgentErrorKind, AgentErrors, AiStatus, BenchResult, GateCallerAnswer, GateCallersReply, LocalApiState,
+    PasswordStatus, format_int_commas, format_relative_time, friendly_error_text,
     gate_caller_key_label, gate_outside_result_label, provider_display_name,
 };
 use crate::views::shell::{gate_caller_answer_label, gate_caller_answers, gate_caller_banner_text};
@@ -502,7 +502,9 @@ pub struct SettingsShellView {
     pw_new_input: Entity<InputState>,
     pw_again_input: Entity<InputState>,
 
-    recovery: RecoveryStatus,
+    recovery_set: Option<bool>,
+    recovery_read: bool,
+    security_ask: u32,
 
     ai_status: AiStatus,
     ai_key_input: Entity<InputState>,
@@ -661,7 +663,9 @@ impl SettingsShellView {
             passphrase_input,
             pw_new_input,
             pw_again_input,
-            recovery: agent_recovery_placeholder(),
+            recovery_set: None,
+            recovery_read: false,
+            security_ask: 0,
             ai_status,
             ai_key_input,
             ai_key_error: None,
@@ -904,29 +908,7 @@ impl SettingsShellView {
         if let Some((_, f)) = self.page_arrive.iter().find(|(g, _)| Some(*g) == to.sub()) {
             f(cx);
         }
-        self.pw_status = self.agent.password_status();
-        self.ai_status = self.agent.ai_status();
-        if self.agent.is_live() {
-            let agent = self.agent.clone();
-            cx.spawn(async move |weak, cx| {
-                let recovery = cx
-                    .background_spawn(async move {
-                        agent.refresh_password_status();
-                        agent.refresh_ai_status();
-                        agent.recovery_status()
-                    })
-                    .await;
-                let _ = weak.update(cx, |this, cx| {
-                    this.pw_status = this.agent.password_status();
-                    this.ai_status = this.agent.ai_status();
-                    this.recovery = recovery;
-                    cx.notify();
-                });
-            })
-            .detach();
-        } else {
-            self.recovery = self.agent.recovery_status();
-        }
+        self.load_security_status(cx);
         if self.active_group == "models" {
             self.models_view.update(cx, |v, cx| v.reload(cx));
         } else if self.active_group == "osIntegrity" {
@@ -953,6 +935,43 @@ impl SettingsShellView {
             }
         }
         cx.notify();
+    }
+
+    fn load_security_status(&mut self, cx: &mut Context<Self>) {
+        self.pw_status = self.agent.password_status();
+        self.ai_status = self.agent.ai_status();
+        if self.agent.is_live() {
+            let agent = self.agent.clone();
+            self.security_ask = self.security_ask.wrapping_add(1);
+            let ask = self.security_ask;
+            cx.spawn(async move |weak, cx| {
+                loop {
+                    let agent = agent.clone();
+                    let recovery = cx
+                        .background_spawn(async move {
+                            agent.refresh_password_status();
+                            agent.refresh_ai_status();
+                            agent.recovery_status_checked()
+                        })
+                        .await;
+                    let again = weak.update(cx, |this, cx| {
+                        this.pw_status = this.agent.password_status();
+                        this.ai_status = this.agent.ai_status();
+                        this.recovery_set = recovery.map(|r| r.set).or(this.recovery_set);
+                        this.recovery_read = this.agent.connection_state() == AgentErrorKind::None;
+                        cx.notify();
+                        this.recovery_set.is_none() && this.recovery_read && this.security_ask == ask
+                    });
+                    if !again.unwrap_or(false) {
+                        break;
+                    }
+                    cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
+                }
+            })
+            .detach();
+        } else {
+            self.recovery_set = Some(self.agent.recovery_status().set);
+        }
     }
 
     fn guarantee_banner(
@@ -1163,6 +1182,7 @@ impl SettingsShellView {
 
     pub fn reload_from_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.load_gpu_adapters(cx);
+        self.load_security_status(cx);
         let fresh = self.agent.settings();
         self.rebase_on(fresh, window, cx);
         self.load_perf_state(window, cx);
@@ -1588,14 +1608,14 @@ impl SettingsShellView {
             |agent| agent.recovery_create(),
             |this, res, _window, _cx| match res {
                 Ok(_) if this.agent.status().locked => {
-                    this.recovery.set = true;
+                    this.recovery_set = Some(true);
                     this.save_bar = Some((
                         InfoBarSeverity::Warning,
                         tr(RECOVERY_LOST_TEXT).to_string(),
                     ));
                 }
                 Ok(code) => {
-                    this.recovery.set = true;
+                    this.recovery_set = Some(true);
                     this.dialog = Some(SettingsDialog::RecoveryShow { code });
                 }
                 Err(err) => {
@@ -1611,7 +1631,8 @@ impl SettingsShellView {
     }
 
     fn render_recovery_card(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
-        let set = self.recovery.set;
+        let set = self.recovery_set == Some(true);
+        let unknown = self.recovery_set.is_none();
         let locked = self.agent.status().locked;
         fluent_card(t)
             .px(px(16.0))
@@ -1622,10 +1643,12 @@ impl SettingsShellView {
                     .gap(px(8.0))
                     .child(action_card_header("Recovery code", RECOVERY_CARD_TEXT, t))
                     .child(
-                        caption(match (locked, set) {
+                        caption(match (locked, self.recovery_set) {
                             (true, _) => tr(LOCKED_SECURITY_TEXT),
-                            (false, true) => tr("A recovery code is set."),
-                            (false, false) => tr("No recovery code is set."),
+                            (false, Some(true)) => tr("A recovery code is set."),
+                            (false, Some(false)) => tr("No recovery code is set."),
+                            (false, None) if self.recovery_read => tr("A file of your history is in use. Try again."),
+                            (false, None) => "",
                         })
                         .text_color(t.text_secondary),
                     )
@@ -1636,7 +1659,7 @@ impl SettingsShellView {
                             .child(
                                 FluentButton::new("settings-recovery-create")
                                     .label(if set { tr("Replace") } else { tr("Create a recovery code") })
-                                    .disabled(self.agent_busy || locked)
+                                    .disabled(self.agent_busy || locked || unknown)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         if set {
                                             this.dialog = Some(SettingsDialog::RecoveryReplace);
@@ -4643,7 +4666,7 @@ impl SettingsShellView {
                             |agent| agent.recovery_remove(),
                             move |this, res, _window, _cx| match res {
                                 Ok(()) => {
-                                    this.recovery.set = false;
+                                    this.recovery_set = Some(false);
                                     this.dialog_done(&ticket);
                                 }
                                 Err(err) => this.dialog_failed(
@@ -5697,10 +5720,6 @@ fn input_placeholder(d: &SettingDescriptor) -> String {
         }
         _ => String::new(),
     }
-}
-
-fn agent_recovery_placeholder() -> RecoveryStatus {
-    RecoveryStatus::default()
 }
 
 fn saved_text(old: &crate::mock::Settings, new: &crate::mock::Settings) -> &'static str {

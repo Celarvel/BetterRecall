@@ -136,6 +136,7 @@ pub struct MainShell {
     recovery_input: Entity<InputState>,
     recovery_error: Option<String>,
     recovery_set: Option<bool>,
+    recovery_asking: bool,
     player_full_window: bool,
     timeline_full_window: bool,
     agent_call_busy: bool,
@@ -600,6 +601,7 @@ impl MainShell {
             }),
             recovery_error: None,
             recovery_set: None,
+            recovery_asking: false,
             player_full_window: false,
             timeline_full_window: false,
             agent_call_busy: false,
@@ -727,6 +729,12 @@ impl MainShell {
         cx.notify();
     }
 
+    fn close_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.recovery_open = false;
+        self.recovery_error = None;
+        self.recovery_input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+    }
+
     pub fn on_hidden(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.intro_after_unlock = false;
         self.shown = false;
@@ -753,6 +761,7 @@ impl MainShell {
         }
         self.explicit_unlock_overlay = false;
         self.unlock_view.update(cx, |v, cx| v.wipe_inputs(window, cx));
+        self.close_recovery(window, cx);
         self.reset_confirm_open = false;
         cx.notify();
     }
@@ -869,8 +878,9 @@ impl MainShell {
         self.refresh_gate_callers(cx);
         if self.agent.status().locked && is_data_page(self.active_page) && !self.danger_wipe_mode {
             self.unlock_view
-                .update(cx, |v, cx| v.refresh(true, window, cx));
+                .update(cx, |v, cx| v.on_reconnected(window, cx));
         } else {
+            self.unlock_view.update(cx, |v, cx| v.load_code_status(cx));
             self.reload_active_data_page(window, cx);
             if self.active_page == Page::Settings {
                 self.settings_view
@@ -906,6 +916,8 @@ impl MainShell {
             }
         } else {
             self.explicit_unlock_overlay = false;
+            self.unlock_view.update(cx, |v, cx| v.wipe_inputs(window, cx));
+            self.close_recovery(window, cx);
             self.reload_active_data_page(window, cx);
             self.run_bench_after_unlock(cx);
             self.run_intro_after_unlock(window, cx);
@@ -1875,13 +1887,17 @@ impl Render for MainShell {
         let key_detail = st.pause_detail.clone();
         let wrong_account = st.wrong_account;
         if store_reason.as_deref() == Some("keylost") {
-            if self.recovery_set.is_none() {
-                self.recovery_set = Some(false);
+            if self.recovery_set.is_none() && !self.recovery_asking {
+                self.recovery_asking = true;
                 let agent = self.agent.clone();
                 cx.spawn(async move |weak, cx| {
-                    let r = cx.background_spawn(async move { agent.recovery_status() }).await;
+                    let r = cx.background_spawn(async move { agent.recovery_status_checked() }).await;
+                    if r.is_none() {
+                        cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
+                    }
                     let _ = weak.update(cx, |this, cx| {
-                        this.recovery_set = Some(r.set);
+                        this.recovery_asking = false;
+                        this.recovery_set = r.map(|r| r.set);
                         cx.notify();
                     });
                 })
@@ -1890,7 +1906,7 @@ impl Render for MainShell {
         } else {
             self.recovery_set = None;
         }
-        let recovery_set = self.recovery_set == Some(true);
+        let recovery_set = self.recovery_set;
         if !is_offline {
             self.offline_bar_closed = false;
         }
@@ -2151,7 +2167,7 @@ impl Render for MainShell {
                     this.store_bar_closed = true;
                     cx.notify();
                 }));
-                if lost && recovery_set {
+                if lost && recovery_set == Some(true) {
                     bar = bar.action(
                         tr("Use a recovery code"),
                         cx.listener(|this, _, window, cx| {
@@ -2990,7 +3006,7 @@ fn key_lost_texts(
     lost: bool,
     wrong_account: bool,
     detail: Option<&str>,
-    recovery_set: bool,
+    recovery_set: Option<bool>,
 ) -> (String, String) {
     if !lost {
         return (
@@ -3008,10 +3024,10 @@ fn key_lost_texts(
         .filter(|d| !d.trim().is_empty())
         .map(|d| format!("{} ", d.trim()))
         .unwrap_or_default();
-    msg.push_str(if recovery_set {
-        tr("Use your recovery code to open it, or delete everything in Danger zone to start over.")
-    } else {
-        tr("Without its key the saved history cannot be read. To start over with an empty history, delete everything in Danger zone.")
+    msg.push_str(match recovery_set {
+        Some(true) => tr("Use your recovery code to open it, or delete everything in Danger zone to start over."),
+        Some(false) => tr("Without its key the saved history cannot be read. To start over with an empty history, delete everything in Danger zone."),
+        None => "",
     });
     (
         tr("Your history cannot be opened: the data key is missing or damaged").to_string(),
