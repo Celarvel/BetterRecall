@@ -130,13 +130,13 @@ fn split_error_lines(msg: &str) -> Vec<String> {
 }
 
 fn format_unix_relative(ts: i64, now: DateTime<Utc>) -> String {
-    DateTime::from_timestamp(ts, 0)
+    DateTime::from_timestamp_millis(ts)
         .map(|dt| format_relative_time(dt, now))
         .unwrap_or_default()
 }
 
 fn format_unix_datetime(ts: i64) -> String {
-    DateTime::from_timestamp(ts, 0)
+    DateTime::from_timestamp_millis(ts)
         .map(format_date_time_g)
         .unwrap_or_default()
 }
@@ -1876,6 +1876,16 @@ fn review_lines(message: &str) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn run_times_are_read_as_milliseconds() {
+        let _why = br_testwhy::why!("B12: the agent sends run times in milliseconds and the page read seconds, so every run was 'just now' and History showed the year 58946");
+        let now = chrono::DateTime::from_timestamp(1_798_000_000, 0).unwrap();
+        let two_hours_ago = (now - chrono::Duration::hours(2)).timestamp_millis();
+        assert_eq!(super::format_unix_relative(two_hours_ago, now), super::format_relative_time(now - chrono::Duration::hours(2), now));
+        assert_ne!(super::format_unix_relative(two_hours_ago, now), super::format_unix_relative(now.timestamp_millis(), now));
+        assert!(super::format_unix_datetime(two_hours_ago).contains("2026"));
+    }
+
     #[test]
     fn notice_ids_pass_the_agent_validator() {
         let _why = br_testwhy::why!("S18-4-01: notice id gate-locked failed ui.noticesHidden validation, so OK never stuck and Turn off never cleared ipc.workWhileLocked; ids are alphanumeric now");
