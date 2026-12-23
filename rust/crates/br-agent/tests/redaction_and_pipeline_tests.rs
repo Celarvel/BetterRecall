@@ -2962,6 +2962,53 @@ fn s2_denied_foreground_still_refreshes_the_masks_of_other_monitors() {
 }
 
 #[test]
+fn a_protected_window_does_not_stop_the_reads_for_the_replay_masks() {
+    let _why = br_testwhy::why!("D-15 C1: while a window that forbids screenshots was open anywhere, no screen was read any more, so text opened later was readable in the replay without a banner; the reads for the masks go on and nothing of them is stored");
+    let mut s = Settings::default();
+    s.ocr.enabled = true;
+    s.replay.enabled = true;
+    s.privacy.redact_emails = true;
+    let pipe = KeyframePipeline::new(Arc::new(|| None), Arc::new(Settings::default), Arc::new(|_| {}), None, None, None);
+    let cs = CaptureService::new(
+        Arc::new(move || s.clone()),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        make_guard(),
+        Some(pipe.clone()),
+        None,
+        false,
+    );
+    let output = Arc::new(OutputCapture::new(
+        OutputInfo {
+            index: 0,
+            device_name: r"\\.\DISPLAY1".to_string(),
+            adapter_luid: 1,
+            vendor_id: 0x8086,
+            adapter_name: "gpu".to_string(),
+            left: 0,
+            top: 0,
+            width: 1920,
+            height: 1080,
+            monitor: 0,
+            refresh_hz: 60,
+        },
+        cs.devices().clone(),
+        Arc::new(|_| {}),
+    ));
+    cs.set_outputs_for_test(vec![output.clone()], false);
+    let ask = |reason| {
+        let tops = HashMap::from([(0, MonitorTop { monitor: 0, window: None, denied_visible: false })]);
+        cs.request_keyframes_with_snap(fresh_snap(tops, GuardDecision::deny(reason)), false, true, true, false);
+        output.pending_keyframe()
+    };
+    assert!(ask(GuardReason::SessionLocked).is_none());
+    let q = ask(GuardReason::DisplayAffinity).expect("a read for the masks");
+    assert!(q.mask_only && !q.keyframe);
+    assert!(cs.guard_held().is_empty(), "a read that fails shows its banner");
+    pipe.stop();
+}
+
+#[test]
 fn denied_window_clears_the_queued_screenshot_s20_a1() {
     let _why = br_testwhy::why!("s20 A1: a queued screenshot stayed armed after the guard denied capture and was stored later; a deny and a denied window on the screen must both clear it");
     let guard = make_guard();
