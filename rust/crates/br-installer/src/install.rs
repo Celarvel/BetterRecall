@@ -621,6 +621,8 @@ where
         (chosen, _) => chosen,
     };
 
+    crate::swap::flush_staged(ctx, &staged);
+
     let ui_was_open = {
         // LOCK: hold setup mutex across agent stop, folder swap, and registration so the agent and MCP relay wait for the swap to finish.
         let _mutex = acquire_setup_mutex(&ctx.home)?;

@@ -95,7 +95,9 @@ impl Ctx {
         }
         let target = crate::install::link_target(&self.install_dir);
         let ours = if target.exists() {
-            crate::read_install_marker(&target).is_some_and(|m| self.is_alone(&target, m.file_count))
+            let empty = std::fs::read_dir(&target).is_ok_and(|mut d| d.next().is_none());
+            let files = if empty { Some(0) } else { crate::read_install_marker(&target).map(|m| m.file_count) };
+            files.is_some_and(|n| self.is_alone(&target, n))
         } else {
             target.is_absolute() && target.parent().is_some_and(Path::is_dir)
         };

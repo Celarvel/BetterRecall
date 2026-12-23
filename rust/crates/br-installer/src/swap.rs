@@ -32,11 +32,6 @@ pub fn swap_into_place(ctx: &Ctx, staged: Staged) -> Result<(), InstallError> {
         .parent()
         .ok_or_else(|| InstallError::Other("install_dir has no parent directory".to_string()))?;
 
-    let started = Instant::now();
-    match flush_tree(&staged.dir) {
-        Ok(n) => log_line(&ctx.home, &format!("swap: {n} new files on disk after {} ms", started.elapsed().as_millis())),
-        Err(e) => log_line(&ctx.home, &format!("swap: writing the new files through failed: {e}")),
-    }
     sweep_old_folders(parent, &ctx.home);
 
     let moved_old = if ctx.install_dir.exists() {
@@ -99,21 +94,40 @@ pub fn swap_into_place(ctx: &Ctx, staged: Staged) -> Result<(), InstallError> {
     Ok(())
 }
 
-fn flush_tree(dir: &Path) -> io::Result<usize> {
+pub(crate) fn flush_staged(ctx: &Ctx, staged: &Staged) {
+    let started = Instant::now();
+    let (count, failed) = flush_tree(&staged.dir);
+    let ms = started.elapsed().as_millis();
+    log_line(&ctx.home, &format!("install: {count} new files on disk after {ms} ms, {} not written through", failed.len()));
+    if let Some(e) = failed.first() {
+        log_line(&ctx.home, &format!("install: first file not written through: {e}"));
+    }
+}
+
+fn flush_tree(dir: &Path) -> (usize, Vec<io::Error>) {
     let mut count = 0;
+    let mut failed = Vec::new();
     let mut dirs = vec![dir.to_path_buf()];
     while let Some(d) = dirs.pop() {
-        for entry in fs::read_dir(&d)? {
-            let entry = entry?;
-            if entry.file_type()?.is_dir() {
+        let entries = match fs::read_dir(&d) {
+            Ok(entries) => entries,
+            Err(e) => {
+                failed.push(e);
+                continue;
+            }
+        };
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
                 dirs.push(entry.path());
-            } else {
-                fs::OpenOptions::new().write(true).open(entry.path())?.sync_all()?;
-                count += 1;
+                continue;
+            }
+            match fs::OpenOptions::new().write(true).open(entry.path()).and_then(|f| f.sync_all()) {
+                Ok(()) => count += 1,
+                Err(e) => failed.push(e),
             }
         }
     }
-    Ok(count)
+    (count, failed)
 }
 
 pub(crate) fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
