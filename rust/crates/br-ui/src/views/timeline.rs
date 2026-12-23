@@ -1226,6 +1226,14 @@ impl TimelineView {
                     ))
                     .text_color(t.text_primary),
                 );
+                info = info
+                    .child(
+                        caption(crate::views::detail_pane::redaction_note(preview.redacted))
+                            .text_color(t.text_secondary),
+                    )
+                    .child(
+                        caption(trf("Endpoint: {0}", &[&preview.endpoint])).text_color(t.text_secondary),
+                    );
                 if let Some(img) = image.clone() {
                     let src = CaptureImageSource::Fallback(img);
                     info = info.child(
@@ -1241,14 +1249,6 @@ impl TimelineView {
                             .child(src.into_img_element(ObjectFit::Contain).size_full()),
                     );
                 }
-                info = info
-                    .child(
-                        caption(crate::views::detail_pane::redaction_note(preview.redacted))
-                            .text_color(t.text_secondary),
-                    )
-                    .child(
-                        caption(trf("Endpoint: {0}", &[&preview.endpoint])).text_color(t.text_secondary),
-                    );
                 Some(render_content_dialog(
                     "tl-desc-dlg",
                     tr("Describe this capture with cloud AI?"),
