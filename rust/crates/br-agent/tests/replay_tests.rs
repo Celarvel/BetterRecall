@@ -24,7 +24,7 @@ use br_agent::replay::{
     Nv12Mut, Nv12Ref, PacketRing, ReplayBlobCipher, ReplayBlobWriter, ReplayEngine, ReplayMux,
     ReplayEngineConfig, ReplayLibrary,
     ReplayRate, ReplaySampler, ReplayScaling, Sample, TrackKind, VideoCodec, VideoStream,
-    PacketSource, dirty_to_dest, stream_for,
+    PacketSource, dirty_to_dest, still_in_replay, stream_for,
 };
 use br_contracts::{CoreHostOptions, DataPaths, PurgeNotice, Settings};
 use br_core::{AgentControl, AgentError, CancelSource, CancelToken, CoreHost, ExportJournal};
@@ -2768,6 +2768,22 @@ fn a_bitrate_change_keeps_the_replay_s21_a4() {
     let newest = |s: &VideoStream| s.ring().snapshot(0).packets().last().map(|p| p.pts);
     assert_eq!(newest(&full), newest(&cut));
     assert!(cut.ring().live_bytes() <= 2 << 20 && cut.ring().count() >= 18);
+}
+
+#[test]
+fn the_video_of_an_unplugged_monitor_stays_for_the_replay_length() {
+    let _why = br_testwhy::why!("A4 rest: with one file part per monitor the video of an unplugged monitor was dropped at once, so a replay saved right after it had lost that monitor; it goes when it is older than the replay length");
+    let seq = av1_seq_header_obu();
+    let s = VideoStream::new("mon:1", 1 << 20, Duration::from_secs(30), false).unwrap();
+    assert!(!still_in_replay("mon:1", &s, 0), "nothing recorded");
+    let session = s.begin_session(VideoCodec::Av1, 1280, 720, 10);
+    s.on_packet(session, &make_av1_frame(&seq, true, 0), 100 * SEC, true);
+    s.on_packet(session, &make_av1_frame(&seq, false, 1), 110 * SEC, false);
+    assert!(still_in_replay("mon:1", &s, 110 * SEC));
+    assert!(!still_in_replay("mon:1", &s, 110 * SEC + 1));
+    assert!(!still_in_replay("canvas", &s, 0), "another layout starts anew");
+    s.clear();
+    assert!(!still_in_replay("mon:1", &s, 0), "deleted");
 }
 
 #[test]

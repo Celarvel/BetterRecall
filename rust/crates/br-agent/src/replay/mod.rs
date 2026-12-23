@@ -28,7 +28,7 @@ pub use encoder_watchdog::EncoderWatchdog;
 pub use fmp4_writer::{BoxBuilder, Fmp4Writer, MuxTrack, PacketSource, TrackKind, VideoFormat};
 pub use mf_video_encoder::{MediaFoundationRuntime, MfVideoEncoder};
 pub use packet_ring::{LockedScratch, PacketRing, RingMoved, RingPacket, RingPin, RingSnapshot};
-pub use replay_engine::{PipelineDiagStats, ReplayEngine, ReplayEngineConfig, stream_for};
+pub use replay_engine::{PipelineDiagStats, ReplayEngine, ReplayEngineConfig, still_in_replay, stream_for};
 pub use replay_layout::{
     CanvasLayout, DirtyMapper, FramePacer, MonitorDest, MonitorPlacement, ReplayRate,
     ReplayScaling, dirty_to_dest,
