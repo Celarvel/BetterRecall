@@ -742,6 +742,11 @@ trigger = { active = true }
 step = [{ let = { x = "state.last" } }, { sleep = "1s" }, { set = { last = "x" } }, { emit = { message = "m", payload = { x = "{{ x }}" } } }, { notify = { text = "sent" } }]
 
 [[rule]]
+name = "blind"
+trigger = { active = true }
+step = [{ sleep = "1s" }, { set = { via = "\"late\"" } }]
+
+[[rule]]
 name = "hears"
 trigger = { message = "m" }
 step = [{ set = { via = "payload.x" } }, { notify = { text = "heard" } }]
@@ -782,6 +787,10 @@ fn a_waiting_run_never_writes_a_deleted_value_back_c1() {
     rig.rt.on_purged(&notice);
     std::thread::sleep(Duration::from_millis(3_000));
     assert!(!rig.saw("sent") && !rig.saw("heard"), "a run that read the variable without a mark is stopped too");
+    let history = |rule: &str| rig.rt.call(GateCall::History { rule: rule.to_string() }, true).unwrap();
+    assert!(history("unmarked").contains("cancelled: stopped"), "{}", history("unmarked"));
+    assert!(history("blind").contains("skipped: variables were cleared"), "{}", history("blind"));
+    assert!(!saved().contains("late"), "a run from before the delete that read nothing: {}", saved());
     rig.rt.set_enabled(false);
     assert!(!saved().contains("SECRET"), "saved without a mark: {}", saved());
 
