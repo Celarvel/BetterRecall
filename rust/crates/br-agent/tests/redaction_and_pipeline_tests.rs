@@ -4075,6 +4075,56 @@ fn ocr_model_still_loading_counts_as_starting_for_the_replay_text_warning() {
 }
 
 #[test]
+fn the_first_read_of_a_worker_counts_as_starting_while_it_waits_for_the_model() {
+    let _why = br_testwhy::why!("B20-N1: the first read waits up to 20 s in the worker while the OCR model loads, and the replay showed 'cannot check screen text' after 5 s; that wait counts as starting, a later failure does not");
+    let mut s = Settings::default();
+    s.keyframes.format = "webp".to_string();
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let loaded = Arc::new(AtomicBool::new(false));
+    let loaded_cb = loaded.clone();
+    let reader = SwitchReader::with_answer(move || {
+        assert!(until(|| loaded_cb.load(Ordering::Acquire), Duration::from_secs(20)));
+        Err(WorkerError::Reply("Device failed: busy.".to_string()))
+    });
+    let s1 = s.clone();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s1.clone()),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    let cs = CaptureService::new(
+        Arc::new(move || s.clone()),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        make_guard(),
+        Some(pipe.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        false,
+    );
+    pipe.track_monitors(&[0]);
+    pipe.post(non_forced_grab(0, 64, 32, 10, true, false, None));
+    assert!(until(|| reader.calls.load(Ordering::Acquire) == 1, Duration::from_secs(5)));
+    pipe.set_any_unchecked_at_ms_for_test(tick_count64() - 4 * CaptureService::WARN_AFTER_MS);
+    assert!(pipe.masks_unchecked(), "the replay stays black while the model loads");
+    assert!(cs.replay_text_state().is_none());
+
+    loaded.store(true, Ordering::Release);
+    assert!(until(|| pipe.redact_dropped() == 1, Duration::from_secs(5)));
+    assert!(!pipe.worker_starting());
+    assert!(pipe.masks_unchecked());
+    pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_MS);
+    assert_eq!(
+        Some(br_contracts::ReplayTextReason::Failing),
+        cs.replay_text_state().map(|s| s.reason)
+    );
+    pipe.stop();
+}
+
+#[test]
 fn full_queue_keeps_the_newest_grab_so_the_screen_gets_checked() {
     let _why = br_testwhy::why!("fd6d97b: a full OCR queue dropped new grabs leaving screens unchecked; superseding with the newest grab ensures the monitor becomes checked (agents.md 5)");
     let reader = BlockedReader::new();

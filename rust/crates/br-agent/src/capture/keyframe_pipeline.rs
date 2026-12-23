@@ -87,6 +87,10 @@ pub trait KeyframeReader: Send + Sync {
         Ok(0)
     }
 
+    fn worker_run(&self) -> u64 {
+        0
+    }
+
     fn ocr_model(&self) -> Option<String> {
         None
     }
@@ -182,6 +186,10 @@ impl KeyframeReader for WorkerKeyframeReader {
     fn ready(&self, ct: &CancelToken) -> Result<i32, WorkerError> {
         let conn = self.worker.supervisor().ensure(ct)?;
         Ok(conn.pending() as i32)
+    }
+
+    fn worker_run(&self) -> u64 {
+        u64::from(self.worker.supervisor().pid())
     }
 
     fn ocr_model(&self) -> Option<String> {
@@ -340,6 +348,7 @@ struct MaskState {
     queued: HashMap<i32, (usize, i64)>,
     worker_starting: bool,
     ocr_loading: bool,
+    answered_run: Option<u64>,
     all_unchecked_since: i64,
     no_text_masks: bool,
     ocr_missing: bool,
@@ -1000,6 +1009,7 @@ impl KeyframePipeline {
                 queued: HashMap::new(),
                 worker_starting: false,
                 ocr_loading: false,
+                answered_run: None,
                 all_unchecked_since: 0,
                 no_text_masks: false,
                 ocr_missing: false,
@@ -2613,6 +2623,15 @@ fn read_ocr(
             return map_worker_err(e, inner.ocr_installed.load(Ordering::Acquire));
         }
 
+        let run = reader.worker_run();
+        let first = {
+            let mut ms = inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
+            let first = ms.answered_run != Some(run);
+            if first && !inner.ocr_health.failing() {
+                ms.ocr_loading = true;
+            }
+            first
+        };
         let wait = Duration::from_millis(inner.ocr_wait_ms.load(Ordering::Acquire));
         let cs = CancelSource::with_timeout(ct, wait);
         let tok = cs.token();
@@ -2631,13 +2650,11 @@ fn read_ocr(
             &tok,
         );
         cs.cancel();
-        if !matches!(read_res, Err(WorkerError::Cancelled)) {
+        if first || !matches!(read_res, Err(WorkerError::Cancelled)) {
             let loading = matches!(read_res, Err(ref e) if e.model_loading());
-            inner
-                .mask_state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .ocr_loading = loading;
+            let mut ms = inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
+            ms.ocr_loading = loading;
+            ms.answered_run = (!loading).then_some(run);
         }
         match read_res {
             Ok(r) => {
