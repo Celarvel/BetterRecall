@@ -4,21 +4,22 @@
 //! 0.4.6 A7: which app made the sound.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
+use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::S_OK;
+use windows::Win32::Foundation::{E_NOINTERFACE, E_POINTER, S_OK};
 use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::{
     AudioSessionState, AudioSessionStateExpired, DEVICE_STATE_ACTIVE, IAudioSessionControl2, IAudioSessionManager2,
-    IMMDeviceEnumerator, MMDeviceEnumerator, eRender,
+    IAudioSessionNotification, IAudioSessionNotification_Vtbl, IMMDeviceEnumerator, MMDeviceEnumerator, eRender,
 };
 use windows::Win32::System::Com::{
-    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, IAgileObject,
 };
-use windows::core::Interface;
+use windows::core::{GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface};
 
 use crate::capture::output_capture::OutputCapture;
 use crate::guardrails::WindowInspector;
@@ -162,7 +163,103 @@ pub fn host_pid(pid: u32, procs: &HashMap<u32, (u32, String)>) -> Option<u32> {
     None
 }
 
+#[derive(Default)]
+struct NewSessions {
+    opened: AtomicU64,
+    looked_at: AtomicU64,
+    meter_thread: Mutex<Option<Thread>>,
+}
+
+impl NewSessions {
+    fn note(&self) {
+        self.opened.fetch_add(1, Ordering::AcqRel);
+        if let Some(t) = &*self.meter_thread.lock().unwrap_or_else(|e| e.into_inner()) {
+            t.unpark();
+        }
+    }
+
+    fn unknown(&self) -> bool {
+        self.opened.load(Ordering::Acquire) != self.looked_at.load(Ordering::Acquire)
+    }
+}
+
+#[repr(C)]
+struct SessionListener {
+    vtbl: *const IAudioSessionNotification_Vtbl,
+    refs: AtomicU32,
+    news: Arc<NewSessions>,
+}
+
+static LISTENER_VTBL: IAudioSessionNotification_Vtbl = IAudioSessionNotification_Vtbl {
+    base__: IUnknown_Vtbl {
+        QueryInterface: listener_query,
+        AddRef: listener_add_ref,
+        Release: listener_release,
+    },
+    OnSessionCreated: listener_session_created,
+};
+
+fn session_listener(news: Arc<NewSessions>) -> IAudioSessionNotification {
+    let raw = Box::into_raw(Box::new(SessionListener { vtbl: &LISTENER_VTBL, refs: AtomicU32::new(1), news }));
+    // SAFETY: raw starts with a pointer to a vtable of IAudioSessionNotification and holds the one reference that the interface takes over.
+    unsafe { IAudioSessionNotification::from_raw(raw.cast()) }
+}
+
+// SAFETY: called through the vtable, so this is a live SessionListener; iid and out come from the COM caller and are checked for null.
+unsafe extern "system" fn listener_query(this: *mut c_void, iid: *const GUID, out: *mut *mut c_void) -> HRESULT {
+    if iid.is_null() || out.is_null() {
+        return E_POINTER;
+    }
+    // SAFETY: iid and out are not null and valid for the call; this is a live SessionListener.
+    unsafe {
+        if ![IUnknown::IID, IAgileObject::IID, IAudioSessionNotification::IID].contains(&*iid) {
+            *out = std::ptr::null_mut();
+            return E_NOINTERFACE;
+        }
+        listener_add_ref(this);
+        *out = this;
+    }
+    S_OK
+}
+
+// SAFETY: called through the vtable, so this is a live SessionListener.
+unsafe extern "system" fn listener_add_ref(this: *mut c_void) -> u32 {
+    // SAFETY: the caller holds a reference, so the object is alive.
+    unsafe { &*this.cast::<SessionListener>() }.refs.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+// SAFETY: called through the vtable, so this is a live SessionListener; the caller gives up one reference.
+unsafe extern "system" fn listener_release(this: *mut c_void) -> u32 {
+    // SAFETY: the caller still holds the reference that it gives up here.
+    let left = unsafe { &*this.cast::<SessionListener>() }.refs.fetch_sub(1, Ordering::AcqRel) - 1;
+    if left == 0 {
+        // SAFETY: the last reference is gone and the object was made by Box::into_raw.
+        drop(unsafe { Box::from_raw(this.cast::<SessionListener>()) });
+    }
+    left
+}
+
+// SAFETY: called through the vtable, so this is a live SessionListener; the new session is not touched.
+unsafe extern "system" fn listener_session_created(this: *mut c_void, _session: *mut c_void) -> HRESULT {
+    // SAFETY: the caller holds a reference, so the object is alive.
+    unsafe { &*this.cast::<SessionListener>() }.news.note();
+    S_OK
+}
+
+struct WatchedDevice {
+    manager: IAudioSessionManager2,
+    listener: IAudioSessionNotification,
+}
+
+impl Drop for WatchedDevice {
+    fn drop(&mut self) {
+        // SAFETY: both are live COM interfaces of this MTA thread; an error means the listener was not registered.
+        let _ = unsafe { self.manager.UnregisterSessionNotification(&self.listener) };
+    }
+}
+
 pub struct SessionMeter {
+    news: Arc<NewSessions>,
     timeline: Mutex<SoundTimeline>,
     denied: Mutex<SoundTimeline>,
     denied_now: AtomicBool,
@@ -176,6 +273,7 @@ pub struct SessionMeter {
 impl SessionMeter {
     pub fn start(own_pids: OwnPids, denied_sound: DeniedSound) -> Arc<Self> {
         let me = Arc::new(Self {
+            news: Arc::default(),
             timeline: Mutex::new(SoundTimeline::new()),
             denied: Mutex::new(SoundTimeline::new()),
             denied_now: AtomicBool::new(false),
@@ -199,6 +297,7 @@ impl SessionMeter {
 
     pub fn for_test() -> Arc<Self> {
         Arc::new(Self {
+            news: Arc::default(),
             timeline: Mutex::new(SoundTimeline::new()),
             denied: Mutex::new(SoundTimeline::new()),
             denied_now: AtomicBool::new(false),
@@ -258,8 +357,10 @@ impl SessionMeter {
             .spans(start_qpc, end_qpc)
     }
 
+    // PRIVACY: a sound session that just opened counts as denied until the meter has seen whose it is.
     pub fn denied_now(&self) -> bool {
-        self.working.load(Ordering::Acquire) && self.denied_now.load(Ordering::Acquire)
+        self.working.load(Ordering::Acquire)
+            && (self.denied_now.load(Ordering::Acquire) || self.news.unknown())
     }
 
     pub fn loudest_app(&self, start_qpc: i64, end_qpc: i64) -> Option<String> {
@@ -330,7 +431,10 @@ fn run(weak: std::sync::Weak<SessionMeter>, own_pids: OwnPids, denied_sound: Den
         }
         return;
     };
-    let mut managers: Vec<IAudioSessionManager2> = Vec::new();
+    let mut managers: Vec<WatchedDevice> = Vec::new();
+    if let Some(me) = weak.upgrade() {
+        *me.news.meter_thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(thread::current());
+    }
     let mut sessions: Vec<Session> = Vec::new();
     let mut labels: Labels = HashMap::new();
     let mut last_devices: Option<Instant> = None;
@@ -354,11 +458,15 @@ fn run(weak: std::sync::Weak<SessionMeter>, own_pids: OwnPids, denied_sound: Den
             continue;
         }
         if last_devices.is_none_or(|t| t.elapsed() >= DEVICES_EVERY) {
-            managers = device_managers(&enumerator);
+            managers = device_managers(&enumerator, &me.news);
             last_devices = Some(Instant::now());
             last_sessions = None;
         }
         let mut listed_before = None;
+        let opened = me.news.opened.load(Ordering::Acquire);
+        if me.news.unknown() {
+            last_sessions = None;
+        }
         if last_sessions.is_none_or(|t| t.elapsed() >= SESSIONS_EVERY) {
             listed_before = listed_at.replace(OutputCapture::qpc_100ns(qpc()));
             sessions = active_sessions(&managers, &own_pids, &denied_sound, &mut labels);
@@ -390,8 +498,9 @@ fn run(weak: std::sync::Weak<SessionMeter>, own_pids: OwnPids, denied_sound: Den
             t => Some(t),
         };
         me.note_denied_heard(now, heard_since, denied);
+        me.news.looked_at.store(opened, Ordering::Release);
         drop(me);
-        thread::sleep(METER_EVERY);
+        thread::park_timeout(METER_EVERY);
     }
     drop(sessions);
     drop(managers);
@@ -402,7 +511,7 @@ fn run(weak: std::sync::Weak<SessionMeter>, own_pids: OwnPids, denied_sound: Den
     }
 }
 
-fn device_managers(en: &IMMDeviceEnumerator) -> Vec<IAudioSessionManager2> {
+fn device_managers(en: &IMMDeviceEnumerator, news: &Arc<NewSessions>) -> Vec<WatchedDevice> {
     let mut out = Vec::new();
     // SAFETY: `en` is a live IMMDeviceEnumerator owned by this MTA thread.
     let Ok(devices) = (unsafe { en.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) }) else {
@@ -417,14 +526,19 @@ fn device_managers(en: &IMMDeviceEnumerator) -> Vec<IAudioSessionManager2> {
         };
         // SAFETY: `dev` is a live IMMDevice and CLSCTX_ALL activates IAudioSessionManager2 on this MTA thread.
         if let Ok(m) = unsafe { dev.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) } {
-            out.push(m);
+            let watched = WatchedDevice { manager: m, listener: session_listener(news.clone()) };
+            // SAFETY: both are live COM interfaces of this MTA thread; WatchedDevice takes the listener back before it goes.
+            if let Err(e) = unsafe { watched.manager.RegisterSessionNotification(&watched.listener) } {
+                AgentLog::debug(&format!("audio sessions: new sounds are found by the 2 s look only ({e})"));
+            }
+            out.push(watched);
         }
     }
     out
 }
 
 fn active_sessions(
-    managers: &[IAudioSessionManager2],
+    managers: &[WatchedDevice],
     own_pids: &OwnPids,
     denied_sound: &DeniedSound,
     labels: &mut Labels,
@@ -434,7 +548,7 @@ fn active_sessions(
     let mut seen: Vec<(u32, u64)> = Vec::new();
     for m in managers {
         // SAFETY: `m` is a live IAudioSessionManager2 on this MTA thread.
-        let Ok(list) = (unsafe { m.GetSessionEnumerator() }) else {
+        let Ok(list) = (unsafe { m.manager.GetSessionEnumerator() }) else {
             continue;
         };
         // SAFETY: `list` is a valid IAudioSessionEnumerator returned by GetSessionEnumerator.
@@ -655,6 +769,24 @@ mod tests {
         assert_eq!(6 * SEC, denied_start(4 * SEC, Some(6 * SEC), 8 * SEC));
         assert_eq!(4 * SEC, denied_start(4 * SEC, None, 8 * SEC));
         assert_eq!(8 * SEC, denied_start(9 * SEC, None, 8 * SEC));
+    }
+
+    #[test]
+    fn a_session_that_just_opened_mutes_until_it_was_looked_at() {
+        let _why = br_testwhy::why!("A5 rest: sessions were listed every 2 s, so up to 2 s of a new sound of an excluded app reached the replay; Windows reports a new session at once and it counts as denied until the next look");
+        let m = SessionMeter::for_test();
+        let listener = session_listener(m.news.clone());
+        let again: IAudioSessionNotification = listener.cast::<IUnknown>().unwrap().cast().unwrap();
+        assert!(listener.cast::<IAudioSessionControl2>().is_err());
+        assert!(!m.denied_now());
+        // SAFETY: the listener is alive and does not use the session.
+        unsafe { again.OnSessionCreated(None) }.unwrap();
+        assert!(m.denied_now());
+        m.news.looked_at.store(1, Ordering::Release);
+        assert!(!m.denied_now());
+        assert_eq!(2, Arc::strong_count(&m.news));
+        drop((listener, again));
+        assert_eq!(1, Arc::strong_count(&m.news), "the listener goes with its last reference");
     }
 
     #[test]
