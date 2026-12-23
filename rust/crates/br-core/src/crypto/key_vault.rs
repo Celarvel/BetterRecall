@@ -516,8 +516,18 @@ impl KeyVault {
             st.file_mode != Some(Self::MODE_PASSPHRASE)
                 && (self.settings)().security.key_protection == Self::MODE_PASSPHRASE
         } else {
-            st.file_mode.is_none() && !self.data_exists()
+            self.would_create_key(&st)
         }
+    }
+
+    // PRIVACY: true only when it is sure that there is no key file and no data; a file that cannot be asked about counts as there.
+    fn would_create_key(&self, st: &VaultState) -> bool {
+        let missing = |p: &Path| matches!(p.try_exists(), Ok(false));
+        st.file_mode.is_none()
+            && (st.doomed || missing(&self.key_file))
+            && missing(&DataPaths::store_db(&self.home))
+            && DataPaths::keyframes_dir(&self.home).try_exists().is_ok()
+            && !self.data_exists()
     }
 
     pub fn valid_new_passphrase(p: &str) -> bool {
@@ -1211,7 +1221,7 @@ impl KeyVault {
         }
 
         if st.file_mode.is_none() {
-            if self.data_exists() || !Self::valid_new_passphrase(passphrase) {
+            if !self.would_create_key(&st) || !Self::valid_new_passphrase(passphrase) {
                 return Ok(false);
             }
             let key = SecureKey::random(s.security.memory_isolation)?;
