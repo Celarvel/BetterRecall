@@ -20,6 +20,7 @@ gpui_component = { package = "gpui_ce_components", version = "=0.3.0", features 
 gpui_component_base = { package = "gpui_ce_components_base", version = "=0.3.0" }
 gpui_platform = { package = "gpui_ce_platform", version = "=0.3.0" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+log = "0.4"
 native-theme = { version = "=0.7.2", features = ["windows", "watch"] }
 raw-window-handle = "0.6"
 serde = { version = "1.0", features = ["derive"] }

@@ -8,6 +8,7 @@ mod agent_text;
 mod approval_prompt;
 mod args;
 mod fluent;
+mod graphics_log;
 mod integrity_gate;
 mod i18n;
 mod links;
@@ -65,6 +66,7 @@ fn main() {
     if !args.mock {
         let home = br_contracts::DataPaths::home();
         br_core::Log::init(br_contracts::DataPaths::logs_dir(&home), "ui");
+        graphics_log::install();
         spawn_usage_thread();
     }
 

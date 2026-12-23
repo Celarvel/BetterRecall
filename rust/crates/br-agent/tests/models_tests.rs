@@ -733,6 +733,29 @@ fn setup_language_reaches_the_app_settings() {
 }
 
 #[test]
+fn setup_theme_reaches_the_app_on_a_new_install_only() {
+    let _why = br_testwhy::why!("D-8: the theme picked in Setup never reached the app; it is used when the app starts without a settings file, and an existing settings file keeps its theme");
+    let dir = TempDir::new("setup-theme");
+    let file = DataPaths::settings_file(&dir.path().join("home"));
+    let theme = || {
+        let raw = fs::read_to_string(&file).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&br_contracts::strip_jsonc(&raw)).unwrap();
+        v["ui"]["theme"].as_str().unwrap().to_string()
+    };
+    let host = make_test_host(&dir);
+    assert!(host.apply_setup_theme("purple"));
+    assert_eq!("system", theme());
+    assert!(host.apply_setup_edition("lite"));
+    assert!(host.apply_setup_theme("dark"), "the edition written before it must not make the install old");
+    assert_eq!("dark", theme());
+    drop(host);
+
+    let host = make_test_host(&dir);
+    assert!(host.apply_setup_theme("light"), "the value is used up");
+    assert_eq!("dark", theme());
+}
+
+#[test]
 fn ocr_retry_keeps_the_warning_without_the_ocr_model_and_restarts_the_worker_with_it() {
     let _why = br_testwhy::why!("23b6c48: ocr_retry must report retried = false with models_missing = [ocr] when OCR is not installed, and restart the worker once OCR is present (agents.md 3.2)");
     let dir = TempDir::new("ocr-retry");
