@@ -20,6 +20,7 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
 
 use crate::args::Page;
+use br_core::Zeroizing;
 use crate::fluent::controls::{
     FluentButton, FluentDropdownButton, FluentHyperlinkButton, FluentInfoBar, FluentToggleSwitch,
     InfoBarSeverity, MenuFlyoutEntry, fluent_card, keyboard_target, render_content_dialog, render_content_dialog_scroll, render_content_dialog_async, render_dropdown_popup,
@@ -405,6 +406,11 @@ fn provider_ends_guarantee(original: &crate::mock::Settings, working: &crate::mo
         && !crate::mock::ai_ends_guarantee(&original.ai)
 }
 
+fn drops_on_leave(d: Option<&SettingsDialog>, passphrase_waits: bool) -> bool {
+    passphrase_waits
+        || matches!(d, Some(SettingsDialog::PresencePrompt { .. } | SettingsDialog::PassphraseRescue { .. }))
+}
+
 fn dialog_drops_on_lock(d: &SettingsDialog) -> bool {
     matches!(
         d,
@@ -505,7 +511,7 @@ pub struct SettingsShellView {
     outside_undo: Option<(String, bool)>,
     outside_error: Option<String>,
     outside_presence: PresencePrompt,
-    new_passphrase: Option<(String, bool)>,
+    new_passphrase: Option<(Zeroizing<String>, bool)>,
     outside_editing: bool,
     outside_answering: Option<String>,
     local_api: LocalApiState,
@@ -1048,7 +1054,7 @@ impl SettingsShellView {
 
     // PRIVACY: A check that is still running when Settings is left must not save or turn anything on.
     pub fn on_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.dialog, Some(SettingsDialog::PresencePrompt { .. })) {
+        if drops_on_leave(self.dialog.as_ref(), self.new_passphrase.is_some()) {
             self.cancel_dialog(window, cx);
         }
         self.cancel_outside_presence(window, cx);
@@ -1908,7 +1914,7 @@ impl SettingsShellView {
 
     fn set_key_passphrase(
         &mut self,
-        pass: String,
+        pass: Zeroizing<String>,
         for_save: bool,
         allow_presence_retry: bool,
         window: &mut Window,
@@ -4487,8 +4493,8 @@ impl SettingsShellView {
                     self.agent_busy,
                     t,
                     cx.listener(move |this, _, window, cx| {
-                        let next = this.pw_new_input.read(cx).value().to_string();
-                        let again = this.pw_again_input.read(cx).value().to_string();
+                        let next = Zeroizing::new(this.pw_new_input.read(cx).value().to_string());
+                        let again = Zeroizing::new(this.pw_again_input.read(cx).value().to_string());
                         let err = if next != again {
                             Some(tr("The passphrases do not match."))
                         } else if next.chars().count() < 8 {
@@ -7147,7 +7153,17 @@ mod password_text_tests {
 
 #[cfg(test)]
 mod s19_lock_tests {
-    use super::{SettingsDialog, dialog_drops_on_lock};
+    use super::{SettingsDialog, dialog_drops_on_lock, drops_on_leave};
+
+    #[test]
+    fn leaving_settings_drops_a_waiting_passphrase_k3() {
+        let _why = br_testwhy::why!("K3: leaving Settings while the Windows Hello window was open still set the new passphrase; a passphrase that waits for the check, and its dialog, are dropped on leave");
+        assert!(drops_on_leave(None, true), "Hello is open: no dialog, the passphrase waits");
+        assert!(drops_on_leave(Some(&SettingsDialog::PassphraseRescue { for_save: true, error: None }), false));
+        assert!(drops_on_leave(Some(&SettingsDialog::PresencePrompt { error: None }), false));
+        assert!(!drops_on_leave(None, false));
+        assert!(!drops_on_leave(Some(&SettingsDialog::RecoveryShow { code: "x".into() }), false));
+    }
 
     #[test]
     fn password_dialogs_close_on_lock_s19_a03() {
