@@ -366,8 +366,6 @@ struct MaskState {
     read_ok_at: HashMap<i32, i64>,
     checked_stamp: HashMap<i32, i64>,
     hidden: HashSet<i32>,
-    hidden_ms: i64,
-    hidden_seen: Option<i64>,
 }
 
 impl MaskState {
@@ -1045,8 +1043,6 @@ impl KeyframePipeline {
                 read_ok_at: HashMap::new(),
                 checked_stamp: HashMap::new(),
                 hidden: HashSet::new(),
-                hidden_ms: 0,
-                hidden_seen: None,
             }),
             any_unchecked: AtomicBool::new(true),
             any_unchecked_at_ms: AtomicI64::new(tick_count64()),
@@ -1282,27 +1278,14 @@ impl KeyframePipeline {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         ms.hidden = MaskState::hide_keys(ms.by_monitor.keys());
-        ms.hidden_ms = 0;
-        ms.hidden_seen = None;
     }
 
     pub fn hidden_monitors(&self) -> Vec<i32> {
-        let mut ms = self
+        let ms = self
             .inner
             .mask_state
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if ms.hidden.is_empty() {
-            return Vec::new();
-        }
-        let now = self.inner.now();
-        let step = ms.hidden_seen.map_or(0, |t| (now - t).clamp(0, 1000));
-        ms.hidden_seen = Some(now);
-        ms.hidden_ms += step;
-        if ms.hidden_ms >= Self::LOADING_FAILS_AFTER_MS {
-            ms.hidden.clear();
-            AgentLog::warn("no text read since a redaction was turned on: only the window in front stays black in the replay");
-        }
         ms.hidden.iter().copied().collect()
     }
 

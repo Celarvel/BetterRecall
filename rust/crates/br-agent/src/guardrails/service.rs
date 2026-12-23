@@ -160,8 +160,6 @@ struct GuardInner {
     snapshot: Mutex<Arc<GuardSnapshot>>,
     denied: Mutex<DeniedTrail>,
     fg_epoch: AtomicI64,
-    rescan_wanted: AtomicI64,
-    rescan_done: AtomicI64,
     fg_events: Mutex<VecDeque<FgEvent>>,
     last_scan_ms: AtomicU64,
     last_badge_ms: AtomicU64,
@@ -204,8 +202,6 @@ impl GuardrailService {
                 snapshot: Mutex::new(Arc::new(GuardSnapshot::closed())),
                 denied: Mutex::new(DeniedTrail::default()),
                 fg_epoch: AtomicI64::new(0),
-                rescan_wanted: AtomicI64::new(0),
-                rescan_done: AtomicI64::new(0),
                 fg_events: Mutex::new(VecDeque::new()),
                 last_scan_ms: AtomicU64::new(0),
                 last_badge_ms: AtomicU64::new(0),
@@ -545,24 +541,6 @@ impl GuardrailService {
         self.wake();
     }
 
-    pub fn require_rescan(&self) {
-        self.inner.rescan_wanted.fetch_add(1, Ordering::SeqCst);
-        self.wake();
-    }
-
-    pub fn rescan_due(&self) -> bool {
-        self.inner.rescan_done.load(Ordering::SeqCst)
-            < self.inner.rescan_wanted.load(Ordering::SeqCst)
-    }
-
-    pub fn front_window() -> Rect {
-        let fg = WindowInspector::foreground_root();
-        (fg != 0)
-            .then(|| WindowInspector::try_get_bounds(fg))
-            .flatten()
-            .unwrap_or(MASK_EVERYTHING)
-    }
-
     fn wake(&self) {
         if self.inner.stop.load(Ordering::Acquire) {
             return;
@@ -636,7 +614,8 @@ fn run_guardrails(inner: Arc<GuardInner>) {
     let mut last_fg: isize = -1;
 
     while !inner.stop.load(Ordering::Acquire) {
-        let rescan = inner.rescan_wanted.load(Ordering::SeqCst);
+        // PRIVACY: read before the settings, so a scan with older settings never counts as one from after the change.
+        let epoch = inner.fg_epoch.load(Ordering::Acquire);
         let s = (inner.settings)();
         if (s.privacy.browser_badge_detection || s.privacy.record_site) && badge.is_none() {
             match BrowserBadgeDetector::new() {
@@ -651,7 +630,6 @@ fn run_guardrails(inner: Arc<GuardInner>) {
             .clone()
             .is_some_and(|f| f());
         let t0 = Instant::now();
-        let epoch = inner.fg_epoch.load(Ordering::Acquire);
         let fg = WindowInspector::foreground();
         let monitors = (inner.monitors)();
 
@@ -791,7 +769,6 @@ fn run_guardrails(inner: Arc<GuardInner>) {
             probes_off,
         });
         *inner.snapshot.lock().unwrap_or_else(|e| e.into_inner()) = snap;
-        inner.rescan_done.store(rescan, Ordering::SeqCst);
 
         if fg_hwnd != last_fg {
             last_fg = fg_hwnd;

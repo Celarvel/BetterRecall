@@ -3008,17 +3008,18 @@ fn s1_text_masks_are_checked_per_monitor() {
 
 #[test]
 fn whole_monitors_stay_black_until_they_are_read_for_a_new_redaction() {
-    let _why = br_testwhy::why!("D-15 B1: after a redaction was turned on only the window in front was black in the new replay video, so a mail window beside it was recorded before the first text read; whole monitors stay black until a read that began after the change, for at most five minutes of recording");
+    let _why = br_testwhy::why!("D-15 B1: after a redaction was turned on only the window in front was black in the new replay video, so a mail window beside it was recorded before the first text read; whole monitors stay black until a read that began after the change, however long that takes");
     let settings = Arc::new(Mutex::new(Settings::default()));
     settings.lock().unwrap().ocr.enabled = true;
     settings.lock().unwrap().privacy.redact_emails = true;
     let store = FakeStore::new();
+    let reader = SwitchReader::new();
     let (st, se) = (store.clone(), settings.clone());
     let pipe = KeyframePipeline::new(
         Arc::new(move || Some(st.clone() as Arc<dyn KeyframeStore>)),
         Arc::new(move || se.lock().unwrap().clone()),
         Arc::new(|_| {}),
-        Some(SwitchReader::new()),
+        Some(reader.clone()),
         Some(Arc::new(RedactionMasks::new())),
         None,
     );
@@ -3105,49 +3106,130 @@ fn whole_monitors_stay_black_until_they_are_read_for_a_new_redaction() {
     pipe.track_monitors(&[1]);
     assert_eq!((false, true), black(), "an unplugged monitor is forgotten");
 
-    pipe.hide_until_read();
-    black();
-    clock.fetch_add(3_600_000, Ordering::AcqRel);
-    assert_eq!((false, true), black(), "an hour in which nothing was recorded does not count");
-    for _ in 0..297 {
-        clock.fetch_add(1000, Ordering::AcqRel);
-        assert_eq!((false, true), black());
+    reader.set_answer(|| Err(WorkerError::Reply("no".to_string())));
+    let calls = reader.calls.load(Ordering::Acquire);
+    for i in 0..8 {
+        pipe.post(non_forced_grab(1, 64, 32, 20 + i * 20, true, false, None));
+        assert!(until(|| reader.calls.load(Ordering::Acquire) > calls + i as usize, Duration::from_secs(5)));
     }
-    clock.fetch_add(1000, Ordering::AcqRel);
-    black();
-    clock.fetch_add(1000, Ordering::AcqRel);
-    assert_eq!((false, false), black(), "text recognition that never answers does not keep it black for ever");
+    clock.fetch_add(3_600_000, Ordering::AcqRel);
+    assert_eq!((false, true), black(), "text recognition that keeps failing never opens the monitor");
+    reader.set_answer(|| Ok(OcrResult { lines: Vec::new(), engine: "fake".to_string(), ms: 1.0, entities_missing: false, model: None }));
+    read(1);
+    assert!(until(|| black() == (false, false), Duration::from_secs(5)), "the first read that works does");
     pipe.stop();
 }
 
 #[test]
-fn the_front_window_stays_black_until_password_fields_were_looked_for() {
-    let _why = br_testwhy::why!("D-15 B3: after password redaction was turned on the last scan had not looked for password fields, which counted as none, so a field was readable in the replay for up to half a second; the window in front stays black until a scan that began after the change");
-    let settings = Arc::new(Mutex::new(Settings::default()));
-    settings.lock().unwrap().ocr.enabled = false;
-    settings.lock().unwrap().privacy.redact_passwords = true;
+fn a_new_scan_ends_the_wait_for_password_fields() {
+    let _why = br_testwhy::why!("D-15 B3: after password redaction was turned on the last scan had not looked for password fields, which counted as none, so a field was readable in the replay for up to half a second; the change counts like a new window in front until a scan that began after it, and that scan always ends the wait");
     let guard = make_guard();
-    guard.set_snapshot_for_test(fresh_snap(HashMap::new(), GuardDecision::ALLOWED));
-    let se = settings.clone();
+    let refused = || guard.current_for_keyframe(60_000).decision.reason == GuardReason::ForegroundChanged;
+    if WindowInspector::foreground_root() == 0 {
+        return;
+    }
+    let allowed = || {
+        guard.set_snapshot_for_test(fresh_snap(HashMap::new(), GuardDecision::ALLOWED));
+        !refused()
+    };
+    assert!(until(allowed, Duration::from_secs(5)), "control");
+    guard.on_foreground_event();
+    assert!(refused());
+    assert!(guard.unscanned_foreground(&guard.current(60_000)).is_some());
+    guard.start();
+    assert!(until(|| !refused(), Duration::from_secs(20)));
+    guard.stop();
+}
+
+#[test]
+fn a_protected_window_does_not_keep_monitors_black_for_ever() {
+    let _why = br_testwhy::why!("D-15 B1: a window that forbids screenshots stops every screenshot, so a monitor that is black until its text was read would have stayed black as long as such a window is open; it still gets reads whose pictures are not stored");
+    let mut s = Settings::default();
+    s.ocr.enabled = true;
+    s.replay.enabled = true;
+    s.privacy.redact_emails = true;
+    let guard = make_guard();
+    let pipe = KeyframePipeline::new(Arc::new(|| None), Arc::new(Settings::default), Arc::new(|_| {}), None, None, None);
     let cs = CaptureService::new(
-        Arc::new(move || se.lock().unwrap().clone()),
+        Arc::new(move || s.clone()),
         Arc::new(|| false),
         Arc::new(|| false),
-        guard.clone(),
-        None,
+        guard,
+        Some(pipe.clone()),
         None,
         false,
     );
-    let masks = cs.masks().len();
-    guard.require_rescan();
-    assert_eq!(masks + 1, cs.masks().len());
-    settings.lock().unwrap().privacy.redact_passwords = false;
-    assert_eq!(masks, cs.masks().len());
-    guard.start();
-    assert!(until(|| !guard.rescan_due(), Duration::from_secs(20)), "the scan ends the mask");
-    guard.require_rescan();
-    assert!(until(|| !guard.rescan_due(), Duration::from_secs(20)));
-    guard.stop();
+    let output = Arc::new(OutputCapture::new(
+        OutputInfo {
+            index: 0,
+            device_name: r"\\.\DISPLAY1".to_string(),
+            adapter_luid: 1,
+            vendor_id: 0x8086,
+            adapter_name: "gpu".to_string(),
+            left: 0,
+            top: 0,
+            width: 1920,
+            height: 1080,
+            monitor: 0,
+            refresh_hz: 60,
+        },
+        cs.devices().clone(),
+        Arc::new(|_| {}),
+    ));
+    cs.set_outputs_for_test(vec![output.clone()], false);
+    pipe.track_monitors(&[0]);
+    let ask = |reason| {
+        let tops = HashMap::from([(
+            0,
+            MonitorTop { monitor: 0, window: None, denied_visible: false },
+        )]);
+        cs.request_keyframes_with_snap(fresh_snap(tops, GuardDecision::deny(reason)), false, true, true, false);
+        output.pending_keyframe()
+    };
+    assert!(ask(GuardReason::DisplayAffinity).is_none(), "without a new redaction nothing changes");
+    pipe.hide_until_read();
+    assert!(ask(GuardReason::SessionLocked).is_none());
+    let q = ask(GuardReason::DisplayAffinity).expect("a read for the masks");
+    assert!(q.mask_only && q.force && !q.keyframe);
+    pipe.stop();
+}
+
+#[test]
+fn a_screenshot_under_way_is_dropped_and_taken_again() {
+    let _why = br_testwhy::why!("D-15 follow-up: a screenshot that was being read when password redaction was turned on was stored without the password fields hidden; it is dropped, and the same picture can be stored again afterwards");
+    let store = FakeStore::new();
+    let st = store.clone();
+    let reader = SwitchReader::new();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(Settings::default),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        None,
+        None,
+    );
+    let cs = CaptureService::new(
+        Arc::new(Settings::default),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        make_guard(),
+        Some(pipe.clone()),
+        None,
+        false,
+    );
+    let stored = || store.inner.lock().unwrap().screens.len();
+    reader.set_delay(Duration::from_millis(500));
+    pipe.post(non_forced_grab(0, 64, 32, 40, true, false, None));
+    assert!(until(|| reader.calls.load(Ordering::Acquire) == 1, Duration::from_secs(5)));
+    cs.drop_screenshots_in_flight();
+    reader.set_delay(Duration::ZERO);
+    let reads = pipe.ocr_read();
+    assert!(until(|| pipe.ocr_read() > reads, Duration::from_secs(5)));
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(0, stored());
+    pipe.post(non_forced_grab(0, 64, 32, 40, true, false, None));
+    assert!(until(|| stored() == 1, Duration::from_secs(10)), "the picture is not lost");
+    pipe.stop();
 }
 
 #[test]

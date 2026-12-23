@@ -2962,16 +2962,23 @@ impl AgentHost {
         };
         if stricter {
             // PRIVACY: samples and video recorded before the change lack the redaction that is on now, so neither the history nor a replay saved later may show them (B20-N5, D-15).
-            self.sampler.clear();
-            if let Some(g) = self.guard() {
-                g.require_rescan();
+            if s.privacy.redact_passwords && !old.privacy.redact_passwords {
+                // PRIVACY: the last scan did not look for password fields. As after a change of the window in front, that window is black in the replay and no screenshot is taken until a newer scan is done.
+                if let Some(g) = self.guard() {
+                    g.on_foreground_event();
+                }
+                if let Some(c) = self.capture() {
+                    c.drop_screenshots_in_flight();
+                }
             }
+            self.sampler.clear();
             if let Some(kf) = self.keyframes() {
                 kf.hide_until_read();
             }
             self.read_screens_again();
             if let Some(c) = self.capture() {
                 c.black_out_replay();
+                c.read_soon();
             }
             self.replay_blackouts.fetch_add(1, Ordering::SeqCst);
             self.replay_blackouts_open.fetch_sub(1, Ordering::SeqCst);
@@ -8661,6 +8668,104 @@ mod tray_text_tests {
     }
 
     #[test]
+    fn screenshots_wait_for_the_first_look_for_password_fields() {
+        let _why = br_testwhy::why!("D-15 follow-up: a screenshot asked for just before or after password redaction was turned on did not know where the password fields are and was stored readable; screenshots under way are dropped and new ones wait for a scan that began after the change");
+        let base = std::env::var_os("BR_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let home = base.join(format!("d15-pw-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let core = CoreHost::create_with_hello_probe(
+            br_contracts::CoreHostOptions { home: home.clone(), install_dir: home.clone() },
+            false,
+        );
+        let host = AgentHost::new(
+            core,
+            AgentOptions { install_dir: home.clone(), home: home.clone(), autostart: false },
+        );
+        let guard = GuardrailService::new(Settings::default, || false, Vec::new, &home);
+        let front = crate::guardrails::WindowInspector::foreground_root();
+        guard.set_snapshot_for_test(crate::guardrails::GuardSnapshot {
+            taken_at_ms: tick_count64() + 60_000,
+            foreground: crate::guardrails::WindowInspector::describe(front),
+            decision: crate::guardrails::GuardDecision::ALLOWED,
+            is_closed_sentinel: false,
+            ..crate::guardrails::GuardSnapshot::closed()
+        });
+        *host.guard.lock().unwrap() = Some(guard.clone());
+        let capture = CaptureService::new(
+            Arc::new(Settings::default),
+            Arc::new(|| true),
+            Arc::new(|| true),
+            guard.clone(),
+            None,
+            None,
+            false,
+        );
+        let output = Arc::new(crate::capture::OutputCapture::new(
+            crate::capture::OutputInfo {
+                index: 0,
+                device_name: r"\\.\DISPLAY1".to_string(),
+                adapter_luid: 1,
+                vendor_id: 0x8086,
+                adapter_name: "gpu".to_string(),
+                left: 0,
+                top: 0,
+                width: 1920,
+                height: 1080,
+                monitor: 0,
+                refresh_hz: 60,
+            },
+            capture.devices().clone(),
+            Arc::new(|_| {}),
+        ));
+        capture.set_outputs_for_test(vec![output.clone()], false);
+        host.set_capture_for_test(capture);
+        let moved = || {
+            guard.unscanned_foreground(&guard.current(2000)).is_some()
+        };
+        let mut s = Settings::default();
+        s.ocr.enabled = true;
+        s.privacy.redact_passwords = false;
+        s.privacy.redact_emails = false;
+        host.on_settings_changed(s.clone());
+        let ask = || output.set_pending_keyframe(Some(crate::capture::KeyframeRequest {
+            ts: Utc::now(),
+            app: String::new(),
+            exe_path: String::new(),
+            title: String::new(),
+            context: String::new(),
+            force: false,
+            max_width: 640,
+            dirty_min_percent: 0.0,
+            site: String::new(),
+            keyframe: true,
+            replay_sample: false,
+            trigger: false,
+            secrets: None,
+            bounds: crate::native::Rect::new(0, 0, 1920, 1080),
+            mask_only: false,
+            bench: false,
+            foreground: true,
+        }));
+        ask();
+        s.privacy.redact_emails = true;
+        host.on_settings_changed(s.clone());
+        assert!(output.pending_keyframe().is_some(), "another redaction does not need a look for password fields");
+        assert!(front == 0 || !moved());
+        s.privacy.redact_passwords = true;
+        host.on_settings_changed(s.clone());
+        assert!(output.pending_keyframe().is_none());
+        assert!(front == 0 || moved(), "no new screenshot, and the front window is black in the replay");
+        ask();
+        s.ui.theme = "dark".to_string();
+        host.on_settings_changed(s.clone());
+        s.privacy.redact_passwords = false;
+        host.on_settings_changed(s);
+        assert!(output.pending_keyframe().is_some());
+        host.shutdown();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
     fn settings_restored_during_a_change_are_seen_as_stricter() {
         let _why = br_testwhy::why!("D-15 B2: when Developer Mode went off, the restored privacy settings were written over the last known ones before their own notification came, so it saw no change and neither blacked out the older video nor cleared the samples nor read the screens again");
         let base = std::env::var_os("BR_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
@@ -8702,8 +8807,6 @@ mod tray_text_tests {
         );
         pipe.track_monitors(&[0]);
         *host.keyframes.lock().unwrap() = Some(pipe.clone());
-        let guard = GuardrailService::new(Settings::default, || false, Vec::new, &home);
-        *host.guard.lock().unwrap() = Some(guard.clone());
         let me = Arc::downgrade(&host);
         let listener = core.settings().on_changed_guarded(move |next| {
             if let Some(h) = me.upgrade() {
@@ -8713,7 +8816,7 @@ mod tray_text_tests {
         *host.settings_guard.lock().unwrap() = Some(listener);
         host.reapply_settings();
         assert_eq!(0, host.replay_blackouts.load(Ordering::SeqCst));
-        assert!(pipe.hidden_monitors().is_empty() && !guard.rescan_due());
+        assert!(pipe.hidden_monitors().is_empty());
 
         host.dev_mode_active.store(true, Ordering::Release);
         host.reapply_settings();
@@ -8721,7 +8824,6 @@ mod tray_text_tests {
         assert!(host.settings().privacy.redact_emails);
         assert_eq!(1, host.replay_blackouts.load(Ordering::SeqCst));
         assert_eq!(vec![0], pipe.hidden_monitors());
-        assert!(guard.rescan_due());
         pipe.stop();
         host.shutdown();
         let _ = std::fs::remove_dir_all(&home);

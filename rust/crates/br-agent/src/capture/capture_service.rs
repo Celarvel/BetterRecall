@@ -104,6 +104,7 @@ pub struct CaptureService {
     replay_text_behind_ms: AtomicI64,
     guard_held: Mutex<Vec<i32>>,
     excluded_visible: AtomicBool,
+    keyframe_owed: AtomicBool,
     bench_hold: AtomicBool,
     last_guard_reason: Mutex<GuardReason>,
     lock_memory: AtomicBool,
@@ -290,6 +291,7 @@ impl CaptureService {
             replay_text_behind_ms: AtomicI64::new(0),
             guard_held: Mutex::new(Vec::new()),
             excluded_visible: AtomicBool::new(false),
+            keyframe_owed: AtomicBool::new(false),
             bench_hold: AtomicBool::new(false),
             last_guard_reason: Mutex::new(GuardReason::None),
             lock_memory: AtomicBool::new(opts.lock_memory),
@@ -452,7 +454,7 @@ impl CaptureService {
         );
         self.set_guard_held(Self::guard_held_monitors(
             snap.decision.allow,
-            Self::refresh_masks_while_denied(snap.decision.reason),
+            self.refreshes_masks(snap.decision.reason),
             &monitors,
         ));
     }
@@ -1017,8 +1019,6 @@ impl CaptureService {
     }
 
     pub fn masks(&self) -> Vec<Rect> {
-        // PRIVACY: asked before the snapshot is taken, so a scan that ends in between cannot lift the mask while the older snapshot is still used.
-        let rescan = self.guard.rescan_due();
         let snap = self.guard.current(2000);
         let s = (self.settings)();
         let red_all = self
@@ -1032,10 +1032,6 @@ impl CaptureService {
             if !masks.contains(&r) {
                 masks.push(r);
             }
-        }
-        // PRIVACY: the last scan did not look for password fields, so the window in front stays black until one did.
-        if rescan && s.privacy.redact_passwords {
-            masks.push(GuardrailService::front_window());
         }
         // PRIVACY: without the text recognition model nothing on any window can be checked, so the replay stays black (user decision 2026-12-23).
         if Self::text_masks_needed(&s)
@@ -1419,7 +1415,7 @@ impl CaptureService {
             samples_paused,
             pipelines,
             since_last_sample,
-            kf_paused && Self::text_masks_needed(&s),
+            self.mask_refresh_wanted(kf_paused, &s),
             sample_interval,
         );
         if kf_paused {
@@ -1441,7 +1437,8 @@ impl CaptureService {
         let (due, trigger) = {
             let mut guard = self.tick_state.lock().unwrap_or_else(|e| e.into_inner());
             let ts = &mut *guard;
-            let due = now - ts.last_keyframe_tick >= interval;
+            let due = now - ts.last_keyframe_tick >= interval
+                || self.keyframe_owed.load(Ordering::Acquire);
             let mut trigger = false;
             if s.capture.event_triggers {
                 let pending = self.pending_trigger_at.load(Ordering::Acquire);
@@ -1525,6 +1522,9 @@ impl CaptureService {
     ) {
         let s = (self.settings)();
         self.update_guard_held(&snap);
+        if keyframe && snap.decision.reason != GuardReason::ForegroundChanged {
+            self.keyframe_owed.store(false, Ordering::Release);
+        }
         // PRIVACY: refuse keyframe capture when the guardrail snapshot denies capture, or on any monitor missing a guard entry or showing a denied window.
         if !snap.decision.allow {
             for o in self.outputs() {
@@ -1546,7 +1546,7 @@ impl CaptureService {
                 .last_guard_reason
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = snap.decision.reason;
-            if (keyframe || sample) && Self::refresh_masks_while_denied(snap.decision.reason) {
+            if (keyframe || sample) && self.refreshes_masks(snap.decision.reason) {
                 self.request_mask_refresh(&snap, &s);
             }
             return;
@@ -1657,6 +1657,36 @@ impl CaptureService {
                 | GuardReason::PrivateBadge
                 | GuardReason::BadgeCheckFailed
         )
+    }
+
+    // PRIVACY: a protected window anywhere stops screenshots, but a monitor that is black until its text was read still needs that read; nothing of it is stored.
+    fn refreshes_masks(&self, r: GuardReason) -> bool {
+        Self::refresh_masks_while_denied(r)
+            || (r == GuardReason::DisplayAffinity && self.waits_for_read())
+    }
+
+    fn waits_for_read(&self) -> bool {
+        self.pipeline.as_ref().is_some_and(|p| !p.hidden_monitors().is_empty())
+    }
+
+    fn mask_refresh_wanted(&self, keyframes_paused: bool, s: &Settings) -> bool {
+        (keyframes_paused || self.waits_for_read()) && Self::text_masks_needed(s)
+    }
+
+    pub fn read_soon(&self) {
+        self.keyframe_owed.store(true, Ordering::Release);
+        self.tick_state.lock().unwrap_or_else(|e| e.into_inner()).last_sample_tick = 0;
+    }
+
+    // PRIVACY: screenshots asked for before the change do not say where the password fields are, so they are dropped at every step and taken again.
+    pub fn drop_screenshots_in_flight(&self) {
+        for o in self.outputs() {
+            o.discard_pending_keyframe();
+        }
+        if let Some(ref p) = self.pipeline {
+            p.flush();
+            p.reset_dedup();
+        }
     }
 
     fn request_mask_refresh(&self, snap: &GuardSnapshot, s: &Settings) {
@@ -2071,4 +2101,88 @@ fn is_on_monitor(w: &WindowInfo, o: &OutputInfo) -> bool {
             && r.top < o.top + o.height
             && o.top < r.bottom
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::guardrails::{GuardDecision, MonitorTop};
+
+    #[test]
+    fn a_screenshot_that_waited_for_the_scan_is_taken_right_after_it() {
+        let _why = br_testwhy::why!("D-15 follow-up: a screenshot refused while the scan after a privacy change runs was only taken an interval later; it stays due until the scan is done. A monitor that waits for its first read asks for one even when replay search is off");
+        let mut s = Settings::default();
+        s.capture.interval_ms = 600_000;
+        s.capture.event_triggers = false;
+        s.ocr.enabled = true;
+        s.privacy.redact_emails = true;
+        let guard = GuardrailService::new(Settings::default, || false, Vec::new, std::path::Path::new("C:\\none"));
+        let pipe = KeyframePipeline::new(Arc::new(|| None), Arc::new(Settings::default), Arc::new(|_| {}), None, None, None);
+        let st = s.clone();
+        let cs = CaptureService::new(
+            Arc::new(move || st.clone()),
+            Arc::new(|| false),
+            Arc::new(|| true),
+            guard.clone(),
+            Some(pipe.clone()),
+            None,
+            false,
+        );
+        let output = Arc::new(OutputCapture::new(
+            OutputInfo {
+                index: 0,
+                device_name: r"\\.\DISPLAY1".to_string(),
+                adapter_luid: 1,
+                vendor_id: 0x8086,
+                adapter_name: "gpu".to_string(),
+                left: 0,
+                top: 0,
+                width: 1920,
+                height: 1080,
+                monitor: 0,
+                refresh_hz: 60,
+            },
+            cs.devices().clone(),
+            Arc::new(|_| {}),
+        ));
+        cs.set_outputs_for_test(vec![output.clone()], false);
+        pipe.track_monitors(&[0]);
+        let scanned = |allowed: bool| {
+            let front = WindowInspector::foreground_root();
+            guard.set_snapshot_for_test(GuardSnapshot {
+                taken_at_ms: tick_count64(),
+                foreground: WindowInspector::describe(front),
+                decision: if allowed { GuardDecision::ALLOWED } else { GuardDecision::deny(GuardReason::ForegroundChanged) },
+                per_monitor: HashMap::from([(
+                    CaptureService::guard_key(0, 0),
+                    MonitorTop { monitor: 0, window: None, denied_visible: false },
+                )]),
+                is_closed_sentinel: false,
+                ..GuardSnapshot::closed()
+            });
+        };
+        cs.tick_state.lock().unwrap().last_keyframe_tick = tick_count64();
+        scanned(true);
+        cs.tick();
+        assert!(output.pending_keyframe().is_none(), "control: not due");
+        cs.read_soon();
+        scanned(false);
+        cs.tick();
+        cs.tick();
+        assert!(output.pending_keyframe().is_none());
+        scanned(true);
+        cs.tick();
+        assert!(output.pending_keyframe().is_some_and(|k| k.keyframe));
+        output.set_pending_keyframe(None);
+        cs.tick();
+        assert!(output.pending_keyframe().is_none(), "once is enough");
+
+        assert!(!cs.mask_refresh_wanted(false, &s));
+        pipe.hide_until_read();
+        assert!(cs.mask_refresh_wanted(false, &s));
+        s.privacy = Default::default();
+        s.ocr.enabled = false;
+        assert!(!cs.mask_refresh_wanted(false, &s));
+        pipe.stop();
+    }
 }
