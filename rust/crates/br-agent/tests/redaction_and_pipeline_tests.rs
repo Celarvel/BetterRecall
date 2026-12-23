@@ -2699,11 +2699,16 @@ fn screens_without_text_recognition_are_saved_only_when_the_setting_is_off() {
     assert!(pipe.ocr_not_installed() && !pipe.masks_unchecked());
     assert!(!cs.masks().contains(&CaptureService::MASK_EVERYTHING));
     pipe.hide_until_read();
-    assert!(!cs.masks().contains(&CaptureService::MASK_EVERYTHING), "merge of D-15: a new redaction would keep the replay black for good, because no read ever comes");
+    assert!(!pipe.hidden_monitors().is_empty(), "W2: the model may have been installed since the last try");
+    pipe.post(white_grab(0, 64, 32, None, 10, None));
+    assert!(until(|| pipe.hidden_monitors().is_empty(), Duration::from_secs(5)), "merge of D-15: a new redaction would keep the replay black for good, because no read ever comes");
+    assert!(!cs.masks().contains(&CaptureService::MASK_EVERYTHING));
+    let kept = pipe.kept();
     reader.set_answer(|| Err(WorkerError::Transport("Worker pipe closed.".to_string())));
     pipe.post(non_forced_grab(0, 64, 32, 0, true, false, None));
     assert!(until(|| pipe.redact_dropped() == 1, Duration::from_secs(5)));
-    assert_eq!(1, pipe.kept());
+    assert_eq!(kept, pipe.kept());
+    assert!(pipe.hidden_monitors().is_empty(), "W1: a later read error would make whole screens black again");
     assert!(!pipe.ocr_not_installed() && pipe.masks_unchecked(), "dropped screens and an open replay would follow different rules");
     pipe.stop();
 }

@@ -450,6 +450,7 @@ pub struct AgentHost {
     mcp_prompter: crate::host::mcp_approval::McpPrompter,
     mcp_paused_by: Mutex<String>,
     owed_purges: Mutex<Vec<(i64, i64)>>,
+    screens_unread: AtomicBool,
     owed_images: Mutex<HashMap<(i64, i64), (u32, i64)>>,
     holds: crate::host::hold_file::HoldFile,
     last_status_key: Mutex<String>,
@@ -893,6 +894,7 @@ impl AgentHost {
             mcp_prompter: crate::host::mcp_approval::McpPrompter::default(),
             mcp_paused_by: Mutex::new(kept.paused_by),
             owed_purges: Mutex::new(kept.owed_purges),
+            screens_unread: AtomicBool::new(kept.screens_unread),
             owed_images: Mutex::new(HashMap::new()),
             holds,
             last_status_key: Mutex::new(String::new()),
@@ -994,7 +996,25 @@ impl AgentHost {
                 String::new()
             },
             owed_purges: self.owed_purges.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            screens_unread: self.screens_unread.load(Ordering::Acquire),
         });
+    }
+
+    fn sync_screens_unread(&self) {
+        let Some(kf) = self.keyframes() else {
+            return;
+        };
+        let unread = CaptureService::text_masks_needed(&self.settings()) && !kf.hidden_monitors().is_empty();
+        if self.screens_unread.swap(unread, Ordering::AcqRel) != unread {
+            self.save_holds();
+        }
+    }
+
+    // PRIVACY: the last run ended before the screens were read for a new redaction, so they start black as they were.
+    fn hide_unread_screens(&self, kf: &KeyframePipeline) {
+        if self.screens_unread.load(Ordering::Acquire) && CaptureService::text_masks_needed(&self.settings()) {
+            kf.hide_until_read();
+        }
     }
 
     pub fn held_by_user(&self) -> bool {
@@ -1500,6 +1520,7 @@ impl AgentHost {
         pipeline.set_sampler(Some(self.sampler.clone()));
         pipeline.set_budget(&self.settings().budget);
         pipeline.set_ocr_installed(self.ocr_manifest_present(&self.core.settings().current()));
+        self.hide_unread_screens(&pipeline);
         *self.keyframes.lock().unwrap_or_else(|e| e.into_inner()) = Some(pipeline.clone());
 
         let core_for_tr = self.core.clone();
@@ -3020,6 +3041,7 @@ impl AgentHost {
             }
             self.replay_blackouts.fetch_add(1, Ordering::SeqCst);
             self.replay_blackouts_open.fetch_sub(1, Ordering::SeqCst);
+            self.sync_screens_unread();
         }
         let old_stored = {
             let mut snap = self
@@ -3792,6 +3814,7 @@ impl AgentHost {
             }
             self.replays().on_purge_all();
             self.owed_purges.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            self.screens_unread.store(false, Ordering::Release);
             self.owed_images.lock().unwrap_or_else(|e| e.into_inner()).clear();
             self.save_holds();
             if let Some(g) = self.gate_rt() {
@@ -4384,6 +4407,7 @@ impl AgentHost {
             self.reconcile_settings_guard();
             self.core.settings().renotify();
         }
+        self.sync_screens_unread();
         self.power_mode_tick();
         let s = self.settings();
         self.laptop_power_tick(&s);
@@ -9098,6 +9122,136 @@ mod tray_text_tests {
         assert_eq!(vec![0], pipe.hidden_monitors());
         pipe.stop();
         host.shutdown();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    struct NoModel;
+
+    impl crate::capture::keyframe_pipeline::KeyframeReader for NoModel {
+        fn read(&self, _: &[u8], _: i32, _: i32, _: i32, _: bool, _: &CancelToken) -> Result<br_contracts::OcrResult, crate::worker::WorkerError> {
+            Err(crate::worker::WorkerError::Reply("Model not installed: ocr.".to_string()))
+        }
+    }
+
+    #[test]
+    fn screens_still_to_be_read_for_a_new_redaction_stay_black_after_a_restart() {
+        let _why = br_testwhy::why!("D-15 follow-up: when the agent restarted before the screens were read for a redaction that was just turned on, only the front window was black in the replay; holds.json keeps one flag until the last screen was read, and drops it when nothing can or needs to be read");
+        let base = std::env::var_os("BR_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let home = base.join(format!("d15-wait-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(DataPaths::settings_file(&home), r#"{"security":{"keyProtection":"dpapi"}}"#).unwrap();
+        let file = DataPaths::holds_file(&home);
+        let start = || {
+            let core = CoreHost::create_with_hello_probe(
+                br_contracts::CoreHostOptions { home: home.clone(), install_dir: home.clone() },
+                false,
+            );
+            core.open_store(&CancelToken::none()).unwrap();
+            let host = AgentHost::new(
+                core.clone(),
+                AgentOptions { install_dir: home.clone(), home: home.clone(), autostart: false },
+            );
+            let (st, me) = (core.clone(), Arc::downgrade(&host));
+            let pipe = KeyframePipeline::new(
+                Arc::new(move || st.store().map(|s| s as Arc<dyn KeyframeStore>)),
+                Arc::new(move || me.upgrade().map(|h| h.settings()).unwrap_or_default()),
+                Arc::new(|_| {}),
+                Some(Arc::new(NoModel)),
+                Some(host.redactions.clone()),
+                None,
+            );
+            host.hide_unread_screens(&pipe);
+            pipe.track_monitors(&[0, 1]);
+            *host.keyframes.lock().unwrap() = Some(pipe.clone());
+            (core, host, pipe)
+        };
+        let stop = |(core, host, pipe): (Arc<CoreHost>, Arc<AgentHost>, Arc<KeyframePipeline>)| {
+            pipe.stop();
+            host.shutdown();
+            core.shutdown();
+        };
+        let change = |host: &Arc<AgentHost>, core: &Arc<CoreHost>, f: &dyn Fn(&mut Settings)| {
+            let mut s = core.settings().current();
+            f(&mut s);
+            core.settings().replace(s.clone()).unwrap();
+            host.on_settings_changed(s);
+        };
+
+        let a = start();
+        a.1.sync_screens_unread();
+        assert!(a.2.hidden_monitors().is_empty() && !file.exists(), "nothing is black without a reason");
+        change(&a.1, &a.0, &|s| {
+            s.ocr.enabled = true;
+            s.privacy.redact_emails = true;
+        });
+        assert_eq!(2, a.2.hidden_monitors().len());
+        assert!(file.exists(), "kept at once, not with the next status check");
+        stop(a);
+
+        let b = start();
+        assert_eq!(2, b.2.hidden_monitors().len(), "black again after the restart");
+        assert!(!b.1.held_by_user());
+        assert!(b.2.mark_checked_for_test(0));
+        b.1.sync_screens_unread();
+        assert!(file.exists(), "one screen is still to be read");
+        assert!(b.2.mark_checked_for_test(1));
+        b.1.sync_screens_unread();
+        assert!(!file.exists());
+        stop(b);
+
+        let c = start();
+        assert!(c.2.hidden_monitors().is_empty());
+        change(&c.1, &c.0, &|s| s.privacy.redact_names = true);
+        assert!(file.exists());
+        change(&c.1, &c.0, &|s| s.ocr.enabled = false);
+        stop(c);
+        let d = start();
+        assert!(d.2.hidden_monitors().is_empty(), "no redaction needs a read any more");
+        d.1.sync_screens_unread();
+        assert!(!file.exists());
+
+        change(&d.1, &d.0, &|s| s.ocr.enabled = true);
+        assert!(file.exists());
+        change(&d.1, &d.0, &|s| s.privacy.require_text_recognition = false);
+        stop(d);
+        let e = start();
+        assert_eq!(2, e.2.hidden_monitors().len(), "until it is known that there is no model");
+        let req = crate::capture::output_capture::KeyframeRequest {
+            ts: Utc::now(),
+            app: "app".to_string(),
+            exe_path: String::new(),
+            title: String::new(),
+            context: String::new(),
+            force: true,
+            max_width: 64,
+            dirty_min_percent: 0.0,
+            site: String::new(),
+            keyframe: true,
+            replay_sample: false,
+            trigger: false,
+            secrets: None,
+            bounds: crate::native::Rect::new(0, 0, 64, 64),
+            mask_only: false,
+            bench: false,
+            foreground: false,
+        };
+        e.2.post(crate::capture::output_capture::KeyframeGrab::alloc(0, req, 64, 64, 0));
+        let end = Instant::now() + Duration::from_secs(20);
+        while !e.2.hidden_monitors().is_empty() {
+            assert!(Instant::now() < end, "black for good without a model");
+            thread::sleep(Duration::from_millis(5));
+        }
+        e.1.sync_screens_unread();
+        assert!(!file.exists());
+        stop(e);
+
+        let f = start();
+        std::fs::create_dir_all(&file).unwrap();
+        change(&f.1, &f.0, &|s| s.privacy.require_text_recognition = true);
+        assert!(file.is_dir());
+        assert_eq!(2, f.2.hidden_monitors().len(), "a flag that cannot be written stops nothing");
+        assert!(!f.1.held_by_user());
+        stop(f);
         let _ = std::fs::remove_dir_all(&home);
     }
 
