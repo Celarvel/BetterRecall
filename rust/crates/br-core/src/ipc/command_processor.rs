@@ -3692,6 +3692,10 @@ impl CommandProcessor {
             if !keys.key_loaded() {
                 return Reply::err(Self::ERR_NOT_OPEN);
             }
+            // PRIVACY: a new passphrase can shut the owner out, so it needs the presence check; only a key the TPM is losing may be saved without one.
+            if !keys.tpm_key_at_risk() && !self.fresh_presence() {
+                return Reply::err(Self::ERR_PRESENCE_REQUIRED);
+            }
             if !KeyVault::valid_new_passphrase(pass) {
                 return Reply::err(Self::ERR_PASSPHRASE_RULE);
             }

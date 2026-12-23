@@ -1494,6 +1494,12 @@ impl KeyVault {
             f.write_all(&file)?;
             f.sync_all()?;
         }
+        if mode == Self::MODE_PASSPHRASE && !opens_with(&tmp, passphrase.unwrap_or_default(), key) {
+            let _ = remove_file_quiet(&tmp);
+            return Err(CryptoError::Cryptographic(
+                "The new key file could not be read back; the old protection stays.".to_string(),
+            ));
+        }
         win32::move_durable(&tmp, &self.key_file)?;
         self.write_owner_sid();
         Ok(())
@@ -1944,6 +1950,17 @@ fn wrap_passphrase(
     Ok(payload)
 }
 
+// PRIVACY: the old wrap is replaced only after the new file was read from disk and gave back the same key.
+fn opens_with(path: &Path, passphrase: &str, key: &SecureKey) -> bool {
+    let Ok(bytes) = fs::read(path) else {
+        return false;
+    };
+    let Ok(Some(back)) = unwrap_passphrase(&bytes, passphrase, false) else {
+        return false;
+    };
+    back.use_key(|b| key.use_key(|k| b == k)).and_then(|r| r).unwrap_or(false)
+}
+
 fn unwrap_passphrase(
     file: &[u8],
     passphrase: &str,
@@ -1975,4 +1992,33 @@ fn unwrap_passphrase(
         return Ok(None);
     }
     Ok(Some(SecureKey::new(&plain, iso)?))
+}
+
+#[cfg(test)]
+mod read_back_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_file_that_gives_back_the_key_replaces_the_old_one_g6() {
+        let _why = br_testwhy::why!("G6: the new passphrase file replaced the old key file and the TPM key was deleted without reading the new file back; a damaged file would have lost the history");
+        let base = std::env::var_os("BR_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        fs::create_dir_all(&base).unwrap();
+        let path = base.join(format!("br-readback-{}", std::process::id()));
+        let key = SecureKey::random(false).unwrap();
+        let mut file = KeyVault::MAGIC.to_vec();
+        file.push(2);
+        file.extend(wrap_passphrase(&key, "right-pass", 8192, 1, 1).unwrap());
+        fs::write(&path, &file).unwrap();
+        assert!(opens_with(&path, "right-pass", &key));
+        assert!(!opens_with(&path, "other-pass", &key));
+        assert!(!opens_with(&path, "right-pass", &SecureKey::random(false).unwrap()));
+        let last = file.len() - 1;
+        file[last] ^= 1;
+        fs::write(&path, &file).unwrap();
+        assert!(!opens_with(&path, "right-pass", &key), "a damaged file");
+        fs::write(&path, &file[..last]).unwrap();
+        assert!(!opens_with(&path, "right-pass", &key), "a cut file");
+        fs::remove_file(&path).unwrap();
+        assert!(!opens_with(&path, "right-pass", &key), "no file");
+    }
 }

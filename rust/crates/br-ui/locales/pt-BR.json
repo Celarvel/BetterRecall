@@ -396,6 +396,7 @@
  "Checking…": "Verificando…",
  "Checks Windows for signs of backdoors at start and once a day.": "Verifica o Windows em busca de backdoors ao iniciar e uma vez por dia.",
  "Choose a new unlock password. Windows Hello confirms it is you.": "Escolha uma nova senha de desbloqueio. O Windows Hello confirma que é você.",
+ "Choose a passphrase for the key that protects your history. BetterRecall asks for it when it starts. It is separate from the unlock password. 8 to 1024 characters. If you forget it, only a recovery code opens your history.": "Escolha uma frase secreta para a chave que protege seu histórico. O BetterRecall pede essa frase ao iniciar. Ela é separada da senha de desbloqueio. De 8 a 1024 caracteres. Se você a esquecer, só um código de recuperação abre seu histórico.",
  "Choose a passphrase for your history. Windows Hello confirms it is you.": "Escolha uma frase secreta para seu histórico. O Windows Hello confirma que é você.",
  "Choose file": "Escolher arquivo",
  "Choose how much processor, graphics, and storage BetterRecall uses": "Escolha quanto de processador, gráficos e armazenamento o BetterRecall usa",

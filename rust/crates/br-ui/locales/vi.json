@@ -396,6 +396,7 @@
  "Checking…": "Đang kiểm tra…",
  "Checks Windows for signs of backdoors at start and once a day.": "Kiểm tra Windows tìm dấu hiệu cửa hậu khi khởi động và mỗi ngày một lần.",
  "Choose a new unlock password. Windows Hello confirms it is you.": "Chọn mật khẩu mở khóa mới. Windows Hello sẽ xác nhận danh tính của bạn.",
+ "Choose a passphrase for the key that protects your history. BetterRecall asks for it when it starts. It is separate from the unlock password. 8 to 1024 characters. If you forget it, only a recovery code opens your history.": "Chọn cụm mật khẩu cho khóa bảo vệ lịch sử của bạn. BetterRecall hỏi cụm này khi khởi động. Nó tách biệt với mật khẩu mở khóa. Từ 8 đến 1024 ký tự. Nếu bạn quên, chỉ mã khôi phục mới mở được lịch sử.",
  "Choose a passphrase for your history. Windows Hello confirms it is you.": "Chọn cụm mật khẩu cho lịch sử của bạn. Windows Hello sẽ xác nhận đó là bạn.",
  "Choose file": "Chọn tệp",
  "Choose how much processor, graphics, and storage BetterRecall uses": "Chọn mức sử dụng bộ xử lý, đồ họa và dung lượng lưu trữ của BetterRecall",

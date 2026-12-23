@@ -396,6 +396,7 @@
  "Checking…": "검사 중…",
  "Checks Windows for signs of backdoors at start and once a day.": "시작 시와 하루 한 번 Windows의 백도어 징후를 검사합니다.",
  "Choose a new unlock password. Windows Hello confirms it is you.": "새 잠금 해제 비밀번호를 입력하세요. Windows Hello로 본인임을 확인합니다.",
+ "Choose a passphrase for the key that protects your history. BetterRecall asks for it when it starts. It is separate from the unlock password. 8 to 1024 characters. If you forget it, only a recovery code opens your history.": "기록을 보호하는 키의 암호 문구를 정하세요. BetterRecall이 시작될 때 이 문구를 묻습니다. 잠금 해제 비밀번호와는 별개입니다. 8~1024자. 잊어버리면 복구 코드로만 기록을 열 수 있습니다.",
  "Choose a passphrase for your history. Windows Hello confirms it is you.": "기록에 사용할 암호 문구를 입력하세요. Windows Hello로 본인임을 확인합니다.",
  "Choose file": "파일 선택",
  "Choose how much processor, graphics, and storage BetterRecall uses": "BetterRecall이 사용할 프로세서, 그래픽 및 저장 공간 수준을 선택합니다",
