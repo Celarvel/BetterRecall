@@ -540,7 +540,7 @@
  "Description ({0})": "Descrição ({0})",
  "Desktop duplication keeps failing, so Windows screen capture is used instead. This goes away by itself when desktop duplication works again.": "A duplicação de área de trabalho continua falhando, então a captura de tela do Windows é usada no lugar. Isso some sozinho quando a duplicação de área de trabalho voltar a funcionar.",
  "Destination: {0}": "Destino: {0}",
- "Destroys the encryption key and deletes every capture, keyframe, transcript and saved replay. Nothing can be recovered.": "Destrói a chave de criptografia e exclui todas as capturas, quadros-chave, transcrições e replays salvos. Nada pode ser recuperado.",
+ "Destroys the encryption key and deletes every capture, keyframe, transcript and saved replay, all AI chats, all Recall Gate rules with their saved variables, the search history and the audit log. Nothing can be recovered.": "Destrói a chave de criptografia e exclui todas as capturas, quadros-chave, transcrições e replays salvos, todos os chats de IA, todas as regras do Recall Gate com suas variáveis salvas, o histórico de pesquisa e o registro de auditoria. Nada pode ser recuperado.",
  "Details": "Detalhes",
  "Detect": "Detectar",
  "Detect found no server.": "A detecção não encontrou nenhum servidor.",

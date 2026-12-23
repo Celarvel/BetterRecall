@@ -540,7 +540,7 @@
  "Description ({0})": "Описание ({0})",
  "Desktop duplication keeps failing, so Windows screen capture is used instead. This goes away by itself when desktop duplication works again.": "Дублирование рабочего стола продолжает давать сбой, поэтому вместо него используется захват экрана Windows. Это сообщение исчезнет само, когда дублирование рабочего стола снова заработает.",
  "Destination: {0}": "Назначение: {0}",
- "Destroys the encryption key and deletes every capture, keyframe, transcript and saved replay. Nothing can be recovered.": "Уничтожает ключ шифрования и удаляет все снимки, ключевые кадры, расшифровки и сохранённые повторы. Восстановление невозможно.",
+ "Destroys the encryption key and deletes every capture, keyframe, transcript and saved replay, all AI chats, all Recall Gate rules with their saved variables, the search history and the audit log. Nothing can be recovered.": "Уничтожает ключ шифрования и удаляет все снимки, ключевые кадры, расшифровки и сохранённые повторы, все чаты с ИИ, все правила Recall Gate с их сохранёнными переменными, историю поиска и журнал аудита. Восстановление невозможно.",
  "Details": "Сведения",
  "Detect": "Определить",
  "Detect found no server.": "Обнаружение не нашло сервер.",

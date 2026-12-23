@@ -540,7 +540,7 @@
  "Description ({0})": "描述（{0}）",
  "Desktop duplication keeps failing, so Windows screen capture is used instead. This goes away by itself when desktop duplication works again.": "桌面复制持续失败，因此改用 Windows 屏幕捕获。桌面复制恢复正常后，此提示会自动消失。",
  "Destination: {0}": "目标路径：{0}",
- "Destroys the encryption key and deletes every capture, keyframe, transcript and saved replay. Nothing can be recovered.": "销毁加密密钥并删除所有捕获、关键帧、转录文本和已保存的回放。删除后无法恢复。",
+ "Destroys the encryption key and deletes every capture, keyframe, transcript and saved replay, all AI chats, all Recall Gate rules with their saved variables, the search history and the audit log. Nothing can be recovered.": "销毁加密密钥并删除所有捕获、关键帧、转录文本和已保存的回放、所有 AI 聊天、所有 Recall Gate 规则及其已保存的变量、搜索历史和审计日志。删除后无法恢复。",
  "Details": "详细信息",
  "Detect": "检测",
  "Detect found no server.": "检测未找到服务器。",

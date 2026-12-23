@@ -1613,7 +1613,7 @@ impl Render for DangerZoneView {
                                                     .text_color(t.text_primary),
                                             )
                                             .child(
-                                                body(tr("Destroys the encryption key and deletes every capture, keyframe, transcript and saved replay. Nothing can be recovered."))
+                                                body(tr("Destroys the encryption key and deletes every capture, keyframe, transcript and saved replay, all AI chats, all Recall Gate rules with their saved variables, the search history and the audit log. Nothing can be recovered."))
                                                     .text_color(t.text_secondary),
                                             )
                                             .when(!self.all_confirm_open, |c| {
