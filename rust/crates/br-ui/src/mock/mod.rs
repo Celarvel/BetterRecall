@@ -51,6 +51,7 @@ impl AgentErrors {
     pub const HELLO_NOT_CONFIGURED: &'static str = CommandProcessor::ERR_HELLO_NOT_CONFIGURED;
     pub const HELLO_DISABLED_BY_POLICY: &'static str = CommandProcessor::ERR_HELLO_DISABLED_BY_POLICY;
     pub const HELLO_MISSING: &'static str = CommandProcessor::ERR_HELLO_MISSING;
+    pub const WRONG_RECOVERY_CODE: &'static str = CommandProcessor::ERR_WRONG_RECOVERY_CODE;
     pub const EARLIER_RECOVERY_CODE: &'static str = CommandProcessor::ERR_EARLIER_RECOVERY_CODE;
     pub const KEY_FILE_WRITE: &'static str = CommandProcessor::ERR_KEY_FILE_WRITE;
     pub const RECOVERY_BUSY: &'static str = CommandProcessor::ERR_RECOVERY_BUSY;
@@ -232,6 +233,7 @@ pub fn friendly_server_error(error: Option<&str>) -> String {
             tr("Settings cannot be saved because settings.json could not be read. Reset the settings from the banner at the top of the window, or fix the file and restart BetterRecall.")
                 .to_string()
         }
+        Some(AgentErrors::WRONG_RECOVERY_CODE) => tr("Wrong recovery code.").to_string(),
         Some(AgentErrors::EARLIER_RECOVERY_CODE) => {
             tr("This code belongs to an earlier history.").to_string()
         }

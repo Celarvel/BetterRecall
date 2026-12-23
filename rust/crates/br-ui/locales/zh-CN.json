@@ -2369,6 +2369,7 @@
  "Write this code down and keep it somewhere safe outside this PC. It is shown only once. With it you can open your history if the TPM or Windows loses the key.": "请记下此代码并保存在此电脑以外的安全位置。它仅显示一次，若 TPM 或 Windows 丢失密钥，你可用它打开历史记录。",
  "Writes the captures of a time range, optionally of one app, to a zip file: the images plus captures.json with time, app, title and text.": "将指定时间段（可选特定应用）的捕获写入 zip 文件：包含图像及记录时间、应用、标题和文本的 captures.json。",
  "Writes to the file {0}": "写入文件 {0}",
+ "Wrong recovery code.": "恢复代码不正确。",
  "Yellow": "Yellow",
  "Yes": "是",
  "You can change this in Settings > IPC and MCP, or for each rule with \"Run while BetterRecall is locked\".": "你可以在“设置 > IPC 与 MCP”中更改此设置，也可以用每条规则的“BetterRecall 锁定时仍运行”单独更改。",
