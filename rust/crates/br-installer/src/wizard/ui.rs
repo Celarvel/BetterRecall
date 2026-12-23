@@ -3097,7 +3097,7 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
         installed: args.action == Action::Install && installed_version.is_some(),
         data_only: args.action == Action::Install
             && installed_version.is_none()
-            && crate::edition::has_kept_data(&ctx),
+            && crate::edition::only_data_left(&ctx),
     });
     let system_check = show_system_check(args.action, fresh_install, hardware_warns, choice);
     let page_ids = match args.action {

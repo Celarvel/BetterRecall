@@ -8,7 +8,7 @@ use std::fs;
 
 use br_contracts::edition::{InstallChoice, MIN_BUILD_FULL, MIN_BUILD_LITE, install_choice};
 pub use br_contracts::edition::windows_build;
-use br_contracts::{DataPaths, Edition, strip_jsonc};
+use br_contracts::{DataPaths, Edition, InstallLayout, strip_jsonc};
 use br_fetch::ModelSet;
 
 use crate::InstallError;
@@ -75,8 +75,15 @@ pub fn kept_data_edition(ctx: &Ctx) -> Option<Edition> {
         .and_then(|raw| edition_from_settings(&raw))
 }
 
-pub fn has_kept_data(ctx: &Ctx) -> bool {
-    DataPaths::settings_file(&ctx.home).is_file() || DataPaths::store_db(&ctx.home).is_file()
+// PRIVACY: the offer deletes the data and the registration, so any sign of an installed app turns it off.
+pub fn only_data_left(ctx: &Ctx) -> bool {
+    let has_data = DataPaths::settings_file(&ctx.home).is_file() || DataPaths::store_db(&ctx.home).is_file();
+    let registered = || {
+        crate::registry::registered_install_dirs(ctx)
+            .iter()
+            .any(|dir| dir.join(InstallLayout::AGENT_EXE).is_file())
+    };
+    has_data && !ctx.install_dir.exists() && !registered()
 }
 
 pub fn edition_from_settings(raw: &str) -> Option<Edition> {
