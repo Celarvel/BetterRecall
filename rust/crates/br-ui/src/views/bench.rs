@@ -1164,9 +1164,19 @@ fn format_reason(reason: &str, args: &[String]) -> String {
     };
     let mut out = tr(tmpl).to_string();
     for (i, arg) in args.iter().enumerate() {
-        out = out.replace(&format!("{{{i}}}"), arg);
+        out = out.replace(&format!("{{{i}}}"), &region_number(arg, crate::i18n::decimal));
     }
     out
+}
+
+fn region_number(arg: &str, decimal: impl Fn(f64, usize) -> String) -> String {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    match arg.split_once('.') {
+        Some((whole, part)) if digits(whole) && digits(part) => {
+            arg.parse().map_or_else(|_| arg.to_string(), |v| decimal(v, part.len()))
+        }
+        _ => arg.to_string(),
+    }
 }
 
 impl Render for BenchView {
@@ -2133,6 +2143,18 @@ mod reason_tests {
             R::R_WHISPER_FASTER,
         ] {
             assert_ne!(key, super::format_reason(key, &[]), "no text for {key}");
+        }
+    }
+
+    #[test]
+    fn numbers_in_reasons_follow_the_region_t1() {
+        let _why = br_testwhy::why!("T1: the reasons on the PC test page kept the decimal point of the recommender while the tables used the region's separator; plain decimal numbers are converted and keep their decimals, names and whole numbers stay");
+        let comma = |v: f64, n: usize| format!("{v:.n$}").replace('.', ",");
+        let shown = |arg: &str| super::region_number(arg, comma);
+        assert_eq!("7167,7", shown("7167.7"));
+        assert_eq!("0,035", shown("0.035"));
+        for same in ["7168", "CPU", "GPU (Arc 1.5)", "1.0.1", ".5", "5.", "large-v3", ""] {
+            assert_eq!(same, shown(same));
         }
     }
 }
