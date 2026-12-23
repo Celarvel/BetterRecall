@@ -744,6 +744,16 @@ impl PipelineInner {
         self.recompute_masks_locked(&mut ms);
     }
 
+    fn keep_ocr_missing(&self, any_text: bool) {
+        let missing = !self.ocr_installed.load(Ordering::Acquire)
+            && self
+                .mask_state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .ocr_missing;
+        self.set_ocr_missing(missing, any_text);
+    }
+
     fn monitor_tracked(&self, monitor: i32) -> bool {
         !self
             .mask_state
@@ -1470,6 +1480,12 @@ impl KeyframePipeline {
             .ocr_missing
     }
 
+    pub fn no_text_reader(&self) -> bool {
+        self.ocr_not_installed()
+            || (!self.inner.ocr_installed.load(Ordering::Acquire)
+                && self.inner.last_read_ok_ms.load(Ordering::Acquire) < 0)
+    }
+
     pub fn waiting_lanes_summary(&self) -> String {
         self.inner
             .reader
@@ -2025,13 +2041,12 @@ fn process_grab(
                 if let Some(ref mut m) = p.map {
                     m.clear();
                 }
-                inner.redact_dropped.fetch_add(1, Ordering::AcqRel);
                 crate::host::gate_signals::blocked(&p.grab.request.app, "no_ocr");
                 inner.notify_ocr_dropped(p.grab.monitor);
                 return;
             }
         } else {
-            inner.set_ocr_missing(false, red.any_text());
+            inner.keep_ocr_missing(red.any_text());
             if red.any_text() {
                 inner.mark_unchecked(p.grab.monitor, p.grab.grab_ticks);
             }
@@ -2158,12 +2173,11 @@ fn retry_held_frame(
                 if let Some(ref mut m) = held.p.map {
                     m.clear();
                 }
-                inner.redact_dropped.fetch_add(1, Ordering::AcqRel);
                 inner.notify_ocr_dropped(monitor);
                 return;
             }
         } else {
-            inner.set_ocr_missing(false, red.any_text());
+            inner.keep_ocr_missing(red.any_text());
             if red.any_text() {
                 inner.mark_unchecked(held.p.grab.monitor, held.p.grab.grab_ticks);
             }

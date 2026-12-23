@@ -1005,9 +1005,8 @@ fn missing_ocr_model_drops_the_screen_unless_nothing_is_redacted() {
         None,
     );
     pipe.post(white_grab(0, 64, 32, None, 0, None));
-    assert!(until(|| pipe.redact_dropped() == 1, Duration::from_secs(5)));
+    assert!(until(|| pipe.ocr_unavailable() == 1, Duration::from_secs(5)));
     assert!(pipe.ocr_not_installed());
-    assert_eq!(1, pipe.ocr_unavailable());
     assert_eq!(0, pipe.kept());
     assert!(store.inner.lock().unwrap().screens.is_empty());
     pipe.stop();
@@ -2487,15 +2486,16 @@ fn replay_stays_black_without_the_ocr_model_and_only_one_banner_says_so() {
     let s2 = settings.clone();
     let guard = make_guard();
     guard.set_snapshot_for_test(fresh_snap(HashMap::new(), GuardDecision::ALLOWED));
+    let reader = SwitchReader::with_answer(|| {
+        Err(WorkerError::Reply("Model not installed: ocr.".to_string()))
+    });
     let store = FakeStore::new();
     let st_cb = store.clone();
     let pipe = KeyframePipeline::new(
         Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
         Arc::new(move || s1.lock().unwrap().clone()),
         Arc::new(|_| {}),
-        Some(SwitchReader::with_answer(|| {
-            Err(WorkerError::Reply("Model not installed: ocr.".to_string()))
-        })),
+        Some(reader.clone()),
         Some(Arc::new(RedactionMasks::new())),
         None,
     );
@@ -2508,14 +2508,21 @@ fn replay_stays_black_without_the_ocr_model_and_only_one_banner_says_so() {
         Some(Arc::new(RedactionMasks::new())),
         false,
     );
+    assert_eq!(Some(&CaptureService::MASK_EVERYTHING), cs.masks().last(), "black before the first read");
     pipe.post(non_forced_grab(0, 64, 32, 255, true, false, None));
     assert!(until(|| pipe.ocr_not_installed(), Duration::from_secs(5)));
     assert_eq!(Some(&CaptureService::MASK_EVERYTHING), cs.masks().last());
     pipe.set_any_unchecked_at_ms_for_test(tick_count64() - CaptureService::WARN_AFTER_BEHIND_MS);
     assert!(cs.replay_text_state().is_none());
+    reader.set_answer(|| Err(WorkerError::Transport("Worker pipe closed.".to_string())));
+    let calls = reader.calls.load(Ordering::Acquire);
+    pipe.post(non_forced_grab(0, 64, 32, 0, true, false, None));
+    assert!(until(|| reader.calls.load(Ordering::Acquire) > calls, Duration::from_secs(5)));
+    pipe.stop();
+    assert!(pipe.ocr_not_installed(), "another read error does not mean the model is there");
+    assert_eq!(Some(&CaptureService::MASK_EVERYTHING), cs.masks().last());
     settings.lock().unwrap().ocr.enabled = false;
     assert!(!cs.masks().contains(&CaptureService::MASK_EVERYTHING));
-    pipe.stop();
 }
 
 #[test]

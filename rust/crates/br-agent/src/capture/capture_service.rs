@@ -1005,7 +1005,7 @@ impl CaptureService {
         }
         // PRIVACY: without the text recognition model nothing on any window can be checked, so the replay stays black (user decision 2026-12-23).
         if Self::text_masks_needed(&s)
-            && self.pipeline.as_ref().is_some_and(|p| p.ocr_not_installed())
+            && self.pipeline.as_ref().is_some_and(|p| p.no_text_reader())
         {
             masks.push(Self::MASK_EVERYTHING);
             return masks;

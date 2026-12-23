@@ -139,7 +139,7 @@ pub fn parse_load_run_args(args: &[String]) -> Result<LoadRunArgs, String> {
 
 pub fn load_run_verdict(r: &LoadRunReport) -> Result<(), String> {
     let mut errs = Vec::new();
-    if r.ocr_installed && r.unchecked != 0 {
+    if r.unchecked != 0 {
         errs.push(format!("unchecked={} (expected 0)", r.unchecked));
     }
     if r.hold_dropped_age + r.hold_dropped_full != 0 {

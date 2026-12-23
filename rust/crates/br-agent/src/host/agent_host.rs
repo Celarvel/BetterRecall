@@ -482,6 +482,7 @@ impl AgentHost {
         let currently_failing = !paused
             && s.ocr.enabled
             && ocr_failure_drops_keyframes(&s)
+            && !(missing && self.models_downloading.load(Ordering::Acquire))
             && (missing || self.keyframes().is_some_and(|k| k.ocr_failing()));
         let show = {
             let mut st = self
@@ -4569,11 +4570,10 @@ impl AgentHost {
         }
         let s = self.settings();
         if s.ocr.enabled {
-            if self.keyframes().is_some_and(|k| k.ocr_failing()) {
-                list.push(ocr_failure_warning_code(&s).to_string());
-            }
             if self.keyframes().is_some_and(|k| ocr_missing_warning(k.ocr_not_installed(), &s)) {
                 list.push("ocr-missing".to_string());
+            } else if self.keyframes().is_some_and(|k| k.ocr_failing()) {
+                list.push(ocr_failure_warning_code(&s).to_string());
             }
             if self.keyframes().is_some_and(|k| k.entities_missing()) {
                 list.push("ner-unavailable".to_string());
