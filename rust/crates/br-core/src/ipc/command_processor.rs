@@ -3516,6 +3516,9 @@ impl CommandProcessor {
                     {
                         Log::warn(&format!("password clear: unlock method not reset: {err}"));
                     }
+                    if in_use {
+                        self.approve_unlock_method();
+                    }
                     return Reply::ok("null".to_string());
                 }
                 let Some(next) = json_str(&root, "new") else {
@@ -3533,6 +3536,13 @@ impl CommandProcessor {
                 Reply::ok("null".to_string())
             }
             _ => Reply::err(Self::USAGE_PASSWORD),
+        }
+    }
+
+    // PRIVACY: the settings listener signs this change only while the key is loaded; without it the next check would undo the method that BetterRecall just set.
+    fn approve_unlock_method(&self) {
+        if !self.d.keys.key_loaded() {
+            self.d.settings.approve_weaker(&[br_contracts::UNLOCK_METHOD]);
         }
     }
 
@@ -3567,6 +3577,7 @@ impl CommandProcessor {
                 "password setup: unlock method not switched: {err}"
             ));
         }
+        self.approve_unlock_method();
         self.finish_password_unlock(s, false, "unlock password (setup)")
     }
 
@@ -4750,8 +4761,10 @@ impl CommandProcessor {
                     return Reply::err(Self::ERR_AUDIO_MODELS);
                 }
                 let weakened = br_contracts::weakened_keys(&current, &merged);
-                if !weakened.is_empty() && !self.fresh_presence() {
-                    return Reply::err(&Self::err_presence_required(&weakened));
+                let mut ask = weakened.clone();
+                ask.retain(|&k| !(k == br_contracts::UNLOCK_METHOD && self.no_unlock_path()));
+                if !ask.is_empty() && !self.fresh_presence() {
+                    return Reply::err(&Self::err_presence_required(&ask));
                 }
                 let old_dev_active = br_contracts::developer::active(&current);
                 if let Some(err) = self.d.settings.try_update(&root) {

@@ -12,7 +12,7 @@ use br_contracts::{OsIntegrityFinding, OsIntegrityRow, OsIntegrityState};
 use gpui::AppContext as _;
 use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
 
@@ -25,7 +25,7 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, subtitle};
 use crate::i18n::{tr, trf};
 use crate::mock::{AgentApi, friendly_error_text};
-use crate::views::presence::LiveSwitches;
+use crate::views::presence::PresencePrompt;
 
 pub type SettingsChangedCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -42,7 +42,8 @@ pub struct OsIntegrityView {
     polling: bool,
     drawn: bool,
     loaded: bool,
-    switch: LiveSwitches,
+    presence: PresencePrompt,
+    _presence_enter: Subscription,
     banner: Option<(InfoBarSeverity, String)>,
     on_settings_changed: SettingsChangedCallback,
 }
@@ -53,8 +54,17 @@ impl OsIntegrityView {
     pub fn new(
         agent: Arc<dyn AgentApi>,
         on_settings_changed: SettingsChangedCallback,
-        _cx: &mut Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Self {
+        let presence = PresencePrompt::new(window, cx);
+        let presence_enter = presence.subscribe_enter(
+            |v: &mut Self| &mut v.presence,
+            agent.clone(),
+            Self::switch_saved,
+            window,
+            cx,
+        );
         let loaded = !agent.is_live();
         let state = if agent.is_live() {
             OsIntegrityState::default()
@@ -68,7 +78,8 @@ impl OsIntegrityView {
             polling: false,
             drawn: false,
             loaded,
-            switch: LiveSwitches::default(),
+            presence,
+            _presence_enter: presence_enter,
             banner: None,
             on_settings_changed,
         }
@@ -168,44 +179,58 @@ impl OsIntegrityView {
     }
 
     fn toggle(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.switch.want(SWITCH_KEY, next) {
-            self.send_toggle(next, window, cx);
+        PresencePrompt::set_bool_with_presence(
+            |v: &mut Self| &mut v.presence,
+            self.agent.clone(),
+            SWITCH_KEY.to_string(),
+            next,
+            Self::switch_saved,
+            window,
+            cx,
+            self,
+        );
+    }
+
+    fn switch_saved(&mut self, res: Result<(), String>, window: &mut Window, cx: &mut Context<Self>) {
+        match res {
+            Ok(()) => {
+                let on = self.agent.settings().security.os_integrity;
+                let started = on && !self.state.enabled;
+                self.state.enabled = on;
+                (self.on_settings_changed)(window, cx);
+                if started && self.presence.switches().shown(SWITCH_KEY, on) {
+                    self.call(|a| a.os_integrity_run(), cx);
+                } else {
+                    self.reload(cx);
+                }
+            }
+            Err(e) => self.banner = Some((InfoBarSeverity::Error, e)),
         }
         cx.notify();
     }
 
-    fn send_toggle(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let agent = self.agent.clone();
-        cx.spawn_in(window, async move |weak, cx| {
-            let res = cx
-                .background_spawn(async move {
-                    agent
-                        .set_bool_setting(SWITCH_KEY, next)
-                        .map(|_| agent.os_integrity_state().ok())
-                })
-                .await;
-            let _ = weak.update_in(cx, |this, window, cx| {
-                let again = this.switch.ended(SWITCH_KEY);
-                match res {
-                    Ok(st) => {
-                        if let Some(st) = st {
-                            this.state = st;
-                        }
-                        this.state.enabled = next;
-                        (this.on_settings_changed)(window, cx);
-                        if next && again.is_none() {
-                            this.call(|a| a.os_integrity_run(), cx);
-                        }
-                    }
-                    Err(e) => this.banner = Some((InfoBarSeverity::Error, e.message)),
-                }
-                if let Some(again) = again {
-                    this.send_toggle(again, window, cx);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+    // PRIVACY: A check that is still running when the page is left or locked must not turn the checks off.
+    pub fn drop_prompts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.presence.is_waiting() {
+            PresencePrompt::cancel(|v: &mut Self| &mut v.presence, Self::switch_saved, window, cx, self);
+        }
+    }
+
+    pub fn prompt_open(&self) -> bool {
+        self.presence.is_open()
+    }
+
+    pub fn render_prompt(&self, t: &FluentTheme, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.presence.render(
+            "osi-presence-dlg",
+            "osi-presence-box",
+            |v: &mut Self| &mut v.presence,
+            self.agent.clone(),
+            Self::switch_saved,
+            t,
+            window,
+            cx,
+        )
     }
 
     fn open_findings(&self) -> impl Iterator<Item = (&OsIntegrityRow, &OsIntegrityFinding)> {
@@ -325,7 +350,7 @@ impl Render for OsIntegrityView {
                                 .child(caption(tr(CHECK_ONLY)).text_color(t.text_secondary)),
                         )
                         .child(
-                            FluentToggleSwitch::new("osi-toggle", self.switch.shown(SWITCH_KEY, st.enabled))
+                            FluentToggleSwitch::new("osi-toggle", self.presence.switches().shown(SWITCH_KEY, st.enabled))
                                 .on_off_content(tr("On"), tr("Off"))
                                 .disabled(self.busy || !self.loaded)
                                 .on_toggle(move |next, window, cx| {

@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use br_contracts::{
-    DataPaths, KEY_PROTECTION, Settings, extract_guarded_values, key_protection_weaker,
+    DataPaths, KEY_PROTECTION, Settings, UNLOCK_METHOD, extract_guarded_values, key_protection_weaker,
     restore_weakened_keys_trusting,
 };
 use serde::{Deserialize, Serialize};
@@ -313,6 +313,11 @@ impl SettingsGuard {
             "capture.consented",
             "ocr.enabled",
             "inference.edition",
+            UNLOCK_METHOD,
+            "security.osIntegrity",
+            "ai.localVision",
+            "ai.rulePlaceholders",
+            "update.auto",
         ];
         if !auth.values.contains_key("gate.enabled")
             && current.gate.enabled
@@ -762,6 +767,40 @@ mod tests {
             }
             other => panic!("expected Restored, got {other:?}"),
         }
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn baseline_from_before_071_keeps_the_new_guarded_values_d3() {
+        let _why = br_testwhy::why!("D-3: a baseline signed before 0.7.1 has no unlock method, OS Integrity, local vision, placeholder or update value; comparing with the defaults would change what the user chose at the upgrade, and a later edit of the file must be undone");
+        let home = temp_home("old_baseline_071");
+        let kv = vault_with_key(&home);
+        let subkey = kv.derive(GUARD_KEY_LABEL).unwrap();
+        let store = SettingsStore::load(&home);
+        let mut mine = store.current();
+        mine.security.unlock_method = "password".into();
+        mine.ai.local_vision = true;
+        mine.ai.rule_placeholders = false;
+        mine.update.auto = false;
+        store.replace(mine.clone()).unwrap();
+        let keys = [UNLOCK_METHOD, "security.osIntegrity", "ai.localVision", "ai.rulePlaceholders", "update.auto"];
+        let mut values = extract_guarded_values(&mine);
+        for k in keys {
+            values.remove(k);
+        }
+        write_values(&home, &subkey, None, 1, values).unwrap();
+        assert_eq!(GuardCheckOutcome::UpdatedStronger, SettingsGuard::check_and_reconcile(&home, &kv, &store, None));
+        assert_eq!(mine, store.current());
+
+        let mut edited = mine.clone();
+        edited.security.unlock_method = "hello".into();
+        fs::write(DataPaths::settings_file(&home), serde_json::to_string_pretty(&edited).unwrap()).unwrap();
+        let store = SettingsStore::load(&home);
+        match SettingsGuard::check_and_reconcile(&home, &kv, &store, None) {
+            GuardCheckOutcome::Restored { keys, .. } => assert_eq!(keys, vec![UNLOCK_METHOD]),
+            other => panic!("expected Restored, got {other:?}"),
+        }
+        assert_eq!("password", store.current().security.unlock_method);
         let _ = fs::remove_dir_all(&home);
     }
 

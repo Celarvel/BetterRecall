@@ -974,6 +974,7 @@ impl MainShell {
         cx.defer_in(window, |this, window, cx| {
             this.mcp_view.update(cx, |v, cx| v.drop_prompts(window, cx));
             this.mcp_settings_view.update(cx, |v, cx| v.drop_prompts(window, cx));
+            this.about_view.update(cx, |v, cx| v.drop_prompts(window, cx));
         });
         self.danger_view.update(cx, |v, cx| v.on_lock(window, cx));
         flush_retired_images_later(cx);
@@ -1396,6 +1397,9 @@ impl MainShell {
         }
         if page != Page::Mcp {
             self.mcp_view.update(cx, |v, cx| v.drop_prompts(window, cx));
+        }
+        if page != Page::About {
+            self.about_view.update(cx, |v, cx| v.drop_prompts(window, cx));
         }
     }
 
