@@ -336,6 +336,7 @@ struct Inner {
     ha: Option<crate::host::gate::ha_watch::HaWatch>,
     models_seen: Option<ModelsSeen>,
     ignore_until: i64,
+    purges: u64,
 }
 
 type ModelsSeen = (u64, std::collections::BTreeMap<String, (String, i64)>);
@@ -406,7 +407,9 @@ impl GateRuntime {
     }
 
     pub fn on_purged(&self, n: &PurgeNotice) {
-        if let Some(engine) = &self.lock().engine {
+        let mut g = self.lock();
+        g.purges += 1;
+        if let Some(engine) = &g.engine {
             engine.drop_held(HeldDrop::Purge {
                 ids: n.ids.iter().cloned().collect(),
                 from: n.from.map(|t| t.timestamp_millis()),
@@ -689,24 +692,26 @@ impl GateRuntime {
     }
 
     pub fn capture_event(&self, m: &CaptureMeta) {
-        let wants_text = {
-            let g = self.lock();
-            if g.engine.is_none() {
-                return;
-            }
-            g.rules.as_ref().is_some_and(|r| r.has_capture_rules())
-        };
-        // PRIVACY: capture text is read only for capture rules, after redaction, and stays out of logs.
-        let text = if wants_text {
-            self.core
-                .store()
-                .and_then(|s| s.get(&m.id).ok().flatten())
-                .map(|d| d.text)
-        } else {
-            None
-        };
         let entities = crate::host::gate_signals::take_entities(m.ts.timestamp_millis(), m.monitor);
-        let g = self.lock();
+        // PRIVACY: capture text is read only for capture rules, after redaction, and stays out of logs; a capture that is gone reaches no rule, and a purge during the read makes it read again.
+        let (g, text) = loop {
+            let (wants_text, purges) = {
+                let g = self.lock();
+                if g.engine.is_none() {
+                    return;
+                }
+                (g.rules.as_ref().is_some_and(|r| r.has_capture_rules()), g.purges)
+            };
+            let text = match self.core.store().filter(|_| wants_text).map(|s| s.get_stored_text(&m.id)) {
+                Some(Ok(None)) => return,
+                Some(Ok(Some(t))) => Some(t).filter(|t| !t.is_empty()),
+                Some(Err(_)) | None => None,
+            };
+            let g = self.lock();
+            if g.purges == purges {
+                break (g, text);
+            }
+        };
         if m.ts.timestamp_millis() <= g.ignore_until {
             return;
         }

@@ -2667,6 +2667,17 @@ impl EncryptedStore {
         }))
     }
 
+    pub fn get_stored_text(&self, id: &str) -> Result<Option<String>, StoreError> {
+        let rl = self.rl.lock().expect("rl");
+        let r = rl.as_ref().ok_or(StoreError::Disposed)?;
+        let mut stmt = r.prepare("SELECT text FROM captures WHERE id=$id")?;
+        stmt.bind_named("$id", Value::Text(id))?;
+        if !stmt.step()? {
+            return Ok(None);
+        }
+        Ok(Some(stmt.get_opt_string(0)?.unwrap_or_default()))
+    }
+
     pub fn get_info(&self, id: &str) -> Result<Option<CaptureInfo>, StoreError> {
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;
