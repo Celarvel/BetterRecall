@@ -356,6 +356,11 @@ pub fn remove_from_shared_folder(models_dir: &Path, catalog: &Catalog) -> bool {
         let dir = models_dir.join(&comp.id);
         if validate_component_id(&comp.id).is_ok() && is_plain_dir(&dir) {
             for staged in update_dirs(&dir) {
+                let old = staged.join(crate::download::UPDATE_OLD_DIR);
+                if is_plain_dir(&old) {
+                    remove_listed_files(&old, comp);
+                    let _ = fs::remove_dir(&old);
+                }
                 remove_listed_files(&staged, comp);
                 let ready = staged.join(crate::download::UPDATE_READY_FILE);
                 if fs::symlink_metadata(&ready).is_ok_and(|m| m.is_file() && m.len() == 0) {

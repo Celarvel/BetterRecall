@@ -1013,7 +1013,6 @@ pub fn install_components(
         let staged = update_dir(&comp_dir, comp);
         drop_other_updates(&comp_dir, staged.as_deref())?;
         if let Some(dir) = &staged {
-            remove_file_if_exists(&dir.join(UPDATE_READY_FILE))?;
             updates.push((comp, dir.clone()));
         }
 
@@ -1029,6 +1028,9 @@ pub fn install_components(
             }
             validate_rel_path(&file.path)?;
             let dest = comp_dir.join(&file.path);
+            if let Some(dir) = &staged {
+                keep_part(&part_path(&dest), &part_path(&dir.join(&file.path)));
+            }
             if file_matches_catalog(&dest, file.size, &file.sha256, cancel)? {
                 skipped_files += 1;
                 continue;
@@ -1064,6 +1066,14 @@ pub fn install_components(
         let available = (opts.free_space)(models_dir)?;
         if available < needed {
             return Err(FetchError::NotEnoughSpace { needed, available });
+        }
+    }
+
+    for (comp, staged) in &updates {
+        let ready = staged.join(UPDATE_READY_FILE);
+        if ready.is_file() && pending.iter().any(|p| p.component_id == comp.id) {
+            switch_back(&models_dir.join(&comp.id), staged, comp, &[])?;
+            remove_file_if_exists(&ready)?;
         }
     }
 
@@ -1125,6 +1135,7 @@ pub fn install_components(
 
 pub(crate) const UPDATE_DIR_PREFIX: &str = ".update-";
 pub(crate) const UPDATE_READY_FILE: &str = "ready";
+pub(crate) const UPDATE_OLD_DIR: &str = ".old";
 const SWITCH_RETRY_FOR: Duration = Duration::from_secs(5);
 
 fn update_dir(comp_dir: &Path, comp: &Component) -> Option<PathBuf> {
@@ -1151,53 +1162,121 @@ fn write_synced(path: &Path) -> Result<(), FetchError> {
         .map_err(|e| FetchError::io(format!("creating {}", path.display()), e))
 }
 
-fn switch_update(comp_dir: &Path, staged: &Path, comp: &Component) -> Result<(), FetchError> {
-    let started = Instant::now();
+fn switch_order(comp: &Component) -> impl DoubleEndedIterator<Item = &crate::CatalogFile> {
     let last = |f: &&crate::CatalogFile| f.path == "manifest.json";
-    let ordered = comp.files.iter().filter(|f| !last(f)).chain(comp.files.iter().filter(last));
-    for file in ordered {
-        validate_rel_path(&file.path)?;
-        let from = staged.join(&file.path);
-        if !from.is_file() {
-            continue;
-        }
-        let to = comp_dir.join(&file.path);
-        if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| FetchError::io(format!("creating {}", parent.display()), e))?;
-        }
-        loop {
-            match rename_part(&from, &to) {
-                Err(FetchError::FileOpen { .. }) if started.elapsed() < SWITCH_RETRY_FOR => {
-                    std::thread::sleep(Duration::from_millis(100));
+    comp.files.iter().filter(move |f| !last(f)).chain(comp.files.iter().filter(last))
+}
+
+fn move_in_switch(from: &Path, to: &Path, model_file: &Path, started: Instant) -> Result<(), FetchError> {
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent).map_err(|e| FetchError::io(format!("creating {}", parent.display()), e))?;
+    }
+    loop {
+        match fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) if is_replace_blocked(&e) => {
+                if started.elapsed() >= SWITCH_RETRY_FOR {
+                    return Err(FetchError::FileOpen { path: model_file.to_path_buf() });
                 }
-                other => break other?,
+                std::thread::sleep(Duration::from_millis(100));
             }
+            Err(e) => return Err(FetchError::io(format!("moving {} to {}", from.display(), to.display()), e)),
         }
     }
-    fs::remove_dir_all(staged).map_err(|e| FetchError::io(format!("removing {}", staged.display()), e))
+}
+
+fn switch_update(comp_dir: &Path, staged: &Path, comp: &Component) -> Result<(), FetchError> {
+    let started = Instant::now();
+    let mut added: Vec<&str> = Vec::new();
+    let put = |path: &str| {
+        let (from, to, old) = (staged.join(path), comp_dir.join(path), staged.join(UPDATE_OLD_DIR).join(path));
+        if to.is_file() && !old.exists() {
+            move_in_switch(&to, &old, &to, started)?;
+        }
+        move_in_switch(&from, &to, &to, started)
+    };
+    for file in switch_order(comp) {
+        validate_rel_path(&file.path)?;
+        if !staged.join(&file.path).is_file() {
+            continue;
+        }
+        let is_new = !comp_dir.join(&file.path).exists();
+        if let Err(e) = put(&file.path) {
+            if switch_back(comp_dir, staged, comp, &added).is_err() {
+                let _ = fs::remove_file(comp_dir.join("manifest.json"));
+            }
+            return Err(e);
+        }
+        if is_new {
+            added.push(&file.path);
+        }
+    }
+    let _ = fs::remove_dir_all(staged);
+    Ok(())
+}
+
+fn switch_back(comp_dir: &Path, staged: &Path, comp: &Component, added: &[&str]) -> Result<(), FetchError> {
+    let started = Instant::now();
+    for file in switch_order(comp).rev() {
+        validate_rel_path(&file.path)?;
+        let (new, now) = (staged.join(&file.path), comp_dir.join(&file.path));
+        let old = staged.join(UPDATE_OLD_DIR).join(&file.path);
+        let had_old = old.is_file();
+        if (had_old || added.contains(&file.path.as_str())) && now.is_file() && !new.exists() {
+            move_in_switch(&now, &new, &now, started)?;
+        }
+        if had_old {
+            move_in_switch(&old, &now, &now, started)?;
+        }
+    }
+    Ok(())
+}
+
+fn keep_part(old_part: &Path, staged_part: &Path) {
+    if old_part.is_file()
+        && (staged_part.exists()
+            || staged_part.parent().is_none_or(|p| fs::create_dir_all(p).is_err())
+            || fs::rename(old_part, staged_part).is_err())
+    {
+        let _ = fs::remove_file(old_part);
+    }
 }
 
 pub fn finish_model_updates(models_dir: &Path, catalog: &Catalog) -> Result<Vec<String>, FetchError> {
-    let ready: Vec<(&Component, PathBuf)> = catalog
+    let staged_of = |c: &Component| update_dir(&models_dir.join(&c.id), c);
+    let is_ready = |dir: &PathBuf| dir.join(UPDATE_READY_FILE).is_file();
+    let open: Vec<&Component> = catalog
         .components
         .iter()
         .filter(|c| validate_component_id(&c.id).is_ok())
-        .filter_map(|c| Some((c, update_dir(&models_dir.join(&c.id), c)?)))
-        .filter(|(_, staged)| staged.join(UPDATE_READY_FILE).is_file())
+        .filter(|c| {
+            let dirs = crate::selection::update_dirs(&models_dir.join(&c.id));
+            !dirs.is_empty() && {
+                let current = staged_of(c);
+                current.as_ref().is_some_and(is_ready) || dirs.iter().any(|d| Some(d) != current.as_ref())
+            }
+        })
         .collect();
-    if ready.is_empty() {
+    if open.is_empty() {
         return Ok(Vec::new());
     }
     let Some(_lock) = ModelsDirLock::try_acquire(models_dir)? else {
         return Err(FetchError::InUse);
     };
     let mut done = Vec::new();
-    for (comp, staged) in ready {
-        switch_update(&models_dir.join(&comp.id), &staged, comp)?;
-        done.push(comp.id.clone());
+    let mut failed = None;
+    for comp in open {
+        let comp_dir = models_dir.join(&comp.id);
+        let staged = staged_of(comp);
+        let res = drop_other_updates(&comp_dir, staged.as_deref()).and_then(|()| match staged.filter(is_ready) {
+            Some(dir) => switch_update(&comp_dir, &dir, comp).map(|()| done.push(comp.id.clone())),
+            None => Ok(()),
+        });
+        if let Err(e) = res {
+            failed.get_or_insert(e);
+        }
     }
-    Ok(done)
+    failed.map_or(Ok(done), Err)
 }
 
 pub fn remove_components(models_dir: &Path, ids: &[&str]) -> Result<(), FetchError> {
@@ -1281,7 +1360,9 @@ pub fn remaining_bytes(models_dir: &Path, comp: &Component, verify_hash: bool) -
                     return 0;
                 }
             }
-            let part_len = fs::metadata(part_path(&dest)).map_or(0, |m| m.len());
+            let part_len = fs::metadata(part_path(&dest))
+                .or_else(|_| fs::metadata(part_path(&comp_dir.join(&f.path))))
+                .map_or(0, |m| m.len());
             if part_len <= f.size {
                 f.size - part_len
             } else {
