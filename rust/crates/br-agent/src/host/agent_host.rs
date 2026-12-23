@@ -4739,13 +4739,14 @@ impl AgentHost {
                 ) {
                     AgentLog::warn_err("privacy.log append failed", &e.to_string());
                 }
+                let names = br_contracts::guarded_key_names(&keys);
                 let toast_body = if guard_tampered {
                     format!(
-                        "BetterRecall's privacy record was changed outside the app. Restored: {keys_str}"
+                        "BetterRecall's privacy record was changed outside the app. Restored: {names}"
                     )
                 } else {
                     format!(
-                        "Privacy settings were changed outside BetterRecall and were restored: {keys_str}"
+                        "Privacy settings were changed outside BetterRecall and were restored: {names}"
                     )
                 };
                 self.notify_privacy("BetterRecall privacy restored", &toast_body);
