@@ -774,7 +774,7 @@ fn delete_everything_waits_for_a_recovery_file_in_use() {
         });
         kv.destroy_key().unwrap();
     });
-    assert!(!kv.has_recovery_code());
+    assert!(!kv.has_recovery_code().unwrap());
 }
 
 #[test]

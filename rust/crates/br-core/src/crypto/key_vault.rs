@@ -209,6 +209,7 @@ impl KeyVault {
 
     const MAGIC: [u8; 4] = *b"BRK1";
     const SEALED_BYTE: u8 = 4;
+    const KEPT_KEY_PREFIX: &'static str = "datakey.bin.kept-";
     const RECOVERY_MAGIC: [u8; 4] = *b"BRR1";
     const RECOVERY_FILE_LEN: usize = 4 + 12 + 16 + 12 + 32 + 16 + 4 + 8;
     const THROTTLE_MAGIC: [u8; 4] = *b"BRT1";
@@ -613,14 +614,22 @@ impl KeyVault {
             .collect()
     }
 
-    pub fn has_recovery_code(&self) -> bool {
-        let _st = self.gate.lock().expect("vault gate");
-        read_recovery_record(&self.recovery_file).is_some()
+    pub fn has_recovery_code(&self) -> Result<bool, CryptoError> {
+        let st = self.gate.lock().expect("vault gate");
+        Ok(self.recovery_record(&st)?.is_some())
+    }
+
+    // PRIVACY: a recovery file that is still to be deleted belongs to a deleted key and opens nothing.
+    fn recovery_record(&self, st: &VaultState) -> io::Result<Option<RecoveryRecord>> {
+        if st.doomed {
+            return Ok(None);
+        }
+        read_recovery_record(&self.recovery_file)
     }
 
     pub fn recovery_retry_after_seconds(&self) -> i32 {
         let st = self.gate.lock().expect("vault gate");
-        let Some(mut rec) = read_recovery_record(&self.recovery_file) else {
+        let Ok(Some(mut rec)) = self.recovery_record(&st) else {
             return 0;
         };
         let now_ms = (st.now)().timestamp_millis();
@@ -694,16 +703,68 @@ impl KeyVault {
 
     pub fn check_recovery_code(&self, code: &str) -> Result<bool, CryptoError> {
         let st = self.gate.lock().expect("vault gate");
-        let now = (st.now)();
-        Ok(self.recovery_unwrap_counted(now, code)?.is_some())
+        let Some(key) = self.recovery_unwrap_counted(&st, code)? else {
+            return Ok(false);
+        };
+        self.proves_key_of_the_data(&st, &key)?;
+        Ok(true)
+    }
+
+    // PRIVACY: the code of an earlier data key must not replace the key of the data that is here now, or that data is lost at the next start. Ok(false) means that no data is left to tell.
+    fn proves_key_of_the_data(&self, st: &VaultState, key: &SecureKey) -> Result<bool, CryptoError> {
+        let label = key.derive(STORE_LABEL, 32)?;
+        if let Some(loaded) = &st.key
+            && loaded.derive(STORE_LABEL, 32)? == label
+        {
+            return Ok(true);
+        }
+        match key_fits(&DataPaths::store_db(&self.home), &label)? {
+            Some(true) => Ok(true),
+            None if st.key.is_none() => Ok(false),
+            _ => {
+                Log::warn("recovery code refused: it belongs to an earlier data key, not to the data here");
+                Err(CryptoError::EarlierKey)
+            }
+        }
+    }
+
+    fn kept_key_files(&self) -> Vec<PathBuf> {
+        let Some(entries) = self.key_file.parent().and_then(|d| fs::read_dir(d).ok()) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with(Self::KEPT_KEY_PREFIX))
+            .map(|e| e.path())
+            .collect()
+    }
+
+    fn keep_key_file(&self) -> io::Result<()> {
+        let bytes = match fs::read(&self.key_file) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            r => r?,
+        };
+        if self.kept_key_files().iter().any(|p| fs::read(p).is_ok_and(|b| b == bytes)) {
+            return Ok(());
+        }
+        let name = format!("{}{}", Self::KEPT_KEY_PREFIX, Utc::now().timestamp_millis());
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(self.key_file.with_file_name(&name))?;
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+        Log::warn(&format!("the store is missing, so the recovery code could not be checked; the key file is kept as {name}"));
+        Ok(())
     }
 
     fn recovery_unwrap_counted(
         &self,
-        now: DateTime<Utc>,
+        st: &VaultState,
         code: &str,
     ) -> Result<Option<SecureKey>, CryptoError> {
-        let Some(mut rec) = read_recovery_record(&self.recovery_file) else {
+        let now = (st.now)();
+        let Some(mut rec) = self.recovery_record(st)? else {
             return Ok(None);
         };
         let now_ms = now.timestamp_millis();
@@ -752,22 +813,11 @@ impl KeyVault {
 
     pub fn unlock_with_recovery_code(&self, code: &str) -> Result<bool, CryptoError> {
         let mut st = self.gate.lock().expect("vault gate");
-        let now = (st.now)();
-        let Some(key) = self.recovery_unwrap_counted(now, code)? else {
+        let Some(key) = self.recovery_unwrap_counted(&st, code)? else {
             return Ok(false);
         };
-
-        // PRIVACY: the code of an earlier data key must not replace the key of the data that is here now, or that data is lost at the next start.
-        let same = match &st.key {
-            Some(loaded) => loaded.derive(STORE_LABEL, 32)? == key.derive(STORE_LABEL, 32)?,
-            None => false,
-        };
-        if !same
-            && !key_fits(&DataPaths::store_db(&self.home), &key.derive(STORE_LABEL, 32)?)
-                .unwrap_or(st.key.is_none())
-        {
-            Log::warn("recovery code refused: it belongs to an earlier data key, not to the data here");
-            return Ok(false);
+        if !self.proves_key_of_the_data(&st, &key)? {
+            self.keep_key_file()?;
         }
 
         let _ = self.refresh_unreadable_locked(&mut st);
@@ -959,6 +1009,7 @@ impl KeyVault {
                     return Ok(false);
                 }
                 let key = SecureKey::random(iso)?;
+                self.delete_earlier_recovery()?;
                 self.write_wrapped(&key, mode, None)?;
                 self.wrong_account.store(false, Ordering::Release);
                 st.tpm_transient_attempts = 0;
@@ -1115,9 +1166,10 @@ impl KeyVault {
             let Ok(key) = SecureKey::random(s.security.memory_isolation) else {
                 return false;
             };
-            if self
-                .write_wrapped(&key, Self::MODE_PASSPHRASE, Some(passphrase))
-                .is_err()
+            if self.delete_earlier_recovery().is_err()
+                || self
+                    .write_wrapped(&key, Self::MODE_PASSPHRASE, Some(passphrase))
+                    .is_err()
             {
                 return false;
             }
@@ -1226,13 +1278,10 @@ impl KeyVault {
         res
     }
 
-    // PRIVACY: shred key files and delete the TPM key immediately; if datakey.bin is busy, mark doomed so future operations retry shredding.
+    // PRIVACY: shred key files and delete the TPM key immediately; if one of them is busy, mark doomed so future operations retry shredding.
     pub fn destroy_key(&self) -> Result<(), CryptoError> {
         let mut st = self.gate.lock().expect("vault gate");
-        let file_result = self.shred_key_file();
-        if let Err(e) = shred_file_with_retries(&self.recovery_file, 20) {
-            Log::error_err("the recovery code file of the deleted key could not be deleted (in use)", &e.to_string());
-        }
+        let file_result = self.shred_key_files(20);
         let _ = remove_file_quiet(&self.owner_file);
         let _ = remove_file_quiet(&self.throttle_file);
         self.delete_own_tpm_key();
@@ -1254,7 +1303,7 @@ impl KeyVault {
             }
             Err(e) => {
                 Log::error_err(
-                    "data key removed from memory and TPM, but keys\\datakey.bin could not be deleted (in use)",
+                    "data key removed from memory and TPM, but a file in keys could not be deleted (in use)",
                     &e.to_string(),
                 );
                 Err(CryptoError::Io(e))
@@ -1262,22 +1311,29 @@ impl KeyVault {
         }
     }
 
-    fn shred_key_file(&self) -> io::Result<()> {
-        shred_file_with_retries(&self.key_file, 20)
+    fn shred_key_files(&self, attempts: u32) -> io::Result<()> {
+        let mut result = Ok(());
+        for p in [self.key_file.clone(), self.recovery_file.clone()].into_iter().chain(self.kept_key_files()) {
+            result = result.and(shred_file_with_retries(&p, attempts));
+        }
+        result
     }
 
-    fn shred_key_file_once(&self) -> io::Result<()> {
-        shred_file(&self.key_file)
+    // PRIVACY: called before a new data key is written, so the code of an earlier key never lies next to it.
+    fn delete_earlier_recovery(&self) -> io::Result<()> {
+        shred_file(&self.recovery_file).inspect_err(|e| {
+            Log::warn_err("no new data key: the recovery file of an earlier key could not be deleted (in use)", &e.to_string());
+        })
     }
 
     fn retry_doomed_locked(&self, st: &mut VaultState) -> Result<(), CryptoError> {
         if !st.doomed {
             return Ok(());
         }
-        self.shred_key_file_once()?;
+        self.shred_key_files(1)?;
         st.doomed = false;
         st.file_mode = None;
-        Log::info("old data key file deleted");
+        Log::info("old data key files deleted");
         Ok(())
     }
 
@@ -1689,8 +1745,15 @@ fn write_pass_throttle(path: &Path, failures: i32, locked_until_ms: i64) -> io::
     win32::move_replace(&tmp, path)
 }
 
-fn read_recovery_record(path: &Path) -> Option<RecoveryRecord> {
-    let b = fs::read(path).ok()?;
+fn read_recovery_record(path: &Path) -> io::Result<Option<RecoveryRecord>> {
+    match fs::read(path) {
+        Ok(b) => Ok(parse_recovery_record(&b)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn parse_recovery_record(b: &[u8]) -> Option<RecoveryRecord> {
     if b.len() != KeyVault::RECOVERY_FILE_LEN || b[..4] != KeyVault::RECOVERY_MAGIC {
         return None;
     }

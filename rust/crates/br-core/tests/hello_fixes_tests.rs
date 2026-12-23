@@ -298,7 +298,7 @@ fn recovery_code_create_use_replace_remove() {
     assert!(matches!(v.create_recovery_code(), Err(CryptoError::InvalidState(_))));
     assert!(v.try_load_silent().unwrap());
     let fp = fingerprint(&v);
-    assert!(!v.has_recovery_code());
+    assert!(!v.has_recovery_code().unwrap());
 
     let code1 = v.create_recovery_code().unwrap();
     let groups: Vec<&str> = code1.split('-').collect();
@@ -310,7 +310,7 @@ fn recovery_code_create_use_replace_remove() {
             "{code1}"
         );
     }
-    assert!(v.has_recovery_code());
+    assert!(v.has_recovery_code().unwrap());
     assert!(DataPaths::recovery_key_file(h.path()).exists());
 
     let code2 = v.create_recovery_code().unwrap();
@@ -329,7 +329,7 @@ fn recovery_code_create_use_replace_remove() {
     assert_eq!(fp, fingerprint(&v3));
 
     v3.remove_recovery_code().unwrap();
-    assert!(!v3.has_recovery_code());
+    assert!(!v3.has_recovery_code().unwrap());
     assert!(!DataPaths::recovery_key_file(h.path()).exists());
     let v4 = vault(&h, "dpapi", &tpm, SID_A, &c);
     assert!(!v4.unlock_with_recovery_code(&code2).unwrap());
@@ -642,16 +642,16 @@ fn a_recovery_code_of_an_earlier_key_does_not_replace_the_key_of_the_data() {
     let fp = fingerprint(&now);
     assert_ne!(fp, fingerprint(&old));
     fs::write(DataPaths::recovery_key_file(h.path()), &kept).unwrap();
-    assert!(!now.unlock_with_recovery_code(&code).unwrap(), "key loaded, no store yet");
+    assert!(refused_as_earlier(&now, &code), "key loaded, no store yet");
     let store = open_store(&h, &now).unwrap();
-    assert!(!now.unlock_with_recovery_code(&code).unwrap(), "key loaded, store open");
+    assert!(refused_as_earlier(&now, &code), "key loaded, store open");
     store.close();
     assert_eq!(fp, fingerprint(&now));
 
     let key_file = fs::read(DataPaths::key_file(h.path())).unwrap();
     fs::remove_file(DataPaths::key_file(h.path())).unwrap();
     let v = vault(&h, "dpapi", &tpm, SID_A, &c);
-    assert!(!v.unlock_with_recovery_code(&code).unwrap(), "no key loaded");
+    assert!(refused_as_earlier(&v, &code), "no key loaded");
     assert!(!v.key_loaded());
     assert!(!DataPaths::key_file(h.path()).exists());
 
@@ -687,11 +687,14 @@ fn a_recovery_code_still_brings_back_a_history_whose_key_is_gone() {
         }
         fs::remove_file(DataPaths::key_file(h.path())).unwrap();
         let sid = if how == "other account" { SID_B } else { SID_A };
-        let held = (how == "store in use")
-            .then(|| std::os::windows::fs::OpenOptionsExt::share_mode(fs::OpenOptions::new().read(true), 0).open(&db).unwrap());
         let back = Arc::new(vault(&h, "dpapi", &tpm, sid, &c));
+        if how == "store in use" {
+            let _held = hold(&db);
+            assert!(matches!(back.unlock_with_recovery_code(&code), Err(CryptoError::Io(_))), "try again");
+            assert!(!back.key_loaded());
+            assert!(!DataPaths::key_file(h.path()).exists());
+        }
         assert!(back.unlock_with_recovery_code(&code).unwrap(), "{how}");
-        drop(held);
         assert_eq!(fp, fingerprint(&back), "{how}");
         assert!(DataPaths::key_file(h.path()).exists(), "{how}");
         if ["key file lost", "other account"].contains(&how) {
@@ -729,13 +732,151 @@ fn an_earlier_code_never_reaches_a_passphrase_key_r2() {
     f.agent.unlocked.store(false, Ordering::Release);
     let (ok, _, err) = f.call(&mut ui, &line);
     assert!(!ok);
-    assert_eq!(CommandProcessor::ERR_WRONG_RECOVERY_CODE, err.unwrap());
+    assert_eq!(CommandProcessor::ERR_EARLIER_RECOVERY_CODE, err.unwrap());
     assert_eq!(fp, fingerprint(&f.vault), "the right key stays loaded");
     assert_eq!(before, fs::read(&key_file).unwrap());
     let next = reopened(&f);
-    assert!(!next.unlock_with_recovery_code(&code).unwrap(), "after a restart too");
+    assert!(refused_as_earlier(&next, &code), "after a restart too");
     assert!(!next.key_loaded());
     assert!(next.unlock_with_passphrase("my-long-passphrase"));
+}
+
+fn refused_as_earlier(v: &KeyVault, code: &str) -> bool {
+    matches!(v.unlock_with_recovery_code(code), Err(CryptoError::EarlierKey))
+}
+
+fn hold(path: &std::path::Path) -> fs::File {
+    std::os::windows::fs::OpenOptionsExt::share_mode(fs::OpenOptions::new().read(true), 0).open(path).unwrap()
+}
+
+fn earlier_code(tpm: &Arc<FakeTpm>, c: &Arc<Mutex<DateTime<Utc>>>) -> (String, Vec<u8>) {
+    let h = TempHome::new(None);
+    let v = vault(&h, "dpapi", tpm, SID_A, c);
+    assert!(v.try_load_silent().unwrap());
+    let code = v.create_recovery_code().unwrap();
+    (code, fs::read(DataPaths::recovery_key_file(h.path())).unwrap())
+}
+
+fn kept_keys(h: &TempHome) -> Vec<Vec<u8>> {
+    fs::read_dir(DataPaths::key_file(h.path()).parent().unwrap())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("datakey.bin.kept-"))
+        .map(|e| fs::read(e.path()).unwrap())
+        .collect()
+}
+
+#[test]
+fn an_unchecked_code_never_costs_a_good_key_file_r1() {
+    let _why = br_testwhy::why!("fix070-recovery review R1: with no key loaded, a store that could not be read or was missing let the code of an earlier key overwrite a good key file; a store in use asks to try again, and without a store the key file is kept as a copy that Delete everything removes");
+    let tpm = Arc::new(FakeTpm::default());
+    let c = clock();
+    let (code, record) = earlier_code(&tpm, &c);
+    let h = TempHome::new(None);
+    let good = Arc::new(vault(&h, "dpapi", &tpm, SID_A, &c));
+    assert!(good.try_load_silent().unwrap());
+    open_store(&h, &good).unwrap().close();
+    let fp = fingerprint(&good);
+    let key_file = DataPaths::key_file(h.path());
+    let db = DataPaths::store_db(h.path());
+    let before = fs::read(&key_file).unwrap();
+    fs::write(DataPaths::recovery_key_file(h.path()), &record).unwrap();
+
+    let v = vault(&h, "dpapi", &tpm, SID_A, &c);
+    let held = hold(&db);
+    assert!(matches!(v.unlock_with_recovery_code(&code), Err(CryptoError::Io(_))));
+    drop(held);
+    assert!(!v.key_loaded());
+    assert_eq!(before, fs::read(&key_file).unwrap());
+    assert!(kept_keys(&h).is_empty());
+
+    let away = db.with_extension("away");
+    fs::rename(&db, &away).unwrap();
+    assert!(v.unlock_with_recovery_code(&code).unwrap());
+    assert_eq!(vec![before.clone()], kept_keys(&h));
+    fs::rename(&away, &db).unwrap();
+    fs::write(&key_file, &before).unwrap();
+    let back = vault(&h, "dpapi", &tpm, SID_A, &c);
+    assert!(back.try_load_silent().unwrap());
+    assert_eq!(fp, fingerprint(&back), "the kept copy opens the history");
+
+    back.destroy_key().unwrap();
+    assert!(kept_keys(&h).is_empty());
+}
+
+#[test]
+fn an_earlier_code_does_not_reset_the_unlock_password_r2() {
+    let _why = br_testwhy::why!("fix070-recovery review R2: a password reset took the code of an earlier data key; it is checked against the data like the recovery unlock");
+    let (code, record) = earlier_code(&Arc::new(FakeTpm::default()), &clock());
+    let f = PortFixture::with_opts(common::ports::PortFixtureOpts { hello_available: false, ..Default::default() });
+    f.password.set("first-password").unwrap();
+    let mine = f.vault.create_recovery_code().unwrap();
+    let record_file = DataPaths::recovery_key_file(f.home.path());
+    let my_record = fs::read(&record_file).unwrap();
+    let mut ui = PortFixture::ui();
+    let reset = |code: &str| format!("password reset {}", serde_json::json!({ "code": code, "new": "second-password" }));
+
+    fs::write(&record_file, &record).unwrap();
+    let (ok, _, err) = f.call(&mut ui, &reset(&code));
+    assert!(!ok);
+    assert_eq!(CommandProcessor::ERR_EARLIER_RECOVERY_CODE, err.unwrap());
+    assert!(matches!(f.password.verify(Some("first-password")), br_core::crypto::PasswordCheck::Ok));
+
+    fs::write(&record_file, &my_record).unwrap();
+    let (ok, _, err) = f.call(&mut ui, &reset(&mine));
+    assert!(ok, "{err:?}");
+    assert!(matches!(f.password.verify(Some("second-password")), br_core::crypto::PasswordCheck::Ok));
+}
+
+#[test]
+fn a_new_data_key_never_meets_an_earlier_recovery_file_r3() {
+    let _why = br_testwhy::why!("fix070-recovery review R3: a recovery file that could not be deleted was ignored and stayed next to the next data key; Delete everything reports it, and no new key is made before it is gone");
+    let tpm = Arc::new(FakeTpm::default());
+    let c = clock();
+    let (_, record) = earlier_code(&tpm, &c);
+    for mode in ["dpapi", "passphrase"] {
+        let h = TempHome::new(None);
+        let key_file = DataPaths::key_file(h.path());
+        let recovery = DataPaths::recovery_key_file(h.path());
+        fs::create_dir_all(recovery.parent().unwrap()).unwrap();
+        fs::write(&recovery, &record).unwrap();
+        let v = vault(&h, mode, &tpm, SID_A, &c);
+        let load = |v: &KeyVault| match mode {
+            "dpapi" => v.try_load_silent().unwrap_or(false),
+            _ => v.unlock_with_passphrase("my-long-passphrase"),
+        };
+        let held = hold(&recovery);
+        assert!(!load(&v), "{mode}");
+        assert!(!key_file.exists(), "{mode}");
+        drop(held);
+        assert!(load(&v), "{mode}");
+        assert!(!recovery.exists(), "{mode}");
+
+        v.create_recovery_code().unwrap();
+        let held = hold(&recovery);
+        assert!(matches!(v.destroy_key(), Err(CryptoError::Io(_))), "{mode}");
+        assert!(!v.has_recovery_code().unwrap(), "{mode}");
+        assert!(!load(&v), "{mode}");
+        assert!(!key_file.exists(), "{mode}");
+        drop(held);
+        assert!(load(&v), "{mode}");
+        assert!(!recovery.exists(), "{mode}");
+    }
+}
+
+#[test]
+fn a_recovery_file_in_use_is_not_a_missing_code() {
+    let _why = br_testwhy::why!("fix070-recovery review: while another program held recovery.bin the agent said that no recovery code is set; it says to try again");
+    let f = PortFixture::with_opts(common::ports::PortFixtureOpts::default());
+    let code = f.vault.create_recovery_code().unwrap();
+    let mut ui = PortFixture::ui();
+    let unlock = format!("recovery unlock {}", serde_json::json!({ "code": code }));
+    let held = hold(&DataPaths::recovery_key_file(f.home.path()));
+    for line in ["recovery", &unlock] {
+        assert_eq!(CommandProcessor::ERR_RECOVERY_BUSY, f.call(&mut ui, line).2.unwrap(), "{line}");
+    }
+    drop(held);
+    assert_eq!(Some(true), f.call(&mut ui, "recovery").1.unwrap()["set"].as_bool());
 }
 
 fn open_store(h: &TempHome, v: &Arc<KeyVault>) -> Result<br_core::EncryptedStore, br_core::StoreError> {
