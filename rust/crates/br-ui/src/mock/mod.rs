@@ -138,19 +138,19 @@ pub fn purge_confirm_fresh(agent: &dyn AgentApi, scope: PurgeScope, shown: usize
 }
 
 pub fn effective_unlock_mode(agent: &dyn AgentApi) -> EffectiveUnlockMode {
+    let st = agent.status();
+    if st.unlock_needs.eq_ignore_ascii_case("newpassphrase") {
+        return EffectiveUnlockMode::NewPassphrase;
+    }
     if agent.password_fallback() {
         return EffectiveUnlockMode::Password;
     }
 
-    let st = agent.status();
     let settings = agent.settings();
     let pw = agent.password_status();
 
     if st.unlock_needs.eq_ignore_ascii_case("passphrase") {
         return EffectiveUnlockMode::Passphrase;
-    }
-    if st.unlock_needs.eq_ignore_ascii_case("newpassphrase") {
-        return EffectiveUnlockMode::NewPassphrase;
     }
     if st.unlock_needs.eq_ignore_ascii_case("password") {
         return EffectiveUnlockMode::Password;

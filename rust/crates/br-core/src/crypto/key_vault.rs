@@ -485,7 +485,7 @@ impl KeyVault {
         if st.key.is_some() {
             return false;
         }
-        if self.refresh_unreadable_locked(&mut st).is_err() {
+        if self.refresh_unreadable_locked(&mut st).is_err() && st.file_mode.is_some() {
             return false;
         }
         if st.file_mode.is_none() && self.data_exists() {
@@ -520,10 +520,11 @@ impl KeyVault {
         }
     }
 
-    // PRIVACY: true only when it is sure that there is no key file and no data; a file that cannot be asked about counts as there.
+    // PRIVACY: true only when it is sure that there is no key file and no data; a file that cannot be asked about counts as there, and so does everything when the data folder is missing.
     fn would_create_key(&self, st: &VaultState) -> bool {
         let missing = |p: &Path| matches!(p.try_exists(), Ok(false));
         st.file_mode.is_none()
+            && self.home.is_dir()
             && (st.doomed || missing(&self.key_file))
             && missing(&DataPaths::store_db(&self.home))
             && DataPaths::keyframes_dir(&self.home).try_exists().is_ok()
@@ -1461,7 +1462,8 @@ impl KeyVault {
     }
 
     fn refresh_unreadable_locked(&self, st: &mut VaultState) -> Result<(), CryptoError> {
-        if st.file_mode != Some(Self::MODE_UNREADABLE) {
+        // PRIVACY: a key file that came back while the agent runs is read too, so that no new key replaces it. One that is still to be deleted is not.
+        if st.doomed || !matches!(st.file_mode, None | Some(Self::MODE_UNREADABLE)) {
             return Ok(());
         }
         match read_file_mode(&self.key_file) {
