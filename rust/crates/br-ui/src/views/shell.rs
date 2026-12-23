@@ -534,7 +534,7 @@ impl MainShell {
 
         let initial_pane_open = !in_settings(initial_page);
         if let Some(g) = crate::views::settings_schema::group_of_page(initial_page) {
-            settings_view.update(cx, |v, cx| v.show_page_group(g, true, cx));
+            settings_view.update(cx, |v, cx| v.show_page_group(g, true, window, cx));
         }
 
         let mock_onboarding_page = args
@@ -1501,7 +1501,7 @@ impl MainShell {
         }
         if let Some(g) = crate::views::settings_schema::group_of_page(page) {
             self.settings_view
-                .update(cx, |v, cx| v.show_page_group(g, settings_from_outside, cx));
+                .update(cx, |v, cx| v.show_page_group(g, settings_from_outside, window, cx));
         }
         cx.defer_in(window, |this, window, cx| this.drop_left_prompts(window, cx));
         self.explicit_unlock_overlay = false;
