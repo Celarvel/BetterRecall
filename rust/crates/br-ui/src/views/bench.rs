@@ -20,7 +20,7 @@ use gpui_component::{h_flex, v_flex};
 use crate::fluent::controls::{
     FluentButton, FluentCheckBox, FluentInfoBar, FluentProgressBar, FluentProgressRing,
     InfoBarSeverity, fluent_card,
-    render_content_dialog,
+    render_content_dialog, render_content_dialog3,
 };
 use crate::fluent::icons::{CHEVRON_DOWN, CHEVRON_UP, glyph_icon};
 use crate::fluent::page::page_column;
@@ -402,6 +402,10 @@ impl BenchView {
         .detach();
     }
 
+    pub fn download_text(&self) -> Option<String> {
+        self.downloading.then(|| prep_progress_text(self.download_kind, self.download_progress))
+    }
+
     pub fn asks_to_download(&self) -> bool {
         self.prep_prompt.is_some()
     }
@@ -413,14 +417,14 @@ impl BenchView {
         let enough = has_enough_space(size, free);
         let missing = missing_space_bytes(size, free);
         let size_text = format_decimal_size(size);
-        let (title, intro, close_label) = match kind {
+        let (title, intro, skip_label) = match kind {
             PrepPrompt::Variants => (
                 tr("Download every model version first?"),
                 trf(
                     "The benchmark compares every version of each model and keeps the best one for this PC. {0} needs downloading; versions it does not pick are removed afterwards.",
                     &[&size_text],
                 ),
-                tr("Benchmark without downloading"),
+                tr("Skip download"),
             ),
             PrepPrompt::Siglip => (
                 tr("The search model can't run on this PC"),
@@ -461,22 +465,44 @@ impl BenchView {
                 )
             })
             .into_any_element();
-        let dialog = render_content_dialog(
-            "bench-prep-download",
-            title,
-            body_el,
-            tr("Download and benchmark"),
-            close_label,
-            false,
-            !enough,
-            t,
-            cx.listener(|this, _, _, cx| {
-                this.accept_prep_prompt(cx);
-            }),
-            cx.listener(|this, _, _, cx| {
-                this.skip_prep_prompt(cx);
-            }),
-        );
+        let on_primary = cx.listener(|this, _, _, cx| {
+            this.accept_prep_prompt(cx);
+        });
+        let on_skip = cx.listener(|this, _, _, cx| {
+            this.skip_prep_prompt(cx);
+        });
+        let dialog = if *kind == PrepPrompt::Variants {
+            render_content_dialog3(
+                "bench-prep-download",
+                title,
+                body_el,
+                tr("Download"),
+                skip_label,
+                tr("Cancel"),
+                false,
+                !enough,
+                t,
+                on_primary,
+                on_skip,
+                cx.listener(|this, _, _, cx| {
+                    this.prep_prompt = None;
+                    cx.notify();
+                }),
+            )
+        } else {
+            render_content_dialog(
+                "bench-prep-download",
+                title,
+                body_el,
+                tr("Download and benchmark"),
+                skip_label,
+                false,
+                !enough,
+                t,
+                on_primary,
+                on_skip,
+            )
+        };
         Some(
             div()
                 .absolute()
@@ -1900,7 +1926,7 @@ impl Render for BenchView {
                                 row.child(FluentProgressRing::new("bench-busy").size(20.0))
                                 .child(
                                     body(trf(
-                                        "Running\u{2026} {0} elapsed. This can take a few minutes.",
+                                        "Running\u{2026} {0} elapsed. This can take 5 to 30 minutes, depending on the PC.",
                                         &[&format_elapsed(elapsed_ms)],
                                     ))
                                     .flex_1()

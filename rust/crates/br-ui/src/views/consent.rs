@@ -399,7 +399,7 @@ impl Render for ConsentView {
                                             .text_color(t.text_primary),
                                     )
                                     .child(
-                                        body(tr("A benchmark measures your graphics adapters and AI devices and proposes settings. It takes a few minutes and changes nothing until you apply."))
+                                        body(tr("A benchmark measures your graphics adapters and AI devices and proposes settings. It takes 5 to 30 minutes, depending on the PC, and changes nothing until you apply."))
                                             .text_color(t.text_primary),
                                     )
                                     .child(
