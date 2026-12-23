@@ -305,7 +305,13 @@ fn create_source_reader(path: &Path, video_processing: bool) -> Result<IMFSource
 
     // SAFETY: wide is NUL-terminated UTF-16 alive across the call and attrs is a valid IMFAttributes interface.
     unsafe { MFCreateSourceReaderFromURL(PCWSTR(wide.as_ptr()), &attrs) }
-        .map_err(|e| format!("MFCreateSourceReaderFromURL({}): {e}", path.display()))
+        .map_err(|e| {
+            if path.exists() {
+                format!("MFCreateSourceReaderFromURL({}): {e}", path.display())
+            } else {
+                crate::i18n::trf("Video file not found: {0}", &[&path.display()])
+            }
+        })
 }
 
 #[derive(Debug, Clone, Copy)]
