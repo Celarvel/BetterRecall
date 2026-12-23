@@ -2526,3 +2526,65 @@ fn an_automatic_model_download_that_failed_is_tried_again() {
     assert!(host.fetch_nsfw_models());
     host.shutdown();
 }
+
+#[test]
+fn the_edition_question_names_the_bytes_the_switch_downloads() {
+    let _why = br_testwhy::why!("L80-31: the question Lite -> Full said Download: 0.0 MB and then 547 MB came, because a model with one of its two versions counted as nothing left; the set sizes count every file the download fetches, with the selection the switch makes");
+    for (name, on_disk, measured) in [("fp16-only", true, false), ("left-out-version", false, true)] {
+        let dir = TempDir::new(&format!("edition-size-{name}"));
+        let home = dir.path().join("home");
+        let host = make_test_host(&dir);
+        host.apply_setup_edition("lite");
+        let manifest = br#"{"id":"embeddinggemma-2"}"#.to_vec();
+        let data: Vec<(&str, Vec<u8>)> = vec![
+            ("text.fp16.onnx", vec![1; 700]),
+            ("text.int8.onnx", vec![2; 500]),
+            ("vision.fp16.onnx", vec![3; 900]),
+            ("vision.int8.onnx", vec![4; 600]),
+            ("nsfw_head.fp32.onnx", vec![5; 40]),
+            ("nsfw_head.int8.onnx", vec![6; 30]),
+            ("manifest.json", manifest),
+        ];
+        let server = LocalHttpServer::start(
+            data.iter().map(|(f, d)| (format!("/embeddinggemma-2/{f}"), d.clone())).collect(),
+        );
+        host.set_catalog_for_test(Some(make_test_catalog(
+            &server.base_url(),
+            vec![Component {
+                id: "embeddinggemma-2".to_string(),
+                sets: vec!["full".to_string()],
+                bytes: data.iter().map(|(_, d)| d.len() as u64).sum(),
+                files: data.iter().map(|(f, d)| catalog_file(f, d)).collect(),
+            }],
+        )));
+        host.set_on_worker_restart_for_test(Some(Arc::new(|_| {})));
+        let models = DataPaths::models_dir(&home, &br_contracts::Settings::default());
+        let int8 = |f: &str| f.contains(".int8.");
+        let mut expected: usize = data.iter().map(|(_, d)| d.len()).sum();
+        if on_disk {
+            fs::create_dir_all(models.join("embeddinggemma-2")).unwrap();
+            for (f, d) in data.iter().filter(|(f, _)| !int8(f)) {
+                fs::write(models.join("embeddinggemma-2").join(f), d).unwrap();
+                expected -= d.len();
+            }
+        }
+        if measured {
+            mark_benchmarked(&home);
+            let left_out: Vec<String> =
+                data.iter().filter(|(f, _)| int8(f)).map(|(f, _)| f.to_string()).collect();
+            br_fetch::Selection::update(&models, |s| s.exclude("embeddinggemma-2", Some(&left_out))).unwrap();
+        }
+        let list = host.models_list().unwrap();
+        if on_disk {
+            assert_eq!("complete", list.components[0].state, "one version is enough to run");
+        }
+        assert_eq!(expected as u64, list.full_bytes, "{name}: size in the question");
+
+        host.apply_setup_edition("full");
+        let mut total = 0;
+        host.models_download("full", &mut |p| total = total.max(p.total_bytes), &CancelToken::none()).unwrap();
+        assert_eq!(list.full_bytes, total, "{name}: size of the download");
+        assert_eq!(0, host.models_list().unwrap().full_bytes, "{name}: nothing left");
+        host.shutdown();
+    }
+}
