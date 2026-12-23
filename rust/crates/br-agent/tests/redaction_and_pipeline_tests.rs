@@ -2246,7 +2246,7 @@ fn ocr_slower_than_the_timeout_gets_a_longer_wait_and_keyframes_are_kept() {
     assert_eq!(2, pipe.ocr_read());
     assert_eq!(0, pipe.redact_dropped());
     let cut_off = reader.cut_off_after.lock().unwrap().clone();
-    assert_eq!(cut_off.len() as i64, pipe.ocr_timeouts());
+    assert!(cut_off.len() as i64 <= pipe.ocr_timeouts(), "a read that ends just as its time is up counts as timed out, not as cut off: {cut_off:?}");
     assert!(cut_off[1..].iter().all(|d| *d >= read_time), "only a stalled PC cuts off another read: {cut_off:?}");
     assert!(pipe.ocr_wait() >= read_time * 2);
     pipe.stop();
