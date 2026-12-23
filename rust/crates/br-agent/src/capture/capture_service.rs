@@ -792,6 +792,9 @@ impl CaptureService {
                 self.adapter_memo.clone(),
                 self.borderless.clone(),
             ));
+            if let Some(p) = self.pipeline.clone() {
+                cap.set_on_change(Arc::new(move |monitor, grabbed| p.note_screen_change(monitor, grabbed)));
+            }
             list.push(cap);
         }
         {

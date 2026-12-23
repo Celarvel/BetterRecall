@@ -915,6 +915,34 @@ fn take_returns_window_and_carries_in_still_screen() {
 }
 
 #[test]
+fn a_picture_from_before_a_change_is_not_carried_into_the_clip() {
+    let _why = br_testwhy::why!("a528c62d on the Optiplex: when the screen changed before a clip and that change had no saved sample yet, the search frame at 0:00 showed the last picture from before the change, which is not in the clip; only the picture of a screen that stayed still is carried in");
+    let now = Arc::new(Mutex::new(t0()));
+    let n_cb = now.clone();
+    let r = ReplaySampler::with_clock(Arc::new(move || *n_cb.lock().unwrap()));
+    let at = |s: i64| t0() + ChronoDuration::seconds(s);
+    let change = |s: i64| {
+        *now.lock().unwrap() = at(s);
+        r.screen_changed(0, None);
+    };
+    change(9);
+    r.screen_changed(0, Some(at(8)));
+    r.add(make_sample(at(8), 0, 1), 300);
+    r.add(make_sample(at(8), 1, 2), 300);
+    let first = |start: i64| -> Vec<(i32, u8)> {
+        r.take(at(start), at(60), 5).iter().filter(|s| s.ts == at(start)).map(|s| (s.monitor, s.bytes[0])).collect()
+    };
+    assert_eq!(vec![(0, 1), (1, 2)], first(20), "a still screen; the change is the one the sample shows");
+    change(30);
+    assert_eq!(vec![(0, 1), (1, 2)], first(29), "changed after the start of the clip");
+    assert_eq!(vec![(1, 2)], first(31), "changed before the clip, no sample yet");
+    r.screen_changed(0, Some(at(32)));
+    assert_eq!(vec![(1, 2)], first(40), "the sample of the change was lost");
+    r.add(make_sample(at(32), 0, 3), 300);
+    assert_eq!(vec![(0, 3), (1, 2)], first(40));
+}
+
+#[test]
 fn to_frames_offsets_are_clamped_to_the_clip() {
     let _why = br_testwhy::why!("documented: ReplaySampler::to_frames clamps replay frame offsets into [0, duration_ms] so search jumps never land outside the clip (agents.md 3.2)");
     let start = t0() + ChronoDuration::seconds(10);

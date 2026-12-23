@@ -266,7 +266,7 @@
 "BetterRecall OCR keeps failing on the NPU, so Windows OCR reads the screen instead. Text search may be less accurate until BetterRecall OCR works again.",
 "BetterRecall OCR on the full edition, BetterRecall OCR Lite on Lite.",
 "BetterRecall OCR reads a screen in {1} ms here; Windows OCR takes {0} ms.",
-"BetterRecall OCR runs on this PC and reads Latin script (including Vietnamese), Greek, Chinese and Japanese. Windows uses the text recognition languages installed in Windows.",
+"BetterRecall OCR runs on this PC and reads Latin script (including Vietnamese), Greek, Chinese and Japanese. Windows uses the text recognition languages installed in Windows. It can miss lines, such as some card numbers. What it misses is not hidden.",
 "BetterRecall asks every time for this, even with Bypass Permissions on.",
 "BetterRecall can update itself from GitHub Releases.",
 "BetterRecall cannot connect to Home Assistant, so Home Assistant triggers do not fire. It keeps trying, and this goes away by itself once it connects.",

@@ -266,7 +266,7 @@
  "BetterRecall OCR keeps failing on the NPU, so Windows OCR reads the screen instead. Text search may be less accurate until BetterRecall OCR works again.": "BetterRecall OCR が NPU で繰り返し失敗しているため、代わりに Windows OCR で画面を読み取っています。BetterRecall OCR が復旧するまで、テキスト検索の精度が低下する場合があります。",
  "BetterRecall OCR on the full edition, BetterRecall OCR Lite on Lite.": "フル版では BetterRecall OCR、Lite では BetterRecall OCR Lite を使用します。",
  "BetterRecall OCR reads a screen in {1} ms here; Windows OCR takes {0} ms.": "この PC では BetterRecall OCR が 1 画面を {1} ms で読み取ります。Windows OCR は {0} ms です。",
- "BetterRecall OCR runs on this PC and reads Latin script (including Vietnamese), Greek, Chinese and Japanese. Windows uses the text recognition languages installed in Windows.": "BetterRecall OCR はこの PC 上で動作し、ラテン文字（ベトナム語を含む）、ギリシャ文字、中国語、日本語を読み取ります。Windows は Windows にインストール済みのテキスト認識言語を使用します。",
+ "BetterRecall OCR runs on this PC and reads Latin script (including Vietnamese), Greek, Chinese and Japanese. Windows uses the text recognition languages installed in Windows. It can miss lines, such as some card numbers. What it misses is not hidden.": "BetterRecall OCR はこの PC 上で動作し、ラテン文字（ベトナム語を含む）、ギリシャ文字、中国語、日本語を読み取ります。Windows は Windows にインストール済みのテキスト認識言語を使用します。Windows は一部のカード番号などの行を読み落とすことがあります。読み落とした内容は隠されません。",
  "BetterRecall asks every time for this, even with Bypass Permissions on.": "承認バイパスがオンでも、この操作では BetterRecall が毎回確認します。",
  "BetterRecall can update itself from GitHub Releases.": "BetterRecall は GitHub Releases から自動更新できます。",
  "BetterRecall cannot connect to Home Assistant, so Home Assistant triggers do not fire. It keeps trying, and this goes away by itself once it connects.": "BetterRecall が Home Assistant に接続できないため、Home Assistant トリガーは動作しません。接続を試行し続け、接続されるとこの表示は自動的に消えます。",

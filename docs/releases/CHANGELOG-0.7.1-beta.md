@@ -278,6 +278,8 @@ IDs: `D-` = decision of the user on 2026-12-23; `F` = sandbox test of Lite; `B` 
 - **Banner texts** `77fdb3ad`: Three replay banners say that whole screens stay black after a redaction was turned on.
 - **Player** (low) `f972e02d`: When the clip file was deleted while the player was open, a raw Windows error appeared. The player says that the file was not found.
 - **Details of a capture** (low) `74587008`: A title or link without spaces wraps instead of running off the edge. The card of the search model names version 1.1 before it is installed; it said 1.0.
+- **Search frame of a replay** (low, since 2026-11-22) `31cfc7c8` `bba73249`: The frame for 0:00 could show an older picture although the screen had changed before the clip began. An older picture is used only while the screen stays the same.
+- **Windows text recognition** (low) `3ebc0e04`: The setting says that it can miss lines, such as some card numbers, and that what it misses is not hidden.
 - **B20-P1** (low to medium) `eb78f111`: Text recognition that loads for more than 5 minutes counts as failing, so the banner and the notification appear.
 - **B17, Lite** (low) `8cb4a760`: The banner about missing text recognition does not mention replays in Lite.
 - **B17** (low) `dca630c8`: The status bar says that nothing is saved while text recognition is missing.
