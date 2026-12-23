@@ -354,8 +354,8 @@ Sources: sweep 22, sandbox test of Lite (F1 to F18), first pass on the Optiplex 
 ## Checked
 
 - Sweep 19 findings confirmed by reading the code; no tester run.
-- Final code commit: `a528c62d`. It adds B21 and B22 to `4ff3baf4`. After it only one test and docs changed.
-- Full run at `a528c62d`: 2713 passed, 0 failed, 23 ignored; clippy clean; conformance 44 passed, 0 failed. No user name found in the built programs.
+- Final code commit: `8e9ea5cc`. It adds the key passphrase without Windows Hello to `a528c62d`, which added B21 and B22 to `4ff3baf4`. After it only docs changed.
+- Full run at `8e9ea5cc`: 2721 passed, 0 failed, 23 ignored; clippy clean; conformance 44 passed, 0 failed. No user name found in the built programs.
 - Optiplex, first pass with `1beb364a`: install, onboarding, capture, private windows and exclusions in replays, pause across a restart, outside callers, webhook alerts, screenshots out, panic key, MCP, themes and AI Ask with a local server passed. Second pass with `616e44de`: B1, B3, B4, B5, B6, B11, B12, B14 and B17 passed; that a rule waits for the image check (B4) was not shown separately. B18 was not run again with its fix. B19 was found in this pass.
 - Optiplex, `a528c62d`: B21 passed in 13 of 13 starts with the page in front (5 of 8 failed before). B22 passed with both kinds of protected window; no screen was saved while one was visible. Captures, Timeline, search, saving, exporting and playing a replay passed. Agent CPU as before. Not checked: B22 with a second monitor, and Lite with this build.
 - Not tested by hand: the checks in `docs\v0.7.0-plan.md` section 25.
