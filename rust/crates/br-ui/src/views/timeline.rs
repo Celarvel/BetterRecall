@@ -13,7 +13,7 @@ use chrono::{DateTime, Datelike as _, Local, NaiveDate, TimeZone as _, Utc};
 use gpui::AppContext as _;
 use gpui::{
     AnyElement, App, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    MouseButton, ObjectFit, ParentElement as _, Point, Render, StatefulInteractiveElement as _,
+    ObjectFit, ParentElement as _, Point, Render, StatefulInteractiveElement as _,
     Styled as _, Window, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
@@ -1046,33 +1046,14 @@ impl TimelineView {
                 let _ = entity.update(cx, |this, cx| this.select_filter(which, idx, cx));
             },
         );
-        let backdrop = div()
-            .id("timeline-filter-backdrop")
-            .absolute()
-            .inset_0()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.filter_open = None;
-                    cx.notify();
-                }),
-            );
-        Some(match anchor {
-            Some(b) => backdrop
-                .child(
-                    gpui::anchored()
-                        .position(point(b.left(), b.bottom()))
-                        .offset(point(px(0.0), px(4.0)))
-                        .child(popup),
-                )
-                .into_any_element(),
-            None => backdrop
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(popup)
-                .into_any_element(),
-        })
+        Some(crate::fluent::controls::render_popup_layer(
+            "timeline-filter-backdrop",
+            crate::fluent::controls::below_anchor(anchor, 4.0, popup),
+            cx.listener(|this, _, _, cx| {
+                this.filter_open = None;
+                cx.notify();
+            }),
+        ))
     }
 
     fn message_text(&self) -> String {
@@ -2216,18 +2197,14 @@ impl Render for TimelineView {
                     }
                 },
             );
-            div()
-                .id("timeline-cal-backdrop")
-                .absolute()
-                .inset_0()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.cal_open = false;
-                        cx.notify();
-                    }),
-                )
-                .child(div().absolute().left(px(70.0)).top(px(94.0)).child(popup))
+            crate::fluent::controls::render_popup_layer(
+                "timeline-cal-backdrop",
+                div().absolute().left(px(70.0)).top(px(94.0)).occlude().child(popup),
+                cx.listener(|this, _, _, cx| {
+                    this.cal_open = false;
+                    cx.notify();
+                }),
+            )
         });
 
         let menu_overlay = self.render_card_menu(&t, cx);
