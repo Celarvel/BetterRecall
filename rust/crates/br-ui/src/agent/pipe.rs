@@ -1538,6 +1538,11 @@ impl AgentApi for PipeAgent {
         self.state.read().unwrap().password_status.clone()
     }
 
+    fn password_status_now(&self) -> ui::PasswordStatus {
+        self.refresh_password_status();
+        self.password_status()
+    }
+
     fn password_set(&self, current: Option<&str>, next: &str) -> Result<(), AgentError> {
         let ct = self.ct();
         WireAgentApi::new(&*self.main_client).password_set(current, next, &ct)?;
@@ -2074,6 +2079,7 @@ fn run_chat_stream_helper(
             },
             messages: Vec::new(),
             approved: false,
+            shared: None,
         });
     }
 
@@ -2111,5 +2117,6 @@ fn run_chat_stream_helper(
         },
         messages,
         approved: true,
+        shared: None,
     })
 }

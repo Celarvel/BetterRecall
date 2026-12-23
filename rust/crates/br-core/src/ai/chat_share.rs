@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 
 use chrono::Local;
 use fancy_regex::Regex;
+use serde_json::Value;
 
 use crate::ai::cloud_describer::{DescribeRedactor, OutgoingImage};
 use crate::cancel::CancelToken;
@@ -211,6 +212,27 @@ pub struct ShareGateInput<'a> {
 
 pub struct ChatShareGate;
 
+const SHARED_PREFIX: &str = "Captures from the user's history (share level ";
+
+fn scan_shared(v: &Value, rank: &mut i32, image: &mut bool) {
+    match v {
+        Value::String(s) => {
+            if let Some((level, rest)) = s.strip_prefix(SHARED_PREFIX).and_then(|s| s.split_once(')'))
+                && rest.contains("\n[S")
+            {
+                *rank = (*rank).max(AiShare::rank(Some(level)));
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|x| scan_shared(x, rank, image)),
+        Value::Object(o) => {
+            *image |= ["inlineData", "image_url", "images"].iter().any(|k| o.contains_key(*k))
+                || o.get("type").and_then(Value::as_str) == Some("image");
+            o.values().for_each(|x| scan_shared(x, rank, image));
+        }
+        _ => {}
+    }
+}
+
 impl ChatShareGate {
     pub const SNIPPET_CHARS: usize = 400;
     pub const MAX_HITS: i32 = 20;
@@ -333,6 +355,17 @@ impl ChatShareGate {
         sb
     }
 
+    pub fn shared_level(transcript: &[Value]) -> Option<&'static str> {
+        let (mut rank, mut image) = (-1, false);
+        for v in transcript {
+            scan_shared(v, &mut rank, &mut image);
+        }
+        if rank == AiShare::rank(Some(AiShare::TEXT_IMAGES)) && !image {
+            rank = AiShare::rank(Some(AiShare::TEXT));
+        }
+        AiShare::ALL.into_iter().find(|&a| AiShare::rank(Some(a)) == rank)
+    }
+
     pub fn tool_text(plan: &SharePlan, declined: bool) -> String {
         if declined {
             return "The user did not allow sharing captures for this question. Answer without them, or say what you would need.".to_string();
@@ -341,7 +374,7 @@ impl ChatShareGate {
             return "No matching captures were found (or none were shared).".to_string();
         }
         let mut sb = format!(
-            "Captures from the user's history (share level {}). Cite them as [S1], [S2]:\n",
+            "{SHARED_PREFIX}{}). Cite them as [S1], [S2]:\n",
             plan.share
         );
         for h in &plan.hits {

@@ -164,6 +164,7 @@ pub struct MainShell {
     bench_offer: bool,
     bench_after_unlock: bool,
     bench_asked: bool,
+    bench_download: Option<String>,
     wizard_bench_after_unlock: bool,
     intro_after_unlock: bool,
     finish_after_unlock: bool,
@@ -625,6 +626,7 @@ impl MainShell {
             bench_offer: false,
             bench_after_unlock: false,
             bench_asked: false,
+            bench_download: None,
             wizard_bench_after_unlock: false,
             intro_after_unlock: false,
             finish_after_unlock: false,
@@ -1249,8 +1251,10 @@ impl MainShell {
         }
         self.bench_was_running = running;
         let asks = self.bench_view.read(cx).asks_to_download();
-        if self.bench_asked != asks {
+        let download = self.bench_view.read(cx).download_text();
+        if self.bench_asked != asks || self.bench_download != download {
             self.bench_asked = asks;
+            self.bench_download = download;
             cx.notify();
         }
     }
@@ -2025,6 +2029,22 @@ impl Render for MainShell {
                 );
                 d.child(div().pb(px(9.0)).px(px(24.0)).child(bar))
             })
+            .when_some(
+                self.bench_view
+                    .read(cx)
+                    .download_text()
+                    .filter(|_| show_banners && self.active_page != Page::Bench),
+                |d, text| {
+                    let bar = FluentInfoBar::new("main-bench-download-bar", InfoBarSeverity::Informational, "", text)
+                        .closable(false)
+                        .available_width(bar_avail_w)
+                        .action(
+                            tr("Cancel"),
+                            cx.listener(|this, _, _window, cx| this.cancel_bench(cx)),
+                        );
+                    d.child(div().pb(px(9.0)).px(px(24.0)).child(bar))
+                },
+            )
             .when(is_offline && show_banners && !self.offline_bar_closed, |d| {
                 let title = friendly_error_text(conn, None);
                 let msg = if conn == AgentErrorKind::NotRunning {
@@ -2383,7 +2403,7 @@ impl Render for MainShell {
                         "home-bench-offer",
                         InfoBarSeverity::Informational,
                         "",
-                        tr("Run a short test so BetterRecall can pick the fastest settings for this PC."),
+                        tr("Run a test so BetterRecall can pick the fastest settings for this PC."),
                     )
                     .closable(true)
                     .available_width(bar_avail_w)

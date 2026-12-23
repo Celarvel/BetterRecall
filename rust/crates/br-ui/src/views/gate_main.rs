@@ -67,6 +67,7 @@ impl GateMainView {
                     .child(
                         v_flex()
                             .flex_1()
+                            .min_w_0()
                             .child(body(tr("Recall Gate settings")))
                             .child(
                                 caption(tr("Block system changes, other programs, folders and websites rules can use"))

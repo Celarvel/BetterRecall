@@ -1368,7 +1368,7 @@ impl Render for DangerZoneView {
                                                             .text_color(t.text_primary),
                                                     )
                                                     .child(
-                                                        body(tr("Clears the replay buffer, queues and preview cache from memory and flushes the database log. If panic purge minutes is set, it also deletes that many recent minutes."))
+                                                        body(crate::views::edition::panic_text(&self.agent.settings()))
                                                             .text_color(t.text_secondary),
                                                     ),
                                             )

@@ -926,6 +926,8 @@ pub struct ChatDetail {
     pub chat: ChatSummary,
     pub messages: Vec<ChatMessage>,
     pub approved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

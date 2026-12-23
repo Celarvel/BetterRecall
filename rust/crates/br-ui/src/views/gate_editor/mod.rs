@@ -264,6 +264,7 @@ pub fn open(agent: Arc<dyn AgentApi>, rule: Option<String>, cx: &mut App) {
         if let Some(hwnd) = platform::hwnd_from_window(window) {
             platform::apply_display_affinity(hwnd, capturable);
             platform::clamp_hwnd_to_work_area(hwnd);
+            platform::sync_layout_size(window, cx);
         }
         motion::apply_to_window(window, cx);
         theme::follow_app_theme(window, cx);
