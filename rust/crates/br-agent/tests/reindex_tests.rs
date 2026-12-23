@@ -1097,7 +1097,7 @@ impl Unread {
         );
         let changed = Arc::new(AtomicUsize::new(0));
         let c = changed.clone();
-        runner.set_on_picture_changed(Arc::new(move || {
+        runner.set_on_picture(Arc::new(|_| {}), Arc::new(move || {
             c.fetch_add(1, Ordering::AcqRel);
         }));
         runner.on_hello(&sample_hello(Some(MODEL_A), None));
@@ -1184,11 +1184,11 @@ fn a_redaction_turned_on_during_the_read_is_used_g5() {
 
 #[test]
 fn only_a_picture_that_cannot_be_read_stops_being_offered_g5() {
-    let _why = br_testwhy::why!("0.7.1 G5 + 344fc44: a picture that can never be read must not be offered for ever, but a broken worker, a loading or a missing model must not write it off; a blank picture is read first to tell them apart");
+    let _why = br_testwhy::why!("0.7.1 G5 + 344fc44: a picture that can never be read must not be offered for ever, but a broken worker, a loading or a missing model must not write it off; a test picture is read first to tell them apart");
     let failing = |blank_works: bool, err: &'static str| {
         let u = Unread::new(true, move |_, blank| {
             if blank && blank_works {
-                Ok(OcrResult { lines: Vec::new(), ..card_read() })
+                Ok(card_read())
             } else if err.starts_with("Worker") {
                 Err(WorkerError::Transport(err.to_string()))
             } else {
@@ -1215,4 +1215,18 @@ fn a_damaged_month_file_is_left_alone_and_does_not_block_the_update_g5() {
     u.steps(4);
     assert!(u.runner.status().is_none_or(|s| !s.active && s.offer_ocr == 0), "no loop and no new offer");
     assert!(u.real.store.stale_ocr_batch(MODEL_A, 10).expect("batch")[0].unread);
+}
+
+#[test]
+fn a_recogniser_that_finds_no_text_at_all_writes_no_screen_off_g5_3() {
+    let _why = br_testwhy::why!("0.7.1 G5-3: the test picture was empty, so a recogniser that fails only while reading passed the test and every unread screen was written off; the picture holds a word and at least one line must come back");
+    let u = Unread::new(true, |_, test_picture| {
+        if test_picture {
+            Ok(OcrResult { lines: Vec::new(), ..card_read() })
+        } else {
+            Err(WorkerError::Reply("Device failed: x.".to_string()))
+        }
+    });
+    u.steps(20);
+    assert_eq!(1, u.offered(MODEL_A));
 }

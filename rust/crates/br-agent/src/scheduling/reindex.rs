@@ -297,6 +297,7 @@ type StoreProvider = Arc<dyn Fn() -> Option<Arc<dyn ReindexStore>> + Send + Sync
 type SettingsProvider = Arc<dyn Fn() -> Settings + Send + Sync>;
 type ProbeProvider = Arc<dyn Fn() -> GovernanceInputs + Send + Sync>;
 type PausedProvider = Arc<dyn Fn() -> bool + Send + Sync>;
+type PictureFn = Arc<dyn Fn(&str) + Send + Sync>;
 type Callback = Arc<dyn Fn() + Send + Sync>;
 type ClockFn = Arc<dyn Fn() -> i64 + Send + Sync>;
 
@@ -401,7 +402,7 @@ struct RunnerInner {
     defer_images: AtomicBool,
     cts: CancelSource,
     hello_listener_id: AtomicI64,
-    on_picture_changed: Mutex<Option<Callback>>,
+    on_picture: Mutex<Option<(PictureFn, Callback)>>,
 }
 
 pub struct ReindexRunner {
@@ -470,7 +471,7 @@ impl ReindexRunner {
             defer_images: AtomicBool::new(false),
             cts: CancelSource::new(),
             hello_listener_id: AtomicI64::new(0),
-            on_picture_changed: Mutex::new(None),
+            on_picture: Mutex::new(None),
         });
         Arc::new(Self {
             inner,
@@ -484,8 +485,8 @@ impl ReindexRunner {
             .store(id as i64, Ordering::Release);
     }
 
-    pub fn set_on_picture_changed(&self, cb: Callback) {
-        *self.inner.on_picture_changed.lock().unwrap_or_else(|e| e.into_inner()) = Some(cb);
+    pub fn set_on_picture(&self, before: PictureFn, after: Callback) {
+        *self.inner.on_picture.lock().unwrap_or_else(|e| e.into_inner()) = Some((before, after));
     }
 
     pub fn take_hello_listener_id(&self) -> u64 {
@@ -1025,7 +1026,7 @@ impl ReindexRunner {
 
             let failed_rev = if row.unread { unread_failed_rev(cur) } else { cur.to_string() };
             if row.unread && self.is_suspect(&row.id) {
-                match self.read_blank(reader, s, ct) {
+                match self.read_test_picture(reader, s, ct) {
                     Ok(true) => {
                         AgentLog::warn(&format!("reindex: {} cannot be read; it stays without text", row.id));
                         self.clear_suspect();
@@ -1129,6 +1130,7 @@ impl ReindexRunner {
                     }
                     // PRIVACY: Apply redaction to re-OCR text before writing it back into the encrypted store.
                     let redacted = Redactor::apply(&res.lines, &[], red, &row.title);
+                    let mut picture_redacted = false;
                     // PRIVACY: a screen that was never read has its secrets in the picture too. Picture first, then text and mark, so a stop in between leaves it unread.
                     if row.unread {
                         if !self.redaction_is_still(red) {
@@ -1155,6 +1157,10 @@ impl ReindexRunner {
                                 width: *width,
                                 height: *height,
                             });
+                            // PRIVACY: a queued embedding job still holds the old picture.
+                            if p.is_some() && let Some((before, _)) = self.picture_hooks() {
+                                before(&row.id);
+                            }
                             match store.redact_unread_capture(row.rid, &row.id, &redacted.title, p.as_ref()) {
                                 Ok(PictureWrite::Stored) => {}
                                 Ok(PictureWrite::Gone) => continue,
@@ -1168,9 +1174,10 @@ impl ReindexRunner {
                                 }
                             }
                         }
-                        if picture.is_some() {
-                            self.picture_changed();
+                        if picture.is_some() && let Some((_, after)) = self.picture_hooks() {
+                            after();
                         }
+                        picture_redacted = picture.is_some();
                         if !self.redaction_is_still(red) {
                             return Duration::ZERO;
                         }
@@ -1190,7 +1197,7 @@ impl ReindexRunner {
                         (self.inner.on_progress)();
                         return Self::TRANSIENT_BACKOFF;
                     }
-                    if requeue_embedding {
+                    if requeue_embedding || picture_redacted {
                         (self.inner.on_queue_embeddings)();
                     }
                     self.record_ocr_item();
@@ -1293,12 +1300,8 @@ impl ReindexRunner {
         now.ocr.enabled && RedactionOptions::from_privacy(&now.privacy) == red
     }
 
-    fn picture_changed(&self) {
-        let cb = self.inner.on_picture_changed.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if let Some(cb) = cb {
-            cb();
-        }
-        (self.inner.on_queue_embeddings)();
+    fn picture_hooks(&self) -> Option<(PictureFn, Callback)> {
+        self.inner.on_picture.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn is_suspect(&self, id: &str) -> bool {
@@ -1321,27 +1324,31 @@ impl ReindexRunner {
         st.ocr_check_fails >= EmbeddingScheduler::MAX_TRANSIENT_ATTEMPTS
     }
 
-    fn read_blank(
+    // PRIVACY: the test picture holds one word; an empty one would pass although reading itself is broken, and every unread screen would be written off.
+    fn read_test_picture(
         &self,
         reader: &Arc<dyn KeyframeReader>,
         s: &Settings,
         ct: &CancelToken,
     ) -> Result<bool, WorkerError> {
-        const SIDE: i32 = 320;
-        let blank = vec![0u8; (SIDE * SIDE * 4) as usize];
-        reader
+        let (picture, w, h) = ImageCodec::decode_bgra(include_bytes!("ocr_check.png"), "image/png")
+            .map_err(WorkerError::Reply)?;
+        let r = reader
             .read_in_with_limits(
-                &blank,
-                SIDE,
-                SIDE,
-                SIDE * 4,
+                &picture,
+                w,
+                h,
+                w * 4,
                 false,
                 WorkerLane::Backlog,
                 Some(s.budget.ocr_retry_boxes),
                 Some(s.budget.ocr_max_explore),
                 ct,
-            )
-            .map(|r| r.engine == "onnx")
+            )?;
+        if r.lines.is_empty() {
+            return Err(WorkerError::Reply("the test picture was read without its text".to_string()));
+        }
+        Ok(r.engine == "onnx")
     }
 
     fn failed_too_often(&self, id: &str, err: &WorkerError) -> bool {

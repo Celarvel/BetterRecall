@@ -114,6 +114,7 @@ pub(crate) struct WriteState {
     pub(crate) w: Option<Connection>,
     pub(crate) kf: HashMap<String, Connection>,
     pub(crate) inflight: HashMap<i64, i64>,
+    pub(crate) outdated_jobs: HashSet<i64>,
     pub(crate) unreadable_months: HashMap<String, i64>,
     pub(crate) adding: Option<i64>,
     pub(crate) space: Option<EmbeddingInfo>,
@@ -237,6 +238,7 @@ impl EncryptedStore {
                 w: None,
                 kf: HashMap::new(),
                 inflight: HashMap::new(),
+                outdated_jobs: HashSet::new(),
                 unreadable_months: HashMap::new(),
                 adding: None,
                 space: None,
@@ -1077,12 +1079,17 @@ impl EncryptedStore {
                 id: stmt.get_string(1)?,
                 title: stmt.get_string(2)?,
                 app: stmt.get_string(3)?,
-                unread: stmt
-                    .get_opt_string(4)?
-                    .is_some_and(|r| br_contracts::ocr_models::is_unread_rev(&r)),
+                unread: br_contracts::ocr_models::never_read(stmt.get_opt_string(4)?.as_deref()),
             });
         }
         Ok(out)
+    }
+
+    // PRIVACY: a job handed out before the picture or text changed ends without a result; the row stays queued for the new content.
+    fn outdate_job(st: &mut WriteState, rid: i64) {
+        if st.inflight.remove(&rid).is_some() {
+            st.outdated_jobs.insert(rid);
+        }
     }
 
     // PRIVACY: the row keeps its unread mark; only replace_capture_text takes it away, after the redacted picture is stored. UPDATE, never INSERT, so a purged picture or one in a file set aside does not come back.
@@ -1098,10 +1105,10 @@ impl EncryptedStore {
         let month = {
             let mut stmt = st.w()?.prepare(
                 "SELECT kf_month, ocr_rev FROM captures
-                 WHERE rid=$rid AND id=$id AND state=1 AND has_keyframe=1 AND kf_month IS NOT NULL AND ocr_rev IS NOT NULL",
+                 WHERE rid=$rid AND id=$id AND state=1 AND has_keyframe=1 AND kf_month IS NOT NULL",
             )?;
             stmt.bind_all(&[("$rid", Value::Int64(rid)), ("$id", Value::Text(id))])?;
-            if !stmt.step()? || !br_contracts::ocr_models::is_unread_rev(&stmt.get_string(1)?) {
+            if !stmt.step()? || !br_contracts::ocr_models::never_read(stmt.get_opt_string(1)?.as_deref()) {
                 return Ok(false);
             }
             stmt.get_string(0)?
@@ -1115,23 +1122,31 @@ impl EncryptedStore {
                 Self::abort_rebuild_locked(&mut st, Some("a picture was redacted"));
             }
         }
-        let w = st.w()?;
-        let tx = Self::begin_write(w)?;
-        w.execute(
-            "UPDATE captures SET title=$title WHERE rid=$rid",
-            &[("$title", Value::Text(title)), ("$rid", Value::Int64(rid))],
-        )?;
-        let Some(p) = picture else {
+        // PRIVACY: the vector of the old picture goes and a new one is queued before the picture is written; a stop in between leaves the row unread, so all of it runs again.
+        {
+            let w = st.w()?;
+            let tx = Self::begin_write(w)?;
+            w.execute(
+                "UPDATE captures SET title=$title WHERE rid=$rid",
+                &[("$title", Value::Text(title)), ("$rid", Value::Int64(rid))],
+            )?;
+            if picture.is_some() {
+                w.execute("DELETE FROM vectors WHERE rid=$rid", &[("$rid", Value::Int64(rid))])?;
+                w.execute(
+                    "INSERT OR IGNORE INTO jobs(rid, created) VALUES($rid, $now)",
+                    &[
+                        ("$rid", Value::Int64(rid)),
+                        ("$now", Value::Int64(Utc::now().timestamp_millis())),
+                    ],
+                )?;
+            }
             tx.commit()?;
+        }
+        let Some(p) = picture else {
             return Ok(true);
         };
-        w.execute(
-            "INSERT OR IGNORE INTO jobs(rid, created) VALUES($rid, $now)",
-            &[
-                ("$rid", Value::Int64(rid)),
-                ("$now", Value::Int64(Utc::now().timestamp_millis())),
-            ],
-        )?;
+        self.index.remove(rid);
+        Self::outdate_job(&mut st, rid);
         let kc = st.kf.get(&month).ok_or(StoreError::Disposed)?;
         let n = kc.execute(
             "UPDATE kf SET mime=$mime, width=$w, height=$h, data=$data WHERE rid=$rid",
@@ -1146,7 +1161,6 @@ impl EncryptedStore {
         if n == 0 {
             return Ok(false);
         }
-        tx.commit()?;
         // PRIVACY: secure_delete overwrites the old picture; the checkpoint does it in the month file now.
         if let Err(e) = kc.exec_batch("PRAGMA wal_checkpoint(TRUNCATE)") {
             Log::warn_err("keyframe checkpoint failed", &e.to_string());
@@ -1162,7 +1176,7 @@ impl EncryptedStore {
         ocr_rev: &str,
         requeue_embedding: bool,
     ) -> Result<(), StoreError> {
-        let st = self.wl.lock();
+        let mut st = self.wl.lock();
         st.check_open()?;
         let w = st.w()?;
         let now = Utc::now().timestamp_millis();
@@ -1199,6 +1213,9 @@ impl EncryptedStore {
             }
         }
         tx.commit()?;
+        if requeue_embedding {
+            Self::outdate_job(&mut st, rid);
+        }
         Ok(())
     }
 
@@ -1952,6 +1969,10 @@ impl EncryptedStore {
             )
         };
         let (rid, state, kind, title, app, text, keep, month, ts, app_lc, site) = row;
+        if st.outdated_jobs.remove(&rid) {
+            st.inflight.remove(&rid);
+            return Ok(());
+        }
         if state == STATE_FAILED {
             st.w()?.execute(
                 "DELETE FROM jobs WHERE rid=$rid",
@@ -2046,6 +2067,10 @@ impl EncryptedStore {
             )
         };
         let (rid, state, title, app, text, drop_image, month) = row;
+        if st.outdated_jobs.remove(&rid) {
+            st.inflight.remove(&rid);
+            return Ok(());
+        }
         {
             let w = st.w()?;
             let tx = Self::begin_write(w)?;
@@ -2172,6 +2197,10 @@ impl EncryptedStore {
             )
         };
         let (state, kind, keep, month) = row;
+        if st.outdated_jobs.remove(&rid) {
+            st.inflight.remove(&rid);
+            return Ok(());
+        }
         let drop_image = state == STATE_PENDING && kind == KIND_SCREEN && !keep && !keep_image;
         {
             let w = st.w()?;
@@ -2287,6 +2316,7 @@ impl EncryptedStore {
             for &rid in chunk {
                 self.index.remove(rid);
                 st.inflight.remove(&rid);
+                st.outdated_jobs.remove(&rid);
             }
             for (m, l) in months {
                 if stuck.contains(&m) {
@@ -4286,6 +4316,7 @@ impl EncryptedStore {
         st.w = None;
         self.index.clear();
         st.inflight.clear();
+        st.outdated_jobs.clear();
     }
 }
 

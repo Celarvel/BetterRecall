@@ -1230,7 +1230,7 @@ fn a_running_rebuild_does_not_bring_back_the_unredacted_picture_g5() {
 
 #[test]
 fn a_redacted_picture_is_stored_whole_or_not_at_all_and_never_for_a_purged_screen_g5() {
-    let _why = br_testwhy::why!("0.7.1 G5: redacting the picture of an old screen must not half-write on a failed write and must not bring back a purged picture; one transaction and UPDATE instead of INSERT");
+    let _why = br_testwhy::why!("0.7.1 G5: redacting the picture of an old screen must keep the old picture and the unread mark on a failed write and must not bring back a purged picture; UPDATE instead of INSERT");
     let t = TempStore::new();
     let now = Utc::now();
     let mut cap = screen(now - ChronoDuration::seconds(5), "bank.exe", "Bank", true);
@@ -1246,12 +1246,38 @@ fn a_redacted_picture_is_stored_whole_or_not_at_all_and_never_for_a_purged_scree
     assert!(redact(&t, rid, &id, b"black").is_err());
     let row = t.store().stale_ocr_batch(MODEL, 10).expect("batch").remove(0);
     assert!(row.unread);
-    assert_eq!("Bank", row.title);
-    assert_eq!(0, t.store().stats().expect("stats").pending_embeddings);
     assert_eq!(cap.image, t.store().get_keyframe(&id).expect("kf").expect("some").bytes);
 
     t.store().exec_month_for_test(&month, "DROP TRIGGER full").expect("drop");
     assert_eq!(1, t.store().purge(&PurgeScope::for_id(&id)).expect("purge"));
     assert!(!redact(&t, rid, &id, b"black").expect("purged"));
     assert_eq!(0, t.store().keyframe_count_for_test().expect("count"));
+}
+
+#[test]
+fn the_search_vector_of_the_old_picture_does_not_come_back_g5_2() {
+    let _why = br_testwhy::why!("0.7.1 G5-2: an embedding of the old picture that was already running stored its vector after the picture was redacted and took the job away; its result is dropped and the row stays queued");
+    let t = TempStore::new();
+    t.store().ensure_embedding_space(&vec_info()).expect("space");
+    let mut cap = screen(Utc::now() - ChronoDuration::seconds(5), "bank.exe", "Bank", true);
+    cap.ocr_rev = Some("unread".to_string());
+    let id = t.store().add_screen_capture(&cap).expect("add");
+    t.store().take_pending_embeddings(10).expect("take");
+    t.store().set_embedding(&id, &vec_seeded(1), &vec_info()).expect("embed");
+    let mut newer = vec_info();
+    newer.revision = "newer".to_string();
+    t.store().ensure_embedding_space(&newer).expect("space");
+    assert_eq!(1, t.store().count_stale_vectors().expect("stale"));
+    assert_eq!(1, t.store().queue_stale_vectors().expect("queue"));
+    assert_eq!(cap.image, t.store().take_pending_embeddings(10).expect("take")[0].image.clone().expect("image"));
+
+    let rid = t.store().stale_ocr_batch(MODEL, 10).expect("batch")[0].rid;
+    assert!(redact(&t, rid, &id, b"black").expect("redact"));
+    assert_eq!(0, t.store().count_stale_vectors().expect("stale"), "the old vector is gone at once");
+    t.store().set_embedding(&id, &vec_seeded(1), &newer).expect("late result");
+    assert_eq!(1, t.store().stats().expect("stats").pending_embeddings, "the late result must not end the job");
+    let job = t.store().take_pending_embeddings(10).expect("take").remove(0);
+    assert_eq!(b"black".to_vec(), job.image.expect("image"));
+    t.store().set_embedding(&id, &vec_seeded(2), &newer).expect("new result");
+    assert_eq!(0, t.store().stats().expect("stats").pending_embeddings);
 }

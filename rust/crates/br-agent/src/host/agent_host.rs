@@ -1435,7 +1435,15 @@ impl AgentHost {
         }
         {
             let thumbs = self.thumbs.clone();
-            reindex.set_on_picture_changed(Arc::new(move || thumbs.clear_cache()));
+            let sched = Arc::downgrade(&scheduler);
+            reindex.set_on_picture(
+                Arc::new(move |id: &str| {
+                    if let Some(sc) = sched.upgrade() {
+                        let _ = sc.remove(&HashSet::from([id.to_string()]));
+                    }
+                }),
+                Arc::new(move || thumbs.clear_cache()),
+            );
         }
         {
             let rx_weak = Arc::downgrade(&reindex);
