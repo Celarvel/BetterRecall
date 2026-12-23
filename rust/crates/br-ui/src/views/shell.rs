@@ -527,8 +527,9 @@ impl MainShell {
 
         if show_main && initial_page == Page::Player {
             player_view.update(cx, |p, cx| p.on_enter(cx));
-        } else if initial_page == Page::About {
-            about_view.update(cx, |v, cx| v.reload(cx));
+        }
+        if show_main {
+            cx.defer_in(window, |this: &mut Self, window, cx| this.load_first_page(window, cx));
         }
 
         let focus_handle = cx.focus_handle();
@@ -657,6 +658,16 @@ impl MainShell {
         };
         window.focus(&target, cx);
         cx.notify();
+    }
+
+    fn load_first_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.active_page {
+            Page::Settings => self.settings_view.update(cx, |v, cx| v.reload_shown(window, cx)),
+            Page::Shortcuts => self.shortcuts_view.update(cx, |v, cx| v.reload(cx)),
+            Page::About => self.about_view.update(cx, |v, cx| v.reload(cx)),
+            Page::Gate => self.gate_main.update(cx, |v, cx| v.reload(cx)),
+            _ => {}
+        }
     }
 
     pub fn reload_active_data_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -880,7 +891,7 @@ impl MainShell {
             self.reload_active_data_page(window, cx);
             if self.active_page == Page::Settings {
                 self.settings_view
-                    .update(cx, |v, cx| v.reload_from_agent(window, cx));
+                    .update(cx, |v, cx| v.reload_shown(window, cx));
             } else if self.active_page == Page::Shortcuts {
                 self.shortcuts_view.update(cx, |v, cx| v.reload(cx));
             } else if self.active_page == Page::About {
@@ -915,6 +926,9 @@ impl MainShell {
             self.unlock_view.update(cx, |v, cx| v.wipe_inputs(window, cx));
             self.close_recovery(window, cx);
             self.reload_active_data_page(window, cx);
+            if self.active_page == Page::Settings {
+                self.settings_view.update(cx, |v, cx| v.reload_after_unlock(cx));
+            }
             self.run_bench_after_unlock(cx);
             self.run_intro_after_unlock(window, cx);
             self.maybe_show_deferred_donate(window, cx);
