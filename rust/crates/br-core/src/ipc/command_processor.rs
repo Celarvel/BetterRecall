@@ -3235,6 +3235,10 @@ impl CommandProcessor {
                     return reply;
                 }
                 self.d.agent.open_store_now();
+                if self.d.agent.read_gate_locks() != s.gate_locks {
+                    Log::info("unlock passphrase: BetterRecall was locked meanwhile and stays locked");
+                    return Self::unlock_reply(false, None);
+                }
                 passphrase_checked = true;
                 if uses_pw {
                     return self.open_verified(s, "unlock passphrase");

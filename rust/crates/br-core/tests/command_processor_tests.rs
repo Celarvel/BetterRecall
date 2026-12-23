@@ -1278,6 +1278,24 @@ fn no_hello_passphrase_setting_fixture() -> CmdFixture {
 }
 
 #[test]
+fn a_lock_while_the_store_opens_is_not_undone_by_the_passphrase() {
+    let _why = br_testwhy::why!("0.7.1 S1: the unlock with the passphrase waits until the store is open, and a lock during that wait (Win+L, Lock now) was undone when the unlock finished; the lock stays and the answer is not unlocked");
+    for method in ["hello", "password"] {
+        for (locked_meanwhile, unlocked) in [(true, false), (false, true)] {
+            let f = CmdFixture::with_options("passphrase", true, None);
+            f.set(json!({"security": {"keyProtection": "passphrase", "unlockMethod": method}}));
+            f.agent.unlocked.store(false, Ordering::Release);
+            f.agent.lock_while_store_opens.store(locked_meanwhile, Ordering::Release);
+            let mut ui_s = CmdFixture::ui_sess();
+            let (ok, data, err) = f.call(&mut ui_s, "unlock correct-passphrase-123");
+            assert!(ok, "{method}: {err:?}");
+            assert_eq!(unlocked, data.unwrap()["unlocked"], "{method}, locked meanwhile {locked_meanwhile}");
+            assert_eq!(unlocked, f.agent.unlocked.load(Ordering::Acquire), "{method}, locked meanwhile {locked_meanwhile}");
+        }
+    }
+}
+
+#[test]
 fn passphrase_setting_without_passphrase_key_and_no_hello() {
     let _why = br_testwhy::why!("V30 (159fd02): keyProtection=passphrase over an unwrapped key prompted for a nonexistent passphrase; key file decides unlockNeeds=newpassphrase (agents.md 5)");
     use br_core::AgentControl;
