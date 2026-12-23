@@ -1,6 +1,6 @@
 # BetterRecall 0.7.1-beta: changelog (fixes and problems)
 
-Covers `v071` after 0.7.0-beta. Contains all of 0.7.0 (`docs\releases\CHANGELOG-0.7.0-beta.md`). Fixes only, no new features. Sources: `docs\v0.7.1-plan.md`, the commit log, sweep 20 (code at `d7fcd03`), sweep 21 and sweep 22.
+Covers `v071` after 0.7.0-beta. Contains all of 0.7.0 (`docs\releases\CHANGELOG-0.7.0-beta.md`). Fixes, and changed behavior where the user decided it (D-1 to D-11). Sources: `docs\v0.7.1-plan.md`, the commit log, sweep 20 (code at `d7fcd03`), sweep 21 and sweep 22.
 
 Status is "fixed" unless an entry says otherwise. "Review" marks a correction the second agent asked for. IDs start again in every sweep: D16 of sweep 20 and D16 of sweep 21 are different findings.
 
@@ -215,11 +215,49 @@ What was wrong, file and fix for each ID: `docs\v0.7.1-plan.md` section 1.
 - **B1** `e5721169`: Delete everything waits for a running rule save, so the rules do not come back.
 - **R2** `2ff15d18`: Thinning waits once per run for a busy image file.
 
+## After sweeps 21 and 22 (to `d15bde05`)
+
+IDs: `D-` = decision of the user on 2026-12-23; `F` = sandbox test of Lite; `B` = first Optiplex pass; other IDs are findings of the reviews. The fixes of 0.7.0 after sweep 21 are included and listed in its changelog.
+
+### Decisions
+
+- **D-1** `8940be13` `f3daf55a`: A delete by the user (all or some captures) and a panic delete clear the saved Recall Gate variables, on disk and in memory. A run that started before the delete changes no variable. Retention and a panic lock without a delete leave them.
+- **D-2** `9ebb0be4` `4f854512`: A chat says that earlier content is still sent after its share level was lowered. The transcript stays. The notice follows the model, endpoint and edition in use.
+- **D-3** `a1291763` `4d29cbfa`: `security.unlockMethod`, `security.osIntegrity`, `ai.localVision`, `ai.rulePlaceholders` and `update.auto` are in the privacy guard. The unlock method asks in both directions and has its own neutral notice.
+- **D-5** `b91a80d6` `b2b0d6cb` `2444dffa`: A crashed window starts again once, hidden and locked; capture goes on. A second crash within 10 minutes, or no connection within 60 s, ends both. Quit, End Task, Setup, updates and sign-out are no crash. A lock during a Windows Hello prompt holds.
+- **D-6** `93e28947` `011967fc` `38a67e1b` `a6fc84cf`: The window tries the next graphics adapter, then software drawing (WARP). `gpui_ce_windows` is in `rust/vendor` for this and in the licence list.
+- **D-7** `9c38745e` `b2b0d6cb`: Automatic update and model downloads wait on a metered connection. Checks, downloads started by the user and the files of a chosen model or edition run. A failed automatic model download is tried again after 1, 5, 15, 60, then every 360 minutes.
+- **D-8** `33152d68` `6d0b7412`: The theme picked in Setup is used by a new install only.
+- **D-9** `20ac3a41`: Leaving the passphrase asks once, for the passphrase. It confirms one change to one value, once, within 60 s and until a lock.
+- **D-10** `14a36a9a` `7895183a`: "Next" without a password in the guide asks once; "Set a password" is the default button. Not asked while Windows Hello works.
+- **D-11** `d8a73eda` `1343671e` `1ce759e4` `4a507be4`: Values filled into PowerShell `args` count as plain text. They may not name a BetterRecall folder or registry key, or `reg.exe`. Scripts that can run a value, and interpreters, keep the full scan. A user's own helper script called by its bare name is not recognised as one.
+- **D-11b** `edfad3a5`: An unknown battery reading keeps the last level.
+
+### Sandbox test of Lite
+
+- **F9** `aa68b4e2` `c4bcfa10`: Ten duplications in a row lost before a frame switch to Windows.Graphics.Capture, only where it works without a border. Duplication is tried again after 10 minutes, then at growing intervals.
+- **F10, F13, F14, F15** `09200d44` `e773652f`: Lite shows no replay, speech model or filter level it does not have, also in the notification settings.
+- **F11** `a7ad1725`: In a search by text and meaning, a page is a text match only when its words carry at least 20 % of the query, by how rare and how long they are. No word list. Text search alone is unchanged.
+- **F12** `d9c14a4b` `e773652f`: The layout follows a window that was shrunk to fit the screen.
+- **F16, F17** `94182350`: MCP and Recall Gate texts stay inside a small window.
+- **F18** `8d62efba`: German texts use "Sie" everywhere.
+
+### First Optiplex pass
+
+- **B2** `e773652f`: Long messages wrap instead of running under the close button.
+- **B4b** `bcebf0e3`: A cancelled test or a model load counted as a benchmark, so model versions were deleted, and a new install offered to read captures again.
+- **B7, B8** `c1838a93`: The Recall Gate page asks again after an unlock and says that rules are hidden while locked.
+- **B9** `c5214f0f` `b6f2c921`: One added speech model made an upgrade download all Full models. Full is preselected only when it was chosen, or when every Full-only model that is not for speech is on disk.
+- **B10** `e4420488`: The old program folder stayed after an upgrade over the running app. Setup waits for each ended process and tries for 5 s; the rest goes at the next sign-in.
+- **B13, B15** `957e137a`: Play uses the own player when Windows has no app for MP4 files. A clip left at its end shows its last picture.
+- `35b9f543`: Honest duration of the test (5 to 30 minutes), Cancel in the download question, download progress on every page.
+- `59c1f3bc`: Home and the status bar say when a visible excluded window keeps screens out of the history. No app name is sent.
+
 ## Tests and texts
 
 - `8d28b5bf`: The capture interval test follows the worker setting; the desktop handle test runs without an input desktop (A10, A2 of sweep 20).
 - `4cdb6acf` `868ac61d` `09a66173`: MCP and Recall Gate tests follow the fixes above.
-- `d68a913e` `df4ecf7b`: New texts in all languages.
+- `d68a913e` `df4ecf7b` `9e3338d5`: New texts in all languages.
 - Tests that failed once under full load and passed alone: `delete_files_leaves_nothing_to_flag_at_start`, `attaching_to_the_input_desktop_keeps_one_handle`, `a_response_that_breaks_off_is_an_error`, `lite_keeps_captures_through_a_locked_store`.
 
 ## Not done or deferred
@@ -227,9 +265,12 @@ What was wrong, file and fix for each ID: `docs\v0.7.1-plan.md` section 1.
 - Hand-check builds (`docs\v0.7.1-plan.md` section 2): planned, not started.
 - R11 of sweep 20, second test (`a_crash_with_both_lanes_busy_blames_the_first_op_of_each_lane`): 1500 runs without a failure, cause not found, nothing changed.
 - H8 of sweep 20 was already fixed in 0.7.0. E6 and F9 of sweep 21 were refuted.
+- B16: the worker in Lite uses 1029 to 1287 MB where its limit is 1024 MB. B18: uninstalling a model fails while its file is in use. Both open.
+- An update that replaces a withdrawn signing key also waits on a metered connection; the warning is shown.
 - Findings moved to 0.8.x with the reason: `docs\v0.7.1-plan.md` section 3 and `docs\v0.8.0-plan.md` section 4.
 
 ## Checked
 
-- Full test run at `4563e5a3`: 2829 passed, 0 failed; conformance 44 passed, 0 failed. `aa4ffe29`, `e5721169`, `5d97121e`, `2ff15d18` and `87e4871f` came later: run both again on the commit that gets signed.
-- Nothing was tested by hand. The 40 hand checks are in `docs\v0.7.1-plan.md`, after those of 0.7.0.
+- Full run at `a9824a3d`: 2917 passed, 0 failed; clippy clean; conformance 44 passed, 0 failed. `d15bde05` (banner of B17) came after it: the tests of `br-ui` and `br-agent` passed, the rest was not run again. Run all of them on the commit that gets signed.
+- Optiplex, first pass with `1f5335df`: update from 0.7.0, refused downgrade, pause by an AI client, menus, export, long rule prompt, text recognition in five languages, Lite install, guide, search, MCP tools and greyed settings passed.
+- Not tested by hand: the fixes after the first pass and the checks in `docs\v0.7.1-plan.md`, after those of 0.7.0.
