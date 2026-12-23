@@ -1562,6 +1562,11 @@ impl KeyframePipeline {
         *self.inner.now_ms.lock().unwrap_or_else(|e| e.into_inner()) = now_ms;
     }
 
+    #[cfg(test)]
+    pub fn mark_checked_for_test(&self, monitor: i32) -> bool {
+        self.inner.mark_checked(monitor, Self::next_stamp())
+    }
+
     pub fn set_read_ok_at_for_test(&self, monitor: i32, ms: i64) {
         self.inner
             .mask_state

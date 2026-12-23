@@ -2753,6 +2753,21 @@ impl AgentHost {
             || (b.redact_addresses && !a.redact_addresses)
     }
 
+    fn text_reader_changed(old: &Settings, s: &Settings) -> bool {
+        s.ocr.enabled
+            && (old.ocr.engine != s.ocr.engine
+                || old.inference.laptop_mode != s.inference.laptop_mode)
+    }
+
+    fn read_screens_again(&self) {
+        if let Some(kf) = self.keyframes() {
+            kf.mark_all_unchecked();
+        }
+        if let Some(c) = self.capture() {
+            c.retry_all();
+        }
+    }
+
     fn retry_failed_hotkeys(self: &Arc<Self>) {
         let win = self.window.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let failed = self.hotkeys_failed.lock().unwrap_or_else(|e| e.into_inner()).is_some();
@@ -2958,16 +2973,15 @@ impl AgentHost {
                 .spawn(move || me.storage_check());
         }
         if Self::text_detection_turned_on(&old, &s) {
-            if let Some(kf) = self.keyframes() {
-                kf.mark_all_unchecked();
-            }
-            if let Some(c) = self.capture() {
-                c.retry_all();
-            }
+            self.read_screens_again();
         }
         let bench = self.current_bench();
         if let Some(key) = WorkerSettingsDiff::changed_with_bench(&old, &s, bench.as_ref()) {
             self.supervisor.request_restart_drain(key);
+        }
+        // PRIVACY: the restart is requested first, so a grab taken after this mark waits for the new worker and the old engine cannot mark it as checked.
+        if Self::text_reader_changed(&old, &s) {
+            self.read_screens_again();
         }
         if (old.inference.fake != s.inference.fake || old.developer.mode != s.developer.mode)
             && let Some(rx) = self.reindex()
@@ -8321,6 +8335,51 @@ mod tray_text_tests {
             "C:\\x.exe was refused. Open BetterRecall to allow it or not.",
             caller_prompt_text("C:\\x.exe", "")
         );
+    }
+
+    #[test]
+    fn screens_are_read_again_when_another_engine_reads_text() {
+        let _why = br_testwhy::why!("B20-N4: after ocr.engine or inference.laptopMode changed, screens checked by the other engine still counted as checked, so what Windows OCR had missed stayed readable in replays; all screens are read again");
+        let base = std::env::var_os("BR_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let home = base.join(format!("b20-n4-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let core = CoreHost::create_with_hello_probe(
+            br_contracts::CoreHostOptions { home: home.clone(), install_dir: home.clone() },
+            false,
+        );
+        let host = AgentHost::new(
+            core,
+            AgentOptions { install_dir: home.clone(), home: home.clone(), autostart: false },
+        );
+        let pipe = KeyframePipeline::new(
+            Arc::new(|| None),
+            Arc::new(Settings::default),
+            Arc::new(|_| {}),
+            None,
+            None,
+            None,
+        );
+        pipe.track_monitors(&[0]);
+        *host.keyframes.lock().unwrap() = Some(pipe.clone());
+        let mut s = Settings::default();
+        let changes: [fn(&mut Settings); 4] = [
+            |s| s.ocr.engine = "windows".to_string(),
+            |s| s.ocr.engine = "onnx".to_string(),
+            |s| s.inference.laptop_mode = "npuElseWindowsOcr".to_string(),
+            |s| s.inference.laptop_mode = "npuElseCpu".to_string(),
+        ];
+        host.on_settings_changed(s.clone());
+        for change in changes {
+            assert!(pipe.mark_checked_for_test(0));
+            host.on_settings_changed(s.clone());
+            assert!(!pipe.monitor_unchecked(0), "no change, no new read");
+            change(&mut s);
+            host.on_settings_changed(s.clone());
+            assert!(pipe.monitor_unchecked(0));
+        }
+        pipe.stop();
+        host.shutdown();
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
