@@ -257,7 +257,7 @@ pub fn chosen_in(component: &str) -> Option<(&'static str, &'static str)> {
 }
 
 // PRIVACY: Full starts keeping screen video and PC sound at once, and consent given in Lite did not name it.
-fn replay_start_line(r: &crate::mock::ReplaySettings) -> String {
+fn replay_start_line(r: &br_contracts::ReplaySettings) -> String {
     let minutes = r.seconds >= 120 && r.seconds % 60 == 0;
     let n = if minutes { r.seconds / 60 } else { r.seconds };
     let text = match (minutes, r.audio) {
@@ -269,7 +269,7 @@ fn replay_start_line(r: &crate::mock::ReplaySettings) -> String {
     text.replace("{0}", &n.to_string())
 }
 
-pub fn switch_lines(to: Edition, build: u32, replay: &crate::mock::ReplaySettings) -> Vec<String> {
+pub fn switch_lines(to: Edition, build: u32, replay: &br_contracts::ReplaySettings) -> Vec<String> {
     let lite_off = unavailable(Edition::Lite, build);
     let full_off = unavailable(Edition::Full, build);
     let changed: Vec<&str> = lite_off
@@ -2011,7 +2011,7 @@ mod edition_tests {
         replay.enabled = true;
         replay.audio = true;
         replay.seconds = 120;
-        let text = |r: &crate::mock::ReplaySettings| switch_lines(Edition::Full, 26100, r).join("\n");
+        let text = |r: &br_contracts::ReplaySettings| switch_lines(Edition::Full, 26100, r).join("\n");
         assert!(text(&replay).contains("the last 2 minutes of your screen and PC sound"), "{}", text(&replay));
         assert!(!text(&replay).contains("Turns on"));
         assert!(!switch_lines(Edition::Lite, 26100, &replay).join("\n").contains("replay starts"));
