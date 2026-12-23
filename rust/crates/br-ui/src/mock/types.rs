@@ -782,6 +782,7 @@ pub struct ChatDetail {
     pub chat: ChatSummary,
     pub messages: Vec<ChatMessage>,
     pub approved: bool,
+    pub shared: Option<String>,
 }
 
 #[derive(Debug, Clone)]

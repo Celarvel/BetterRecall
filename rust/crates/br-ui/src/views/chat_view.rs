@@ -450,6 +450,23 @@ impl Render for ChatView {
                     .into_any_element(),
             );
         }
+        let ai_now = self.agent.settings().ai;
+        if self.m.shared.is_some() && self.m.shared_with.is_none() {
+            self.m.shared_with = Some(super::chat_model::route(&ai_now));
+        }
+        if ai_on && self.m.sends_more_than_shared_now(&ai_now) {
+            top_bars.push(
+                FluentInfoBar::new(
+                    "chat-shared-more-bar",
+                    InfoBarSeverity::Informational,
+                    "",
+                    tr("Earlier content in this chat was shared with more details than you share now. It is still sent with each question. Start a new chat to leave it out."),
+                )
+                .available_width(bars_w)
+                .closable(false)
+                .into_any_element(),
+            );
+        }
         if let Some(warn) = self.m.warning.clone().filter(|w| !w.is_empty()) {
             top_bars.push(
                 FluentInfoBar::new("chat-warn-bar", InfoBarSeverity::Warning, "", warn)

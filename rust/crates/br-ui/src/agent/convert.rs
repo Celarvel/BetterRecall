@@ -522,6 +522,7 @@ pub fn to_ui_chat_detail(d: c::ChatDetail) -> ui::ChatDetail {
             })
             .collect(),
         approved: d.approved,
+        shared: d.shared,
     }
 }
 

@@ -2074,6 +2074,7 @@ fn run_chat_stream_helper(
             },
             messages: Vec::new(),
             approved: false,
+            shared: None,
         });
     }
 
@@ -2111,5 +2112,6 @@ fn run_chat_stream_helper(
         },
         messages,
         approved: true,
+        shared: None,
     })
 }

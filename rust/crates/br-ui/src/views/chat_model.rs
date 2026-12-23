@@ -4,18 +4,24 @@
 //! Port of `src/BetterRecall.UI/Logic/ChatViewModel.cs`: one chat's messages, the streamed turn in flight, and the
 //! approval card the agent raises before captures leave the PC.
 
-use br_contracts::{ChatApprovalItem, ChatEvent, RemovedEvent};
+use br_contracts::{AiDefaults, AiShare, ChatApprovalItem, ChatEvent, RemovedEvent};
 use chrono::{DateTime, Utc};
 
 use crate::agent::convert::{to_ui_ai_usage, to_ui_chat_source};
 use crate::i18n::{tr, trf};
-use crate::mock::{AiUsage, ChatDetail, ChatMessage, format_short_time};
+use crate::mock::{AiSettings, AiUsage, ChatDetail, ChatMessage, format_short_time};
 
 #[derive(Clone)]
 pub struct ApprovalRow {
     pub item: ChatApprovalItem,
     pub include: bool,
     pub thumb: Option<crate::views::templates::SharedImage>,
+}
+
+pub type Route = (String, String, String, String);
+
+pub fn route(ai: &AiSettings) -> Route {
+    (ai.provider.clone(), ai.endpoint.clone(), ai.model.clone(), ai.local_api.clone())
 }
 
 #[derive(Default)]
@@ -36,11 +42,23 @@ pub struct ChatModel {
     pub usage: Option<AiUsage>,
     pub last_question: Option<String>,
     pub generation: u64,
+    pub shared: Option<String>,
+    pub shared_with: Option<Route>,
     open_ticket: u64,
     turn_open: bool,
 }
 
 impl ChatModel {
+    pub fn sends_more_than_shared_now(&self, ai: &AiSettings) -> bool {
+        let rank = |s: &str| AiShare::rank(Some(s));
+        let mut now = rank(&ai.share);
+        if ai.provider == AiDefaults::LOCAL && !ai.local_vision {
+            now = now.min(rank(AiShare::TEXT));
+        }
+        self.shared.as_deref().is_some_and(|s| rank(s) > now)
+            && self.shared_with.as_ref().is_none_or(|r| *r == route(ai))
+    }
+
     pub fn has_approval(&self) -> bool {
         !self.approval.is_empty()
     }
@@ -93,6 +111,7 @@ impl ChatModel {
                 if let Some(id) = &e.chat_id {
                     self.chat_id = Some(id.clone());
                 }
+                self.set_shared(e.share.clone());
             }
             "search" => {
                 if self.last_assistant().is_some() {
@@ -128,6 +147,7 @@ impl ChatModel {
                 }
             }
             "done" => {
+                self.set_shared(e.share.clone());
                 self.turn_open = false;
                 self.busy = false;
                 self.status.clear();
@@ -146,6 +166,11 @@ impl ChatModel {
             }
             _ => {}
         }
+    }
+
+    fn set_shared(&mut self, level: Option<String>) {
+        self.shared = level;
+        self.shared_with = None;
     }
 
     fn drop_open_turn(&mut self) {
@@ -187,6 +212,7 @@ impl ChatModel {
         self.chat_id = Some(d.chat.id);
         self.title = d.chat.title;
         self.messages = d.messages;
+        self.set_shared(d.shared);
         self.clear_approval();
         self.warning = None;
         self.clear_error();
@@ -224,6 +250,7 @@ impl ChatModel {
         self.chat_id = None;
         self.title.clear();
         self.messages.clear();
+        self.set_shared(None);
         self.clear_approval();
         self.warning = None;
         self.clear_error();
@@ -321,6 +348,32 @@ mod tests {
         assert_eq!(m.chat_id.as_deref(), Some("c1"));
         assert_eq!(m.messages.last().unwrap().text, "Acme invoice");
         assert!(!m.busy && m.can_send());
+    }
+
+    #[test]
+    fn lower_share_level_is_named_while_older_content_is_sent_d2() {
+        let _why = br_testwhy::why!("D-2: after lowering the share level a chat still sent content shared at the higher level without saying so; sends_more_than_shared_now shows the notice");
+        let mut ai = AiSettings { share: "textImages".into(), ..AiSettings::default() };
+        let mut m = ChatModel::default();
+        m.begin_send("q");
+        m.handle(&ev("start"));
+        m.handle(&ev_with("done", serde_json::json!({"share": "text"})));
+        m.shared_with = Some(route(&ai));
+        assert!(!m.sends_more_than_shared_now(&ai));
+        ai.share = "text".into();
+        assert!(!m.sends_more_than_shared_now(&ai));
+        ai.share = "metadata".into();
+        assert!(m.sends_more_than_shared_now(&ai));
+        let other = AiSettings { model: "another".into(), ..ai.clone() };
+        assert!(!m.sends_more_than_shared_now(&other), "another model starts fresh");
+        m.handle(&ev("start"));
+        assert!(!m.sends_more_than_shared_now(&ai));
+        m.shared = Some("textImages".into());
+        m.shared_with = None;
+        let local = AiSettings { provider: "local".into(), share: "textImages".into(), local_vision: false, ..AiSettings::default() };
+        assert!(m.sends_more_than_shared_now(&local));
+        m.reset();
+        assert!(!m.sends_more_than_shared_now(&local));
     }
 
     #[test]

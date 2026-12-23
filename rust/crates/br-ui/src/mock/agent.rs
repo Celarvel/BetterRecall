@@ -796,6 +796,7 @@ impl MockAgent {
                 chat: sample_summary,
                 messages: sample_msgs,
                 approved: true,
+                shared: Some("text".to_string()),
             },
         );
 
@@ -2503,6 +2504,7 @@ impl AgentApi for MockAgent {
                     },
                     messages: Vec::new(),
                     approved: true,
+                    shared: None,
                 },
             );
             new_id

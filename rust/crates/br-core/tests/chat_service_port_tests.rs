@@ -455,6 +455,65 @@ fn provider_http_retries_server_error_recovery_and_no_retry_cases() {
 }
 
 #[test]
+fn chat_tells_the_share_level_of_the_content_it_still_sends_d2() {
+    let _why = br_testwhy::why!("D-2: after lowering ai.share a chat kept sending older content and nothing told the window; ChatDetail.shared and the start and done events carry the level of the kept transcript");
+    let h = ChatHarness::new(Some(Arc::new(FixedRedactor::ok())));
+    let t = *h.now.lock().unwrap() - ChronoDuration::minutes(10);
+    let id = h
+        .store
+        .add_screen_capture(&screen(t, "chrome.exe", "Acme invoice", true))
+        .unwrap();
+    h.store.set_embedding(&id, &vec_seeded(1), &vec_info()).unwrap();
+    h.embedder.map.lock().unwrap().insert("invoice".to_string(), vec_seeded(1));
+
+    h.settings.lock().unwrap().ai.share = AiShare::TEXT.to_string();
+    h.provider.push(ScriptProvider::search("invoice", 1));
+    h.provider.push(ScriptProvider::answer("Found Acme invoice", "end"));
+    let evs = h.send(None, "find my invoice");
+    let start = evs.iter().find(|e| e.event_type == "start").unwrap();
+    assert_eq!(None, start.share);
+    let chat_id = start.chat_id.clone().unwrap();
+    let token = evs.iter().find(|e| e.event_type == "approval").unwrap().token.clone().unwrap();
+    let done = h.approve(&token, &[]);
+    let done = done.iter().find(|e| e.event_type == "done").unwrap();
+    assert_eq!(Some(AiShare::TEXT), done.share.as_deref());
+
+    h.settings.lock().unwrap().ai.share = AiShare::METADATA.to_string();
+    assert_eq!(Some(AiShare::TEXT), h.service.get(&chat_id).unwrap().shared.as_deref());
+    h.provider.push(ScriptProvider::answer("Again", "end"));
+    let evs = h.send(Some(&chat_id), "and now?");
+    let start = evs.iter().find(|e| e.event_type == "start").unwrap();
+    assert_eq!(Some(AiShare::TEXT), start.share.as_deref());
+
+    h.settings.lock().unwrap().ai.model = "another-model".to_string();
+    assert_eq!(None, h.service.get(&chat_id).unwrap().shared, "another model starts without the old content");
+}
+
+#[test]
+fn shared_level_reads_every_provider_format_d2() {
+    let _why = br_testwhy::why!("D-2: the kept transcript has the shape of its provider; shared_level finds the highest level in each, and counts images only when one was sent");
+    let text = |level: &str| format!("Captures from the user's history (share level {level}). Cite them as [S1], [S2]:\n[S1] 2026-12-23 | screen | app: a.exe");
+    let claude = |level: &str, image: bool| {
+        let mut inner = vec![serde_json::json!({ "type": "text", "text": text(level) })];
+        if image {
+            inner.push(serde_json::json!({ "type": "image", "source": { "type": "base64", "data": "AA==" } }));
+        }
+        serde_json::json!({ "role": "user", "content": [{ "type": "tool_result", "content": inner }] })
+    };
+    let gemini = serde_json::json!({ "role": "user", "parts": [{ "functionResponse": { "response": { "result": text("text") } } }] });
+    let openai = serde_json::json!({ "role": "tool", "content": text("metadata") });
+    let level = |v: &[serde_json::Value]| ChatShareGate::shared_level(v);
+    assert_eq!(Some("text"), level(std::slice::from_ref(&gemini)));
+    assert_eq!(Some("metadata"), level(std::slice::from_ref(&openai)));
+    assert_eq!(Some("text"), level(&[openai.clone(), gemini, openai]));
+    assert_eq!(Some("textImages"), level(&[claude("textImages", true)]));
+    assert_eq!(Some("text"), level(&[claude("textImages", false)]));
+    let none = "Captures from the user's history (share level text). Cite them as [S1], [S2]:\nThe dates could not be read.";
+    assert_eq!(None, level(&[serde_json::json!({ "role": "tool", "content": none })]));
+    assert_eq!(None, level(&[]));
+}
+
+#[test]
 fn chat_service_first_share_same_chat_new_chat_deny_and_share_levels() {
     let _why = br_testwhy::why!("documented: chat approval asks on first share, hides titles at metadata tier, and asks again when raising ai.share or starting a new chat (agents.md 3.4)");
     let h = ChatHarness::new(Some(Arc::new(FixedRedactor::ok())));
