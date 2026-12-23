@@ -1920,6 +1920,7 @@
  "The full edition needs {0} or later.": "전체 에디션에는 {0} 이상이 필요합니다.",
  "The full model, on the processor or on graphics.": "전체 모델. 프로세서 또는 그래픽에서 실행됩니다.",
  "The full models are deleted once the smaller Lite models are downloaded.": "경량 Lite 모델이 다운로드되면 전체 모델은 삭제됩니다.",
+ "The key file could not be written.": "키 파일을 쓸 수 없습니다.",
  "The key is still in memory, so nothing is lost yet. Protect it with a passphrase now; after a restart the history may not open otherwise.": "키가 아직 메모리에 있어 손실된 내용은 없습니다. 지금 암호 문구로 보호하세요. 그렇지 않으면 재시작 후 기록이 열리지 않을 수 있습니다.",
  "The last 20 calls from other programs since BetterRecall started, newest first.": "BetterRecall 시작 이후 다른 프로그램의 최근 호출 20개(최신순).",
  "The limit": "보호 한계",

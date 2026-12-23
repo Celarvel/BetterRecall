@@ -992,6 +992,10 @@ impl SettingsShellView {
         cx.notify();
     }
 
+    pub fn stop_status_retry(&mut self) {
+        self.security_ask = self.security_ask.wrapping_add(1);
+    }
+
     fn load_security_status(&mut self, cx: &mut Context<Self>) {
         self.pw_status = self.agent.password_status();
         self.ai_status = self.agent.ai_status();
@@ -1143,6 +1147,7 @@ impl SettingsShellView {
     // PRIVACY: A check that is still running when Settings is left must not save or turn anything on.
     pub fn on_leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.visit.close();
+        self.stop_status_retry();
         if drops_on_leave(self.dialog.as_ref(), self.new_passphrase.is_some()) {
             self.cancel_dialog(window, cx);
         }

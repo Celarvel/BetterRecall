@@ -844,6 +844,56 @@ fn a_kept_key_file_goes_with_the_next_protection_change_w1() {
 }
 
 #[test]
+fn a_kept_key_file_left_by_a_protection_change_goes_when_the_store_opens_z2() {
+    let _why = br_testwhy::why!("fix071-recovery review Z2: a kept key file that was in use during a protection change stayed until the next change, so the old passphrase still opened the key; it goes when the store opens, but only when the protection changed after the copy");
+    let tpm = Arc::new(FakeTpm::default());
+    let c = clock();
+    let h = TempHome::new(None);
+    let v = Arc::new(vault(&h, "passphrase", &tpm, SID_A, &c));
+    assert!(v.unlock_with_passphrase("my-long-passphrase"));
+    let code = v.create_recovery_code().unwrap();
+    open_store(&h, &v).unwrap().close();
+    let db = DataPaths::store_db(h.path());
+    let away = db.with_extension("away");
+    fs::rename(&db, &away).unwrap();
+    let v = vault(&h, "dpapi", &tpm, SID_A, &c);
+    assert!(v.unlock_with_recovery_code(&code).unwrap());
+    fs::rename(&away, &db).unwrap();
+    v.store_opened();
+    assert_eq!(1, kept_keys(&h).len(), "the protection did not change yet");
+
+    let kept = fs::read_dir(DataPaths::key_file(h.path()).parent().unwrap())
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.to_string_lossy().contains(".kept-"))
+        .unwrap();
+    let held = hold(&kept);
+    v.migrate_approved();
+    drop(held);
+    assert_eq!(KeyVault::MODE_DPAPI, v.protection());
+    assert_eq!(1, kept_keys(&h).len());
+
+    let next = vault(&h, "dpapi", &tpm, SID_A, &c);
+    assert!(next.try_load_silent().unwrap());
+    fs::rename(&db, &away).unwrap();
+    next.store_opened();
+    assert_eq!(1, kept_keys(&h).len(), "the store is missing");
+    fs::rename(&away, &db).unwrap();
+    next.store_opened();
+    assert!(kept_keys(&h).is_empty());
+
+    let (code, record) = earlier_code(&tpm, &c);
+    fs::write(DataPaths::recovery_key_file(h.path()), &record).unwrap();
+    fs::remove_file(&db).unwrap();
+    let v = Arc::new(vault(&h, "dpapi", &tpm, SID_A, &c));
+    assert!(v.unlock_with_recovery_code(&code).unwrap());
+    open_store(&h, &v).unwrap().close();
+    v.store_opened();
+    assert_eq!(1, kept_keys(&h).len(), "the rewrite by the recovery itself is no change of the protection");
+}
+
+#[test]
 fn the_tpm_key_of_a_kept_key_file_stays_w1() {
     let _why = br_testwhy::why!("fix071-recovery review W1: a kept file with a TPM wrap is worth nothing when a later change of the protection deletes the TPM key it needs");
     let tpm = Arc::new(FakeTpm::default());

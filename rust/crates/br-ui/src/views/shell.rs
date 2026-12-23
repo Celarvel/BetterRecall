@@ -759,6 +759,7 @@ impl MainShell {
             Page::Danger => self.danger_view.update(cx, |d, cx| d.on_leave(cx)),
             _ => {}
         }
+        self.settings_view.update(cx, |v, _| v.stop_status_retry());
         self.explicit_unlock_overlay = false;
         self.unlock_view.update(cx, |v, cx| v.wipe_inputs(window, cx));
         self.close_recovery(window, cx);

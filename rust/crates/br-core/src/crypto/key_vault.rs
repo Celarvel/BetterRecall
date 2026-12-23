@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use aes_gcm::aead::AeadInPlace;
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce, Tag};
@@ -211,6 +211,7 @@ impl KeyVault {
     const MAGIC: [u8; 4] = *b"BRK1";
     const SEALED_BYTE: u8 = 4;
     const KEPT_KEY_PREFIX: &'static str = "datakey.bin.kept-";
+    const KEPT_AHEAD: Duration = Duration::from_secs(20 * 365 * 24 * 3600);
     const RECOVERY_MAGIC: [u8; 4] = *b"BRR1";
     const RECOVERY_FILE_LEN: usize = 4 + 12 + 16 + 12 + 32 + 16 + 4 + 8;
     const THROTTLE_MAGIC: [u8; 4] = *b"BRT1";
@@ -755,8 +756,47 @@ impl KeyVault {
 
     // PRIVACY: a kept file may hold the only key of a store that is missing now, or an old wrap that still opens the present key. After a change of the protection it goes only when the store is here and the present key opens it.
     fn protection_changed(&self, key: &SecureKey, was_tpm: bool, now: &str) {
+        let dropped = self.drop_kept_key_files(key, self.kept_key_files());
+        if now != Self::MODE_TPM && (was_tpm || dropped) {
+            self.delete_unused_tpm_key();
+        }
+    }
+
+    // PRIVACY: a kept file that a change of the protection could not delete goes now, by the same rule.
+    pub fn store_opened(&self) {
+        let st = self.gate.lock().expect("vault gate");
+        let Some(key) = &st.key else {
+            return;
+        };
+        let (_, old) = self.kept_by_age();
+        if self.drop_kept_key_files(key, old) && st.file_mode != Some(Self::MODE_TPM) {
+            self.delete_unused_tpm_key();
+        }
+    }
+
+    // PRIVACY: the time of a kept file says whether the protection changed after the copy: only then the key file is newer. A rewrite that changes no protection moves the time of the newer copies on; a time in the future, after a crash in between, keeps the file.
+    fn kept_by_age(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let time = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+        let written = time(&self.key_file);
+        self.kept_key_files().into_iter().partition(|p| match (time(p), written) {
+            (Some(copied), Some(written)) => copied >= written,
+            _ => true,
+        })
+    }
+
+    fn mark_copied(&self, files: &[PathBuf]) {
+        for p in files {
+            let marked = fs::metadata(&self.key_file)
+                .and_then(|m| m.modified())
+                .and_then(|t| OpenOptions::new().write(true).open(p)?.set_modified(t));
+            if let Err(e) = marked {
+                Log::warn_err("the time of a kept key file could not be set", &e.to_string());
+            }
+        }
+    }
+
+    fn drop_kept_key_files(&self, key: &SecureKey, kept: Vec<PathBuf>) -> bool {
         let mut dropped = false;
-        let kept = self.kept_key_files();
         if !kept.is_empty() {
             let fits = key
                 .derive(STORE_LABEL, 32)
@@ -771,9 +811,7 @@ impl KeyVault {
                 Log::warn("kept key files stay: the store is missing, or the present key does not open it");
             }
         }
-        if now != Self::MODE_TPM && (was_tpm || dropped) {
-            self.delete_unused_tpm_key();
-        }
+        dropped
     }
 
     fn delete_unused_tpm_key(&self) {
@@ -788,6 +826,7 @@ impl KeyVault {
     fn keep_before_rewrap(&self, key: &SecureKey) -> io::Result<()> {
         if self.key_file_unkept.load(Ordering::Acquire) {
             self.keep_key_file(key)?;
+            self.mark_copied(&self.kept_by_age().0);
             self.key_file_unkept.store(false, Ordering::Release);
         }
         Ok(())
@@ -806,7 +845,10 @@ impl KeyVault {
         let name = format!("{}{}", Self::KEPT_KEY_PREFIX, Utc::now().timestamp_millis());
         let copy = self.key_file.with_file_name(&name);
         let mut f = OpenOptions::new().write(true).create_new(true).open(&copy)?;
-        let written = f.write_all(&bytes).and_then(|()| f.sync_all());
+        let written = f
+            .write_all(&bytes)
+            .and_then(|()| f.set_modified(SystemTime::now() + Self::KEPT_AHEAD))
+            .and_then(|()| f.sync_all());
         drop(f);
         if let Err(e) = written {
             let _ = shred_file(&copy);
@@ -880,6 +922,7 @@ impl KeyVault {
         }).is_ok();
         self.key_file_unkept.store(!kept, Ordering::Release);
 
+        let (copies, _) = self.kept_by_age();
         let _ = self.refresh_unreadable_locked(&mut st);
         let mut configured = (self.settings)().security.key_protection;
         // PRIVACY: settings.json was not checked yet, so a passphrase wrap is kept and dpapi is only the fallback; the guard check finishes a change the user approved.
@@ -930,6 +973,7 @@ impl KeyVault {
             }
         }
 
+        self.mark_copied(&copies);
         // PRIVACY: when no new file could be written, the old one counts as ours only if it is whole, belongs to this account and, where it names its TPM key, to this folder; a sealed file has no name.
         if final_mode == Self::MODE_TPM
             && self.check_owner_sid_mismatch().is_ok()
@@ -1146,8 +1190,10 @@ impl KeyVault {
                     && old_name != self.tpm_key_name
                     && let Some(ref k) = st.key
                 {
+                    let (copies, _) = self.kept_by_age();
                     match self.write_wrapped(k, Self::MODE_TPM, None) {
                         Ok(()) => {
+                            self.mark_copied(&copies);
                             Log::info("data key re-wrapped under this folder's TPM key");
                         }
                         Err(e) => Log::warn_err(
@@ -1686,8 +1732,10 @@ impl KeyVault {
         if bytes.get(4) != Some(&1) || !self.tpm_provider().seal_available() {
             return;
         }
+        let (copies, _) = self.kept_by_age();
         match self.write_wrapped(key, Self::MODE_TPM, None) {
             Ok(()) => {
+                self.mark_copied(&copies);
                 let sealed = fs::read(&self.key_file)
                     .map(|b| b.get(4) == Some(&Self::SEALED_BYTE))
                     .unwrap_or(false);

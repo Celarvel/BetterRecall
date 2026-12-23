@@ -1920,6 +1920,7 @@
  "The full edition needs {0} or later.": "Для полной версии требуется {0} или новее.",
  "The full model, on the processor or on graphics.": "Полная модель, на процессоре или на видеокарте.",
  "The full models are deleted once the smaller Lite models are downloaded.": "Полные модели удаляются после загрузки компактных моделей Lite.",
+ "The key file could not be written.": "Не удалось записать файл ключа.",
  "The key is still in memory, so nothing is lost yet. Protect it with a passphrase now; after a restart the history may not open otherwise.": "Ключ ещё в памяти — данные целы. Защитите его кодовой фразой сейчас, иначе после перезагрузки история может не открыться.",
  "The last 20 calls from other programs since BetterRecall started, newest first.": "Последние 20 вызовов от других программ с момента запуска BetterRecall, сначала новые.",
  "The limit": "Ограничение",
