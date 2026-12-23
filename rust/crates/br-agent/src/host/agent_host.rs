@@ -6469,6 +6469,42 @@ impl AgentHost {
         Some((comp_id, keep))
     }
 
+    fn keep_measured_files(
+        &self,
+        sel: &mut br_fetch::Selection,
+        models_dir: &std::path::Path,
+        catalog: &br_fetch::Catalog,
+        s: &Settings,
+    ) {
+        let measured = self.measured_kinds(models_dir);
+        let was_measured = |kind: &str| measured.iter().any(|k| k == kind);
+        if was_measured(br_contracts::model_pick::KIND_OCR) {
+            sel.keep_only_in(
+                "ocr",
+                &br_contracts::ocr_models::choice_files(),
+                &self.ocr_keep(models_dir, s),
+            );
+        }
+        if was_measured(br_contracts::model_pick::KIND_NER) {
+            sel.keep_only_in(
+                "ner",
+                &br_contracts::ner_models::choice_files(),
+                &self.ner_keep(models_dir, catalog, s),
+            );
+        }
+        let lite = s.inference.edition.trim() == "lite";
+        if was_measured(br_contracts::model_pick::KIND_EMBEDDER)
+            && let Some((cid, ref files)) =
+                self.embedding_keep(models_dir, catalog, s, lite)
+        {
+            sel.keep_only_in(
+                cid,
+                &br_contracts::embedding_models::choice_files(lite),
+                files,
+            );
+        }
+    }
+
     fn ocr_manifest_present(&self, s: &Settings) -> bool {
         DataPaths::models_dir(&self.opt.home, s)
             .join("ocr")
@@ -7782,6 +7818,23 @@ impl AgentControl for AgentHost {
         let lite = br_contracts::Edition::parse(&live_settings.inference.edition)
             == br_contracts::Edition::Lite;
         let mut list = crate::host::models::list_models(&models_dir, &catalog, downloading, &needed);
+        let selection = br_fetch::Selection::load(&models_dir);
+        let bytes_in = |edition: br_contracts::Edition, sets: &[br_fetch::ModelSet]| -> Vec<u64> {
+            let mut s = Settings::clone(&live_settings);
+            s.inference.edition = edition.as_str().to_string();
+            let mut sel = selection.clone();
+            self.keep_measured_files(&mut sel, &models_dir, &catalog, &s);
+            sets.iter()
+                .map(|set| crate::host::models::set_bytes(&models_dir, &catalog, *set, &sel))
+                .collect()
+        };
+        let full = bytes_in(
+            br_contracts::Edition::Full,
+            &[br_fetch::ModelSet::Full, br_fetch::ModelSet::Minimal],
+        );
+        list.full_bytes = full[0];
+        list.minimal_bytes = full[1];
+        list.lite_bytes = bytes_in(br_contracts::Edition::Lite, &[br_fetch::ModelSet::Lite])[0];
         list.variant_bytes = crate::host::models::variant_missing_bytes(&models_dir, &catalog, lite);
         list.waits_for_unmetered = self.updater.metered().waiting();
         list.agent_download = self
@@ -7945,33 +7998,7 @@ impl AgentControl for AgentHost {
                 sel.include(&catalog, target, None);
             }
             if !target.eq_ignore_ascii_case("needed") {
-                let measured = self.measured_kinds(&models_dir);
-                let was_measured = |kind: &str| measured.iter().any(|k| k == kind);
-                if was_measured(br_contracts::model_pick::KIND_OCR) {
-                    sel.keep_only_in(
-                        "ocr",
-                        &br_contracts::ocr_models::choice_files(),
-                        &self.ocr_keep(&models_dir, &live_settings),
-                    );
-                }
-                if was_measured(br_contracts::model_pick::KIND_NER) {
-                    sel.keep_only_in(
-                        "ner",
-                        &br_contracts::ner_models::choice_files(),
-                        &self.ner_keep(&models_dir, &catalog, &live_settings),
-                    );
-                }
-                let lite = live_settings.inference.edition.trim() == "lite";
-                if was_measured(br_contracts::model_pick::KIND_EMBEDDER)
-                    && let Some((cid, ref files)) =
-                        self.embedding_keep(&models_dir, &catalog, &live_settings, lite)
-                {
-                    sel.keep_only_in(
-                        cid,
-                        &br_contracts::embedding_models::choice_files(lite),
-                        files,
-                    );
-                }
+                self.keep_measured_files(sel, &models_dir, &catalog, &live_settings);
             }
         })
         .map_err(|e| AgentError::Other(format!("selection.json: {e}")))?;

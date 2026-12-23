@@ -16,7 +16,7 @@ use br_contracts::Edition;
 use br_fetch::{
     Catalog, Component, ComponentState, Downloader, FetchError, FetchProgress, InstallOptions,
     LITE_EMBEDDER, ModelSet, available_disk_space, install_components, installed_state,
-    remaining_bytes,
+    remaining_bytes, remaining_bytes_with,
 };
 
 use crate::util::AgentLog;
@@ -209,6 +209,29 @@ fn state_str(state: ComponentState) -> &'static str {
 
 pub const NOT_NEEDED: &str = "not-needed";
 
+pub fn set_bytes(
+    models_dir: &Path,
+    catalog: &Catalog,
+    set: ModelSet,
+    selection: &br_fetch::Selection,
+) -> u64 {
+    let everything = *selection == br_fetch::Selection::default();
+    let absent = |id: &str| {
+        std::fs::read_dir(models_dir.join(id)).map_or(true, |mut d| d.next().is_none())
+    };
+    catalog
+        .components_for(set)
+        .into_iter()
+        .map(|c| {
+            if everything && absent(&c.id) {
+                c.bytes
+            } else {
+                remaining_bytes_with(models_dir, c, selection, false)
+            }
+        })
+        .fold(0u64, u64::saturating_add)
+}
+
 pub fn list_models(
     models_dir: &Path,
     catalog: &Catalog,
@@ -219,15 +242,6 @@ pub fn list_models(
         .into_iter()
         .collect();
     let selection = br_fetch::Selection::load(models_dir);
-    let selective = selection != br_fetch::Selection::default();
-    let left = |c: &Component| -> u64 {
-        match states.get(&c.id).copied() {
-            Some(ComponentState::Complete) => 0,
-            Some(ComponentState::Partial) => remaining_bytes(models_dir, c, false),
-            _ if selective => remaining_bytes(models_dir, c, false),
-            _ => c.bytes,
-        }
-    };
     let components = catalog
         .components
         .iter()
@@ -243,7 +257,7 @@ pub fn list_models(
                 description: desc.to_string(),
                 sets: c.sets.clone(),
                 bytes: if state == ComponentState::Partial {
-                    left(c)
+                    remaining_bytes(models_dir, c, false)
                 } else {
                     c.bytes
                 },
@@ -257,21 +271,14 @@ pub fn list_models(
         })
         .collect();
 
-    let needed_bytes = |mode: ModelSet| -> u64 {
-        catalog
-            .components_for(mode)
-            .into_iter()
-            .fold(0u64, |acc, c| acc.saturating_add(left(c)))
-    };
-
     ModelsList {
         models_dir: models_dir.to_string_lossy().into_owned(),
         repo: catalog.repo.clone(),
         revision: catalog.revision.clone(),
         components,
-        full_bytes: needed_bytes(ModelSet::Full),
-        minimal_bytes: needed_bytes(ModelSet::Minimal),
-        lite_bytes: needed_bytes(ModelSet::Lite),
+        full_bytes: 0,
+        minimal_bytes: 0,
+        lite_bytes: 0,
         variant_bytes: 0,
         free_bytes: available_disk_space(models_dir).unwrap_or(0),
         downloading,
