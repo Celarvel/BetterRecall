@@ -1570,6 +1570,7 @@
  "Remove selected": "Xóa mục chọn",
  "Remove shortcut": "Xóa phím tắt",
  "Remove the entry from C:\\Windows\\System32\\drivers\\etc\\hosts using an elevated editor.": "Gỡ mục này khỏi C:\\Windows\\System32\\drivers\\etc\\hosts bằng trình soạn thảo chạy với quyền quản trị viên.",
+ "Remove the recovery code? Only your passphrase opens your history then. If you forget the passphrase, your history is lost.": "Xóa mã khôi phục? Sau đó chỉ cụm mật khẩu của bạn mới mở được lịch sử. Nếu bạn quên cụm mật khẩu, lịch sử sẽ mất.",
  "Remove the recovery code? Without it, data protected by the TPM or Windows cannot be opened after a TPM clear, a Windows reinstall or on another PC.": "Xóa mã khôi phục? Không có mã này, dữ liệu do TPM hoặc Windows bảo vệ sẽ không mở được sau khi xóa TPM, cài lại Windows hoặc trên PC khác.",
  "Remove the untrusted DLL name from the Control\\Lsa package list and restart Windows.": "Gỡ tên DLL không đáng tin cậy khỏi danh sách gói Control\\Lsa rồi khởi động lại Windows.",
  "Remove token": "Xóa token",

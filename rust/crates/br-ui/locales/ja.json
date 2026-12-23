@@ -1570,6 +1570,7 @@
  "Remove selected": "選択項目を削除",
  "Remove shortcut": "ショートカットを削除",
  "Remove the entry from C:\\Windows\\System32\\drivers\\etc\\hosts using an elevated editor.": "管理者として実行したエディターで、C:\\Windows\\System32\\drivers\\etc\\hosts からこのエントリを削除してください。",
+ "Remove the recovery code? Only your passphrase opens your history then. If you forget the passphrase, your history is lost.": "回復コードを削除しますか？削除後は、パスフレーズだけが履歴を開く手段になります。パスフレーズを忘れると、履歴は失われます。",
  "Remove the recovery code? Without it, data protected by the TPM or Windows cannot be opened after a TPM clear, a Windows reinstall or on another PC.": "回復コードを削除しますか？これがないと、TPM クリア後、Windows 再インストール後、または別の PC で TPM や Windows で保護されたデータを開けなくなります。",
  "Remove the untrusted DLL name from the Control\\Lsa package list and restart Windows.": "Control\\Lsa のパッケージ一覧から信頼されていない DLL 名を削除し、Windows を再起動してください。",
  "Remove token": "トークンを削除",

@@ -1570,6 +1570,7 @@
  "Remove selected": "Auswahl entfernen",
  "Remove shortcut": "Kürzel entfernen",
  "Remove the entry from C:\\Windows\\System32\\drivers\\etc\\hosts using an elevated editor.": "Entfernen Sie den Eintrag aus C:\\Windows\\System32\\drivers\\etc\\hosts mit einem Editor mit Administratorrechten.",
+ "Remove the recovery code? Only your passphrase opens your history then. If you forget the passphrase, your history is lost.": "Wiederherstellungscode entfernen? Danach öffnet nur noch Ihre Passphrase Ihren Verlauf. Wenn Sie die Passphrase vergessen, ist Ihr Verlauf verloren.",
  "Remove the recovery code? Without it, data protected by the TPM or Windows cannot be opened after a TPM clear, a Windows reinstall or on another PC.": "Wiederherstellungscode entfernen? Ohne ihn lassen sich durch TPM oder Windows geschützte Daten nach einem TPM-Reset, einer Neuinstallation oder auf einem anderen PC nicht öffnen.",
  "Remove the untrusted DLL name from the Control\\Lsa package list and restart Windows.": "Entfernen Sie den Namen der nicht vertrauenswürdigen DLL aus der Paketliste in Control\\Lsa und starten Sie Windows neu.",
  "Remove token": "Token entfernen",
