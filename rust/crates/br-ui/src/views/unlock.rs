@@ -9,10 +9,11 @@ use std::sync::Arc;
 
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window, div,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState};
+use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_component::v_flex;
 
 use crate::fluent::controls::{
@@ -22,7 +23,7 @@ use crate::fluent::icons::{LOCK, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption, subtitle};
 use crate::i18n::tr;
-use crate::mock::{AgentApi, AgentErrorKind, EffectiveUnlockMode, effective_unlock_mode};
+use crate::mock::{AgentApi, EffectiveUnlockMode, effective_unlock_mode};
 
 pub type UnlockCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -51,6 +52,8 @@ fn error_field_in<'a>(msg: &str, tr: impl Fn(&'static str) -> &'a str) -> ErrFie
         ErrField::Panel
     }
 }
+
+const LOCK_ICON_MIN_H: f32 = 560.0;
 
 pub fn panel_top(viewport_h: f32) -> f32 {
     (viewport_h * 0.18).clamp(24.0, 160.0)
@@ -117,6 +120,7 @@ pub struct UnlockPanelView {
     on_unlocked: UnlockCallback,
     on_wipe_requested: Option<UnlockCallback>,
     focus_handle: FocusHandle,
+    page_scroll: gpui::ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -198,13 +202,30 @@ impl UnlockPanelView {
             on_unlocked,
             on_wipe_requested,
             focus_handle,
+            page_scroll: gpui::ScrollHandle::new(),
             _subscriptions: vec![sub, sub_pass_confirm, sub_confirm, sub_code],
         };
         view.refresh(false, window, cx);
         view
     }
 
-    fn load_code_status(&mut self, cx: &mut Context<Self>) {
+    // PRIVACY: a half-typed password or recovery code does not outlive the hidden window.
+    pub fn wipe_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.code_open = false;
+        self.reset_open = false;
+        self.error = None;
+        for inp in [
+            &self.pass_input,
+            &self.pass_confirm_input,
+            &self.new_input,
+            &self.confirm_input,
+            &self.code_input,
+        ] {
+            inp.update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
+        }
+    }
+
+    pub fn load_code_status(&mut self, cx: &mut Context<Self>) {
         if self.agent.is_live() {
             let agent = self.agent.clone();
             cx.spawn(async move |weak, cx| {
@@ -212,12 +233,11 @@ impl UnlockPanelView {
                     .background_spawn(async move {
                         agent.refresh_password_status();
                         agent.refresh_status();
-                        let set = agent.recovery_status().set;
-                        (set || agent.connection_state() == AgentErrorKind::None).then_some(set)
+                        agent.recovery_status_checked().map(|r| r.set)
                     })
                     .await;
                 let _ = weak.update(cx, |this, cx| {
-                    this.recovery_set = recovery_set;
+                    this.recovery_set = recovery_set.or(this.recovery_set);
                     cx.notify();
                 });
             })
@@ -552,7 +572,8 @@ impl Render for UnlockPanelView {
             field_err(ErrField::Confirm),
             field_err(ErrField::Secret),
         );
-        let top = panel_top(f32::from(window.viewport_size().height));
+        let viewport_h = f32::from(window.viewport_size().height);
+        let top = panel_top(viewport_h);
 
         let unlock_mode_key: usize = if code_mode {
             3
@@ -564,7 +585,7 @@ impl Render for UnlockPanelView {
             0
         };
 
-        div()
+        let page = div()
             .id("unlock-panel-root")
             .track_focus(&self.focus_handle)
             .size_full()
@@ -572,15 +593,20 @@ impl Render for UnlockPanelView {
             .flex()
             .flex_col()
             .items_center()
-            .pt(px(top))
+            .overflow_y_scroll()
+            .track_scroll(&self.page_scroll)
+            .child(div().h(px(top)).min_h_0().flex_shrink_1())
             .child(crate::motion::rise_in(
                 v_flex()
                     .w_full()
+                    .flex_shrink_0()
                     .max_w(px(440.0))
                     .p(px(24.0))
                     .gap(px(12.0))
                     .items_center()
-                    .child(glyph_icon(LOCK, 40.0).text_color(t.text_primary))
+                    .when(viewport_h >= LOCK_ICON_MIN_H, |d| {
+                        d.child(glyph_icon(LOCK, 40.0).text_color(t.text_primary))
+                    })
                     .child(
                         subtitle(tr("BetterRecall is locked"))
                             .text_color(t.text_primary)
@@ -832,7 +858,18 @@ impl Render for UnlockPanelView {
                 crate::motion::SUBPAGE_ENTER_DY,
                 crate::motion::NORMAL,
                 crate::motion::PAGE_ENTER_FROM_OPACITY,
-            ))
+            ));
+        let thumb = t.control_strong_fill_default;
+        div()
+            .relative()
+            .size_full()
+            .child(page)
+            .child(
+                Scrollbar::vertical(&self.page_scroll)
+                    .id("unlock-scrollbar")
+                    .mode(ScrollbarMode::Always)
+                    .styles(move |s| s.thumb(move |b| b.bg(thumb))),
+            )
     }
 }
 
