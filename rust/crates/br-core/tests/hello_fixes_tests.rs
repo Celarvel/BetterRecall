@@ -769,3 +769,220 @@ fn rescue_never_replaces_a_passphrase_k2() {
     assert_eq!(before, fs::read(DataPaths::key_file(f.home.path())).unwrap());
     assert!(f.vault.unlock_with_passphrase("first-passphrase"));
 }
+
+#[test]
+fn a_forgotten_passphrase_is_replaced_with_the_recovery_code_r1() {
+    let _why = br_testwhy::why!("Optiplex 0.7.0 find 2: the locked screen offered no way to type the recovery code when a passphrase protects the key; this is the path it now uses: status and unlock work while the key is locked, wrong codes are limited, and the forgotten passphrase can be replaced");
+    let f = PortFixture::with_opts(common::ports::PortFixtureOpts {
+        key_protection: "passphrase",
+        load_silent: false,
+        store_open: false,
+        ..Default::default()
+    });
+    assert!(f.vault.unlock_with_passphrase("forgotten-passphrase"));
+    let code = f.vault.create_recovery_code().unwrap();
+    let fp = fingerprint(&f.vault);
+    let home = f.home.path().to_path_buf();
+    let open = |v: &Arc<KeyVault>| {
+        let v = v.clone();
+        br_core::EncryptedStore::open(&home, move || v.derive("betterrecall-sqlite").unwrap().to_vec(), None).unwrap()
+    };
+    let first = open(&f.vault);
+    first.set_meta("r1", Some("history")).unwrap();
+    first.close();
+    drop(first);
+
+    let settings = Arc::new(br_core::SettingsStore::load(&home));
+    let s = settings.clone();
+    let vault = Arc::new(KeyVault::new(&home, move || s.current(), None, false));
+    vault.set_tpm_provider_for_test(Arc::new(FakeTpm::default()));
+    vault.set_hello_available_for_test(true);
+    let now = clock();
+    let n = now.clone();
+    vault.set_now_for_test(move || *n.lock().unwrap());
+    assert!(!vault.try_load_silent().unwrap());
+    let agent = Arc::new(common::a3::FakeAgent::new());
+    agent.unlocked.store(false, Ordering::Release);
+    let store: Arc<Mutex<Option<Arc<br_core::EncryptedStore>>>> = Arc::default();
+    let st = store.clone();
+    let proc = CommandProcessor::new(br_core::CommandDeps {
+        settings: settings.clone(),
+        store: Arc::new(move || st.lock().unwrap().clone()),
+        keys: vault.clone(),
+        agent: agent.clone(),
+        embedder: Arc::new(common::a3::FakeEmbedder::new()),
+        thumbnailer: Arc::new(common::a3::FakeThumbs::new()),
+        purge_all: Arc::new(|_| 0),
+        purge_all_undeleted: None,
+        blobs: None,
+        home: Some(home.clone()),
+        password: None,
+        ai_key: None,
+        describer: None,
+        redactor: None,
+        chat_http: None,
+        chat_providers: None,
+    });
+    let mut ui = PortFixture::ui();
+    let mut call = |line: &str| {
+        let r = proc.handle(&mut ui, line, &CancelToken::none());
+        Envelope::parse(&r.line).unwrap()
+    };
+    let unlock = format!("recovery unlock {}", serde_json::json!({ "code": code }));
+
+    assert_eq!(Some(true), call("recovery").1.unwrap()["set"].as_bool(), "known while the key is locked");
+    let wrong = r#"recovery unlock {"code":"AAAAA-AAAAA-AAAAA-AAAAA-AAAAA-AAAAA"}"#;
+    assert_eq!(CommandProcessor::ERR_WRONG_RECOVERY_CODE, call(wrong).2.unwrap());
+    let limited = (0..10).any(|_| call(wrong).2.unwrap() != CommandProcessor::ERR_WRONG_RECOVERY_CODE);
+    assert!(limited, "wrong codes are limited");
+    assert!(!call(&unlock).0, "the right code waits too");
+    assert!(!vault.key_loaded());
+    *now.lock().unwrap() += ChronoDuration::hours(24);
+
+    let (ok, _, err) = call(&unlock);
+    assert!(ok, "{err:?}");
+    assert_eq!(fp, fingerprint(&vault));
+    assert_eq!(1, agent.key_recovered_calls.load(Ordering::SeqCst), "the agent is told to open the store");
+    let opened = open(&vault);
+    assert_eq!(Some("history".to_string()), opened.get_meta("r1").unwrap(), "the old history is readable");
+    *store.lock().unwrap() = Some(Arc::new(opened));
+    assert_eq!(KeyVault::MODE_PASSPHRASE, vault.protection(), "nothing weaker without the user");
+
+    agent.unlocked.store(false, Ordering::Release);
+    assert!(call(&unlock).0, "also after a lock, with the key still loaded");
+    agent.unlocked.store(true, Ordering::Release);
+
+    let (ok, _, err) = call(r#"settings set {"security":{"keyProtection":"auto"}}"#);
+    assert!(ok, "Automatic needs no old passphrase after the code: {err:?}");
+    let t = std::time::Instant::now();
+    while vault.protection() == KeyVault::MODE_PASSPHRASE {
+        assert!(t.elapsed() < Duration::from_secs(10), "the forgotten passphrase is still in place");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let (ok, _, err) = call(r#"passphrase rescue {"passphrase":"new-passphrase-1"}"#);
+    assert!(ok, "a new passphrase: {err:?}");
+    let s = settings.clone();
+    let next = KeyVault::new(&home, move || s.current(), None, false);
+    assert!(!next.unlock_with_passphrase("forgotten-passphrase"));
+    assert!(next.unlock_with_passphrase("new-passphrase-1"));
+    assert_eq!(fp, fingerprint(&next));
+}
+
+#[test]
+fn a_recovery_code_of_an_earlier_key_does_not_replace_the_key_of_the_data() {
+    let _why = br_testwhy::why!("r-s21c-071 N3: an old recovery code that was still on the disk wrapped its old key over the key of the present history, which could not be opened from the next start on; the code is refused when it does not fit");
+    let h = TempHome::new(None);
+    let tpm = Arc::new(FakeTpm::default());
+    let c = clock();
+    let old = vault(&h, "dpapi", &tpm, SID_A, &c);
+    assert!(old.try_load_silent().unwrap());
+    let code = old.create_recovery_code().unwrap();
+    let kept = fs::read(DataPaths::recovery_key_file(h.path())).unwrap();
+    fs::remove_file(DataPaths::key_file(h.path())).unwrap();
+    fs::remove_file(DataPaths::recovery_key_file(h.path())).unwrap();
+
+    let now = Arc::new(vault(&h, "dpapi", &tpm, SID_A, &c));
+    assert!(now.try_load_silent().unwrap());
+    let fp = fingerprint(&now);
+    assert_ne!(fp, fingerprint(&old));
+    fs::write(DataPaths::recovery_key_file(h.path()), &kept).unwrap();
+    assert!(!now.unlock_with_recovery_code(&code).unwrap(), "key loaded, no store yet");
+    let store = open_store(&h, &now).unwrap();
+    assert!(!now.unlock_with_recovery_code(&code).unwrap(), "key loaded, store open");
+    store.close();
+    assert_eq!(fp, fingerprint(&now));
+
+    let key_file = fs::read(DataPaths::key_file(h.path())).unwrap();
+    fs::remove_file(DataPaths::key_file(h.path())).unwrap();
+    let v = vault(&h, "dpapi", &tpm, SID_A, &c);
+    assert!(!v.unlock_with_recovery_code(&code).unwrap(), "no key loaded");
+    assert!(!v.key_loaded());
+    assert!(!DataPaths::key_file(h.path()).exists());
+
+    fs::write(DataPaths::key_file(h.path()), key_file).unwrap();
+    let v = Arc::new(vault(&h, "dpapi", &tpm, SID_A, &c));
+    assert!(v.try_load_silent().unwrap());
+    open_store(&h, &v).unwrap().close();
+}
+
+#[test]
+fn a_recovery_code_still_brings_back_a_history_whose_key_is_gone() {
+    let _why = br_testwhy::why!("r-s21c-071 N3: the check for codes of an earlier key must not refuse the case the code is made for: the wrapped key is lost or the data was moved to another PC, also with a store that is missing or damaged");
+    for how in ["key file lost", "other account", "no store", "first page damaged", "overwritten", "store in use"] {
+        let h = TempHome::new(None);
+        let tpm = Arc::new(FakeTpm::default());
+        let c = clock();
+        let v = Arc::new(vault(&h, "dpapi", &tpm, SID_A, &c));
+        assert!(v.try_load_silent().unwrap());
+        let fp = fingerprint(&v);
+        let code = v.create_recovery_code().unwrap();
+        open_store(&h, &v).unwrap().close();
+        let db = DataPaths::store_db(h.path());
+        let mut data = fs::read(&db).unwrap();
+        assert!(data.len() > 2 * 4096);
+        match how {
+            "no store" => fs::remove_file(&db).unwrap(),
+            "first page damaged" => {
+                data[100..2000].iter_mut().for_each(|b| *b ^= 0x55);
+                fs::write(&db, &data).unwrap();
+            }
+            "overwritten" => fs::write(&db, vec![0u8; data.len()]).unwrap(),
+            _ => {}
+        }
+        fs::remove_file(DataPaths::key_file(h.path())).unwrap();
+        let sid = if how == "other account" { SID_B } else { SID_A };
+        let held = (how == "store in use")
+            .then(|| std::os::windows::fs::OpenOptionsExt::share_mode(fs::OpenOptions::new().read(true), 0).open(&db).unwrap());
+        let back = Arc::new(vault(&h, "dpapi", &tpm, sid, &c));
+        assert!(back.unlock_with_recovery_code(&code).unwrap(), "{how}");
+        drop(held);
+        assert_eq!(fp, fingerprint(&back), "{how}");
+        assert!(DataPaths::key_file(h.path()).exists(), "{how}");
+        if ["key file lost", "other account"].contains(&how) {
+            open_store(&h, &back).unwrap().close();
+        }
+    }
+}
+
+#[test]
+fn an_earlier_code_never_reaches_a_passphrase_key_r2() {
+    let _why = br_testwhy::why!("r-s21c-071 N3 with a passphrase (0.7.0 review R2): the locked screen now takes a recovery code, and the code of an earlier key was accepted: the wrong key sat in memory, and choosing Automatic as the page says wrote it over the key of the history");
+    let old_home = TempHome::new(None);
+    let tpm = Arc::new(FakeTpm::default());
+    let c = clock();
+    let old = vault(&old_home, "dpapi", &tpm, SID_A, &c);
+    assert!(old.try_load_silent().unwrap());
+    let code = old.create_recovery_code().unwrap();
+    let kept = fs::read(DataPaths::recovery_key_file(old_home.path())).unwrap();
+
+    let f = PortFixture::with_opts(common::ports::PortFixtureOpts {
+        key_protection: "passphrase",
+        load_silent: false,
+        ..Default::default()
+    });
+    f.vault.set_tpm_provider_for_test(tpm.clone());
+    assert!(f.vault.unlock_with_passphrase("my-long-passphrase"));
+    open_store(&f.home, &f.vault).unwrap().close();
+    let fp = fingerprint(&f.vault);
+    let key_file = DataPaths::key_file(f.home.path());
+    let before = fs::read(&key_file).unwrap();
+    fs::write(DataPaths::recovery_key_file(f.home.path()), &kept).unwrap();
+
+    let mut ui = PortFixture::ui();
+    let line = format!("recovery unlock {}", serde_json::json!({ "code": code }));
+    f.agent.unlocked.store(false, Ordering::Release);
+    let (ok, _, err) = f.call(&mut ui, &line);
+    assert!(!ok);
+    assert_eq!(CommandProcessor::ERR_WRONG_RECOVERY_CODE, err.unwrap());
+    assert_eq!(fp, fingerprint(&f.vault), "the right key stays loaded");
+    assert_eq!(before, fs::read(&key_file).unwrap());
+    let next = reopened(&f);
+    assert!(!next.unlock_with_recovery_code(&code).unwrap(), "after a restart too");
+    assert!(!next.key_loaded());
+    assert!(next.unlock_with_passphrase("my-long-passphrase"));
+}
+
+fn open_store(h: &TempHome, v: &Arc<KeyVault>) -> Result<br_core::EncryptedStore, br_core::StoreError> {
+    let v = v.clone();
+    br_core::EncryptedStore::open(h.path(), move || v.derive("betterrecall-sqlite").unwrap().to_vec(), None)
+}

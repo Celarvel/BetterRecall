@@ -58,6 +58,15 @@ pub(crate) fn proves_damage(path: &Path, key: &[u8]) -> bool {
     data.len() >= PAGE && (blank_salt(&data) || signed_by(&data, key))
 }
 
+// PRIVACY: reads the file only. SQLite would throw away the write-ahead log of a store that it opens with a wrong key. None means it cannot be told.
+pub(crate) fn key_fits(db: &Path, key: &[u8]) -> Option<bool> {
+    let data = first_pages(db).ok().filter(|d| d.len() >= PAGE)?;
+    if signed_by(&data, key) {
+        return Some(true);
+    }
+    (!blank_salt(&data)).then_some(false)
+}
+
 fn signed_by(data: &[u8], key: &[u8]) -> bool {
     if key.len() > 128 {
         return false;

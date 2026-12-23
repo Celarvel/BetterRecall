@@ -521,6 +521,9 @@ pub trait AgentApi: Send + Sync {
     fn recovery_status(&self) -> RecoveryStatus {
         RecoveryStatus::default()
     }
+    fn recovery_status_checked(&self) -> Option<RecoveryStatus> {
+        Some(self.recovery_status())
+    }
     fn recovery_create(&self) -> Result<String, AgentError> {
         Err(AgentError::server("Not supported."))
     }

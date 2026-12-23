@@ -2013,6 +2013,7 @@
 "Turning this on lets the connected AI assistant search your history. If the assistant uses a cloud model, it sends the results it reads to its provider. BetterRecall itself does not send them anywhere.",
 "Turns off: {0}.",
 "Turns on AI Ask, AI Rule Assist and the Describe button for captures with an image.",
+"Type the recovery code you saved to open your history. The forgotten passphrase stays until you change it: right after this, set Key protection to Automatic in Settings > Privacy & Security > Security.",
 "Type the recovery code you saved. BetterRecall opens your history with it and protects the key again on this PC.",
 "Type to search. Arrow keys move, Esc hides.",
 "Type what you remember: words on screen, an app, something that was said.",

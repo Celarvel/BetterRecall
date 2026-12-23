@@ -2013,6 +2013,7 @@
  "Turning this on lets the connected AI assistant search your history. If the assistant uses a cloud model, it sends the results it reads to its provider. BetterRecall itself does not send them anywhere.": "Al activarlo, el asistente de IA conectado puede buscar en tu historial. Si usa un modelo en la nube, envía lo que lee a su proveedor. BetterRecall no lo envía a ningún sitio.",
  "Turns off: {0}.": "Desactiva: {0}.",
  "Turns on AI Ask, AI Rule Assist and the Describe button for captures with an image.": "Activa Preguntar a la IA, el asistente de reglas con IA y el botón Describir en capturas con imagen.",
+ "Type the recovery code you saved to open your history. The forgotten passphrase stays until you change it: right after this, set Key protection to Automatic in Settings > Privacy & Security > Security.": "Escriba el código de recuperación que guardó para abrir su historial. La frase secreta olvidada sigue vigente hasta que la cambie: justo después, ponga «Protección de clave» en «Automático» en Configuración > Privacidad y seguridad > Seguridad.",
  "Type the recovery code you saved. BetterRecall opens your history with it and protects the key again on this PC.": "Escribe el código de recuperación que guardaste. BetterRecall abrirá tu historial y protegerá de nuevo la clave en este PC.",
  "Type to search. Arrow keys move, Esc hides.": "Escribe para buscar. Flechas mueven, Esc oculta.",
  "Type what you remember: words on screen, an app, something that was said.": "Escribe lo que recuerdes: palabras en pantalla, una app o algo que se dijo.",

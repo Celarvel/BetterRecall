@@ -623,6 +623,7 @@ fn main() {
                                 }
                             }
                             PipeUiEvent::Reconnected => {
+                                cx.update(crate::views::gate_editor::on_reconnected);
                                 if let Some(handle) = launcher_window {
                                     let v_opt = lv_slot.borrow().clone();
                                     let _ = cx.update_window(handle.into(), |_, _w, cx| {
@@ -668,6 +669,9 @@ fn main() {
                                             });
                                         }
                                     });
+                                }
+                                if !locked {
+                                    cx.update(crate::views::gate_editor::on_unlocked);
                                 }
                                 if !locked && mv_vis.get() && !lv_vis.get() {
                                     let a = agent_ev.clone();
