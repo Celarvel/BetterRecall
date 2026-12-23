@@ -292,7 +292,7 @@ fn waiting_captures_are_discarded_with_their_reason() {
     let wait = |title: &str| {
         let m = store_screen(&rig, title, Some(&format!("Invoice {title}")));
         rig.rt.capture_event(&m);
-        assert!(until(|| rig.saw(&format!("title {title}")), Duration::from_secs(10)));
+        assert!(until(|| rig.saw(&format!("title {title}")), Duration::from_secs(10)), "{title}");
         m
     };
     let late = |m: &CaptureMeta| {
@@ -327,6 +327,10 @@ fn waiting_captures_are_discarded_with_their_reason() {
     let panicked = wait("panicked");
     rig.rt.on_panic();
     rig.rt.update_lock(false, false, true);
+    // LOCK: a panic drops held runs in two passes, and the second one also takes a run that started in between; each question is answered only after the pass before it.
+    for _ in 0..2 {
+        send_outside(&rig);
+    }
     late(&panicked);
 
     let last = wait("last");
