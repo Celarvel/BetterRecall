@@ -1871,7 +1871,7 @@
  "The confirmation expired. Start again.": "确认已过期，请重新开始。",
  "The current rules file cannot be parsed: {0}": "无法解析当前规则文件：{0}",
  "The export is not encrypted": "导出文件未加密",
- "The first press locks at once; a second press within 10 seconds deletes recent history.": "按第一下立即锁定；10 秒内按第二下将删除近期历史。",
+ "The first press locks at once. A second press within 10 seconds deletes recent history only if Panic purge is set in Settings.": "按第一下立即锁定。只有在设置中指定了紧急清理的分钟数，10 秒内按第二下才会删除近期历史。",
  "The full edition needs {0} or later.": "完整版需要 {0} 或更高版本。",
  "The full model, on the processor or on graphics.": "完整模型，可在处理器或显卡上运行。",
  "The full models are deleted once the smaller Lite models are downloaded.": "下载更轻量的 Lite 模型后，完整模型将被删除。",

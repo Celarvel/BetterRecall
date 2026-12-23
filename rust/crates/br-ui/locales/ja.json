@@ -1871,7 +1871,7 @@
  "The confirmation expired. Start again.": "確認の有効期限が切れました。最初からやり直してください。",
  "The current rules file cannot be parsed: {0}": "現在のルール ファイルを解析できません: {0}",
  "The export is not encrypted": "エクスポートは暗号化されません",
- "The first press locks at once; a second press within 10 seconds deletes recent history.": "1 回押すと即座にロックし、10 秒以内に 2 回目を押すと直近の履歴を削除します。",
+ "The first press locks at once. A second press within 10 seconds deletes recent history only if Panic purge is set in Settings.": "1 回押すと即座にロックします。10 秒以内に 2 回目を押したときに直近の履歴を削除するのは、設定で緊急削除の分数を指定した場合だけです。",
  "The full edition needs {0} or later.": "フル エディションには {0} 以降が必要です。",
  "The full model, on the processor or on graphics.": "フルモデル。プロセッサーまたはグラフィックスで動作します。",
  "The full models are deleted once the smaller Lite models are downloaded.": "軽量な Lite モデルをダウンロードすると、フル モデルは削除されます。",
