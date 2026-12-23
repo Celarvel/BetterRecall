@@ -72,7 +72,7 @@ use crate::wizard::ids::{
 };
 use crate::wizard::model::{
     FinishMessage, PageId, PlannedSelections, StartChoice, WizardButtons, WizardInit, WizardModel,
-    format_finish_error, format_finish_outcome, lite_model_mode_from_radio, model_mode_from_radio,
+    format_finish_error, lite_model_mode_from_radio, model_mode_from_radio,
     models_radio_for, pages_for, scale_progress, show_system_check,
 };
 use crate::wizard::tour_player::TourPlayer;
@@ -881,7 +881,7 @@ impl FluentApp {
                     } => exit_code::MODELS,
                     _ => exit_code::OK,
                 };
-                let mut msg = format_finish_outcome(self.model.action, outcome);
+                let mut msg = self.model.finish_message(outcome);
                 if let Outcome::Installed { version, .. } = outcome
                     && self.model.edition == Edition::Lite
                 {
@@ -1280,7 +1280,7 @@ impl FluentApp {
             }
             return msg.header;
         }
-        self.page().header_for(self.model.action, self.model.upgrade)
+        self.model.header(self.page())
     }
 
     fn paint(&mut self, hdc: windows::Win32::Graphics::Gdi::HDC) {
@@ -1718,12 +1718,30 @@ impl FluentApp {
         if let Some(version) = &self.installed_version {
             let text = strings::choose_installed(version, &self.ctx.install_dir);
             y = self.draw_text_card(dc, x, y, w, &text, painter, p, f_body);
+        } else if self.model.data_only {
+            let text = strings::choose_data_only(&self.ctx.home);
+            y = self.draw_text_card(dc, x, y, w, &text, painter, p, f_body);
         }
+        let (full, full_desc, remove, remove_desc) = if self.model.data_only {
+            (
+                strings::CHOOSE_INSTALL,
+                strings::CHOOSE_INSTALL_DESC,
+                strings::CHOOSE_DELETE_DATA,
+                strings::CHOOSE_DELETE_DATA_DESC,
+            )
+        } else {
+            (
+                strings::CHOOSE_FULL,
+                strings::CHOOSE_FULL_DESC,
+                strings::BTN_UNINSTALL,
+                strings::CHOOSE_UNINSTALL_DESC,
+            )
+        };
         let upgrade = strings::choose_upgrade_label(self.incoming_version.as_deref().unwrap_or(""));
         let rows = [
             (StartChoice::Upgrade, ControlId::StartUpgrade, upgrade.as_str(), strings::CHOOSE_UPGRADE_DESC),
-            (StartChoice::Full, ControlId::StartFull, strings::CHOOSE_FULL, strings::CHOOSE_FULL_DESC),
-            (StartChoice::Uninstall, ControlId::StartUninstall, strings::BTN_UNINSTALL, strings::CHOOSE_UNINSTALL_DESC),
+            (StartChoice::Full, ControlId::StartFull, full, full_desc),
+            (StartChoice::Uninstall, ControlId::StartUninstall, remove, remove_desc),
         ];
         for (start, id, title, desc) in rows {
             if start == StartChoice::Upgrade && !self.model.can_upgrade {
@@ -2151,24 +2169,26 @@ impl FluentApp {
         f_icons: windows::Win32::Graphics::Gdi::HFONT,
     ) {
         let mut y = top;
-        let keep_label = strings::uninstall_keep_label(&self.ctx.home);
-        y = self.draw_radio_card(
-            dc,
-            ControlId::UninstallKeep,
-            x,
-            y,
-            w,
-            &keep_label,
-            "",
-            !self.model.delete_data,
-            true,
-            scene,
-            painter,
-            p,
-            f_strong,
-            f_caption,
-        );
-        y += self.px(8.0);
+        if !self.model.deletes_only_data() {
+            let keep_label = strings::uninstall_keep_label(&self.ctx.home);
+            y = self.draw_radio_card(
+                dc,
+                ControlId::UninstallKeep,
+                x,
+                y,
+                w,
+                &keep_label,
+                "",
+                !self.model.delete_data,
+                true,
+                scene,
+                painter,
+                p,
+                f_strong,
+                f_caption,
+            );
+            y += self.px(8.0);
+        }
         y = self.draw_radio_card(
             dc,
             ControlId::UninstallKeepModels,
@@ -3075,6 +3095,9 @@ pub fn run_wizard(ctx: Ctx, args: CliArgs) -> i32 {
             _ => false,
         },
         installed: args.action == Action::Install && installed_version.is_some(),
+        data_only: args.action == Action::Install
+            && installed_version.is_none()
+            && crate::edition::only_data_left(&ctx),
     });
     let system_check = show_system_check(args.action, fresh_install, hardware_warns, choice);
     let page_ids = match args.action {

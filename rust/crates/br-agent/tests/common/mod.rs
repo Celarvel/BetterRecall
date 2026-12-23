@@ -1280,6 +1280,8 @@ pub struct SwitchReader {
     is_ready_flag: AtomicBool,
     worker_free_flag: AtomicBool,
     delay_ms: AtomicU64,
+    never_ends: AtomicUsize,
+    pub cut_off_after: Mutex<Vec<Duration>>,
     pub calls: AtomicUsize,
     pub last_w: Mutex<i32>,
     pub last_h: Mutex<i32>,
@@ -1302,6 +1304,8 @@ impl SwitchReader {
             is_ready_flag: AtomicBool::new(true),
             worker_free_flag: AtomicBool::new(true),
             delay_ms: AtomicU64::new(0),
+            never_ends: AtomicUsize::new(0),
+            cut_off_after: Mutex::new(Vec::new()),
             calls: AtomicUsize::new(0),
             last_w: Mutex::new(0),
             last_h: Mutex::new(0),
@@ -1341,6 +1345,10 @@ impl SwitchReader {
         self.delay_ms.store(d.as_millis() as u64, Ordering::Release);
     }
 
+    pub fn next_reads_never_end(&self, n: usize) {
+        self.never_ends.store(n, Ordering::Release);
+    }
+
     pub fn set_worker_free(&self, free: bool) {
         self.worker_free_flag.store(free, Ordering::Release);
     }
@@ -1360,8 +1368,14 @@ impl KeyframeReader for SwitchReader {
         *self.last_w.lock().unwrap_or_else(|e| e.into_inner()) = width;
         *self.last_h.lock().unwrap_or_else(|e| e.into_inner()) = height;
         *self.last_entities.lock().unwrap_or_else(|e| e.into_inner()) = Some(entities);
-        let d = self.delay_ms.load(Ordering::Acquire);
+        let stuck = self
+            .never_ends
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1))
+            .is_ok();
+        let d = if stuck { 120_000 } else { self.delay_ms.load(Ordering::Acquire) };
+        let started = std::time::Instant::now();
         if d > 0 && ct.wait_timeout(Duration::from_millis(d)) {
+            self.cut_off_after.lock().unwrap_or_else(|e| e.into_inner()).push(started.elapsed());
             return Err(WorkerError::Cancelled);
         }
         if ct.is_cancelled() {

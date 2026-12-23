@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,7 +23,7 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 use windows::Win32::System::Performance::{
     PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
     PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
-    PdhOpenQueryW,
+    PERF_DETAIL_WIZARD, PdhEnumObjectsW, PdhOpenQueryW,
 };
 use windows::core::PCWSTR;
 
@@ -47,6 +48,16 @@ struct CounterQuery {
     memory: Option<PDH_HCOUNTER>,
     read_at: Instant,
     last: Option<Arc<GpuCounters>>,
+    broken_since: Option<Instant>,
+}
+
+impl Drop for CounterQuery {
+    fn drop(&mut self) {
+        // SAFETY: self.query was opened by PdhOpenQueryW and is closed once here.
+        unsafe {
+            let _ = PdhCloseQuery(self.query);
+        }
+    }
 }
 
 // SAFETY: PDH query and counter handles are not thread-affine, and every PDH call runs under the SHARED mutex.
@@ -65,6 +76,8 @@ enum SharedQuery {
 }
 
 static SHARED: Mutex<SharedQuery> = Mutex::new(SharedQuery::Closed);
+static OPENS: AtomicU32 = AtomicU32::new(0);
+const RETRIES_WITH_NEW_LIST: u32 = 5;
 const REOPEN_AFTER: Duration = Duration::from_secs(60);
 const SHORTEST_AVERAGE: Duration = Duration::from_millis(100);
 const SHARED_MAX_AGE: Duration = Duration::from_millis(2_500);
@@ -75,7 +88,12 @@ pub(crate) fn gpu_counters() -> GpuRead {
     let (read, change) = SHARED
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .read(Instant::now(), CounterQuery::open);
+        .read(Instant::now(), || {
+            if (1..=RETRIES_WITH_NEW_LIST).contains(&OPENS.fetch_add(1, Ordering::Relaxed)) {
+                refresh_counter_list();
+            }
+            CounterQuery::open()
+        });
     if let Some(line) = change {
         AgentLog::info(line);
     }
@@ -89,7 +107,25 @@ impl SharedQuery {
         open: impl FnOnce() -> Option<CounterQuery>,
     ) -> (GpuRead, Option<&'static str>) {
         let failed_before = match self {
-            Self::Open(q) => return (q.read(), None),
+            Self::Open(q) => {
+                let read = q.read();
+                if q.broken_since.is_none_or(|at| now.saturating_duration_since(at) < REOPEN_AFTER) {
+                    return (read, None);
+                }
+                q.broken_since = Some(now);
+                let works = !matches!(read, GpuRead::Unavailable);
+                return match open() {
+                    Some(new) if !works || new.memory.is_some() => {
+                        *self = Self::Open(new);
+                        (GpuRead::Pending, Some("GPU counters can be read again"))
+                    }
+                    None if !works => {
+                        *self = Self::Failed(now);
+                        (GpuRead::Unavailable, Some("GPU counters cannot be read, tried again every minute"))
+                    }
+                    _ => (read, None),
+                };
+            }
             Self::Failed(at) if now.saturating_duration_since(*at) < REOPEN_AFTER => {
                 return (GpuRead::Unavailable, None);
             }
@@ -260,6 +296,7 @@ impl CounterQuery {
             memory,
             read_at: Instant::now(),
             last: None,
+            broken_since: memory.is_none().then(Instant::now),
         })
     }
 
@@ -271,7 +308,11 @@ impl CounterQuery {
         }
         // SAFETY: self.query is a valid open PDH query owned by self.
         if unsafe { PdhCollectQueryData(self.query) } != 0 {
+            self.broken_since.get_or_insert_with(Instant::now);
             return GpuRead::Unavailable;
+        }
+        if self.memory.is_some() {
+            self.broken_since = None;
         }
         let average_over = self.read_at.elapsed();
         self.read_at = Instant::now();
@@ -285,6 +326,14 @@ impl CounterQuery {
         });
         self.last = Some(counters.clone());
         GpuRead::Ready(counters)
+    }
+}
+
+fn refresh_counter_list() {
+    let mut size = 0u32;
+    // SAFETY: a null buffer with size 0 only asks for the size; the refresh flag makes PDH read the list of counters again.
+    unsafe {
+        PdhEnumObjectsW(PCWSTR::null(), PCWSTR::null(), None, &mut size, PERF_DETAIL_WIZARD, true);
     }
 }
 
@@ -501,6 +550,36 @@ mod tests {
         assert!(matches!(read, GpuRead::Pending), "the load is not known yet");
         assert!(line.is_some());
         assert!(matches!(shared, SharedQuery::Open(_)));
+    }
+
+    #[test]
+    fn counters_that_stop_working_are_opened_again_s22_a1_a2() {
+        let _why = br_testwhy::why!("s22 review A1 A2: a query without the memory counter, or one whose reads fail, was kept until the agent restarted and GPU yield stayed off; it is opened again after a minute");
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let (Some(good), Some(mut half), Some(mut dead)) = (CounterQuery::open(), CounterQuery::open(), CounterQuery::open()) else {
+            return;
+        };
+        if good.memory.is_none() {
+            return;
+        }
+        half.memory = None;
+        half.broken_since = Some(start);
+        let mut shared = SharedQuery::Open(half);
+        assert!(shared.read(at(59), || panic!("too early")).1.is_none());
+        assert!(shared.read(at(60), || None).1.is_none(), "the engine values stay in use");
+        assert!(shared.read(at(120), || Some(good)).1.is_some());
+        assert!(matches!(&shared, SharedQuery::Open(q) if q.memory.is_some()));
+
+        // SAFETY: the query is open; closing it here makes every later read fail.
+        unsafe { PdhCloseQuery(dead.query) };
+        dead.query = PDH_HQUERY::default();
+        std::thread::sleep(SHORTEST_AVERAGE * 2);
+        let mut shared = SharedQuery::Open(dead);
+        assert!(matches!(shared.read(Instant::now(), || panic!("too early")), (GpuRead::Unavailable, None)));
+        let later = Instant::now() + REOPEN_AFTER;
+        assert!(matches!(shared.read(later, || None), (GpuRead::Unavailable, Some(_))));
+        assert!(matches!(shared, SharedQuery::Failed(_)));
     }
 
     #[test]

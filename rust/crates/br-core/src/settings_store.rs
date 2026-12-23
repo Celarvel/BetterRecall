@@ -71,6 +71,7 @@ impl SettingsStore {
     pub const ERR_WRITE: &'static str = "settings.json could not be written.";
 
     pub const READ_RETRIES: usize = 3;
+    pub const READ_RETRIES_IN_SAVE: usize = 40;
     pub const READ_RETRY_DELAY_MS: u64 = 25;
 
     pub fn load(home: &Path) -> Self {
@@ -746,7 +747,12 @@ fn read_shared_retry(path: &Path) -> io::Result<String> {
     let mut attempt = 0;
     loop {
         match read_shared(path) {
-            Err(e) if attempt < SettingsStore::READ_RETRIES && e.kind() != io::ErrorKind::InvalidData => {
+            Err(e)
+                if e.kind() != io::ErrorKind::InvalidData
+                    && (attempt < SettingsStore::READ_RETRIES
+                        || (attempt < SettingsStore::READ_RETRIES_IN_SAVE
+                            && !br_contracts::atomic_file::temps_of(path).is_empty())) =>
+            {
                 attempt += 1;
                 thread::sleep(Duration::from_millis(SettingsStore::READ_RETRY_DELAY_MS));
             }

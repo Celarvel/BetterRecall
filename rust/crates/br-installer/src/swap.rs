@@ -8,7 +8,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use br_contracts::InstallLayout;
 use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
@@ -92,6 +92,42 @@ pub fn swap_into_place(ctx: &Ctx, staged: Staged) -> Result<(), InstallError> {
     }
 
     Ok(())
+}
+
+pub(crate) fn flush_staged(ctx: &Ctx, staged: &Staged) {
+    let started = Instant::now();
+    let (count, failed) = flush_tree(&staged.dir);
+    let ms = started.elapsed().as_millis();
+    log_line(&ctx.home, &format!("install: {count} new files on disk after {ms} ms, {} not written through", failed.len()));
+    if let Some(e) = failed.first() {
+        log_line(&ctx.home, &format!("install: first file not written through: {e}"));
+    }
+}
+
+fn flush_tree(dir: &Path) -> (usize, Vec<io::Error>) {
+    let mut count = 0;
+    let mut failed = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        let entries = match fs::read_dir(&d) {
+            Ok(entries) => entries,
+            Err(e) => {
+                failed.push(e);
+                continue;
+            }
+        };
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                dirs.push(entry.path());
+                continue;
+            }
+            match fs::OpenOptions::new().write(true).open(entry.path()).and_then(|f| f.sync_all()) {
+                Ok(()) => count += 1,
+                Err(e) => failed.push(e),
+            }
+        }
+    }
+    (count, failed)
 }
 
 pub(crate) fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {

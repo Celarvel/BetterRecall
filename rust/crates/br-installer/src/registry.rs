@@ -45,7 +45,7 @@ const LOCAL_APP_DATA_GUID: &str = "{f1b32785-6fba-4fcf-9d55-7b8e7f157091}";
 pub const RUNONCE_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\RunOnce";
 pub const CLEANUP_VALUE_NAME: &str = "BetterRecallCleanup";
 pub const APP_SUBKEY: &str = r"Software\BetterRecall";
-pub const MODEL_MODE_VALUE: &str = "ModelMode";
+pub const MODEL_MODE_VALUE: &str = br_contracts::edition::SETUP_MODEL_MODE_VALUE;
 
 pub const DISPLAY_NAME: &str = "BetterRecall";
 pub const PUBLISHER: &str = "Celarvel";

@@ -487,6 +487,7 @@ fn c7_models_download_rechecks_update_downloading_and_clears_flag() {
         update_applying: None,
         needed: None,
         audio: &[],
+        worker: None,
     };
 
     let err = match br_agent::host::download_models(
@@ -536,6 +537,7 @@ fn models_download_refused_while_update_applies_s2_9p3() {
         update_applying: Some(&applying),
         needed: None,
         audio: &[],
+        worker: None,
     };
     let res = br_agent::host::download_models(
         &ctx,
@@ -2361,6 +2363,135 @@ fn a_removed_lite_model_does_not_keep_the_full_only_models() {
     host.models_download("edition", &mut |_| {}, &CancelToken::none()).unwrap();
     assert!(has(lite_embedder) && !has(filter));
     assert!(!has("siglip2-base") && !has("embeddinggemma-2"));
+    host.shutdown();
+}
+
+#[test]
+fn a_download_the_agent_started_shows_its_progress_and_can_be_stopped_h22() {
+    let _why = br_testwhy::why!("sweep21 H22: while the agent fetched models on its own the Models page was grey without a reason, a progress or a way to stop it; models list names the download and models cancel ends it, without another try until the next start");
+    let dir = TempDir::new("agent-download");
+    let manifest = br#"{"id":"nsfw-filter"}"#.to_vec();
+    let weights = vec![7u8; 8192];
+    let mut files = HashMap::new();
+    files.insert("/nsfw-filter/manifest.json".to_string(), manifest.clone());
+    files.insert("/nsfw-filter/model.fp32.onnx".to_string(), weights.clone());
+    let server = LocalHttpServer::start(files);
+    server.set_slow("/nsfw-filter/model.fp32.onnx", 512, Duration::from_millis(1000));
+    let (core, host) = host_with_core(&dir);
+    host.set_catalog_for_test(Some(make_test_catalog(
+        &server.base_url(),
+        vec![Component {
+            id: "nsfw-filter".to_string(),
+            sets: vec!["full".to_string(), "minimal".to_string(), "lite".to_string()],
+            bytes: (manifest.len() + weights.len()) as u64,
+            files: vec![
+                catalog_file("manifest.json", &manifest),
+                catalog_file("model.fp32.onnx", &weights),
+            ],
+        }],
+    )));
+    assert!(
+        core.settings()
+            .try_update(&serde_json::json!({ "privacy": { "nsfwFilter": true } }))
+            .is_none()
+    );
+    assert!(host.models_list().unwrap().agent_download.is_none());
+    assert!(host.models_cancel().unwrap().agent_download.is_none(), "nothing to stop");
+    let h = host.clone();
+    let fetch = thread::spawn(move || h.fetch_nsfw_models());
+    let running = || host.models_list().unwrap().agent_download;
+    assert!(until(
+        || running().is_some_and(|d| d.progress.phase == "downloading"),
+        Duration::from_secs(20)
+    ));
+    let d = running().unwrap();
+    assert_eq!("nsfw-filter", d.target);
+    assert_eq!((manifest.len() + weights.len()) as u64, d.progress.total_bytes);
+    host.models_cancel().unwrap();
+    assert!(until(|| fetch.is_finished(), Duration::from_secs(15)));
+    assert!(fetch.join().unwrap(), "a download the user stopped is not tried again");
+    let list = host.models_list().unwrap();
+    assert!(list.agent_download.is_none() && !list.downloading);
+    assert_ne!("installed", list.components[0].state);
+    host.shutdown();
+}
+
+#[test]
+fn a_cancelled_edition_download_stays_cancelled_until_the_edition_changes_h22() {
+    let _why = br_testwhy::why!("H22 review L5: an edition download that the user had cancelled came back as soon as the OCR model, a device or a precision changed; only another edition starts it again");
+    let dir = TempDir::new("edition-cancel");
+    let (core, host) = host_with_core(&dir);
+    let m = |id: &str| format!(r#"{{"id":"{id}"}}"#).into_bytes();
+    let ids = ["embeddinggemma-2", br_fetch::LITE_EMBEDDER];
+    let server = LocalHttpServer::start(ids.iter().map(|id| (format!("/{id}/manifest.json"), m(id))).collect());
+    server.set_slow("/embeddinggemma-2/manifest.json", 4, Duration::from_millis(1500));
+    let comp = |id: &str| Component {
+        id: id.to_string(),
+        sets: vec![if id == br_fetch::LITE_EMBEDDER { "lite" } else { "full" }.to_string()],
+        bytes: m(id).len() as u64,
+        files: vec![catalog_file("manifest.json", &m(id))],
+    };
+    host.set_catalog_for_test(Some(make_test_catalog(&server.base_url(), ids.map(comp).to_vec())));
+    host.set_on_worker_restart_for_test(Some(Arc::new(|_| {})));
+    host.updater()
+        .metered()
+        .set_probe_for_test(Arc::new(|| br_agent::host::metered::Connection::Free), Duration::from_millis(50));
+    let models = DataPaths::models_dir(&dir.path().join("home"), &br_contracts::Settings::default());
+    fs::create_dir_all(models.join(br_fetch::LITE_EMBEDDER)).unwrap();
+    fs::write(models.join(br_fetch::LITE_EMBEDDER).join("manifest.json"), m(br_fetch::LITE_EMBEDDER)).unwrap();
+    let full = models.join("embeddinggemma-2").join("manifest.json");
+
+    let h = host.clone();
+    let choice = thread::spawn(move || h.apply_ocr_choice());
+    let running = || host.models_list().unwrap().agent_download.is_some_and(|d| d.progress.phase == "downloading");
+    assert!(until(running, Duration::from_secs(20)));
+    host.models_cancel().unwrap();
+    assert!(until(|| choice.is_finished(), Duration::from_secs(20)));
+    let asked = server.request_paths().len();
+    host.apply_ocr_choice();
+    assert_eq!(asked, server.request_paths().len(), "another choice does not start it again");
+    assert!(!full.exists());
+
+    for edition in ["lite", "full"] {
+        assert!(core.settings().try_update(&serde_json::json!({ "inference": { "edition": edition } })).is_none());
+        host.apply_ocr_choice();
+    }
+    assert!(full.is_file(), "another edition starts it");
+    host.shutdown();
+}
+
+#[test]
+fn an_edition_set_waits_for_a_running_download_b12() {
+    let _why = br_testwhy::why!("S21-B12: the models of a changed edition were not fetched until the next start when another model download was running at that moment; the edition download waits for it");
+    let dir = TempDir::new("edition-busy");
+    let host = make_test_host(&dir);
+    let m = |id: &str| format!(r#"{{"id":"{id}"}}"#).into_bytes();
+    let ids = ["embeddinggemma-2", br_fetch::LITE_EMBEDDER, "silero-vad"];
+    let server = LocalHttpServer::start(ids.iter().map(|id| (format!("/{id}/manifest.json"), m(id))).collect());
+    server.set_slow("/silero-vad/manifest.json", 4, Duration::from_millis(300));
+    let comp = |id: &str| Component {
+        id: id.to_string(),
+        sets: vec![if id == br_fetch::LITE_EMBEDDER { "lite" } else { "full" }.to_string()],
+        bytes: m(id).len() as u64,
+        files: vec![catalog_file("manifest.json", &m(id))],
+    };
+    host.set_catalog_for_test(Some(make_test_catalog(&server.base_url(), ids.map(comp).to_vec())));
+    host.set_on_worker_restart_for_test(Some(Arc::new(|_| {})));
+    host.updater()
+        .metered()
+        .set_probe_for_test(Arc::new(|| br_agent::host::metered::Connection::Free), Duration::from_millis(50));
+    let models = DataPaths::models_dir(&dir.path().join("home"), &br_contracts::Settings::default());
+    fs::create_dir_all(models.join(br_fetch::LITE_EMBEDDER)).unwrap();
+    fs::write(models.join(br_fetch::LITE_EMBEDDER).join("manifest.json"), m(br_fetch::LITE_EMBEDDER)).unwrap();
+
+    let h = host.clone();
+    let by_user = thread::spawn(move || h.models_download("silero-vad", &mut |_| {}, &CancelToken::none()));
+    assert!(until(|| host.is_busy_for_auto_update(), Duration::from_secs(10)));
+    let h = host.clone();
+    let choice = thread::spawn(move || h.apply_ocr_choice());
+    assert!(until(|| choice.is_finished(), Duration::from_secs(60)));
+    by_user.join().unwrap().unwrap();
+    assert!(models.join("embeddinggemma-2").join("manifest.json").is_file());
     host.shutdown();
 }
 

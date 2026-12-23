@@ -95,6 +95,67 @@ fn thai_lao_and_khmer_words_with_marks_are_found_b9() {
 }
 
 #[test]
+fn korean_parts_wide_letters_and_emoji_are_found_s21_c9() {
+    let _why = br_testwhy::why!("sweep21 C9: a Korean word inside a longer one, full-width Latin letters and emoji were never found; Hangul is indexed letter by letter, wide forms as plain ones and each emoji as its own word");
+    let t = TempStore::new();
+    let s = t.store();
+    let minutes = add_text(s, 1, "A", "주간회의록");
+    let wide = add_text(s, 2, "B", "ＡＢＣ会社 １２３");
+    let party = add_text(s, 3, "C", "release done 🎉");
+    let heart = add_text(s, 4, "D", "thanks ❤\u{fe0f} 👍🏽");
+    let family = add_text(s, 5, "E", "👨\u{200d}👩\u{200d}👧");
+    let kana = add_text(s, 6, "F", "ｶﾞｲﾄﾞ");
+    let jamo = add_text(s, 7, "G", "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}");
+    let other = add_text(s, 8, "H", "record");
+    for (q, want) in [
+        ("회의록", &minutes),
+        ("회의", &minutes),
+        ("ABC", &wide),
+        ("ａｂｃ", &wide),
+        ("123", &wide),
+        ("🎉", &party),
+        ("done 🎉", &party),
+        ("❤\u{fe0f}", &heart),
+        ("❤", &heart),
+        ("👍", &heart),
+        ("👨\u{200d}👩\u{200d}👧", &family),
+        ("ガイド", &kana),
+        ("ｶﾞｲﾄﾞ", &kana),
+        ("한글", &jamo),
+        ("ｒｅｃｏｒｄ", &other),
+    ] {
+        assert_eq!(vec![want.clone()], hits(s, q), "{q}");
+    }
+    assert!(hits(s, "록회").is_empty(), "letters must be in the typed order");
+    assert_eq!(vec![party], hits(s, "done🎉"));
+    assert!(hits(s, "🚀").is_empty());
+}
+
+#[test]
+fn a_store_of_0_7_1_is_reindexed_once_more_s21_c9() {
+    let _why = br_testwhy::why!("sweep21 C9: rows indexed with the word splitting of 0.7.1 are queued one more time, stay searchable meanwhile, and a later start does not queue them again");
+    let mut t = TempStore::new();
+    let id = add_text(t.store(), 1, "A", "주간회의록 🎉");
+    t.close();
+    raw_conn(&t)
+        .exec_batch(
+            "UPDATE meta SET v='1' WHERE k='fts_split';
+             DELETE FROM fts;
+             INSERT INTO fts(rowid, title, app, text) SELECT rid, title, app, text FROM captures WHERE state = 1;",
+        )
+        .expect("0.7.1 store");
+    t.reopen();
+    assert_eq!(1, t.store().text_index_backlog().expect("backlog"));
+    assert_eq!(vec![id.clone()], hits(t.store(), "주간회의록"));
+    assert!(hits(t.store(), "회의록").is_empty());
+    assert!(t.store().rebuild_text_index(Duration::from_secs(10)).expect("rebuild"));
+    assert_eq!(vec![id.clone()], hits(t.store(), "회의록"));
+    assert_eq!(vec![id], hits(t.store(), "🎉"));
+    t.reopen();
+    assert_eq!(0, t.store().text_index_backlog().expect("once"));
+}
+
+#[test]
 fn an_old_store_is_reindexed_in_steps_without_losing_rows_b9() {
     let _why = br_testwhy::why!("0.7.1 B9: stores written before the new word splitting are reindexed once, in short steps that go on after a restart, with every row still searchable");
     let mut t = TempStore::new();

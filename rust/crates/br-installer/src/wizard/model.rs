@@ -134,6 +134,7 @@ pub struct WizardInit {
     pub cli_edition: Option<Edition>,
     pub upgrade_detected: bool,
     pub installed: bool,
+    pub data_only: bool,
 }
 
 impl Default for WizardInit {
@@ -153,6 +154,7 @@ impl Default for WizardInit {
             cli_edition: None,
             upgrade_detected: false,
             installed: false,
+            data_only: false,
         }
     }
 }
@@ -176,6 +178,7 @@ pub struct WizardModel {
     pub upgrade: bool,
     pub can_upgrade: bool,
     pub installed: bool,
+    pub data_only: bool,
     pub start: StartChoice,
 }
 
@@ -212,6 +215,7 @@ impl WizardModel {
             upgrade,
             can_upgrade: upgrade,
             installed: init.installed,
+            data_only: init.data_only && !init.installed,
             start: if upgrade { StartChoice::Upgrade } else { StartChoice::Full },
             action: init.action,
             licence_found: init.licence_found,
@@ -238,11 +242,41 @@ impl WizardModel {
             StartChoice::Uninstall => Action::Uninstall,
             StartChoice::Upgrade | StartChoice::Full => Action::Install,
         };
+        if self.deletes_only_data() {
+            self.choose_uninstall(true, false);
+        }
+    }
+
+    pub fn deletes_only_data(&self) -> bool {
+        self.data_only && self.action == Action::Uninstall
+    }
+
+    pub fn header(&self, page: PageId) -> &'static str {
+        match page {
+            PageId::UninstallConfirm if self.deletes_only_data() => strings::DELETE_DATA_HEADER,
+            PageId::Progress if self.deletes_only_data() => strings::PROGRESS_HEADER_DELETE_DATA,
+            PageId::Finish if self.deletes_only_data() => strings::FINISH_HEADER_DELETE_DATA,
+            _ => page.header_for(self.action, self.upgrade),
+        }
+    }
+
+    pub fn finish_message(&self, outcome: &Outcome) -> FinishMessage {
+        let mut msg = format_finish_outcome(self.action, outcome);
+        if self.deletes_only_data()
+            && let Outcome::Uninstalled { data_left, .. } = outcome
+        {
+            (msg.header, msg.summary) = if data_left.is_empty() {
+                (strings::FINISH_HEADER_DELETE_DATA, strings::FINISH_DATA_DELETED.to_string())
+            } else {
+                (strings::DELETE_DATA_HEADER, strings::FINISH_DATA_NOT_ALL_DELETED.to_string())
+            };
+        }
+        msg
     }
 
     pub fn pages_from_start(&self, system_check: bool) -> Vec<PageId> {
         let mut pages = vec![PageId::Language];
-        if self.installed {
+        if self.installed || self.data_only {
             pages.push(PageId::Choose);
         }
         pages.extend(match self.start {
@@ -340,7 +374,11 @@ impl WizardModel {
                 next: !self.delete_data || self.delete_understood,
                 finish: false,
                 cancel: true,
-                next_label: Some(strings::BTN_UNINSTALL),
+                next_label: Some(if self.deletes_only_data() {
+                    strings::BTN_DELETE
+                } else {
+                    strings::BTN_UNINSTALL
+                }),
                 cancel_label: None,
             },
             PageId::Progress => WizardButtons {
@@ -758,6 +796,40 @@ mod tests {
 
         m.delete_understood = true;
         assert!(m.buttons_for(PageId::UninstallConfirm).next);
+    }
+
+    #[test]
+    fn data_left_after_an_uninstall_can_be_deleted_from_setup() {
+        let _why = br_testwhy::why!("PRIVACY / W2: after an uninstall that kept the data, Setup offered only an install, so the data could not be deleted with it; Setup asks what to do, and deleting needs the same tick as in an uninstall");
+        let mut m = WizardModel::new(WizardInit { data_only: true, fresh_install: false, ..Default::default() });
+        assert_eq!(StartChoice::Full, m.start);
+        assert_eq!([PageId::Language, PageId::Choose, PageId::Licence], m.pages_from_start(false)[..3]);
+        m.choose_start(StartChoice::Uninstall);
+        assert_eq!(
+            vec![PageId::Language, PageId::Choose, PageId::UninstallConfirm, PageId::Progress, PageId::Finish],
+            m.pages_from_start(false)
+        );
+        assert!(m.delete_data && !m.keep_models);
+        let b = m.buttons_for(PageId::UninstallConfirm);
+        assert!(!b.next && b.next_label == Some(strings::BTN_DELETE));
+        m.delete_understood = true;
+        assert!(m.buttons_for(PageId::UninstallConfirm).next);
+        assert_eq!(strings::DELETE_DATA_HEADER, m.header(PageId::UninstallConfirm));
+        let done = |data_left| Outcome::Uninstalled {
+            reboot_required: false,
+            data_folder_kept: None,
+            models_kept: None,
+            data_kept: None,
+            data_left,
+        };
+        assert_eq!(strings::FINISH_DATA_DELETED, m.finish_message(&done(Default::default())).summary);
+        let left = crate::install::DataLeft { tpm_key: true, ..Default::default() };
+        assert_eq!(strings::FINISH_DATA_NOT_ALL_DELETED, m.finish_message(&done(left)).summary);
+        m.choose_start(StartChoice::Full);
+        assert_eq!(Action::Install, m.action);
+
+        let fresh = WizardModel::new(WizardInit::default());
+        assert!(!fresh.pages_from_start(false).contains(&PageId::Choose), "a new PC goes straight on");
     }
 
     #[test]

@@ -4578,6 +4578,46 @@ fn uninstall_everything(env: &TestEnv, settings: serde_json::Value) -> Outcome {
 }
 
 #[test]
+fn data_kept_by_an_uninstall_is_deleted_without_the_app_w2() {
+    let _why = br_testwhy::why!("PRIVACY / W2: data kept by an uninstall could not be deleted with Setup; Setup sees it and the same delete works while no app is installed");
+    let env = TestEnv::new("data-only");
+    assert!(!br_installer::edition::only_data_left(&env.ctx));
+    fs::create_dir_all(&env.ctx.home).unwrap();
+    fs::write(DataPaths::settings_file(&env.ctx.home), "{}").unwrap();
+    fs::write(DataPaths::store_db(&env.ctx.home), b"rows").unwrap();
+    assert!(br_installer::edition::only_data_left(&env.ctx));
+    let opts = UninstallOpts { delete_data: true, ..Default::default() };
+    let Outcome::Uninstalled { data_left, .. } = uninstall(&env.ctx, &opts).expect("delete") else {
+        panic!("not an uninstall")
+    };
+    assert!(data_left.is_empty(), "{data_left:?}");
+    assert!(!DataPaths::store_db(&env.ctx.home).exists());
+    assert!(!br_installer::edition::only_data_left(&env.ctx));
+}
+
+#[test]
+fn an_installed_app_is_never_taken_for_data_only_w2() {
+    let _why = br_testwhy::why!("PRIVACY / W2 review M2: the offer to delete only data looked at the marker of the default folder, so an app in another folder with other files, or one with a damaged marker, was called not installed and lost its data and registration");
+    let env = TestEnv::new("not-data-only");
+    fs::create_dir_all(&env.ctx.home).unwrap();
+    fs::write(DataPaths::settings_file(&env.ctx.home), "{}").unwrap();
+    assert!(br_installer::edition::only_data_left(&env.ctx));
+    fs::create_dir_all(&env.ctx.install_dir).unwrap();
+    assert!(!br_installer::edition::only_data_left(&env.ctx), "a folder without a readable marker");
+    fs::remove_dir(&env.ctx.install_dir).unwrap();
+
+    let other = env.root.join("tools");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("other.txt"), "x").unwrap();
+    let mut at_other = env.ctx.clone();
+    at_other.install_dir = other.clone();
+    br_installer::registry::register(&at_other, "0.8.0").unwrap();
+    assert!(br_installer::edition::only_data_left(&env.ctx), "a registration without the app");
+    fs::write(other.join(InstallLayout::AGENT_EXE), b"agent").unwrap();
+    assert!(!br_installer::edition::only_data_left(&env.ctx), "an app in another folder");
+}
+
+#[test]
 fn delete_everything_clears_replays_in_a_folder_used_earlier() {
     let _why = br_testwhy::why!("R3 uninstall with data removal missed clips in a replay folder used before the setting changed; it reads the remembered folders");
     let env = TestEnv::new("r3-old-replays");
@@ -4810,6 +4850,53 @@ fn an_interrupted_upgrade_outside_the_default_folder_is_put_back() {
     assert!(restore_interrupted_install(&fresh));
     fresh.use_registered_dir();
     assert_eq!(fresh.install_dir, ctx.install_dir);
+}
+
+#[test]
+fn an_install_folder_behind_a_link_keeps_the_link_i9() {
+    let _why = br_testwhy::why!("I9: when the install folder was a link to another drive, an upgrade put a real folder in its place and left the old files behind; the folder behind the link is upgraded and removed, unless it holds other files");
+    let env = TestEnv::new("i9-link");
+    let link = env.ctx.install_dir.clone();
+    let far = env.root.join("far").join("BetterRecall");
+    fs::create_dir_all(&far).unwrap();
+    make_junction(&link, &far);
+    fs::remove_dir(&far).unwrap();
+    let args = lite_silent_args(&env, &["/dev-windows-build=26100"]);
+    let ctx = || br_installer::cli::build_ctx(&args).expect("ctx");
+    for version in ["0.7.0", "0.8.0"] {
+        let exe = env.build_installer(version, b"MZ-STUB", version, &[(InstallLayout::AGENT_EXE, version.as_bytes())]);
+        br_installer::cli::dispatch_silent_for_exe(&ctx(), &args, &exe).expect("install");
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(read_install_marker(&far).map(|m| m.version), Some(version.to_string()));
+    }
+    for i in 0..30 {
+        fs::write(far.join(format!("mine-{i}.txt")), b"x").unwrap();
+    }
+    assert_eq!(ctx().install_dir, link, "other files stay");
+    for i in 0..30 {
+        fs::remove_file(far.join(format!("mine-{i}.txt"))).unwrap();
+    }
+    uninstall(&ctx(), &UninstallOpts::default()).expect("uninstall");
+    assert!(!far.exists());
+}
+
+#[test]
+fn an_install_folder_link_to_an_empty_folder_is_followed_i9() {
+    let _why = br_testwhy::why!("I9 review L3: a link to a folder that exists and is empty was replaced by a real folder; an empty target is used, one with a foreign file is not");
+    let env = TestEnv::new("i9-empty");
+    let link = env.ctx.install_dir.clone();
+    let far = env.root.join("far").join("BetterRecall");
+    fs::create_dir_all(&far).unwrap();
+    make_junction(&link, &far);
+    let args = lite_silent_args(&env, &["/dev-windows-build=26100"]);
+    let ctx = || br_installer::cli::build_ctx(&args).expect("ctx");
+    fs::write(far.join("mine.txt"), b"x").unwrap();
+    assert_eq!(link, ctx().install_dir);
+    fs::remove_file(far.join("mine.txt")).unwrap();
+    let exe = env.build_installer("setup", b"MZ-STUB", "0.8.0", &[(InstallLayout::AGENT_EXE, b"agent")]);
+    br_installer::cli::dispatch_silent_for_exe(&ctx(), &args, &exe).expect("install");
+    assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert!(read_install_marker(&far).is_some());
 }
 
 fn hold_open(path: &Path) -> fs::File {

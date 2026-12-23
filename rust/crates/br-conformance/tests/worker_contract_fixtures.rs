@@ -393,6 +393,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                 downloading: false,
                 needed: Vec::new(),
                 waits_for_unmetered: Vec::new(),
+                agent_download: None,
             }),
         ),
         (

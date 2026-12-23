@@ -6,6 +6,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -19,6 +20,7 @@ use br_fetch::{
 };
 
 use crate::util::AgentLog;
+use crate::worker::WorkerSupervisor;
 
 const COMPONENT_META: [(&str, &str, &str); 10] = [
     ("embeddinggemma-2", "BetterRecall Embedding 1.0", "Search"),
@@ -275,6 +277,7 @@ pub fn list_models(
         downloading,
         needed: needed_models(models_dir, catalog, needed),
         waits_for_unmetered: Vec::new(),
+        agent_download: None,
     }
 }
 
@@ -439,6 +442,25 @@ pub fn filter_fetch_wanted(models_dir: &Path, catalog: &Catalog) -> bool {
     present(filter) || (others && !removed)
 }
 
+pub fn setup_mode_after_download(
+    models_dir: &Path,
+    catalog: &Catalog,
+    lite: bool,
+    target: &str,
+    stored: Option<&str>,
+) -> Option<&'static str> {
+    if target.eq_ignore_ascii_case(ModelSet::Full.as_str()) {
+        return Some(ModelSet::Full.as_str());
+    }
+    let set = if lite { ModelSet::Lite } else { ModelSet::Minimal };
+    let picked = stored.is_some_and(|s| ["full", "minimal"].iter().any(|m| s.eq_ignore_ascii_case(m)));
+    let states = installed_state(models_dir, catalog);
+    let wanted = catalog.components_for(set);
+    let complete = !wanted.is_empty()
+        && wanted.iter().all(|c| states.iter().any(|(id, s)| *id == c.id && *s == ComponentState::Complete));
+    (!picked && complete).then_some(ModelSet::Minimal.as_str())
+}
+
 pub fn edition_set_pending(models_dir: &Path, catalog: &Catalog, edition: Edition) -> bool {
     let state: HashMap<String, ComponentState> =
         installed_state(models_dir, catalog).into_iter().collect();
@@ -591,6 +613,7 @@ pub struct DownloadContext<'a> {
     pub update_applying: Option<&'a dyn Fn() -> bool>,
     pub needed: Option<&'a [String]>,
     pub audio: &'a [&'a str],
+    pub worker: Option<&'a Arc<WorkerSupervisor>>,
 }
 
 pub fn resolve_download<'a>(
@@ -674,6 +697,15 @@ pub fn download_claimed(
         opts = opts.with_downloader(
             Downloader::new().with_retry_delays(vec![Duration::from_millis(10)]),
         );
+    }
+
+    if let Some(worker) = ctx.worker {
+        let worker = Arc::clone(worker);
+        opts = opts.switching_with(move |switch| {
+            AgentLog::info("models: stopping the worker to put the new model files in place");
+            let _hold = worker.hold_stopped();
+            switch();
+        });
     }
 
     let before: HashMap<String, ComponentState> = installed_state(ctx.models_dir, ctx.catalog)
@@ -891,6 +923,28 @@ pub fn variant_missing_bytes(models_dir: &Path, catalog: &Catalog, lite: bool) -
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_model_set_fetched_in_the_app_is_told_to_setup() {
+        let _why = br_testwhy::why!("Setup preselects the stored model set, and only Setup wrote it: after 'models later' and a download in the app it still offered 'later', and after Full it offered Minimal");
+        let dir = std::env::temp_dir().join(format!("br-setup-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut catalog = embedding_catalog(b"manifest");
+        catalog.components[0].sets.push("minimal".to_string());
+        let after = |target: &str, stored: Option<&str>| setup_mode_after_download(&dir, &catalog, false, target, stored);
+        assert_eq!(Some("full"), after("full", Some("later")));
+        assert_eq!(Some("full"), after("full", Some("minimal")));
+        assert_eq!(None, after("ocr", Some("later")), "the set is not complete");
+        let comp = dir.join(&catalog.components[0].id);
+        std::fs::create_dir_all(&comp).unwrap();
+        for f in &catalog.components[0].files {
+            let data = if f.path == "manifest.json" { b"manifest".to_vec() } else { vec![0; f.size as usize] };
+            std::fs::write(comp.join(&f.path), data).unwrap();
+        }
+        assert_eq!(Some("minimal"), after("ocr", Some("later")));
+        assert_eq!(None, after("ocr", Some("full")), "Full stays");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn audio_models_ready_needs_vad_and_whisper_complete() {
         let _why = br_testwhy::why!("documented: enabling audio capture requires both Silero VAD and Whisper complete, else Audio models are not installed (743fc5d, agents.md 2.2)");

@@ -70,6 +70,7 @@ pub struct BenchView {
     download_kind: PrepPrompt,
     download_cancel: Option<br_core::CancelSource>,
     download_progress: Option<(u64, u64)>,
+    download_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,6 +168,7 @@ impl BenchView {
             download_kind: PrepPrompt::Variants,
             download_cancel: None,
             download_progress: None,
+            download_error: None,
         };
         view.reload(cx);
         view
@@ -340,6 +342,7 @@ impl BenchView {
         self.downloading = true;
         self.download_kind = kind;
         self.download_progress = None;
+        self.download_error = None;
         self.result_bar = None;
         cx.notify();
         let agent = self.agent.clone();
@@ -378,21 +381,19 @@ impl BenchView {
                         tr("Download cancelled. Partial files were kept so you can resume later.").to_string(),
                     ));
                 } else if phase == "offline" {
-                    this.result_bar = Some((
-                        InfoBarSeverity::Error,
-                        tr("Could not reach Hugging Face. Check your internet connection.").to_string(),
-                    ));
+                    let text = tr("Could not reach Hugging Face. Check your internet connection.").to_string();
+                    this.download_error = Some(text.clone());
+                    this.result_bar = Some((InfoBarSeverity::Error, text));
                 } else {
                     match res {
                         Ok(_) => this.start_live_run(cx),
                         Err(e) => {
-                            this.result_bar = Some((
-                                InfoBarSeverity::Error,
-                                trf(
-                                    "Download failed: {0}",
-                                    &[&last_error.unwrap_or_else(|| friendly_error_text(e.kind, Some(&e.message)))],
-                                ),
-                            ));
+                            let text = trf(
+                                "Download failed: {0}",
+                                &[&last_error.unwrap_or_else(|| friendly_error_text(e.kind, Some(&e.message)))],
+                            );
+                            this.download_error = Some(text.clone());
+                            this.result_bar = Some((InfoBarSeverity::Error, text));
                         }
                     }
                 }
@@ -404,6 +405,15 @@ impl BenchView {
 
     pub fn download_text(&self) -> Option<String> {
         self.downloading.then(|| prep_progress_text(self.download_kind, self.download_progress))
+    }
+
+    pub fn download_error(&self) -> Option<String> {
+        self.download_error.clone()
+    }
+
+    pub fn dismiss_download_error(&mut self, cx: &mut Context<Self>) {
+        self.download_error = None;
+        cx.notify();
     }
 
     pub fn asks_to_download(&self) -> bool {

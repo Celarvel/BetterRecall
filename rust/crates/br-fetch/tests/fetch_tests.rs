@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1524,6 +1525,155 @@ fn paddleocr_recognisers_are_gone_from_the_catalog_and_swept_from_disk() {
     assert!(d.join("rec-br.int8.onnx").is_file() && d.join("dict-vi.txt").is_file());
 }
 
+fn update_case(dir: &TestDir) -> (PathBuf, Component, HashMap<String, Vec<u8>>) {
+    let files = [("a.onnx", "new-a"), ("sub/b.onnx", "new-b"), ("same.txt", "same"), ("manifest.json", "new manifest")];
+    let comp = Component {
+        id: "comp-a".to_string(),
+        sets: vec!["full".to_string()],
+        bytes: 0,
+        files: files.iter().map(|(p, d)| catalog_file(p, d.as_bytes())).collect(),
+    };
+    let served = files.iter().map(|(p, d)| (format!("/comp-a/{p}"), d.as_bytes().to_vec())).collect();
+    let models = dir.path().join("models");
+    let d = models.join("comp-a");
+    fs::create_dir_all(d.join("sub")).unwrap();
+    for (p, data) in [("a.onnx", "old-a"), ("sub/b.onnx", "old-b"), ("same.txt", "same"), ("manifest.json", "old manifest")] {
+        fs::write(d.join(p), data).unwrap();
+    }
+    (models, comp, served)
+}
+
+fn update_state(models: &Path) -> (String, String, String, usize) {
+    let d = models.join("comp-a");
+    let read = |p: &str| fs::read_to_string(d.join(p)).unwrap();
+    (read("a.onnx"), read("sub/b.onnx"), read("manifest.json"), fs::read_dir(&d).unwrap().count())
+}
+
+#[test]
+fn a_model_update_is_switched_in_one_step_f8() {
+    let _why = br_testwhy::why!("F8: an update replaced the model files one by one while the worker ran, so a stopped download left new files under the old manifest; all files are fetched next to the old ones and moved in while the worker is stopped");
+    let old = ("old-a".to_string(), "old-b".to_string(), "old manifest".to_string(), 5);
+    let new = ("new-a".to_string(), "new-b".to_string(), "new manifest".to_string(), 4);
+    let dir = TestDir::new("update-switch");
+    let (models, comp, mut served) = update_case(&dir);
+    fs::create_dir_all(models.join("comp-a").join(".update-000000000000")).unwrap();
+    let b = served.remove("/comp-a/sub/b.onnx").unwrap();
+    let options = |c: &Catalog| {
+        InstallOptions::for_catalog(c).with_downloader(Downloader::new().with_retry_delays(vec![]))
+    };
+    let broken = LocalHttpServer::start(served.clone());
+    let catalog = make_test_catalog(&broken.base_url(), vec![comp.clone()]);
+    let comps = catalog.components_for(ModelSet::Full);
+    install_components(&models, &comps, &options(&catalog), &NoFetchProgress, &|| false).expect_err("one file is missing");
+    assert_eq!(old, update_state(&models), "nothing changes before every file is there");
+    assert!(remove_old_models(&models, &catalog, false).unwrap().is_empty());
+
+    served.insert("/comp-a/sub/b.onnx".to_string(), b);
+    let server = LocalHttpServer::start(served);
+    let catalog = make_test_catalog(&server.base_url(), vec![comp]);
+    let comps = catalog.components_for(ModelSet::Full);
+    assert_eq!(17, br_fetch::remaining_bytes(&models, comps[0], true), "the fetched file counts");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (log, at) = (seen.clone(), models.clone());
+    let opts = options(&catalog).switching_with(move |switch| {
+        log.lock().unwrap().push(update_state(&at));
+        switch();
+        log.lock().unwrap().push(update_state(&at));
+    });
+    let report = install_components(&models, &comps, &opts, &NoFetchProgress, &|| false).unwrap();
+    assert_eq!((2, 2), (report.downloaded_files, report.skipped_files));
+    assert_eq!(vec![old, new], *seen.lock().unwrap());
+}
+
+#[test]
+fn a_model_update_that_stopped_halfway_is_finished_f8() {
+    let _why = br_testwhy::why!("F8: after a power cut between two moved files the model was half old and half new; the ready mark says that every file was checked, and the next start moves the rest without a download");
+    let dir = TestDir::new("update-halfway");
+    let (models, comp, _) = update_case(&dir);
+    let catalog = make_test_catalog("http://127.0.0.1:1/", vec![comp.clone()]);
+    let sha = &comp.files.iter().find(|f| f.path == "manifest.json").unwrap().sha256;
+    let staged = models.join("comp-a").join(format!(".update-{}", &sha[..12]));
+    fs::create_dir_all(staged.join("sub")).unwrap();
+    fs::write(models.join("comp-a").join("a.onnx"), "new-a").unwrap();
+    fs::write(staged.join("sub").join("b.onnx"), "new-b").unwrap();
+    fs::write(staged.join("manifest.json"), "new manifest").unwrap();
+    assert!(br_fetch::finish_model_updates(&models, &catalog).unwrap().is_empty(), "not checked yet");
+    assert_eq!("old-b", update_state(&models).1);
+    fs::write(staged.join("ready"), "").unwrap();
+    assert_eq!(vec!["comp-a"], br_fetch::finish_model_updates(&models, &catalog).unwrap());
+    assert_eq!(("new-a".into(), "new-b".into(), "new manifest".into(), 4), update_state(&models));
+}
+
+#[test]
+fn a_blocked_model_update_puts_the_old_files_back_f8() {
+    let _why = br_testwhy::why!("F8 review M1: a model file that another program held longer than the switch waits left new files next to the old manifest, and the worker started on the mix; the moved files go back and the next start tries again. A cancelled download run keeps the ready mark");
+    let dir = TestDir::new("update-blocked");
+    let (models, comp, served) = update_case(&dir);
+    let server = LocalHttpServer::start(served);
+    let catalog = make_test_catalog(&server.base_url(), vec![comp]);
+    let comps = catalog.components_for(ModelSet::Full);
+    let opts = InstallOptions::for_catalog(&catalog);
+    let old = ("old-a".to_string(), "old-b".to_string(), "old manifest".to_string());
+    let now = || {
+        let (a, b, m, _) = update_state(&models);
+        (a, b, m)
+    };
+    let staged = || {
+        fs::read_dir(models.join("comp-a"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.file_name().unwrap().to_string_lossy().starts_with(".update-"))
+    };
+    let held = fs::OpenOptions::new().read(true).share_mode(1).open(models.join("comp-a").join("sub").join("b.onnx")).unwrap();
+    let res = install_components(&models, &comps, &opts, &NoFetchProgress, &|| false);
+    assert!(matches!(res, Err(FetchError::FileOpen { .. })), "{res:?}");
+    drop(held);
+    assert_eq!(old, now());
+    let ready = staged().expect("staged").join("ready");
+    assert!(ready.is_file());
+    install_components(&models, &comps, &opts, &NoFetchProgress, &|| true).expect_err("cancelled");
+    assert!(ready.is_file(), "a cancel keeps the mark");
+
+    assert_eq!(vec!["comp-a"], br_fetch::finish_model_updates(&models, &catalog).unwrap());
+    assert_eq!(("new-a".into(), "new-b".into(), "new manifest".into()), now());
+    assert!(staged().is_none());
+}
+
+#[test]
+fn a_damaged_staged_file_in_a_half_done_switch_is_fetched_again_f8() {
+    let _why = br_testwhy::why!("F8 review M1: a half-done switch whose staged file is damaged has to download again; the old files come back first, so a stopped download never leaves the mix without a mark. A part file from 0.7.x is taken over");
+    let dir = TestDir::new("update-damaged");
+    let (models, comp, served) = update_case(&dir);
+    let sha = comp.files.iter().find(|f| f.path == "manifest.json").unwrap().sha256.clone();
+    let c = models.join("comp-a");
+    let staged = c.join(format!(".update-{}", &sha[..12]));
+    fs::create_dir_all(staged.join(".old")).unwrap();
+    fs::create_dir_all(staged.join("sub")).unwrap();
+    fs::rename(c.join("a.onnx"), staged.join(".old").join("a.onnx")).unwrap();
+    fs::write(c.join("a.onnx"), "new-a").unwrap();
+    fs::write(staged.join("sub").join("b.onnx"), "bad-b").unwrap();
+    fs::write(staged.join("ready"), "").unwrap();
+    fs::write(c.join("manifest.json.part"), "new").unwrap();
+    let mut without_b = served.clone();
+    without_b.remove("/comp-a/sub/b.onnx");
+    let broken = LocalHttpServer::start(without_b);
+    let catalog = make_test_catalog(&broken.base_url(), vec![comp.clone()]);
+    let options = |c: &Catalog| InstallOptions::for_catalog(c).with_downloader(Downloader::new().with_retry_delays(vec![]));
+    let comps = catalog.components_for(ModelSet::Full);
+    install_components(&models, &comps, &options(&catalog), &NoFetchProgress, &|| false).expect_err("b is missing");
+    let state = update_state(&models);
+    assert_eq!(("old-a", "old-b", "old manifest"), (state.0.as_str(), state.1.as_str(), state.2.as_str()));
+    assert!(!staged.join("ready").exists());
+    assert!(!c.join("manifest.json.part").exists(), "the part file moves along (L2)");
+
+    let server = LocalHttpServer::start(served);
+    let catalog = make_test_catalog(&server.base_url(), vec![comp]);
+    let comps = catalog.components_for(ModelSet::Full);
+    install_components(&models, &comps, &options(&catalog), &NoFetchProgress, &|| false).unwrap();
+    assert_eq!(("new-a".into(), "new-b".into(), "new manifest".into(), 4), update_state(&models));
+}
+
 #[test]
 fn remove_old_models_keeps_an_old_model_until_its_new_manifest_is_in() {
     let _why = br_testwhy::why!("3130939: upgrades pruned old model files before the new manifest finished downloading; skip components whose manifest does not match catalog");
@@ -1772,7 +1922,6 @@ fn a_component_that_lost_its_weights_is_partial_but_one_variant_is_enough() {
 #[test]
 fn a_selection_file_held_by_another_program_is_not_replaced_by_an_empty_one() {
     let _why = br_testwhy::why!("sweep21 F5: a failed read of selection.json counted as an empty selection and was saved, so models the user removed could come back by themselves");
-    use std::os::windows::fs::OpenOptionsExt;
     let dir = TestDir::new("held-selection");
     Selection::update(dir.path(), |s| {
         s.removed_components.insert("first".to_string());

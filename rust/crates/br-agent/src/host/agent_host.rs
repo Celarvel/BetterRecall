@@ -469,6 +469,7 @@ pub struct AgentHost {
     on_stop_pipes_for_test: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     end_session_writer_budget_ms_for_test: AtomicU64,
     models_downloading: Arc<AtomicBool>,
+    agent_download: Mutex<Option<(br_contracts::AgentDownload, Arc<CancelSource>)>>,
     ocr_choice_gate: Mutex<()>,
     ocr_drop_balloon: Mutex<(bool, Option<Instant>)>,
     fallback_gen_seen: AtomicU64,
@@ -478,6 +479,7 @@ pub struct AgentHost {
     ocr_auto_fetch_tried: Mutex<HashSet<Vec<String>>>,
     ocr_auto_fetch_failed: Mutex<Option<OcrFetchFailed>>,
     edition_fetches: Mutex<Vec<&'static str>>,
+    edition_fetch_cancelled: Mutex<Option<&'static str>>,
     update_downloading: Arc<AtomicBool>,
     updater: Arc<UpdateManager>,
     auto_update_thread: Mutex<Option<AutoUpdateHandle>>,
@@ -900,6 +902,7 @@ impl AgentHost {
             on_stop_pipes_for_test: Mutex::new(None),
             end_session_writer_budget_ms_for_test: AtomicU64::new(2500),
             models_downloading,
+            agent_download: Mutex::new(None),
             ocr_choice_gate: Mutex::new(()),
             ocr_drop_balloon: Mutex::new((false, None)),
             fallback_gen_seen: AtomicU64::new(0),
@@ -909,6 +912,7 @@ impl AgentHost {
             ocr_auto_fetch_tried: Mutex::new(HashSet::new()),
             ocr_auto_fetch_failed: Mutex::new(None),
             edition_fetches: Mutex::new(Vec::new()),
+            edition_fetch_cancelled: Mutex::new(None),
             update_downloading,
             updater,
             auto_update_thread: Mutex::new(None),
@@ -1196,6 +1200,7 @@ impl AgentHost {
                 StartupRegistration::clear_setup_value(SETUP_THEME_VALUE);
             }
         }
+        self.finish_model_updates();
         self.prune_stale_models();
         if s.security.memory_isolation && !self.early_isolation_done.swap(true, Ordering::AcqRel) {
             MemoryIsolation::apply_early(&self.opt.install_dir);
@@ -3010,6 +3015,9 @@ impl AgentHost {
             || old_stored.inference.ner_precision != stored.inference.ner_precision
         {
             let edition_changed = old_stored.inference.edition != stored.inference.edition;
+            if edition_changed {
+                *self.edition_fetch_cancelled.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            }
             let ocr_by_user = edition_changed
                 || old_stored.ocr.model != stored.ocr.model
                 || old_stored.ocr.precision != stored.ocr.precision
@@ -5360,6 +5368,36 @@ impl AgentHost {
         }
     }
 
+    fn tell_setup_model_mode(&self, models_dir: &std::path::Path, catalog: &br_fetch::Catalog, lite: bool, target: &str) {
+        use br_contracts::edition::SETUP_MODEL_MODE_VALUE;
+        if !StartupRegistration::is_installed(&self.opt.install_dir, &self.opt.home) {
+            return;
+        }
+        let stored = StartupRegistration::read_setup_value(SETUP_MODEL_MODE_VALUE);
+        if let Some(mode) =
+            crate::host::models::setup_mode_after_download(models_dir, catalog, lite, target, stored.as_deref())
+            && stored.as_deref() != Some(mode)
+            && let Err(e) = StartupRegistration::write_setup_value(SETUP_MODEL_MODE_VALUE, mode)
+        {
+            AgentLog::warn_err("model set for Setup not saved", &e);
+        }
+    }
+
+    fn finish_model_updates(&self) {
+        let Ok((catalog, _)) = self.effective_catalog() else {
+            return;
+        };
+        let models_dir = DataPaths::models_dir(&self.opt.home, &self.core.settings().current());
+        match br_fetch::finish_model_updates(&models_dir, &catalog) {
+            Ok(ids) if ids.is_empty() => {}
+            Ok(ids) => AgentLog::info(&format!(
+                "models: finished an update that had stopped halfway: {}",
+                ids.join(", ")
+            )),
+            Err(e) => AgentLog::warn(&format!("models: finishing an update failed: {e}")),
+        }
+    }
+
     pub fn prune_stale_models(&self) {
         let Ok((catalog, _)) = self.effective_catalog() else {
             return;
@@ -5394,18 +5432,17 @@ impl AgentHost {
         let stored = self.core.settings().current();
         let edition = br_contracts::Edition::parse(&stored.inference.edition);
         let models_dir = DataPaths::models_dir(&self.opt.home, &stored);
-        if !crate::host::models::edition_set_pending(&models_dir, &catalog, edition) {
+        let cancelled = {
+            let mut slot = self.edition_fetch_cancelled.lock().unwrap_or_else(|e| e.into_inner());
+            *slot = slot.filter(|t| *t == edition.as_str());
+            slot.is_some()
+        };
+        if cancelled
+            || !crate::host::models::edition_set_pending(&models_dir, &catalog, edition)
+        {
             return None;
         }
         let target = edition.as_str();
-        if self.models_downloading.load(Ordering::Acquire)
-            || self.update_downloading.load(Ordering::Acquire)
-        {
-            AgentLog::info(&format!(
-                "edition {target}: model set incomplete, a download is running; not fetching now"
-            ));
-            return None;
-        }
         let mut tried = self.edition_fetches.lock().unwrap_or_else(|e| e.into_inner());
         if tried.contains(&target) {
             return None;
@@ -5506,14 +5543,55 @@ impl AgentHost {
         true
     }
 
-    fn models_download_to_end(&self, target: &str) -> Result<(), AgentError> {
-        let mut last = None;
-        let (res, stopped) = self
+    fn run_agent_download<T>(
+        &self,
+        target: &str,
+        download: impl FnOnce(&dyn Fn(&ModelsProgress), &CancelToken) -> T,
+    ) -> (T, AgentStop) {
+        let slot = || self.agent_download.lock().unwrap_or_else(|e| e.into_inner());
+        let cancel = Arc::new(CancelSource::linked(&self.cts.token()));
+        let note = |p: &ModelsProgress| {
+            *slot() = Some((
+                br_contracts::AgentDownload { target: target.to_string(), progress: p.clone() },
+                cancel.clone(),
+            ));
+        };
+        let (out, metered) = self
             .updater
             .metered()
-            .run_unmetered(target, &self.cts.token(), |ct| {
-                self.models_download(target, &mut |p| last = Some(p), ct)
-            });
+            .run_unmetered(target, &cancel.token(), |ct| download(&note, ct));
+        let mut running = slot();
+        if running.as_ref().is_some_and(|(_, c)| Arc::ptr_eq(c, &cancel)) {
+            *running = None;
+        }
+        let stop = if metered {
+            AgentStop::Metered
+        } else if cancel.token().is_cancelled() && !self.cts.token().is_cancelled() {
+            AgentStop::User
+        } else {
+            AgentStop::None
+        };
+        (out, stop)
+    }
+
+    fn models_download_to_end(&self, target: &str) -> Result<(), AgentError> {
+        let mut last = None;
+        let (res, stop) = self.run_agent_download(target, |note, ct| {
+            self.models_download(
+                target,
+                &mut |p| {
+                    note(&p);
+                    last = Some(p);
+                },
+                ct,
+            )
+        });
+        let stopped = stop == AgentStop::Metered;
+        if stop == AgentStop::User && last.as_ref().is_none_or(|p| p.phase != "done") {
+            AgentLog::info(&format!("models: the user stopped the download of {target}"));
+            self.updater.metered().set_user_started(target, false);
+            return Err(AgentError::InvalidOperation(STOPPED_BY_USER.to_string()));
+        }
         res?;
         match last {
             Some(p) if stopped && p.phase == "cancelled" => {
@@ -5546,7 +5624,7 @@ impl AgentHost {
         )
     }
 
-    fn download_edition_set(&self, target: &str) {
+    fn download_edition_set(&self, target: &'static str) {
         self.fetch_edition_set(target);
         self.edition_fetches
             .lock()
@@ -5554,7 +5632,7 @@ impl AgentHost {
             .retain(|t| *t != target);
     }
 
-    fn fetch_edition_set(&self, target: &str) {
+    fn fetch_edition_set(&self, target: &'static str) {
         let ct = self.cts.token();
         let mut busy = 0;
         let mut failures = 0;
@@ -5577,11 +5655,19 @@ impl AgentHost {
                     if m == br_core::CommandProcessor::ERR_MODELS_BUSY && busy < 30 =>
                 {
                     busy += 1;
-                    if ct.wait_timeout(Duration::from_secs(10)) {
+                    if !self.updater.metered().pause(EDITION_SET_TARGET, Duration::from_secs(10), &ct) {
+                        return;
+                    }
+                    if !self.is_edition_set_pending() {
+                        self.updater.metered().set_user_started(EDITION_SET_TARGET, false);
                         return;
                     }
                 }
                 Err(ref e) if stopped_metered(e) => {}
+                Err(ref e) if stopped_by_user(e) => {
+                    *self.edition_fetch_cancelled.lock().unwrap_or_else(|e| e.into_inner()) = Some(target);
+                    return;
+                }
                 Err(e) => {
                     AgentLog::warn(&format!(
                         "edition {target}: model set not fetched, trying again later: {e}"
@@ -5654,6 +5740,7 @@ impl AgentHost {
             match self.models_download_to_end(id) {
                 Ok(()) => AgentLog::info(&format!("models: {id} fetched")),
                 Err(ref e) if stopped_metered(e) => return self.fetch_nsfw_models(),
+                Err(ref e) if stopped_by_user(e) => return true,
                 Err(e) => {
                     AgentLog::warn(&format!("models: {id} not fetched: {e}"));
                     all_ok = false;
@@ -5731,6 +5818,7 @@ impl AgentHost {
                     return;
                 }
                 Err(ref e) if stopped_metered(e) => {}
+                Err(ref e) if stopped_by_user(e) => return,
                 Err(e) => {
                     AgentLog::warn(&format!(
                         "models: OCR recognisers not fetched, trying again later: {e}"
@@ -5863,11 +5951,15 @@ impl AgentHost {
             update_applying: Some(&|| self.updater.is_applying()),
             needed: Some(&needed_ids),
             audio: &[],
+            worker: Some(&self.supervisor),
         };
-        let ct = self.cts.token();
         let mut last_phase = String::new();
-        let (res, stopped) = self.updater.metered().run_unmetered("ocr", &ct, |ct| {
-            crate::host::models::download_models(&ctx, "needed", &mut |p| last_phase = p.phase, ct, || {
+        let (res, stop) = self.run_agent_download("ocr", |note, ct| {
+            let mut emit = |p: ModelsProgress| {
+                note(&p);
+                last_phase = p.phase;
+            };
+            crate::host::models::download_models(&ctx, "needed", &mut emit, ct, || {
                 if let Some(ref hook) = *self
                     .on_worker_restart_for_test
                     .lock()
@@ -5878,6 +5970,15 @@ impl AgentHost {
                 self.supervisor.request_restart("models");
             })
         });
+        if stop == AgentStop::User && last_phase != "done" {
+            AgentLog::info("models: the user stopped the download of ocr");
+            *self
+                .ocr_auto_fetch_failed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = None;
+            return;
+        }
+        let stopped = stop == AgentStop::Metered;
         if stopped {
             self.ocr_auto_fetch_tried
                 .lock()
@@ -6272,6 +6373,7 @@ impl AgentHost {
                     AgentLog::info("models: chosen OCR files fetched");
                 }
                 Err(ref e) if stopped_metered(e) => return self.apply_model_choice(false, false),
+                Err(ref e) if stopped_by_user(e) => return self.refresh_ocr_installed(),
                 Err(e) => {
                     self.updater.metered().set_user_started("ocr", false);
                     AgentLog::warn(&format!("models: chosen OCR files not fetched: {e}"));
@@ -7446,7 +7548,26 @@ impl AgentControl for AgentHost {
         let mut list = crate::host::models::list_models(&models_dir, &catalog, downloading, &needed);
         list.variant_bytes = crate::host::models::variant_missing_bytes(&models_dir, &catalog, lite);
         list.waits_for_unmetered = self.updater.metered().waiting();
+        list.agent_download = self
+            .agent_download
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|(d, _)| d.clone());
         Ok(list)
+    }
+
+    fn models_cancel(&self) -> Result<ModelsList, AgentError> {
+        let running = self
+            .agent_download
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|(_, cancel)| cancel.clone());
+        if let Some(cancel) = running {
+            cancel.cancel();
+        }
+        self.models_list()
     }
 
     fn models_download(
@@ -7545,6 +7666,7 @@ impl AgentControl for AgentHost {
             update_applying: Some(&|| self.updater.is_applying()),
             needed: Some(&needed_ids),
             audio: &audio_ids,
+            worker: Some(&self.supervisor),
         };
         let variants = target.eq_ignore_ascii_case("variants");
         let mut components = if variants {
@@ -7651,6 +7773,7 @@ impl AgentControl for AgentHost {
         }
         if held_done.is_some() {
             self.updater.metered().models_changed();
+            self.tell_setup_model_mode(&models_dir, &catalog, lite_edition, target);
         }
         if res.is_ok() {
             if ["lite", "full"].iter().any(|t| target.eq_ignore_ascii_case(t)) {
@@ -7912,6 +8035,19 @@ struct OcrFetchFailed {
 }
 
 const STOPPED_METERED: &str = "The connection became metered.";
+
+const STOPPED_BY_USER: &str = "The download was cancelled.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AgentStop {
+    None,
+    Metered,
+    User,
+}
+
+fn stopped_by_user(e: &AgentError) -> bool {
+    matches!(e, AgentError::InvalidOperation(m) if m == STOPPED_BY_USER)
+}
 
 fn stopped_metered(e: &AgentError) -> bool {
     matches!(e, AgentError::InvalidOperation(m) if m == STOPPED_METERED)
