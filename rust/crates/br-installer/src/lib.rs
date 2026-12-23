@@ -53,7 +53,7 @@ pub use progress::{NoProgress, Progress, Step};
 pub use registry::{
     APP_SUBKEY, CLEANUP_VALUE_NAME, DISPLAY_NAME, MODEL_MODE_VALUE, PUBLISHER, RUNONCE_SUBKEY,
     RUN_SUBKEY, UNINSTALL_SUBKEY, URL_INFO_ABOUT, HELP_LINK, delete_key_if_empty, delete_key_tree,
-    read_model_mode, read_reg_dword, read_reg_sz, read_setup_edition, register, unregister,
+    hand_over_setup_theme, read_model_mode, read_reg_dword, read_reg_sz, read_setup_edition, register, unregister,
     write_model_mode, write_reg_sz, write_run_once_cleanup, write_setup_edition,
 };
 pub use running::{Closed, ProcInfo, close_running, pick_processes_to_end, pick_ui_processes};
