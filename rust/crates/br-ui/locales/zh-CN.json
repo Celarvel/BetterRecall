@@ -2056,6 +2056,7 @@
  "Turning this on lets the connected AI assistant search your history. If the assistant uses a cloud model, it sends the results it reads to its provider. BetterRecall itself does not send them anywhere.": "开启后，已连接的 AI 助手可搜索你的历史记录。如果助手使用云端模型，它会将读取的结果发送给其提供商。BetterRecall 本身不会将结果发送到任何地方。",
  "Turns off: {0}.": "将关闭：{0}。",
  "Turns on AI Ask, AI Rule Assist and the Describe button for captures with an image.": "开启 AI 问答、AI 规则助手，以及包含图像的捕获的“描述”按钮。",
+ "Type the recovery code you saved to open your history. The forgotten passphrase stays until you change it: right after this, set Key protection to Automatic in Settings > Privacy & Security > Security.": "输入你保存的恢复代码即可打开历史记录。忘记的密码短语在你更改之前一直有效：打开后请立即在 设置 > 隐私和安全性 > 安全 中将“密钥保护”设为“自动”。",
  "Type the recovery code you saved. BetterRecall opens your history with it and protects the key again on this PC.": "输入你保存的恢复代码。BetterRecall 将用它打开历史记录并在此电脑上重新保护密钥。",
  "Type to search. Arrow keys move, Esc hides.": "输入以搜索。方向键移动，Esc 隐藏。",
  "Type what you remember: words on screen, an app, something that was said.": "输入你记得的内容：屏幕上的文字、应用或听到的话。",

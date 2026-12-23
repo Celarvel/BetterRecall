@@ -2056,6 +2056,7 @@
  "Turning this on lets the connected AI assistant search your history. If the assistant uses a cloud model, it sends the results it reads to its provider. BetterRecall itself does not send them anywhere.": "Bật tùy chọn này cho phép trợ lý AI đã kết nối tìm kiếm lịch sử của bạn. Nếu trợ lý dùng mô hình đám mây, nó sẽ gửi kết quả đọc được tới nhà cung cấp. Bản thân BetterRecall không gửi chúng đi đâu.",
  "Turns off: {0}.": "Tắt: {0}.",
  "Turns on AI Ask, AI Rule Assist and the Describe button for captures with an image.": "Bật Hỏi AI, Trợ lý quy tắc AI và nút Mô tả cho các bản ghi có hình ảnh.",
+ "Type the recovery code you saved to open your history. The forgotten passphrase stays until you change it: right after this, set Key protection to Automatic in Settings > Privacy & Security > Security.": "Nhập mã khôi phục bạn đã lưu để mở lịch sử. Cụm mật khẩu đã quên vẫn còn cho đến khi bạn đổi: ngay sau đó, đặt \"Bảo vệ khóa\" thành \"Tự động\" trong Cài đặt > Quyền riêng tư & bảo mật > Bảo mật.",
  "Type the recovery code you saved. BetterRecall opens your history with it and protects the key again on this PC.": "Nhập mã khôi phục bạn đã lưu. BetterRecall sẽ mở lịch sử và bảo vệ lại khóa trên PC này.",
  "Type to search. Arrow keys move, Esc hides.": "Nhập để tìm. Phím mũi tên để di chuyển, Esc để ẩn.",
  "Type what you remember: words on screen, an app, something that was said.": "Nhập điều bạn nhớ: chữ trên màn hình, ứng dụng hoặc câu đã nói.",

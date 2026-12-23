@@ -906,3 +906,101 @@ fn a_lost_tpm_key_still_asks_for_the_unlock_password_l2() {
     assert!(f.call(&mut ui, set).0);
     assert_eq!(KeyVault::MODE_PASSPHRASE, f.vault.protection());
 }
+
+#[test]
+fn a_forgotten_passphrase_is_replaced_with_the_recovery_code_r1() {
+    let _why = br_testwhy::why!("Optiplex 0.7.0 find 2: the locked screen offered no way to type the recovery code when a passphrase protects the key; this is the path it now uses: status and unlock work while the key is locked, wrong codes are limited, and the forgotten passphrase can be replaced");
+    let f = PortFixture::with_opts(common::ports::PortFixtureOpts {
+        key_protection: "passphrase",
+        load_silent: false,
+        store_open: false,
+        ..Default::default()
+    });
+    assert!(f.vault.unlock_with_passphrase("forgotten-passphrase"));
+    let code = f.vault.create_recovery_code().unwrap();
+    let fp = fingerprint(&f.vault);
+    let home = f.home.path().to_path_buf();
+    let open = |v: &Arc<KeyVault>| {
+        let v = v.clone();
+        br_core::EncryptedStore::open(&home, move || v.derive("betterrecall-sqlite").unwrap().to_vec(), None).unwrap()
+    };
+    let first = open(&f.vault);
+    first.set_meta("r1", Some("history")).unwrap();
+    first.close();
+    drop(first);
+
+    let settings = Arc::new(br_core::SettingsStore::load(&home));
+    let s = settings.clone();
+    let vault = Arc::new(KeyVault::new(&home, move || s.current(), None, false));
+    vault.set_tpm_provider_for_test(Arc::new(FakeTpm::default()));
+    vault.set_hello_available_for_test(true);
+    let now = clock();
+    let n = now.clone();
+    vault.set_now_for_test(move || *n.lock().unwrap());
+    assert!(!vault.try_load_silent().unwrap());
+    let agent = Arc::new(common::a3::FakeAgent::new());
+    agent.unlocked.store(false, Ordering::Release);
+    let store: Arc<Mutex<Option<Arc<br_core::EncryptedStore>>>> = Arc::default();
+    let st = store.clone();
+    let proc = CommandProcessor::new(br_core::CommandDeps {
+        settings: settings.clone(),
+        store: Arc::new(move || st.lock().unwrap().clone()),
+        keys: vault.clone(),
+        agent: agent.clone(),
+        embedder: Arc::new(common::a3::FakeEmbedder::new()),
+        thumbnailer: Arc::new(common::a3::FakeThumbs::new()),
+        purge_all: Arc::new(|_| 0),
+        purge_all_undeleted: None,
+        blobs: None,
+        home: Some(home.clone()),
+        password: None,
+        ai_key: None,
+        describer: None,
+        redactor: None,
+        chat_http: None,
+        chat_providers: None,
+    });
+    let mut ui = PortFixture::ui();
+    let mut call = |line: &str| {
+        let r = proc.handle(&mut ui, line, &CancelToken::none());
+        Envelope::parse(&r.line).unwrap()
+    };
+    let unlock = format!("recovery unlock {}", serde_json::json!({ "code": code }));
+
+    assert_eq!(Some(true), call("recovery").1.unwrap()["set"].as_bool(), "known while the key is locked");
+    let wrong = r#"recovery unlock {"code":"AAAAA-AAAAA-AAAAA-AAAAA-AAAAA-AAAAA"}"#;
+    assert_eq!(CommandProcessor::ERR_WRONG_RECOVERY_CODE, call(wrong).2.unwrap());
+    let limited = (0..10).any(|_| call(wrong).2.unwrap() != CommandProcessor::ERR_WRONG_RECOVERY_CODE);
+    assert!(limited, "wrong codes are limited");
+    assert!(!call(&unlock).0, "the right code waits too");
+    assert!(!vault.key_loaded());
+    *now.lock().unwrap() += ChronoDuration::hours(24);
+
+    let (ok, _, err) = call(&unlock);
+    assert!(ok, "{err:?}");
+    assert_eq!(fp, fingerprint(&vault));
+    assert_eq!(1, agent.key_recovered_calls.load(Ordering::SeqCst), "the agent is told to open the store");
+    let opened = open(&vault);
+    assert_eq!(Some("history".to_string()), opened.get_meta("r1").unwrap(), "the old history is readable");
+    *store.lock().unwrap() = Some(Arc::new(opened));
+    assert_eq!(KeyVault::MODE_PASSPHRASE, vault.protection(), "nothing weaker without the user");
+
+    agent.unlocked.store(false, Ordering::Release);
+    assert!(call(&unlock).0, "also after a lock, with the key still loaded");
+    agent.unlocked.store(true, Ordering::Release);
+
+    let (ok, _, err) = call(r#"settings set {"security":{"keyProtection":"auto"}}"#);
+    assert!(ok, "Automatic needs no old passphrase after the code: {err:?}");
+    let t = std::time::Instant::now();
+    while vault.protection() == KeyVault::MODE_PASSPHRASE {
+        assert!(t.elapsed() < Duration::from_secs(10), "the forgotten passphrase is still in place");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let (ok, _, err) = call(r#"passphrase rescue {"passphrase":"new-passphrase-1"}"#);
+    assert!(ok, "a new passphrase: {err:?}");
+    let s = settings.clone();
+    let next = KeyVault::new(&home, move || s.current(), None, false);
+    assert!(!next.unlock_with_passphrase("forgotten-passphrase"));
+    assert!(next.unlock_with_passphrase("new-passphrase-1"));
+    assert_eq!(fp, fingerprint(&next));
+}

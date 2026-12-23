@@ -23,7 +23,7 @@ use crate::fluent::icons::{LOCK, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption, subtitle};
 use crate::i18n::tr;
-use crate::mock::{AgentApi, EffectiveUnlockMode, effective_unlock_mode};
+use crate::mock::{AgentApi, AgentErrorKind, EffectiveUnlockMode, effective_unlock_mode};
 
 pub type UnlockCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -85,6 +85,23 @@ fn secret_hint(mode: EffectiveUnlockMode) -> &'static str {
     }
 }
 
+const CODE_TEXT: &str = "Type the recovery code you saved to open your history. The forgotten passphrase stays until you change it: right after this, set Key protection to Automatic in Settings > Privacy & Security > Security.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CodeOffer {
+    Hidden,
+    Link,
+    NoCode,
+}
+
+fn code_offer(mode: EffectiveUnlockMode, code_set: Option<bool>) -> CodeOffer {
+    match (mode, code_set) {
+        (EffectiveUnlockMode::Passphrase, Some(true)) => CodeOffer::Link,
+        (EffectiveUnlockMode::Passphrase, Some(false)) => CodeOffer::NoCode,
+        _ => CodeOffer::Hidden,
+    }
+}
+
 pub struct UnlockPanelView {
     agent: Arc<dyn AgentApi>,
     pass_input: Entity<InputState>,
@@ -93,7 +110,8 @@ pub struct UnlockPanelView {
     confirm_input: Entity<InputState>,
     code_input: Entity<InputState>,
     reset_open: bool,
-    recovery_set: bool,
+    code_open: bool,
+    recovery_set: Option<bool>,
     error: Option<String>,
     err_field: ErrField,
     busy: bool,
@@ -158,6 +176,13 @@ impl UnlockPanelView {
                 }
             },
         );
+        let sub_code = cx.subscribe_in(&code_input, window, |this, _, ev: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = ev
+                && this.code_open
+            {
+                this.submit_code(window, cx);
+            }
+        });
         let focus_handle = cx.focus_handle().tab_stop(true);
         let mut view = Self {
             agent,
@@ -167,7 +192,8 @@ impl UnlockPanelView {
             confirm_input,
             code_input,
             reset_open: false,
-            recovery_set: false,
+            code_open: false,
+            recovery_set: None,
             error: None,
             err_field: ErrField::Panel,
             busy: false,
@@ -177,7 +203,7 @@ impl UnlockPanelView {
             on_wipe_requested,
             focus_handle,
             page_scroll: gpui::ScrollHandle::new(),
-            _subscriptions: vec![sub, sub_pass_confirm, sub_confirm],
+            _subscriptions: vec![sub, sub_pass_confirm, sub_confirm, sub_code],
         };
         view.refresh(false, window, cx);
         view
@@ -196,7 +222,7 @@ impl UnlockPanelView {
         }
     }
 
-    pub fn refresh(&mut self, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn load_code_status(&mut self, cx: &mut Context<Self>) {
         if self.agent.is_live() {
             let agent = self.agent.clone();
             cx.spawn(async move |weak, cx| {
@@ -204,7 +230,8 @@ impl UnlockPanelView {
                     .background_spawn(async move {
                         agent.refresh_password_status();
                         agent.refresh_status();
-                        agent.recovery_status().set
+                        let set = agent.recovery_status().set;
+                        (set || agent.connection_state() == AgentErrorKind::None).then_some(set)
                     })
                     .await;
                 let _ = weak.update(cx, |this, cx| {
@@ -214,9 +241,14 @@ impl UnlockPanelView {
             })
             .detach();
         } else {
-            self.recovery_set = self.agent.recovery_status().set;
+            self.recovery_set = Some(self.agent.recovery_status().set);
         }
+    }
+
+    pub fn refresh(&mut self, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_code_status(cx);
         self.reset_open = false;
+        self.code_open = false;
         // PRIVACY: Wipe password, new-password, and recovery-code inputs on refresh so secrets never linger in UI state.
         for inp in [&self.pass_confirm_input, &self.new_input, &self.confirm_input, &self.code_input] {
             inp.update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
@@ -280,6 +312,57 @@ impl UnlockPanelView {
         };
         first.update(cx, |inp, cx| inp.focus(window, cx));
         cx.notify();
+    }
+
+    fn open_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.code_open = true;
+        self.error = None;
+        // PRIVACY: a half-typed passphrase does not wait behind the recovery code form.
+        self.pass_input.update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
+        self.code_input.update(cx, |inp, cx| inp.focus(window, cx));
+        cx.notify();
+    }
+
+    fn close_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.code_open = false;
+        self.error = None;
+        self.code_input.update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
+        self.pass_input.update(cx, |inp, cx| inp.focus(window, cx));
+        cx.notify();
+    }
+
+    fn submit_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let code = self.code_input.read(cx).value().trim().to_string();
+        if code.is_empty() {
+            self.set_error(tr("Enter your recovery code.").to_string(), ErrField::Code);
+            cx.notify();
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        cx.notify();
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = cx
+                .background_spawn(async move { agent.recovery_unlock(&code) })
+                .await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                match res {
+                    Ok(()) => {
+                        this.code_open = false;
+                        this.code_input.update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
+                        (this.on_unlocked)(window, cx);
+                    }
+                    Err(e) => this.set_error(e.message, ErrField::Code),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn submit_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -430,6 +513,9 @@ impl Render for UnlockPanelView {
 
         let lang = crate::i18n::current();
         if self.last_mode != Some(mode) || self.last_lang != lang {
+            if self.last_mode != Some(mode) && mode == EffectiveUnlockMode::Passphrase {
+                self.load_code_status(cx);
+            }
             self.last_mode = Some(mode);
             let hint = tr(secret_hint(mode));
             self.pass_input
@@ -451,10 +537,13 @@ impl Render for UnlockPanelView {
 
         let setup_mode = hello_missing && !pw_status.set;
         let reset_mode = mode == EffectiveUnlockMode::Password && self.reset_open;
-        let body_text = if reset_mode {
+        let code_mode = mode == EffectiveUnlockMode::Passphrase && self.code_open;
+        let body_text = if code_mode {
+            CODE_TEXT
+        } else if reset_mode {
             if pw_status.hello_available {
                 "Choose a new unlock password. Windows Hello confirms it is you."
-            } else if self.recovery_set {
+            } else if self.recovery_set == Some(true) {
                 "Enter your recovery code and choose a new unlock password."
             } else {
                 "This PC has no Windows Hello and no recovery code, so the password cannot be reset. You can delete everything and start over."
@@ -462,9 +551,10 @@ impl Render for UnlockPanelView {
         } else {
             body_text
         };
-        let reset_possible = pw_status.hello_available || self.recovery_set;
+        let reset_possible = pw_status.hello_available || self.recovery_set == Some(true);
         let new_form = setup_mode || (reset_mode && reset_possible);
-        let pass_mode = mode != EffectiveUnlockMode::Hello && !reset_mode;
+        let pass_mode = mode != EffectiveUnlockMode::Hello && !reset_mode && !code_mode;
+        let offer = code_offer(mode, self.recovery_set);
         let new_passphrase = mode == EffectiveUnlockMode::NewPassphrase;
         let show_less_secure = mode == EffectiveUnlockMode::Password && !reset_mode;
         let show_forgot = mode == EffectiveUnlockMode::Passphrase && self.on_wipe_requested.is_some();
@@ -483,7 +573,9 @@ impl Render for UnlockPanelView {
         let viewport_h = f32::from(window.viewport_size().height);
         let top = panel_top(viewport_h);
 
-        let unlock_mode_key: usize = if reset_mode {
+        let unlock_mode_key: usize = if code_mode {
+            3
+        } else if reset_mode {
             2
         } else if new_form {
             1
@@ -597,7 +689,42 @@ impl Render for UnlockPanelView {
                                 })),
                         )
                     })
-                    .when(!pass_mode && !setup_mode && !reset_mode, |col| {
+                    .when(code_mode, |col| {
+                        col.child(
+                            v_flex()
+                                .w_full()
+                                .gap(px(8.0))
+                                .child(render_fluent_text_box(
+                                    "unlock-recovery-input",
+                                    &self.code_input,
+                                    false,
+                                    false,
+                                    None,
+                                    window,
+                                    cx,
+                                ))
+                                .when_some(field_err(ErrField::Code), |p, e| p.child(err_line(e)))
+                                .child(
+                                    FluentButton::new("unlock-recovery-btn")
+                                        .accent()
+                                        .disabled(self.busy)
+                                        .size(px(392.0), px(32.0))
+                                        .label(tr("Open history"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.submit_code(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    div().w_full().flex().justify_center().child(
+                                        FluentHyperlinkButton::new("unlock-recovery-back", tr("Back to unlock"))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.close_code(window, cx);
+                                            })),
+                                    ),
+                                ),
+                        )
+                    })
+                    .when(!pass_mode && !setup_mode && !reset_mode && !code_mode, |col| {
                         col.child(
                             FluentButton::new("unlock-hello-btn")
                                 .accent()
@@ -675,6 +802,27 @@ impl Render for UnlockPanelView {
                                         .text_color(t.text_secondary),
                                     )
                                 })
+                                .when(offer == CodeOffer::Link, |p| {
+                                    p.child(
+                                        div().w_full().flex().justify_center().child(
+                                            FluentHyperlinkButton::new(
+                                                "unlock-recovery-link",
+                                                tr("Use a recovery code"),
+                                            )
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.open_code(window, cx);
+                                            })),
+                                        ),
+                                    )
+                                })
+                                .when(offer == CodeOffer::NoCode, |p| {
+                                    p.child(
+                                        caption(tr("No recovery code is set."))
+                                            .w_full()
+                                            .text_center()
+                                            .text_color(t.text_secondary),
+                                    )
+                                })
                                 .when(show_forgot, |p| {
                                     let on_wipe = self.on_wipe_requested.clone();
                                     p.child(
@@ -720,6 +868,23 @@ impl Render for UnlockPanelView {
                     .mode(ScrollbarMode::Always)
                     .styles(move |s| s.thumb(move |b| b.bg(thumb))),
             )
+    }
+}
+
+#[cfg(test)]
+mod code_offer_tests {
+    use super::{CodeOffer, code_offer};
+    use crate::mock::EffectiveUnlockMode as M;
+
+    #[test]
+    fn a_forgotten_passphrase_has_a_way_in_r1() {
+        let _why = br_testwhy::why!("Optiplex 0.7.0 find 2: with a passphrase the locked screen offered only to wipe everything; it offers the recovery code, and says so when there is none, but claims nothing before the agent answered");
+        assert_eq!(CodeOffer::Link, code_offer(M::Passphrase, Some(true)));
+        assert_eq!(CodeOffer::NoCode, code_offer(M::Passphrase, Some(false)));
+        assert_eq!(CodeOffer::Hidden, code_offer(M::Passphrase, None));
+        for m in [M::Hello, M::Password, M::NewPassphrase] {
+            assert_eq!(CodeOffer::Hidden, code_offer(m, Some(true)), "{m:?}");
+        }
     }
 }
 
