@@ -215,7 +215,7 @@ What was wrong, file and fix for each ID: `docs\v0.7.1-plan.md` section 1.
 - **B1** `e5721169`: Delete everything waits for a running rule save, so the rules do not come back.
 - **R2** `2ff15d18`: Thinning waits once per run for a busy image file.
 
-## After sweeps 21 and 22 (to `d15bde05`)
+## After sweeps 21 and 22 (to `19b325eb`)
 
 IDs: `D-` = decision of the user on 2026-12-23; `F` = sandbox test of Lite; `B` = first Optiplex pass; other IDs are findings of the reviews. The fixes of 0.7.0 after sweep 21 are included and listed in its changelog.
 
@@ -253,6 +253,16 @@ IDs: `D-` = decision of the user on 2026-12-23; `F` = sandbox test of Lite; `B` 
 - `35b9f543`: Honest duration of the test (5 to 30 minutes), Cancel in the download question, download progress on every page.
 - `59c1f3bc`: Home and the status bar say when a visible excluded window keeps screens out of the history. No app name is sent.
 
+### Review of the 0.7.0 fixes, and later finds
+
+- **V1** (medium, B13) `aa437dfa`: A failed question to Windows about MP4 files counted as "there is a video app", so Play opened nothing. No program for the type now means the own player.
+- **V2** (low, B17) `9a40dec8`: With text recognition off, the Redaction page and the guide say what redaction still covers (window titles, password boxes, speech in Full).
+- **V3** (low, B17) `619f731c`: The banner about missing text recognition can't be closed while it lasts.
+- **V4** (low, B17) `1017a096`: Windows text recognition without a usable language has its own warnings, `ocr-windows-language` (screens saved unredacted) and `ocr-windows-language-dropping` (screens not saved), with a button to the setting. It no longer counts as ready in the protections list.
+- **V5** (low, B15) `3457d4db`: When the pictures end before the clip does, the player looks once more 5 s earlier instead of staying black.
+- **B18** (medium, from 0.7.0) `87f5f878`: Uninstalling a model waits for the worker and tries again while files are open.
+- **B19** (low to medium) `00805d60`: The search window repeats a search whose meaning part timed out after 4, 8 and 16 s, as long as the same text stands there. Selection and scroll position stay. While the viewer is open it waits.
+
 ## Tests and texts
 
 - `8d28b5bf`: The capture interval test follows the worker setting; the desktop handle test runs without an input desktop (A10, A2 of sweep 20).
@@ -265,12 +275,18 @@ IDs: `D-` = decision of the user on 2026-12-23; `F` = sandbox test of Lite; `B` 
 - Hand-check builds (`docs\v0.7.1-plan.md` section 2): planned, not started.
 - R11 of sweep 20, second test (`a_crash_with_both_lanes_busy_blames_the_first_op_of_each_lane`): 1500 runs without a failure, cause not found, nothing changed.
 - H8 of sweep 20 was already fixed in 0.7.0. E6 and F9 of sweep 21 were refuted.
-- B16: the worker in Lite uses 1029 to 1287 MB where its limit is 1024 MB. B18: uninstalling a model fails while its file is in use. Both open.
+- B16: the worker in Lite uses 1029 to 1287 MB where its limit is 1024 MB. Open.
+- G1 (low): rules with a `transcript` trigger or `entity = "person"` are accepted in Lite without a hint and never run. Open.
+- G2 (low): a write path with `%USERPROFILE%` is accepted at import and fails at each run ("write path must be absolute"). Open.
+- Low, open: "Set a password" in the question of D-10 leaves the focus on Next, not in the password box.
+- G3: a window process ended by another program with an error code counts as a crash and comes back once. Stays as it is.
 - An update that replaces a withdrawn signing key also waits on a metered connection; the warning is shown.
 - Findings moved to 0.8.x with the reason: `docs\v0.7.1-plan.md` section 3 and `docs\v0.8.0-plan.md` section 4.
 
 ## Checked
 
-- Full run at `a9824a3d`: 2917 passed, 0 failed; clippy clean; conformance 44 passed, 0 failed. `d15bde05` (banner of B17) came after it: the tests of `br-ui` and `br-agent` passed, the rest was not run again. Run all of them on the commit that gets signed.
+- **Code commit to sign: TO BE FILLED IN** (code so far: `19b325eb`).
+- **Full run on that commit: TO BE FILLED IN** (tests, clippy, conformance).
+- Earlier full run at `a9824a3d`: 2917 passed, 0 failed; clippy clean; conformance 44 passed, 0 failed.
 - Optiplex, first pass with `1f5335df`: update from 0.7.0, refused downgrade, pause by an AI client, menus, export, long rule prompt, text recognition in five languages, Lite install, guide, search, MCP tools and greyed settings passed.
 - Not tested by hand: the fixes after the first pass and the checks in `docs\v0.7.1-plan.md`, after those of 0.7.0.
