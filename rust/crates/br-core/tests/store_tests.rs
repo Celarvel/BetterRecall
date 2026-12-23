@@ -2491,3 +2491,26 @@ fn filtered_text_search_looks_at_every_match_and_ties_are_newest_first() {
     let plain = find(&|_| {});
     assert_eq!((shot, "s_5999", "s_5998"), (plain[0].clone(), plain[1].as_str(), plain[2].as_str()));
 }
+
+#[test]
+fn a_delete_by_the_user_removes_saved_rule_variables_d1() {
+    let _why = br_testwhy::why!("D-1: Recall Gate variables can hold captured text and stayed in the database after a delete, also with Recall Gate off; every delete by the user removes them in the same step, retention does not");
+    let t = TempStore::new();
+    let now = Utc::now();
+    let id = add_ready(t.store(), now - ChronoDuration::hours(1), "Acme invoice", &vec_seeded(1), "chrome.exe", true);
+    let key = br_core::GATE_VARS_META_KEY;
+    let put = || t.store().set_meta(key, Some("{\"last\":\"Acme invoice\"}")).unwrap();
+    let kept = || t.store().get_meta(key).unwrap().is_some();
+    put();
+    t.store().run_maintenance(&Settings::default(), true).unwrap();
+    assert!(kept(), "retention keeps them");
+    t.store().purge(&PurgeScope::for_id("s_none")).unwrap();
+    assert!(kept(), "nothing was deleted");
+    t.store().purge(&PurgeScope::for_id(&id)).unwrap();
+    assert!(!kept(), "one capture");
+    for scope in [PurgeScope::last(ChronoDuration::minutes(5)), PurgeScope::for_app("none.exe"), PurgeScope::for_site("none.example")] {
+        put();
+        t.store().purge(&scope).unwrap();
+        assert!(!kept(), "{}", scope.kind);
+    }
+}

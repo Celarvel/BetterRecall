@@ -37,7 +37,7 @@ use crate::native::{idle_milliseconds, to_wide_z};
 use crate::privacy::{RedactionOptions, Redactor};
 use crate::util::AgentLog;
 
-const VARS_META_KEY: &str = "recall_gate_vars";
+const VARS_META_KEY: &str = br_core::GATE_VARS_META_KEY;
 const IDLE_AFTER_MS: i64 = 5 * 60 * 1000;
 const MAX_RULES_BYTES: usize = 1024 * 1024;
 const IPC_VERBS: [&str; 14] = [
@@ -142,12 +142,15 @@ impl GateHost for Bridge {
         audit_integration(&self.core, verb, ok);
     }
 
-    fn save_vars(&self, vars_json: &str) {
-        if let Some(st) = self.core.store()
-            && let Err(e) = st.set_meta(VARS_META_KEY, Some(vars_json))
-        {
+    fn save_vars(&self, vars_json: &str) -> bool {
+        let Some(st) = self.core.store() else {
+            return false;
+        };
+        if let Err(e) = st.set_meta(VARS_META_KEY, Some(vars_json)) {
             AgentLog::warn_err("recall gate vars save failed", &e.to_string());
+            return false;
         }
+        true
     }
 
     fn screenshot(&self, rule: &str, req: &ShotRequest, cancel: &std::sync::atomic::AtomicBool) -> Result<ShotImage, String> {
@@ -365,6 +368,8 @@ pub struct GateRuntime {
     inner: Mutex<Inner>,
     // LOCK: held from reading the rules to saving them, and while the watcher compares the file; always taken before `inner`, never while `inner` is held.
     rules_file: Mutex<()>,
+    // LOCK: held while an engine starts from the saved variables or stops and saves them, and while a delete clears them, so no engine brings deleted ones back; taken after `rules_file` and before `inner`.
+    vars_gate: Mutex<()>,
     me: Mutex<Weak<GateRuntime>>,
 }
 
@@ -377,6 +382,7 @@ impl GateRuntime {
             shots,
             inner: Mutex::new(Inner::default()),
             rules_file: Mutex::new(()),
+            vars_gate: Mutex::new(()),
             me: Mutex::new(Weak::new()),
         });
         *rt.me.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&rt);
@@ -407,14 +413,25 @@ impl GateRuntime {
     }
 
     pub fn on_purged(&self, n: &PurgeNotice) {
-        if let Some(engine) = &self.lock().engine {
+        let _vars = self.vars_gate();
+        let engine = self.lock().engine.clone();
+        if let Some(engine) = engine {
             engine.drop_held(HeldDrop::Purge {
                 ids: n.ids.iter().cloned().collect(),
                 from: n.from.map(|t| t.timestamp_millis()),
                 to: n.to.map(|t| t.timestamp_millis()),
                 by_user: n.by_user(),
             });
+        } else if n.by_user()
+            && let Some(st) = self.core.store()
+            && let Err(e) = st.set_meta(VARS_META_KEY, None)
+        {
+            AgentLog::warn_err("recall gate vars clear failed", &e.to_string());
         }
+    }
+
+    fn vars_gate(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.vars_gate.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -488,9 +505,11 @@ impl GateRuntime {
         };
         if !on {
             self.reset_watch();
+            let vars = self.vars_gate();
             let engine = self.lock().engine.take();
             if let Some(e) = engine {
                 e.shutdown();
+                drop(vars);
                 AgentLog::info("recall gate turned off, rules stopped");
             }
             super::gate::integrations::clear_all_alerts();
@@ -503,6 +522,7 @@ impl GateRuntime {
             return;
         };
         let rules = self.lock().rules.clone();
+        let _vars = self.vars_gate();
         let engine = self.spawn_engine(&store, rules.as_ref());
         let mut g = self.lock();
         if g.engine.is_some() || !g.enabled || !g.loaded {
@@ -554,6 +574,7 @@ impl GateRuntime {
             }
             None => None,
         };
+        let vars = self.vars_gate();
         let engine = self.lock().enabled.then(|| self.spawn_engine(&store, rules.as_ref()));
         let me = self.me.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let me_scan = me.clone();
@@ -595,6 +616,7 @@ impl GateRuntime {
             g.rules.as_ref().map(|r| r.rule_names().len()).unwrap_or(0)
         ));
         drop(g);
+        drop(vars);
         drop(file);
         self.clear_unused_integration_alerts();
     }
@@ -610,6 +632,7 @@ impl GateRuntime {
         shots::cancel_all();
         crate::host::gate_signals::set_wanted(0);
         crate::host::gate_signals::clear();
+        let vars = self.vars_gate();
         let (engine, watcher, edits) = {
             let mut g = self.lock();
             g.loaded = false;
@@ -618,11 +641,12 @@ impl GateRuntime {
             }
             (g.engine.take(), g.watcher.take(), std::mem::take(&mut g.edits))
         };
-        if let Some(w) = watcher {
-            w.stop();
-        }
         if let Some(e) = engine {
             e.shutdown();
+        }
+        drop(vars);
+        if let Some(w) = watcher {
+            w.stop();
         }
         super::gate::integrations::clear_all_alerts();
         for (_, p) in edits {

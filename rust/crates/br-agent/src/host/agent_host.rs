@@ -3239,6 +3239,17 @@ impl AgentHost {
         };
         if let Err(ref e) = res {
             AgentLog::warn_err("panic purge failed, tried again until it works", &e.to_string());
+            // PRIVACY: a purge that failed or found the store closed tells nobody, so the rule variables in memory go now; the retry clears the saved ones.
+            if let Some(g) = self.gate_rt() {
+                g.on_purged(&PurgeNotice {
+                    reason: "purge".to_string(),
+                    ids: Vec::new(),
+                    from: scope.from,
+                    to: scope.to,
+                    newest: None,
+                    scope: None,
+                });
+            }
             self.owed_purges
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())

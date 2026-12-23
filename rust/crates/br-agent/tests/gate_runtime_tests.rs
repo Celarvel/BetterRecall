@@ -457,3 +457,54 @@ fn a_review_does_not_outlive_a_rule_change_elsewhere() {
     assert!(again.contains("Write-Output a") && again.contains("Write-Output b"), "{again}");
     apply().unwrap();
 }
+
+const VAR_RULES: &str = r#"[vars]
+last = "empty"
+
+[[rule]]
+name = "keep"
+trigger = { capture = true }
+step = [{ set = { last = "payload.text" } }]
+
+[[rule]]
+name = "say"
+trigger = { active = true }
+step = [{ notify = { text = "last {{ state.last }}" } }]
+"#;
+
+#[test]
+fn a_delete_by_the_user_clears_rule_variables_d1() {
+    let _why = br_testwhy::why!("D-1: a rule variable that holds captured text survived a panic delete and a normal delete, in memory and in the database; both put every variable back to its value in the rules file, retention leaves them");
+    let notice = |reason: &str| PurgeNotice {
+        reason: reason.to_string(),
+        ids: Vec::new(),
+        from: None,
+        to: None,
+        newest: None,
+        scope: None,
+    };
+    let rig = Rig::new(VAR_RULES);
+    let saved = || rig.core.store().unwrap().get_meta(br_core::GATE_VARS_META_KEY).unwrap().unwrap_or_default();
+    rig.rt.event(seen("a", "SECRET"));
+    assert!(until(|| saved().contains("SECRET"), Duration::from_secs(20)), "{}", saved());
+
+    rig.rt.on_purged(&notice("retention"));
+    rig.rt.event(GateEvent::Active);
+    assert!(until(|| rig.saw("last SECRET"), Duration::from_secs(10)));
+
+    rig.rt.on_purged(&notice("purge"));
+    assert!(until(|| saved().contains("empty"), Duration::from_secs(5)), "{}", saved());
+    assert!(!saved().contains("SECRET"));
+    rig.rt.event(GateEvent::Active);
+    assert!(until(|| rig.saw("last empty"), Duration::from_secs(10)));
+
+    rig.rt.event(seen("b", "SECRET2"));
+    std::thread::sleep(Duration::from_millis(300));
+    rig.rt.on_purged(&notice("purge"));
+    rig.rt.set_enabled(false);
+    assert!(!saved().contains("SECRET"), "a value that was not saved yet: {}", saved());
+
+    rig.core.store().unwrap().set_meta(br_core::GATE_VARS_META_KEY, Some("{\"last\":\"SECRET\"}")).unwrap();
+    rig.rt.on_purged(&notice("purge"));
+    assert_eq!("", saved(), "Recall Gate is off");
+}

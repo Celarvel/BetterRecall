@@ -69,6 +69,7 @@ pub(crate) const ALL_KINDS: i32 = 7;
 
 const SWEEP_BATCH: usize = 500;
 const RRF_K: usize = 60;
+pub const GATE_VARS_META_KEY: &str = "recall_gate_vars";
 const FTS_CANDIDATES: usize = 200;
 const VECTOR_SCAN_TOP: usize = 400;
 const VECTOR_KEEP: usize = 200;
@@ -2405,6 +2406,16 @@ impl EncryptedStore {
                     keep_first(
                         &mut failed,
                         delete_history_containing_locked(st.w()?, &Self::history_needles(scope)),
+                    );
+                }
+                // PRIVACY: rule variables can hold captured text and nothing says which capture it came from, so every delete by the user clears them all.
+                if n > 0 || matches!(scope.kind.as_str(), "last" | "range" | "app" | "site") {
+                    keep_first(
+                        &mut failed,
+                        st.w()?.execute(
+                            "DELETE FROM meta WHERE k = $k",
+                            &[("$k", Value::Text(GATE_VARS_META_KEY))],
+                        ),
                     );
                 }
                 checkpoint_locked(&st);

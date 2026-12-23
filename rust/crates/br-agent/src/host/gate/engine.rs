@@ -89,7 +89,7 @@ pub trait GateHost: Send + Sync + 'static {
     fn ipc(&self, rule: &str, line: &str, relock_ok: bool) -> Result<String, String>;
     fn notify(&self, title: &str, text: &str);
     fn log(&self, level: GateLogLevel, line: &str);
-    fn save_vars(&self, vars_json: &str);
+    fn save_vars(&self, vars_json: &str) -> bool;
     fn missed_while_paused(&self, _rule: &str) {}
     fn audit(&self, _verb: &str, _ok: bool) {}
     fn screenshot(&self, _rule: &str, _req: &ShotRequest, _cancel: &AtomicBool) -> Result<ShotImage, String> {
@@ -238,6 +238,10 @@ impl HeldDrop {
 
     fn unknown(&self) -> bool {
         matches!(self, HeldDrop::Panic | HeldDrop::Purge { by_user: true, .. })
+    }
+
+    fn clears_vars(&self) -> bool {
+        matches!(self, HeldDrop::Purge { by_user: true, .. })
     }
 
     fn hits_firing(&self, fire: &Firing) -> bool {
@@ -1359,7 +1363,9 @@ struct Scheduler {
     host: Arc<dyn GateHost>,
     cfg: GateConfig,
     vars: HashMap<String, Value>,
+    var_defaults: HashMap<String, Value>,
     vars_dirty: bool,
+    vars_clear_owed: bool,
     vars_save_scheduled: bool,
     rules: Vec<RuleRuntime>,
     rule_index: HashMap<String, usize>,
@@ -1404,7 +1410,9 @@ impl Scheduler {
             host,
             cfg,
             vars,
+            var_defaults: HashMap::new(),
             vars_dirty: false,
+            vars_clear_owed: false,
             vars_save_scheduled: false,
             rules: Vec::new(),
             rule_index: HashMap::new(),
@@ -1761,6 +1769,7 @@ impl Scheduler {
             new_vars.insert(k.clone(), val);
         }
         self.vars = new_vars;
+        self.var_defaults = set.vars.clone();
         let before_taint = self.tainted_vars.len();
         self.tainted_vars.retain(|k, _| self.vars.contains_key(k));
         if self.tainted_vars.len() != before_taint {
@@ -2022,6 +2031,9 @@ impl Scheduler {
         }
         if dropped > 0 {
             self.host.log(GateLogLevel::Info, &format!("gate dropped {dropped} held runs"));
+        }
+        if what.clears_vars() {
+            self.clear_vars();
         }
         for idx in 0..self.rules.len() {
             self.drain_rule_queue(idx);
@@ -4644,10 +4656,26 @@ impl Scheduler {
     }
 
     fn persist_vars(&mut self) {
-        if let Some(s) = format_persisted_vars(&self.vars, &self.tainted_vars) {
-            self.host.save_vars(&s);
-        }
+        let saved = format_persisted_vars(&self.vars, &self.tainted_vars).is_some_and(|s| self.host.save_vars(&s));
         self.vars_dirty = false;
+        if saved {
+            self.vars_clear_owed = false;
+        } else if self.vars_clear_owed {
+            self.mark_vars_dirty();
+        }
+    }
+
+    // PRIVACY: every variable goes back to its value in the rules file, also a clean one: nothing records where a value came from before its mark. The saved copy is replaced at once, and again until it works.
+    fn clear_vars(&mut self) {
+        self.vars = self.var_defaults.clone();
+        self.tainted_vars.clear();
+        for run in self.runs.values_mut() {
+            if let Some(dry) = &mut run.dry_vars {
+                *dry = self.var_defaults.clone();
+            }
+        }
+        self.vars_clear_owed = true;
+        self.persist_vars();
     }
 
     fn record_and_advance(&mut self, run_id: u64, step: String, result: &str) {
@@ -5525,8 +5553,9 @@ mod tests {
             self.notes.lock().unwrap().push(text.to_string());
         }
         fn log(&self, _level: GateLogLevel, _line: &str) {}
-        fn save_vars(&self, vars_json: &str) {
+        fn save_vars(&self, vars_json: &str) -> bool {
             *self.vars.lock().unwrap() = vars_json.to_string();
+            true
         }
     }
 
