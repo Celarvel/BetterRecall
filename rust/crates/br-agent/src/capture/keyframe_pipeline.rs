@@ -349,6 +349,7 @@ struct MaskState {
     worker_starting: bool,
     ocr_loading: bool,
     answered_run: Option<u64>,
+    loading_since: Option<(u64, i64)>,
     all_unchecked_since: i64,
     no_text_masks: bool,
     ocr_missing: bool,
@@ -924,6 +925,7 @@ pub struct KeyframePipeline {
 impl KeyframePipeline {
     pub const OCR_TIMEOUT: Duration = Duration::from_secs(30);
     pub const READS_WORKING_MS: i64 = 60_000;
+    pub const LOADING_FAILS_AFTER_MS: i64 = 300_000;
     pub const MAX_OCR_TIMEOUT_FACTOR: u32 = 4;
     pub const CHANNEL_CAPACITY: usize = 6;
     pub const HOLD_PER_MONITOR: usize = 3;
@@ -1010,6 +1012,7 @@ impl KeyframePipeline {
                 worker_starting: false,
                 ocr_loading: false,
                 answered_run: None,
+                loading_since: None,
                 all_unchecked_since: 0,
                 no_text_masks: false,
                 ocr_missing: false,
@@ -2634,6 +2637,9 @@ fn read_ocr(
         let first = {
             let mut ms = inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
             let first = ms.answered_run != Some(run);
+            if first && ms.loading_since.is_none_or(|(r, _)| r != run) {
+                ms.loading_since = Some((run, inner.now()));
+            }
             if first && !inner.ocr_health.failing() {
                 ms.ocr_loading = true;
             }
@@ -2658,11 +2664,33 @@ fn read_ocr(
             &tok,
         );
         cs.cancel();
+        let mut stuck = false;
         if first || !matches!(read_res, Err(WorkerError::Cancelled)) {
             let loading = matches!(read_res, Err(ref e) if e.model_loading());
             let mut ms = inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
-            ms.ocr_loading = loading;
+            if loading {
+                let now = inner.now();
+                let (_, since) = *ms.loading_since.get_or_insert((run, now));
+                stuck = now - since >= KeyframePipeline::LOADING_FAILS_AFTER_MS;
+            } else if !matches!(read_res, Err(WorkerError::Cancelled)) {
+                ms.loading_since = None;
+            }
+            ms.ocr_loading = loading && !stuck;
             ms.answered_run = (!loading).then_some(run);
+        }
+        // PRIVACY: a load that never ends would drop every screen in silence, so after a while it counts as a failed read, which has a banner and a notification.
+        if stuck {
+            return OcrReadOutcome {
+                result: None,
+                permanent: false,
+                timed_out: false,
+                loading: false,
+                first: false,
+                why: format!(
+                    "the model is still loading after {} minutes",
+                    KeyframePipeline::LOADING_FAILS_AFTER_MS / 60_000
+                ),
+            };
         }
         match read_res {
             Ok(r) => {

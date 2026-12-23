@@ -4177,6 +4177,55 @@ fn the_first_read_of_a_worker_counts_as_starting_while_it_waits_for_the_model() 
 }
 
 #[test]
+fn a_load_that_never_ends_counts_as_failing() {
+    let _why = br_testwhy::why!("B20-P1: when the graphics or NPU driver hung while the OCR model loaded, every read answered 'Model loading' for ever, so no screen was saved and nobody was told; after 5 minutes it counts as a failed read, a slow first load does not, and a finished load starts the time again");
+    let loading = || Err(WorkerError::Reply("Model loading: ocr.".to_string()));
+    let reader = SwitchReader::with_answer(loading);
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(p3_settings),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    let now = Arc::new(AtomicI64::new(10_000));
+    let now_cb = now.clone();
+    pipe.set_clock_for_test(Arc::new(move || now_cb.load(Ordering::Acquire)));
+    let mut n = 0;
+    let mut read = |times: i64| {
+        for _ in 0..times {
+            n += 1;
+            let before = pipe.ocr_read() + pipe.redact_dropped();
+            pipe.post(white_grab(0, 64, 32, None, n, None));
+            assert!(until(
+                || pipe.ocr_read() + pipe.redact_dropped() == before + 1,
+                Duration::from_secs(20)
+            ));
+        }
+    };
+    read(1);
+    now.fetch_add(KeyframePipeline::LOADING_FAILS_AFTER_MS - 1, Ordering::AcqRel);
+    read(OcrHealth::FAILING_AFTER);
+    assert!(!pipe.ocr_health().failing() && pipe.worker_starting());
+
+    reader.set_answer(|| Ok(card_ocr_result(10, 10, false)));
+    read(1);
+    now.fetch_add(KeyframePipeline::LOADING_FAILS_AFTER_MS, Ordering::AcqRel);
+    reader.set_answer(loading);
+    read(OcrHealth::FAILING_AFTER);
+    assert!(!pipe.ocr_health().failing(), "a new load has its own 5 minutes");
+
+    now.fetch_add(KeyframePipeline::LOADING_FAILS_AFTER_MS, Ordering::AcqRel);
+    read(OcrHealth::FAILING_AFTER);
+    assert!(pipe.ocr_health().failing() && !pipe.worker_starting());
+    assert!(pipe.masks_unchecked());
+    pipe.stop();
+}
+
+#[test]
 fn full_queue_keeps_the_newest_grab_so_the_screen_gets_checked() {
     let _why = br_testwhy::why!("fd6d97b: a full OCR queue dropped new grabs leaving screens unchecked; superseding with the newest grab ensures the monitor becomes checked (agents.md 5)");
     let reader = BlockedReader::new();
