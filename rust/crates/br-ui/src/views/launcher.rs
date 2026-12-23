@@ -1473,7 +1473,7 @@ impl LauncherView {
                         }
                         this.retry_visual_search(resp.degraded.as_deref(), cx);
                     }
-                    Err(_) if retry => {}
+                    Err(_) if retry => this.retry_visual_search(Some("vector"), cx),
                     Err(err) => {
                         this.pending_open_menu = false;
                         this.drop_viewer(cx);
