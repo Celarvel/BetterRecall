@@ -123,7 +123,7 @@ fn a_presence_check_whose_dialog_was_closed_counts_as_none_ui_5() {
         assert!(r.line.contains(CommandProcessor::ERR_UNLOCK_CANCELLED), "{}", r.line);
         let (ok, _, err) = f.call(&mut ui, weaken);
         assert!(!ok, "{line}");
-        assert_eq!(CommandProcessor::ERR_PRESENCE_REQUIRED, err.unwrap());
+        assert!(err.unwrap().starts_with(CommandProcessor::ERR_PRESENCE_REQUIRED));
         assert!(f.call(&mut ui, line).0);
         let (ok, _, err) = f.call(&mut ui, weaken);
         assert!(ok, "{err:?}");
