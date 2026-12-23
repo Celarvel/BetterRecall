@@ -755,6 +755,9 @@ impl GateEditor {
                     chips = chips.child(b.on_click(cx.listener(move |this, _, window, cx| this.set_trigger_source(src, window, cx))));
                 }
                 col = col.child(chips);
+                if crate::views::gate_page::never_runs(&g.trigger_text(), &self.agent.settings()) {
+                    col = col.child(caption(tr("Never runs in BetterRecall Lite")).text_color(t.system_caution));
+                }
                 let enabled = g.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
                 let locked_follows = g.get("while_locked").is_none();
                 let locked = graph::runs_while_locked(g.get("while_locked"), self.agent.settings().ipc.work_while_locked);
