@@ -195,11 +195,12 @@ impl ResourceLimits {
     }
 
     pub fn worker_mb_on(edition: &str, total_ram_mb: f64) -> u64 {
-        if edition.eq_ignore_ascii_case("lite") {
-            1024
+        let models = if edition.eq_ignore_ascii_case("lite") {
+            1024.0
         } else {
-            (br_contracts::hw_balance::ram_budget_mb(total_ram_mb) + 512.0).round() as u64
-        }
+            br_contracts::hw_balance::ram_budget_mb(total_ram_mb)
+        };
+        (models + 512.0).round() as u64
     }
 }
 
@@ -530,11 +531,11 @@ mod tests {
         let _why = br_testwhy::why!("29ea0a0 / 7cde3b5 / 97e89a6: single job peaks and shared GPU memory caused false worker over-limit warnings; check private memory for 2 consecutive samples");
         let mut s = Settings::default();
         s.inference.edition = "lite".into();
-        assert_eq!(1024, ResourceLimits::from_settings(&s).worker_mb);
+        assert_eq!(1536, ResourceLimits::from_settings(&s).worker_mb);
         s.inference.edition = "full".into();
         assert_eq!(3072, ResourceLimits::worker_mb_on("full", 16384.0));
         assert_eq!(6656, ResourceLimits::worker_mb_on("full", 65536.0));
-        assert_eq!(1024, ResourceLimits::worker_mb_on("lite", 65536.0));
+        assert_eq!(1536, ResourceLimits::worker_mb_on("lite", 65536.0));
 
         let l = ResourceLimits {
             agent_private_mb: 1024,
