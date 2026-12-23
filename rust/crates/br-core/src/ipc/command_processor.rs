@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use br_contracts::edition::{Edition, InstallChoice, install_choice};
 use br_contracts::gate_names::{GATE_RULE_NAME_ERROR, gate_rule_and_payload, gate_rule_arg};
 use br_contracts::{
     AgentStatus, AiDefaults, AiStatus, AuditEntry, BenchReport, CaptureDetail, CaptureKind,
@@ -3229,21 +3230,44 @@ impl CommandProcessor {
         format!("{what} still on disk. BetterRecall tries again within the hour and at the next start.")
     }
 
+    pub fn replays_kept_text(from_that_time: Option<usize>, edition: Edition, build: u32) -> String {
+        let one = from_that_time == Some(1);
+        let kept = match from_that_time {
+            Some(1) => "1 saved replay from that time was kept.".to_string(),
+            Some(n) => format!("{n} saved replays from that time were kept."),
+            None => "Saved replays were not changed.".to_string(),
+        };
+        let it = if one { "it" } else { "them" };
+        let everything = "use Delete everything, which also deletes your history.";
+        let how = match (edition, install_choice(build), from_that_time) {
+            (Edition::Full, _, Some(_)) => format!("You can delete {it} on the Replays page."),
+            (Edition::Full, _, None) => "If one shows what you deleted, delete it on the Replays page.".to_string(),
+            (Edition::Lite, InstallChoice::Both, Some(_)) => {
+                format!("To delete {it}, switch to the full BetterRecall and use its Replays page, or {everything}")
+            }
+            (Edition::Lite, InstallChoice::Both, None) => format!(
+                "If one shows what you deleted, switch to the full BetterRecall and delete it on its Replays page, or {everything}"
+            ),
+            (Edition::Lite, _, Some(_)) => format!("To delete {it}, {everything}"),
+            (Edition::Lite, _, None) => format!("If one shows what you deleted, {everything}"),
+        };
+        format!("{kept} {how}")
+    }
+
     fn tell_replays_kept(&self, scope: &PurgeScope, purged: usize) {
-        let text = match (scope.kind.as_str(), scope.from, scope.to) {
+        let count = match (scope.kind.as_str(), scope.from, scope.to) {
             ("last" | "range", Some(from), Some(to)) => {
                 let clips = self.d.agent.list_replays();
                 match clips.iter().filter(|c| c.overlaps(from, to)).count() {
                     0 => return,
-                    1 => "1 saved replay from that time was kept. You can delete it on the Replays page.".to_string(),
-                    n => format!("{n} saved replays from that time were kept. You can delete them on the Replays page."),
+                    n => Some(n),
                 }
             }
-            ("app" | "site", ..) if purged > 0 && !self.d.agent.list_replays().is_empty() => {
-                "Saved replays were not changed. If one shows what you deleted, delete it on the Replays page.".to_string()
-            }
+            ("app" | "site", ..) if purged > 0 && !self.d.agent.list_replays().is_empty() => None,
             _ => return,
         };
+        let edition = Edition::parse(&self.settings().inference.edition);
+        let text = Self::replays_kept_text(count, edition, win32::windows_build());
         self.d.agent.notify_privacy("Saved replays kept", &text);
     }
 
