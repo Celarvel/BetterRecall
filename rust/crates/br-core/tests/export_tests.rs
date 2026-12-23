@@ -387,7 +387,7 @@ fn capture_export_lists_its_partial_while_it_runs() {
         },
         |kf, _| {
             let content = fs::read_to_string(ExportJournal::path_for(t.home.path())).expect("read");
-            listed = content.lines().map(ToOwned::to_owned).collect();
+            listed = content.lines().filter(|l| !l.starts_with('>')).map(ToOwned::to_owned).collect();
             kf
         },
         None,
