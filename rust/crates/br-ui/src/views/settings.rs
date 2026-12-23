@@ -209,7 +209,7 @@ fn key_id(prefix: &'static str, key: &'static str) -> ElementId {
 enum SettingsDialog {
     ConfirmCloudEnable { provider_label: String },
     ConfirmCloudProvider { provider: String },
-    ConfirmCloudModel { model: String },
+    ConfirmCloudModel { model: String, save: bool },
     ConfirmGateEnable,
     ConfirmShotsEnable,
     ConfirmShotsNoConfirm,
@@ -405,11 +405,19 @@ fn provider_ends_guarantee(original: &crate::mock::Settings, working: &crate::mo
     crate::mock::ai_ends_guarantee(&next) && !accepted(&working.ai) && !accepted(&original.ai)
 }
 
-fn local_model_ends_guarantee(original: &crate::mock::Settings, working: &crate::mock::Settings, picked: &str) -> bool {
-    let mut next = working.ai.clone();
-    next.model = picked.to_string();
-    let accepted = |ai: &crate::mock::AiSettings| crate::mock::local_ai_in_cloud(ai) && ai.model == picked;
-    crate::mock::local_ai_in_cloud(&next) && !accepted(&working.ai) && !accepted(&original.ai)
+// PRIVACY: `leaves_pc` comes from the server's own list when it has the model, since a name alone does not show every model that runs in the cloud.
+fn local_model_ends_guarantee(
+    original: &crate::mock::Settings,
+    working: &crate::mock::Settings,
+    picked: &str,
+    leaves_pc: bool,
+    accepted: Option<&str>,
+) -> bool {
+    let local = |ai: &crate::mock::AiSettings| ai.enabled && ai.provider == br_contracts::AiDefaults::LOCAL;
+    leaves_pc
+        && local(&working.ai)
+        && accepted != Some(picked)
+        && !(local(&original.ai) && original.ai.model.trim() == picked)
 }
 
 fn dialog_drops_on_lock(d: &SettingsDialog) -> bool {
@@ -499,6 +507,7 @@ pub struct SettingsShellView {
     ai_key_error: Option<String>,
     local_key_input: Entity<InputState>,
     local_probe: Option<crate::mock::LocalAiProbe>,
+    cloud_model_accepted: Option<String>,
     local_error: Option<String>,
     local_found: Option<Vec<crate::mock::LocalAiFound>>,
     local_sync_pending: bool,
@@ -655,6 +664,7 @@ impl SettingsShellView {
             ai_key_error: None,
             local_key_input,
             local_probe: None,
+            cloud_model_accepted: None,
             local_error: None,
             local_found: None,
             local_sync_pending: false,
@@ -1722,6 +1732,13 @@ impl SettingsShellView {
             };
             self.save_bar = Some((InfoBarSeverity::Error, msg));
             self.reembed_confirmed = None;
+            cx.notify();
+            return;
+        }
+
+        let model = self.editor.working.ai.model.trim().to_string();
+        if self.cloud_model_needs_consent(&model) {
+            self.dialog = Some(SettingsDialog::ConfirmCloudModel { model, save: true });
             cx.notify();
             return;
         }
@@ -3441,7 +3458,20 @@ impl SettingsShellView {
     }
 
     fn local_model_leaves_pc(&self) -> bool {
-        let model = self.editor.working.ai.model.trim();
+        self.model_leaves_pc(self.editor.working.ai.model.trim())
+    }
+
+    fn cloud_model_needs_consent(&self, model: &str) -> bool {
+        local_model_ends_guarantee(
+            &self.editor.original,
+            &self.editor.working,
+            model,
+            self.model_leaves_pc(model),
+            self.cloud_model_accepted.as_deref(),
+        )
+    }
+
+    fn model_leaves_pc(&self, model: &str) -> bool {
         self.local_probe
             .as_ref()
             .and_then(|p| p.models.iter().find(|m| m.id == model))
@@ -3879,8 +3909,8 @@ impl SettingsShellView {
     }
 
     fn pick_dropdown(&mut self, key: &'static str, val: String) {
-        if key == LOCAL_MODEL_KEY && local_model_ends_guarantee(&self.editor.original, &self.editor.working, &val) {
-            self.dialog = Some(SettingsDialog::ConfirmCloudModel { model: val });
+        if key == LOCAL_MODEL_KEY && self.cloud_model_needs_consent(&val) {
+            self.dialog = Some(SettingsDialog::ConfirmCloudModel { model: val, save: false });
         } else if key == LOCAL_MODEL_KEY {
             self.pick_local_model(&val);
         } else if key == "ocr.engine" {
@@ -4092,7 +4122,8 @@ impl SettingsShellView {
                     }),
                 ))
             }
-            SettingsDialog::ConfirmCloudModel { model } => {
+            SettingsDialog::ConfirmCloudModel { model, save } => {
+                let save = *save;
                 let w = TurnOnWarning::Cloud { provider_label: model.clone() };
                 let model = model.clone();
                 Some(render_content_dialog_scroll(
@@ -4103,9 +4134,14 @@ impl SettingsShellView {
                     tr("Cancel"),
                     true,
                     t,
-                    cx.listener(move |this, _, _, cx| {
+                    cx.listener(move |this, _, window, cx| {
                         this.dialog = None;
-                        this.pick_local_model(&model);
+                        this.cloud_model_accepted = Some(model.clone());
+                        if save {
+                            this.save_changes(window, cx);
+                        } else {
+                            this.pick_local_model(&model);
+                        }
                         cx.notify();
                     }),
                     cx.listener(|this, _, _, cx| {
@@ -7196,11 +7232,16 @@ mod cloud_consent_tests {
         assert!(!provider_ends_guarantee(&saved, &saved, "gemini"));
         saved.ai.provider = "local".to_string();
         saved.ai.model = "llama3.2:3b".to_string();
-        assert!(local_model_ends_guarantee(&saved, &saved, "gpt-oss:120b-cloud"));
-        assert!(!local_model_ends_guarantee(&saved, &saved, "qwen3:8b"));
-        saved.ai.model = "gpt-oss:120b-cloud".to_string();
-        assert!(!local_model_ends_guarantee(&saved, &saved, "gpt-oss:120b-cloud"));
-        saved.ai.enabled = false;
-        assert!(!local_model_ends_guarantee(&saved, &saved, "qwen3:480b-cloud"));
+        let mut typed = saved.clone();
+        typed.ai.model = "my-proxy-model".to_string();
+        assert!(local_model_ends_guarantee(&saved, &saved, "my-proxy-model", true, None), "the server says it runs elsewhere");
+        assert!(local_model_ends_guarantee(&saved, &typed, "my-proxy-model", true, None), "typed, asked on Save");
+        assert!(!local_model_ends_guarantee(&saved, &typed, "my-proxy-model", true, Some("my-proxy-model")));
+        assert!(!local_model_ends_guarantee(&saved, &saved, "qwen3:8b", false, None));
+        assert!(!local_model_ends_guarantee(&typed, &typed, "my-proxy-model", true, None), "saved before");
+        let mut off = saved.clone();
+        off.ai.enabled = false;
+        assert!(!local_model_ends_guarantee(&off, &off, "my-proxy-model", true, None));
+        assert!(local_model_ends_guarantee(&off, &typed, "my-proxy-model", true, None), "turned on with it");
     }
 }
