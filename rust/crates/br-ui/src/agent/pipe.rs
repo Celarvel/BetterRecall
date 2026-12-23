@@ -734,7 +734,7 @@ impl PipeAgent {
         self.watch_pid(pid);
         let locked = status.locked;
         let store_may_be_open =
-            !locked && !matches!(status.pause_reason.as_deref(), Some("keylost" | "storeerror"));
+            !locked && !matches!(status.pause_reason.as_deref(), Some("keylocked" | "keylost" | "storeerror"));
         let (lock_changed, first) = {
             let mut st = self.state.write().unwrap();
             let lc = st.status.locked != locked;
