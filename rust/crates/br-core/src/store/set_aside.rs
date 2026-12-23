@@ -63,13 +63,19 @@ pub(crate) fn proves_damage(path: &Path, key: &[u8]) -> bool {
     blank_salt(&data) || signed_by(&data, key)
 }
 
-// PRIVACY: reads the file only. SQLite would throw away the write-ahead log of a store that it opens with a wrong key. None means it cannot be told.
-pub(crate) fn key_fits(db: &Path, key: &[u8]) -> Option<bool> {
-    let data = first_pages(db).ok().filter(|d| d.len() >= PAGE)?;
-    if signed_by(&data, key) {
-        return Some(true);
+// PRIVACY: reads the file only. SQLite would throw away the write-ahead log of a store that it opens with a wrong key. None means it cannot be told: there is no store, or nothing is left of it. A store that cannot be read now is an error.
+pub(crate) fn key_fits(db: &Path, key: &[u8]) -> std::io::Result<Option<bool>> {
+    let data = match first_pages(db) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        r => r?,
+    };
+    if data.len() < PAGE {
+        return Ok(None);
     }
-    (!blank_salt(&data)).then_some(false)
+    if signed_by(&data, key) {
+        return Ok(Some(true));
+    }
+    Ok((!blank_salt(&data)).then_some(false))
 }
 
 fn signed_by(data: &[u8], key: &[u8]) -> bool {
@@ -115,7 +121,7 @@ impl EncryptedStore {
 
     // PRIVACY: a file that this key does not open, also when only its random start is damaged, is never deleted by a purge of single captures. It keeps its images under another name, so that new captures go on.
     fn month_is_unreadable(&self, path: &Path, e: &StoreError) -> bool {
-        e.is_not_a_db() && (self.key_fn)().is_ok_and(|key| key_fits(path, &key) == Some(false))
+        e.is_not_a_db() && (self.key_fn)().is_ok_and(|key| matches!(key_fits(path, &key), Ok(Some(false))))
     }
 
     // PRIVACY: only the write-ahead log of the other file goes. True means that the month file is worth another try.

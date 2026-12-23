@@ -127,7 +127,7 @@ What was wrong, file and fix for each ID: `docs\v0.7.1-plan.md` section 1.
 - **C13** `5910f803`: A write error inside the ZIP is passed on as a file error.
 - `26292229`: Unfinished exports are cleaned up beside the start, not before it.
 - `3747d5ff`: MCP image tools say that a time without an offset is UTC.
-- `8bed062d`: A recovery code of an earlier data key is refused.
+- `8bed062d`: A recovery code of an earlier key was accepted. If you then switched Key protection to Automatic, it could overwrite the key file, and the history no longer opened. Such a code is refused now.
 - **R5** `0293f5fa`: Putting lost limits back does not overwrite a limit set meanwhile.
 - **R6** `8715ff32`: A write-ahead log left of a damaged month file is deleted with its captures.
 - **R7** `4db67a87`: A month file cut below one page no longer stops capture.
@@ -295,6 +295,20 @@ IDs: `D-` = decision of the user on 2026-12-23; `F` = sandbox test of Lite; `B` 
 IDs: F15 and F16 continue the sandbox test. G1, G2, G6 to G8, T1, T2 and U2 to U5 are from the last look at small windows and texts, and are not the IDs of sweep 21.
 
 - **G6** (medium, security) `21f5aff5` `5d96c5f4` `c5f0578d`: On a PC without Windows Hello a key passphrase could not be set; Save only said to unlock with Windows Hello first. Save opens a dialog for the new passphrase now. Setting it needs a check that it is you, with Windows Hello or the unlock password. A passphrase that exists is not replaced without the old one, and leaving Settings cancels the change. The new key file is read back before it replaces the old one and the TPM key is deleted. Only a key the TPM is losing can be saved without the check. Limit: see "Not done or deferred".
+- **Forgotten passphrase** (since 0.4.2) `7acbc674` `2eee5710` `a86c23dc`: With a key passphrase, the locked screen offered no recovery code, only wiping all data. Now it offers the code in the main window, the search window and the Recall Gate Editor, or says that none is set. The locked page scrolls in a small window, and typed codes and passphrases are cleared when the window hides or another window unlocks.
+- **Recovery code checks** (security) `77575ae2` `a86c23dc`: A code is checked against the history before anything changes, also when it resets the unlock password. A correct code of an earlier key says "This code belongs to an earlier history." When a file of the history cannot be read, the message is "A file of your history is in use. Try again." "Delete everything" removes the recovery file before a new key is written, and tries again when the file is in use.
+- **Missing store** `77575ae2` `044a76ee`: If `store.db` is missing, a recovery code cannot be checked. The key file is then kept as `keys\datakey.bin.kept-<time>` before a new one replaces it; if it cannot be copied, it is not replaced. The kept file is deleted by "Delete everything", and by a change of Key protection when the store is there and the present key opens it.
+- **Key file in use** `044a76ee`: A key file in use is no longer called a wrong passphrase. Read-only key files can be deleted.
+- **Unknown recovery status** (low) `a86c23dc` `4940f65a`: Settings, the lost key banner and the password reset no longer take "no answer" for "no code". Settings reads the status again every 5 seconds until it is known. A reconnect keeps a code you are typing.
+- **Lost TPM key** (security) `00ef1dc0` `d37b41bd` `92e97c05`: Protecting the key after the TPM lost it asks for Windows Hello first, and for the unlock password when Hello fails. The loss is also known after an unlock with a recovery code. A check answered after you left Settings saves nothing.
+- **Passphrase and password dialogs** (low) `0d860bbf` `f95b5f4c` `a71fcc1a`: Enter goes to the next box and then confirms. The boxes and questions for a new passphrase name the passphrase, not a password. When new passwords are refused, the boxes are emptied and the first one has the focus.
+- **Remove recovery code** (low) `05567a43`: With passphrase protection, the question says that only the passphrase opens the history then, and that the history is lost if you forget it.
+- **Open lists** (low) `d6143f30` `ba6aec5b`: Lists, the settings search, the category menu and the Timeline calendar are drawn above the banners. They close on a click elsewhere or on their own box, when the page scrolls and when a dialog opens.
+- **Search shortcut** (low) `604678b5`: The first press after a start with BetterRecall locked opened the search window and closed it at once. It stays open now and shows the unlock page.
+- **Text wrap** (low) `b7355205` `971445b8`: Descriptions in Settings sometimes ran out of their card on one line. The UI library (gpui-ce) lays such text out again at the width of its box.
+- **OS Integrity** (low) `30e55ca9`: Long registry and file paths in findings wrap in narrow windows.
+- **Restored settings** (low) `d7e75f7f`: The banner about restored privacy settings uses the names shown in Settings.
+- **V2, guide** (low) `10adbe56`: The last page of the guide says why redaction is missing when text recognition is not installed or Windows has no language for it.
 - **G2** (low) `db5c3737`: `%USERPROFILE%` at the start of a write or append path is filled in when the rule is read, before the review, the protection and the write folder checks. Only text you wrote is filled in, not a value from a step or an event.
 - **G1** (low) `94d1098d`: The Recall Gate page marks rules that never run in Lite: rules on speech, and rules only on kinds that the name and address detector finds. After a save or an import, the message says so if such a rule is on. The rules are still saved.
 - **G8** (low) `af2252ab` `15b73f20`: "Delete everything" and the removal in Setup name what they delete, also AI chats and Recall Gate rules. "Delete everything" also says what stays: settings, downloaded models, the unlock password and saved keys for AI and integrations.

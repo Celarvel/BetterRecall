@@ -579,3 +579,19 @@ fn an_export_to_a_full_drive_says_so() {
     }
     assert!(!shown(5).contains("full"), "access denied is another cause");
 }
+
+#[test]
+fn an_agent_out_of_reach_does_not_say_there_is_no_recovery_code_n2() {
+    let _why = br_testwhy::why!("N2: with the agent out of reach the locked page read the code status as none and kept it, so the way in with a recovery code stayed away; no answer is unknown, only the agent says there is no code");
+    let (tx, _rx) = async_channel::unbounded();
+    let missing = format!("br-ui-test-none-{}", std::process::id());
+    let agent = PipeAgent::with_pipe(missing, PipeTrust::OwnProcess, std::path::PathBuf::new(), tx.clone());
+    assert_eq!(None, agent.recovery_status_checked().map(|r| r.set));
+    agent.shutdown();
+    for (reply, set) in [(r#"{"set":true,"retryAfterS":0}"#, true), (r#"{"set":false,"retryAfterS":0}"#, false)] {
+        let server = FakeLineServer::new(move |_| ok(reply));
+        let agent = PipeAgent::with_pipe(server.name.clone(), PipeTrust::OwnProcess, std::path::PathBuf::new(), tx.clone());
+        assert_eq!(Some(set), agent.recovery_status_checked().map(|r| r.set));
+        agent.shutdown();
+    }
+}

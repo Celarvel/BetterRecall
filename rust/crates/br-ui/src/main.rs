@@ -596,6 +596,7 @@ fn main() {
                                 main_win.with(cx, |s, _, cx| s.on_connection_changed(cx));
                             }
                             PipeUiEvent::Reconnected => {
+                                cx.update(crate::views::gate_editor::on_reconnected);
                                 launcher.with(cx, |v, _, cx| v.on_reconnected(cx));
                                 main_win.with(cx, |s, window, cx| s.on_reconnected(window, cx));
                             }
@@ -610,6 +611,9 @@ fn main() {
                                 }
                                 launcher.with(cx, |v, window, cx| v.on_locked_changed(locked, first, window, cx));
                                 main_win.with(cx, |s, window, cx| s.on_locked_changed(locked, window, cx));
+                                if !locked {
+                                    cx.update(crate::views::gate_editor::on_unlocked);
+                                }
                                 if !locked && mv_vis.get() && !lv_vis.get() {
                                     let a = agent_ev.clone();
                                     cx.update(|cx| crate::views::gate_editor::reopen_kept(a, cx));

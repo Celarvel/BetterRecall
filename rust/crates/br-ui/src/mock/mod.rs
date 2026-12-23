@@ -51,6 +51,9 @@ impl AgentErrors {
     pub const HELLO_NOT_CONFIGURED: &'static str = CommandProcessor::ERR_HELLO_NOT_CONFIGURED;
     pub const HELLO_DISABLED_BY_POLICY: &'static str = CommandProcessor::ERR_HELLO_DISABLED_BY_POLICY;
     pub const HELLO_MISSING: &'static str = CommandProcessor::ERR_HELLO_MISSING;
+    pub const EARLIER_RECOVERY_CODE: &'static str = CommandProcessor::ERR_EARLIER_RECOVERY_CODE;
+    pub const KEY_FILE_WRITE: &'static str = CommandProcessor::ERR_KEY_FILE_WRITE;
+    pub const RECOVERY_BUSY: &'static str = CommandProcessor::ERR_RECOVERY_BUSY;
     pub const DRIVE_FULL: &'static str = CommandProcessor::ERR_DRIVE_FULL;
     pub const PURGED_DURING: &'static str = CommandProcessor::ERR_PURGED_DURING;
     pub const SETTINGS_UNREADABLE: &'static str = br_core::SettingsStore::ERR_UNREADABLE;
@@ -228,6 +231,13 @@ pub fn friendly_server_error(error: Option<&str>) -> String {
         Some(AgentErrors::SETTINGS_UNREADABLE) => {
             tr("Settings cannot be saved because settings.json could not be read. Reset the settings from the banner at the top of the window, or fix the file and restart BetterRecall.")
                 .to_string()
+        }
+        Some(AgentErrors::EARLIER_RECOVERY_CODE) => {
+            tr("This code belongs to an earlier history.").to_string()
+        }
+        Some(AgentErrors::KEY_FILE_WRITE) => tr("The key file could not be written.").to_string(),
+        Some(AgentErrors::RECOVERY_BUSY) => {
+            tr("A file of your history is in use. Try again.").to_string()
         }
         Some(AgentErrors::DRIVE_FULL) => {
             tr("The drive you are exporting to is full. Nothing was exported.").to_string()
@@ -559,6 +569,9 @@ pub trait AgentApi: Send + Sync {
     fn verify_passphrase(&self, pass: &str, key_protection: &str) -> Result<(), AgentError>;
     fn recovery_status(&self) -> RecoveryStatus {
         RecoveryStatus::default()
+    }
+    fn recovery_status_checked(&self) -> Option<RecoveryStatus> {
+        Some(self.recovery_status())
     }
     fn recovery_create(&self) -> Result<String, AgentError> {
         Err(AgentError::server("Not supported."))

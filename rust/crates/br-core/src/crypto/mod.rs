@@ -31,6 +31,8 @@ pub enum CryptoError {
     InvalidArgument(String),
     #[error("{0}")]
     InvalidState(String),
+    #[error("The recovery code belongs to an earlier data key.")]
+    EarlierKey,
     #[error("I/O error: {0}")]
     Io(#[from] io::Error),
 }

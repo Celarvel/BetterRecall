@@ -420,6 +420,7 @@ impl CoreHost {
         }
         Log::info("store opened");
         drop(gate);
+        self.vault.store_opened();
         self.settle_limits();
         Ok(true)
     }
