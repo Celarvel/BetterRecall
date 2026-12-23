@@ -1301,4 +1301,7 @@ fn weaker_unlock_integrity_ai_and_update_settings_ask_first_d3() {
         assert!(f.call(&mut ui, &line).0, "{method}");
         f.advance(ChronoDuration::seconds(61));
     }
+    let log = fs::read_to_string(DataPaths::privacy_log_file(f.home.path())).unwrap();
+    assert_eq!(2, log.matches("unlock_method_changed").count(), "{log}");
+    assert!(!log.contains("settings_weakened"), "another method is not called weaker: {log}");
 }

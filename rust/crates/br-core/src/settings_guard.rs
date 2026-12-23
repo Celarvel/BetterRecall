@@ -345,6 +345,21 @@ impl SettingsGuard {
                 baseline.insert(k.to_string(), v.clone());
             }
         }
+        // PRIVACY: a signed method that this PC cannot use already gives way to the other one at the unlock, so taking the other one over opens nothing. BetterRecall sets it itself after a password setup, also while the key is not loaded.
+        let has_password = DataPaths::unlock_password_file(home).exists();
+        let takes_over = match (
+            baseline.get(UNLOCK_METHOD).and_then(Value::as_str),
+            current.security.unlock_method.as_str(),
+        ) {
+            (Some("hello"), "password") => {
+                has_password && if keys.hello_checked() { !keys.hello_available() } else { !keys.reprobe_hello() }
+            }
+            (Some("password"), "hello") => !has_password,
+            _ => false,
+        };
+        if takes_over {
+            baseline.insert(UNLOCK_METHOD.to_string(), Value::from(current.security.unlock_method.as_str()));
+        }
         if let Some(mode) = kept_wrap {
             let signed = baseline.get(KEY_PROTECTION);
             let same = signed.is_some() && signed == current_values.get(KEY_PROTECTION);
@@ -792,6 +807,7 @@ mod tests {
         assert_eq!(GuardCheckOutcome::UpdatedStronger, SettingsGuard::check_and_reconcile(&home, &kv, &store, None));
         assert_eq!(mine, store.current());
 
+        fs::write(DataPaths::unlock_password_file(&home), b"x").unwrap();
         let mut edited = mine.clone();
         edited.security.unlock_method = "hello".into();
         fs::write(DataPaths::settings_file(&home), serde_json::to_string_pretty(&edited).unwrap()).unwrap();
@@ -802,6 +818,37 @@ mod tests {
         }
         assert_eq!("password", store.current().security.unlock_method);
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_method_this_pc_cannot_use_gives_way_without_an_alarm_c3() {
+        let _why = br_testwhy::why!("D-3 review C3: without Windows Hello the password setup switched the unlock method while the key was not loaded; after a restart the check put hello back with a false alarm. The signed method gives way only when this PC cannot use it");
+        for (signed, now, file, hello, kept) in [
+            ("hello", "password", true, false, true),
+            ("hello", "password", false, false, false),
+            ("hello", "password", true, true, false),
+            ("password", "hello", false, false, true),
+            ("password", "hello", true, false, false),
+        ] {
+            let home = temp_home("unusable_method");
+            let kv = vault_with_key(&home);
+            kv.set_hello_available_for_test(hello);
+            let store = SettingsStore::load(&home);
+            let mut s = store.current();
+            s.security.unlock_method = signed.into();
+            SettingsGuard::write(&home, &kv, None, &s).unwrap();
+            s.security.unlock_method = now.into();
+            store.replace(s).unwrap();
+            if file {
+                fs::write(DataPaths::unlock_password_file(&home), b"x").unwrap();
+            }
+            let outcome = SettingsGuard::check_and_reconcile(&home, &kv, &store, None);
+            let case = format!("{signed} to {now}, file {file}, hello {hello}: {outcome:?}");
+            assert_eq!(kept, outcome == GuardCheckOutcome::UpdatedStronger, "{case}");
+            assert_eq!(!kept, matches!(outcome, GuardCheckOutcome::Restored { .. }), "{case}");
+            assert_eq!(if kept { now } else { signed }, store.current().security.unlock_method, "{case}");
+            let _ = fs::remove_dir_all(&home);
+        }
     }
 
     #[test]
