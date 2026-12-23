@@ -304,6 +304,8 @@ Sources: sweep 22, sandbox test of Lite (F1 to F18), first pass on the Optiplex 
 - **B5** (low to medium) `60d1f4b0` `87c26dac`: Import replaced all rules without a question. Fix: the dialog names changed and removed rules, variables and limits; newer rules are never overwritten.
 - **B12** (low to medium) `d3d4a601`: Run times in milliseconds were read as seconds: always "just now", year 58946 in the history.
 - **Key passphrase** (medium, security) `b0362714` `8cc7b1bb` `8e9ea5cc`: A key passphrase could not be set on a PC without Windows Hello, or with the unlock method Password; Save only said to unlock with Windows Hello first. Fix: Save opens a dialog for the new passphrase and checks that it is you, with Windows Hello or the unlock password. Only a key that the TPM itself refuses to give back can be saved without that check. The dialog sets the first passphrase only and never replaces one. The new key file is read back before it replaces the old one. Leaving Settings cancels the change. Limit: see "Not done or deferred".
+- **Forgotten passphrase** (since 0.4.2) `d04e79e1` `4434f972`: With a key passphrase, the locked screen offered no recovery code, only wiping all data. Now it offers the code in the main window, the search window and the Recall Gate Editor, or says that none is set. The locked page scrolls in a small window, and typed codes and passphrases are cleared when the window hides or another window unlocks.
+- **Old recovery code** (security) `899910e4`: A recovery code of an earlier key was accepted. If you then switched Key protection to Automatic, it could overwrite the key file, and the history no longer opened. Such a code is refused now.
 
 ### Search, replay and windows
 
