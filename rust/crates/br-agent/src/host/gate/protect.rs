@@ -13,7 +13,8 @@ pub(crate) const REASON_SHELL: &str = "starts another shell or script host";
 pub(crate) const REASON_UNREADABLE: &str = "its script can't be read to check it";
 
 const SCRIPT_READ_LIMIT: u64 = 1024 * 1024;
-const MAX_COMMAND_LINE: usize = 32_767;
+const MAX_LOOKUP_CHARS: usize = 1024;
+const MAX_LOOKUP_PARTS: usize = 64;
 
 const REGISTRY_ANY: &[&str] = &[
     "hklm:",
@@ -126,10 +127,24 @@ const RUNS_VALUES_ANY: &[&str] = &[
     "expandstring", "invokescript", "invokecommand", "executioncontext", "scriptblock", "runspace", "invoke(",
     "invokereturnasis", "invokeverb", "start-process", "diagnostics.process", "process]", "invoke-item", "start-job",
     "import-module", "new-module", "function:", "alias:", "set-alias", "new-alias", ".exe", ".ps1", ".psm1", ".psd1",
-    ".bat", ".cmd", ".vbs",
+    ".bat", ".cmd", ".vbs", "win32_process", "wmiclass",
 ];
 
-const RUNS_VALUES_WORDS: &[&str] = &["saps", "start", "ii", "ipmo", "nmo", "sajb", "sal", "nal"];
+const RUNS_VALUES_WORDS: &[&str] = &["saps", "start", "ii", "ipmo", "nmo", "sajb", "sal", "nal", "icim", "iwmi", "gwmi", "gcim"];
+
+const PROGRAM_WORDS: &[&str] = &[
+    "python", "pythonw", "py", "pyw", "node", "npm", "npx", "deno", "bun", "perl", "ruby", "php", "bash", "sh", "git", "gh",
+    "ssh", "code", "winget", "wt", "conhost", "forfiles", "control", "explorer", "psexec",
+];
+
+const HKCU_KEYS: &[&str] = &[
+    r"software\betterrecall",
+    r"software\microsoft\windows\currentversion\run",
+    r"software\microsoft\windows\currentversion\runonce",
+    r"software\microsoft\windows\currentversion\explorer\startupapproved\run",
+    r"software\microsoft\windows\currentversion\uninstall\betterrecall",
+];
+const HKLM_KEYS: &[&str] = &[r"software\celarvel\betterrecall"];
 
 const BETTERRECALL_ANY: &[&str] = &["betterrecall\\", "betterrecall/"];
 
@@ -242,20 +257,21 @@ impl ProtectScan {
             (None, None) => return None,
         };
         // PRIVACY: values filled into args reach the script as strings after -File, so they are not scanned as code, unless the script can run a value; they never name BetterRecall's folders or reg.exe.
+        let runs = runs_values(&text);
         Self::powershell_text(&text)
             .or_else(|| Self::args(own_args))
-            .or_else(|| if runs_values(&text) { Self::args(args) } else { None })
-            .or_else(|| Self::filled(args, data_home))
+            .or_else(|| if runs { Self::args(args) } else { None })
+            .or_else(|| Self::filled(args, data_home, runs))
     }
 
-    fn filled(args: &[String], data_home: &Path) -> Option<&'static str> {
+    fn filled(args: &[String], data_home: &Path, runs: bool) -> Option<&'static str> {
         if args.iter().any(|a| a.contains('\0')) {
             return Some(REASON_HIDDEN);
         }
         if args.is_empty() {
             return None;
         }
-        if let Some(r) = names_protected(&args.join(" ")) {
+        if let Some(r) = names_protected(&args.join(" "), runs) {
             return Some(r);
         }
         let mut homes = path_forms(data_home);
@@ -264,7 +280,11 @@ impl ProtectScan {
         }
         args.iter()
             .flat_map(|a| value_forms(a))
-            .find_map(|v| names_protected(&v).or_else(|| names_home(&v, &homes).then_some(REASON_BETTERRECALL)))
+            .find_map(|v| {
+                names_protected(&v, runs)
+                    .or_else(|| names_registry_key(&v).then_some(REASON_REGISTRY))
+                    .or_else(|| names_home(&v, &homes).then_some(REASON_BETTERRECALL))
+            })
     }
 
     pub fn program(path: &str, args: &[String]) -> Option<&'static str> {
@@ -332,9 +352,47 @@ fn runs_values(text: &str) -> bool {
     });
     let text: String = chars.iter().collect();
     operator
+        || starts_program(&text)
         || [normalize(&text), normalize(&join_concat(&text))]
             .iter()
             .any(|t| any_sub(t, RUNS_VALUES_ANY) || any_word(t, RUNS_VALUES_WORDS))
+}
+
+fn starts_program(text: &str) -> bool {
+    let text = text.replace("`\r\n", " ").replace("`\n", " ").replace('`', "").to_lowercase();
+    let has_foreach = text.contains("foreach");
+    let mut rest = text.as_str();
+    let (mut at_command, mut after_bracket) = (true, false);
+    while let Some(c) = rest.chars().next() {
+        let end = rest
+            .find(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '(' | ')' | '{' | '}' | '=' | '<' | '>' | ',' | '&'))
+            .unwrap_or(rest.len());
+        if end == 0 {
+            match c {
+                '\n' | '\r' | ';' | '|' | '(' | '{' | '=' | '>' => (at_command, after_bracket) = (true, false),
+                ')' | '}' => (at_command, after_bracket) = (true, true),
+                ',' | '&' | '<' => at_command = false,
+                _ => after_bracket = false,
+            }
+            rest = &rest[c.len_utf8()..];
+            continue;
+        }
+        let word = rest[..end].replace(['\'', '"'], "");
+        let is_key = rest[end..].trim_start_matches([' ', '\t']).starts_with('=');
+        if at_command && !is_key && !matches!(c, '\'' | '"') {
+            let name = word.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+            let is_path = word.contains(['\\', '/'])
+                && word.contains(|c: char| c.is_alphabetic())
+                && (c.is_alphanumeric() || matches!(c, '.' | '~' | '\\' | '/' | '_'));
+            if PROGRAM_WORDS.contains(&name) || (is_path && !after_bracket) {
+                return true;
+            }
+        }
+        at_command = (at_command && matches!(word.as_str(), "return" | "throw" | "exit")) || (has_foreach && word == "in");
+        after_bracket = false;
+        rest = &rest[end..];
+    }
+    false
 }
 
 fn value_forms(value: &str) -> Vec<String> {
@@ -400,7 +458,7 @@ fn expand_env(value: &str) -> String {
     out
 }
 
-fn names_protected(value: &str) -> Option<&'static str> {
+fn names_protected(value: &str, runs: bool) -> Option<&'static str> {
     let texts = [normalize(value), normalize(&join_concat(value))];
     if texts.iter().any(|t| names_betterrecall(t)) {
         return Some(REASON_BETTERRECALL);
@@ -411,7 +469,9 @@ fn names_protected(value: &str) -> Option<&'static str> {
     let t = &texts[0];
     let is_sep = |c: char| c == '\\' || c == '/';
     let bare = |s: &str| s.trim_matches(['.', ' ']).to_string();
-    if bare(t.rsplit(is_sep).next().unwrap_or(t)) == "reg" {
+    let on_drive = |s: &str| s.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && s[1..].starts_with([':']) && s[2..].starts_with(is_sep);
+    let root = t.trim_start();
+    if (runs || t.contains('\\') || on_drive(root)) && bare(t.rsplit(is_sep).next().unwrap_or(t)) == "reg" {
         return Some(REASON_REGISTRY);
     }
     for word in t.split(|c: char| is_sep(c) || matches!(c, ' ' | ':' | ';' | ',' | '|' | '=' | '(' | ')')) {
@@ -423,25 +483,83 @@ fn names_protected(value: &str) -> Option<&'static str> {
             return Some(REASON_BETTERRECALL);
         }
     }
+    let rooted = on_drive(root) || root.contains("::") || [r"\\", "//?/", "//./"].iter().any(|p| root.starts_with(p));
     let wild = |part: &str| {
         part.contains(['*', '?', '['])
             && part.contains(|c: char| c.is_ascii_alphabetic())
-            && super::expr::glob_match(&fold_char_classes(&bare(part)), "betterrecall", true)
+            && wildcard_letters(&bare(part), "betterrecall").is_some_and(|letters| rooted || letters >= 4)
     };
     (t.contains(is_sep) && t.split(is_sep).any(wild)).then_some(REASON_BETTERRECALL)
 }
 
-fn fold_char_classes(pattern: &str) -> String {
-    let mut out = String::with_capacity(pattern.len());
-    let mut rest = pattern;
-    while let Some(i) = rest.find('[') {
-        let Some(e) = rest[i..].find(']') else { break };
-        out.push_str(&rest[..i]);
-        out.push('?');
-        rest = &rest[i + e + 1..];
+fn wildcard_letters(pattern: &str, name: &str) -> Option<usize> {
+    let name: Vec<char> = name.chars().collect();
+    let mut reach = vec![false; name.len() + 1];
+    reach[0] = true;
+    let mut letters = 0;
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        if c == '*' {
+            for i in 1..reach.len() {
+                reach[i] |= reach[i - 1];
+            }
+            continue;
+        }
+        let mut class = Vec::new();
+        if c == '[' {
+            loop {
+                match chars.next()? {
+                    ']' => break,
+                    m => class.push(m),
+                }
+            }
+        }
+        let fits = |n: char| match c {
+            '?' => true,
+            '[' => class.contains(&n) || class.windows(3).any(|w| w[1] == '-' && w[0] <= n && n <= w[2]),
+            _ => c == n,
+        };
+        letters += usize::from(c.is_ascii_alphabetic());
+        for i in (1..reach.len()).rev() {
+            reach[i] = reach[i - 1] && fits(name[i - 1]);
+        }
+        reach[0] = false;
+        if !reach.contains(&true) {
+            return None;
+        }
     }
-    out.push_str(rest);
-    out
+    reach[name.len()].then_some(letters)
+}
+
+fn names_registry_key(value: &str) -> bool {
+    let v = normalize(value).trim().replace('/', "\\");
+    let (provider, path) = match v.split_once("registry::") {
+        Some((_, rest)) => (true, rest),
+        None => (false, v.as_str()),
+    };
+    if !provider && !path.starts_with("hk") {
+        return false;
+    }
+    let key = lexical_key(&path.replacen(':', ":\\", 1));
+    let mut parts = key.split('\\').filter(|p| !p.is_empty());
+    let Some(hive) = parts.next() else {
+        return provider;
+    };
+    let short = !provider && !hive.ends_with(':') && !hive.starts_with("hkey_");
+    let hive = hive.trim_end_matches(':');
+    let mut parts: Vec<&str> = parts.collect();
+    if short && parts.is_empty() {
+        return false;
+    }
+    let is_hive = |names: [&str; 2]| names.iter().any(|n| *n == hive || (provider && wildcard_letters(hive, n).is_some()));
+    let users = is_hive(["hku", "hkey_users"]);
+    if users && !parts.is_empty() {
+        parts.remove(0);
+    }
+    let over = |keys: &[&str]| {
+        keys.iter().any(|k| k.split('\\').zip(&parts).all(|(name, part)| wildcard_letters(part, name).is_some()))
+    };
+    ((users || is_hive(["hkcu", "hkey_current_user"])) && over(HKCU_KEYS)) || (is_hive(["hklm", "hkey_local_machine"]) && over(HKLM_KEYS))
 }
 
 fn is_betterrecall_short_name(word: &str) -> bool {
@@ -455,6 +573,10 @@ fn is_betterrecall_short_name(word: &str) -> bool {
         && ((stem.len() >= 4 && "better".starts_with(stem)) || (stem.is_ascii() && hashed(stem)))
 }
 
+fn disk_lookup_ok(path: &str) -> bool {
+    path.chars().count() <= MAX_LOOKUP_CHARS && path.split(['\\', '/']).count() <= MAX_LOOKUP_PARTS
+}
+
 fn names_home(value: &str, homes: &[String]) -> bool {
     let v = value.replace('/', "\\");
     let device = v.strip_prefix(r"\\?\").or_else(|| v.strip_prefix(r"\\.\"));
@@ -463,8 +585,7 @@ fn names_home(value: &str, homes: &[String]) -> bool {
     let share = v.starts_with(r"\\") && !on_drive;
     let mut keys = vec![lexical_key(plain)];
     // PRIVACY: a value from outside never makes the agent open a network path or a device: only plain local paths are looked up on disk.
-    let can_start = value.chars().count() < MAX_COMMAND_LINE;
-    if can_start && !share && (on_drive || plain.contains('\\')) && !plain.contains(['?', '*']) && !super::engine::on_network_drive(plain) {
+    if disk_lookup_ok(plain) && !share && (on_drive || plain.contains('\\')) && !plain.contains(['?', '*']) && !super::engine::on_network_drive(plain) {
         keys = path_forms(Path::new(plain));
     }
     let names = |key: &str, dir: &str| {
@@ -708,7 +829,7 @@ mod tests {
         let home = Path::new(r"Q:\data\br");
         let own = "{{ payload.title }}";
         for title in [
-            "How to use netsh - Mozilla Firefox", "cmd - Google Search", "HKLM:\\Software", "iex $(calc) `\"'; powershell",
+            "How to use netsh - Mozilla Firefox", "cmd - Google Search", "HKLM:\\Software key explained", "iex $(calc) `\"'; powershell",
             "\u{201C}; Set-Service x; \u{201D}", "a\nschtasks /create\r\nb", "BetterRecall", "BetterRecall - Google Search",
             "50% of 100% $env: ${env: $", "regular", "Reg Dwight - Wikipedia", "Q:\\data\\brother\\a.txt", "",
         ] {
@@ -763,7 +884,7 @@ mod tests {
         ] {
             assert_eq!(hit(v), Some(REASON_BETTERRECALL), "{v}");
         }
-        for v in ["reg.exe", "REG.EXE", "reg", "Reg ", r"C:\Windows\System32\reg.exe", "C:/Windows/System32/reg", "reg.exe.", "r`eg.exe add", "reg add HKCU"] {
+        for v in ["reg.exe", "REG.EXE", r"System32\reg", r"C:\Windows\System32\reg.exe", "C:/Windows/System32/reg", "reg.exe.", "r`eg.exe add", "reg add HKCU"] {
             assert_eq!(hit(v), Some(REASON_REGISTRY), "{v}");
         }
         assert_eq!(hit("a\0b"), Some(REASON_HIDDEN), "NUL cuts the command line");
@@ -774,6 +895,100 @@ mod tests {
             assert_eq!(hit(v), Some(REASON_BETTERRECALL), "{v}");
         }
         std::fs::remove_dir(&link).unwrap();
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn scripts_that_start_another_program_keep_the_full_scan() {
+        let _why = br_testwhy::why!("D-11 review G1/G2: 'python -c $args[0]', '.\\shim $args[0]' or 'icim Win32_Process' ran a filled-in value that the old scan blocked, because only names with .exe counted as running a value; interpreters, paths in command position and WMI keep the full scan");
+        let home = Path::new(r"Q:\data\br");
+        let scan = |script: &str| step(script, "{{ payload.text }}", "netsh", home);
+        let missed: Vec<&str> = [
+            "python -c $args[0]", "python3.11 -c $args[0]", "py -c $args[0]", "node -e $args[0]", "$args[0] | python -", "sc x.js $args[0]; node x.js",
+            "npm help $args[0]", "npx $args[0]", "deno eval $args[0]", "bun -e $args[0]", "perl -e $args[0]", "ruby -e $args[0]", "php -r $args[0]",
+            "bash -c $args[0]", "sh -c $args[0]", "git log --grep $args[0]", "gh issue create -t $args[0]", "ssh h $args[0]", "code $args[0]",
+            "winget install $args[0]", "wt $args[0]", "conhost $args[0]", "forfiles /c $args[0]", "control $args[0]", "explorer $args[0]", "psexec $args[0]",
+            "$r = python -c $args[0]", "$r=git log $args[0]", "if (1) { node -e $args[0] }", "if (1) {} node -e $args[0]", "return python -c $args[0]",
+            "foreach ($l in python -c $args[0]) { $l }", "Get-Date\nnode -e $args[0]", "1 |\n  PYTHON -c $args[0]", "p`ython -c $args[0]", "pyth''on -c $args[0]",
+            "param($a) python -c $a", "\"$(python -c $args[0])\"", "$args[0] | `\n python -",
+            ".\\shim $args[0]", "./shim $args[0]", "..\\shim $args[0]", "tools\\shim $args[0]", "C:\\t\\shim $args[0]", "~/shim $args[0]", "$r=.\\shim $args[0]",
+            "([wmiclass]'Win32_Process').Create($args[0])", "icim -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine=$args[0]}",
+            "iwmi -Class $c -Name Create -ArgumentList $args[0]", "(gwmi -List $c).Create($args[0])", "gcim $c | icim -MethodName $m",
+        ]
+        .into_iter()
+        .filter(|s| scan(s) != Some(REASON_DEVICE))
+        .collect();
+        assert!(missed.is_empty(), "not scanned: {missed:#?}");
+        let blocked: Vec<&str> = [
+            "Add-Content python.txt $args[0]", "Write-Output 'exit code' $args[0]", "$code = $args[0]", "$b = @{ code = $args[0]; git = 1 }",
+            "Add-Content C:\\logs\\git.txt $args[0]", "Add-Content -Path .\\a.txt -Value $args[0]", "Add-Content \"$($env:TEMP)/logs/a.txt\" $args[0]",
+            "Invoke-RestMethod \"https://h/$($args[0])/x\"", "Copy-Item `\n  C:\\a.txt C:\\b.txt", "$x = 5/2", "$x = 'C:\\a\\b.txt'", "# python and C:\\x\nGet-Date",
+            "Write-Output 'Ask bash about git' $args[0]", "$python = 1; $x.control",
+        ]
+        .into_iter()
+        .filter(|s| scan(s).is_some())
+        .collect();
+        assert!(blocked.is_empty(), "blocked for nothing: {blocked:#?}");
+    }
+
+    #[test]
+    fn filled_in_registry_paths_over_betterrecall_keys_are_blocked() {
+        let _why = br_testwhy::why!("D-11 review G3: Remove-Item $args[0] with 'HKCU:\\Software\\*' or the Run key reached BetterRecall's registry keys once values counted as plain text; a value that is a registry path to, above or over such a key is blocked");
+        let home = Path::new(r"Q:\data\br");
+        let hit = |v: &str| step("Remove-Item $args[0]", "{{ payload.text }}", v, home);
+        let missed: Vec<&str> = [
+            r"HKCU:", r"HKCU:\", r"HKCU:\Software", r"hkcu:/software/", r"HKCU:Software", r"HKCU:\Software\*", r"HKCU:\Software\B*", r"HKCU:\Software\[b-c]*",
+            r"HKCU:\Software\*\UI", r"HKCU:\Software\x\..", r"HKCU:\Software\Microsoft", r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Run",
+            r"HKCU:\Software\Microsoft\Windows\CurrentVersion\R*", r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall", r"HKCU\Software",
+            r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run", r"HKEY_CURRENT_USER", r"HKEY_CURRENT_USER\Software",
+            r"Registry::HKEY_CURRENT_USER\Software", r"Registry::HKCU\Software\*", r"Registry::*", "Registry::", r"Microsoft.PowerShell.Core\Registry::HKEY_CURRENT_USER\Soft*",
+            r"HKLM:\SOFTWARE", r"HKLM:\SOFTWARE\Celarvel", r"HKLM:\SOFTWARE\Celarvel\*", r"HKEY_USERS\S-1-5-21-1\Software", r"HKU:\*\Software\*", "HKEY_USERS",
+            r"-Path:HKCU:\Software", "\"HKCU:\\Software\"",
+        ]
+        .into_iter()
+        .filter(|v| hit(v) != Some(REASON_REGISTRY))
+        .collect();
+        assert!(missed.is_empty(), "passed: {missed:#?}");
+        for v in [r"HKCU:\Software\BetterRecall", r"HKCU:\Software\BetterRecal[l]\UI", r"Registry::HKEY_CURRENT_USER\Software\BetterRecall\UI"] {
+            assert!(hit(v).is_some(), "{v}");
+        }
+        for v in [r"HKCU:\Software\Microsoft\Office", r"HKLM:\SYSTEM\CurrentControlSet", r"HKCU:\Console", "HKCU", "HKCU: what is it?", r"HKLM:\Software key explained", "*", r"*\Software"] {
+            assert_eq!(hit(v), None, "{v}");
+        }
+    }
+
+    #[test]
+    fn plain_titles_with_reg_or_brackets_pass() {
+        let _why = br_testwhy::why!("D-11 review G4: titles such as 'Login / Reg', 's/[a-z]*//g' or 'path/be*' were taken for reg.exe or a BetterRecall folder; bare reg counts only for scripts that run a value or for paths, and a wildcard needs four letters of the name or a path root");
+        let home = Path::new(r"Q:\data\br");
+        let hit = |v: &str| step("Add-Content log.txt $args[0]", "{{ payload.title }}", v, home);
+        let blocked: Vec<&str> = [
+            "reg", "Reg", "Reg.", "Reg ", "/reg", "Login / Reg", "s/[a-z]*//g", "https://x.com/[a-z]*/", "^/[A-Za-z0-9]*/x", "src/[slug]*", "news/*[Hot]*", "B*/C*",
+            "path/be*", "A/B* test", "1/2 [ok] *", "C:\\x\\[a-c]etter", "C:\\x\\[c-z]etterRecall", "a/Better[x]ecall",
+        ]
+        .into_iter()
+        .filter(|v| hit(v).is_some())
+        .collect();
+        assert!(blocked.is_empty(), "blocked for nothing: {blocked:#?}");
+        assert_eq!(step("tool.exe $args[0]", "{{ payload.title }}", "Reg", home), Some(REASON_REGISTRY), "a script that runs a value");
+        for v in [r"C:\x\B*\a", r"\\s\c$\[b]*\a", r"FileSystem::C:\x\be*", r"%LOCALAPPDATA%\B*", "x/Bett*", "x/*Recall", r"C:\x\[a-c]etterRecal[k-m]\a", r"C:\x\?etterRecall"] {
+            assert_eq!(hit(v), Some(REASON_BETTERRECALL), "{v}");
+        }
+    }
+
+    #[test]
+    fn long_values_are_not_looked_up_on_disk() {
+        let _why = br_testwhy::why!("D-11 review G5: a value of 'C:\\' and 16000 times 'a\\' held a shared action thread for 4 s, because every parent folder was looked up on disk; above 1024 characters or 64 parts only the text is checked");
+        let base = std::env::var("BR_TEST_TMP").map(std::path::PathBuf::from).unwrap_or_else(|_| std::env::temp_dir());
+        let base = base.join(format!("longval-{}", std::process::id()));
+        let home = base.join("d");
+        std::fs::create_dir_all(&home).unwrap();
+        let t = std::time::Instant::now();
+        assert_eq!(step("Remove-Item $args[0]", "{{ payload.text }}", &format!("C:\\{}", "a\\".repeat(16_000)), &home), None);
+        assert!(t.elapsed() < std::time::Duration::from_secs(1), "{:?}", t.elapsed());
+        assert!(!disk_lookup_ok(&"a\\".repeat(65)) && !disk_lookup_ok(&"a".repeat(1025)) && disk_lookup_ok(&home.to_string_lossy()));
+        let long = format!(r"{}\{}x", home.display(), r".\".repeat(2_000));
+        assert_eq!(step("Remove-Item $args[0]", "{{ payload.text }}", &long, &home), Some(REASON_BETTERRECALL), "the text check stays");
         std::fs::remove_dir_all(&base).unwrap();
     }
 
