@@ -61,8 +61,14 @@ impl Page {
                 s.to_ascii_lowercase()
             }
         });
-        if page == Self::Settings && sub.as_deref() == Some("update") {
-            return (Self::About, None);
+        if page == Self::Settings {
+            use crate::views::settings_schema::{page_of_route, resolve_route};
+            if sub.as_deref() == Some("update") {
+                return (Self::About, None);
+            }
+            if let Some(own) = page_of_route(resolve_route(sub.as_deref())) {
+                return (own, None);
+            }
         }
         (page, sub)
     }
@@ -678,5 +684,23 @@ mod tests {
             assert!(parse_slice(&[flag]).unwrap().help, "{flag}");
         }
         assert!(!parse_slice(&["--mock"]).unwrap().help);
+    }
+    #[test]
+    fn a_settings_section_with_its_own_page_opens_that_page_first() {
+        let _why = br_testwhy::why!("first page: --page settings:shortcuts as the first page stayed on Settings, so the shell never loaded the Shortcuts page and it showed the default shortcuts; the section now opens as its own page, as it does later from inside the app");
+        for (spec, page) in [
+            ("settings:shortcuts", Page::Shortcuts),
+            ("settings:bench", Page::Bench),
+            ("settings:audit", Page::Audit),
+            ("settings:gateRules", Page::Gate),
+            ("settings:mcpClients", Page::Mcp),
+        ] {
+            let args = parse_slice(&["--page", spec]).unwrap();
+            assert_eq!((page, None), (args.page, args.settings_group), "{spec}");
+        }
+        for section in ["models", "gate", "mcptools", "osintegrity", "integrations", "ui.theme"] {
+            let args = parse_slice(&["--page", &format!("settings:{section}")]).unwrap();
+            assert_eq!((Page::Settings, Some(section)), (args.page, args.settings_group.as_deref()));
+        }
     }
 }

@@ -1244,6 +1244,22 @@ impl SettingsShellView {
         .detach();
     }
 
+    pub fn reload_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.integration_secret_error = None;
+        self.local_api_error = None;
+        self.outside_error = None;
+        self.reload_from_agent(window, cx);
+        match self.active_group.as_str() {
+            "models" => self.models_view.update(cx, |v, cx| v.reload(cx)),
+            "gate" => {
+                self.gate_view.update(cx, |v, cx| v.reload(cx));
+                self.reload_gate_callers(cx);
+            }
+            "integrations" => self.reload_integration_secrets(cx),
+            _ => {}
+        }
+    }
+
     pub fn reload_from_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.load_gpu_adapters(cx);
         self.load_security_status(cx);
