@@ -5887,6 +5887,21 @@ step = [{ powershell = { command = "if ($args[0] -like '*Start-Process*') { exit
     }
 
     #[test]
+    fn an_unknown_battery_reading_does_not_lose_a_crossing() {
+        let _why = br_testwhy::why!("D-11b: one unknown battery reading replaced the last level, so a rule with below = 20 never fired when the level went 21, unknown, 19; the last known level stays");
+        let low = TriggerKind::Power { on_battery: Some(true), below: Some(20) };
+        let mut last = None;
+        let hits: Vec<bool> = [Some(21), None, Some(19), None, Some(19), Some(18)]
+            .into_iter()
+            .map(|p| {
+                let before = crate::host::AgentHost::note_battery_level(&mut last, p);
+                crate::host::AgentHost::power_event(true, false, before, p).is_some_and(|e| event_matches(&e, &low))
+            })
+            .collect();
+        assert_eq!(hits, [false, false, true, false, false, false]);
+    }
+
+    #[test]
     fn integration_errors_keep_their_reason_in_history() {
         let _why = br_testwhy::why!("s20 verified 2026-12-21: integration errors were all 'step error' in history; classify_error keeps off / secret missing / not set up / too large");
         assert_eq!(classify_error(super::super::integrations::WEBHOOKS_OFF), "integration off");

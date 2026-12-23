@@ -3652,6 +3652,12 @@ impl AgentHost {
         self.power_mode_tick_at(has_battery, raw_on_battery, Instant::now());
     }
 
+    pub fn note_battery_level(last: &mut Option<u8>, percent: Option<u8>) -> Option<u8> {
+        let before = *last;
+        *last = percent.or(before);
+        before
+    }
+
     pub fn power_event(on_battery: bool, switched: bool, before: Option<u8>, percent: Option<u8>) -> Option<crate::host::gate::GateEvent> {
         let fell = matches!((before, percent), (Some(b), Some(p)) if p < b);
         (switched || fell).then_some(crate::host::gate::GateEvent::Power { on_battery, percent, before, switched })
@@ -3691,7 +3697,7 @@ impl AgentHost {
         ctx.on_battery = has_battery && applied_on_battery;
         let switched = self.core.settings().set_perf_context(ctx.clone());
         let percent = has_battery.then(HardwareProbe::battery_percent).flatten();
-        let before = std::mem::replace(&mut *self.battery_level.lock().unwrap_or_else(|e| e.into_inner()), percent);
+        let before = Self::note_battery_level(&mut self.battery_level.lock().unwrap_or_else(|e| e.into_inner()), percent);
         if let Some(e) = Self::power_event(ctx.has_battery && ctx.on_battery, switched, before, percent)
             && let Some(g) = self.gate_rt()
         {
