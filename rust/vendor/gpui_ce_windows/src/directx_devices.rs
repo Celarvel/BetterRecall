@@ -13,7 +13,7 @@ use windows::Win32::{
             D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
         },
         Dxgi::{
-            CreateDXGIFactory2, DXGI_CREATE_FACTORY_DEBUG, DXGI_CREATE_FACTORY_FLAGS,
+            CreateDXGIFactory2, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_CREATE_FACTORY_DEBUG, DXGI_CREATE_FACTORY_FLAGS,
             DXGI_ERROR_NOT_FOUND, IDXGIAdapter1, IDXGIFactory4, IDXGIFactory6,
         },
     },
@@ -48,7 +48,14 @@ pub(crate) struct DirectXDevices {
 /// Adapter changes allowed while one window opens; more than any PC has adapters.
 pub(crate) const MAX_ADAPTER_CHANGES: usize = 16;
 
+/// Time the system needs to recover from a lost device.
+pub(crate) const DEVICE_LOST_WAIT: std::time::Duration = std::time::Duration::from_millis(350);
+
 type AdapterId = (i32, u32);
+
+fn is_software(flags: u32) -> bool {
+    flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0
+}
 
 fn adapter_id(luid: LUID) -> AdapterId {
     (luid.HighPart, luid.LowPart)
@@ -83,9 +90,22 @@ impl DirectXDevices {
         Self::create(Vec::new(), true)
     }
 
-    /// New devices after a loss of `self`, on WARP only with `allow_warp`.
+    /// New devices after a loss of `self`. They draw in software only with `allow_warp`, or when
+    /// `self` did.
     pub(crate) fn recreate(&self, allow_warp: bool) -> Result<Self> {
-        Self::create(self.unusable.clone(), allow_warp)
+        let was_software =
+            unsafe { self.adapter.GetDesc1() }.is_ok_and(|desc| is_software(desc.Flags));
+        Self::create(self.unusable.clone(), allow_warp || was_software)
+    }
+
+    /// New devices when the device was removed (a driver restart) while the first window opened.
+    pub(crate) fn retry_after_removal(&self, error: &anyhow::Error) -> Result<Self> {
+        log::warn!(
+            "{} was removed while the window opened, trying it once more: {error:#}",
+            adapter_name(&self.adapter)
+        );
+        std::thread::sleep(DEVICE_LOST_WAIT);
+        self.recreate(true)
     }
 
     /// Devices on another adapter, after no window could be opened on `self`.
@@ -178,9 +198,17 @@ fn get_adapter(
     });
     let warp = std::iter::once(())
         .filter(|()| allow_warp)
-        .filter_map(|()| get_warp_adapter(dxgi_factory).log_err());
+        .filter_map(|()| {
+            get_warp_adapter(dxgi_factory)
+                .inspect_err(|error| log::warn!("no software renderer (WARP): {error:#}"))
+                .ok()
+        });
     let adapters = hardware.chain(warp).filter_map(|adapter| {
         let desc = unsafe { adapter.GetDesc1() }.log_err()?;
+        // Windows lists its software renderer as the last adapter as well.
+        if is_software(desc.Flags) && !allow_warp {
+            return None;
+        }
         Some((adapter_id(desc.AdapterLuid), adapter))
     });
     first_usable(adapters, unusable, |adapter| {

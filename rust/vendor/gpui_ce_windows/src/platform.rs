@@ -423,12 +423,19 @@ impl WindowsPlatform {
     }
 
     /// Moves to the next adapter after no window could be opened on the current one. No window may
-    /// be open. Returns false when no adapter is left.
-    fn change_adapter(&self, error: &anyhow::Error) -> bool {
+    /// be open. Returns false when no adapter is left. A device that was removed meanwhile gets one
+    /// more try on its adapter.
+    fn change_adapter(&self, error: &anyhow::Error, may_retry_removed: &mut bool) -> bool {
         let Some(current) = self.inner.state.directx_devices.borrow().clone() else {
             return false;
         };
-        let Some(next) = current.next_after(error).log_err() else {
+        let next = if *may_retry_removed && check_device_lost(&current.device) {
+            *may_retry_removed = false;
+            current.retry_after_removal(error)
+        } else {
+            current.next_after(error)
+        };
+        let Some(next) = next.log_err() else {
             return false;
         };
         // The vsync thread watches the device it was started with for a device loss.
@@ -772,6 +779,7 @@ impl Platform for WindowsPlatform {
             return Err(anyhow!("cannot open windows while headless"));
         }
         let mut adapter_changes = 0;
+        let mut may_retry_removed = true;
         let window = loop {
             match WindowsWindow::new(handle, &options, self.generate_creation_info()) {
                 Ok(window) => break window,
@@ -779,7 +787,7 @@ impl Platform for WindowsPlatform {
                     if error.is::<RendererCreationError>()
                         && adapter_changes < MAX_ADAPTER_CHANGES
                         && self.raw_window_handles.read().is_empty()
-                        && self.change_adapter(&error) =>
+                        && self.change_adapter(&error, &mut may_retry_removed) =>
                 {
                     adapter_changes += 1;
                 }
@@ -1750,7 +1758,7 @@ fn handle_gpu_device_lost(
 ) -> Result<()> {
     // Here we wait a bit to ensure the system has time to recover from the device lost state.
     // If we don't wait, the final drawing result will be blank.
-    std::thread::sleep(std::time::Duration::from_millis(350));
+    std::thread::sleep(DEVICE_LOST_WAIT);
 
     *directx_devices = try_to_recover_from_device_lost(|| {
         directx_devices
