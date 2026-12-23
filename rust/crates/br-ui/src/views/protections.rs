@@ -190,6 +190,24 @@ pub fn text_reading_off_note(s: &Settings) -> Option<&'static str> {
     }
 }
 
+pub fn no_reader_text(windows_engine: bool, saves: bool) -> &'static str {
+    if windows_engine {
+        tr("Windows has no language with text recognition installed, so private text cannot be found. Add a language in Windows Settings > Time & language > Language & region, or choose BetterRecall OCR in Settings > Capture & Search > Text recognition.")
+    } else if saves {
+        tr("Text recognition is not installed, so passwords, card numbers and other private text stay readable in the saved pictures. Download it in Settings > Inference & Performance > Models.")
+    } else {
+        tr("Text recognition is not installed, so BetterRecall cannot hide passwords, card numbers and other private text. Until you download it in Settings > Inference & Performance > Models, new screens are dropped and replays stay black.")
+    }
+}
+
+pub fn missing_redaction_note(s: &Settings, ctx: ProtectionContext) -> Option<&'static str> {
+    if !s.ocr.enabled {
+        return text_reading_off_note(s);
+    }
+    let redacts = protection_lines(s, ProtectionContext { ocr_ready: true, ..ctx }).iter().any(|l| l.id == "redaction");
+    (redacts && !ctx.ocr_ready).then(|| no_reader_text(s.ocr.engine == "windows", !s.privacy.require_text_recognition))
+}
+
 pub fn redaction_limits_bar(id: &'static str) -> crate::fluent::controls::FluentInfoBar {
     crate::fluent::controls::FluentInfoBar::new(
         id,
@@ -210,6 +228,26 @@ mod tests {
 
     fn ready() -> ProtectionContext {
         ProtectionContext { dev_active: false, ocr_ready: true, hello_available: true, password_set: true }
+    }
+
+    #[test]
+    fn the_last_guide_page_says_why_redaction_is_missing_v2() {
+        let _why = br_testwhy::why!("V2 (Optiplex 0.7.1 Lite): without working text recognition the last page of the first-run guide only left the redaction line out; it says why, in Full and Lite");
+        for edition in ["full", "lite"] {
+            let mut s = Settings::default();
+            s.inference.edition = edition.to_string();
+            let missing = ProtectionContext { ocr_ready: false, ..ready() };
+            assert_eq!(None, missing_redaction_note(&s, ready()));
+            s.ocr.engine = "windows".to_string();
+            assert!(missing_redaction_note(&s, missing).unwrap().starts_with("Windows has no language"));
+            s.ocr.engine = "auto".to_string();
+            assert!(missing_redaction_note(&s, missing).unwrap().starts_with("Text recognition is not installed"));
+            s.privacy.require_text_recognition = false;
+            assert!(missing_redaction_note(&s, missing).unwrap().contains("stay readable in the saved pictures"));
+            s.ocr.enabled = false;
+            assert!(missing_redaction_note(&s, missing).is_some());
+            assert_eq!(text_reading_off_note(&s), missing_redaction_note(&s, missing));
+        }
     }
 
     #[test]

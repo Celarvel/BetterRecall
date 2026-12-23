@@ -236,7 +236,7 @@ IDs: `D-` = decision of the user on 2026-12-23; `F` = sandbox test of Lite; `B` 
 ### Sandbox test of Lite
 
 - **F9** `aa68b4e2` `c4bcfa10`: Ten duplications in a row lost before a frame switch to Windows.Graphics.Capture, only where it works without a border. Duplication is tried again after 10 minutes, then at growing intervals.
-- **F10, F13, F14, F15** `09200d44` `e773652f`: Lite shows no replay, speech model or filter level it does not have, also in the notification settings.
+- **F10, F13, F14, F15** `09200d44` `e773652f`: Lite shows no replay, speech model or filter level it does not have, also in the notification settings. "Encrypt saved replays" is the exception, see below.
 - **F11** `a7ad1725`: In a search by text and meaning, a page is a text match only when its words carry at least 20 % of the query, by how rare and how long they are. No word list. Text search alone is unchanged.
 - **F12** `d9c14a4b` `e773652f`: The layout follows a window that was shrunk to fit the screen.
 - **F16, F17** `94182350`: MCP and Recall Gate texts stay inside a small window.
@@ -290,6 +290,24 @@ IDs: `D-` = decision of the user on 2026-12-23; `F` = sandbox test of Lite; `B` 
 - **Player** (low) `4ddcf9b9` `7f86a6ec`: A clip whose picture does not change plays to its end, sound included. Before, it stopped when the last picture was read.
 - **G4** (low) `fd9043cd`: The question before uninstalling text recognition says that new screens are not saved without it.
 
+### Small windows, texts and key protection
+
+IDs: F15 and F16 continue the sandbox test. G1, G2, G6 to G8, T1, T2 and U2 to U5 are from the last look at small windows and texts, and are not the IDs of sweep 21.
+
+- **G6** (medium, security) `21f5aff5`: On a PC without Windows Hello a key passphrase could not be set; Save only said to unlock with Windows Hello first. Save opens a dialog for the new passphrase now. Setting it needs a check that it is you, with Windows Hello or the unlock password. A passphrase that exists is not replaced without the old one, and leaving Settings cancels the change. The new key file is read back before it replaces the old one and the TPM key is deleted. Only a key the TPM is losing can be saved without the check. Limit: see "Not done or deferred".
+- **G2** (low) `db5c3737`: `%USERPROFILE%` at the start of a write or append path is filled in when the rule is read, before the review, the protection and the write folder checks. Only text you wrote is filled in, not a value from a step or an event.
+- **G1** (low) `94d1098d`: The Recall Gate page marks rules that never run in Lite: rules on speech, and rules only on kinds that the name and address detector finds. After a save or an import, the message says so if such a rule is on. The rules are still saved.
+- **G8** (low) `af2252ab` `15b73f20`: "Delete everything" and the removal in Setup name what they delete, also AI chats and Recall Gate rules. "Delete everything" also says what stays: settings, downloaded models, the unlock password and saved keys for AI and integrations.
+- **U5** (low) `1b7b4685`: "Delete everything" shows its error and result inside its own box.
+- **U2, T2** (low) `1ba2cc59` `ce554e29`: The unlock page scrolls, shows a scroll bar and gives up its empty space when the window is small or a banner takes room.
+- **U3** (low) `04679c05`: A banner fits into a small window; a longer one shows a scroll bar.
+- **F16** (low) `ba62fbaf` `423bd0ee`: The relay path on the MCP page and the path of the models folder wrap, also in the questions before a download, a test and an uninstall.
+- **N** (low) `746ac186`: The Capture tile on Home wraps a long state, so the lock state stays readable.
+- **U4** (low) `56927952`: A small estimate of the capture storage says "less than 0.1 GB a day" instead of 0.0. Sizes and measured times use the decimal mark of the Windows region.
+- **T1** (low) `4051b309`: So do the numbers in the reasons on the test page.
+- **G7** (low) `29759e0a`: In Lite, or when image speed was not measured, the test page no longer says that a device embeds an image in 0 ms.
+- **F15** (low) `f81c60a8`: In Lite, "Encrypt saved replays" shows its saved value, greyed, and no warning about plain MP4 files.
+
 ## Tests and texts
 
 - `8d28b5bf`: The capture interval test follows the worker setting; the desktop handle test runs without an input desktop (A10, A2 of sweep 20).
@@ -305,8 +323,7 @@ IDs: `D-` = decision of the user on 2026-12-23; `F` = sandbox test of Lite; `B` 
 - B16: the worker in Lite uses 1029 to 1287 MB where its limit is 1024 MB. Open. It does not grow: 1031 MB after 1 minute, 1035 MB after 30 minutes of work (`735c5c33`, Optiplex).
 - Windows text recognition, when chosen, leaves out lines made mostly of ones. Open; BetterRecall OCR reads them.
 - G5, downgrade: 0.5.0 to 0.6.1 mark a screen that could not be read as read, and it is not offered again after the next upgrade.
-- G1 (low): rules with a `transcript` trigger or `entity = "person"` are accepted in Lite without a hint and never run. Open.
-- G2 (low): a write path with `%USERPROFILE%` is accepted at import and fails at each run ("write path must be absolute"). Open.
+- G6, limit: on a PC with neither Windows Hello nor an unlock password nothing can check who sets a passphrase. Anyone at the unlocked PC can set one and shut the owner out. An unlock password prevents it; a recovery code still opens the history.
 - Low, open: "Set a password" in the question of D-10 leaves the focus on Next, not in the password box.
 - G3: a window process ended by another program with an error code counts as a crash and comes back once. Stays as it is.
 - An update that replaces a withdrawn signing key also waits on a metered connection; the warning is shown.

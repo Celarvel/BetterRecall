@@ -3306,25 +3306,25 @@ pub fn warning_banners(codes: &[String], build: u32) -> Vec<WarningBanner> {
             ),
             "ocr-missing" => (
                 tr("New screens are not being saved").to_string(),
-                tr("Text recognition is not installed, so BetterRecall cannot hide passwords, card numbers and other private text. Until you download it in Settings > Inference & Performance > Models, new screens are dropped and replays stay black.").to_string(),
+                crate::views::protections::no_reader_text(false, false).to_string(),
                 true,
                 false,
             ),
             "ocr-windows-language" => (
                 tr("New screens are not being saved").to_string(),
-                tr("Windows has no language with text recognition installed, so private text cannot be found. Add a language in Windows Settings > Time & language > Language & region, or choose BetterRecall OCR in Settings > Capture & Search > Text recognition.").to_string(),
+                crate::views::protections::no_reader_text(true, false).to_string(),
                 true,
                 false,
             ),
             "ocr-missing-saving" => (
                 tr("Screens are saved without text redaction").to_string(),
-                tr("Text recognition is not installed, so passwords, card numbers and other private text stay readable in the saved pictures. Download it in Settings > Inference & Performance > Models.").to_string(),
+                crate::views::protections::no_reader_text(false, true).to_string(),
                 true,
                 false,
             ),
             "ocr-windows-language-saving" => (
                 tr("Screens are saved without text redaction").to_string(),
-                tr("Windows has no language with text recognition installed, so private text cannot be found. Add a language in Windows Settings > Time & language > Language & region, or choose BetterRecall OCR in Settings > Capture & Search > Text recognition.").to_string(),
+                crate::views::protections::no_reader_text(true, true).to_string(),
                 true,
                 false,
             ),
@@ -3439,7 +3439,7 @@ pub fn warning_banners(codes: &[String], build: u32) -> Vec<WarningBanner> {
                     tr("Privacy record changed outside BetterRecall").to_string(),
                     trf(
                         "BetterRecall's privacy record was changed outside the app. Restored: {0}",
-                        &[&keys],
+                        &[&setting_names(keys)],
                     ),
                     true,
                     false,
@@ -3451,7 +3451,7 @@ pub fn warning_banners(codes: &[String], build: u32) -> Vec<WarningBanner> {
                     tr("Privacy settings were restored").to_string(),
                     trf(
                         "Privacy settings were changed outside BetterRecall and were restored: {0}",
-                        &[&keys],
+                        &[&setting_names(keys)],
                     ),
                     true,
                     false,
@@ -3499,6 +3499,20 @@ fn donate_prompt_allowed(g: DonateGate) -> bool {
     g == DonateGate::default()
 }
 
+fn setting_names(keys: &str) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    for key in keys.split(", ") {
+        let name = match key {
+            "inference.edition" => tr("Edition"),
+            _ => br_contracts::guarded_key_label(key).map_or(key, tr),
+        };
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names.join(", ")
+}
+
 fn bench_question_shown(asks: bool, locked: bool, other_dialog: bool) -> bool {
     asks && !locked && !other_dialog
 }
@@ -3506,6 +3520,18 @@ fn bench_question_shown(asks: bool, locked: bool, other_dialog: bool) -> bool {
 #[cfg(test)]
 mod warning_banner_tests {
     use super::*;
+
+    #[test]
+    fn restored_settings_are_named_as_in_settings() {
+        let _why = br_testwhy::why!("Optiplex 0.7.1: the banner 'Privacy settings were restored' listed ai.enabled, ai.endpoint, ai.provider while the notification had the names of Settings; both use guarded_key_label");
+        for (code, end) in [
+            ("privacy-restored:ai.enabled, ai.endpoint, ai.provider", ": AI Features, Endpoint, Provider"),
+            ("privacy-tampered:ai.fullImages, mcp.fullImages, some.key", ": Full-size images, some.key"),
+        ] {
+            let shown = banners(&[code.to_string()]);
+            assert!(shown[0].message.ends_with(end), "{}", shown[0].message);
+        }
+    }
 
     #[test]
     fn a_small_window_leaves_room_for_a_whole_banner_u3() {
