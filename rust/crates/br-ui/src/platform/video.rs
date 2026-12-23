@@ -543,8 +543,12 @@ pub(crate) fn clamp_offset_ms(offset_ms: i64, duration_ms: i64) -> i64 {
     }
 }
 
-fn seek_reader(reader: &IMFSourceReader, target_ms: i64) -> Result<(), String> {
-    let pos_100ns = target_ms.max(0).saturating_mul(10_000);
+fn seek_start_ms(target_ms: i64, duration_ms: i64) -> i64 {
+    if duration_ms > 0 { target_ms.min(duration_ms - 1_000).max(0) } else { target_ms.max(0) }
+}
+
+fn seek_reader(reader: &IMFSourceReader, target_ms: i64, duration_ms: i64) -> Result<(), String> {
+    let pos_100ns = seek_start_ms(target_ms, duration_ms).saturating_mul(10_000);
     let prop = PROPVARIANT {
         Anonymous: PROPVARIANT_0 {
             Anonymous: std::mem::ManuallyDrop::new(PROPVARIANT_0_0 {
@@ -766,7 +770,7 @@ fn decode_loop(
     if mono_base_ms > 0
         && let Some(ref r) = reader
     {
-        let _ = seek_reader(r, mono_base_ms);
+        let _ = seek_reader(r, mono_base_ms, duration_ms);
     }
     if let Some(ref a) = audio {
         a.flush(mono_base_ms);
@@ -841,7 +845,7 @@ fn decode_loop(
                     mono_base_ms = 0;
                     mono_start = Instant::now();
                     if let Some(ref r) = reader {
-                        let _ = seek_reader(r, 0);
+                        let _ = seek_reader(r, 0, duration_ms);
                     }
                     if let Some(ref a) = audio {
                         a.set_playing(true);
@@ -857,7 +861,7 @@ fn decode_loop(
                         q.clear();
                     }
                     if let Some(ref r) = reader {
-                        let _ = seek_reader(r, clamped);
+                        let _ = seek_reader(r, clamped, duration_ms);
                     }
                     if let Some(ref mut s) = sound {
                         s.restart(clamped);
@@ -904,7 +908,7 @@ fn decode_loop(
                         duration_ms,
                     );
                     if target > 0 {
-                        let _ = seek_reader(&r, target);
+                        let _ = seek_reader(&r, target, duration_ms);
                     }
                     if let Some(ref a) = a {
                         a.flush(target);
