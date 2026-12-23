@@ -45,12 +45,16 @@ pub fn protection_lines(s: &Settings, ctx: ProtectionContext) -> Vec<ProtectionL
     if unlock && no_method {
         push(
             NO_UNLOCK,
-            tr("No unlock password is set yet. Your history is encrypted on this PC and stays locked. BetterRecall asks you to set a password when you open your history, or you can set it in Settings > Privacy & Security > Security. Until then, anyone who uses this Windows account can set it.").to_string(),
+            tr("No unlock password is set yet. Your history is encrypted on this PC and stays locked. BetterRecall asks you to set a password when you open your history, or you can set it in Settings > Privacy & Security > Security. Until then, anyone who uses this Windows account can set it and open your history.").to_string(),
             "security.unlockMethod",
         );
     } else if unlock {
         let with = if ctx.hello_available && (s.security.unlock_method == "hello" || !ctx.password_set) {
             tr("Windows Hello")
+        } else if s.security.key_protection == "passphrase"
+            && (s.security.unlock_method != "password" || !ctx.password_set)
+        {
+            tr("your passphrase")
         } else {
             tr("your password")
         };
@@ -208,6 +212,19 @@ mod tests {
         let lines = protection_lines(&s, hello);
         let line = lines.iter().find(|l| l.id == "unlock").unwrap();
         assert!(line.text.contains("Windows Hello"), "{}", line.text);
+    }
+
+    #[test]
+    fn unlock_line_names_the_passphrase_l4() {
+        let _why = br_testwhy::why!("0.7.0 Lite review L4: with passphrase protection, no Hello and no password the page said the history opens with your password");
+        let mut s = Settings::default();
+        s.security.require_unlock = true;
+        s.security.unlock_method = "hello".to_string();
+        s.security.key_protection = "passphrase".to_string();
+        let ctx = ProtectionContext { hello_available: false, password_set: false, ..ready() };
+        let lines = protection_lines(&s, ctx);
+        let line = lines.iter().find(|l| l.id == "unlock").unwrap();
+        assert!(line.text.contains("your passphrase"), "{}", line.text);
     }
 
     #[test]
