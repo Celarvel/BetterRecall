@@ -564,11 +564,16 @@ unsafe extern "system" {
 pub fn list_pids_with_start() -> Option<Vec<(u32, i64)>> {
     const BASIC_PROCESS_INFORMATION: i32 = 252;
     const PROCESS_INFORMATION: i32 = 5;
-    const STATUS_INVALID_INFO_CLASS: i32 = 0xC000_0003_u32 as i32;
-    match process_table(BASIC_PROCESS_INFORMATION, 1, 3) {
-        Err(STATUS_INVALID_INFO_CLASS) => process_table(PROCESS_INFORMATION, 10, 4).ok(),
-        other => other.ok(),
+    static BASIC_WORKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    // LOCK: the two classes give different start values, so once the first one has worked a failed read is no list, never a list of the other kind.
+    if let Ok(list) = process_table(BASIC_PROCESS_INFORMATION, 1, 3) {
+        BASIC_WORKS.store(true, std::sync::atomic::Ordering::Relaxed);
+        return Some(list);
     }
+    if BASIC_WORKS.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    process_table(PROCESS_INFORMATION, 10, 4).ok()
 }
 
 fn process_table(class: i32, pid_at: usize, start_at: usize) -> Result<Vec<(u32, i64)>, i32> {
