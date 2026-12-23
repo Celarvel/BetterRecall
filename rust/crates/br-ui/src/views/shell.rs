@@ -933,6 +933,9 @@ impl MainShell {
             self.unlock_view.update(cx, |v, cx| v.wipe_inputs(window, cx));
             self.close_recovery(window, cx);
             self.reload_active_data_page(window, cx);
+            if self.active_page == Page::Settings {
+                self.settings_view.update(cx, |v, cx| v.reload_after_unlock(cx));
+            }
             self.run_bench_after_unlock(cx);
             self.run_intro_after_unlock(window, cx);
             self.maybe_show_deferred_donate(window, cx);

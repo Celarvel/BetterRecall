@@ -1244,6 +1244,15 @@ impl SettingsShellView {
         .detach();
     }
 
+    pub fn reload_after_unlock(&mut self, cx: &mut Context<Self>) {
+        if self.active_group == "integrations" {
+            self.integration_secret_error = None;
+            self.local_api_error = None;
+            self.reload_integration_secrets(cx);
+            cx.notify();
+        }
+    }
+
     pub fn reload_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.integration_secret_error = None;
         self.local_api_error = None;
