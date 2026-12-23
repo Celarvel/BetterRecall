@@ -292,7 +292,8 @@ fn waiting_captures_are_discarded_with_their_reason() {
     let wait = |title: &str| {
         let m = store_screen(&rig, title, Some(&format!("Invoice {title}")));
         rig.rt.capture_event(&m);
-        assert!(until(|| rig.saw(&format!("title {title}")), Duration::from_secs(10)));
+        let ran = until(|| rig.saw(&format!("title {title}")), Duration::from_secs(10));
+        assert!(ran, "{title}: {:?} {:?}", rig.notes.lock().unwrap(), rig.rt.call(GateCall::Get, true));
         m
     };
     let late = |m: &CaptureMeta| {

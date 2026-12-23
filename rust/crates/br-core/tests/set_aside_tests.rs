@@ -129,8 +129,14 @@ fn a_month_file_that_is_not_proven_damaged_keeps_its_images() {
     };
     let new = m.add().unwrap();
     assert_eq!(vec![foreign], kept(&m));
-    assert!(m.t.store().get_storage_use().unwrap().file_bytes >= before, "R8: a file set aside still counts");
-    assert!(m.t.store().stats().unwrap().thumb_bytes > kept(&m)[0].len() as i64, "R8");
+    let on_disk: u64 = fs::read_dir(m.file.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .filter(|e| !e.file_name().to_string_lossy().ends_with("-shm"))
+        .map(|e| fs::metadata(e.path()).unwrap().len())
+        .sum();
+    assert_eq!(on_disk as i64, m.t.store().stats().unwrap().thumb_bytes, "R8: a file set aside still counts for the size");
+    assert_eq!(m.t.store().stats().unwrap().bytes, m.t.store().get_storage_use().unwrap().file_bytes, "R8: and for the limit");
     m.t.store().purge(&PurgeScope::for_id(&new)).unwrap();
     let res = m.t.store().purge(&PurgeScope::for_id(&m.first));
     assert!(matches!(res, Err(br_core::StoreError::ImagesLeft { rows: 1, .. })), "{res:?}");
