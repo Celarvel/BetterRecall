@@ -659,6 +659,7 @@
  "Errors": "오류",
  "Español": "Español",
  "Estimated capture storage: about {0} GB a day": "예상 캡처 저장 공간: 하루 약 {0} GB",
+ "Estimated capture storage: less than {0} GB a day": "예상 캡처 저장 공간: 하루 {0} GB 미만",
  "Event": "이벤트",
  "Event name sent in the body": "본문에 보내는 이벤트 이름",
  "Events": "이벤트",

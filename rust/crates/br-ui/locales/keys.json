@@ -659,6 +659,7 @@
 "Errors",
 "Español",
 "Estimated capture storage: about {0} GB a day",
+"Estimated capture storage: less than {0} GB a day",
 "Event",
 "Event name sent in the body",
 "Events",

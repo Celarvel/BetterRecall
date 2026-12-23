@@ -659,6 +659,7 @@
  "Errors": "Ошибки",
  "Español": "Español",
  "Estimated capture storage: about {0} GB a day": "Оценка объёма снимков: около {0} ГБ в день",
+ "Estimated capture storage: less than {0} GB a day": "Оценка объёма снимков: менее {0} ГБ в день",
  "Event": "Событие",
  "Event name sent in the body": "Имя события, отправляемое в теле",
  "Events": "События",

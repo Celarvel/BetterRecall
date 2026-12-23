@@ -1071,8 +1071,7 @@ fn follow_up_failed_text(
 }
 
 fn format_one_dec(v: f64) -> String {
-    let s = format!("{v:.1}");
-    s.strip_suffix(".0").unwrap_or(&s).to_string()
+    crate::i18n::decimal(v, usize::from((v * 10.0).round() % 10.0 != 0.0))
 }
 
 fn format_elapsed(ms: i64) -> String {
@@ -1496,7 +1495,7 @@ impl Render for BenchView {
                                         .text_color(t.text_primary),
                                 )
                                 .child(
-                                    body(format!("{:.4}", dev.cosine))
+                                    body(crate::i18n::decimal(dev.cosine, 4))
                                         .w(px(80.0))
                                         .text_color(t.text_primary),
                                 )

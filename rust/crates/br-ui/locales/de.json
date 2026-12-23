@@ -659,6 +659,7 @@
  "Errors": "Fehler",
  "Español": "Español",
  "Estimated capture storage: about {0} GB a day": "Geschätzter Speicherbedarf: etwa {0} GB pro Tag",
+ "Estimated capture storage: less than {0} GB a day": "Geschätzter Speicherbedarf: weniger als {0} GB pro Tag",
  "Event": "Ereignis",
  "Event name sent in the body": "Im Body gesendeter Ereignisname",
  "Events": "Ereignisse",

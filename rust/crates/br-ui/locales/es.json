@@ -659,6 +659,7 @@
  "Errors": "Errores",
  "Español": "Español",
  "Estimated capture storage: about {0} GB a day": "Almacenamiento estimado de capturas: unos {0} GB al día",
+ "Estimated capture storage: less than {0} GB a day": "Almacenamiento estimado de capturas: menos de {0} GB al día",
  "Event": "Evento",
  "Event name sent in the body": "Nombre del evento enviado en el cuerpo",
  "Events": "Eventos",

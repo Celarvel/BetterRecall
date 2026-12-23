@@ -139,7 +139,7 @@ impl gpui::Global for Answered {}
 
 fn format_size(bytes: usize) -> String {
     if bytes >= 1024 * 1024 {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+        format!("{} MB", i18n::decimal(bytes as f64 / (1024.0 * 1024.0), 1))
     } else if bytes >= 1024 {
         format!("{} KB", bytes.div_ceil(1024))
     } else {

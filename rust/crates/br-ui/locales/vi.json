@@ -659,6 +659,7 @@
  "Errors": "Lỗi",
  "Español": "Español",
  "Estimated capture storage: about {0} GB a day": "Dung lượng ghi ước tính: khoảng {0} GB mỗi ngày",
+ "Estimated capture storage: less than {0} GB a day": "Dung lượng ghi ước tính: dưới {0} GB mỗi ngày",
  "Event": "Sự kiện",
  "Event name sent in the body": "Tên sự kiện gửi trong phần thân",
  "Events": "Sự kiện",

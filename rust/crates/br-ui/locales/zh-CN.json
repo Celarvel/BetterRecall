@@ -659,6 +659,7 @@
  "Errors": "错误",
  "Español": "Español",
  "Estimated capture storage: about {0} GB a day": "预计捕获占用：每天约 {0} GB",
+ "Estimated capture storage: less than {0} GB a day": "预计捕获占用：每天不到 {0} GB",
  "Event": "事件",
  "Event name sent in the body": "在正文中发送的事件名称",
  "Events": "事件",
