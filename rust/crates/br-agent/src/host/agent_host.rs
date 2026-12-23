@@ -3316,7 +3316,13 @@ impl AgentHost {
             .iter()
             .filter(|c| c.overlaps(from, to))
             .count();
-        let text = Self::panic_result_text(done, minutes, res.is_ok(), kept);
+        let unreadable = matches!(res, Err(StoreError::ImagesLeft { unreadable: true, .. }));
+        let only_unreadable = matches!(res, Err(StoreError::ImagesLeft { images: 0, unreadable: true, .. }));
+        let mut text = Self::panic_result_text(done, minutes, res.is_ok() || only_unreadable, kept);
+        if unreadable {
+            text.push(' ');
+            text.push_str(br_core::CommandProcessor::IMAGES_UNREADABLE);
+        }
         let rows = match res {
             Ok(n) | Err(StoreError::ImagesLeft { rows: n, .. }) => n,
             Err(_) => 0,
@@ -7319,10 +7325,10 @@ impl AgentControl for AgentHost {
             && let Err(e) = st.delete_replay_frames(id)
         {
             AgentLog::warn_err("replay frames delete", &e.to_string());
-            if let StoreError::ImagesLeft { images, .. } = e {
+            if let StoreError::ImagesLeft { images, unreadable, .. } = e {
                 self.notify_privacy(
                     "Some images are not deleted yet",
-                    &br_core::CommandProcessor::images_left_text(images),
+                    &br_core::CommandProcessor::images_left_text(images, unreadable),
                 );
             }
         }

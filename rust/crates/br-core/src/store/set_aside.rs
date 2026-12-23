@@ -96,7 +96,7 @@ struct SetAside {
     path: PathBuf,
 }
 
-fn is_unreadable(path: &Path) -> bool {
+pub(crate) fn is_unreadable(path: &Path) -> bool {
     path.file_name().is_some_and(|n| n.to_string_lossy().contains(UNREADABLE))
 }
 
@@ -155,18 +155,20 @@ impl EncryptedStore {
         self.set_month_aside_as(st, month, DAMAGED)
     }
 
+    fn last_rid_of(st: &WriteState, month: &str) -> Result<i64, StoreError> {
+        let last = st.w()?.query_scalar_i64(
+            "SELECT max(rid) FROM captures WHERE kf_month=$m AND rid<>$new",
+            &[("$m", Value::Text(month)), ("$new", Value::Int64(st.adding.unwrap_or(-1)))],
+        )?;
+        Ok(last.unwrap_or(0))
+    }
+
     fn set_month_aside_as(&self, st: &mut WriteState, month: &str, mark: &str) -> Result<(), StoreError> {
         st.kf.remove(month);
         if st.rebuild.as_ref().is_some_and(|r| r.month == month) {
             Self::abort_rebuild_locked(st, Some("the month file is damaged"));
         }
-        let last = st
-            .w()?
-            .query_scalar_i64(
-                "SELECT max(rid) FROM captures WHERE kf_month=$m AND rid<>$new",
-                &[("$m", Value::Text(month)), ("$new", Value::Int64(st.adding.unwrap_or(-1)))],
-            )?
-            .unwrap_or(0);
+        let last = Self::last_rid_of(st, month)?;
         let name = format!("{month}{mark}{last}-{}.db", Utc::now().timestamp_millis());
         let from = db_trio(&self.kf_path(month));
         let to = db_trio(&self.kf_dir.join(&name));
@@ -293,7 +295,7 @@ impl EncryptedStore {
         for f in self.files_set_aside() {
             if (first..=last).contains(&f.month.as_str()) && f.at_ms > since_ms {
                 if is_unreadable(&f.path) {
-                    return Err(images_unreadable());
+                    return Err(StoreError::ImagesUnreadable);
                 }
                 delete_set_aside(&f.path)?;
             }
@@ -301,7 +303,7 @@ impl EncryptedStore {
         Ok(())
     }
 
-    // PRIVACY: a file that a purge could not delete is written down, also for the next start. Until it is gone every retry reports it.
+    // PRIVACY: a file that a purge could not delete is written down, also for the next start. Until it is gone every retry reports it. An unreadable file stays while other captures may have their images in it.
     pub(crate) fn purge_set_aside_locked(
         &self,
         st: &WriteState,
@@ -313,15 +315,23 @@ impl EncryptedStore {
             .and_then(|j| serde_json::from_str(&j).ok())
             .unwrap_or_default();
         let known = names.len();
+        let mut kept = Vec::new();
+        if paths.iter().any(|p| is_unreadable(p)) {
+            for f in self.files_set_aside() {
+                if is_unreadable(&f.path) && paths.contains(&f.path) && Self::has_rows(st, &f)? {
+                    kept.push(f.path);
+                }
+            }
+        }
         names.extend(
             paths
                 .iter()
-                .filter(|p| !is_unreadable(p))
+                .filter(|p| !kept.contains(*p))
                 .filter_map(|p| Some(p.file_name()?.to_string_lossy().into_owned()))
                 .filter(|n| !names.contains(n))
                 .collect::<Vec<_>>(),
         );
-        let unreadable = paths.iter().any(|p| is_unreadable(p)).then(images_unreadable);
+        let unreadable = (!kept.is_empty()).then_some(StoreError::ImagesUnreadable);
         if names.is_empty() {
             return unreadable.map_or(Ok(()), Err);
         }
@@ -345,21 +355,29 @@ impl EncryptedStore {
 
     pub(crate) fn drop_finished_set_aside(&self, st: &WriteState) -> Result<(), StoreError> {
         let left = self.purge_set_aside_locked(st, &[]);
-        for SetAside { month, path, .. } in self.files_set_aside() {
-            let row = st.w()?.query_scalar_i64(
-                "SELECT 1 FROM captures WHERE kf_month=$m LIMIT 1",
-                &[("$m", Value::Text(&month))],
-            )?;
-            if row.is_none() {
-                delete_set_aside(&path)?;
+        self.drop_set_aside_without_rows(st).and(left)
+    }
+
+    // PRIVACY: called in the same write lock that deletes rows. SQLite gives the highest rid again after its row is gone, and a new capture with such a rid would keep the file.
+    pub(crate) fn drop_set_aside_without_rows(&self, st: &WriteState) -> Result<(), StoreError> {
+        let mut failed = None;
+        for f in self.files_set_aside() {
+            if !Self::has_rows(st, &f)?
+                && let Err(e) = delete_set_aside(&f.path)
+            {
+                failed.get_or_insert(e);
             }
         }
-        left
+        failed.map_or(Ok(()), |e| Err(e.into()))
     }
-}
 
-fn images_unreadable() -> StoreError {
-    std::io::Error::other("the images are in a file that this key does not open").into()
+    fn has_rows(st: &WriteState, f: &SetAside) -> Result<bool, StoreError> {
+        let row = st.w()?.query_scalar_i64(
+            "SELECT 1 FROM captures WHERE kf_month=$m AND rid<=$last LIMIT 1",
+            &[("$m", Value::Text(&f.month)), ("$last", Value::Int64(f.last))],
+        )?;
+        Ok(row.is_some())
+    }
 }
 
 fn delete_set_aside(path: &Path) -> std::io::Result<()> {

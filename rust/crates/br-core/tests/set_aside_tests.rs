@@ -191,14 +191,84 @@ fn a_file_set_aside_goes_with_its_captures() {
 
 #[test]
 fn making_room_removes_the_file_set_aside_with_its_last_capture() {
-    let _why = br_testwhy::why!("r-s21c R2: a damaged file stayed until the hourly maintenance, so a storage check deleted its captures, gained nothing and went on with newer history; the file goes with the last capture of its month");
+    let _why = br_testwhy::why!("r-s21c R2: a damaged file stayed until the hourly maintenance, so a storage check deleted its captures, gained nothing and went on with newer history; the file goes with the last capture that can have an image in it");
     let mut m = month();
     m.change(|d| d.fill(7));
     m.add().unwrap();
     assert_eq!(40, m.t.store().delete_for_space(40).unwrap());
-    assert_eq!(1, m.set_aside().len(), "one capture of the month is left");
-    assert_eq!(1, m.t.store().delete_for_space(40).unwrap());
-    assert!(m.set_aside().is_empty());
+    assert!(m.set_aside().is_empty(), "the capture that is left came after the file was set aside");
+}
+
+impl Month {
+    fn scramble(&mut self) {
+        self.change(|d| {
+            let mut x = 1u32;
+            d.iter_mut().for_each(|b| {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *b = (x >> 24) as u8;
+            });
+        });
+    }
+
+    fn named(&self, mark: &str) -> usize {
+        fs::read_dir(self.file.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(mark))
+            .count()
+    }
+}
+
+#[test]
+fn making_room_does_not_delete_captures_made_after_an_unreadable_file_st1() {
+    let _why = br_testwhy::why!("ST-1: files set aside count for the size limit, but one stayed while the month had any capture, so a storage check freed nothing and went on into the captures taken afterwards; the file goes with the last capture made before it was set aside");
+    let mut m = month();
+    m.scramble();
+    let new = m.add().unwrap();
+    let before = m.t.store().get_storage_use().unwrap().file_bytes;
+    assert_eq!(1, m.named(".unreadable-"));
+    assert_eq!(40, m.t.store().delete_for_space(40).unwrap());
+    assert_eq!(0, m.named(".unreadable-"));
+    assert!(m.t.store().get_storage_use().unwrap().file_bytes < before);
+    assert!(m.t.store().get_keyframe(&new).unwrap().is_some());
+}
+
+#[test]
+fn a_purge_of_all_its_captures_takes_an_unreadable_file_st2() {
+    let _why = br_testwhy::why!("ST-2: an unreadable month file outlived a delete that covered all its captures, because one newer capture of the month kept it, and the user read that BetterRecall tries again within the hour; it goes in the same delete, and a delete of only some of its captures says so with its own text");
+    for bulk in [false, true] {
+        let mut m = month();
+        let rows = if bulk { 1100 } else { 0 };
+        for i in 0..rows {
+            let c = screen(m.now + Duration::milliseconds(100 + i), "a.exe", "A", true);
+            m.t.store().add_screen_capture(&c).unwrap();
+        }
+        let other = m.t.store().add_screen_capture(&screen(m.now, "c.exe", "C", true)).unwrap();
+        m.scramble();
+        let new = m.add().unwrap();
+        assert_eq!(1, m.named(".unreadable-"));
+        match m.t.store().purge(&PurgeScope::for_app("a.exe")) {
+            Err(br_core::StoreError::ImagesLeft { rows: n, images: 0, unreadable: true, .. }) => assert_eq!(40 + rows as usize, n),
+            r => panic!("bulk {bulk}: {r:?}"),
+        }
+        assert_eq!(1, m.named(".unreadable-"), "another capture has its image in it");
+        m.t.store().purge(&PurgeScope::for_id(&other)).unwrap();
+        assert_eq!(0, m.named(".unreadable-"), "bulk {bulk}");
+        assert!(m.t.store().get_keyframe(&new).unwrap().is_some());
+
+        let mut m = month();
+        for i in 0..rows {
+            let c = screen(m.now + Duration::milliseconds(100 + i), "a.exe", "A", true);
+            m.t.store().add_screen_capture(&c).unwrap();
+        }
+        m.scramble();
+        let new = m.add().unwrap();
+        assert_eq!(40 + rows as usize, m.t.store().purge(&PurgeScope::for_app("a.exe")).unwrap(), "bulk {bulk}");
+        assert_eq!(0, m.named(".unreadable-"), "bulk {bulk}");
+        assert!(m.t.store().get_keyframe(&new).unwrap().is_some());
+    }
+    let text = br_core::CommandProcessor::images_left_text(0, true);
+    assert!(!text.contains("within the hour"), "{text}");
 }
 
 #[test]

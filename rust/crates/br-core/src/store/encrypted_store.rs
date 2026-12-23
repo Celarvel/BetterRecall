@@ -29,6 +29,7 @@ use crate::crypto::KeyVault;
 use crate::log::Log;
 use crate::sqlite::{Connection, SqliteError, Statement, Transaction, Value};
 use crate::store::ids::Ids;
+use crate::store::set_aside::is_unreadable;
 use crate::store::side_index::OCR_ROWS;
 use crate::store::storage::MonthRebuild;
 use crate::store::vector_index::{BinaryVectorIndex, VectorFilter, VectorIndex};
@@ -2273,10 +2274,14 @@ impl EncryptedStore {
             }
         }
         st.orphans_swept = swept && reason.is_none();
+        if let Err(e) = self.drop_set_aside_without_rows(st) {
+            Log::warn_err("damaged keyframe file not deleted, tried again later", &e.to_string());
+        }
         match reason {
             Some(reason) => Err(StoreError::ImagesLeft {
                 rows: total,
                 images,
+                unreadable: false,
                 reason,
             }),
             None => Ok(total),
@@ -2336,8 +2341,17 @@ impl EncryptedStore {
                 }
                 let slice = Self::purge_left(st.w()?, Some(batch), i64::MIN, BULK_SLICE_ROWS)?;
                 if slice.is_empty() {
+                    let kept: Vec<PathBuf> = stuck.iter().map(PathBuf::from).filter(|p| is_unreadable(p)).collect();
+                    let mut unreadable = false;
+                    if !kept.is_empty()
+                        && let Err(e) = self.purge_set_aside_locked(&st, &kept)
+                    {
+                        unreadable = matches!(e, StoreError::ImagesUnreadable);
+                        left.0 += usize::from(!unreadable);
+                        left.1.get_or_insert(e.to_string());
+                    }
                     return match left {
-                        (images, Some(reason)) => Err(StoreError::ImagesLeft { rows: total, images, reason }),
+                        (images, Some(reason)) => Err(StoreError::ImagesLeft { rows: total, images, unreadable, reason }),
                         _ => Ok(total),
                     };
                 }
@@ -2351,7 +2365,7 @@ impl EncryptedStore {
                 gone.extend(st.deleted.drain(before..));
                 match res {
                     Ok(n) => total += n,
-                    Err(StoreError::ImagesLeft { rows, images, reason }) => {
+                    Err(StoreError::ImagesLeft { rows, images, reason, .. }) => {
                         total += rows;
                         left.0 += images;
                         left.1.get_or_insert(reason);
@@ -2364,7 +2378,7 @@ impl EncryptedStore {
         }
     }
 
-    // PRIVACY: runs before the rows of a slice go, because they are the only link to a damaged file set aside since the purge began. An error means that this file is neither deleted nor written down, so the rows must stay.
+    // PRIVACY: runs before the rows of a slice go, because they are the only link to a damaged file set aside since the purge began. An error means that this file is neither deleted nor written down, so the rows must stay. An unreadable file is only noted in `stuck`: whether it can go is known after the last slice.
     fn purge_set_aside_of_slice_locked(
         &self,
         st: &mut WriteState,
@@ -2374,6 +2388,7 @@ impl EncryptedStore {
         self.set_damaged_months_aside(st, slice, stuck)?;
         let mut files = self.set_aside_with(st, slice)?;
         files.retain(|f| !stuck.contains(&*f.to_string_lossy()));
+        stuck.extend(files.extract_if(.., |f| is_unreadable(f)).map(|f| f.to_string_lossy().into_owned()));
         if files.is_empty() {
             return Ok(None);
         }
@@ -2636,12 +2651,14 @@ impl EncryptedStore {
                 Err(e) => return Err(failed.unwrap_or(e)),
             };
             // PRIVACY: from here on the rows are written down to go, so a damaged file that holds their images goes now. A file that is set aside later is found by the slice that holds its rows.
-            let mut stuck = HashSet::new();
-            if let Err(e) = self.purge_set_aside_locked(&st, &set_aside) {
+            let (unreadable, damaged): (Vec<PathBuf>, Vec<PathBuf>) =
+                set_aside.iter().cloned().partition(|f| is_unreadable(f));
+            let mut stuck: HashSet<String> = unreadable.iter().map(|f| f.to_string_lossy().into_owned()).collect();
+            if let Err(e) = self.purge_set_aside_locked(&st, &damaged) {
                 if matches!(e, StoreError::Io(_)) {
-                    stuck.extend(set_aside.iter().map(|f| f.to_string_lossy().into_owned()));
+                    stuck.extend(damaged.iter().map(|f| f.to_string_lossy().into_owned()));
                 }
-                images_left = Some(StoreError::ImagesLeft { rows: 0, images: 1, reason: e.to_string() });
+                images_left = Some(StoreError::ImagesLeft { rows: 0, images: 1, unreadable: false, reason: e.to_string() });
             }
             drop(st);
             let mut gone = Vec::new();
@@ -2650,8 +2667,9 @@ impl EncryptedStore {
             st.deleted.append(&mut gone);
             n = match res {
                 Ok(n) => n,
-                Err(e @ StoreError::ImagesLeft { rows, .. }) => {
-                    images_left = Some(e);
+                Err(StoreError::ImagesLeft { rows, images, unreadable, reason }) => {
+                    let before = usize::from(images_left.is_some());
+                    images_left = Some(StoreError::ImagesLeft { rows, images: images + before, unreadable, reason });
                     rows
                 }
                 Err(e) => {
@@ -2686,11 +2704,18 @@ impl EncryptedStore {
             if (rows_done || n > 0)
                 && let Err(e) = self.purge_set_aside_locked(&st, &set_aside)
             {
-                images_left.get_or_insert(StoreError::ImagesLeft {
-                    rows: n,
-                    images: 1,
-                    reason: e.to_string(),
-                });
+                let file = matches!(e, StoreError::ImagesUnreadable);
+                if let Some(StoreError::ImagesLeft { images, unreadable, .. }) = &mut images_left {
+                    *images += usize::from(!file);
+                    *unreadable |= file;
+                } else {
+                    images_left = Some(StoreError::ImagesLeft {
+                        rows: n,
+                        images: usize::from(!file),
+                        unreadable: file,
+                        reason: e.to_string(),
+                    });
+                }
             }
             let wipe = !failed.as_ref().is_some_and(StoreError::is_busy);
             keep_first(&mut failed, Self::fence_and_wipe_traces_locked(&mut st, scope, wipe, n > 0));
