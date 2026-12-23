@@ -802,6 +802,9 @@ impl PipelineInner {
             return;
         }
         ms.no_text_masks = on;
+        if on {
+            ms.hidden.clear();
+        }
         self.recompute_masks_locked(&mut ms);
     }
 
@@ -1263,6 +1266,7 @@ impl KeyframePipeline {
             *v = stamp;
         }
         if hide {
+            ms.no_text_masks = false;
             ms.hidden = MaskState::hide_keys(ms.by_monitor.keys());
         }
         self.inner.recompute_masks_locked(&mut ms);
