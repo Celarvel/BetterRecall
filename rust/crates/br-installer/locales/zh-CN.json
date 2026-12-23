@@ -30,6 +30,7 @@
  "Everything is encrypted on this PC and locked behind Windows Hello or your password. The panic key locks it at once.": "所有内容都在此电脑上加密，并由 Windows Hello 或你的密码锁定。按紧急键可立即锁定。",
  "Everything, including instant replay, sound and search by picture.": "包含全部功能，包括即时回放、声音和按画面搜索。",
  "Extracting files...": "正在解压文件...",
+ "Find anything that was on your screen by the words in it or by what they mean, even text inside images and videos.": "按画面中的文字或其含义查找屏幕上出现过的任何内容，包括图片和视频中的文字。",
  "Find anything that was on your screen by the words in it, even text inside images and videos, or by what it looked like.": "凡是在屏幕上出现过的内容，都能通过其中的文字（包括图片和视频里的文字）或画面的样子找到。",
  "Finish": "完成",
  "Finishing up...": "正在完成最后的操作...",
@@ -155,6 +156,7 @@
  "{0} GB of memory. {1} GB or more are recommended.": "{0} GB 内存。建议 {1} GB 或更多。",
  "{0} MB": "{0} MB",
  "{0} MB/s": "{0} MB/s",
+ "{0} of {1}": "{0} / {1}",
  "{0} {1} is installed.": "{0} {1} 已安装。",
  "{0}: about {1} TFLOPS. BetterRecall needs about {2} TFLOPS or more.": "{0}：约 {1} TFLOPS。BetterRecall 需要约 {2} TFLOPS 或更高。"
 }

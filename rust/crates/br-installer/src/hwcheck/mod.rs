@@ -18,7 +18,7 @@ pub use gpu_table::{theoretical_tflops, theoretical_tflops_with_vram};
 pub use speed::SpeedCheck;
 
 pub const MIN_CORES: u32 = 6;
-pub const MIN_RAM_MB: u64 = 12 * 1024;
+pub const MIN_RAM_GB: u64 = 12;
 pub const WORKLOAD_TFLOPS: f64 = 0.16;
 pub const RUNTIME_EFFICIENCY: f64 = 0.25;
 pub const GPU_SHARE: f64 = 0.2;
@@ -90,6 +90,10 @@ impl HwVerdict {
     }
 }
 
+pub fn ram_gb(mb: u64) -> u64 {
+    (mb as f64 / 1024.0).round() as u64
+}
+
 pub fn evaluate(hw: &HwInfo) -> HwVerdict {
     let mut issues = Vec::new();
     let discrete: Vec<(&GpuInfo, Option<f64>)> = hw
@@ -116,7 +120,7 @@ pub fn evaluate(hw: &HwInfo) -> HwVerdict {
     if hw.cores > 0 && hw.cores < MIN_CORES {
         issues.push(HwIssue::FewCores(hw.cores));
     }
-    if hw.ram_mb > 0 && hw.ram_mb < MIN_RAM_MB {
+    if hw.ram_mb > 0 && ram_gb(hw.ram_mb) < MIN_RAM_GB {
         issues.push(HwIssue::LowRam(hw.ram_mb));
     }
     HwVerdict {
@@ -304,6 +308,16 @@ mod tests {
             ]
         );
         assert_eq!(v.best_gpu, None);
+    }
+
+    #[test]
+    fn memory_is_compared_as_it_is_shown() {
+        let _why = br_testwhy::why!("sandbox F2: a PC with 12282 MB got the warning '12 GB of memory. 12 GB or more are recommended.'; the rounded value is compared");
+        let mut h = hw(16, 32, vec![gpu("NVIDIA GeForce RTX 4070", 12)]);
+        h.ram_mb = 12282;
+        assert!(!evaluate(&h).is_weak(), "{:?}", evaluate(&h).issues);
+        h.ram_mb = 11 * 1024;
+        assert_eq!(evaluate(&h).issues, vec![HwIssue::LowRam(11 * 1024)]);
     }
 
     #[test]

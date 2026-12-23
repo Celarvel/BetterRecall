@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use br_contracts::languages::{LANGUAGES, supported_code};
 use windows::Win32::Globalization::{GetUserDefaultUILanguage, LCIDToLocaleName};
 
-const CATALOGS: [&str; 9] = [
+pub(crate) const CATALOGS: [&str; 9] = [
     include_str!("../locales/ja.json"),
     include_str!("../locales/ko.json"),
     include_str!("../locales/de.json"),
@@ -72,6 +72,18 @@ pub fn tf(en: &str, args: &[&dyn Display]) -> String {
     out
 }
 
+pub fn decimal(value: f64, places: usize) -> String {
+    decimal_in(LANGUAGES[current()].0, value, places)
+}
+
+fn decimal_in(code: &str, value: f64, places: usize) -> String {
+    let text = format!("{value:.places$}");
+    match code {
+        "de" | "es" | "fr" | "pt-BR" | "ru" | "vi" => text.replace('.', ","),
+        _ => text,
+    }
+}
+
 fn system_code() -> &'static str {
     let mut buf = [0u16; 85];
     // SAFETY: GetUserDefaultUILanguage has no preconditions and buf is a live buffer of the documented maximum locale name length.
@@ -86,4 +98,21 @@ pub fn initial_code(home: &Path) -> &'static str {
         .iter()
         .find(|(c, _)| *c == saved)
         .map_or_else(system_code, |(c, _)| c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_use_the_decimal_mark_of_the_language() {
+        let _why = br_testwhy::why!("sandbox F8: the German Setup showed '1.0 GB' and '13.1 MB' with a dot");
+        for (code, want) in [
+            ("en", "13.1"), ("ja", "13.1"), ("ko", "13.1"), ("zh-CN", "13.1"),
+            ("de", "13,1"), ("es", "13,1"), ("fr", "13,1"), ("pt-BR", "13,1"), ("ru", "13,1"), ("vi", "13,1"),
+        ] {
+            assert_eq!(want, decimal_in(code, 13.1, 1), "{code}");
+        }
+        assert_eq!("2,00", decimal_in("de", 2.0, 2));
+    }
 }

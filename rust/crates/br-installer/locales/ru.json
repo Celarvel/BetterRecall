@@ -30,6 +30,7 @@
  "Everything is encrypted on this PC and locked behind Windows Hello or your password. The panic key locks it at once.": "Всё зашифровано на этом ПК и защищено Windows Hello или паролем. Экстренная клавиша блокирует доступ сразу.",
  "Everything, including instant replay, sound and search by picture.": "Все возможности, включая мгновенный повтор, звук и поиск по картинке.",
  "Extracting files...": "Извлечение файлов...",
+ "Find anything that was on your screen by the words in it or by what they mean, even text inside images and videos.": "Находите всё, что было на экране, по словам или их смыслу, даже текст внутри изображений и видео.",
  "Find anything that was on your screen by the words in it, even text inside images and videos, or by what it looked like.": "Найдите всё, что было на экране: по словам, даже внутри картинок и видео, или по внешнему виду.",
  "Finish": "Готово",
  "Finishing up...": "Завершение...",
@@ -155,6 +156,7 @@
  "{0} GB of memory. {1} GB or more are recommended.": "Оперативная память: {0} ГБ. Рекомендуется {1} ГБ или больше.",
  "{0} MB": "{0} МБ",
  "{0} MB/s": "{0} МБ/с",
+ "{0} of {1}": "{0} из {1}",
  "{0} {1} is installed.": "Приложение {0} {1} установлено.",
  "{0}: about {1} TFLOPS. BetterRecall needs about {2} TFLOPS or more.": "{0}: около {1} TFLOPS. Для BetterRecall нужно примерно {2} TFLOPS или больше."
 }

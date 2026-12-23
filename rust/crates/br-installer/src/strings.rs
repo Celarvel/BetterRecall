@@ -11,7 +11,7 @@ use br_fetch::{Catalog, ModelSet};
 use crate::error::InstallError;
 use crate::hwcheck::{self, HwIssue};
 use crate::install::{DataLeft, ModelMode};
-use crate::lang::{t, tf};
+use crate::lang::{decimal, t, tf};
 use crate::progress::Step;
 
 pub const WINDOW_TITLE: &str = "BetterRecall Setup";
@@ -44,6 +44,10 @@ pub fn step_of(step: usize, steps: usize) -> String {
     tf("Step {0} of {1}", &[&step, &steps])
 }
 
+pub fn tour_counter(slide: usize, slides: usize) -> String {
+    tf("{0} of {1}", &[&slide, &slides])
+}
+
 pub const LICENCE_HEADER: &str = "Licence Agreement";
 pub const LICENCE_WELCOME: &str =
     "Welcome to BetterRecall Setup. Please review the licence agreement before continuing.";
@@ -70,7 +74,7 @@ pub fn hw_issue_line(issue: &HwIssue) -> String {
         HwIssue::NoAccelerator => t("No Intel NPU and no dedicated graphics card. The AI would run on the CPU or the built-in graphics.").to_string(),
         HwIssue::WeakGpu { name, tflops } => tf(
             "{0}: about {1} TFLOPS. BetterRecall needs about {2} TFLOPS or more.",
-            &[name, &format!("{tflops:.1}"), &format!("{:.1}", hwcheck::WEAK_GPU_TFLOPS)],
+            &[name, &decimal(*tflops, 1), &decimal(hwcheck::WEAK_GPU_TFLOPS, 1)],
         ),
         HwIssue::FewCores(n) => tf(
             "{0} CPU cores. {1} or more are recommended.",
@@ -78,7 +82,7 @@ pub fn hw_issue_line(issue: &HwIssue) -> String {
         ),
         HwIssue::LowRam(mb) => tf(
             "{0} GB of memory. {1} GB or more are recommended.",
-            &[&((*mb as f64 / 1024.0).round() as u64), &(hwcheck::MIN_RAM_MB / 1024)],
+            &[&hwcheck::ram_gb(*mb), &hwcheck::MIN_RAM_GB],
         ),
     };
     format!("\u{2022} {text}")
@@ -184,14 +188,14 @@ pub const HINT_INTEGRITY: &str =
     "BetterRecall's files were changed or are damaged. Download BetterRecall Setup again and reinstall.";
 
 pub fn format_approx_gb(bytes: u64) -> String {
-    tf("about {0} GB", &[&format!("{:.1}", bytes as f64 / 1_000_000_000.0)])
+    tf("about {0} GB", &[&decimal(bytes as f64 / 1_000_000_000.0, 1)])
 }
 
 pub fn format_approx_size(bytes: u64) -> String {
     if bytes >= 100_000_000 {
         format_approx_gb(bytes)
     } else if bytes >= 100_000 {
-        tf("about {0} MB", &[&format!("{:.1}", bytes as f64 / 1_000_000.0)])
+        tf("about {0} MB", &[&decimal(bytes as f64 / 1_000_000.0, 1)])
     } else {
         t("under 1 MB").to_string()
     }
@@ -354,7 +358,7 @@ pub fn format_download_progress(done: u64, total: u64, elapsed: Duration) -> Str
     let secs = elapsed.as_secs_f64();
     if done > 0 && secs >= 0.2 {
         let mb_per_sec = (done as f64 / 1_000_000.0) / secs;
-        format!("{base} ({})", tf("{0} MB/s", &[&format!("{mb_per_sec:.1}")]))
+        format!("{base} ({})", tf("{0} MB/s", &[&decimal(mb_per_sec, 1)]))
     } else {
         base
     }
@@ -362,9 +366,9 @@ pub fn format_download_progress(done: u64, total: u64, elapsed: Duration) -> Str
 
 fn format_size(bytes: u64) -> String {
     if bytes >= 1_000_000_000 {
-        tf("{0} GB", &[&format!("{:.2}", bytes as f64 / 1_000_000_000.0)])
+        tf("{0} GB", &[&decimal(bytes as f64 / 1_000_000_000.0, 2)])
     } else {
-        tf("{0} MB", &[&format!("{:.1}", bytes as f64 / 1_000_000.0)])
+        tf("{0} MB", &[&decimal(bytes as f64 / 1_000_000.0, 1)])
     }
 }
 
@@ -422,8 +426,8 @@ pub fn hint_not_enough_space(needed: u64, available: u64) -> String {
     tf(
         "Need {0} GB of free disk space, only {1} GB available.",
         &[
-            &format!("{:.2}", needed as f64 / GIB),
-            &format!("{:.2}", available as f64 / GIB),
+            &decimal(needed as f64 / GIB, 2),
+            &decimal(available as f64 / GIB, 2),
         ],
     )
 }
