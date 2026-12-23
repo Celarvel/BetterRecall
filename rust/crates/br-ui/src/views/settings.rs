@@ -14,7 +14,7 @@ use gpui::{
     AnimationExt as _, AnyElement, AnyView, App, AppContext as _, Bounds, Context, Div, ElementId, Entity,
     FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
     ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, anchored, div, point, prelude::FluentBuilder as _, px,
+    Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
@@ -4160,33 +4160,14 @@ impl SettingsShellView {
             },
         );
 
-        let backdrop = div()
-            .id("settings-combo-backdrop")
-            .absolute()
-            .inset_0()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.open_dropdown = None;
-                    cx.notify();
-                }),
-            );
-        Some(match anchor {
-            Some(b) => backdrop
-                .child(
-                    anchored()
-                        .position(point(b.left(), b.bottom()))
-                        .offset(point(px(0.0), px(COMBO_POPUP_GAP)))
-                        .child(popup),
-                )
-                .into_any_element(),
-            None => backdrop
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(popup)
-                .into_any_element(),
-        })
+        Some(crate::fluent::controls::render_popup_layer(
+            "settings-combo-backdrop",
+            crate::fluent::controls::below_anchor(anchor, COMBO_POPUP_GAP, popup),
+            cx.listener(|this, _, _, cx| {
+                this.open_dropdown = None;
+                cx.notify();
+            }),
+        ))
     }
 
     fn combo_bounds_probe(&self, key: &'static str) -> impl IntoElement {
@@ -5974,31 +5955,20 @@ impl SettingsShellView {
                     .h(px(0.0))
                     .overflow_hidden(),
             );
-        Some(
-            div()
-                .id("settings-search-backdrop")
-                .absolute()
-                .inset_0()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.search_open = false;
-                        cx.notify();
-                    }),
-                )
-                .child(
-                    anchored()
-                        .position(point(anchor.left(), anchor.bottom()))
-                        .offset(point(px(0.0), px(4.0)))
-                        .child(crate::motion::enter(
-                            list,
-                            "settings-search-flyout-enter",
-                            crate::motion::FLYOUT_ENTER_DY,
-                            crate::motion::FAST,
-                        )),
-                )
-                .into_any_element(),
-        )
+        let list = crate::motion::enter(
+            list,
+            "settings-search-flyout-enter",
+            crate::motion::FLYOUT_ENTER_DY,
+            crate::motion::FAST,
+        );
+        Some(crate::fluent::controls::render_popup_layer(
+            "settings-search-backdrop",
+            crate::fluent::controls::below_anchor(Some(anchor), 4.0, list),
+            cx.listener(|this, _, _, cx| {
+                this.search_open = false;
+                cx.notify();
+            }),
+        ))
     }
 
     fn render_category_list(&mut self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
@@ -6301,25 +6271,20 @@ impl Render for SettingsShellView {
                         }
                     })
                     .collect();
-                div()
-                    .id("settings-overflow-backdrop")
-                    .absolute()
-                    .inset_0()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.overflow_open = false;
-                            cx.notify();
-                        }),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(48.0))
-                            .right(px(12.0))
-                            .max_h(px(460.0))
-                            .child(render_menu_flyout(entries, None, false, false, &t)),
-                    )
+                crate::fluent::controls::render_popup_layer(
+                    "settings-overflow-backdrop",
+                    div()
+                        .absolute()
+                        .top(px(48.0))
+                        .right(px(12.0))
+                        .max_h(px(460.0))
+                        .occlude()
+                        .child(render_menu_flyout(entries, None, false, false, &t)),
+                    cx.listener(|this, _, _, cx| {
+                        this.overflow_open = false;
+                        cx.notify();
+                    }),
+                )
             });
 
             let strip_middle: AnyElement = if self.search_narrow_open {

@@ -2024,6 +2024,62 @@ pub fn render_context_menu(
         .into_any_element()
 }
 
+type DismissHandler = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>;
+
+#[derive(IntoElement)]
+struct DismissLayer {
+    id: &'static str,
+    close: DismissHandler,
+}
+
+impl RenderOnce for DismissLayer {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let vp = window.viewport_size();
+        deferred(
+            anchored().position(point(px(0.0), px(0.0))).child(
+                div()
+                    .id(self.id)
+                    .w(vp.width)
+                    .h(vp.height)
+                    .on_mouse_down(MouseButton::Left, self.close),
+            ),
+        )
+        .priority(4)
+    }
+}
+
+pub fn render_popup_layer(
+    id: &'static str,
+    placed: impl IntoElement + 'static,
+    close: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    div()
+        .absolute()
+        .inset_0()
+        .child(DismissLayer { id, close: Box::new(close) })
+        .child(deferred(placed).priority(5))
+        .into_any_element()
+}
+
+pub fn below_anchor(anchor: Option<Bounds<Pixels>>, gap: f32, popup: impl IntoElement) -> AnyElement {
+    let popup = div().occlude().child(popup);
+    match anchor {
+        Some(b) => anchored()
+            .position(point(b.left(), b.bottom()))
+            .offset(point(px(0.0), px(gap)))
+            .child(popup)
+            .into_any_element(),
+        None => div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(popup)
+            .into_any_element(),
+    }
+}
+
 pub fn render_menu_flyout(
     entries: Vec<MenuFlyoutEntry>,
     highlighted_item_idx: Option<usize>,

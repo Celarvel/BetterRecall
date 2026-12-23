@@ -11,9 +11,9 @@ use std::sync::Arc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels,
     Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
-    anchored, canvas, div, point, px,
+    canvas, div, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
@@ -1538,33 +1538,14 @@ impl OnboardingView {
                 });
             },
         );
-        let backdrop = div()
-            .id("onb-dropdown-backdrop")
-            .absolute()
-            .inset_0()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.open_dropdown = None;
-                    cx.notify();
-                }),
-            );
-        Some(match anchor {
-            Some(b) => backdrop
-                .child(
-                    anchored()
-                        .position(point(b.left(), b.bottom()))
-                        .offset(point(px(0.0), px(4.0)))
-                        .child(popup),
-                )
-                .into_any_element(),
-            None => backdrop
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(popup)
-                .into_any_element(),
-        })
+        Some(crate::fluent::controls::render_popup_layer(
+            "onb-dropdown-backdrop",
+            crate::fluent::controls::below_anchor(anchor, 4.0, popup),
+            cx.listener(|this, _, _, cx| {
+                this.open_dropdown = None;
+                cx.notify();
+            }),
+        ))
     }
 }
 
