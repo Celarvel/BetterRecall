@@ -210,6 +210,16 @@ impl EncoderPlan {
         }
         list
     }
+
+    pub fn playable_first(
+        list: &mut [EncoderCandidate],
+        encoder_setting: Option<&str>,
+        mut can_play: impl FnMut(VideoCodec) -> bool,
+    ) {
+        if Self::codecs(encoder_setting).len() > 1 {
+            list.sort_by_cached_key(|c| !can_play(c.codec));
+        }
+    }
 }
 
 pub struct EncoderFactory;

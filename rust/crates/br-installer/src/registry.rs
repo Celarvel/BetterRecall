@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 
 use br_contracts::edition::SETUP_EDITION_VALUE;
 use br_contracts::languages::SETUP_LANGUAGE_VALUE;
-use br_contracts::{Edition, InstallLayout};
+use br_contracts::settings::SETUP_THEME_VALUE;
+use br_contracts::{DataPaths, Edition, InstallLayout};
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, WIN32_ERROR};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE, KEY_WRITE,
@@ -123,9 +124,32 @@ pub fn write_setup_language(ctx: &Ctx, code: &str) -> Result<(), InstallError> {
 }
 
 pub fn clear_setup_language(ctx: &Ctx) {
+    clear_app_value(ctx, SETUP_LANGUAGE_VALUE);
+}
+
+pub fn hand_over_setup_theme(ctx: &Ctx, picked_dark: Option<bool>) -> Result<(), InstallError> {
+    if DataPaths::settings_file(&ctx.home).exists() {
+        clear_setup_theme(ctx);
+        return Ok(());
+    }
+    match picked_dark {
+        Some(dark) => write_reg_sz(
+            &ctx.reg_key(APP_SUBKEY),
+            SETUP_THEME_VALUE,
+            if dark { "dark" } else { "light" },
+        ),
+        None => Ok(()),
+    }
+}
+
+pub fn clear_setup_theme(ctx: &Ctx) {
+    clear_app_value(ctx, SETUP_THEME_VALUE);
+}
+
+fn clear_app_value(ctx: &Ctx, name: &str) {
     let key = ctx.reg_key(APP_SUBKEY);
     if let Ok(Some(hkey)) = open_key_opt(&key, KEY_SET_VALUE) {
-        let _ = delete_value_opt(hkey.0, SETUP_LANGUAGE_VALUE);
+        let _ = delete_value_opt(hkey.0, name);
     }
     let _ = delete_key_if_empty(&key);
 }

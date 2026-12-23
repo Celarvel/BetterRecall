@@ -1538,6 +1538,21 @@ fn output_that_never_comes_up_is_stalled_not_text_unchecked() {
 }
 
 #[test]
+fn an_excluded_window_that_stops_storing_is_reported() {
+    let _why = br_testwhy::why!("Optiplex 2026-12-23: with a window of an excluded app visible nothing was stored and Home said Capturing; exclusion_holds_all tells the status when no screen is stored");
+    use br_agent::capture::CaptureService;
+    use br_agent::guardrails::GuardReason as G;
+    let holds = CaptureService::exclusion_holds_all;
+    assert!(holds(true, G::None, &[(0, Some(true))]));
+    assert!(holds(false, G::DenyProcess, &[(0, Some(false))]));
+    assert!(!holds(true, G::None, &[(0, Some(true)), (1, Some(false))]), "the other screen is still stored");
+    assert!(!holds(true, G::None, &[(0, Some(false))]));
+    assert!(!holds(true, G::None, &[(0, None)]));
+    assert!(!holds(false, G::NoForeground, &[(0, Some(false))]));
+    assert!(!holds(true, G::None, &[]));
+}
+
+#[test]
 fn guard_held_monitors_follow_the_denied_window() {
     let _why = br_testwhy::why!("d41afa8: CredentialUIBroker on the deny list triggered false replay-text warnings during Unlock; privacy-held monitors must be excluded from text warning");
     use br_agent::capture::CaptureService;
@@ -2331,6 +2346,7 @@ fn c3_switch_input() -> br_agent::capture::SwitchInput {
         dup_up: false,
         up_ms: 0,
         frames_since_up: 0,
+        barren_streak: 0,
         wgc_supported: true,
         wgc_failed: false,
         borderless: Borderless::Allowed,
@@ -2381,6 +2397,43 @@ fn next_backend_ignores_still_screen_after_first_frame() {
     i.frames_since_up = 1;
     i.up_ms = WGC_AFTER_NO_FIRST_FRAME_MS * 10;
     assert_eq!(BackendKind::Duplication, next_backend(&i));
+}
+
+#[test]
+fn next_backend_switches_after_ten_duplications_lost_before_a_frame() {
+    let _why = br_testwhy::why!("F9 duplication lost before a frame again and again never switched to Windows.Graphics.Capture; ten in a row switch, only when capture without a border is allowed");
+    use br_agent::capture::{BackendKind, Borderless, WGC_AFTER_BARREN, next_backend};
+    let mut i = c3_switch_input();
+    i.barren_streak = WGC_AFTER_BARREN - 1;
+    assert_eq!(BackendKind::Duplication, next_backend(&i));
+    i.barren_streak = WGC_AFTER_BARREN;
+    assert_eq!(BackendKind::Wgc, next_backend(&i));
+    for b in [Borderless::Unknown, Borderless::NoApi] {
+        i.borderless = b;
+        assert_eq!(BackendKind::Duplication, next_backend(&i));
+    }
+    i.borderless = Borderless::Allowed;
+    i.wgc_failed = true;
+    assert_eq!(BackendKind::Duplication, next_backend(&i));
+}
+
+#[test]
+fn a_switch_that_came_from_the_count_tries_duplication_again() {
+    let _why = br_testwhy::why!("F9 A4 after ten duplications lost before a frame a screen stayed on Windows.Graphics.Capture for good; duplication is tried again after a wait or when it is asked for, three losses end the trial and the wait doubles");
+    use br_agent::capture::{
+        WGC_AFTER_BARREN, WGC_TRIAL_FIRST_MS, counted_losses, duplication_trial_due, next_trial_wait,
+    };
+    assert!(!duplication_trial_due(5, 4 + WGC_TRIAL_FIRST_MS, WGC_TRIAL_FIRST_MS, false));
+    assert!(duplication_trial_due(5, 5 + WGC_TRIAL_FIRST_MS, WGC_TRIAL_FIRST_MS, false));
+    assert!(duplication_trial_due(5, 6, WGC_TRIAL_FIRST_MS, true));
+    assert!(!duplication_trial_due(0, i64::MAX, WGC_TRIAL_FIRST_MS, true));
+    assert_eq!([2, WGC_AFTER_BARREN], [counted_losses(2, true), counted_losses(3, true)]);
+    assert_eq!(9, counted_losses(9, false));
+    let waits: Vec<i64> = std::iter::successors(Some(WGC_TRIAL_FIRST_MS), |w| Some(next_trial_wait(*w)))
+        .take(6)
+        .map(|w| w / 60_000)
+        .collect();
+    assert_eq!(vec![10, 20, 40, 80, 160, 160], waits);
 }
 
 #[test]

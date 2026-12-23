@@ -136,14 +136,16 @@ pub fn chat_rename_line(id: &str, title: &str) -> String {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct PassphraseVerifyReq<'a> {
     passphrase: &'a str,
+    key_protection: &'a str,
 }
 
-pub fn passphrase_verify_line(passphrase: &str) -> String {
+pub fn passphrase_verify_line(passphrase: &str, key_protection: &str) -> String {
     format!(
         "passphrase verify {}",
-        serde_json::to_string(&PassphraseVerifyReq { passphrase }).unwrap_or_default()
+        serde_json::to_string(&PassphraseVerifyReq { passphrase, key_protection }).unwrap_or_default()
     )
 }
 
@@ -286,6 +288,7 @@ pub fn to_ui_status(s: c::AgentStatus) -> ui::AgentStatus {
         nsfw_engine: s.nsfw_engine,
         amd_ep: s.amd_ep,
         fallbacks: s.fallbacks.unwrap_or_default(),
+        excluded_visible: s.excluded_visible,
     }
 }
 
@@ -520,6 +523,7 @@ pub fn to_ui_chat_detail(d: c::ChatDetail) -> ui::ChatDetail {
             })
             .collect(),
         approved: d.approved,
+        shared: d.shared,
     }
 }
 
@@ -681,6 +685,7 @@ pub fn to_ui_models_list(m: c::ModelsList) -> ui::ModelsList {
                 bytes: n.bytes.min(i64::MAX as u64) as i64,
             })
             .collect(),
+        waits_for_unmetered: m.waits_for_unmetered,
     }
 }
 
@@ -704,5 +709,6 @@ pub fn to_ui_update_status(u: c::UpdateStatus) -> ui::UpdateStatus {
         trust_expiring_soon: u.trust_expiring_soon,
         installed_signed_by: u.installed_signed_by,
         latest_signed_by: u.latest_signed_by,
+        waits_for_unmetered: u.waits_for_unmetered,
     }
 }

@@ -1200,7 +1200,8 @@ impl RenderOnce for FluentInfoBar {
                     d.child(
                         body(self.message)
                             .text_color(t.text_primary)
-                            .flex_shrink_0(),
+                            .when(has_explicit_w, |el| el.flex_shrink_0())
+                            .when(!has_explicit_w, |el| el.min_w_0()),
                     )
                 })
                 .when_some(action_btn, |d, btn| {

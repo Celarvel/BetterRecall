@@ -39,6 +39,7 @@ static GATE_AUTO_ENABLED: AtomicBool = AtomicBool::new(false);
 
 pub struct SettingsStore {
     path: PathBuf,
+    is_new: bool,
     gate: Mutex<State>,
     write_gate: Mutex<()>,
     changed: Arc<Mutex<Vec<(u64, ChangedHandler)>>>,
@@ -79,8 +80,9 @@ impl SettingsStore {
         let mut load_error: Option<String> = None;
         let mut load_retry = false;
         let mut lost = LIMIT_KEYS.to_vec();
+        let is_new = !path.exists();
 
-        if path.exists() {
+        if !is_new {
             match read_shared_retry(&path) {
                 Ok(json) => match Self::parse_file(home, &json) {
                     Ok((loaded, changed, missing)) => {
@@ -115,6 +117,7 @@ impl SettingsStore {
 
         let store = Self {
             path,
+            is_new,
             gate: Mutex::new(State {
                 current: settings,
                 load_error,
@@ -229,6 +232,10 @@ impl SettingsStore {
 
     pub fn file_path(&self) -> &Path {
         &self.path
+    }
+
+    pub fn is_new(&self) -> bool {
+        self.is_new
     }
 
     pub fn load_error(&self) -> Option<String> {

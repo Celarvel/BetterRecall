@@ -547,7 +547,7 @@ impl SettingsShellView {
         });
 
         let os_integrity_view =
-            cx.new(|cx| OsIntegrityView::new(agent.clone(), on_settings_changed.clone(), cx));
+            cx.new(|cx| OsIntegrityView::new(agent.clone(), on_settings_changed.clone(), window, cx));
         let gate_view = cx.new(|cx| GateView::new(agent.clone(), window, cx));
 
         let (gpu_adapters, bench_hints) = if agent.is_live() {
@@ -996,6 +996,7 @@ impl SettingsShellView {
             cx.defer_in(window, |this, window, cx| {
                 this.cancel_outside_presence(window, cx);
                 this.models_view.update(cx, |v, cx| v.cancel_presence(window, cx));
+                this.os_integrity_view.update(cx, |v, cx| v.drop_prompts(window, cx));
             });
             self.clear_secret_inputs(window, cx);
             self.clear_unsaved_keys(window, cx);
@@ -1050,6 +1051,7 @@ impl SettingsShellView {
         self.cancel_outside_presence(window, cx);
         cx.defer_in(window, |this, window, cx| {
             this.models_view.update(cx, |v, cx| v.cancel_presence(window, cx));
+            this.os_integrity_view.update(cx, |v, cx| v.drop_prompts(window, cx));
         });
         self.clear_unsaved_keys(window, cx);
         if self.bypass.key.is_some() {
@@ -2035,6 +2037,7 @@ impl SettingsShellView {
             }
             SettingKind::Bool => {
                 let checked = get_bool(self.displayed_settings(d.key), d.key)
+                    && crate::views::edition::key_reason(d.key, &self.editor.working).is_none()
                     && !dev_mode_locks(d.key, || self.dev_mode_active());
                 let weak = cx.entity().downgrade();
                 let key = d.key;
@@ -2162,6 +2165,8 @@ impl SettingsShellView {
                     } else {
                         get_string(shown, d.key)
                     };
+                    let cur_val = crate::views::edition::fixed_value(d.key, &self.editor.working)
+                        .map_or(cur_val, str::to_string);
                     let cur_val = shown_choice(d.key, &cur_val, self.pw_status.hello_available);
                     let cur_label = d
                         .choices
@@ -4622,8 +4627,9 @@ impl SettingsShellView {
             return;
         };
         let ticket = self.dialog_epoch.ticket();
+        let to = self.editor.working.security.key_protection.clone();
         self.run_agent_call(
-            move |agent| agent.verify_passphrase(&pass),
+            move |agent| agent.verify_passphrase(&pass, &to),
             move |this, res, window, cx| match res {
                 _ if !ticket.is_open() => {}
                 Ok(()) => {
@@ -5114,7 +5120,7 @@ impl SettingsShellView {
                     .into_any_element(),
                 );
             }
-            if audio.models_missing {
+            if audio.models_missing && crate::views::edition::hears(&self.editor.working) {
                 cards.push(
                     FluentInfoBar::new(
                         "settings-audio-models-missing",
@@ -5330,7 +5336,10 @@ impl SettingsShellView {
             {
                 continue;
             }
-            let warning = if d.key == "privacy.nsfwLevel" && !head_available {
+            let warning = if d.key == "privacy.nsfwLevel"
+                && !head_available
+                && crate::views::edition::fixed_value(d.key, &self.editor.working).is_none()
+            {
                 Some(crate::views::engine_choice::NSFW_LEVEL_NO_HEAD)
             } else {
                 d.warning
@@ -5643,7 +5652,7 @@ impl SettingsShellView {
             });
         if let Some(s) = sub {
             if label.is_none() {
-                card = card.description(tr(s.description));
+                card = card.description(crate::views::edition::category_text(s.id, s.description, &self.editor.working));
             }
             if matches!(s.target, SubTarget::MainPage(_)) {
                 card = card.action_glyph(OPEN_IN_NEW);
@@ -6295,6 +6304,7 @@ impl Render for SettingsShellView {
                     cx,
                 )
             })
+            .or_else(|| self.os_integrity_view.update(cx, |v, cx| v.render_prompt(&t, window, cx)))
             .or_else(|| {
                 self.bypass.render(
                     "settings-bypass-dialog",
@@ -6336,6 +6346,7 @@ impl Render for SettingsShellView {
                 let st = SettingsKeyState {
                     dialog: this.dialog.is_some()
                         || this.outside_presence.is_open()
+                        || this.os_integrity_view.read(cx).prompt_open()
                         || this.bypass.key.is_some()
                         || this.gate_view.read(cx).has_dialog(),
                     dropdown: this.open_dropdown.is_some(),
@@ -6353,6 +6364,8 @@ impl Render for SettingsShellView {
                             this.cancel_dialog(window, cx);
                         } else if this.outside_presence.is_open() {
                             this.cancel_outside_presence(window, cx);
+                        } else if this.os_integrity_view.read(cx).prompt_open() {
+                            this.os_integrity_view.update(cx, |v, cx| v.drop_prompts(window, cx));
                         } else if this.bypass.key.is_some() {
                             this.bypass.close(window, cx);
                         } else {
@@ -6731,6 +6744,8 @@ fn remove_password(
     {
         return Err(err);
     }
+    // PRIVACY: the switch of the unlock method asks for presence; the password that was just typed is the check.
+    agent.confirm_presence(Some(current))?;
     agent.set_string_setting("security.unlockMethod", "hello".to_string())?;
     match agent.password_clear(current) {
         Ok(()) => Ok(Some(agent.settings())),

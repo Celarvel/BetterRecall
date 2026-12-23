@@ -76,6 +76,7 @@ struct Firing {
     desc: String,
     hop: u8,
     taint: TaintMap,
+    vars_epoch: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,7 +90,7 @@ pub trait GateHost: Send + Sync + 'static {
     fn ipc(&self, rule: &str, line: &str, relock_ok: bool) -> Result<String, String>;
     fn notify(&self, title: &str, text: &str);
     fn log(&self, level: GateLogLevel, line: &str);
-    fn save_vars(&self, vars_json: &str);
+    fn save_vars(&self, vars_json: &str) -> bool;
     fn missed_while_paused(&self, _rule: &str) {}
     fn audit(&self, _verb: &str, _ok: bool) {}
     fn screenshot(&self, _rule: &str, _req: &ShotRequest, _cancel: &AtomicBool) -> Result<ShotImage, String> {
@@ -240,6 +241,10 @@ impl HeldDrop {
         matches!(self, HeldDrop::Panic | HeldDrop::Purge { by_user: true, .. })
     }
 
+    fn clears_vars(&self) -> bool {
+        matches!(self, HeldDrop::Purge { by_user: true, .. })
+    }
+
     fn hits_firing(&self, fire: &Firing) -> bool {
         let outside = desc_tainted(&fire.desc) || max_taint(&fire.taint) > Taint::Clean;
         outside && self.is_deleted(&fire.desc, &fire.payload).unwrap_or(self.unknown())
@@ -249,12 +254,12 @@ impl HeldDrop {
         let read_more = (run.tainted && !desc_tainted(&run.trigger_desc))
             || !run.images.is_empty()
             || run.taint.last > Taint::Clean
-            || max_taint(&run.taint.steps) > Taint::Clean;
-        let outside = read_more
-            || run.tainted
-            || max_taint(&run.taint.payload) > Taint::Clean
+            || max_taint(&run.taint.steps) > Taint::Clean
             || max_taint(&run.taint.locals) > Taint::Clean
             || run.stack.iter().any(|f| f.for_each.as_ref().is_some_and(|e| e.taint > Taint::Clean));
+        let outside = read_more
+            || run.tainted
+            || max_taint(&run.taint.payload) > Taint::Clean;
         if !outside {
             return false;
         }
@@ -500,6 +505,10 @@ impl GateEngine {
         self.send(SchedMsg::Event(e));
     }
 
+    pub fn event_for(&self, e: GateEvent, rules: Vec<String>) {
+        self.send(SchedMsg::EventFor(e, rules));
+    }
+
     pub fn run_from(
         &self,
         rule: &str,
@@ -646,12 +655,14 @@ enum SchedMsg {
     Load(RuleSet),
     SetConfig(GateConfig),
     Event(GateEvent),
+    EventFor(GateEvent, Vec<String>),
     EmittedMessage {
         name: String,
         payload: Value,
         hop: u8,
         tainted: bool,
         taint: TaintMap,
+        vars_epoch: u64,
     },
     OutsideEmit {
         name: String,
@@ -703,6 +714,7 @@ struct ActionJob {
     cfg: GateConfig,
     timeout: Duration,
     action_cancel: Arc<AtomicBool>,
+    action_done: Arc<AtomicBool>,
     run_cancel: Arc<AtomicBool>,
     kind: ActionJobKind,
 }
@@ -720,6 +732,7 @@ enum ActionJobKind {
         file: Option<String>,
         command: Option<String>,
         args: Vec<String>,
+        own_args: Vec<String>,
         timeout_ms: Option<u64>,
     },
     Program {
@@ -779,7 +792,7 @@ impl ActionJobKind {
     }
 }
 
-fn on_network_drive(path: &str) -> bool {
+pub(super) fn on_network_drive(path: &str) -> bool {
     let p = path.replace('/', "\\");
     let p = match p.strip_prefix(r"\\?\").or_else(|| p.strip_prefix(r"\\.\")) {
         Some(rest) if rest.get(..4).is_some_and(|s| s.eq_ignore_ascii_case(r"UNC\")) => return true,
@@ -1023,16 +1036,17 @@ fn action_worker(
                 file,
                 command,
                 args,
+                own_args,
                 timeout_ms,
             } => {
                 let hit = if job.cfg.protect_system {
-                    match (&file, &command) {
-                        (Some(f), _) => ProtectScan::powershell_file(f, &args),
-                        (None, Some(c)) => {
-                            ProtectScan::powershell_text(c).or_else(|| ProtectScan::args(&args))
-                        }
-                        (None, None) => None,
-                    }
+                    ProtectScan::powershell_step(
+                        file.as_deref(),
+                        command.as_deref(),
+                        &args,
+                        &own_args,
+                        &job.cfg.data_home,
+                    )
                 } else {
                     None
                 };
@@ -1183,6 +1197,7 @@ fn action_worker(
             host.audit(&line, res.is_ok());
         }
 
+        job.action_done.store(true, Ordering::Release);
         let _ = tx_back.send(SchedMsg::ActionDone {
             run_id: job.run_id,
             token: job.token,
@@ -1300,6 +1315,7 @@ enum WaitState {
     WaitingForAction {
         token: u64,
         action_cancel: Arc<AtomicBool>,
+        done: Arc<AtomicBool>,
     },
     WaitingForMsg {
         token: u64,
@@ -1353,13 +1369,17 @@ struct RunState {
     images: HashMap<String, Arc<ShotImage>>,
     reply_run: Option<(u64, String)>,
     own_lock: Option<Instant>,
+    vars_epoch: u64,
 }
 
 struct Scheduler {
     host: Arc<dyn GateHost>,
     cfg: GateConfig,
     vars: HashMap<String, Value>,
+    var_defaults: HashMap<String, Value>,
+    vars_epoch: u64,
     vars_dirty: bool,
+    vars_clear_owed: bool,
     vars_save_scheduled: bool,
     rules: Vec<RuleRuntime>,
     rule_index: HashMap<String, usize>,
@@ -1404,7 +1424,10 @@ impl Scheduler {
             host,
             cfg,
             vars,
+            var_defaults: HashMap::new(),
+            vars_epoch: 0,
             vars_dirty: false,
+            vars_clear_owed: false,
             vars_save_scheduled: false,
             rules: Vec::new(),
             rule_index: HashMap::new(),
@@ -1588,7 +1611,12 @@ impl Scheduler {
                 self.handle_event(ev, 0);
                 false
             }
-            SchedMsg::EmittedMessage { name, payload, hop, tainted, taint } => {
+            SchedMsg::EventFor(ev, rules) => {
+                let taint = event_taint(&ev);
+                self.dispatch_event(ev, 0, taint, self.vars_epoch, Some(&rules));
+                false
+            }
+            SchedMsg::EmittedMessage { name, payload, hop, tainted, taint, vars_epoch } => {
                 if hop > MAX_MESSAGE_HOPS {
                     self.host.log(
                         GateLogLevel::Warn,
@@ -1600,6 +1628,8 @@ impl Scheduler {
                     GateEvent::Message { name, payload, origin: MessageOrigin::Rule, tainted },
                     hop,
                     taint,
+                    vars_epoch,
+                    None,
                 );
                 false
             }
@@ -1761,6 +1791,7 @@ impl Scheduler {
             new_vars.insert(k.clone(), val);
         }
         self.vars = new_vars;
+        self.var_defaults = set.vars.clone();
         let before_taint = self.tainted_vars.len();
         self.tainted_vars.retain(|k, _| self.vars.contains_key(k));
         if self.tainted_vars.len() != before_taint {
@@ -2023,6 +2054,9 @@ impl Scheduler {
         if dropped > 0 {
             self.host.log(GateLogLevel::Info, &format!("gate dropped {dropped} held runs"));
         }
+        if what.clears_vars() && !again {
+            self.clear_vars();
+        }
         for idx in 0..self.rules.len() {
             self.drain_rule_queue(idx);
         }
@@ -2115,6 +2149,7 @@ impl Scheduler {
             desc: format!("manual:{source}"),
             hop: 0,
             taint: TaintMap::new(),
+            vars_epoch: self.vars_epoch,
         };
         if self.held(idx) && !dry {
             if source == "ui" {
@@ -2169,23 +2204,24 @@ impl Scheduler {
 
     fn handle_event(&mut self, ev: GateEvent, hop: u8) {
         let taint = event_taint(&ev);
-        self.dispatch_event(ev, hop, taint);
+        self.dispatch_event(ev, hop, taint, self.vars_epoch, None);
     }
 
-    fn dispatch_event(&mut self, ev: GateEvent, hop: u8, taint: TaintMap) {
+    fn dispatch_event(&mut self, ev: GateEvent, hop: u8, taint: TaintMap, vars_epoch: u64, only: Option<&[String]>) {
         let payload = clamp_json_payload(event_to_payload(&ev));
         // PRIVACY: messages from other programs or MCP reach only triggers that opt in; never wait_for or cancel_on.
         if let GateEvent::Message { ref name, origin: MessageOrigin::Rule, tainted, .. } = ev {
-            self.deliver_message_to_waiters(name, &payload, tainted, max_taint(&taint));
+            self.deliver_message_to_waiters(name, &payload, tainted, max_taint(&taint), vars_epoch);
             self.deliver_cancel_on(name, &payload);
         }
 
-        let fire = Firing { payload, desc: event_trigger_desc(&ev), hop, taint };
+        let fire = Firing { payload, desc: event_trigger_desc(&ev), hop, taint, vars_epoch };
         let matched: Vec<usize> = self
             .rules
             .iter()
             .enumerate()
             .filter(|(_, rt)| rt.def.enabled && event_matches(&ev, &rt.def.trigger.kind))
+            .filter(|(_, rt)| only.is_none_or(|names| names.contains(&rt.def.name)))
             .map(|(i, _)| i)
             .collect();
 
@@ -2217,7 +2253,7 @@ impl Scheduler {
         Ok(heard)
     }
 
-    fn deliver_message_to_waiters(&mut self, msg_name: &str, payload: &Value, tainted: bool, taint: Taint) {
+    fn deliver_message_to_waiters(&mut self, msg_name: &str, payload: &Value, tainted: bool, taint: Taint, vars_epoch: u64) {
         let Some(run_ids) = self.waiters.get(msg_name).cloned() else {
             return;
         };
@@ -2283,6 +2319,7 @@ impl Scheduler {
                 run.last_value = payload.clone();
                 run.taint.last = taint;
                 run.tainted |= tainted;
+                run.vars_epoch = run.vars_epoch.min(vars_epoch);
                 push_step_record(run, "wait_for".to_string(), "ok".to_string());
                 if let Some(frame) = run.stack.last_mut() {
                     frame.idx += 1;
@@ -2483,6 +2520,7 @@ impl Scheduler {
                         desc: "schedule".to_string(),
                         hop: 0,
                         taint: TaintMap::new(),
+                        vars_epoch: self.vars_epoch,
                     };
                     self.offer_trigger(idx, fire);
                 }
@@ -2555,11 +2593,13 @@ impl Scheduler {
                         let WaitState::WaitingForAction {
                             token: t,
                             ref action_cancel,
+                            ref done,
                         } = r.wait
                         else {
                             return None;
                         };
-                        if t != token {
+                        // LOCK: a step that has ended keeps its result, also when this thread was held up and its timer is read before that result.
+                        if t != token || done.load(Ordering::Acquire) {
                             return None;
                         }
                         let label = r
@@ -2643,7 +2683,7 @@ impl Scheduler {
         parent_call: Option<(u64, u64)>,
         call_chain: Option<Vec<String>>,
     ) -> u64 {
-        let Firing { payload, desc: trigger_desc, hop, taint: payload_taint } = fire;
+        let Firing { payload, desc: trigger_desc, hop, taint: payload_taint, vars_epoch } = fire;
         let run_id = self.next_run_id;
         self.next_run_id = self.next_run_id.wrapping_add(1).max(1);
         let start_ms = now_ms();
@@ -2711,6 +2751,7 @@ impl Scheduler {
             images: HashMap::new(),
             reply_run: None,
             own_lock: None,
+            vars_epoch,
         };
         if !dry {
             self.public_event(rule_idx, json!({ "event": "started", "runId": run_id, "ts": start_ms }));
@@ -2752,6 +2793,7 @@ impl Scheduler {
             taint,
             images,
             reply_run,
+            vars_epoch,
         ) = {
             let parent = self.runs.get(&parent_id)?;
             (
@@ -2770,6 +2812,7 @@ impl Scheduler {
                 parent.taint.clone(),
                 parent.images.clone(),
                 parent.reply_run.clone(),
+                parent.vars_epoch,
             )
         };
         let branch_id = self.next_run_id;
@@ -2809,6 +2852,7 @@ impl Scheduler {
             images,
             reply_run,
             own_lock: None,
+            vars_epoch,
         };
         self.runs.insert(branch_id, run);
         self.enqueue_ready(branch_id);
@@ -2984,11 +3028,11 @@ impl Scheduler {
                     .unwrap_or(1);
                 self.record_and_advance(run_id, "emit".to_string(), "ok");
                 let taint = self.payload_taint(run_id, payload.as_ref());
-                let (tainted, ridx) = self
+                let (tainted, ridx, vars_epoch) = self
                     .runs
                     .get(&run_id)
-                    .map(|r| (r.tainted, self.rule_index.get(&r.rule_name).copied()))
-                    .unwrap_or((true, None));
+                    .map(|r| (r.tainted, self.rule_index.get(&r.rule_name).copied(), r.vars_epoch))
+                    .unwrap_or((true, None, 0));
                 // PRIVACY: only emit steps marked public = true reach gate subscribe listeners.
                 if *public && let Some(ridx) = ridx {
                     self.public_event(
@@ -3008,6 +3052,7 @@ impl Scheduler {
                         hop: next_hop,
                         tainted,
                         taint,
+                        vars_epoch,
                     });
                 }
                 StepControl::Continue
@@ -3026,6 +3071,11 @@ impl Scheduler {
                         }
                     }
                     self.record_and_advance(run_id, "set".to_string(), "dry: set state");
+                    return StepControl::Continue;
+                }
+                // PRIVACY: a run from before the last delete can still hold a deleted value, also an unmarked one, so it changes no variable any more.
+                if self.runs.get(&run_id).is_none_or(|r| r.vars_epoch != self.vars_epoch) {
+                    self.record_and_advance(run_id, "set".to_string(), "skipped: variables were cleared");
                     return StepControl::Continue;
                 }
                 let taints = self.assignment_taints(run_id, assignments);
@@ -3144,9 +3194,15 @@ impl Scheduler {
                     None => None,
                 };
                 let mut r_args = Vec::with_capacity(args.len());
+                let mut own_args = Vec::with_capacity(args.len());
                 for a in args {
                     match self.render_tpl(run_id, a, &now_str) {
-                        Ok(s) => r_args.push(s),
+                        Ok(s) => {
+                            // PRIVACY: PowerShell reads an argument that starts with a dash as a parameter name, so such a value keeps the full scan.
+                            let names_parameter = s.starts_with(super::protect::is_ps_dash) && !a.literal_prefix().contains(':');
+                            own_args.push(if a.has_expr() && !names_parameter { a.raw().to_string() } else { s.clone() });
+                            r_args.push(s);
+                        }
                         Err(e) => return StepControl::Failed("powershell".to_string(), e),
                     }
                 }
@@ -3171,6 +3227,7 @@ impl Scheduler {
                         file: f,
                         command: c,
                         args: r_args,
+                        own_args,
                         timeout_ms: step.timeout_ms,
                     },
                 )
@@ -3583,8 +3640,8 @@ impl Scheduler {
                     );
                     return StepControl::Continue;
                 }
-                let (caller_hop, caller_chain) = match self.runs.get(&run_id) {
-                    Some(r) => (r.hop, r.call_chain.clone()),
+                let (caller_hop, caller_chain, vars_epoch) = match self.runs.get(&run_id) {
+                    Some(r) => (r.hop, r.call_chain.clone(), r.vars_epoch),
                     None => return StepControl::Parked,
                 };
                 if caller_chain.iter().any(|r| r == rule) {
@@ -3601,6 +3658,7 @@ impl Scheduler {
                     desc: format!("call:{run_id}"),
                     hop: caller_hop.saturating_add(1),
                     taint: val_taint,
+                    vars_epoch,
                 };
                 let token = self.alloc_token();
                 let wait_timeout_ms = step.timeout_ms.unwrap_or(MAX_ACTION_TIMEOUT_MS);
@@ -3934,11 +3992,13 @@ impl Scheduler {
             .unwrap_or(DEFAULT_ACTION_TIMEOUT_MS)
             .clamp(GateLimits::MIN_TIMER_MS, MAX_ACTION_TIMEOUT_MS);
         let action_cancel = Arc::new(AtomicBool::new(false));
+        let action_done = Arc::new(AtomicBool::new(false));
         let (rule_name, own_lock, run_cancel) = match self.runs.get_mut(&run_id) {
             Some(run) => {
                 run.wait = WaitState::WaitingForAction {
                     token,
                     action_cancel: action_cancel.clone(),
+                    done: action_done.clone(),
                 };
                 (run.rule_name.clone(), run.own_lock, run.cancel.clone())
             }
@@ -3956,6 +4016,7 @@ impl Scheduler {
             cfg: self.cfg.clone(),
             timeout: Duration::from_millis(eff_ms),
             action_cancel,
+            action_done,
             run_cancel,
             kind,
         };
@@ -3971,7 +4032,7 @@ impl Scheduler {
         let mut hits: Vec<(u64, u64)> = Vec::new();
         for (id, run) in self.runs.iter_mut() {
             run.images.clear();
-            let WaitState::WaitingForAction { token, action_cancel } = &run.wait else {
+            let WaitState::WaitingForAction { token, action_cancel, .. } = &run.wait else {
                 continue;
             };
             let Some(step) = run.stack.last().and_then(|f| f.steps.get(f.idx)) else {
@@ -3991,7 +4052,7 @@ impl Scheduler {
     fn drop_integration_sends(&mut self, webhooks_off: bool, home_assistant_off: bool) {
         let mut hits: Vec<(u64, u64, &'static str)> = Vec::new();
         for (id, run) in &self.runs {
-            let WaitState::WaitingForAction { token, action_cancel } = &run.wait else {
+            let WaitState::WaitingForAction { token, action_cancel, .. } = &run.wait else {
                 continue;
             };
             let Some(step) = run.stack.last().and_then(|f| f.steps.get(f.idx)) else {
@@ -4016,7 +4077,7 @@ impl Scheduler {
         for (run_id, (token, host)) in self.remote_http.drain() {
             let disallowed = all || !allow_hosts.iter().any(|h| h.trim().eq_ignore_ascii_case(&host));
             if disallowed {
-                if let Some(RunState { wait: WaitState::WaitingForAction { token: t, action_cancel }, .. }) = self.runs.get(&run_id)
+                if let Some(RunState { wait: WaitState::WaitingForAction { token: t, action_cancel, .. }, .. }) = self.runs.get(&run_id)
                     && *t == token
                 {
                     action_cancel.store(true, Ordering::Release);
@@ -4231,11 +4292,10 @@ impl Scheduler {
         run.images.clear();
         run.cancel.store(true, Ordering::Release);
         self.cleanup_run_children(&run);
-        if run.tainted {
-            for pid in [run.parent_parallel.map(|p| p.0), run.parent_call.map(|p| p.0)].into_iter().flatten() {
-                if let Some(parent) = self.runs.get_mut(&pid) {
-                    parent.tainted = true;
-                }
+        for pid in [run.parent_parallel.map(|p| p.0), run.parent_call.map(|p| p.0)].into_iter().flatten() {
+            if let Some(parent) = self.runs.get_mut(&pid) {
+                parent.tainted |= run.tainted;
+                parent.vars_epoch = parent.vars_epoch.min(run.vars_epoch);
             }
         }
         if let Some((pid, ..)) = run.parent_parallel
@@ -4638,10 +4698,27 @@ impl Scheduler {
     }
 
     fn persist_vars(&mut self) {
-        if let Some(s) = format_persisted_vars(&self.vars, &self.tainted_vars) {
-            self.host.save_vars(&s);
-        }
+        let saved = format_persisted_vars(&self.vars, &self.tainted_vars).is_some_and(|s| self.host.save_vars(&s));
         self.vars_dirty = false;
+        if saved {
+            self.vars_clear_owed = false;
+        } else if self.vars_clear_owed {
+            self.mark_vars_dirty();
+        }
+    }
+
+    // PRIVACY: every variable goes back to its value in the rules file, also a clean one: nothing records where a value came from before its mark. The saved copy is replaced at once, and again until it works.
+    fn clear_vars(&mut self) {
+        self.vars = self.var_defaults.clone();
+        self.tainted_vars.clear();
+        for run in self.runs.values_mut() {
+            if let Some(dry) = &mut run.dry_vars {
+                *dry = self.var_defaults.clone();
+            }
+        }
+        self.vars_epoch += 1;
+        self.vars_clear_owed = true;
+        self.persist_vars();
     }
 
     fn record_and_advance(&mut self, run_id: u64, step: String, result: &str) {
@@ -5506,6 +5583,60 @@ mod tests {
         notes: Mutex<Vec<String>>,
         vars: Mutex<String>,
         on_ipc: Mutex<Option<GateEngine>>,
+        hold_log: Mutex<Option<HeldLog>>,
+    }
+
+    type HeldLog = (String, mpsc::Sender<()>, mpsc::Receiver<()>);
+    type HeldState = Arc<(Mutex<(Vec<String>, Vec<String>)>, std::sync::Condvar)>;
+
+    struct HeldServer {
+        addr: std::net::SocketAddr,
+        state: HeldState,
+    }
+
+    impl HeldServer {
+        fn start() -> HeldServer {
+            use std::io::{Read, Write};
+            let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = server.local_addr().unwrap();
+            let state = Arc::new((Mutex::new((Vec::new(), Vec::new())), std::sync::Condvar::new()));
+            let shared = state.clone();
+            thread::spawn(move || {
+                for mut conn in server.incoming().flatten() {
+                    let shared: HeldState = shared.clone();
+                    thread::spawn(move || {
+                        let mut buf = [0u8; 4096];
+                        let n = conn.read(&mut buf).unwrap_or(0);
+                        let path = String::from_utf8_lossy(&buf[..n]).split(' ').nth(1).unwrap_or("").to_string();
+                        let mut g = shared.0.lock().unwrap();
+                        g.0.push(path.clone());
+                        shared.1.notify_all();
+                        let (g, out) = shared.1.wait_timeout_while(g, Duration::from_secs(60), |s| !s.1.contains(&path)).unwrap();
+                        drop(g);
+                        if !out.timed_out() {
+                            let _ = conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+                        }
+                    });
+                }
+            });
+            HeldServer { addr, state }
+        }
+
+        fn wait_for(&self, paths: &[&str]) {
+            let g = self.state.0.lock().unwrap();
+            let all = |s: &mut (Vec<String>, Vec<String>)| !paths.iter().all(|p| s.0.iter().any(|x| x == p));
+            let timed_out = self.state.1.wait_timeout_while(g, Duration::from_secs(20), all).unwrap().1.timed_out();
+            assert!(!timed_out, "{paths:?} not asked for");
+        }
+
+        fn asked(&self, path: &str) -> bool {
+            self.state.0.lock().unwrap().0.iter().any(|p| p == path)
+        }
+
+        fn answer(&self, path: &str) {
+            self.state.0.lock().unwrap().1.push(path.to_string());
+            self.state.1.notify_all();
+        }
     }
 
     impl GateHost for FakeHost {
@@ -5518,9 +5649,30 @@ mod tests {
         fn notify(&self, _title: &str, text: &str) {
             self.notes.lock().unwrap().push(text.to_string());
         }
-        fn log(&self, _level: GateLogLevel, _line: &str) {}
-        fn save_vars(&self, vars_json: &str) {
+        fn log(&self, _level: GateLogLevel, line: &str) {
+            let hold = self.hold_log.lock().unwrap().take_if(|h| line.starts_with(&h.0) && line.contains(" ms"));
+            if let Some((_, held, release)) = hold {
+                let _ = held.send(());
+                let _ = release.recv_timeout(Duration::from_secs(20));
+            }
+        }
+        fn save_vars(&self, vars_json: &str) -> bool {
             *self.vars.lock().unwrap() = vars_json.to_string();
+            true
+        }
+    }
+
+    fn rig_config(dir: &Path) -> GateConfig {
+        GateConfig {
+            write_folders: vec![dir.join("out")],
+            allow_hosts: Vec::new(),
+            http_out: false,
+            webhooks_out: false,
+            home_assistant: false,
+            home_assistant_url: String::new(),
+            data_home: dir.join("home"),
+            protect_system: false,
+            screenshots_out: false,
         }
     }
 
@@ -5537,18 +5689,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(dir.join("out")).unwrap();
             let host = Arc::new(FakeHost::default());
-            let cfg = GateConfig {
-                write_folders: vec![dir.join("out")],
-                allow_hosts: Vec::new(),
-                http_out: false,
-                webhooks_out: false,
-                home_assistant: false,
-                home_assistant_url: String::new(),
-                data_home: dir.join("home"),
-                protect_system: false,
-                screenshots_out: false,
-            };
-            let engine = GateEngine::start(host.clone(), cfg, None);
+            let engine = GateEngine::start(host.clone(), rig_config(&dir), None);
             let rig = Rig { engine, host, dir };
             rig.load(rules);
             rig
@@ -5694,6 +5835,56 @@ step = [{ powershell = { command = "if ($args[0] -like '*Start-Process*') { exit
     }
 
     #[test]
+    fn filled_in_powershell_args_arrive_as_text() {
+        let _why = br_testwhy::why!("D-11: filled-in PowerShell args are no longer scanned as code, which is safe only while every value reaches $args unchanged; quotes, line breaks, $() and PowerShell's Unicode quotes must not end the value or start a command");
+        let dir = std::env::var("BR_TEST_TMP").map(std::path::PathBuf::from).unwrap_or_else(|_| std::env::temp_dir()).join(format!("gate-argtext-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = rig_config(&dir);
+        let values: Vec<String> = [
+            "a'; exit 7; '", "a\"; exit 7; \"", "`\"; exit 7", "$(exit 7)", "$env:TEMP %TEMP%", "l1\nexit 7\nl2", "a\r\nexit 7", "\u{201C}; exit 7; \u{201D}\u{201E}",
+            "\u{2018}; exit 7; \u{2019}\u{201A}\u{201B}", "C:\\a b\\", "\\\\\"", "a\\\\\\\"b", "", " ", "@args", "{exit 7}", "; exit 7", "| iex", "&calc", "#c", "C:\\*",
+            "/Command", "a\u{A0}b\u{2028}c", "a\x0bb\x0cc",
+        ]
+        .map(str::to_string)
+        .into_iter()
+        .chain([format!("{}\"", "x".repeat(20_000))])
+        .collect();
+        let out = dir.join("out.txt");
+        let args: Vec<String> = std::iter::once(out.to_string_lossy().into_owned()).chain(values.iter().cloned()).collect();
+        let script = "[IO.File]::WriteAllText($args[0], (($args | Select-Object -Skip 1) -join [string][char]1))";
+        let off = Arc::new(AtomicBool::new(false));
+        run_powershell(None, Some(script), &args, Some(60_000), &cfg, &off, &off).unwrap();
+        let got = std::fs::read_to_string(&out).unwrap();
+        assert_eq!(got.split('\u{1}').collect::<Vec<_>>(), values);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_window_title_in_powershell_args_does_not_block_the_rule() {
+        let _why = br_testwhy::why!("D-11: with gate.protectSystem on, a rule that passes a window title in args was blocked by the title 'How to use netsh'; args keep the user's own text for the scan and fill in values as plain text");
+        let rig = Rig::new("argscan", "");
+        rig.engine.set_config(GateConfig { protect_system: true, ..rig_config(&rig.dir) });
+        let rule = |name: &str, args: &str| {
+            format!("[[rule]]\nname = \"{name}\"\ntrigger = {{ capture = true }}\nstep = [{{ powershell = {{ command = \"exit 0\", args = [{args}] }} }}]\n")
+        };
+        rig.load(&format!(
+            "{}{}{}{}",
+            rule("title", "\"{{ payload.text }}\""),
+            rule("own", "\"netsh\", \"{{ payload.text }}\""),
+            rule("parameter", "\"-{{ payload.text }}\""),
+            rule("named", "\"-Title:{{ payload.text }}\""),
+        ));
+        rig.engine.event(capture("How to use netsh"));
+        assert_eq!(rig.result("title"), "ok");
+        assert_eq!(rig.result("named"), "ok");
+        assert_ne!(rig.result("own"), "ok");
+        assert_ne!(rig.result("parameter"), "ok", "a value that starts with a dash names a parameter");
+        rig.load(&rule("path", "\"{{ payload.text }}\""));
+        rig.engine.event(capture(&rig.dir.join("home").join("store.db").to_string_lossy()));
+        assert_ne!(rig.result("path"), "ok");
+    }
+
+    #[test]
     fn outside_marks_on_saved_variables_survive_a_restart() {
         let _why = br_testwhy::why!("s20 G12: saved variables that hold screen text or an app name must keep their mark after a restart, or the next run could splice them into a script");
         let vars: HashMap<String, Value> = [("a", "x"), ("b", "y"), ("c", "z")].map(|(k, v)| (k.to_string(), json!(v))).into();
@@ -5709,22 +5900,28 @@ step = [{ powershell = { command = "if ($args[0] -like '*Start-Process*') { exit
     #[test]
     fn long_steps_neither_time_out_nor_block_other_rules() {
         let _why = br_testwhy::why!("s20 E11: two long program steps held both workers while every other step's timeout already ran in the queue, so notifications of other rules failed with 'timed out' without ever running; the clock starts when a worker takes the step and quick steps have their own worker");
-        let ping = |name: &str, n: u32, timeout: &str| {
-            format!("[[rule]]\nname = \"{name}\"\ntrigger = {{ active = true }}\nstep = [{{ timeout = \"{timeout}\", program = {{ path = \"C:\\\\Windows\\\\System32\\\\PING.EXE\", args = [\"-n\", \"{n}\", \"127.0.0.1\"] }} }}]\n")
+        let web = HeldServer::start();
+        let get = |name: &str, on: &str, timeout: &str| {
+            format!("[[rule]]\nname = \"{name}\"\ntrigger = {{ {on} = true }}\nstep = [{{ timeout = \"{timeout}\", http = {{ url = \"http://{}/{name}\" }} }}]\n", web.addr)
         };
-        let rig = Rig::new("lanes", &format!("{}{}", ping("long1", 5, "30s"), ping("long2", 5, "30s")));
-        rig.engine.event(GateEvent::Active);
-        thread::sleep(Duration::from_millis(500));
-        rig.load(&format!(
+        let rig = Rig::new("lanes", &format!(
             "{}{}{}{}[[rule]]\nname = \"note\"\ntrigger = {{ idle = true }}\nstep = [{{ notify = {{ text = \"quick\" }} }}]\n",
-            ping("long1", 5, "30s"),
-            ping("long2", 5, "30s"),
-            ping("queued", 1, "1s").replace("active", "idle"),
-            ping("slow", 9, "1s").replace("active", "locked"),
+            get("long1", "active", "60s"),
+            get("long2", "active", "60s"),
+            get("queued", "idle", "5s"),
+            get("slow", "locked", "1s"),
         ));
+        rig.engine.event(GateEvent::Active);
+        web.wait_for(&["/long1", "/long2"]);
+        let queued_at = Instant::now();
         rig.engine.event(GateEvent::Idle);
         assert_eq!(rig.result("note"), "ok");
         assert!(rig.engine.history("long1").is_empty() && rig.engine.history("long2").is_empty(), "the notification ran beside the long steps");
+        thread::sleep(Duration::from_millis(5_500).saturating_sub(queued_at.elapsed()));
+        assert!(!web.asked("/queued") && rig.engine.history("queued").is_empty(), "it waits for a worker, longer than its own timeout");
+        web.answer("/queued");
+        web.answer("/long1");
+        web.answer("/long2");
         assert_eq!(rig.result("queued"), "ok", "waiting for a worker does not count as run time");
         assert_eq!((rig.result("long1").as_str(), rig.result("long2").as_str()), ("ok", "ok"));
         rig.engine.event(GateEvent::Locked);
@@ -5743,6 +5940,27 @@ step = [{ powershell = { command = "if ($args[0] -like '*Start-Process*') { exit
         let local = std::env::current_exe().unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_string();
         assert!(write(&local) && write(&format!(r"\\?\{local}")) && write("a"));
         assert!(ActionJobKind::Notify { title: String::new(), text: String::new() }.is_quick());
+    }
+
+    #[test]
+    fn a_finished_step_never_times_out_because_the_scheduler_was_held_up() {
+        let _why = br_testwhy::why!("long_steps review 2026-12-23: the scheduler reads due timers before waiting results, so a step that had ended in time was recorded as 'timed out' (and could be retried, sent twice) when the scheduler thread was held up; a worker marks the step as ended before it sends the result");
+        let web = HeldServer::start();
+        let rig = Rig::new("heldup", &format!(
+            "[[rule]]\nname = \"step\"\ntrigger = {{ active = true }}\nstep = [{{ timeout = \"4s\", http = {{ url = \"http://{}/step\" }} }}]\n[[rule]]\nname = \"block\"\ntrigger = {{ idle = true }}\nstep = []\n",
+            web.addr
+        ));
+        rig.engine.event(GateEvent::Active);
+        web.wait_for(&["/step"]);
+        let asked_at = Instant::now();
+        let (held, release) = (mpsc::channel(), mpsc::channel());
+        *rig.host.hold_log.lock().unwrap() = Some(("gate run block".to_string(), held.0, release.1));
+        rig.engine.event(GateEvent::Idle);
+        held.1.recv_timeout(Duration::from_secs(20)).expect("the scheduler thread is held in its log call");
+        web.answer("/step");
+        thread::sleep(Duration::from_millis(4_500).saturating_sub(asked_at.elapsed()));
+        release.0.send(()).unwrap();
+        assert_eq!(rig.result("step"), "ok");
     }
 
     #[test]
@@ -5878,6 +6096,21 @@ step = [{ powershell = { command = "if ($args[0] -like '*Start-Process*') { exit
         let source = kind(Some(true), None);
         assert!(fires(&source, true, true, Some(80), Some(80)) && fires(&source, true, true, None, None));
         assert!(!fires(&source, true, false, Some(80), Some(79)), "a rule without a level fires on the switch only");
+    }
+
+    #[test]
+    fn an_unknown_battery_reading_does_not_lose_a_crossing() {
+        let _why = br_testwhy::why!("D-11b: one unknown battery reading replaced the last level, so a rule with below = 20 never fired when the level went 21, unknown, 19; the last known level stays");
+        let low = TriggerKind::Power { on_battery: Some(true), below: Some(20) };
+        let mut last = None;
+        let hits: Vec<bool> = [Some(21), None, Some(19), None, Some(19), Some(18)]
+            .into_iter()
+            .map(|p| {
+                let before = crate::host::AgentHost::note_battery_level(&mut last, p);
+                crate::host::AgentHost::power_event(true, false, before, p).is_some_and(|e| event_matches(&e, &low))
+            })
+            .collect();
+        assert_eq!(hits, [false, false, true, false, false, false]);
     }
 
     #[test]

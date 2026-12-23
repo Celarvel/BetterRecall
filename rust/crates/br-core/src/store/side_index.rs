@@ -4,7 +4,7 @@
 //! Side table `vecidx` with the sign bits and filter fields of every vector, the partial indexes that go with it, and the clean-stop mark of the keyframe files.
 
 use br_contracts::EmbeddingInfo;
-use br_contracts::ocr_models::{UNREAD_OCR_REV, WINDOWS_OCR_REV};
+use br_contracts::ocr_models::{UNREAD_OCR_REV, WINDOWS_OCR_REV, better_ocr_revs};
 
 use crate::log::Log;
 use crate::sqlite::{Connection, Value};
@@ -276,6 +276,7 @@ impl EncryptedStore {
         let mut stmt = r.prepare(&format!(
             "SELECT ocr_rev FROM {OCR_ROWS} AND ocr_rev > $last ORDER BY ocr_rev LIMIT 1"
         ))?;
+        let better = better_ocr_revs(cur);
         let mut last = String::new();
         loop {
             stmt.reset()?;
@@ -284,7 +285,11 @@ impl EncryptedStore {
                 break;
             }
             let rev = stmt.get_string(0)?;
-            if rev != cur && rev != UNREAD_OCR_REV && rev != WINDOWS_OCR_REV {
+            if rev != cur
+                && rev != UNREAD_OCR_REV
+                && rev != WINDOWS_OCR_REV
+                && !better.is_some_and(|b| rev.starts_with(b))
+            {
                 out.push(Some(rev.clone()));
             }
             last = rev;

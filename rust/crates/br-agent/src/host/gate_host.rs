@@ -36,7 +36,7 @@ use crate::native::{idle_milliseconds, to_wide_z};
 use crate::privacy::{RedactionOptions, Redactor};
 use crate::util::AgentLog;
 
-const VARS_META_KEY: &str = "recall_gate_vars";
+const VARS_META_KEY: &str = br_core::GATE_VARS_META_KEY;
 const IDLE_AFTER_MS: i64 = 5 * 60 * 1000;
 const MAX_RULES_BYTES: usize = 1024 * 1024;
 const IPC_VERBS: [&str; 14] = [
@@ -52,6 +52,7 @@ pub type NotifyFn = Arc<dyn Fn(&str, &str) + Send + Sync>;
 pub type PublicFn = Arc<dyn Fn(&str) + Send + Sync>;
 type PublicSink = Arc<Mutex<Option<PublicFn>>>;
 
+const MAX_WAITING_CAPTURES: usize = 1_000;
 const FILE_POLL: Duration = Duration::from_secs(2);
 const FILE_MAX: usize = 20_000;
 const FILE_SLOW: Duration = Duration::from_secs(1);
@@ -141,12 +142,15 @@ impl GateHost for Bridge {
         audit_integration(&self.core, verb, ok);
     }
 
-    fn save_vars(&self, vars_json: &str) {
-        if let Some(st) = self.core.store()
-            && let Err(e) = st.set_meta(VARS_META_KEY, Some(vars_json))
-        {
+    fn save_vars(&self, vars_json: &str) -> bool {
+        let Some(st) = self.core.store() else {
+            return false;
+        };
+        if let Err(e) = st.set_meta(VARS_META_KEY, Some(vars_json)) {
             AgentLog::warn_err("recall gate vars save failed", &e.to_string());
+            return false;
         }
+        true
     }
 
     fn screenshot(&self, rule: &str, req: &ShotRequest, cancel: &std::sync::atomic::AtomicBool) -> Result<ShotImage, String> {
@@ -331,6 +335,27 @@ struct Inner {
     ha: Option<crate::host::gate::ha_watch::HaWatch>,
     models_seen: Option<ModelsSeen>,
     ignore_until: i64,
+    purges: u64,
+    waiting: std::collections::VecDeque<WaitingCapture>,
+    told_waiting_full: bool,
+}
+
+struct WaitingCapture {
+    meta: CaptureMeta,
+    entities: Vec<String>,
+    rules: Vec<(String, String)>,
+}
+
+fn capture_gate_event(m: &CaptureMeta, entities: Vec<String>, text: Option<String>) -> GateEvent {
+    GateEvent::Capture {
+        id: m.id.clone(),
+        ts: m.ts.timestamp_millis(),
+        kind: format!("{:?}", m.kind).to_ascii_lowercase(),
+        app: m.app.clone(),
+        title: Some(m.title.clone()),
+        text,
+        entities,
+    }
 }
 
 type ModelsSeen = (u64, std::collections::BTreeMap<String, (String, i64)>);
@@ -359,6 +384,8 @@ pub struct GateRuntime {
     inner: Mutex<Inner>,
     // LOCK: held from reading the rules to saving them, and while the watcher compares the file; always taken before `inner`, never while `inner` is held.
     rules_file: Mutex<()>,
+    // LOCK: held while an engine starts from the saved variables or stops and saves them, and while a delete clears them, so no engine brings deleted ones back; taken after `rules_file` and before `inner`.
+    vars_gate: Mutex<()>,
     me: Mutex<Weak<GateRuntime>>,
 }
 
@@ -371,6 +398,7 @@ impl GateRuntime {
             shots,
             inner: Mutex::new(Inner::default()),
             rules_file: Mutex::new(()),
+            vars_gate: Mutex::new(()),
             me: Mutex::new(Weak::new()),
         });
         *rt.me.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&rt);
@@ -392,6 +420,7 @@ impl GateRuntime {
         {
             let mut g = self.lock();
             g.ignore_until = chrono::Utc::now().timestamp_millis();
+            g.waiting.clear();
             if let Some(engine) = &g.engine {
                 engine.set_paused(true, true, default_wl);
                 engine.drop_held(HeldDrop::Panic);
@@ -401,14 +430,34 @@ impl GateRuntime {
     }
 
     pub fn on_purged(&self, n: &PurgeNotice) {
-        if let Some(engine) = &self.lock().engine {
+        let _vars = self.vars_gate();
+        let engine = {
+            let mut g = self.lock();
+            g.purges += 1;
+            let (from, to) = (n.from, n.to);
+            g.waiting.retain(|w| {
+                let in_window = matches!((from, to), (Some(f), Some(t)) if w.meta.ts >= f && w.meta.ts <= t);
+                !in_window && !n.ids.contains(&w.meta.id)
+            });
+            g.engine.clone()
+        };
+        if let Some(engine) = engine {
             engine.drop_held(HeldDrop::Purge {
                 ids: n.ids.iter().cloned().collect(),
                 from: n.from.map(|t| t.timestamp_millis()),
                 to: n.to.map(|t| t.timestamp_millis()),
                 by_user: n.by_user(),
             });
+        } else if n.by_user()
+            && let Some(st) = self.core.store()
+            && let Err(e) = st.set_meta(VARS_META_KEY, None)
+        {
+            AgentLog::warn_err("recall gate vars clear failed", &e.to_string());
         }
+    }
+
+    fn vars_gate(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.vars_gate.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -482,9 +531,15 @@ impl GateRuntime {
         };
         if !on {
             self.reset_watch();
-            let engine = self.lock().engine.take();
+            let vars = self.vars_gate();
+            let engine = {
+                let mut g = self.lock();
+                g.waiting.clear();
+                g.engine.take()
+            };
             if let Some(e) = engine {
                 e.shutdown();
+                drop(vars);
                 AgentLog::info("recall gate turned off, rules stopped");
             }
             super::gate::integrations::clear_all_alerts();
@@ -497,6 +552,7 @@ impl GateRuntime {
             return;
         };
         let rules = self.lock().rules.clone();
+        let _vars = self.vars_gate();
         let engine = self.spawn_engine(&store, rules.as_ref());
         let mut g = self.lock();
         if g.engine.is_some() || !g.enabled || !g.loaded {
@@ -544,6 +600,7 @@ impl GateRuntime {
             }
             None => None,
         };
+        let vars = self.vars_gate();
         let engine = self.lock().enabled.then(|| self.spawn_engine(&store, rules.as_ref()));
         let me = self.me.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let me_scan = me.clone();
@@ -585,6 +642,7 @@ impl GateRuntime {
             g.rules.as_ref().map(|r| r.rule_names().len()).unwrap_or(0)
         ));
         drop(g);
+        drop(vars);
         drop(file);
         self.clear_unused_integration_alerts();
     }
@@ -600,19 +658,22 @@ impl GateRuntime {
         shots::cancel_all();
         crate::host::gate_signals::set_wanted(0);
         crate::host::gate_signals::clear();
+        let vars = self.vars_gate();
         let (engine, watcher, edits) = {
             let mut g = self.lock();
             g.loaded = false;
+            g.waiting.clear();
             if let Some(ha) = g.ha.take() {
                 ha.stop();
             }
             (g.engine.take(), g.watcher.take(), std::mem::take(&mut g.edits))
         };
-        if let Some(w) = watcher {
-            w.stop();
-        }
         if let Some(e) = engine {
             e.shutdown();
+        }
+        drop(vars);
+        if let Some(w) = watcher {
+            w.stop();
         }
         super::gate::integrations::clear_all_alerts();
         for (_, p) in edits {
@@ -683,38 +744,98 @@ impl GateRuntime {
         }
     }
 
+    // PRIVACY: with the sensitive-image filter on, a rule that uses screen text runs only once the capture passed the check and is visible; until then only its id and details wait here, never its text.
     pub fn capture_event(&self, m: &CaptureMeta) {
-        let wants_text = {
-            let g = self.lock();
-            if g.engine.is_none() {
+        let entities = crate::host::gate_signals::take_entities(m.ts.timestamp_millis(), m.monitor);
+        let filter_on = self.core.settings().current().privacy.nsfw_filter;
+        if filter_on {
+            let mut g = self.lock();
+            if g.engine.is_none() || m.ts.timestamp_millis() <= g.ignore_until {
                 return;
             }
-            g.rules.as_ref().is_some_and(|r| r.has_capture_rules())
-        };
-        // PRIVACY: capture text is read only for capture rules, after redaction, and stays out of logs.
-        let text = if wants_text {
-            self.core
-                .store()
-                .and_then(|s| s.get(&m.id).ok().flatten())
-                .map(|d| d.text)
-        } else {
-            None
-        };
-        let entities = crate::host::gate_signals::take_entities(m.ts.timestamp_millis(), m.monitor);
-        let g = self.lock();
-        if m.ts.timestamp_millis() <= g.ignore_until {
+            let rules = g.rules.as_ref().map(|r| r.capture_rules(true)).unwrap_or_default();
+            if !rules.is_empty() {
+                if g.waiting.len() >= MAX_WAITING_CAPTURES {
+                    g.waiting.pop_front();
+                    if !std::mem::replace(&mut g.told_waiting_full, true) {
+                        AgentLog::warn("recall gate: too many captures wait for the image check, rules that use screen text miss the oldest");
+                    }
+                }
+                g.waiting.push_back(WaitingCapture { meta: m.clone(), entities: entities.clone(), rules });
+            }
+        }
+        // PRIVACY: a capture that is gone reaches no rule, and a purge during the read makes it read again; the text stays out of logs.
+        loop {
+            let purges = self.lock().purges;
+            let text = match self.core.store() {
+                Some(s) if filter_on => match s.capture_visible(&m.id) {
+                    Ok(None) => {
+                        self.lock().waiting.retain(|w| w.meta.id != m.id);
+                        return;
+                    }
+                    _ => None,
+                },
+                Some(s) if self.lock().rules.as_ref().is_some_and(|r| r.has_capture_rules()) => match s.get_stored_text(&m.id) {
+                    Ok(None) => return,
+                    Ok(Some(t)) => Some(t).filter(|t| !t.is_empty()),
+                    Err(_) => None,
+                },
+                _ => None,
+            };
+            let g = self.lock();
+            if g.purges != purges {
+                continue;
+            }
+            if m.ts.timestamp_millis() <= g.ignore_until {
+                return;
+            }
+            let Some(engine) = &g.engine else { return };
+            let event = capture_gate_event(m, entities, text);
+            if filter_on {
+                let rules = g.rules.as_ref().map(|r| r.capture_rules(false)).unwrap_or_default();
+                engine.event_for(event, rules.into_iter().map(|(name, _)| name).collect());
+            } else {
+                engine.event(event);
+            }
+            break;
+        }
+        // LOCK: indexing may have finished before the capture was put on the list, so it is looked at once here.
+        if filter_on {
+            self.capture_checked(&m.id);
+        }
+    }
+
+    pub fn capture_checked(&self, id: &str) {
+        loop {
+            let purges = {
+                let g = self.lock();
+                if !g.waiting.iter().any(|w| w.meta.id == id) {
+                    return;
+                }
+                g.purges
+            };
+            let Some(store) = self.core.store() else { return };
+            let text = match store.capture_visible(id) {
+                Ok(Some(None)) | Err(_) => return,
+                Ok(Some(Some(true))) => store.get_stored_text(id).ok().flatten(),
+                Ok(None | Some(Some(false))) => None,
+            };
+            let mut g = self.lock();
+            if g.purges != purges {
+                continue;
+            }
+            let Some(w) = g.waiting.iter().position(|w| w.meta.id == id).and_then(|i| g.waiting.remove(i)) else {
+                return;
+            };
+            if g.waiting.len() < MAX_WAITING_CAPTURES / 2 {
+                g.told_waiting_full = false;
+            }
+            if let (Some(text), Some(engine)) = (text, &g.engine) {
+                let names = w.rules.into_iter().map(|(name, _)| name).collect();
+                engine.event_for(capture_gate_event(&w.meta, w.entities, Some(text).filter(|t| !t.is_empty())), names);
+            }
             return;
         }
-        let Some(engine) = &g.engine else { return };
-        engine.event(GateEvent::Capture {
-            id: m.id.clone(),
-            ts: m.ts.timestamp_millis(),
-            kind: format!("{:?}", m.kind).to_ascii_lowercase(),
-            app: m.app.clone(),
-            title: Some(m.title.clone()),
-            text,
-            entities,
-        });
     }
 
     pub fn set_wait_reason(&self, reason: WaitReason) {
@@ -1213,6 +1334,11 @@ impl GateRuntime {
         if let Some(engine) = &g.engine {
             engine.load(set.clone());
         }
+        let now = set.capture_rules(true);
+        for w in &mut g.waiting {
+            w.rules.retain(|r| now.contains(r));
+        }
+        g.waiting.retain(|w| !w.rules.is_empty());
         g.rules = Some(set);
         drop(g);
         self.clear_unused_integration_alerts();

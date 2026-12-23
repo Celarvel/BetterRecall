@@ -14,6 +14,7 @@ use crate::mcp_tools::{MCP_TOOLS, mcp_tool};
 use crate::settings::{AiDefaults, AiShare, Settings};
 
 pub const KEY_PROTECTION: &str = "security.keyProtection";
+pub const UNLOCK_METHOD: &str = "security.unlockMethod";
 
 struct Guarded {
     key: &'static str,
@@ -51,6 +52,9 @@ static GUARDED: &[Guarded] = &[
     guarded!("security.foregroundRelockMin", security.foreground_relock_min, larger),
     guarded!("security.backgroundRelockMin", security.background_relock_min, larger),
     guarded!("security.keyProtection", security.key_protection, key_protection_weaker),
+    // PRIVACY: either method lets another person in who knows only that secret, so a switch asks in both directions.
+    guarded!("security.unlockMethod", security.unlock_method, changed),
+    guarded!("security.osIntegrity", security.os_integrity, off),
     guarded!("privacy.denyProcesses", privacy.deny_processes, removed),
     guarded!("privacy.denyPathPrefixes", privacy.deny_path_prefixes, removed),
     guarded!("privacy.denyTitlePatterns", privacy.deny_title_patterns, removed),
@@ -84,6 +88,8 @@ static GUARDED: &[Guarded] = &[
     guarded!("ai.bypassPermissions", ai.bypass_permissions, on),
     guarded!("ai.endpoint", ai.endpoint, whole ai_endpoint_changed),
     guarded!("ai.provider", ai.provider, whole ai_provider_changed),
+    guarded!("ai.localVision", ai.local_vision, on),
+    guarded!("ai.rulePlaceholders", ai.rule_placeholders, off),
     guarded!("ipc.enabled", ipc.enabled, on),
     guarded!("ipc.allowControl", ipc.allow_control, on),
     guarded!("ipc.allowPurge", ipc.allow_purge, on),
@@ -110,6 +116,7 @@ static GUARDED: &[Guarded] = &[
     guarded!("mcp.tools", mcp.tools, whole mcp_tools_weakened),
     guarded!("log.level", log.level, log_louder),
     guarded!("developer.mode", developer.mode, on),
+    guarded!("update.auto", update.auto, off),
     Guarded {
         key: "notifications.muted",
         get: |s| json!(guarded_muted(&s.notifications.muted)),
@@ -145,6 +152,10 @@ fn off(old: &bool, new: &bool) -> bool {
 
 fn on(old: &bool, new: &bool) -> bool {
     !*old && *new
+}
+
+fn changed(old: &str, new: &str) -> bool {
+    old != new
 }
 
 fn larger<T: PartialOrd>(old: &T, new: &T) -> bool {
@@ -429,6 +440,36 @@ mod tests {
             assert_eq!(restore_weakened_keys(&extract_guarded_values(&a), &mut file), vec![key], "restore {key}");
             assert_eq!(extract_guarded_values(&file), extract_guarded_values(&a), "{key}");
         }
+    }
+
+    #[test]
+    fn unlock_method_integrity_local_ai_and_updates_are_guarded_d3() {
+        let _why = br_testwhy::why!("D-3: another unlock method, OS Integrity off, images to a local model, no placeholders in rule help and automatic updates off were changed without a check, also by an edit of settings.json; they are guarded keys now");
+        let cases: Vec<Case> = vec![
+            ("security.osIntegrity", |x| x.security.os_integrity = true, |x| x.security.os_integrity = false),
+            ("ai.localVision", |x| x.ai.local_vision = false, |x| x.ai.local_vision = true),
+            ("ai.rulePlaceholders", |x| x.ai.rule_placeholders = true, |x| x.ai.rule_placeholders = false),
+            ("update.auto", |x| x.update.auto = true, |x| x.update.auto = false),
+            ("security.unlockMethod", |x| x.security.unlock_method = "hello".into(), |x| x.security.unlock_method = "password".into()),
+        ];
+        for (key, strong, weak) in cases {
+            let mut a = s();
+            let mut b = s();
+            strong(&mut a);
+            weak(&mut b);
+            assert_eq!(weakened_keys(&a, &b), vec![key], "weakening {key}");
+            let back = if key == UNLOCK_METHOD { vec![key] } else { vec![] };
+            assert_eq!(weakened_keys(&b, &a), back, "other direction {key}");
+            let mut file = b.clone();
+            assert_eq!(restore_weakened_keys(&extract_guarded_values(&a), &mut file), vec![key], "restore {key}");
+            assert_eq!(extract_guarded_values(&file), extract_guarded_values(&a), "{key}");
+        }
+        let mut free = s();
+        free.capture.interval_ms += 1000;
+        free.replay.seconds += 15;
+        free.ai.chat_history = !free.ai.chat_history;
+        free.retention.days += 1;
+        assert!(weakened_keys(&s(), &free).is_empty() && weakened_keys(&free, &s()).is_empty());
     }
 
     #[test]

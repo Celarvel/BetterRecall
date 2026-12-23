@@ -208,6 +208,10 @@ pub const BR_FAST_DUTY: f64 = 0.10;
 pub const WINDOWS_FACTOR: f64 = 5.0;
 pub const DEVICE_FACTOR: f64 = 1.5;
 
+pub fn better_ocr_revs(cur: &str) -> Option<&'static str> {
+    cur.starts_with("rec-br-lite.").then_some("rec-br.")
+}
+
 pub fn class_rank(model: &str) -> i32 {
     match model.trim() {
         "medium" => 2,

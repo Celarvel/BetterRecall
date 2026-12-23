@@ -64,7 +64,8 @@ def _is_crate_notice(name: str) -> bool:
 
 
 def parse_cargo_metadata(data: dict, root_name: str = "br-worker") -> dict[tuple[str, str], tuple[str, Path, list[str], str]]:
-    """(name, version) -> (licence, crate_dir, notice_files, url) for root_name's normal (non-dev, non-build) graph."""
+    """(name, version) -> (licence, crate_dir, notice_files, url) for root_name's normal (non-dev, non-build) graph; our own crates
+    are left out, patched ones in rust/vendor are listed."""
     by_id = {p["id"]: p for p in data.get("packages", [])}
     nodes = {n["id"]: n for n in data.get("resolve", {}).get("nodes", [])}
     root_id = next((p["id"] for p in data.get("packages", []) if p.get("name") == root_name and p.get("source") is None), None)
@@ -89,7 +90,7 @@ def parse_cargo_metadata(data: dict, root_name: str = "br-worker") -> dict[tuple
     found: dict[tuple[str, str], tuple[str, Path, list[str], str]] = {}
     for pid in seen:
         pkg = by_id.get(pid)
-        if not pkg or pkg.get("source") is None:
+        if not pkg or (pkg.get("source") is None and "vendor" not in Path(pkg["manifest_path"]).parts):
             continue
         key = (pkg["name"], pkg["version"])
         if key in found:
@@ -342,6 +343,8 @@ def _self_test() -> None:
                 {"id": "br-contracts", "name": "br-contracts", "version": "0.3.0", "source": None, "manifest_path": str(t / "c" / "Cargo.toml")},
                 {"id": "demo-crate", "name": "demo-crate", "version": "1.2.3", "source": "registry+crates", "license": "MIT",
                  "repository": "https://example.test/demo", "manifest_path": str(crate_dir / "Cargo.toml")},
+                {"id": "patched", "name": "patched", "version": "2.0.0", "source": None, "license": "Apache-2.0",
+                 "manifest_path": str(t / "vendor" / "patched" / "Cargo.toml")},
                 {"id": "dev-only", "name": "dev-only", "version": "0.1.0", "source": "registry+crates", "license": "MIT", "manifest_path": str(crate_dir / "Cargo.toml")},
                 {"id": "build-only", "name": "build-only", "version": "0.1.0", "source": "registry+crates", "license": "MIT", "manifest_path": str(crate_dir / "Cargo.toml")},
             ],
@@ -352,18 +355,21 @@ def _self_test() -> None:
                 ]},
                 {"id": "br-contracts", "deps": [
                     {"pkg": "demo-crate", "dep_kinds": [{"kind": None}]},
+                    {"pkg": "patched", "dep_kinds": [{"kind": None}]},
                     {"pkg": "build-only", "dep_kinds": [{"kind": "build"}]},
                 ]},
                 {"id": "demo-crate", "deps": []},
+                {"id": "patched", "deps": []},
             ]},
         }
         crates = parse_cargo_metadata(meta)
-        assert list(crates) == [("demo-crate", "1.2.3")], crates
+        assert set(crates) == {("demo-crate", "1.2.3"), ("patched", "2.0.0")}, \
+            f"a patched third-party crate in rust/vendor lost its licence notice: {crates}"
         assert set(RUST_BINARIES) == {"br-agent", "br-worker", "br-cli", "br-mcp", "br-ui"}
         assert all(r in [p["name"] for p in json.loads(subprocess.run(
             ["cargo", "metadata", "--format-version", "1", "--no-deps"], cwd=ROOT / "rust", capture_output=True,
             text=True, encoding="utf-8", check=True).stdout)["packages"]] for r in RUST_BINARIES)
-        assert write_notices(layout, demo_notices, [], crates) == 2
+        assert write_notices(layout, demo_notices, [], crates) == 3
         readme = (layout / THIRD_PARTY / "README.txt").read_text(encoding="utf-8")
         assert "demo-crate 1.2.3: MIT; https://example.test/demo" in readme, readme
         # M2: one text file instead of about 1050 small ones that every program start had to hash; equal texts once

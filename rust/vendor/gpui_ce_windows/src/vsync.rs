@@ -23,21 +23,21 @@ static QPC_TICKS_PER_SECOND: LazyLock<u64> = LazyLock::new(|| {
 const VSYNC_INTERVAL_THRESHOLD: Duration = Duration::from_millis(1);
 const DEFAULT_VSYNC_INTERVAL: Duration = Duration::from_micros(16_666); // ~60Hz
 
-static WINDOW_MOVED: Mutex<bool> = Mutex::new(false);
+static WINDOW_MOVED: Mutex<u64> = Mutex::new(0);
 static WINDOW_MOVED_CHANGED: Condvar = Condvar::new();
 const NO_WINDOW_INTERVAL: Duration = Duration::from_secs(1);
 
 pub(crate) fn window_moved() {
-    *WINDOW_MOVED.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    *WINDOW_MOVED.lock().unwrap_or_else(PoisonError::into_inner) += 1;
     WINDOW_MOVED_CHANGED.notify_all();
 }
 
-pub(crate) fn wait_for_window() {
+pub(crate) fn wait_for_window(seen: &mut u64) {
     let moved = WINDOW_MOVED.lock().unwrap_or_else(PoisonError::into_inner);
-    let (mut moved, _) = WINDOW_MOVED_CHANGED
-        .wait_timeout_while(moved, NO_WINDOW_INTERVAL, |moved| !*moved)
+    let (moved, _) = WINDOW_MOVED_CHANGED
+        .wait_timeout_while(moved, NO_WINDOW_INTERVAL, |moved| *moved == *seen)
         .unwrap_or_else(PoisonError::into_inner);
-    *moved = false;
+    *seen = *moved;
 }
 
 pub(crate) struct VSyncProvider {

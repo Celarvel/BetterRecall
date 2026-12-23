@@ -517,6 +517,7 @@ impl ReplaysView {
         if exists && !self.away {
             match offset_ms {
                 Some(at) => self.open_in_app_player(clip, at, path, window, cx),
+                None if !crate::platform::shell::has_video_app() => self.open_in_app_player(clip, 0, path, window, cx),
                 None => cx.open_with_system(Path::new(&path)),
             }
         }
@@ -949,7 +950,7 @@ impl Render for ReplaysView {
                         bar = bar.action(
                             tr("Open"),
                             cx.listener(move |this, _, window, cx| {
-                                if this.agent.is_live() {
+                                if this.agent.is_live() && (this.agent.status().locked || crate::platform::shell::has_video_app()) {
                                     if !this.agent.status().locked {
                                         cx.open_with_system(Path::new(&path));
                                     }

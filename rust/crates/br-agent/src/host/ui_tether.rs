@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Ties the resident UI to the agent so a quit or End Task on either one ends both.
+//! Ties the resident UI to the agent so a quit or End Task on either one ends both; a crashed UI is started again once.
 
 use std::ffi::c_void;
 use std::path::Path;
+use std::process::Child;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
@@ -31,6 +32,73 @@ pub fn ui_exit_ends_agent(tracked: &AtomicU32, exited_pid: u32) -> bool {
         && tracked
             .compare_exchange(exited_pid, 0, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
+}
+
+pub const UI_HEALTHY_AFTER_MS: i64 = 10 * 60 * 1000;
+
+const EXIT_RUST_PANIC: u32 = 101;
+const EXIT_CTRL_C: u32 = 0xC000_013A;
+const EXIT_DLL_INIT_FAILED: u32 = 0xC000_0142;
+const EXIT_DLL_INIT_FAILED_LOGOFF: u32 = 0xC000_026B;
+
+pub fn ui_crashed(code: u32) -> bool {
+    match code {
+        EXIT_RUST_PANIC => true,
+        EXIT_CTRL_C | EXIT_DLL_INIT_FAILED | EXIT_DLL_INIT_FAILED_LOGOFF => false,
+        _ => code >= 0xC000_0000,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiEndAction {
+    Quit,
+    Restart,
+}
+
+pub fn ui_end_action(
+    code: u32,
+    leaving: bool,
+    restarted_at: Option<i64>,
+    now: i64,
+) -> UiEndAction {
+    let again = restarted_at.is_some_and(|at| now.saturating_sub(at) < UI_HEALTHY_AFTER_MS);
+    if leaving || again || !ui_crashed(code) {
+        UiEndAction::Quit
+    } else {
+        UiEndAction::Restart
+    }
+}
+
+pub const UI_CONNECT_WAIT: Duration = Duration::from_secs(60);
+const CONNECT_TICK: Duration = Duration::from_millis(250);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestartedUi {
+    Connected,
+    Ended(u32),
+    Hung,
+}
+
+pub fn wait_for_restarted_ui(
+    child: &mut Child,
+    limit: Duration,
+    still_waits: &dyn Fn() -> bool,
+) -> RestartedUi {
+    let mut left = limit;
+    loop {
+        if !still_waits() {
+            return RestartedUi::Connected;
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            return RestartedUi::Ended(status.code().unwrap_or(0) as u32);
+        }
+        if left.is_zero() {
+            return RestartedUi::Hung;
+        }
+        let tick = left.min(CONNECT_TICK);
+        thread::sleep(tick);
+        left -= tick;
+    }
 }
 
 pub struct UiTether {
@@ -159,6 +227,54 @@ impl UiTether {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_restarted_ui_that_never_connects_is_given_up() {
+        let _why = br_testwhy::why!("D-5 A5 a restarted window that hung before it connected kept the single-instance lock, so Open did nothing; after a limit it counts as a second crash");
+        let run = |line: &str| {
+            std::process::Command::new("cmd")
+                .args(["/d", "/c", line])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let long = Duration::from_secs(30);
+        assert_eq!(
+            RestartedUi::Ended(101),
+            wait_for_restarted_ui(&mut run("exit 101"), long, &|| true)
+        );
+        let mut hung = run("pause");
+        let started = std::time::Instant::now();
+        assert_eq!(RestartedUi::Connected, wait_for_restarted_ui(&mut hung, long, &|| false));
+        assert_eq!(
+            RestartedUi::Hung,
+            wait_for_restarted_ui(&mut hung, Duration::from_millis(300), &|| started.elapsed() < long)
+        );
+        hung.kill().unwrap();
+        hung.wait().unwrap();
+    }
+
+    #[test]
+    fn a_crashed_ui_starts_again_once_and_a_quit_never() {
+        let _why = br_testwhy::why!("D-5 a crash of the window ended the agent too, so capture stopped; the first crash starts the window again, a second one within ten minutes ends both, and a quit, End Task, Setup or sign-out is no crash");
+        for crash in [101, 0xC000_0005, 0xC000_0409, 0xC000_00FD, 0xCFFF_FFFF] {
+            assert_eq!(UiEndAction::Restart, ui_end_action(crash, false, None, 5));
+            assert_eq!(UiEndAction::Quit, ui_end_action(crash, true, None, 5));
+            assert_eq!(UiEndAction::Quit, ui_end_action(crash, false, Some(5), 6));
+            assert_eq!(
+                UiEndAction::Quit,
+                ui_end_action(crash, false, Some(5), 4 + UI_HEALTHY_AFTER_MS)
+            );
+            assert_eq!(
+                UiEndAction::Restart,
+                ui_end_action(crash, false, Some(5), 5 + UI_HEALTHY_AFTER_MS)
+            );
+        }
+        for ended in [0, 1, 3, 0x4001_0004, EXIT_CTRL_C, EXIT_DLL_INIT_FAILED, EXIT_DLL_INIT_FAILED_LOGOFF] {
+            assert_eq!(UiEndAction::Quit, ui_end_action(ended, false, None, 5), "{ended:#x}");
+        }
+    }
 
     #[test]
     fn only_the_tracked_ui_ending_ends_the_agent() {

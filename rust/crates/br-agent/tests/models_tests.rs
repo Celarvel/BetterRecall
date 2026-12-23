@@ -9,7 +9,7 @@ mod common;
 use std::collections::HashMap;
 use std::fs;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -730,6 +730,29 @@ fn setup_language_reaches_the_app_settings() {
     let raw = fs::read_to_string(&file).unwrap();
     let v: serde_json::Value = serde_json::from_str(&br_contracts::strip_jsonc(&raw)).unwrap();
     assert_eq!("de", v["ui"]["language"]);
+}
+
+#[test]
+fn setup_theme_reaches_the_app_on_a_new_install_only() {
+    let _why = br_testwhy::why!("D-8: the theme picked in Setup never reached the app; it is used when the app starts without a settings file, and an existing settings file keeps its theme");
+    let dir = TempDir::new("setup-theme");
+    let file = DataPaths::settings_file(&dir.path().join("home"));
+    let theme = || {
+        let raw = fs::read_to_string(&file).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&br_contracts::strip_jsonc(&raw)).unwrap();
+        v["ui"]["theme"].as_str().unwrap().to_string()
+    };
+    let host = make_test_host(&dir);
+    assert!(host.apply_setup_theme("purple"));
+    assert_eq!("system", theme());
+    assert!(host.apply_setup_edition("lite"));
+    assert!(host.apply_setup_theme("dark"), "the edition written before it must not make the install old");
+    assert_eq!("dark", theme());
+    drop(host);
+
+    let host = make_test_host(&dir);
+    assert!(host.apply_setup_theme("light"), "the value is used up");
+    assert_eq!("dark", theme());
 }
 
 #[test]
@@ -1556,6 +1579,95 @@ fn fetch_nsfw_models_when_missing() {
 }
 
 #[test]
+fn an_automatic_model_download_waits_for_an_unmetered_connection() {
+    let _why = br_testwhy::why!("D-7 automatic model downloads ran on a metered connection; they wait, the model list says so, and they go on by themselves");
+    let dir = TempDir::new("fetch-metered");
+    let manifest_bytes = br#"{"id":"nsfw-filter"}"#.to_vec();
+    let files: HashMap<String, Vec<u8>> =
+        [("/nsfw-filter/manifest.json".into(), manifest_bytes.clone())].into_iter().collect();
+    let server = LocalHttpServer::start(files);
+    let (core, host) = host_with_core(&dir);
+    host.set_catalog_for_test(Some(make_test_catalog(
+        &server.base_url(),
+        vec![Component {
+            id: "nsfw-filter".to_string(),
+            sets: vec!["full".to_string(), "minimal".to_string(), "lite".to_string()],
+            bytes: manifest_bytes.len() as u64,
+            files: vec![catalog_file("manifest.json", &manifest_bytes)],
+        }],
+    )));
+    assert!(
+        core.settings()
+            .try_update(&serde_json::json!({ "privacy": { "nsfwFilter": true } }))
+            .is_none()
+    );
+    let metered = Arc::new(AtomicBool::new(true));
+    let probe = metered.clone();
+    host.updater().metered().set_probe_for_test(
+        Arc::new(move || {
+            if probe.load(Ordering::SeqCst) {
+                br_agent::host::metered::Connection::Metered
+            } else {
+                br_agent::host::metered::Connection::Free
+            }
+        }),
+        Duration::from_millis(20),
+    );
+    let done = DataPaths::models_dir(&dir.path().join("home"), &Default::default())
+        .join("nsfw-filter")
+        .join("manifest.json");
+    let h = host.clone();
+    let fetch = thread::spawn(move || h.fetch_nsfw_models());
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    while host.models_list().unwrap().waits_for_unmetered.is_empty() && std::time::Instant::now() < end {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(vec!["nsfw-filter".to_string()], host.models_list().unwrap().waits_for_unmetered);
+    assert!(!done.exists());
+    metered.store(false, Ordering::SeqCst);
+    assert!(fetch.join().unwrap());
+    assert!(done.is_file());
+    assert!(host.models_list().unwrap().waits_for_unmetered.is_empty());
+    host.shutdown();
+}
+
+#[test]
+fn a_model_that_the_user_chooses_is_downloaded_on_a_metered_connection() {
+    let _why = br_testwhy::why!("D-7 the files of a model that the user chose in the app waited on a metered connection like an automatic download; the user started this download, so it runs");
+    let dir = TempDir::new("choice-metered");
+    let (_core, host) = host_with_core(&dir);
+    let models = DataPaths::models_dir(&dir.path().join("home"), &Default::default());
+    let mut names = vec!["manifest.json"];
+    names.extend(br_contracts::ocr_models::choice_files());
+    let files: HashMap<String, Vec<u8>> =
+        names.iter().map(|n| (format!("/ocr/{n}"), n.as_bytes().to_vec())).collect();
+    let server = LocalHttpServer::start(files);
+    host.set_catalog_for_test(Some(make_test_catalog(
+        &server.base_url(),
+        vec![Component {
+            id: "ocr".to_string(),
+            sets: vec!["full".to_string(), "minimal".to_string(), "lite".to_string()],
+            bytes: 0,
+            files: names.iter().map(|n| catalog_file(n, n.as_bytes())).collect(),
+        }],
+    )));
+    fs::create_dir_all(models.join("ocr")).unwrap();
+    fs::write(models.join("ocr").join("manifest.json"), b"manifest.json").unwrap();
+    host.updater()
+        .metered()
+        .set_probe_for_test(Arc::new(|| br_agent::host::metered::Connection::Metered), Duration::from_millis(10));
+    let on_disk = || fs::read_dir(models.join("ocr")).unwrap().count();
+    assert_eq!(1, on_disk());
+    let h = host.clone();
+    let choice = thread::spawn(move || h.apply_ocr_choice());
+    until(|| choice.is_finished(), Duration::from_secs(30));
+    assert!(choice.is_finished(), "the chosen model waits");
+    assert!(on_disk() > 1);
+    assert!(host.models_list().unwrap().waits_for_unmetered.is_empty());
+    host.shutdown();
+}
+
+#[test]
 fn no_connection_of_its_own_before_the_first_run_is_done() {
     let _why = br_testwhy::why!("s20 G1: the update check and the model downloads ran before consent; they wait for consent and the first-run pages, or one day of run time after consent");
     use br_agent::host::agent_host::{first_run_done, time_in_use};
@@ -2102,6 +2214,25 @@ fn variants_stay_until_a_benchmark_measured_them() {
     let kinds = benchmarked_kinds(&home, &models);
     assert!(!kinds.iter().any(|k| k == "ocr"), "OCR installed after the benchmark waits for the next one");
     assert!(kinds.iter().any(|k| k == "whisper"));
+}
+
+#[test]
+fn rows_from_a_model_load_do_not_count_as_a_benchmark() {
+    let _why = br_testwhy::why!("B4b after a cancelled benchmark the next start deleted versions of the search model, because rows that the worker measured while it loaded the model counted as a finished benchmark; the worker marks them and they do not count");
+    use br_agent::host::models::benchmarked_kinds;
+    let dir = TempDir::new("bench-at-load");
+    let home = dir.path().join("home");
+    let models = home.join("models");
+    mark_benchmarked(&home);
+    assert_eq!(5, benchmarked_kinds(&home, &models).len());
+    let path = DataPaths::balance_cache(&home);
+    let mut v: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    v["atLoad"] = serde_json::json!(["embedder"]);
+    fs::write(&path, v.to_string()).unwrap();
+    let kinds = benchmarked_kinds(&home, &models);
+    assert_eq!(4, kinds.len());
+    assert!(!kinds.iter().any(|k| k == "embedder"));
 }
 
 #[test]

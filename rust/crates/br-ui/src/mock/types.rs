@@ -581,6 +581,7 @@ pub struct AgentStatus {
     pub nsfw_engine: Option<br_contracts::NsfwEngineStatus>,
     pub amd_ep: Option<br_contracts::AmdEpStatus>,
     pub fallbacks: Vec<br_contracts::ActiveFallback>,
+    pub excluded_visible: bool,
 }
 
 pub fn unchecked_drops_line(st: &AgentStatus) -> Option<String> {
@@ -767,6 +768,7 @@ pub struct ChatDetail {
     pub chat: ChatSummary,
     pub messages: Vec<ChatMessage>,
     pub approved: bool,
+    pub shared: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -919,6 +921,7 @@ pub struct ModelsList {
     pub free_bytes: i64,
     pub downloading: bool,
     pub needed: Vec<NeededModel>,
+    pub waits_for_unmetered: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -969,6 +972,7 @@ pub struct UpdateStatus {
     pub trust_expiring_soon: bool,
     pub installed_signed_by: Option<String>,
     pub latest_signed_by: Option<String>,
+    pub waits_for_unmetered: bool,
 }
 
 pub fn resolve_ui_image_tokens(settings: &Settings, report: Option<&BenchReport>) -> i32 {
@@ -1158,7 +1162,9 @@ pub fn status_state_parts(st: &AgentStatus, now: DateTime<Utc>) -> Vec<String> {
             parts.push(trf("Paused: {0}", &[&reason]));
         }
     } else {
-        parts.push(if st.capturing {
+        parts.push(if st.capturing && st.excluded_visible {
+            tr("Not saving: an excluded window is visible").to_string()
+        } else if st.capturing {
             tr("Capturing").to_string()
         } else {
             tr("Not capturing").to_string()
@@ -1523,6 +1529,21 @@ mod tests {
     }
 
     #[test]
+    fn status_tells_that_an_excluded_window_stops_saving() {
+        let _why = br_testwhy::why!("Optiplex 2026-12-23: Home said Capturing while a visible excluded window kept every screen out of the history");
+        use crate::mock::{AgentApi, MockAgent, MockOptions};
+        let mut st = MockAgent::new(MockOptions::default()).status();
+        st.paused = false;
+        st.capturing = true;
+        let first = |st: &AgentStatus| status_state_parts(st, Utc::now()).remove(0);
+        assert_eq!("Capturing", first(&st));
+        st.excluded_visible = true;
+        assert_eq!("Not saving: an excluded window is visible", first(&st));
+        st.capturing = false;
+        assert_eq!("Not capturing", first(&st));
+    }
+
+    #[test]
     fn index_queue_banner_text_variants() {
         let _why = br_testwhy::why!("documented: long index queue banner reports pending counts and GPU yield only while unlocked, hiding counts when locked (agents.md 2.2, 3.6)");
         use crate::mock::{AgentApi, MockAgent, MockOptions};
@@ -1612,6 +1633,7 @@ mod models_missing_tests {
             free_bytes: 0,
             downloading: false,
             needed: Vec::new(),
+            waits_for_unmetered: Vec::new(),
         }
     }
 

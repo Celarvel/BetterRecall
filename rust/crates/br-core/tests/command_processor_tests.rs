@@ -659,6 +659,7 @@ fn password_method_and_unlock_flow() {
         f.err(&mut ui_s, "settings set {\"security\":{\"unlockMethod\":\"password\"}}")
     );
     assert!(f.call(&mut ui_s, "password set {\"new\":\"secret123\"}").0);
+    assert!(f.call(&mut ui_s, "confirm-presence").0);
     assert!(f.call(&mut ui_s, "settings set {\"security\":{\"unlockMethod\":\"password\"}}").0);
     assert!(f.call(&mut ui_s, "lock").0);
 
@@ -1076,6 +1077,21 @@ fn replay_save_when_replay_off_returns_exact_error_b2() {
 }
 
 #[test]
+fn replay_save_in_lite_names_the_edition_f15() {
+    let _why = br_testwhy::why!("F15: replay save in BetterRecall Lite answered that instant replay is off, as if it could be turned on; the reply names the edition");
+    let f = CmdFixture::new();
+    let mut ui_s = CmdFixture::ui_sess();
+    *f.agent.on_save_replay.lock().unwrap() = Some(Box::new(|_| {
+        Err(br_core::AgentError::InvalidOperation(
+            CommandProcessor::ERR_NOT_IN_LITE.to_string(),
+        ))
+    }));
+    let (ok, _, err) = f.call(&mut ui_s, "replay save");
+    assert!(!ok);
+    assert_eq!(Some("Not in BetterRecall Lite."), err.as_deref());
+}
+
+#[test]
 fn replay_export_marks_export_running_for_auto_update_s3_10() {
     let _why = br_testwhy::why!("S3-10 (13f64ff): replay export did not block silent auto-update; ActiveExportGuard must set is_export_running while exporting (agents.md 5)");
     let f = Arc::new(CmdFixture::new());
@@ -1234,6 +1250,7 @@ fn password_clear_with_hello_still_needs_method_switch() {
     let f = CmdFixture::new();
     let mut ui_s = CmdFixture::ui_sess();
     assert!(f.call(&mut ui_s, "password set {\"new\":\"secret123\"}").0);
+    assert!(f.call(&mut ui_s, "confirm-presence").0);
     assert!(
         f.call(
             &mut ui_s,
@@ -1355,6 +1372,7 @@ fn developer_mode_unlocks_an_empty_password_field() {
     let f = CmdFixture::new();
     let mut ui_s = CmdFixture::ui_sess();
     assert!(f.call(&mut ui_s, "password set {\"new\":\"secret123\"}").0);
+    assert!(f.call(&mut ui_s, "confirm-presence").0);
     assert!(f.call(&mut ui_s, "settings set {\"security\":{\"unlockMethod\":\"password\"}}").0);
     assert!(f.call(&mut ui_s, "lock").0);
     assert_eq!(

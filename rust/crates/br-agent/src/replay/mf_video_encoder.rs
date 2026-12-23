@@ -20,8 +20,9 @@ use windows::Win32::Media::MediaFoundation::{
     MF_MT_MAJOR_TYPE, MF_MT_MAX_KEYFRAME_SPACING, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO,
     MF_MT_SUBTYPE, MF_VERSION, MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer,
     MFCreateMediaType, MFCreateSample, MFMediaType_Video, MFSTARTUP_NOSOCKET, MFShutdownObject,
-    MFStartup, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_ADAPTER_LUID, MFT_ENUM_FLAG_HARDWARE,
-    MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, MFT_FRIENDLY_NAME_Attribute,
+    MFStartup, MFT_CATEGORY_VIDEO_DECODER, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_ADAPTER_LUID,
+    MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_LOCALMFT,
+    MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, MFT_FRIENDLY_NAME_Attribute,
     MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
     MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
     MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER, MFT_REGISTER_TYPE_INFO, MFTEnumEx,
@@ -472,6 +473,33 @@ impl Drop for MfVideoEncoder {
     fn drop(&mut self) {
         self.dispose();
     }
+}
+
+pub fn can_play(codec: VideoCodec) -> bool {
+    if MediaFoundationRuntime::ensure_started().is_err() {
+        return true;
+    }
+    let input = MFT_REGISTER_TYPE_INFO {
+        guidMajorType: MFMediaType_Video,
+        guidSubtype: MfVideoEncoder::subtype(codec),
+    };
+    let flags = MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_LOCALMFT;
+    let mut ptr: *mut Option<IMFActivate> = std::ptr::null_mut();
+    let mut count = 0u32;
+    // SAFETY: Media Foundation is started, input is a valid type info, and ptr/count are valid out-pointers freed via CoTaskMemFree below.
+    let asked = unsafe {
+        MFTEnumEx(MFT_CATEGORY_VIDEO_DECODER, flags, Some(&input), None, &mut ptr, &mut count)
+    };
+    if !ptr.is_null() {
+        // SAFETY: MFTEnumEx returned a COM-allocated array of count entries at ptr; every entry is taken out and dropped before ptr is freed once.
+        unsafe {
+            for slot in std::slice::from_raw_parts_mut(ptr, count as usize) {
+                drop(slot.take());
+            }
+            CoTaskMemFree(Some(ptr.cast()));
+        }
+    }
+    asked.is_err() || count > 0
 }
 
 fn find_activate(luid: i64, vendor_id: u32, codec: VideoCodec) -> Option<(IMFActivate, String)> {

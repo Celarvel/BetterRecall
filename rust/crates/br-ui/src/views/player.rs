@@ -76,6 +76,10 @@ fn player_needs_tick(stats: bool, parked: bool, idle: bool) -> bool {
     !idle || (stats && !parked)
 }
 
+fn stands_at_end(s: &PlayerSnapshot) -> bool {
+    !s.eof && s.duration_ms > 0 && s.position_ms >= s.duration_ms
+}
+
 fn reopen_at(s: &PlayerSnapshot) -> i64 {
     if s.eof { 0 } else { s.position_ms }
 }
@@ -430,6 +434,9 @@ impl PlayerView {
             if self.snapshot.playing {
                 player.pause();
             } else {
+                if stands_at_end(&self.snapshot) {
+                    player.seek_ms(0);
+                }
                 player.play();
                 self.parked = false;
             }
@@ -492,6 +499,7 @@ impl Render for PlayerView {
 
         let viewport_content = if let Some(ref err) = self.snapshot.error {
             div()
+                .max_w(gpui::relative(0.9))
                 .px(px(16.0))
                 .py(px(10.0))
                 .rounded(px(4.0))
@@ -927,5 +935,16 @@ mod tests {
         assert!(player_needs_tick(true, true, false));
         assert!(!player_needs_tick(true, true, true));
         assert!(!player_needs_tick(false, false, true));
+    }
+
+    #[test]
+    fn play_at_the_very_end_starts_over() {
+        let _why = br_testwhy::why!("B15: a clip left at its last position came back paused there; Play ran into the end at once and seemed to do nothing");
+        let mut s = PlayerSnapshot { position_ms: 9_000, duration_ms: 9_000, ..Default::default() };
+        assert!(stands_at_end(&s));
+        s.position_ms = 8_900;
+        assert!(!stands_at_end(&s));
+        s = PlayerSnapshot { position_ms: 0, duration_ms: 0, ..Default::default() };
+        assert!(!stands_at_end(&s));
     }
 }

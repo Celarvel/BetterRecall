@@ -471,6 +471,10 @@ pub fn clamp_hwnd_to_work_area(hwnd: HWND) {
     }
 }
 
+pub fn sync_layout_size(window: &gpui::Window, cx: &mut gpui::App) {
+    window.defer(cx, |window, cx| window.bounds_changed(cx));
+}
+
 pub fn show_main_hwnd(hwnd: HWND) {
     clamp_hwnd_to_work_area(hwnd);
     show_hwnd_as(hwnd, main_maximized_saved());

@@ -86,6 +86,10 @@ pub(crate) const ALL_KINDS: i32 = 7;
 
 const SWEEP_BATCH: usize = 500;
 const RRF_K: usize = 60;
+const TEXT_MATCH_MIN_SHARE: f64 = 0.2;
+const TOKEN_WEIGHT_CHARS: usize = 8;
+const UNSPACED_CHAR_WEIGHT: usize = 3;
+pub const GATE_VARS_META_KEY: &str = "recall_gate_vars";
 const FTS_CANDIDATES: usize = 200;
 const VECTOR_SCAN_TOP: usize = 400;
 const VECTOR_KEEP: usize = 200;
@@ -2563,6 +2567,7 @@ impl EncryptedStore {
         st: &mut WriteState,
         scope: &PurgeScope,
         wipe: bool,
+        rows_gone: bool,
     ) -> Result<(), StoreError> {
         fence_locked(st, scope);
         if !wipe {
@@ -2596,6 +2601,13 @@ impl EncryptedStore {
                 delete_history_containing_locked(w, &Self::history_needles(scope)),
             );
         }
+        // PRIVACY: rule variables can hold captured text and nothing says which capture it came from, so every delete by the user clears them all.
+        if rows_gone || matches!(scope.kind.as_str(), "last" | "range" | "app" | "site") {
+            keep_first(
+                &mut failed,
+                w.execute("DELETE FROM meta WHERE k = $k", &[("$k", Value::Text(GATE_VARS_META_KEY))]),
+            );
+        }
         failed.map_or(Ok(()), Err)
     }
 
@@ -2610,7 +2622,7 @@ impl EncryptedStore {
         let mut rows_done = true;
         let n;
         if rids.len() > BULK_DELETE_ROWS {
-            keep_first(&mut failed, Self::fence_and_wipe_traces_locked(&mut st, scope, true));
+            keep_first(&mut failed, Self::fence_and_wipe_traces_locked(&mut st, scope, true, true));
             let batch = match Self::keep_purge_left(st.w()?, &rids) {
                 Ok(b) => b,
                 Err(e) => return Err(failed.unwrap_or(e)),
@@ -2673,7 +2685,7 @@ impl EncryptedStore {
                 });
             }
             let wipe = !failed.as_ref().is_some_and(StoreError::is_busy);
-            keep_first(&mut failed, Self::fence_and_wipe_traces_locked(&mut st, scope, wipe));
+            keep_first(&mut failed, Self::fence_and_wipe_traces_locked(&mut st, scope, wipe, n > 0));
         }
         if !self.closing_for_purge_all.load(Ordering::Acquire)
             && pending.is_none()
@@ -3055,6 +3067,33 @@ impl EncryptedStore {
         }))
     }
 
+    // PRIVACY: None = gone, Some(None) = hidden until the sensitive-image check and indexing are done, Some(Some(false)) = set aside unchecked, Some(Some(true)) = visible.
+    pub fn capture_visible(&self, id: &str) -> Result<Option<Option<bool>>, StoreError> {
+        let rl = self.rl.lock().expect("rl");
+        let r = rl.as_ref().ok_or(StoreError::Disposed)?;
+        let mut stmt = r.prepare("SELECT state FROM captures WHERE id=$id")?;
+        stmt.bind_named("$id", Value::Text(id))?;
+        if !stmt.step()? {
+            return Ok(None);
+        }
+        Ok(Some(match stmt.get_i32(0)? {
+            STATE_PENDING => None,
+            STATE_FAILED => Some(false),
+            _ => Some(true),
+        }))
+    }
+
+    pub fn get_stored_text(&self, id: &str) -> Result<Option<String>, StoreError> {
+        let rl = self.rl.lock().expect("rl");
+        let r = rl.as_ref().ok_or(StoreError::Disposed)?;
+        let mut stmt = r.prepare("SELECT text FROM captures WHERE id=$id")?;
+        stmt.bind_named("$id", Value::Text(id))?;
+        if !stmt.step()? {
+            return Ok(None);
+        }
+        Ok(Some(stmt.get_opt_string(0)?.unwrap_or_default()))
+    }
+
     pub fn get_info(&self, id: &str) -> Result<Option<CaptureInfo>, StoreError> {
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;
@@ -3143,19 +3182,72 @@ impl EncryptedStore {
                 sb.push_str(" OR ");
             }
             let star = if i == tokens.len() - 1 && tok.chars().count() >= 2 { "*" } else { "" };
-            let split = fts_text(tok);
-            if let Cow::Owned(ref s) = split {
-                sb.push_str(&format!("\"{s}\"{star}"));
-                if tok.contains(is_unspaced_mark)
-                    && tok.split(is_unspaced_mark).all(|part| part.chars().nth(1).is_none())
-                {
-                    continue;
-                }
-                sb.push_str(" OR ");
-            }
-            sb.push_str(&format!("\"{tok}\"{star}"));
+            sb.push_str(&Self::token_query(tok, star));
         }
         Some(sb)
+    }
+
+    fn token_query(tok: &str, star: &str) -> String {
+        let Cow::Owned(s) = fts_text(tok) else {
+            return format!("\"{tok}\"{star}");
+        };
+        if tok.contains(is_unspaced_mark)
+            && tok.split(is_unspaced_mark).all(|part| part.chars().nth(1).is_none())
+        {
+            return format!("\"{s}\"{star}");
+        }
+        format!("\"{s}\"{star} OR \"{tok}\"{star}")
+    }
+
+    fn token_chars(tok: &str) -> usize {
+        tok.chars()
+            .map(|c| if is_unspaced_script(c) { UNSPACED_CHAR_WEIGHT } else { 1 })
+            .sum::<usize>()
+            .min(TOKEN_WEIGHT_CHARS)
+    }
+
+    fn text_matches(&self, q: &str, ranked: &[i64]) -> Result<HashSet<i64>, StoreError> {
+        let all = || ranked.iter().copied().collect::<HashSet<i64>>();
+        let tokens = Self::tokens(q);
+        let mut parts: Vec<(String, usize)> = Vec::new();
+        let mut seen = HashSet::new();
+        for (i, tok) in tokens.iter().enumerate() {
+            if seen.insert(tok.to_lowercase()) {
+                let last = i == tokens.len() - 1 && tok.chars().count() >= 2;
+                parts.push((Self::token_query(tok, if last { "*" } else { "" }), Self::token_chars(tok)));
+            }
+        }
+        if parts.len() < 2 || ranked.is_empty() {
+            return Ok(all());
+        }
+        let rl = self.rl.lock().expect("rl");
+        let r = rl.as_ref().ok_or(StoreError::Disposed)?;
+        let rows = r
+            .query_scalar_i64("SELECT (SELECT max(rid) FROM captures) - (SELECT min(rid) FROM captures) + 1", &[])?
+            .unwrap_or(0);
+        let mut stmt = r.prepare(&format!(
+            "SELECT count(*), group_concat(CASE WHEN rowid IN ({}) THEN rowid END) FROM fts WHERE fts MATCH $q",
+            in_list(ranked)
+        ))?;
+        let mut total = 0.0;
+        let mut found: HashMap<i64, f64> = HashMap::new();
+        for (part, chars) in &parts {
+            stmt.reset()?;
+            stmt.bind_named("$q", Value::Text(part))?;
+            if !stmt.step()? {
+                continue;
+            }
+            let with = stmt.get_i64(0)?;
+            let rarity = (1.0 + ((rows - with).max(0) as f64 + 0.5) / (with as f64 + 0.5)).ln();
+            let weight = rarity * *chars as f64;
+            total += weight;
+            for rid in stmt.get_opt_string(1)?.unwrap_or_default().split(',').filter_map(|s| s.parse().ok()) {
+                *found.entry(rid).or_insert(0.0) += weight;
+            }
+        }
+        let strong: HashSet<i64> =
+            found.into_iter().filter(|(_, w)| *w >= total * TEXT_MATCH_MIN_SHARE).map(|(rid, _)| rid).collect();
+        Ok(strong)
     }
 
     pub fn search(
@@ -3221,8 +3313,13 @@ impl EncryptedStore {
             let t_text_ms = sw.elapsed().as_secs_f64() * 1000.0;
             (text_res, vec_res, t_vec_ms, t_text_ms)
         });
-        let text_ranked = text_res?;
+        let mut text_ranked = text_res?;
         let vec_scored = vec_res?;
+        let mut faint = Vec::new();
+        if use_text && !vec_scored.is_empty() {
+            let strong = self.text_matches(&request.q, &text_ranked)?;
+            (text_ranked, faint) = text_ranked.into_iter().partition(|rid| strong.contains(rid));
+        }
 
         let mut cos_by_id = HashMap::with_capacity(vec_scored.len());
         for &(vr, vc) in &vec_scored {
@@ -3249,6 +3346,9 @@ impl EncryptedStore {
                 fused.insert(rid, f64::from(cos.max(0.0)));
             }
             norm = 1.0;
+        }
+        for rid in faint {
+            fused.entry(rid).or_insert(0.0);
         }
         let mut top: Vec<(i64, f64)> = fused.into_iter().collect();
         top.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| b.0.cmp(&a.0)));

@@ -35,6 +35,7 @@ fn sample_update_status(state: &str) -> UpdateStatus {
         trust_expiring_soon: false,
         installed_signed_by: None,
         latest_signed_by: None,
+        waits_for_unmetered: false,
     }
 }
 

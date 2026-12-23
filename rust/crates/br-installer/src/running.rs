@@ -364,11 +364,10 @@ fn terminate_pid(pid: u32, home: &Path) {
     let _guard = OwnedHandle(handle);
     log_line(home, &format!("terminating remaining process pid={pid}"));
     // SAFETY: handle is an open process handle with PROCESS_TERMINATE under _guard.
-    if unsafe { TerminateProcess(handle, 1) }.is_ok() {
-        // SAFETY: handle was also opened with PROCESS_SYNCHRONIZE and remains alive under _guard.
-        unsafe {
-            let _ = WaitForSingleObject(handle, TERMINATE_WAIT_MS);
-        }
+    let ended = unsafe { TerminateProcess(handle, 1) };
+    // SAFETY: handle was also opened with PROCESS_SYNCHRONIZE and remains alive under _guard. A process that is ending already refuses TerminateProcess, so the wait does not depend on its result.
+    if unsafe { WaitForSingleObject(handle, TERMINATE_WAIT_MS) } == WAIT_TIMEOUT {
+        log_line(home, &format!("process pid={pid} is still there: {ended:?}"));
     }
 }
 

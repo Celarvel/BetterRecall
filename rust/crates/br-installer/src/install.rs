@@ -364,9 +364,9 @@ pub fn detect_existing_model_mode(ctx: &Ctx, catalog: Option<&Catalog>) -> Optio
 }
 
 pub fn preselected_model_mode(ctx: &Ctx, catalog: Option<&Catalog>) -> Option<ModelMode> {
-    let stored = detect_existing_model_mode(ctx, catalog);
-    if stored == Some(ModelMode::Full) {
-        return stored;
+    let known = detect_existing_model_mode(ctx, catalog);
+    if matches!(known, Some(ModelMode::Full | ModelMode::Later)) {
+        return known;
     }
     let owned_cat;
     let cat = match catalog {
@@ -376,12 +376,20 @@ pub fn preselected_model_mode(ctx: &Ctx, catalog: Option<&Catalog>) -> Option<Mo
             owned_cat.as_ref()
         }
     };
-    if let Some(c) = cat
-        && !installed_full_only_components(&resolve_models_dir(&ctx.home), c).is_empty()
-    {
+    if cat.is_some_and(|c| full_models_but_speech_installed(&resolve_models_dir(&ctx.home), c)) {
         return Some(ModelMode::Full);
     }
-    stored
+    known
+}
+
+fn full_models_but_speech_installed(models_dir: &Path, catalog: &Catalog) -> bool {
+    let mut needed = catalog
+        .components_for(ModelSet::Full)
+        .into_iter()
+        .filter(|c| !c.sets.iter().any(|s| s == ModelSet::Minimal.as_str()))
+        .filter(|c| !br_contracts::whisper_models::is_speech_component(&c.id))
+        .peekable();
+    needed.peek().is_some() && needed.all(|c| models_dir.join(&c.id).join("manifest.json").is_file())
 }
 
 pub fn full_only_to_remove_on_modify<'a>(
@@ -2213,7 +2221,7 @@ pub fn schedule_old_folder_cleanup(ctx: &Ctx, old_dir: &Path) -> bool {
                 log_line(
                     &ctx.home,
                     &format!(
-                        "uninstall: scheduled RunOnce cleanup for {}",
+                        "cleanup: scheduled RunOnce cleanup for {}",
                         old_dir.display()
                     ),
                 );
@@ -2222,7 +2230,7 @@ pub fn schedule_old_folder_cleanup(ctx: &Ctx, old_dir: &Path) -> bool {
             Err(e) => {
                 log_line(
                     &ctx.home,
-                    &format!("uninstall: failed to write RunOnce cleanup: {e}"),
+                    &format!("cleanup: failed to write RunOnce cleanup: {e}"),
                 );
             }
         }
@@ -2230,7 +2238,7 @@ pub fn schedule_old_folder_cleanup(ctx: &Ctx, old_dir: &Path) -> bool {
     log_line(
         &ctx.home,
         &format!(
-            "uninstall: folder {} left behind (could not schedule cleanup)",
+            "cleanup: folder {} left behind (could not schedule cleanup)",
             old_dir.display()
         ),
     );

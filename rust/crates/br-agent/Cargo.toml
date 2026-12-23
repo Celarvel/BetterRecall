@@ -43,6 +43,7 @@ features = [
   "Graphics_Capture",
   "Graphics_DirectX",
   "Graphics_DirectX_Direct3D11",
+  "Networking_Connectivity",
   "Security",
   "Security_Authorization",
   "Security_Authorization_AppCapabilityAccess",

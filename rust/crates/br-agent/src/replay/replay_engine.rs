@@ -726,13 +726,14 @@ fn build_pipelines(shared: &EngineShared, pipelines: &mut Vec<ReplayPipeline>) {
             info
         })
         .collect();
-    let candidates = EncoderPlan::candidates(
+    let mut candidates = EncoderPlan::candidates(
         &GpuDevices::adapters(),
         &out_infos,
         Some(&cfg.encoder_adapter),
         Some(&cfg.encoder),
         EncoderFactory::available,
     );
+    EncoderPlan::playable_first(&mut candidates, Some(&cfg.encoder), crate::replay::mf_video_encoder::can_play);
     if candidates.is_empty() {
         build_failed(shared, "no hardware encoder".to_string());
         return;

@@ -514,6 +514,19 @@ fn rows_left_by_one_purge_do_not_touch_the_next_r1() {
 }
 
 #[test]
+fn a_purge_in_slices_removes_the_saved_rule_variables_d1() {
+    let _why = br_testwhy::why!("D-1 in 0.8.0: a big delete runs in slices on its own path; it removes the Recall Gate variables too, also when it stops early");
+    let t = TempStore::new();
+    let s = t.store();
+    let from = Utc::now() - ChronoDuration::hours(9);
+    synthetic(s, 1500, from, "A");
+    s.set_meta(br_core::GATE_VARS_META_KEY, Some("{\"last\":\"A 1\"}")).expect("meta");
+    stop_at(&t, "A 700");
+    assert!(matches!(s.purge(&range(from, from + ChronoDuration::hours(2))), Err(StoreError::PurgePending)));
+    assert_eq!(None, s.get_meta(br_core::GATE_VARS_META_KEY).expect("meta"));
+}
+
+#[test]
 fn maintenance_finishes_a_stopped_purge_r2() {
     let _why = br_testwhy::why!("0.8.0 review R2: rows of a failed purge waited for the next start; maintenance now deletes them, and one row that still fails does not hold up the others");
     let t = TempStore::new();

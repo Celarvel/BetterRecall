@@ -835,8 +835,8 @@ impl<'a, S: LineSender + ?Sized> WireAgentApi<'a, S> {
         self.client.send(&line, ct).into_unit()
     }
 
-    pub fn verify_passphrase(&self, passphrase: &str, ct: &CancelToken) -> Result<(), AgentError> {
-        let line = convert::passphrase_verify_line(passphrase);
+    pub fn verify_passphrase(&self, passphrase: &str, key_protection: &str, ct: &CancelToken) -> Result<(), AgentError> {
+        let line = convert::passphrase_verify_line(passphrase, key_protection);
         self.client.send(&line, ct).into_unit()
     }
 

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use gpui::AppContext as _;
 use gpui::{
     AnyElement, App, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
@@ -25,7 +25,7 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::i18n::{tr, trf};
 use crate::mock::{AgentApi, AgentError, UpdateStatus, format_date_time_g};
-use crate::views::presence::LiveSwitches;
+use crate::views::presence::PresencePrompt;
 use crate::views::release_notes::{NotesLine, notes_lines};
 use crate::views::settings_schema::{format_decimal_size, transfer_text};
 use crate::views::templates::TransferRate;
@@ -56,7 +56,8 @@ pub struct UpdateView {
     on_settings_changed: SettingsChangedCallback,
     focus_handle: FocusHandle,
     embedded: bool,
-    auto_switch: LiveSwitches,
+    presence: PresencePrompt,
+    _presence_enter: Subscription,
     notes_dialog: Option<Vec<NotesLine>>,
 }
 
@@ -66,9 +67,18 @@ impl UpdateView {
     pub fn new(
         agent: Arc<dyn AgentApi>,
         on_settings_changed: SettingsChangedCallback,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let status = agent.update_status();
+        let presence = PresencePrompt::new(window, cx);
+        let presence_enter = presence.subscribe_enter(
+            |v: &mut Self| &mut v.presence,
+            agent.clone(),
+            Self::auto_saved,
+            window,
+            cx,
+        );
         Self {
             agent,
             status,
@@ -85,7 +95,8 @@ impl UpdateView {
             on_settings_changed,
             focus_handle: cx.focus_handle().tab_stop(true),
             embedded: false,
-            auto_switch: LiveSwitches::default(),
+            presence,
+            _presence_enter: presence_enter,
             notes_dialog: None,
         }
     }
@@ -105,19 +116,36 @@ impl UpdateView {
     }
 
     pub fn has_dialog(&self) -> bool {
-        self.is_confirming_install() || self.notes_dialog.is_some()
+        self.is_confirming_install() || self.notes_dialog.is_some() || self.presence.is_open()
     }
 
-    pub fn close_dialog(&mut self, cx: &mut Context<Self>) {
+    // PRIVACY: A check that is still running when the page is left or locked must not turn updates off.
+    pub fn drop_prompts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.presence.is_waiting() {
+            PresencePrompt::cancel(|v: &mut Self| &mut v.presence, Self::auto_saved, window, cx, self);
+        }
+    }
+
+    pub fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_prompts(window, cx);
         self.notes_dialog = None;
         self.cancel_install_confirm(cx);
     }
 
-    pub fn render_dialog(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        match self.render_install_dialog(t, cx) {
-            Some(el) => Some(el),
-            None => self.render_notes_dialog(t, cx),
-        }
+    pub fn render_dialog(&self, t: &FluentTheme, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.presence
+            .render(
+                "update-presence-dlg",
+                "update-presence-box",
+                |v: &mut Self| &mut v.presence,
+                self.agent.clone(),
+                Self::auto_saved,
+                t,
+                window,
+                cx,
+            )
+            .or_else(|| self.render_install_dialog(t, cx))
+            .or_else(|| self.render_notes_dialog(t, cx))
     }
 
     pub fn open_changelog(&mut self, cx: &mut Context<Self>) {
@@ -395,35 +423,27 @@ impl UpdateView {
     }
 
     fn toggle_auto(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.auto_switch.want(AUTO_KEY, next) {
-            self.send_auto(next, window, cx);
-        }
-        cx.notify();
+        PresencePrompt::set_bool_with_presence(
+            |v: &mut Self| &mut v.presence,
+            self.agent.clone(),
+            AUTO_KEY.to_string(),
+            next,
+            Self::auto_saved,
+            window,
+            cx,
+            self,
+        );
     }
 
-    fn send_auto(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let agent = self.agent.clone();
-        cx.spawn_in(window, async move |weak, cx| {
-            let res = cx
-                .background_spawn(async move { agent.set_bool_setting(AUTO_KEY, next) })
-                .await;
-            let _ = weak.update_in(cx, |this, window, cx| {
-                match res {
-                    Ok(_) => {
-                        this.status.auto = next;
-                        (this.on_settings_changed)(window, cx);
-                    }
-                    Err(err) => {
-                        this.result_banner = Some((InfoBarSeverity::Error, err.message));
-                    }
-                }
-                if let Some(again) = this.auto_switch.ended(AUTO_KEY) {
-                    this.send_auto(again, window, cx);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+    fn auto_saved(&mut self, res: Result<(), String>, window: &mut Window, cx: &mut Context<Self>) {
+        match res {
+            Ok(()) => {
+                self.status.auto = self.agent.settings().update.auto;
+                (self.on_settings_changed)(window, cx);
+            }
+            Err(e) => self.result_banner = Some((InfoBarSeverity::Error, e)),
+        }
+        cx.notify();
     }
 
     pub fn render_install_dialog(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -482,7 +502,7 @@ impl UpdateView {
 }
 
 impl Render for UpdateView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
         self.drawn = true;
         if self.agent_busy_elsewhere() {
@@ -598,6 +618,12 @@ impl Render for UpdateView {
                 .when_some(detail, |d, det| {
                     d.child(caption(det).text_color(t.text_secondary))
                 })
+                .when(st.waits_for_unmetered && !busy, |d| {
+                    d.child(
+                        caption(tr("The automatic download waits for an unmetered connection."))
+                            .text_color(t.text_secondary),
+                    )
+                })
                 .when(!st.can_install, |d| {
                     d.when_some(st.reason.clone(), |d2, reason| {
                         d2.child(caption(reason).text_color(t.text_secondary))
@@ -690,7 +716,7 @@ impl Render for UpdateView {
             .min_w_0()
             .gap(px(6.0))
             .child(
-                FluentToggleSwitch::new("update-auto-toggle", self.auto_switch.shown(AUTO_KEY, st.auto))
+                FluentToggleSwitch::new("update-auto-toggle", self.presence.switches().shown(AUTO_KEY, st.auto))
                     .header(tr("Install updates automatically"))
                     .on_off_content(tr("On"), tr("Off"))
                     .disabled(!st.can_install || in_progress || st.state == "applying")
@@ -738,16 +764,16 @@ impl Render for UpdateView {
         let status_card = fluent_card(&t).py(px(12.0)).px(px(16.0)).child(status_body);
         let auto_card = fluent_card(&t).py(px(12.0)).px(px(16.0)).child(auto_body);
 
-        let dialog_overlay = self.render_dialog(&t, cx);
+        let dialog_overlay = self.render_dialog(&t, window, cx);
 
         div()
             .id("update-page")
             .relative()
             .size_full()
             .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key.as_str() == "escape" && this.has_dialog() {
-                    this.close_dialog(cx);
+                    this.close_dialog(window, cx);
                     cx.stop_propagation();
                 }
             }))

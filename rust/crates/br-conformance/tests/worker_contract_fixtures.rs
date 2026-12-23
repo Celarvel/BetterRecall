@@ -309,7 +309,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                 replay_text: None,
                 wgc_border: None,
                 index_queue: None,
-                nsfw_engine: None, amd_ep: None, fallbacks: None 
+                nsfw_engine: None, amd_ep: None, fallbacks: None, excluded_visible: false
             }),
         ),
         (
@@ -392,6 +392,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                 free_bytes: 53_687_091_200,
                 downloading: false,
                 needed: Vec::new(),
+                waits_for_unmetered: Vec::new(),
             }),
         ),
         (
@@ -427,6 +428,7 @@ fn worker_contract_fixtures_match_contracts_json() {
                 trust_expiring_soon: false,
                 installed_signed_by: None,
                 latest_signed_by: None,
+                waits_for_unmetered: false,
             }),
         ),
         (

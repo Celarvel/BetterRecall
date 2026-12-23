@@ -6,7 +6,7 @@
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
 
 use br_contracts::{DataPaths, InstallLayout, PipeNames, full_path};
 use windows::Win32::Foundation::CloseHandle;
@@ -133,17 +133,21 @@ impl UiLauncher {
     }
 
     pub fn start(install_dir: &Path, args: &[&str]) -> bool {
+        Self::spawn(install_dir, args).is_some()
+    }
+
+    pub fn spawn(install_dir: &Path, args: &[&str]) -> Option<Child> {
         let exe = InstallLayout::full(install_dir, InstallLayout::UI_EXE);
         Self::allow_running_ui(install_dir);
         if !exe.is_file() {
             AgentLog::warn("UI exe not found");
-            return false;
+            return None;
         }
         if !br_core::install_integrity::verify_install_file(install_dir, InstallLayout::UI_EXE) {
             br_core::install_integrity::show_failure_dialog_async(
                 br_core::install_integrity::failure_message_for(InstallLayout::UI_EXE),
             );
-            return false;
+            return None;
         }
         let mut cmd = Command::new(&exe);
         cmd.args(args)
@@ -154,11 +158,11 @@ impl UiLauncher {
                 unsafe {
                     let _ = AllowSetForegroundWindow(child.id());
                 }
-                true
+                Some(child)
             }
             Err(e) => {
                 AgentLog::warn_err("UI launch", &e.to_string());
-                false
+                None
             }
         }
     }

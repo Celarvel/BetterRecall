@@ -17,7 +17,7 @@ use windows::Win32::Media::MediaFoundation::{
     IMFMediaType, IMFSample, IMFSourceReader, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
     MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
     MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_MINIMUM_DISPLAY_APERTURE,
-    MF_MT_SUBTYPE, MF_PD_DURATION, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
+    MF_E_TOPO_CODEC_NOT_FOUND, MF_MT_SUBTYPE, MF_PD_DURATION, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
     MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_AUDIO_STREAM,
     MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READER_MEDIASOURCE,
     MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM, MF_VERSION,
@@ -427,6 +427,9 @@ fn configure_video_stream(reader: &IMFSourceReader, nv12: bool) -> Result<VideoF
                 &out_type,
             )
             .map_err(|e| {
+                if e.code() == MF_E_TOPO_CODEC_NOT_FOUND {
+                    return crate::i18n::tr("Windows has no decoder for this video. Install the HEVC or AV1 video extension from the Microsoft Store to watch it.").to_string();
+                }
                 format!(
                     "SetCurrentMediaType({}) failed (missing codec/decoder?): {e}",
                     if nv12 { "NV12" } else { "RGB32" }
@@ -565,8 +568,12 @@ pub(crate) fn clamp_offset_ms(offset_ms: i64, duration_ms: i64) -> i64 {
     }
 }
 
-fn seek_reader(reader: &IMFSourceReader, target_ms: i64) -> Result<(), String> {
-    let pos_100ns = target_ms.max(0).saturating_mul(10_000);
+fn seek_start_ms(target_ms: i64, duration_ms: i64) -> i64 {
+    if duration_ms > 0 { target_ms.min(duration_ms - 1_000).max(0) } else { target_ms.max(0) }
+}
+
+fn seek_reader(reader: &IMFSourceReader, target_ms: i64, duration_ms: i64) -> Result<(), String> {
+    let pos_100ns = seek_start_ms(target_ms, duration_ms).saturating_mul(10_000);
     let prop = PROPVARIANT {
         Anonymous: PROPVARIANT_0 {
             Anonymous: std::mem::ManuallyDrop::new(PROPVARIANT_0_0 {
@@ -788,7 +795,7 @@ fn decode_loop(
     if mono_base_ms > 0
         && let Some(ref r) = reader
     {
-        let _ = seek_reader(r, mono_base_ms);
+        let _ = seek_reader(r, mono_base_ms, duration_ms);
     }
     if let Some(ref a) = audio {
         a.flush(mono_base_ms);
@@ -870,7 +877,7 @@ fn decode_loop(
                     mono_base_ms = 0;
                     mono_start = Instant::now();
                     if let Some(ref r) = reader {
-                        let _ = seek_reader(r, 0);
+                        let _ = seek_reader(r, 0, duration_ms);
                     }
                     if let Some(ref a) = audio {
                         a.set_playing(true);
@@ -886,7 +893,7 @@ fn decode_loop(
                         q.clear();
                     }
                     if let Some(ref r) = reader {
-                        let _ = seek_reader(r, clamped);
+                        let _ = seek_reader(r, clamped, duration_ms);
                     }
                     if let Some(ref mut s) = sound {
                         s.restart(clamped);
@@ -932,7 +939,7 @@ fn decode_loop(
                         duration_ms,
                     );
                     if target > 0 {
-                        let _ = seek_reader(&r, target);
+                        let _ = seek_reader(&r, target, duration_ms);
                     }
                     if let Some(ref a) = a {
                         a.flush(target);

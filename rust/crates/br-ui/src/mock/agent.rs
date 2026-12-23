@@ -789,6 +789,7 @@ impl MockAgent {
                 chat: sample_summary,
                 messages: sample_msgs,
                 approved: true,
+                shared: Some("text".to_string()),
             },
         );
 
@@ -872,7 +873,7 @@ impl MockAgent {
                         name: "invoice-alert".to_string(),
                         enabled: true,
                         trigger: "capture: Telegram.exe".to_string(),
-                        last_run: Some((now - Duration::minutes(14)).timestamp()),
+                        last_run: Some((now - Duration::minutes(14)).timestamp_millis()),
                         last_result: Some("ok".to_string()),
                         running: 0,
                         locked_run: false,
@@ -883,7 +884,7 @@ impl MockAgent {
                         name: "daily-backup".to_string(),
                         enabled: true,
                         trigger: "schedule: weekdays 08:00".to_string(),
-                        last_run: Some((now - Duration::hours(2)).timestamp()),
+                        last_run: Some((now - Duration::hours(2)).timestamp_millis()),
                         last_result: Some("ok".to_string()),
                         running: 0,
                         locked_run: true,
@@ -908,8 +909,8 @@ impl MockAgent {
                     GateRunRecord {
                         run_id: 2,
                         rule: "daily-backup".to_string(),
-                        start: (now - Duration::hours(2)).timestamp(),
-                        end: (now - Duration::hours(2) + Duration::seconds(4)).timestamp(),
+                        start: (now - Duration::hours(2)).timestamp_millis(),
+                        end: (now - Duration::hours(2) + Duration::seconds(4)).timestamp_millis(),
                         result: "ok".to_string(),
                         dry: false,
                         trigger: "schedule: weekdays 08:00".to_string(),
@@ -927,8 +928,8 @@ impl MockAgent {
                     GateRunRecord {
                         run_id: 1,
                         rule: "daily-backup".to_string(),
-                        start: (now - Duration::hours(26)).timestamp(),
-                        end: (now - Duration::hours(26) + Duration::seconds(1)).timestamp(),
+                        start: (now - Duration::hours(26)).timestamp_millis(),
+                        end: (now - Duration::hours(26) + Duration::seconds(1)).timestamp_millis(),
                         result: "dry".to_string(),
                         dry: true,
                         trigger: "manual".to_string(),
@@ -1208,6 +1209,7 @@ impl AgentApi for MockAgent {
                 .amd_experimental
                 .then(|| br_contracts::AmdEpStatus::new(br_contracts::AMD_EP_DOWNLOADING, None)),
             fallbacks: Vec::new(),
+            excluded_visible: false,
         }
     }
 
@@ -2379,6 +2381,7 @@ impl AgentApi for MockAgent {
                     },
                     messages: Vec::new(),
                     approved: true,
+                    shared: None,
                 },
             );
             new_id
@@ -2524,7 +2527,7 @@ impl AgentApi for MockAgent {
         Ok(())
     }
 
-    fn verify_passphrase(&self, pass: &str) -> Result<(), AgentError> {
+    fn verify_passphrase(&self, pass: &str, _key_protection: &str) -> Result<(), AgentError> {
         if pass.is_empty() || pass == WRONG_PASSPHRASE {
             return Err(AgentError::server("That passphrase is not correct."));
         }
@@ -2657,15 +2660,11 @@ impl AgentApi for MockAgent {
         Ok(())
     }
 
-    fn gate_import(&self, toml: &str) -> Result<(), AgentError> {
-        self.gate_set(toml, None)
-    }
-
     fn gate_run(&self, rule: &str, dry: bool) -> Result<u64, AgentError> {
         let mut st = self.state.lock().unwrap();
         let now_ts = (st.clock_base
             + Duration::milliseconds(st.started_at.elapsed().as_millis() as i64))
-        .timestamp();
+        .timestamp_millis();
         st.gate_run_seq += 1;
         let run_id = st.gate_run_seq;
         let result = if dry { "dry" } else { "ok" }.to_string();
@@ -3244,6 +3243,7 @@ fn build_models_list(st: &MockState) -> ModelsList {
         free_bytes: 128_000_000_000,
         downloading: false,
         needed: Vec::new(),
+        waits_for_unmetered: Vec::new(),
     }
 }
 
@@ -3267,6 +3267,7 @@ fn build_update_status(st: &MockState) -> UpdateStatus {
         trust_expiring_soon: false,
         installed_signed_by: Some("Jane Doe (@jdoe)".to_string()),
         latest_signed_by: Some("Jane Doe (@jdoe)".to_string()),
+        waits_for_unmetered: false,
     }
 }
 
@@ -3783,6 +3784,7 @@ fn mock_ocr_warnings(st: &MockState) -> Vec<String> {
         Some("behind") => &["replay-text-behind"],
         Some("starting") => &["replay-text-starting"],
         Some("ner") => &["ner-unavailable"],
+        Some("missing") => &["ocr-missing"],
         _ => &[],
     };
     codes.iter().map(|c| c.to_string()).collect()

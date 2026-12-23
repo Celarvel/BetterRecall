@@ -23,6 +23,7 @@ struct GateState {
     ui_opened_mono: i64,
     ui_holds: u32,
     ui_background_pending: bool,
+    locks: u64,
 }
 
 pub const UNLOCK_GRACE_MS: i64 = 10_000;
@@ -88,6 +89,7 @@ impl ReadGate {
                 ui_holds: 0,
                 ui_background_pending: false,
                 ui_in_front: false,
+                locks: 0,
             }),
         }
     }
@@ -205,6 +207,7 @@ impl ReadGate {
         st.until = None;
         st.ui_open = false;
         st.user_locked = true;
+        st.locks += 1;
     }
 
     pub fn release_user_lock(&self) {
@@ -212,8 +215,26 @@ impl ReadGate {
         st.user_locked = false;
     }
 
+    pub fn locks(&self) -> u64 {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).locks
+    }
+
+    // PRIVACY: a check that began before a lock must not open what was locked meanwhile.
+    pub fn open_since(&self, locks: u64, timeout_min: i32, relock: UiRelock) -> bool {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.locks != locks {
+            return false;
+        }
+        self.open_held(&mut st, timeout_min, relock);
+        true
+    }
+
     pub fn open(&self, timeout_min: i32, relock: UiRelock) -> DateTime<Utc> {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        self.open_held(&mut st, timeout_min, relock)
+    }
+
+    fn open_held(&self, st: &mut GateState, timeout_min: i32, relock: UiRelock) -> DateTime<Utc> {
         let span = Duration::minutes(timeout_min.max(1) as i64);
         let now = (self.mono_ms)();
         st.user_locked = false;
@@ -231,6 +252,7 @@ impl ReadGate {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.until = None;
         st.ui_open = false;
+        st.locks += 1;
     }
 }
 

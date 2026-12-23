@@ -533,6 +533,7 @@ impl FluentApp {
         let dev_catalog = self.dev_catalog.clone();
         let language = lang::current();
         let new_language = (language != self.first_language).then_some(LANGUAGES[language].0);
+        let picked_dark = self.picked_dark;
 
         let handle = thread::spawn(move || {
             let progress = WizardProgress {
@@ -551,6 +552,9 @@ impl FluentApp {
                         }
                     }
                     None => crate::registry::clear_setup_language(&ctx),
+                }
+                if let Err(e) = crate::registry::hand_over_setup_theme(&ctx, picked_dark) {
+                    log_line(&ctx.home, &format!("setup theme not saved: {e}"));
                 }
             }
             let result = match action {
@@ -589,6 +593,9 @@ impl FluentApp {
             };
             if action == Action::Install && result.is_err() {
                 crate::registry::clear_setup_language(&ctx);
+                if picked_dark.is_some() {
+                    crate::registry::clear_setup_theme(&ctx);
+                }
             }
             let ptr = Box::into_raw(Box::new(result));
             let target = HWND(hwnd_raw as *mut c_void);

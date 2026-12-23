@@ -542,6 +542,9 @@ pub trait AgentApi: Send + Sync {
     fn chat_clear(&self) -> Result<(), AgentError>;
 
     fn password_status(&self) -> PasswordStatus;
+    fn password_status_now(&self) -> PasswordStatus {
+        self.password_status()
+    }
     fn password_set(&self, current: Option<&str>, next: &str) -> Result<(), AgentError>;
     fn password_clear(&self, current: &str) -> Result<(), AgentError>;
     fn password_setup(&self, _next: &str) -> Result<bool, AgentError> {
@@ -550,7 +553,7 @@ pub trait AgentApi: Send + Sync {
     fn password_reset(&self, _code: Option<&str>, _next: &str) -> Result<bool, AgentError> {
         Err(AgentError::server("Not supported."))
     }
-    fn verify_passphrase(&self, pass: &str) -> Result<(), AgentError>;
+    fn verify_passphrase(&self, pass: &str, key_protection: &str) -> Result<(), AgentError>;
     fn recovery_status(&self) -> RecoveryStatus {
         RecoveryStatus::default()
     }
@@ -619,9 +622,6 @@ pub trait AgentApi: Send + Sync {
         Err(AgentError::server("Not supported."))
     }
     fn gate_set(&self, _toml: &str, _base: Option<&str>) -> Result<(), AgentError> {
-        Err(AgentError::server("Not supported."))
-    }
-    fn gate_import(&self, _toml: &str) -> Result<(), AgentError> {
         Err(AgentError::server("Not supported."))
     }
     fn gate_run(&self, _rule: &str, _dry: bool) -> Result<u64, AgentError> {

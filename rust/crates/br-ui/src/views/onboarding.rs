@@ -21,7 +21,7 @@ use gpui_component::{h_flex, v_flex};
 use crate::args::Page;
 use crate::fluent::controls::{
     DropdownNav, FluentButton, FluentCheckBox, FluentDropdownButton, FluentHyperlinkButton, FluentToggleSwitch,
-    fluent_card, focus_visual_shadows, render_content_dialog, render_dropdown_popup, render_fluent_text_box,
+    fluent_card, focus_visual_shadows, render_content_dialog, render_content_dialog3, render_dropdown_popup, render_fluent_text_box,
 };
 use crate::fluent::icons::{CHECKMARK_GLYPH, WARNING, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
@@ -351,7 +351,7 @@ pub const WHATS_NEW: &[WhatsNew] = &[
         since: (0, 4, 2),
         card: card(
             "Panic key",
-            "The first press locks at once; a second press within 10 seconds deletes recent history.",
+            "The first press locks at once. A second press within 10 seconds deletes recent history only if Panic purge is set in Settings.",
             "",
             Ctl::Info(|s| s.hotkeys.panic.clone()),
         ),
@@ -502,6 +502,27 @@ pub fn needs_password_form(pw: &crate::mock::PasswordStatus, unlock_method: &str
     !pw.set && (!pw.hello_available || unlock_method == "password")
 }
 
+fn has_unlock_card(step: Step, onboarded: &str) -> bool {
+    let unlock = |c: &Card| matches!(c.ctl, Ctl::Chips("security.unlockMethod", _));
+    match step {
+        Step::Page(i) => PAGES[i].cards.iter().any(unlock),
+        Step::WhatsNew => whats_new_since(onboarded).into_iter().any(unlock),
+        Step::Bench | Step::Protections => false,
+    }
+}
+
+fn asks_about_no_password(
+    step: Step,
+    s: &Settings,
+    pw: &crate::mock::PasswordStatus,
+    answered: bool,
+) -> bool {
+    !answered
+        && !pw.hello_available
+        && has_unlock_card(step, &s.ui.onboarded)
+        && needs_password_form(pw, &s.security.unlock_method)
+}
+
 pub fn refind_page(steps: &[Step], page: usize, cur: Option<Step>) -> usize {
     match cur {
         Some(s) if steps.get(page) != Some(&s) => {
@@ -543,6 +564,9 @@ pub struct OnboardingView {
     presence_epoch: DialogEpoch,
     show_all_pages: bool,
     leave_prompt: bool,
+    no_password_prompt: bool,
+    no_password_ok: bool,
+    no_password_check: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -577,6 +601,9 @@ impl OnboardingView {
             presence_epoch: DialogEpoch::default(),
             show_all_pages: false,
             leave_prompt: false,
+            no_password_prompt: false,
+            no_password_ok: false,
+            no_password_check: false,
             _subscriptions: Vec::new(),
         }
     }
@@ -710,6 +737,38 @@ impl OnboardingView {
         .detach();
     }
 
+    fn ask_about_no_password(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_dropdown = None;
+        if std::mem::replace(&mut self.no_password_check, true) {
+            return;
+        }
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let pw = cx.background_spawn(async move { agent.password_status_now() }).await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.no_password_check = false;
+                if this.cur_step != Some(step) {
+                    return;
+                }
+                if asks_about_no_password(step, &this.settings, &pw, this.no_password_ok) {
+                    this.no_password_prompt = true;
+                    cx.notify();
+                } else {
+                    this.go(1, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn back_to_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.no_password_prompt = false;
+        if let Some((first, _)) = &self.pw_inputs {
+            first.update(cx, |i, cx| i.focus(window, cx));
+        }
+        cx.notify();
+    }
+
     pub fn focus_handle(&self) -> FocusHandle {
         self.focus_handle.clone()
     }
@@ -725,6 +784,8 @@ impl OnboardingView {
         self.open_dropdown = None;
         self.finish_busy = false;
         self.leave_prompt = false;
+        self.no_password_prompt = false;
+        self.no_password_ok = false;
         self.presence_dialog = None;
         self.presence_epoch.close();
         let agent = self.agent.clone();
@@ -1057,6 +1118,13 @@ impl OnboardingView {
         let count = steps.len();
         let last = count.saturating_sub(1);
         let cur = self.page.min(last);
+        if delta > 0
+            && let Some(&step) = steps.get(cur)
+            && asks_about_no_password(step, &self.settings, &self.agent.password_status(), self.no_password_ok)
+        {
+            self.ask_about_no_password(step, window, cx);
+            return;
+        }
         if delta > 0 && cur == last {
             self.finish(Page::Home, None, window, cx);
             return;
@@ -1634,7 +1702,7 @@ impl Render for OnboardingView {
             ),
             Step::Bench => (
                 tr("Find what works best on this PC").to_string(),
-                tr("A short test measures each AI model on this PC and picks the fastest settings it can run well. It takes a few minutes. You can keep going while it runs.").to_string(),
+                tr("A test measures each AI model on this PC and picks the fastest settings it can run well. It takes 5 to 30 minutes, depending on the PC. You can keep going while it runs.").to_string(),
                 Vec::new(),
                 Art::New,
             ),
@@ -1856,6 +1924,29 @@ impl Render for OnboardingView {
             )
         });
 
+        let no_password_overlay = self.no_password_prompt.then(|| {
+            render_content_dialog3(
+                "onb-no-password",
+                tr("Continue without a password?"),
+                body(tr("Until a password is set, anyone who uses this Windows account can set one and open your history."))
+                    .text_color(t.text_primary)
+                    .into_any_element(),
+                tr("Set a password"),
+                tr("Continue without"),
+                "",
+                false,
+                false,
+                &t,
+                cx.listener(|this, _, window, cx| this.back_to_password(window, cx)),
+                cx.listener(|this, _, window, cx| {
+                    this.no_password_prompt = false;
+                    this.no_password_ok = true;
+                    this.go(1, window, cx);
+                }),
+                cx.listener(|this, _, window, cx| this.back_to_password(window, cx)),
+            )
+        });
+
         v_flex()
             .id("onboarding-root")
             .track_focus(&self.focus_handle)
@@ -1882,7 +1973,7 @@ impl Render for OnboardingView {
                     this.open_dropdown = None;
                 } else if this.leave_prompt {
                     this.leave_prompt = false;
-                } else {
+                } else if !this.no_password_prompt {
                     this.leave(cx);
                 }
                 cx.notify();
@@ -1959,6 +2050,7 @@ impl Render for OnboardingView {
             )
             .when_some(dropdown_popup, |d, p| d.child(p))
             .when_some(leave_overlay, |d, p| d.child(p))
+            .when_some(no_password_overlay, |d, p| d.child(p))
             .when_some(presence_overlay, |d, p| d.child(p))
     }
 }
@@ -2139,6 +2231,32 @@ mod tests {
         assert_eq!(None, start_mode("0.5.0", "0.4.2"));
         assert_eq!(Some(OnboardingMode::WhatsNew), start_mode("0.4.5", "0.4.6"));
         assert_eq!(None, start_mode("0.4.6", "0.4.6"));
+    }
+
+    #[test]
+    fn next_without_a_password_asks_once_d10() {
+        let _why = br_testwhy::why!("D-10: Next on the password page went on without a password and said nothing; asks_about_no_password asks once, only there and only while no password or Windows Hello can unlock");
+        let unlock_page = (0..PAGES.len())
+            .find(|i| has_unlock_card(Step::Page(*i), ""))
+            .map(Step::Page)
+            .unwrap();
+        let mut s = Settings::default();
+        let mut pw = MockAgent::new(MockOptions::default()).password_status();
+        pw.set = false;
+        pw.hello_available = false;
+        assert!(asks_about_no_password(unlock_page, &s, &pw, false));
+        assert!(!asks_about_no_password(unlock_page, &s, &pw, true));
+        assert!(!asks_about_no_password(Step::Bench, &s, &pw, false));
+        assert!(!asks_about_no_password(Step::Protections, &s, &pw, false));
+        pw.hello_available = true;
+        s.security.unlock_method = "auto".to_string();
+        assert!(!asks_about_no_password(unlock_page, &s, &pw, false));
+        s.security.unlock_method = "password".to_string();
+        assert!(!asks_about_no_password(unlock_page, &s, &pw, false), "U1: the agent refuses a first password while Windows Hello works");
+        pw.hello_available = false;
+        assert!(asks_about_no_password(unlock_page, &s, &pw, false));
+        pw.set = true;
+        assert!(!asks_about_no_password(unlock_page, &s, &pw, false));
     }
 
     #[test]

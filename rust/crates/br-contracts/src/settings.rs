@@ -458,6 +458,8 @@ impl Default for UiSettings {
     }
 }
 
+pub const SETUP_THEME_VALUE: &str = "SetupTheme";
+
 pub const UI_THEMES: &[&str] = &[
     "system",
     "light",

@@ -939,6 +939,7 @@ dependencies = [
  "gpui_ce_components_base",
  "gpui_ce_platform",
  "image",
+ "log",
  "native-theme",
  "raw-window-handle",
  "serde",

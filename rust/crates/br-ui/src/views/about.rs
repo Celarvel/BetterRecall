@@ -202,7 +202,7 @@ impl AboutView {
         let presence_input =
             cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(tr("Unlock password")));
         let update_view = cx.new(|cx| {
-            UpdateView::new(agent.clone(), on_settings_changed.clone(), cx).with_embedded(true)
+            UpdateView::new(agent.clone(), on_settings_changed.clone(), window, cx).with_embedded(true)
         });
 
         Self {
@@ -229,6 +229,10 @@ impl AboutView {
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         self.update_view.update(cx, |v, cx| v.reload(cx));
+    }
+
+    pub fn drop_prompts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.update_view.update(cx, |v, cx| v.drop_prompts(window, cx));
     }
 
     pub fn show_whats_new(&mut self, cx: &mut Context<Self>) {
@@ -612,7 +616,7 @@ impl Render for AboutView {
             links::build_bug_report_url(env!("CARGO_PKG_VERSION"), &self.windows_build);
         let update_dialog = if self.update_view.read(cx).has_dialog() {
             self.update_view
-                .update(cx, |u, cx| u.render_dialog(&t, cx))
+                .update(cx, |u, cx| u.render_dialog(&t, window, cx))
         } else {
             None
         };
@@ -644,7 +648,7 @@ impl Render for AboutView {
                     && this.update_view.read(cx).has_dialog()
                 {
                     this.update_view
-                        .update(cx, |u, cx| u.close_dialog(cx));
+                        .update(cx, |u, cx| u.close_dialog(window, cx));
                     cx.stop_propagation();
                 }
             }));

@@ -37,6 +37,7 @@ SETUP_EXE = "BetterRecall-Setup.exe"
 VCRUNTIME_DLLS = {"vcruntime140.dll", "vcruntime140_1.dll"}
 # Everything a build reads (0.4.3 re-sign only): a change here means the layout must be rebuilt.
 BUILD_INPUTS = ["rust", "native", "assets", "Scripts/build_installer.py", "Scripts/common.py", "Scripts/dev_build.py",
+                "Scripts/build_env.py",
                 "Scripts/release_layout.py", "Scripts/native_deps.py", "LICENSE", "LICENSING.md", "LICENSES",
                 "docs/releases"]
 BUILD_STAMP = "build-stamp.json"
@@ -592,6 +593,8 @@ def main() -> None:
         static_env["RUSTFLAGS"] = (existing_flags + " -C target-feature=+crt-static").strip()
         if signed and trust_dir is not None:
             static_env["BR_TRUST_ROOT"] = str(trust_dir)
+        if not a.dev:
+            static_env = shared_env.shipped_env(static_env, dev_build.cargo_target_dir(env))
         run(
             [
                 "cargo",
@@ -646,6 +649,9 @@ def main() -> None:
             [layout_dir / rel for rel in KEYED_LAYOUT_EXES] + [installer_stub], trust_dir
         )
 
+    if not a.dev:
+        shared_env.assert_no_build_paths([installer_stub, *dev_build.program_files(layout_dir)],
+                                         dev_build.cargo_target_dir(env))
     assert_no_vcruntime(installer_stub)
     assert_no_vcruntime(layout_mcp)
     assert_unsigned_stub_header(installer_stub)

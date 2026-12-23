@@ -387,10 +387,14 @@ impl ChatService {
             let st = self.gate.lock().unwrap_or_else(|e| e.into_inner());
             approved_locked(&st, id, rank, &ep)
         };
+        let shared = kept_transcript(&rec, &s.ai)
+            .and_then(|t| ChatShareGate::shared_level(&t))
+            .map(str::to_string);
         Some(ChatDetail {
             chat: summary_of(&rec),
             messages: rec.messages,
             approved,
+            shared,
         })
     }
 
@@ -595,11 +599,7 @@ impl ChatService {
 
         let wire = AiDefaults::chat_provider(&ai).to_string();
         if let Some(ref r) = rec {
-            if r.provider == wire
-                && r.model == model
-                && r.endpoint == endpoint
-                && let Ok(Value::Array(saved)) = serde_json::from_str::<Value>(&r.transcript)
-            {
+            if let Some(saved) = kept_transcript(r, &ai) {
                 transcript = saved;
             } else if !messages.is_empty() {
                 fresh = true;
@@ -617,6 +617,7 @@ impl ChatService {
         emit(ChatEvent {
             event_type: "start".to_string(),
             chat_id: Some(id.clone()),
+            share: ChatShareGate::shared_level(&transcript).map(str::to_string),
             ..empty_event()
         });
         if fresh {
@@ -1801,6 +1802,7 @@ impl ChatService {
         emit(ChatEvent {
             event_type: "done".to_string(),
             chat_id: Some(turn.chat_id),
+            share: ChatShareGate::shared_level(&turn.transcript).map(str::to_string),
             usage: Some(AiBudget::usage(store, &ai, self.now())),
             ..empty_event()
         });
@@ -2020,6 +2022,19 @@ fn audit_send(turn: &mut Turn, extra: i32) {
         &sha,
     );
     turn.shared_now = 0;
+}
+
+fn kept_transcript(r: &ChatRecord, ai: &br_contracts::AiSettings) -> Option<Vec<Value>> {
+    if r.provider != AiDefaults::chat_provider(ai)
+        || r.model != AiDefaults::effective_model(ai)
+        || r.endpoint != AiDefaults::effective_endpoint(ai)
+    {
+        return None;
+    }
+    match serde_json::from_str::<Value>(&r.transcript) {
+        Ok(Value::Array(saved)) => Some(saved),
+        _ => None,
+    }
 }
 
 fn summary_of(r: &ChatRecord) -> ChatSummary {

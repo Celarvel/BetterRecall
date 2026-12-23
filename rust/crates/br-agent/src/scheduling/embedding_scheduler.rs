@@ -23,6 +23,8 @@ use crate::seams::{ImageDecoder, UnavailableImageDecoder, commonly_decodable};
 use crate::util::AgentLog;
 use crate::worker::{WorkerClient, WorkerError, WorkerLane};
 
+pub type JobDoneFn = Arc<dyn Fn(&str) + Send + Sync>;
+
 pub trait EmbeddingStore: Send + Sync {
     fn store_identity(&self) -> usize;
     fn ensure_embedding_space(&self, info: &EmbeddingInfo) -> Result<(), String>;
@@ -167,6 +169,7 @@ struct SchedulerInner {
     takes_behind: AtomicI64,
     near_dup_text: AtomicI64,
     on_space_ensured: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    on_job_done: Mutex<Option<JobDoneFn>>,
     rate: Mutex<RateTracker>,
 }
 
@@ -266,6 +269,7 @@ impl EmbeddingScheduler {
             takes_behind: AtomicI64::new(0),
             near_dup_text: AtomicI64::new(0),
             on_space_ensured: Mutex::new(None),
+            on_job_done: Mutex::new(None),
             rate: Mutex::new(RateTracker::default()),
         });
 
@@ -475,6 +479,10 @@ impl EmbeddingScheduler {
             .on_space_ensured
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(cb);
+    }
+
+    pub fn set_on_job_done(&self, cb: JobDoneFn) {
+        *self.inner.on_job_done.lock().unwrap_or_else(|e| e.into_inner()) = Some(cb);
     }
 
     fn embeds_image(&self, job: &PendingJob, s: &Settings) -> bool {
@@ -1167,6 +1175,11 @@ impl EmbeddingScheduler {
         // PRIVACY: Zeroize completed or dropped job image bytes as soon as the job leaves in-flight.
         if !requeued && let Some(ref mut img) = job.image {
             img.zeroize();
+        }
+        // LOCK: no scheduler lock is held while the callback runs.
+        let done = self.inner.on_job_done.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if !requeued && let Some(cb) = done {
+            cb(&job.id);
         }
     }
 

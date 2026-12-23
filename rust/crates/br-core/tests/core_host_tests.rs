@@ -347,6 +347,7 @@ fn purge_all_reports_a_replay_file_it_could_not_delete_and_the_next_start_delete
     host.purge_all(&CancelToken::none());
     assert_eq!(1, host.last_purge_all_undeleted());
     assert!(locked_clip.exists());
+    assert!(br_core::ExportJournal::path_for(h.path()).exists());
     drop(held);
     host.shutdown();
     drop(host);
@@ -358,6 +359,12 @@ fn purge_all_reports_a_replay_file_it_could_not_delete_and_the_next_start_delete
         },
         false,
     );
+    let journal = br_core::ExportJournal::path_for(h.path());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while journal.exists() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!journal.exists(), "the clean-up at the start ends with an empty list");
     assert!(!locked_clip.exists());
     host2.shutdown();
 }

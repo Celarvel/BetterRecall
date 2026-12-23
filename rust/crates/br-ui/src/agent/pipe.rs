@@ -405,6 +405,7 @@ impl Default for CachedState {
                 nsfw_engine: None,
                 amd_ep: None,
                 fallbacks: Vec::new(),
+                excluded_visible: false,
             },
 
             has_status: false,
@@ -436,6 +437,7 @@ impl Default for CachedState {
                 free_bytes: 0,
                 downloading: false,
                 needed: Vec::new(),
+                waits_for_unmetered: Vec::new(),
             },
             update_status: ui::UpdateStatus {
                 current_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -456,6 +458,7 @@ impl Default for CachedState {
                 trust_expiring_soon: false,
                 installed_signed_by: None,
                 latest_signed_by: None,
+                waits_for_unmetered: false,
             },
             connection: AgentErrorKind::None,
             agent_exited: false,
@@ -1511,6 +1514,11 @@ impl AgentApi for PipeAgent {
         self.state.read().unwrap().password_status.clone()
     }
 
+    fn password_status_now(&self) -> ui::PasswordStatus {
+        self.refresh_password_status();
+        self.password_status()
+    }
+
     fn password_set(&self, current: Option<&str>, next: &str) -> Result<(), AgentError> {
         let ct = self.ct();
         WireAgentApi::new(&*self.main_client).password_set(current, next, &ct)?;
@@ -1543,9 +1551,9 @@ impl AgentApi for PipeAgent {
         Ok(())
     }
 
-    fn verify_passphrase(&self, pass: &str) -> Result<(), AgentError> {
+    fn verify_passphrase(&self, pass: &str, key_protection: &str) -> Result<(), AgentError> {
         let ct = self.ct();
-        WireAgentApi::new(&*self.main_client).verify_passphrase(pass, &ct)
+        WireAgentApi::new(&*self.main_client).verify_passphrase(pass, key_protection, &ct)
     }
 
     fn recovery_status(&self) -> ui::RecoveryStatus {
@@ -1653,11 +1661,6 @@ impl AgentApi for PipeAgent {
     fn gate_set(&self, toml: &str, base: Option<&str>) -> Result<(), AgentError> {
         let ct = self.ct();
         WireAgentApi::new(&*self.main_client).gate_write("set", toml, base, &ct)
-    }
-
-    fn gate_import(&self, toml: &str) -> Result<(), AgentError> {
-        let ct = self.ct();
-        WireAgentApi::new(&*self.main_client).gate_write("import", toml, None, &ct)
     }
 
     fn gate_run(&self, rule: &str, dry: bool) -> Result<u64, AgentError> {
@@ -2047,6 +2050,7 @@ fn run_chat_stream_helper(
             },
             messages: Vec::new(),
             approved: false,
+            shared: None,
         });
     }
 
@@ -2084,5 +2088,6 @@ fn run_chat_stream_helper(
         },
         messages,
         approved: true,
+        shared: None,
     })
 }

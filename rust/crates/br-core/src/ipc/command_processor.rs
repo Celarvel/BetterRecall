@@ -114,6 +114,7 @@ pub struct ClientSession {
     relock_ok: bool,
     pub(crate) http: bool,
     gate_sub_caller: Option<(Option<String>, bool)>,
+    gate_locks: u64,
 }
 
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
@@ -133,6 +134,7 @@ impl ClientSession {
             relock_ok: false,
             http: false,
             gate_sub_caller: None,
+            gate_locks: 0,
         }
     }
 
@@ -386,6 +388,12 @@ pub struct CommandDeps {
 type RemovedHandler = Arc<dyn Fn(&PurgeNotice) + Send + Sync>;
 type EpochStamp = Mutex<(Option<Instant>, u64)>;
 
+struct LeavePassphrase {
+    to: String,
+    at: Instant,
+    epoch: u64,
+}
+
 pub struct CommandProcessor {
     d: CommandDeps,
     mcp_gate: Arc<McpGate>,
@@ -410,7 +418,8 @@ pub struct CommandProcessor {
     next_removed_id: AtomicU64,
     lock_cts: Arc<Mutex<CancelSource>>,
     ai_cts: Arc<Mutex<CancelSource>>,
-    unlocked_with_passphrase: AtomicBool,
+    unlocked_with_recovery: AtomicBool,
+    leave_passphrase: Mutex<Option<LeavePassphrase>>,
     active_exports: AtomicUsize,
     ui_status_streams: AtomicUsize,
     describe_tickets: DescribeTickets,
@@ -548,6 +557,7 @@ impl CommandProcessor {
     pub const ERR_PURGED_DURING: &'static str =
         "A purge ran during the export; nothing was written.";
     pub const ERR_REPLAY_OFF: &'static str = "Instant replay is off.";
+    pub const ERR_NOT_IN_LITE: &'static str = "Not in BetterRecall Lite.";
 
     pub const REPLAY_PURGE_REFUSALS: [&'static str; 2] = [
         "Purge all is running.",
@@ -800,7 +810,8 @@ impl CommandProcessor {
             next_removed_id: AtomicU64::new(1),
             lock_cts,
             ai_cts,
-            unlocked_with_passphrase: AtomicBool::new(false),
+            unlocked_with_recovery: AtomicBool::new(false),
+            leave_passphrase: Mutex::new(None),
             active_exports: AtomicUsize::new(0),
             ui_status_streams: AtomicUsize::new(0),
             describe_tickets,
@@ -1429,6 +1440,7 @@ impl CommandProcessor {
         if s.kind == PipeKind::Ui {
             self.d.agent.ui_client_seen(s.pid);
         }
+        s.gate_locks = self.d.agent.read_gate_locks();
         let args: Vec<&str> = rest.split_whitespace().collect();
         match verb.as_str() {
             "ping" => Reply::ok(CoreJson::to_string(&PongData { pong: true }).unwrap()),
@@ -1708,8 +1720,8 @@ impl CommandProcessor {
     // LOCK: bump pipe_lock_epoch and describe_epoch so any concurrent check-then-use across unlock/approval fails closed.
     fn lock_now(&self) {
         self.d.agent.lock();
-        self.unlocked_with_passphrase
-            .store(false, Ordering::Release);
+        self.unlocked_with_recovery.store(false, Ordering::Release);
+        *self.leave_passphrase.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.pipe_lock_epoch.fetch_add(1, Ordering::AcqRel);
         cancel_lock_cts(&self.lock_cts);
         cancel_lock_cts(&self.ai_cts);
@@ -1790,6 +1802,23 @@ impl CommandProcessor {
         s: &Settings,
         weakened: &[&'static str],
     ) {
+        if weakened.contains(&br_contracts::UNLOCK_METHOD) {
+            self.audit(session, "settings unlock method", 1, "");
+            if let Some(ref home) = self.d.home
+                && let Err(e) = crate::privacy_log::append(
+                    home,
+                    self.now(),
+                    "unlock_method_changed",
+                    &[br_contracts::UNLOCK_METHOD],
+                )
+            {
+                Log::warn_err("privacy.log append failed", &e.to_string());
+            }
+            self.d.agent.notify_privacy("BetterRecall privacy changed", "The unlock method was changed.");
+            self.confirm_guarded(s, &[br_contracts::UNLOCK_METHOD]);
+        }
+        let weakened: Vec<&'static str> =
+            weakened.iter().copied().filter(|&k| k != br_contracts::UNLOCK_METHOD).collect();
         if !weakened.is_empty() {
             let keys_str = weakened.join(", ");
             self.audit(
@@ -1806,7 +1835,7 @@ impl CommandProcessor {
             }
             if let Some(ref home) = self.d.home
                 && let Err(e) =
-                    crate::privacy_log::append(home, self.now(), "settings_weakened", weakened)
+                    crate::privacy_log::append(home, self.now(), "settings_weakened", &weakened)
             {
                 Log::warn_err("privacy.log append failed", &e.to_string());
             }
@@ -1814,7 +1843,7 @@ impl CommandProcessor {
                 "BetterRecall privacy changed",
                 &format!("Privacy protection was lowered: {keys_str}"),
             );
-            self.confirm_guarded(s, weakened);
+            self.confirm_guarded(s, &weakened);
         }
         // LOCK: the vault gate can be held across TPM calls, so the re-wrap runs off the pipe thread.
         if current.security.key_protection != s.security.key_protection {
@@ -3192,7 +3221,6 @@ impl CommandProcessor {
                 }
                 passphrase_checked = true;
                 if uses_pw {
-                    self.unlocked_with_passphrase.store(true, Ordering::Release);
                     return self.open_verified(s, "unlock passphrase");
                 }
             }
@@ -3234,8 +3262,6 @@ impl CommandProcessor {
                 PasswordCheck::Ok => {}
             }
             if !hello_fallback {
-                self.unlocked_with_passphrase
-                    .store(false, Ordering::Release);
                 return self.open_verified(s, "unlock password");
             }
         } else if !rest.is_empty() && keys.key_loaded() {
@@ -3273,8 +3299,7 @@ impl CommandProcessor {
         if hello_fallback {
             self.audit(s, "unlock hello (no password file)", 1, "");
         }
-        self.unlocked_with_passphrase
-            .store(passphrase_checked || rewrap, Ordering::Release);
+        self.unlocked_with_recovery.store(false, Ordering::Release);
         self.set_stamp(&self.last_unlock);
 
         if (key_needs || require_passphrase) && rest.is_empty() {
@@ -3296,7 +3321,6 @@ impl CommandProcessor {
         hello_res: HelloVerifyResult,
     ) -> Reply {
         if passphrase_checked {
-            self.unlocked_with_passphrase.store(true, Ordering::Release);
             return self.open_verified(s, "unlock passphrase");
         }
         let pw = self.d.password.as_deref();
@@ -3327,7 +3351,6 @@ impl CommandProcessor {
                 self.audit(s, "unlock passphrase (new)", 0, "");
                 return Reply::err(Self::ERR_INTERNAL);
             }
-            self.unlocked_with_passphrase.store(true, Ordering::Release);
             return self.open_verified(s, "unlock passphrase (new, no Hello)");
         }
         let Some(pw) = pw.filter(|p| p.is_set()) else {
@@ -3349,8 +3372,6 @@ impl CommandProcessor {
             }
             PasswordCheck::Ok => {}
         }
-        self.unlocked_with_passphrase
-            .store(false, Ordering::Release);
         self.open_verified(s, "unlock password (no Hello)")
     }
 
@@ -3359,7 +3380,11 @@ impl CommandProcessor {
     }
 
     fn open_verified(&self, s: &ClientSession, what: &str) -> Reply {
-        self.d.agent.open_read_gate();
+        if !self.d.agent.open_read_gate_since(s.gate_locks) {
+            Log::info(&format!("{what}: BetterRecall was locked meanwhile and stays locked"));
+            return Self::unlock_reply(false, None);
+        }
+        self.unlocked_with_recovery.store(false, Ordering::Release);
         self.set_stamp(&self.last_unlock);
         self.audit(s, what, 1, "");
         let until = self.d.agent.get_status().unlocked_until;
@@ -3496,7 +3521,7 @@ impl CommandProcessor {
                 "password setup: unlock method not switched: {err}"
             ));
         }
-        self.finish_password_unlock(s, false, "unlock password (setup)")
+        self.finish_password_unlock(s, "unlock password (setup)")
     }
 
     fn password_reset(&self, s: &ClientSession, json: &str, ct: &CancelToken) -> Reply {
@@ -3560,15 +3585,13 @@ impl CommandProcessor {
             1,
             "",
         );
-        self.finish_password_unlock(s, false, "unlock password (reset)")
+        self.finish_password_unlock(s, "unlock password (reset)")
     }
 
-    fn finish_password_unlock(&self, s: &ClientSession, by_passphrase: bool, what: &str) -> Reply {
+    fn finish_password_unlock(&self, s: &ClientSession, what: &str) -> Reply {
         if self.key_needs_passphrase() || !self.d.keys.key_loaded() {
             return Self::unlock_reply(false, None);
         }
-        self.unlocked_with_passphrase
-            .store(by_passphrase, Ordering::Release);
         self.open_verified(s, what)
     }
 
@@ -3610,7 +3633,6 @@ impl CommandProcessor {
             if let Some(e) = self.d.settings.try_update(&patch) {
                 Log::warn_err("passphrase rescue: keyProtection not saved", &e);
             }
-            self.unlocked_with_passphrase.store(true, Ordering::Release);
             self.d.agent.on_warnings_changed();
             self.audit(s, "passphrase rescue", 1, "");
             return Reply::ok("null".to_string());
@@ -3626,6 +3648,8 @@ impl CommandProcessor {
         if keys.protection() != KeyVault::MODE_PASSPHRASE {
             return Reply::ok("null".to_string());
         }
+        // LOCK: read before the slow check, so a lock while it runs ends the permission it gives.
+        let epoch = self.pipe_lock_epoch.load(Ordering::SeqCst);
         if !keys.unlock_with_passphrase(pass) {
             self.audit(s, "unlock passphrase", 0, "");
             let after = keys.passphrase_retry_after_seconds();
@@ -3635,7 +3659,11 @@ impl CommandProcessor {
                 Reply::err(Self::ERR_WRONG_PASSPHRASE)
             };
         }
-        self.unlocked_with_passphrase.store(true, Ordering::Release);
+        // PRIVACY: the typed passphrase confirms one change of the key protection to the value named with it, once, within 60 seconds.
+        if let Some(to) = json_str(&root, "keyProtection") {
+            *self.leave_passphrase.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(LeavePassphrase { to: to.to_string(), at: self.monotonic_now(), epoch });
+        }
         self.audit(s, "unlock passphrase", 1, "");
         Reply::ok("null".to_string())
     }
@@ -3706,8 +3734,9 @@ impl CommandProcessor {
                 match keys.unlock_with_recovery_code(code) {
                     Ok(true) => {
                         self.d.agent.on_key_recovered();
-                        self.unlocked_with_passphrase.store(true, Ordering::Release);
-                        self.open_verified(s, "recovery unlock")
+                        let reply = self.open_verified(s, "recovery unlock");
+                        self.unlocked_with_recovery.store(true, Ordering::Release);
+                        reply
                     }
                     Ok(false) => {
                         self.audit(s, "recovery unlock", 0, "");
@@ -4533,15 +4562,36 @@ impl CommandProcessor {
         {
             return Some(Self::ERR_PASSPHRASE_NEEDS_HELLO);
         }
-        if let Some(prot) = protection
-            && prot != KeyVault::MODE_PASSPHRASE
-            && file_mode == KeyVault::MODE_PASSPHRASE
-            && self.d.keys.key_loaded()
-            && !self.unlocked_with_passphrase.load(Ordering::Acquire)
+        if let Some(to) = self.leaves_passphrase(root)
+            && !self.passphrase_typed_for(to, false)
         {
             return Some(Self::ERR_PASSPHRASE_NEEDED);
         }
         None
+    }
+
+    // PRIVACY: after an unlock with the recovery code the passphrase counts as forgotten, and the presence check confirms the change instead.
+    fn leaves_passphrase<'a>(&self, root: &'a Value) -> Option<&'a str> {
+        let to = root.get("security")?.get("keyProtection")?.as_str()?;
+        let leaves = to != KeyVault::MODE_PASSPHRASE
+            && to != self.settings().security.key_protection
+            && self.d.keys.protection() == KeyVault::MODE_PASSPHRASE
+            && self.d.keys.key_loaded()
+            && !self.unlocked_with_recovery.load(Ordering::Acquire);
+        leaves.then_some(to)
+    }
+
+    fn passphrase_typed_for(&self, to: &str, use_up: bool) -> bool {
+        let mut slot = self.leave_passphrase.lock().unwrap_or_else(|e| e.into_inner());
+        let ok = slot.as_ref().is_some_and(|g| {
+            g.to == to
+                && g.epoch == self.pipe_lock_epoch.load(Ordering::SeqCst)
+                && self.monotonic_now().saturating_duration_since(g.at) <= Duration::from_secs(60)
+        });
+        if use_up {
+            *slot = None;
+        }
+        ok
     }
 
     fn turns_audio_on(current: &br_contracts::Settings, merged: &br_contracts::Settings) -> bool {
@@ -4679,8 +4729,19 @@ impl CommandProcessor {
                     return Reply::err(Self::ERR_AUDIO_MODELS);
                 }
                 let weakened = br_contracts::weakened_keys(&current, &merged);
-                if !weakened.is_empty() && !self.fresh_presence() {
-                    return Reply::err(&Self::err_presence_required(&weakened));
+                let leaves = self.leaves_passphrase(&root);
+                let mut ask = weakened.clone();
+                ask.retain(|&k| {
+                    !(k == br_contracts::KEY_PROTECTION && leaves.is_some())
+                        && !(k == br_contracts::UNLOCK_METHOD && self.no_unlock_path())
+                });
+                if !ask.is_empty() && !self.fresh_presence() {
+                    return Reply::err(&Self::err_presence_required(&ask));
+                }
+                if let Some(to) = leaves
+                    && !self.passphrase_typed_for(to, true)
+                {
+                    return Reply::err(Self::ERR_PASSPHRASE_NEEDED);
                 }
                 let old_dev_active = br_contracts::developer::active(&current);
                 if let Some(err) = self.d.settings.try_update(&root) {
@@ -4809,6 +4870,9 @@ impl CommandProcessor {
             Err(AgentError::InvalidOperation(ref m)) if m == Self::ERR_REPLAY_OFF => {
                 Log::info(&format!("replay {sub_lower}: instant replay is off"));
                 Reply::err(Self::ERR_REPLAY_OFF)
+            }
+            Err(AgentError::InvalidOperation(ref m)) if m == Self::ERR_NOT_IN_LITE => {
+                Reply::err(Self::ERR_NOT_IN_LITE)
             }
             Err(AgentError::NotFound) => Reply::err(Self::ERR_NOT_FOUND),
             Err(e) => {

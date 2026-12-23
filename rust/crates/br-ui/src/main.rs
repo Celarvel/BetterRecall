@@ -8,6 +8,7 @@ mod agent_text;
 mod approval_prompt;
 mod args;
 mod fluent;
+mod graphics_log;
 mod integrity_gate;
 mod i18n;
 mod links;
@@ -92,6 +93,7 @@ fn show_main_window(
     if let Some(hwnd) = platform::hwnd_from_window(window) {
         platform::apply_display_affinity(hwnd, capturable);
         platform::show_main_hwnd(hwnd);
+        platform::sync_layout_size(window, cx);
     }
     window.activate();
     shell.navigate(page, param, window, cx);
@@ -173,6 +175,7 @@ fn main() {
     if !args.mock {
         let home = br_contracts::DataPaths::home();
         br_core::Log::init(br_contracts::DataPaths::logs_dir(&home), "ui");
+        graphics_log::install();
         spawn_usage_thread();
     }
 
@@ -411,6 +414,7 @@ fn main() {
                     if let Some(hwnd) = platform::hwnd_from_window(window) {
                         platform::apply_display_affinity(hwnd, initial_capturable);
                         platform::clamp_hwnd_to_work_area(hwnd);
+                        platform::sync_layout_size(window, cx);
                     }
                     motion::apply_to_window(window, cx);
                     theme::follow_app_theme(window, cx);
@@ -469,6 +473,7 @@ fn main() {
                         main_vis_init.set(true);
                         if let Some(hwnd) = platform::hwnd_from_window(window) {
                             platform::show_main_hwnd(hwnd);
+                            platform::sync_layout_size(window, cx);
                         }
                         window.activate();
                         shell.update(cx, |s, cx| s.focus_initial(window, cx));

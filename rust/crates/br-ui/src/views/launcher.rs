@@ -740,6 +740,7 @@ impl LauncherView {
                 732.0,
                 window.scale_factor(),
             );
+            platform::sync_layout_size(window, cx);
             platform::apply_display_affinity(hwnd, self.capturable);
             platform::set_launcher_topmost(hwnd, always_on_top);
             platform::show_hwnd(hwnd);

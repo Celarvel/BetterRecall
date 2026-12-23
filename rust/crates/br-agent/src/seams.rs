@@ -26,6 +26,9 @@ pub trait CaptureSubsystem: Send + Sync {
     fn wgc_blocked_warning(&self) -> Option<&'static str> {
         None
     }
+    fn excluded_visible(&self) -> bool {
+        false
+    }
     fn wgc_border_status(&self) -> Option<&'static str> {
         None
     }

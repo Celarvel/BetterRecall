@@ -45,6 +45,10 @@ impl GateMainView {
         self.gate.update(cx, |v, cx| v.reload(cx));
     }
 
+    pub fn reload_after_unlock(&mut self, cx: &mut Context<Self>) {
+        self.gate.update(cx, |v, cx| v.reload_after_change(cx));
+    }
+
     pub fn set_active(&mut self, on: bool, cx: &mut Context<Self>) {
         self.gate.update(cx, |v, _| v.set_on_page(on));
     }
@@ -67,6 +71,7 @@ impl GateMainView {
                     .child(
                         v_flex()
                             .flex_1()
+                            .min_w_0()
                             .child(body(tr("Recall Gate settings")))
                             .child(
                                 caption(tr("Block system changes, other programs, folders and websites rules can use"))

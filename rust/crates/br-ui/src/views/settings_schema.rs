@@ -645,6 +645,10 @@ impl SettingDescriptor {
         if crate::views::edition::key_reason(self.key, s).is_some() {
             return false;
         }
+        self.gate_open(s)
+    }
+
+    fn gate_open(&self, s: &Settings) -> bool {
         let Some((gate_key, gate_val)) = self.enabled_when else {
             return true;
         };
@@ -657,7 +661,10 @@ impl SettingDescriptor {
         if !open {
             return false;
         }
-        find_descriptor(gate_key).is_none_or(|parent| parent.is_enabled(s))
+        find_descriptor(gate_key).is_none_or(|parent| {
+            parent.is_enabled(s)
+                || (crate::views::edition::fixed_value(gate_key, s).is_some() && parent.gate_open(s))
+        })
     }
 
     pub fn number_step(&self) -> f64 {
@@ -2130,7 +2137,7 @@ fn get_setting_gate_value(s: &Settings, key: &str) -> String {
     if let Some(b) = s.get_bool(key) {
         return if b { "true" } else { "false" }.to_string();
     }
-    get_string(s, key)
+    crate::views::edition::fixed_value(key, s).map_or_else(|| get_string(s, key), str::to_string)
 }
 
 pub fn get_bool(s: &Settings, key: &str) -> bool {

@@ -274,6 +274,7 @@ pub fn list_models(
         free_bytes: available_disk_space(models_dir).unwrap_or(0),
         downloading,
         needed: needed_models(models_dir, catalog, needed),
+        waits_for_unmetered: Vec::new(),
     }
 }
 
@@ -809,7 +810,12 @@ pub fn benchmarked_kinds(home: &Path, models_dir: &Path) -> Vec<String> {
             .filter_map(|e| mtime(&e.path().join("manifest.json")))
             .any(|installed| installed > bench_at)
     };
-    kinds.retain(|k| !newer_install(k));
+    let at_load = |kind: &str| {
+        v["atLoad"]
+            .as_array()
+            .is_some_and(|l| l.iter().any(|k| k.as_str() == Some(kind)))
+    };
+    kinds.retain(|k| !at_load(k) && !newer_install(k));
     kinds
 }
 
