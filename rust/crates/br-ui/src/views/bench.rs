@@ -132,6 +132,10 @@ pub(crate) fn recs_too_old(ts: chrono::DateTime<chrono::Utc>, now: chrono::DateT
     now - ts > RECS_MAX_AGE
 }
 
+fn drop_other_edition(recs: &mut Vec<Recommendation>, s: &crate::mock::Settings) {
+    recs.retain(|r| crate::views::edition::key_reason(&r.key, s).is_none());
+}
+
 impl BenchView {
     pub fn new(
         agent: Arc<dyn AgentApi>,
@@ -241,8 +245,8 @@ impl BenchView {
             let _ = weak.update(cx, |this, cx| {
                 match res {
                     Ok(rep) => {
-                        let empty_recs = rep.recommendations.is_empty();
                         this.set_report(rep, true);
+                        let empty_recs = this.report.as_ref().is_some_and(|r| r.recommendations.is_empty());
                         if empty_recs {
                             this.result_bar = Some((
                                 InfoBarSeverity::Informational,
@@ -520,9 +524,9 @@ impl BenchView {
                 this.custom_keys = custom;
                 match res {
                     Ok(rep) => {
-                        let empty_recs = rep.recommendations.is_empty();
                         let search_failed = search_model_failed(rep.inference.as_ref());
                         this.set_report(rep, true);
+                        let empty_recs = this.report.as_ref().is_some_and(|r| r.recommendations.is_empty());
                         if empty_recs {
                             this.result_bar = Some((
                                 InfoBarSeverity::Informational,
@@ -552,7 +556,8 @@ impl BenchView {
         .detach();
     }
 
-    fn set_report(&mut self, rep: BenchReport, clear_bar: bool) {
+    fn set_report(&mut self, mut rep: BenchReport, clear_bar: bool) {
+        drop_other_edition(&mut rep.recommendations, &self.agent.settings());
         self.recs_stale = recs_too_old(rep.ts, chrono::Utc::now());
         let mode = self.active_mode.clone();
         let custom = self.custom_keys.clone();
@@ -1952,6 +1957,28 @@ mod hotfix1_tests {
         assert!(!recs_too_old(now - Duration::hours(1), now));
         assert!(recs_too_old(now - Duration::minutes(61), now));
         assert!(recs_too_old(now - Duration::days(1), now));
+    }
+
+    #[test]
+    fn lite_gets_no_replay_advice_l5() {
+        let _why = br_testwhy::why!("0.7.0 Lite review L5: the benchmark could propose replay encoder, resolution and frame rate in Lite, which has no replay");
+        let rec = |key: &str| crate::mock::Recommendation {
+            key: key.to_string(),
+            value: String::new(),
+            current: String::new(),
+            reason: String::new(),
+            args: Vec::new(),
+            needs_confirm: false,
+        };
+        let all = vec![rec("replay.fps"), rec("ocr.engine"), rec("inference.device")];
+        let mut s = crate::mock::Settings::default();
+        let mut full = all.clone();
+        super::drop_other_edition(&mut full, &s);
+        assert_eq!(3, full.len());
+        s.inference.edition = "lite".to_string();
+        let mut lite = all;
+        super::drop_other_edition(&mut lite, &s);
+        assert_eq!(vec!["ocr.engine", "inference.device"], lite.iter().map(|r| r.key.as_str()).collect::<Vec<_>>());
     }
 
     #[test]

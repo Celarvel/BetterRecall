@@ -259,7 +259,20 @@ pub fn chosen_in(component: &str) -> Option<(&'static str, &'static str)> {
     None
 }
 
-pub fn switch_lines(to: Edition, build: u32) -> Vec<String> {
+// PRIVACY: Full starts keeping screen video and PC sound at once, and consent given in Lite did not name it.
+fn replay_start_line(r: &crate::mock::ReplaySettings) -> String {
+    let minutes = r.seconds >= 120 && r.seconds % 60 == 0;
+    let n = if minutes { r.seconds / 60 } else { r.seconds };
+    let text = match (minutes, r.audio) {
+        (true, true) => tr("Instant replay starts: the last {0} minutes of your screen and PC sound are kept in memory, and saved only when you save a replay. You can turn it off in Settings > Capture & Search > Instant replay."),
+        (true, false) => tr("Instant replay starts: the last {0} minutes of your screen are kept in memory, and saved only when you save a replay. You can turn it off in Settings > Capture & Search > Instant replay."),
+        (false, true) => tr("Instant replay starts: the last {0} seconds of your screen and PC sound are kept in memory, and saved only when you save a replay. You can turn it off in Settings > Capture & Search > Instant replay."),
+        (false, false) => tr("Instant replay starts: the last {0} seconds of your screen are kept in memory, and saved only when you save a replay. You can turn it off in Settings > Capture & Search > Instant replay."),
+    };
+    text.replace("{0}", &n.to_string())
+}
+
+pub fn switch_lines(to: Edition, build: u32, replay: &crate::mock::ReplaySettings) -> Vec<String> {
     let lite_off = unavailable(Edition::Lite, build);
     let full_off = unavailable(Edition::Full, build);
     let changed: Vec<&str> = lite_off
@@ -277,7 +290,10 @@ pub fn switch_lines(to: Edition, build: u32) -> Vec<String> {
             );
         }
         Edition::Full => {
-            lines.push(trf("Turns on: {0}.", &[&changed.join(", ")]));
+            lines.push(trf("Adds: {0}.", &[&changed.join(", ")]));
+            if replay.enabled && br_contracts::edition::is_on(br_contracts::Feature::InstantReplay, Edition::Full, build) {
+                lines.push(replay_start_line(replay));
+            }
             lines.push(
                 tr("Downloads the full models. The Lite model is deleted once they are in.")
                     .to_string(),
@@ -1006,7 +1022,7 @@ impl ModelsView {
         let to = self.edition_dialog?;
         let size = download_size_for(&self.list, to.as_str());
         let mut body_el = v_flex().gap(px(6.0));
-        for line in switch_lines(to, crate::views::edition::build()) {
+        for line in switch_lines(to, crate::views::edition::build(), &self.agent.settings().replay) {
             body_el = body_el.child(body(line).text_color(t.text_primary));
         }
         body_el = body_el.child(
@@ -1997,12 +2013,31 @@ mod edition_tests {
     #[test]
     fn switch_dialog_lists_what_changes_and_that_history_stays() {
         let _why = br_testwhy::why!("documented: Models edition-switch confirmation lists features turned off/on, deleted models, and confirms history, keys, and settings stay (agents.md 3.12)");
-        let lite = switch_lines(Edition::Lite, 26100);
+        let replay = crate::mock::Settings::default().replay;
+        let lite = switch_lines(Edition::Lite, 26100, &replay);
         assert!(lite[0].starts_with("Turns off: Instant replay, Audio transcription"));
         assert!(lite[1].contains("deleted"));
         assert!(lite.last().unwrap().contains("history, keys and settings stay"));
-        let full = switch_lines(Edition::Full, 26100);
-        assert!(full[0].starts_with("Turns on: Instant replay"));
+        let full = switch_lines(Edition::Full, 26100, &replay);
+        assert!(full[0].starts_with("Adds: Instant replay"));
+    }
+
+    #[test]
+    fn switch_to_full_says_that_replay_starts_l1() {
+        let _why = br_testwhy::why!("0.7.0 Lite review L1: Lite to Full started screen video and PC sound in memory without a word, and claimed that audio transcription turns on; the dialog names what starts");
+        let mut replay = crate::mock::Settings::default().replay;
+        replay.enabled = true;
+        replay.audio = true;
+        replay.seconds = 120;
+        let text = |r: &crate::mock::ReplaySettings| switch_lines(Edition::Full, 26100, r).join("\n");
+        assert!(text(&replay).contains("the last 2 minutes of your screen and PC sound"), "{}", text(&replay));
+        assert!(!text(&replay).contains("Turns on"));
+        assert!(!switch_lines(Edition::Lite, 26100, &replay).join("\n").contains("replay starts"));
+        replay.audio = false;
+        replay.seconds = 90;
+        assert!(text(&replay).contains("the last 90 seconds of your screen are kept"), "{}", text(&replay));
+        replay.enabled = false;
+        assert!(!text(&replay).contains("replay starts"));
     }
 
     #[test]

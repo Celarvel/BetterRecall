@@ -1934,7 +1934,12 @@ impl SettingsShellView {
                 t.text_disabled
             }))
             .when_some(
-                setting_description(d.key, d.description, self.pw_status.hello_available).map(tr),
+                setting_description(
+                    d.key,
+                    edition_description(d.key, d.description, &self.editor.working),
+                    self.pw_status.hello_available,
+                )
+                .map(tr),
                 |col, desc| {
                     col.child(caption(desc).text_color(if enabled {
                         t.text_secondary
@@ -6660,6 +6665,30 @@ fn setting_warning(
     }
 }
 
+fn edition_description(
+    key: &str,
+    description: Option<&'static str>,
+    s: &crate::mock::Settings,
+) -> Option<&'static str> {
+    use br_contracts::Feature;
+    let on = |f| crate::views::edition::is_on(f, s);
+    match key {
+        "capture.enabled" if !on(Feature::InstantReplay) => {
+            Some("Turn off to stop taking screen images.")
+        }
+        "privacy.denyProcesses" if !on(Feature::Audio) => {
+            Some("Process names, such as KeePass.exe. The screen is not captured while one of these apps is in front.")
+        }
+        "privacy.denyPathPrefixes" if !on(Feature::Audio) => {
+            Some("Full folder paths. The screen is not captured while an app started from inside them is in front.")
+        }
+        "privacy.denyTitlePatterns" if !on(Feature::Audio) => {
+            Some("Text such as InPrivate. The screen is not captured while such a window is in front.")
+        }
+        _ => description,
+    }
+}
+
 fn setting_description(
     key: &str,
     description: Option<&'static str>,
@@ -6810,6 +6839,24 @@ mod password_text_tests {
         let d = setting_description("security.unlockMethod", Some("x Windows Hello"), false);
         assert!(!d.unwrap().contains("Hello"));
         assert!(!remove_password_text(false).contains("Hello"));
+    }
+
+    #[test]
+    fn lite_descriptions_name_no_sound_or_replay_l6() {
+        let _why = br_testwhy::why!("0.7.0 Lite review L6: Settings in Lite spoke of system audio and instant replay, which Lite does not have");
+        use super::edition_description;
+        use crate::views::settings_schema::find_descriptor;
+        let mut s = crate::mock::Settings::default();
+        for key in ["capture.enabled", "privacy.denyProcesses", "privacy.denyPathPrefixes", "privacy.denyTitlePatterns", "privacy.redactPasswords"] {
+            let d = find_descriptor(key).unwrap().description;
+            s.inference.edition = "full".to_string();
+            assert_eq!(d, edition_description(key, d, &s));
+            s.inference.edition = "lite".to_string();
+            let lite = edition_description(key, d, &s).unwrap().to_lowercase();
+            for word in ["audio", "sound", "speech", "replay"] {
+                assert!(!lite.contains(word), "{key}: {lite}");
+            }
+        }
     }
 
     #[test]

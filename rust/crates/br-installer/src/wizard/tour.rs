@@ -223,7 +223,7 @@ mod tests {
         let deck = parse_tour(include_str!("../../../../../assets/tour/tour.json")).unwrap().for_edition(Edition::Lite);
         let ids: Vec<&str> = deck.slides.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(
-            vec!["search-lite", "timeline", "ask", "privacy", "security", "os-integrity", "mcp", "ipc"],
+            vec!["search-lite", "timeline", "ask-lite", "privacy", "security", "os-integrity", "mcp", "ipc"],
             ids
         );
         assert_eq!("1 of 8", TourState::new(deck.slides.len(), deck.slide_ms, true).counter());

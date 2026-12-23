@@ -29,7 +29,7 @@
  "Deleting BetterRecall data...": "BetterRecall のデータを削除しています...",
  "Downloading models...": "モデルをダウンロードしています...",
  "Everything is encrypted on this PC and locked behind Windows Hello or your password. The panic key locks it at once.": "すべてこの PC 上で暗号化され、Windows Hello またはパスワードで保護されます。緊急キーを押すとすぐにロックします。",
- "Everything, including instant replay, sound and search by picture.": "インスタント リプレイ、音声、画像検索を含むすべての機能。",
+ "Everything, including search by picture, sound, and instant replay, which keeps the last 2 minutes of screen and sound in memory.": "画像検索、音声、インスタント リプレイを含むすべての機能。インスタント リプレイは画面と音声の直近 2 分をメモリに保持します。",
  "Extracting files...": "ファイルを展開しています...",
  "Find anything that was on your screen by the words in it or by what they mean, even text inside images and videos.": "画面に表示されたものを、含まれる言葉やその意味から探せます。画像や動画の中の文字も対象です。",
  "Find anything that was on your screen by the words in it, even text inside images and videos, or by what it looked like.": "画面に表示されたものを、含まれていた言葉や見た目から探せます。画像や動画の中の文字も対象です。",

@@ -245,7 +245,7 @@ fn captured_lines(s: &crate::mock::Settings) -> (&'static str, Vec<&'static str>
     } else {
         "BetterRecall keeps a searchable history of what you see on this PC. Nothing is captured until you agree."
     };
-    let mut lines = vec!["• A screen image (keyframe) about every 2 seconds while the screen changes, with the window title and app name."];
+    let mut lines = vec!["• A screen image (keyframe) about every 2 seconds while the screen changes, with the window title, app name and, in browsers, the website."];
     if on(Feature::InstantReplay) {
         lines.push("• The last 2 minutes of screen video and desktop audio, in memory only. It reaches disk only when you save a replay.");
     }
@@ -258,6 +258,7 @@ fn captured_lines(s: &crate::mock::Settings) -> (&'static str, Vec<&'static str>
         "• The text on each kept screen image, read on this PC (OCR) and stored encrypted for search. An AI model on this PC also indexes this text, so you can search by meaning."
     });
     lines.push("• What you search for in BetterRecall, stored encrypted and shown as recent searches. You can turn this off in Settings.");
+    lines.push("• An audit log of requests to BetterRecall: when, which program and what kind, such as a search. It does not contain the search text.");
     if !sound {
         lines.push("• BetterRecall Lite records no video and no sound.");
     }
@@ -565,6 +566,17 @@ mod tests {
             assert!(full.contains(kept), "{kept}: {full}");
         }
         assert!(!full.contains("Lite"), "{full}");
+    }
+
+    #[test]
+    fn consent_names_website_and_audit_log_l3() {
+        let _why = br_testwhy::why!("0.7.0 Lite review L3: the website of browser captures and the audit log are kept by default, but the consent page named neither");
+        let mut s = crate::mock::Settings::default();
+        for edition in ["lite", "full"] {
+            s.inference.edition = edition.to_string();
+            let text = captured_lines(&s).1.join("\n");
+            assert!(text.contains("the website") && text.contains("audit log"), "{edition}: {text}");
+        }
     }
 
     #[test]
