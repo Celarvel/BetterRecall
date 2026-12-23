@@ -926,27 +926,31 @@ fn ureq_send_and_describe_body_honour_cancel_and_timeout_s4_6() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let addr = listener.local_addr().unwrap();
     let (done_tx, done_rx) = mpsc::channel::<()>();
+    let (asked_tx, asked_rx) = mpsc::channel::<()>();
     let srv = std::thread::spawn(move || {
-        if let Ok((_stream, _)) = listener.accept() {
-            let _ = done_rx.recv_timeout(Duration::from_secs(5));
+        if let Ok((mut stream, _)) = listener.accept() {
+            let _ = stream.read(&mut [0u8; 1024]);
+            let _ = asked_tx.send(());
+            let _ = done_rx.recv_timeout(Duration::from_secs(60));
         }
     });
     let cs = CancelSource::new();
     let ct = cs.token();
     let cancel_thread = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(80));
+        let _ = asked_rx.recv_timeout(Duration::from_secs(20));
+        let at = Instant::now();
         cs.cancel();
+        at
     });
-    let started = Instant::now();
     let res = UreqTransport.send(
         HttpRequest::post_json(format!("http://{addr}/v1"), b"{}".to_vec()),
         Duration::from_secs(30),
         &ct,
     );
-    let elapsed = started.elapsed();
+    let returned = Instant::now();
     let _ = done_tx.send(());
     let _ = std::net::TcpStream::connect(addr);
-    let _ = cancel_thread.join();
+    let elapsed = returned.saturating_duration_since(cancel_thread.join().unwrap());
     let _ = srv.join();
     assert!(matches!(res, Err(TransportError::Cancelled)), "got {res:?}");
     assert!(
@@ -956,21 +960,24 @@ fn ureq_send_and_describe_body_honour_cancel_and_timeout_s4_6() {
 
     struct BlockingReader {
         rx: mpsc::Receiver<()>,
+        reading: mpsc::Sender<()>,
     }
     impl Read for BlockingReader {
         fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
-            let _ = self.rx.recv_timeout(Duration::from_secs(5));
+            let _ = self.reading.send(());
+            let _ = self.rx.recv_timeout(Duration::from_secs(60));
             Ok(0)
         }
     }
     let (body_tx, body_rx) = mpsc::channel::<()>();
-    let rx_slot = std::sync::Mutex::new(Some(body_rx));
+    let (reading_tx, reading_rx) = mpsc::channel::<()>();
+    let rx_slot = std::sync::Mutex::new(Some((body_rx, reading_tx)));
     let blocking_transport = Arc::new(MockTransport::new(move |_, _, _| {
-        let rx = rx_slot.lock().unwrap().take().unwrap();
+        let (rx, reading) = rx_slot.lock().unwrap().take().unwrap();
         Ok(HttpResponse {
             status: 200,
             headers: vec![],
-            body: Box::new(BlockingReader { rx }),
+            body: Box::new(BlockingReader { rx, reading }),
         })
     }));
     let describer = CloudDescriber::with_transport(blocking_transport);
@@ -985,14 +992,15 @@ fn ureq_send_and_describe_body_honour_cancel_and_timeout_s4_6() {
     let cs2 = CancelSource::new();
     let ct2 = cs2.token();
     let cancel_thread2 = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(80));
+        let _ = reading_rx.recv_timeout(Duration::from_secs(20));
+        let at = Instant::now();
         cs2.cancel();
+        at
     });
-    let started2 = Instant::now();
     let desc_res = describer.describe(&ai, Some("k"), &img, &ct2);
-    let elapsed2 = started2.elapsed();
+    let returned2 = Instant::now();
     let _ = body_tx.send(());
-    let _ = cancel_thread2.join();
+    let elapsed2 = returned2.saturating_duration_since(cancel_thread2.join().unwrap());
     assert!(
         matches!(desc_res, Err(DescribeError::Cancelled)),
         "got {desc_res:?}"

@@ -2097,7 +2097,9 @@ fn grab_in_ocr_during_flush_is_dropped_s1_3() {
 fn ocr_slower_than_the_timeout_gets_a_longer_wait_and_keyframes_are_kept() {
     let _why = br_testwhy::why!("P1 (8b810a0, aafcc58): OCR slower than initial timeout doubles adaptive wait and recovers the held keyframe instead of dropping it (agents.md 3.2)");
     let reader = SwitchReader::new();
-    reader.set_delay(Duration::from_millis(280));
+    let (first_wait, read_time) = (Duration::from_secs(2), Duration::from_millis(2_200));
+    reader.next_reads_never_end(1);
+    reader.set_delay(read_time);
     let mut s = Settings::default();
     s.keyframes.format = "webp".to_string();
     let store = FakeStore::new();
@@ -2108,21 +2110,21 @@ fn ocr_slower_than_the_timeout_gets_a_longer_wait_and_keyframes_are_kept() {
         Arc::new(|_| {}),
         Some(reader),
         Some(Arc::new(RedactionMasks::new())),
-        Some(Duration::from_millis(200)),
+        Some(first_wait),
     );
     pipe.post(white_grab(0, 64, 32, None, 1, None));
     assert!(until(
         || pipe.ocr_timeouts() == 1 && pipe.hold_recovered() == 1 && pipe.kept() == 1,
-        Duration::from_secs(5)
+        Duration::from_secs(30)
     ));
-    assert!(pipe.ocr_wait() >= Duration::from_millis(500));
+    assert!(pipe.ocr_wait() >= read_time * 2);
     assert_eq!(0, pipe.redact_dropped());
     pipe.post(white_grab(0, 64, 32, None, 2, Some(200)));
-    assert!(until(|| pipe.kept() == 2, Duration::from_secs(10)));
+    assert!(until(|| pipe.kept() == 2, Duration::from_secs(30)));
     assert_eq!(1, pipe.ocr_timeouts());
     assert_eq!(1, pipe.hold_recovered());
     assert_eq!(2, pipe.ocr_read());
-    assert!(pipe.ocr_wait() >= Duration::from_millis(500));
+    assert!(pipe.ocr_wait() >= read_time * 2);
     pipe.stop();
 }
 
@@ -2563,7 +2565,7 @@ fn am6_describe_waits_as_long_as_keyframe_ocr_and_not_for_the_worker_start() {
         reader.clone(),
         Arc::new(Settings::default),
         None,
-        Some(Arc::new(|| Duration::from_secs(2))),
+        Some(Arc::new(|| Duration::from_secs(60))),
     )
     .with_min_wait(Duration::from_millis(200));
     let outp = adaptive
@@ -2578,6 +2580,7 @@ fn am6_describe_waits_as_long_as_keyframe_ocr_and_not_for_the_worker_start() {
         None,
     )
     .with_min_wait(Duration::from_millis(200));
+    reader.next_reads_never_end(1);
     let err = fixed_wait
         .redact("s_1", outgoing_white(300, 60), &CancelToken::none())
         .expect_err("timeout");
