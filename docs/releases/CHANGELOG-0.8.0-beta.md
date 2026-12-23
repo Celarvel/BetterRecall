@@ -251,6 +251,6 @@ Collected in `docs\v0.8.0-plan.md` section 4.
 
 ## Checked
 
-- Code: TODO-NUMBERS (final commit).
-- Full run: TODO-NUMBERS passed, TODO-NUMBERS failed, TODO-NUMBERS ignored; clippy TODO-NUMBERS; conformance TODO-NUMBERS.
+- Code: `576e790d`; later commits change docs only.
+- Full run at `576e790d`: 3097 passed, 0 failed, 23 ignored; clippy clean; conformance 44 passed, 0 failed.
 - Not tested by hand: the checks in `docs\v0.8.0-plan.md` section 5.
