@@ -437,6 +437,7 @@ impl Render for PlayerView {
 
         let viewport_content = if let Some(ref err) = self.snapshot.error {
             div()
+                .max_w(gpui::relative(0.9))
                 .px(px(16.0))
                 .py(px(10.0))
                 .rounded(px(4.0))
