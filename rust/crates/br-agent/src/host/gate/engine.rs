@@ -43,13 +43,18 @@ const ACTION_POOL_THREADS: usize = 2;
 const QUICK_POOL_THREADS: usize = 1;
 const MAX_MESSAGE_HOPS: u8 = 8;
 const MAX_DRAIN_PER_PASS: usize = 64;
+const MAX_BUSY_PASSES: u32 = 64;
+const LONGEST_WAIT: Duration = Duration::from_secs(30);
+const CLOCK_JUMP_MS: i64 = 2_000;
+const SMALL_CLOCK_CHANGE_MS: i64 = 10 * 60_000;
 const MAX_STEPS_PER_RUN: u32 = 10_000;
 const MAX_STEP_RECORDS: usize = 200;
 const MAX_ERROR_CHARS: usize = 300;
 const OWN_LOCK_GRACE: Duration = Duration::from_secs(1);
 const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(2);
 
-type OldRuleMeta = (Option<i64>, Option<i64>, Option<String>, bool);
+type OldRuleMeta = (Option<Stamp>, Option<Stamp>, Option<String>, bool);
+type OldTimer = (String, u64, Option<i64>, Option<i64>);
 type FinishAction = (Result<Vec<BranchMergeData>, String>, Vec<u64>);
 type BranchMergeData = (HashMap<String, Value>, HashMap<String, Value>);
 type TaintMap = HashMap<String, Taint>;
@@ -101,6 +106,9 @@ pub trait GateHost: Send + Sync + 'static {
     }
     fn shot_audit(&self, _rule: &str, _dest: &ShotDest, _bytes: usize, _outcome: &str) {}
     fn public_event(&self, _line: &str) {}
+    fn wall_ms(&self) -> i64 {
+        now_ms()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1273,13 +1281,27 @@ struct QueuedTrigger {
     call_chain: Option<Vec<String>>,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Stamp {
+    wall: i64,
+    steady: i64,
+}
+
+impl Stamp {
+    fn now() -> Self {
+        Self { wall: now_ms(), steady: steady_ms() }
+    }
+}
+
 struct RuleRuntime {
     def: RuleDef,
-    last_run: Option<i64>,
-    last_finished: Option<i64>,
+    last_run: Option<Stamp>,
+    last_finished: Option<Stamp>,
     last_result: Option<String>,
     locked_run: bool,
     sched_token: u64,
+    clock_due: Option<i64>,
+    clock_fired: Option<i64>,
     debounce_token: u64,
     debounce_pending: Option<Firing>,
     missed_while_paused: Option<Firing>,
@@ -1296,6 +1318,8 @@ impl RuleRuntime {
             last_result: None,
             locked_run: false,
             sched_token,
+            clock_due: None,
+            clock_fired: None,
             debounce_token,
             debounce_pending: None,
             missed_while_paused: None,
@@ -1366,6 +1390,7 @@ struct RunState {
     internal: bool,
     hop: u8,
     start_ms: i64,
+    started: Instant,
     payload: Value,
     steps_results: HashMap<String, Value>,
     locals: HashMap<String, Value>,
@@ -1396,6 +1421,8 @@ struct Scheduler {
     vars: HashMap<String, Value>,
     var_defaults: HashMap<String, Value>,
     vars_epoch: u64,
+    clock_shift: i64,
+    clock_zone: i32,
     vars_dirty: bool,
     vars_clear_owed: bool,
     vars_save_scheduled: bool,
@@ -1439,11 +1466,13 @@ impl Scheduler {
         shutdown: Arc<AtomicBool>,
     ) -> Self {
         Self {
+            clock_shift: host.wall_ms() - steady_ms(),
             host,
             cfg,
             vars,
             var_defaults: HashMap::new(),
             vars_epoch: 0,
+            clock_zone: Local::now().offset().local_minus_utc(),
             vars_dirty: false,
             vars_clear_owed: false,
             vars_save_scheduled: false,
@@ -1508,9 +1537,29 @@ impl Scheduler {
 
     fn run_loop(&mut self, rx: mpsc::Receiver<SchedMsg>) {
         self.publish_snapshot();
+        let (mut drained, mut busy_passes) = (0usize, 0u32);
         loop {
+            // LOCK: timers run once no message is left from before `now` and the runs it woke have moved on, so an answer that came in time never loses to its own timeout.
+            let now = steady_ms();
+            while drained < MAX_DRAIN_PER_PASS {
+                let Ok(m) = rx.try_recv() else {
+                    break;
+                };
+                drained += 1;
+                if self.handle_msg_caught(m) {
+                    self.flush_shutdown();
+                    return;
+                }
+            }
+            busy_passes = if drained > 0 { busy_passes + 1 } else { 0 };
+            let timers = busy_passes == 0 || busy_passes.is_multiple_of(MAX_BUSY_PASSES);
+            drained = 0;
+
             if catch_unwind(AssertUnwindSafe(|| {
-                self.process_due_timers();
+                if timers {
+                    self.process_due_timers(now);
+                    self.process_clock_rules();
+                }
                 self.drain_ready();
                 self.maybe_compact_timers();
             }))
@@ -1522,7 +1571,7 @@ impl Scheduler {
             }
             self.publish_snapshot();
 
-            let wait = self.next_timeout();
+            let wait = if busy_passes == 0 { self.next_timeout() } else { Some(Duration::ZERO) };
             let first = match wait {
                 Some(d) => match rx.recv_timeout(d) {
                     Ok(m) => Some(m),
@@ -1536,54 +1585,21 @@ impl Scheduler {
             };
 
             if let Some(m) = first {
-                match catch_unwind(AssertUnwindSafe(|| self.handle_msg(m))) {
-                    Ok(true) => break,
-                    Ok(false) => {}
-                    Err(_) => {
-                        self.host.log(
-                            GateLogLevel::Error,
-                            "gate scheduler recovered from panic in message handler",
-                        );
-                        self.recover_panicked_run();
-                    }
-                }
-            }
-
-            let mut drained = 1usize;
-            while drained < MAX_DRAIN_PER_PASS {
-                let Ok(m) = rx.try_recv() else {
+                drained = 1;
+                if self.handle_msg_caught(m) {
                     break;
-                };
-                drained += 1;
-                match catch_unwind(AssertUnwindSafe(|| self.handle_msg(m))) {
-                    Ok(true) => {
-                        self.flush_shutdown();
-                        return;
-                    }
-                    Ok(false) => {}
-                    Err(_) => {
-                        self.host.log(
-                            GateLogLevel::Error,
-                            "gate scheduler recovered from panic in message handler",
-                        );
-                        self.recover_panicked_run();
-                    }
                 }
             }
-
-            if catch_unwind(AssertUnwindSafe(|| {
-                self.drain_ready();
-                self.maybe_compact_timers();
-            }))
-            .is_err()
-            {
-                self.host
-                    .log(GateLogLevel::Error, "gate scheduler drain recovered from panic");
-                self.recover_panicked_run();
-            }
-            self.publish_snapshot();
         }
         self.flush_shutdown();
+    }
+
+    fn handle_msg_caught(&mut self, msg: SchedMsg) -> bool {
+        catch_unwind(AssertUnwindSafe(|| self.handle_msg(msg))).unwrap_or_else(|_| {
+            self.host.log(GateLogLevel::Error, "gate scheduler recovered from panic in message handler");
+            self.recover_panicked_run();
+            false
+        })
     }
 
     fn flush_shutdown(&mut self) {
@@ -1689,7 +1705,7 @@ impl Scheduler {
                     matches!(r.wait, WaitState::WaitingForAction { token: t, .. } if t == token)
                 });
                 if waiting {
-                    let due = now_ms().saturating_add(timeout.as_millis() as i64);
+                    let due = steady_ms().saturating_add(timeout.as_millis() as i64);
                     self.push_timer(due, TimerKind::ActionTimeout { run_id, token });
                 }
                 false
@@ -1709,10 +1725,12 @@ impl Scheduler {
     }
 
     fn next_timeout(&self) -> Option<Duration> {
-        let top = self.timers.peek()?;
-        let now = now_ms();
-        let diff = top.due_ms.saturating_sub(now);
-        Some(Duration::from_millis(diff.max(0) as u64))
+        let until = |due: i64, now: i64| Duration::from_millis(due.saturating_sub(now).max(0) as u64);
+        let timer = self.timers.peek().map(|t| until(t.due_ms, steady_ms()));
+        let clock = self.rules.iter().filter(|r| r.def.enabled).filter_map(|r| r.clock_due).min();
+        let clock = clock.map(|due| until(due, self.host.wall_ms()));
+        // LOCK: a wait does not count the time the PC sleeps, and a clock change sends no message, so no wait is long.
+        [timer, clock].into_iter().flatten().min().map(|d| d.min(LONGEST_WAIT))
     }
 
     fn push_timer(&mut self, due_ms: i64, kind: TimerKind) {
@@ -1821,10 +1839,10 @@ impl Scheduler {
         let mut old_missed: HashMap<String, (String, Firing)> = HashMap::new();
         let mut old_debounce: HashMap<String, (String, u64, Firing)> = HashMap::new();
         let mut old_queues: HashMap<String, VecDeque<QueuedTrigger>> = HashMap::new();
-        let mut old_timers: HashMap<String, (String, u64)> = HashMap::new();
+        let mut old_timers: HashMap<String, OldTimer> = HashMap::new();
         for rt in self.rules.drain(..) {
             if rt.def.enabled && matches!(rt.def.trigger.kind, TriggerKind::Schedule(_)) {
-                old_timers.insert(rt.def.name.clone(), (rt.def.trigger.trigger_key.clone(), rt.sched_token));
+                old_timers.insert(rt.def.name.clone(), (rt.def.trigger.trigger_key.clone(), rt.sched_token, rt.clock_due, rt.clock_fired));
             }
             old_meta.insert(
                 rt.def.name.clone(),
@@ -1888,7 +1906,11 @@ impl Scheduler {
             }
             let idx = self.rules.len();
             match old_timers.remove(&name) {
-                Some((old_key, token)) if rt.def.enabled && old_key == rt.def.trigger.trigger_key => rt.sched_token = token,
+                Some((old_key, token, due, fired)) if rt.def.enabled && old_key == rt.def.trigger.trigger_key => {
+                    rt.sched_token = token;
+                    rt.clock_due = due;
+                    rt.clock_fired = fired;
+                }
                 _ => to_schedule.push(idx),
             }
             self.rule_index.insert(name, idx);
@@ -1918,7 +1940,7 @@ impl Scheduler {
             }
         }
 
-        let now = now_ms();
+        let now = steady_ms();
         for i in to_schedule {
             self.schedule_rule_next(i, now);
         }
@@ -1929,9 +1951,63 @@ impl Scheduler {
         self.publish_snapshot();
     }
 
+    fn schedule_clock_rule(&mut self, idx: usize, wall: i64) {
+        let rt = &mut self.rules[idx];
+        let fired = rt.clock_fired.filter(|f| *f - wall <= SMALL_CLOCK_CHANGE_MS);
+        let floor = fired.map_or(wall, |f| f.max(wall));
+        rt.clock_due = match &rt.def.trigger.kind {
+            TriggerKind::Schedule(spec) if rt.def.enabled => spec.next_due_ms(floor).filter(|due| *due > floor),
+            _ => None,
+        };
+    }
+
+    fn process_clock_rules(&mut self) {
+        if self.rules.iter().all(|r| r.clock_due.is_none()) {
+            return;
+        }
+        let wall = self.host.wall_ms();
+        let shift = wall - steady_ms();
+        let zone = Local::now().offset().local_minus_utc();
+        let jump = shift - self.clock_shift;
+        let far = !(-CLOCK_JUMP_MS..=SMALL_CLOCK_CHANGE_MS).contains(&jump);
+        let again = jump.abs() > CLOCK_JUMP_MS || zone != self.clock_zone;
+        self.clock_shift = shift;
+        self.clock_zone = zone;
+        for idx in 0..self.rules.len() {
+            let Some(due) = self.rules[idx].clock_due.filter(|_| self.rules[idx].def.enabled) else {
+                continue;
+            };
+            if due > wall || far {
+                if again {
+                    self.schedule_clock_rule(idx, wall);
+                }
+                continue;
+            }
+            self.rules[idx].clock_fired = Some(due);
+            self.schedule_clock_rule(idx, wall);
+            self.fire_schedule(idx, due);
+        }
+    }
+
+    fn fire_schedule(&mut self, idx: usize, scheduled_at: i64) {
+        let fire = Firing {
+            payload: json!({ "scheduledAt": scheduled_at }),
+            desc: "schedule".to_string(),
+            hop: 0,
+            taint: TaintMap::new(),
+            vars: self.fresh_vars(),
+        };
+        self.offer_trigger(idx, fire);
+    }
+
     fn schedule_rule_next(&mut self, rule_idx: usize, after_ms: i64) {
         let token = self.alloc_token();
-        let now = now_ms();
+        if matches!(&self.rules[rule_idx].def.trigger.kind, TriggerKind::Schedule(s) if s.uses_the_clock()) {
+            self.rules[rule_idx].sched_token = token;
+            self.schedule_clock_rule(rule_idx, self.host.wall_ms());
+            return;
+        }
+        let now = steady_ms();
         let floor = after_ms.max(now);
         let (name, enabled, due) = {
             let rt = &mut self.rules[rule_idx];
@@ -2435,7 +2511,7 @@ impl Scheduler {
                 rt.debounce_pending = Some(fire);
                 rt.def.name.clone()
             };
-            let due = now_ms().saturating_add(debounce_ms as i64);
+            let due = steady_ms().saturating_add(debounce_ms as i64);
             self.push_timer(
                 due,
                 TimerKind::Debounce {
@@ -2457,10 +2533,10 @@ impl Scheduler {
             self.hold_missed(idx, fire);
             return;
         }
-        let now = now_ms();
+        let now = steady_ms();
         if let Some(throttle_ms) = self.rules[idx].def.throttle_ms
             && let Some(last) = self.rules[idx].last_run
-            && now.saturating_sub(last) < throttle_ms as i64
+            && now.saturating_sub(last.steady) < throttle_ms as i64
         {
             self.rules[idx].last_result = Some("skipped: throttled".to_string());
             return;
@@ -2468,7 +2544,7 @@ impl Scheduler {
         if !skip_cooldown
             && let Some(cooldown_ms) = self.rules[idx].def.cooldown_ms
             && let Some(last_fin) = self.rules[idx].last_finished
-            && now.saturating_sub(last_fin) < cooldown_ms as i64
+            && now.saturating_sub(last_fin.steady) < cooldown_ms as i64
         {
             self.rules[idx].last_result = Some("skipped: cooldown".to_string());
             return;
@@ -2515,8 +2591,7 @@ impl Scheduler {
         }
     }
 
-    fn process_due_timers(&mut self) {
-        let now = now_ms();
+    fn process_due_timers(&mut self, now: i64) {
         while let Some(top) = self.timers.peek() {
             if top.due_ms > now {
                 break;
@@ -2533,14 +2608,7 @@ impl Scheduler {
                         continue;
                     }
                     self.schedule_rule_next(idx, now.max(entry.due_ms));
-                    let fire = Firing {
-                        payload: json!({ "scheduledAt": entry.due_ms }),
-                        desc: "schedule".to_string(),
-                        hop: 0,
-                        taint: TaintMap::new(),
-                        vars: self.fresh_vars(),
-                    };
-                    self.offer_trigger(idx, fire);
+                    self.fire_schedule(idx, now_ms() - (steady_ms() - entry.due_ms));
                 }
                 TimerKind::Debounce { rule, token } => {
                     let Some(&idx) = self.rule_index.get(&rule) else {
@@ -2709,7 +2777,7 @@ impl Scheduler {
         let (rule_name, steps) = {
             let rt = &mut self.rules[rule_idx];
             if !dry {
-                rt.last_run = Some(start_ms);
+                rt.last_run = Some(Stamp { wall: start_ms, steady: steady_ms() });
                 if locked_run {
                     rt.locked_run = true;
                 }
@@ -2743,6 +2811,7 @@ impl Scheduler {
             internal: false,
             hop,
             start_ms,
+            started: Instant::now(),
             payload,
             steps_results: HashMap::new(),
             locals: HashMap::new(),
@@ -2844,6 +2913,7 @@ impl Scheduler {
             internal: true,
             hop,
             start_ms: now_ms(),
+            started: Instant::now(),
             payload,
             steps_results,
             locals,
@@ -3023,7 +3093,7 @@ impl Scheduler {
                     run.wait = WaitState::Sleeping(token);
                     push_step_record(run, format!("sleep {ms}ms"), "ok".to_string());
                 }
-                let due = now_ms().saturating_add(*ms as i64);
+                let due = steady_ms().saturating_add(*ms as i64);
                 self.push_timer(due, TimerKind::RunResume { run_id, token });
                 StepControl::Parked
             }
@@ -3595,7 +3665,7 @@ impl Scheduler {
                     };
                 }
                 self.waiters.entry(message.clone()).or_default().push(run_id);
-                let due = now_ms().saturating_add(*timeout_ms as i64);
+                let due = steady_ms().saturating_add(*timeout_ms as i64);
                 self.push_timer(due, TimerKind::WaitTimeout { run_id, token });
                 StepControl::Parked
             }
@@ -3706,7 +3776,7 @@ impl Scheduler {
                                 parent_call: Some((run_id, token)),
                                 call_chain: Some(caller_chain),
                             });
-                            let due = now_ms().saturating_add(wait_timeout_ms as i64);
+                            let due = steady_ms().saturating_add(wait_timeout_ms as i64);
                             self.push_timer(due, TimerKind::CallTimeout { run_id, token });
                             return StepControl::Parked;
                         }
@@ -3743,7 +3813,7 @@ impl Scheduler {
                         target_rule: rule.clone(),
                     };
                 }
-                let due = now_ms().saturating_add(wait_timeout_ms as i64);
+                let due = steady_ms().saturating_add(wait_timeout_ms as i64);
                 self.push_timer(due, TimerKind::CallTimeout { run_id, token });
                 StepControl::Parked
             }
@@ -3779,7 +3849,7 @@ impl Scheduler {
                     rt.debounce_token = dt;
                     rt.missed_while_paused = None;
                     rt.queue.clear();
-                    self.schedule_rule_next(ridx, now_ms());
+                    self.schedule_rule_next(ridx, steady_ms());
                 }
                 self.record_and_advance(run_id, format!("reset {rule}"), "ok");
                 StepControl::Continue
@@ -3881,7 +3951,7 @@ impl Scheduler {
                     };
                 }
                 let wait_timeout_ms = step.timeout_ms.unwrap_or(MAX_ACTION_TIMEOUT_MS);
-                let due = now_ms().saturating_add(wait_timeout_ms as i64);
+                let due = steady_ms().saturating_add(wait_timeout_ms as i64);
                 self.push_timer(due, TimerKind::ParallelTimeout { run_id, token });
                 StepControl::Parked
             }
@@ -4260,7 +4330,7 @@ impl Scheduler {
                 );
                 run.wait = WaitState::Retrying(token);
             }
-            let due = now_ms().saturating_add(rt.backoff_ms as i64);
+            let due = steady_ms().saturating_add(rt.backoff_ms as i64);
             self.push_timer(due, TimerKind::RunRetry { run_id, token });
             return;
         }
@@ -4349,8 +4419,8 @@ impl Scheduler {
             });
         }
 
-        let end_ms = now_ms();
-        let elapsed = end_ms.saturating_sub(run.start_ms);
+        let elapsed = run.started.elapsed().as_millis() as i64;
+        let end_ms = run.start_ms.saturating_add(elapsed);
         let locked_tag = if run.locked_run { " [locked]" } else { "" };
         let log_res = classify_result(&result);
         self.host.log(
@@ -4386,7 +4456,7 @@ impl Scheduler {
         if let Some(ridx) = ridx_opt {
             let rt = &mut self.rules[ridx];
             if !run.dry {
-                rt.last_finished = Some(end_ms);
+                rt.last_finished = Some(Stamp::now());
                 rt.last_result = Some(result.clone());
             }
             rt.push_history(record);
@@ -4592,8 +4662,8 @@ impl Scheduler {
                 result: format!("... {} more", run.suppressed_records),
             });
         }
-        let end_ms = now_ms();
-        let elapsed = end_ms.saturating_sub(run.start_ms);
+        let elapsed = run.started.elapsed().as_millis() as i64;
+        let end_ms = run.start_ms.saturating_add(elapsed);
         self.host.log(
             GateLogLevel::Info,
             &format!(
@@ -4625,7 +4695,7 @@ impl Scheduler {
         if let Some(ridx) = ridx_opt {
             let rt = &mut self.rules[ridx];
             if !run.dry {
-                rt.last_finished = Some(end_ms);
+                rt.last_finished = Some(Stamp::now());
                 rt.last_result = Some(reason.to_string());
             }
             rt.push_history(record);
@@ -4731,7 +4801,7 @@ impl Scheduler {
         self.vars_dirty = true;
         if !self.vars_save_scheduled {
             self.vars_save_scheduled = true;
-            let due = now_ms().saturating_add(SAVE_VARS_DEBOUNCE_MS);
+            let due = steady_ms().saturating_add(SAVE_VARS_DEBOUNCE_MS);
             self.push_timer(due, TimerKind::SaveVars);
         }
     }
@@ -4902,7 +4972,7 @@ impl Scheduler {
                 name: rt.def.name.clone(),
                 enabled: rt.def.enabled,
                 trigger: rt.def.trigger.summary.clone(),
-                last_run: rt.last_run,
+                last_run: rt.last_run.map(|s| s.wall),
                 last_result: rt.last_result.clone(),
                 running,
                 locked_run: rt.locked_run,
@@ -5541,6 +5611,10 @@ fn trigger_log_desc(desc: &str) -> &str {
     }
 }
 
+fn steady_ms() -> i64 {
+    crate::native::tick_count64()
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -5623,6 +5697,7 @@ mod tests {
         vars: Mutex<String>,
         on_ipc: Mutex<Option<GateEngine>>,
         hold_log: Mutex<Option<HeldLog>>,
+        clock_moved: std::sync::atomic::AtomicI64,
     }
 
     type HeldLog = (String, mpsc::Sender<()>, mpsc::Receiver<()>);
@@ -5698,6 +5773,9 @@ mod tests {
         fn save_vars(&self, vars_json: &str) -> bool {
             *self.vars.lock().unwrap() = vars_json.to_string();
             true
+        }
+        fn wall_ms(&self) -> i64 {
+            now_ms() + self.clock_moved.load(Ordering::Acquire)
         }
     }
 
@@ -6000,6 +6078,50 @@ step = [{ powershell = { command = "if ($args[0] -like '*Start-Process*') { exit
         thread::sleep(Duration::from_millis(4_500).saturating_sub(asked_at.elapsed()));
         release.0.send(()).unwrap();
         assert_eq!(rig.result("step"), "ok");
+    }
+
+    #[test]
+    fn a_message_that_came_in_time_beats_the_wait_timeout() {
+        let _why = br_testwhy::why!("0.8.0 gate wave 2: wait_for and parallel ended with 'timed out' although the message or the last branch had arrived in time, when the scheduler was held up past the timeout; what already waits is handled before the timers");
+        let web = HeldServer::start();
+        let get = |path: &str| format!("{{ http = {{ url = \"http://{}/{path}\" }} }}", web.addr);
+        let rig = Rig::new("intime", &format!(
+            "[[rule]]\nname = \"both\"\ntrigger = {{ active = true }}\nstep = [{{ timeout = \"4s\", parallel = [[{}]] }}]\n[[rule]]\nname = \"wait\"\ntrigger = {{ active = true }}\nstep = [{{ wait_for = {{ message = \"m\", timeout = \"4s\" }} }}]\n[[rule]]\nname = \"send\"\ntrigger = {{ active = true }}\nstep = [{}, {{ emit = \"m\" }}]\n[[rule]]\nname = \"block\"\ntrigger = {{ idle = true }}\nstep = []\n",
+            get("branch"), get("send")
+        ));
+        rig.engine.event(GateEvent::Active);
+        web.wait_for(&["/branch", "/send"]);
+        let waits_since = Instant::now();
+        let (held, release) = (mpsc::channel(), mpsc::channel());
+        *rig.host.hold_log.lock().unwrap() = Some(("gate run block".to_string(), held.0, release.1));
+        rig.engine.event(GateEvent::Idle);
+        held.1.recv_timeout(Duration::from_secs(20)).expect("the scheduler thread is held in its log call");
+        web.answer("/branch");
+        web.answer("/send");
+        thread::sleep(Duration::from_millis(4_500).saturating_sub(waits_since.elapsed()));
+        release.0.send(()).unwrap();
+        assert_eq!((rig.result("both").as_str(), rig.result("wait").as_str()), ("ok", "ok"));
+    }
+
+    #[test]
+    fn a_clock_change_neither_repeats_nor_skips_a_timed_rule_d13() {
+        let _why = br_testwhy::why!("D13: timers ran on the wall clock, so a clock set back stopped every running timer and cooldown for that long and let at and cron rules run twice; timers use a steady clock, a rule for a clock time follows the clock and keeps the time it last ran for");
+        let at = (Local::now() + chrono::Duration::minutes(5)).format("%H:%M").to_string();
+        let rig = Rig::new("clock", &format!("[[rule]]\nname = \"at\"\ntrigger = {{ schedule = {{ at = \"{at}\" }} }}\nstep = [{{ notify = {{ text = \"at\" }} }}]\n"));
+        let set_clock = |minutes: i64| {
+            rig.host.clock_moved.store(minutes * 60_000, Ordering::Release);
+            for _ in 0..3 {
+                rig.engine.event(GateEvent::Active);
+                thread::sleep(Duration::from_millis(100));
+            }
+            rig.host.notes.lock().unwrap().len()
+        };
+        assert_eq!(set_clock(0), 0);
+        assert_eq!(set_clock(6), 1, "a small step forward past the time still runs it");
+        assert_eq!(set_clock(0), 1);
+        assert_eq!(set_clock(6), 1, "the same time does not run twice");
+        assert_eq!(set_clock(-60), 1);
+        assert_eq!(set_clock(60), 1, "a time the clock jumped over is left out");
     }
 
     #[test]

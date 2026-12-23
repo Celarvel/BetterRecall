@@ -370,6 +370,10 @@ pub enum ScheduleSpec {
 }
 
 impl ScheduleSpec {
+    pub fn uses_the_clock(&self) -> bool {
+        !matches!(self, ScheduleSpec::Every { .. })
+    }
+
     pub fn next_due_ms(&self, after_ms: i64) -> Option<i64> {
         self.next_due_in(&Local, after_ms)
     }
