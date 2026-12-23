@@ -2631,6 +2631,14 @@ impl EncryptedStore {
     }
 
     // LOCK: user_delete comes before purge_gate and wl. While it is held no delete by the user is between its first row and its notice.
+    pub(crate) fn try_between_user_deletes(&self) -> Option<MutexGuard<'_, ()>> {
+        match self.user_delete.try_lock() {
+            Ok(g) => Some(g),
+            Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+
     pub(crate) fn between_user_deletes(&self) -> MutexGuard<'_, ()> {
         self.user_delete.lock().unwrap_or_else(|e| e.into_inner())
     }
