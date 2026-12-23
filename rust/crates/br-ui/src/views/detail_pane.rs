@@ -219,8 +219,10 @@ pub fn render_detail_pane(
         .max_h(px(38.0))
         .overflow_hidden()
         .child(
-            body_strong(item.display_title().to_string())
+            body_strong(breakable(item.display_title()))
                 .line_height(px(19.0))
+                .line_clamp(2)
+                .text_ellipsis()
                 .text_color(t.text_primary),
         );
 
@@ -358,7 +360,7 @@ pub fn render_detail_pane(
                             .child(body_strong(tr("On-screen text")).text_color(t.text_primary))
                             .child(v_flex().w_full().gap(px(8.0)).children(
                                 ocr_text.into_iter().map(|para| {
-                                    body(para)
+                                    body(breakable(&para))
                                         .w_full()
                                         .line_height(px(19.0))
                                         .text_color(t.text_primary)
@@ -373,7 +375,7 @@ pub fn render_detail_pane(
                             .gap(px(4.0))
                             .child(body_strong(tr("Transcript")).text_color(t.text_primary))
                             .child(
-                                body(state.detail_text.clone()).text_color(t.text_primary),
+                                body(breakable(&state.detail_text)).text_color(t.text_primary),
                             ),
                     )
                 }),
@@ -389,6 +391,32 @@ fn is_junk_char(c: char) -> bool {
             | 0x2500..=0x25FF
             | 0x200B..=0x200F
             | 0xFE00..=0xFE0F)
+}
+
+const LONG_WORD: usize = 24;
+const BREAK_EVERY: usize = 12;
+
+pub fn breakable(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for word in text.split_inclusive(char::is_whitespace) {
+        if word.chars().count() <= LONG_WORD {
+            out.push_str(word);
+            continue;
+        }
+        let mut since = 0;
+        let mut chars = word.chars().peekable();
+        while let Some(c) = chars.next() {
+            out.push(c);
+            since += 1;
+            let between = c.is_ascii_graphic() && chars.peek().is_some_and(char::is_ascii_graphic);
+            let separator = matches!(c, '\\' | '/' | '_' | '-' | '.' | '&' | '=' | '?');
+            if between && (separator || since >= BREAK_EVERY) {
+                out.push('\u{200B}');
+                since = 0;
+            }
+        }
+    }
+    out
 }
 
 pub fn ocr_paragraphs(text: &str) -> Vec<String> {
