@@ -546,6 +546,7 @@ impl CommandProcessor {
     pub const ERR_PURGED_DURING: &'static str =
         "A purge ran during the export; nothing was written.";
     pub const ERR_REPLAY_OFF: &'static str = "Instant replay is off.";
+    pub const ERR_NOT_IN_LITE: &'static str = "Not in BetterRecall Lite.";
 
     pub const REPLAY_PURGE_REFUSALS: [&'static str; 2] = [
         "Purge all is running.",
@@ -4880,6 +4881,9 @@ impl CommandProcessor {
             Err(AgentError::InvalidOperation(ref m)) if m == Self::ERR_REPLAY_OFF => {
                 Log::info(&format!("replay {sub_lower}: instant replay is off"));
                 Reply::err(Self::ERR_REPLAY_OFF)
+            }
+            Err(AgentError::InvalidOperation(ref m)) if m == Self::ERR_NOT_IN_LITE => {
+                Reply::err(Self::ERR_NOT_IN_LITE)
             }
             Err(AgentError::NotFound) => Reply::err(Self::ERR_NOT_FOUND),
             Err(e) => {

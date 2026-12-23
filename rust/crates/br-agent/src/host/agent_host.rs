@@ -6859,9 +6859,11 @@ impl AgentControl for AgentHost {
     }
 
     fn save_replay(&self, ct: &CancelToken) -> Result<ReplayClip, AgentError> {
-        if !self.settings().replay.enabled {
+        let s = self.settings();
+        if !s.replay.enabled {
+            let lite = br_contracts::Edition::parse(&s.inference.edition) == br_contracts::Edition::Lite;
             return Err(AgentError::InvalidOperation(
-                "Instant replay is off.".to_string(),
+                if lite { br_core::CommandProcessor::ERR_NOT_IN_LITE } else { br_core::CommandProcessor::ERR_REPLAY_OFF }.to_string(),
             ));
         }
         let capture = self

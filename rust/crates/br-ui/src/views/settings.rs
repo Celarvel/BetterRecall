@@ -2035,6 +2035,7 @@ impl SettingsShellView {
             }
             SettingKind::Bool => {
                 let checked = get_bool(self.displayed_settings(d.key), d.key)
+                    && crate::views::edition::key_reason(d.key, &self.editor.working).is_none()
                     && !dev_mode_locks(d.key, || self.dev_mode_active());
                 let weak = cx.entity().downgrade();
                 let key = d.key;
@@ -2162,6 +2163,8 @@ impl SettingsShellView {
                     } else {
                         get_string(shown, d.key)
                     };
+                    let cur_val = crate::views::edition::fixed_value(d.key, &self.editor.working)
+                        .map_or(cur_val, str::to_string);
                     let cur_val = shown_choice(d.key, &cur_val, self.pw_status.hello_available);
                     let cur_label = d
                         .choices
@@ -5114,7 +5117,7 @@ impl SettingsShellView {
                     .into_any_element(),
                 );
             }
-            if audio.models_missing {
+            if audio.models_missing && crate::views::edition::hears(&self.editor.working) {
                 cards.push(
                     FluentInfoBar::new(
                         "settings-audio-models-missing",
@@ -5330,7 +5333,10 @@ impl SettingsShellView {
             {
                 continue;
             }
-            let warning = if d.key == "privacy.nsfwLevel" && !head_available {
+            let warning = if d.key == "privacy.nsfwLevel"
+                && !head_available
+                && crate::views::edition::fixed_value(d.key, &self.editor.working).is_none()
+            {
                 Some(crate::views::engine_choice::NSFW_LEVEL_NO_HEAD)
             } else {
                 d.warning
@@ -5643,7 +5649,7 @@ impl SettingsShellView {
             });
         if let Some(s) = sub {
             if label.is_none() {
-                card = card.description(tr(s.description));
+                card = card.description(crate::views::edition::category_text(s.id, s.description, &self.editor.working));
             }
             if matches!(s.target, SubTarget::MainPage(_)) {
                 card = card.action_glyph(OPEN_IN_NEW);

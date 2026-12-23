@@ -544,8 +544,11 @@ pub fn render_home_page(
     );
 
     let nav_shortcuts = callbacks.on_navigate.clone();
+    let replays_on =
+        crate::views::edition::is_on(br_contracts::Feature::InstantReplay, &settings);
     let shortcut_rows: Vec<(&'static str, String)> = SHORTCUT_ACTIONS
         .iter()
+        .filter(|(action, ..)| crate::views::shortcuts::shortcut_shown(action, replays_on))
         .filter_map(|(action, label, always)| {
             let keys = settings.hotkeys.get(action);
             if keys.is_empty() && !always {

@@ -60,6 +60,7 @@ pub fn key_feature(key: &str) -> Option<Feature> {
     Some(match key {
         k if k.starts_with("replay.") => Feature::InstantReplay,
         k if k.starts_with("audio.") => Feature::Audio,
+        "privacy.nsfwLevel" | "privacy.nsfwThreshold" => Feature::ImageSearch,
         k if k.starts_with("privacy.nsfw") => Feature::NsfwFilter,
         "privacy.redactNames" | "privacy.redactAddresses" => Feature::NameRedaction,
         "inference.imageTokens" | "inference.embeddingModel" => Feature::ImageSearch,
@@ -68,6 +69,34 @@ pub fn key_feature(key: &str) -> Option<Feature> {
         k if k.starts_with("capture.") && k != "capture.consented" => Feature::ScreenCapture,
         _ => return None,
     })
+}
+
+pub fn fixed_value(key: &str, s: &Settings) -> Option<&'static str> {
+    (key == "privacy.nsfwLevel" && !is_on(Feature::ImageSearch, s)).then_some("balanced")
+}
+
+pub fn panic_text(s: &Settings) -> &'static str {
+    if is_on(Feature::InstantReplay, s) {
+        tr("Clears the replay buffer, queues and preview cache from memory and flushes the database log. If panic purge minutes is set, it also deletes that many recent minutes.")
+    } else {
+        tr("Clears queues and the preview cache from memory and flushes the database log. If panic purge minutes is set, it also deletes that many recent minutes.")
+    }
+}
+
+pub fn shortcut_text(spec: &crate::views::settings_schema::ShortcutSpec, s: &Settings) -> &'static str {
+    if spec.action == "panic" && !is_on(Feature::InstantReplay, s) {
+        tr("Clear the queues from memory at once.")
+    } else {
+        tr(spec.description)
+    }
+}
+
+pub fn category_text(id: &str, description: &'static str, s: &Settings) -> &'static str {
+    if id == "shortcuts" && !is_on(Feature::InstantReplay, s) {
+        tr("Search, pause and panic shortcuts")
+    } else {
+        tr(description)
+    }
 }
 
 pub fn group_feature(group: &str) -> Option<Feature> {
@@ -86,7 +115,7 @@ pub fn key_reason(key: &str, s: &Settings) -> Option<String> {
 
 pub fn audio_models_reason(key: &str, s: &Settings, models_missing: bool) -> Option<String> {
     let audio_key = key == "audio.system" || key == "audio.mic";
-    (audio_key && models_missing && !s.get_bool(key).unwrap_or(false))
+    (audio_key && models_missing && hears(s) && !s.get_bool(key).unwrap_or(false))
         .then(|| tr("Needs the speech models").to_string())
 }
 
@@ -144,6 +173,50 @@ mod tests {
         assert!(search_hint(&s).contains("heard") && ask_hint(&s).contains("heard"));
         s.inference.edition = "lite".to_string();
         assert!(!search_hint(&s).contains("heard") && !ask_hint(&s).contains("heard"));
+    }
+
+    #[test]
+    fn lite_audio_page_names_no_speech_models_f14() {
+        let _why = br_testwhy::why!("F14: the audio rows in Lite said they need the speech models; audio_models_reason is empty where the edition has no audio");
+        let mut s = Settings::default();
+        s.inference.edition = "lite".to_string();
+        assert_eq!(None, audio_models_reason("audio.system", &s, true));
+        assert_eq!(None, audio_models_reason("audio.mic", &s, true));
+    }
+
+    #[test]
+    fn lite_filter_strength_is_balanced_and_fixed_f13() {
+        let _why = br_testwhy::why!("F13: Lite showed Strongest and an active search-vector sensitivity, both without effect; fixed_value shows balanced and only the image filter settings stay active");
+        use crate::views::settings_schema::find_descriptor;
+        let enabled = |key: &str, s: &Settings| find_descriptor(key).unwrap().is_enabled(s);
+        for level in ["fast", "strongest"] {
+            let mut s = Settings::default();
+            s.privacy.nsfw_filter = true;
+            s.privacy.nsfw_level = level.to_string();
+            assert_eq!(None, fixed_value("privacy.nsfwLevel", &s));
+            assert!(enabled("privacy.nsfwLevel", &s) && enabled("privacy.nsfwThreshold", &s));
+            s.inference.edition = "lite".to_string();
+            assert_eq!(Some("balanced"), fixed_value("privacy.nsfwLevel", &s));
+            assert!(!enabled("privacy.nsfwLevel", &s) && !enabled("privacy.nsfwThreshold", &s));
+            assert!(enabled("privacy.nsfwPrecision", &s), "{level}");
+            s.privacy.nsfw_filter = false;
+            assert!(!enabled("privacy.nsfwPrecision", &s), "{level}");
+        }
+    }
+
+    #[test]
+    fn lite_texts_name_no_replay_f15() {
+        let _why = br_testwhy::why!("F15: the Danger zone, the panic shortcut and the Shortcuts category named the replay buffer in Lite, which has none");
+        use crate::views::settings_schema::{SHORTCUT_SPECS, SUB_CATEGORIES};
+        let panic = SHORTCUT_SPECS.iter().find(|x| x.action == "panic").unwrap();
+        let cat = SUB_CATEGORIES.iter().find(|x| x.id == "shortcuts").unwrap();
+        let mut s = Settings::default();
+        for lite in [false, true] {
+            s.inference.edition = if lite { "lite" } else { "full" }.to_string();
+            for text in [panic_text(&s), shortcut_text(panic, &s), category_text(cat.id, cat.description, &s)] {
+                assert_eq!(!lite, text.contains("replay"), "{text}");
+            }
+        }
     }
 
     #[test]

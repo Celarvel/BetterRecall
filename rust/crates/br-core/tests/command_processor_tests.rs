@@ -1076,6 +1076,21 @@ fn replay_save_when_replay_off_returns_exact_error_b2() {
 }
 
 #[test]
+fn replay_save_in_lite_names_the_edition_f15() {
+    let _why = br_testwhy::why!("F15: replay save in BetterRecall Lite answered that instant replay is off, as if it could be turned on; the reply names the edition");
+    let f = CmdFixture::new();
+    let mut ui_s = CmdFixture::ui_sess();
+    *f.agent.on_save_replay.lock().unwrap() = Some(Box::new(|_| {
+        Err(br_core::AgentError::InvalidOperation(
+            CommandProcessor::ERR_NOT_IN_LITE.to_string(),
+        ))
+    }));
+    let (ok, _, err) = f.call(&mut ui_s, "replay save");
+    assert!(!ok);
+    assert_eq!(Some("Not in BetterRecall Lite."), err.as_deref());
+}
+
+#[test]
 fn replay_export_marks_export_running_for_auto_update_s3_10() {
     let _why = br_testwhy::why!("S3-10 (13f64ff): replay export did not block silent auto-update; ActiveExportGuard must set is_export_running while exporting (agents.md 5)");
     let f = Arc::new(CmdFixture::new());
