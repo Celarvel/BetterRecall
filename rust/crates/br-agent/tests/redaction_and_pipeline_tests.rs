@@ -4226,6 +4226,52 @@ fn a_load_that_never_ends_counts_as_failing() {
 }
 
 #[test]
+fn a_read_by_a_worker_with_old_settings_is_done_again_once() {
+    let _why = br_testwhy::why!("B20-P2: when the text engine changed while a worker was starting, the screen was read with the old settings and marked as checked; a read that finds a restart pending is dropped and grabbed again, once, by the new worker");
+    let launcher = FakeWorker::new();
+    let sup = WorkerSupervisor::new(launcher.clone(), std::path::PathBuf::from("x"), || 120);
+    let change = Arc::new(AtomicBool::new(true));
+    let (sup_cb, change_cb) = (Arc::downgrade(&sup), change.clone());
+    launcher.set_handler(move |req, _| {
+        if req.op == "ocr" && change_cb.swap(false, Ordering::AcqRel) {
+            sup_cb.upgrade().unwrap().request_restart("ocr.engine");
+        }
+        None
+    });
+    let client = Arc::new(WorkerClient::new(sup.clone()));
+    let store = FakeStore::new();
+    let st_cb = store.clone();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(p3_settings),
+        Arc::new(|_| {}),
+        Some(Arc::new(WorkerKeyframeReader::new(client))),
+        Some(Arc::new(RedactionMasks::new())),
+        None,
+    );
+    let asked = Arc::new(AtomicUsize::new(0));
+    let asked_cb = asked.clone();
+    pipe.set_ocr_dropped(Some(Arc::new(move |_| {
+        asked_cb.fetch_add(1, Ordering::AcqRel);
+    })));
+    pipe.track_monitors(&[0]);
+    pipe.post(white_grab(0, 64, 32, None, 1, None));
+    assert!(until(|| asked.load(Ordering::Acquire) + pipe.kept() as usize == 1, Duration::from_secs(20)));
+    assert_eq!(0, pipe.kept());
+    assert!(pipe.monitor_unchecked(0));
+    for n in 2..5u64 {
+        pipe.post(white_grab(0, 64, 32, None, n, None));
+        assert!(until(|| pipe.kept() as u64 == n - 1, Duration::from_secs(20)), "grab {n}");
+    }
+    assert!(!pipe.monitor_unchecked(0));
+    assert_eq!(1, asked.load(Ordering::Acquire));
+    assert_eq!(2, launcher.starts());
+    assert!(!pipe.ocr_health().failing() && !sup.restart_pending());
+    pipe.stop();
+    sup.dispose();
+}
+
+#[test]
 fn full_queue_keeps_the_newest_grab_so_the_screen_gets_checked() {
     let _why = br_testwhy::why!("fd6d97b: a full OCR queue dropped new grabs leaving screens unchecked; superseding with the newest grab ensures the monitor becomes checked (agents.md 5)");
     let reader = BlockedReader::new();

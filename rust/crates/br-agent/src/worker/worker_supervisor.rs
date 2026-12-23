@@ -941,6 +941,19 @@ impl WorkerSupervisor {
             self.check_idle();
             return;
         }
+        self.start_drain();
+    }
+
+    // LOCK: the drain takes the pending restart, so a read that finds one starts at most one drain, and `ensure` holds the next read until the new worker runs.
+    pub fn drain_if_pending(self: &Arc<Self>) -> bool {
+        let pending = self.restart_pending();
+        if pending && !self.inner.disposed.load(Ordering::Acquire) {
+            self.start_drain();
+        }
+        pending
+    }
+
+    fn start_drain(self: &Arc<Self>) {
         if self.inner.draining.swap(true, Ordering::AcqRel) {
             return;
         }
