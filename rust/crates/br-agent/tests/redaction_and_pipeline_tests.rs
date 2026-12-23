@@ -3014,6 +3014,7 @@ fn the_boxes_of_a_read_are_there_before_its_monitor_counts_as_checked() {
             if !state.any() {
                 break;
             }
+            thread::sleep(Duration::from_millis(1));
         }
         assert!(!cs.masks().contains(&CaptureService::MASK_EVERYTHING));
         assert_eq!(1, boxes.get(0).len());
