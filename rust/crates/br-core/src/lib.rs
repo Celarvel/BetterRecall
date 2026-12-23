@@ -67,7 +67,7 @@ pub use settings_guard::{GUARD_KEY_LABEL, GUARD_META_KEY, GuardCheckOutcome, Set
 pub use settings_store::SettingsStore;
 pub use sqlite::{Connection, SqliteError, Statement, Transaction, Value};
 pub use store::{
-    BinaryVectorIndex, CaptureExporter, EncryptedStore, ExportJournal, GATE_VARS_META_KEY, Ids, StaleOcrRow,
+    BinaryVectorIndex, CaptureExporter, EncryptedStore, ExportJournal, GATE_VARS_META_KEY, Ids, RedactedPicture, StaleOcrRow,
     StoreError, VectorCandidate, VectorFilter, VectorIndex,
 };
 pub use traits::{

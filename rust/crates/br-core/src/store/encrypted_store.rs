@@ -42,6 +42,12 @@ pub struct SetAsideRow {
     pub at: (i64, i64),
 }
 
+// PRIVACY: screens that were never read are offered too; replay frames carry the same mark, but their video cannot be redacted this way.
+const STALE_OCR: &str = "kind IN (0, 2) AND state = 1 AND has_keyframe = 1
+     AND (ocr_rev IS NULL OR (ocr_rev = $unread AND kind = 0)
+          OR (ocr_rev <> $cur AND ocr_rev <> $unread AND ocr_rev <> $win AND ocr_rev NOT GLOB $better
+              AND ocr_rev <> $failed AND ocr_rev NOT GLOB $fbetter))";
+
 type JobRow = (i64, String, i32, Option<String>, Option<String>, bool, bool, bool);
 
 pub const NEAR_DUP_MAX_CHANGE: f64 = 25.0;
@@ -165,6 +171,14 @@ pub struct StaleOcrRow {
     pub id: String,
     pub title: String,
     pub app: String,
+    pub unread: bool,
+}
+
+pub struct RedactedPicture<'a> {
+    pub bytes: &'a [u8],
+    pub mime: &'a str,
+    pub width: i32,
+    pub height: i32,
 }
 
 impl EncryptedStore {
@@ -1020,18 +1034,18 @@ impl EncryptedStore {
     }
 
     pub fn count_stale_ocr(&self, cur: &str) -> Result<i64, StoreError> {
+        let better = br_contracts::ocr_models::better_ocr_revs(cur);
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;
         Ok(r.query_scalar_i64(
-            "SELECT count(*) FROM captures
-             WHERE kind IN (0, 2) AND state = 1 AND has_keyframe = 1
-               AND (ocr_rev IS NULL OR (ocr_rev <> $cur AND ocr_rev <> $unread AND ocr_rev <> $win
-                    AND ocr_rev NOT GLOB $better))",
+            &format!("SELECT count(*) FROM captures WHERE {STALE_OCR}"),
             &[
                 ("$cur", Value::Text(cur)),
                 ("$unread", Value::Text(br_contracts::ocr_models::UNREAD_OCR_REV)),
                 ("$win", Value::Text(br_contracts::ocr_models::WINDOWS_OCR_REV)),
-                ("$better", Value::Text(br_contracts::ocr_models::better_ocr_revs(cur))),
+                ("$better", Value::Text(better)),
+                ("$failed", Value::Text(&br_contracts::ocr_models::unread_failed_rev(cur))),
+                ("$fbetter", Value::Text(&br_contracts::ocr_models::unread_failed_rev(better))),
             ],
         )?
         .unwrap_or(0))
@@ -1043,18 +1057,17 @@ impl EncryptedStore {
         }
         let rl = self.rl.lock().expect("rl");
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;
-        let mut stmt = r.prepare(
-            "SELECT rid, id, title, app FROM captures
-             WHERE kind IN (0, 2) AND state = 1 AND has_keyframe = 1
-               AND (ocr_rev IS NULL OR (ocr_rev <> $cur AND ocr_rev <> $unread AND ocr_rev <> $win
-                    AND ocr_rev NOT GLOB $better))
-             ORDER BY rid ASC LIMIT $limit",
-        )?;
+        let better = br_contracts::ocr_models::better_ocr_revs(cur);
+        let mut stmt = r.prepare(&format!(
+            "SELECT rid, id, title, app, ocr_rev FROM captures WHERE {STALE_OCR} ORDER BY rid ASC LIMIT $limit"
+        ))?;
         stmt.bind_all(&[
             ("$cur", Value::Text(cur)),
             ("$unread", Value::Text(br_contracts::ocr_models::UNREAD_OCR_REV)),
             ("$win", Value::Text(br_contracts::ocr_models::WINDOWS_OCR_REV)),
-            ("$better", Value::Text(br_contracts::ocr_models::better_ocr_revs(cur))),
+            ("$better", Value::Text(better)),
+            ("$failed", Value::Text(&br_contracts::ocr_models::unread_failed_rev(cur))),
+            ("$fbetter", Value::Text(&br_contracts::ocr_models::unread_failed_rev(better))),
             ("$limit", Value::Int64(limit as i64)),
         ])?;
         let mut out = Vec::new();
@@ -1064,9 +1077,81 @@ impl EncryptedStore {
                 id: stmt.get_string(1)?,
                 title: stmt.get_string(2)?,
                 app: stmt.get_string(3)?,
+                unread: stmt
+                    .get_opt_string(4)?
+                    .is_some_and(|r| br_contracts::ocr_models::is_unread_rev(&r)),
             });
         }
         Ok(out)
+    }
+
+    // PRIVACY: the row keeps its unread mark; only replace_capture_text takes it away, after the redacted picture is stored. UPDATE, never INSERT, so a purged picture or one in a file set aside does not come back.
+    pub fn redact_unread_capture(
+        &self,
+        rid: i64,
+        id: &str,
+        title: &str,
+        picture: Option<&RedactedPicture<'_>>,
+    ) -> Result<bool, StoreError> {
+        let mut st = self.wl.lock();
+        st.check_open()?;
+        let month = {
+            let mut stmt = st.w()?.prepare(
+                "SELECT kf_month, ocr_rev FROM captures
+                 WHERE rid=$rid AND id=$id AND state=1 AND has_keyframe=1 AND kf_month IS NOT NULL AND ocr_rev IS NOT NULL",
+            )?;
+            stmt.bind_all(&[("$rid", Value::Int64(rid)), ("$id", Value::Text(id))])?;
+            if !stmt.step()? || !br_contracts::ocr_models::is_unread_rev(&stmt.get_string(1)?) {
+                return Ok(false);
+            }
+            stmt.get_string(0)?
+        };
+        if picture.is_some() {
+            if self.kf_conn(&mut st, &month, false)?.is_none() {
+                return Ok(false);
+            }
+            // PRIVACY: a rebuild that already copied the old picture would bring it back.
+            if st.rebuild.as_ref().is_some_and(|r| r.month == month && r.last >= rid) {
+                Self::abort_rebuild_locked(&mut st, Some("a picture was redacted"));
+            }
+        }
+        let w = st.w()?;
+        let tx = Self::begin_write(w)?;
+        w.execute(
+            "UPDATE captures SET title=$title WHERE rid=$rid",
+            &[("$title", Value::Text(title)), ("$rid", Value::Int64(rid))],
+        )?;
+        let Some(p) = picture else {
+            tx.commit()?;
+            return Ok(true);
+        };
+        w.execute(
+            "INSERT OR IGNORE INTO jobs(rid, created) VALUES($rid, $now)",
+            &[
+                ("$rid", Value::Int64(rid)),
+                ("$now", Value::Int64(Utc::now().timestamp_millis())),
+            ],
+        )?;
+        let kc = st.kf.get(&month).ok_or(StoreError::Disposed)?;
+        let n = kc.execute(
+            "UPDATE kf SET mime=$mime, width=$w, height=$h, data=$data WHERE rid=$rid",
+            &[
+                ("$mime", Value::Text(p.mime)),
+                ("$w", Value::Int(p.width)),
+                ("$h", Value::Int(p.height)),
+                ("$data", Value::Blob(p.bytes)),
+                ("$rid", Value::Int64(rid)),
+            ],
+        )?;
+        if n == 0 {
+            return Ok(false);
+        }
+        tx.commit()?;
+        // PRIVACY: secure_delete overwrites the old picture; the checkpoint does it in the month file now.
+        if let Err(e) = kc.exec_batch("PRAGMA wal_checkpoint(TRUNCATE)") {
+            Log::warn_err("keyframe checkpoint failed", &e.to_string());
+        }
+        Ok(true)
     }
 
     pub fn replace_capture_text(

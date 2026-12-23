@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use br_contracts::{DataPaths, NewScreenCapture, PurgeNotice, PurgeScope, RetentionSettings, Settings};
-use br_core::{Connection, EncryptedStore, VectorCandidate, VectorFilter, VectorIndex, win32};
+use br_core::{Connection, EncryptedStore, RedactedPicture, VectorCandidate, VectorFilter, VectorIndex, win32};
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Timelike, Utc};
 
 use common::{
@@ -1197,4 +1197,61 @@ fn space_checks_keep_the_history_of_a_month_whose_images_stay() {
         t.reopen();
         assert_eq!(2, t.store().delete_for_space(2).expect("works again"));
     }
+}
+
+const MODEL: &str = "cur@bbbbbbbbbbbb";
+
+fn redact(t: &TempStore, rid: i64, id: &str, bytes: &[u8]) -> Result<bool, br_core::StoreError> {
+    let p = RedactedPicture { bytes, mime: "image/webp", width: 8, height: 8 };
+    t.store().redact_unread_capture(rid, id, "Redacted", Some(&p))
+}
+
+#[test]
+fn a_running_rebuild_does_not_bring_back_the_unredacted_picture_g5() {
+    let _why = br_testwhy::why!("0.7.1 G5: a month rebuild that had copied the old picture put it back when it ended; redacting a picture drops the rebuild that already holds it");
+    let t = TempStore::new();
+    let (month, kept) = legacy_month(&t, 40, 10);
+    let id = kept[0].0.clone();
+    let rid = t.store().stale_ocr_batch(MODEL, 100).expect("batch").iter().find(|r| r.id == id).expect("row").rid;
+    t.store().mark_ocr_rev(rid, &id, "unread").expect("mark");
+    t.store().set_rebuild_batch_rows(2);
+    assert!(t.store().release_free_pages_paused_for_test(&month).expect("rebuild"), "the rebuild must be paused");
+
+    let black = seeded_bytes(99, 50_000);
+    assert!(redact(&t, rid, &id, &black).expect("redact"));
+    let mut s = Settings::default();
+    s.retention.days = 3650;
+    t.store().run_maintenance(&s, true).expect("maint");
+
+    assert_eq!(t.store().query_month_i64_for_test(&month, "PRAGMA auto_vacuum").expect("q"), Some(2), "rebuilt");
+    assert_eq!(t.store().get_keyframe(&id).expect("kf").expect("some").bytes, black);
+    assert_eq!(t.store().get_keyframe(&kept[1].0).expect("kf").expect("some").bytes, kept[1].1);
+}
+
+#[test]
+fn a_redacted_picture_is_stored_whole_or_not_at_all_and_never_for_a_purged_screen_g5() {
+    let _why = br_testwhy::why!("0.7.1 G5: redacting the picture of an old screen must not half-write on a failed write and must not bring back a purged picture; one transaction and UPDATE instead of INSERT");
+    let t = TempStore::new();
+    let now = Utc::now();
+    let mut cap = screen(now - ChronoDuration::seconds(5), "bank.exe", "Bank", true);
+    cap.ocr_rev = Some("unread".to_string());
+    let id = t.store().add_screen_capture(&cap).expect("add");
+    t.store().settle_without_vector(&id).expect("settle");
+    let rid = t.store().stale_ocr_batch(MODEL, 10).expect("batch")[0].rid;
+    let month = cap.ts.format("%Y-%m").to_string();
+
+    t.store()
+        .exec_month_for_test(&month, "CREATE TRIGGER full BEFORE UPDATE ON kf BEGIN SELECT RAISE(ABORT, 'full'); END")
+        .expect("trigger");
+    assert!(redact(&t, rid, &id, b"black").is_err());
+    let row = t.store().stale_ocr_batch(MODEL, 10).expect("batch").remove(0);
+    assert!(row.unread);
+    assert_eq!("Bank", row.title);
+    assert_eq!(0, t.store().stats().expect("stats").pending_embeddings);
+    assert_eq!(cap.image, t.store().get_keyframe(&id).expect("kf").expect("some").bytes);
+
+    t.store().exec_month_for_test(&month, "DROP TRIGGER full").expect("drop");
+    assert_eq!(1, t.store().purge(&PurgeScope::for_id(&id)).expect("purge"));
+    assert!(!redact(&t, rid, &id, b"black").expect("purged"));
+    assert_eq!(0, t.store().keyframe_count_for_test().expect("count"));
 }

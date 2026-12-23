@@ -186,6 +186,12 @@ impl ChatPageView {
         flush_retired_images_later(cx);
     }
 
+    pub fn on_pictures_changed(&mut self, cx: &mut Context<Self>) {
+        self.thumbs.clear_live();
+        flush_retired_images_later(cx);
+        cx.notify();
+    }
+
     // PRIVACY: clear saved chats and thumbnails on lock so locked history cannot stay visible.
     pub fn on_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.on_leave(window, cx);

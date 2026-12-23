@@ -106,6 +106,7 @@ pub struct MainShell {
     store_bar_closed: bool,
     closed_warnings: Vec<(String, std::time::Instant)>,
     reindex_dismissed: bool,
+    last_reindex: Option<crate::mock::ReindexStatus>,
     ocr_retry_busy: bool,
     ocr_models_missing: bool,
     last_warning_codes: Vec<String>,
@@ -566,6 +567,7 @@ impl MainShell {
             store_bar_closed: false,
             closed_warnings: Vec::new(),
             reindex_dismissed: false,
+            last_reindex: None,
             ocr_retry_busy: false,
             ocr_models_missing: false,
             last_warning_codes: Vec::new(),
@@ -750,6 +752,12 @@ impl MainShell {
     }
 
     pub fn on_status_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = self.agent.status().reindex;
+        if crate::views::reindex::pictures_may_have_changed(self.last_reindex.as_ref(), now.as_ref()) {
+            self.timeline_view.update(cx, |v, cx| v.on_pictures_changed(cx));
+            self.chat_view.update(cx, |v, cx| v.on_pictures_changed(cx));
+        }
+        self.last_reindex = now;
         self.on_bench_changed(window, cx);
         self.refresh_gate_callers(cx);
         cx.notify();

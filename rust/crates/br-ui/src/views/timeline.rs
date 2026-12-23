@@ -681,6 +681,12 @@ impl TimelineView {
         cx.notify();
     }
 
+    pub fn on_pictures_changed(&mut self, cx: &mut Context<Self>) {
+        self.thumbs.clear_live();
+        flush_retired_images_later(cx);
+        cx.notify();
+    }
+
     fn close_dialog(&mut self) {
         if let Some(TimelineDialog::DescribeConfirm { preview, .. }) = self.dialog.take() {
             self.agent.describe_cancel(&preview.token);

@@ -1434,6 +1434,10 @@ impl AgentHost {
             }
         }
         {
+            let thumbs = self.thumbs.clone();
+            reindex.set_on_picture_changed(Arc::new(move || thumbs.clear_cache()));
+        }
+        {
             let rx_weak = Arc::downgrade(&reindex);
             scheduler.set_on_space_ensured(Arc::new(move || {
                 if let Some(rx) = rx_weak.upgrade() {

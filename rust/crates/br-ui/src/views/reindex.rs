@@ -29,6 +29,13 @@ pub fn reindex_prompt_visible(status: Option<&ReindexStatus>, dismissed: bool) -
     !rx.active && (rx.offer_ocr + rx.offer_embed) > 0
 }
 
+// PRIVACY: reading older captures again can redact their pictures, so the window drops its own copies once that part is over.
+pub fn pictures_may_have_changed(before: Option<&ReindexStatus>, now: Option<&ReindexStatus>) -> bool {
+    let reading = |r: Option<&ReindexStatus>| r.is_some_and(|r| r.phase.as_deref() == Some("ocr"));
+    let offered = |r: Option<&ReindexStatus>| r.map_or(0, |r| r.offer_ocr);
+    !reading(now) && (reading(before) || offered(now) < offered(before))
+}
+
 pub fn reindex_prompt_message(rx: &ReindexStatus) -> String {
     let mut parts: Vec<String> = Vec::with_capacity(3);
     if rx.offer_ocr > 0 {
@@ -214,3 +221,30 @@ pub fn render_reindex_card(
         .into_any_element()
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cached_pictures_go_once_older_captures_were_read_g5() {
+        let _why = br_testwhy::why!("0.7.1 G5: after Update older captures redacted a picture, the window still showed its cached copy; the copies are dropped when the reading part ends");
+        let st = |phase: Option<&str>, offer_ocr: i64| ReindexStatus {
+            offer_ocr,
+            offer_embed: 0,
+            active: phase.is_some(),
+            phase: phase.map(String::from),
+            total: 0,
+            done: 0,
+            eta_secs: None,
+            state: None,
+        };
+        let (offer, ocr, embed) = (st(None, 3), st(Some("ocr"), 0), st(Some("embed"), 0));
+        assert!(!pictures_may_have_changed(None, Some(&offer)));
+        assert!(!pictures_may_have_changed(Some(&offer), Some(&ocr)));
+        assert!(!pictures_may_have_changed(Some(&ocr), Some(&ocr)));
+        assert!(pictures_may_have_changed(Some(&ocr), Some(&embed)));
+        assert!(pictures_may_have_changed(Some(&ocr), Some(&offer)));
+        assert!(pictures_may_have_changed(Some(&offer), None));
+        assert!(!pictures_may_have_changed(Some(&embed), None));
+    }
+}

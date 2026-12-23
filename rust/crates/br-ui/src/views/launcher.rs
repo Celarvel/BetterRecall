@@ -46,6 +46,8 @@ use crate::mock::{
 use crate::platform;
 use crate::views::chat_view::ChatView;
 use crate::views::detail_pane::{DescribeBanner, DetailCallbacks, DetailState, render_detail_pane};
+use crate::mock::ReindexStatus;
+use crate::views::reindex::pictures_may_have_changed;
 use crate::views::templates::{
     CaptureImageSource, LiveImage, SharedImage, ThumbnailCache, capture_png_bytes,
     decode_wire_image, flush_retired_images, flush_retired_images_later, render_result_card,
@@ -191,6 +193,7 @@ pub struct LauncherView {
 
     detail: DetailState,
     thumbs: ThumbnailCache,
+    last_reindex: Option<ReindexStatus>,
 
     active_dropdown: Option<(ActiveDropdown, Option<usize>)>,
     dropdown_bounds: DropdownBounds,
@@ -483,6 +486,7 @@ impl LauncherView {
             rerun_place: None,
             detail: DetailState::default(),
             thumbs: ThumbnailCache::default(),
+            last_reindex: None,
             active_dropdown: None,
             dropdown_bounds: Rc::default(),
             card_menu: None,
@@ -822,6 +826,12 @@ impl LauncherView {
     }
 
     pub fn on_status_changed(&mut self, cx: &mut Context<Self>) {
+        let now = self.agent.status().reindex;
+        if pictures_may_have_changed(self.last_reindex.as_ref(), now.as_ref()) {
+            self.thumbs.clear_live();
+            flush_retired_images_later(cx);
+        }
+        self.last_reindex = now;
         cx.notify();
     }
 

@@ -9,6 +9,14 @@ pub const FAKE_OCR_REV: &str = "fake";
 
 pub const UNREAD_OCR_REV: &str = "unread";
 
+pub fn unread_failed_rev(cur: &str) -> String {
+    format!("{UNREAD_OCR_REV}/{cur}")
+}
+
+pub fn is_unread_rev(rev: &str) -> bool {
+    rev.strip_prefix(UNREAD_OCR_REV).is_some_and(|r| r.is_empty() || r.starts_with('/'))
+}
+
 pub const WINDOWS_OCR_ENGINE: &str = "windows";
 pub const WINDOWS_OCR_REV: &str = "windows";
 
