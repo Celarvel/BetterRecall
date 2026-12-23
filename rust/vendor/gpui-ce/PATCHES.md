@@ -40,4 +40,6 @@ Symptom: on Settings > OS Integrity and Security, descriptions ran out of the ca
 
 Cause: same cache split as the two text patches above, in the second text path. A block element with text in it (`body`, `caption`) lays its text out as an inline paragraph, which keeps only the layout of the last measure call. When a page is laid out again after its width settled (end of the pane animation), Taffy measures at the max-content width and then answers the real width from its cache, so the one-line layout stays.
 
-Fix: in `prepare_layout`, a layout that is wider than its box, is not truncated and was not wrapped at the width of the box (within 1 px) is laid out again at that width, if the style wraps.
+Fix: in `prepare_layout`, a layout that is wider than its box and was not made for the width of the box (within 1 px) is laid out again at that width, if the style wraps or has an ellipsis. The width is the parent-relative one, as in the patches above: the window-relative one can be a pixel too small and would wrap a line that fits. The line limit and the ellipsis are applied again.
+
+Known limit: a kept layout that is not wider than its box stays. If the last measure was at a narrower width, the lines stay that narrow; centred or right-aligned text that fits stays at the left. Laying those out again is not safe with this check, because a box that is as wide as its text can be rounded below the text width.
