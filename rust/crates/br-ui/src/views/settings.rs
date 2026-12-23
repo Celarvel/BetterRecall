@@ -406,6 +406,10 @@ fn provider_ends_guarantee(original: &crate::mock::Settings, working: &crate::mo
         && !crate::mock::ai_ends_guarantee(&original.ai)
 }
 
+fn password_after_hello(passphrase_for_save: Option<bool>, password_set: bool) -> bool {
+    password_set && passphrase_for_save == Some(false)
+}
+
 fn drops_on_leave(d: Option<&SettingsDialog>, passphrase_waits: bool) -> bool {
     passphrase_waits
         || matches!(
@@ -1865,11 +1869,6 @@ impl SettingsShellView {
     }
 
     fn ask_presence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rescue = self.new_passphrase.as_ref().is_some_and(|(_, for_save)| !for_save);
-        if rescue && self.agent.password_status().set {
-            self.ask_presence_password(window, cx);
-            return;
-        }
         match decide_presence_start(self.agent.as_ref()) {
             PresenceStart::NeedsPassword => self.ask_presence_password(window, cx),
             PresenceStart::RunHello => {
@@ -1885,10 +1884,12 @@ impl SettingsShellView {
                             ));
                             return;
                         }
-                        match classify_hello_presence(
-                            confirm_res,
-                            this.agent.password_status().set,
-                        ) {
+                        let password_set = this.agent.password_status().set;
+                        let for_save = this.new_passphrase.as_ref().map(|(_, for_save)| *for_save);
+                        match classify_hello_presence(confirm_res, password_set) {
+                            HelloPresenceOutcome::Cancelled(_) if password_after_hello(for_save, password_set) => {
+                                this.ask_presence_password(window, cx);
+                            }
                             HelloPresenceOutcome::Confirmed => this.presence_confirmed(window, cx),
                             HelloPresenceOutcome::FallbackToPassword => {
                                 this.ask_presence_password(window, cx);
@@ -7180,7 +7181,7 @@ mod password_text_tests {
 
 #[cfg(test)]
 mod s19_lock_tests {
-    use super::{SettingsDialog, dialog_drops_on_lock, drops_on_leave};
+    use super::{SettingsDialog, dialog_drops_on_lock, drops_on_leave, password_after_hello};
 
     #[test]
     fn leaving_settings_drops_a_waiting_passphrase_k3() {
@@ -7196,6 +7197,15 @@ mod s19_lock_tests {
     fn leaving_settings_drops_a_save_that_waits_for_the_old_passphrase_l3() {
         let _why = br_testwhy::why!("L3: leaving Settings while a check was still running saved the settings when its answer came; the passphrase question of a save ends on leave like the other checks");
         assert!(drops_on_leave(Some(&SettingsDialog::PassphrasePrompt { error: None }), false));
+    }
+
+    #[test]
+    fn a_lost_key_offers_the_password_only_after_hello_failed_m1() {
+        let _why = br_testwhy::why!("M1: with a lost TPM key the dialog asked for the unlock password although Windows Hello worked; Hello goes first, and only the lost key falls back to the password when Hello fails or is cancelled");
+        assert!(password_after_hello(Some(false), true));
+        assert!(!password_after_hello(Some(false), false), "no password to ask for");
+        assert!(!password_after_hello(Some(true), true), "a save ends when Hello is cancelled");
+        assert!(!password_after_hello(None, true));
     }
 
     #[test]

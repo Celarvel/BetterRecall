@@ -819,7 +819,7 @@ impl KeyVault {
             }
         }
 
-        // PRIVACY: when no new file could be written, the old one counts as ours only if it is whole and belongs to this account and this folder.
+        // PRIVACY: when no new file could be written, the old one counts as ours only if it is whole, belongs to this account and, where it names its TPM key, to this folder; a sealed file has no name.
         if final_mode == Self::MODE_TPM
             && self.check_owner_sid_mismatch().is_ok()
             && let Ok(bytes) = fs::read(&self.key_file)
