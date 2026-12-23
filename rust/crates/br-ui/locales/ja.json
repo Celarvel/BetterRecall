@@ -1198,6 +1198,7 @@
  "Not running": "停止中",
  "Not saved: lowering privacy protection needs you to confirm it is you.": "保存されませんでした：プライバシー保護を弱めるには本人確認が必要です。",
  "Not saving: an excluded window is visible": "保存していません: 除外されたウィンドウが表示されています",
+ "Not saving: text recognition is not working": "保存していません: テキスト認識が動作していません",
  "Not set": "未設定",
  "Not working: Windows or another app took this combination. Pick another.": "動作しません: Windows または他のアプリがこの組み合わせを使用しています。別のものを選択してください。",
  "Nothing captured in this period.": "この期間にキャプチャはありません。",

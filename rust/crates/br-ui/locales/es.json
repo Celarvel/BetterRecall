@@ -1198,6 +1198,7 @@
  "Not running": "Detenido",
  "Not saved: lowering privacy protection needs you to confirm it is you.": "No guardado: reducir la protección de privacidad requiere confirmar que eres tú.",
  "Not saving: an excluded window is visible": "No se guarda: hay una ventana excluida visible",
+ "Not saving: text recognition is not working": "No se guarda: el reconocimiento de texto no funciona",
  "Not set": "Sin definir",
  "Not working: Windows or another app took this combination. Pick another.": "No funciona: Windows u otra app tomó esta combinación. Elige otra.",
  "Nothing captured in this period.": "Nada capturado en este periodo.",

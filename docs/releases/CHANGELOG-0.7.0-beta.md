@@ -289,13 +289,13 @@ Read-only pass over the whole app in 9 areas (A to I); every finding checked by 
 - `a2a03d6e`: A stray wake-up no longer ends a scheduler wait.
 - `ec8e333a`: A stray wake-up no longer ends the worker start wait.
 
-## After sweep 21 (`bda8cd46`..`5d294bc1`)
+## After sweep 21 (`bda8cd46`..`a33eb034`)
 
 Sources: sweep 22, sandbox test of Lite (F1 to F18), first pass on the Optiplex (B1 to B18, i5-7500, HD 630, Windows LTSC without video decoders), decisions of the user (D-4).
 
 ### Privacy and Recall Gate
 
-- **B17** (high, privacy) `c8bbfb97`: Without the text recognition model, screens were saved unredacted and no page said so. Fix: red banner on every page while a text redaction is on, with a button to the Models page. Seen working on the Optiplex. Decision of the user 2026-12-23 (replaces the one of 2026-12-07): fail closed. While the model is missing and a text redaction is on, screens are dropped, replays are fully black (`MASK_EVERYTHING`), and banner, status text and tray notification say so. With every text redaction off, screens are stored without text as before. Pictures saved by earlier versions stay unredacted.
+- **B17** (high, privacy) `c8bbfb97` `4ef7d521` `a33eb034`: Without the text recognition model, screens were saved unredacted and no page said so. Fix: red banner on every page while a text redaction is on, with a button to the Models page. Seen working on the Optiplex. Decision of the user 2026-12-23 (replaces the one of 2026-12-07): fail closed. While the model is missing and a text redaction is on, screens are dropped, replays are fully black (`MASK_EVERYTHING`), and banner, status text and tray notification say so. With every text redaction off, screens are stored without text as before. Pictures saved by earlier versions stay unredacted.
 - **B4** (medium, since 0.6.1) `f2ffadee` `6b8a54ab`: Capture rules with `text_contains` or `text_matches` never ran, `payload.text` was empty. Cause: the text was read from the store before the capture was visible there. Fix: the text goes along with the event. With the explicit-content filter on, rules that use the text wait until the image check has let the capture through; other rules run at once.
 - `c2ee4ffb`: A step that ended in time could be recorded as timed out, and a retry ran it again. Cause: timers were read before results already waiting. Found through the test `long_steps`.
 - **B5** (low to medium) `60d1f4b0` `87c26dac`: Import replaced all rules without a question. Fix: the dialog names changed and removed rules, variables and limits; newer rules are never overwritten.
@@ -349,8 +349,8 @@ Sources: sweep 22, sandbox test of Lite (F1 to F18), first pass on the Optiplex 
 ## Checked
 
 - Sweep 19 findings confirmed by reading the code; no tester run.
-- Final code commit: `5d294bc1`. It adds only B18 to `616e44de`.
-- Full run at `5d294bc1`: 2706 passed, 0 failed, 23 ignored (one test passed on its own only); clippy clean; conformance 44 passed, 0 failed. No user name found in the built programs.
+- Final code commit: `a33eb034`. It adds B18 and the drop of screens without text recognition (B17) to `616e44de`.
+- Full run at `a33eb034`: 2707 passed, 0 failed, 23 ignored (one test passed on its own only); clippy clean; conformance 44 passed, 0 failed. No user name found in the built programs.
 - Optiplex, first pass with `1beb364a`: install, onboarding, capture, private windows and exclusions in replays, pause across a restart, outside callers, webhook alerts, screenshots out, panic key, MCP, themes and AI Ask with a local server passed. Second pass with `616e44de`: B1, B3, B4, B5, B6, B11, B12, B14 and B17 passed; that a rule waits for the image check (B4) was not shown separately. B18 was not run again with its fix. B19 was found in this pass.
 - Not tested by hand: the checks in `docs\v0.7.0-plan.md` section 25.
 - Setup upgrade mode, Full/Lite switch and downgrade refusal: not hand-tested yet. The new Setup pages: hand test round 2.

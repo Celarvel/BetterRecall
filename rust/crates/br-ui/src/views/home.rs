@@ -275,7 +275,7 @@ pub fn render_home_page(
         } else if is_connecting {
             (tr("Connecting to BetterRecall…").to_string(), Tone::Neutral)
         } else {
-            let tone = if st.paused || (st.capturing && st.excluded_visible) {
+            let tone = if st.paused || (st.capturing && st.excluded_visible) || crate::mock::types::drops_without_text(&st) {
                 Tone::Caution
             } else if st.capturing {
                 Tone::Good
