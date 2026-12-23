@@ -1128,8 +1128,17 @@ fn display_rec_value(key: &str, raw_json: &str) -> String {
     trimmed.to_string()
 }
 
+fn reason_for<'a>(reason: &'a str, args: &[String], image_search: bool) -> &'a str {
+    let measured = args.get(1).is_some_and(|ms| ms != "0");
+    match reason {
+        "R_device_fastest" | "R_gpu_fastest" if !image_search || !measured => "device_picked",
+        other => other,
+    }
+}
+
 fn format_reason(reason: &str, args: &[String]) -> String {
     let tmpl = match reason {
+        "device_picked" => "The test picked {0} to run the search model on this PC.",
         "R_tokens_budget" => {
             "At {0} tokens an image takes {1} ms. With about {2} keyframes per second that keeps the AI device busy {3}% of the time (the limit is 50%)."
         }
@@ -1174,9 +1183,19 @@ fn format_reason(reason: &str, args: &[String]) -> String {
     };
     let mut out = tr(tmpl).to_string();
     for (i, arg) in args.iter().enumerate() {
-        out = out.replace(&format!("{{{i}}}"), arg);
+        out = out.replace(&format!("{{{i}}}"), &region_number(arg, crate::i18n::decimal));
     }
     out
+}
+
+fn region_number(arg: &str, decimal: impl Fn(f64, usize) -> String) -> String {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    match arg.split_once('.') {
+        Some((whole, part)) if digits(whole) && digits(part) => {
+            arg.parse().map_or_else(|_| arg.to_string(), |v| decimal(v, part.len()))
+        }
+        _ => arg.to_string(),
+    }
 }
 
 impl Render for BenchView {
@@ -1267,6 +1286,8 @@ impl Render for BenchView {
         let recs_card = self.report.as_ref().map(|rep| {
             let has_recs = !self.recs.is_empty();
             let can_undo = rep.undo.is_some();
+            let image_search =
+                crate::views::edition::is_on(br_contracts::Feature::ImageSearch, &self.agent.settings());
             let rec_rows: Vec<AnyElement> = self
                 .recs
                 .iter()
@@ -1277,7 +1298,8 @@ impl Render for BenchView {
                         .unwrap_or_else(|| row.rec.key.clone());
                     let cur = display_rec_value(&row.rec.key, &row.rec.current);
                     let prop = display_rec_value(&row.rec.key, &row.rec.value);
-                    let reason = format_reason(&row.rec.reason, &row.rec.args);
+                    let reason =
+                        format_reason(reason_for(&row.rec.reason, &row.rec.args, image_search), &row.rec.args);
                     let locked = rec_locked_by_mode(&row.rec.key, &self.active_mode, &self.custom_keys);
                     let mode_label = crate::views::settings_schema::perf_mode_label(
                         br_contracts::performance::PerfMode::parse(&self.active_mode),
@@ -2143,6 +2165,34 @@ mod reason_tests {
             R::R_WHISPER_FASTER,
         ] {
             assert_ne!(key, super::format_reason(key, &[]), "no text for {key}");
+        }
+    }
+
+    #[test]
+    fn no_image_sentence_without_an_image_measurement_g7() {
+        let _why = br_testwhy::why!("G7: in Lite the PC test page said 'CPU embeds an image in 0 ms, the fastest device'; 0 means not measured, so the reason names only the picked device then and in Lite");
+        let text = |key: &str, ms: &str, image_search: bool| {
+            let args = ["CPU".to_string(), ms.to_string()];
+            super::format_reason(super::reason_for(key, &args, image_search), &args)
+        };
+        for key in ["R_device_fastest", "R_gpu_fastest"] {
+            for (ms, image_search) in [("0", true), ("0", false), ("41.5", false)] {
+                let t = text(key, ms, image_search);
+                assert!(t.contains("CPU") && !t.contains("image") && !t.contains("ms"), "{t}");
+            }
+            assert!(text(key, "41.5", true).contains("41.5 ms"));
+        }
+    }
+
+    #[test]
+    fn numbers_in_reasons_follow_the_region_t1() {
+        let _why = br_testwhy::why!("T1: the reasons on the PC test page kept the decimal point of the recommender while the tables used the region's separator; plain decimal numbers are converted and keep their decimals, names and whole numbers stay");
+        let comma = |v: f64, n: usize| format!("{v:.n$}").replace('.', ",");
+        let shown = |arg: &str| super::region_number(arg, comma);
+        assert_eq!("7167,7", shown("7167.7"));
+        assert_eq!("0,035", shown("0.035"));
+        for same in ["7168", "CPU", "GPU (Arc 1.5)", "1.0.1", ".5", "5.", "large-v3", ""] {
+            assert_eq!(same, shown(same));
         }
     }
 }

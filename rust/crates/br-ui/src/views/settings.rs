@@ -2074,8 +2074,11 @@ impl SettingsShellView {
                     .into_any_element()
             }
             SettingKind::Bool => {
-                let checked = get_bool(self.displayed_settings(d.key), d.key)
-                    && crate::views::edition::key_reason(d.key, &self.editor.working).is_none()
+                let checked = crate::views::edition::shown_on(
+                    d.key,
+                    get_bool(self.displayed_settings(d.key), d.key),
+                    &self.editor.working,
+                )
                     && !dev_mode_locks(d.key, || self.dev_mode_active());
                 let weak = cx.entity().downgrade();
                 let key = d.key;
@@ -5438,7 +5441,7 @@ impl SettingsShellView {
             };
             if let Some(warn) = setting_warning(
                 d.key,
-                warning,
+                crate::views::edition::shown_warning(d.key, warning, &self.editor.working),
                 self.pw_status.set,
                 self.pw_status.hello_available,
             ) {

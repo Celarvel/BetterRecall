@@ -156,8 +156,8 @@ pub const READY_START_CHECK: &str = "Start BetterRecall when Setup finishes";
 pub const UNINSTALL_HEADER: &str = "Uninstall BetterRecall";
 pub const UNINSTALL_KEEP_MODELS: &str = "Delete my data, keep the downloaded models";
 pub const UNINSTALL_DELETE: &str = "Delete everything";
-pub const UNINSTALL_WARNING: &str = "This permanently deletes your screen history, replays, settings, keys and downloaded models. It cannot be undone.";
-pub const UNINSTALL_WARNING_KEEP_MODELS: &str = "This permanently deletes your screen history, replays, settings and keys. It cannot be undone.";
+pub const UNINSTALL_WARNING: &str = "This permanently deletes your screen history, replays, AI chats, Recall Gate rules, settings, keys and downloaded models. It cannot be undone.";
+pub const UNINSTALL_WARNING_KEEP_MODELS: &str = "This permanently deletes your screen history, replays, AI chats, Recall Gate rules, settings and keys. It cannot be undone.";
 pub const UNINSTALL_UNDERSTAND: &str = "I understand";
 
 pub const PROGRESS_HEADER_INSTALL: &str = "Installing BetterRecall";

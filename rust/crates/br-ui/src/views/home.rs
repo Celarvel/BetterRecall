@@ -373,10 +373,7 @@ pub fn render_home_page(
                                 .child(
                                     caption(item.detail)
                                         .text_color(t.text_secondary)
-                                        .max_w(px(260.0))
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis(),
+                                        .max_w(px(260.0)),
                                 ),
                         ),
                 )

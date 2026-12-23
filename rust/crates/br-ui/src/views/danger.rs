@@ -152,6 +152,7 @@ pub struct DangerZoneView {
     wipe_only: bool,
     panic_busy: bool,
     result_bar: Option<(InfoBarSeverity, String)>,
+    all_bar: Option<(InfoBarSeverity, String)>,
     result_action: Option<(String, DangerResultAction)>,
     export_cancel: Option<(u64, br_core::CancelSource)>,
     visit: u64,
@@ -229,6 +230,7 @@ impl DangerZoneView {
             panic_busy: false,
             wipe_only: false,
             result_bar: None,
+            all_bar: None,
             result_action: None,
             export_cancel: None,
             visit: 0,
@@ -279,6 +281,7 @@ impl DangerZoneView {
             self.result_bar = None;
         }
         self.open_picker = None;
+        self.all_bar = None;
         self.wipe_refused = false;
         self.wipe_only = wipe_only && self.agent.status().locked;
         if self.wipe_only {
@@ -316,6 +319,9 @@ impl DangerZoneView {
         }
         self.dialog = None;
         self.open_picker = None;
+        if self.all_confirm_open {
+            self.all_bar = None;
+        }
         self.all_confirm_open = false;
         self.force_pass = false;
         self.wipe_refused = false;
@@ -476,6 +482,7 @@ impl DangerZoneView {
     fn start_all_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_picker = None;
         self.all_confirm_open = true;
+        self.all_bar = None;
         let mode = effective_unlock_mode(self.agent.as_ref());
         self.force_pass = false;
         self.all_pass_hint = if mode == EffectiveUnlockMode::Password {
@@ -499,6 +506,7 @@ impl DangerZoneView {
             return;
         }
         self.all_confirm_open = false;
+        self.all_bar = None;
         self.force_pass = false;
         self.wipe_refused = false;
         self.all_phrase_input
@@ -537,6 +545,7 @@ impl DangerZoneView {
         let wipe_only = self.wipe_only;
         let agent = self.agent.clone();
         self.purge_all_busy = true;
+        self.all_bar = None;
         cx.notify();
         cx.spawn_in(window, async move |weak, cx| {
             let res = cx
@@ -563,7 +572,7 @@ impl DangerZoneView {
                                 &[&format_int_commas(res.undeleted as i64)],
                             ));
                         }
-                        this.result_bar = Some((
+                        this.all_bar = Some((
                             if res.undeleted > 0 {
                                 InfoBarSeverity::Warning
                             } else {
@@ -578,7 +587,7 @@ impl DangerZoneView {
                         this.wipe_refused = true;
                         let pw_set = this.agent.password_status().set;
                         this.force_pass = pw_set;
-                        this.result_bar = Some((
+                        this.all_bar = Some((
                             InfoBarSeverity::Warning,
                             wipe_refused_text(pw_set).to_string(),
                         ));
@@ -592,7 +601,7 @@ impl DangerZoneView {
                     }
                     Err(e) => {
                         let fallback = !wipe_only && !pass_shown && this.agent.password_status().set && hello_could_not_unlock(&e);
-                        this.result_bar = Some((InfoBarSeverity::Error, e.message));
+                        this.all_bar = Some((InfoBarSeverity::Error, e.message));
                         if fallback {
                             this.force_pass = true;
                             this.all_pass_hint = "Unlock password";
@@ -1102,6 +1111,16 @@ impl Render for DangerZoneView {
         let pass_ok = !show_pass_field || !self.all_pass_input.read(cx).value().is_empty();
         let can_purge_all = phrase_ok && pass_ok && !self.purge_all_busy;
         let purge_all_busy = self.purge_all_busy;
+        let all_bar = self.all_bar.clone().map(|(severity, msg)| {
+            FluentInfoBar::new("danger-all-bar", severity, "", msg)
+                .closable(true)
+                .on_close(cx.listener(|this, _, _, cx| {
+                    this.all_bar = None;
+                    cx.notify();
+                }))
+        });
+        let (open_bar, closed_bar) =
+            if self.all_confirm_open { (all_bar, None) } else { (None, all_bar) };
 
         let picker_row = |a: AnyElement, b: AnyElement| -> AnyElement {
             if stack_pickers {
@@ -1609,9 +1628,10 @@ impl Render for DangerZoneView {
                                                     .text_color(t.text_primary),
                                             )
                                             .child(
-                                                body(tr("Destroys the encryption key and deletes every capture, keyframe, transcript and saved replay. Nothing can be recovered."))
+                                                body(tr("Destroys the encryption key and deletes every capture, keyframe, transcript and saved replay, all AI chats, all Recall Gate rules with their saved variables, the search history and the audit log. Nothing can be recovered."))
                                                     .text_color(t.text_secondary),
                                             )
+                                            .children(closed_bar)
                                             .when(!self.all_confirm_open, |c| {
                                                 c.child(
                                                     h_flex().child(
@@ -1674,6 +1694,7 @@ impl Render for DangerZoneView {
                                                                     ),
                                                             )
                                                         })
+                                                        .children(open_bar)
                                                         .child(
                                                             h_flex()
                                                                 .gap(px(8.0))
