@@ -2246,6 +2246,7 @@ impl Default for ModalFrame {
 #[derive(Default)]
 struct ModalFrames {
     drawing: Option<gpui::WindowId>,
+    height: f32,
     frames: std::collections::HashMap<gpui::WindowId, ModalFrame>,
     closing: std::collections::HashMap<DialogKey, std::time::Instant>,
 }
@@ -2467,7 +2468,10 @@ fn closing_frame(id_prefix: &'static str) -> Option<(f32, f32)> {
 }
 
 pub fn begin_modal_frame(window: &Window) {
-    modals(|m| m.begin(window_id(window)));
+    modals(|m| {
+        m.begin(window_id(window));
+        m.height = f32::from(window.viewport_size().height);
+    });
 }
 
 pub fn note_modal() {
@@ -2713,6 +2717,12 @@ pub fn trap_tab<E: gpui::InteractiveElement>(
     el
 }
 
+const DIALOG_SCROLL_BELOW_H: f32 = 720.0;
+
+fn low_window() -> bool {
+    modals(|m| m.drawing.is_some() && m.height < DIALOG_SCROLL_BELOW_H)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DialogSize {
     Content,
@@ -2810,7 +2820,7 @@ fn render_content_dialog_with(
         .border_color(t.surface_stroke_default)
         .overflow_hidden()
         .shadow(flyout_shadows(t));
-    let scrolls = size == DialogSize::Scroll;
+    let scrolls = size == DialogSize::Scroll || (size == DialogSize::Content && low_window());
     let body_el = if scrolls {
         div()
             .id((id_prefix, 7usize))
