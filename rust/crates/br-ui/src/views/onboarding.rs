@@ -510,6 +510,14 @@ fn set_first_password(agent: &dyn AgentApi, next: &str) -> Result<bool, crate::m
     }
 }
 
+fn password_set_text(method_switched: bool) -> &'static str {
+    if method_switched {
+        tr("Password set. It now unlocks your history.")
+    } else {
+        tr("Password set.")
+    }
+}
+
 fn has_unlock_card(step: Step, onboarded: &str) -> bool {
     let unlock = |c: &Card| matches!(c.ctl, Ctl::Chips("security.unlockMethod", _));
     match step {
@@ -732,7 +740,7 @@ impl OnboardingView {
                             this.settings.security.require_unlock = fresh.security.require_unlock;
                         }
                         this.pw_msg = (this.settings.security.unlock_method == "password")
-                            .then(|| (true, tr("Password set. It now unlocks your history.").to_string()));
+                            .then(|| (true, password_set_text(method_switched).to_string()));
                         for inp in [&new_in, &confirm_in] {
                             inp.update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
                         }
@@ -2391,7 +2399,9 @@ mod tests {
         agent.password_clear("x").unwrap();
         assert!(agent.password_status().hello_available && !agent.password_status().set);
         let before = method(&agent);
-        assert!(!set_first_password(&agent, "a first password").unwrap());
+        let switched = set_first_password(&agent, "a first password").unwrap();
+        assert!(!switched);
+        assert_eq!("Password set.", password_set_text(switched), "UI-4: before Finish the password unlocks nothing yet");
         assert!(agent.password_status().set);
         assert_eq!(before, method(&agent));
     }
