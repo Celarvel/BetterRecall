@@ -825,7 +825,10 @@ impl LauncherView {
         self.capturable = capturable;
     }
 
-    pub fn on_status_changed(&mut self, cx: &mut Context<Self>) {
+    pub fn on_status_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_shown && self.agent.status().locked {
+            self.unlock_view.update(cx, |v, cx| v.follow_mode(window, cx));
+        }
         let now = self.agent.status().reindex;
         if pictures_may_have_changed(self.last_reindex.as_ref(), now.as_ref()) {
             self.thumbs.clear_live();
@@ -852,13 +855,17 @@ impl LauncherView {
         }
         self.thumbs.clear_live();
         self.unlock_view.update(cx, |v, cx| v.load_code_status(cx));
+        self.load_again(cx);
+        cx.notify();
+    }
+
+    pub fn load_again(&mut self, cx: &mut Context<Self>) {
         if self.is_shown && !self.agent.status().locked {
             self.load_side_data(cx);
             if !self.query_text.trim().is_empty() {
                 self.run_search(cx);
             }
         }
-        cx.notify();
     }
 
     pub fn on_locked_changed(
@@ -874,8 +881,7 @@ impl LauncherView {
             self.clear_query(window, cx);
             flush_retired_images_later(cx);
             if self.is_shown && first {
-                self.unlock_view.update(cx, |v, cx| v.refresh(false, window, cx));
-                window.focus(&self.root_focus, cx);
+                self.unlock_view.update(cx, |v, cx| v.refresh(true, window, cx));
             } else if self.is_shown {
                 br_core::Log::debug("search window: hidden by a lock");
                 self.hide_launcher(window, cx);
@@ -910,6 +916,7 @@ impl LauncherView {
                 self.rerun_place = Some(self.results_place());
             }
             self.clear_results();
+            self.card_menu = None;
             self.thumbs.clear_live();
             flush_retired_images_later(cx);
             self.detail.clear();
@@ -920,6 +927,9 @@ impl LauncherView {
             return;
         }
         let matches = crate::agent::removed_match(ev);
+        if self.card_menu.as_ref().is_some_and(|m| matches(&m.item.id, m.item.ts)) {
+            self.card_menu = None;
+        }
         for id in &ev.ids {
             self.thumbs.invalidate_capture(id);
         }
@@ -1077,8 +1087,7 @@ impl LauncherView {
         if self.agent.status().locked {
             self.drop_data();
             self.clear_query(window, cx);
-            self.unlock_view.update(cx, |v, cx| v.refresh(false, window, cx));
-            window.focus(&self.root_focus, cx);
+            self.unlock_view.update(cx, |v, cx| v.refresh(true, window, cx));
             cx.notify();
             return;
         }

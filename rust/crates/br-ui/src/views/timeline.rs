@@ -1596,7 +1596,7 @@ impl TimelineView {
     ) -> AnyElement {
         if self.filter_input.is_none() {
             let input = cx.new(|cx| {
-                InputState::new(window, cx).placeholder(tr("Filter by title, app or text"))
+                InputState::new(window, cx).placeholder(tr("Filter by title, app or website"))
             });
             let sub = cx.subscribe_in(&input, window, |this, state, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::Change) {
@@ -1615,7 +1615,7 @@ impl TimelineView {
             self.last_lang = lang;
             if let Some((input, _)) = &self.filter_input {
                 input.update(cx, |st, cx| {
-                    st.set_placeholder(tr("Filter by title, app or text"), window, cx)
+                    st.set_placeholder(tr("Filter by title, app or website"), window, cx)
                 });
             }
         }

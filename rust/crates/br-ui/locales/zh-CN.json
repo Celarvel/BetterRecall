@@ -712,7 +712,7 @@
  "File triggers can also watch folders rules can write to.": "文件触发器也可以监视规则可写入的文件夹。",
  "File {0}": "文件 {0}",
  "Files are checked against pinned SHA-256 hashes before use.": "使用前会对照固定的 SHA-256 哈希校验文件。",
- "Filter by title, app or text": "按标题、应用或文本筛选",
+ "Filter by title, app or website": "按标题、应用或网站筛选",
  "Filter device": "过滤设备",
  "Filter explicit images": "过滤露骨图像",
  "Filter strength": "过滤强度",

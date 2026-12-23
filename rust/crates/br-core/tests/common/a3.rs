@@ -292,6 +292,8 @@ pub struct FakeAgent {
     pub presence: Mutex<Vec<String>>,
     pub unlock_result: AtomicBool,
     pub unlock_detailed_result: Mutex<Option<HelloVerifyResult>>,
+    pub gate_locks: std::sync::atomic::AtomicU64,
+    pub lock_while_store_opens: AtomicBool,
     pub key_recovered_calls: AtomicI32,
     pub warnings_changed_calls: AtomicI32,
     pub calls: Mutex<Vec<String>>,
@@ -342,6 +344,8 @@ impl FakeAgent {
             presence: Mutex::new(Vec::new()),
             unlock_result: AtomicBool::new(true),
             unlock_detailed_result: Mutex::new(None),
+            gate_locks: Default::default(),
+            lock_while_store_opens: AtomicBool::new(false),
             key_recovered_calls: AtomicI32::new(0),
             warnings_changed_calls: AtomicI32::new(0),
             calls: Mutex::new(Vec::new()),
@@ -640,6 +644,25 @@ impl AgentControl for FakeAgent {
     fn lock(&self) {
         self.calls.lock().unwrap().push("lock".to_string());
         self.unlocked.store(false, Ordering::Release);
+        self.gate_locks.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn read_gate_locks(&self) -> u64 {
+        self.gate_locks.load(Ordering::Acquire)
+    }
+
+    fn open_read_gate_since(&self, locks: u64) -> bool {
+        let same = locks == self.read_gate_locks();
+        if same {
+            self.open_read_gate();
+        }
+        same
+    }
+
+    fn open_store_now(&self) {
+        if self.lock_while_store_opens.load(Ordering::Acquire) {
+            self.lock();
+        }
     }
 
     fn open_read_gate(&self) {

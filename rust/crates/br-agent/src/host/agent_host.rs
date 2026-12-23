@@ -7047,6 +7047,13 @@ impl AgentControl for AgentHost {
             .unwrap_or_else(|e| e.into_inner()) = None;
     }
 
+    // LOCK: an unlock with the passphrase answers only after the store is open; open_store_loop does the rest of the start.
+    fn open_store_now(&self) {
+        if let Err(e) = self.core.open_store_if_loaded(&self.cts.token()) {
+            AgentLog::warn_err("store open after the passphrase failed", &e.to_string());
+        }
+    }
+
     fn on_key_recovered(&self) {
         match self.core.open_store_if_loaded(&self.cts.token()) {
             Ok(true) => {

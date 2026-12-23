@@ -596,9 +596,9 @@ fn main() {
                             PipeUiEvent::StatusChanged => {
                                 if let Some(handle) = launcher_window {
                                     let v_opt = lv_slot.borrow().clone();
-                                    let _ = cx.update_window(handle.into(), |_, _w, cx| {
+                                    let _ = cx.update_window(handle.into(), |_, w, cx| {
                                         if let Some(v) = v_opt {
-                                            v.update(cx, |v, cx| v.on_status_changed(cx));
+                                            v.update(cx, |v, cx| v.on_status_changed(w, cx));
                                         }
                                     });
                                 }
@@ -607,6 +607,25 @@ fn main() {
                                     let _ = cx.update_window(handle.into(), |_, w, cx| {
                                         if let Some(s) = s_opt {
                                             s.update(cx, |s, cx| s.on_status_changed(w, cx));
+                                        }
+                                    });
+                                }
+                            }
+                            PipeUiEvent::StoreRetry => {
+                                cx.update(crate::views::gate_editor::on_store_retry);
+                                if let Some(handle) = launcher_window {
+                                    let v_opt = lv_slot.borrow().clone();
+                                    let _ = cx.update_window(handle.into(), |_, _w, cx| {
+                                        if let Some(v) = v_opt {
+                                            v.update(cx, |v, cx| v.load_again(cx));
+                                        }
+                                    });
+                                }
+                                if let Some(handle) = main_window {
+                                    let s_opt = ms_slot.borrow().clone();
+                                    let _ = cx.update_window(handle.into(), |_, window, cx| {
+                                        if let Some(s) = s_opt {
+                                            s.update(cx, |s, cx| s.reload_active_data_page(window, cx));
                                         }
                                     });
                                 }

@@ -101,6 +101,7 @@ pub struct MainShell {
     danger_wipe_mode: bool,
     show_intro_wizard: bool,
     explicit_unlock_overlay: bool,
+    viewer_seen: bool,
     hello_in_flight: bool,
     pane_open: bool,
     last_display_mode: Option<NavDisplayMode>,
@@ -564,6 +565,7 @@ impl MainShell {
             danger_wipe_mode: false,
             show_intro_wizard: false,
             explicit_unlock_overlay: false,
+            viewer_seen: false,
             hello_in_flight: false,
             pane_open: initial_pane_open,
             last_display_mode: None,
@@ -659,7 +661,7 @@ impl MainShell {
         cx.notify();
     }
 
-    fn reload_active_data_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn reload_active_data_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !reload_now(self.shown, self.active_page) {
             return;
         }
@@ -1791,11 +1793,20 @@ impl Render for MainShell {
         crate::views::frame_stats::tick(self.active_page, window);
         flush_retired_images(Some(window), cx);
         let had_modal = crate::fluent::controls::modal_shown(window);
+        let viewer_open = match self.active_page {
+            Page::Timeline => self.timeline_full_window,
+            Page::Replays => self.replays_view.read(cx).player_fills_window(cx),
+            _ => false,
+        };
+        let opened = viewer_open && !self.viewer_seen;
+        self.viewer_seen = viewer_open;
         crate::fluent::controls::begin_modal_frame(window);
-        if self.recovery_open || self.reset_confirm_open || self.border_dialog.is_some() || self.donate_open {
+        let has_question =
+            self.recovery_open || self.reset_confirm_open || self.border_dialog.is_some() || self.donate_open;
+        if has_question {
             crate::fluent::controls::note_dialog();
         }
-        if had_modal {
+        if had_modal || has_question || opened {
             window.rerender_retained_views();
         }
         if !window.is_window_hovered() {
@@ -1966,6 +1977,10 @@ impl Render for MainShell {
                 self.border_dialog = warning_banners(&st.warnings, win_build)
                     .into_iter()
                     .find(|w| border_switch(&w.code).is_some());
+                if self.border_dialog.is_some() {
+                    crate::fluent::controls::note_dialog();
+                    window.rerender_retained_views();
+                }
                 let agent = self.agent.clone();
                 cx.background_spawn(async move {
                     let _ = agent.set_string_setting("ui.noticesHidden", value);

@@ -712,7 +712,7 @@
  "File triggers can also watch folders rules can write to.": "ファイル トリガーは、ルールが書き込めるフォルダーも監視できます。",
  "File {0}": "ファイル {0}",
  "Files are checked against pinned SHA-256 hashes before use.": "ファイルは使用前に固定の SHA-256 ハッシュと照合して検証されます。",
- "Filter by title, app or text": "タイトル・アプリ・文字で絞る",
+ "Filter by title, app or website": "タイトル・アプリ・サイトで絞る",
  "Filter device": "フィルター デバイス",
  "Filter explicit images": "不適切な画像を除外",
  "Filter strength": "フィルターの強さ",

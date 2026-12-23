@@ -1632,6 +1632,7 @@ fn nsfw_drop_logs_scores_without_content() {
             filter_nsfw: None,
             filter_border: None,
         }),
+        None,
         &s,
     );
     assert_eq!(
@@ -1646,17 +1647,28 @@ fn nsfw_drop_logs_scores_without_content() {
             filter_nsfw: Some(0.88),
             filter_border: Some(0.22),
         }),
+        None,
         &s,
     );
     assert!(by_filter.contains("head yes 0.100"), "{by_filter}");
     assert!(by_filter.contains("filter nsfw 0.880"), "{by_filter}");
 
-    let old_worker = nsfw_drop_line(None, &s);
+    let old_worker = nsfw_drop_line(None, None, &s);
     assert!(old_worker.contains("head yes not run"), "{old_worker}");
     assert!(old_worker.contains("filter nsfw not run"), "{old_worker}");
     for line in [&by_head, &by_filter, &old_worker] {
         assert!(!line.contains("s1") && !line.contains("app") && !line.contains("title"));
     }
+}
+
+#[test]
+fn nsfw_drop_line_names_the_level_that_applied() {
+    let _why = br_testwhy::why!("Optiplex 2026-12-24, 0.8.0 Lite: the log said level strongest while the filter ran as balanced (no image model); the line takes the level the worker reports");
+    use br_agent::scheduling::embedding_scheduler::nsfw_drop_line;
+    let mut s = Settings::default();
+    s.privacy.nsfw_level = "strongest".to_string();
+    assert!(nsfw_drop_line(None, Some("balanced"), &s).contains("(level balanced,"));
+    assert!(nsfw_drop_line(None, None, &s).contains("(level strongest,"));
 }
 
 #[test]
