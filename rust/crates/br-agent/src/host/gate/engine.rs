@@ -76,6 +76,7 @@ struct Firing {
     desc: String,
     hop: u8,
     taint: TaintMap,
+    vars_epoch: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,12 +254,12 @@ impl HeldDrop {
         let read_more = (run.tainted && !desc_tainted(&run.trigger_desc))
             || !run.images.is_empty()
             || run.taint.last > Taint::Clean
-            || max_taint(&run.taint.steps) > Taint::Clean;
-        let outside = read_more
-            || run.tainted
-            || max_taint(&run.taint.payload) > Taint::Clean
+            || max_taint(&run.taint.steps) > Taint::Clean
             || max_taint(&run.taint.locals) > Taint::Clean
             || run.stack.iter().any(|f| f.for_each.as_ref().is_some_and(|e| e.taint > Taint::Clean));
+        let outside = read_more
+            || run.tainted
+            || max_taint(&run.taint.payload) > Taint::Clean;
         if !outside {
             return false;
         }
@@ -662,6 +663,7 @@ enum SchedMsg {
         hop: u8,
         tainted: bool,
         taint: TaintMap,
+        vars_epoch: u64,
     },
     OutsideEmit {
         name: String,
@@ -1357,6 +1359,7 @@ struct RunState {
     images: HashMap<String, Arc<ShotImage>>,
     reply_run: Option<(u64, String)>,
     own_lock: Option<Instant>,
+    vars_epoch: u64,
 }
 
 struct Scheduler {
@@ -1364,6 +1367,7 @@ struct Scheduler {
     cfg: GateConfig,
     vars: HashMap<String, Value>,
     var_defaults: HashMap<String, Value>,
+    vars_epoch: u64,
     vars_dirty: bool,
     vars_clear_owed: bool,
     vars_save_scheduled: bool,
@@ -1411,6 +1415,7 @@ impl Scheduler {
             cfg,
             vars,
             var_defaults: HashMap::new(),
+            vars_epoch: 0,
             vars_dirty: false,
             vars_clear_owed: false,
             vars_save_scheduled: false,
@@ -1596,7 +1601,7 @@ impl Scheduler {
                 self.handle_event(ev, 0);
                 false
             }
-            SchedMsg::EmittedMessage { name, payload, hop, tainted, taint } => {
+            SchedMsg::EmittedMessage { name, payload, hop, tainted, taint, vars_epoch } => {
                 if hop > MAX_MESSAGE_HOPS {
                     self.host.log(
                         GateLogLevel::Warn,
@@ -1608,6 +1613,7 @@ impl Scheduler {
                     GateEvent::Message { name, payload, origin: MessageOrigin::Rule, tainted },
                     hop,
                     taint,
+                    vars_epoch,
                 );
                 false
             }
@@ -2032,7 +2038,7 @@ impl Scheduler {
         if dropped > 0 {
             self.host.log(GateLogLevel::Info, &format!("gate dropped {dropped} held runs"));
         }
-        if what.clears_vars() {
+        if what.clears_vars() && !again {
             self.clear_vars();
         }
         for idx in 0..self.rules.len() {
@@ -2127,6 +2133,7 @@ impl Scheduler {
             desc: format!("manual:{source}"),
             hop: 0,
             taint: TaintMap::new(),
+            vars_epoch: self.vars_epoch,
         };
         if self.held(idx) && !dry {
             if source == "ui" {
@@ -2181,18 +2188,18 @@ impl Scheduler {
 
     fn handle_event(&mut self, ev: GateEvent, hop: u8) {
         let taint = event_taint(&ev);
-        self.dispatch_event(ev, hop, taint);
+        self.dispatch_event(ev, hop, taint, self.vars_epoch);
     }
 
-    fn dispatch_event(&mut self, ev: GateEvent, hop: u8, taint: TaintMap) {
+    fn dispatch_event(&mut self, ev: GateEvent, hop: u8, taint: TaintMap, vars_epoch: u64) {
         let payload = clamp_json_payload(event_to_payload(&ev));
         // PRIVACY: messages from other programs or MCP reach only triggers that opt in; never wait_for or cancel_on.
         if let GateEvent::Message { ref name, origin: MessageOrigin::Rule, tainted, .. } = ev {
-            self.deliver_message_to_waiters(name, &payload, tainted, max_taint(&taint));
+            self.deliver_message_to_waiters(name, &payload, tainted, max_taint(&taint), vars_epoch);
             self.deliver_cancel_on(name, &payload);
         }
 
-        let fire = Firing { payload, desc: event_trigger_desc(&ev), hop, taint };
+        let fire = Firing { payload, desc: event_trigger_desc(&ev), hop, taint, vars_epoch };
         let matched: Vec<usize> = self
             .rules
             .iter()
@@ -2229,7 +2236,7 @@ impl Scheduler {
         Ok(heard)
     }
 
-    fn deliver_message_to_waiters(&mut self, msg_name: &str, payload: &Value, tainted: bool, taint: Taint) {
+    fn deliver_message_to_waiters(&mut self, msg_name: &str, payload: &Value, tainted: bool, taint: Taint, vars_epoch: u64) {
         let Some(run_ids) = self.waiters.get(msg_name).cloned() else {
             return;
         };
@@ -2295,6 +2302,7 @@ impl Scheduler {
                 run.last_value = payload.clone();
                 run.taint.last = taint;
                 run.tainted |= tainted;
+                run.vars_epoch = run.vars_epoch.min(vars_epoch);
                 push_step_record(run, "wait_for".to_string(), "ok".to_string());
                 if let Some(frame) = run.stack.last_mut() {
                     frame.idx += 1;
@@ -2495,6 +2503,7 @@ impl Scheduler {
                         desc: "schedule".to_string(),
                         hop: 0,
                         taint: TaintMap::new(),
+                        vars_epoch: self.vars_epoch,
                     };
                     self.offer_trigger(idx, fire);
                 }
@@ -2655,7 +2664,7 @@ impl Scheduler {
         parent_call: Option<(u64, u64)>,
         call_chain: Option<Vec<String>>,
     ) -> u64 {
-        let Firing { payload, desc: trigger_desc, hop, taint: payload_taint } = fire;
+        let Firing { payload, desc: trigger_desc, hop, taint: payload_taint, vars_epoch } = fire;
         let run_id = self.next_run_id;
         self.next_run_id = self.next_run_id.wrapping_add(1).max(1);
         let start_ms = now_ms();
@@ -2723,6 +2732,7 @@ impl Scheduler {
             images: HashMap::new(),
             reply_run: None,
             own_lock: None,
+            vars_epoch,
         };
         if !dry {
             self.public_event(rule_idx, json!({ "event": "started", "runId": run_id, "ts": start_ms }));
@@ -2764,6 +2774,7 @@ impl Scheduler {
             taint,
             images,
             reply_run,
+            vars_epoch,
         ) = {
             let parent = self.runs.get(&parent_id)?;
             (
@@ -2782,6 +2793,7 @@ impl Scheduler {
                 parent.taint.clone(),
                 parent.images.clone(),
                 parent.reply_run.clone(),
+                parent.vars_epoch,
             )
         };
         let branch_id = self.next_run_id;
@@ -2821,6 +2833,7 @@ impl Scheduler {
             images,
             reply_run,
             own_lock: None,
+            vars_epoch,
         };
         self.runs.insert(branch_id, run);
         self.enqueue_ready(branch_id);
@@ -2996,11 +3009,11 @@ impl Scheduler {
                     .unwrap_or(1);
                 self.record_and_advance(run_id, "emit".to_string(), "ok");
                 let taint = self.payload_taint(run_id, payload.as_ref());
-                let (tainted, ridx) = self
+                let (tainted, ridx, vars_epoch) = self
                     .runs
                     .get(&run_id)
-                    .map(|r| (r.tainted, self.rule_index.get(&r.rule_name).copied()))
-                    .unwrap_or((true, None));
+                    .map(|r| (r.tainted, self.rule_index.get(&r.rule_name).copied(), r.vars_epoch))
+                    .unwrap_or((true, None, 0));
                 // PRIVACY: only emit steps marked public = true reach gate subscribe listeners.
                 if *public && let Some(ridx) = ridx {
                     self.public_event(
@@ -3020,6 +3033,7 @@ impl Scheduler {
                         hop: next_hop,
                         tainted,
                         taint,
+                        vars_epoch,
                     });
                 }
                 StepControl::Continue
@@ -3038,6 +3052,11 @@ impl Scheduler {
                         }
                     }
                     self.record_and_advance(run_id, "set".to_string(), "dry: set state");
+                    return StepControl::Continue;
+                }
+                // PRIVACY: a run from before the last delete can still hold a deleted value, also an unmarked one, so it changes no variable any more.
+                if self.runs.get(&run_id).is_none_or(|r| r.vars_epoch != self.vars_epoch) {
+                    self.record_and_advance(run_id, "set".to_string(), "skipped: variables were cleared");
                     return StepControl::Continue;
                 }
                 let taints = self.assignment_taints(run_id, assignments);
@@ -3595,8 +3614,8 @@ impl Scheduler {
                     );
                     return StepControl::Continue;
                 }
-                let (caller_hop, caller_chain) = match self.runs.get(&run_id) {
-                    Some(r) => (r.hop, r.call_chain.clone()),
+                let (caller_hop, caller_chain, vars_epoch) = match self.runs.get(&run_id) {
+                    Some(r) => (r.hop, r.call_chain.clone(), r.vars_epoch),
                     None => return StepControl::Parked,
                 };
                 if caller_chain.iter().any(|r| r == rule) {
@@ -3613,6 +3632,7 @@ impl Scheduler {
                     desc: format!("call:{run_id}"),
                     hop: caller_hop.saturating_add(1),
                     taint: val_taint,
+                    vars_epoch,
                 };
                 let token = self.alloc_token();
                 let wait_timeout_ms = step.timeout_ms.unwrap_or(MAX_ACTION_TIMEOUT_MS);
@@ -4243,11 +4263,10 @@ impl Scheduler {
         run.images.clear();
         run.cancel.store(true, Ordering::Release);
         self.cleanup_run_children(&run);
-        if run.tainted {
-            for pid in [run.parent_parallel.map(|p| p.0), run.parent_call.map(|p| p.0)].into_iter().flatten() {
-                if let Some(parent) = self.runs.get_mut(&pid) {
-                    parent.tainted = true;
-                }
+        for pid in [run.parent_parallel.map(|p| p.0), run.parent_call.map(|p| p.0)].into_iter().flatten() {
+            if let Some(parent) = self.runs.get_mut(&pid) {
+                parent.tainted |= run.tainted;
+                parent.vars_epoch = parent.vars_epoch.min(run.vars_epoch);
             }
         }
         if let Some((pid, ..)) = run.parent_parallel
@@ -4674,6 +4693,7 @@ impl Scheduler {
                 *dry = self.var_defaults.clone();
             }
         }
+        self.vars_epoch += 1;
         self.vars_clear_owed = true;
         self.persist_vars();
     }
