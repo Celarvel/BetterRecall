@@ -1293,11 +1293,13 @@ impl MainShell {
         cx.spawn(async move |weak, cx| {
             let due = cx
                 .background_spawn(async move {
+                    let has_replay =
+                        crate::views::edition::is_on(br_contracts::Feature::InstantReplay, &agent.settings());
                     let benched = agent
                         .bench_last()
                         .ok()
                         .flatten()
-                        .is_some_and(|r| r.inference.is_some());
+                        .is_some_and(|r| r.inference.is_some() && !(r.replay_skipped && has_replay));
                     crate::views::home::bench_offer_due(
                         agent.status().store.oldest,
                         chrono::Utc::now(),

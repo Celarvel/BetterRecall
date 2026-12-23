@@ -3719,6 +3719,7 @@ fn build_mock_bench(settings: &Settings, ts: DateTime<Utc>, rows: i64) -> BenchR
         hardware: mock_hardware(),
         inference: Some(inference),
         encoders,
+        replay_skipped: false,
         capture: Some(CaptureBench {
             tick_ms: 0.8,
             keyframe_encode_ms: 6.4,
