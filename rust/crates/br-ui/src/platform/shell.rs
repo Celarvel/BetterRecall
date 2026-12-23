@@ -101,35 +101,40 @@ fn detect_external_editor() -> ExternalEditor {
         return ExternalEditor::VsCode(p);
     }
     match toml_handler() {
-        Some(exe) if !exe.to_ascii_lowercase().ends_with("notepad.exe") => ExternalEditor::Default,
+        Some(exe) if !exe.to_ascii_lowercase().ends_with("notepad.exe") && !is_app_picker(&exe) => ExternalEditor::Default,
         _ => ExternalEditor::Notepad,
     }
 }
 
 fn toml_handler() -> Option<String> {
+    [w!("edit"), w!("open")].into_iter().find_map(|verb| handler(w!(".toml"), verb))
+}
+
+pub fn has_video_app() -> bool {
+    !handler(w!(".mp4"), PCWSTR::null()).is_some_and(|exe| is_app_picker(&exe))
+}
+
+fn is_app_picker(exe: &str) -> bool {
+    exe.to_ascii_lowercase().ends_with(r"\openwith.exe")
+}
+
+fn handler(ext: PCWSTR, verb: PCWSTR) -> Option<String> {
     use windows::Win32::UI::Shell::{ASSOCF_NONE, ASSOCSTR_EXECUTABLE, AssocQueryStringW};
-    for verb in [w!("edit"), w!("open")] {
-        let mut buf = [0u16; 1024];
-        let mut len = buf.len() as u32;
-        // SAFETY: ".toml" and verb are static UTF-16 literals; buf holds len writable UTF-16 units.
-        let hr = unsafe {
-            AssocQueryStringW(
-                ASSOCF_NONE,
-                ASSOCSTR_EXECUTABLE,
-                w!(".toml"),
-                verb,
-                Some(windows::core::PWSTR(buf.as_mut_ptr())),
-                &mut len,
-            )
-        };
-        if hr.is_ok() {
-            let end = buf.iter().position(|&c| c == 0).unwrap_or(0);
-            if end > 0 {
-                return Some(String::from_utf16_lossy(&buf[..end]));
-            }
-        }
-    }
-    None
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: ext is a static UTF-16 literal, verb is one or null; buf holds len writable UTF-16 units.
+    let hr = unsafe {
+        AssocQueryStringW(
+            ASSOCF_NONE,
+            ASSOCSTR_EXECUTABLE,
+            ext,
+            verb,
+            Some(windows::core::PWSTR(buf.as_mut_ptr())),
+            &mut len,
+        )
+    };
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(0);
+    (hr.is_ok() && end > 0).then(|| String::from_utf16_lossy(&buf[..end]))
 }
 
 fn shell_open(file: PCWSTR, args: PCWSTR, verb: PCWSTR) -> bool {

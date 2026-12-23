@@ -70,6 +70,10 @@ pub struct PlayerView {
     parked: bool,
 }
 
+fn stands_at_end(s: &PlayerSnapshot) -> bool {
+    !s.eof && s.duration_ms > 0 && s.position_ms >= s.duration_ms
+}
+
 fn reopen_at(s: &PlayerSnapshot) -> i64 {
     if s.eof { 0 } else { s.position_ms }
 }
@@ -392,6 +396,9 @@ impl PlayerView {
             if self.snapshot.playing {
                 player.pause();
             } else {
+                if stands_at_end(&self.snapshot) {
+                    player.seek_ms(0);
+                }
                 player.play();
                 self.parked = false;
             }
@@ -877,5 +884,16 @@ mod tests {
         s.position_ms = 9_000;
         s.eof = true;
         assert_eq!(0, reopen_at(&s));
+    }
+
+    #[test]
+    fn play_at_the_very_end_starts_over() {
+        let _why = br_testwhy::why!("B15: a clip left at its last position came back paused there; Play ran into the end at once and seemed to do nothing");
+        let mut s = PlayerSnapshot { position_ms: 9_000, duration_ms: 9_000, ..Default::default() };
+        assert!(stands_at_end(&s));
+        s.position_ms = 8_900;
+        assert!(!stands_at_end(&s));
+        s = PlayerSnapshot { position_ms: 0, duration_ms: 0, ..Default::default() };
+        assert!(!stands_at_end(&s));
     }
 }
