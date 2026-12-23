@@ -13,8 +13,8 @@ use std::sync::Arc;
 use gpui::AppContext as _;
 use gpui::{
     AnyElement, Bounds, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, anchored, div, point, prelude::FluentBuilder as _, px,
+    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
 
@@ -994,34 +994,16 @@ impl ModelsView {
             },
         );
 
-        let backdrop = div()
-            .id("models-ocr-combo-backdrop")
-            .absolute()
-            .inset_0()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.open_dropdown = None;
-                    this.dropdown_hi = None;
-                    cx.notify();
-                }),
-            );
-        Some(match anchor {
-            Some(b) => backdrop
-                .child(
-                    anchored()
-                        .position(point(b.left(), b.bottom()))
-                        .offset(point(px(0.0), px(COMBO_POPUP_GAP)))
-                        .child(popup),
-                )
-                .into_any_element(),
-            None => backdrop
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(popup)
-                .into_any_element(),
-        })
+        Some(crate::fluent::controls::render_popup_layer(
+            "models-ocr-combo-backdrop",
+            anchor,
+            crate::fluent::controls::below_anchor(anchor, COMBO_POPUP_GAP, popup),
+            cx.listener(|this, _, _, cx| {
+                this.open_dropdown = None;
+                this.dropdown_hi = None;
+                cx.notify();
+            }),
+        ))
     }
 
     fn render_edition_dialog(&self, t: &FluentTheme, cx: &mut Context<Self>) -> Option<AnyElement> {

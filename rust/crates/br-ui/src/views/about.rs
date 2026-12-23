@@ -24,7 +24,7 @@ use crate::mock::{AgentApi, AgentErrorKind, AgentErrors, friendly_error_text};
 use crate::platform;
 use crate::platform::dev_mode::DevModeMachineFlag;
 use crate::views::presence::{
-    DialogEpoch, DialogTicket, HelloPresenceOutcome, PRESENCE_CANCEL_TEXT, PresenceStart, classify_hello_presence,
+    DialogEpoch, DialogTicket, HelloPresenceOutcome, PRESENCE_CANCEL_TEXT, PRESENCE_QUESTION_TEXT, PresenceStart, classify_hello_presence,
     decide_presence_start, render_presence_password_dialog,
 };
 use crate::views::update_page::{SettingsChangedCallback, UpdateView};
@@ -962,6 +962,7 @@ impl Render for AboutView {
             el.child(render_presence_password_dialog(
                 "about-presence-dlg",
                 "about-presence-box",
+                PRESENCE_QUESTION_TEXT,
                 &self.presence_input,
                 err,
                 &t,

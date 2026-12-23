@@ -12,7 +12,7 @@ use br_contracts::{Envelope, LineProtocol};
 use br_core::{CancelToken, PipeKind, PipeLineReader, PipeServer};
 
 use super::client::{AgentClient, OneShotClient, PipeTrust, WireAgentApi};
-use super::pipe::{AgentExitWatch, PipeAgent};
+use super::pipe::{AgentExitWatch, PipeAgent, PipeUiEvent};
 use crate::mock::{AgentApi, AgentErrorKind};
 
 type Answer = dyn Fn(&str) -> Option<String> + Send + Sync;
@@ -442,6 +442,40 @@ fn bench_undo_refreshes_cached_settings_s17_5_04() {
     let undo = received.iter().position(|l| l == "bench undo").expect("bench undo sent");
     assert!(received[undo + 1..].iter().any(|l| l == "settings get"), "{received:?}");
     agent.shutdown();
+}
+
+#[test]
+fn the_first_lock_state_after_a_start_is_not_a_new_lock_n71() {
+    let _why = br_testwhy::why!("0.7.1 hand check: the first press of the search shortcut opened a window that closed at once; it opens before the first answer of the agent, starts as unlocked, and took 'locked' for a new lock. The first answer is marked, later locks are not");
+    let run = |states: &'static [bool]| {
+        let at = AtomicUsize::new(0);
+        let server = FakeLineServer::new(move |l| {
+            if l != "status" {
+                return ok("null");
+            }
+            let mut s: serde_json::Value = serde_json::from_str(
+                r#"{"capturing":false,"paused":false,"locked":false,"audio":{"system":false,"mic":false},"queue":{"pending":0},"device":"NPU","store":{"rows":0,"bytes":0,"thumbBytes":0,"pendingEmbeddings":0,"vectors":0},"retentionDays":30,"warnings":[],"userPaused":false}"#,
+            )
+            .unwrap();
+            s["locked"] = states[at.fetch_add(1, Ordering::SeqCst).min(states.len() - 1)].into();
+            ok(&s.to_string())
+        });
+        let (tx, rx) = async_channel::unbounded();
+        let agent = PipeAgent::with_pipe(server.name.clone(), PipeTrust::OwnProcess, std::path::PathBuf::new(), tx);
+        for _ in states {
+            agent.refresh_status();
+        }
+        agent.shutdown();
+        let mut seen = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if let PipeUiEvent::LockedChanged { locked, first } = ev {
+                seen.push((locked, first));
+            }
+        }
+        seen
+    };
+    assert_eq!(vec![(true, true), (false, false), (true, false)], run(&[true, false, true]));
+    assert_eq!(vec![(true, false)], run(&[false, true]));
 }
 
 #[test]

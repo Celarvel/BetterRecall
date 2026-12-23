@@ -14,7 +14,7 @@ use gpui::{
     AnimationExt as _, AnyElement, AnyView, App, AppContext as _, Bounds, Context, Div, ElementId, Entity,
     FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
     ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, anchored, div, point, prelude::FluentBuilder as _, px,
+    Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
@@ -44,7 +44,7 @@ use crate::theme;
 use crate::views::gate_page::GateView;
 use crate::views::models_page::ModelsView;
 use crate::views::presence::{
-    DialogEpoch, DialogTicket, HelloPresenceOutcome, PRESENCE_CANCEL_TEXT, PresenceCall,
+    DialogEpoch, DialogTicket, HelloPresenceOutcome, PRESENCE_CANCEL_TEXT, PRESENCE_QUESTION_TEXT, PresenceCall,
     PresencePrompt, PresenceStart, classify_hello_presence, decide_presence_start, render_presence_password_dialog,
 };
 use crate::views::settings_schema::{
@@ -425,6 +425,30 @@ fn password_after_hello(passphrase_for_save: Option<bool>, password_set: bool) -
     password_set && passphrase_for_save == Some(false)
 }
 
+fn recovery_remove_text(passphrase: bool) -> &'static str {
+    if passphrase {
+        RECOVERY_REMOVE_PASSPHRASE_TEXT
+    } else {
+        RECOVERY_REMOVE_TEXT
+    }
+}
+
+fn presence_texts(new_passphrase: bool) -> (&'static str, &'static str) {
+    if new_passphrase {
+        (NEW_PASSPHRASE_QUESTION_TEXT, NEW_PASSPHRASE_CANCEL_TEXT)
+    } else {
+        (PRESENCE_QUESTION_TEXT, PRESENCE_CANCEL_TEXT)
+    }
+}
+
+fn new_secret_hints(passphrase: bool) -> [&'static str; 2] {
+    if passphrase {
+        ["New passphrase", "New passphrase again"]
+    } else {
+        ["New password", "New password again"]
+    }
+}
+
 fn drops_on_leave(d: Option<&SettingsDialog>, passphrase_waits: bool) -> bool {
     passphrase_waits
         || matches!(
@@ -467,6 +491,7 @@ pub struct SettingsShellView {
     search_sel: usize,
     search_narrow_open: bool,
     search_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    overflow_bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     nav_focus: FocusHandle,
     pending_scroll_key: std::cell::Cell<Option<&'static str>>,
     highlight: std::cell::Cell<Option<(&'static str, std::time::Instant)>>,
@@ -629,6 +654,7 @@ impl SettingsShellView {
             search_sel: 0,
             search_narrow_open: false,
             search_bounds: Rc::new(std::cell::Cell::new(None)),
+            overflow_bounds: Rc::default(),
             nav_focus: cx.focus_handle().tab_stop(true),
             pending_scroll_key: std::cell::Cell::new(match route {
                 SettingsRoute::Setting { key, .. } => Some(key),
@@ -743,6 +769,35 @@ impl SettingsShellView {
                     match this.dialog {
                         Some(SettingsDialog::PresencePrompt { .. }) => this.submit_presence(window, cx),
                         Some(SettingsDialog::PassphrasePrompt { .. }) => this.submit_passphrase(window, cx),
+                        _ => {}
+                    }
+                }
+            },
+        );
+        view._subscriptions.push(enter);
+        let enter = cx.subscribe_in(
+            &view.pw_new_input,
+            window,
+            |this, _state, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. })
+                    && matches!(
+                        this.dialog,
+                        Some(SettingsDialog::PassphraseRescue { .. } | SettingsDialog::PasswordSet { .. })
+                    )
+                {
+                    this.pw_again_input.update(cx, |i, cx| i.focus(window, cx));
+                }
+            },
+        );
+        view._subscriptions.push(enter);
+        let enter = cx.subscribe_in(
+            &view.pw_again_input,
+            window,
+            |this, _state, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    match this.dialog {
+                        Some(SettingsDialog::PassphraseRescue { .. }) => this.submit_new_passphrase(window, cx),
+                        Some(SettingsDialog::PasswordSet { .. }) => this.submit_new_password(window, cx),
                         _ => {}
                     }
                 }
@@ -1085,7 +1140,7 @@ impl SettingsShellView {
         if matches!(self.dialog.take(), Some(SettingsDialog::PresencePrompt { .. })) {
             self.save_bar = Some((
                 InfoBarSeverity::Warning,
-                tr(PRESENCE_CANCEL_TEXT).to_string(),
+                tr(presence_texts(self.new_passphrase.is_some()).1).to_string(),
             ));
         }
         self.clear_secret_inputs(window, cx);
@@ -1230,6 +1285,12 @@ impl SettingsShellView {
         cx.notify();
     }
 
+    fn set_new_secret_hints(&self, passphrase: bool, window: &mut Window, cx: &mut Context<Self>) {
+        for (input, hint) in [&self.pw_new_input, &self.pw_again_input].into_iter().zip(new_secret_hints(passphrase)) {
+            input.update(cx, |i, cx| i.set_placeholder(tr(hint), window, cx));
+        }
+    }
+
     fn refresh_placeholders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let lang = crate::i18n::current();
         if self.last_lang == lang {
@@ -1238,9 +1299,7 @@ impl SettingsShellView {
         self.last_lang = lang;
         for (inp, text) in [
             (&self.pw_current_input, "Current password"),
-            (&self.pw_new_input, "New password"),
             (&self.passphrase_input, "Passphrase"),
-            (&self.pw_again_input, "New password again"),
             (&self.ai_key_input, "Paste the API key"),
             (&self.local_key_input, "API key, only if your server needs one"),
             (&self.ha_token_input, "Paste the access token"),
@@ -1250,6 +1309,8 @@ impl SettingsShellView {
         ] {
             inp.update(cx, |inp, cx| inp.set_placeholder(tr(text), window, cx));
         }
+        let passphrase = matches!(self.dialog, Some(SettingsDialog::PassphraseRescue { .. }));
+        self.set_new_secret_hints(passphrase, window, cx);
         for (key, inp) in &self.inputs {
             if let Some(d) = find_descriptor(key) {
                 let hint = input_placeholder(d);
@@ -1911,6 +1972,7 @@ impl SettingsShellView {
             PresenceStart::NeedsPassword => self.ask_presence_password(window, cx),
             PresenceStart::RunHello => {
                 let visit = self.visit.ticket();
+                let cancel_text = presence_texts(self.new_passphrase.is_some()).1;
                 self.run_agent_call(
                     move |agent| agent.confirm_presence(None),
                     move |this, confirm_res, window, cx| {
@@ -1918,7 +1980,7 @@ impl SettingsShellView {
                             this.reembed_confirmed = None;
                             this.save_bar = Some((
                                 InfoBarSeverity::Warning,
-                                tr(PRESENCE_CANCEL_TEXT).to_string(),
+                                tr(cancel_text).to_string(),
                             ));
                             return;
                         }
@@ -1937,7 +1999,7 @@ impl SettingsShellView {
                                 this.reembed_confirmed = None;
                                 this.save_bar = Some((
                                     InfoBarSeverity::Warning,
-                                    detail.unwrap_or_else(|| tr(PRESENCE_CANCEL_TEXT).to_string()),
+                                    detail.unwrap_or_else(|| tr(cancel_text).to_string()),
                                 ));
                             }
                         }
@@ -1969,9 +2031,71 @@ impl SettingsShellView {
         for input in [&self.pw_new_input, &self.pw_again_input] {
             input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
         }
+        self.set_new_secret_hints(true, window, cx);
         self.dialog = Some(SettingsDialog::PassphraseRescue { for_save, error: None });
         self.pw_new_input.update(cx, |i, cx| i.focus(window, cx));
         cx.notify();
+    }
+
+    fn submit_new_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(SettingsDialog::PasswordSet { is_change, .. }) = self.dialog else { return };
+        if self.agent_busy {
+            return;
+        }
+        let cur = self.pw_current_input.read(cx).value().to_string();
+        let next = self.pw_new_input.read(cx).value().to_string();
+        let again = self.pw_again_input.read(cx).value().to_string();
+        for input in [&self.pw_current_input, &self.pw_new_input, &self.pw_again_input] {
+            input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        }
+        if let Some(problem) = crate::views::unlock::new_password_problem(&next, &again) {
+            self.dialog = Some(SettingsDialog::PasswordSet { is_change, error: Some(tr(problem).to_string()) });
+            let first = if is_change { &self.pw_current_input } else { &self.pw_new_input };
+            first.update(cx, |i, cx| i.focus(window, cx));
+            cx.notify();
+            return;
+        }
+        let ticket = self.dialog_epoch.ticket();
+        self.run_agent_call(
+            move |agent| agent.password_set(is_change.then_some(cur.as_str()), &next),
+            move |this, res, _window, _cx| match res {
+                Ok(()) => {
+                    this.dialog_done(&ticket);
+                    this.pw_status = this.agent.password_status();
+                }
+                Err(err) => this.dialog_failed(
+                    &ticket,
+                    SettingsDialog::PasswordSet { is_change, error: Some(err.message) },
+                ),
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn submit_new_passphrase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(SettingsDialog::PassphraseRescue { for_save, .. }) = self.dialog else { return };
+        if self.agent_busy {
+            return;
+        }
+        let next = Zeroizing::new(self.pw_new_input.read(cx).value().to_string());
+        let again = Zeroizing::new(self.pw_again_input.read(cx).value().to_string());
+        let err = if next != again {
+            Some(tr("The passphrases do not match."))
+        } else if next.chars().count() < 8 {
+            Some(tr("A new passphrase must be 8 to 1024 characters."))
+        } else {
+            None
+        };
+        if let Some(e) = err {
+            self.dialog = Some(SettingsDialog::PassphraseRescue { for_save, error: Some(e.to_string()) });
+            cx.notify();
+            return;
+        }
+        for input in [&self.pw_new_input, &self.pw_again_input] {
+            input.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+        }
+        self.set_key_passphrase(next, for_save, true, window, cx);
     }
 
     fn set_key_passphrase(
@@ -2897,6 +3021,7 @@ impl SettingsShellView {
                                         this.pw_again_input.update(cx, |i, cx| {
                                             i.set_value(String::new(), window, cx);
                                         });
+                                        this.set_new_secret_hints(false, window, cx);
                                         this.dialog = Some(SettingsDialog::PasswordSet {
                                             is_change: is_set,
                                             error: None,
@@ -4141,33 +4266,15 @@ impl SettingsShellView {
             },
         );
 
-        let backdrop = div()
-            .id("settings-combo-backdrop")
-            .absolute()
-            .inset_0()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.open_dropdown = None;
-                    cx.notify();
-                }),
-            );
-        Some(match anchor {
-            Some(b) => backdrop
-                .child(
-                    anchored()
-                        .position(point(b.left(), b.bottom()))
-                        .offset(point(px(0.0), px(COMBO_POPUP_GAP)))
-                        .child(popup),
-                )
-                .into_any_element(),
-            None => backdrop
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(popup)
-                .into_any_element(),
-        })
+        Some(crate::fluent::controls::render_popup_layer(
+            "settings-combo-backdrop",
+            anchor,
+            crate::fluent::controls::below_anchor(anchor, COMBO_POPUP_GAP, popup),
+            cx.listener(|this, _, _, cx| {
+                this.open_dropdown = None;
+                cx.notify();
+            }),
+        ))
     }
 
     fn combo_bounds_probe(&self, key: &'static str) -> impl IntoElement {
@@ -4470,49 +4577,7 @@ impl SettingsShellView {
                     false,
                     self.agent_busy,
                     t,
-                    cx.listener(move |this, _, window, cx| {
-                        if this.agent_busy {
-                            return;
-                        }
-                        let cur = this.pw_current_input.read(cx).value().to_string();
-                        let next = this.pw_new_input.read(cx).value().to_string();
-                        let again = this.pw_again_input.read(cx).value().to_string();
-                        this.pw_current_input.update(cx, |i, cx| {
-                            i.set_value(String::new(), window, cx);
-                        });
-                        this.pw_new_input.update(cx, |i, cx| {
-                            i.set_value(String::new(), window, cx);
-                        });
-                        this.pw_again_input.update(cx, |i, cx| {
-                            i.set_value(String::new(), window, cx);
-                        });
-                        if let Some(problem) =
-                            crate::views::unlock::new_password_problem(&next, &again)
-                        {
-                            this.dialog = Some(SettingsDialog::PasswordSet {
-                                is_change,
-                                error: Some(tr(problem).to_string()),
-                            });
-                            cx.notify();
-                            return;
-                        }
-                        let ticket = this.dialog_epoch.ticket();
-                        this.run_agent_call(
-                            move |agent| agent.password_set(is_change.then_some(cur.as_str()), &next),
-                            move |this, res, _window, _cx| match res {
-                                Ok(()) => {
-                                    this.dialog_done(&ticket);
-                                    this.pw_status = this.agent.password_status();
-                                }
-                                Err(err) => this.dialog_failed(
-                                    &ticket,
-                                    SettingsDialog::PasswordSet { is_change, error: Some(err.message) },
-                                ),
-                            },
-                            window,
-                            cx,
-                        );
-                    }),
+                    cx.listener(|this, _, window, cx| this.submit_new_password(window, cx)),
                     cx.listener(|this, _, window, cx| this.cancel_dialog(window, cx)),
                 ))
             }
@@ -4554,6 +4619,7 @@ impl SettingsShellView {
             SettingsDialog::PresencePrompt { error } => Some(render_presence_password_dialog(
                 "settings-presence-dlg",
                 "settings-presence-box",
+                presence_texts(self.new_passphrase.is_some()).0,
                 &self.passphrase_input,
                 error.clone(),
                 t,
@@ -4601,30 +4667,7 @@ impl SettingsShellView {
                     false,
                     self.agent_busy,
                     t,
-                    cx.listener(move |this, _, window, cx| {
-                        let next = Zeroizing::new(this.pw_new_input.read(cx).value().to_string());
-                        let again = Zeroizing::new(this.pw_again_input.read(cx).value().to_string());
-                        let err = if next != again {
-                            Some(tr("The passphrases do not match."))
-                        } else if next.chars().count() < 8 {
-                            Some(tr("A new passphrase must be 8 to 1024 characters."))
-                        } else {
-                            None
-                        };
-                        if let Some(e) = err {
-                            this.dialog = Some(SettingsDialog::PassphraseRescue {
-                                for_save,
-                                error: Some(e.to_string()),
-                            });
-                            cx.notify();
-                            return;
-                        }
-                        this.pw_new_input
-                            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
-                        this.pw_again_input
-                            .update(cx, |i, cx| i.set_value(String::new(), window, cx));
-                        this.set_key_passphrase(next, for_save, true, window, cx);
-                    }),
+                    cx.listener(|this, _, window, cx| this.submit_new_passphrase(window, cx)),
                     cx.listener(|this, _, window, cx| this.cancel_dialog(window, cx)),
                 ))
             }
@@ -4702,7 +4745,7 @@ impl SettingsShellView {
                     .min_w(px(320.0))
                     .gap(px(8.0))
                     .child(
-                        body(tr("Remove the recovery code? Without it, data protected by the TPM or Windows cannot be opened after a TPM clear, a Windows reinstall or on another PC."))
+                        body(tr(recovery_remove_text(self.agent.settings().security.key_protection == "passphrase")))
                             .text_color(t.text_primary),
                     )
                     .when_some(error.clone(), |col, e| {
@@ -5762,6 +5805,10 @@ const LOCKED_SECURITY_TEXT: &str = "Unlock BetterRecall to change this.";
 
 const RECOVERY_CARD_TEXT: &str = "Data protected by the TPM or by Windows cannot be opened on another PC, after a TPM clear or after Windows is reinstalled. A recovery code still opens it; keep the code somewhere safe outside this PC. Without a TPM there is no security guarantee; a passphrase is the strongest protection then.";
 const RECOVERY_SHOW_TEXT: &str = "Write this code down and keep it somewhere safe outside this PC. It is shown only once. With it you can open your history if the TPM or Windows loses the key.";
+const RECOVERY_REMOVE_TEXT: &str = "Remove the recovery code? Without it, data protected by the TPM or Windows cannot be opened after a TPM clear, a Windows reinstall or on another PC.";
+const RECOVERY_REMOVE_PASSPHRASE_TEXT: &str = "Remove the recovery code? Only your passphrase opens your history then. If you forget the passphrase, your history is lost.";
+const NEW_PASSPHRASE_QUESTION_TEXT: &str = "Enter your unlock password to set the new passphrase.";
+const NEW_PASSPHRASE_CANCEL_TEXT: &str = "Not saved: setting a new passphrase needs you to confirm it is you.";
 const RESCUE_TEXT: &str = "The TPM can no longer unlock the key that protects your history. The key is still in memory, so protect it with a passphrase now; you will type it when BetterRecall starts. 8 to 1024 characters. A forgotten passphrase cannot be recovered.";
 const NEW_PASSPHRASE_TEXT: &str = "Choose a passphrase for the key that protects your history. BetterRecall asks for it when it starts. It is separate from the unlock password. 8 to 1024 characters. If you forget it, only a recovery code opens your history.";
 
@@ -6003,31 +6050,21 @@ impl SettingsShellView {
                     .h(px(0.0))
                     .overflow_hidden(),
             );
-        Some(
-            div()
-                .id("settings-search-backdrop")
-                .absolute()
-                .inset_0()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.search_open = false;
-                        cx.notify();
-                    }),
-                )
-                .child(
-                    anchored()
-                        .position(point(anchor.left(), anchor.bottom()))
-                        .offset(point(px(0.0), px(4.0)))
-                        .child(crate::motion::enter(
-                            list,
-                            "settings-search-flyout-enter",
-                            crate::motion::FLYOUT_ENTER_DY,
-                            crate::motion::FAST,
-                        )),
-                )
-                .into_any_element(),
-        )
+        let list = crate::motion::enter(
+            list,
+            "settings-search-flyout-enter",
+            crate::motion::FLYOUT_ENTER_DY,
+            crate::motion::FAST,
+        );
+        Some(crate::fluent::controls::render_popup_layer(
+            "settings-search-backdrop",
+            None,
+            crate::fluent::controls::below_anchor(Some(anchor), 4.0, list),
+            cx.listener(|this, _, _, cx| {
+                this.search_open = false;
+                cx.notify();
+            }),
+        ))
     }
 
     fn render_category_list(&mut self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
@@ -6330,25 +6367,21 @@ impl Render for SettingsShellView {
                         }
                     })
                     .collect();
-                div()
-                    .id("settings-overflow-backdrop")
-                    .absolute()
-                    .inset_0()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.overflow_open = false;
-                            cx.notify();
-                        }),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .top(px(48.0))
-                            .right(px(12.0))
-                            .max_h(px(460.0))
-                            .child(render_menu_flyout(entries, None, false, false, &t)),
-                    )
+                crate::fluent::controls::render_popup_layer(
+                    "settings-overflow-backdrop",
+                    self.overflow_bounds.get(),
+                    div()
+                        .absolute()
+                        .top(px(48.0))
+                        .right(px(12.0))
+                        .max_h(px(460.0))
+                        .occlude()
+                        .child(render_menu_flyout(entries, None, false, false, &t)),
+                    cx.listener(|this, _, _, cx| {
+                        this.overflow_open = false;
+                        cx.notify();
+                    }),
+                )
             });
 
             let strip_middle: AnyElement = if self.search_narrow_open {
@@ -6370,16 +6403,21 @@ impl Render for SettingsShellView {
                     .children(top_tabs)
                     .when(!overflow_indices.is_empty(), |row| {
                         row.child(
-                            FluentButton::new("settings-top-overflow")
-                                .accessible_name(tr("More options"))
-                                .subtle()
-                                .size(px(40.0), px(40.0))
-                                .padding(px(0.0), px(0.0), px(0.0), px(0.0))
-                                .content(glyph_icon(MORE, 15.0).text_color(t.text_primary))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.overflow_open = !this.overflow_open;
-                                    cx.notify();
-                                })),
+                            div()
+                                .relative()
+                                .child(
+                                    FluentButton::new("settings-top-overflow")
+                                        .accessible_name(tr("More options"))
+                                        .subtle()
+                                        .size(px(40.0), px(40.0))
+                                        .padding(px(0.0), px(0.0), px(0.0), px(0.0))
+                                        .content(glyph_icon(MORE, 15.0).text_color(t.text_primary))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.overflow_open = !this.overflow_open;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(crate::fluent::controls::bounds_probe(&self.overflow_bounds)),
                         )
                     })
                     .into_any_element()
@@ -7287,6 +7325,26 @@ mod s19_lock_tests {
         assert!(!password_after_hello(Some(false), false), "no password to ask for");
         assert!(!password_after_hello(Some(true), true), "a save ends when Hello is cancelled");
         assert!(!password_after_hello(None, true));
+    }
+
+    #[test]
+    fn removing_the_recovery_code_names_the_passphrase_n71() {
+        let _why = br_testwhy::why!("0.7.1 hand check: with a passphrase, the dialog that removes the recovery code spoke only of the TPM and Windows; it names the passphrase and the loss now");
+        let text = super::recovery_remove_text(true);
+        assert!(text.contains("passphrase") && text.contains("lost") && !text.contains("TPM"), "{text}");
+        assert!(super::recovery_remove_text(false).contains("TPM"));
+    }
+
+    #[test]
+    fn a_new_passphrase_is_not_called_lower_protection_n71() {
+        let _why = br_testwhy::why!("0.7.1 hand check: the check before a new passphrase said that lowering privacy protection needs the unlock password, and its boxes said New password; both name the passphrase now");
+        let (question, cancelled) = super::presence_texts(true);
+        for text in [question, cancelled].into_iter().chain(super::new_secret_hints(true)) {
+            assert!(text.contains("new passphrase") || text.contains("New passphrase"), "{text}");
+            assert!(!text.to_lowercase().contains("lowering"), "{text}");
+        }
+        assert_eq!(super::presence_texts(false), (super::PRESENCE_QUESTION_TEXT, super::PRESENCE_CANCEL_TEXT));
+        assert_eq!(super::new_secret_hints(false), ["New password", "New password again"]);
     }
 
     #[test]
