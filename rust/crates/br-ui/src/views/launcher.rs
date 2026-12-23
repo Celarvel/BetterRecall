@@ -3501,8 +3501,8 @@ impl LauncherView {
                     .w_full()
                     .gap(px(10.0))
                     .child(body(intro).text_color(t.text_primary))
-                    .child(preview_box)
                     .child(caption(redact_note).text_color(t.text_secondary))
+                    .child(preview_box)
                     .into_any_element();
 
                 Some(
