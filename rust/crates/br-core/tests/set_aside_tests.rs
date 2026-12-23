@@ -289,6 +289,27 @@ fn the_retry_of_a_panic_delete_sees_an_unreadable_file_set_aside_before_it_st3()
 }
 
 #[test]
+fn a_log_moved_away_goes_with_a_purge_of_its_captures_st4() {
+    let _why = br_testwhy::why!("ST-4: the write-ahead log of another month file was moved away under a name that no delete matched, so deleting a capture reported success while its image stayed in that log; the name says which captures it may hold");
+    let mut m = month();
+    m.t.close();
+    let wal = PathBuf::from(format!("{}-wal", m.file.display()));
+    let other = common::TempHome::new(None);
+    let s = EncryptedStore::open(other.path(), || vec![9u8; 32], None).unwrap();
+    s.add_screen_capture(&screen(m.now, "a.exe", "A", true)).unwrap();
+    fs::copy(DataPaths::keyframes_dir(other.path()).join(wal.file_name().unwrap()), &wal).unwrap();
+    s.close();
+    m.t.reopen();
+    let new = m.add().unwrap();
+    assert!(m.named(".damaged-") > 0);
+    m.t.store().run_maintenance(&Settings::default(), true).unwrap();
+    m.t.store().purge(&PurgeScope::for_id(&new)).unwrap();
+    assert!(m.named(".damaged-") > 0, "a newer capture has nothing in it");
+    m.t.store().purge(&PurgeScope::for_id(&m.first)).unwrap();
+    assert_eq!(0, m.named(".damaged-"));
+}
+
+#[test]
 fn a_purge_that_could_not_delete_the_file_set_aside_is_not_done() {
     let _why = br_testwhy::why!("r-s21c R4: a panic delete that found the damaged file held by another program said on its retry that everything is deleted while the file was still there; the file is written down and every retry fails until it is gone, also after a restart");
     let mut m = month();

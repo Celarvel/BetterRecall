@@ -119,12 +119,20 @@ impl EncryptedStore {
     }
 
     // PRIVACY: only the write-ahead log of the other file goes. True means that the month file is worth another try.
-    fn set_foreign_log_aside(&self, month: &str, e: &StoreError) -> bool {
+    fn set_foreign_log_aside(&self, st: &WriteState, month: &str, e: &StoreError) -> bool {
         let path = self.kf_path(month);
         if !e.is_not_a_db() || !wal_path(&path).exists() || !self.first_page_is_good(&path) {
             return false;
         }
-        let name = format!("{month}{DAMAGED}0-{}.db", Utc::now().timestamp_millis());
+        // PRIVACY: the log can hold the newest images of the month, so it is named like a damaged file and goes with the captures it may hold.
+        let last = match Self::last_rid_of(st, month) {
+            Ok(last) => last,
+            Err(e) => {
+                Log::warn_err("log of another keyframe file could not be set aside", &e.to_string());
+                return false;
+            }
+        };
+        let name = format!("{month}{DAMAGED}{last}-{}.db", Utc::now().timestamp_millis());
         let from = db_trio(&path);
         let to = db_trio(&self.kf_dir.join(&name));
         for (a, b) in from.iter().zip(&to).filter(|(a, _)| **a != path && a.exists()) {
@@ -139,7 +147,7 @@ impl EncryptedStore {
 
     pub(crate) fn make_month_usable(&self, st: &mut WriteState, month: &str, e: &StoreError, create: bool) -> bool {
         let path = self.kf_path(month);
-        if self.set_foreign_log_aside(month, e) {
+        if self.set_foreign_log_aside(st, month, e) {
             return true;
         }
         if !create || (e.is_not_a_db() && wal_path(&path).exists() && self.first_page_is_good(&path)) {
