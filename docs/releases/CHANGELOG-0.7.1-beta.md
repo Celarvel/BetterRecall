@@ -270,7 +270,14 @@ IDs: `D-` = decision of the user on 2026-12-23; `F` = sandbox test of Lite; `B` 
 - **B20-N2** (low) `020592d2`: Only finished reads of a loaded model count for the timing of reads.
 - **B20-N3** (low) `d1bc2a5d`: While text recognition loads, a screen is grabbed again instead of stored without text, with redaction off too.
 - **B20-N4, P2, P3** (low, privacy) `0a3a2e43` `5f89f018` `14b35685`: After a change of the text recognition engine, device or language, or of laptop mode, every screen is read again. A read by a worker with old settings is dropped.
-- **B20-N5** (low, privacy) `f296c5f8`: After a redaction was turned on, search frames of a replay from before the change stay out of the history. The video keeps them.
+- **B20-N5** (low, privacy) `f296c5f8`: After a redaction was turned on, search frames of a replay from before the change stay out of the history. The video itself: D-15.
+- **B21** (high, privacy, also in 0.7.0) `a340123f`: After a start, a replay could show one picture with private text before its black boxes. Boxes and the checked state of a screen change in one step now.
+- **B22** (medium, privacy, also in 0.7.0) `988e5a41`: While a window that forbids screenshots was open, screens were not read for the boxes of replays any more.
+- **D-14** (privacy) `a0f30a7b`: "Update older captures" also blacks out private text in pictures of screens that were saved without any text.
+- **D-15** (privacy) `73d9d8c5` `96a17776` `00975730` `77eb0b73` `59aee6ad`: Turning on a redaction makes the video already in the replay buffer black. Replays that are being saved start again. Each screen stays black until its text was read after the change, however long that takes. When "Redact passwords" is turned on, no screen is saved until the password boxes were looked for. A screen that shows an excluded or private window is not read and stays black until that window is gone. NVIDIA, AMD and Intel encoders checked with real video.
+- **Banner texts** `77fdb3ad`: Three replay banners say that whole screens stay black after a redaction was turned on.
+- **Player** (low) `f972e02d`: When the clip file was deleted while the player was open, a raw Windows error appeared. The player says that the file was not found.
+- **Details of a capture** (low) `74587008`: A title or link without spaces wraps instead of running off the edge. The card of the search model names version 1.1 before it is installed; it said 1.0.
 - **B20-P1** (low to medium) `eb78f111`: Text recognition that loads for more than 5 minutes counts as failing, so the banner and the notification appear.
 - **B17, Lite** (low) `8cb4a760`: The banner about missing text recognition does not mention replays in Lite.
 - **B17** (low) `dca630c8`: The status bar says that nothing is saved while text recognition is missing.
@@ -305,8 +312,8 @@ IDs: `D-` = decision of the user on 2026-12-23; `F` = sandbox test of Lite; `B` 
 
 ## Checked
 
-- Code: `23be4cce` with the docs of `a81e80c4`; later commits change docs only.
-- Full run at `a81e80c4`: 2932 passed, 0 failed, 23 ignored (one test passed on its own only), clippy clean, conformance 44 passed, 0 failed.
+- Code: `59aee6ad`; after the full run only `f972e02d` (one error message of the player).
+- Full run at `59aee6ad`: 2976 passed, 0 failed, 23 ignored (one test passed on its own only), clippy clean, conformance 44 passed, 0 failed.
 - Earlier full run at `a9824a3d`: 2917 passed, 0 failed; clippy clean; conformance 44 passed, 0 failed.
 - Optiplex, first pass with `1f5335df`: update from 0.7.0, refused downgrade, pause by an AI client, menus, export, long rule prompt, text recognition in five languages, Lite install, guide, search, MCP tools and greyed settings passed.
 - Not tested by hand: the fixes after the first pass and the checks in `docs\v0.7.1-plan.md`, after those of 0.7.0.
