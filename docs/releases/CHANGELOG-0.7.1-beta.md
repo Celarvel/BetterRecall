@@ -259,6 +259,7 @@ IDs: `D-` = decision of the user on 2026-12-23; `F` = sandbox test of Lite; `B` 
 - **V2** (low, B17) `9a40dec8`: With text recognition off, the Redaction page and the guide say what redaction still covers (window titles, password boxes, speech in Full).
 - **V3** (low, B17) `619f731c`: The banner about missing text recognition can't be closed while it lasts.
 - **V4** (low, B17) `1017a096`: Windows text recognition without a usable language has its own warning, `ocr-windows-language`, with a button to the setting. As with a missing model, screens are dropped and replays stay black while a text redaction is on (decision of the user 2026-12-23). It no longer counts as ready in the protections list.
+- **Review of these fixes** `d8b9b352` `43048b77` `adc8799f` `ca017bc1` `23be4cce`: A repeated search no longer closes a result you opened, and a failed repeat is tried again. The redaction note names only what is really hidden. Work that pauses the worker waits for workers stopped earlier. Windows text recognition without a language follows the rule for a missing model from the first second.
 - **V5** (low, B15) `3457d4db`: When the pictures end before the clip does, the player looks once more 5 s earlier instead of staying black.
 - **B18** (medium, from 0.7.0) `87f5f878`: Uninstalling a model waits for the worker and tries again while files are open.
 - **B19** (low to medium) `00805d60`: The search window repeats a search whose meaning part timed out after 4, 8 and 16 s, as long as the same text stands there. Selection and scroll position stay. While the viewer is open it waits.
@@ -285,8 +286,8 @@ IDs: `D-` = decision of the user on 2026-12-23; `F` = sandbox test of Lite; `B` 
 
 ## Checked
 
-- **Code commit to sign: TO BE FILLED IN** (code so far: `19b325eb`).
-- **Full run on that commit: TO BE FILLED IN** (tests, clippy, conformance).
+- Code: `23be4cce` with the docs of `a81e80c4`; later commits change docs only.
+- Full run at `a81e80c4`: 2932 passed, 0 failed, 23 ignored (one test passed on its own only), clippy clean, conformance 44 passed, 0 failed.
 - Earlier full run at `a9824a3d`: 2917 passed, 0 failed; clippy clean; conformance 44 passed, 0 failed.
 - Optiplex, first pass with `1f5335df`: update from 0.7.0, refused downgrade, pause by an AI client, menus, export, long rule prompt, text recognition in five languages, Lite install, guide, search, MCP tools and greyed settings passed.
 - Not tested by hand: the fixes after the first pass and the checks in `docs\v0.7.1-plan.md`, after those of 0.7.0.
