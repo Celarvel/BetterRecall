@@ -81,7 +81,7 @@ impl SettingsStore {
         let mut load_error: Option<String> = None;
         let mut load_retry = false;
         let mut lost = LIMIT_KEYS.to_vec();
-        let is_new = !path.exists();
+        let is_new = !path.exists() && !restore_unfinished_save(&path);
 
         if !is_new {
             match read_shared_retry(&path) {
@@ -699,6 +699,48 @@ fn bad_path(path: &Path) -> PathBuf {
     let mut os = path.as_os_str().to_os_string();
     os.push(".bad");
     PathBuf::from(os)
+}
+
+// PRIVACY: a crash in the middle of a save leaves only the temp file; without it the excluded apps and the retention would fall back to the defaults.
+fn restore_unfinished_save(path: &Path) -> bool {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else {
+        return false;
+    };
+    let temps = || -> Vec<PathBuf> {
+        let mut found: Vec<_> = fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| {
+                let file = e.file_name();
+                let file = file.to_string_lossy();
+                file.starts_with(&format!("{name}.")) && file.ends_with(".tmp")
+            })
+            .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+            .collect();
+        found.sort();
+        found.into_iter().rev().map(|(_, p)| p).collect()
+    };
+    for _ in 0..40 {
+        if temps().is_empty() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(25));
+        if path.exists() {
+            return true;
+        }
+    }
+    let whole = |p: &PathBuf| {
+        read_shared_retry(p).is_ok_and(|json| parse_jsonc_object(&json).is_ok_and(|o| !o.is_empty()))
+    };
+    let Some(temp) = temps().into_iter().find(whole) else {
+        return path.exists();
+    };
+    match fs::rename(&temp, path) {
+        Ok(()) => Log::warn("settings.json was missing after an unfinished save; the saved copy is used"),
+        Err(e) => Log::warn_err("settings.json is missing and its saved copy could not be used", &format!("{:?}", e.kind())),
+    }
+    true
 }
 
 fn read_shared_retry(path: &Path) -> io::Result<String> {

@@ -644,6 +644,23 @@ fn save_succeeds_while_a_reader_holds_the_file() {
 }
 
 #[test]
+fn an_unfinished_save_is_used_at_the_next_start() {
+    let _why = br_testwhy::why!("PRIVACY / W2 review L1: after a crash in the middle of a save only the temp file was left, and the start wrote the default settings, so excluded apps and the retention were lost; the newest whole temp file is put back first");
+    for (temp, broken) in [("settings.json.77-3.tmp", "settings.json.77-4.tmp"), ("settings.json.tmp", "settings.json.1-1.tmp")] {
+        let h = TempHome::new(Some("dpapi"));
+        let path = DataPaths::settings_file(h.path());
+        let _ = fs::remove_file(&path);
+        let home = path.parent().unwrap();
+        fs::write(home.join(temp), r#"{"retention":{"days":9}}"#).unwrap();
+        fs::write(home.join(broken), r#"{"retention":{"da"#).unwrap();
+        let s = SettingsStore::load(h.path());
+        assert_eq!((None, 9, false), (s.load_error(), s.current().retention.days, s.is_new()));
+        assert!(path.is_file() && !home.join(temp).exists());
+        assert_eq!(9, SettingsStore::load(h.path()).current().retention.days);
+    }
+}
+
+#[test]
 fn renotify_never_delivers_an_older_copy_last() {
     let _why = br_testwhy::why!("s20 E17: the power tick and the OCR refresh handed on_settings_changed their own earlier copy, which could replace a just-saved exclusion in memory; renotify sends the newest copy through the ordered notifier");
     let h = TempHome::new(None);
