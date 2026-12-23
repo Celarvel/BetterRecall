@@ -3268,6 +3268,103 @@ fn s2_denied_foreground_still_refreshes_the_masks_of_other_monitors() {
     pipe.stop();
 }
 
+fn many_lines_with_one_card() -> OcrResult {
+    let mut res = card_ocr_result(10, 10, false);
+    let filler = OcrLine { text: "nothing to hide in this line of text".to_string(), y: 100, ..res.lines[0].clone() };
+    res.lines.extend(std::iter::repeat_n(filler, 3000));
+    res
+}
+
+#[test]
+fn the_boxes_of_a_read_are_there_before_its_monitor_counts_as_checked() {
+    let _why = br_testwhy::why!("D-15 C5: a read marked its monitor as checked before its boxes were known, so the replay showed a password and a card number for up to half a second after an agent start; the boxes are set first, in one step with the mark");
+    let mut s = Settings::default();
+    s.ocr.enabled = true;
+    s.replay.enabled = true;
+    let guard = make_guard();
+    guard.set_snapshot_for_test(fresh_snap(HashMap::new(), GuardDecision::ALLOWED));
+    let reader = SwitchReader::with_answer(|| Ok(many_lines_with_one_card()));
+    let store = FakeStore::new();
+    let boxes = Arc::new(RedactionMasks::new());
+    let (s1, s2) = (s.clone(), s);
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(store.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s1.clone()),
+        Arc::new(|_| {}),
+        Some(reader),
+        Some(boxes.clone()),
+        None,
+    );
+    pipe.track_monitors(&[0]);
+    let cs = CaptureService::new(
+        Arc::new(move || s2.clone()),
+        Arc::new(|| false),
+        Arc::new(|| false),
+        guard.clone(),
+        Some(pipe.clone()),
+        Some(boxes.clone()),
+        false,
+    );
+    for again in [false, true] {
+        if again {
+            pipe.mark_all_unchecked();
+            boxes.clear();
+        }
+        pipe.post(non_forced_grab(0, 640, 480, if again { 0 } else { 255 }, true, false, None));
+        let until_ms = tick_count64() + 60_000;
+        loop {
+            assert!(tick_count64() < until_ms, "the read never finished");
+            guard.set_snapshot_for_test(fresh_snap(HashMap::new(), GuardDecision::ALLOWED));
+            assert!(!cs.masks().is_empty(), "no cover and no box at the same time");
+            let (now, state) = pipe.boxes_with_state(&boxes);
+            assert!(state.any() || !now.is_empty(), "checked without its boxes");
+            if !state.any() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!cs.masks().contains(&CaptureService::MASK_EVERYTHING));
+        assert_eq!(1, boxes.get(0).len());
+    }
+    pipe.stop();
+}
+
+#[test]
+fn a_read_older_than_the_last_change_sets_no_boxes_and_one_without_a_place_stays_unchecked() {
+    let _why = br_testwhy::why!("D-15 C5: a read that was older than the last change could still replace the boxes, and a read whose boxes have no place on the desktop counted as checked; neither may lift the cover");
+    let mut s = Settings::default();
+    s.ocr.enabled = true;
+    let store = FakeStore::new();
+    let boxes = Arc::new(RedactionMasks::new());
+    let reader = SwitchReader::with_answer(|| Ok(card_ocr_result(10, 10, false)));
+    let st = store.clone();
+    let pipe = KeyframePipeline::new(
+        Arc::new(move || Some(st.clone() as Arc<dyn KeyframeStore>)),
+        Arc::new(move || s.clone()),
+        Arc::new(|_| {}),
+        Some(reader.clone()),
+        Some(boxes.clone()),
+        None,
+    );
+    pipe.track_monitors(&[0]);
+    let old = non_forced_grab(0, 640, 480, 255, true, false, None);
+    pipe.mark_all_unchecked();
+    pipe.post(old);
+    assert!(until(|| store.inner.lock().unwrap().screens.len() == 1, Duration::from_secs(5)));
+    assert!(boxes.all().is_empty() && pipe.monitor_unchecked(0), "stale");
+
+    let mut lost = non_forced_grab(0, 640, 480, 0, true, false, None);
+    lost.request.bounds = Rect::default();
+    pipe.post(lost);
+    assert!(until(|| store.inner.lock().unwrap().screens.len() == 2, Duration::from_secs(5)));
+    assert!(boxes.all().is_empty() && pipe.monitor_unchecked(0), "no place for the boxes");
+
+    pipe.post(non_forced_grab(0, 640, 480, 255, true, false, None));
+    assert!(until(|| !pipe.monitor_unchecked(0), Duration::from_secs(5)));
+    assert_eq!(1, boxes.all().len());
+    pipe.stop();
+}
+
 #[test]
 fn a_protected_window_does_not_stop_the_reads_for_the_replay_masks() {
     let _why = br_testwhy::why!("D-15 C1: while a window that forbids screenshots was open anywhere, no screen was read any more, so text opened later was readable in the replay without a banner; the reads for the masks go on and nothing of them is stored");

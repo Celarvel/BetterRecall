@@ -17,11 +17,11 @@ use windows::Win32::System::Threading::{
 
 use crate::capture::gpu_devices::{GpuDeviceCache, GpuDevices};
 use crate::capture::output_capture::{FramePacer, OutputCapture};
-use crate::native::{Rect, qpc, tick_count64};
+use crate::native::{qpc, tick_count64};
 use crate::replay::bitstream::VideoCodec;
 use crate::replay::replay_layout::ReplayRate;
 use crate::replay::replay_mux::{AudioRingSource, ReplayMux};
-use crate::replay::replay_pipeline::{PipelineSpec, ReplayPipeline};
+use crate::replay::replay_pipeline::{MasksProvider, PipelineSpec, ReplayPipeline};
 use crate::replay::video_encoders::{EncoderFactory, EncoderPlan};
 use crate::replay::video_stream::VideoStream;
 use crate::security::MemoryIsolation;
@@ -77,7 +77,6 @@ struct OutputSignature {
 }
 
 type OutputsProvider = Arc<dyn Fn() -> Vec<Arc<OutputCapture>> + Send + Sync>;
-type MasksProvider = Arc<dyn Fn() -> Vec<Rect> + Send + Sync>;
 
 struct EngineState {
     current_config: Option<ReplayEngineConfig>,
@@ -857,7 +856,8 @@ fn build_pipelines(shared: &EngineShared, pipelines: &mut Vec<ReplayPipeline>) {
                 scale_percent: cfg.scale_percent,
             };
             match ReplayPipeline::create(spec, stream.clone(), &shared.devices) {
-                Ok(p) => {
+                Ok(mut p) => {
+                    p.masks_now = Some(shared.masks.clone());
                     built = Some(p);
                     break;
                 }
