@@ -3142,59 +3142,6 @@ fn a_new_scan_ends_the_wait_for_password_fields() {
 }
 
 #[test]
-fn a_protected_window_does_not_keep_monitors_black_for_ever() {
-    let _why = br_testwhy::why!("D-15 B1: a window that forbids screenshots stops every screenshot, so a monitor that is black until its text was read would have stayed black as long as such a window is open; it still gets reads whose pictures are not stored");
-    let mut s = Settings::default();
-    s.ocr.enabled = true;
-    s.replay.enabled = true;
-    s.privacy.redact_emails = true;
-    let guard = make_guard();
-    let pipe = KeyframePipeline::new(Arc::new(|| None), Arc::new(Settings::default), Arc::new(|_| {}), None, None, None);
-    let cs = CaptureService::new(
-        Arc::new(move || s.clone()),
-        Arc::new(|| false),
-        Arc::new(|| false),
-        guard,
-        Some(pipe.clone()),
-        None,
-        false,
-    );
-    let output = Arc::new(OutputCapture::new(
-        OutputInfo {
-            index: 0,
-            device_name: r"\\.\DISPLAY1".to_string(),
-            adapter_luid: 1,
-            vendor_id: 0x8086,
-            adapter_name: "gpu".to_string(),
-            left: 0,
-            top: 0,
-            width: 1920,
-            height: 1080,
-            monitor: 0,
-            refresh_hz: 60,
-        },
-        cs.devices().clone(),
-        Arc::new(|_| {}),
-    ));
-    cs.set_outputs_for_test(vec![output.clone()], false);
-    pipe.track_monitors(&[0]);
-    let ask = |reason| {
-        let tops = HashMap::from([(
-            0,
-            MonitorTop { monitor: 0, window: None, denied_visible: false },
-        )]);
-        cs.request_keyframes_with_snap(fresh_snap(tops, GuardDecision::deny(reason)), false, true, true, false);
-        output.pending_keyframe()
-    };
-    assert!(ask(GuardReason::DisplayAffinity).is_none(), "without a new redaction nothing changes");
-    pipe.hide_until_read();
-    assert!(ask(GuardReason::SessionLocked).is_none());
-    let q = ask(GuardReason::DisplayAffinity).expect("a read for the masks");
-    assert!(q.mask_only && q.force && !q.keyframe);
-    pipe.stop();
-}
-
-#[test]
 fn a_screenshot_under_way_is_dropped_and_taken_again() {
     let _why = br_testwhy::why!("D-15 follow-up: a screenshot that was being read when password redaction was turned on was stored without the password fields hidden; it is dropped, and the same picture can be stored again afterwards");
     let store = FakeStore::new();

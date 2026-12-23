@@ -454,7 +454,7 @@ impl CaptureService {
         );
         self.set_guard_held(Self::guard_held_monitors(
             snap.decision.allow,
-            self.refreshes_masks(snap.decision.reason),
+            Self::refresh_masks_while_denied(snap.decision.reason),
             &monitors,
         ));
     }
@@ -1522,7 +1522,12 @@ impl CaptureService {
     ) {
         let s = (self.settings)();
         self.update_guard_held(&snap);
-        if keyframe && snap.decision.reason != GuardReason::ForegroundChanged {
+        if keyframe
+            && !matches!(
+                snap.decision.reason,
+                GuardReason::ForegroundChanged | GuardReason::NoForeground
+            )
+        {
             self.keyframe_owed.store(false, Ordering::Release);
         }
         // PRIVACY: refuse keyframe capture when the guardrail snapshot denies capture, or on any monitor missing a guard entry or showing a denied window.
@@ -1546,7 +1551,7 @@ impl CaptureService {
                 .last_guard_reason
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = snap.decision.reason;
-            if (keyframe || sample) && self.refreshes_masks(snap.decision.reason) {
+            if (keyframe || sample) && Self::refresh_masks_while_denied(snap.decision.reason) {
                 self.request_mask_refresh(&snap, &s);
             }
             return;
@@ -1660,14 +1665,18 @@ impl CaptureService {
         )
     }
 
-    // PRIVACY: a protected window anywhere stops screenshots, but a monitor that is black until its text was read still needs that read; nothing of it is stored.
-    fn refreshes_masks(&self, r: GuardReason) -> bool {
-        Self::refresh_masks_while_denied(r)
-            || (r == GuardReason::DisplayAffinity && self.waits_for_read())
-    }
-
     fn waits_for_read(&self) -> bool {
-        self.pipeline.as_ref().is_some_and(|p| !p.hidden_monitors().is_empty())
+        let hidden = self.pipeline.as_ref().map_or_else(Vec::new, |p| p.hidden_monitors());
+        if hidden.is_empty() {
+            return false;
+        }
+        let snap = self.guard.current(2000);
+        let layout = self.outputs.lock().unwrap_or_else(|e| e.into_inner()).layout_gen;
+        hidden.iter().any(|&m| {
+            snap.per_monitor
+                .get(&Self::guard_key(layout, m))
+                .is_none_or(|t| !t.denied_visible)
+        })
     }
 
     fn mask_refresh_wanted(&self, keyframes_paused: bool, s: &Settings) -> bool {
@@ -2111,7 +2120,7 @@ mod tests {
 
     #[test]
     fn a_screenshot_that_waited_for_the_scan_is_taken_right_after_it() {
-        let _why = br_testwhy::why!("D-15 follow-up: a screenshot refused while the scan after a privacy change runs was only taken an interval later; it stays due until the scan is done. A monitor that waits for its first read asks for one even when replay search is off");
+        let _why = br_testwhy::why!("D-15 follow-up: a screenshot refused while the scan after a privacy change runs was only taken an interval later; it stays due until the scan is done. A monitor that waits for its first read asks for one even when replay search is off, unless an excluded window keeps it from being read");
         let mut s = Settings::default();
         s.capture.interval_ms = 600_000;
         s.capture.event_triggers = false;
@@ -2148,30 +2157,32 @@ mod tests {
         ));
         cs.set_outputs_for_test(vec![output.clone()], false);
         pipe.track_monitors(&[0]);
-        let scanned = |allowed: bool| {
+        let scanned = |refused: Option<GuardReason>, excluded: bool| {
             let front = WindowInspector::foreground_root();
             guard.set_snapshot_for_test(GuardSnapshot {
                 taken_at_ms: tick_count64(),
                 foreground: WindowInspector::describe(front),
-                decision: if allowed { GuardDecision::ALLOWED } else { GuardDecision::deny(GuardReason::ForegroundChanged) },
+                decision: refused.map_or(GuardDecision::ALLOWED, GuardDecision::deny),
                 per_monitor: HashMap::from([(
                     CaptureService::guard_key(0, 0),
-                    MonitorTop { monitor: 0, window: None, denied_visible: false },
+                    MonitorTop { monitor: 0, window: None, denied_visible: excluded },
                 )]),
                 is_closed_sentinel: false,
                 ..GuardSnapshot::closed()
             });
         };
         cs.tick_state.lock().unwrap().last_keyframe_tick = tick_count64();
-        scanned(true);
+        scanned(None, false);
         cs.tick();
         assert!(output.pending_keyframe().is_none(), "control: not due");
         cs.read_soon();
-        scanned(false);
-        cs.tick();
-        cs.tick();
+        for refused in [GuardReason::ForegroundChanged, GuardReason::NoForeground] {
+            scanned(Some(refused), false);
+            cs.tick();
+            cs.tick();
+        }
         assert!(output.pending_keyframe().is_none());
-        scanned(true);
+        scanned(None, false);
         cs.tick();
         assert!(output.pending_keyframe().is_some_and(|k| k.keyframe));
         output.set_pending_keyframe(None);
@@ -2181,6 +2192,9 @@ mod tests {
         assert!(!cs.mask_refresh_wanted(false, &s));
         pipe.hide_until_read();
         assert!(cs.mask_refresh_wanted(false, &s));
+        scanned(None, true);
+        assert!(!cs.mask_refresh_wanted(false, &s), "a monitor with an excluded window is not read anyway");
+        scanned(None, false);
         s.privacy = Default::default();
         s.ocr.enabled = false;
         assert!(!cs.mask_refresh_wanted(false, &s));
