@@ -70,6 +70,7 @@ pub struct BenchView {
     download_kind: PrepPrompt,
     download_cancel: Option<br_core::CancelSource>,
     download_progress: Option<(u64, u64)>,
+    download_failed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,6 +168,7 @@ impl BenchView {
             download_kind: PrepPrompt::Variants,
             download_cancel: None,
             download_progress: None,
+            download_failed: false,
         };
         view.reload(cx);
         view
@@ -340,6 +342,7 @@ impl BenchView {
         self.downloading = true;
         self.download_kind = kind;
         self.download_progress = None;
+        self.download_failed = false;
         self.result_bar = None;
         cx.notify();
         let agent = self.agent.clone();
@@ -378,6 +381,7 @@ impl BenchView {
                         tr("Download cancelled. Partial files were kept so you can resume later.").to_string(),
                     ));
                 } else if phase == "offline" {
+                    this.download_failed = true;
                     this.result_bar = Some((
                         InfoBarSeverity::Error,
                         tr("Could not reach Hugging Face. Check your internet connection.").to_string(),
@@ -386,6 +390,7 @@ impl BenchView {
                     match res {
                         Ok(_) => this.start_live_run(cx),
                         Err(e) => {
+                            this.download_failed = true;
                             this.result_bar = Some((
                                 InfoBarSeverity::Error,
                                 trf(
@@ -404,6 +409,18 @@ impl BenchView {
 
     pub fn download_text(&self) -> Option<String> {
         self.downloading.then(|| prep_progress_text(self.download_kind, self.download_progress))
+    }
+
+    pub fn download_error(&self) -> Option<String> {
+        match &self.result_bar {
+            Some((InfoBarSeverity::Error, text)) if self.download_failed => Some(text.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn dismiss_download_error(&mut self, cx: &mut Context<Self>) {
+        self.download_failed = false;
+        cx.notify();
     }
 
     pub fn asks_to_download(&self) -> bool {

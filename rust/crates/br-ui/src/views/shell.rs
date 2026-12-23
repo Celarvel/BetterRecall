@@ -1245,7 +1245,8 @@ impl MainShell {
         }
         self.bench_was_running = running;
         let asks = self.bench_view.read(cx).asks_to_download();
-        let download = self.bench_view.read(cx).download_text();
+        let bench = self.bench_view.read(cx);
+        let download = bench.download_text().or_else(|| bench.download_error());
         if self.bench_asked != asks || self.bench_download != download {
             self.bench_asked = asks;
             self.bench_download = download;
@@ -2030,6 +2031,21 @@ impl Render for MainShell {
                             tr("Cancel"),
                             cx.listener(|this, _, _window, cx| this.cancel_bench(cx)),
                         );
+                    d.child(div().pb(px(9.0)).px(px(24.0)).child(bar))
+                },
+            )
+            .when_some(
+                self.bench_view
+                    .read(cx)
+                    .download_error()
+                    .filter(|_| show_banners && self.active_page != Page::Bench),
+                |d, text| {
+                    let bar = FluentInfoBar::new("main-bench-download-failed-bar", InfoBarSeverity::Error, "", text)
+                        .closable(true)
+                        .available_width(bar_avail_w)
+                        .on_close(cx.listener(|this, _, _window, cx| {
+                            this.bench_view.update(cx, |v, cx| v.dismiss_download_error(cx));
+                        }));
                     d.child(div().pb(px(9.0)).px(px(24.0)).child(bar))
                 },
             )
