@@ -726,6 +726,7 @@ enum ActionJobKind {
         file: Option<String>,
         command: Option<String>,
         args: Vec<String>,
+        own_args: Vec<String>,
         timeout_ms: Option<u64>,
     },
     Program {
@@ -785,7 +786,7 @@ impl ActionJobKind {
     }
 }
 
-fn on_network_drive(path: &str) -> bool {
+pub(super) fn on_network_drive(path: &str) -> bool {
     let p = path.replace('/', "\\");
     let p = match p.strip_prefix(r"\\?\").or_else(|| p.strip_prefix(r"\\.\")) {
         Some(rest) if rest.get(..4).is_some_and(|s| s.eq_ignore_ascii_case(r"UNC\")) => return true,
@@ -1029,16 +1030,17 @@ fn action_worker(
                 file,
                 command,
                 args,
+                own_args,
                 timeout_ms,
             } => {
                 let hit = if job.cfg.protect_system {
-                    match (&file, &command) {
-                        (Some(f), _) => ProtectScan::powershell_file(f, &args),
-                        (None, Some(c)) => {
-                            ProtectScan::powershell_text(c).or_else(|| ProtectScan::args(&args))
-                        }
-                        (None, None) => None,
-                    }
+                    ProtectScan::powershell_step(
+                        file.as_deref(),
+                        command.as_deref(),
+                        &args,
+                        &own_args,
+                        &job.cfg.data_home,
+                    )
                 } else {
                     None
                 };
@@ -3144,9 +3146,15 @@ impl Scheduler {
                     None => None,
                 };
                 let mut r_args = Vec::with_capacity(args.len());
+                let mut own_args = Vec::with_capacity(args.len());
                 for a in args {
                     match self.render_tpl(run_id, a, &now_str) {
-                        Ok(s) => r_args.push(s),
+                        Ok(s) => {
+                            // PRIVACY: PowerShell reads an argument that starts with a dash as a parameter name, so such a value keeps the full scan.
+                            let names_parameter = s.starts_with(super::protect::is_ps_dash) && !a.literal_prefix().contains(':');
+                            own_args.push(if a.has_expr() && !names_parameter { a.raw().to_string() } else { s.clone() });
+                            r_args.push(s);
+                        }
                         Err(e) => return StepControl::Failed("powershell".to_string(), e),
                     }
                 }
@@ -3171,6 +3179,7 @@ impl Scheduler {
                         file: f,
                         command: c,
                         args: r_args,
+                        own_args,
                         timeout_ms: step.timeout_ms,
                     },
                 )
@@ -5530,6 +5539,20 @@ mod tests {
         }
     }
 
+    fn rig_config(dir: &Path) -> GateConfig {
+        GateConfig {
+            write_folders: vec![dir.join("out")],
+            allow_hosts: Vec::new(),
+            http_out: false,
+            webhooks_out: false,
+            home_assistant: false,
+            home_assistant_url: String::new(),
+            data_home: dir.join("home"),
+            protect_system: false,
+            screenshots_out: false,
+        }
+    }
+
     struct Rig {
         engine: GateEngine,
         host: Arc<FakeHost>,
@@ -5543,18 +5566,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(dir.join("out")).unwrap();
             let host = Arc::new(FakeHost::default());
-            let cfg = GateConfig {
-                write_folders: vec![dir.join("out")],
-                allow_hosts: Vec::new(),
-                http_out: false,
-                webhooks_out: false,
-                home_assistant: false,
-                home_assistant_url: String::new(),
-                data_home: dir.join("home"),
-                protect_system: false,
-                screenshots_out: false,
-            };
-            let engine = GateEngine::start(host.clone(), cfg, None);
+            let engine = GateEngine::start(host.clone(), rig_config(&dir), None);
             let rig = Rig { engine, host, dir };
             rig.load(rules);
             rig
@@ -5697,6 +5709,56 @@ step = [{ powershell = { command = "if ($args[0] -like '*Start-Process*') { exit
         }
         assert!(rig.dir.join("out").join("seen-true.txt").exists());
         assert!(rig.dir.join("out").join("notes.exe-c1.txt").exists());
+    }
+
+    #[test]
+    fn filled_in_powershell_args_arrive_as_text() {
+        let _why = br_testwhy::why!("D-11: filled-in PowerShell args are no longer scanned as code, which is safe only while every value reaches $args unchanged; quotes, line breaks, $() and PowerShell's Unicode quotes must not end the value or start a command");
+        let dir = std::env::var("BR_TEST_TMP").map(std::path::PathBuf::from).unwrap_or_else(|_| std::env::temp_dir()).join(format!("gate-argtext-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = rig_config(&dir);
+        let values: Vec<String> = [
+            "a'; exit 7; '", "a\"; exit 7; \"", "`\"; exit 7", "$(exit 7)", "$env:TEMP %TEMP%", "l1\nexit 7\nl2", "a\r\nexit 7", "\u{201C}; exit 7; \u{201D}\u{201E}",
+            "\u{2018}; exit 7; \u{2019}\u{201A}\u{201B}", "C:\\a b\\", "\\\\\"", "a\\\\\\\"b", "", " ", "@args", "{exit 7}", "; exit 7", "| iex", "&calc", "#c", "C:\\*",
+            "/Command", "a\u{A0}b\u{2028}c", "a\x0bb\x0cc",
+        ]
+        .map(str::to_string)
+        .into_iter()
+        .chain([format!("{}\"", "x".repeat(20_000))])
+        .collect();
+        let out = dir.join("out.txt");
+        let args: Vec<String> = std::iter::once(out.to_string_lossy().into_owned()).chain(values.iter().cloned()).collect();
+        let script = "[IO.File]::WriteAllText($args[0], (($args | Select-Object -Skip 1) -join [string][char]1))";
+        let off = Arc::new(AtomicBool::new(false));
+        run_powershell(None, Some(script), &args, Some(60_000), &cfg, &off, &off).unwrap();
+        let got = std::fs::read_to_string(&out).unwrap();
+        assert_eq!(got.split('\u{1}').collect::<Vec<_>>(), values);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_window_title_in_powershell_args_does_not_block_the_rule() {
+        let _why = br_testwhy::why!("D-11: with gate.protectSystem on, a rule that passes a window title in args was blocked by the title 'How to use netsh'; args keep the user's own text for the scan and fill in values as plain text");
+        let rig = Rig::new("argscan", "");
+        rig.engine.set_config(GateConfig { protect_system: true, ..rig_config(&rig.dir) });
+        let rule = |name: &str, args: &str| {
+            format!("[[rule]]\nname = \"{name}\"\ntrigger = {{ capture = true }}\nstep = [{{ powershell = {{ command = \"exit 0\", args = [{args}] }} }}]\n")
+        };
+        rig.load(&format!(
+            "{}{}{}{}",
+            rule("title", "\"{{ payload.text }}\""),
+            rule("own", "\"netsh\", \"{{ payload.text }}\""),
+            rule("parameter", "\"-{{ payload.text }}\""),
+            rule("named", "\"-Title:{{ payload.text }}\""),
+        ));
+        rig.engine.event(capture("How to use netsh"));
+        assert_eq!(rig.result("title"), "ok");
+        assert_eq!(rig.result("named"), "ok");
+        assert_ne!(rig.result("own"), "ok");
+        assert_ne!(rig.result("parameter"), "ok", "a value that starts with a dash names a parameter");
+        rig.load(&rule("path", "\"{{ payload.text }}\""));
+        rig.engine.event(capture(&rig.dir.join("home").join("store.db").to_string_lossy()));
+        assert_ne!(rig.result("path"), "ok");
     }
 
     #[test]
