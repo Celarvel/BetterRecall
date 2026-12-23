@@ -648,7 +648,7 @@ fn main() {
                                     });
                                 }
                             }
-                            PipeUiEvent::LockedChanged(locked) => {
+                            PipeUiEvent::LockedChanged { locked, first } => {
                                 {
                                     let a = agent_ev.clone();
                                     let _ = std::thread::Builder::new()
@@ -662,7 +662,7 @@ fn main() {
                                     let _ = cx.update_window(handle.into(), |_, window, cx| {
                                         if let Some(v) = v_opt {
                                             v.update(cx, |v, cx| {
-                                                v.on_locked_changed(locked, window, cx)
+                                                v.on_locked_changed(locked, first, window, cx)
                                             });
                                         }
                                     });

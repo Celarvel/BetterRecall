@@ -13,7 +13,7 @@ use chrono::{DateTime, Datelike as _, Local, NaiveDate, TimeZone as _, Timelike 
 use gpui::AppContext as _;
 use gpui::{
     AnyElement, App, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    MouseButton, ObjectFit, ParentElement as _, Point, Render, StatefulInteractiveElement as _,
+    ObjectFit, ParentElement as _, Point, Render, StatefulInteractiveElement as _,
     Styled as _, Window, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{h_flex, v_flex};
@@ -214,6 +214,7 @@ pub struct TimelineView {
     filter_open: Option<FilterBox>,
     filter_hi: Option<usize>,
     filter_bounds: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<FilterBox, gpui::Bounds<gpui::Pixels>>>>,
+    cal_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     filter_input: Option<(gpui::Entity<InputState>, gpui::Subscription)>,
     last_lang: &'static str,
     scroll_velocity: ScrollVelocity,
@@ -272,6 +273,7 @@ impl TimelineView {
             filter_open: None,
             filter_hi: None,
             filter_bounds: Default::default(),
+            cal_bounds: Default::default(),
             filter_input: None,
             last_lang: crate::i18n::current(),
             scroll_velocity: ScrollVelocity::default(),
@@ -1709,33 +1711,15 @@ impl TimelineView {
                 let _ = entity.update(cx, |this, cx| this.select_filter(which, idx, cx));
             },
         );
-        let backdrop = div()
-            .id("timeline-filter-backdrop")
-            .absolute()
-            .inset_0()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.filter_open = None;
-                    cx.notify();
-                }),
-            );
-        Some(match anchor {
-            Some(b) => backdrop
-                .child(
-                    gpui::anchored()
-                        .position(point(b.left(), b.bottom()))
-                        .offset(point(px(0.0), px(4.0)))
-                        .child(popup),
-                )
-                .into_any_element(),
-            None => backdrop
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(popup)
-                .into_any_element(),
-        })
+        Some(crate::fluent::controls::render_popup_layer(
+            "timeline-filter-backdrop",
+            anchor,
+            crate::fluent::controls::below_anchor(anchor, 4.0, popup),
+            cx.listener(|this, _, _, cx| {
+                this.filter_open = None;
+                cx.notify();
+            }),
+        ))
     }
 
     fn message_text(&self) -> String {
@@ -2284,19 +2268,24 @@ impl Render for TimelineView {
                     })),
             )
             .child(
-                FluentCalendarDatePicker::new(
-                    "timeline-day-picker",
-                    format_short_naive_date(self.day),
-                )
-                .open(self.cal_open)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.cal_open = !this.cal_open;
-                    this.cal_year = this.day.year();
-                    this.cal_month = this.day.month();
-                    this.card_menu = None;
-                    this.filter_open = None;
-                    cx.notify();
-                })),
+                div()
+                    .relative()
+                    .child(
+                        FluentCalendarDatePicker::new(
+                            "timeline-day-picker",
+                            format_short_naive_date(self.day),
+                        )
+                        .open(self.cal_open)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.cal_open = !this.cal_open;
+                            this.cal_year = this.day.year();
+                            this.cal_month = this.day.month();
+                            this.card_menu = None;
+                            this.filter_open = None;
+                            cx.notify();
+                        })),
+                    )
+                    .child(crate::fluent::controls::bounds_probe(&self.cal_bounds)),
             )
             .child(
                 FluentButton::new("timeline-next-day")
@@ -2687,18 +2676,15 @@ impl Render for TimelineView {
                     }
                 },
             );
-            div()
-                .id("timeline-cal-backdrop")
-                .absolute()
-                .inset_0()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.cal_open = false;
-                        cx.notify();
-                    }),
-                )
-                .child(div().absolute().left(px(70.0)).top(px(94.0)).child(popup))
+            crate::fluent::controls::render_popup_layer(
+                "timeline-cal-backdrop",
+                self.cal_bounds.get(),
+                div().absolute().left(px(70.0)).top(px(94.0)).occlude().child(popup),
+                cx.listener(|this, _, _, cx| {
+                    this.cal_open = false;
+                    cx.notify();
+                }),
+            )
         });
 
         let menu_overlay = self.render_card_menu(&t, cx);
