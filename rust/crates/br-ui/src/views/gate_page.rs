@@ -1999,7 +1999,7 @@ impl Render for GateView {
 
 fn replaced_rules(old: &str, new: &str) -> Vec<(String, String)> {
     let text = |s: String| s.lines().map(str::trim_end).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
-    let parts = |toml: &str| -> Option<Vec<(String, String)>> {
+    let parts = |toml: &str| -> Option<Vec<(String, String, bool)>> {
         let doc = toml.parse::<toml_edit::DocumentMut>().ok()?;
         let name = |t: &dyn toml_edit::TableLike| t.get("name").and_then(|n| n.as_str()).unwrap_or_default().trim().to_string();
         let mut out = Vec::new();
@@ -2009,16 +2009,16 @@ fn replaced_rules(old: &str, new: &str) -> Vec<(String, String)> {
                     for t in a.iter() {
                         let mut one = toml_edit::DocumentMut::new();
                         one.insert("rule", toml_edit::Item::Table(t.clone()));
-                        out.push((name(t), text(one.to_string())));
+                        out.push((name(t), text(one.to_string()), true));
                     }
                 }
                 toml_edit::Item::Value(toml_edit::Value::Array(a)) if key == "rule" => {
-                    out.extend(a.iter().filter_map(|v| v.as_inline_table()).map(|t| (name(t), text(t.to_string()))));
+                    out.extend(a.iter().filter_map(|v| v.as_inline_table()).map(|t| (name(t), text(t.to_string()), true)));
                 }
                 _ if key == "version" => {}
                 _ => match item.as_table_like() {
-                    Some(t) => out.extend(t.iter().map(|(k, v)| (format!("[{key}] {k}"), text(v.to_string()).trim().to_string()))),
-                    None => out.push((key.to_string(), text(item.to_string()).trim().to_string())),
+                    Some(t) => out.extend(t.iter().map(|(k, v)| (format!("[{key}] {k}"), text(v.to_string()).trim().to_string(), false))),
+                    None => out.push((key.to_string(), text(item.to_string()).trim().to_string(), false)),
                 },
             }
         }
@@ -2027,13 +2027,19 @@ fn replaced_rules(old: &str, new: &str) -> Vec<(String, String)> {
     let (Some(old), Some(new)) = (parts(old), parts(new)) else {
         return Vec::new();
     };
-    old.into_iter()
-        .filter_map(|(name, text)| match new.iter().find(|(n, _)| *n == name) {
-            None => Some((name, tr("Removed").to_string())),
-            Some((_, t)) if *t != text => Some((name, tr("Updated").to_string())),
+    let mut lines: Vec<(String, String)> = old
+        .iter()
+        .filter_map(|(name, text, _)| match new.iter().find(|(n, _, _)| n == name) {
+            None => Some((name.clone(), tr("Removed").to_string())),
+            Some((_, t, _)) if t != text => Some((name.clone(), tr("Updated").to_string())),
             Some(_) => None,
         })
-        .collect()
+        .collect();
+    if !lines.is_empty() {
+        let added = new.iter().filter(|(n, _, rule)| *rule && !old.iter().any(|(o, _, _)| o == n));
+        lines.extend(added.map(|(n, _, _)| (n.clone(), tr("Added").to_string())));
+    }
+    lines
 }
 
 fn review_lines(message: &str) -> Vec<(String, String)> {
@@ -2080,7 +2086,7 @@ mod tests {
         let old = format!("version = 1\n\n{}{}{}", rule("a", "x"), rule("b", "x"), rule("c", "x"));
         let lines = |new: &str| super::replaced_rules(&old, new);
         let row = |name: &str, what: &str| (name.to_string(), what.to_string());
-        assert_eq!(lines(&format!("version = 1\n{}{}", rule("d", "x"), rule("b", "y"))), [row("a", "Removed"), row("b", "Updated"), row("c", "Removed")]);
+        assert_eq!(lines(&format!("version = 1\n{}{}", rule("d", "x"), rule("b", "y"))), [row("a", "Removed"), row("b", "Updated"), row("c", "Removed"), row("d", "Added")]);
         assert_eq!(lines("version = 1\n").len(), 3);
         assert!(lines(&old).is_empty() && lines(&format!("{old}{}", rule("d", "x"))).is_empty(), "nothing is lost");
         assert!(lines("not toml [").is_empty(), "the agent names the error");
