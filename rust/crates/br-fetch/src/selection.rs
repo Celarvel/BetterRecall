@@ -278,7 +278,7 @@ pub fn prune_unwanted(
         }
         if !selection.wants_component(&comp.id) {
             if !dry_run {
-                fs::remove_dir_all(&dir)?;
+                crate::download::remove_dir_patiently(&dir, crate::download::REMOVE_WAIT)?;
             }
             removed.push(format!("{}/", comp.id));
             continue;
@@ -328,7 +328,7 @@ pub fn remove_old_models(
         let Some(comp) = catalog.component(&name) else {
             if entry.path().join("manifest.json").is_file() {
                 if !dry_run {
-                    fs::remove_dir_all(entry.path())?;
+                    crate::download::remove_dir_patiently(&entry.path(), crate::download::REMOVE_WAIT)?;
                 }
                 removed.push(format!("{name}/"));
             }
@@ -464,7 +464,7 @@ fn sweep_dir(
                 sweep_dir(&entry.path(), &sub, keep, comp, dry_run, removed)?;
             } else {
                 if !dry_run {
-                    fs::remove_dir_all(entry.path())?;
+                    crate::download::remove_dir_patiently(&entry.path(), crate::download::REMOVE_WAIT)?;
                 }
                 removed.push(format!("{comp}/{sub}"));
             }
