@@ -1224,7 +1224,7 @@ impl Render for McpView {
                                     })
                                     .to_string(),
                                 ))
-                                .child(server_row("Relay", self.server.relay.clone()))
+                                .child(server_row("Relay", crate::views::detail_pane::breakable(&self.server.relay)))
                                 .children(self.server.relay_problem.clone().map(|msg| {
                                     caption(msg).text_color(t.system_critical)
                                 })),
