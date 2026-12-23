@@ -2331,6 +2331,7 @@ fn c3_switch_input() -> br_agent::capture::SwitchInput {
         dup_up: false,
         up_ms: 0,
         frames_since_up: 0,
+        barren_streak: 0,
         wgc_supported: true,
         wgc_failed: false,
         borderless: Borderless::Allowed,
@@ -2380,6 +2381,24 @@ fn next_backend_ignores_still_screen_after_first_frame() {
     i.dup_up = true;
     i.frames_since_up = 1;
     i.up_ms = WGC_AFTER_NO_FIRST_FRAME_MS * 10;
+    assert_eq!(BackendKind::Duplication, next_backend(&i));
+}
+
+#[test]
+fn next_backend_switches_after_ten_duplications_lost_before_a_frame() {
+    let _why = br_testwhy::why!("F9 duplication lost before a frame again and again never switched to Windows.Graphics.Capture; ten in a row switch, only when capture without a border is allowed");
+    use br_agent::capture::{BackendKind, Borderless, WGC_AFTER_BARREN, next_backend};
+    let mut i = c3_switch_input();
+    i.barren_streak = WGC_AFTER_BARREN - 1;
+    assert_eq!(BackendKind::Duplication, next_backend(&i));
+    i.barren_streak = WGC_AFTER_BARREN;
+    assert_eq!(BackendKind::Wgc, next_backend(&i));
+    for b in [Borderless::Unknown, Borderless::NoApi] {
+        i.borderless = b;
+        assert_eq!(BackendKind::Duplication, next_backend(&i));
+    }
+    i.borderless = Borderless::Allowed;
+    i.wgc_failed = true;
     assert_eq!(BackendKind::Duplication, next_backend(&i));
 }
 

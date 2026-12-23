@@ -39,7 +39,7 @@ pub use keyframe_pipeline::{
 pub use monitor_selection::{MonitorPin, MonitorSelection};
 pub use output_capture::{
     BackendKind, CaptureFailure, DirtyMapper, DownLog, DownReason, FramePacer, KeyframeGrab,
-    KeyframeRequest, OutputCapture, SwitchInput, WGC_AFTER_NO_FIRST_FRAME_MS,
+    KeyframeRequest, OutputCapture, SwitchInput, WGC_AFTER_BARREN, WGC_AFTER_NO_FIRST_FRAME_MS,
     WGC_AFTER_UNSUPPORTED, apply_switch_decision, next_backend, wgc_must_stop, wgc_wanted,
 };
 pub use output_rotation::OutputRotation;

@@ -306,6 +306,7 @@ pub enum BackendKind {
 
 pub const WGC_AFTER_UNSUPPORTED: i32 = 3;
 pub const WGC_AFTER_NO_FIRST_FRAME_MS: i64 = 10_000;
+pub const WGC_AFTER_BARREN: i32 = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SwitchInput {
@@ -315,6 +316,7 @@ pub struct SwitchInput {
     pub dup_up: bool,
     pub up_ms: i64,
     pub frames_since_up: u64,
+    pub barren_streak: i32,
     pub wgc_supported: bool,
     pub wgc_failed: bool,
     pub borderless: Borderless,
@@ -325,7 +327,8 @@ pub const fn wgc_wanted(i: &SwitchInput) -> bool {
         && i.wgc_supported
         && !i.wgc_failed
         && ((i.unsupported_streak >= WGC_AFTER_UNSUPPORTED && i.h1_exhausted)
-            || (i.dup_up && i.frames_since_up == 0 && i.up_ms >= WGC_AFTER_NO_FIRST_FRAME_MS))
+            || (i.dup_up && i.frames_since_up == 0 && i.up_ms >= WGC_AFTER_NO_FIRST_FRAME_MS)
+            || i.barren_streak >= WGC_AFTER_BARREN)
 }
 
 pub const fn next_backend(i: &SwitchInput) -> BackendKind {
@@ -1337,6 +1340,7 @@ impl CaptureWorker {
             dup_up,
             up_ms,
             frames_since_up,
+            barren_streak: self.shared.barren_streak.load(Ordering::Acquire),
             wgc_supported: self.shared.borderless.is_some(),
             wgc_failed: self.wgc_failed,
             borderless: self
@@ -1358,6 +1362,14 @@ impl CaptureWorker {
             self.shared.wgc_blocked.store(0, Ordering::Release);
             if dup_up {
                 self.reset_backend("switch to wgc");
+            }
+            if input.barren_streak >= WGC_AFTER_BARREN {
+                AgentLog::info(&format!(
+                    "output {}: {} duplications in a row lost before a frame; switching to Windows screen capture",
+                    self.shared.info.index, input.barren_streak
+                ));
+                self.barren.succeeded();
+                self.shared.barren_streak.store(0, Ordering::Release);
             }
             self.kind = BackendKind::Wgc;
             self.last_retry = 0;
@@ -2101,6 +2113,7 @@ impl CaptureWorker {
         self.shared.frame_count.fetch_add(1, Ordering::Relaxed);
         if self.shared.barren_streak.swap(0, Ordering::AcqRel) != 0 {
             self.barren.succeeded();
+            self.shared.wgc_blocked.store(0, Ordering::Release);
         }
         let Some(dev) = self.dev.clone() else {
             return Ok(());
