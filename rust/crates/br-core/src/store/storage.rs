@@ -601,7 +601,7 @@ impl EncryptedStore {
         let mut st = self.wl.lock();
         st.check_open()?;
         let db = DataPaths::store_db(&self.home);
-        let mut files = Self::file_size(&db) + Self::file_size(&wal_path(&db));
+        let mut files = Self::file_size(&db) + Self::file_size(&wal_path(&db)) + self.set_aside_bytes();
         let mut free = free_bytes(st.w()?);
         for m in self.kf_months() {
             let p = self.kf_path(&m);

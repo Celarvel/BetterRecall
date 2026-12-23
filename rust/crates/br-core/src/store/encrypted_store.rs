@@ -677,11 +677,11 @@ impl EncryptedStore {
                 return Ok(None);
             }
             let c = match self.open_month(&path, !exists) {
-                Err(e) if create && exists && self.month_is_damaged(&path, &e) => {
-                    if self.set_month_aside(st, month).is_err() {
+                Err(e) if exists => {
+                    if !self.make_month_usable(st, month, &e, create) {
                         return Err(e);
                     }
-                    self.open_month(&path, true)?
+                    self.open_month(&path, !path.exists())?
                 }
                 c => c?,
             };
@@ -3878,7 +3878,7 @@ impl EncryptedStore {
             let p = self.kf_path(&m);
             t += Self::file_size(&p) + Self::file_size(&wal_path(&p));
         }
-        t
+        t + self.set_aside_bytes()
     }
 
     pub fn stats(&self) -> Result<StoreStats, StoreError> {
@@ -4048,6 +4048,17 @@ impl EncryptedStore {
                     .unwrap_or(0);
                 if left == 0 {
                     self.delete_kf_file(st, &m);
+                }
+                Ok(())
+            })?;
+        }
+
+        let this_month = Self::month_str(now.timestamp_millis());
+        let months = self.maintenance_slice(cancel, |_| Ok(self.kf_months()))?;
+        for m in months.into_iter().filter(|m| *m < this_month) {
+            self.maintenance_slice(cancel, |st| {
+                if let Some(e) = self.kf_conn(st, &m, false).err() {
+                    self.set_damaged_month_aside(st, &m, &e);
                 }
                 Ok(())
             })?;

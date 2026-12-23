@@ -15,13 +15,15 @@ use zeroize::Zeroizing;
 use crate::log::Log;
 use crate::sqlite::Value;
 use crate::store::StoreError;
-use crate::store::encrypted_store::{EncryptedStore, WriteState, db_trio, in_list};
+use crate::store::encrypted_store::{EncryptedStore, WriteState, db_trio, in_list, wal_path};
 
 const PAGE: usize = 4096;
 const MAC: usize = 64;
 const SALT: usize = 16;
 const PAGES_CHECKED: usize = 64;
 const LEFT_KEY: &str = "set_aside_left";
+const DAMAGED: &str = ".damaged-";
+const UNREADABLE: &str = ".unreadable-";
 
 fn hmac_sha512(key: &[u8], parts: &[&[u8]]) -> Zeroizing<[u8; 64]> {
     let mut block = Zeroizing::new([0u8; 128]);
@@ -94,6 +96,10 @@ struct SetAside {
     path: PathBuf,
 }
 
+fn is_unreadable(path: &Path) -> bool {
+    path.file_name().is_some_and(|n| n.to_string_lossy().contains(UNREADABLE))
+}
+
 impl EncryptedStore {
     pub(crate) fn month_is_damaged(&self, path: &Path, e: &StoreError) -> bool {
         e.is_corrupt()
@@ -107,7 +113,49 @@ impl EncryptedStore {
         })
     }
 
+    // PRIVACY: a file that this key does not open, also when only its random start is damaged, is never deleted by a purge of single captures. It keeps its images under another name, so that new captures go on.
+    fn month_is_unreadable(&self, path: &Path, e: &StoreError) -> bool {
+        e.is_not_a_db() && (self.key_fn)().is_ok_and(|key| key_fits(path, &key) == Some(false))
+    }
+
+    // PRIVACY: only the write-ahead log of the other file goes. True means that the month file is worth another try.
+    fn set_foreign_log_aside(&self, month: &str, e: &StoreError) -> bool {
+        let path = self.kf_path(month);
+        if !e.is_not_a_db() || !wal_path(&path).exists() || !self.first_page_is_good(&path) {
+            return false;
+        }
+        let name = format!("{month}{DAMAGED}0-{}.db", Utc::now().timestamp_millis());
+        let from = db_trio(&path);
+        let to = db_trio(&self.kf_dir.join(&name));
+        for (a, b) in from.iter().zip(&to).filter(|(a, _)| **a != path && a.exists()) {
+            if let Err(e) = fs::rename(a, b) {
+                Log::warn_err("log of another keyframe file could not be set aside", &e.to_string());
+                return false;
+            }
+        }
+        Log::warn(&format!("the log next to the keyframes of {month} belongs to another file; it is kept as {name}-wal"));
+        true
+    }
+
+    pub(crate) fn make_month_usable(&self, st: &mut WriteState, month: &str, e: &StoreError, create: bool) -> bool {
+        let path = self.kf_path(month);
+        if self.set_foreign_log_aside(month, e) {
+            return true;
+        }
+        if !create || (e.is_not_a_db() && wal_path(&path).exists() && self.first_page_is_good(&path)) {
+            return false;
+        }
+        if self.month_is_damaged(&path, e) {
+            return self.set_month_aside(st, month).is_ok();
+        }
+        self.month_is_unreadable(&path, e) && self.set_month_aside_as(st, month, UNREADABLE).is_ok()
+    }
+
     pub(crate) fn set_month_aside(&self, st: &mut WriteState, month: &str) -> Result<(), StoreError> {
+        self.set_month_aside_as(st, month, DAMAGED)
+    }
+
+    fn set_month_aside_as(&self, st: &mut WriteState, month: &str, mark: &str) -> Result<(), StoreError> {
         st.kf.remove(month);
         if st.rebuild.as_ref().is_some_and(|r| r.month == month) {
             Self::abort_rebuild_locked(st, Some("the month file is damaged"));
@@ -119,7 +167,7 @@ impl EncryptedStore {
                 &[("$m", Value::Text(month)), ("$new", Value::Int64(st.adding.unwrap_or(-1)))],
             )?
             .unwrap_or(0);
-        let name = format!("{month}.damaged-{last}-{}.db", Utc::now().timestamp_millis());
+        let name = format!("{month}{mark}{last}-{}.db", Utc::now().timestamp_millis());
         let from = db_trio(&self.kf_path(month));
         let to = db_trio(&self.kf_dir.join(&name));
         // PRIVACY: the main file goes last, so a new month file never finds the write-ahead log of the damaged one.
@@ -139,7 +187,7 @@ impl EncryptedStore {
         }
         st.unreadable_months.remove(month);
         Log::error(&format!(
-            "keyframes of {month} are damaged; the file is kept as {name}, new captures go into a new file, older ones of that month have no image"
+            "keyframes of {month} cannot be read; the file is kept as {name}, new captures go into a new file, older ones of that month have no image"
         ));
         Ok(())
     }
@@ -163,14 +211,25 @@ impl EncryptedStore {
         }
         for m in months.into_iter().filter(|m| !stuck.contains(m)) {
             // PRIVACY: only a file that cannot be opened. After an error of a single statement other images may still be readable.
-            if let Some(e) = self.kf_conn(st, &m, false).err()
-                && self.month_is_damaged(&self.kf_path(&m), &e)
-                && !(e.is_not_a_db() && self.first_page_is_good(&self.kf_path(&m)))
-            {
-                let _ = self.set_month_aside(st, &m);
+            if let Some(e) = self.kf_conn(st, &m, false).err() {
+                self.set_damaged_month_aside(st, &m, &e);
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn set_damaged_month_aside(&self, st: &mut WriteState, month: &str, e: &StoreError) -> bool {
+        let path = self.kf_path(month);
+        self.month_is_damaged(&path, e)
+            && !(e.is_not_a_db() && self.first_page_is_good(&path))
+            && self.set_month_aside(st, month).is_ok()
+    }
+
+    pub(crate) fn set_aside_bytes(&self) -> i64 {
+        self.files_set_aside()
+            .iter()
+            .map(|f| Self::file_size(&f.path) + Self::file_size(&wal_path(&f.path)))
+            .sum()
     }
 
     fn files_set_aside(&self) -> Vec<SetAside> {
@@ -182,7 +241,8 @@ impl EncryptedStore {
             .filter_map(|e| {
                 let file = e.file_name().into_string().ok()?;
                 let name = file.strip_suffix("-wal").or(file.strip_suffix("-shm")).unwrap_or(&file);
-                let (month, rest) = name.strip_suffix(".db")?.split_once(".damaged-")?;
+                let month = name.strip_suffix(".db")?;
+                let (month, rest) = month.split_once(DAMAGED).or_else(|| month.split_once(UNREADABLE))?;
                 let (last, at_ms) = rest.split_once('-')?;
                 Some(SetAside {
                     month: month.to_string(),
@@ -232,6 +292,9 @@ impl EncryptedStore {
         self.purge_set_aside_locked(&st, &[])?;
         for f in self.files_set_aside() {
             if (first..=last).contains(&f.month.as_str()) && f.at_ms > since_ms {
+                if is_unreadable(&f.path) {
+                    return Err(images_unreadable());
+                }
                 delete_set_aside(&f.path)?;
             }
         }
@@ -253,12 +316,14 @@ impl EncryptedStore {
         names.extend(
             paths
                 .iter()
+                .filter(|p| !is_unreadable(p))
                 .filter_map(|p| Some(p.file_name()?.to_string_lossy().into_owned()))
                 .filter(|n| !names.contains(n))
                 .collect::<Vec<_>>(),
         );
+        let unreadable = paths.iter().any(|p| is_unreadable(p)).then(images_unreadable);
         if names.is_empty() {
-            return Ok(());
+            return unreadable.map_or(Ok(()), Err);
         }
         let mut failed = None;
         names.retain(|n| match delete_set_aside(&self.kf_dir.join(n)) {
@@ -275,7 +340,7 @@ impl EncryptedStore {
                 &[("$k", Value::Text(LEFT_KEY)), ("$v", Value::Text(&serde_json::to_string(&names)?))],
             )?;
         }
-        failed.map_or(Ok(()), |e| Err(e.into()))
+        failed.map(StoreError::from).or(unreadable).map_or(Ok(()), Err)
     }
 
     pub(crate) fn drop_finished_set_aside(&self, st: &WriteState) -> Result<(), StoreError> {
@@ -291,6 +356,10 @@ impl EncryptedStore {
         }
         left
     }
+}
+
+fn images_unreadable() -> StoreError {
+    std::io::Error::other("the images are in a file that this key does not open").into()
 }
 
 fn delete_set_aside(path: &Path) -> std::io::Result<()> {
