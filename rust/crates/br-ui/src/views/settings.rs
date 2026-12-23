@@ -760,7 +760,11 @@ impl SettingsShellView {
             window,
             |this, _state, ev: &InputEvent, window, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
-                    this.submit_password_remove(window, cx);
+                    if matches!(this.dialog, Some(SettingsDialog::PasswordSet { .. })) {
+                        this.pw_new_input.update(cx, |i, cx| i.focus(window, cx));
+                    } else {
+                        this.submit_password_remove(window, cx);
+                    }
                 }
             },
         );
