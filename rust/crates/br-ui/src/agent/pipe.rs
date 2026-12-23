@@ -27,7 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 use windows::core::PCWSTR;
 
 use crate::agent::client::{
-    AgentClient, OneShotClient, PipeTrust, WireAgentApi, chat_stream, models_download_stream,
+    AgentClient, ClassifiedCallback, OneShotClient, PipeTrust, WireAgentApi, chat_stream, models_download_stream,
     update_download_stream,
 };
 use crate::agent::convert;
@@ -37,6 +37,7 @@ use crate::mock::{AgentApi, AgentError, AgentErrorKind, AgentErrors, types as ui
 #[derive(Debug, Clone)]
 pub enum PipeUiEvent {
     StatusChanged,
+    StoreRetry,
     ConnectionChanged,
     Reconnected,
     LockedChanged { locked: bool, first: bool },
@@ -483,6 +484,7 @@ pub struct PipeAgent {
     exit_watch: Arc<AgentExitWatch>,
     state: Arc<RwLock<CachedState>>,
     describe_session: Mutex<Option<(String, AgentClient)>>,
+    store_missed: Arc<AtomicBool>,
     event_tx: async_channel::Sender<PipeUiEvent>,
     cancel: CancelSource,
     started: AtomicBool,
@@ -520,14 +522,22 @@ impl PipeAgent {
         let pipe = pipe_name.into();
         let state = Arc::new(RwLock::new(CachedState::default()));
         let exit_watch = AgentExitWatch::new(None);
-        let main_client = Arc::new(AgentClient::new(pipe.clone(), trust.clone()));
-        let media_client = Arc::new(AgentClient::new(pipe.clone(), trust.clone()));
+        let store_missed = Arc::new(AtomicBool::new(false));
+        let missed = store_missed.clone();
+        let note_missed: ClassifiedCallback = Arc::new(move |kind| {
+            if kind == AgentErrorKind::NotOpen {
+                missed.store(true, Ordering::Release);
+            }
+        });
+        let client = || AgentClient::new(pipe.clone(), trust.clone()).with_classified_cb(note_missed.clone());
+        let (main_client, media_client) = (Arc::new(client()), Arc::new(client()));
         let pipe_for_oneshot = pipe.clone();
         let trust_for_oneshot = trust.clone();
         let one_shot_client = Arc::new(OneShotClient::new(
             move || AgentClient::new(pipe_for_oneshot.clone(), trust_for_oneshot.clone()),
             Some(main_client.clone()),
-        ));
+        )
+        .with_classified_cb(note_missed));
         let subscription = StatusSubscription::new(pipe.clone(), trust.clone());
 
         let agent = Arc::new(Self {
@@ -541,6 +551,7 @@ impl PipeAgent {
             exit_watch,
             state,
             describe_session: Mutex::new(None),
+            store_missed,
             event_tx,
             cancel: CancelSource::new(),
             started: AtomicBool::new(false),
@@ -722,6 +733,8 @@ impl PipeAgent {
     fn apply_status(&self, status: ui::AgentStatus, pid: i32) {
         self.watch_pid(pid);
         let locked = status.locked;
+        let store_may_be_open =
+            !locked && !matches!(status.pause_reason.as_deref(), Some("keylost" | "storeerror"));
         let (lock_changed, first) = {
             let mut st = self.state.write().unwrap();
             let lc = st.status.locked != locked;
@@ -737,6 +750,9 @@ impl PipeAgent {
             self.emit(PipeUiEvent::LockedChanged { locked, first });
         }
         self.emit(PipeUiEvent::StatusChanged);
+        if store_may_be_open && self.store_missed.swap(false, Ordering::AcqRel) {
+            self.emit(PipeUiEvent::StoreRetry);
+        }
     }
 
     fn on_subscription_event(self: &Arc<Self>, ev: SubscriptionEvent) {

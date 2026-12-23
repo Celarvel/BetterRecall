@@ -661,7 +661,7 @@ impl MainShell {
         cx.notify();
     }
 
-    fn reload_active_data_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn reload_active_data_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !reload_now(self.shown, self.active_page) {
             return;
         }
