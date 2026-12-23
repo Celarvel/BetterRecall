@@ -531,6 +531,17 @@ impl RuleGraph {
             .find(|k| TRIGGER_SOURCES.contains(k))
     }
 
+    pub fn trigger_text(&self) -> String {
+        let source = self.trigger_source().unwrap_or_default();
+        let entity = self.trigger.iter().find(|(k, _)| k == source).and_then(|(_, v)| v.as_inline_table()?.get("entity"));
+        let kinds: Vec<String> = match entity {
+            Some(Value::Array(a)) => a.iter().filter_map(|v| v.as_str()).map(str::to_ascii_lowercase).collect(),
+            Some(Value::String(s)) => vec![s.value().to_ascii_lowercase()],
+            _ => Vec::new(),
+        };
+        if kinds.is_empty() { source.to_string() } else { [source, " ", "entity", "=", &kinds.join(",")].concat() }
+    }
+
     pub fn set_trigger(&mut self, key: &str, v: Option<Value>) {
         set_entry(&mut self.trigger, key, v);
     }
@@ -937,6 +948,24 @@ pub fn auto_layout(g: &RuleGraph) -> Vec<(String, NodePos)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_trigger_that_never_runs_in_lite_is_known_in_the_editor_l80_26() {
+        let _why = br_testwhy::why!("L80-26: the Gate Editor offered the Transcript trigger in Lite without a note; the note uses the check of the rules page on the trigger text");
+        let mut s = crate::mock::Settings::default();
+        let never = |key: &str, v: &str, s: &crate::mock::Settings| {
+            let mut g = super::RuleGraph::new_named("r");
+            g.trigger.clear();
+            g.set_trigger(key, Some(v.parse().unwrap()));
+            crate::views::gate_page::never_runs(&g.trigger_text(), s)
+        };
+        assert!(!never("transcript", "true", &s));
+        s.inference.edition = "lite".to_string();
+        assert!(never("transcript", "true", &s) && never("transcript", "{ source = \"mic\" }", &s));
+        assert!(never("capture", "{ app = \"x\", entity = [\"Person\"] }", &s) && never("capture", "{ entity = \"person\" }", &s));
+        assert!(!never("capture", "{ entity = [\"person\", \"Email\"] }", &s) && !never("capture", "{ app = \"x\" }", &s));
+        assert!(!never("manual", "true", &s));
+    }
+
     use super::*;
 
     const SAMPLE: &str = r#"version = 1

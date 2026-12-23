@@ -1047,6 +1047,7 @@ pub fn profile_this_pc() -> BenchReport {
         search: None,
         recommendations: Vec::new(),
         cpu_threads: None,
+        replay_skipped: false,
         undo: None,
     }
 }

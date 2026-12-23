@@ -761,16 +761,31 @@ pub fn render_home_page(
 pub const NEEDED_MODELS_TITLE: &str = "Model files needed on this PC";
 
 pub const NOTICE_BENCH_OFFER: &str = "benchOffer";
+pub const NOTICE_BENCH_REPLAY: &str = "benchReplay";
 pub const BENCH_OFFER_AFTER_DAYS: i64 = 7;
 
-pub fn bench_offer_due(
+pub fn bench_offer(
+    oldest: Option<chrono::DateTime<chrono::Utc>>,
+    now: chrono::DateTime<chrono::Utc>,
+    last: Option<&crate::mock::BenchReport>,
+    has_replay: bool,
+    notices_hidden: &str,
+) -> Option<&'static str> {
+    let tested = last.filter(|r| r.inference.is_some());
+    let replay_missing = has_replay && tested.is_some_and(|r| r.replay_skipped);
+    let id = if replay_missing { NOTICE_BENCH_REPLAY } else { NOTICE_BENCH_OFFER };
+    bench_offer_due(oldest, now, tested.is_some() && !replay_missing, notices_hidden, id).then_some(id)
+}
+
+fn bench_offer_due(
     oldest: Option<chrono::DateTime<chrono::Utc>>,
     now: chrono::DateTime<chrono::Utc>,
     benched: bool,
     notices_hidden: &str,
+    id: &str,
 ) -> bool {
     !benched
-        && !notice_is_hidden(notices_hidden, NOTICE_BENCH_OFFER)
+        && !notice_is_hidden(notices_hidden, id)
         && oldest.is_some_and(|o| now - o >= chrono::Duration::days(BENCH_OFFER_AFTER_DAYS))
 }
 
@@ -861,16 +876,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_test_in_lite_asks_for_the_replay_part_after_a_switch_to_full_l80_35() {
+        let _why = br_testwhy::why!("L80-35 and review W1: the PC test in Lite skips the replay encoders; it must propose no replay setting, and after a switch to the full edition the test is offered once more, also when the first offer was used or hidden");
+        let report = |skipped: bool| -> br_contracts::BenchReport {
+            serde_json::from_value(serde_json::json!({
+                "ts": "2026-12-24T00:00:00Z", "tookMs": 1, "hardware": br_contracts::HardwareInfo::default(),
+                "inference": { "chosen": "CPU", "devices": [] }, "encoders": [], "replaySkipped": skipped, "recommendations": []
+            }))
+            .unwrap()
+        };
+        let mut s = br_contracts::Settings::default();
+        s.replay.enabled = true;
+        let proposes_replay = |skipped| br_core::Recommender::recommend(&report(skipped), &s).iter().any(|r| r.key.starts_with("replay."));
+        assert!(!proposes_replay(true) && proposes_replay(false));
+        let now = chrono::Utc::now();
+        let old = Some(now - chrono::Duration::days(8));
+        let offer = |skipped, has_replay, hidden: &str| {
+            bench_offer(old, now, Some(&crate::agent::convert::to_ui_bench_report(report(skipped))), has_replay, hidden)
+        };
+        assert_eq!(None, offer(true, false, ""), "still in Lite");
+        assert_eq!(None, offer(false, true, ""), "tested in full");
+        assert_eq!(Some(NOTICE_BENCH_REPLAY), offer(true, true, NOTICE_BENCH_OFFER));
+        assert_eq!(None, offer(true, true, "benchOffer,benchReplay"), "dismissed in Full");
+        assert_eq!(Some(NOTICE_BENCH_OFFER), bench_offer(old, now, None, true, ""));
+    }
+
+    #[test]
     fn bench_offer_after_seven_days_without_a_bench_once() {
         let _why = br_testwhy::why!("documented: Home shows the benchmark offer once after 7 days without a bench and suppresses it when dismissed via ui.noticesHidden (7c81578, agents.md 3.12)");
         let now = chrono::Utc::now();
         let old = Some(now - chrono::Duration::days(8));
         let new = Some(now - chrono::Duration::days(2));
-        assert!(bench_offer_due(old, now, false, ""));
-        assert!(!bench_offer_due(new, now, false, ""));
-        assert!(!bench_offer_due(old, now, true, ""));
-        assert!(!bench_offer_due(old, now, false, "x,benchOffer"));
-        assert!(!bench_offer_due(None, now, false, ""));
+        assert!(bench_offer_due(old, now, false, "", NOTICE_BENCH_OFFER));
+        assert!(!bench_offer_due(new, now, false, "", NOTICE_BENCH_OFFER));
+        assert!(!bench_offer_due(old, now, true, "", NOTICE_BENCH_OFFER));
+        assert!(!bench_offer_due(old, now, false, "x,benchOffer", NOTICE_BENCH_OFFER));
+        assert!(!bench_offer_due(None, now, false, "", NOTICE_BENCH_OFFER));
     }
 
     #[test]

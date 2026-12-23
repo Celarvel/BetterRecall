@@ -281,7 +281,7 @@ impl BypassFlow {
     ) -> Option<AnyElement> {
         let key = self.key?;
         let what = if key == MCP_KEY {
-            tr("MCP clients such as Claude Desktop will save an instant replay without asking you first. Nothing else changes: tools that only read text never ask.")
+            tr("MCP clients such as Claude Desktop will save an instant replay without asking you first. Nothing else changes.")
         } else {
             tr("The chat will send captures to the AI without showing you the approval card first.")
         };
@@ -293,7 +293,7 @@ impl BypassFlow {
             .child(body(what).text_color(t.text_primary))
             .child(
                 body(if key == MCP_KEY {
-                    tr("Still asked: image tools, pausing capture, changing settings, and changing or running Recall Gate rules, except running rules that you allowed to run without asking. Never bypassed: lock, redaction, excluded apps and tool switches. Every skipped prompt is written to the audit log.")
+                    tr("Everything else that asks now still asks, such as image tools, changing settings and Recall Gate rules. Never bypassed: lock, redaction, excluded apps and tool switches. Every skipped prompt is written to the audit log.")
                 } else {
                     tr("Still asked: images. Never bypassed: lock, redaction, excluded apps, the share level and daily limits. Every skipped approval is written to the audit log.")
                 })

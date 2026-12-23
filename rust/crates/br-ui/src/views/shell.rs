@@ -169,7 +169,7 @@ pub struct MainShell {
     donate_deferred: bool,
     donate_after_onboarding: bool,
     bench_was_running: bool,
-    bench_offer: bool,
+    bench_offer: Option<&'static str>,
     bench_after_unlock: bool,
     bench_asked: bool,
     bench_download: Option<String>,
@@ -634,7 +634,7 @@ impl MainShell {
             donate_deferred: false,
             donate_after_onboarding: false,
             bench_was_running: false,
-            bench_offer: false,
+            bench_offer: None,
             bench_after_unlock: false,
             bench_asked: false,
             bench_download: None,
@@ -1307,15 +1307,13 @@ impl MainShell {
         cx.spawn(async move |weak, cx| {
             let due = cx
                 .background_spawn(async move {
-                    let benched = agent
-                        .bench_last()
-                        .ok()
-                        .flatten()
-                        .is_some_and(|r| r.inference.is_some());
-                    crate::views::home::bench_offer_due(
+                    let has_replay =
+                        crate::views::edition::is_on(br_contracts::Feature::InstantReplay, &agent.settings());
+                    crate::views::home::bench_offer(
                         agent.status().store.oldest,
                         chrono::Utc::now(),
-                        benched,
+                        agent.bench_last().ok().flatten().as_ref(),
+                        has_replay,
                         &agent.settings().ui.notices_hidden,
                     )
                 })
@@ -1329,10 +1327,10 @@ impl MainShell {
     }
 
     fn hide_bench_offer(&mut self, cx: &mut Context<Self>) {
-        self.bench_offer = false;
+        let Some(id) = self.bench_offer.take() else { return };
         let agent = self.agent.clone();
         cx.background_spawn(async move {
-            let _ = hide_notice(&*agent, crate::views::home::NOTICE_BENCH_OFFER);
+            let _ = hide_notice(&*agent, id);
         })
         .detach();
         cx.notify();
@@ -1707,8 +1705,10 @@ impl MainShell {
             .child(
                 caption(state_str)
                     .text_color(t.text_secondary)
-                    .flex_shrink_0()
-                    .whitespace_nowrap(),
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis(),
             )
             .child(
                 caption(status_str)
@@ -2079,7 +2079,7 @@ impl Render for MainShell {
                     "main-bench-bar",
                     InfoBarSeverity::Warning,
                     "",
-                    tr("Capture is paused while BetterRecall tests this PC. It resumes when the test is done, with the new settings."),
+                    tr("Capture is paused while BetterRecall tests this PC. It resumes when the test is done. The proposed settings are used only after you apply them."),
                 )
                 .closable(false)
                 .available_width(bar_avail_w)
@@ -2460,7 +2460,7 @@ impl Render for MainShell {
                 },
             )
             .when(
-                self.bench_offer && self.active_page == Page::Home && show_banners && !show_unlock,
+                self.bench_offer.is_some() && self.active_page == Page::Home && show_banners && !show_unlock,
                 |d| {
                     let bar = FluentInfoBar::new(
                         "home-bench-offer",

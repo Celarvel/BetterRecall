@@ -625,6 +625,7 @@ pub fn to_ui_bench_report(r: c::BenchReport) -> ui::BenchReport {
                 error: e.error,
             })
             .collect(),
+        replay_skipped: r.replay_skipped,
         capture: r.capture.map(|c| ui::CaptureBench {
             tick_ms: c.tick_ms,
             keyframe_encode_ms: c.keyframe_encode_ms,
