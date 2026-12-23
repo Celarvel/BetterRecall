@@ -303,6 +303,7 @@ Sources: sweep 22, sandbox test of Lite (F1 to F18), first pass on the Optiplex 
 - `c2ee4ffb`: A step that ended in time could be recorded as timed out, and a retry ran it again. Cause: timers were read before results already waiting. Found through the test `long_steps`.
 - **B5** (low to medium) `60d1f4b0` `87c26dac`: Import replaced all rules without a question. Fix: the dialog names changed and removed rules, variables and limits; newer rules are never overwritten.
 - **B12** (low to medium) `d3d4a601`: Run times in milliseconds were read as seconds: always "just now", year 58946 in the history.
+- **Key passphrase** (medium, security) `b0362714` `8cc7b1bb` `8e9ea5cc`: A key passphrase could not be set on a PC without Windows Hello, or with the unlock method Password; Save only said to unlock with Windows Hello first. Fix: Save opens a dialog for the new passphrase and checks that it is you, with Windows Hello or the unlock password. Only a key that the TPM itself refuses to give back can be saved without that check. The dialog sets the first passphrase only and never replaces one. The new key file is read back before it replaces the old one. Leaving Settings cancels the change. Limit: see "Not done or deferred".
 
 ### Search, replay and windows
 
@@ -348,6 +349,7 @@ Sources: sweep 22, sandbox test of Lite (F1 to F18), first pass on the Optiplex 
 - B16 (the worker in Lite uses more than its own limit of 1 GB): open.
 - **B19** (low to medium): with a backlog on a slow PC, the query of a search by meaning times out behind other work. The search window says "try again in a few seconds" but does not repeat the search. Fix planned for 0.7.1.
 - Recall Gate built-in docs (`docs/recall-gate/*.md`) are English only.
+- Key passphrase, limit: on a PC with neither Windows Hello nor an unlock password nothing can check who sets a passphrase. Anyone at the unlocked PC can set one and shut the owner out. An unlock password prevents it; a recovery code still opens the history.
 
 ## Checked
 
