@@ -288,15 +288,21 @@ impl EncryptedStore {
         &self,
         first: &str,
         last: &str,
-        since_ms: i64,
+        from_ms: i64,
+        to_ms: i64,
     ) -> Result<(), StoreError> {
         let st = self.wl.lock();
         self.purge_set_aside_locked(&st, &[])?;
         for f in self.files_set_aside() {
-            if (first..=last).contains(&f.month.as_str()) && f.at_ms > since_ms {
-                if is_unreadable(&f.path) {
+            if !(first..=last).contains(&f.month.as_str()) {
+                continue;
+            }
+            // PRIVACY: the purge itself deleted a damaged file that was there already, but it had to leave an unreadable one. Only one set aside before the window began cannot hold images of it.
+            if is_unreadable(&f.path) {
+                if f.at_ms >= from_ms {
                     return Err(StoreError::ImagesUnreadable);
                 }
+            } else if f.at_ms > to_ms {
                 delete_set_aside(&f.path)?;
             }
         }

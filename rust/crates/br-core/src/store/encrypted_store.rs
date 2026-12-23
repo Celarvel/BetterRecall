@@ -4259,7 +4259,7 @@ impl EncryptedStore {
         let first = Self::month_str(from.timestamp_millis());
         let last = Self::month_str(to.timestamp_millis());
         // PRIVACY: called while images of a purge are left; a damaged file set aside since then may hold them.
-        self.delete_set_aside_since(&first, &last, to.timestamp_millis())?;
+        self.delete_set_aside_since(&first, &last, from.timestamp_millis(), to.timestamp_millis())?;
         let months = self.kf_months().into_iter().filter(|m| (&first..=&last).contains(&m));
         self.sweep_orphan_keyframes(None, months.collect())
     }

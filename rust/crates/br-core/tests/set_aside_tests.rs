@@ -272,6 +272,23 @@ fn a_purge_of_all_its_captures_takes_an_unreadable_file_st2() {
 }
 
 #[test]
+fn the_retry_of_a_panic_delete_sees_an_unreadable_file_set_aside_before_it_st3() {
+    let _why = br_testwhy::why!("ST-3: the retry of a panic delete looked only at files set aside after its window, so with an unreadable file set aside inside the window it told the user that the minutes are deleted while their images were still there; it fails until that file is gone");
+    let mut m = month();
+    m.scramble();
+    m.add().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let (from, to) = (m.now + Duration::milliseconds(20), Utc::now());
+    let res = m.t.store().purge(&PurgeScope::range(from, to));
+    assert!(matches!(res, Err(br_core::StoreError::ImagesLeft { unreadable: true, .. })), "{res:?}");
+    assert!(m.t.store().delete_images_left_in(from, to).is_err());
+    let later = Utc::now() + Duration::seconds(5);
+    m.t.store().delete_images_left_in(later, later).unwrap();
+    m.t.store().purge(&PurgeScope::for_app("a.exe")).unwrap();
+    m.t.store().delete_images_left_in(from, to).unwrap();
+}
+
+#[test]
 fn a_purge_that_could_not_delete_the_file_set_aside_is_not_done() {
     let _why = br_testwhy::why!("r-s21c R4: a panic delete that found the damaged file held by another program said on its retry that everything is deleted while the file was still there; the file is written down and every retry fails until it is gone, also after a restart");
     let mut m = month();
