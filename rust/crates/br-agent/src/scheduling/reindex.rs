@@ -791,6 +791,9 @@ impl ReindexRunner {
         let paused = (self.inner.paused)();
         let inputs = (self.inner.probe)();
         let decision = Governance::decide(inputs, &s.governance, &s.capture, &s.budget);
+        if !paused && decision.reason == "gpu-wait" {
+            return decision.next_check;
+        }
         if let Some(gate) = map_gate_state(paused, &decision) {
             let changed = {
                 let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
