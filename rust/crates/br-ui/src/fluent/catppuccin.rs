@@ -6,7 +6,7 @@
 use gpui::Hsla;
 
 use super::tokens::{
-    AccentPalette, FluentTheme, MIN_CONTRAST, contrast_ratio, danger_states, hex_argb, mix, text_on_fill, with_opacity,
+    AccentPalette, FluentTheme, MIN_CONTRAST, contrast_ratio, danger_states, hex_argb, luminance, mix, text_on_fill, with_opacity,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,6 +126,15 @@ fn readable_on(c: Hsla, surfaces: &[Hsla], away: Hsla) -> Hsla {
         .unwrap_or(away)
 }
 
+fn accent_state(acc: Hsla, text: Hsla, surfaces: &[Hsla], alpha: f32) -> Hsla {
+    let see_through = with_opacity(acc, alpha);
+    if surfaces.iter().all(|bg| contrast_ratio(over(*bg, see_through), text) >= MIN_CONTRAST) {
+        return see_through;
+    }
+    let away = opaque(if luminance(text) > luminance(acc) { 0x000000 } else { 0xffffff });
+    mix(acc, away, 1.0 - alpha)
+}
+
 pub fn accent_index(name: &str) -> usize {
     ACCENT_NAMES.iter().position(|n| *n == name).unwrap_or(3)
 }
@@ -182,13 +191,12 @@ impl FluentTheme {
         let surfaces = [base, mantle, over(base, t.card_bg_default), over(mantle, t.card_bg_default), raised];
         let away = opaque(if light { 0x000000 } else { 0xffffff });
         let soft = |c| if light { mix(c, text, 0.15) } else { c };
-        let readable = |c| readable_on(soft(c), &surfaces[..4], away);
+        let readable = |c| readable_on(soft(c), &surfaces, away);
         t.accent_text_primary = readable(acc);
         t.accent_text_secondary = readable(acc);
         t.accent_text_tertiary = readable(acc);
         t.accent_text_disabled = overlay0;
         t.text_on_accent_primary = on_accent;
-        t.text_on_accent_secondary = with_opacity(on_accent, 0.7);
         t.text_on_accent_disabled = overlay1;
         t.text_on_accent_selected = away;
 
@@ -205,8 +213,13 @@ impl FluentTheme {
         t.subtle_fill_tertiary = with_opacity(surface0, 0.45);
 
         t.accent_fill_default = acc;
-        t.accent_fill_secondary = with_opacity(acc, 0.9);
-        t.accent_fill_tertiary = with_opacity(acc, 0.8);
+        t.accent_fill_secondary = accent_state(acc, on_accent, &surfaces, 0.9);
+        t.accent_fill_tertiary = accent_state(acc, on_accent, &surfaces, 0.8);
+        let pressed = surfaces.map(|bg| over(bg, t.accent_fill_tertiary));
+        t.text_on_accent_secondary = (14..20)
+            .map(|i| with_opacity(on_accent, i as f32 * 0.05))
+            .find(|c| pressed.iter().all(|bg| contrast_ratio(*bg, over(*bg, *c)) >= MIN_CONTRAST))
+            .unwrap_or(on_accent);
         t.accent_fill_disabled = with_opacity(overlay0, 0.5);
         t.accent_selected_text_bg = with_opacity(acc, 0.35);
 
@@ -373,6 +386,29 @@ mod tests {
     }
 
     #[test]
+    fn dialogs_and_button_states_read_w2() {
+        let _why = br_testwhy::why!("0.8.0 Contrast: Frappe links on dialogs and Latte text on hovered and pressed accent buttons were under 4.5:1; accent text also counts the dialog surface and the button states keep their text readable");
+        let mut bad = Vec::new();
+        for flavor in [Flavor::Latte, Flavor::Frappe, Flavor::Macchiato, Flavor::Mocha] {
+            for accent in ACCENT_NAMES {
+                let t = FluentTheme::catppuccin(flavor, accent);
+                let mut check = |what: &str, bg: Hsla, fg: Hsla| {
+                    let ratio = contrast_ratio(bg, over(bg, fg));
+                    if ratio < 4.5 {
+                        bad.push(format!("{flavor:?} {accent} {what} {ratio:.2}"));
+                    }
+                };
+                check("dialog link", t.solid_bg_tertiary, t.accent_text_primary);
+                for bg in [t.nav_content_bg, t.window_bg, t.solid_bg_tertiary] {
+                    check("hovered", over(bg, t.accent_fill_secondary), t.text_on_accent_primary);
+                    check("pressed", over(bg, t.accent_fill_tertiary), t.text_on_accent_secondary);
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    #[test]
     fn readable_colours_stay_as_they_were_h3() {
         let _why = br_testwhy::why!("s21 H3: only colours below 4.5:1 were changed; the default Latte mauve and the dark flavours keep their Catppuccin colours");
         let latte = FluentTheme::catppuccin(Flavor::Latte, "mauve");
@@ -383,7 +419,7 @@ mod tests {
             for accent in ACCENT_NAMES {
                 let t = FluentTheme::catppuccin(flavor, accent);
                 assert_eq!(t.text_on_accent_primary, opaque(NEUTRALS.crust[flavor.column()]), "{flavor:?} {accent}");
-                if (flavor, accent) != (Flavor::Frappe, "red") {
+                if contrast_ratio(t.solid_bg_tertiary, accent_color(flavor, accent)) >= MIN_CONTRAST {
                     assert_eq!(t.accent_text_primary, accent_color(flavor, accent), "{flavor:?} {accent}");
                 }
                 assert_eq!(t.system_success, accent_color(flavor, "green"));
