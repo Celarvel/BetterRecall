@@ -4236,7 +4236,11 @@ fn a_read_by_a_worker_with_old_settings_is_done_again_once() {
         if req.op == "ocr" && change_cb.swap(false, Ordering::AcqRel) {
             sup_cb.upgrade().unwrap().request_restart("ocr.engine");
         }
-        None
+        (req.op == "ocr").then(|| {
+            let mut resp = WorkerResponse::ok(req.id);
+            resp.ocr = Some(card_ocr_result(10, 10, false));
+            (resp, Vec::new())
+        })
     });
     let client = Arc::new(WorkerClient::new(sup.clone()));
     let store = FakeStore::new();
