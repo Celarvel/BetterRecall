@@ -1204,6 +1204,7 @@ impl WorkerSupervisor {
             }
         }
         self.shutdown();
+        self.wait_for_retired();
         hold
     }
 
@@ -1247,7 +1248,7 @@ impl WorkerSupervisor {
             if self.wait_exited(pid, RETIRE_WAIT) {
                 if sw.elapsed() >= Duration::from_millis(100) {
                     AgentLog::info(&format!(
-                        "worker start waited {} ms for the old worker (pid {pid}) to exit",
+                        "waited {} ms for the old worker (pid {pid}) to exit",
                         sw.elapsed().as_millis()
                     ));
                 }
@@ -1256,7 +1257,7 @@ impl WorkerSupervisor {
             self.inner.launcher.kill(pid);
             if !self.wait_exited(pid, Duration::from_secs(2)) {
                 AgentLog::warn(&format!(
-                    "old worker (pid {pid}) still running after kill; starting the new one anyway"
+                    "old worker (pid {pid}) still running after kill; going on without it"
                 ));
             }
         }

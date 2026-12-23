@@ -857,6 +857,35 @@ fn hold_stopped_keeps_the_worker_down_until_released() {
 }
 
 #[test]
+fn a_hold_waits_for_a_worker_that_was_stopped_before() {
+    let _why = br_testwhy::why!("W4: after a recycle or a closed pipe the old worker was still running when hold_stopped returned, so its open model files made removing models fail; the hold waits for retired workers too");
+    let l = PidWorkerLauncher::new();
+    let sup = WorkerSupervisor::with_options(
+        l.clone(),
+        PathBuf::from("x"),
+        || 120,
+        SupervisorOptions {
+            verify_client_pid: false,
+            ..Default::default()
+        },
+    );
+    let client = WorkerClient::new(sup.clone());
+    let ct = cancel_after(Duration::from_secs(30));
+    client.embed_text("exit-idle", "query", &ct.token()).unwrap();
+    let first = sup.pid();
+    assert!(until(|| !sup.is_running(), Duration::from_secs(5)));
+    let started = std::time::Instant::now();
+    let hold = sup.hold_stopped();
+    assert!(
+        !l.alive.lock().unwrap().contains_key(&first),
+        "the hold began while the old worker was still running"
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+    drop(hold);
+    sup.dispose();
+}
+
+#[test]
 fn hold_during_a_slow_start_stops_that_worker() {
     let _why = br_testwhy::why!("LOCK / N15 (2b1b1d6): hold_stopped during a slow worker start let the worker finish starting; hold must stop the in-flight start without deadlocking");
     for (hello_ms, hold_wait) in [(600u64, Duration::from_secs(30)), (5_000, Duration::from_millis(300))] {
