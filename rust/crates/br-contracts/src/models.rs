@@ -1644,6 +1644,15 @@ pub struct ModelsList {
     pub needed: Vec<NeededModel>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waits_for_unmetered: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_download: Option<AgentDownload>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentDownload {
+    pub target: String,
+    pub progress: ModelsProgress,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

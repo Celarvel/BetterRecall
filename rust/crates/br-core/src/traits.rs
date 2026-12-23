@@ -155,6 +155,10 @@ pub trait AgentControl: Send + Sync {
         Err(AgentError::NotSupported)
     }
 
+    fn models_cancel(&self) -> Result<ModelsList, AgentError> {
+        Err(AgentError::NotSupported)
+    }
+
     fn ocr_retry(&self) -> Result<OcrRetry, AgentError> {
         Err(AgentError::NotSupported)
     }

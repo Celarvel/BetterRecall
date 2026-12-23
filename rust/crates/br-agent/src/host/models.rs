@@ -277,6 +277,7 @@ pub fn list_models(
         downloading,
         needed: needed_models(models_dir, catalog, needed),
         waits_for_unmetered: Vec::new(),
+        agent_download: None,
     }
 }
 
