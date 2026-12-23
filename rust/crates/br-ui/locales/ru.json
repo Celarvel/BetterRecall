@@ -740,7 +740,7 @@
  "File triggers can also watch folders rules can write to.": "Файловые триггеры также могут отслеживать папки, в которые правила могут записывать.",
  "File {0}": "Файл {0}",
  "Files are checked against pinned SHA-256 hashes before use.": "Файлы проверяются по фиксированным хэшам SHA-256 перед использованием.",
- "Filter by title, app or text": "Фильтр: заголовок, ПО, текст",
+ "Filter by title, app or website": "Фильтр: заголовок, ПО, сайт",
  "Filter device": "Устройство фильтра",
  "Filter explicit images": "Фильтр контента 18+",
  "Filter strength": "Сила фильтра",
