@@ -1795,45 +1795,47 @@ impl Render for BenchView {
                     )
                     .child(body_strong(tr("Capture and search")).text_color(t.text_primary))
                     .child(v_flex().w_full().gap(px(2.0)).children(cap_lines))
-                    .child(body_strong(tr("Video encoders")).text_color(t.text_primary))
-                    .child(
-                        div()
-                            .id("bench-enc-scroll")
-                            .w_full()
-                            .overflow_x_scroll()
-                            .child(
-                                v_flex()
-                                    .w_full()
-                                    .min_w(px(RAW_ENC_MIN_W))
-                                    .child(
-                                        h_flex()
-                                            .w_full()
-                                            .px(px(12.0))
-                                            .py(px(4.0))
-                                            .gap(px(10.0))
-                                            .rounded(px(4.0))
-                                            .bg(t.subtle_fill_secondary)
-                                            .child(caption(tr("Adapter")).w(px(170.0)).truncate().text_color(t.text_primary))
-                                            .child(caption(tr("Codec")).w(px(50.0)).truncate().text_color(t.text_primary))
-                                            .child(caption("API").w(px(40.0)).text_color(t.text_primary))
-                                            .child(caption(tr("Layout")).w(px(170.0)).truncate().text_color(t.text_primary))
-                                            .child(caption(tr("Size")).w(px(90.0)).truncate().text_color(t.text_primary))
-                                            .child(caption("fps").w(px(35.0)).text_color(t.text_primary))
-                                            .child(caption(tr("P95 ms")).w(px(55.0)).truncate().text_color(t.text_primary))
-                                            .child(caption(tr("CPU %")).w(px(45.0)).truncate().text_color(t.text_primary))
-                                            .child(caption(tr("MB")).w(px(40.0)).truncate().text_color(t.text_primary))
-                                            .child(caption(tr("Result")).flex_1().min_w(px(100.0)).truncate().text_color(t.text_primary)),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("bench-enc-list")
-                                            .w_full()
-                                            .max_h(px(420.0))
-                                            .overflow_y_scroll()
-                                            .child(v_flex().w_full().children(enc_rows)),
-                                    ),
-                            ),
-                    )
+                    .when(!rep.replay_skipped, |d| {
+                        d.child(body_strong(tr("Video encoders")).text_color(t.text_primary))
+                        .child(
+                            div()
+                                .id("bench-enc-scroll")
+                                .w_full()
+                                .overflow_x_scroll()
+                                .child(
+                                    v_flex()
+                                        .w_full()
+                                        .min_w(px(RAW_ENC_MIN_W))
+                                        .child(
+                                            h_flex()
+                                                .w_full()
+                                                .px(px(12.0))
+                                                .py(px(4.0))
+                                                .gap(px(10.0))
+                                                .rounded(px(4.0))
+                                                .bg(t.subtle_fill_secondary)
+                                                .child(caption(tr("Adapter")).w(px(170.0)).truncate().text_color(t.text_primary))
+                                                .child(caption(tr("Codec")).w(px(50.0)).truncate().text_color(t.text_primary))
+                                                .child(caption("API").w(px(40.0)).text_color(t.text_primary))
+                                                .child(caption(tr("Layout")).w(px(170.0)).truncate().text_color(t.text_primary))
+                                                .child(caption(tr("Size")).w(px(90.0)).truncate().text_color(t.text_primary))
+                                                .child(caption("fps").w(px(35.0)).text_color(t.text_primary))
+                                                .child(caption(tr("P95 ms")).w(px(55.0)).truncate().text_color(t.text_primary))
+                                                .child(caption(tr("CPU %")).w(px(45.0)).truncate().text_color(t.text_primary))
+                                                .child(caption(tr("MB")).w(px(40.0)).truncate().text_color(t.text_primary))
+                                                .child(caption(tr("Result")).flex_1().min_w(px(100.0)).truncate().text_color(t.text_primary)),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("bench-enc-list")
+                                                .w_full()
+                                                .max_h(px(420.0))
+                                                .overflow_y_scroll()
+                                                .child(v_flex().w_full().children(enc_rows)),
+                                        ),
+                                ),
+                        )
+                    })
             });
 
             fluent_card(&t)
