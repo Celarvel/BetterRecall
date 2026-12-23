@@ -438,6 +438,7 @@ impl Default for CachedState {
                 downloading: false,
                 needed: Vec::new(),
                 waits_for_unmetered: Vec::new(),
+                agent_download: None,
             },
             update_status: ui::UpdateStatus {
                 current_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -982,10 +983,7 @@ impl AgentApi for PipeAgent {
     }
 
     fn try_refresh_models_list(&self) -> Result<ui::ModelsList, AgentError> {
-        let m = self.send_main_raw("models list").into_typed(|d| {
-            let m: c::ModelsList = serde_json::from_value(d.clone()).map_err(|_| ())?;
-            Ok(convert::to_ui_models_list(m))
-        })?;
+        let m = self.send_main_raw("models list").into_typed(convert::read_models_list)?;
         self.state.write().unwrap().models_list = m.clone();
         Ok(m)
     }
@@ -1065,6 +1063,11 @@ impl AgentApi for PipeAgent {
     }
 
     fn confirm_presence(&self, secret: Option<&str>) -> Result<(), AgentError> {
+        self.confirm_presence_until(secret, &CancelToken::none())
+    }
+
+    // PRIVACY: the check has its own connection; when the dialog is closed the connection ends, so the agent closes the Windows prompt and counts no presence.
+    fn confirm_presence_until(&self, secret: Option<&str>, ct: &CancelToken) -> Result<(), AgentError> {
         let _topmost = secret
             .is_none_or(str::is_empty)
             .then(|| self.before_hello());
@@ -1073,7 +1076,14 @@ impl AgentApi for PipeAgent {
             line.push(' ');
             line.push_str(p);
         }
-        self.send_main_raw(&line).into_unit()
+        let source = br_core::CancelSource::linked2(&self.ct(), ct);
+        let run = self.new_run_client();
+        let r = run.send(&line, &source.token());
+        if !source.token().is_cancelled() {
+            self.on_classified(r.kind, run.server_pid());
+        }
+        run.close();
+        r.into_unit()
     }
 
     fn ui_presence(&self, presence: &'static str) {
@@ -1863,10 +1873,13 @@ impl AgentApi for PipeAgent {
 
     fn models_remove(&self, id: &str) -> Result<ui::ModelsList, AgentError> {
         let line = format!("models remove {}", crate::agent::convert::one_line(id));
-        let m = self.send_main_raw(&line).into_typed(|d| {
-            let m: c::ModelsList = serde_json::from_value(d.clone()).map_err(|_| ())?;
-            Ok(convert::to_ui_models_list(m))
-        })?;
+        let m = self.send_main_raw(&line).into_typed(convert::read_models_list)?;
+        self.state.write().unwrap().models_list = m.clone();
+        Ok(m)
+    }
+
+    fn models_cancel(&self) -> Result<ui::ModelsList, AgentError> {
+        let m = self.send_main_raw("models cancel").into_typed(convert::read_models_list)?;
         self.state.write().unwrap().models_list = m.clone();
         Ok(m)
     }

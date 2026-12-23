@@ -502,6 +502,22 @@ pub fn needs_password_form(pw: &crate::mock::PasswordStatus, unlock_method: &str
     !pw.set && (!pw.hello_available || unlock_method == "password")
 }
 
+fn set_first_password(agent: &dyn AgentApi, next: &str) -> Result<bool, crate::mock::AgentError> {
+    if agent.password_status_now().hello_available {
+        agent.password_set(None, next).map(|_| false)
+    } else {
+        agent.password_setup(next).map(|_| true)
+    }
+}
+
+fn password_set_text(method_switched: bool) -> &'static str {
+    if method_switched {
+        tr("Password set. It now unlocks your history.")
+    } else {
+        tr("Password set.")
+    }
+}
+
 fn has_unlock_card(step: Step, onboarded: &str) -> bool {
     let unlock = |c: &Card| matches!(c.ctl, Ctl::Chips("security.unlockMethod", _));
     match step {
@@ -712,19 +728,19 @@ impl OnboardingView {
         let agent = self.agent.clone();
         cx.spawn_in(window, async move |weak, cx| {
             let res = cx
-                .background_spawn(async move { agent.password_setup(&next) })
+                .background_spawn(async move { set_first_password(agent.as_ref(), &next) })
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| {
                 this.pw_busy = false;
                 match res {
-                    Ok(_) => {
-                        let fresh = this.agent.settings();
-                        this.settings.security.unlock_method = fresh.security.unlock_method.clone();
-                        this.settings.security.require_unlock = fresh.security.require_unlock;
-                        this.pw_msg = Some((
-                            true,
-                            tr("Password set. It now unlocks your history.").to_string(),
-                        ));
+                    Ok(method_switched) => {
+                        if method_switched {
+                            let fresh = this.agent.settings();
+                            this.settings.security.unlock_method = fresh.security.unlock_method.clone();
+                            this.settings.security.require_unlock = fresh.security.require_unlock;
+                        }
+                        this.pw_msg = (this.settings.security.unlock_method == "password")
+                            .then(|| (true, password_set_text(method_switched).to_string()));
                         for inp in [&new_in, &confirm_in] {
                             inp.update(cx, |inp, cx| inp.set_value(String::new(), window, cx));
                         }
@@ -788,13 +804,17 @@ impl OnboardingView {
         self.no_password_ok = false;
         self.presence_dialog = None;
         self.presence_epoch.close();
+        self.refresh_password_status(cx);
+        cx.notify();
+    }
+
+    fn refresh_password_status(&self, cx: &mut Context<Self>) {
         let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
             cx.background_spawn(async move { agent.refresh_password_status() }).await;
             let _ = weak.update(cx, |_, cx| cx.notify());
         })
         .detach();
-        cx.notify();
     }
 
     fn audio_ready(&self) -> bool {
@@ -1131,6 +1151,9 @@ impl OnboardingView {
         }
         self.page = (cur as isize + delta).clamp(0, last as isize) as usize;
         self.cur_step = steps.get(self.page).copied();
+        if self.cur_step.is_some_and(|s| has_unlock_card(s, &self.settings.ui.onboarded)) {
+            self.refresh_password_status(cx);
+        }
         self.error = None;
         self.open_dropdown = None;
         cx.notify();
@@ -2372,6 +2395,21 @@ mod tests {
         after["ui"]["onboarded"] = before["ui"]["onboarded"].clone();
         assert_eq!(before, after);
         assert_eq!((0, 0), agent.call_counts());
+    }
+
+    #[test]
+    fn a_first_password_with_hello_is_saved_w2() {
+        let _why = br_testwhy::why!("0.8.0 wave 2: with Windows Hello working the guide sent 'password setup', which the agent refuses, so the Password choice could not be finished; it now sends 'password set' and leaves the unlock method to Finish");
+        let method = |a: &MockAgent| a.settings().security.unlock_method;
+        let agent = MockAgent::new(MockOptions::default());
+        agent.password_clear("x").unwrap();
+        assert!(agent.password_status().hello_available && !agent.password_status().set);
+        let before = method(&agent);
+        let switched = set_first_password(&agent, "a first password").unwrap();
+        assert!(!switched);
+        assert_eq!("Password set.", password_set_text(switched), "UI-4: before Finish the password unlocks nothing yet");
+        assert!(agent.password_status().set);
+        assert_eq!(before, method(&agent));
     }
 
     #[test]

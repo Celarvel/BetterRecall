@@ -403,6 +403,9 @@ pub trait AgentApi: Send + Sync {
     fn lock(&self) -> Result<(), AgentError>;
     fn unlock(&self, secret: Option<&str>) -> Result<DateTime<Utc>, AgentError>;
     fn confirm_presence(&self, secret: Option<&str>) -> Result<(), AgentError>;
+    fn confirm_presence_until(&self, secret: Option<&str>, _ct: &br_core::CancelToken) -> Result<(), AgentError> {
+        self.confirm_presence(secret)
+    }
     fn ui_presence(&self, _presence: &'static str) {}
     fn consent(&self) -> Result<(), AgentError>;
     fn panic_flush(&self) -> Result<(), AgentError>;
@@ -696,6 +699,9 @@ pub trait AgentApi: Send + Sync {
     fn models_list(&self) -> ModelsList;
     fn models_download(&self, target: &str) -> Result<ModelsList, AgentError>;
     fn models_remove(&self, _id: &str) -> Result<ModelsList, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn models_cancel(&self) -> Result<ModelsList, AgentError> {
         Err(AgentError::server("Not supported."))
     }
     fn models_download_stream(

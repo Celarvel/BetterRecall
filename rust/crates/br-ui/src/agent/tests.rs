@@ -489,6 +489,51 @@ fn a_cancelled_model_download_asks_the_agent_if_it_still_runs_h20() {
 }
 
 #[test]
+fn a_download_the_agent_started_has_progress_and_cancel_h22() {
+    let _why = br_testwhy::why!("H22: a model download the agent started showed no progress and could not be stopped; the window reads agentDownload.progress from the models list and sends 'models cancel'");
+    let list = |more: &str| format!(r#"{{"modelsDir":"","repo":"","revision":"","components":[],"fullBytes":0,"minimalBytes":0,"freeBytes":0,"downloading":true{more}}}"#);
+    let running = list(r#","agentDownload":{"target":"lite","progress":{"phase":"downloading","doneBytes":3,"totalBytes":10}}"#);
+    let ended = list("");
+    let server = FakeLineServer::new(move |l| ok(if l == "models cancel" { &ended } else { &running }));
+    let (tx, _rx) = async_channel::unbounded();
+    let agent = PipeAgent::with_pipe(server.name.clone(), PipeTrust::OwnProcess, std::path::PathBuf::new(), tx);
+    let d = agent.try_refresh_models_list().unwrap().agent_download.expect("progress");
+    assert_eq!("lite", d.target);
+    let p = d.progress;
+    assert_eq!((3, 10), (p.done_bytes, p.total_bytes));
+    assert!(agent.models_cancel().unwrap().agent_download.is_none());
+    assert!(server.received().iter().any(|l| l == "models cancel"));
+    agent.shutdown();
+}
+
+#[test]
+fn a_closed_dialog_ends_the_connection_of_its_presence_check_ui_5() {
+    let _why = br_testwhy::why!("UI-5: a cancelled change left the Windows prompt open, and confirming it counted as a fresh presence check; the check has its own connection, which ends when the dialog is closed");
+    let (asked_tx, asked) = std::sync::mpsc::channel();
+    let server = FakeLineServer::new(move |l| {
+        if l == "confirm-presence secret" {
+            asked_tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        ok("null")
+    });
+    let (tx, _rx) = async_channel::unbounded();
+    let agent = PipeAgent::with_pipe(server.name.clone(), PipeTrust::OwnProcess, std::path::PathBuf::new(), tx);
+    let source = br_core::CancelSource::new();
+    let ct = source.token();
+    std::thread::scope(|s| {
+        let check = s.spawn(|| agent.confirm_presence_until(Some("secret"), &ct));
+        asked.recv_timeout(Duration::from_secs(5)).unwrap();
+        let start = std::time::Instant::now();
+        source.cancel();
+        assert!(check.join().unwrap().is_err());
+        assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+    });
+    assert_eq!(AgentErrorKind::None, agent.connection_state(), "a cancelled check is no lost agent");
+    agent.shutdown();
+}
+
+#[test]
 fn an_export_to_a_full_drive_says_so() {
     let _why = br_testwhy::why!("r-s21c-071 N5: an export that did not fit on the drive only said that it failed, so the user could not know what to do; the text names the full drive");
     let shown = |code: i32| {

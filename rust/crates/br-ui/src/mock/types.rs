@@ -244,10 +244,15 @@ pub enum KindFilter {
 }
 
 impl KindFilter {
-    pub const ALL: [Self; 3] = [Self::All, Self::Screen, Self::Audio];
+    const ALL: [Self; 3] = [Self::All, Self::Screen, Self::Audio];
 
-    pub fn label(self) -> &'static str {
+    pub fn offered(hears: bool) -> &'static [Self] {
+        if hears { &Self::ALL } else { &Self::ALL[..2] }
+    }
+
+    pub fn label(self, hears: bool) -> &'static str {
         match self {
+            Self::All if !hears => tr("All types"),
             Self::All => tr("Screen and audio"),
             Self::Screen => tr("Screen"),
             Self::Audio => tr("Audio"),
@@ -290,9 +295,10 @@ impl ResultGroupKind {
         }
     }
 
-    pub fn header(self) -> &'static str {
+    pub fn header(self, image_search: bool) -> &'static str {
         match self {
             Self::Text => tr("Text matches"),
+            Self::Visual if !image_search => tr("Matches by meaning"),
             Self::Visual => tr("Visual matches"),
             Self::Audio => tr("Audio matches"),
             Self::Replay => tr("Replay matches"),
@@ -922,6 +928,13 @@ pub struct ModelsList {
     pub downloading: bool,
     pub needed: Vec<NeededModel>,
     pub waits_for_unmetered: Vec<String>,
+    pub agent_download: Option<AgentDownload>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AgentDownload {
+    pub target: String,
+    pub progress: br_contracts::ModelsProgress,
 }
 
 #[derive(Debug, Clone)]
@@ -1659,6 +1672,7 @@ mod models_missing_tests {
             downloading: false,
             needed: Vec::new(),
             waits_for_unmetered: Vec::new(),
+            agent_download: None,
         }
     }
 

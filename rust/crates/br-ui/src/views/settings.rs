@@ -816,7 +816,7 @@ impl SettingsShellView {
         };
         match nav_to {
             Some((page, param)) => {
-                self.set_route(to);
+                self.set_route(to, window, cx);
                 let nav = self.on_navigate.clone();
                 window.defer(cx, move |window, cx| nav(page, param, window, cx));
             }
@@ -825,8 +825,11 @@ impl SettingsShellView {
         cx.notify();
     }
 
-    fn set_route(&mut self, to: SettingsRoute) {
+    fn set_route(&mut self, to: SettingsRoute, window: &mut Window, cx: &mut Context<Self>) {
         let changed = self.route != to;
+        if self.route.sub() != to.sub() {
+            self.cancel_page_presence(window, cx);
+        }
         self.route = to;
         self.active_group = to.sub().unwrap_or("").to_string();
         let scroll_key = match to {
@@ -875,13 +878,19 @@ impl SettingsShellView {
         self.group_extras.push((group, view));
     }
 
-    pub fn show_page_group(&mut self, group: &'static str, from_outside: bool, cx: &mut Context<Self>) {
+    pub fn show_page_group(
+        &mut self,
+        group: &'static str,
+        from_outside: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let route = SettingsRoute::Sub(group);
         if from_outside {
             self.back = BackStack::seeded(route);
         }
         if self.route.sub() != Some(group) {
-            self.set_route(route);
+            self.set_route(route, window, cx);
         }
         self.open_dropdown = None;
         self.overflow_open = false;
@@ -890,7 +899,7 @@ impl SettingsShellView {
     }
 
     pub fn show_route(&mut self, to: SettingsRoute, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_route(to);
+        self.set_route(to, window, cx);
         self.open_dropdown = None;
         self.overflow_open = false;
         if to.sub().is_none() {
@@ -1065,11 +1074,7 @@ impl SettingsShellView {
         if matches!(self.dialog, Some(SettingsDialog::PresencePrompt { .. })) {
             self.cancel_dialog(window, cx);
         }
-        self.cancel_outside_presence(window, cx);
-        cx.defer_in(window, |this, window, cx| {
-            this.models_view.update(cx, |v, cx| v.cancel_presence(window, cx));
-            this.os_integrity_view.update(cx, |v, cx| v.drop_prompts(window, cx));
-        });
+        self.cancel_page_presence(window, cx);
         self.clear_unsaved_keys(window, cx);
         if self.bypass.key.is_some() {
             self.bypass.close(window, cx);
@@ -1077,8 +1082,17 @@ impl SettingsShellView {
         }
     }
 
+    // PRIVACY: a change that waits for a check on one settings page must not be applied from another page.
+    fn cancel_page_presence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_outside_presence(window, cx);
+        cx.defer_in(window, |this, window, cx| {
+            this.models_view.update(cx, |v, cx| v.cancel_presence(window, cx));
+            this.os_integrity_view.update(cx, |v, cx| v.drop_prompts(window, cx));
+        });
+    }
+
     fn cancel_outside_presence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.outside_presence.is_open() {
+        if self.outside_presence.is_waiting() {
             PresencePrompt::cancel(
                 |v: &mut Self| &mut v.outside_presence,
                 Self::outside_presence_done,

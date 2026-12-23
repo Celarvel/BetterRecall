@@ -1163,7 +1163,7 @@ impl CommandProcessor {
     pub fn holds_ui(line: &str) -> bool {
         let parts: Vec<&str> = line.split_whitespace().collect();
         let verb = parts.first().map(|v| v.to_ascii_lowercase()).unwrap_or_default();
-        !matches!(verb.as_str(), "models" | "update" | "bench")
+        !matches!(verb.as_str(), "models" | "update" | "bench" | "confirm-presence")
     }
 
     pub fn is_long_running(kind: PipeKind, line: &str) -> bool {
@@ -1171,6 +1171,9 @@ impl CommandProcessor {
             return false;
         }
         let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.first().is_some_and(|v| v.eq_ignore_ascii_case("confirm-presence")) {
+            return true;
+        }
         if parts.len() >= 2 && parts[0].eq_ignore_ascii_case("export") {
             return true;
         }
@@ -4475,6 +4478,10 @@ impl CommandProcessor {
                     };
                 }
                 PasswordCheck::Ok => {
+                    if ct.is_cancelled() {
+                        self.audit(s, "confirm-presence password", 0, "");
+                        return Reply::err(Self::ERR_UNLOCK_CANCELLED);
+                    }
                     self.set_stamp(&self.last_presence);
                     self.audit(s, "confirm-presence password", 1, "");
                     return Reply::ok("null".to_string());
@@ -4487,6 +4494,11 @@ impl CommandProcessor {
                 .d
                 .agent
                 .verify_user_message(Self::PRESENCE_HELLO_MESSAGE, ct);
+            // PRIVACY: a check whose dialog was closed in the meantime confirms nothing.
+            if ct.is_cancelled() {
+                self.audit(s, "confirm-presence hello", 0, "");
+                return Reply::err(Self::ERR_UNLOCK_CANCELLED);
+            }
             if res.is_verified() {
                 self.set_stamp(&self.last_presence);
                 self.audit(s, "confirm-presence hello", 1, "");

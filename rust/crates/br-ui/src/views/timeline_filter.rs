@@ -8,6 +8,7 @@ use chrono::Timelike as _;
 use unicode_normalization::UnicodeNormalization;
 use crate::i18n::{tr, trf};
 use crate::mock::CaptureKind;
+use br_contracts::Feature;
 
 use crate::mock::CaptureItem;
 
@@ -17,23 +18,26 @@ pub enum TypeFilter {
     All,
     Screen,
     Audio,
-    Replay,
 }
 
 impl TypeFilter {
-    pub const ALL: [Self; 4] = [Self::All, Self::Screen, Self::Audio, Self::Replay];
+    pub const ALL: [Self; 3] = [Self::All, Self::Screen, Self::Audio];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::All => tr("All types"),
             Self::Screen => tr("Screen"),
             Self::Audio => tr("Audio"),
-            Self::Replay => tr("Replays"),
         }
     }
 
-    pub fn from_index(idx: usize) -> Self {
-        Self::ALL.get(idx).copied().unwrap_or_default()
+    pub fn offered(current: Self, items: &[CaptureItem], on: impl Fn(Feature) -> bool) -> Vec<Self> {
+        Self::ALL
+            .into_iter()
+            .filter(|k| {
+                *k != Self::Audio || *k == current || on(Feature::Audio) || items.iter().any(|i| k.matches(i.kind))
+            })
+            .collect()
     }
 
     fn matches(self, kind: CaptureKind) -> bool {
@@ -41,7 +45,6 @@ impl TypeFilter {
             Self::All => true,
             Self::Screen => kind == CaptureKind::Screen,
             Self::Audio => kind == CaptureKind::Audio,
-            Self::Replay => kind == CaptureKind::Replay,
         }
     }
 }
@@ -200,6 +203,21 @@ mod accent_tests {
         }
         let f = TimelineFilter { text: "Ecrira".into(), ..Default::default() };
         assert!(!f.matches(&item));
+    }
+
+    #[test]
+    fn lite_offers_only_types_it_can_have_w2() {
+        let _why = br_testwhy::why!("L80-16: the Timeline filter of BetterRecall Lite offered Audio and Replays, which it never saves; Audio is offered only when the edition has it or the day still holds some, and Replays in no edition, because the Timeline never holds replay frames");
+        let agent = crate::mock::MockAgent::new(crate::mock::MockOptions::default());
+        let now = crate::mock::AgentApi::now(&agent);
+        let meta = crate::mock::AgentApi::timeline(&agent, now - chrono::Duration::days(7), now, 1).unwrap().remove(0);
+        let mut old = CaptureItem::from_meta(&meta, now);
+        old.kind = CaptureKind::Audio;
+        use TypeFilter::*;
+        assert_eq!(vec![All, Screen], TypeFilter::offered(All, &[], |_| false));
+        assert_eq!(vec![All, Screen, Audio], TypeFilter::offered(All, &[old], |_| false));
+        assert_eq!(vec![All, Screen, Audio], TypeFilter::offered(Audio, &[], |_| false));
+        assert_eq!(vec![All, Screen, Audio], TypeFilter::offered(All, &[], |_| true));
     }
 
     #[test]

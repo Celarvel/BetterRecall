@@ -652,7 +652,19 @@ pub fn to_ui_bench_report(r: c::BenchReport) -> ui::BenchReport {
     }
 }
 
-pub fn to_ui_models_list(m: c::ModelsList) -> ui::ModelsList {
+pub fn read_models_list(d: &serde_json::Value) -> Result<ui::ModelsList, ()> {
+    let m: c::ModelsList = serde_json::from_value(d.clone()).map_err(|_| ())?;
+    let mut list = to_ui_models_list(m);
+    list.agent_download = d.get("agentDownload").and_then(|a| {
+        Some(ui::AgentDownload {
+            target: a.get("target")?.as_str()?.to_string(),
+            progress: serde_json::from_value(a.get("progress")?.clone()).ok()?,
+        })
+    });
+    Ok(list)
+}
+
+fn to_ui_models_list(m: c::ModelsList) -> ui::ModelsList {
     ui::ModelsList {
         models_dir: m.models_dir,
         repo: m.repo,
@@ -686,6 +698,7 @@ pub fn to_ui_models_list(m: c::ModelsList) -> ui::ModelsList {
             })
             .collect(),
         waits_for_unmetered: m.waits_for_unmetered,
+        agent_download: None,
     }
 }
 

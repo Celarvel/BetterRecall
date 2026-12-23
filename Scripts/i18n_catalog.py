@@ -178,6 +178,8 @@ def extract():
                     continue
                 if re.search(r"\.(expect|id|key_context|on_action|with_id)\(\s*$|ElementId::", before):
                     continue
+                if re.search(r"\bsend_(main|media)_raw\(\s*(&\s*format!\(\s*)?$", before):
+                    continue
                 if re.search(r"\bLog::[a-z_]+\(\s*(&\s*format!\(\s*)?$", before):
                     continue
                 if not looks_ui(val):

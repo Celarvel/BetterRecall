@@ -224,7 +224,7 @@ fn give_consent(
     ticket: &DialogTicket,
 ) -> Result<bool, AgentError> {
     if confirm_first {
-        agent.confirm_presence(secret)?;
+        agent.confirm_presence_until(secret, ticket.cancel_token())?;
     }
     if !ticket.is_open() {
         return Ok(false);

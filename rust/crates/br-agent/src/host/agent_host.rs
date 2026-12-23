@@ -3147,8 +3147,11 @@ impl AgentHost {
     }
 
     fn save_replay_from_hotkey(self: &Arc<Self>) {
-        if !self.settings().replay.enabled {
+        let s = self.settings();
+        if !s.replay.enabled {
             AgentLog::warn("replay hotkey: Instant replay is off.");
+            let (text, page) = replay_off_note(&s.inference.edition);
+            self.notify(Notification::ReplayFailed, "Replay not saved", text, Some(page));
             return;
         }
         let me = self.clone();
@@ -3157,7 +3160,7 @@ impl AgentHost {
             .spawn(move || {
                 if let Err(e) = me.save_replay(&CancelToken::none()) {
                     AgentLog::warn_err("replay save", &e.to_string());
-                    me.notify(Notification::ReplayFailed, "BetterRecall", "Replay could not be saved.", None);
+                    me.notify(Notification::ReplayFailed, "Replay not saved", replay_failed_note(&e), None);
                 }
             });
     }
@@ -8094,6 +8097,21 @@ pub fn ocr_missing_warning(not_installed: bool, s: &Settings) -> bool {
     not_installed && ocr_failure_drops_keyframes(s)
 }
 
+fn replay_failed_note(e: &AgentError) -> &str {
+    match e {
+        AgentError::InvalidOperation(m) => m,
+        _ => "Replay could not be saved.",
+    }
+}
+
+fn replay_off_note(edition: &str) -> (&'static str, &'static str) {
+    if br_contracts::Edition::parse(edition) == br_contracts::Edition::Lite {
+        ("Instant replay is not in BetterRecall Lite.", "home")
+    } else {
+        ("Instant replay is off. You can turn it on in Settings.", "settings:replay")
+    }
+}
+
 pub fn ocr_failure_warning_code(s: &Settings) -> &'static str {
     if ocr_failure_drops_keyframes(s) {
         "ocr-failing-dropping"
@@ -8468,6 +8486,14 @@ mod tests {
 #[cfg(test)]
 mod tray_text_tests {
     use super::*;
+
+    #[test]
+    fn a_replay_that_was_not_saved_names_the_reason_ui_6() {
+        let _why = br_testwhy::why!("UI-6 (6d7c8c39): the save-replay shortcut said only 'Replay could not be saved.' when the agent knew the reason; the text of an InvalidOperation error is shown");
+        let known = AgentError::InvalidOperation("Replay is not running.".to_string());
+        assert_eq!("Replay is not running.", replay_failed_note(&known));
+        assert_eq!("Replay could not be saved.", replay_failed_note(&AgentError::Other("os error 5".to_string())));
+    }
 
     #[test]
     fn a_long_caller_path_keeps_the_warning_in_the_notification() {

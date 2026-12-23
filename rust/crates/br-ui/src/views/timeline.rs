@@ -142,6 +142,7 @@ pub struct TimelineView {
     cal_month: u32,
     all_items: Vec<CaptureItem>,
     item_keys: Vec<ItemKey>,
+    loaded_bounds: Option<(DateTime<Utc>, DateTime<Utc>)>,
     visible: Vec<usize>,
     hour_counts: [usize; 24],
     selected_hour: Option<u32>,
@@ -214,6 +215,7 @@ impl TimelineView {
             cal_month: today.month(),
             all_items: Vec::new(),
             item_keys: Vec::new(),
+            loaded_bounds: None,
             visible: Vec::new(),
             hour_counts: [0; 24],
             selected_hour: None,
@@ -501,6 +503,7 @@ impl TimelineView {
         self.truncated = false;
 
         let (from, to) = local_day_utc_bounds(self.day);
+        self.loaded_bounds = Some((from, to));
         let agent = self.agent.clone();
         cx.spawn(async move |weak, cx| {
             let mut page_to = to;
@@ -807,10 +810,16 @@ impl TimelineView {
         cx.notify();
     }
 
+    fn type_choices(&self) -> Vec<TypeFilter> {
+        let s = self.agent.settings();
+        TypeFilter::offered(self.filter.kind, &self.all_items, |f| crate::views::edition::is_on(f, &s))
+    }
+
     fn filter_choices(&self, which: FilterBox) -> Vec<(String, String)> {
         match which {
-            FilterBox::Type => TypeFilter::ALL
-                .iter()
+            FilterBox::Type => self
+                .type_choices()
+                .into_iter()
                 .map(|k| (k.label().to_string(), String::new()))
                 .collect(),
             FilterBox::App | FilterBox::Site => {
@@ -850,9 +859,10 @@ impl TimelineView {
 
     fn filter_selected(&self, which: FilterBox, choices: &[(String, String)]) -> usize {
         match which {
-            FilterBox::Type => TypeFilter::ALL
-                .iter()
-                .position(|&k| k == self.filter.kind)
+            FilterBox::Type => self
+                .type_choices()
+                .into_iter()
+                .position(|k| k == self.filter.kind)
                 .unwrap_or(0),
             FilterBox::App => choices
                 .iter()
@@ -869,7 +879,9 @@ impl TimelineView {
         let choices = self.filter_choices(which);
         let value = choices.get(idx).map(|(_, v)| v.clone()).unwrap_or_default();
         match which {
-            FilterBox::Type => self.filter.kind = TypeFilter::from_index(idx),
+            FilterBox::Type => {
+                self.filter.kind = self.type_choices().get(idx).copied().unwrap_or_default();
+            }
             FilterBox::App => self.filter.app = value,
             FilterBox::Site => self.filter.site = value,
         }
@@ -1694,6 +1706,10 @@ impl CaptureHost for TimelineView {
 impl Render for TimelineView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.reconcile_viewer(window, cx);
+        if !self.busy && self.loaded_bounds.is_some_and(|b| b != local_day_utc_bounds(self.day)) {
+            self.loaded_bounds = None;
+            cx.defer_in(window, |this, _, cx| this.reload_day(cx));
+        }
         let t = FluentTheme::of(cx);
         let today = self.agent.now().with_timezone(&Local).date_naive();
 
@@ -2000,6 +2016,8 @@ impl Render for TimelineView {
 
         let grid_scroll = div()
             .id("timeline-grid-scroll")
+            .role(gpui::Role::ListBox)
+            .aria_label(tr("Timeline"))
             .flex_1()
             .min_h_0()
             .w_full()

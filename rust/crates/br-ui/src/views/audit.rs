@@ -15,7 +15,9 @@ use gpui::{
 };
 use gpui_component::{h_flex, v_flex};
 
-use crate::fluent::controls::{FluentButton, FluentInfoBar, InfoBarSeverity};
+use crate::fluent::controls::{
+    FluentButton, FluentInfoBar, InfoBarSeverity, focus_visual_shadows_inset, list_step,
+};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption};
 use crate::i18n::{tr, trf};
@@ -31,6 +33,7 @@ pub struct AuditView {
     selected_idx: Option<usize>,
     error: Option<String>,
     focus_handle: FocusHandle,
+    list_focus: FocusHandle,
     lock_gen: u64,
 }
 
@@ -43,6 +46,7 @@ impl AuditView {
             selected_idx: None,
             error: None,
             focus_handle,
+            list_focus: cx.focus_handle().tab_stop(true),
             lock_gen: 0,
         };
         view.reload(cx);
@@ -102,7 +106,7 @@ impl AuditView {
 }
 
 impl AuditView {
-    fn render_row(&self, i: usize, t: &FluentTheme, narrow: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_row(&self, i: usize, t: &FluentTheme, narrow: bool, ring: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let e = self.entries.get(i)?;
         let (verb_w, client_min_w) = audit_narrow_widths(narrow);
         let hover_bg = t.subtle_fill_secondary;
@@ -115,6 +119,10 @@ impl AuditView {
 
         h_flex()
             .id(("audit-row", i))
+            .role(gpui::Role::ListBoxOption)
+            .aria_label(format!("{}, {}, {}", format_date_time_upper_g(e.ts), e.verb, e.client_image))
+            .aria_selected(is_sel)
+            .when(is_sel && ring, |r| r.shadow(focus_visual_shadows_inset(t)))
             .bg(crate::motion::clear_of(hover_bg))
             .relative()
             .w_full()
@@ -286,13 +294,34 @@ impl Render for AuditView {
                     .read(cx)
                     .clone();
                 crate::motion::enter(
-                    v_flex().flex_1().min_h_0().w_full().child(
+                    v_flex()
+                        .id("audit-list")
+                        .role(gpui::Role::ListBox)
+                        .aria_label(tr("Audit log"))
+                        .track_focus(&self.list_focus)
+                        .on_key_down(cx.listener({
+                            let scroll = scroll.clone();
+                            move |this, ev: &gpui::KeyDownEvent, _, cx| {
+                                if ev.keystroke.modifiers.modified() {
+                                    return;
+                                }
+                                let page = 10;
+                                if let Some(i) = list_step(&ev.keystroke.key, this.selected_idx, this.entries.len(), page) {
+                                    this.selected_idx = Some(i);
+                                    scroll.scroll_to_item(i, gpui::ScrollStrategy::Nearest);
+                                    cx.notify();
+                                    cx.stop_propagation();
+                                }
+                            }
+                        }))
+                        .flex_1().min_h_0().w_full().child(
                         uniform_list(
                             "audit-list-scroll",
                             self.entries.len(),
-                            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                            cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
                                 let t = FluentTheme::of(cx);
-                                range.filter_map(|i| this.render_row(i, &t, narrow, cx)).collect()
+                                let ring = this.list_focus.is_focused(window) && window.last_input_was_keyboard();
+                                range.filter_map(|i| this.render_row(i, &t, narrow, ring, cx)).collect()
                             }),
                         )
                         .track_scroll(&scroll)
