@@ -819,6 +819,16 @@ impl KeyVault {
             }
         }
 
+        // PRIVACY: when no new file could be written, the old one counts as ours only if it is whole, belongs to this account and, where it names its TPM key, to this folder; a sealed file has no name.
+        if final_mode == Self::MODE_TPM
+            && self.check_owner_sid_mismatch().is_ok()
+            && let Ok(bytes) = fs::read(&self.key_file)
+            && bytes.starts_with(&Self::MAGIC)
+            && Self::payload_valid(&bytes, Self::MODE_TPM)
+            && Self::tpm_name_in_file(&bytes).is_none_or(|n| n == self.tpm_key_name)
+        {
+            self.note_own_file(bytes);
+        }
         self.wrong_account.store(false, Ordering::Release);
         self.tpm_key_at_risk.store(false, Ordering::Release);
         st.tpm_transient_attempts = 0;

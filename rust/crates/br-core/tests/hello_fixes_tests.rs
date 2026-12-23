@@ -850,3 +850,59 @@ fn rescue_never_replaces_a_passphrase_k2() {
     assert_eq!(before, fs::read(DataPaths::key_file(f.home.path())).unwrap());
     assert!(f.vault.unlock_with_passphrase("first-passphrase"));
 }
+
+#[test]
+fn a_recovered_key_the_tpm_lost_can_be_saved_l1() {
+    let _why = br_testwhy::why!("L1: after a recovery code unlock whose new TPM file could not be written, the old file was not known as ours, so the rescue asked for a check a user without Hello may not pass; a whole file of this account and folder counts now");
+    for (case, ours) in [("own file", true), ("other account", false), ("other folder", false), ("damaged", false), ("missing", false)] {
+        let h = TempHome::new(None);
+        let tpm = Arc::new(FakeTpm::default());
+        let c = clock();
+        let v = vault(&h, "tpm", &tpm, SID_A, &c);
+        assert!(v.try_load_silent().unwrap());
+        let code = v.create_recovery_code().unwrap();
+        let key_file = DataPaths::key_file(h.path());
+        let mut bytes = fs::read(&key_file).unwrap();
+        match case {
+            "other folder" => bytes[7] ^= 1,
+            "damaged" => bytes.truncate(bytes.len() - 1),
+            _ => {}
+        }
+        fs::write(&key_file, &bytes).unwrap();
+        tpm.fail(win32::NTE_BAD_KEYSET, u32::MAX);
+        let back = vault(&h, "tpm", &tpm, if case == "other account" { SID_B } else { SID_A }, &c);
+        if case == "missing" {
+            fs::remove_file(&key_file).unwrap();
+        }
+        let blocked = key_file.with_file_name(format!("{}.tmp", key_file.file_name().unwrap().to_string_lossy()));
+        fs::create_dir(&blocked).unwrap();
+        assert!(back.unlock_with_recovery_code(&code).unwrap(), "{case}");
+        if case == "missing" {
+            fs::write(&key_file, &bytes).unwrap();
+        }
+        let _ = back.check_tpm_health();
+        assert_eq!(ours, back.tpm_key_lost(), "{case}");
+    }
+}
+
+#[test]
+fn a_lost_tpm_key_still_asks_for_the_unlock_password_l2() {
+    let _why = br_testwhy::why!("L2: the Windows user can delete a named TPM key and then set a passphrase without any check; when an unlock password exists it is asked for, without one the key can still be saved");
+    let f = PortFixture::with_opts(common::ports::PortFixtureOpts { key_protection: "tpm", ..Default::default() });
+    let tpm = Arc::new(FakeTpm::default());
+    f.vault.set_tpm_provider_for_test(tpm.clone());
+    f.vault.set_keylost_retry_delay_for_test(Duration::ZERO);
+    assert!(f.vault.try_load_silent().unwrap());
+    f.password.set("unlock-pw-1").unwrap();
+    f.agent.unlock_result.store(false, Ordering::Release);
+    tpm.fail(win32::NTE_BAD_KEYSET, u32::MAX);
+    assert!(!f.vault.check_tpm_health());
+    assert!(f.vault.tpm_key_lost());
+    let mut ui = PortFixture::ui();
+    let set = r#"passphrase rescue {"passphrase":"my-long-passphrase"}"#;
+    assert_eq!(CommandProcessor::ERR_PRESENCE_REQUIRED, f.call(&mut ui, set).2.unwrap());
+    assert!(!f.call(&mut ui, "confirm-presence").0, "Hello is broken too");
+    assert!(f.call(&mut ui, "confirm-presence unlock-pw-1").0, "the password works although Hello is the unlock method");
+    assert!(f.call(&mut ui, set).0);
+    assert_eq!(KeyVault::MODE_PASSPHRASE, f.vault.protection());
+}
