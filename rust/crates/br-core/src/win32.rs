@@ -10,7 +10,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
 use windows::Win32::Foundation::{GetLastError, HLOCAL, LocalFree};
-use windows::Win32::Globalization::{MAP_COMPOSITE, FoldStringW};
+use windows::Win32::Globalization::{FoldStringW, MAP_COMPOSITE, NormalizationKC, NormalizeString};
 use windows::Win32::Security::Cryptography::{
     BCRYPT_OAEP_PADDING_INFO, BCRYPT_RSA_ALGORITHM, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
     BCryptGenRandom, CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN,
@@ -524,6 +524,17 @@ pub fn decompose(c: char) -> Vec<char> {
     // SAFETY: both slices are live for the call, which writes at most out.len() units.
     let n = unsafe { FoldStringW(MAP_COMPOSITE, c.encode_utf16(&mut wide), Some(&mut out)) };
     char::decode_utf16(out[..n.max(0) as usize].iter().copied()).flatten().collect()
+}
+
+pub fn compatibility_form(s: &str) -> String {
+    let wide: Vec<u16> = s.encode_utf16().collect();
+    let mut out = vec![0u16; wide.len() * 4 + 16];
+    // SAFETY: both slices are live for the call, which writes at most out.len() units.
+    let n = unsafe { NormalizeString(NormalizationKC, &wide, Some(&mut out)) };
+    if n <= 0 {
+        return s.to_string();
+    }
+    String::from_utf16_lossy(&out[..n as usize])
 }
 
 pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {

@@ -94,6 +94,7 @@ const FTS_CANDIDATES: usize = 200;
 const VECTOR_SCAN_TOP: usize = 400;
 const VECTOR_KEEP: usize = 200;
 const SNIPPET_MAX: usize = 300;
+const FTS_SPLIT_REV: &str = "2";
 const FTS_REBUILD_ROWS: usize = 64;
 const MARK_WORD_BASE: u32 = 0xF0000;
 const FTS_REBUILD_SLICE: Duration = Duration::from_millis(25);
@@ -531,13 +532,17 @@ impl EncryptedStore {
              BEGIN INSERT OR IGNORE INTO fts_queue(rid) VALUES(new.rid); END;",
         )?;
         if w.query_scalar_string("SELECT v FROM meta WHERE k='fts_split'", &[])?
-            .is_some()
+            .as_deref()
+            == Some(FTS_SPLIT_REV)
         {
             return Ok(());
         }
         let tx = Self::begin_write(w)?;
         w.exec_batch("INSERT OR IGNORE INTO fts_queue(rid) SELECT rid FROM captures WHERE state = 1")?;
-        w.exec_batch("INSERT OR REPLACE INTO meta(k, v) VALUES('fts_split', '1')")?;
+        w.execute(
+            "INSERT OR REPLACE INTO meta(k, v) VALUES('fts_split', $v)",
+            &[("$v", Value::Text(FTS_SPLIT_REV))],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -3158,6 +3163,8 @@ impl EncryptedStore {
         for ch in q.chars() {
             if is_token_char(ch) {
                 cur.push(ch);
+            } else if is_emoji_joiner(ch) && cur.ends_with(is_emoji) {
+                continue;
             } else if !cur.is_empty() {
                 out.push(std::mem::take(&mut cur));
                 if out.len() >= 32 {
@@ -3191,6 +3198,9 @@ impl EncryptedStore {
         let Cow::Owned(s) = fts_text(tok) else {
             return format!("\"{tok}\"{star}");
         };
+        if tok.chars().all(is_emoji) {
+            return format!("\"{s}\"{star}");
+        }
         if tok.contains(is_unspaced_mark)
             && tok.split(is_unspaced_mark).all(|part| part.chars().nth(1).is_none())
         {
@@ -3201,7 +3211,7 @@ impl EncryptedStore {
 
     fn token_chars(tok: &str) -> usize {
         tok.chars()
-            .map(|c| if is_unspaced_script(c) { UNSPACED_CHAR_WEIGHT } else { 1 })
+            .map(|c| if is_own_word(c) { UNSPACED_CHAR_WEIGHT } else { 1 })
             .sum::<usize>()
             .min(TOKEN_WEIGHT_CHARS)
     }
@@ -3732,6 +3742,10 @@ impl EncryptedStore {
     }
 
     fn fold_snippet_char(c: char) -> impl Iterator<Item = char> {
+        let c = match c {
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+            _ => c,
+        };
         c.to_lowercase()
             .filter(|lc| !is_unicode_mark(*lc))
             .map(|lc| match lc {
@@ -4819,9 +4833,11 @@ fn is_unspaced_script(c: char) -> bool {
             | 0x1780..=0x17FF
             | 0x3005..=0x3007
             | 0x3041..=0x30FF
+            | 0x3131..=0x318E
             | 0x31F0..=0x31FF
             | 0x3400..=0x4DBF
             | 0x4E00..=0x9FFF
+            | 0xAC00..=0xD7A3
             | 0xF900..=0xFAFF
             | 0xFF66..=0xFF9F
             | 0x20000..=0x3FFFF
@@ -4843,20 +4859,64 @@ fn is_unspaced_mark(c: char) -> bool {
     )
 }
 
-fn fts_text(s: &str) -> Cow<'_, str> {
-    if !s.chars().any(|c| matches!(c, 'đ' | 'Đ') || is_unspaced_script(c)) {
+fn is_emoji(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x231A..=0x231B
+            | 0x23E9..=0x23FA
+            | 0x2600..=0x27BF
+            | 0x2B05..=0x2B07
+            | 0x2B1B..=0x2B1C
+            | 0x2B50
+            | 0x2B55
+            | 0x1F000..=0x1FAFF
+    )
+}
+
+fn is_emoji_joiner(c: char) -> bool {
+    matches!(c, '\u{200D}' | '\u{FE0E}' | '\u{FE0F}')
+}
+
+fn is_own_word(c: char) -> bool {
+    is_unspaced_script(c) || is_emoji(c)
+}
+
+fn has_width_or_jamo_form(c: char) -> bool {
+    matches!(c as u32, 0x1100..=0x11FF | 0xFF01..=0xFFEE)
+}
+
+fn fold_width(s: &str) -> Cow<'_, str> {
+    if !s.contains(has_width_or_jamo_form) {
         return Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(at) = rest.find(has_width_or_jamo_form) {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let end = rest.find(|c| !has_width_or_jamo_form(c)).unwrap_or(rest.len());
+        out.push_str(&crate::win32::compatibility_form(&rest[..end]));
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
+
+fn fts_text(s: &str) -> Cow<'_, str> {
+    let s = fold_width(s);
+    if !s.chars().any(|c| matches!(c, 'đ' | 'Đ') || is_own_word(c)) {
+        return s;
     }
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     let mut prev: Option<bool> = None;
     for c in s.chars() {
-        let alone = is_unspaced_script(c);
+        let alone = is_own_word(c);
         if prev.is_some_and(|p| p || alone) {
             out.push(' ');
         }
         out.push(match c {
             'đ' | 'Đ' => 'd',
-            _ if is_unspaced_mark(c) => {
+            _ if is_unspaced_mark(c) || is_emoji(c) => {
                 char::from_u32(MARK_WORD_BASE + c as u32).expect("private use character")
             }
             _ => c,
@@ -4867,7 +4927,7 @@ fn fts_text(s: &str) -> Cow<'_, str> {
 }
 
 fn is_token_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || is_unicode_mark(c) || is_unspaced_mark(c)
+    c.is_alphanumeric() || c == '_' || is_unicode_mark(c) || is_unspaced_mark(c) || is_emoji(c)
 }
 
 fn is_unicode_mark(c: char) -> bool {
