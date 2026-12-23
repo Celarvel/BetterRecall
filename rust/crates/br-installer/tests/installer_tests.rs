@@ -2999,7 +2999,7 @@ fn setup_preselects_full_when_the_audio_models_were_never_fetched() {
     let (raw_cat, files) = tiny_catalog_data();
     let mut cat = raw_cat.clone();
     cat.components.push(Component {
-        id: "comp-audio".to_string(),
+        id: "whisper-small".to_string(),
         sets: vec!["full".to_string()],
         bytes: 0,
         files: Vec::new(),
