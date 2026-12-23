@@ -270,6 +270,7 @@
  "BetterRecall is up to date.": "BetterRecall 已是最新版本。",
  "BetterRecall keeps a screen image about every 2 seconds while the screen changes. The images are stored encrypted on this PC.": "屏幕变化时，BetterRecall 约每 2 秒保存一张屏幕图像。图像会加密保存在此电脑上。",
  "BetterRecall keeps a searchable history of what you see and hear on this PC. Nothing is captured until you agree.": "BetterRecall 会在本地保留你在本电脑上看到和听到内容的可搜索历史。在你同意之前，不会捕获任何内容。",
+ "BetterRecall keeps a searchable history of what you see on this PC. Nothing is captured until you agree.": "BetterRecall 会在本地保留你在本电脑上看到内容的可搜索历史。在你同意之前，不会捕获任何内容。",
  "BetterRecall locked before it was done, so nothing was written.": "BetterRecall 在完成前已锁定，未写入任何内容。",
  "BetterRecall locked before you saved the recovery code. Create a new one.": "在你保存恢复代码之前，BetterRecall 已锁定。请创建一个新的恢复代码。",
  "BetterRecall on this pipe did not match the installed binary.": "此管道上的 BetterRecall 与已安装的程序不匹配。",
@@ -2573,6 +2574,7 @@
  "·  {0}": "·  {0}",
  "• A screen image (keyframe) about every 2 seconds while the screen changes, with the window title and app name.": "• 屏幕发生变化时约每 2 秒捕获一张屏幕图像（关键帧），连同窗口标题和应用名称。",
  "• Audio transcripts, only if you turn on system audio or the microphone in Settings.": "• 音频转录文本，仅当你在设置中开启系统音频或麦克风时生成。",
+ "• BetterRecall Lite records no video and no sound.": "• BetterRecall Lite 不录制视频，也不录制声音。",
  "• BetterRecall goes online to check for updates and to download the models you choose. You can turn off automatic update checks in Settings.": "• BetterRecall 会联网检查更新并下载你选择的模型。你可以在设置中关闭自动检查更新。",
  "• Explicit images are filtered out before indexing. BetterRecall's own windows are hidden from capture.": "• 露骨图像会在建立索引前被过滤。BetterRecall 自身窗口也会对捕获隐藏。",
  "• Kept for 30 days by default. You can delete a time range, an app, or everything at any time.": "• 默认保留 30 天。你可随时删除某个时间段、某个应用或全部记录。",
@@ -2580,7 +2582,9 @@
  "• Only on this PC, in your user profile (%LOCALAPPDATA%\\BetterRecall), encrypted with a key protected by the TPM, a passphrase or Windows. Data protected by the TPM or Windows cannot be opened on another PC, after a TPM clear or a Windows reinstall; a passphrase or a recovery code can.": "• 仅保存在此电脑的用户目录（%LOCALAPPDATA%\\BetterRecall）中，密钥由 TPM、密码短语或 Windows 保护。由 TPM 或 Windows 保护的数据无法在其他电脑、TPM 清除或重装 Windows 后打开，但密码短语或恢复代码可以。",
  "• Password managers, remote desktop, sign-in and UAC screens, and private windows of the browsers BetterRecall knows, such as Chrome, Edge, Brave and Firefox. Add any other browser to the excluded apps.": "• 密码管理器、远程桌面、登录和 UAC 界面，以及 BetterRecall 能识别的浏览器（如 Chrome、Edge、Brave 和 Firefox）的隐私窗口。请将其他浏览器添加到排除的应用中。",
  "• The last 2 minutes of screen video and desktop audio, in memory only. It reaches disk only when you save a replay.": "• 最近 2 分钟的屏幕视频和桌面音频，仅保留在内存中；仅当你保存回放时才会写入磁盘。",
+ "• The text on each kept screen image, read on this PC (OCR) and stored encrypted for search. An AI model on this PC also indexes this text, so you can search by meaning.": "• 每张保留的屏幕图像上的文字均在此电脑本地识别（OCR）并加密存储以供搜索。此电脑上的 AI 模型还会为这些文字建立索引，让你可以按含义搜索。",
  "• The text on each kept screen image, read on this PC (OCR) and stored encrypted for search. Screen images are also searched by an AI model that runs on this PC.": "• 每张保留的屏幕图像上的文字均在此电脑本地识别（OCR）并加密存储以供搜索；屏幕图像也由本地运行的 AI 模型检索。",
+ "• What you search for in BetterRecall, stored encrypted and shown as recent searches. You can turn this off in Settings.": "• 你在 BetterRecall 中的搜索内容，加密存储并显示为最近搜索。你可以在设置中关闭此功能。",
  "• Your captures never leave this PC unless you turn on a feature that sends them, such as cloud AI, the MCP server or web requests in Recall Gate. All of these are off by default.": "• 除非你开启会发送捕获的功能（如云端 AI、MCP 服务器或 Recall Gate 中的网络请求），否则你的捕获绝不会离开此电脑。这些功能默认全部关闭。",
  "❤️ Donate": "❤️ 捐赠"
 }

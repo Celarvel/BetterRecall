@@ -270,6 +270,7 @@
  "BetterRecall is up to date.": "BetterRecall이 최신 상태입니다.",
  "BetterRecall keeps a screen image about every 2 seconds while the screen changes. The images are stored encrypted on this PC.": "BetterRecall은 화면이 바뀌는 동안 약 2초마다 화면 이미지를 저장합니다. 이미지는 암호화되어 이 PC에 저장됩니다.",
  "BetterRecall keeps a searchable history of what you see and hear on this PC. Nothing is captured until you agree.": "BetterRecall은 이 PC에서 보고 듣는 내용을 검색 가능한 기록으로 보관합니다. 동의하기 전에는 아무것도 캡처하지 않습니다.",
+ "BetterRecall keeps a searchable history of what you see on this PC. Nothing is captured until you agree.": "BetterRecall은 이 PC에서 보는 내용을 검색 가능한 기록으로 보관합니다. 동의하기 전에는 아무것도 캡처하지 않습니다.",
  "BetterRecall locked before it was done, so nothing was written.": "완료 전에 BetterRecall이 잠겨 아무것도 저장되지 않았습니다.",
  "BetterRecall locked before you saved the recovery code. Create a new one.": "복구 코드를 저장하기 전에 BetterRecall이 잠겼습니다. 새 코드를 만드세요.",
  "BetterRecall on this pipe did not match the installed binary.": "이 파이프의 BetterRecall이 설치된 실행 파일과 일치하지 않습니다.",
@@ -2573,6 +2574,7 @@
  "·  {0}": "·  {0}",
  "• A screen image (keyframe) about every 2 seconds while the screen changes, with the window title and app name.": "• 화면이 바뀔 때마다 약 2초마다 화면 이미지(키프레임), 창 제목, 앱 이름.",
  "• Audio transcripts, only if you turn on system audio or the microphone in Settings.": "• 오디오 음성 기록(설정에서 시스템 오디오나 마이크를 켠 경우에만).",
+ "• BetterRecall Lite records no video and no sound.": "• BetterRecall Lite는 동영상과 소리를 기록하지 않습니다.",
  "• BetterRecall goes online to check for updates and to download the models you choose. You can turn off automatic update checks in Settings.": "• BetterRecall은 업데이트를 확인하고 선택한 모델을 다운로드하기 위해 인터넷에 연결합니다. 자동 업데이트 확인은 설정에서 끌 수 있습니다.",
  "• Explicit images are filtered out before indexing. BetterRecall's own windows are hidden from capture.": "• 선정적인 이미지는 색인 전에 걸러집니다. BetterRecall 자체 창은 캡처에서 숨겨집니다.",
  "• Kept for 30 days by default. You can delete a time range, an app, or everything at any time.": "• 기본 30일간 보관됩니다. 기간, 앱 또는 전체 데이터를 언제든 삭제할 수 있습니다.",
@@ -2580,7 +2582,9 @@
  "• Only on this PC, in your user profile (%LOCALAPPDATA%\\BetterRecall), encrypted with a key protected by the TPM, a passphrase or Windows. Data protected by the TPM or Windows cannot be opened on another PC, after a TPM clear or a Windows reinstall; a passphrase or a recovery code can.": "• 이 PC의 사용자 프로필(%LOCALAPPDATA%\\BetterRecall)에만 저장되며 TPM, 암호 문구 또는 Windows로 보호된 키로 암호화됩니다. TPM 또는 Windows로 보호된 데이터는 다른 PC나 TPM 초기화, Windows 재설치 후에는 열 수 없지만, 암호 문구나 복구 코드로는 열 수 있습니다.",
  "• Password managers, remote desktop, sign-in and UAC screens, and private windows of the browsers BetterRecall knows, such as Chrome, Edge, Brave and Firefox. Add any other browser to the excluded apps.": "• 비밀번호 관리자, 원격 데스크톱, 로그인 및 UAC 화면, 그리고 Chrome, Edge, Brave, Firefox처럼 BetterRecall이 인식하는 브라우저의 비공개 창. 다른 브라우저는 제외할 앱에 추가하세요.",
  "• The last 2 minutes of screen video and desktop audio, in memory only. It reaches disk only when you save a replay.": "• 최근 2분간의 화면 영상과 데스크톱 오디오(메모리에만 보관, 리플레이 저장 시에만 디스크에 기록).",
+ "• The text on each kept screen image, read on this PC (OCR) and stored encrypted for search. An AI model on this PC also indexes this text, so you can search by meaning.": "• 보관된 각 화면 이미지의 텍스트는 이 PC에서 읽어(OCR) 검색용으로 암호화 저장됩니다. 이 PC의 AI 모델이 이 텍스트를 색인하므로 의미로도 검색할 수 있습니다.",
  "• The text on each kept screen image, read on this PC (OCR) and stored encrypted for search. Screen images are also searched by an AI model that runs on this PC.": "• 보관된 각 화면 이미지의 텍스트는 이 PC에서 읽어(OCR) 검색용으로 암호화 저장됩니다. 화면 이미지도 이 PC에서 실행되는 AI 모델로 검색됩니다.",
+ "• What you search for in BetterRecall, stored encrypted and shown as recent searches. You can turn this off in Settings.": "• BetterRecall에서 검색한 내용은 암호화 저장되며 최근 검색으로 표시됩니다. 설정에서 끌 수 있습니다.",
  "• Your captures never leave this PC unless you turn on a feature that sends them, such as cloud AI, the MCP server or web requests in Recall Gate. All of these are off by default.": "• 클라우드 AI, MCP 서버, Recall Gate의 웹 요청처럼 캡처를 보내는 기능을 켜지 않으면 캡처는 이 PC를 벗어나지 않습니다. 이 기능들은 모두 기본적으로 꺼져 있습니다.",
  "❤️ Donate": "❤️ 후원하기"
 }

@@ -270,6 +270,7 @@
  "BetterRecall is up to date.": "BetterRecall は最新です。",
  "BetterRecall keeps a screen image about every 2 seconds while the screen changes. The images are stored encrypted on this PC.": "BetterRecall は画面が変化している間、約 2 秒ごとに画面画像を保存します。画像は暗号化してこの PC に保存されます。",
  "BetterRecall keeps a searchable history of what you see and hear on this PC. Nothing is captured until you agree.": "BetterRecall は、この PC で見聞きした内容の検索可能な履歴を保持します。同意するまでキャプチャは行われません。",
+ "BetterRecall keeps a searchable history of what you see on this PC. Nothing is captured until you agree.": "BetterRecall は、この PC で見た内容の検索可能な履歴を保持します。同意するまでキャプチャは行われません。",
  "BetterRecall locked before it was done, so nothing was written.": "完了前に BetterRecall がロックされたため、何も書き込まれませんでした。",
  "BetterRecall locked before you saved the recovery code. Create a new one.": "回復コードを保存する前に BetterRecall がロックされました。新しいコードを作成してください。",
  "BetterRecall on this pipe did not match the installed binary.": "このパイプ上の BetterRecall がインストール済みの実行ファイルと一致しませんでした。",
@@ -2573,6 +2574,7 @@
  "·  {0}": "·  {0}",
  "• A screen image (keyframe) about every 2 seconds while the screen changes, with the window title and app name.": "• 画面の変化に合わせて約 2 秒ごとの画面画像 (キーフレーム)、ウィンドウ タイトル、アプリ名。",
  "• Audio transcripts, only if you turn on system audio or the microphone in Settings.": "• 音声の文字起こし (設定でシステム音声またはマイクをオンにした場合のみ)。",
+ "• BetterRecall Lite records no video and no sound.": "• BetterRecall Lite は動画も音声も記録しません。",
  "• BetterRecall goes online to check for updates and to download the models you choose. You can turn off automatic update checks in Settings.": "• BetterRecall は、更新の確認と、選択したモデルのダウンロードのためにインターネットに接続します。自動更新の確認は設定でオフにできます。",
  "• Explicit images are filtered out before indexing. BetterRecall's own windows are hidden from capture.": "• 不適切な画像はインデックス作成前に除外されます。BetterRecall 自身のウィンドウもキャプチャから隠されます。",
  "• Kept for 30 days by default. You can delete a time range, an app, or everything at any time.": "• 既定で 30 日間保持されます。期間、アプリ単位、またはすべてをいつでも削除できます。",
@@ -2580,7 +2582,9 @@
  "• Only on this PC, in your user profile (%LOCALAPPDATA%\\BetterRecall), encrypted with a key protected by the TPM, a passphrase or Windows. Data protected by the TPM or Windows cannot be opened on another PC, after a TPM clear or a Windows reinstall; a passphrase or a recovery code can.": "• この PC 内のユーザー プロファイル (%LOCALAPPDATA%\\BetterRecall) のみに保存され、TPM、パスフレーズ、または Windows で保護されたキーで暗号化されます。TPM や Windows で保護されたデータは、別の PC、TPM クリア後、Windows 再インストール後には開けませんが、パスフレーズまたは回復コードがあれば開けます。",
  "• Password managers, remote desktop, sign-in and UAC screens, and private windows of the browsers BetterRecall knows, such as Chrome, Edge, Brave and Firefox. Add any other browser to the excluded apps.": "• パスワード マネージャー、リモート デスクトップ、サインイン画面や UAC 画面、および Chrome、Edge、Brave、Firefox など BetterRecall が認識するブラウザーのプライベート ウィンドウ。その他のブラウザーは除外アプリに追加してください。",
  "• The last 2 minutes of screen video and desktop audio, in memory only. It reaches disk only when you save a replay.": "• 直近 2 分間の画面映像とデスクトップ音声 (メモリ上のみ。リプレイを保存したときのみディスクに書き込まれます)。",
+ "• The text on each kept screen image, read on this PC (OCR) and stored encrypted for search. An AI model on this PC also indexes this text, so you can search by meaning.": "• 保存された各画面画像のテキスト。この PC 上で読み取り (OCR)、暗号化して検索用に保存されます。この PC 上の AI モデルがこのテキストの索引も作成するため、意味でも検索できます。",
  "• The text on each kept screen image, read on this PC (OCR) and stored encrypted for search. Screen images are also searched by an AI model that runs on this PC.": "• 保存された各画面画像のテキスト。この PC 上で読み取り (OCR)、暗号化して検索用に保存されます。画面画像もこの PC 上の AI モデルで検索されます。",
+ "• What you search for in BetterRecall, stored encrypted and shown as recent searches. You can turn this off in Settings.": "• BetterRecall で検索した語句。暗号化して保存され、最近の検索として表示されます。設定でオフにできます。",
  "• Your captures never leave this PC unless you turn on a feature that sends them, such as cloud AI, the MCP server or web requests in Recall Gate. All of these are off by default.": "• クラウド AI、MCP サーバー、Recall Gate の Web 要求など、送信を行う機能をオンにしない限り、キャプチャがこの PC の外に出ることはありません。これらはすべて既定でオフです。",
  "❤️ Donate": "❤️ 寄付する"
 }

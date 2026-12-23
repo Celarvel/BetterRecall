@@ -16,6 +16,8 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::{h_flex, v_flex};
 
+use br_contracts::edition::Feature;
+
 use crate::args::Page;
 use crate::fluent::controls::{
     FluentButton, FluentInfoBar, InfoBarSeverity, fluent_card, render_content_dialog_async,
@@ -217,6 +219,34 @@ fn give_consent(
     agent.consent().map(|()| true)
 }
 
+// PRIVACY: consent names everything the installed edition keeps, and nothing it does not do.
+fn captured_lines(s: &crate::mock::Settings) -> (&'static str, Vec<&'static str>) {
+    let on = |f: Feature| crate::views::edition::is_on(f, s);
+    let sound = on(Feature::InstantReplay) || on(Feature::Audio);
+    let intro = if sound {
+        "BetterRecall keeps a searchable history of what you see and hear on this PC. Nothing is captured until you agree."
+    } else {
+        "BetterRecall keeps a searchable history of what you see on this PC. Nothing is captured until you agree."
+    };
+    let mut lines = vec!["• A screen image (keyframe) about every 2 seconds while the screen changes, with the window title and app name."];
+    if on(Feature::InstantReplay) {
+        lines.push("• The last 2 minutes of screen video and desktop audio, in memory only. It reaches disk only when you save a replay.");
+    }
+    if on(Feature::Audio) {
+        lines.push("• Audio transcripts, only if you turn on system audio or the microphone in Settings.");
+    }
+    lines.push(if on(Feature::ImageSearch) {
+        "• The text on each kept screen image, read on this PC (OCR) and stored encrypted for search. Screen images are also searched by an AI model that runs on this PC."
+    } else {
+        "• The text on each kept screen image, read on this PC (OCR) and stored encrypted for search. An AI model on this PC also indexes this text, so you can search by meaning."
+    });
+    lines.push("• What you search for in BetterRecall, stored encrypted and shown as recent searches. You can turn this off in Settings.");
+    if !sound {
+        lines.push("• BetterRecall Lite records no video and no sound.");
+    }
+    (intro, lines)
+}
+
 fn limit_text(hello_available: bool, unlock_method: &str) -> &'static str {
     if hello_available && unlock_method != "password" {
         "Windows Hello unlock protects your history from disk theft and from other accounts. It cannot protect it from malware running as you while you are signed in."
@@ -243,6 +273,8 @@ impl Render for ConsentView {
                 .min_w_0()
                 .text_color(t.text_primary)
         };
+
+        let (intro, captured) = captured_lines(&self.agent.settings());
 
         v_flex()
             .track_focus(&self.focus_handle)
@@ -279,7 +311,7 @@ impl Render for ConsentView {
                             .mb(px(12.0)),
                     )
                     .child(
-                        body(tr("BetterRecall keeps a searchable history of what you see and hear on this PC. Nothing is captured until you agree."))
+                        body(tr(intro))
                             .w(px(inner_card_w))
                             .min_w_0()
                             .text_color(t.text_primary),
@@ -291,10 +323,7 @@ impl Render for ConsentView {
                                 .min_w_0()
                                 .gap(px(6.0))
                                 .child(body_strong(tr("What is captured")).text_color(t.text_primary))
-                                .child(wrap_body("• A screen image (keyframe) about every 2 seconds while the screen changes, with the window title and app name."))
-                                .child(wrap_body("• The last 2 minutes of screen video and desktop audio, in memory only. It reaches disk only when you save a replay."))
-                                .child(wrap_body("• Audio transcripts, only if you turn on system audio or the microphone in Settings."))
-                                .child(wrap_body("• The text on each kept screen image, read on this PC (OCR) and stored encrypted for search. Screen images are also searched by an AI model that runs on this PC.")),
+                                .children(captured.into_iter().map(&wrap_body)),
                         ),
                     )
                     .child(
@@ -471,7 +500,7 @@ impl Render for ConsentView {
 
 #[cfg(test)]
 mod tests {
-    use super::{give_consent, limit_text};
+    use super::{captured_lines, give_consent, limit_text};
     use crate::mock::{AgentApi as _, MockAgent, MockOptions};
     use crate::views::presence::DialogEpoch;
 
@@ -486,6 +515,30 @@ mod tests {
         assert!(!agent.settings().capture.consented);
         assert!(give_consent(&agent, Some("secret1"), true, &epoch.ticket()).unwrap());
         assert!(agent.settings().capture.consented);
+    }
+
+    #[test]
+    fn consent_names_what_each_edition_keeps_f4() {
+        let _why = br_testwhy::why!("0.7.0 sandbox F4: the consent page in Lite claimed video and sound in memory, audio transcripts and image search, which Lite does not have; the lines follow the edition");
+        let mut s = crate::mock::Settings::default();
+        s.inference.edition = "lite".to_string();
+        let (intro, lines) = captured_lines(&s);
+        let lite = lines.join("\n");
+        assert!(!intro.contains("hear"), "{intro}");
+        for claim in ["2 minutes", "transcripts", "Screen images are also searched"] {
+            assert!(!lite.contains(claim), "{claim}: {lite}");
+        }
+        for kept in ["screen image", "window title", "OCR", "AI model on this PC", "search for", "no video and no sound"] {
+            assert!(lite.contains(kept), "{kept}: {lite}");
+        }
+        s.inference.edition = "full".to_string();
+        let (intro, lines) = captured_lines(&s);
+        let full = lines.join("\n");
+        assert!(intro.contains("see and hear"), "{intro}");
+        for kept in ["2 minutes", "transcripts", "Screen images are also searched", "OCR", "search for"] {
+            assert!(full.contains(kept), "{kept}: {full}");
+        }
+        assert!(!full.contains("Lite"), "{full}");
     }
 
     #[test]
