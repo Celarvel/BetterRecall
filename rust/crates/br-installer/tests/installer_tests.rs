@@ -5402,8 +5402,11 @@ fn delete_everything_names_clips_in_an_earlier_replay_folder_it_cannot_delete() 
         br_contracts::replay_folders::remember(&home, &dir.to_string_lossy()).unwrap();
     }
     br_contracts::replay_folders::forget_cleared(&home, "").unwrap();
-    assert_eq!(br_contracts::replay_folders::known(&home), [behind.to_string_lossy()], "a folder out of reach stays in the list");
-    br_contracts::replay_folders::remember(&home, &linked.to_string_lossy()).unwrap();
+    assert_eq!(
+        br_contracts::replay_folders::known(&home),
+        [linked.to_string_lossy(), behind.to_string_lossy()],
+        "a link, whose clips are left alone, and a folder out of reach stay in the list"
+    );
     install_plain(&env);
     let Outcome::Uninstalled { data_left, .. } = delete_everything(&env).expect("uninstall") else {
         panic!("not an uninstall");
