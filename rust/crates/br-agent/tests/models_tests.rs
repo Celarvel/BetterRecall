@@ -2417,6 +2417,50 @@ fn a_download_the_agent_started_shows_its_progress_and_can_be_stopped_h22() {
 }
 
 #[test]
+fn a_cancelled_edition_download_stays_cancelled_until_the_edition_changes_h22() {
+    let _why = br_testwhy::why!("H22 review L5: an edition download that the user had cancelled came back as soon as the OCR model, a device or a precision changed; only another edition starts it again");
+    let dir = TempDir::new("edition-cancel");
+    let (core, host) = host_with_core(&dir);
+    let m = |id: &str| format!(r#"{{"id":"{id}"}}"#).into_bytes();
+    let ids = ["embeddinggemma-2", br_fetch::LITE_EMBEDDER];
+    let server = LocalHttpServer::start(ids.iter().map(|id| (format!("/{id}/manifest.json"), m(id))).collect());
+    server.set_slow("/embeddinggemma-2/manifest.json", 4, Duration::from_millis(1500));
+    let comp = |id: &str| Component {
+        id: id.to_string(),
+        sets: vec![if id == br_fetch::LITE_EMBEDDER { "lite" } else { "full" }.to_string()],
+        bytes: m(id).len() as u64,
+        files: vec![catalog_file("manifest.json", &m(id))],
+    };
+    host.set_catalog_for_test(Some(make_test_catalog(&server.base_url(), ids.map(comp).to_vec())));
+    host.set_on_worker_restart_for_test(Some(Arc::new(|_| {})));
+    host.updater()
+        .metered()
+        .set_probe_for_test(Arc::new(|| br_agent::host::metered::Connection::Free), Duration::from_millis(50));
+    let models = DataPaths::models_dir(&dir.path().join("home"), &br_contracts::Settings::default());
+    fs::create_dir_all(models.join(br_fetch::LITE_EMBEDDER)).unwrap();
+    fs::write(models.join(br_fetch::LITE_EMBEDDER).join("manifest.json"), m(br_fetch::LITE_EMBEDDER)).unwrap();
+    let full = models.join("embeddinggemma-2").join("manifest.json");
+
+    let h = host.clone();
+    let choice = thread::spawn(move || h.apply_ocr_choice());
+    let running = || host.models_list().unwrap().agent_download.is_some_and(|d| d.progress.phase == "downloading");
+    assert!(until(running, Duration::from_secs(20)));
+    host.models_cancel().unwrap();
+    assert!(until(|| choice.is_finished(), Duration::from_secs(20)));
+    let asked = server.request_paths().len();
+    host.apply_ocr_choice();
+    assert_eq!(asked, server.request_paths().len(), "another choice does not start it again");
+    assert!(!full.exists());
+
+    for edition in ["lite", "full"] {
+        assert!(core.settings().try_update(&serde_json::json!({ "inference": { "edition": edition } })).is_none());
+        host.apply_ocr_choice();
+    }
+    assert!(full.is_file(), "another edition starts it");
+    host.shutdown();
+}
+
+#[test]
 fn an_edition_set_waits_for_a_running_download_b12() {
     let _why = br_testwhy::why!("S21-B12: the models of a changed edition were not fetched until the next start when another model download was running at that moment; the edition download waits for it");
     let dir = TempDir::new("edition-busy");

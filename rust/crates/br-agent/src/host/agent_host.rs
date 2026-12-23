@@ -479,6 +479,7 @@ pub struct AgentHost {
     ocr_auto_fetch_tried: Mutex<HashSet<Vec<String>>>,
     ocr_auto_fetch_failed: Mutex<Option<OcrFetchFailed>>,
     edition_fetches: Mutex<Vec<&'static str>>,
+    edition_fetch_cancelled: Mutex<Option<&'static str>>,
     update_downloading: Arc<AtomicBool>,
     updater: Arc<UpdateManager>,
     auto_update_thread: Mutex<Option<AutoUpdateHandle>>,
@@ -897,6 +898,7 @@ impl AgentHost {
             ocr_auto_fetch_tried: Mutex::new(HashSet::new()),
             ocr_auto_fetch_failed: Mutex::new(None),
             edition_fetches: Mutex::new(Vec::new()),
+            edition_fetch_cancelled: Mutex::new(None),
             update_downloading,
             updater,
             auto_update_thread: Mutex::new(None),
@@ -2998,6 +3000,9 @@ impl AgentHost {
             || old_stored.inference.ner_precision != stored.inference.ner_precision
         {
             let edition_changed = old_stored.inference.edition != stored.inference.edition;
+            if edition_changed {
+                *self.edition_fetch_cancelled.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            }
             let ocr_by_user = edition_changed
                 || old_stored.ocr.model != stored.ocr.model
                 || old_stored.ocr.precision != stored.ocr.precision
@@ -5398,7 +5403,14 @@ impl AgentHost {
         let stored = self.core.settings().current();
         let edition = br_contracts::Edition::parse(&stored.inference.edition);
         let models_dir = DataPaths::models_dir(&self.opt.home, &stored);
-        if !crate::host::models::edition_set_pending(&models_dir, &catalog, edition) {
+        let cancelled = {
+            let mut slot = self.edition_fetch_cancelled.lock().unwrap_or_else(|e| e.into_inner());
+            *slot = slot.filter(|t| *t == edition.as_str());
+            slot.is_some()
+        };
+        if cancelled
+            || !crate::host::models::edition_set_pending(&models_dir, &catalog, edition)
+        {
             return None;
         }
         let target = edition.as_str();
@@ -5583,7 +5595,7 @@ impl AgentHost {
         )
     }
 
-    fn download_edition_set(&self, target: &str) {
+    fn download_edition_set(&self, target: &'static str) {
         self.fetch_edition_set(target);
         self.edition_fetches
             .lock()
@@ -5591,7 +5603,7 @@ impl AgentHost {
             .retain(|t| *t != target);
     }
 
-    fn fetch_edition_set(&self, target: &str) {
+    fn fetch_edition_set(&self, target: &'static str) {
         let ct = self.cts.token();
         let mut busy = 0;
         let mut failures = 0;
@@ -5623,7 +5635,10 @@ impl AgentHost {
                     }
                 }
                 Err(ref e) if stopped_metered(e) => {}
-                Err(ref e) if stopped_by_user(e) => return,
+                Err(ref e) if stopped_by_user(e) => {
+                    *self.edition_fetch_cancelled.lock().unwrap_or_else(|e| e.into_inner()) = Some(target);
+                    return;
+                }
                 Err(e) => {
                     AgentLog::warn(&format!(
                         "edition {target}: model set not fetched, trying again later: {e}"
