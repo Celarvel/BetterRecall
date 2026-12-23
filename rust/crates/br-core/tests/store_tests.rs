@@ -1879,6 +1879,31 @@ fn vectorless_screens_are_queued_without_a_space_change() {
 
 
 #[test]
+fn text_read_by_the_better_model_is_not_offered_to_the_lite_one() {
+    let _why = br_testwhy::why!("B4b Home said that newer models are installed on a first install; text that the full OCR model had read was offered to the smaller one that the PC uses, and only text of a worse or older model is stale");
+    let t = TempStore::new();
+    let ts = Utc::now() - ChronoDuration::minutes(10);
+    for (i, rev) in ["rec-br.onnx@111111111111", "rec-br-lite.onnx@222222222222", "rec-br-lite.onnx@000000000000"]
+        .iter()
+        .enumerate()
+    {
+        let mut cap = screen(ts + ChronoDuration::seconds(i as i64), "notes.exe", "Draft", true);
+        cap.text = Some(format!("text {i}"));
+        cap.ocr_rev = Some((*rev).to_string());
+        let id = t.store().add_screen_capture(&cap).expect("add");
+        let _ = t.store().take_pending_embeddings(10).expect("take");
+        t.store().settle_without_vector(&id).expect("settle");
+    }
+    let stale = |cur: &str| {
+        let n = t.store().count_stale_ocr(cur).expect("count");
+        assert_eq!(n as usize, t.store().stale_ocr_batch(cur, 10).expect("batch").len());
+        n
+    };
+    assert_eq!(1, stale("rec-br-lite.onnx@222222222222"));
+    assert_eq!(2, stale("rec-br.onnx@111111111111"));
+}
+
+#[test]
 fn replace_capture_text_updates_text_fts_and_optional_requeue() {
     let _why = br_testwhy::why!("documented: replace_capture_text updates stored text, FTS5 index, ocr_rev, and optionally requeues embedding (agents.md 3.4, 1c31ecf)");
     let t = TempStore::new();

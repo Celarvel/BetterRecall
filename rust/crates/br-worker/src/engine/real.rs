@@ -3078,6 +3078,20 @@ impl RealState {
         })
     }
 
+    fn ocr_model_in_use(&mut self) -> OcrModel {
+        if let Some(m) = self.ocr_loaded_model {
+            return m;
+        }
+        let pick = if self.s.ocr_model.trim() == "auto" { self.ocr_pick() } else { None };
+        let (want, ..) = br_contracts::ocr_models::apply_pick(
+            &self.s.ocr_model,
+            &self.s.ocr_precision,
+            &self.s.ocr_device,
+            pick.as_ref(),
+        );
+        OcrModel::resolve(&want, self.s.lite_edition)
+    }
+
     fn ocr_pick(&mut self) -> Option<br_contracts::model_pick::ModelPick> {
         let m = ModelCatalog::load(&self.s.model_dir, ModelCatalog::OCR)?;
         let key = self.pick_key(&m.hash)?;
@@ -4841,12 +4855,9 @@ impl IWorkerEngine for RealEngine {
         {
             None
         } else {
-            ModelCatalog::load(&st.s.model_dir, ModelCatalog::OCR).and_then(|m| {
-                let model = st
-                    .ocr_loaded_model
-                    .unwrap_or_else(|| OcrModel::resolve(&st.s.ocr_model, st.s.lite_edition));
-                m.ocr_model_id(model.manifest_model())
-            })
+            let model = st.ocr_model_in_use();
+            ModelCatalog::load(&st.s.model_dir, ModelCatalog::OCR)
+                .and_then(|m| m.ocr_model_id(model.manifest_model()))
         };
         Ok(WorkerHello {
             protocol: 1,

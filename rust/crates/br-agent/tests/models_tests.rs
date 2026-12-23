@@ -2194,6 +2194,25 @@ fn variants_stay_until_a_benchmark_measured_them() {
 }
 
 #[test]
+fn rows_from_a_model_load_do_not_count_as_a_benchmark() {
+    let _why = br_testwhy::why!("B4b after a cancelled benchmark the next start deleted versions of the search model, because rows that the worker measured while it loaded the model counted as a finished benchmark; the worker marks them and they do not count");
+    use br_agent::host::models::benchmarked_kinds;
+    let dir = TempDir::new("bench-at-load");
+    let home = dir.path().join("home");
+    let models = home.join("models");
+    mark_benchmarked(&home);
+    assert_eq!(5, benchmarked_kinds(&home, &models).len());
+    let path = DataPaths::balance_cache(&home);
+    let mut v: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    v["atLoad"] = serde_json::json!(["embedder"]);
+    fs::write(&path, v.to_string()).unwrap();
+    let kinds = benchmarked_kinds(&home, &models);
+    assert_eq!(4, kinds.len());
+    assert!(!kinds.iter().any(|k| k == "embedder"));
+}
+
+#[test]
 fn rebenchmark_brings_back_every_version_of_installed_models_but_not_siglip() {
     let _why = br_testwhy::why!("6c8cfd4: variant_components includes every variant of installed models (including sibling Whisper models) while excluding siglip2-base, uninstalled models, and Full-only sets in Lite");
     use br_agent::host::models::{variant_components, variant_missing_bytes};

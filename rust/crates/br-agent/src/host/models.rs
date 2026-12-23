@@ -810,7 +810,12 @@ pub fn benchmarked_kinds(home: &Path, models_dir: &Path) -> Vec<String> {
             .filter_map(|e| mtime(&e.path().join("manifest.json")))
             .any(|installed| installed > bench_at)
     };
-    kinds.retain(|k| !newer_install(k));
+    let at_load = |kind: &str| {
+        v["atLoad"]
+            .as_array()
+            .is_some_and(|l| l.iter().any(|k| k.as_str() == Some(kind)))
+    };
+    kinds.retain(|k| !at_load(k) && !newer_install(k));
     kinds
 }
 
