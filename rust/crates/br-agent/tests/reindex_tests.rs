@@ -3,20 +3,23 @@
 
 //! 0.4.5: unit tests for `ReindexRunner` pure helpers (ETA/rate, state mapping) and step flow.
 
+mod common;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use br_agent::capture::keyframe_pipeline::KeyframeReader;
+use br_agent::capture::{ImageCodec, ImageCodecDecoder};
 use br_agent::scheduling::{
-    Governance, GovernanceDecision, GovernanceInputs, META_REINDEX_ACTIVE, RateTracker,
+    Governance, GovernanceDecision, GovernanceInputs, META_REINDEX_ACTIVE, PictureWrite, RateTracker,
     ReindexRunner, ReindexStore, UserNotificationState, map_gate_state, reindex_allowed,
 };
 use br_agent::seams::ImageDecoder;
 use br_agent::worker::WorkerError;
 use br_contracts::{OcrLine, OcrResult, Settings, ThumbData, WorkerHello};
-use br_core::{CancelToken, StaleOcrRow};
+use br_core::{CancelToken, RedactedPicture, StaleOcrRow};
 
 #[test]
 fn rate_tracker_requires_30s_window_and_computes_ewma_eta() {
@@ -128,6 +131,20 @@ impl ReindexStore for FakeReindexStore {
 
     fn get_keyframe(&self, id: &str) -> Result<Option<ThumbData>, String> {
         Ok(self.st.lock().unwrap().keyframes.get(id).cloned())
+    }
+
+    fn picture_damaged(&self, _id: &str) -> bool {
+        false
+    }
+
+    fn redact_unread_capture(
+        &self,
+        _rid: i64,
+        _id: &str,
+        _title: &str,
+        _picture: Option<&RedactedPicture<'_>>,
+    ) -> Result<PictureWrite, String> {
+        Ok(PictureWrite::Stored)
     }
 
     fn replace_capture_text(
@@ -288,6 +305,7 @@ fn runner_runs_ocr_then_embed_phase_and_clears_meta_on_finish() {
             id: "s_1".into(),
             title: "Doc".into(),
             app: "code.exe".into(),
+            unread: false,
         },
         None,
     ));
@@ -297,6 +315,7 @@ fn runner_runs_ocr_then_embed_phase_and_clears_meta_on_finish() {
             id: "s_missing_kf".into(),
             title: "Gone".into(),
             app: "code.exe".into(),
+            unread: false,
         },
         None,
     ));
@@ -405,6 +424,7 @@ fn a_screenshot_that_crashes_the_worker_is_set_aside() {
             id: "s_1".into(),
             title: "Doc".into(),
             app: "code.exe".into(),
+            unread: false,
         },
         None,
     ));
@@ -504,6 +524,7 @@ fn persisted_reindex_waits_for_hello_before_deciding_ocr_phase() {
             id: "s_1".into(),
             title: "Doc".into(),
             app: "code.exe".into(),
+            unread: false,
         },
         None,
     ));
@@ -579,6 +600,7 @@ fn reindex_ocr_backs_off_on_windows_ocr_stand_in() {
             id: "s_1".into(),
             title: "Doc".into(),
             app: "code.exe".into(),
+            unread: false,
         },
         None,
     ));
@@ -655,6 +677,7 @@ fn reindex_ocr_backs_off_when_ner_detector_missing_and_names_wanted() {
                 id: "s_1".into(),
                 title: "Doc".into(),
                 app: "code.exe".into(),
+                unread: false,
             },
             None,
         ));
@@ -711,6 +734,7 @@ fn reindex_ocr_on_lite_requeues_embeddings() {
             id: "s_1".into(),
             title: "Doc".into(),
             app: "code.exe".into(),
+            unread: false,
         },
         None,
     ));
@@ -792,6 +816,7 @@ fn reindex_blocked_and_pauses_while_fake_inference_is_active() {
             id: "s_1".into(),
             title: "Doc".into(),
             app: "code.exe".into(),
+            unread: false,
         },
         None,
     ));
@@ -900,6 +925,7 @@ fn reindex_ocr_pauses_while_keyframe_waits() {
             id: "s_1".into(),
             title: "Doc".into(),
             app: "code.exe".into(),
+            unread: false,
         },
         None,
     ));
@@ -978,4 +1004,225 @@ fn a_locked_store_does_not_end_a_running_reindex() {
         Some("1".to_string()),
         store.get_meta(META_REINDEX_ACTIVE).unwrap()
     );
+}
+
+const CARD: &str = "4111 1111 1111 1111";
+const MODEL_A: &str = "rec_v2.onnx@1234567890ab";
+const W: i32 = 400;
+const H: i32 = 120;
+
+type ReadFn = Box<dyn Fn(bool) -> Result<OcrResult, WorkerError> + Send + Sync>;
+
+struct ScriptReader(ReadFn);
+
+impl KeyframeReader for ScriptReader {
+    fn read(
+        &self,
+        _bgra: &[u8],
+        width: i32,
+        _height: i32,
+        _stride: i32,
+        _entities: bool,
+        _ct: &CancelToken,
+    ) -> Result<OcrResult, WorkerError> {
+        (self.0)(width != W)
+    }
+}
+
+fn card_read() -> OcrResult {
+    let line = |text: &str, y: i32| OcrLine {
+        text: text.to_string(),
+        x: 20,
+        y,
+        w: 200,
+        h: 20,
+        confidence: 0.99,
+        cuts: Vec::new(),
+        entities: None,
+    };
+    OcrResult {
+        lines: vec![line("Invoice total", 20), line(CARD, 70)],
+        engine: "onnx".to_string(),
+        ms: 5.0,
+        entities_missing: false,
+        model: None,
+    }
+}
+
+struct Unread {
+    real: common::RealStore,
+    id: String,
+    settings: Arc<Mutex<Settings>>,
+    changed: Arc<AtomicUsize>,
+    runner: Arc<ReindexRunner>,
+}
+
+impl Unread {
+    fn new(cards: bool, read: impl Fn(&Mutex<Settings>, bool) -> Result<OcrResult, WorkerError> + Send + Sync + 'static) -> Self {
+        let real = common::RealStore::new("unread");
+        let white = vec![255u8; (W * H * 4) as usize];
+        // SAFETY: `white` holds `H * W * 4` readable BGRA bytes with stride `W * 4`.
+        let webp = unsafe { ImageCodec::encode_bgra(white.as_ptr(), W, H, W * 4, "webp", 90) }.expect("encode");
+        let mut cap = common::new_screen_capture(webp);
+        cap.ts = chrono::Utc::now() - chrono::Duration::minutes(5);
+        cap.ocr_rev = Some("unread".to_string());
+        let id = real.store.add_screen_capture(&cap).expect("add");
+        real.store.settle_without_vector(&id).expect("settle");
+        let mut s = Settings::default();
+        s.ocr.enabled = true;
+        s.keyframes.format = "webp".into();
+        s.privacy.redact_cards = cards;
+        s.privacy.redact_passwords = false;
+        s.privacy.redact_ids = false;
+        s.privacy.redact_birth_dates = false;
+        s.privacy.redact_emails = false;
+        s.privacy.redact_phones = false;
+        s.privacy.redact_names = false;
+        s.privacy.redact_addresses = false;
+        let settings = Arc::new(Mutex::new(s));
+        let (for_runner, for_reader, store) = (settings.clone(), settings.clone(), real.store.clone());
+        let runner = ReindexRunner::new(
+            Arc::new(move || Some(store.clone() as Arc<dyn ReindexStore>)),
+            Arc::new(move || for_runner.lock().unwrap().clone()),
+            Some(Arc::new(ScriptReader(Box::new(move |blank| read(&for_reader, blank))))),
+            Arc::new(ImageCodecDecoder),
+            Arc::new(idle_inputs),
+            Arc::new(|| false),
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        let changed = Arc::new(AtomicUsize::new(0));
+        let c = changed.clone();
+        runner.set_on_picture(Arc::new(|_| {}), Arc::new(move || {
+            c.fetch_add(1, Ordering::AcqRel);
+        }));
+        runner.on_hello(&sample_hello(Some(MODEL_A), None));
+        Self { real, id, settings, changed, runner }
+    }
+
+    fn steps(&self, n: usize) {
+        assert_eq!(1, self.runner.start_reindex().expect("start").total);
+        for _ in 0..n {
+            let _ = self.runner.step(&CancelToken::none());
+        }
+    }
+
+    fn picture(&self) -> Vec<u8> {
+        self.real.store.get_keyframe(&self.id).expect("kf").expect("some").bytes
+    }
+
+    fn card_is_black(&self) -> bool {
+        let (px, w, _) = ImageCodec::decode_bgra(&self.picture(), "image/webp").expect("decode");
+        let at = |x: i32, y: i32| px[((y * w + x) * 4) as usize];
+        assert!(at(100, 30) > 200, "text without a secret stays visible");
+        at(100, 80) < 40
+    }
+
+    fn offered(&self, cur: &str) -> i64 {
+        self.real.store.count_stale_ocr(cur).expect("count")
+    }
+
+    fn text(&self) -> String {
+        self.real.store.get(&self.id).expect("get").expect("row").text
+    }
+}
+
+#[test]
+fn an_old_unread_screen_gets_its_picture_redacted_too_g5() {
+    let _why = br_testwhy::why!("0.7.1 G5: Update older captures stored only the redacted text, so the card number of a screen that was never read stayed in its picture; the picture is redacted and stored first");
+    let u = Unread::new(true, |_, _| Ok(card_read()));
+    assert!(!u.card_is_black());
+    u.steps(1);
+    assert!(u.card_is_black());
+    assert_eq!(1, u.changed.load(Ordering::Acquire), "cached thumbnails must go");
+    assert_eq!(0, u.offered(MODEL_A));
+    assert!(u.text().contains("Invoice total") && !u.text().contains("4111"));
+    assert_eq!(1, u.real.pending(), "the search vector of the old picture is made again");
+
+    let u = Unread::new(false, |_, _| Ok(card_read()));
+    let before = u.picture();
+    u.steps(1);
+    assert_eq!(before, u.picture(), "no redaction on: the picture stays as it is");
+    assert_eq!(0, u.offered(MODEL_A));
+    assert!(u.text().contains("4111"));
+}
+
+#[test]
+fn a_stop_between_picture_and_text_leaves_the_screen_unread_g5() {
+    let _why = br_testwhy::why!("0.7.1 G5: a screen that loses its unread mark before picture and text are stored is never repaired; the picture goes first and the mark goes with the text");
+    let u = Unread::new(true, |_, _| Ok(card_read()));
+    let db = u.real.raw_store_db();
+    db.exec_batch("CREATE TRIGGER crash BEFORE UPDATE OF text ON captures BEGIN SELECT RAISE(ABORT, 'crash'); END")
+        .expect("trigger");
+    u.steps(1);
+    assert!(u.card_is_black(), "the picture is stored before the text");
+    assert!(u.real.store.stale_ocr_batch(MODEL_A, 10).expect("batch")[0].unread);
+    db.exec_batch("DROP TRIGGER crash").expect("drop");
+    let _ = u.runner.step(&CancelToken::none());
+    assert_eq!(0, u.offered(MODEL_A));
+    assert!(!u.text().contains("4111"));
+}
+
+#[test]
+fn a_redaction_turned_on_during_the_read_is_used_g5() {
+    let _why = br_testwhy::why!("0.7.1 G5: a screen read before a redaction was turned on would be stored as read without it; the outdated result is dropped and the screen is read again");
+    let u = Unread::new(false, |s, _| {
+        s.lock().unwrap().privacy.redact_cards = true;
+        Ok(card_read())
+    });
+    u.steps(1);
+    assert!(u.real.store.stale_ocr_batch(MODEL_A, 10).expect("batch")[0].unread);
+    assert!(u.settings.lock().unwrap().privacy.redact_cards);
+    let _ = u.runner.step(&CancelToken::none());
+    assert!(u.card_is_black());
+    assert_eq!(0, u.offered(MODEL_A));
+}
+
+#[test]
+fn only_a_picture_that_cannot_be_read_stops_being_offered_g5() {
+    let _why = br_testwhy::why!("0.7.1 G5 + 344fc44: a picture that can never be read must not be offered for ever, but a broken worker, a loading or a missing model must not write it off; a test picture is read first to tell them apart");
+    let failing = |blank_works: bool, err: &'static str| {
+        let u = Unread::new(true, move |_, blank| {
+            if blank && blank_works {
+                Ok(card_read())
+            } else if err.starts_with("Worker") {
+                Err(WorkerError::Transport(err.to_string()))
+            } else {
+                Err(WorkerError::Reply(err.to_string()))
+            }
+        });
+        u.steps(20);
+        (u.offered(MODEL_A), u.offered("rec_v3.onnx@333333333333"))
+    };
+    assert_eq!((0, 1), failing(true, "Device failed: x."), "its own fault: only a new model tries again");
+    assert_eq!((0, 1), failing(true, "Worker pipe closed."));
+    assert_eq!((1, 1), failing(false, "Device failed: x."));
+    assert_eq!((1, 1), failing(false, "Worker pipe closed."));
+    assert_eq!((1, 1), failing(true, "Model loading: ocr."));
+    assert_eq!((1, 1), failing(true, "Model not installed: ocr."));
+}
+
+#[test]
+fn a_damaged_month_file_is_left_alone_and_does_not_block_the_update_g5() {
+    let _why = br_testwhy::why!("0.7.1 G5: a picture in a damaged month file was tried every 15 s for ever and blocked the whole update; the screen is left as it is for this run");
+    let u = Unread::new(true, |_, _| Ok(card_read()));
+    let month = (chrono::Utc::now() - chrono::Duration::minutes(5)).format("%Y-%m").to_string();
+    u.real.store.exec_month_for_test(&month, "ALTER TABLE kf RENAME TO gone").expect("damage");
+    u.steps(4);
+    assert!(u.runner.status().is_none_or(|s| !s.active && s.offer_ocr == 0), "no loop and no new offer");
+    assert!(u.real.store.stale_ocr_batch(MODEL_A, 10).expect("batch")[0].unread);
+}
+
+#[test]
+fn a_recogniser_that_finds_no_text_at_all_writes_no_screen_off_g5_3() {
+    let _why = br_testwhy::why!("0.7.1 G5-3: the test picture was empty, so a recogniser that fails only while reading passed the test and every unread screen was written off; the picture holds a word and at least one line must come back");
+    let u = Unread::new(true, |_, test_picture| {
+        if test_picture {
+            Ok(OcrResult { lines: Vec::new(), ..card_read() })
+        } else {
+            Err(WorkerError::Reply("Device failed: x.".to_string()))
+        }
+    });
+    u.steps(20);
+    assert_eq!(1, u.offered(MODEL_A));
 }

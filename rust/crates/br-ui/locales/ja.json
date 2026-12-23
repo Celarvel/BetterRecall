@@ -2190,6 +2190,7 @@
  "Unsigned program, SHA-256 {0}…": "署名なしのプログラム、SHA-256 {0}…",
  "Until a password is set, anyone who uses this Windows account can set one and open your history.": "パスワードを設定するまでは、この Windows アカウントを使う人なら誰でもパスワードを設定して履歴を開けます。",
  "Until it is ready, the window in front is hidden in the replay.": "準備ができるまで、前面のウィンドウはリプレイで隠されます。",
+ "Until then, new screens are not saved, because BetterRecall cannot hide private text in them.": "それまでは、BetterRecall が画面内の個人的なテキストを隠せないため、新しい画面は保存されません。",
  "Up to date": "最新の状態",
  "Update": "更新",
  "Update available": "更新プログラムあり",

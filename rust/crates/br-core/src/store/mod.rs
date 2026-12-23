@@ -26,7 +26,7 @@ use crate::crypto::CryptoError;
 use crate::sqlite::SqliteError;
 
 pub use capture_exporter::CaptureExporter;
-pub use encrypted_store::{EncryptedStore, GATE_VARS_META_KEY, StaleOcrRow};
+pub use encrypted_store::{EncryptedStore, GATE_VARS_META_KEY, RedactedPicture, StaleOcrRow};
 pub use export_journal::ExportJournal;
 pub use ids::Ids;
 pub use vector_index::{BinaryVectorIndex, VectorCandidate, VectorFilter, VectorIndex};

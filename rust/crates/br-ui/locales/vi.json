@@ -2190,6 +2190,7 @@
  "Unsigned program, SHA-256 {0}…": "Chương trình chưa ký, SHA-256 {0}…",
  "Until a password is set, anyone who uses this Windows account can set one and open your history.": "Cho đến khi đặt mật khẩu, bất kỳ ai dùng tài khoản Windows này đều có thể đặt mật khẩu và mở lịch sử của bạn.",
  "Until it is ready, the window in front is hidden in the replay.": "Cho đến khi sẵn sàng, cửa sổ phía trước sẽ bị che trong phát lại.",
+ "Until then, new screens are not saved, because BetterRecall cannot hide private text in them.": "Cho đến lúc đó, màn hình mới không được lưu vì BetterRecall không thể che các văn bản riêng tư trong đó.",
  "Up to date": "Đã cập nhật",
  "Update": "Cập nhật",
  "Update available": "Có bản cập nhật",

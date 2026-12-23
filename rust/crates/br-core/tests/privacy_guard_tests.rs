@@ -404,3 +404,22 @@ fn ui_relock_with_pipes_open_voids_presence_stamp() {
     let (ok, _, err) = f.call(&mut ui, r#"settings set {"log":{"level":"debug"}}"#);
     assert!(ok, "{err:?}");
 }
+
+#[test]
+fn the_lowered_protection_notice_names_settings_as_the_window_does() {
+    let _why = br_testwhy::why!("0.7.1 Optiplex: the notification said Privacy protection was lowered: ocr.enabled; it shows the name from Settings, the audit log keeps the key");
+    let f = PortFixture::new();
+    let mut ui = PortFixture::ui();
+    f.agent.unlocked.store(true, Ordering::Release);
+    let (ok, _, err) = f.call(&mut ui, "confirm-presence");
+    assert!(ok, "{err:?}");
+    let (ok, _, err) = f.call(&mut ui, r#"settings set {"ocr":{"enabled":false}}"#);
+    assert!(ok, "{err:?}");
+    let calls = f.agent.calls.lock().unwrap();
+    assert!(
+        calls.iter().any(|c| c.ends_with("Privacy protection was lowered: Read text in screenshots")),
+        "{calls:?}"
+    );
+    let log = std::fs::read_to_string(DataPaths::privacy_log_file(f.home.path())).expect("privacy.log");
+    assert!(log.contains("ocr.enabled"));
+}

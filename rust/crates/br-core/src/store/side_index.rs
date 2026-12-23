@@ -4,7 +4,7 @@
 //! Side table `vecidx` with the sign bits and filter fields of every vector, the partial indexes that go with it, and the clean-stop mark of the keyframe files.
 
 use br_contracts::EmbeddingInfo;
-use br_contracts::ocr_models::{UNREAD_OCR_REV, WINDOWS_OCR_REV, better_ocr_revs};
+use br_contracts::ocr_models::{UNREAD_OCR_REV, WINDOWS_OCR_REV, better_ocr_revs, never_read, unread_failed_rev};
 
 use crate::log::Log;
 use crate::sqlite::{Connection, Value};
@@ -277,6 +277,7 @@ impl EncryptedStore {
             "SELECT ocr_rev FROM {OCR_ROWS} AND ocr_rev > $last ORDER BY ocr_rev LIMIT 1"
         ))?;
         let better = better_ocr_revs(cur);
+        let (failed, failed_better) = (unread_failed_rev(cur), better.map(unread_failed_rev));
         let mut last = String::new();
         loop {
             stmt.reset()?;
@@ -286,9 +287,10 @@ impl EncryptedStore {
             }
             let rev = stmt.get_string(0)?;
             if rev != cur
-                && rev != UNREAD_OCR_REV
                 && rev != WINDOWS_OCR_REV
+                && rev != failed
                 && !better.is_some_and(|b| rev.starts_with(b))
+                && !failed_better.as_deref().is_some_and(|b| rev.starts_with(b))
             {
                 out.push(Some(rev.clone()));
             }
@@ -297,12 +299,18 @@ impl EncryptedStore {
         Ok(out)
     }
 
+    // PRIVACY: a replay frame that was never read stays out; its video cannot be redacted this way.
+    fn stale_ocr_where(rev: Option<&str>) -> String {
+        let screens = if rev == Some(UNREAD_OCR_REV) { " AND kind = 0" } else { "" };
+        format!("{OCR_ROWS} AND ocr_rev IS $rev{screens}")
+    }
+
     pub(crate) fn count_stale_ocr_rows(r: &Connection, cur: &str) -> Result<i64, StoreError> {
         let mut n = 0;
         for rev in Self::stale_ocr_revs(r, cur)? {
             n += r
                 .query_scalar_i64(
-                    &format!("SELECT count(*) FROM {OCR_ROWS} AND ocr_rev IS $rev"),
+                    &format!("SELECT count(*) FROM {}", Self::stale_ocr_where(rev.as_deref())),
                     &[("$rev", rev.as_deref().into())],
                 )?
                 .unwrap_or(0);
@@ -318,7 +326,8 @@ impl EncryptedStore {
         let mut rids = Vec::new();
         for rev in Self::stale_ocr_revs(r, cur)? {
             let mut stmt = r.prepare(&format!(
-                "SELECT rid FROM {OCR_ROWS} AND ocr_rev IS $rev ORDER BY rid LIMIT $limit"
+                "SELECT rid FROM {} ORDER BY rid LIMIT $limit",
+                Self::stale_ocr_where(rev.as_deref())
             ))?;
             stmt.bind_all(&[
                 ("$rev", rev.as_deref().into()),
@@ -332,7 +341,7 @@ impl EncryptedStore {
         rids.truncate(limit);
         let mut out = Vec::with_capacity(rids.len());
         let mut stmt = r.prepare(&format!(
-            "SELECT rid, id, title, app FROM captures WHERE rid IN ({}) ORDER BY rid",
+            "SELECT rid, id, title, app, ocr_rev FROM captures WHERE rid IN ({}) ORDER BY rid",
             in_list(&rids)
         ))?;
         while stmt.step()? {
@@ -341,6 +350,7 @@ impl EncryptedStore {
                 id: stmt.get_string(1)?,
                 title: stmt.get_string(2)?,
                 app: stmt.get_string(3)?,
+                unread: never_read(stmt.get_opt_string(4)?.as_deref()),
             });
         }
         Ok(out)

@@ -2190,6 +2190,7 @@
 "Unsigned program, SHA-256 {0}…",
 "Until a password is set, anyone who uses this Windows account can set one and open your history.",
 "Until it is ready, the window in front is hidden in the replay.",
+"Until then, new screens are not saved, because BetterRecall cannot hide private text in them.",
 "Up to date",
 "Update",
 "Update available",

@@ -2190,6 +2190,7 @@
  "Unsigned program, SHA-256 {0}…": "서명되지 않은 프로그램, SHA-256 {0}…",
  "Until a password is set, anyone who uses this Windows account can set one and open your history.": "비밀번호를 설정하기 전까지는 이 Windows 계정을 사용하는 누구나 비밀번호를 설정하고 기록을 열 수 있습니다.",
  "Until it is ready, the window in front is hidden in the replay.": "준비될 때까지 앞에 있는 창은 리플레이에서 가려집니다.",
+ "Until then, new screens are not saved, because BetterRecall cannot hide private text in them.": "그때까지는 BetterRecall이 화면 속 개인 텍스트를 숨길 수 없으므로 새 화면이 저장되지 않습니다.",
  "Up to date": "최신 상태",
  "Update": "업데이트",
  "Update available": "업데이트 사용 가능",

@@ -3580,4 +3580,28 @@ mod tests {
             assert_eq!(SettingsRoute::Sub(sub).category().id, category_of_sub(parent).unwrap().id);
         }
     }
+
+    #[test]
+    fn guarded_keys_have_the_label_the_window_shows() {
+        let _why = br_testwhy::why!("0.7.1 Optiplex: the privacy notification showed raw setting names; every guarded key needs a label, the same one as in the window");
+        for key in br_contracts::guarded_keys() {
+            let label = br_contracts::guarded_key_label(key).unwrap_or_else(|| panic!("no label for {key}"));
+            if let Some(d) = find_descriptor(key) {
+                assert_eq!(d.label, label, "{key}");
+                continue;
+            }
+            let shown = match key {
+                "security.osIntegrity" | "mcp.tools" | "notifications.muted" => {
+                    group_label(sub_of_key(key).unwrap()) == label
+                }
+                "mcp.fullImages" | "mcp.bypassPermissions" => include_str!("mcp.rs").contains(&format!("\"{label}\"")),
+                "gate.outsideClients" => include_str!("settings.rs").contains(&format!("\"{label}\"")),
+                "developer.mode" => include_str!("about.rs").contains(&format!("\"{label}\"")),
+                "update.auto" => include_str!("update_page.rs").contains(&format!("\"{label}\"")),
+                "inference.edition" => include_str!("models_page.rs").contains(&format!("\"{label}: {{0}}\"")),
+                _ => false,
+            };
+            assert!(shown, "{key}: the window does not show {label}");
+        }
+    }
 }

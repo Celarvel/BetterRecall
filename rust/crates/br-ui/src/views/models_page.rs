@@ -154,6 +154,22 @@ struct RemoveConfirm {
     description: String,
 }
 
+// PRIVACY: same rule as the agent: without the text recognition model no screen is saved while a text redaction is on.
+fn removal_stops_saving(id: &str, s: &crate::mock::Settings) -> bool {
+    let p = &s.privacy;
+    id == "ocr"
+        && s.ocr.enabled
+        && s.ocr.engine != "windows"
+        && (p.redact_passwords
+            || p.redact_cards
+            || p.redact_ids
+            || p.redact_birth_dates
+            || p.redact_emails
+            || p.redact_phones
+            || p.redact_names
+            || p.redact_addresses)
+}
+
 #[derive(Debug, Clone)]
 struct DownloadConfirm {
     target: String,
@@ -1340,6 +1356,12 @@ impl ModelsView {
                 ))
                 .text_color(t.text_primary),
             )
+            .when(removal_stops_saving(&r.id, &self.agent.settings()), |d| {
+                d.child(
+                    body(tr("Until then, new screens are not saved, because BetterRecall cannot hide private text in them."))
+                        .text_color(t.text_primary),
+                )
+            })
             .child(
                 caption(tr("Your history and settings stay. You can download the model again here."))
                     .text_color(t.text_secondary),
@@ -2182,6 +2204,19 @@ mod edition_tests {
 mod tests {
     use super::{OcrPickQueue, ocr_model_choice, ocr_precision_choice};
     use br_contracts::ocr_models::{OCR_MODELS, OCR_PRECISIONS};
+
+    #[test]
+    fn uninstalling_text_recognition_says_that_screens_stop_being_saved() {
+        let _why = br_testwhy::why!("0.7.1: the uninstall dialog did not say that no screen is saved without text recognition while a redaction is on");
+        let mut s = crate::mock::Settings::default();
+        s.ocr.enabled = true;
+        s.ocr.engine = "onnx".into();
+        s.privacy.redact_cards = true;
+        assert!(super::removal_stops_saving("ocr", &s));
+        assert!(!super::removal_stops_saving("whisper", &s));
+        s.ocr.engine = "windows".into();
+        assert!(!super::removal_stops_saving("ocr", &s));
+    }
 
     #[test]
     fn every_ocr_model_and_precision_has_label_and_caption() {

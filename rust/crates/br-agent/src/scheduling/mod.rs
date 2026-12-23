@@ -13,6 +13,7 @@ pub use governance::{
     Governance, GovernanceDecision, GovernanceInputs, SystemProbe, UserNotificationState,
 };
 pub use reindex::{
+    PictureWrite,
     META_REINDEX_ACTIVE, RateTracker, ReindexRunner, ReindexStore, is_transient_ocr_error,
     map_gate_state, reindex_allowed,
 };

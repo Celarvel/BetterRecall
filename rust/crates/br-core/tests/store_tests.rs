@@ -2023,7 +2023,7 @@ fn replace_capture_text_updates_text_fts_and_optional_requeue() {
 
 #[test]
 fn stale_ocr_count_batch_and_mark_ocr_rev() {
-    let _why = br_testwhy::why!("344fc44: captures with failed OCR kept NULL ocr_rev and triggered bogus re-OCR offers; UNREAD_OCR_REV must be excluded from stale OCR count and batch");
+    let _why = br_testwhy::why!("344fc44: captures with failed OCR kept NULL ocr_rev and triggered bogus re-OCR offers; screens whose read failed for good with this model must be excluded from stale OCR count and batch");
     let t = TempStore::new();
     t.store().ensure_embedding_space(&vec_info()).expect("space");
     let t0 = Utc::now() - ChronoDuration::minutes(30);
@@ -2044,7 +2044,7 @@ fn stale_ocr_count_batch_and_mark_ocr_rev() {
     let id4 = t.store().add_screen_capture(&c4).expect("c4");
 
     let mut c5 = screen(t0 + ChronoDuration::seconds(40), "app5.exe", "Title 5", true);
-    c5.ocr_rev = Some(br_contracts::ocr_models::UNREAD_OCR_REV.to_string());
+    c5.ocr_rev = Some(br_contracts::ocr_models::unread_failed_rev("cur@bbbbbbbbbbbb"));
     let id5 = t.store().add_screen_capture(&c5).expect("c5");
 
     let _ = t.store().take_pending_embeddings(10).expect("take");
@@ -2600,4 +2600,28 @@ fn a_delete_by_the_user_removes_saved_rule_variables_d1() {
         t.store().purge(&scope).unwrap();
         assert!(!kept(), "{}", scope.kind);
     }
+}
+
+#[test]
+fn screens_that_were_never_read_are_offered_until_they_fail_for_good_g5() {
+    let _why = br_testwhy::why!("0.7.1 G5: screens saved while text recognition was missing were left out of Update older captures, so secrets stayed readable in them for ever; they are offered until a read fails for good with that model");
+    let t = TempStore::new();
+    let mut cap = screen(Utc::now() - ChronoDuration::minutes(5), "bank.exe", "Bank", true);
+    cap.ocr_rev = Some(br_contracts::ocr_models::UNREAD_OCR_REV.to_string());
+    let id = t.store().add_screen_capture(&cap).expect("add");
+    t.store().settle_without_vector(&id).expect("settle");
+    let (medium, lite) = ("rec-br.onnx@111111111111", "rec-br-lite.onnx@222222222222");
+    let count = |cur: &str| t.store().count_stale_ocr(cur).expect("count");
+    assert_eq!((1, 1), (count(medium), count(lite)));
+    let row = t.store().stale_ocr_batch(medium, 10).expect("batch").remove(0);
+    assert!(row.unread);
+
+    let failed = br_contracts::ocr_models::unread_failed_rev(lite);
+    t.store().mark_ocr_rev(row.rid, &id, &failed).expect("mark");
+    assert_eq!((1, 0), (count(medium), count(lite)), "a better model may try again");
+    assert!(t.store().stale_ocr_batch(medium, 10).expect("batch")[0].unread);
+
+    let failed = br_contracts::ocr_models::unread_failed_rev(medium);
+    t.store().mark_ocr_rev(row.rid, &id, &failed).expect("mark");
+    assert_eq!((0, 0), (count(medium), count(lite)));
 }
