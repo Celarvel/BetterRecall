@@ -259,6 +259,39 @@ fn embeds_drops_nsfw_and_text_under_governance() {
 }
 
 #[test]
+fn every_finished_job_is_reported_after_the_store_knows_its_result() {
+    let _why = br_testwhy::why!("B4 review G1: Recall Gate rules that use screen text wait for the image check; the scheduler tells when a job is done, after the capture was stored as visible or dropped, or those rules never run");
+    let store = FakeStore::new();
+    let settings = Settings::default();
+    let kept = store.add_screen(new_screen_capture(vec![1, 2, 3]));
+    let bad = store.add_screen(new_screen_capture(vec![0xEE, 2, 3]));
+    let sup = WorkerSupervisor::new(FakeWorker::new(), PathBuf::from("x"), || 120);
+    let st_cb = store.clone();
+    let sched = EmbeddingScheduler::new(
+        Arc::new(move || Some(st_cb.clone() as Arc<dyn EmbeddingStore>)),
+        Arc::new(move || settings.clone()),
+        Arc::new(WorkerClient::new(sup.clone())),
+        Arc::new(|| gov_in(5.0, Some(0.0), false, UserNotificationState::AcceptsNotifications, 0)),
+        Arc::new(|| false),
+        None,
+    );
+    let done = Arc::new(Mutex::new(Vec::new()));
+    let (d, st) = (done.clone(), store.clone());
+    sched.set_on_job_done(Arc::new(move |id: &str| {
+        let g = st.inner.lock().unwrap();
+        d.lock().unwrap().push((id.to_string(), g.vectors.contains_key(id), g.dropped.contains_key(id)));
+    }));
+    sched.step(&CancelToken::none());
+    let mut got = done.lock().unwrap().clone();
+    got.sort();
+    let mut want = vec![(kept, true, false), (bad, false, true)];
+    want.sort();
+    assert_eq!(got, want);
+    sched.stop();
+    sup.dispose();
+}
+
+#[test]
 fn lite_embeds_a_screen_by_its_ocr_text_without_the_image_model() {
     let _why = br_testwhy::why!("4dbc43e: Lite edition embeds screens via OCR text without calling embed_image and settles blank screens without a vector or failure (agents.md 3.2)");
     let store = FakeStore::new();

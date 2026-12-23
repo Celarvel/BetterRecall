@@ -474,6 +474,10 @@ impl GateEngine {
         self.send(SchedMsg::Event(e));
     }
 
+    pub fn event_for(&self, e: GateEvent, rules: Vec<String>) {
+        self.send(SchedMsg::EventFor(e, rules));
+    }
+
     pub fn run(
         &self,
         rule: &str,
@@ -623,6 +627,7 @@ enum SchedMsg {
     Load(RuleSet),
     SetConfig(GateConfig),
     Event(GateEvent),
+    EventFor(GateEvent, Vec<String>),
     EmittedMessage {
         name: String,
         payload: Value,
@@ -1521,6 +1526,11 @@ impl Scheduler {
                 self.handle_event(ev, 0);
                 false
             }
+            SchedMsg::EventFor(ev, rules) => {
+                let taint = event_taint(&ev);
+                self.dispatch_event(ev, 0, taint, Some(&rules));
+                false
+            }
             SchedMsg::EmittedMessage { name, payload, hop, tainted, taint } => {
                 if hop > MAX_MESSAGE_HOPS {
                     self.host.log(
@@ -1533,6 +1543,7 @@ impl Scheduler {
                     GateEvent::Message { name, payload, origin: MessageOrigin::Rule, tainted },
                     hop,
                     taint,
+                    None,
                 );
                 false
             }
@@ -2069,10 +2080,10 @@ impl Scheduler {
 
     fn handle_event(&mut self, ev: GateEvent, hop: u8) {
         let taint = event_taint(&ev);
-        self.dispatch_event(ev, hop, taint);
+        self.dispatch_event(ev, hop, taint, None);
     }
 
-    fn dispatch_event(&mut self, ev: GateEvent, hop: u8, taint: TaintMap) {
+    fn dispatch_event(&mut self, ev: GateEvent, hop: u8, taint: TaintMap, only: Option<&[String]>) {
         let payload = clamp_json_payload(event_to_payload(&ev));
         // PRIVACY: messages from other programs or MCP reach only triggers that opt in; never wait_for or cancel_on.
         if let GateEvent::Message { ref name, origin: MessageOrigin::Rule, tainted, .. } = ev {
@@ -2086,6 +2097,7 @@ impl Scheduler {
             .iter()
             .enumerate()
             .filter(|(_, rt)| rt.def.enabled && event_matches(&ev, &rt.def.trigger.kind))
+            .filter(|(_, rt)| only.is_none_or(|names| names.contains(&rt.def.name)))
             .map(|(i, _)| i)
             .collect();
 
