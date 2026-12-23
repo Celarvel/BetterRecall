@@ -793,8 +793,38 @@ fn wrong_passwords_are_counted_while_the_file_is_held() {
     }
     assert_eq!(PasswordCheck::Throttled, pw.verify(Some("guess")));
     assert!(pw.retry_after_seconds() > 0);
+    let pw = UnlockPassword::with_options(h.path(), Arc::new(Utc::now), 64, 1, 1);
+    assert_eq!(PasswordCheck::Throttled, pw.verify(Some("guess")), "N6: a restart of the agent gave new tries");
     drop(held);
     assert_eq!(PasswordCheck::Throttled, pw.verify(Some("correct horse")));
     pw.set("correct horse").unwrap();
     assert_eq!(PasswordCheck::Ok, pw.verify(Some("correct horse")));
+}
+
+#[test]
+fn wrong_recovery_codes_are_counted_while_the_file_is_held() {
+    let _why = br_testwhy::why!("N6: the count of wrong recovery codes was only in the recovery file, so a program that held it gave tries without a wait; the count goes into a second file then");
+    let h = TempHome::new(None);
+    let s = with_mode("dpapi");
+    let open = || {
+        let v = KeyVault::new(h.path(), settings_fn(&s), None, false);
+        v.try_load_silent().unwrap();
+        v
+    };
+    let kv = open();
+    let code = kv.create_recovery_code().unwrap();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(DataPaths::recovery_key_file(h.path()))
+        .unwrap();
+    for _ in 0..5 {
+        assert!(!kv.check_recovery_code("WRONG").unwrap());
+    }
+    let kv = open();
+    assert!(kv.recovery_retry_after_seconds() > 0);
+    drop(held);
+    assert!(!kv.check_recovery_code(&code).unwrap(), "the wait still applies");
+    let code = kv.create_recovery_code().unwrap();
+    assert!(kv.check_recovery_code(&code).unwrap());
 }

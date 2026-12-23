@@ -11,6 +11,7 @@ use chrono::{DateTime, Duration, Utc};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::atomic_file;
+use crate::crypto::key_vault::{keep_count, with_kept_count};
 use crate::crypto::{CryptoError, KeyVault};
 use crate::log::Log;
 use crate::settings_guard::ct_eq;
@@ -67,11 +68,13 @@ impl UnlockPassword {
         passes: i32,
         lanes: i32,
     ) -> Self {
+        let file = DataPaths::unlock_password_file(home);
+        let kept = with_kept_count(&file, (0, 0));
         Self {
-            file: DataPaths::unlock_password_file(home),
+            file,
             now,
             gate: Mutex::new(()),
-            unsaved: Mutex::new(None),
+            unsaved: Mutex::new((kept != (0, 0)).then_some(kept)),
             mem_kib,
             passes,
             lanes,
@@ -132,7 +135,7 @@ impl UnlockPassword {
             !pw.is_empty() && pw.encode_utf16().count() <= Self::MAX_LENGTH && matches(&rec, pw)
         });
         if ok {
-            *self.unsaved.lock().expect("unlock password count") = None;
+            self.set_unsaved(None);
             if rec.failures != 0 || rec.locked_until_ms != 0 {
                 let updated = Record {
                     failures: 0,
@@ -150,8 +153,7 @@ impl UnlockPassword {
             locked_until_ms: until,
             ..rec
         };
-        *self.unsaved.lock().expect("unlock password count") =
-            self.write(&updated).is_err().then_some((failures, until));
+        self.set_unsaved(self.write(&updated).is_err().then_some((failures, until)));
         Log::info(&format!("unlock password wrong ({failures} in a row)"));
         PasswordCheck::Wrong
     }
@@ -184,7 +186,7 @@ impl UnlockPassword {
         };
         hash_arr.zeroize();
         res?;
-        *self.unsaved.lock().expect("unlock password count") = None;
+        self.set_unsaved(None);
         Log::info("unlock password set");
         Ok(())
     }
@@ -202,11 +204,17 @@ impl UnlockPassword {
                 return Err(e);
             }
         }
+        self.set_unsaved(None);
         Log::info("unlock password removed");
         Ok(())
     }
 
-    // PRIVACY: while another program holds the file, wrong tries are counted here, so the wait still applies.
+    // PRIVACY: while another program holds the file, wrong tries are counted here and in a second file, so the wait still applies.
+    fn set_unsaved(&self, count: Option<(i32, i64)>) {
+        *self.unsaved.lock().expect("unlock password count") = count;
+        keep_count(&self.file, count);
+    }
+
     fn with_unsaved(&self, mut r: Record) -> Record {
         if let Some((failures, until)) = *self.unsaved.lock().expect("unlock password count") {
             r.failures = r.failures.max(failures);

@@ -13,6 +13,7 @@ use std::time::Duration;
 use aes_gcm::aead::AeadInPlace;
 use aes_gcm::{Aes256Gcm, KeyInit, Nonce, Tag};
 use argon2::{Algorithm, Argon2, Params, Version};
+use br_contracts::atomic_file::with_suffix;
 use br_contracts::{DataPaths, PipeNames, Settings};
 use chrono::{DateTime, Utc};
 use zeroize::{Zeroize, Zeroizing};
@@ -237,7 +238,7 @@ impl KeyVault {
         let tpm_name = tpm_key_name.unwrap_or_else(|| Self::tpm_key_name_for(home));
         let file_mode = mode_from_read(read_file_mode(&key_file));
         let (pass_failures, pass_locked_until_ms) =
-            read_pass_throttle(&throttle_file).unwrap_or((0, 0));
+            with_kept_count(&throttle_file, read_pass_throttle(&throttle_file).unwrap_or((0, 0)));
         let hello_available = Arc::new(AtomicBool::new(false));
         let hello_checked = Arc::new(AtomicBool::new(!probe_hello));
         let hello_provider: Arc<dyn HelloProvider> = if probe_hello {
@@ -564,6 +565,8 @@ impl KeyVault {
         let Some(mut rec) = read_recovery_record(&self.recovery_file) else {
             return 0;
         };
+        (rec.failures, rec.locked_until_ms) =
+            with_kept_count(&self.recovery_file, (rec.failures, rec.locked_until_ms));
         let now = (st.now)();
         if UnlockPassword::cap_lockout(&mut rec.locked_until_ms, now) {
             let _ = write_recovery_record(&self.recovery_file, &rec);
@@ -614,6 +617,7 @@ impl KeyVault {
             locked_until_ms: 0,
         };
         write_recovery_record(&self.recovery_file, &rec)?;
+        keep_count(&self.recovery_file, None);
         Log::info("recovery code created");
         Ok(code)
     }
@@ -621,6 +625,7 @@ impl KeyVault {
     pub fn remove_recovery_code(&self) -> Result<(), CryptoError> {
         let _st = self.gate.lock().expect("vault gate");
         shred_file(&self.recovery_file)?;
+        keep_count(&self.recovery_file, None);
         Log::info("recovery code removed");
         Ok(())
     }
@@ -639,6 +644,8 @@ impl KeyVault {
         let Some(mut rec) = read_recovery_record(&self.recovery_file) else {
             return Ok(None);
         };
+        (rec.failures, rec.locked_until_ms) =
+            with_kept_count(&self.recovery_file, (rec.failures, rec.locked_until_ms));
         if UnlockPassword::cap_lockout(&mut rec.locked_until_ms, now) {
             let _ = write_recovery_record(&self.recovery_file, &rec);
         }
@@ -657,7 +664,8 @@ impl KeyVault {
         let Some(key) = unwrapped else {
             rec.failures += 1;
             rec.locked_until_ms = UnlockPassword::lockout_until(rec.failures, now);
-            let _ = write_recovery_record(&self.recovery_file, &rec);
+            let unsaved = write_recovery_record(&self.recovery_file, &rec).is_err();
+            keep_count(&self.recovery_file, unsaved.then_some((rec.failures, rec.locked_until_ms)));
             Log::info(&format!(
                 "recovery code wrong ({} in a row)",
                 rec.failures
@@ -669,6 +677,7 @@ impl KeyVault {
             rec.failures = 0;
             rec.locked_until_ms = 0;
             let _ = write_recovery_record(&self.recovery_file, &rec);
+            keep_count(&self.recovery_file, None);
         }
         Ok(Some(key))
     }
@@ -832,6 +841,7 @@ impl KeyVault {
         st.pass_failures = 0;
         st.pass_locked_until_ms = 0;
         let _ = remove_file_quiet(&self.throttle_file);
+        keep_count(&self.throttle_file, None);
         self.tpm_key_at_risk.store(false, Ordering::Release);
         self.dpapi_fallback_notice.store(false, Ordering::Release);
         if was_tpm {
@@ -1137,6 +1147,8 @@ impl KeyVault {
         }
         let _ = remove_file_quiet(&self.owner_file);
         let _ = remove_file_quiet(&self.throttle_file);
+        keep_count(&self.throttle_file, None);
+        keep_count(&self.recovery_file, None);
         self.delete_own_tpm_key();
         st.key = None;
         st.file_mode = None;
@@ -1499,6 +1511,7 @@ fn note_passphrase_locked(st: &mut VaultState, ok: bool, throttle_file: &Path) {
         st.pass_locked_until_ms = 0;
         if had {
             let _ = remove_file_quiet(throttle_file);
+            keep_count(throttle_file, None);
         }
         return;
     }
@@ -1510,7 +1523,26 @@ fn note_passphrase_locked(st: &mut VaultState, ok: bool, throttle_file: &Path) {
             st.pass_failures
         ));
     }
-    let _ = write_pass_throttle(throttle_file, st.pass_failures, st.pass_locked_until_ms);
+    let unsaved = write_pass_throttle(throttle_file, st.pass_failures, st.pass_locked_until_ms).is_err();
+    keep_count(throttle_file, unsaved.then_some((st.pass_failures, st.pass_locked_until_ms)));
+}
+
+// PRIVACY: while another program holds a file, the wrong tries are kept in a second file next to it, so that a restart does not give new tries.
+pub(crate) fn keep_count(file: &Path, unsaved: Option<(i32, i64)>) {
+    let tries = with_suffix(file, ".tries");
+    let res = match unsaved {
+        Some((failures, until)) => write_pass_throttle(&tries, failures, until),
+        None if tries.exists() => fs::remove_file(&tries),
+        None => Ok(()),
+    };
+    if let Err(e) = res {
+        Log::warn_err("wrong tries not written", &format!("{:?}", e.kind()));
+    }
+}
+
+pub(crate) fn with_kept_count(file: &Path, (failures, until): (i32, i64)) -> (i32, i64) {
+    let kept = read_pass_throttle(&with_suffix(file, ".tries")).unwrap_or((0, 0));
+    (failures.max(kept.0), until.max(kept.1))
 }
 
 fn read_pass_throttle(path: &Path) -> Option<(i32, i64)> {
