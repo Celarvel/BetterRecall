@@ -36,6 +36,26 @@ pub fn is_on(f: Feature, s: &Settings) -> bool {
     feature(f, s).is_on()
 }
 
+pub fn hears(s: &Settings) -> bool {
+    is_on(Feature::Audio, s)
+}
+
+pub fn search_hint(s: &Settings) -> &'static str {
+    if hears(s) {
+        tr("Search everything you have seen or heard")
+    } else {
+        tr("Search everything you have seen")
+    }
+}
+
+pub fn ask_hint(s: &Settings) -> &'static str {
+    if hears(s) {
+        tr("Ask about anything you saw or heard...")
+    } else {
+        tr("Ask about anything you saw...")
+    }
+}
+
 pub fn key_feature(key: &str) -> Option<Feature> {
     Some(match key {
         k if k.starts_with("replay.") => Feature::InstantReplay,
@@ -115,6 +135,15 @@ mod tests {
         );
         assert_eq!(None, audio_models_reason("audio.system", &s, false));
         assert_eq!(None, audio_models_reason("audio.language", &s, true));
+    }
+
+    #[test]
+    fn hints_name_sound_only_where_it_is_recorded_f4() {
+        let _why = br_testwhy::why!("0.7.0 sandbox F4: search and AI Ask in Lite offered what you heard, but Lite records no sound");
+        let mut s = Settings::default();
+        assert!(search_hint(&s).contains("heard") && ask_hint(&s).contains("heard"));
+        s.inference.edition = "lite".to_string();
+        assert!(!search_hint(&s).contains("heard") && !ask_hint(&s).contains("heard"));
     }
 
     #[test]

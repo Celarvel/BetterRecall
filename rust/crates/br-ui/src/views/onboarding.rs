@@ -23,7 +23,7 @@ use crate::fluent::controls::{
     DropdownNav, FluentButton, FluentCheckBox, FluentDropdownButton, FluentHyperlinkButton, FluentToggleSwitch,
     fluent_card, focus_visual_shadows, render_dropdown_popup, render_fluent_text_box,
 };
-use crate::fluent::icons::{CHECKMARK_GLYPH, glyph_icon};
+use crate::fluent::icons::{CHECKMARK_GLYPH, WARNING, glyph_icon};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption, title};
 use crate::i18n::{tr, trf};
@@ -33,7 +33,7 @@ use crate::views::presence::{
     DialogEpoch, HelloPresenceOutcome, PRESENCE_CANCEL_TEXT, PresenceStart, classify_hello_presence,
     decide_presence_start, render_presence_password_dialog,
 };
-use crate::views::protections::{ProtectionContext, protection_lines};
+use crate::views::protections::{NO_UNLOCK, ProtectionContext, protection_lines};
 
 #[derive(Clone, Copy)]
 pub enum Ctl {
@@ -60,6 +60,9 @@ fn adapted_text(text: &'static str, lite: bool, hello_available: bool) -> &'stat
     match text {
         "Finds captures by their text and by what they look like." if lite => {
             "Finds captures by their text."
+        }
+        "Each MCP tool has its own switch, and new tools can read timelines, transcripts and images. Image tools always ask." if lite => {
+            "Each MCP tool has its own switch. BetterRecall Lite has no tools for images, transcripts or replays."
         }
         "Unlock again with Hello or your password." if !hello_available => {
             "Unlock again with your password."
@@ -1301,13 +1304,15 @@ impl OnboardingView {
     fn render_protections(&self, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
         let current = self.agent.settings();
         let preview = finish_settings(&current, &self.touched);
+        let pw = self.agent.password_status();
         let ctx = ProtectionContext {
             dev_active: br_contracts::developer::active_with(
                 preview.developer.mode,
                 br_contracts::developer::machine_flag_present(),
             ),
             ocr_ready: crate::views::protections::ocr_ready(&preview, &self.agent.models_list()),
-            hello_available: self.agent.password_status().hello_available,
+            hello_available: pw.hello_available,
+            password_set: pw.set,
         };
         let lines = protection_lines(&preview, ctx);
         let weak = cx.entity().downgrade();
@@ -1318,15 +1323,20 @@ impl OnboardingView {
             .child(
                 fluent_card(t).px(px(16.0)).py(px(12.0)).child(
                     v_flex().w_full().gap(px(10.0)).children(lines.into_iter().map(|l| {
+                        let (glyph, color) = if l.id == NO_UNLOCK {
+                            (WARNING, t.system_caution)
+                        } else {
+                            (CHECKMARK_GLYPH, t.accent_text_primary)
+                        };
                         h_flex()
                             .w_full()
                             .gap(px(12.0))
                             .items_start()
                             .child(
-                                glyph_icon(CHECKMARK_GLYPH, 16.0)
+                                glyph_icon(glyph, 16.0)
                                     .flex_none()
                                     .mt(px(2.0))
-                                    .text_color(t.accent_text_primary),
+                                    .text_color(color),
                             )
                             .child(body(l.text).flex_1().min_w_0().text_color(t.text_primary))
                     })),
