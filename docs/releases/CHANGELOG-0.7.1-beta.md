@@ -296,6 +296,7 @@ IDs: F15 and F16 continue the sandbox test. G1, G2, G6 to G8, T1, T2 and U2 to U
 
 - **G6** (medium, security) `21f5aff5` `5d96c5f4` `c5f0578d`: On a PC without Windows Hello a key passphrase could not be set; Save only said to unlock with Windows Hello first. Save opens a dialog for the new passphrase now. Setting it needs a check that it is you, with Windows Hello or the unlock password. A passphrase that exists is not replaced without the old one, and leaving Settings cancels the change. The new key file is read back before it replaces the old one and the TPM key is deleted. Only a key the TPM is losing can be saved without the check. Limit: see "Not done or deferred".
 - **Forgotten passphrase** (since 0.4.2) `7acbc674` `2eee5710` `a86c23dc`: With a key passphrase, the locked screen offered no recovery code, only wiping all data. Now it offers the code in the main window, the search window and the Recall Gate Editor, or says that none is set. The locked page scrolls in a small window, and typed codes and passphrases are cleared when the window hides or another window unlocks.
+- **After the recovery code** `8ff2b2e2` `e53c6df0`: A kept copy of an earlier key file is also removed when the history opens, once the key protection was changed after the copy. A key file that cannot be written has its own message. "Wrong recovery code." is shown in the language of the app.
 - **Recovery code checks** (security) `77575ae2` `a86c23dc`: A code is checked against the history before anything changes, also when it resets the unlock password. A correct code of an earlier key says "This code belongs to an earlier history." When a file of the history cannot be read, the message is "A file of your history is in use. Try again." "Delete everything" removes the recovery file before a new key is written, and tries again when the file is in use.
 - **Missing store** `77575ae2` `044a76ee`: If `store.db` is missing, a recovery code cannot be checked. The key file is then kept as `keys\datakey.bin.kept-<time>` before a new one replaces it; if it cannot be copied, it is not replaced. The kept file is deleted by "Delete everything", and by a change of Key protection when the store is there and the present key opens it.
 - **Key file in use** `044a76ee`: A key file in use is no longer called a wrong passphrase. Read-only key files can be deleted.
@@ -345,8 +346,8 @@ IDs: F15 and F16 continue the sandbox test. G1, G2, G6 to G8, T1, T2 and U2 to U
 
 ## Checked
 
-- Code: `59aee6ad`; after the full run only `f972e02d` (one error message of the player).
-- Full run at `59aee6ad`: 2976 passed, 0 failed, 23 ignored (one test passed on its own only), clippy clean, conformance 44 passed, 0 failed.
+- Code: `e53c6df0`; after the full run only docs changed.
+- Full run at `e53c6df0`: 3017 passed, 0 failed, 23 ignored, clippy clean, conformance 44 passed, 0 failed.
 - Earlier full run at `a9824a3d`: 2917 passed, 0 failed; clippy clean; conformance 44 passed, 0 failed.
 - Optiplex, first pass with `1f5335df`: update from 0.7.0, refused downgrade, pause by an AI client, menus, export, long rule prompt, text recognition in five languages, Lite install, guide, search, MCP tools and greyed settings passed.
 - Not tested by hand: the fixes after the first pass and the checks in `docs\v0.7.1-plan.md`, after those of 0.7.0.
