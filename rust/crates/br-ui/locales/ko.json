@@ -560,7 +560,7 @@
  "Description ({0})": "설명 ({0})",
  "Desktop duplication keeps failing, so Windows screen capture is used instead. This goes away by itself when desktop duplication works again.": "데스크톱 복제가 계속 실패하여 대신 Windows 화면 캡처를 사용합니다. 데스크톱 복제가 다시 작동하면 이 알림은 자동으로 사라집니다.",
  "Destination: {0}": "대상: {0}",
- "Destroys the encryption key and deletes every capture, keyframe, transcript and saved replay, all AI chats, all Recall Gate rules with their saved variables, the search history and the audit log. Nothing can be recovered.": "암호화 키를 파기하고 모든 캡처, 키프레임, 음성 기록, 저장된 리플레이, 모든 AI 채팅, 모든 Recall Gate 규칙과 저장된 변수, 검색 기록, 감사 로그를 삭제합니다. 복구할 수 없습니다.",
+ "Destroys the encryption key and deletes every capture, keyframe, transcript and saved replay, all AI chats, all Recall Gate rules with their saved variables, the search history and the audit log. Nothing can be recovered. Settings, downloaded models, the unlock password and saved keys for AI and integrations stay.": "암호화 키를 파기하고 모든 캡처, 키프레임, 음성 기록, 저장된 리플레이, 모든 AI 채팅, 모든 Recall Gate 규칙과 저장된 변수, 검색 기록, 감사 로그를 삭제합니다. 복구할 수 없습니다. 설정, 다운로드한 모델, 잠금 해제 비밀번호, AI 및 통합용으로 저장된 키는 유지됩니다.",
  "Details": "세부 정보",
  "Detect": "감지",
  "Detect found no server.": "감지에서 서버를 찾지 못했습니다.",

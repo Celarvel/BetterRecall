@@ -560,7 +560,7 @@
  "Description ({0})": "Beschreibung ({0})",
  "Desktop duplication keeps failing, so Windows screen capture is used instead. This goes away by itself when desktop duplication works again.": "Die Desktop-Duplizierung schlägt wiederholt fehl, daher wird stattdessen die Windows-Bildschirmaufnahme verwendet. Dieser Hinweis verschwindet von selbst, sobald die Desktop-Duplizierung wieder funktioniert.",
  "Destination: {0}": "Ziel: {0}",
- "Destroys the encryption key and deletes every capture, keyframe, transcript and saved replay, all AI chats, all Recall Gate rules with their saved variables, the search history and the audit log. Nothing can be recovered.": "Zerstört den Verschlüsselungsschlüssel und löscht alle Aufnahmen, Keyframes, Transkripte und gespeicherten Replays, alle KI-Chats, alle Recall Gate-Regeln mit ihren gespeicherten Variablen, den Suchverlauf und das Audit-Protokoll. Nichts ist wiederherstellbar.",
+ "Destroys the encryption key and deletes every capture, keyframe, transcript and saved replay, all AI chats, all Recall Gate rules with their saved variables, the search history and the audit log. Nothing can be recovered. Settings, downloaded models, the unlock password and saved keys for AI and integrations stay.": "Zerstört den Verschlüsselungsschlüssel und löscht alle Aufnahmen, Keyframes, Transkripte und gespeicherten Replays, alle KI-Chats, alle Recall Gate-Regeln mit ihren gespeicherten Variablen, den Suchverlauf und das Audit-Protokoll. Nichts ist wiederherstellbar. Einstellungen, heruntergeladene Modelle, das Entsperrpasswort und gespeicherte Schlüssel für KI und Integrationen bleiben erhalten.",
  "Details": "Details",
  "Detect": "Erkennen",
  "Detect found no server.": "Die Erkennung hat keinen Server gefunden.",

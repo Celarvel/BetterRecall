@@ -560,7 +560,7 @@
 "Description ({0})",
 "Desktop duplication keeps failing, so Windows screen capture is used instead. This goes away by itself when desktop duplication works again.",
 "Destination: {0}",
-"Destroys the encryption key and deletes every capture, keyframe, transcript and saved replay, all AI chats, all Recall Gate rules with their saved variables, the search history and the audit log. Nothing can be recovered.",
+"Destroys the encryption key and deletes every capture, keyframe, transcript and saved replay, all AI chats, all Recall Gate rules with their saved variables, the search history and the audit log. Nothing can be recovered. Settings, downloaded models, the unlock password and saved keys for AI and integrations stay.",
 "Details",
 "Detect",
 "Detect found no server.",

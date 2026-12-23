@@ -1628,7 +1628,7 @@ impl Render for DangerZoneView {
                                                     .text_color(t.text_primary),
                                             )
                                             .child(
-                                                body(tr("Destroys the encryption key and deletes every capture, keyframe, transcript and saved replay, all AI chats, all Recall Gate rules with their saved variables, the search history and the audit log. Nothing can be recovered."))
+                                                body(tr("Destroys the encryption key and deletes every capture, keyframe, transcript and saved replay, all AI chats, all Recall Gate rules with their saved variables, the search history and the audit log. Nothing can be recovered. Settings, downloaded models, the unlock password and saved keys for AI and integrations stay."))
                                                     .text_color(t.text_secondary),
                                             )
                                             .children(closed_bar)
