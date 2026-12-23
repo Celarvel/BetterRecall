@@ -1176,7 +1176,13 @@ mod program_io_tests {
             for hold_ms in [0u64, 0, 2_500] {
                 let (mut conn, _) = server.accept().unwrap();
                 let mut buf = [0u8; 4096];
-                let _ = conn.read(&mut buf);
+                let mut asked = Vec::new();
+                while !asked.ends_with(if asked.starts_with(b"POST") { b"\r\n\r\n{}" } else { &b"\r\n\r\n"[..] }) {
+                    match conn.read(&mut buf) {
+                        Ok(n) if n > 0 => asked.extend_from_slice(&buf[..n]),
+                        _ => break,
+                    }
+                }
                 let _ = conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n{\"a\":1}");
                 let _ = conn.flush();
                 std::thread::sleep(Duration::from_millis(hold_ms));
