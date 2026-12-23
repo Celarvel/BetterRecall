@@ -45,6 +45,10 @@ impl GateMainView {
         self.gate.update(cx, |v, cx| v.reload(cx));
     }
 
+    pub fn reload_after_unlock(&mut self, cx: &mut Context<Self>) {
+        self.gate.update(cx, |v, cx| v.reload_after_change(cx));
+    }
+
     pub fn set_active(&mut self, on: bool, cx: &mut Context<Self>) {
         self.gate.update(cx, |v, _| v.set_on_page(on));
     }

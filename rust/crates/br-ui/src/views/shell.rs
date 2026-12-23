@@ -663,7 +663,7 @@ impl MainShell {
                 .update(cx, |v, cx| v.reload(self.danger_wipe_mode, window, cx)),
             Page::Audit => self.audit_view.update(cx, |v, cx| v.reload(cx)),
             Page::Mcp => self.mcp_view.update(cx, |v, cx| v.refresh(cx)),
-            Page::Gate => self.gate_main.update(cx, |v, cx| v.reload(cx)),
+            Page::Gate => self.gate_main.update(cx, |v, cx| v.reload_after_unlock(cx)),
             Page::Settings => self.refresh_mcp_settings_if_shown(cx),
             _ => {}
         }

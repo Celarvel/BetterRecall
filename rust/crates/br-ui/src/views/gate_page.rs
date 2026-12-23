@@ -302,7 +302,7 @@ impl GateView {
         .detach();
     }
 
-    fn reload_after_change(&mut self, cx: &mut Context<Self>) {
+    pub fn reload_after_change(&mut self, cx: &mut Context<Self>) {
         self.reload(cx);
         cx.spawn(async move |weak, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
@@ -1726,6 +1726,9 @@ impl Render for GateView {
                 false,
             ),
         };
+        let locked = self.agent.status().locked;
+        let paused = paused && locked;
+        let hidden_by_lock = locked && self.list.rules.is_empty();
         let status_line = trf("{0}, {1} on", &[&trn(rule_count as i64, "1 rule", "{0} rules"), &enabled_count]);
 
         let rules_els: Vec<AnyElement> = self
@@ -1828,7 +1831,7 @@ impl Render for GateView {
                     .items_center()
                     .flex_wrap()
                     .gap(px(10.0))
-                    .child(body(status_line).text_color(t.text_primary))
+                    .when(!hidden_by_lock, |row| row.child(body(status_line).text_color(t.text_primary)))
                     .when(paused, |row| {
                         row.child(
                             caption(tr("Paused while BetterRecall is locked"))
@@ -1886,7 +1889,11 @@ impl Render for GateView {
             )
             .when(rules_els.is_empty(), |col| {
                 col.child(
-                    body(tr("No rules yet. Open the editor to add one."))
+                    body(if hidden_by_lock {
+                        tr("Unlock BetterRecall to see your rules.")
+                    } else {
+                        tr("No rules yet. Open the editor to add one.")
+                    })
                         .text_color(t.text_secondary)
                         .py(px(8.0)),
                 )
