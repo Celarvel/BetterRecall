@@ -52,7 +52,7 @@ Symptom: the dim behind a dialog flashed when only the status bar was drawn agai
 
 Cause: gpui-ce keeps the output of page views between frames. In a frame where only the shell renders, the page with the dialog is skipped, so the shell read "no dialog" for that frame.
 
-Fix: a new method marks every kept view to render again in the frame being drawn, without scheduling another frame. The shell calls it when a dialog was shown in the last frame or opens in this one.
+Fix: a new method marks every kept view to render again in the frame being drawn, without scheduling another frame. The shell calls it when a modal dialog was shown in the last frame, while the window shows a question of its own, and once when the full-window viewer or player opens.
 
 ## 6. Only the image formats BetterRecall uses (0.8.0)
 

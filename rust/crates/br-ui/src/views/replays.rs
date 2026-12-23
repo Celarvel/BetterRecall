@@ -142,6 +142,10 @@ impl ReplaysView {
         self.focus_handle.clone()
     }
 
+    pub fn player_fills_window(&self, cx: &gpui::App) -> bool {
+        matches!(self.dialog, Some(ReplayDialog::InAppPlayer { .. })) && self.in_app_player.read(cx).is_full_window()
+    }
+
     pub fn set_link(&mut self, link: Option<String>, cx: &mut Context<Self>) {
         self.pending_link = link.as_deref().and_then(parse_replay_link);
         self.away = false;
