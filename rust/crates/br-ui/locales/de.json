@@ -356,7 +356,7 @@
  "Capture and search": "Aufnahme & Suche",
  "Capture details to share": "Zu teilende Aufnahmedetails",
  "Capture id": "Aufnahme-ID",
- "Capture is paused while BetterRecall tests this PC. It resumes when the test is done, with the new settings.": "Die Aufnahme ist pausiert, während BetterRecall diesen PC testet. Sie läuft nach dem Test mit den neuen Einstellungen weiter.",
+ "Capture is paused while BetterRecall tests this PC. It resumes when the test is done. The proposed settings are used only after you apply them.": "Die Aufnahme ist pausiert, während BetterRecall diesen PC testet. Sie läuft nach dem Test weiter. Die vorgeschlagenen Einstellungen gelten erst, wenn Sie sie übernehmen.",
  "Capture is paused. BetterRecall tries again every 30 seconds. If this stays, check the log in the logs folder.": "Aufnahme angehalten. BetterRecall versucht es alle 30 Sekunden erneut. Prüfen Sie sonst das Protokoll im Ordner logs.",
  "Capture is paused: storage limit": "Aufnahme angehalten: Speicherlimit",
  "Capture keyframes": "Keyframes aufnehmen",

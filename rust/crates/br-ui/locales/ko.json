@@ -356,7 +356,7 @@
  "Capture and search": "캡처 및 검색",
  "Capture details to share": "공유할 캡처 세부 정보",
  "Capture id": "캡처 ID",
- "Capture is paused while BetterRecall tests this PC. It resumes when the test is done, with the new settings.": "BetterRecall이 이 PC를 테스트하는 동안 캡처가 일시 중지됩니다. 테스트가 끝나면 새 설정으로 다시 시작합니다.",
+ "Capture is paused while BetterRecall tests this PC. It resumes when the test is done. The proposed settings are used only after you apply them.": "BetterRecall이 이 PC를 테스트하는 동안 캡처가 일시 중지됩니다. 테스트가 끝나면 다시 시작합니다. 제안된 설정은 적용한 후에만 사용됩니다.",
  "Capture is paused. BetterRecall tries again every 30 seconds. If this stays, check the log in the logs folder.": "캡처가 일시 중지되었습니다. 30초마다 다시 시도합니다. 문제가 계속되면 logs 폴더의 로그를 확인하세요.",
  "Capture is paused: storage limit": "캡처 일시 중지됨: 저장소 한도",
  "Capture keyframes": "키프레임 캡처",

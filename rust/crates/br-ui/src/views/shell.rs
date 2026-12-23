@@ -2065,7 +2065,7 @@ impl Render for MainShell {
                     "main-bench-bar",
                     InfoBarSeverity::Warning,
                     "",
-                    tr("Capture is paused while BetterRecall tests this PC. It resumes when the test is done, with the new settings."),
+                    tr("Capture is paused while BetterRecall tests this PC. It resumes when the test is done. The proposed settings are used only after you apply them."),
                 )
                 .closable(false)
                 .available_width(bar_avail_w)
