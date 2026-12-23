@@ -152,6 +152,7 @@ pub struct KeyVault {
     hello_checked: Arc<AtomicBool>,
     tpm_key_at_risk: AtomicBool,
     tpm_key_lost: AtomicBool,
+    key_file_unkept: AtomicBool,
     own_file: Mutex<Vec<u8>>,
     dpapi_fallback_notice: AtomicBool,
     wrong_account: AtomicBool,
@@ -287,6 +288,7 @@ impl KeyVault {
             hello_checked,
             tpm_key_at_risk: AtomicBool::new(false),
             tpm_key_lost: AtomicBool::new(false),
+            key_file_unkept: AtomicBool::new(false),
             own_file: Mutex::new(Vec::new()),
             dpapi_fallback_notice: AtomicBool::new(false),
             wrong_account: AtomicBool::new(false),
@@ -739,21 +741,77 @@ impl KeyVault {
             .collect()
     }
 
-    fn keep_key_file(&self) -> io::Result<()> {
+    fn opens_without_asking(&self, file: &[u8], key: &SecureKey) -> bool {
+        let opened = match file.get(4) {
+            Some(&3) => unwrap_dpapi(self.dpapi_provider().as_ref(), file, false).ok(),
+            Some(&1 | &Self::SEALED_BYTE) => unwrap_tpm(self.tpm_provider().as_ref(), file, false).ok(),
+            _ => None,
+        };
+        opened.is_some_and(|k| match (k.derive(STORE_LABEL, 32), key.derive(STORE_LABEL, 32)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        })
+    }
+
+    // PRIVACY: a kept file may hold the only key of a store that is missing now, or an old wrap that still opens the present key. After a change of the protection it goes only when the store is here and the present key opens it.
+    fn protection_changed(&self, key: &SecureKey, was_tpm: bool, now: &str) {
+        let mut dropped = false;
+        let kept = self.kept_key_files();
+        if !kept.is_empty() {
+            let fits = key
+                .derive(STORE_LABEL, 32)
+                .is_ok_and(|label| matches!(key_fits(&DataPaths::store_db(&self.home), &label), Ok(Some(true))));
+            for p in kept.iter().filter(|_| fits) {
+                match shred_file_with_retries(p, 5) {
+                    Ok(()) => dropped = true,
+                    Err(e) => Log::warn_err("a kept key file could not be deleted after the protection changed", &e.to_string()),
+                }
+            }
+            if !fits {
+                Log::warn("kept key files stay: the store is missing, or the present key does not open it");
+            }
+        }
+        if now != Self::MODE_TPM && (was_tpm || dropped) {
+            self.delete_unused_tpm_key();
+        }
+    }
+
+    fn delete_unused_tpm_key(&self) {
+        let needed = |p: &PathBuf| fs::read(p).map_or(true, |b| b.starts_with(&Self::MAGIC) && b.get(4) == Some(&1));
+        if self.kept_key_files().iter().any(needed) {
+            Log::info("TPM key kept: a kept key file needs it");
+            return;
+        }
+        self.delete_own_tpm_key();
+    }
+
+    fn keep_before_rewrap(&self, key: &SecureKey) -> io::Result<()> {
+        if self.key_file_unkept.load(Ordering::Acquire) {
+            self.keep_key_file(key)?;
+            self.key_file_unkept.store(false, Ordering::Release);
+        }
+        Ok(())
+    }
+
+    fn keep_key_file(&self, key: &SecureKey) -> io::Result<()> {
         let bytes = match fs::read(&self.key_file) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             r => r?,
         };
-        if self.kept_key_files().iter().any(|p| fs::read(p).is_ok_and(|b| b == bytes)) {
+        if self.opens_without_asking(&bytes, key)
+            || self.kept_key_files().iter().any(|p| fs::read(p).is_ok_and(|b| b == bytes))
+        {
             return Ok(());
         }
         let name = format!("{}{}", Self::KEPT_KEY_PREFIX, Utc::now().timestamp_millis());
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(self.key_file.with_file_name(&name))?;
-        f.write_all(&bytes)?;
-        f.sync_all()?;
+        let copy = self.key_file.with_file_name(&name);
+        let mut f = OpenOptions::new().write(true).create_new(true).open(&copy)?;
+        let written = f.write_all(&bytes).and_then(|()| f.sync_all());
+        drop(f);
+        if let Err(e) = written {
+            let _ = shred_file(&copy);
+            return Err(e);
+        }
         Log::warn(&format!("the store is missing, so the recovery code could not be checked; the key file is kept as {name}"));
         Ok(())
     }
@@ -816,9 +874,11 @@ impl KeyVault {
         let Some(key) = self.recovery_unwrap_counted(&st, code)? else {
             return Ok(false);
         };
-        if !self.proves_key_of_the_data(&st, &key)? {
-            self.keep_key_file()?;
-        }
+        let proven = self.proves_key_of_the_data(&st, &key)?;
+        let kept = proven || self.keep_key_file(&key).inspect_err(|e| {
+            Log::warn_err("the key file could not be copied, so it is not replaced; the key stays in memory", &e.to_string());
+        }).is_ok();
+        self.key_file_unkept.store(!kept, Ordering::Release);
 
         let _ = self.refresh_unreadable_locked(&mut st);
         let mut configured = (self.settings)().security.key_protection;
@@ -830,6 +890,7 @@ impl KeyVault {
         }
         let mut final_mode = st.file_mode.unwrap_or(Self::MODE_DPAPI);
         match configured.as_str() {
+            _ if !kept => {}
             Self::MODE_TPM => match self.write_wrapped(&key, Self::MODE_TPM, None) {
                 Ok(()) => {
                     final_mode = Self::MODE_TPM;
@@ -974,7 +1035,9 @@ impl KeyVault {
                     "Data key not loaded.".to_string(),
                 ));
             };
+            self.keep_before_rewrap(key)?;
             self.write_wrapped(key, Self::MODE_PASSPHRASE, Some(passphrase))?;
+            self.protection_changed(key, was_tpm, Self::MODE_PASSPHRASE);
         }
         st.file_mode = Some(Self::MODE_PASSPHRASE);
         st.pass_failures = 0;
@@ -982,9 +1045,6 @@ impl KeyVault {
         let _ = remove_file_quiet(&self.throttle_file);
         self.tpm_key_at_risk.store(false, Ordering::Release);
         self.dpapi_fallback_notice.store(false, Ordering::Release);
-        if was_tpm {
-            self.delete_own_tpm_key();
-        }
         Log::info("data key re-wrapped with passphrase (rescue)");
         Ok(())
     }
@@ -1009,7 +1069,7 @@ impl KeyVault {
                     return Ok(false);
                 }
                 let key = SecureKey::random(iso)?;
-                self.delete_earlier_recovery()?;
+                self.delete_earlier_key_files()?;
                 self.write_wrapped(&key, mode, None)?;
                 self.wrong_account.store(false, Ordering::Release);
                 st.tpm_transient_attempts = 0;
@@ -1103,28 +1163,28 @@ impl KeyVault {
     }
 
     pub fn unlock_with_passphrase(&self, passphrase: &str) -> bool {
+        self.try_unlock_with_passphrase(passphrase).unwrap_or(false)
+    }
+
+    pub fn try_unlock_with_passphrase(&self, passphrase: &str) -> Result<bool, CryptoError> {
         if passphrase.is_empty() {
-            return false;
+            return Ok(false);
         }
         let mut st = self.gate.lock().expect("vault gate");
         if cap_pass_lockout_locked(&mut st) {
             let _ = write_pass_throttle(&self.throttle_file, st.pass_failures, st.pass_locked_until_ms);
         }
         if (st.now)().timestamp_millis() < st.pass_locked_until_ms {
-            return false;
+            return Ok(false);
         }
-        if st.key.is_none()
-            && (self.retry_doomed_locked(&mut st).is_err()
-                || self.refresh_unreadable_locked(&mut st).is_err())
-        {
-            return false;
+        if st.key.is_none() {
+            self.retry_doomed_locked(&mut st)?;
+            self.refresh_unreadable_locked(&mut st)?;
         }
         let s = (self.settings)();
         if st.key.is_some() {
             if st.file_mode == Some(Self::MODE_PASSPHRASE) {
-                let Ok(bytes) = fs::read(&self.key_file) else {
-                    return false;
-                };
+                let bytes = fs::read(&self.key_file)?;
                 let ok = unwrap_passphrase(&bytes, passphrase, false)
                     .ok()
                     .flatten()
@@ -1133,70 +1193,55 @@ impl KeyVault {
                 if ok {
                     self.ensure_owner_sid_written();
                 }
-                return ok;
+                return Ok(ok);
             }
             if s.security.key_protection == Self::MODE_PASSPHRASE {
                 if !Self::valid_new_passphrase(passphrase) {
-                    return false;
+                    return Ok(false);
                 }
                 let was_tpm = st.file_mode == Some(Self::MODE_TPM);
-                let res = st
-                    .key
-                    .as_ref()
-                    .ok_or_else(|| CryptoError::InvalidState("No key".to_string()))
-                    .and_then(|k| self.write_wrapped(k, Self::MODE_PASSPHRASE, Some(passphrase)));
-                if res.is_err() {
-                    return false;
+                if let Some(k) = &st.key {
+                    self.keep_before_rewrap(k)?;
+                    self.write_wrapped(k, Self::MODE_PASSPHRASE, Some(passphrase))?;
+                    self.protection_changed(k, was_tpm, Self::MODE_PASSPHRASE);
                 }
                 st.file_mode = Some(Self::MODE_PASSPHRASE);
                 self.tpm_key_at_risk.store(false, Ordering::Release);
-                if was_tpm {
-                    self.delete_own_tpm_key();
-                }
                 Log::info("data key re-wrapped with passphrase");
-                return true;
+                return Ok(true);
             }
-            return false;
+            return Ok(false);
         }
 
         if st.file_mode.is_none() {
             if self.data_exists() || !Self::valid_new_passphrase(passphrase) {
-                return false;
+                return Ok(false);
             }
-            let Ok(key) = SecureKey::random(s.security.memory_isolation) else {
-                return false;
-            };
-            if self.delete_earlier_recovery().is_err()
-                || self
-                    .write_wrapped(&key, Self::MODE_PASSPHRASE, Some(passphrase))
-                    .is_err()
-            {
-                return false;
-            }
+            let key = SecureKey::random(s.security.memory_isolation)?;
+            self.delete_earlier_key_files()?;
+            self.write_wrapped(&key, Self::MODE_PASSPHRASE, Some(passphrase))?;
             self.set_loaded_locked(&mut st, key, Self::MODE_PASSPHRASE);
             Log::info("data key created, protection passphrase");
-            return true;
+            return Ok(true);
         }
 
         if st.file_mode != Some(Self::MODE_PASSPHRASE) {
-            return false;
+            return Ok(false);
         }
-        let Ok(bytes) = fs::read(&self.key_file) else {
-            return false;
-        };
+        let bytes = fs::read(&self.key_file)?;
         let unwrapped = unwrap_passphrase(&bytes, passphrase, s.security.memory_isolation)
             .ok()
             .flatten();
         note_passphrase_locked(&mut st, unwrapped.is_some(), &self.throttle_file);
         let Some(key) = unwrapped else {
             Log::info("passphrase unlock failed");
-            return false;
+            return Ok(false);
         };
         self.set_loaded_locked(&mut st, key, Self::MODE_PASSPHRASE);
         self.ensure_owner_sid_written();
         Log::info("data key unlocked with passphrase");
         self.migrate_if_needed_locked(&mut st, false);
-        true
+        Ok(true)
     }
 
     pub fn migrate_if_needed(&self) {
@@ -1234,15 +1279,17 @@ impl KeyVault {
             ));
             return;
         }
-        match self.write_wrapped(key, want, None) {
+        let written = self
+            .keep_before_rewrap(key)
+            .map_err(CryptoError::from)
+            .and_then(|()| self.write_wrapped(key, want, None));
+        match written {
             Ok(()) => {
                 Log::info(&format!(
                     "data key re-wrapped from {} to {want}",
                     prev.unwrap_or("none")
                 ));
-                if prev == Some(Self::MODE_TPM) {
-                    self.delete_own_tpm_key();
-                }
+                self.protection_changed(key, prev == Some(Self::MODE_TPM), want);
                 self.tpm_key_at_risk.store(false, Ordering::Release);
                 st.file_mode = Some(want);
             }
@@ -1319,10 +1366,10 @@ impl KeyVault {
         result
     }
 
-    // PRIVACY: called before a new data key is written, so the code of an earlier key never lies next to it.
-    fn delete_earlier_recovery(&self) -> io::Result<()> {
-        shred_file(&self.recovery_file).inspect_err(|e| {
-            Log::warn_err("no new data key: the recovery file of an earlier key could not be deleted (in use)", &e.to_string());
+    // PRIVACY: called before a new data key is written, so neither the code nor a kept file of an earlier key lies next to it.
+    fn delete_earlier_key_files(&self) -> io::Result<()> {
+        self.shred_key_files(1).inspect_err(|e| {
+            Log::warn_err("no new data key: a file of an earlier key could not be deleted (in use)", &e.to_string());
         })
     }
 
@@ -1645,7 +1692,7 @@ impl KeyVault {
                     .map(|b| b.get(4) == Some(&Self::SEALED_BYTE))
                     .unwrap_or(false);
                 if sealed {
-                    self.delete_own_tpm_key();
+                    self.delete_unused_tpm_key();
                     Log::info("data key resealed in the TPM (RSA key wrap removed)");
                 }
             }
@@ -1870,7 +1917,14 @@ fn shred_file(path: &Path) -> io::Result<()> {
     if !path.exists() {
         return Ok(());
     }
-    let len = fs::metadata(path)?.len() as usize;
+    let meta = fs::metadata(path)?;
+    let mut access = meta.permissions();
+    if access.readonly() {
+        #[allow(clippy::permissions_set_readonly_false)]
+        access.set_readonly(false);
+        fs::set_permissions(path, access)?;
+    }
+    let len = meta.len() as usize;
     let mut junk = vec![0u8; len.max(64)];
     win32::fill_random(&mut junk);
     {

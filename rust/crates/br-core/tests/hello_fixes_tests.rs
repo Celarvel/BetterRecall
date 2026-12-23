@@ -805,6 +805,142 @@ fn an_unchecked_code_never_costs_a_good_key_file_r1() {
 }
 
 #[test]
+fn a_kept_key_file_goes_with_the_next_protection_change_w1() {
+    let _why = br_testwhy::why!("fix071-recovery review W1: a kept key file outlived later changes of the protection, so an old passphrase or an old Windows wrap still opened the key; it goes when the store is here and the present key opens it, and stays while it may be the only key of a missing store");
+    let tpm = Arc::new(FakeTpm::default());
+    let c = clock();
+    let h = TempHome::new(None);
+    let v = Arc::new(vault(&h, "passphrase", &tpm, SID_A, &c));
+    assert!(v.unlock_with_passphrase("my-long-passphrase"));
+    let code = v.create_recovery_code().unwrap();
+    open_store(&h, &v).unwrap().close();
+    let db = DataPaths::store_db(h.path());
+    let away = db.with_extension("away");
+    fs::rename(&db, &away).unwrap();
+    let v = vault(&h, "dpapi", &tpm, SID_A, &c);
+    assert!(v.unlock_with_recovery_code(&code).unwrap());
+    assert_eq!(1, kept_keys(&h).len(), "a passphrase cannot be tried without asking");
+    fs::rename(&away, &db).unwrap();
+    v.migrate_approved();
+    assert_eq!(KeyVault::MODE_DPAPI, v.protection());
+    assert!(kept_keys(&h).is_empty(), "the old passphrase opens nothing any more");
+
+    fs::rename(&db, &away).unwrap();
+    let v = vault(&h, "dpapi", &tpm, SID_A, &c);
+    assert!(v.unlock_with_recovery_code(&code).unwrap());
+    assert!(kept_keys(&h).is_empty(), "no copy of a file with the same key");
+
+    let (code, record) = earlier_code(&tpm, &c);
+    let good = fs::read(DataPaths::key_file(h.path())).unwrap();
+    fs::write(DataPaths::recovery_key_file(h.path()), &record).unwrap();
+    let v = vault(&h, "dpapi", &tpm, SID_A, &c);
+    assert!(v.unlock_with_recovery_code(&code).unwrap());
+    v.rewrap_to_passphrase("another-passphrase").unwrap();
+    assert_eq!(vec![good.clone()], kept_keys(&h), "the store is missing");
+    fs::rename(&away, &db).unwrap();
+    v.migrate_approved();
+    assert_eq!(KeyVault::MODE_DPAPI, v.protection());
+    assert_eq!(vec![good], kept_keys(&h), "the present key does not open the store");
+}
+
+#[test]
+fn the_tpm_key_of_a_kept_key_file_stays_w1() {
+    let _why = br_testwhy::why!("fix071-recovery review W1: a kept file with a TPM wrap is worth nothing when a later change of the protection deletes the TPM key it needs");
+    let tpm = Arc::new(FakeTpm::default());
+    let c = clock();
+    let (code, record) = earlier_code(&tpm, &c);
+    let h = TempHome::new(None);
+    let v = vault(&h, "tpm", &tpm, SID_A, &c);
+    assert!(v.try_load_silent().unwrap());
+    fs::write(DataPaths::recovery_key_file(h.path()), &record).unwrap();
+    let v = vault(&h, "tpm", &tpm, SID_A, &c);
+    assert!(v.unlock_with_recovery_code(&code).unwrap());
+    v.rewrap_to_passphrase("another-passphrase").unwrap();
+    assert_eq!(1, kept_keys(&h).len());
+    assert!(tpm.deleted.lock().unwrap().is_empty());
+    v.destroy_key().unwrap();
+    assert!(kept_keys(&h).is_empty());
+    assert_eq!(1, tpm.deleted.lock().unwrap().len());
+}
+
+#[test]
+fn a_new_data_key_never_meets_a_kept_key_file_w2() {
+    let _why = br_testwhy::why!("fix071-recovery review W2, W4: a kept file of an earlier key stayed next to a new data key, and a read-only recovery file could never be deleted, so no key was made; both go first");
+    let tpm = Arc::new(FakeTpm::default());
+    let c = clock();
+    let (_, record) = earlier_code(&tpm, &c);
+    let h = TempHome::new(None);
+    let key_file = DataPaths::key_file(h.path());
+    let recovery = DataPaths::recovery_key_file(h.path());
+    let kept = key_file.with_file_name("datakey.bin.kept-1");
+    fs::create_dir_all(key_file.parent().unwrap()).unwrap();
+    fs::write(&recovery, &record).unwrap();
+    let mut access = fs::metadata(&recovery).unwrap().permissions();
+    access.set_readonly(true);
+    fs::set_permissions(&recovery, access).unwrap();
+    fs::write(&kept, b"old").unwrap();
+    let v = vault(&h, "dpapi", &tpm, SID_A, &c);
+    let held = hold(&kept);
+    assert!(v.try_load_silent().is_err());
+    assert!(!key_file.exists());
+    drop(held);
+    assert!(v.try_load_silent().unwrap());
+    assert!(!kept.exists() && !recovery.exists());
+}
+
+#[test]
+fn a_key_file_that_cannot_be_copied_is_not_replaced_w3() {
+    let _why = br_testwhy::why!("fix071-recovery review W3: when the key file could not be copied the recovery code was refused; the key is loaded and the file stays as it is until a copy works");
+    struct LetGo(Arc<Mutex<Option<fs::File>>>);
+    impl DpapiProvider for LetGo {
+        fn protect(&self, data: &[u8], description: &str) -> Result<Vec<u8>, u32> {
+            self.0.lock().unwrap().take();
+            br_core::crypto::Win32DpapiProvider.protect(data, description)
+        }
+        fn unprotect(&self, blob: &[u8]) -> Result<Vec<u8>, u32> {
+            br_core::crypto::Win32DpapiProvider.unprotect(blob)
+        }
+    }
+    let tpm = Arc::new(FakeTpm::default());
+    let c = clock();
+    let (code, record) = earlier_code(&tpm, &c);
+    let h = TempHome::new(None);
+    assert!(vault(&h, "dpapi", &tpm, SID_A, &c).try_load_silent().unwrap());
+    let key_file = DataPaths::key_file(h.path());
+    let good = fs::read(&key_file).unwrap();
+    fs::write(DataPaths::recovery_key_file(h.path()), &record).unwrap();
+    let v = vault(&h, "dpapi", &tpm, SID_A, &c);
+    let held = Arc::new(Mutex::new(Some(hold(&key_file))));
+    v.set_dpapi_provider_for_test(Arc::new(LetGo(held.clone())));
+    assert!(v.unlock_with_recovery_code(&code).unwrap());
+    assert!(v.rewrap_to_passphrase("another-passphrase").is_err());
+    drop(held.lock().unwrap().take());
+    assert!(v.key_loaded());
+    assert_eq!(good, fs::read(&key_file).unwrap());
+    assert!(kept_keys(&h).is_empty());
+    v.rewrap_to_passphrase("another-passphrase").unwrap();
+    assert_eq!(vec![good], kept_keys(&h));
+}
+
+#[test]
+fn a_key_file_in_use_is_not_a_wrong_passphrase_w4() {
+    let _why = br_testwhy::why!("fix071-recovery review W4: while another program held the key file the right passphrase was called wrong");
+    let f = PortFixture::with_opts(common::ports::PortFixtureOpts {
+        key_protection: "passphrase",
+        load_silent: false,
+        ..Default::default()
+    });
+    assert!(f.vault.unlock_with_passphrase("my-long-passphrase"));
+    f.agent.unlocked.store(false, Ordering::Release);
+    let mut ui = PortFixture::ui();
+    let held = hold(&DataPaths::key_file(f.home.path()));
+    assert_eq!(CommandProcessor::ERR_RECOVERY_BUSY, f.call(&mut ui, "unlock my-long-passphrase").2.unwrap());
+    drop(held);
+    assert!(f.call(&mut ui, "unlock my-long-passphrase").0);
+    assert_eq!(CommandProcessor::ERR_WRONG_PASSPHRASE, f.call(&mut ui, "unlock my-wrong-passphrase").2.unwrap());
+}
+
+#[test]
 fn an_earlier_code_does_not_reset_the_unlock_password_r2() {
     let _why = br_testwhy::why!("fix070-recovery review R2: a password reset took the code of an earlier data key; it is checked against the data like the recovery unlock");
     let (code, record) = earlier_code(&Arc::new(FakeTpm::default()), &clock());
