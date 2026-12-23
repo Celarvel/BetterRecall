@@ -2032,24 +2032,11 @@ pub fn render_context_menu(
     flyout: AnyElement,
     close: impl Fn(&mut App) + 'static,
 ) -> AnyElement {
-    let close = Rc::new(close);
-    let close_right = close.clone();
-    div()
-        .id(scrim_id)
-        .absolute()
-        .inset_0()
-        .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| close(cx))
-        .on_mouse_down(gpui::MouseButton::Right, move |_, _, cx| close_right(cx))
-        .child(
-            deferred(
-                anchored()
-                    .position(at)
-                    .snap_to_window_with_margin(px(8.0))
-                    .child(div().occlude().child(flyout)),
-            )
-            .priority(5),
-        )
-        .into_any_element()
+    let placed = anchored()
+        .position(at)
+        .snap_to_window_with_margin(px(8.0))
+        .child(div().occlude().child(flyout));
+    render_popup_layer(scrim_id, None, placed, move |_, _, cx| close(cx))
 }
 
 type DismissHandler = Rc<dyn Fn(&(), &mut Window, &mut App)>;
@@ -2072,7 +2059,7 @@ impl RenderOnce for PopupLayer {
         }
         let vp = window.viewport_size();
         let own_box = self.own_box;
-        let (on_down, on_scroll, on_modal) = (close.clone(), close.clone(), close);
+        let (on_down, on_right, on_scroll, on_modal) = (close.clone(), close.clone(), close.clone(), close);
         let dismiss = div()
             .id(self.id)
             .w(vp.width)
@@ -2083,6 +2070,7 @@ impl RenderOnce for PopupLayer {
                 }
                 on_down(&(), window, cx);
             })
+            .on_mouse_down(MouseButton::Right, move |_, window, cx| on_right(&(), window, cx))
             .on_scroll_wheel(move |_, window, cx| on_scroll(&(), window, cx))
             .child(canvas(
                 move |_, window, cx| {
