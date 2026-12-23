@@ -741,7 +741,7 @@
  "File triggers can also watch folders rules can write to.": "파일 트리거는 규칙이 쓸 수 있는 폴더도 감시할 수 있습니다.",
  "File {0}": "파일 {0}",
  "Files are checked against pinned SHA-256 hashes before use.": "파일은 사용 전에 고정된 SHA-256 해시로 검증됩니다.",
- "Filter by title, app or text": "제목, 앱, 텍스트 필터",
+ "Filter by title, app or website": "제목, 앱, 웹사이트 필터",
  "Filter device": "필터 장치",
  "Filter explicit images": "선정적 이미지 필터링",
  "Filter strength": "필터 강도",

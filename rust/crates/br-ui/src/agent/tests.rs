@@ -432,6 +432,40 @@ fn exit_watch_stays_alive_while_switching_to_a_live_pid_s17_5_03() {
 }
 
 #[test]
+fn pages_load_again_when_the_store_opens_later() {
+    let _why = br_testwhy::why!("Optiplex A: a page that loaded while the store was still opening stayed empty for good; the next status after 'Store is not open.' asks for one new load, but not while the store cannot be opened");
+    let pause = Arc::new(Mutex::new(Some("storeerror")));
+    let shown = pause.clone();
+    let server = FakeLineServer::new(move |line| {
+        Some(if line == "status" {
+            let mut status = serde_json::json!({
+                "capturing": true, "paused": false, "locked": false, "device": "", "retentionDays": 30,
+                "audio": { "system": false, "mic": false }, "queue": { "pending": 0 },
+                "store": { "rows": 0, "bytes": 0, "thumbBytes": 0, "pendingEmbeddings": 0, "vectors": 0 },
+            });
+            status["pauseReason"] = (*shown.lock().unwrap()).into();
+            Envelope::ok(&status).unwrap()
+        } else {
+            Envelope::error("Store is not open.")
+        })
+    });
+    let (tx, rx) = async_channel::unbounded();
+    let agent = PipeAgent::with_pipe(server.name.clone(), PipeTrust::OwnProcess, std::path::PathBuf::new(), tx);
+    let retries = || std::iter::from_fn(|| rx.try_recv().ok()).filter(|e| matches!(e, super::pipe::PipeUiEvent::StoreRetry)).count();
+    agent.refresh_status();
+    assert_eq!(0, retries());
+    assert_eq!(AgentErrorKind::NotOpen, agent.chats().unwrap_err().kind);
+    agent.refresh_status();
+    assert_eq!(0, retries(), "the store cannot be opened");
+    *pause.lock().unwrap() = None;
+    agent.refresh_status();
+    assert_eq!(1, retries());
+    agent.refresh_status();
+    assert_eq!(0, retries(), "once per failed load");
+    agent.shutdown();
+}
+
+#[test]
 fn bench_undo_refreshes_cached_settings_s17_5_04() {
     let _why = br_testwhy::why!("S17-5-04 (bcd1132): Bench Undo left UI cached settings stale; bench_undo must follow with settings get");
     let server = FakeLineServer::new(|_| ok("{}"));

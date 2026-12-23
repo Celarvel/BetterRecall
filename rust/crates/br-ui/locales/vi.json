@@ -741,7 +741,7 @@
  "File triggers can also watch folders rules can write to.": "Trình kích hoạt tệp cũng có thể theo dõi thư mục mà quy tắc được phép ghi vào.",
  "File {0}": "Tệp {0}",
  "Files are checked against pinned SHA-256 hashes before use.": "Tệp được kiểm tra với mã băm SHA-256 cố định trước khi dùng.",
- "Filter by title, app or text": "Lọc tiêu đề, ứng dụng, chữ",
+ "Filter by title, app or website": "Lọc tiêu đề, ứng dụng, web",
  "Filter device": "Thiết bị lọc",
  "Filter explicit images": "Lọc ảnh nhạy cảm",
  "Filter strength": "Mức lọc",

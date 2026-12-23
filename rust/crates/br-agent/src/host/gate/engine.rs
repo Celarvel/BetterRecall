@@ -3389,7 +3389,7 @@ impl Scheduler {
             }
             ActionDef::WriteFile { path, image: Some(img_id), .. } => {
                 let p = match self.render_tpl(run_id, path, &now_str) {
-                    Ok(s) => crate::host::gate_host::expand_profile(&s),
+                    Ok(s) => s,
                     Err(e) => return StepControl::Failed("write".to_string(), e),
                 };
                 self.dispatch_shot(run_id, step, img_id, "write", dry, ShotOut::File { path: p })
@@ -3400,7 +3400,7 @@ impl Scheduler {
                     self.render_tpl(run_id, path, &now_str),
                     self.render_tpl(run_id, text, &now_str),
                 ) {
-                    (Ok(a), Ok(b)) => (crate::host::gate_host::expand_profile(&a), b),
+                    (Ok(a), Ok(b)) => (a, b),
                     (Err(e), _) | (_, Err(e)) => return StepControl::Failed(label.to_string(), e),
                 };
                 if dry {
@@ -6349,6 +6349,17 @@ step = [{ sleep = "3s" }, { notify = { text = "other" } }]
             })
             .collect();
         assert_eq!(hits, [false, false, true, false, false, false]);
+    }
+
+    #[test]
+    fn a_filled_in_profile_folder_stays_text() {
+        let _why = br_testwhy::why!("0.8.0 final review: a value filled into a write path was expanded when it began with %USERPROFILE%; only the text the user wrote may name the profile folder, so such a value stays text and the path is refused as not absolute");
+        let rig = Rig::new("profile-value", "[[rule]]\nname = \"w\"\ntrigger = { manual = true }\nstep = [{ write = { path = \"{{ payload.payload.path }}\", text = \"x\" } }]\n");
+        let payload = serde_json::json!({ "path": "%USERPROFILE%\\br-not-allowed\\a.txt" });
+        rig.engine.run_from("w", false, "ui", Some(payload), None).unwrap();
+        rig.result("w");
+        let steps = format!("{:?}", rig.engine.history("w")[0].steps);
+        assert!(steps.contains("write path must be absolute"), "{steps}");
     }
 
     #[test]

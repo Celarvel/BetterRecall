@@ -741,7 +741,7 @@
  "File triggers can also watch folders rules can write to.": "Los desencadenadores de archivo también pueden vigilar carpetas en las que las reglas pueden escribir.",
  "File {0}": "Archivo {0}",
  "Files are checked against pinned SHA-256 hashes before use.": "Los archivos se verifican con hashes SHA-256 fijos antes de usarse.",
- "Filter by title, app or text": "Filtrar: título, app o texto",
+ "Filter by title, app or website": "Filtrar: título, app o sitio",
  "Filter device": "Dispositivo del filtro",
  "Filter explicit images": "Filtrar imágenes explícitas",
  "Filter strength": "Intensidad del filtro",

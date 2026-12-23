@@ -5,7 +5,7 @@
 //! `ServerTrust.cs`, and `AgentApi.cs` verb wrappers).
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
@@ -173,6 +173,7 @@ pub struct AgentClient {
     connect_timeout_ms: u32,
     conn: Mutex<Option<PipeClient>>,
     server_pid: AtomicI32,
+    store_missed: Arc<AtomicBool>,
 }
 
 impl AgentClient {
@@ -191,7 +192,13 @@ impl AgentClient {
             connect_timeout_ms,
             conn: Mutex::new(None),
             server_pid: AtomicI32::new(0),
+            store_missed: Arc::default(),
         }
+    }
+
+    pub fn noting_missed(mut self, store_missed: Arc<AtomicBool>) -> Self {
+        self.store_missed = store_missed;
+        self
     }
 
     pub fn server_pid(&self) -> i32 {
@@ -310,7 +317,13 @@ impl AgentClient {
         }
 
         match conn.read_line(ct) {
-            Ok(Some(resp)) => (RawAgentResult::parse_line(&resp), false),
+            Ok(Some(resp)) => {
+                let result = RawAgentResult::parse_line(&resp);
+                if result.kind == AgentErrorKind::NotOpen {
+                    self.store_missed.store(true, Ordering::Release);
+                }
+                (result, false)
+            }
             Ok(None) => {
                 Self::drop_conn(guard);
                 (

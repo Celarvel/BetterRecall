@@ -1798,6 +1798,9 @@ impl CaptureService {
             .len();
         let ocr_ms = self.ocr_ms_estimate();
         let interval = Self::sample_interval_ms(s.replay.sample_seconds, ocr_ms, monitors);
+        if !s.replay.enabled {
+            return interval;
+        }
         let mut ts = self.tick_state.lock().unwrap_or_else(|e| e.into_inner());
         let logged = ts.sample_interval_logged_ms;
         if (logged == 0 && interval > i64::from(s.replay.sample_seconds.clamp(2, 60)) * 1000)

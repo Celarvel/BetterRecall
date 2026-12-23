@@ -588,8 +588,13 @@ fn main() {
                     while let Ok(ev) = pipe_rx.recv().await {
                         match ev {
                             PipeUiEvent::StatusChanged => {
-                                launcher.with(cx, |v, _, cx| v.on_status_changed(cx));
+                                launcher.with(cx, |v, window, cx| v.on_status_changed(window, cx));
                                 main_win.with(cx, |s, window, cx| s.on_status_changed(window, cx));
+                            }
+                            PipeUiEvent::StoreRetry => {
+                                cx.update(crate::views::gate_editor::on_store_retry);
+                                launcher.with(cx, |v, _, cx| v.load_again(cx));
+                                main_win.with(cx, |s, window, cx| s.reload_active_data_page(window, cx));
                             }
                             PipeUiEvent::ConnectionChanged => {
                                 launcher.with(cx, |v, _, cx| v.on_connection_changed(cx));
