@@ -2973,6 +2973,8 @@ impl AgentHost {
                 .spawn(move || me.storage_check());
         }
         if Self::text_detection_turned_on(&old, &s) {
+            // PRIVACY: samples taken before the change lack the redaction that is on now, so a replay saved later must not bring them into the history (B20-N5).
+            self.sampler.clear();
             self.read_screens_again();
         }
         let bench = self.current_bench();
@@ -8378,6 +8380,47 @@ mod tray_text_tests {
             assert!(pipe.monitor_unchecked(0));
         }
         pipe.stop();
+        host.shutdown();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn samples_from_before_a_redaction_was_turned_on_are_left_out() {
+        let _why = br_testwhy::why!("B20-N5: after a redaction was turned on, a replay saved later put search frames from the unprotected seconds into the history; turning one on clears the samples taken before");
+        let base = std::env::var_os("BR_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let home = base.join(format!("b20-n5-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let core = CoreHost::create_with_hello_probe(
+            br_contracts::CoreHostOptions { home: home.clone(), install_dir: home.clone() },
+            false,
+        );
+        let host = AgentHost::new(
+            core,
+            AgentOptions { install_dir: home.clone(), home: home.clone(), autostart: false },
+        );
+        let mut s = Settings::default();
+        s.ocr.enabled = true;
+        s.privacy.redact_cards = true;
+        s.privacy.redact_emails = false;
+        host.on_settings_changed(s.clone());
+        host.sampler.push_for_test(crate::replay::Sample {
+            ts: Utc::now(),
+            monitor: 0,
+            app: "app".to_string(),
+            title: String::new(),
+            site: String::new(),
+            width: 64,
+            height: 32,
+            bytes: vec![1, 2, 3],
+            mime: "image/webp".to_string(),
+            grabbed: None,
+            masks_age_ms: Some(0),
+        });
+        host.on_settings_changed(s.clone());
+        assert_eq!(1, host.sampler.count());
+        s.privacy.redact_emails = true;
+        host.on_settings_changed(s);
+        assert_eq!(0, host.sampler.count());
         host.shutdown();
         let _ = std::fs::remove_dir_all(&home);
     }
