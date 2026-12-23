@@ -18,18 +18,16 @@ pub enum TypeFilter {
     All,
     Screen,
     Audio,
-    Replay,
 }
 
 impl TypeFilter {
-    pub const ALL: [Self; 4] = [Self::All, Self::Screen, Self::Audio, Self::Replay];
+    pub const ALL: [Self; 3] = [Self::All, Self::Screen, Self::Audio];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::All => tr("All types"),
             Self::Screen => tr("Screen"),
             Self::Audio => tr("Audio"),
-            Self::Replay => tr("Replays"),
         }
     }
 
@@ -37,12 +35,7 @@ impl TypeFilter {
         Self::ALL
             .into_iter()
             .filter(|k| {
-                let feature = match k {
-                    Self::All | Self::Screen => return true,
-                    Self::Audio => Feature::Audio,
-                    Self::Replay => Feature::InstantReplay,
-                };
-                *k == current || on(feature) || items.iter().any(|i| k.matches(i.kind))
+                *k != Self::Audio || *k == current || on(Feature::Audio) || items.iter().any(|i| k.matches(i.kind))
             })
             .collect()
     }
@@ -52,7 +45,6 @@ impl TypeFilter {
             Self::All => true,
             Self::Screen => kind == CaptureKind::Screen,
             Self::Audio => kind == CaptureKind::Audio,
-            Self::Replay => kind == CaptureKind::Replay,
         }
     }
 }
@@ -215,7 +207,7 @@ mod accent_tests {
 
     #[test]
     fn lite_offers_only_types_it_can_have_w2() {
-        let _why = br_testwhy::why!("L80-16: the Timeline filter of BetterRecall Lite offered Audio and Replays, which it never saves; they are offered only when the edition has them or the day still holds some");
+        let _why = br_testwhy::why!("L80-16: the Timeline filter of BetterRecall Lite offered Audio and Replays, which it never saves; Audio is offered only when the edition has it or the day still holds some, and Replays in no edition, because the Timeline never holds replay frames");
         let agent = crate::mock::MockAgent::new(crate::mock::MockOptions::default());
         let now = crate::mock::AgentApi::now(&agent);
         let meta = crate::mock::AgentApi::timeline(&agent, now - chrono::Duration::days(7), now, 1).unwrap().remove(0);
@@ -224,8 +216,8 @@ mod accent_tests {
         use TypeFilter::*;
         assert_eq!(vec![All, Screen], TypeFilter::offered(All, &[], |_| false));
         assert_eq!(vec![All, Screen, Audio], TypeFilter::offered(All, &[old], |_| false));
-        assert_eq!(vec![All, Screen, Replay], TypeFilter::offered(Replay, &[], |_| false));
-        assert_eq!(TypeFilter::ALL.to_vec(), TypeFilter::offered(All, &[], |_| true));
+        assert_eq!(vec![All, Screen, Audio], TypeFilter::offered(Audio, &[], |_| false));
+        assert_eq!(vec![All, Screen, Audio], TypeFilter::offered(All, &[], |_| true));
     }
 
     #[test]
