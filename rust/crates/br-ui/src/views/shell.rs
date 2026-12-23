@@ -3415,7 +3415,7 @@ pub fn warning_banners(codes: &[String], build: u32) -> Vec<WarningBanner> {
                 false,
             ),
         };
-        let closable = c != "ocr-failing-dropping";
+        let closable = !matches!(c, "ocr-failing-dropping" | "ocr-missing");
         let severity = if is_informational_warning(c) {
             InfoBarSeverity::Informational
         } else if error {
@@ -3593,6 +3593,7 @@ mod warning_banner_tests {
         assert_eq!(InfoBarSeverity::Error, b[0].severity);
         assert!(b[0].message.contains("Settings > Inference & Performance > Models"));
         assert!(!is_text_recognition_warning("ocr-missing"), "a retry cannot help");
+        assert!(!b[0].closable, "V3: the banner could be closed while screens were still saved unredacted");
     }
 
     #[test]
