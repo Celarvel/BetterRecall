@@ -1682,11 +1682,11 @@ fn delete_home_data(home: &Path, keep_models: bool) -> Result<(Option<PathBuf>, 
     Ok((kept, DataLeft { files: left, folders, tpm_key: false }))
 }
 
-fn is_link(path: &Path) -> bool {
+pub(crate) fn is_link(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
 }
 
-fn link_target(link: &Path) -> PathBuf {
+pub(crate) fn link_target(link: &Path) -> PathBuf {
     match (link.parent(), fs::read_link(link)) {
         (Some(parent), Ok(target)) => parent.join(target),
         _ => link.to_path_buf(),

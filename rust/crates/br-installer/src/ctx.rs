@@ -84,6 +84,45 @@ impl Ctx {
 
     // PRIVACY: Upgrade and uninstall replace the whole folder, so a registered folder is only used when it holds BetterRecall and nothing else.
     pub fn use_registered_dir(&mut self) {
+        self.find_registered_dir();
+        self.follow_link();
+    }
+
+    // PRIVACY: the folder behind a link is replaced or removed as a whole, so it is only used when it holds BetterRecall and nothing else, or nothing at all.
+    fn follow_link(&mut self) {
+        if !crate::install::is_link(&self.install_dir) {
+            return;
+        }
+        let target = crate::install::link_target(&self.install_dir);
+        let ours = if target.exists() {
+            crate::read_install_marker(&target).is_some_and(|m| self.is_alone(&target, m.file_count))
+        } else {
+            target.is_absolute() && target.parent().is_some_and(Path::is_dir)
+        };
+        crate::log_line(
+            &self.home,
+            &format!(
+                "install folder {} is a link to {}: {}",
+                self.install_dir.display(),
+                target.display(),
+                if ours { "followed" } else { "not followed, it holds other files" }
+            ),
+        );
+        if ours {
+            self.install_dir = target;
+        }
+    }
+
+    fn is_alone(&self, dir: &Path, payload_files: u64) -> bool {
+        let real_home = InstallLayout::real_path(&self.home);
+        let real_dir = InstallLayout::real_path(dir);
+        dir.parent().is_some()
+            && !real_home.starts_with(&real_dir)
+            && !real_dir.starts_with(&real_home)
+            && count_files(dir, payload_files + EXTRA_INSTALL_FILES) <= payload_files + EXTRA_INSTALL_FILES
+    }
+
+    fn find_registered_dir(&mut self) {
         let same = |a: &Path, b: &Path| InstallLayout::real_path(a) == InstallLayout::real_path(b);
         let found = crate::registry::registered_install_dirs(self)
             .into_iter()
@@ -95,12 +134,7 @@ impl Ctx {
         if same(&dir, &self.install_dir) {
             return;
         }
-        let real_home = InstallLayout::real_path(&self.home);
-        let real_dir = InstallLayout::real_path(&dir);
-        let alone = dir.parent().is_some()
-            && !real_home.starts_with(&real_dir)
-            && !real_dir.starts_with(&real_home)
-            && count_files(&dir, payload_files + EXTRA_INSTALL_FILES) <= payload_files + EXTRA_INSTALL_FILES;
+        let alone = self.is_alone(&dir, payload_files);
         crate::log_line(
             &self.home,
             &format!(

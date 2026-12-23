@@ -4812,6 +4812,34 @@ fn an_interrupted_upgrade_outside_the_default_folder_is_put_back() {
     assert_eq!(fresh.install_dir, ctx.install_dir);
 }
 
+#[test]
+fn an_install_folder_behind_a_link_keeps_the_link_i9() {
+    let _why = br_testwhy::why!("I9: when the install folder was a link to another drive, an upgrade put a real folder in its place and left the old files behind; the folder behind the link is upgraded and removed, unless it holds other files");
+    let env = TestEnv::new("i9-link");
+    let link = env.ctx.install_dir.clone();
+    let far = env.root.join("far").join("BetterRecall");
+    fs::create_dir_all(&far).unwrap();
+    make_junction(&link, &far);
+    fs::remove_dir(&far).unwrap();
+    let args = lite_silent_args(&env, &["/dev-windows-build=26100"]);
+    let ctx = || br_installer::cli::build_ctx(&args).expect("ctx");
+    for version in ["0.7.0", "0.8.0"] {
+        let exe = env.build_installer(version, b"MZ-STUB", version, &[(InstallLayout::AGENT_EXE, version.as_bytes())]);
+        br_installer::cli::dispatch_silent_for_exe(&ctx(), &args, &exe).expect("install");
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(read_install_marker(&far).map(|m| m.version), Some(version.to_string()));
+    }
+    for i in 0..30 {
+        fs::write(far.join(format!("mine-{i}.txt")), b"x").unwrap();
+    }
+    assert_eq!(ctx().install_dir, link, "other files stay");
+    for i in 0..30 {
+        fs::remove_file(far.join(format!("mine-{i}.txt"))).unwrap();
+    }
+    uninstall(&ctx(), &UninstallOpts::default()).expect("uninstall");
+    assert!(!far.exists());
+}
+
 fn hold_open(path: &Path) -> fs::File {
     use std::os::windows::fs::OpenOptionsExt;
     fs::OpenOptions::new().read(true).share_mode(1).open(path).expect("hold file open")
