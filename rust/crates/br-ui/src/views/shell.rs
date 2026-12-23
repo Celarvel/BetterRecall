@@ -2293,6 +2293,14 @@ impl Render for MainShell {
                             }),
                         );
                     }
+                    if w.code == "ocr-missing" {
+                        bar = bar.action(
+                            tr("Open Models"),
+                            cx.listener(|this, _, window, cx| {
+                                this.navigate(Page::Settings, Some("models".to_string()), window, cx);
+                            }),
+                        );
+                    }
                     if is_text_recognition_warning(&w.code) {
                         bar = bar.action(
                             if ocr_retry_busy { tr("Retrying...") } else { tr("Retry") },
@@ -3265,6 +3273,12 @@ pub fn warning_banners(codes: &[String], build: u32) -> Vec<WarningBanner> {
                 true,
                 false,
             ),
+            "ocr-missing" => (
+                tr("Screens are saved without text redaction").to_string(),
+                tr("Text recognition is not installed, so passwords, card numbers and other private text stay readable in the saved pictures. Download it in Settings > Inference & Performance > Models.").to_string(),
+                true,
+                false,
+            ),
             "ocr-failing" => (
                 tr("Text recognition is failing").to_string(),
                 tr("Screens are saved without their text, so text search and on-screen redaction miss them. Retry, or open the log for details.").to_string(),
@@ -3568,6 +3582,17 @@ mod warning_banner_tests {
         assert_eq!(InfoBarSeverity::Error, drop_b[0].severity);
         assert!(!drop_b[0].closable);
         assert!(drop_b[0].message.contains("dropped to protect your privacy"));
+    }
+
+    #[test]
+    fn a_missing_text_recognition_model_is_named_as_a_privacy_problem() {
+        let _why = br_testwhy::why!("B17: with 'models later' screens were stored with readable passwords and card numbers while the Redaction page said On, and only the log knew; the banner says it on every page");
+        let b = banners(&["ocr-missing".to_string()]);
+        assert_eq!(1, b.len());
+        assert_eq!("Screens are saved without text redaction", b[0].title);
+        assert_eq!(InfoBarSeverity::Error, b[0].severity);
+        assert!(b[0].message.contains("Settings > Inference & Performance > Models"));
+        assert!(!is_text_recognition_warning("ocr-missing"), "a retry cannot help");
     }
 
     #[test]

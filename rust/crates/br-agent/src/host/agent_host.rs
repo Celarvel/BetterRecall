@@ -4832,6 +4832,9 @@ impl AgentHost {
             if self.keyframes().is_some_and(|k| k.ocr_failing()) {
                 list.push(ocr_failure_warning_code(&s).to_string());
             }
+            if self.keyframes().is_some_and(|k| ocr_missing_warning(k.ocr_not_installed(), &s)) {
+                list.push("ocr-missing".to_string());
+            }
             if self.keyframes().is_some_and(|k| k.entities_missing()) {
                 list.push("ner-unavailable".to_string());
             }
@@ -7925,6 +7928,11 @@ pub fn ocr_failure_drops_keyframes(s: &Settings) -> bool {
         || s.privacy.redact_addresses
 }
 
+// PRIVACY: without the text recognition model screens are stored unredacted (user decision 2026-12-07), so the user must see it while a text redaction is on.
+pub fn ocr_missing_warning(not_installed: bool, s: &Settings) -> bool {
+    not_installed && ocr_failure_drops_keyframes(s)
+}
+
 pub fn ocr_failure_warning_code(s: &Settings) -> &'static str {
     if ocr_failure_drops_keyframes(s) {
         "ocr-failing-dropping"
@@ -8072,6 +8080,8 @@ mod ocr_alert_tests {
         assert!(!ocr_failure_drops_keyframes(&base));
         assert_eq!(ocr_failure_warning_code(&base), "ocr-failing");
 
+        assert!(!ocr_missing_warning(true, &base));
+
         let toggles: [fn(&mut Settings); 8] = [
             |s| s.privacy.redact_passwords = true,
             |s| s.privacy.redact_cards = true,
@@ -8087,6 +8097,7 @@ mod ocr_alert_tests {
             toggle(&mut s);
             assert!(ocr_failure_drops_keyframes(&s));
             assert_eq!(ocr_failure_warning_code(&s), "ocr-failing-dropping");
+            assert!(ocr_missing_warning(true, &s) && !ocr_missing_warning(false, &s));
         }
     }
 

@@ -3975,6 +3975,7 @@ fn mock_ocr_warnings(st: &MockState) -> Vec<String> {
         Some("behind") => &["replay-text-behind"],
         Some("starting") => &["replay-text-starting"],
         Some("ner") => &["ner-unavailable"],
+        Some("missing") => &["ocr-missing"],
         _ => &[],
     };
     codes.iter().map(|c| c.to_string()).collect()
