@@ -1688,6 +1688,7 @@
  "Saved chats": "已保存的聊天",
  "Saved replays": "已保存回放",
  "Saved replays are encrypted on disk.": "已保存的回放将在磁盘上加密。",
+ "Saved replays stay on this PC. You can open them again after you switch back to the full BetterRecall.": "已保存的回放会保留在此电脑上。切换回完整版 BetterRecall 后，你可以再次打开它们。",
  "Saved the last {0}.": "已保存最近 {0}。",
  "Saved to {0}. This copy is not encrypted.": "已保存至 {0}。此副本未加密。",
  "Saved {0} ({1} KB, {2} log files).": "已保存 {0}（{1} KB，共 {2} 个日志文件）。",
