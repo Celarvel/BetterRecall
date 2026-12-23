@@ -79,6 +79,7 @@ pub struct ReplayPipeline {
     painter: CursorPainter,
     cursor: CursorState,
     needs_rebuild: bool,
+    pub masks_now: Option<MasksProvider>,
     encoder_failure: Option<String>,
     watchdog: EncoderWatchdog,
     pub synthetic_motion: AtomicBool,
@@ -91,6 +92,8 @@ pub struct ReplayPipeline {
     pub repeat_count: i64,
     pub busy_count: i64,
 }
+
+pub type MasksProvider = Arc<dyn Fn() -> Vec<Rect> + Send + Sync>;
 
 // SAFETY: ReplayPipeline is owned and ticked exclusively by the single replay-engine thread, and all D3D11 context calls serialize on device gates.
 unsafe impl Send for ReplayPipeline {}
@@ -377,6 +380,7 @@ impl ReplayPipeline {
             painter: CursorPainter::new(),
             cursor: CursorState::HIDDEN,
             needs_rebuild: false,
+            masks_now: None,
             encoder_failure: None,
             watchdog: EncoderWatchdog::new(tick_count64(), EncoderWatchdog::DEFAULT_STALL_MS),
             synthetic_motion: AtomicBool::new(false),
@@ -498,6 +502,20 @@ impl ReplayPipeline {
                     // PRIVACY: Black out masked private or excluded window regions on the GPU replay canvas before encoding.
                     for &m in &slot.masks {
                         gpu.fill_black(m);
+                    }
+                }
+            }
+        }
+        // PRIVACY: the picture can be newer than the masks of this tick (a window that opened in between), so it also gets the masks of now before it is encoded; the next tick draws it afresh.
+        // LOCK: the masks are asked for without the device gate.
+        if copied_anything && let (Some(gpu), Some(now)) = (self.gpu.as_ref(), self.masks_now.as_ref()) {
+            let now = now();
+            let _g = self.enc_dev.gate.lock().unwrap_or_else(|e| e.into_inner());
+            for slot in self.slots.iter_mut() {
+                for m in Self::slot_masks(slot, &now) {
+                    if !slot.masks.contains(&m) {
+                        gpu.fill_black(m);
+                        slot.force_full = true;
                     }
                 }
             }
@@ -1206,6 +1224,7 @@ mod tests {
             painter: CursorPainter::new(),
             cursor: CursorState::HIDDEN,
             needs_rebuild: false,
+            masks_now: None,
             encoder_failure: None,
             watchdog: EncoderWatchdog::new(tick_count64(), i64::MAX / 4),
             synthetic_motion: AtomicBool::new(false),
@@ -1262,5 +1281,23 @@ mod tests {
         let _why = br_testwhy::why!("S21-A1: a hidden window closed while screen capture was down showed up in the replay from the old picture (CPU canvas); masks are only removed with a new picture");
         closed_window_stays_black(false, false);
         closed_window_stays_black(false, true);
+    }
+
+    #[test]
+    fn a_picture_newer_than_the_masks_gets_the_masks_of_now() {
+        let _why = br_testwhy::why!("D-15 C5: the replay read its masks before it took the picture, so a window that opened in between was in one frame without its mask; the masks are asked for again after the picture is copied");
+        let Some(mut r) = rig(true) else {
+            eprintln!("no GPU with a video processor: skipped");
+            return;
+        };
+        let white = solid(&r.dev, 255);
+        r.feed.frame(&white);
+        assert!(r.run(&[]) > 200, "control: without a mask the picture is visible");
+        r.pipe.masks_now = Some(Arc::new(|| vec![Rect::new(LEFT + 200, 100, LEFT + 400, 300)]));
+        r.feed.frame(&white);
+        let luma = r.run(&[]);
+        assert!(luma < 30, "the new window shows: luma {luma}");
+        r.pipe.masks_now = None;
+        assert!(r.run(&[]) > 200, "the next tick draws the picture afresh");
     }
 }

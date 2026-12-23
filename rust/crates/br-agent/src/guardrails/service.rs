@@ -16,7 +16,7 @@ use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninit
 use crate::capture::output_capture::DirtyMapper;
 use crate::guardrails::browser_badge::BrowserBadgeDetector;
 use crate::guardrails::password_probe::PasswordFieldProbe;
-use crate::guardrails::policy::{BadgeResult, GuardReason, GuardrailPolicy, WindowInfo};
+use crate::guardrails::policy::{BadgeResult, GuardDecision, GuardReason, GuardrailPolicy, WindowInfo};
 use crate::guardrails::window_inspector::{GuardSnapshot, WindowInspector, intersects};
 use crate::native::{MASK_EVERYTHING, Rect, current_process_id, tick_count64};
 use crate::util::AgentLog;
@@ -340,6 +340,11 @@ impl GuardrailService {
                 .get(&a.monitor)
                 .is_some_and(|m| !m.denied_visible)
             && !denied.iter().any(|&r| intersects(r, a.bounds))
+    }
+
+    // PRIVACY: the replay goes on while a window that forbids screenshots is visible, so the password fields still need their boxes.
+    pub fn password_fields_wanted(d: &GuardDecision) -> bool {
+        d.allow || d.reason == GuardReason::DisplayAffinity
     }
 
     pub fn unscanned_foreground(&self, s: &GuardSnapshot) -> Option<Rect> {
@@ -719,7 +724,7 @@ fn run_guardrails(inner: Arc<GuardInner>) {
             .scanned(&denied, tick_count64());
 
         let mut secrets = None;
-        if s.privacy.redact_passwords && decision.allow && !probes_off
+        if s.privacy.redact_passwords && GuardrailService::password_fields_wanted(&decision) && !probes_off
             && let Some(ref fg_w) = fg
         {
             if passwords.is_none() {

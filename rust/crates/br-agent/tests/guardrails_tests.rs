@@ -759,6 +759,15 @@ fn badge_walk_marks_private_elements() {
 }
 
 #[test]
+fn password_fields_are_searched_while_a_protected_window_is_visible() {
+    let _why = br_testwhy::why!("D-15 C5: while a window that forbids screenshots was visible, the password fields of the window in front were not searched, so the replay showed them without a box; the search goes on");
+    assert!(GuardrailService::password_fields_wanted(&GuardDecision::ALLOWED));
+    assert!(GuardrailService::password_fields_wanted(&GuardDecision::deny(GuardReason::DisplayAffinity)));
+    assert!(!GuardrailService::password_fields_wanted(&GuardDecision::deny(GuardReason::DenyProcess)));
+    assert!(!GuardrailService::password_fields_wanted(&GuardDecision::deny(GuardReason::SessionLocked)));
+}
+
+#[test]
 fn password_search_due_rules() {
     let _why = br_testwhy::why!("documented: PasswordFieldProbe re-runs every 5 s while a password is visible and after 1 s idle when none is visible (32f5002, agents.md 3.2)");
     assert!(PasswordFieldProbe::due(false, false, 0, 0));

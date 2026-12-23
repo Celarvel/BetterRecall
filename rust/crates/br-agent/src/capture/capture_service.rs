@@ -17,7 +17,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use crate::audio::{AudioReplayEncoder, LoopbackHub, SessionMeter};
 use crate::capture::change_map::CapturePolicy;
 use crate::capture::gpu_devices::{AdapterInfo, GpuDeviceCache, GpuDevices, OutputInfo};
-use crate::capture::keyframe_pipeline::KeyframePipeline;
+use crate::capture::keyframe_pipeline::{KeyframePipeline, UncheckedMonitors};
 use crate::capture::monitor_selection::MonitorSelection;
 use crate::capture::output_capture::{
     BackendKind, DownReason, GrabCheck, KeyframeRequest, OutputCapture,
@@ -991,11 +991,12 @@ impl CaptureService {
     pub fn masks(&self) -> Vec<Rect> {
         let snap = self.guard.current(2000);
         let s = (self.settings)();
-        let red_all = self
-            .redactions
-            .as_ref()
-            .map(|r| r.all())
-            .unwrap_or_default();
+        let no_reader = self.pipeline.as_ref().is_some_and(|p| p.no_text_reader());
+        let (red_all, unchecked) = match (&self.redactions, &self.pipeline) {
+            (Some(r), Some(p)) => p.boxes_with_state(r),
+            (None, Some(p)) => p.boxes_with_state(&RedactionMasks::new()),
+            (r, None) => (r.as_ref().map(|r| r.all()).unwrap_or_default(), UncheckedMonitors::default()),
+        };
         let unscanned = self.guard.unscanned_foreground(&snap);
         let mut masks = Self::merge_masks(&snap, s.privacy.redact_passwords, &red_all, unscanned);
         for r in self.guard.denied_rects() {
@@ -1004,17 +1005,11 @@ impl CaptureService {
             }
         }
         // PRIVACY: without the text recognition model nothing on any window can be checked, so the replay stays black (user decision 2026-12-23).
-        if Self::text_masks_needed(&s)
-            && self.pipeline.as_ref().is_some_and(|p| p.no_text_reader())
-        {
+        if Self::text_masks_needed(&s) && no_reader {
             masks.push(Self::MASK_EVERYTHING);
             return masks;
         }
-        let unchecked = self
-            .pipeline
-            .as_ref()
-            .is_some_and(|p| p.masks_unchecked());
-        if !unchecked || !Self::text_masks_needed(&s) {
+        if !unchecked.any() || !Self::text_masks_needed(&s) {
             return masks;
         }
         // PRIVACY: when text masks are unchecked, fail closed by blacking out the whole desktop if foreground bounds are unavailable, or the foreground window on unchecked monitors.
@@ -1027,13 +1022,13 @@ impl CaptureService {
             masks.push(Self::MASK_EVERYTHING);
             return masks;
         };
-        if self.foreground_on_unchecked_monitor(b) {
+        if self.foreground_on_unchecked_monitor(b, &unchecked) {
             masks.push(b);
         }
         masks
     }
 
-    fn foreground_on_unchecked_monitor(&self, w: Rect) -> bool {
+    fn foreground_on_unchecked_monitor(&self, w: Rect, unchecked: &UncheckedMonitors) -> bool {
         let st = self.outputs.lock().unwrap_or_else(|e| e.into_inner());
         if st.outputs.is_empty() {
             return true;
@@ -1044,10 +1039,7 @@ impl CaptureService {
                 && i.left < w.right
                 && w.top < i.top + i.height
                 && i.top < w.bottom
-                && self
-                    .pipeline
-                    .as_ref()
-                    .is_some_and(|p| p.monitor_unchecked(i.index))
+                && unchecked.contains(i.index)
             {
                 return true;
             }

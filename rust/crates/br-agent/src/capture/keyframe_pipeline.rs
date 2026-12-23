@@ -27,7 +27,7 @@ use crate::capture::image_codec::ImageCodec;
 use crate::capture::keyframe_encoder::KeyframeEncoder;
 use crate::capture::output_capture::KeyframeGrab;
 use crate::guardrails::GuardrailPolicy;
-use crate::native::{current_thread_cpu_ms, tick_count64};
+use crate::native::{Rect, current_thread_cpu_ms, tick_count64};
 use crate::privacy::{PixelBox, RedactionMasks, RedactionOptions, Redactor};
 use crate::seams::{KeyframeDropCounts, KeyframeSubsystem};
 use crate::security::MemoryIsolation;
@@ -349,8 +349,32 @@ struct MaskState {
     checked_stamp: HashMap<i32, i64>,
 }
 
+#[derive(Default)]
+pub struct UncheckedMonitors(Option<Vec<i32>>);
+
+impl UncheckedMonitors {
+    pub fn any(&self) -> bool {
+        self.0.is_some()
+    }
+
+    pub fn contains(&self, monitor: i32) -> bool {
+        self.0.as_ref().is_some_and(|checked| !checked.contains(&monitor))
+    }
+}
+
 impl MaskState {
     const UNTRACKED_KEY: i32 = i32::MIN;
+
+    fn unchecked_monitors(&self) -> UncheckedMonitors {
+        let checked: Vec<i32> = self
+            .by_monitor
+            .iter()
+            .filter_map(|(&m, &v)| (v == MASK_CHECKED).then_some(m))
+            .collect();
+        let any = !self.no_text_masks
+            && (self.by_monitor.is_empty() || checked.len() < self.by_monitor.len());
+        UncheckedMonitors(any.then_some(checked))
+    }
 
     fn untracked(&self, monitor: i32) -> bool {
         self.tracked && !self.by_monitor.contains_key(&monitor)
@@ -708,7 +732,9 @@ impl PipelineInner {
         self.mark_unchecked_locked(&mut ms, monitor, grab_stamp);
     }
 
-    fn mark_checked(&self, monitor: i32, grab_stamp: i64) -> bool {
+    // PRIVACY: the boxes of a read are in place before its monitor counts as checked; a read older than the last change does neither. `boxes` is None when they cannot be placed.
+    // LOCK: mask_state, then the lock inside RedactionMasks; never the other way round.
+    fn accept_read(&self, monitor: i32, grab_stamp: i64, read: bool, boxes: Option<Vec<Rect>>) -> bool {
         let mut ms = self.mask_state.lock().unwrap_or_else(|e| e.into_inner());
         if ms.untracked(monitor) {
             return false;
@@ -724,13 +750,25 @@ impl PipelineInner {
         } else {
             grab_stamp >= since
         };
-        if accepted {
-            ms.by_monitor.insert(monitor, MASK_CHECKED);
-            ms.read_ok_at.insert(monitor, tick_count64());
-            ms.checked_stamp.insert(monitor, grab_stamp.max(newest));
+        if !accepted {
+            return false;
         }
-        self.recompute_masks_locked(&mut ms);
-        accepted
+        match boxes {
+            Some(b) => {
+                if let Some(ref masks) = self.masks {
+                    masks.set(monitor, b);
+                }
+                if read {
+                    ms.by_monitor.insert(monitor, MASK_CHECKED);
+                    ms.read_ok_at.insert(monitor, tick_count64());
+                    ms.checked_stamp.insert(monitor, grab_stamp.max(newest));
+                    self.recompute_masks_locked(&mut ms);
+                }
+            }
+            None if read => self.mark_unchecked_locked(&mut ms, monitor, grab_stamp),
+            None => {}
+        }
+        true
     }
 
     fn set_ocr_missing(&self, missing: bool, any_text: bool) {
@@ -782,7 +820,7 @@ impl PipelineInner {
             .is_none_or(|&v| v != MASK_CHECKED)
     }
 
-    fn fresh_masks_age(&self, monitor: i32, max_age_ms: i64) -> Option<i64> {
+    fn fresh_masks(&self, masks: &RedactionMasks, monitor: i32, max_age_ms: i64) -> Option<(Vec<Rect>, i64)> {
         let ms = self.mask_state.lock().unwrap_or_else(|e| e.into_inner());
         if ms.no_text_masks
             || ms.untracked(monitor)
@@ -792,7 +830,7 @@ impl PipelineInner {
         }
         let at = *ms.read_ok_at.get(&monitor)?;
         let age = (tick_count64() - at).max(0);
-        (age < max_age_ms).then_some(age)
+        (age < max_age_ms).then(|| (masks.get(monitor), age))
     }
 
     fn note_ocr_time(&self, ms: f64) {
@@ -1263,6 +1301,16 @@ impl KeyframePipeline {
 
     pub fn monitor_unchecked(&self, monitor: i32) -> bool {
         self.inner.monitor_unchecked(monitor)
+    }
+
+    // PRIVACY: the boxes are read under the lock that a finished read takes, so old boxes never meet a monitor that already counts as checked.
+    pub fn boxes_with_state(&self, masks: &RedactionMasks) -> (Vec<Rect>, UncheckedMonitors) {
+        let ms = self
+            .inner
+            .mask_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        (masks.all(), ms.unchecked_monitors())
     }
 
     pub fn unchecked_monitors(&self) -> Vec<i32> {
@@ -1773,7 +1821,6 @@ fn flush_queued(inner: &PipelineInner) {
 struct FinishGrabArgs<'a> {
     p: Prepared,
     ocr: Option<OcrResult>,
-    mask_fresh: bool,
     s: &'a Settings,
     store: &'a dyn KeyframeStore,
     sampler: Option<Arc<dyn ReplaySampleSink>>,
@@ -1983,13 +2030,14 @@ fn process_grab(
             skip_ocr = true;
         } else if has_bounds
             && let Some(ref masks) = inner.masks
-            && let Some(age) = inner.fresh_masks_age(
+            && let Some((desktop, age)) = inner.fresh_masks(
+                masks,
                 p.grab.monitor,
                 i64::from(s.replay.sample_seconds.clamp(2, 60)) * 1000,
             )
         {
             let boxes = RedactionMasks::to_keyframe(
-                &masks.get(p.grab.monitor),
+                &desktop,
                 p.grab.request.bounds,
                 p.grab.width,
                 p.grab.height,
@@ -2003,7 +2051,6 @@ fn process_grab(
     }
 
     let mut ocr: Option<OcrResult> = None;
-    let mut mask_fresh = true;
     if !skip_ocr
         && s.ocr.enabled
         && let Some(ref reader) = inner.reader
@@ -2017,10 +2064,6 @@ fn process_grab(
             return;
         }
         if let Some(res) = outcome.result {
-            inner.set_ocr_missing(false, red.any_text());
-            mask_fresh = inner.mark_checked(p.grab.monitor, p.grab.grab_ticks);
-            inner.ocr_read.fetch_add(1, Ordering::AcqRel);
-            inner.last_read_ok_ms.store(tick_count64(), Ordering::Release);
             if !p.grab.request.keyframe {
                 inner.sample_ocr_reads.fetch_add(1, Ordering::AcqRel);
             }
@@ -2080,7 +2123,6 @@ fn process_grab(
         FinishGrabArgs {
             p,
             ocr,
-            mask_fresh,
             s: &s,
             store: &*store,
             sampler,
@@ -2130,7 +2172,6 @@ fn retry_held_frame(
     let text_masks = s.ocr.enabled && inner.reader.is_some() && red.any_text();
 
     let mut ocr: Option<OcrResult> = None;
-    let mut mask_fresh = true;
     if s.ocr.enabled
         && let Some(ref reader) = inner.reader
     {
@@ -2149,10 +2190,6 @@ fn retry_held_frame(
             return;
         }
         if let Some(res) = outcome.result {
-            inner.set_ocr_missing(false, red.any_text());
-            mask_fresh = inner.mark_checked(held.p.grab.monitor, held.p.grab.grab_ticks);
-            inner.ocr_read.fetch_add(1, Ordering::AcqRel);
-            inner.last_read_ok_ms.store(tick_count64(), Ordering::Release);
             if inner.ocr_health.read(red.entities(), res.entities_missing) {
                 AgentLog::warn(
                     "name and address detector unavailable (model not installed or failed to load): names and addresses are not redacted (pattern redaction still runs)",
@@ -2214,7 +2251,6 @@ fn retry_held_frame(
         FinishGrabArgs {
             p: held.p,
             ocr,
-            mask_fresh,
             s: &s,
             store: &*store,
             sampler,
@@ -2230,7 +2266,6 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
     let FinishGrabArgs {
         p,
         ocr,
-        mask_fresh,
         s,
         store,
         sampler,
@@ -2300,11 +2335,18 @@ fn finish_grab(inner: &PipelineInner, args: FinishGrabArgs<'_>) {
             RedactionMasks::fill(grab.pixels_mut().as_mut_ptr(), w, h, st, boxes);
         }
     }
-    if has_bounds && mask_fresh && reused_masks.is_none() && inner.monitor_tracked(grab.monitor) && let Some(ref masks) = inner.masks {
-        masks.set(
-            grab.monitor,
-            RedactionMasks::to_desktop(&r.boxes, grab.width, grab.height, req.bounds),
-        );
+    let mask_fresh = reused_masks.is_some() || {
+        let boxes = if has_bounds {
+            Some(RedactionMasks::to_desktop(&r.boxes, grab.width, grab.height, req.bounds))
+        } else {
+            (ocr.is_some() && r.boxes.is_empty()).then(Vec::new)
+        };
+        inner.accept_read(grab.monitor, grab.grab_ticks, ocr.is_some(), boxes) || ocr.is_none()
+    };
+    if ocr.is_some() {
+        inner.set_ocr_missing(false, red.any_text());
+        inner.ocr_read.fetch_add(1, Ordering::AcqRel);
+        inner.last_read_ok_ms.store(tick_count64(), Ordering::Release);
     }
     inner
         .redacted_spans
@@ -2715,4 +2757,68 @@ fn encode_and_store(
         }
     }
     Some(gov_charge)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capture::capture_service::CaptureService;
+    use crate::guardrails::{BadgeResult, GuardDecision, GuardSnapshot, GuardrailService, WindowInspector};
+
+    #[test]
+    fn the_replay_never_pairs_old_boxes_with_a_checked_monitor() {
+        let _why = br_testwhy::why!("D-15 C5: the replay read the boxes first and the checked state after them, so a read that finished in between showed its monitor without a box; both are read in one step");
+        let allowed = || GuardSnapshot {
+            taken_at_ms: tick_count64(),
+            foreground: WindowInspector::describe(WindowInspector::foreground_root()),
+            decision: GuardDecision::ALLOWED,
+            badge: BadgeResult::NotBrowser,
+            any_affinity: false,
+            mask_rects: Vec::new(),
+            per_monitor: HashMap::new(),
+            site: String::new(),
+            secrets: None,
+            fg_epoch: 0,
+            is_closed_sentinel: false,
+            probes_off: false,
+        };
+        let guard = GuardrailService::new(Settings::default, || false, Vec::new, std::path::Path::new(r"C:\nowhere\"));
+        guard.set_snapshot_for_test(allowed());
+        let boxes = Arc::new(RedactionMasks::new());
+        let pipe = KeyframePipeline::new(
+            Arc::new(|| None),
+            Arc::new(Settings::default),
+            Arc::new(|_| {}),
+            None,
+            Some(boxes.clone()),
+            None,
+        );
+        pipe.track_monitors(&[0]);
+        pipe.inner.last_read_ok_ms.store(0, Ordering::Release);
+        let cs = CaptureService::new(
+            Arc::new(Settings::default),
+            Arc::new(|| false),
+            Arc::new(|| false),
+            guard.clone(),
+            Some(pipe.clone()),
+            Some(boxes.clone()),
+            false,
+        );
+        let end = tick_count64() + 1500;
+        thread::scope(|sc| {
+            sc.spawn(|| {
+                while tick_count64() < end {
+                    pipe.mark_all_unchecked();
+                    boxes.clear();
+                    let stamp = KeyframePipeline::next_stamp();
+                    assert!(pipe.inner.accept_read(0, stamp, true, Some(vec![Rect::new(1, 2, 3, 4)])));
+                }
+            });
+            while tick_count64() < end {
+                guard.set_snapshot_for_test(allowed());
+                assert!(!cs.masks().is_empty(), "no cover and no box at the same time");
+            }
+        });
+        pipe.stop();
+    }
 }
