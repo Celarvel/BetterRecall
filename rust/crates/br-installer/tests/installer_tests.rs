@@ -2963,8 +2963,8 @@ fn e2_mode_from_disk_only_without_stored_mode() {
 }
 
 #[test]
-fn setup_preselects_full_once_every_full_model_is_installed() {
-    let _why = br_testwhy::why!("5910a2f: Setup preselects Full once Full models are installed on disk while stored ModelMode still governs Modify removals");
+fn setup_keeps_the_stored_choice_when_the_app_added_models() {
+    let _why = br_testwhy::why!("B9: an upgrade of a Minimal install downloaded 1.1 GB of speech models with audio off, because one added model preselected Full; the stored ModelMode decides, models on disk only without one");
     use br_installer::{detect_existing_model_mode, preselected_model_mode};
 
     let env = TestEnv::new("e2-stored-min");
@@ -2980,19 +2980,21 @@ fn setup_preselects_full_once_every_full_model_is_installed() {
     }
     assert_eq!(
         preselected_model_mode(&env.ctx, Some(&raw_cat)),
-        Some(ModelMode::Full),
-        "the app switched to Full after a Minimal install: Setup preselects Full"
+        Some(ModelMode::Minimal),
+        "models added in the app do not change the choice made in Setup"
     );
     assert_eq!(
         detect_existing_model_mode(&env.ctx, Some(&raw_cat)),
         Some(ModelMode::Minimal),
         "the stored mode still decides what Modify removes"
     );
+    br_installer::registry::write_model_mode(&env.ctx, ModelMode::Later).unwrap();
+    assert_eq!(preselected_model_mode(&env.ctx, Some(&raw_cat)), Some(ModelMode::Later));
 }
 
 #[test]
 fn setup_preselects_full_when_the_audio_models_were_never_fetched() {
-    let _why = br_testwhy::why!("659e08b: Setup missed Full preselection when audio models were absent; any installed Full-only model preselects Full");
+    let _why = br_testwhy::why!("659e08b: Setup missed Full preselection when audio models were absent; without a stored choice any installed Full-only model preselects Full (B9: a stored choice wins)");
     use br_installer::preselected_model_mode;
 
     let env = TestEnv::new("e2-full-no-audio");
@@ -3005,8 +3007,7 @@ fn setup_preselects_full_when_the_audio_models_were_never_fetched() {
         files: Vec::new(),
     });
     let models_dir = resolve_models_dir(&env.ctx.home);
-    br_installer::registry::write_model_mode(&env.ctx, ModelMode::Minimal).unwrap();
-    assert_eq!(preselected_model_mode(&env.ctx, Some(&cat)), Some(ModelMode::Minimal));
+    assert_eq!(preselected_model_mode(&env.ctx, Some(&cat)), None);
     for (url_path, bytes) in &files {
         let rel = url_path.trim_start_matches('/');
         let dest = models_dir.join(rel.replace('/', "\\"));

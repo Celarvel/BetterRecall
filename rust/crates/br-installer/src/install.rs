@@ -369,9 +369,8 @@ pub fn detect_existing_model_mode(ctx: &Ctx, catalog: Option<&Catalog>) -> Optio
 }
 
 pub fn preselected_model_mode(ctx: &Ctx, catalog: Option<&Catalog>) -> Option<ModelMode> {
-    let stored = detect_existing_model_mode(ctx, catalog);
-    if stored == Some(ModelMode::Full) {
-        return stored;
+    if let Some(known) = detect_existing_model_mode(ctx, catalog) {
+        return Some(known);
     }
     let owned_cat;
     let cat = match catalog {
@@ -386,7 +385,7 @@ pub fn preselected_model_mode(ctx: &Ctx, catalog: Option<&Catalog>) -> Option<Mo
     {
         return Some(ModelMode::Full);
     }
-    stored
+    None
 }
 
 pub fn full_only_to_remove_on_modify<'a>(
