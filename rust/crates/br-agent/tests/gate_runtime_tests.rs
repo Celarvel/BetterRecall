@@ -327,6 +327,9 @@ fn waiting_captures_are_discarded_with_their_reason() {
 
     let panicked = wait("panicked");
     rig.rt.on_panic();
+    for _ in 0..2 {
+        send_outside(&rig);
+    }
     rig.rt.update_lock(false, false, true);
     late(&panicked);
 
