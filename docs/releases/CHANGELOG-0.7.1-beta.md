@@ -264,6 +264,23 @@ IDs: `D-` = decision of the user on 2026-12-23; `F` = sandbox test of Lite; `B` 
 - **B18** (medium, from 0.7.0) `87f5f878`: Uninstalling a model waits for the worker and tries again while files are open.
 - **B19** (low to medium) `00805d60`: The search window repeats a search whose meaning part timed out after 4, 8 and 16 s, as long as the same text stands there. Selection and scroll position stay. While the viewer is open it waits.
 
+### After the B20 review and the second test round
+
+- **B20-N1** (low) `acb6420e`: The first read of a worker counts as starting, so "Replay cannot check screen text" no longer shows while text recognition loads. The replay stays black.
+- **B20-N2** (low) `020592d2`: Only finished reads of a loaded model count for the timing of reads.
+- **B20-N3** (low) `d1bc2a5d`: While text recognition loads, a screen is grabbed again instead of stored without text, with redaction off too.
+- **B20-N4, P2, P3** (low, privacy) `0a3a2e43` `5f89f018` `14b35685`: After a change of the text recognition engine, device or language, or of laptop mode, every screen is read again. A read by a worker with old settings is dropped.
+- **B20-N5** (low, privacy) `f296c5f8`: After a redaction was turned on, search frames of a replay from before the change stay out of the history. The video keeps them.
+- **B20-P1** (low to medium) `eb78f111`: Text recognition that loads for more than 5 minutes counts as failing, so the banner and the notification appear.
+- **B17, Lite** (low) `8cb4a760`: The banner about missing text recognition does not mention replays in Lite.
+- **B17** (low) `dca630c8`: The status bar says that nothing is saved while text recognition is missing.
+- **G5** (medium, privacy, since 0.5.0) `acd38a58` `3427bdb2`: Screens saved while text recognition was missing or failed were never offered for another read, and "Update older captures" read only the text, not the picture. They are offered now; the picture is redacted, replaced and its old bytes are overwritten.
+- **W2-4** (low) `3c5881c9`: "Delete everything" works without Windows Hello and without an unlock password.
+- **W2 L1** (medium) `163d5df8`: A save of the settings cut off by a crash is used at the next start. Before, the default settings came back, without excluded apps and retention.
+- **Setting names** (low) `d2037612`: Notifications about lowered privacy or restored settings name a setting as the Settings page does, not by its key.
+- **Player** (low) `4ddcf9b9` `7f86a6ec`: A clip whose picture does not change plays to its end, sound included. Before, it stopped when the last picture was read.
+- **G4** (low) `fd9043cd`: The question before uninstalling text recognition says that new screens are not saved without it.
+
 ## Tests and texts
 
 - `8d28b5bf`: The capture interval test follows the worker setting; the desktop handle test runs without an input desktop (A10, A2 of sweep 20).
@@ -276,7 +293,9 @@ IDs: `D-` = decision of the user on 2026-12-23; `F` = sandbox test of Lite; `B` 
 - Hand-check builds (`docs\v0.7.1-plan.md` section 2): planned, not started.
 - R11 of sweep 20, second test (`a_crash_with_both_lanes_busy_blames_the_first_op_of_each_lane`): 1500 runs without a failure, cause not found, nothing changed.
 - H8 of sweep 20 was already fixed in 0.7.0. E6 and F9 of sweep 21 were refuted.
-- B16: the worker in Lite uses 1029 to 1287 MB where its limit is 1024 MB. Open.
+- B16: the worker in Lite uses 1029 to 1287 MB where its limit is 1024 MB. Open. It does not grow: 1031 MB after 1 minute, 1035 MB after 30 minutes of work (`735c5c33`, Optiplex).
+- Windows text recognition, when chosen, leaves out lines made mostly of ones. Open; BetterRecall OCR reads them.
+- G5, downgrade: 0.5.0 to 0.6.1 mark a screen that could not be read as read, and it is not offered again after the next upgrade.
 - G1 (low): rules with a `transcript` trigger or `entity = "person"` are accepted in Lite without a hint and never run. Open.
 - G2 (low): a write path with `%USERPROFILE%` is accepted at import and fails at each run ("write path must be absolute"). Open.
 - Low, open: "Set a password" in the question of D-10 leaves the focus on Next, not in the password box.
