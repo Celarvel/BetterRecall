@@ -2274,6 +2274,7 @@ impl Default for ModalFrame {
 #[derive(Default)]
 struct ModalFrames {
     drawing: Option<gpui::WindowId>,
+    height: f32,
     frames: std::collections::HashMap<gpui::WindowId, ModalFrame>,
     closing: std::collections::HashMap<DialogKey, std::time::Instant>,
 }
@@ -2312,6 +2313,8 @@ thread_local! {
         std::cell::RefCell::new(std::collections::HashMap::new());
     static DIALOG_DEFAULT_FOCUS: std::cell::RefCell<std::collections::HashMap<&'static str, FocusHandle>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
+    static DIALOG_LISTS: std::cell::RefCell<std::collections::HashSet<&'static str>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
     static DIALOG_SCROLLS: std::cell::RefCell<std::collections::HashMap<&'static str, gpui::ScrollHandle>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
     static TAB_ACTIONS: std::cell::RefCell<Option<TabActions>> = const { std::cell::RefCell::new(None) };
@@ -2400,6 +2403,7 @@ fn dialog_scroll(id_prefix: &'static str) -> gpui::ScrollHandle {
 }
 
 pub fn dialog_list(dialog: &'static str, max_h: Pixels, content: Div, t: &FluentTheme) -> AnyElement {
+    DIALOG_LISTS.with(|m| m.borrow_mut().insert(dialog));
     let scroll = dialog_scroll(dialog);
     div()
         .relative()
@@ -2555,7 +2559,10 @@ fn closing_frame(id_prefix: &'static str) -> Option<(f32, f32)> {
 }
 
 pub fn begin_modal_frame(window: &Window) {
-    modals(|m| m.begin(window_id(window)));
+    modals(|m| {
+        m.begin(window_id(window));
+        m.height = f32::from(window.viewport_size().height);
+    });
 }
 
 pub fn note_modal() {
@@ -2801,6 +2808,12 @@ pub fn trap_tab<E: gpui::InteractiveElement>(
     el
 }
 
+const DIALOG_SCROLL_BELOW_H: f32 = 720.0;
+
+fn low_window() -> bool {
+    modals(|m| m.drawing.is_some() && m.height < DIALOG_SCROLL_BELOW_H)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DialogSize {
     Content,
@@ -2898,7 +2911,8 @@ fn render_content_dialog_with(
         .border_color(t.surface_stroke_default)
         .overflow_hidden()
         .shadow(flyout_shadows(t));
-    let scroll = (size == DialogSize::Scroll).then(|| dialog_scroll(id_prefix));
+    let low = size == DialogSize::Content && low_window() && !DIALOG_LISTS.with(|m| m.borrow().contains(id_prefix));
+    let scroll = (size == DialogSize::Scroll || low).then(|| dialog_scroll(id_prefix));
     let scrolls = scroll.is_some();
     let body_el = if let Some(scroll) = &scroll {
         div()
