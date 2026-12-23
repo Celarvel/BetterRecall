@@ -59,6 +59,8 @@ pub fn ask_hint(s: &Settings) -> &'static str {
 pub fn key_feature(key: &str) -> Option<Feature> {
     Some(match key {
         k if k.starts_with("replay.") => Feature::InstantReplay,
+        "notifications.show.replaySaved" | "notifications.show.replayFailed" => Feature::InstantReplay,
+        "notifications.show.fallbackWhisper" => Feature::Audio,
         k if k.starts_with("audio.") => Feature::Audio,
         "privacy.nsfwLevel" | "privacy.nsfwThreshold" => Feature::ImageSearch,
         k if k.starts_with("privacy.nsfw") => Feature::NsfwFilter,
@@ -202,6 +204,19 @@ mod tests {
             s.privacy.nsfw_filter = false;
             assert!(!enabled("privacy.nsfwPrecision", &s), "{level}");
         }
+    }
+
+    #[test]
+    fn lite_greys_notifications_it_never_sends_u6() {
+        let _why = br_testwhy::why!("U6: Lite offered the switches for replay and speech notifications that it never sends");
+        let mut s = Settings::default();
+        for key in ["notifications.show.replaySaved", "notifications.show.replayFailed", "notifications.show.fallbackWhisper"] {
+            s.inference.edition = "full".to_string();
+            assert_eq!(None, key_reason(key, &s), "{key}");
+            s.inference.edition = "lite".to_string();
+            assert!(key_reason(key, &s).is_some(), "{key}");
+        }
+        assert_eq!(None, key_reason("notifications.show.fallbackDevice", &s));
     }
 
     #[test]
