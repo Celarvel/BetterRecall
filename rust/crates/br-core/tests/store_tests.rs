@@ -2493,6 +2493,38 @@ fn filtered_text_search_looks_at_every_match_and_ties_are_newest_first() {
 }
 
 #[test]
+fn a_page_that_shares_only_stop_words_is_no_text_match_f11() {
+    let _why = br_testwhy::why!("F11: 'travel to Kyoto temple' put a page that has only 'to' above the Kyoto page with score 0.99; a word counts by how rare it is in the index and by its length, in every language, and a query of only common words still finds");
+    let t = TempStore::new();
+    let t0 = Utc::now() - ChronoDuration::hours(2);
+    let q = vec_seeded(7);
+    let at = |m: i64| t0 + ChronoDuration::minutes(m);
+    let rain = add_ready(t.store(), at(0), "H\u{f4}m nay tr\u{1edd}i m\u{1b0}a to \u{1edf} H\u{e0} N\u{1ed9}i", &vec_near(&vec_near(&q, 3), 9), "winword.exe", true);
+    let kyoto = add_ready(t.store(), at(1), "\u{4eac}\u{90fd}\u{306e}\u{304a}\u{5bfa}", &q, "notepad.exe", true);
+    let disk = add_ready(t.store(), at(2), "The backup job of the server failed", &vec_seeded(40), "wt.exe", true);
+    for i in 0..5 {
+        add_ready(t.store(), at(3 + i), &format!("The list of the day {i}"), &vec_seeded(1000 + i as i32), "a.exe", true);
+    }
+    let hybrid = |text: &str| find(t.store(), text, &q, SearchMode::Hybrid, 50, 1 << 20).results;
+
+    for text in ["travel to Kyoto temple", "outage of the storage"] {
+        let r = hybrid(text);
+        assert_eq!(kyoto, r[0].id, "{text}");
+        assert!(r.iter().all(|h| !h.text_match), "{text}");
+        assert_eq!(8, r.len(), "{text}: nothing is lost");
+    }
+    let r = hybrid("backup of the photos");
+    assert!(r.iter().find(|h| h.id == disk).unwrap().text_match, "one real word is a match");
+    assert_eq!(1, r.iter().filter(|h| h.text_match).count());
+    let r = hybrid("to");
+    assert!(r[0].id == rain && r[0].text_match, "a query of one common word");
+    let r = hybrid("of the");
+    assert_eq!(6, r.iter().filter(|h| h.text_match).count(), "a query of only common words");
+    let r = find(t.store(), "travel to Kyoto temple", &q, SearchMode::Text, 50, 1 << 20).results;
+    assert_eq!(vec![rain], r.iter().map(|h| h.id.clone()).collect::<Vec<_>>(), "text search alone is unchanged");
+}
+
+#[test]
 fn a_delete_by_the_user_removes_saved_rule_variables_d1() {
     let _why = br_testwhy::why!("D-1: Recall Gate variables can hold captured text and stayed in the database after a delete, also with Recall Gate off; every delete by the user removes them in the same step, retention does not");
     let t = TempStore::new();
