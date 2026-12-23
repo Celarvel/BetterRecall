@@ -1152,6 +1152,7 @@ struct CaptureWorker {
     sample_gate: ChangeGate,
     sample_min_percent: f64,
     change_told: bool,
+    sample_owed: bool,
     poll_pacer: Option<FramePacer>,
     last_poll_fps: i32,
     pending_grab: Option<PendingGrab>,
@@ -1209,6 +1210,7 @@ impl CaptureWorker {
             sample_gate: ChangeGate::new(),
             sample_min_percent: 0.0,
             change_told: false,
+            sample_owed: false,
             poll_pacer: None,
             last_poll_fps: 0,
             pending_grab: None,
@@ -2463,6 +2465,9 @@ impl CaptureWorker {
             self.keyframe_gate.invalidate();
             self.sample_gate.invalidate();
         }
+        if self.sample_owed && req.replay_sample && !req.mask_only {
+            self.sample_gate.invalidate();
+        }
         let changed = (req.keyframe && self.keyframe_gate.changed(req.dirty_min_percent))
             || (req.replay_sample && self.sample_gate.changed(req.dirty_min_percent));
         if !req.force && !changed {
@@ -2520,6 +2525,7 @@ impl CaptureWorker {
                 }
             }
             self.change_told = false;
+            self.sample_owed = req.mask_only || (self.sample_owed && !req.replay_sample);
             self.sample_gate.reset();
         }
         self.pending_grab = Some(PendingGrab {
