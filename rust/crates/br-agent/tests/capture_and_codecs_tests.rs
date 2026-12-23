@@ -2403,6 +2403,25 @@ fn next_backend_switches_after_ten_duplications_lost_before_a_frame() {
 }
 
 #[test]
+fn a_switch_that_came_from_the_count_tries_duplication_again() {
+    let _why = br_testwhy::why!("F9 A4 after ten duplications lost before a frame a screen stayed on Windows.Graphics.Capture for good; duplication is tried again after a wait or when it is asked for, three losses end the trial and the wait doubles");
+    use br_agent::capture::{
+        WGC_AFTER_BARREN, WGC_TRIAL_FIRST_MS, counted_losses, duplication_trial_due, next_trial_wait,
+    };
+    assert!(!duplication_trial_due(5, 4 + WGC_TRIAL_FIRST_MS, WGC_TRIAL_FIRST_MS, false));
+    assert!(duplication_trial_due(5, 5 + WGC_TRIAL_FIRST_MS, WGC_TRIAL_FIRST_MS, false));
+    assert!(duplication_trial_due(5, 6, WGC_TRIAL_FIRST_MS, true));
+    assert!(!duplication_trial_due(0, i64::MAX, WGC_TRIAL_FIRST_MS, true));
+    assert_eq!([2, WGC_AFTER_BARREN], [counted_losses(2, true), counted_losses(3, true)]);
+    assert_eq!(9, counted_losses(9, false));
+    let waits: Vec<i64> = std::iter::successors(Some(WGC_TRIAL_FIRST_MS), |w| Some(next_trial_wait(*w)))
+        .take(6)
+        .map(|w| w / 60_000)
+        .collect();
+    assert_eq!(vec![10, 20, 40, 80, 160, 160], waits);
+}
+
+#[test]
 fn next_backend_never_on_output_gone() {
     let _why = br_testwhy::why!("documented: OutputGone must not trigger WGC fallback without Unsupported failures (a95d513 C3, agents.md 3.2)");
     use br_agent::capture::{BackendKind, next_backend};

@@ -307,6 +307,29 @@ pub enum BackendKind {
 pub const WGC_AFTER_UNSUPPORTED: i32 = 3;
 pub const WGC_AFTER_NO_FIRST_FRAME_MS: i64 = 10_000;
 pub const WGC_AFTER_BARREN: i32 = 10;
+pub const TRIAL_LOSSES: i32 = 3;
+pub const WGC_TRIAL_FIRST_MS: i64 = 10 * 60_000;
+const WGC_TRIAL_MAX_MS: i64 = 160 * 60_000;
+
+pub const fn counted_losses(barren_streak: i32, trial: bool) -> i32 {
+    if trial && barren_streak >= TRIAL_LOSSES && barren_streak < WGC_AFTER_BARREN {
+        WGC_AFTER_BARREN
+    } else {
+        barren_streak
+    }
+}
+
+pub const fn duplication_trial_due(from_count_at: i64, now: i64, wait_ms: i64, asked: bool) -> bool {
+    from_count_at > 0 && (asked || now - from_count_at >= wait_ms)
+}
+
+pub const fn next_trial_wait(wait_ms: i64) -> i64 {
+    if wait_ms * 2 > WGC_TRIAL_MAX_MS {
+        WGC_TRIAL_MAX_MS
+    } else {
+        wait_ms * 2
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SwitchInput {
@@ -1140,6 +1163,9 @@ struct CaptureWorker {
     unsupported_streak: i32,
     wgc_failed: bool,
     wgc_failed_at: i64,
+    wgc_from_count_at: i64,
+    dup_trial: bool,
+    dup_trial_wait: i64,
     borderless_requested: bool,
     desktop: ThreadDesktop,
 }
@@ -1192,6 +1218,9 @@ impl CaptureWorker {
             unsupported_streak: 0,
             wgc_failed: false,
             wgc_failed_at: 0,
+            wgc_from_count_at: 0,
+            dup_trial: false,
+            dup_trial_wait: WGC_TRIAL_FIRST_MS,
             borderless_requested: false,
             desktop: ThreadDesktop::new(),
         }
@@ -1315,7 +1344,22 @@ impl CaptureWorker {
                     self.reset_backend("screenshot border no longer allowed");
                     self.kind = BackendKind::Duplication;
                     self.last_retry = 0;
+                    return;
                 }
+            }
+            if self.wgc_from_count_at > 0
+                && duplication_trial_due(
+                    self.wgc_from_count_at,
+                    tick_count64(),
+                    self.dup_trial_wait,
+                    self.shared.retry_now.swap(false, Ordering::AcqRel),
+                )
+            {
+                self.reset_backend("trying desktop duplication again");
+                self.kind = BackendKind::Duplication;
+                self.last_retry = 0;
+                self.wgc_from_count_at = 0;
+                self.dup_trial = true;
             }
             return;
         }
@@ -1328,6 +1372,10 @@ impl CaptureWorker {
         } else {
             0
         };
+        if frames_since_up > 0 && self.dup_trial {
+            self.dup_trial = false;
+            self.dup_trial_wait = WGC_TRIAL_FIRST_MS;
+        }
         let up_ms = if dup_up {
             (tick_count64() - self.up_at).max(0)
         } else {
@@ -1340,7 +1388,10 @@ impl CaptureWorker {
             dup_up,
             up_ms,
             frames_since_up,
-            barren_streak: self.shared.barren_streak.load(Ordering::Acquire),
+            barren_streak: counted_losses(
+                self.shared.barren_streak.load(Ordering::Acquire),
+                self.dup_trial,
+            ),
             wgc_supported: self.shared.borderless.is_some(),
             wgc_failed: self.wgc_failed,
             borderless: self
@@ -1366,11 +1417,20 @@ impl CaptureWorker {
             if input.barren_streak >= WGC_AFTER_BARREN {
                 AgentLog::info(&format!(
                     "output {}: {} duplications in a row lost before a frame; switching to Windows screen capture",
-                    self.shared.info.index, input.barren_streak
+                    self.shared.info.index,
+                    self.shared.barren_streak.load(Ordering::Acquire)
                 ));
+                self.shared.retry_now.store(false, Ordering::Release);
+                self.wgc_from_count_at = tick_count64().max(1);
+                if self.dup_trial {
+                    self.dup_trial_wait = next_trial_wait(self.dup_trial_wait);
+                }
                 self.barren.succeeded();
                 self.shared.barren_streak.store(0, Ordering::Release);
+            } else {
+                self.wgc_from_count_at = 0;
             }
+            self.dup_trial = false;
             self.kind = BackendKind::Wgc;
             self.last_retry = 0;
         }
