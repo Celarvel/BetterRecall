@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU8, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -239,6 +239,8 @@ impl FramePacer {
 
 pub type GrabCallback = Arc<dyn Fn(KeyframeGrab) + Send + Sync>;
 
+pub type ChangeCallback = Arc<dyn Fn(i32, Option<DateTime<Utc>>) + Send + Sync>;
+
 pub type GrabCheck = Arc<dyn Fn() -> bool + Send + Sync>;
 
 struct QueuedKeyframe {
@@ -252,6 +254,7 @@ struct SharedCapture {
     info: OutputInfo,
     devices: Arc<GpuDeviceCache>,
     on_grab: GrabCallback,
+    on_change: OnceLock<ChangeCallback>,
     stop: Arc<AtomicBool>,
     exited: (Mutex<bool>, Condvar),
     test_loop: Mutex<Option<TestLoopFn>>,
@@ -562,6 +565,7 @@ impl OutputCapture {
             shared: Arc::new(SharedCapture {
                 devices,
                 on_grab,
+                on_change: OnceLock::new(),
                 stop: Arc::new(AtomicBool::new(false)),
                 exited: (Mutex::new(false), Condvar::new()),
                 test_loop: Mutex::new(test_loop),
@@ -614,6 +618,10 @@ impl OutputCapture {
 
     pub fn info(&self) -> &OutputInfo {
         &self.shared.info
+    }
+
+    pub fn set_on_change(&self, cb: ChangeCallback) {
+        let _ = self.shared.on_change.set(cb);
     }
 
     pub fn start(&self) {
@@ -1142,6 +1150,9 @@ struct CaptureWorker {
     last_retry: i64,
     keyframe_gate: ChangeGate,
     sample_gate: ChangeGate,
+    sample_min_percent: f64,
+    change_told: bool,
+    sample_owed: bool,
     poll_pacer: Option<FramePacer>,
     last_poll_fps: i32,
     pending_grab: Option<PendingGrab>,
@@ -1197,6 +1208,9 @@ impl CaptureWorker {
             last_retry: 0,
             keyframe_gate: ChangeGate::new(),
             sample_gate: ChangeGate::new(),
+            sample_min_percent: 0.0,
+            change_told: false,
+            sample_owed: false,
             poll_pacer: None,
             last_poll_fps: 0,
             pending_grab: None,
@@ -2250,7 +2264,18 @@ impl CaptureWorker {
         }
         self.keyframe_gate.frame(dirty_pct);
         self.sample_gate.frame(dirty_pct);
+        drop(_g);
+        if !self.change_told && self.sample_gate.changed(self.sample_min_percent) {
+            self.change_told = true;
+            self.tell_change(None);
+        }
         Ok(())
+    }
+
+    fn tell_change(&self, grabbed: Option<DateTime<Utc>>) {
+        if let Some(cb) = self.shared.on_change.get() {
+            cb(self.shared.info.index, grabbed);
+        }
     }
 
     fn acquire(&mut self, timeout_ms: u32) -> Result<(), String> {
@@ -2440,6 +2465,9 @@ impl CaptureWorker {
             self.keyframe_gate.invalidate();
             self.sample_gate.invalidate();
         }
+        if self.sample_owed && req.replay_sample && !req.mask_only {
+            self.sample_gate.invalidate();
+        }
         let changed = (req.keyframe && self.keyframe_gate.changed(req.dirty_min_percent))
             || (req.replay_sample && self.sample_gate.changed(req.dirty_min_percent));
         if !req.force && !changed {
@@ -2490,6 +2518,14 @@ impl CaptureWorker {
             self.keyframe_gate.reset();
         }
         if !req.bench && (req.replay_sample || req.force) {
+            if req.replay_sample {
+                self.sample_min_percent = req.dirty_min_percent;
+                if self.change_told {
+                    self.tell_change(Some(req.ts));
+                }
+            }
+            self.change_told = false;
+            self.sample_owed = req.mask_only || (self.sample_owed && !req.replay_sample);
             self.sample_gate.reset();
         }
         self.pending_grab = Some(PendingGrab {
@@ -2912,5 +2948,44 @@ mod tests {
         assert!(worker.take_approved().is_some_and(|q| q.req.bench));
         assert_eq!(2, out.drop_guard());
         assert!(!worker.has_new_frame(), "no grab before the first frame");
+    }
+
+    #[test]
+    fn a_changed_screen_is_told_once_until_the_next_sample() {
+        let _why = br_testwhy::why!("a528c62d on the Optiplex: nothing knew that a screen had changed after its last replay sample, so the search frame at 0:00 of a saved replay showed the picture from before the change; the change is told once, and the sample that takes it moves it to its own time");
+        let devices = GpuDeviceCache::new();
+        let Some(dev) = GpuDevices::adapters().into_iter().find_map(|a| devices.get(a.luid).ok()) else {
+            eprintln!("no GPU: skipped");
+            return;
+        };
+        let out = OutputCapture::new(test_output_info(), Arc::new(GpuDeviceCache::new()), Arc::new(|_| {}));
+        type Told = (i32, Option<DateTime<Utc>>);
+        let told: Arc<Mutex<Vec<Told>>> = Arc::new(Mutex::new(Vec::new()));
+        let cb = told.clone();
+        out.set_on_change(Arc::new(move |m, at| cb.lock().unwrap().push((m, at))));
+        let mut feed = FrameFeed::new(&out, &dev);
+        feed.backend_up();
+        let tex = feed.0.latest.clone().unwrap();
+        let mut picture = None;
+        // SAFETY: the descriptor of a live texture creates a second one like it on the same device.
+        unsafe {
+            let mut d = D3D11_TEXTURE2D_DESC::default();
+            tex.GetDesc(&mut d);
+            dev.device.CreateTexture2D(&d, None, Some(&mut picture)).unwrap();
+        }
+        let picture = picture.unwrap();
+        let small = Rect::new(0, 0, 10, 10);
+        let take = || std::mem::take(&mut *told.lock().unwrap());
+        feed.frame(&picture);
+        feed.frame(&picture);
+        assert_eq!(vec![(0, None)], take());
+        let req = KeyframeRequest { replay_sample: true, keyframe: false, ..test_request() };
+        let at = req.ts;
+        feed.0.grab(QueuedKeyframe { req, check: None }, 0).unwrap();
+        assert_eq!(vec![(0, Some(at))], take());
+        feed.0.ingest(&picture, None, (small, 0.2)).unwrap();
+        assert!(take().is_empty(), "too small for a new sample");
+        feed.0.ingest(&picture, None, (small, 0.4)).unwrap();
+        assert_eq!(vec![(0, None)], take());
     }
 }

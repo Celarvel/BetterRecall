@@ -3,7 +3,7 @@
 
 //! RAM-only ring of encoded replay frame samples for searchable replays.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use br_contracts::NewReplayFrame;
@@ -30,6 +30,7 @@ pub struct Sample {
 struct SamplerInner {
     ring: Vec<Sample>,
     last: HashMap<i32, DateTime<Utc>>,
+    changes: HashMap<i32, VecDeque<DateTime<Utc>>>,
     cleared_at: Option<DateTime<Utc>>,
 }
 
@@ -52,6 +53,8 @@ impl ReplaySampler {
             * KeyframePipeline::MAX_OCR_TIMEOUT_FACTOR as i64
         + 60;
 
+    pub const CHANGES_KEPT_SECONDS: i64 = 700 + Self::IN_FLIGHT_SECONDS;
+
     pub fn new() -> Self {
         Self::with_clock(Arc::new(Utc::now))
     }
@@ -61,6 +64,7 @@ impl ReplaySampler {
             inner: Mutex::new(SamplerInner {
                 ring: Vec::new(),
                 last: HashMap::new(),
+                changes: HashMap::new(),
                 cleared_at: None,
             }),
             now,
@@ -133,6 +137,22 @@ impl ReplaySampler {
         self.trim_locked(&mut g, keep_seconds);
     }
 
+    // PRIVACY: `grabbed` is the time of the sample that took the change; without it the screen changed now and no sample shows that yet.
+    pub fn screen_changed(&self, monitor: i32, grabbed: Option<DateTime<Utc>>) {
+        let now = (self.now)();
+        let at = grabbed.unwrap_or(now);
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let list = g.changes.entry(monitor).or_default();
+        while list.back().is_some_and(|&t| t >= at) {
+            list.pop_back();
+        }
+        list.push_back(at);
+        let oldest = now - ChronoDuration::seconds(Self::CHANGES_KEPT_SECONDS);
+        while list.front().is_some_and(|&t| t < oldest) {
+            list.pop_front();
+        }
+    }
+
     fn trim_locked(&self, g: &mut SamplerInner, keep_seconds: i32) {
         let cutoff = (self.now)() - ChronoDuration::seconds(keep_seconds.max(15) as i64);
         let stale_cutoff = cutoff - ChronoDuration::seconds(60);
@@ -180,6 +200,10 @@ impl ReplaySampler {
                 .iter()
                 .filter(|s| s.monitor == mon && s.ts < start)
                 .max_by_key(|s| s.ts)
+                && !g
+                    .changes
+                    .get(&mon)
+                    .is_some_and(|c| c.iter().any(|&t| t > before.ts && t <= start))
             {
                 let mut carried = before.clone();
                 carried.grabbed = Some(before.grabbed.unwrap_or(before.ts));
@@ -283,5 +307,9 @@ impl ReplaySampleSink for ReplaySampler {
             },
             keep_seconds,
         );
+    }
+
+    fn screen_changed(&self, monitor: i32, grabbed: Option<DateTime<Utc>>) {
+        ReplaySampler::screen_changed(self, monitor, grabbed);
     }
 }
