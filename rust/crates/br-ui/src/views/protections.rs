@@ -168,20 +168,26 @@ pub fn protection_lines(s: &Settings, ctx: ProtectionContext) -> Vec<ProtectionL
 pub fn text_reading_off_note(s: &Settings) -> Option<&'static str> {
     let names = crate::views::edition::is_on(Feature::NameRedaction, s);
     let p = &s.privacy;
-    let redacts = p.redact_passwords
-        || p.redact_cards
-        || p.redact_ids
-        || p.redact_birth_dates
-        || p.redact_emails
-        || p.redact_phones
-        || (names && (p.redact_names || p.redact_addresses));
-    (!s.ocr.enabled && redacts).then(|| {
-        if crate::views::edition::is_on(Feature::Audio, s) {
+    let patterns = p.redact_cards || p.redact_ids || p.redact_birth_dates || p.redact_emails || p.redact_phones;
+    if s.ocr.enabled {
+        return None;
+    }
+    let speech = crate::views::edition::is_on(Feature::Audio, s);
+    if p.redact_passwords {
+        Some(if speech {
             tr("Text recognition is off. Redaction covers window titles, speech and password boxes, but not other text in saved pictures.")
         } else {
             tr("Text recognition is off. Redaction covers window titles and password boxes, but not other text in saved pictures.")
-        }
-    })
+        })
+    } else if patterns {
+        Some(if speech {
+            tr("Text recognition is off. Redaction covers window titles and speech, but not text in saved pictures.")
+        } else {
+            tr("Text recognition is off. Redaction covers window titles, but not text in saved pictures.")
+        })
+    } else {
+        (names && (p.redact_names || p.redact_addresses)).then(|| tr("Nothing is redacted while text recognition is off."))
+    }
 }
 
 pub fn redaction_limits_bar(id: &'static str) -> crate::fluent::controls::FluentInfoBar {
@@ -313,6 +319,36 @@ mod tests {
         ] {
             *on = false;
         }
+        assert_eq!(None, text_reading_off_note(&s));
+    }
+
+    #[test]
+    fn the_note_names_only_what_the_switches_cover() {
+        let _why = br_testwhy::why!("W3 (V2 review): with text recognition off the note promised hidden password boxes although that switch was off, and promised window titles and speech although names and addresses need text recognition");
+        let mut s = Settings::default();
+        s.ocr.enabled = false;
+        s.privacy.redact_passwords = false;
+        s.privacy.redact_cards = true;
+        let note = text_reading_off_note(&s).unwrap();
+        assert!(note.contains("window titles and speech") && !note.contains("password"));
+        s.inference.edition = "lite".to_string();
+        let note = text_reading_off_note(&s).unwrap();
+        assert!(note.contains("window titles") && !note.contains("speech") && !note.contains("password"));
+        s.inference.edition = "full".to_string();
+        let p = &mut s.privacy;
+        for on in [
+            &mut p.redact_cards,
+            &mut p.redact_ids,
+            &mut p.redact_birth_dates,
+            &mut p.redact_emails,
+            &mut p.redact_phones,
+            &mut p.redact_addresses,
+        ] {
+            *on = false;
+        }
+        s.privacy.redact_names = true;
+        assert_eq!(Some("Nothing is redacted while text recognition is off."), text_reading_off_note(&s));
+        s.inference.edition = "lite".to_string();
         assert_eq!(None, text_reading_off_note(&s));
     }
 

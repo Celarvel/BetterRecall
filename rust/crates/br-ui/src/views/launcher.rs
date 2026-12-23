@@ -1413,6 +1413,11 @@ impl LauncherView {
                     return;
                 }
                 let retry = this.visual_tries > 0;
+                if retry && this.viewer.is_some() {
+                    this.visual_tries -= 1;
+                    this.retry_visual_search(Some("vector"), cx);
+                    return;
+                }
                 let stored = this.rerun_place.take();
                 let same = this.results_key == this.search_key;
                 let place = if same {
@@ -1468,7 +1473,7 @@ impl LauncherView {
                         }
                         this.retry_visual_search(resp.degraded.as_deref(), cx);
                     }
-                    Err(_) if retry => {}
+                    Err(_) if retry => this.retry_visual_search(Some("vector"), cx),
                     Err(err) => {
                         this.pending_open_menu = false;
                         this.drop_viewer(cx);
