@@ -245,10 +245,11 @@ mod tests {
             wait_for_restarted_ui(&mut run("exit 101"), long, &|| true)
         );
         let mut hung = run("pause");
+        let started = std::time::Instant::now();
         assert_eq!(RestartedUi::Connected, wait_for_restarted_ui(&mut hung, long, &|| false));
         assert_eq!(
             RestartedUi::Hung,
-            wait_for_restarted_ui(&mut hung, Duration::from_millis(300), &|| true)
+            wait_for_restarted_ui(&mut hung, Duration::from_millis(300), &|| started.elapsed() < long)
         );
         hung.kill().unwrap();
         hung.wait().unwrap();

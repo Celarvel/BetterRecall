@@ -338,7 +338,8 @@ mod tests {
         assert!(m.pause(OCR, Duration::from_millis(20), &CancelToken::none()));
         assert!(!m.pause(OCR, Duration::from_secs(60), &CancelToken::cancelled()));
         m.set_user_started(OCR, true);
-        assert!(m.pause(OCR, Duration::from_secs(60), &CancelToken::none()));
+        let limit = CancelSource::with_timeout(&CancelToken::none(), Duration::from_secs(20));
+        assert!(m.pause(OCR, Duration::from_secs(60), &limit.token()));
     }
 
     #[test]
