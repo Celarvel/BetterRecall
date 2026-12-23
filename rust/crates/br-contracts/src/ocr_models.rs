@@ -13,10 +13,12 @@ pub fn unread_failed_rev(cur: &str) -> String {
     format!("{UNREAD_OCR_REV}/{cur}")
 }
 
-pub fn never_read(ocr_rev: Option<&str>) -> bool {
-    ocr_rev
-        .and_then(|r| r.strip_prefix(UNREAD_OCR_REV))
-        .is_some_and(|r| r.is_empty() || r.starts_with('/'))
+// PRIVACY: a screen without mark and text was saved with text recognition off, or by 0.4.5 and older without its model; its picture was never redacted either.
+pub fn never_read(ocr_rev: Option<&str>, screen_without_text: bool) -> bool {
+    match ocr_rev.filter(|r| !r.is_empty()) {
+        None => screen_without_text,
+        Some(r) => r.strip_prefix(UNREAD_OCR_REV).is_some_and(|r| r.is_empty() || r.starts_with('/')),
+    }
 }
 
 pub const WINDOWS_OCR_ENGINE: &str = "windows";

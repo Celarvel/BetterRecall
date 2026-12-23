@@ -60,7 +60,8 @@ pub struct SetAsideRow {
     pub at: (i64, i64),
 }
 
-// PRIVACY: screens that were never read are offered too; replay frames carry the same mark, but their video cannot be redacted this way.
+pub(crate) const NO_TEXT: &str = "(kind = 0 AND coalesce(text, '') = '')";
+
 type JobRow = (i64, String, i32, Option<String>, Option<String>, bool, bool, bool);
 
 pub const NEAR_DUP_MAX_CHANGE: f64 = 25.0;
@@ -1108,12 +1109,12 @@ impl EncryptedStore {
         let mut st = self.wl.lock();
         st.check_open()?;
         let month = {
-            let mut stmt = st.w()?.prepare(
-                "SELECT kf_month, ocr_rev FROM captures
-                 WHERE rid=$rid AND id=$id AND state=1 AND has_keyframe=1 AND kf_month IS NOT NULL",
-            )?;
+            let mut stmt = st.w()?.prepare(&format!(
+                "SELECT kf_month, ocr_rev, {NO_TEXT} FROM captures
+                 WHERE rid=$rid AND id=$id AND state=1 AND has_keyframe=1 AND kf_month IS NOT NULL"
+            ))?;
             stmt.bind_all(&[("$rid", Value::Int64(rid)), ("$id", Value::Text(id))])?;
-            if !stmt.step()? || !br_contracts::ocr_models::never_read(stmt.get_opt_string(1)?.as_deref()) {
+            if !stmt.step()? || !br_contracts::ocr_models::never_read(stmt.get_opt_string(1)?.as_deref(), stmt.get_i64(2)? != 0) {
                 return Ok(false);
             }
             stmt.get_string(0)?

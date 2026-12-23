@@ -9,7 +9,7 @@ use br_contracts::ocr_models::{UNREAD_OCR_REV, WINDOWS_OCR_REV, better_ocr_revs,
 use crate::log::Log;
 use crate::sqlite::{Connection, Value};
 use crate::store::StoreError;
-use crate::store::encrypted_store::{EncryptedStore, StaleOcrRow, in_list};
+use crate::store::encrypted_store::{EncryptedStore, NO_TEXT, StaleOcrRow, in_list};
 use crate::win32;
 
 const KF_CLEAN_KEY: &str = "kf_clean";
@@ -341,7 +341,7 @@ impl EncryptedStore {
         rids.truncate(limit);
         let mut out = Vec::with_capacity(rids.len());
         let mut stmt = r.prepare(&format!(
-            "SELECT rid, id, title, app, ocr_rev FROM captures WHERE rid IN ({}) ORDER BY rid",
+            "SELECT rid, id, title, app, ocr_rev, {NO_TEXT} FROM captures WHERE rid IN ({}) ORDER BY rid",
             in_list(&rids)
         ))?;
         while stmt.step()? {
@@ -350,7 +350,7 @@ impl EncryptedStore {
                 id: stmt.get_string(1)?,
                 title: stmt.get_string(2)?,
                 app: stmt.get_string(3)?,
-                unread: never_read(stmt.get_opt_string(4)?.as_deref()),
+                unread: never_read(stmt.get_opt_string(4)?.as_deref(), stmt.get_i64(5)? != 0),
             });
         }
         Ok(out)
