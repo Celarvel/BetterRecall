@@ -32,7 +32,7 @@ pub const MCP_KEY: &str = "mcp.bypassPermissions";
 
 pub fn card_text(key: &str) -> &'static str {
     if key == MCP_KEY {
-        tr("BetterRecall will not ask before sharing your history or running actions. Image tools, pause and settings changes still ask.")
+        tr("BetterRecall will not ask before an MCP client saves an instant replay. Tools that only read text never ask, even when this is off. Image tools, pausing capture, changing settings, and changing or running Recall Gate rules still ask, except running rules that you allowed to run without asking.")
     } else {
         tr("BetterRecall will not ask before sharing your history with the AI in chat. Images still ask.")
     }
@@ -40,7 +40,7 @@ pub fn card_text(key: &str) -> &'static str {
 
 fn banner_text(key: &str) -> &'static str {
     if key == MCP_KEY {
-        tr("MCP clients can read your history and run actions without asking. Image tools, pause and settings changes still ask.")
+        tr("MCP clients can save an instant replay without asking. Image tools, pausing capture, changing settings and changing Recall Gate rules still ask.")
     } else {
         tr("Chat sends captures to the AI without asking. Images still ask.")
     }
@@ -281,7 +281,7 @@ impl BypassFlow {
     ) -> Option<AnyElement> {
         let key = self.key?;
         let what = if key == MCP_KEY {
-            tr("MCP clients such as Claude Desktop will read your history and run actions without asking you first.")
+            tr("MCP clients such as Claude Desktop will save an instant replay without asking you first. Nothing else changes: tools that only read text never ask.")
         } else {
             tr("The chat will send captures to the AI without showing you the approval card first.")
         };
@@ -293,7 +293,7 @@ impl BypassFlow {
             .child(body(what).text_color(t.text_primary))
             .child(
                 body(if key == MCP_KEY {
-                    tr("Still asked: image tools, pause capture and settings changes. Never bypassed: lock, redaction, excluded apps, tool switches and daily limits. Every skipped prompt is written to the audit log.")
+                    tr("Still asked: image tools, pausing capture, changing settings, and changing or running Recall Gate rules, except running rules that you allowed to run without asking. Never bypassed: lock, redaction, excluded apps and tool switches. Every skipped prompt is written to the audit log.")
                 } else {
                     tr("Still asked: images. Never bypassed: lock, redaction, excluded apps, the share level and daily limits. Every skipped approval is written to the audit log.")
                 })
@@ -384,6 +384,18 @@ fn turn_on(
 mod tests {
     use super::error_is_one_of;
     use crate::mock::{AgentErrors, friendly_server_error};
+
+    #[test]
+    fn mcp_texts_name_what_the_switch_really_skips() {
+        let _why = br_testwhy::why!("0.7.1 Optiplex: the MCP texts said that BetterRecall stops asking before it shares the history, but tools that read text never ask and the switch acts on save_replay only; a new tool that it covers needs new texts");
+        use br_contracts::mcp_tools::{MCP_TOOLS, McpApproval};
+        let skipped: Vec<&str> = MCP_TOOLS.iter().filter(|d| d.approval.bypassable()).map(|d| d.name).collect();
+        assert_eq!(vec!["save_replay"], skipped);
+        assert!(MCP_TOOLS.iter().filter(|d| d.group == "read").all(|d| d.approval == McpApproval::None));
+        for text in [super::card_text(super::MCP_KEY), super::banner_text(super::MCP_KEY)] {
+            assert!(text.contains("instant replay") && !text.contains("history"), "{text}");
+        }
+    }
 
     #[test]
     fn no_password_left_means_no_password_box_v11() {

@@ -170,6 +170,18 @@ fn removal_stops_saving(id: &str, s: &crate::mock::Settings) -> bool {
             || p.redact_addresses)
 }
 
+fn removal_privacy_note(id: &str, s: &crate::mock::Settings) -> Option<(&'static str, bool)> {
+    let saves = !s.privacy.require_text_recognition;
+    removal_stops_saving(id, s).then(|| {
+        let text = if saves {
+            tr("Until then, new screens are saved with passwords, card numbers and other private text readable in the pictures, because BetterRecall cannot hide it.")
+        } else {
+            tr("Until then, new screens are not saved, because BetterRecall cannot hide private text in them.")
+        };
+        (text, saves)
+    })
+}
+
 #[derive(Debug, Clone)]
 struct DownloadConfirm {
     target: String,
@@ -1338,11 +1350,8 @@ impl ModelsView {
                 ))
                 .text_color(t.text_primary),
             )
-            .when(removal_stops_saving(&r.id, &self.agent.settings()), |d| {
-                d.child(
-                    body(tr("Until then, new screens are not saved, because BetterRecall cannot hide private text in them."))
-                        .text_color(t.text_primary),
-                )
+            .when_some(removal_privacy_note(&r.id, &self.agent.settings()), |d, (text, saves)| {
+                d.child(body(text).text_color(if saves { t.system_critical } else { t.text_primary }))
             })
             .child(
                 caption(tr("Your history and settings stay. You can download the model again here."))
@@ -2198,6 +2207,21 @@ mod tests {
         assert!(!super::removal_stops_saving("whisper", &s));
         s.ocr.engine = "windows".into();
         assert!(!super::removal_stops_saving("ocr", &s));
+    }
+
+    #[test]
+    fn uninstalling_text_recognition_warns_when_screens_are_still_saved() {
+        let _why = br_testwhy::why!("0.8.0 Optiplex: with 'Save only with text recognition' off the uninstall dialog said that new screens are not saved, but they are saved with card numbers readable; the text follows the setting");
+        let mut s = crate::mock::Settings::default();
+        s.ocr.enabled = true;
+        s.ocr.engine = "onnx".into();
+        s.privacy.redact_cards = true;
+        for (require, words) in [(true, "are not saved"), (false, "are saved with passwords, card numbers")] {
+            s.privacy.require_text_recognition = require;
+            let (text, saves) = super::removal_privacy_note("ocr", &s).unwrap();
+            assert!(text.contains(words) && saves != require, "{text}");
+        }
+        assert_eq!(None, super::removal_privacy_note("whisper", &s));
     }
 
     #[test]
