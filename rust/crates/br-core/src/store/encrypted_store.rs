@@ -43,6 +43,8 @@ pub struct SetAsideRow {
 }
 
 // PRIVACY: screens that were never read are offered too; replay frames carry the same mark, but their video cannot be redacted this way.
+pub(crate) const NO_TEXT: &str = "(kind = 0 AND coalesce(text, '') = '')";
+
 const STALE_OCR: &str = "kind IN (0, 2) AND state = 1 AND has_keyframe = 1
      AND (ocr_rev IS NULL OR (ocr_rev = $unread AND kind = 0)
           OR (ocr_rev <> $cur AND ocr_rev <> $unread AND ocr_rev <> $win AND ocr_rev NOT GLOB $better
@@ -1061,7 +1063,7 @@ impl EncryptedStore {
         let r = rl.as_ref().ok_or(StoreError::Disposed)?;
         let better = br_contracts::ocr_models::better_ocr_revs(cur);
         let mut stmt = r.prepare(&format!(
-            "SELECT rid, id, title, app, ocr_rev FROM captures WHERE {STALE_OCR} ORDER BY rid ASC LIMIT $limit"
+            "SELECT rid, id, title, app, ocr_rev, {NO_TEXT} FROM captures WHERE {STALE_OCR} ORDER BY rid ASC LIMIT $limit"
         ))?;
         stmt.bind_all(&[
             ("$cur", Value::Text(cur)),
@@ -1079,7 +1081,7 @@ impl EncryptedStore {
                 id: stmt.get_string(1)?,
                 title: stmt.get_string(2)?,
                 app: stmt.get_string(3)?,
-                unread: br_contracts::ocr_models::never_read(stmt.get_opt_string(4)?.as_deref()),
+                unread: br_contracts::ocr_models::never_read(stmt.get_opt_string(4)?.as_deref(), stmt.get_i64(5)? != 0),
             });
         }
         Ok(out)
@@ -1103,12 +1105,12 @@ impl EncryptedStore {
         let mut st = self.wl.lock();
         st.check_open()?;
         let month = {
-            let mut stmt = st.w()?.prepare(
-                "SELECT kf_month, ocr_rev FROM captures
-                 WHERE rid=$rid AND id=$id AND state=1 AND has_keyframe=1 AND kf_month IS NOT NULL",
-            )?;
+            let mut stmt = st.w()?.prepare(&format!(
+                "SELECT kf_month, ocr_rev, {NO_TEXT} FROM captures
+                 WHERE rid=$rid AND id=$id AND state=1 AND has_keyframe=1 AND kf_month IS NOT NULL"
+            ))?;
             stmt.bind_all(&[("$rid", Value::Int64(rid)), ("$id", Value::Text(id))])?;
-            if !stmt.step()? || !br_contracts::ocr_models::never_read(stmt.get_opt_string(1)?.as_deref()) {
+            if !stmt.step()? || !br_contracts::ocr_models::never_read(stmt.get_opt_string(1)?.as_deref(), stmt.get_i64(2)? != 0) {
                 return Ok(false);
             }
             stmt.get_string(0)?

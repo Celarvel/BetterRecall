@@ -12,7 +12,7 @@ use br_contracts::{
     AuditEntry, CaptureKind, DataPaths, EmbeddingInfo, Envelope, NewReplayFrame, PurgeScope,
     SearchMode, SearchRequest, Settings,
 };
-use br_core::{Connection, CoreJson, EncryptedStore, KeyVault, SettingsStore, StoreError};
+use br_core::{Connection, CoreJson, EncryptedStore, KeyVault, RedactedPicture, SettingsStore, StoreError};
 use chrono::{Duration as ChronoDuration, Utc};
 
 use common::{
@@ -2594,4 +2594,30 @@ fn screens_that_were_never_read_are_offered_until_they_fail_for_good_g5() {
     let failed = br_contracts::ocr_models::unread_failed_rev(medium);
     t.store().mark_ocr_rev(row.rid, &id, &failed).expect("mark");
     assert_eq!((0, 0), (count(medium), count(lite)));
+}
+
+#[test]
+fn screens_saved_without_text_and_mark_count_as_never_read_g5() {
+    let _why = br_testwhy::why!("0.7.1 G5-1, decision D-14: a screen saved with text recognition off, or by 0.4.5 and older without its model, has no mark; the update read only its text and left the secrets in the picture. One that has text was redacted when it was saved and stays as it is");
+    let t = TempStore::new();
+    let cur = "rec-br.onnx@111111111111";
+    let add = |minutes: i64, text: Option<&str>| {
+        let mut cap = screen(Utc::now() - ChronoDuration::minutes(minutes), "bank.exe", "Bank", true);
+        cap.ocr_rev = None;
+        cap.text = text.map(str::to_string);
+        let id = t.store().add_screen_capture(&cap).expect("add");
+        t.store().settle_without_vector(&id).expect("settle");
+        id
+    };
+    let (bare, read) = (add(5, None), add(4, Some("Balance")));
+    let rows = t.store().stale_ocr_batch(cur, 10).expect("batch");
+    let unread = |id: &str| rows.iter().find(|r| r.id == id).expect("offered").unread;
+    assert_eq!((true, false), (unread(&bare), unread(&read)));
+
+    let picture = RedactedPicture { mime: "image/webp", bytes: b"redacted", width: 8, height: 8 };
+    let redact = |id: &str| {
+        let row = rows.iter().find(|r| r.id == id).expect("row");
+        t.store().redact_unread_capture(row.rid, id, "Bank", Some(&picture)).expect("redact")
+    };
+    assert_eq!((true, false), (redact(&bare), redact(&read)));
 }
