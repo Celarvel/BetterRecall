@@ -1654,6 +1654,7 @@ impl CaptureService {
             GuardReason::DenyProcess
                 | GuardReason::DenyPath
                 | GuardReason::DenyTitle
+                | GuardReason::DisplayAffinity
                 | GuardReason::PrivateBadge
                 | GuardReason::BadgeCheckFailed
         )
