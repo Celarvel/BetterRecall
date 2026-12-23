@@ -9,7 +9,7 @@ mod common;
 use std::collections::HashMap;
 use std::fs;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -1552,6 +1552,89 @@ fn fetch_nsfw_models_when_missing() {
     assert!(host.fetch_nsfw_models());
     assert!(models.join("nsfw-filter").join("manifest.json").is_file());
     assert!(models.join("nsfw-filter").join("model.fp32.onnx").is_file());
+    host.shutdown();
+}
+
+#[test]
+fn an_automatic_model_download_waits_for_an_unmetered_connection() {
+    let _why = br_testwhy::why!("D-7 automatic model downloads ran on a metered connection; they wait, the model list says so, and they go on by themselves");
+    let dir = TempDir::new("fetch-metered");
+    let manifest_bytes = br#"{"id":"nsfw-filter"}"#.to_vec();
+    let files: HashMap<String, Vec<u8>> =
+        [("/nsfw-filter/manifest.json".into(), manifest_bytes.clone())].into_iter().collect();
+    let server = LocalHttpServer::start(files);
+    let (core, host) = host_with_core(&dir);
+    host.set_catalog_for_test(Some(make_test_catalog(
+        &server.base_url(),
+        vec![Component {
+            id: "nsfw-filter".to_string(),
+            sets: vec!["full".to_string(), "minimal".to_string(), "lite".to_string()],
+            bytes: manifest_bytes.len() as u64,
+            files: vec![catalog_file("manifest.json", &manifest_bytes)],
+        }],
+    )));
+    assert!(
+        core.settings()
+            .try_update(&serde_json::json!({ "privacy": { "nsfwFilter": true } }))
+            .is_none()
+    );
+    let metered = Arc::new(AtomicBool::new(true));
+    let probe = metered.clone();
+    host.updater().metered().set_probe_for_test(
+        Arc::new(move || probe.load(Ordering::SeqCst)),
+        Duration::from_millis(20),
+    );
+    let done = DataPaths::models_dir(&dir.path().join("home"), &Default::default())
+        .join("nsfw-filter")
+        .join("manifest.json");
+    let h = host.clone();
+    let fetch = thread::spawn(move || h.fetch_nsfw_models());
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    while host.models_list().unwrap().waits_for_unmetered.is_empty() && std::time::Instant::now() < end {
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(vec!["nsfw-filter".to_string()], host.models_list().unwrap().waits_for_unmetered);
+    assert!(!done.exists());
+    metered.store(false, Ordering::SeqCst);
+    assert!(fetch.join().unwrap());
+    assert!(done.is_file());
+    assert!(host.models_list().unwrap().waits_for_unmetered.is_empty());
+    host.shutdown();
+}
+
+#[test]
+fn a_model_that_the_user_chooses_is_downloaded_on_a_metered_connection() {
+    let _why = br_testwhy::why!("D-7 the files of a model that the user chose in the app waited on a metered connection like an automatic download; the user started this download, so it runs");
+    let dir = TempDir::new("choice-metered");
+    let (_core, host) = host_with_core(&dir);
+    let models = DataPaths::models_dir(&dir.path().join("home"), &Default::default());
+    let mut names = vec!["manifest.json"];
+    names.extend(br_contracts::ocr_models::choice_files());
+    let files: HashMap<String, Vec<u8>> =
+        names.iter().map(|n| (format!("/ocr/{n}"), n.as_bytes().to_vec())).collect();
+    let server = LocalHttpServer::start(files);
+    host.set_catalog_for_test(Some(make_test_catalog(
+        &server.base_url(),
+        vec![Component {
+            id: "ocr".to_string(),
+            sets: vec!["full".to_string(), "minimal".to_string(), "lite".to_string()],
+            bytes: 0,
+            files: names.iter().map(|n| catalog_file(n, n.as_bytes())).collect(),
+        }],
+    )));
+    fs::create_dir_all(models.join("ocr")).unwrap();
+    fs::write(models.join("ocr").join("manifest.json"), b"manifest.json").unwrap();
+    host.updater()
+        .metered()
+        .set_probe_for_test(Arc::new(|| true), Duration::from_millis(10));
+    let on_disk = || fs::read_dir(models.join("ocr")).unwrap().count();
+    assert_eq!(1, on_disk());
+    let h = host.clone();
+    let choice = thread::spawn(move || h.apply_ocr_choice());
+    until(|| choice.is_finished(), Duration::from_secs(30));
+    assert!(choice.is_finished(), "the chosen model waits");
+    assert!(on_disk() > 1);
+    assert!(host.models_list().unwrap().waits_for_unmetered.is_empty());
     host.shutdown();
 }
 

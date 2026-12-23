@@ -1751,6 +1751,25 @@ impl Render for ModelsView {
                                     .closable(false),
                                 )
                             })
+                            .when(!self.list.waits_for_unmetered.is_empty() && !self.downloading, |d| {
+                                d.child(
+                                    FluentInfoBar::new(
+                                        "models-metered-bar",
+                                        InfoBarSeverity::Informational,
+                                        "",
+                                        tr("Automatic model downloads wait for an unmetered connection."),
+                                    )
+                                    .closable(false)
+                                    .action(
+                                        tr("Download"),
+                                        cx.listener(|this, _, _, cx| {
+                                            for target in this.list.waits_for_unmetered.clone() {
+                                                this.start_live_download(target, cx);
+                                            }
+                                        }),
+                                    ),
+                                )
+                            })
                             .when_some(
                                 self.list.needed_text().filter(|_| !self.downloading),
                                 |d, text| {
@@ -2055,6 +2074,7 @@ mod edition_tests {
             free_bytes: 1_000_000_000,
             downloading: false,
             needed: Vec::new(),
+            waits_for_unmetered: Vec::new(),
         };
         let problem = super::edition_space_problem(&list, Edition::Full);
         assert!(

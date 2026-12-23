@@ -82,7 +82,7 @@ const HK_HOME: i32 = 6;
 const HK_LOCK: i32 = 7;
 const TEXT_INDEX_STEP: Duration = Duration::from_secs(10);
 
-const EDITION_SET_TARGET: &str = "edition";
+const EDITION_SET_TARGET: &str = crate::host::metered::EDITION;
 
 static STARTED_BY_SETUP: AtomicBool = AtomicBool::new(false);
 
@@ -2962,10 +2962,20 @@ impl AgentHost {
             || old_stored.inference.embedding_model != stored.inference.embedding_model
             || old_stored.inference.ner_precision != stored.inference.ner_precision
         {
+            let edition_changed = old_stored.inference.edition != stored.inference.edition;
+            let ocr_by_user = edition_changed
+                || old_stored.ocr.model != stored.ocr.model
+                || old_stored.ocr.precision != stored.ocr.precision
+                || old_stored.ocr.device != stored.ocr.device
+                || old_stored.inference.device != stored.inference.device;
+            let set_by_user = edition_changed
+                || old_stored.inference.embedding_precision != stored.inference.embedding_precision
+                || old_stored.inference.embedding_model != stored.inference.embedding_model
+                || old_stored.inference.ner_precision != stored.inference.ner_precision;
             let me = self.clone();
             let _ = thread::Builder::new()
                 .name("BetterRecall.OcrChoice".to_string())
-                .spawn(move || me.apply_ocr_choice());
+                .spawn(move || me.apply_model_choice(ocr_by_user, set_by_user));
         }
         if old.inference.model_dir != s.inference.model_dir {
             self.refresh_ocr_installed();
@@ -5387,8 +5397,17 @@ impl AgentHost {
 
     fn models_download_to_end(&self, target: &str) -> Result<(), AgentError> {
         let mut last = None;
-        self.models_download(target, &mut |p| last = Some(p), &self.cts.token())?;
+        let (res, stopped) = self
+            .updater
+            .metered()
+            .run_unmetered(target, &self.cts.token(), |ct| {
+                self.models_download(target, &mut |p| last = Some(p), ct)
+            });
+        res?;
         match last {
+            Some(p) if stopped && p.phase == "cancelled" => {
+                Err(AgentError::InvalidOperation(STOPPED_METERED.to_string()))
+            }
             Some(p) if p.phase != "done" => {
                 Err(AgentError::Other(p.error.unwrap_or(p.phase)))
             }
@@ -5396,21 +5415,45 @@ impl AgentHost {
         }
     }
 
+    fn is_edition_set_pending(&self) -> bool {
+        let Ok((catalog, _)) = self.effective_catalog() else {
+            return false;
+        };
+        let stored = self.core.settings().current();
+        crate::host::models::edition_set_pending(
+            &DataPaths::models_dir(&self.opt.home, &stored),
+            &catalog,
+            br_contracts::Edition::parse(&stored.inference.edition),
+        )
+    }
+
     fn download_edition_set(&self, target: &str) {
         let ct = self.cts.token();
-        for _ in 0..30 {
+        let mut busy = 0;
+        while busy < 30 {
+            if self.updater.metered().holds(EDITION_SET_TARGET) {
+                if !self.updater.metered().wait(EDITION_SET_TARGET, &ct)
+                    || !self.is_edition_set_pending()
+                {
+                    return;
+                }
+                continue;
+            }
             match self.models_download_to_end(EDITION_SET_TARGET) {
                 Ok(()) => {
+                    self.updater.metered().set_user_started(EDITION_SET_TARGET, false);
                     AgentLog::info(&format!("edition {target}: model set fetched"));
                     return;
                 }
                 Err(AgentError::InvalidOperation(ref m))
                     if m == br_core::CommandProcessor::ERR_MODELS_BUSY =>
                 {
+                    busy += 1;
                     if ct.wait_timeout(Duration::from_secs(10)) {
                         return;
                     }
                 }
+                Err(ref e) if stopped_metered(e) => {}
                 Err(e) => {
                     AgentLog::warn(&format!("edition {target}: model set not fetched: {e}"));
                     return;
@@ -5466,6 +5509,10 @@ impl AgentHost {
         if targets.is_empty() {
             return true;
         }
+        if self.updater.metered().holds(targets[0]) {
+            return self.updater.metered().wait(targets[0], &self.cts.token())
+                && self.fetch_nsfw_models();
+        }
         AgentLog::info(&format!(
             "models: fetching explicit-image filter models: {}",
             targets.join(", ")
@@ -5474,6 +5521,7 @@ impl AgentHost {
         for id in targets {
             match self.models_download_to_end(id) {
                 Ok(()) => AgentLog::info(&format!("models: {id} fetched")),
+                Err(ref e) if stopped_metered(e) => return self.fetch_nsfw_models(),
                 Err(e) => {
                     AgentLog::warn(&format!("models: {id} not fetched: {e}"));
                     all_ok = false;
@@ -5534,16 +5582,26 @@ impl AgentHost {
         if missing.is_empty() {
             return;
         }
+        if self.updater.metered().holds("ocr") {
+            if self.updater.metered().wait("ocr", &self.cts.token()) {
+                self.fetch_missing_ocr_scripts();
+            }
+            return;
+        }
         AgentLog::info(&format!("models: fetching OCR recognisers: {}", missing.join(", ")));
         match self.models_download_to_end("ocr") {
             Ok(()) => AgentLog::info("models: OCR recognisers fetched"),
+            Err(ref e) if stopped_metered(e) => self.fetch_missing_ocr_scripts(),
             Err(e) => AgentLog::warn(&format!("models: OCR recognisers not fetched: {e}")),
         }
     }
 
     fn plan_auto_fetch_ocr(&self) -> Option<Vec<String>> {
         let needed_path = DataPaths::models_needed(&self.opt.home);
+        use crate::host::metered::{NEEDED, OCR};
+        let metered = self.updater.metered();
         if !needed_path.is_file() {
+            metered.set_waiting(NEEDED, false);
             return None;
         }
         let Ok((catalog, _)) = self.effective_catalog() else {
@@ -5565,18 +5623,27 @@ impl AgentHost {
             .ocr_auto_fetch_tried
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let files = crate::host::models::auto_fetch_ocr(
+        let Some(files) = crate::host::models::auto_fetch_ocr(
             &raw_needed,
             &catalog,
             lite,
             downloading,
             applying,
             &tried,
-        )?;
+        ) else {
+            metered.set_waiting(NEEDED, false);
+            return None;
+        };
         let mut ocr_only = br_contracts::ModelFileList::default();
         let refs: Vec<&str> = files.iter().map(String::as_str).collect();
         ocr_only.add("ocr", &refs);
         if crate::host::models::needed_models(&models_dir, &catalog, &ocr_only).is_empty() {
+            metered.set_waiting(NEEDED, false);
+            return None;
+        }
+        let waits = metered.holds(OCR);
+        metered.set_waiting(NEEDED, waits);
+        if waits {
             return None;
         }
         tried.insert(files.clone());
@@ -5629,16 +5696,24 @@ impl AgentHost {
             audio: &[],
         };
         let ct = self.cts.token();
-        let res = crate::host::models::download_models(&ctx, "needed", &mut |_| {}, &ct, || {
-            if let Some(ref hook) = *self
-                .on_worker_restart_for_test
+        let (res, stopped) = self.updater.metered().run_unmetered("ocr", &ct, |ct| {
+            crate::host::models::download_models(&ctx, "needed", &mut |_| {}, ct, || {
+                if let Some(ref hook) = *self
+                    .on_worker_restart_for_test
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                {
+                    hook("models");
+                }
+                self.supervisor.request_restart("models");
+            })
+        });
+        if stopped {
+            self.ocr_auto_fetch_tried
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-            {
-                hook("models");
-            }
-            self.supervisor.request_restart("models");
-        });
+                .remove(files);
+        }
         if let Err(e) = res {
             AgentLog::warn(&format!("models: auto-download ocr failed: {e}"));
             return;
@@ -5648,6 +5723,7 @@ impl AgentHost {
         let refs: Vec<&str> = files.iter().map(String::as_str).collect();
         ocr_only.add("ocr", &refs);
         if crate::host::models::needed_models(&models_dir, &catalog, &ocr_only).is_empty() {
+            self.updater.metered().set_user_started("ocr", false);
             let mut current = br_contracts::ModelFileList::load(&needed_path);
             if let Some(set) = current.components.get_mut("ocr") {
                 for f in files {
@@ -5946,6 +6022,10 @@ impl AgentHost {
     }
 
     pub fn apply_ocr_choice(&self) {
+        self.apply_model_choice(true, true);
+    }
+
+    fn apply_model_choice(&self, ocr_by_user: bool, set_by_user: bool) {
         let gate = self
             .ocr_choice_gate
             .lock()
@@ -5993,11 +6073,29 @@ impl AgentHost {
         let ocr_dir = models_dir.join("ocr");
         let missing: Vec<&str> =
             keep.iter().copied().filter(|f| !ocr_dir.join(f).is_file()).collect();
+        if ocr_by_user || missing.is_empty() {
+            self.updater.metered().set_user_started("ocr", !missing.is_empty());
+        }
+        let set_pending = self.is_edition_set_pending();
+        if set_by_user || !set_pending {
+            self.updater.metered().set_user_started(EDITION_SET_TARGET, set_pending);
+        }
         drop(gate);
         if !missing.is_empty() && ocr_dir.join("manifest.json").is_file() {
+            if self.updater.metered().holds("ocr") {
+                self.refresh_ocr_installed();
+                if self.updater.metered().wait("ocr", &self.cts.token()) {
+                    self.apply_model_choice(false, false);
+                }
+                return;
+            }
             AgentLog::info(&format!("models: fetching chosen OCR files: {}", missing.join(", ")));
             match self.models_download_to_end("ocr") {
-                Ok(()) => AgentLog::info("models: chosen OCR files fetched"),
+                Ok(()) => {
+                    self.updater.metered().set_user_started("ocr", false);
+                    AgentLog::info("models: chosen OCR files fetched");
+                }
+                Err(ref e) if stopped_metered(e) => return self.apply_model_choice(false, false),
                 Err(e) => AgentLog::warn(&format!("models: chosen OCR files not fetched: {e}")),
             }
         }
@@ -7153,6 +7251,7 @@ impl AgentControl for AgentHost {
             == br_contracts::Edition::Lite;
         let mut list = crate::host::models::list_models(&models_dir, &catalog, downloading, &needed);
         list.variant_bytes = crate::host::models::variant_missing_bytes(&models_dir, &catalog, lite);
+        list.waits_for_unmetered = self.updater.metered().waiting();
         Ok(list)
     }
 
@@ -7361,6 +7460,7 @@ impl AgentControl for AgentHost {
             let _ = std::fs::remove_file(&needed_path);
         }
         if res.is_ok() {
+            self.updater.metered().models_changed();
             if ["lite", "full"].iter().any(|t| target.eq_ignore_ascii_case(t)) {
                 self.prune_stale_models();
             } else if target.eq_ignore_ascii_case("ocr")
@@ -7611,6 +7711,12 @@ fn window_shown(hwnd: isize) -> bool {
     let h = HWND(hwnd as *mut std::ffi::c_void);
     // SAFETY: Win32 visibility queries validate h and safely return false if the window has closed.
     unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() }
+}
+
+const STOPPED_METERED: &str = "The connection became metered.";
+
+fn stopped_metered(e: &AgentError) -> bool {
+    matches!(e, AgentError::InvalidOperation(m) if m == STOPPED_METERED)
 }
 
 fn is_ui_process(pid: u32) -> bool {

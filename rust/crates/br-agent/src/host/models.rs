@@ -274,6 +274,7 @@ pub fn list_models(
         free_bytes: available_disk_space(models_dir).unwrap_or(0),
         downloading,
         needed: needed_models(models_dir, catalog, needed),
+        waits_for_unmetered: Vec::new(),
     }
 }
 

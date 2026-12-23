@@ -682,6 +682,78 @@ fn auto_update_scheduler_respects_setting_and_idle_gate() {
 }
 
 #[test]
+fn an_automatic_update_download_waits_for_an_unmetered_connection() {
+    let _why = br_testwhy::why!("D-7 the automatic update download ran on a metered connection; the check still runs, the download waits, the status says so, and it goes on when the connection is not metered");
+    let dir = TempDir::new("upd-metered");
+    let host = make_test_host(&dir);
+    let (priv_pem, pub_pem) = gen_keypair();
+    let server = LocalHttpServer::start(HashMap::new());
+    let rel = make_signed_release("0.3.0", "Setup.exe", b"metered-installer".to_vec(), &priv_pem);
+    let entry = populate_release(&server, "v0.3.0", &rel, ReleaseOpts::signed());
+    server.set_file("/releases", serde_json::to_vec(&vec![entry]).unwrap());
+    let (_, hook) = make_launcher();
+    host.set_update_test_config(Some(UpdateTestConfig {
+        feed_url: server.feed_url(),
+        allowed_prefix: server.release_prefix(),
+        trust_root: Some(pub_pem),
+        current_version: Some("0.3.0-dev".to_string()),
+        fast_retries: true,
+        launcher: Some(hook),
+        now_override: None,
+    }));
+    let metered = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let probe = metered.clone();
+    host.updater().metered().set_probe_for_test(
+        Arc::new(move || probe.load(std::sync::atomic::Ordering::SeqCst)),
+        std::time::Duration::from_secs(30),
+    );
+    let now = Utc.with_ymd_and_hms(2026, 11, 22, 12, 0, 0).unwrap();
+    let step = || host.updater().auto_step(now, 60_000, false, true, &CancelToken::none());
+
+    assert_eq!(step(), AutoStepOutcome::Deferred);
+    let st = host.updater().status(true);
+    assert!(st.available && st.last_check.is_some());
+    assert!(st.waits_for_unmetered);
+    assert_eq!(st.downloaded_version, None);
+    assert!(!host.updater().status(false).waits_for_unmetered);
+
+    metered.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(!host.updater().status(true).waits_for_unmetered);
+    assert_eq!(step(), AutoStepOutcome::Downloaded);
+    host.shutdown();
+}
+
+#[test]
+fn an_update_download_that_the_user_starts_runs_on_a_metered_connection() {
+    let _why = br_testwhy::why!("D-7 the automatic update download waits on a metered connection; the one that the user starts must not wait");
+    let dir = TempDir::new("upd-metered-user");
+    let host = make_test_host(&dir);
+    let (priv_pem, pub_pem) = gen_keypair();
+    let server = LocalHttpServer::start(HashMap::new());
+    let rel = make_signed_release("0.3.0", "Setup.exe", b"metered-user".to_vec(), &priv_pem);
+    let entry = populate_release(&server, "v0.3.0", &rel, ReleaseOpts::signed());
+    server.set_file("/releases", serde_json::to_vec(&vec![entry]).unwrap());
+    host.set_update_test_config(Some(UpdateTestConfig {
+        feed_url: server.feed_url(),
+        allowed_prefix: server.release_prefix(),
+        trust_root: Some(pub_pem),
+        current_version: Some("0.3.0-dev".to_string()),
+        fast_retries: true,
+        launcher: None,
+        now_override: None,
+    }));
+    host.updater()
+        .metered()
+        .set_probe_for_test(Arc::new(|| true), std::time::Duration::from_millis(10));
+    let mut last = String::new();
+    host.updater()
+        .download(&mut |p| last = p.phase, &CancelToken::none())
+        .unwrap();
+    assert_eq!("done", last);
+    host.shutdown();
+}
+
+#[test]
 fn cleanup_on_start_removes_stale_downloaded_folder() {
     let _why = br_testwhy::why!("documented: I5 (1425311) cleanup_on_start deletes stale downloaded update folders once the running version matches and resets state to idle (agents.md 3.2)");
     let dir = TempDir::new("upd-clean");
