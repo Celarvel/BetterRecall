@@ -2013,6 +2013,7 @@
  "Turning this on lets the connected AI assistant search your history. If the assistant uses a cloud model, it sends the results it reads to its provider. BetterRecall itself does not send them anywhere.": "Включение позволяет подключённому ИИ-помощнику искать в вашей истории. Если он использует облачную модель, то передаст прочитанное своему провайдеру. Сам BetterRecall никуда это не отправляет.",
  "Turns off: {0}.": "Отключит: {0}.",
  "Turns on AI Ask, AI Rule Assist and the Describe button for captures with an image.": "Включает Вопросы ИИ, ИИ-помощника правил и кнопку «Описать» для снимков с изображением.",
+ "Type the recovery code you saved to open your history. The forgotten passphrase stays until you change it: right after this, set Key protection to Automatic in Settings > Privacy & Security > Security.": "Введите сохранённый код восстановления, чтобы открыть историю. Забытая кодовая фраза остаётся, пока вы её не смените: сразу после этого выберите для «Защита ключа» значение «Автоматически» в разделе Параметры > Конфиденциальность и защита > Безопасность.",
  "Type the recovery code you saved. BetterRecall opens your history with it and protects the key again on this PC.": "Введите сохранённый код восстановления. BetterRecall откроет историю и заново защитит ключ на этом ПК.",
  "Type to search. Arrow keys move, Esc hides.": "Введите запрос. Стрелки — выбор, Esc — скрыть.",
  "Type what you remember: words on screen, an app, something that was said.": "Введите, что помните: текст на экране, приложение или сказанные слова.",
