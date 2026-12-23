@@ -50,7 +50,7 @@ impl DetailState {
     }
 
     pub fn set_text(&mut self, text: String) {
-        self.paragraphs = ocr_paragraphs(&text).into_iter().map(SharedString::from).collect();
+        self.paragraphs = ocr_paragraphs(&text).iter().map(|p| breakable(p).into()).collect();
         self.text = text.into();
     }
 
@@ -237,8 +237,10 @@ pub fn render_detail_pane(
         .max_h(px(38.0))
         .overflow_hidden()
         .child(
-            body_strong(item.display_title().to_string())
+            body_strong(breakable(item.display_title()))
                 .line_height(px(19.0))
+                .line_clamp(2)
+                .text_ellipsis()
                 .text_color(t.text_primary),
         );
 
@@ -403,6 +405,32 @@ fn is_junk_char(c: char) -> bool {
             | 0x2500..=0x25FF
             | 0x200B..=0x200F
             | 0xFE00..=0xFE0F)
+}
+
+const LONG_WORD: usize = 24;
+const BREAK_EVERY: usize = 12;
+
+fn breakable(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for word in text.split_inclusive(char::is_whitespace) {
+        if word.chars().count() <= LONG_WORD {
+            out.push_str(word);
+            continue;
+        }
+        let mut since = 0;
+        let mut chars = word.chars().peekable();
+        while let Some(c) = chars.next() {
+            out.push(c);
+            since += 1;
+            let between = c.is_ascii_graphic() && chars.peek().is_some_and(char::is_ascii_graphic);
+            let separator = matches!(c, '\\' | '/' | '_' | '-' | '.' | '&' | '=' | '?');
+            if between && (separator || since >= BREAK_EVERY) {
+                out.push('\u{200B}');
+                since = 0;
+            }
+        }
+    }
+    out
 }
 
 fn ocr_paragraphs(text: &str) -> Vec<String> {
