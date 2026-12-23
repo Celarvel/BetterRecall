@@ -410,6 +410,14 @@ fn password_after_hello(passphrase_for_save: Option<bool>, password_set: bool) -
     password_set && passphrase_for_save == Some(false)
 }
 
+fn recovery_remove_text(passphrase: bool) -> &'static str {
+    if passphrase {
+        RECOVERY_REMOVE_PASSPHRASE_TEXT
+    } else {
+        RECOVERY_REMOVE_TEXT
+    }
+}
+
 fn presence_texts(new_passphrase: bool) -> (&'static str, &'static str) {
     if new_passphrase {
         (NEW_PASSPHRASE_QUESTION_TEXT, NEW_PASSPHRASE_CANCEL_TEXT)
@@ -4652,7 +4660,7 @@ impl SettingsShellView {
                     .min_w(px(320.0))
                     .gap(px(8.0))
                     .child(
-                        body(tr("Remove the recovery code? Without it, data protected by the TPM or Windows cannot be opened after a TPM clear, a Windows reinstall or on another PC."))
+                        body(tr(recovery_remove_text(self.agent.settings().security.key_protection == "passphrase")))
                             .text_color(t.text_primary),
                     )
                     .when_some(error.clone(), |col, e| {
@@ -5712,6 +5720,8 @@ const LOCKED_SECURITY_TEXT: &str = "Unlock BetterRecall to change this.";
 
 const RECOVERY_CARD_TEXT: &str = "Data protected by the TPM or by Windows cannot be opened on another PC, after a TPM clear or after Windows is reinstalled. A recovery code still opens it; keep the code somewhere safe outside this PC. Without a TPM there is no security guarantee; a passphrase is the strongest protection then.";
 const RECOVERY_SHOW_TEXT: &str = "Write this code down and keep it somewhere safe outside this PC. It is shown only once. With it you can open your history if the TPM or Windows loses the key.";
+const RECOVERY_REMOVE_TEXT: &str = "Remove the recovery code? Without it, data protected by the TPM or Windows cannot be opened after a TPM clear, a Windows reinstall or on another PC.";
+const RECOVERY_REMOVE_PASSPHRASE_TEXT: &str = "Remove the recovery code? Only your passphrase opens your history then. If you forget the passphrase, your history is lost.";
 const NEW_PASSPHRASE_QUESTION_TEXT: &str = "Enter your unlock password to set the new passphrase.";
 const NEW_PASSPHRASE_CANCEL_TEXT: &str = "Not saved: setting a new passphrase needs you to confirm it is you.";
 const RESCUE_TEXT: &str = "The TPM can no longer unlock the key that protects your history. The key is still in memory, so protect it with a passphrase now; you will type it when BetterRecall starts. 8 to 1024 characters. A forgotten passphrase cannot be recovered.";
@@ -7223,6 +7233,14 @@ mod s19_lock_tests {
         assert!(!password_after_hello(Some(false), false), "no password to ask for");
         assert!(!password_after_hello(Some(true), true), "a save ends when Hello is cancelled");
         assert!(!password_after_hello(None, true));
+    }
+
+    #[test]
+    fn removing_the_recovery_code_names_the_passphrase_n71() {
+        let _why = br_testwhy::why!("0.7.1 hand check: with a passphrase, the dialog that removes the recovery code spoke only of the TPM and Windows; it names the passphrase and the loss now");
+        let text = super::recovery_remove_text(true);
+        assert!(text.contains("passphrase") && text.contains("lost") && !text.contains("TPM"), "{text}");
+        assert!(super::recovery_remove_text(false).contains("TPM"));
     }
 
     #[test]

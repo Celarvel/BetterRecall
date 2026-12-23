@@ -1504,6 +1504,7 @@
  "Remove recovery code": "Retirer code récupération",
  "Remove selected": "Retirer sélection",
  "Remove shortcut": "Supprimer raccourci",
+ "Remove the recovery code? Only your passphrase opens your history then. If you forget the passphrase, your history is lost.": "Retirer le code de récupération ? Seule votre phrase secrète ouvrira alors votre historique. Si vous oubliez la phrase secrète, votre historique est perdu.",
  "Remove the recovery code? Without it, data protected by the TPM or Windows cannot be opened after a TPM clear, a Windows reinstall or on another PC.": "Retirer le code de récupération ? Sans lui, les données protégées par TPM ou Windows seront inaccessibles après effacement TPM, réinstallation Windows ou sur un autre PC.",
  "Remove token": "Supprimer le jeton",
  "Removed": "Retiré",

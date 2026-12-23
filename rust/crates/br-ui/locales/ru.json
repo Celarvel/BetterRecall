@@ -1504,6 +1504,7 @@
  "Remove recovery code": "Удалить код",
  "Remove selected": "Удалить выбранное",
  "Remove shortcut": "Удалить клавишу",
+ "Remove the recovery code? Only your passphrase opens your history then. If you forget the passphrase, your history is lost.": "Удалить код восстановления? После этого историю откроет только ваша кодовая фраза. Если вы забудете кодовую фразу, история будет потеряна.",
  "Remove the recovery code? Without it, data protected by the TPM or Windows cannot be opened after a TPM clear, a Windows reinstall or on another PC.": "Удалить код восстановления? Без него данные, защищённые TPM или Windows, не откроются после сброса TPM, переустановки Windows или на другом ПК.",
  "Remove token": "Удалить токен",
  "Removed": "Удалено",
