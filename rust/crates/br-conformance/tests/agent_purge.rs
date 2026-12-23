@@ -37,7 +37,7 @@ fn purge_all_on_empty_store_requires_recent_unlock_and_clears_key() {
 
     let st: AgentStatus = ui.request("ui", "status").expect_ok("status");
     assert!(st.locked);
-    assert_eq!(st.unlock_needs.as_deref(), Some("passphrase"));
+    assert_eq!(st.unlock_needs.as_deref(), Some("newpassphrase"));
     assert_eq!(st.store.rows, 0);
 
     h.setup_passphrase_and_wait_store("ui", Some(&format!("{}-new", h.passphrase)));

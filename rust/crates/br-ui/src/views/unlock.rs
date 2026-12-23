@@ -67,8 +67,11 @@ fn body_line(mode: EffectiveUnlockMode, hello_missing: bool) -> &'static str {
         EffectiveUnlockMode::Passphrase => {
             "Enter your BetterRecall passphrase to open your history."
         }
+        EffectiveUnlockMode::NewPassphrase if hello_missing => {
+            "Choose a new passphrase for your history."
+        }
         EffectiveUnlockMode::NewPassphrase => {
-            "Choose a passphrase for your history. Windows Hello confirms it is you."
+            "Choose a new passphrase for your history. Windows Hello confirms it is you."
         }
         EffectiveUnlockMode::Hello if hello_missing => {
             "Windows Hello is not set up on this PC. Set an unlock password to open your history."
@@ -535,7 +538,8 @@ impl Render for UnlockPanelView {
             }
         }
 
-        let body_text = body_line(mode, hello_missing);
+        let no_hello = !pw_status.hello_available || self.agent.settings().security.unlock_method == "password";
+        let body_text = body_line(mode, hello_missing || (mode == EffectiveUnlockMode::NewPassphrase && no_hello));
 
         let setup_mode = hello_missing && !pw_status.set;
         let reset_mode = mode == EffectiveUnlockMode::Password && self.reset_open;
