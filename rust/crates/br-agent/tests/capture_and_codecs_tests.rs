@@ -1538,6 +1538,21 @@ fn output_that_never_comes_up_is_stalled_not_text_unchecked() {
 }
 
 #[test]
+fn an_excluded_window_that_stops_storing_is_reported() {
+    let _why = br_testwhy::why!("Optiplex 2026-12-23: with a window of an excluded app visible nothing was stored and Home said Capturing; exclusion_holds_all tells the status when no screen is stored");
+    use br_agent::capture::CaptureService;
+    use br_agent::guardrails::GuardReason as G;
+    let holds = CaptureService::exclusion_holds_all;
+    assert!(holds(true, G::None, &[(0, Some(true))]));
+    assert!(holds(false, G::DenyProcess, &[(0, Some(false))]));
+    assert!(!holds(true, G::None, &[(0, Some(true)), (1, Some(false))]), "the other screen is still stored");
+    assert!(!holds(true, G::None, &[(0, Some(false))]));
+    assert!(!holds(true, G::None, &[(0, None)]));
+    assert!(!holds(false, G::NoForeground, &[(0, Some(false))]));
+    assert!(!holds(true, G::None, &[]));
+}
+
+#[test]
 fn guard_held_monitors_follow_the_denied_window() {
     let _why = br_testwhy::why!("d41afa8: CredentialUIBroker on the deny list triggered false replay-text warnings during Unlock; privacy-held monitors must be excluded from text warning");
     use br_agent::capture::CaptureService;

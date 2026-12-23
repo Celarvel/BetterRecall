@@ -103,6 +103,7 @@ pub struct CaptureService {
     replay_text_latch: Mutex<(ReplayTextLatch, Option<(ReplayTextReason, i64)>)>,
     replay_text_behind_ms: AtomicI64,
     guard_held: Mutex<Vec<i32>>,
+    excluded_visible: AtomicBool,
     bench_hold: AtomicBool,
     last_guard_reason: Mutex<GuardReason>,
     lock_memory: AtomicBool,
@@ -288,6 +289,7 @@ impl CaptureService {
             replay_text_latch: Mutex::new((ReplayTextLatch::default(), None)),
             replay_text_behind_ms: AtomicI64::new(0),
             guard_held: Mutex::new(Vec::new()),
+            excluded_visible: AtomicBool::new(false),
             bench_hold: AtomicBool::new(false),
             last_guard_reason: Mutex::new(GuardReason::None),
             lock_memory: AtomicBool::new(opts.lock_memory),
@@ -396,6 +398,22 @@ impl CaptureService {
             .collect()
     }
 
+    pub fn exclusion_holds_all(
+        allow: bool,
+        reason: GuardReason,
+        monitors: &[(i32, Option<bool>)],
+    ) -> bool {
+        let in_front = !allow
+            && matches!(
+                reason,
+                GuardReason::DenyProcess
+                    | GuardReason::DenyPath
+                    | GuardReason::DenyTitle
+                    | GuardReason::PrivateBadge
+            );
+        in_front || (!monitors.is_empty() && monitors.iter().all(|(_, denied)| *denied == Some(true)))
+    }
+
     fn set_guard_held(&self, held: Vec<i32>) {
         let mut cur = self.guard_held.lock().unwrap_or_else(|e| e.into_inner());
         if *cur == held {
@@ -428,6 +446,10 @@ impl CaptureService {
                 })
                 .collect()
         };
+        self.excluded_visible.store(
+            Self::exclusion_holds_all(snap.decision.allow, snap.decision.reason, &monitors),
+            Ordering::Release,
+        );
         self.set_guard_held(Self::guard_held_monitors(
             snap.decision.allow,
             Self::refresh_masks_while_denied(snap.decision.reason),
@@ -1902,6 +1924,10 @@ impl CaptureSubsystem for CaptureService {
 
     fn wgc_blocked_warning(&self) -> Option<&'static str> {
         CaptureService::wgc_blocked_warning(self)
+    }
+
+    fn excluded_visible(&self) -> bool {
+        self.excluded_visible.load(Ordering::Acquire)
     }
 
     fn wgc_border_status(&self) -> Option<&'static str> {

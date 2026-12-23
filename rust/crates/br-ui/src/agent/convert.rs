@@ -288,6 +288,7 @@ pub fn to_ui_status(s: c::AgentStatus) -> ui::AgentStatus {
         nsfw_engine: s.nsfw_engine,
         amd_ep: s.amd_ep,
         fallbacks: s.fallbacks.unwrap_or_default(),
+        excluded_visible: s.excluded_visible,
     }
 }
 

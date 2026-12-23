@@ -535,6 +535,8 @@ pub struct AgentStatus {
     pub amd_ep: Option<AmdEpStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallbacks: Option<Vec<ActiveFallback>>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub excluded_visible: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
