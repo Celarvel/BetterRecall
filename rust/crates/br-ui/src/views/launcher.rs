@@ -1413,6 +1413,11 @@ impl LauncherView {
                     return;
                 }
                 let retry = this.visual_tries > 0;
+                if retry && this.viewer.is_some() {
+                    this.visual_tries -= 1;
+                    this.retry_visual_search(Some("vector"), cx);
+                    return;
+                }
                 let stored = this.rerun_place.take();
                 let same = this.results_key == this.search_key;
                 let place = if same {
