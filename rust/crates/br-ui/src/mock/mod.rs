@@ -513,6 +513,9 @@ pub trait AgentApi: Send + Sync {
     fn chat_clear(&self) -> Result<(), AgentError>;
 
     fn password_status(&self) -> PasswordStatus;
+    fn password_status_now(&self) -> PasswordStatus {
+        self.password_status()
+    }
     fn password_set(&self, current: Option<&str>, next: &str) -> Result<(), AgentError>;
     fn password_clear(&self, current: &str) -> Result<(), AgentError>;
     fn password_setup(&self, _next: &str) -> Result<bool, AgentError> {

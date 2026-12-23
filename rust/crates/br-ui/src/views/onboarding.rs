@@ -525,6 +525,7 @@ fn asks_about_no_password(
     answered: bool,
 ) -> bool {
     !answered
+        && !pw.hello_available
         && has_unlock_card(step, &s.ui.onboarded)
         && needs_password_form(pw, &s.security.unlock_method)
 }
@@ -572,6 +573,7 @@ pub struct OnboardingView {
     leave_prompt: bool,
     no_password_prompt: bool,
     no_password_ok: bool,
+    no_password_check: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -608,6 +610,7 @@ impl OnboardingView {
             leave_prompt: false,
             no_password_prompt: false,
             no_password_ok: false,
+            no_password_check: false,
             _subscriptions: Vec::new(),
         }
     }
@@ -736,6 +739,30 @@ impl OnboardingView {
                     Err(e) => this.pw_msg = Some((false, e.message)),
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn ask_about_no_password(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_dropdown = None;
+        if std::mem::replace(&mut self.no_password_check, true) {
+            return;
+        }
+        let agent = self.agent.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let pw = cx.background_spawn(async move { agent.password_status_now() }).await;
+            let _ = weak.update_in(cx, |this, window, cx| {
+                this.no_password_check = false;
+                if this.cur_step != Some(step) {
+                    return;
+                }
+                if asks_about_no_password(step, &this.settings, &pw, this.no_password_ok) {
+                    this.no_password_prompt = true;
+                    cx.notify();
+                } else {
+                    this.go(1, window, cx);
+                }
             });
         })
         .detach();
@@ -1102,9 +1129,7 @@ impl OnboardingView {
             && let Some(&step) = steps.get(cur)
             && asks_about_no_password(step, &self.settings, &self.agent.password_status(), self.no_password_ok)
         {
-            self.no_password_prompt = true;
-            self.open_dropdown = None;
-            cx.notify();
+            self.ask_about_no_password(step, window, cx);
             return;
         }
         if delta > 0 && cur == last {
@@ -1684,7 +1709,7 @@ impl Render for OnboardingView {
             ),
             Step::Bench => (
                 tr("Find what works best on this PC").to_string(),
-                tr("A short test measures each AI model on this PC and picks the fastest settings it can run well. It takes a few minutes. You can keep going while it runs.").to_string(),
+                tr("A test measures each AI model on this PC and picks the fastest settings it can run well. It takes 5 to 30 minutes, depending on the PC. You can keep going while it runs.").to_string(),
                 Vec::new(),
                 Art::New,
             ),
@@ -1955,7 +1980,7 @@ impl Render for OnboardingView {
                     this.open_dropdown = None;
                 } else if this.leave_prompt {
                     this.leave_prompt = false;
-                } else {
+                } else if !this.no_password_prompt {
                     this.leave(cx);
                 }
                 cx.notify();
@@ -2234,6 +2259,8 @@ mod tests {
         s.security.unlock_method = "auto".to_string();
         assert!(!asks_about_no_password(unlock_page, &s, &pw, false));
         s.security.unlock_method = "password".to_string();
+        assert!(!asks_about_no_password(unlock_page, &s, &pw, false), "U1: the agent refuses a first password while Windows Hello works");
+        pw.hello_available = false;
         assert!(asks_about_no_password(unlock_page, &s, &pw, false));
         pw.set = true;
         assert!(!asks_about_no_password(unlock_page, &s, &pw, false));
