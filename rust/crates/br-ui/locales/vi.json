@@ -1943,6 +1943,7 @@
  "The speech model won't load, so audio is not turned into text.": "Không tải được mô hình giọng nói nên âm thanh không được chuyển thành văn bản.",
  "The start must be before the end.": "Thời gian bắt đầu phải trước thời gian kết thúc.",
  "The target rule no longer exists.": "Quy tắc đích không còn tồn tại.",
+ "The test picked {0} to run the search model on this PC.": "Bài kiểm tra đã chọn {0} để chạy mô hình tìm kiếm trên PC này.",
  "The unlock password protects your history from disk theft and from other accounts. It cannot protect it from malware running as you while you are signed in.": "Mật khẩu mở khóa bảo vệ lịch sử khỏi trộm ổ đĩa và tài khoản khác. Nó không bảo vệ được khỏi phần mềm độc hại chạy dưới quyền của bạn khi đang đăng nhập.",
  "The update's signature and checksum are checked before it runs.": "Chữ ký và mã kiểm tra của bản cập nhật được xác minh trước khi chạy.",
  "Theme": "Chủ đề",

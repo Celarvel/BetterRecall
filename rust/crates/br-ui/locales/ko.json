@@ -1943,6 +1943,7 @@
  "The speech model won't load, so audio is not turned into text.": "음성 모델을 불러올 수 없어 오디오가 텍스트로 변환되지 않습니다.",
  "The start must be before the end.": "시작 시각이 종료 시각보다 빨라야 합니다.",
  "The target rule no longer exists.": "대상 규칙이 더 이상 없습니다.",
+ "The test picked {0} to run the search model on this PC.": "테스트 결과 이 PC에서 검색 모델을 실행할 장치로 {0}이(가) 선택되었습니다.",
  "The unlock password protects your history from disk theft and from other accounts. It cannot protect it from malware running as you while you are signed in.": "잠금 해제 비밀번호는 디스크 도난과 다른 계정으로부터 기록을 보호합니다. 로그인 상태에서 사용자 권한으로 실행되는 악성 프로그램까지는 막을 수 없습니다.",
  "The update's signature and checksum are checked before it runs.": "실행 전에 업데이트의 서명과 체크섬을 확인합니다.",
  "Theme": "테마",

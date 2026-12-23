@@ -1943,6 +1943,7 @@
  "The speech model won't load, so audio is not turned into text.": "语音模型无法加载，音频未被转换为文字。",
  "The start must be before the end.": "开始时间必须早于结束时间。",
  "The target rule no longer exists.": "目标规则已不存在。",
+ "The test picked {0} to run the search model on this PC.": "测试选择了 {0} 在此电脑上运行搜索模型。",
  "The unlock password protects your history from disk theft and from other accounts. It cannot protect it from malware running as you while you are signed in.": "解锁密码可防止磁盘被盗及其他账户访问你的历史，但无法防范你登录期间以你的身份运行的恶意软件。",
  "The update's signature and checksum are checked before it runs.": "运行更新前会校验其签名和校验和。",
  "Theme": "主题",

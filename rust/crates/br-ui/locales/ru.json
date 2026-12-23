@@ -1943,6 +1943,7 @@
  "The speech model won't load, so audio is not turned into text.": "Речевая модель не загружается, поэтому звук не преобразуется в текст.",
  "The start must be before the end.": "Начало должно быть раньше конца.",
  "The target rule no longer exists.": "Целевое правило больше не существует.",
+ "The test picked {0} to run the search model on this PC.": "Тест выбрал {0} для запуска модели поиска на этом ПК.",
  "The unlock password protects your history from disk theft and from other accounts. It cannot protect it from malware running as you while you are signed in.": "Пароль разблокировки защищает историю от кражи диска и других учётных записей. Он не защищает от вредоносных программ, запущенных от вашего имени в активном сеансе.",
  "The update's signature and checksum are checked before it runs.": "Перед запуском проверяются подпись и контрольная сумма обновления.",
  "Theme": "Тема",

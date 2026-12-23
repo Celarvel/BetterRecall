@@ -1943,6 +1943,7 @@
  "The speech model won't load, so audio is not turned into text.": "音声モデルを読み込めないため、音声はテキストに変換されていません。",
  "The start must be before the end.": "開始日時は終了日時より前にしてください。",
  "The target rule no longer exists.": "対象のルールはもう存在しません。",
+ "The test picked {0} to run the search model on this PC.": "テストの結果、この PC の検索モデルの実行には {0} が選ばれました。",
  "The unlock password protects your history from disk theft and from other accounts. It cannot protect it from malware running as you while you are signed in.": "ロック解除パスワードは、ディスク盗難や他のアカウントから履歴を守ります。サインイン中にあなたの権限で動作するマルウェアからは保護できません。",
  "The update's signature and checksum are checked before it runs.": "更新プログラムは実行前に署名とチェックサムが検証されます。",
  "Theme": "テーマ",

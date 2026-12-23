@@ -1943,6 +1943,7 @@
  "The speech model won't load, so audio is not turned into text.": "O modelo de fala não carrega, então o áudio não é convertido em texto.",
  "The start must be before the end.": "O início deve ser anterior ao fim.",
  "The target rule no longer exists.": "A regra de destino não existe mais.",
+ "The test picked {0} to run the search model on this PC.": "O teste escolheu {0} para executar o modelo de busca neste PC.",
  "The unlock password protects your history from disk theft and from other accounts. It cannot protect it from malware running as you while you are signed in.": "A senha de desbloqueio protege seu histórico contra roubo de disco e outras contas. Não protege contra malware rodando no seu usuário enquanto conectado.",
  "The update's signature and checksum are checked before it runs.": "A assinatura e soma de verificação são checadas antes de executar.",
  "Theme": "Tema",
