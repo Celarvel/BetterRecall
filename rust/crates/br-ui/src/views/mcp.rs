@@ -1023,8 +1023,8 @@ impl Render for McpView {
                 .justify_between()
                 .items_center()
                 .gap(px(16.0))
-                .child(body_strong(tr(label)).text_color(t.text_primary))
-                .child(body(value).text_color(t.text_secondary))
+                .child(body_strong(tr(label)).text_color(t.text_primary).flex_shrink_0())
+                .child(body(value).text_color(t.text_secondary).min_w_0().text_right())
         };
 
         let busy_action = self.busy_action;
@@ -1069,7 +1069,9 @@ impl Render for McpView {
                                         .gap(px(2.0))
                                         .child(
                                             h_flex()
-                                                .gap(px(8.0))
+                                                .w_full()
+                                                .flex_wrap()
+                                                .gap_x(px(8.0))
                                                 .items_center()
                                                 .child(
                                                     body_strong(client.name)
@@ -1079,7 +1081,8 @@ impl Render for McpView {
                                                     caption(format!(
                                                         "{detected_label} · {state_label}"
                                                     ))
-                                                    .text_color(t.text_secondary),
+                                                    .text_color(t.text_secondary)
+                                                    .min_w_0(),
                                                 ),
                                         )
                                         .children(target_hint.map(|hint| {

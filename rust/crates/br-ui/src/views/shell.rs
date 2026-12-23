@@ -163,6 +163,8 @@ pub struct MainShell {
     bench_was_running: bool,
     bench_offer: bool,
     bench_after_unlock: bool,
+    bench_asked: bool,
+    bench_download: Option<String>,
     wizard_bench_after_unlock: bool,
     intro_after_unlock: bool,
     finish_after_unlock: bool,
@@ -623,6 +625,8 @@ impl MainShell {
             bench_was_running: false,
             bench_offer: false,
             bench_after_unlock: false,
+            bench_asked: false,
+            bench_download: None,
             wizard_bench_after_unlock: false,
             intro_after_unlock: false,
             finish_after_unlock: false,
@@ -1246,6 +1250,13 @@ impl MainShell {
             self.maybe_show_deferred_donate(window, cx);
         }
         self.bench_was_running = running;
+        let asks = self.bench_view.read(cx).asks_to_download();
+        let download = self.bench_view.read(cx).download_text();
+        if self.bench_asked != asks || self.bench_download != download {
+            self.bench_asked = asks;
+            self.bench_download = download;
+            cx.notify();
+        }
     }
 
     fn check_bench_offer(&mut self, cx: &mut Context<Self>) {
@@ -2018,6 +2029,22 @@ impl Render for MainShell {
                 );
                 d.child(div().pb(px(9.0)).px(px(24.0)).child(bar))
             })
+            .when_some(
+                self.bench_view
+                    .read(cx)
+                    .download_text()
+                    .filter(|_| show_banners && self.active_page != Page::Bench),
+                |d, text| {
+                    let bar = FluentInfoBar::new("main-bench-download-bar", InfoBarSeverity::Informational, "", text)
+                        .closable(false)
+                        .available_width(bar_avail_w)
+                        .action(
+                            tr("Cancel"),
+                            cx.listener(|this, _, _window, cx| this.cancel_bench(cx)),
+                        );
+                    d.child(div().pb(px(9.0)).px(px(24.0)).child(bar))
+                },
+            )
             .when(is_offline && show_banners && !self.offline_bar_closed, |d| {
                 let title = friendly_error_text(conn, None);
                 let msg = if conn == AgentErrorKind::NotRunning {
@@ -2376,7 +2403,7 @@ impl Render for MainShell {
                         "home-bench-offer",
                         InfoBarSeverity::Informational,
                         "",
-                        tr("Run a short test so BetterRecall can pick the fastest settings for this PC."),
+                        tr("Run a test so BetterRecall can pick the fastest settings for this PC."),
                     )
                     .closable(true)
                     .available_width(bar_avail_w)
@@ -2438,7 +2465,15 @@ impl Render for MainShell {
                     ),
                 )
             });
+        let bench_question = bench_question_shown(
+            self.bench_view.read(cx).asks_to_download(),
+            st.locked || show_unlock,
+            self.recovery_open || self.reset_confirm_open || self.border_dialog.is_some(),
+        )
+        .then(|| self.bench_view.update(cx, |v, cx| v.render_prep_dialog(&t, cx)))
+        .flatten();
         let donate = self.donate_open
+            && bench_question.is_none()
             && !self.show_intro_wizard
             && !show_unlock
             && !self.recovery_open
@@ -2519,7 +2554,8 @@ impl Render for MainShell {
                             window.focus(&self.donate_focus.buttons.1, cx);
                         }
                         d.child(self.render_donate(&t, cx))
-                    }),
+                    })
+                    .when_some(bench_question, |d, q| d.child(q)),
             )
             .child(banner_stack.child(crate::fluent::controls::modal_smoke_layer(&t)))
             .when(show_status_bar, |d| {
@@ -3389,6 +3425,10 @@ fn donate_prompt_allowed(g: DonateGate) -> bool {
     g == DonateGate::default()
 }
 
+fn bench_question_shown(asks: bool, locked: bool, other_dialog: bool) -> bool {
+    asks && !locked && !other_dialog
+}
+
 #[cfg(test)]
 mod warning_banner_tests {
     use super::*;
@@ -3408,6 +3448,15 @@ mod warning_banner_tests {
         }
         assert!(reload_now(false, Page::Bench));
         assert!(reload_now(false, Page::Settings));
+    }
+
+    #[test]
+    fn bench_question_shows_over_any_page_b1() {
+        let _why = br_testwhy::why!("B1: Run the test in the first-start guide did nothing when a model version was missing, because the question was drawn only on the Bench page; the shell draws it, and waits while locked or behind another dialog");
+        assert!(bench_question_shown(true, false, false));
+        assert!(!bench_question_shown(false, false, false));
+        assert!(!bench_question_shown(true, true, false));
+        assert!(!bench_question_shown(true, false, true));
     }
 
     #[test]

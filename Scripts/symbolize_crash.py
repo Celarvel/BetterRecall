@@ -118,7 +118,7 @@ class Symbolizer:
     def lookup(self, base, offset):
         addr = ctypes.c_uint64(base + offset)
         s = SymbolInfo()
-        s.SizeOfStruct = ctypes.sizeof(SymbolInfo) - 2000 * 2 + 2
+        s.SizeOfStruct = 88  # sizeof(SYMBOL_INFOW) with its one-character name; any other size is refused
         s.MaxNameLen = 2000
         disp = ctypes.c_uint64()
         found = self.dh.SymFromAddrW(self.proc, addr, ctypes.byref(disp), ctypes.byref(s))

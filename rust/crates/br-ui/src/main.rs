@@ -167,6 +167,7 @@ fn main() {
                             if let Some(hwnd) = platform::hwnd_from_window(window) {
                                 platform::apply_display_affinity(hwnd, cap);
                                 platform::show_main_hwnd(hwnd);
+                                platform::sync_layout_size(window, cx);
                             }
                             window.activate();
                             if let Some(shell) = shell_opt {
@@ -380,6 +381,7 @@ fn main() {
                     if let Some(hwnd) = platform::hwnd_from_window(window) {
                         platform::apply_display_affinity(hwnd, initial_capturable);
                         platform::clamp_hwnd_to_work_area(hwnd);
+                        platform::sync_layout_size(window, cx);
                     }
                     motion::apply_to_window(window, cx);
                     theme::follow_app_theme(window, cx);
@@ -438,6 +440,7 @@ fn main() {
                         main_vis_init.set(true);
                         if let Some(hwnd) = platform::hwnd_from_window(window) {
                             platform::show_main_hwnd(hwnd);
+                            platform::sync_layout_size(window, cx);
                         }
                         window.activate();
                         shell.update(cx, |s, cx| s.focus_initial(window, cx));
@@ -545,6 +548,7 @@ fn main() {
                                             if let Some(hwnd) = platform::hwnd_from_window(window) {
                                                 platform::apply_display_affinity(hwnd, cap);
                                                 platform::show_main_hwnd(hwnd);
+                                                platform::sync_layout_size(window, cx);
                                             }
                                             window.activate();
                                             if let Some(shell) = shell_opt {
@@ -725,6 +729,7 @@ fn main() {
                                         if let Some(hwnd) = platform::hwnd_from_window(window) {
                                             platform::apply_display_affinity(hwnd, cap);
                                             platform::show_main_hwnd(hwnd);
+                                            platform::sync_layout_size(window, cx);
                                         }
                                         window.activate();
                                         if let Some(s) = s_opt {

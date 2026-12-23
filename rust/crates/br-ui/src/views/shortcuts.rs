@@ -361,7 +361,7 @@ impl Render for ShortcutsView {
                             .min_w_0()
                             .gap(px(2.0))
                             .child(body(tr(spec.label)).text_color(t.text_primary))
-                            .child(caption(tr(spec.description)).text_color(t.text_secondary))
+                            .child(caption(crate::views::edition::shortcut_text(&spec, &self.settings)).text_color(t.text_secondary))
                             .when(is_failed, |d| {
                                 d.child(
                                     h_flex()
@@ -465,7 +465,7 @@ impl Render for ShortcutsView {
     }
 }
 
-fn shortcut_shown(action: &str, replays_on: bool) -> bool {
+pub fn shortcut_shown(action: &str, replays_on: bool) -> bool {
     action != "replay" || replays_on
 }
 
