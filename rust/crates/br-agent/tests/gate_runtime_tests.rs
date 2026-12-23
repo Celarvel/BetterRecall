@@ -733,7 +733,7 @@ step = [{ set = { via = "\"fresh\"" } }]
 
 #[test]
 fn a_waiting_run_never_writes_a_deleted_value_back_c1() {
-    let _why = br_testwhy::why!("D-1 review C1: a run of another capture, or of a trigger without a capture, that had read a rule variable wrote the deleted text back after its sleep step, itself or by a message to another rule; marked runs stop and no run from before the delete changes a variable");
+    let _why = br_testwhy::why!("D-1 review C1: a run of another capture, or of a trigger without a capture, that had read a rule variable wrote the deleted text back after its sleep step, itself or by a message to another rule; marked runs and runs that read a changed variable stop, and no run from before the delete changes a variable");
     let notice = PurgeNotice {
         reason: "purge".to_string(),
         ids: vec!["a".to_string()],
@@ -759,7 +759,8 @@ fn a_waiting_run_never_writes_a_deleted_value_back_c1() {
     rig.rt.event(GateEvent::Active);
     std::thread::sleep(Duration::from_millis(400));
     rig.rt.on_purged(&notice);
-    assert!(until(|| rig.saw("sent") && rig.saw("heard"), Duration::from_secs(10)));
+    std::thread::sleep(Duration::from_millis(3_000));
+    assert!(!rig.saw("sent") && !rig.saw("heard"), "a run that read the variable without a mark is stopped too");
     rig.rt.set_enabled(false);
     assert!(!saved().contains("SECRET"), "saved without a mark: {}", saved());
 
