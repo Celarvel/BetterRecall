@@ -515,7 +515,28 @@ fn own_saves_are_never_taken_for_outside_changes() {
     assert!(notes.is_empty(), "{} notices", notes.len());
     fs::write(DataPaths::gate_rules_file(rig.dir.path()), "# planted\n").unwrap();
     rig.rt.check_rules_file();
-    assert!(rig.notes.lock().unwrap().iter().any(|n| n.contains("was changed outside BetterRecall")));
+    // LOCK: the folder watcher may have undone the change first; it tells the user after it let go of the file.
+    let told = || rig.notes.lock().unwrap().iter().any(|n| n.contains("was changed outside BetterRecall"));
+    assert!(until(told, Duration::from_secs(10)));
+}
+
+#[test]
+fn an_outside_change_in_a_file_that_is_still_open_is_undone_and_told() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let _why = br_testwhy::why!("verified 2026-12-23: while another program holds the changed rules file open, putting the rules back fails, but the attempt itself wakes the folder watcher again, so the change is undone and told once the file is free");
+    let rig = Rig::new(TWO_RULES);
+    let path = DataPaths::gate_rules_file(rig.dir.path());
+    rig.rt.call(GateCall::Enable { rule: "a".to_string(), on: false, presence_ok: true }, true).unwrap();
+    let good = fs::read(&path).unwrap();
+    fs::write(&path, "# planted\n").unwrap();
+    let held = fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+    std::thread::scope(|s| {
+        s.spawn(|| rig.rt.check_rules_file());
+        std::thread::sleep(Duration::from_millis(500));
+        drop(held);
+    });
+    assert!(until(|| rig.notes.lock().unwrap().iter().any(|n| n.contains("The change was undone")), Duration::from_secs(10)));
+    assert_eq!(fs::read(&path).unwrap(), good);
 }
 
 #[test]
