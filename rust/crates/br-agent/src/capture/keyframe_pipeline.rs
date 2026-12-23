@@ -274,6 +274,8 @@ pub struct ReplaySample {
 
 pub trait ReplaySampleSink: Send + Sync {
     fn add(&self, sample: ReplaySample, keep_seconds: i32);
+
+    fn screen_changed(&self, _monitor: i32, _grabbed: Option<DateTime<Utc>>) {}
 }
 
 pub struct OcrHealth {
@@ -1163,6 +1165,13 @@ impl KeyframePipeline {
             .sampler
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = sampler;
+    }
+
+    pub fn note_screen_change(&self, monitor: i32, grabbed: Option<DateTime<Utc>>) {
+        let sampler = self.inner.sampler.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(s) = sampler {
+            s.screen_changed(monitor, grabbed);
+        }
     }
 
     pub fn set_ocr_dropped(&self, cb: Option<OcrDroppedCallback>) {
