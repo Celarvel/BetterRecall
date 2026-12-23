@@ -26,7 +26,7 @@ const AGENT_TEXTS: &[&str] = &[
     "Downloaded update manifest exceeds size limit.",
     "Update verification failed: {0}",
     "Update manifest version is invalid.",
-    "Update manifest version is not valid for install.",
+    "The downloaded update is not the expected version, or it is not newer than the installed version.",
     "Update manifest installer metadata is invalid.",
     "Downloaded installer could not be opened.",
     "Downloaded installer failed verification.",

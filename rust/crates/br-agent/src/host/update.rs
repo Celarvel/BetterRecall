@@ -1063,7 +1063,7 @@ impl UpdateManager {
         let manifest_ver = Version::parse(&manifest.version)
             .map_err(|_| broken("Update manifest version is invalid."))?;
         if manifest_ver != target_ver || manifest_ver <= running {
-            return Err(broken("Update manifest version is not valid for install."));
+            return Err(broken("The downloaded update is not the expected version, or it is not newer than the installed version."));
         }
         if !is_valid_installer_name(&manifest.installer) || manifest.size > MAX_INSTALLER_BYTES {
             return Err(broken("Update manifest installer metadata is invalid."));
