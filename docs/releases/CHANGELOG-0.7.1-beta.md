@@ -357,8 +357,8 @@ IDs: F15 and F16 continue the sandbox test. G1, G2, G6 to G8, T1, T2 and U2 to U
 
 ## Checked
 
-- Code: `e53c6df0`; after the full run only docs changed.
-- Full run at `e53c6df0`: 3017 passed, 0 failed, 23 ignored, clippy clean, conformance 44 passed, 0 failed.
+- Code: `79742fc1`; after the full run only docs changed.
+- Full run at `79742fc1`: 3024 passed, 0 failed, 23 ignored, clippy clean, conformance 44 passed, 0 failed.
 - Earlier full run at `a9824a3d`: 2917 passed, 0 failed; clippy clean; conformance 44 passed, 0 failed.
 - Optiplex, first pass with `1f5335df`: update from 0.7.0, refused downgrade, pause by an AI client, menus, export, long rule prompt, text recognition in five languages, Lite install, guide, search, MCP tools and greyed settings passed.
 - Not tested by hand: the fixes after the first pass and the checks in `docs\v0.7.1-plan.md`, after those of 0.7.0.
