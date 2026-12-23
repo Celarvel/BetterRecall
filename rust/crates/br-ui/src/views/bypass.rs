@@ -32,7 +32,7 @@ pub const MCP_KEY: &str = "mcp.bypassPermissions";
 
 pub fn card_text(key: &str) -> &'static str {
     if key == MCP_KEY {
-        tr("BetterRecall will not ask before an MCP client saves an instant replay. Tools that only read text never ask, even when this is off. Image tools, pausing capture, changing settings and Recall Gate rules still ask.")
+        tr("BetterRecall will not ask before an MCP client saves an instant replay. Tools that only read text never ask, even when this is off. Image tools, pausing capture, changing settings, and changing or running Recall Gate rules still ask, except running rules that you allowed to run without asking.")
     } else {
         tr("BetterRecall will not ask before sharing your history with the AI in chat. Images still ask.")
     }
@@ -40,7 +40,7 @@ pub fn card_text(key: &str) -> &'static str {
 
 fn banner_text(key: &str) -> &'static str {
     if key == MCP_KEY {
-        tr("MCP clients can save an instant replay without asking. Image tools, pausing capture, changing settings and Recall Gate rules still ask.")
+        tr("MCP clients can save an instant replay without asking. Image tools, pausing capture, changing settings and changing Recall Gate rules still ask.")
     } else {
         tr("Chat sends captures to the AI without asking. Images still ask.")
     }
@@ -293,7 +293,7 @@ impl BypassFlow {
             .child(body(what).text_color(t.text_primary))
             .child(
                 body(if key == MCP_KEY {
-                    tr("Still asked: image tools, pausing capture, changing settings and changing or running Recall Gate rules. Never bypassed: lock, redaction, excluded apps and tool switches. Every skipped prompt is written to the audit log.")
+                    tr("Still asked: image tools, pausing capture, changing settings, and changing or running Recall Gate rules, except running rules that you allowed to run without asking. Never bypassed: lock, redaction, excluded apps and tool switches. Every skipped prompt is written to the audit log.")
                 } else {
                     tr("Still asked: images. Never bypassed: lock, redaction, excluded apps, the share level and daily limits. Every skipped approval is written to the audit log.")
                 })
