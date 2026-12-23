@@ -77,6 +77,18 @@ pub fn fixed_value(key: &str, s: &Settings) -> Option<&'static str> {
     (key == "privacy.nsfwLevel" && !is_on(Feature::ImageSearch, s)).then_some("balanced")
 }
 
+fn usable(key: &str, s: &Settings) -> bool {
+    key_feature(key).is_none_or(|f| is_on(f, s))
+}
+
+pub fn shown_on(key: &str, on: bool, s: &Settings) -> bool {
+    on && (key == "replay.encryptExports" || usable(key, s))
+}
+
+pub fn shown_warning(key: &str, warning: Option<&'static str>, s: &Settings) -> Option<&'static str> {
+    warning.filter(|_| usable(key, s))
+}
+
 pub fn panic_text(s: &Settings) -> &'static str {
     if is_on(Feature::InstantReplay, s) {
         tr("Clears the replay buffer, queues and preview cache from memory and flushes the database log. If panic purge minutes is set, it also deletes that many recent minutes.")
@@ -240,6 +252,21 @@ mod tests {
         let mut s = Settings::default();
         s.audio.mic = true;
         assert_eq!(None, audio_models_reason("audio.mic", &s, true));
+    }
+
+    #[test]
+    fn encrypt_replays_shows_its_value_and_no_warning_in_lite_f15() {
+        let _why = br_testwhy::why!("F15: in Lite the greyed 'Encrypt saved replays' said Off with a warning about plain MP4 files although the setting was on; it shows the saved value, and settings that are not usable show no warning");
+        let mut s = Settings::default();
+        let warn = Some("plain MP4");
+        assert_eq!(warn, shown_warning("replay.encryptExports", warn, &s));
+        s.inference.edition = "lite".to_string();
+        assert_eq!(None, shown_warning("replay.encryptExports", warn, &s));
+        assert_eq!(warn, shown_warning("security.requireUnlock", warn, &s));
+        assert!(shown_on("replay.encryptExports", true, &s));
+        assert!(!shown_on("replay.encryptExports", false, &s));
+        assert!(!shown_on("replay.audio", true, &s));
+        assert!(shown_on("capture.enabled", true, &s));
     }
 
     #[test]
