@@ -1782,6 +1782,12 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
+        key: "notifications.show.securityUpdate", group: "notifications", kind: SettingKind::Bool,
+        label: "Security update",
+        description: Some("An update that replaces a withdrawn signing key is downloading on a metered connection."),
+        min: None, max: None, choices: &[], warning: None, enabled_when: None,
+    },
+    SettingDescriptor {
         key: "integrations.http", group: "integrations", kind: SettingKind::Bool,
         label: "HTTP to other hosts",
         description: Some("Lets http steps reach the hosts in Recall Gate's allowed hosts list: your home network or the internet. Steps to this PC (localhost) work without it. Internet hosts need https."),
