@@ -1575,7 +1575,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         label: "Allow scripts (IPC)",
         description: Some("Opens a local pipe for betterrecall.exe and other programs running as you."),
         min: None, max: None, choices: &[],
-        warning: Some("Turning this on lets any program running as you ask BetterRecall about everything you have seen. Malware running as you could then ask questions instead of only stealing an encrypted file. Keep it off unless you need it, and check the audit log."),
+        warning: Some("Turning this on lets any program running as you ask BetterRecall about everything you have seen. Malware running as you could then ask questions instead of only stealing an encrypted file. BetterRecall cannot see what a program does with what it reads, so the no-network guarantee no longer fully holds. Keep it off unless you need it, and check the audit log."),
         enabled_when: None,
     },
     SettingDescriptor {
@@ -1583,7 +1583,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         label: "Allow AI assistants (MCP)",
         description: Some("Lets betterrecall-mcp.exe search your history for an assistant such as Claude Desktop."),
         min: None, max: None, choices: &[],
-        warning: Some("Turning this on lets the connected AI assistant search your history. If the assistant uses a cloud model, it sends the results it reads to its provider. BetterRecall itself does not send them anywhere."),
+        warning: Some("Turning this on lets the connected AI assistant search your history. If the assistant uses a cloud model, it sends the results it reads to its provider. BetterRecall itself does not send them anywhere, but it cannot see what the assistant does with them, so the no-network guarantee no longer fully holds."),
         enabled_when: None,
     },
     SettingDescriptor {
