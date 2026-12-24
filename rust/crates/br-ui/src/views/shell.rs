@@ -2653,7 +2653,7 @@ impl Render for MainShell {
                         let shell = cx.entity().downgrade();
                         gpui::canvas(
                             move |bounds, window, cx| {
-                                let dialog = crate::fluent::controls::modal_shown(window);
+                                let dialog = crate::fluent::controls::question_shown(window);
                                 let fold = fold_banners(dialog, folded, f32::from(bounds.size.height));
                                 if fold != folded {
                                     window.defer(cx, move |_, cx| {
