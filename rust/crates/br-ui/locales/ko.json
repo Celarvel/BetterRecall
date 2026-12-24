@@ -628,6 +628,7 @@
  "Downloading SigLIP 2…": "SigLIP 2 다운로드 중…",
  "Downloading model versions: {0} of {1}": "모델 버전 다운로드 중: {0} / {1}",
  "Downloading model versions…": "모델 버전 다운로드 중…",
+ "Downloading on a metered connection, because the key that signed the installed version has been withdrawn.": "설치된 버전에 서명한 키가 폐기되어 데이터 통신 연결로 다운로드하고 있습니다.",
  "Downloading the AMD driver from Windows.": "Windows에서 AMD 드라이버를 다운로드하는 중입니다.",
  "Downloads - File Explorer": "Downloads - File Explorer",
  "Downloads the full models. The Lite model is deleted once they are in.": "전체 모델을 다운로드합니다. 완료되면 Lite 모델은 삭제됩니다.",

@@ -1722,6 +1722,8 @@ pub struct UpdateStatus {
     pub latest_signed_by: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub waits_for_unmetered: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub metered_download: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

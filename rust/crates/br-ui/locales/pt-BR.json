@@ -628,6 +628,7 @@
  "Downloading SigLIP 2…": "Baixando SigLIP 2…",
  "Downloading model versions: {0} of {1}": "Baixando versões dos modelos: {0} de {1}",
  "Downloading model versions…": "Baixando versões dos modelos…",
+ "Downloading on a metered connection, because the key that signed the installed version has been withdrawn.": "Baixando em uma conexão limitada, porque a chave que assinou a versão instalada foi revogada.",
  "Downloading the AMD driver from Windows.": "Baixando o driver da AMD pelo Windows.",
  "Downloads - File Explorer": "Downloads - File Explorer",
  "Downloads the full models. The Lite model is deleted once they are in.": "Baixa os modelos completos. O modelo Lite é excluído ao concluir.",

@@ -628,6 +628,7 @@
 "Downloading SigLIP 2…",
 "Downloading model versions: {0} of {1}",
 "Downloading model versions…",
+"Downloading on a metered connection, because the key that signed the installed version has been withdrawn.",
 "Downloading the AMD driver from Windows.",
 "Downloads - File Explorer",
 "Downloads the full models. The Lite model is deleted once they are in.",

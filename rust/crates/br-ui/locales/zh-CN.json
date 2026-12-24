@@ -628,6 +628,7 @@
  "Downloading SigLIP 2…": "正在下载 SigLIP 2…",
  "Downloading model versions: {0} of {1}": "正在下载模型版本：{0} / {1}",
  "Downloading model versions…": "正在下载模型版本…",
+ "Downloading on a metered connection, because the key that signed the installed version has been withdrawn.": "由于已安装版本的签名密钥已被吊销，正在通过按流量计费的连接下载。",
  "Downloading the AMD driver from Windows.": "正在从 Windows 下载 AMD 驱动程序。",
  "Downloads - File Explorer": "Downloads - File Explorer",
  "Downloads the full models. The Lite model is deleted once they are in.": "下载完整模型。完成后将删除 Lite 模型。",

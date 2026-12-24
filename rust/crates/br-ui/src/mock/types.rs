@@ -987,6 +987,7 @@ pub struct UpdateStatus {
     pub installed_signed_by: Option<String>,
     pub latest_signed_by: Option<String>,
     pub waits_for_unmetered: bool,
+    pub metered_download: bool,
 }
 
 pub fn resolve_ui_image_tokens(settings: &Settings, report: Option<&BenchReport>) -> i32 {

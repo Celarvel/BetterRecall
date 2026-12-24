@@ -724,5 +724,6 @@ pub fn to_ui_update_status(u: c::UpdateStatus) -> ui::UpdateStatus {
         installed_signed_by: u.installed_signed_by,
         latest_signed_by: u.latest_signed_by,
         waits_for_unmetered: u.waits_for_unmetered,
+        metered_download: u.metered_download,
     }
 }

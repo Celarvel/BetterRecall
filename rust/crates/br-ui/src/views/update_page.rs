@@ -624,6 +624,12 @@ impl Render for UpdateView {
                             .text_color(t.text_secondary),
                     )
                 })
+                .when(st.metered_download, |d| {
+                    d.child(
+                        caption(tr("Downloading on a metered connection, because the key that signed the installed version has been withdrawn."))
+                            .text_color(t.text_secondary),
+                    )
+                })
                 .when(!st.can_install, |d| {
                     d.when_some(st.reason.clone(), |d2, reason| {
                         d2.child(caption(reason).text_color(t.text_secondary))
