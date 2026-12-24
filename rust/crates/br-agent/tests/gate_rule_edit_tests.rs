@@ -40,3 +40,24 @@ fn replace_then_add_keeps_each_rules_tables_together() {
     assert!(rule_text(&t3, "a").is_none() && rule_text(&t3, "b").is_some() && rule_text(&t3, "c").is_some(), "after delete:\n{t3}");
     assert!(RuleSet::parse(&t3).is_ok(), "after delete:\n{t3}");
 }
+
+#[test]
+fn rules_cannot_use_thumb_or_timeline() {
+    let _why = br_testwhy::why!("M5, M15 (0.8.0): a rule could read a stored picture with thumb and send it without the screenshot switch and question, and timeline saved but always failed; both are refused when a rule is saved, unchanged saved rules still load");
+    let set = |step: &str| RuleSet::parse(&format!("version = 1\n[[rule]]\nname = \"r\"\ntrigger = {{ manual = true }}\nstep = [{step}]\n")).unwrap();
+    for step in [
+        "{ ipc = \"thumb s_1 320\" }",
+        "{ ipc = { line = \" THUMB {{ payload.id }}\" } }",
+        "{ ipc = \"timeline\" }",
+        "{ parallel = [[{ ipc = \"thumb s_1\" }]] }",
+        "{ for_each = \"[1]\", do = [{ ipc = \"thumb s_1\" }] }",
+        "{ ipc = \"status\", on_error = [{ ipc = \"thumb s_1\" }] }",
+    ] {
+        let rules = set(step);
+        let refused = rules.new_refused_commands(None);
+        assert_eq!(1, refused.len(), "{step}");
+        assert!(refused[0].starts_with("Rule 'r': Rules can't use the command '"), "{refused:?}");
+        assert!(rules.new_refused_commands(Some(&rules)).is_empty(), "{step}");
+    }
+    assert!(set("{ ipc = \"get s_1\" }").new_refused_commands(None).is_empty());
+}

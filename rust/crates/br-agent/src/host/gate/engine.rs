@@ -80,6 +80,7 @@ struct Firing {
     payload: Value,
     desc: String,
     hop: u8,
+    outside: bool,
     taint: TaintMap,
     vars: VarsMark,
 }
@@ -92,7 +93,7 @@ pub enum GateLogLevel {
 }
 
 pub trait GateHost: Send + Sync + 'static {
-    fn ipc(&self, rule: &str, line: &str, relock_ok: bool) -> Result<String, String>;
+    fn ipc(&self, rule: &str, line: &str, relock_ok: bool, outside: bool) -> Result<String, String>;
     fn notify(&self, title: &str, text: &str);
     fn log(&self, level: GateLogLevel, line: &str);
     fn save_vars(&self, vars_json: &str) -> bool;
@@ -694,6 +695,7 @@ enum SchedMsg {
         payload: Value,
         hop: u8,
         tainted: bool,
+        outside: bool,
         taint: TaintMap,
         vars: VarsMark,
     },
@@ -756,6 +758,7 @@ enum ActionJobKind {
     Ipc {
         line: String,
         relock_ok: bool,
+        outside: bool,
     },
     Notify {
         title: String,
@@ -1051,7 +1054,7 @@ fn action_worker(
             _ => None,
         };
         let res = catch_unwind(AssertUnwindSafe(|| match job.kind {
-            ActionJobKind::Ipc { line, relock_ok } => match host.ipc(&job.rule_name, &line, relock_ok) {
+            ActionJobKind::Ipc { line, relock_ok, outside } => match host.ipc(&job.rule_name, &line, relock_ok, outside) {
                 Ok(reply) => {
                     if reply.len() > GateLimits::MAX_PAYLOAD_BYTES {
                         Err("reply too large".to_string())
@@ -1415,6 +1418,7 @@ struct RunState {
     parent_parallel: Option<(u64, u64, usize)>,
     last_value: Value,
     tainted: bool,
+    outside: bool,
     taint: RunTaint,
     images: HashMap<String, Arc<ShotImage>>,
     reply_run: Option<(u64, String)>,
@@ -1654,10 +1658,10 @@ impl Scheduler {
             }
             SchedMsg::EventFor(ev, rules) => {
                 let taint = event_taint(&ev);
-                self.dispatch_event(ev, 0, taint, self.fresh_vars(), Some(&rules));
+                self.dispatch_event(ev, 0, false, taint, self.fresh_vars(), Some(&rules));
                 false
             }
-            SchedMsg::EmittedMessage { name, payload, hop, tainted, taint, vars } => {
+            SchedMsg::EmittedMessage { name, payload, hop, tainted, outside, taint, vars } => {
                 if hop > MAX_MESSAGE_HOPS {
                     self.host.log(
                         GateLogLevel::Warn,
@@ -1668,6 +1672,7 @@ impl Scheduler {
                 self.dispatch_event(
                     GateEvent::Message { name, payload, origin: MessageOrigin::Rule, tainted },
                     hop,
+                    outside,
                     taint,
                     vars,
                     None,
@@ -2001,6 +2006,7 @@ impl Scheduler {
             payload: json!({ "scheduledAt": scheduled_at }),
             desc: "schedule".to_string(),
             hop: 0,
+            outside: false,
             taint: TaintMap::new(),
             vars: self.fresh_vars(),
         };
@@ -2249,6 +2255,7 @@ impl Scheduler {
             payload: clamp_json_payload(payload),
             desc: format!("manual:{source}"),
             hop: 0,
+            outside: source != "ui",
             taint: TaintMap::new(),
             vars: self.fresh_vars(),
         };
@@ -2305,18 +2312,19 @@ impl Scheduler {
 
     fn handle_event(&mut self, ev: GateEvent, hop: u8) {
         let taint = event_taint(&ev);
-        self.dispatch_event(ev, hop, taint, self.fresh_vars(), None);
+        let outside = matches!(&ev, GateEvent::Message { origin: MessageOrigin::Outside | MessageOrigin::Mcp, .. });
+        self.dispatch_event(ev, hop, outside, taint, self.fresh_vars(), None);
     }
 
-    fn dispatch_event(&mut self, ev: GateEvent, hop: u8, taint: TaintMap, vars: VarsMark, only: Option<&[String]>) {
+    fn dispatch_event(&mut self, ev: GateEvent, hop: u8, outside: bool, taint: TaintMap, vars: VarsMark, only: Option<&[String]>) {
         let payload = clamp_json_payload(event_to_payload(&ev));
         // PRIVACY: messages from other programs or MCP reach only triggers that opt in; never wait_for or cancel_on.
         if let GateEvent::Message { ref name, origin: MessageOrigin::Rule, tainted, .. } = ev {
-            self.deliver_message_to_waiters(name, &payload, tainted, max_taint(&taint), vars);
+            self.deliver_message_to_waiters(name, &payload, (tainted, outside), max_taint(&taint), vars);
             self.deliver_cancel_on(name, &payload);
         }
 
-        let fire = Firing { payload, desc: event_trigger_desc(&ev), hop, taint, vars };
+        let fire = Firing { payload, desc: event_trigger_desc(&ev), hop, outside, taint, vars };
         let matched: Vec<usize> = self
             .rules
             .iter()
@@ -2354,7 +2362,7 @@ impl Scheduler {
         Ok(heard)
     }
 
-    fn deliver_message_to_waiters(&mut self, msg_name: &str, payload: &Value, tainted: bool, taint: Taint, vars: VarsMark) {
+    fn deliver_message_to_waiters(&mut self, msg_name: &str, payload: &Value, (tainted, outside): (bool, bool), taint: Taint, vars: VarsMark) {
         let Some(run_ids) = self.waiters.get(msg_name).cloned() else {
             return;
         };
@@ -2420,6 +2428,7 @@ impl Scheduler {
                 run.last_value = payload.clone();
                 run.taint.last = taint;
                 run.tainted |= tainted;
+                run.outside |= outside;
                 run.vars = run.vars.join(vars);
                 push_step_record(run, "wait_for".to_string(), "ok".to_string());
                 if let Some(frame) = run.stack.last_mut() {
@@ -2776,7 +2785,7 @@ impl Scheduler {
         parent_call: Option<(u64, u64)>,
         call_chain: Option<Vec<String>>,
     ) -> u64 {
-        let Firing { payload, desc: trigger_desc, hop, taint: payload_taint, vars } = fire;
+        let Firing { payload, desc: trigger_desc, hop, outside, taint: payload_taint, vars } = fire;
         let run_id = self.next_run_id;
         self.next_run_id = self.next_run_id.wrapping_add(1).max(1);
         let start_ms = now_ms();
@@ -2841,6 +2850,7 @@ impl Scheduler {
             parent_parallel: None,
             last_value: Value::Null,
             tainted,
+            outside,
             taint: RunTaint { payload: payload_taint, ..RunTaint::default() },
             images: HashMap::new(),
             reply_run: None,
@@ -2884,6 +2894,7 @@ impl Scheduler {
             steps_executed,
             call_chain,
             tainted,
+            outside,
             taint,
             images,
             reply_run,
@@ -2903,6 +2914,7 @@ impl Scheduler {
                 parent.steps_executed.clone(),
                 parent.call_chain.clone(),
                 parent.tainted,
+                parent.outside,
                 parent.taint.clone(),
                 parent.images.clone(),
                 parent.reply_run.clone(),
@@ -2943,6 +2955,7 @@ impl Scheduler {
             parent_parallel: Some((parent_id, parent_token, branch_idx)),
             last_value: Value::Null,
             tainted,
+            outside,
             taint,
             images,
             reply_run,
@@ -3124,11 +3137,11 @@ impl Scheduler {
                     .unwrap_or(1);
                 self.record_and_advance(run_id, "emit".to_string(), "ok");
                 let taint = self.payload_taint(run_id, payload.as_ref());
-                let (tainted, ridx, vars) = self
+                let (tainted, outside, ridx, vars) = self
                     .runs
                     .get(&run_id)
-                    .map(|r| (r.tainted, self.rule_index.get(&r.rule_name).copied(), r.vars))
-                    .unwrap_or((true, None, VarsMark::default()));
+                    .map(|r| (r.tainted, r.outside, self.rule_index.get(&r.rule_name).copied(), r.vars))
+                    .unwrap_or((true, true, None, VarsMark::default()));
                 // PRIVACY: only emit steps marked public = true reach gate subscribe listeners.
                 if *public && let Some(ridx) = ridx {
                     self.public_event(
@@ -3147,6 +3160,7 @@ impl Scheduler {
                         payload: val,
                         hop: next_hop,
                         tainted,
+                        outside,
                         taint,
                         vars,
                     });
@@ -3246,6 +3260,7 @@ impl Scheduler {
                     ActionJobKind::Ipc {
                         line: rendered,
                         relock_ok,
+                        outside: self.runs.get(&run_id).is_none_or(|r| r.outside),
                     },
                 )
             }
@@ -3736,8 +3751,8 @@ impl Scheduler {
                     );
                     return StepControl::Continue;
                 }
-                let (caller_hop, caller_chain, vars) = match self.runs.get(&run_id) {
-                    Some(r) => (r.hop, r.call_chain.clone(), r.vars),
+                let (caller_hop, caller_chain, vars, outside) = match self.runs.get(&run_id) {
+                    Some(r) => (r.hop, r.call_chain.clone(), r.vars, r.outside),
                     None => return StepControl::Parked,
                 };
                 if caller_chain.iter().any(|r| r == rule) {
@@ -3753,6 +3768,7 @@ impl Scheduler {
                     payload: val,
                     desc: format!("call:{run_id}"),
                     hop: caller_hop.saturating_add(1),
+                    outside,
                     taint: val_taint,
                     vars,
                 };
@@ -4391,6 +4407,7 @@ impl Scheduler {
         for pid in [run.parent_parallel.map(|p| p.0), run.parent_call.map(|p| p.0)].into_iter().flatten() {
             if let Some(parent) = self.runs.get_mut(&pid) {
                 parent.tainted |= run.tainted;
+                parent.outside |= run.outside;
                 parent.vars = parent.vars.join(run.vars);
             }
         }
@@ -5705,6 +5722,7 @@ mod tests {
         notes: Mutex<Vec<String>>,
         vars: Mutex<String>,
         on_ipc: Mutex<Option<GateEngine>>,
+        commands: Mutex<Vec<(String, bool)>>,
         hold_log: Mutex<Option<HeldLog>>,
         clock_moved: std::sync::atomic::AtomicI64,
     }
@@ -5763,7 +5781,8 @@ mod tests {
     }
 
     impl GateHost for FakeHost {
-        fn ipc(&self, _rule: &str, line: &str, _relock_ok: bool) -> Result<String, String> {
+        fn ipc(&self, rule: &str, line: &str, _relock_ok: bool, outside: bool) -> Result<String, String> {
+            self.commands.lock().unwrap().push((rule.to_string(), outside));
             if let Some(engine) = &*self.on_ipc.lock().unwrap() {
                 engine.set_paused(true, true, true);
             }
@@ -6303,6 +6322,48 @@ step = [{ sleep = "3s" }, { notify = { text = "other" } }]
         thread::sleep(Duration::from_millis(1_500));
         assert_eq!(ticks(), 1, "a changed interval drops the old timer");
         assert_eq!(rig.engine.list()[0].last_result.as_deref(), Some("ok"));
+    }
+
+    #[test]
+    fn a_rule_started_from_outside_is_not_the_users_own_run_m6() {
+        let _why = br_testwhy::why!("M6 (0.8.0): the user's own rules may pause without 'Allow control'; a run that another program or MCP started, also through call, emit, wait_for or parallel, still needs the switch");
+        let pause = |name: &str, trigger: &str, step: &str| format!("[[rule]]\nname = \"{name}\"\noutside = true\ntrigger = {trigger}\nstep = [{step}]\n");
+        let ipc = "{ ipc = \"pause\" }";
+        let rules = [
+            pause("own", "{ manual = true }", ipc),
+            pause("branch", "{ manual = true }", &format!("{{ parallel = [[{ipc}]] }}")),
+            pause("caller", "{ manual = true }", "{ call = \"called\" }"),
+            pause("called", "{ manual = true }", ipc),
+            pause("sender", "{ manual = true }", "{ emit = \"go\" }"),
+            pause("heard", "{ message = \"go\" }", ipc),
+            pause("mail", "{ message = { name = \"m\", from = \"outside\" } }", ipc),
+        ];
+        let rig = Rig::new("own-run", &rules.concat());
+        let ran = |source: &str, rule: &str, by: &str| {
+            rig.host.commands.lock().unwrap().clear();
+            rig.engine.run_from(rule, false, source, None, None).unwrap();
+            let t = Instant::now();
+            loop {
+                if let Some((name, outside)) = rig.host.commands.lock().unwrap().first() {
+                    assert_eq!(by, name);
+                    return *outside;
+                }
+                assert!(t.elapsed() < Duration::from_secs(20), "{rule} sent no command");
+                thread::sleep(Duration::from_millis(10));
+            }
+        };
+        for (rule, by) in [("own", "own"), ("branch", "branch"), ("caller", "called"), ("sender", "heard")] {
+            assert!(!ran("ui", rule, by), "{rule}");
+            thread::sleep(Duration::from_millis(100));
+            assert!(ran("outside", rule, by), "{rule}");
+            thread::sleep(Duration::from_millis(100));
+            assert!(ran("mcp", rule, by), "{rule}");
+            thread::sleep(Duration::from_millis(100));
+        }
+        rig.host.commands.lock().unwrap().clear();
+        assert_eq!(rig.engine.emit_outside("m", MessageOrigin::Outside, None), Ok(1));
+        rig.result("mail");
+        assert_eq!(vec![("mail".to_string(), true)], *rig.host.commands.lock().unwrap());
     }
 
     #[test]

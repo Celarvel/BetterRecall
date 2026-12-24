@@ -113,6 +113,7 @@ pub struct ClientSession {
     id: u64,
     pub(crate) peer: Option<PipeStream>,
     relock_ok: bool,
+    own_rule: bool,
     pub(crate) http: bool,
     gate_sub_caller: Option<(Option<String>, bool)>,
     gate_locks: u64,
@@ -133,6 +134,7 @@ impl ClientSession {
             id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
             peer: None,
             relock_ok: false,
+            own_rule: false,
             http: false,
             gate_sub_caller: None,
             gate_locks: 0,
@@ -141,6 +143,11 @@ impl ClientSession {
 
     pub fn set_relock_ok(&mut self, on: bool) {
         self.relock_ok = on;
+    }
+
+    // PRIVACY: only for a Recall Gate rule that the user saved and that no other program started; it may pause, resume, save a replay and free the GPU without `ipc.allowControl`.
+    pub fn set_own_rule(&mut self, on: bool) {
+        self.own_rule = on;
     }
 
     pub fn pipe_label(&self) -> &'static str {
@@ -1505,7 +1512,7 @@ impl CommandProcessor {
             "pause" => self.pause(s, &args),
             "gpu" => self.gpu_verb(s, &args),
             "resume" => {
-                if s.kind == PipeKind::Public && !self.settings().ipc.allow_control {
+                if self.control_off(s) {
                     return Reply::err(Self::ERR_CONTROL_OFF);
                 }
                 if !args.is_empty() {
@@ -2782,8 +2789,12 @@ impl CommandProcessor {
         Reply::err(Self::USAGE_SUBSCRIBE)
     }
 
+    fn control_off(&self, s: &ClientSession) -> bool {
+        s.kind == PipeKind::Public && !s.own_rule && !self.settings().ipc.allow_control
+    }
+
     fn pause(&self, s: &ClientSession, args: &[&str]) -> Reply {
-        if s.kind == PipeKind::Public && !self.settings().ipc.allow_control {
+        if self.control_off(s) {
             return Reply::err(Self::ERR_CONTROL_OFF);
         }
         if args.len() > 1 {
@@ -2819,7 +2830,7 @@ impl CommandProcessor {
     }
 
     fn gpu_verb(&self, s: &ClientSession, args: &[&str]) -> Reply {
-        let control_off = s.kind == PipeKind::Public && !self.settings().ipc.allow_control;
+        let control_off = self.control_off(s);
         match args {
             [] => {}
             [y, sec, name @ ..] if y.eq_ignore_ascii_case("yield") => {
@@ -4892,7 +4903,7 @@ impl CommandProcessor {
             if !args.is_empty() || !matches!(sub_lower.as_str(), "save" | "list") {
                 return Reply::err(Self::USAGE_REPLAY_PUBLIC);
             }
-            if sub_lower == "save" && !self.settings().ipc.allow_control {
+            if sub_lower == "save" && self.control_off(s) {
                 return Reply::err(Self::ERR_CONTROL_OFF);
             }
         }

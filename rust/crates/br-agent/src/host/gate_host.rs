@@ -28,6 +28,7 @@ use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleO
 use windows::core::PCWSTR;
 
 use super::gate::engine::{HeldDrop, MessageOrigin};
+use super::gate::model::refused_verb;
 use super::gate::shots::{self, ReplyOutcome, ShotDest, ShotImage, ShotRequest};
 use super::gate::{
     GateConfig, GateEngine, GateEvent, GateHost, GateLogLevel, RuleSet,
@@ -40,8 +41,8 @@ use crate::util::AgentLog;
 const VARS_META_KEY: &str = br_core::GATE_VARS_META_KEY;
 const IDLE_AFTER_MS: i64 = 5 * 60 * 1000;
 const MAX_RULES_BYTES: usize = 1024 * 1024;
-const IPC_VERBS: [&str; 14] = [
-    "ping", "version", "status", "search", "latest", "get", "thumb", "timeline", "pauses",
+const IPC_VERBS: [&str; 12] = [
+    "ping", "version", "status", "search", "latest", "get", "pauses",
     "pause", "resume", "lock", "replay", "gpu",
 ];
 const ERR_PRESENCE: &str = "Confirm presence first.";
@@ -89,8 +90,11 @@ struct Bridge {
 }
 
 impl GateHost for Bridge {
-    fn ipc(&self, rule: &str, line: &str, relock_ok: bool) -> Result<String, String> {
+    fn ipc(&self, rule: &str, line: &str, relock_ok: bool, outside: bool) -> Result<String, String> {
         let verb = line.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+        if let Some(why) = refused_verb(&verb) {
+            return Err(why.to_string());
+        }
         if !IPC_VERBS.contains(&verb.as_str()) {
             return Err(format!("Recall Gate can't run '{verb}'."));
         }
@@ -106,7 +110,8 @@ impl GateHost for Bridge {
         let mut session =
             ClientSession::new(PipeKind::Public, std::process::id() as i32, format!("Recall Gate: {rule}"));
         session.set_relock_ok(relock_ok || processor.ui_unlocked());
-        let reply = processor.handle(&mut session, line, &CancelToken::none());
+        session.set_own_rule(!outside);
+        let reply = processor.handle(&mut session, &pause_seconds(line), &CancelToken::none());
         if reply.stream.is_some() || reply.subscribe != br_core::Subscription::None {
             return Err(format!("Recall Gate can't run '{verb}'."));
         }
@@ -183,6 +188,16 @@ impl GateHost for Bridge {
             result_count: bytes.min(i32::MAX as usize) as i32,
             query_sha256: String::new(),
         });
+    }
+}
+
+fn pause_seconds(line: &str) -> std::borrow::Cow<'_, str> {
+    match line.split_whitespace().collect::<Vec<_>>()[..] {
+        [verb, time] if verb.eq_ignore_ascii_case("pause") && !time.bytes().all(|b| b.is_ascii_digit()) => {
+            super::gate::schedule::parse_duration_ms(time)
+                .map_or(line.into(), |ms| format!("pause {}", ms.div_ceil(1000)).into())
+        }
+        _ => line.into(),
     }
 }
 
@@ -1267,6 +1282,11 @@ impl GateRuntime {
         if let Some(e) = self.name_error(&set) {
             return Err(e);
         }
+        let saved = self.lock().rules.clone();
+        let refused = set.new_refused_commands(saved.as_ref());
+        if !refused.is_empty() {
+            return Err(AgentError::InvalidOperation(refused.join("\n")));
+        }
         if let Some(e) = self.protect_error(&set) {
             return Err(e);
         }
@@ -2097,6 +2117,14 @@ mod tests {
             panic!("changed rules are refused");
         };
         assert_eq!(br_core::ERR_RULES_CHANGED, msg);
+    }
+
+    #[test]
+    fn a_rule_pause_takes_a_duration_m6() {
+        let _why = br_testwhy::why!("M6 (0.8.0): the documented step ipc = \"pause 15m\" failed with the usage text because the command only takes seconds; the rule bridge turns the time into seconds");
+        for (line, sent) in [("pause 15m", "pause 900"), ("PAUSE 500ms", "pause 1"), ("pause 60", "pause 60"), ("pause", "pause"), ("pause x", "pause x"), ("search 15m", "search 15m")] {
+            assert_eq!(sent, pause_seconds(line));
+        }
     }
 
     #[test]

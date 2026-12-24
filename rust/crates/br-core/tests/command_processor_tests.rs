@@ -1404,3 +1404,21 @@ fn developer_mode_unlocks_an_empty_password_field() {
     });
     assert!(f.agent.unlocked.load(Ordering::Acquire));
 }
+
+#[test]
+fn the_users_own_rule_needs_no_control_switch() {
+    let _why = br_testwhy::why!("M6 (0.8.0): pause, resume, replay save and gpu yield in a saved rule failed with 'Control is off' until every script was allowed to pause; only a session marked as the user's own rule passes, and purge stays closed");
+    let f = CmdFixture::new();
+    let mut rule = CmdFixture::pub_sess();
+    let off = Some(CommandProcessor::ERR_CONTROL_OFF.to_string());
+    let lines = ["pause 60", "resume", "replay save", "gpu yield 60", "gpu release"];
+    for line in lines {
+        assert_eq!(off, f.err(&mut rule, line), "{line}");
+    }
+    rule.set_own_rule(true);
+    for line in lines {
+        assert_ne!(off, f.err(&mut rule, line), "{line}");
+    }
+    assert!(f.call(&mut rule, "pause 60").0);
+    assert_eq!(off, f.err(&mut rule, "purge last 60"));
+}
