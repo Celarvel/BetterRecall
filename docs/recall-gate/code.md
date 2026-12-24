@@ -140,6 +140,8 @@ Nested steps (`on_error`, `for_each`, `parallel`) go at most 4 levels deep and a
 
 Powerful actions (PowerShell, program, write, append, HTTP, pipe, screenshot, reply, webhook, Home Assistant) ask for Windows Hello or your password when a rule that has them is added or changed. With "Block system changes" on (`gate.protectSystem`, default on), BetterRecall refuses scripts that touch the registry, device settings or BetterRecall's own files, hidden or encoded commands, and other shells, and runs PowerShell and programs at low integrity.
 
+An AI client cannot save such a rule with `gate_set`. The same goes for rules with any `http` step, a public `emit`, pause, resume, replay save or gpu with an argument, and rules that start one of these with `call` or `emit`. It also cannot change what a step with a hidden value sends or where it goes. Save these rules yourself in the Recall Gate Editor.
+
 ## Expressions and templates
 
 Expressions are used in `when`, `if`, `where`, `for_each` and as `set` / `let` values. Templates are text with `{{ expression }}` parts, used in notify, ipc, emit, PowerShell, program, write and HTTP text fields.
