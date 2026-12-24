@@ -272,7 +272,7 @@ pub const PAGES: &[OnboardingPage] = &[
             card(
                 "MCP server for AI tools",
                 "Lets Claude, Cursor and other AI tools search your history. Add clients on the MCP page.",
-                "Each tool has its own switch.",
+                "Each tool has its own switch. An assistant that uses a cloud model sends what it reads to its provider, so this ends the no-network guarantee.",
                 Ctl::Toggle("mcp.enabled"),
             ),
             card(
