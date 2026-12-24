@@ -27,6 +27,7 @@ use br_worker::models::manifest::{
     ModelManifest, NerSpec, OcrDetSpec, OcrRecSpec, OcrSpec,
 };
 use br_worker::models::ner::{BpeTokenizer, NerGate, PiiNer};
+use br_worker::models::ocr::ocr_math::{Glyph, PartRead};
 use br_worker::models::ocr::{CtcResult, OcrMath, PaddleOcr, WindowsOcr};
 use br_worker::protocol::{RequestHandler, WorkerError};
 use common::{
@@ -1042,6 +1043,144 @@ fn outer_cuts_pin_to_crop_edges_and_cover_first_glyph() {
     let x1 = cuts[4];
     assert_eq!(100, x0);
     assert!(x1 > x0 && x1 <= 220);
+}
+
+#[test]
+fn long_lines_are_read_in_overlapping_parts_without_lost_or_double_characters() {
+    let _why = br_testwhy::why!("O-WIDE: a line wider than 67 times its height was squeezed to 3200 px before it was read, so its text became unreadable and a card number or password in it got no black bar; such a line is now read in overlapping parts and joined at a character both parts saw");
+    const PITCH: usize = 14;
+    const INK: usize = 8;
+    const PADDING: usize = 16;
+    let dir = ScopedDir::new("wide-lines");
+    install_mock_ocr(dir.path(), vec![0.5, 0.5, 0.5], vec![0.5, 0.5, 0.5]);
+    let manifest = ModelCatalog::load(dir.path(), ModelCatalog::OCR).unwrap();
+    let rec_spec = manifest.ocr.as_ref().unwrap().rec.clone();
+    let table = OcrMath::table(&PaddleOcr::load_dict(&manifest.path_of(&rec_spec[0].dict)).unwrap());
+    let gpu = common::dev_igpu();
+    let shapes: Arc<std::sync::Mutex<Vec<Vec<i64>>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&shapes);
+    let backend: Arc<dyn IInferenceBackend> = Arc::new(MockBackend {
+        name: "Mock",
+        is_ov: true,
+        devices: vec![gpu.clone()],
+        loader: Box::new(move |model_path, device, _| {
+            let det = model_path.file_name().is_some_and(|f| f == "det.onnx");
+            let seen = Arc::clone(&seen);
+            Ok(Box::new(FnSession {
+                device: device.clone(),
+                inputs: vec![spec("x", TensorType::Float32, &[-1, 3, -1, -1])],
+                outputs: vec![spec("out", TensorType::Float32, &[-1, -1, -1])],
+                handler: Box::new(move |inputs| {
+                    let (n, h, w) = (inputs[0].shape[0] as usize, inputs[0].shape[2] as usize, inputs[0].shape[3] as usize);
+                    let out = if det {
+                        let mut prob = vec![0.0f32; h * w];
+                        paint_box(&mut prob, w as i32, 2, 53, 1918, 59, 0.9);
+                        paint_box(&mut prob, w as i32, 10, 140, 200, 146, 0.9);
+                        HostTensor::f("out", prob, &[1, 1, h as i64, w as i64])
+                    } else {
+                        seen.lock().unwrap().push(inputs[0].shape.clone());
+                        let px = inputs[0].floats.as_deref().unwrap();
+                        let steps = w / 8;
+                        let mut probs = vec![0.0f32; n * steps * 26];
+                        for i in 0..n {
+                            for s in 0..steps {
+                                let at = |x: usize| (px[i * 3 * h * w + 24 * w + x] + 1.0) * 127.5;
+                                let level = at(s * 8 + 4);
+                                let flat = (s * 8 + 2..s * 8 + 7).all(|x| (at(x) - level).abs() < 1.0);
+                                let class = (level / 8.0).round() as usize;
+                                let ink = flat && class != PADDING && (1..26).contains(&class);
+                                probs[(i * steps + s) * 26 + if ink { class } else { 0 }] = 0.9;
+                            }
+                        }
+                        HostTensor::f("out", probs, &[n as i64, steps as i64, 26])
+                    };
+                    Ok(HashMap::from([("out".to_string(), out)]))
+                }),
+            }))
+        }),
+    });
+    let (w, h) = (3840usize, 384usize);
+    let draw = |rgb: &mut [u8], classes: &[usize], x0: usize, rows: std::ops::Range<usize>| {
+        for (i, &c) in classes.iter().enumerate() {
+            for y in rows.clone() {
+                let o = (y * w + x0 + i * PITCH) * 3;
+                rgb[o..o + INK * 3].fill((c * 8) as u8);
+            }
+        }
+        classes.iter().map(|&c| table[c].as_str()).collect::<String>()
+    };
+    let long: Vec<usize> = (0..268).map(|i| if (120..150).contains(&i) { 10 } else { 1 + i * 7 % 15 }).collect();
+    let short: Vec<usize> = (0..12).map(|i| 1 + i * 4 % 15).collect();
+    let mut ocr = PaddleOcr::new(backend, gpu, &manifest, &rec_spec, None, None).unwrap();
+    for shift in [0usize, 3, 7, 11] {
+        let mut rgb = vec![255u8; w * h * 3];
+        let texts = [draw(&mut rgb, &long, 40 + shift, 80..144), draw(&mut rgb, &short, 40, 250..322)];
+        let lines = ocr.read(&RgbImage { width: w as i32, height: h as i32, rgb }).unwrap();
+        assert_eq!(texts.to_vec(), lines.iter().map(|l| l.text.clone()).collect::<Vec<_>>(), "shift {shift}");
+        let l = &lines[0];
+        assert!(l.w > l.h * 67, "the test line is a long one: {}x{}", l.w, l.h);
+        assert_eq!((l.x, l.x + l.w), (l.cuts[0], l.cuts[long.len()]));
+        for i in 0..long.len() {
+            let centre = (40 + shift + i * PITCH + INK / 2) as i32;
+            assert!(l.cuts[i] < centre && centre < l.cuts[i + 1], "shift {shift}: character {i} lies in its cuts");
+        }
+    }
+    let fixed = OcrMath::REC_BUCKETS_ACCEL.map(|b| vec![PaddleOcr::BATCH as i64, 3, 48, i64::from(b)]);
+    assert!(shapes.lock().unwrap().iter().all(|s| fixed.contains(s)), "no new tensor shape on a GPU or NPU");
+}
+
+#[test]
+fn parts_join_where_both_read_the_same_characters() {
+    let _why = br_testwhy::why!("O-WIDE: two parts of a long line place the same character a little apart, so cutting both at one place loses or doubles the character there and breaks a card number across the seam; the parts join at a character both read");
+    let part = |text: &str, first: f64, from: f64, to: f64, confidence: f32| PartRead {
+        from,
+        to,
+        confidence,
+        glyphs: text
+            .chars()
+            .enumerate()
+            .map(|(i, ch)| Glyph { ch, start: first + i as f64 * 10.0 + 2.0, end: first + i as f64 * 10.0 + 8.0 })
+            .collect(),
+    };
+    for (a, b) in [(3.0, -3.0), (-3.0, 3.0), (0.0, 0.0)] {
+        for (left, right) in [("pay 4111 1111 11l", "l1 1111 1111 now"), ("pay 4539 5781 20|", "|9 5781 2046 now")] {
+            let from = 60.0;
+            let to = 170.0;
+            let whole = if left.contains("4539") { "pay 4539 5781 2046 now" } else { "pay 4111 1111 1111 now" };
+            let (text, confidence, cuts) = OcrMath::join_parts(
+                &[part(left, a, 0.0, to, 0.9), part(right, from + b, from, 220.0, 0.9)],
+                1000,
+                220,
+                20,
+            );
+            assert_eq!(whole, text, "{a} {b}");
+            assert!((confidence - 0.9).abs() < 1e-6);
+            assert_eq!((1000, 1220, whole.len() + 1), (cuts[0], cuts[whole.len()], cuts.len()));
+            for i in 0..whole.len() {
+                let centre = 1005 + i as i32 * 10;
+                assert!(cuts[i] < centre && centre < cuts[i + 1], "{a} {b}: character {i} lies in its cuts");
+            }
+        }
+    }
+    let (text, _, cuts) = OcrMath::join_parts(&[part("ab ", 0.0, 0.0, 40.0, 0.9), part(" cd", 20.0, 20.0, 60.0, 0.9)], 0, 60, 5);
+    assert_eq!(("ab cd", 6), (text.as_str(), cuts.len()));
+    let (text, _, cuts) = OcrMath::join_parts(&[part("a\u{1F600}", 0.0, 0.0, 20.0, 0.9)], 0, 20, 20);
+    assert_eq!(("a\u{1F600}", vec![0, 10, 15, 20]), (text.as_str(), cuts));
+}
+
+#[test]
+fn only_lines_over_the_reading_width_are_split() {
+    let _why = br_testwhy::why!("O-WIDE: lines that fit the 3200 px reading width must stay whole so they read exactly as before; longer ones are split into parts that fit and overlap by four line heights");
+    for (w, h) in [(1280, 20), (1333, 20), (300, 40), (4, 3), (3200, 48)] {
+        assert_eq!(vec![(0, w)], OcrMath::rec_parts(w, h, 48, 3200), "{w}x{h}");
+    }
+    for (w, h) in [(1334, 20), (1900, 20), (3800, 24), (3840, 14), (3840, 7)] {
+        let parts = OcrMath::rec_parts(w, h, 48, 3200);
+        assert!(parts.len() > 1, "{w}x{h}");
+        assert_eq!((0, w), (parts[0].0, parts[parts.len() - 1].0 + parts[0].1), "{w}x{h}: covers the line");
+        assert!(parts.iter().all(|p| p.1 * 48 <= 3200 * h), "{w}x{h}: fits without squeezing");
+        assert!(parts.windows(2).all(|p| p[0].0 + p[0].1 - p[1].0 >= 4 * h - 1), "{w}x{h}: overlap");
+    }
 }
 
 fn ocr_ner_mock_backend(

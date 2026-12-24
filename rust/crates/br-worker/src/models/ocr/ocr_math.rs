@@ -21,6 +21,27 @@ pub struct CtcResult {
     pub step_end: Vec<i32>,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct PartRead {
+    pub from: f64,
+    pub to: f64,
+    pub confidence: f32,
+    pub glyphs: Vec<Glyph>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Glyph {
+    pub ch: char,
+    pub start: f64,
+    pub end: f64,
+}
+
+impl Glyph {
+    fn centre(&self) -> f64 {
+        (self.start + self.end) / 2.0
+    }
+}
+
 pub struct OcrMath;
 
 impl OcrMath {
@@ -221,6 +242,98 @@ impl OcrMath {
         }
         boxes.sort_by(|a, b| a.y.cmp(&b.y).then_with(|| a.x.cmp(&b.x)));
         Ok(boxes)
+    }
+
+    const PART_OVERLAP: i32 = 4;
+    const SEAM_RUN: usize = 6;
+
+    pub fn rec_parts(w: i32, h: i32, height: i32, max_width: i32) -> Vec<(i32, i32)> {
+        let h = h.max(1);
+        let room = (i64::from(max_width) * i64::from(h) / i64::from(height.max(1))) as i32;
+        let lap = Self::PART_OVERLAP * h;
+        if w <= room || room <= 2 * lap {
+            return vec![(0, w)];
+        }
+        let n = (w - lap + room - lap - 1) / (room - lap);
+        let part = (w + (n - 1) * lap + n - 1) / n;
+        (0..n)
+            .map(|i| ((i64::from(w - part) * i64::from(i) / i64::from(n - 1)) as i32, part))
+            .collect()
+    }
+
+    pub fn part_read(r: &CtcResult, steps: usize, input_width: i32, content_width: i32, x: i32, w: i32) -> PartRead {
+        let step = input_width as f64 / steps.max(1) as f64;
+        let to_crop = w as f64 / content_width.max(1) as f64;
+        let px = |at: i32| x as f64 + (at as f64 * step).min(content_width as f64) * to_crop;
+        let mut unit = 0usize;
+        let mut glyphs = Vec::new();
+        for ch in r.text.chars() {
+            if let (Some(&s), Some(&e)) = (r.step_start.get(unit), r.step_end.get(unit)) {
+                glyphs.push(Glyph { ch, start: px(s), end: px(e + 1) });
+            }
+            unit += ch.len_utf16();
+        }
+        PartRead { from: x as f64, to: (x + w) as f64, confidence: r.confidence, glyphs }
+    }
+
+    fn seam(a: &[Glyph], b: &[Glyph], from: f64, to: f64, h: f64) -> Option<(usize, usize)> {
+        let same = |i: usize, j: usize| a[i].ch == b[j].ch && (a[i].centre() - b[j].centre()).abs() <= h * 0.35;
+        let inside = |g: &Glyph| (from..=to).contains(&g.centre());
+        let mid = (from + to) / 2.0;
+        let mut best: Option<((usize, f64), (usize, usize))> = None;
+        for i in (0..a.len()).rev().take_while(|&i| a[i].centre() >= from).filter(|&i| inside(&a[i])) {
+            for j in (0..b.len()).take_while(|&j| b[j].centre() <= to).filter(|&j| inside(&b[j]) && same(i, j)) {
+                let back = (1..=i.min(j)).take_while(|&k| same(i - k, j - k)).count();
+                let ahead = (1..(a.len() - i).min(b.len() - j)).take_while(|&k| same(i + k, j + k)).count();
+                let run = (back + 1 + ahead).min(Self::SEAM_RUN);
+                let off = (a[i].centre() - mid).abs() + (a[i].centre() - b[j].centre()).abs();
+                if best.is_none_or(|((r, o), _)| run > r || (run == r && off < o)) {
+                    best = Some(((run, off), (i, j)));
+                }
+            }
+        }
+        best.map(|b| b.1)
+    }
+
+    pub fn join_parts(parts: &[PartRead], crop_x: i32, crop_w: i32, h: i32) -> (String, f32, Vec<i32>) {
+        let mut all: Vec<Glyph> = Vec::new();
+        let mut covered = 0.0f64;
+        let mut sum = 0.0f64;
+        let mut read = 0usize;
+        for p in parts {
+            sum += p.confidence as f64 * p.glyphs.len() as f64;
+            read += p.glyphs.len();
+            if let Some((i, j)) = Self::seam(&all, &p.glyphs, p.from, covered, h as f64) {
+                all.truncate(i + 1);
+                all.extend_from_slice(&p.glyphs[j + 1..]);
+            } else {
+                let mid = (p.from + covered) / 2.0;
+                all.retain(|g| g.centre() < mid);
+                let mut next = p.glyphs.iter().filter(|g| g.centre() >= mid).peekable();
+                if all.last().is_some_and(|g| g.ch == ' ') {
+                    while next.next_if(|g| g.ch == ' ').is_some() {}
+                }
+                all.extend(next);
+            }
+            covered = p.to;
+        }
+        let confidence = if read == 0 { 0.0 } else { (sum / read as f64) as f32 };
+        let mut text = String::with_capacity(all.len());
+        let mut cuts = Vec::with_capacity(all.len() + 1);
+        let mut low = crop_x;
+        let mut cut = |cuts: &mut Vec<i32>, at: f64| {
+            low = low.max(crop_x + (at.round_ties_even() as i32).min(crop_w));
+            cuts.push(low);
+        };
+        for (i, g) in all.iter().enumerate() {
+            text.push(g.ch);
+            cut(&mut cuts, if i == 0 { 0.0 } else { (all[i - 1].end + g.start) / 2.0 });
+            if g.ch.len_utf16() > 1 {
+                cut(&mut cuts, g.centre());
+            }
+        }
+        cuts.push(crop_x + crop_w);
+        (text, confidence, cuts)
     }
 
     pub fn rec_width(w: i32, h: i32, height: i32, max_width: i32) -> i32 {
