@@ -1983,6 +1983,7 @@
  "This history belongs to another Windows account": "此历史记录属于另一个 Windows 账户",
  "This image will be sent to {0} (model {1}, {2}). The text that comes back is shown here and not saved.": "此图像将发送至 {0}（模型 {1}，{2}）。返回的文本仅在此处显示，不会保存。",
  "This is a script host: Allow trusts this script, and any program on your account that can start it. Allow once is safer.": "这是脚本宿主：“允许”会信任此脚本，以及你帐户中任何能启动它的程序。“允许一次”更安全。",
+ "This is an evaluation build, so updates are off. Install a release to get updates.": "这是评估版本，因此更新已关闭。要获取更新，请安装正式发布版本。",
  "This is the current shortcut.": "这就是当前快捷键。",
  "This is what will be sent": "以下是将要发送的内容",
  "This key can't be used. Press another one.": "无法使用此键，请按其他键。",

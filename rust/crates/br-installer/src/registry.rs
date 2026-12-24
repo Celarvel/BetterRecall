@@ -48,6 +48,14 @@ pub const APP_SUBKEY: &str = r"Software\BetterRecall";
 pub const MODEL_MODE_VALUE: &str = "ModelMode";
 
 pub const DISPLAY_NAME: &str = "BetterRecall";
+pub fn display_name(eval_build: bool) -> String {
+    if eval_build {
+        format!("{DISPLAY_NAME} ({})", br_integrity::EVAL_OWNER)
+    } else {
+        DISPLAY_NAME.to_string()
+    }
+}
+
 pub const PUBLISHER: &str = "Celarvel";
 pub const URL_INFO_ABOUT: &str = "https://celarvel.com";
 pub const HELP_LINK: &str = "https://github.com/Celarvel/BetterRecall/issues";
@@ -66,7 +74,7 @@ pub fn register(ctx: &Ctx, version: &str) -> Result<(), InstallError> {
     let uninstall_key = ctx.reg_key(UNINSTALL_SUBKEY);
     {
         let hkey = create_key(&uninstall_key)?;
-        set_reg_sz(hkey.0, "DisplayName", DISPLAY_NAME)?;
+        set_reg_sz(hkey.0, "DisplayName", &display_name(br_integrity::is_eval_build()))?;
         set_reg_sz(hkey.0, "DisplayVersion", version)?;
         set_reg_sz(hkey.0, "Publisher", PUBLISHER)?;
         set_reg_sz(hkey.0, "InstallLocation", &install_str)?;

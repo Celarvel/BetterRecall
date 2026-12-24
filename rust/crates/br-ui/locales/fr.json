@@ -1983,6 +1983,7 @@
  "This history belongs to another Windows account": "Cet historique appartient à un autre compte Windows",
  "This image will be sent to {0} (model {1}, {2}). The text that comes back is shown here and not saved.": "Cette image sera envoyée à {0} (modèle {1}, {2}). Le texte renvoyé s'affiche ici sans être enregistré.",
  "This is a script host: Allow trusts this script, and any program on your account that can start it. Allow once is safer.": "Ceci est un hôte de scripts : Autoriser fait confiance à ce script et à tout programme de votre compte qui peut le lancer. Autoriser une fois est plus sûr.",
+ "This is an evaluation build, so updates are off. Install a release to get updates.": "Il s'agit d'une version d'évaluation, les mises à jour sont donc désactivées. Installez une version publiée pour recevoir des mises à jour.",
  "This is the current shortcut.": "C'est le raccourci actuel.",
  "This is what will be sent": "Voici ce qui sera envoyé",
  "This key can't be used. Press another one.": "Cette touche ne peut pas être utilisée. Appuyez sur une autre.",

@@ -4,6 +4,7 @@ r"""Build and pack the BetterRecall per-user offline installer (R6/R8/R9).
 
 Usage:
   python Scripts/build_installer.py [--trust DIR --key private.pem [--classic-trust DIR]] [--sign] [--sign-no-timestamp] [--payload-version V] [--out DIR] [--skip-build]
+  python Scripts/build_installer.py --handcheck [--out DIR] [--skip-build]
   python Scripts/build_installer.py --self-test
 
 Without --trust and --key, builds an unsigned dev installer (no integrity.json, no update.json).
@@ -15,6 +16,9 @@ classical chain: br-sign update then writes update.pq.sig.json (hybrid) and upda
 With --sign, Authenticode-signs BetterRecall's own binaries in the layout and the packed installer
 using signtool.exe and certificate settings from the environment (BR_SIGN_THUMBPRINT or
 BR_SIGN_DLIB + BR_SIGN_METADATA).
+With --handcheck, builds a hand-check build: a release build signed with the evaluation key of this PC
+(Scripts/handcheck_keys.py) instead of the release key. It goes to artifacts/handcheck, never updates itself, names
+"Claude - Evaluation Build Only" as its signer and has no update.json. Releases refuse everything that key signs.
 """
 import argparse
 import hashlib
@@ -30,6 +34,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_env as shared_env  # noqa: E402
 import dev_build  # noqa: E402
+import handcheck_keys  # noqa: E402
 import release_layout  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -41,6 +46,7 @@ BUILD_INPUTS = ["rust", "native", "assets", "Scripts/build_installer.py", "Scrip
                 "docs/releases"]
 BUILD_STAMP = "build-stamp.json"
 DEV_ENV = "BR_DEV_BUILD"
+EVAL_ENV = dev_build.EVAL_ENV
 MODELS_CATALOG = ROOT / "rust" / "crates" / "br-fetch" / "models-catalog.json"
 
 
@@ -448,6 +454,7 @@ def _self_test() -> None:
         "BR_RELEASE_PUBKEY": "a.pem",
         "BETTERRECALLRELEASEPUBKEY": "a.pem",
         "BetterRecallReleasePubKey": "a.pem",
+        "BR_EVAL_BUILD": "1",
     })
     assert list(cleaned.keys()) == ["PATH"]
 
@@ -477,6 +484,23 @@ def _self_test() -> None:
         (d / "update.json").write_text("{}", encoding="utf-8")
         assert out_dir_problem(d, False, "") and out_dir_problem(d, True, "") == ""
 
+    # A hand-check build next to a release would be published by mistake or replace its Setup.
+    art = ROOT / "artifacts"
+    assert default_out_dir(False, True, True) == art / "handcheck"
+    for d in (art / "release", art / "release" / "x", art / "release-dev", art / "dev"):
+        assert out_dir_problem(d, True, "", True), d
+    assert out_dir_problem(art / "handcheck", True, "", True) == ""
+    assert out_dir_problem(art / "handcheck", True, "")
+    with tempfile.TemporaryDirectory(dir=os.environ.get("BR_TEST_TMP") or None) as td:
+        assert out_dir_problem(Path(td), True, "", True) == ""
+        (Path(td) / "update.json").write_text("{}", encoding="utf-8")
+        assert out_dir_problem(Path(td), True, "", True)
+
+    # D-21 review: --skip-build of a release copied the evaluation MCP program left in the shared folder into its layout.
+    for env in ({}, {"CARGO_TARGET_DIR": r"C:\t\cargo"}):
+        own = {"CARGO_TARGET_DIR": str(handcheck_target_dir(env))}
+        assert not crt_static_target_dir(own).is_relative_to(dev_build.cargo_target_dir(env)), own
+
     good = {"components": [{"id": "a", "bytes": 3, "files": [
         {"path": "x", "size": 1, "sha256": "ab" * 32}, {"path": "y", "size": 2, "sha256": "cd" * 32}]}]}
     assert catalog_problems(good) == []
@@ -491,15 +515,26 @@ def _without_passphrase(env: dict[str, str]) -> dict[str, str]:
 
 
 def _strip_trust_root_env(env: dict[str, str]) -> dict[str, str]:
-    targets = {"BR_TRUST_ROOT", "BR_RELEASE_PUBKEY", "BETTERRECALLRELEASEPUBKEY", DEV_ENV}
+    targets = {"BR_TRUST_ROOT", "BR_RELEASE_PUBKEY", "BETTERRECALLRELEASEPUBKEY", DEV_ENV, EVAL_ENV}
     return {k: v for k, v in env.items() if k.upper() not in targets}
 
 
-def default_out_dir(dev: bool, signed: bool) -> Path:
-    return ROOT / "artifacts" / ("release-dev" if dev else "release" if signed else "release-unsigned")
+def default_out_dir(dev: bool, signed: bool, handcheck: bool = False) -> Path:
+    return ROOT / "artifacts" / ("handcheck" if handcheck else "release-dev" if dev else "release" if signed else "release-unsigned")
 
 
-def out_dir_problem(out_dir: Path, signed: bool, payload_version: str) -> str:
+def handcheck_target_dir(env: dict[str, str]) -> Path:
+    """Own cargo folder: a release build or re-sign never finds a program built for a hand-check build."""
+    target = dev_build.cargo_target_dir(env)
+    return target.with_name(target.name + "-handcheck")
+
+
+def out_dir_problem(out_dir: Path, signed: bool, payload_version: str, handcheck: bool = False) -> str:
+    top = out_dir.relative_to(ROOT / "artifacts").parts[:1] if out_dir.is_relative_to(ROOT / "artifacts") else ()
+    if handcheck and (top and top[0].lower() != "handcheck" or any(out_dir.glob("update*.json"))):
+        return f"{out_dir} is not for hand-check builds, use artifacts/handcheck or a folder outside artifacts"
+    if not handcheck and top and top[0].lower() == "handcheck":
+        return f"{out_dir} is for --handcheck builds"
     if signed and payload_version:
         return "--payload-version is for unsigned test builds only"
     if not signed and any(out_dir.glob("update*.json")):
@@ -527,6 +562,8 @@ def main() -> None:
     ap.add_argument("--dev", action="store_true",
                     help="unsigned dev build: Developer Mode on, Debug logs, own windows captured; "
                          "-dev file names")
+    ap.add_argument("--handcheck", action="store_true",
+                    help="hand-check build signed with this PC's evaluation key; never a release")
     ap.add_argument("--skip-build", action="store_true", help="skip dev_build.py and static-CRT cargo builds")
     ap.add_argument("--self-test", action="store_true", help="run PE parser and version-check self-tests")
     ap.add_argument("--allow-no-whisper", action="store_true",
@@ -541,6 +578,12 @@ def main() -> None:
         raise SystemExit("build_installer: --allow-no-whisper is for unsigned builds only")
     if a.dev and (a.trust or a.key or a.sign):
         raise SystemExit("build_installer: --dev builds are unsigned; drop --trust, --key and --sign")
+    if a.handcheck:
+        if a.dev or a.trust or a.key or a.classic_trust or a.sign or a.payload_version or a.allow_no_whisper:
+            raise SystemExit("build_installer: --handcheck uses the evaluation key and the release settings; "
+                             "it only goes with --out and --skip-build")
+        eval_passphrase = handcheck_keys.passphrase()
+        a.trust, a.key = str(handcheck_keys.trust_dir()), str(handcheck_keys.private_key())
     if bool(a.trust) != bool(a.key):
         raise SystemExit("build_installer: --trust and --key must be provided together")
 
@@ -561,10 +604,12 @@ def main() -> None:
             )
         if not key_path.is_file():
             raise SystemExit(f"build_installer: --key not found: {key_path}")
+        if not a.handcheck and handcheck_keys.is_eval_trust(trust_dir):
+            raise SystemExit("build_installer: --trust is the evaluation chain; use --handcheck")
     classic_dir = Path(a.classic_trust).resolve() if a.classic_trust else None
     if signed and trust_dir is not None:
         hybrid = trust_format(trust_dir) >= 2
-        if hybrid and classic_dir is None:
+        if hybrid and classic_dir is None and not a.handcheck:
             raise SystemExit("build_installer: --trust is a hybrid chain; pass --classic-trust (the "
                              "classical chain) so 0.4.4 and older still get a signature they read")
         if not hybrid and classic_dir is not None:
@@ -581,8 +626,8 @@ def main() -> None:
     app_version = check_version(read_cargo_version())
     payload_version = a.payload_version.strip() or app_version
 
-    out_dir = Path(a.out).resolve() if a.out else default_out_dir(a.dev, signed)
-    problem = out_dir_problem(out_dir, signed, a.payload_version.strip())
+    out_dir = Path(a.out).resolve() if a.out else default_out_dir(a.dev, signed, a.handcheck)
+    problem = out_dir_problem(out_dir, signed, a.payload_version.strip(), a.handcheck)
     if problem:
         raise SystemExit(f"build_installer: {problem}")
     layout_dir = out_dir / "layout"
@@ -593,6 +638,10 @@ def main() -> None:
         env[DEV_ENV] = "1"
         env["CARGO_TARGET_DIR"] = str(shared_env.target_dir(env=env))
         print("build_installer: DEV build (Developer Mode on, Debug logs, own windows captured)", flush=True)
+    if a.handcheck:
+        env["CARGO_TARGET_DIR"] = str(handcheck_target_dir(env))
+        env[handcheck_keys.release_keys.PASS_ENV] = eval_passphrase
+        print("build_installer: HAND-CHECK build (evaluation key, no updates, not a release)", flush=True)
     signtool: Path | None = None
     sign_args: list[str] = []
     if a.sign:
@@ -612,6 +661,8 @@ def main() -> None:
         dev_cmd = [sys.executable, str(ROOT / "Scripts" / "dev_build.py"), "--release", "--out", str(layout_dir)]
         if signed and trust_dir is not None:
             dev_cmd += ["--trust-root", str(trust_dir)]
+        if a.handcheck:
+            dev_cmd.append("--handcheck")
         # Sweep 12 Ec1: the release-key passphrase (release_keys.py) is for br-sign only; build
         # scripts and proc macros of every crate run under these builds and must not see it.
         build_env = _without_passphrase(env)
@@ -626,6 +677,8 @@ def main() -> None:
         static_env["RUSTFLAGS"] = (existing_flags + " -C target-feature=+crt-static").strip()
         if signed and trust_dir is not None:
             static_env["BR_TRUST_ROOT"] = str(trust_dir)
+        if a.handcheck:
+            static_env[EVAL_ENV] = "1"
         if not a.dev:
             static_env = shared_env.shipped_env(static_env, dev_build.cargo_target_dir(env))
         run(
@@ -682,6 +735,8 @@ def main() -> None:
             [layout_dir / rel for rel in KEYED_LAYOUT_EXES] + [installer_stub], trust_dir
         )
 
+    if not a.handcheck:
+        handcheck_keys.assert_not_in([installer_stub, *dev_build.program_files(layout_dir)])
     if not a.dev:
         shared_env.assert_no_build_paths([installer_stub, *dev_build.program_files(layout_dir)],
                                          dev_build.cargo_target_dir(env))
@@ -699,15 +754,15 @@ def main() -> None:
                 f"build_installer: --skip-build: {layout_dir} was built for {built or 'an unknown version'}, "
                 f"not {app_version}; run a full build"
             )
-        if bool(stamp.get("dev")) != a.dev:
-            kind = "a dev" if stamp.get("dev") else "a release"
+        if bool(stamp.get("dev")) != a.dev or bool(stamp.get("handcheck")) != a.handcheck:
+            kind = "a dev" if stamp.get("dev") else "a hand-check" if stamp.get("handcheck") else "a release"
             raise SystemExit(f"build_installer: --skip-build: {layout_dir} is {kind} build; run a full build")
     else:
         # The layout is complete: a later run with the same inputs may re-sign it (--skip-build),
         # even if signing below fails (a mistyped passphrase).
         import json
         stamp = {"inputs": build_inputs_id(trust_dir), "version": app_version, "signedLayout": signed,
-                 "dev": a.dev}
+                 "dev": a.dev, "handcheck": a.handcheck}
         (out_dir / BUILD_STAMP).write_text(json.dumps(stamp, indent=1) + "\n", encoding="utf-8")
 
     signed_layout_files: list[Path] = []
@@ -722,6 +777,7 @@ def main() -> None:
         # Include BetterRecall-Setup.exe in the layout before signing so integrity.json hashes it;
         # br-sign pack skips it when zipping because br-installer copies it from its own stub bytes.
         shutil.copy2(installer_stub, layout_setup)
+        assert_exes_embed_trust([layout_setup], trust_dir)
         run(
             [
                 str(sign_exe),
@@ -752,13 +808,13 @@ def main() -> None:
         for stale_trust in layout_dir.glob("trust-*.json"):
             stale_trust.unlink()
 
-    suffix = "-dev" if a.dev else ""
+    suffix = "-dev" if a.dev else "-handcheck" if a.handcheck else ""
     setup_out = out_dir / f"BetterRecall-Setup-{payload_version}{suffix}.exe"
     pack_cmd = [
         str(sign_exe),
         "pack",
         "--stub",
-        str(installer_stub),
+        str(layout_setup if signed else installer_stub),
         "--layout",
         str(layout_dir),
         "--version",
@@ -777,7 +833,7 @@ def main() -> None:
     notices_out = out_dir / f"BetterRecall-Setup-{payload_version}{suffix}.notices.txt"
     release_layout.write_installer_notices(notices_out)
 
-    if signed and trust_dir is not None and key_path is not None:
+    if signed and trust_dir is not None and key_path is not None and not a.handcheck:
         run(
             [
                 str(sign_exe),
@@ -802,6 +858,8 @@ def main() -> None:
     status = "signed" if signed else "UNSIGNED dev build"
     if a.dev:
         status += ", DEV build (not for release)"
+    if a.handcheck:
+        status = "HAND-CHECK build signed with the evaluation key (not for release)"
     if a.sign:
         status += " + Authenticode"
     print(f"\ninstaller: {setup_out}")

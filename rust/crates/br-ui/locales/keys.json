@@ -1983,6 +1983,7 @@
 "This history belongs to another Windows account",
 "This image will be sent to {0} (model {1}, {2}). The text that comes back is shown here and not saved.",
 "This is a script host: Allow trusts this script, and any program on your account that can start it. Allow once is safer.",
+"This is an evaluation build, so updates are off. Install a release to get updates.",
 "This is the current shortcut.",
 "This is what will be sent",
 "This key can't be used. Press another one.",

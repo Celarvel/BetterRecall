@@ -404,6 +404,20 @@ fn n2_refused_upgrade_restarts_the_running_agent() {
 }
 
 #[test]
+fn a_release_puts_back_the_plain_name_of_a_hand_check_build_in_settings_apps() {
+    let _why = br_testwhy::why!("D-21: Windows Settings > Apps names a hand-check build as one; a release installed over it uses the same entry and puts back plain BetterRecall");
+    let env = TestEnv::new("eval-name");
+    fs::create_dir_all(&env.ctx.install_dir).expect("create install_dir");
+    let key = env.ctx.reg_key(UNINSTALL_SUBKEY);
+    let hand_check = br_installer::registry::display_name(true);
+    assert_eq!(hand_check, "BetterRecall (Claude - Evaluation Build Only)");
+    br_installer::registry::write_reg_sz(&key, "DisplayName", &hand_check).unwrap();
+
+    register(&env.ctx, "0.3.0-dev").expect("register");
+    assert_eq!(read_reg_sz(&key, "DisplayName").unwrap().as_deref(), Some(DISPLAY_NAME));
+}
+
+#[test]
 fn registry_register_and_unregister_preserves_other_run_value() {
     let _why = br_testwhy::why!("documented: HKCU Uninstall/Run/InstallPath values including Celarvel Publisher and HelpLink (33f4990); unregister keeps foreign Run entries (agents.md 2.4)");
     let env = TestEnv::new("registry");
