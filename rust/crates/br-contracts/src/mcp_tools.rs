@@ -7,19 +7,25 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::bypass::BypassFeature;
 use crate::json::utc_timestamp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum McpApproval {
     None,
+    AskRead,
     Ask,
     AskImages,
     AskEveryCall,
 }
 
 impl McpApproval {
-    pub const fn bypassable(self) -> bool {
-        matches!(self, Self::Ask)
+    pub const fn bypass_feature(self) -> Option<BypassFeature> {
+        match self {
+            Self::None => None,
+            Self::AskImages => Some(BypassFeature::McpImages),
+            Self::AskRead | Self::Ask | Self::AskEveryCall => Some(BypassFeature::Mcp),
+        }
     }
 }
 
@@ -53,14 +59,14 @@ const fn t(
 
 #[rustfmt::skip]
 pub const MCP_TOOLS: &[McpToolDef] = &[
-    t("search_history", "read", "Search history", true, McpApproval::None, "search your history"),
-    t("get_capture", "read", "Get one capture", true, McpApproval::None, "read one capture"),
+    t("search_history", "read", "Search history", true, McpApproval::AskRead, "search your history"),
+    t("get_capture", "read", "Get one capture", true, McpApproval::AskRead, "read one capture"),
     t("recall_status", "read", "Status", true, McpApproval::None, "read BetterRecall's status"),
-    t("app_timeline", "read", "App timeline", true, McpApproval::None, "read which apps you used and when"),
-    t("get_transcript", "read", "Audio transcript", true, McpApproval::None, "read audio transcripts"),
-    t("list_apps", "read", "Apps used", true, McpApproval::None, "list the apps you used"),
-    t("list_replays", "read", "Saved replays", true, McpApproval::None, "list your saved replays"),
-    t("capture_neighbors", "read", "Captures before and after", true, McpApproval::None, "read the captures around one capture"),
+    t("app_timeline", "read", "App timeline", true, McpApproval::AskRead, "read which apps you used and when"),
+    t("get_transcript", "read", "Audio transcript", true, McpApproval::AskRead, "read audio transcripts"),
+    t("list_apps", "read", "Apps used", true, McpApproval::AskRead, "list the apps you used"),
+    t("list_replays", "read", "Saved replays", true, McpApproval::AskRead, "list your saved replays"),
+    t("capture_neighbors", "read", "Captures before and after", true, McpApproval::AskRead, "read the captures around one capture"),
     t("get_images", "images", "Screenshots from a period", false, McpApproval::AskImages, "get screenshots from your history"),
     t("get_app_screenshot", "images", "Latest screenshot of an app", false, McpApproval::AskImages, "get a screenshot of an app from your history"),
     t("capture_app_now", "images", "Capture an app now", false, McpApproval::AskImages, "take a screenshot of an app now"),
@@ -90,7 +96,6 @@ pub fn mcp_tool(name: &str) -> Option<&'static McpToolDef> {
 pub struct McpToolsState {
     pub enabled: Vec<String>,
     pub full_images: bool,
-    pub bypass_permissions: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -138,9 +138,7 @@ impl Settings {
             "integrations.localApi" => self.integrations.local_api,
             "mcp.enabled" => self.mcp.enabled,
             "mcp.fullImages" => self.mcp.full_images,
-            "mcp.bypassPermissions" => self.mcp.bypass_permissions,
             "ai.fullImages" => self.ai.full_images,
-            "ai.bypassPermissions" => self.ai.bypass_permissions,
             k if k.starts_with("mcp.tools.") => self.mcp.tool_on(&k["mcp.tools.".len()..]),
             "ui.searchAlwaysOnTop" => self.ui.search_always_on_top,
             "ui.startMinimized" => self.ui.start_minimized,
@@ -259,7 +257,6 @@ pub struct AiSettings {
     pub daily_tokens: i64,
     pub chat_history: bool,
     pub full_images: bool,
-    pub bypass_permissions: bool,
     pub ask_enabled: bool,
     pub rule_assist: bool,
     pub local_vision: bool,
@@ -282,7 +279,6 @@ impl Default for AiSettings {
             daily_tokens: 500_000,
             chat_history: true,
             full_images: false,
-            bypass_permissions: false,
             ask_enabled: true,
             rule_assist: true,
             local_vision: false,
@@ -438,6 +434,7 @@ pub struct UiSettings {
     pub notices_hidden: String,
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub notices_snoozed: String,
+    pub bypass_notice: bool,
 }
 
 impl Default for UiSettings {
@@ -455,6 +452,7 @@ impl Default for UiSettings {
             settings_collapsed: String::new(),
             notices_hidden: String::new(),
             notices_snoozed: String::new(),
+            bypass_notice: false,
         }
     }
 }
@@ -855,6 +853,7 @@ pub struct SecuritySettings {
     #[serde(deserialize_with = "deser_string_default_on_null")]
     pub unlock_method: String,
     pub os_integrity: bool,
+    pub bypass: crate::bypass::BypassTerms,
 }
 
 impl Default for SecuritySettings {
@@ -870,6 +869,7 @@ impl Default for SecuritySettings {
             key_protection: "auto".to_string(),
             unlock_method: "hello".to_string(),
             os_integrity: false,
+            bypass: crate::bypass::BypassTerms::default(),
         }
     }
 }
@@ -907,6 +907,13 @@ impl Default for HotkeySettings {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadClient {
+    pub key: String,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IpcSettings {
@@ -916,6 +923,8 @@ pub struct IpcSettings {
     pub allow_purge: bool,
     pub allow_thumbnails: bool,
     pub allow_clients: Vec<String>,
+    pub read_clients: Vec<ReadClient>,
+    pub read_blocked: Vec<ReadClient>,
     pub work_while_locked: bool,
     pub max_results: i32,
     pub default_results: i32,
@@ -936,6 +945,10 @@ struct IpcSettingsRaw {
     allow_thumbnails: bool,
     #[serde(deserialize_with = "deser_or_default")]
     allow_clients: Vec<String>,
+    #[serde(deserialize_with = "deser_or_default")]
+    read_clients: Vec<ReadClient>,
+    #[serde(deserialize_with = "deser_or_default")]
+    read_blocked: Vec<ReadClient>,
     work_while_locked: Option<bool>,
     require_unlocked: Option<bool>,
     max_results: i32,
@@ -956,6 +969,8 @@ impl Default for IpcSettingsRaw {
             allow_purge: d.allow_purge,
             allow_thumbnails: d.allow_thumbnails,
             allow_clients: d.allow_clients,
+            read_clients: d.read_clients,
+            read_blocked: d.read_blocked,
             work_while_locked: None,
             require_unlocked: None,
             max_results: d.max_results,
@@ -983,6 +998,8 @@ impl<'de> Deserialize<'de> for IpcSettings {
             allow_purge: raw.allow_purge,
             allow_thumbnails: raw.allow_thumbnails,
             allow_clients: raw.allow_clients,
+            read_clients: raw.read_clients,
+            read_blocked: raw.read_blocked,
             work_while_locked,
             max_results: raw.max_results,
             default_results: raw.default_results,
@@ -1003,6 +1020,8 @@ impl Default for IpcSettings {
             allow_purge: false,
             allow_thumbnails: false,
             allow_clients: Vec::new(),
+            read_clients: Vec::new(),
+            read_blocked: Vec::new(),
             work_while_locked: true,
             max_results: 50,
             default_results: 10,
@@ -1068,7 +1087,6 @@ pub struct IntegrationsSettings {
 pub struct McpSettings {
     pub enabled: bool,
     pub full_images: bool,
-    pub bypass_permissions: bool,
     pub tools: BTreeMap<String, bool>,
 }
 
@@ -1388,6 +1406,19 @@ pub fn valid_runtime_pair(inf: &InferenceSettings) -> bool {
     )
 }
 
+pub const READ_CLIENTS_MAX: usize = 256;
+
+// PRIVACY: the command line's own key would stand for every program that starts it, so it is never stored.
+fn readers_ok(list: &[ReadClient]) -> bool {
+    let text = |s: &str, max: usize| {
+        !s.trim().is_empty() && s.len() <= max && !s.chars().any(char::is_control)
+    };
+    list.len() <= READ_CLIENTS_MAX
+        && list
+            .iter()
+            .all(|c| text(&c.key, 512) && text(&c.name, 1024) && !c.key.starts_with("install:"))
+}
+
 pub fn validate_settings(s: &Settings) -> Option<&'static str> {
     let rules: &[(&'static str, bool)] = &[
         (
@@ -1534,6 +1565,8 @@ pub fn validate_settings(s: &Settings) -> Option<&'static str> {
         ("hotkeys.lock", hotkey_ok(&s.hotkeys, &s.hotkeys.lock)),
         ("ipc.pipeName", valid_pipe_name(&s.ipc.pipe_name)),
         ("ipc.allowClients", strings_ok(&s.ipc.allow_clients, is_abs_path)),
+        ("ipc.readClients", readers_ok(&s.ipc.read_clients)),
+        ("ipc.readBlocked", readers_ok(&s.ipc.read_blocked)),
         ("ipc.maxResults", range_i32(s.ipc.max_results, 1, 200)),
         ("ipc.defaultResults", range_i32(s.ipc.default_results, 1, s.ipc.max_results)),
         ("ipc.maxResponseBytes", range_i32(s.ipc.max_response_bytes, 4096, 1_048_576)),

@@ -9,7 +9,7 @@ pub const UNKNOWN_PROGRAM: &str = "An unknown program";
 pub const FOOTER: &str = "No answer in 60 seconds counts as Don't allow.";
 
 pub const ALLOW_ONCE: &str = "Allow once";
-pub const ALLOW_ALWAYS: &str = "Always allow this program";
+pub const ALLOW_ALWAYS: &str = "Always allow";
 pub const ALLOW_15_MINUTES: &str = "Allow for 15 minutes";
 pub const DONT_ALLOW: &str = "Don't allow";
 
@@ -24,7 +24,11 @@ pub const NOTE_ANY_SCRIPT: &str = "This program runs scripts for other programs 
 pub const NOTE_RELAY_COPY: &str = "This copy is outside the BetterRecall folder and any program can start it, so BetterRecall asks every time.";
 pub const NOTE_UNKNOWN: &str = "BetterRecall could not check this program, so it asks every time.";
 pub const NOTE_IMAGES: &str = "Screenshots can show anything that was on your screen. Private details are blurred, but the AI and any service it uses will see the rest.";
-pub const NOTE_EVERY_CALL: &str = "BetterRecall asks every time for this, even with Bypass Permissions on.";
+pub const NOTE_EVERY_CALL: &str = "BetterRecall asks every time for this.";
+
+pub const NOTE_READ: &str = "It can then search and read everything BetterRecall saved.";
+pub const NOTE_CLI: &str = "It uses the BetterRecall command line.";
+pub const NOTE_READ_UNKNOWN: &str = "BetterRecall could not tell which program this is. An approval ends when the program closes, at the latest after 15 minutes.";
 
 pub const DETAIL_SEND: &str = "It will send the message \"{0}\" to Recall Gate rules that listen for outside or MCP messages.";
 pub const DETAIL_RUN: &str = "It will run the Recall Gate rule \"{0}\".";

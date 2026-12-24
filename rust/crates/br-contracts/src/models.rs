@@ -532,6 +532,10 @@ pub struct AgentStatus {
     pub amd_ep: Option<AmdEpStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallbacks: Option<Vec<ActiveFallback>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bypass: Option<Vec<crate::bypass::BypassActive>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bypass_programs: Option<Vec<crate::bypass::ProgramBypass>>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub excluded_visible: bool,
 }
