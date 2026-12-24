@@ -301,7 +301,7 @@ fn describe(path: &Path, command_line: Option<&str>) -> McpClientInfo {
         let script = script_of(&file, &args);
         let loads_more = pinned.is_none()
             && script.as_deref().is_some_and(|s| s.contains(['\\', '/']) && !s.starts_with("cmd:"));
-        info.key = info.key.and(pinned).and_then(|s| pinned_script_key(path, &s));
+        info.key = info.key.zip(pinned).and_then(|(host, s)| pinned_script_key(path, &host, &s));
         info.check = McpClientCheck::ScriptHost;
         info.display = match script {
             Some(_) if loads_more => {
@@ -318,24 +318,24 @@ fn describe(path: &Path, command_line: Option<&str>) -> McpClientInfo {
     info
 }
 
-// PRIVACY: a lasting approval belongs to the content of the script too, so a changed script asks again.
-pub fn pinned_script_key(host_image: &Path, script: &str) -> Option<String> {
+// PRIVACY: a lasting approval belongs to the signer or content of the script host and to the content of the script, so a change to either asks again.
+pub fn pinned_script_key(host_image: &Path, host_key: &str, script: &str) -> Option<String> {
     let path = Path::new(script);
     let sha = path.is_file().then(|| file_sha256(path)).flatten()?;
-    Some(script_host_key(host_image, &format!("{script}\n{sha}")))
+    Some(script_host_key(host_image, &format!("{host_key}\n{script}\n{sha}")))
 }
 
 const NODE_PLAIN: &[&str] = &[
     "--no-warnings", "--trace-warnings", "--no-deprecation", "--trace-deprecation", "--enable-source-maps",
-    "--trace-uncaught", "--expose-gc", "--use-system-ca", "--preserve-symlinks", "--preserve-symlinks-main",
+    "--trace-uncaught", "--expose-gc", "--use-system-ca",
 ];
-const PWSH_PLAIN: &[&str] = &["-noprofile", "-nop", "-nologo", "-noninteractive", "-noni", "-sta", "-mta", "-noexit"];
+const PWSH_PLAIN: &[&str] = &["-noprofile", "-nop", "-nologo", "-noninteractive", "-noni", "-sta", "-mta"];
 const PWSH_WITH_VALUE: &[&str] =
-    &["-executionpolicy", "-ep", "-ex", "-windowstyle", "-w", "-outputformat", "-of", "-inputformat", "-if"];
+    &["-executionpolicy", "-ep", "-ex", "-windowstyle", "-w", "-outputformat", "-of"];
 const PYTHON_X_PLAIN: &[&str] = &["utf8", "utf8=0", "utf8=1", "dev", "faulthandler", "importtime", "no_debug_ranges"];
 const PYTHON_W_PLAIN: &[&str] = &["default", "error", "always", "module", "once", "ignore"];
 
-// PRIVACY: the one script file that a script host runs, and only when every switch before it is known to load no other code. An unknown switch, code on the command line, a module and a command prompt get no lasting key; neither do hosts that take code from the folder they are started in (bun, deno, uv).
+// PRIVACY: the one script file that a script host runs, and only when every switch before it is known to load no other code and to read none from standard input. An unknown switch, code on the command line, a module and a command prompt get no lasting key; neither do hosts that take code from the folder they are started in (bun, deno, uv).
 pub fn pinned_script(host_file: &str, args: &[String]) -> Option<String> {
     let host = host_file.to_ascii_lowercase();
     let rest = args.get(1..)?;
@@ -397,7 +397,7 @@ fn pinned_python(rest: &[String], launcher: bool) -> Option<&str> {
                 }
                 break;
             }
-            if !"bBdEiIOPqsSuvxR".contains(c) {
+            if !"bBdEIOPqsSuvR".contains(c) {
                 return None;
             }
         }

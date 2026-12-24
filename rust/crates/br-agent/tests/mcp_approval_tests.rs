@@ -517,7 +517,7 @@ fn a_program_behind_the_command_line_is_named_itself() {
 
 #[test]
 fn only_a_script_that_is_all_that_runs_gets_a_lasting_key() {
-    let _why = br_testwhy::why!("PRIVACY / N13 (45948a8) and 0.8.0 bypass review 2: 'node -r evil.js app.js' got the lasting key of 'node app.js', and 'cmd /c name' one key per command text; only a script file with switches known to load no other code gets one");
+    let _why = br_testwhy::why!("PRIVACY / N13 (45948a8) and 0.8.0 bypass review 2: 'node -r evil.js app.js' got the lasting key of 'node app.js', and 'cmd /c name' one key per command text; review 2b: 'python -i' and 'powershell -NoExit' read more code from standard input after the script; only a script file with switches known to load no other code gets one");
     let key = |host: &str, line: &str| pinned_script(host, &args(line));
     for (host, line) in [
         ("node.exe", r"node C:\M\App.js --port 1 -r x"),
@@ -538,6 +538,14 @@ fn only_a_script_that_is_all_that_runs_gets_a_lasting_key() {
         assert_eq!(None, key("node.exe", &format!(r"node {switch} C:\m\app.js")), "{switch}");
     }
     for (host, line) in [
+        ("python.exe", r"python -i C:\m\app.py"),
+        ("python.exe", r"python -ui C:\m\app.py"),
+        ("python.exe", r"python -x C:\m\app.py"),
+        ("powershell.exe", r"powershell -NoProfile -NoExit -File C:\m\app.ps1"),
+        ("powershell.exe", r"powershell -InputFormat XML -File C:\m\app.ps1"),
+        ("pwsh.exe", r"pwsh -noexit C:\m\app.ps1"),
+        ("node.exe", r"node -i C:\m\app.js"),
+        ("node.exe", r"node --preserve-symlinks-main C:\m\app.js"),
         ("node.exe", r"node app.js"),
         ("node.exe", r"node run C:\m\app.js"),
         ("python.exe", r"python -m C:\m\app.py"),
@@ -571,13 +579,15 @@ fn a_changed_script_loses_its_lasting_key() {
     std::fs::create_dir_all(&dir).unwrap();
     let script = dir.join("app.js");
     let host = std::path::Path::new(r"C:\node\node.exe");
-    let key = || pinned_script_key(host, &script.display().to_string());
+    let key = || pinned_script_key(host, "signer:Test|node.exe", &script.display().to_string());
     assert_eq!(None, key(), "no file, no key");
     std::fs::write(&script, "one").unwrap();
     let one = key();
     assert!(one.is_some() && one == key());
     std::fs::write(&script, "two").unwrap();
     assert!(key().is_some() && one != key());
+    let other = |host_key: &str| pinned_script_key(host, host_key, &script.display().to_string());
+    assert!(other("sha256:1").is_some() && other("sha256:1") != other("sha256:2"), "the host counts too");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -609,4 +619,40 @@ fn running_script_hosts_are_told_apart() {
     assert!(mcp.display.contains("cmd"), "{}", mcp.display);
     assert_eq!(None, mcp.key);
     assert_eq!(None, own.unwrap().info.key);
+}
+
+#[test]
+fn a_changed_script_host_loses_the_lasting_key() {
+    let _why = br_testwhy::why!("0.8.0 bypass review 2b: the key of a script named only the path of its host, so a changed node.exe kept the approval; the signer or content of the host is part of the key");
+    use br_agent::host::mcp_approval::describe_caller;
+    use br_agent::native::get_process_image_path_and_creation;
+    use std::os::windows::process::CommandExt;
+    let dir = std::path::PathBuf::from(std::env::var("BR_TEST_TMP").unwrap_or_else(|_| std::env::temp_dir().display().to_string()))
+        .join(format!("host-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (host, script) = (dir.join("node.exe"), dir.join("app.js"));
+    std::fs::write(&script, "x").unwrap();
+    std::fs::copy(std::env::current_exe().unwrap(), &host).unwrap();
+    let key = || {
+        let mut c = std::process::Command::new(&host)
+            .args([&script])
+            .creation_flags(windows::Win32::System::Threading::CREATE_SUSPENDED.0)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let who = get_process_image_path_and_creation(c.id())
+            .map(|(image, created)| describe_caller(c.id() as i32, created, &image, std::path::Path::new(r"C:\nowhere")));
+        let _ = c.kill();
+        let _ = c.wait();
+        who.expect("runs").info.key
+    };
+    let first = key();
+    assert!(first.is_some());
+    assert_eq!(first, key());
+    let mut bytes = std::fs::read(&host).unwrap();
+    bytes.extend_from_slice(b"changed");
+    std::fs::write(&host, bytes).unwrap();
+    let changed = key();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(changed.is_some() && first != changed);
 }
