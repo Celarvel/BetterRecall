@@ -11,7 +11,7 @@ use std::time::{Duration as Wait, Instant};
 use br_contracts::mcp_tools::{MCP_TOOLS, McpApproval};
 use br_core::ipc::gate_callers::OutsideCaller;
 use br_core::ipc::mcp_gate::{McpApprovalAnswer, McpClientCheck, McpClientInfo};
-use br_core::ipc::read_access::{ERR_BLOCKED, ERR_DENIED, ERR_PENDING};
+use br_core::ipc::read_access::{ERR_BLOCKED, ERR_DENIED, ERR_PENDING, ReadAccess, ReadSubject};
 use br_core::{CancelToken, ClientSession, CommandProcessor, PipeKind};
 use common::ports::PortFixture;
 use serde_json::{Value, json};
@@ -414,6 +414,7 @@ fn three_refusals_in_a_row_pause_the_questions() {
     assert_eq!((6, 1), (prompts(&f), notices(&f)), "no window and no second message");
     let held: Vec<Value> = rows(&f, "denied").into_iter().filter(|r| r["held"] == json!(true)).collect();
     assert_eq!(32, held.len(), "a flood does not fill the page");
+    assert_eq!(json!(22), state(&f)["heldMore"], "21 programs and the AI client are counted");
     *f.agent.outside.lock().unwrap() = Some(process_of(r"C:\x\3.exe", Some("sha256:3"), 3));
     assert_eq!(None, code(&f, SEARCH), "an approved program goes on");
 
@@ -517,4 +518,52 @@ fn a_waiting_program_can_be_settled_on_the_page() {
     assert!(f.call(ui, &format!("read-access block {id}")).0);
     settled(&f, 2);
     assert_eq!(Some(ERR_BLOCKED), code(&f, SEARCH).as_deref());
+}
+
+#[test]
+fn the_pause_can_be_ended_from_the_page() {
+    let _why = br_testwhy::why!("0.8.0 bypass review 4b: 40 made-up programs filled the list of held ones and hid the real one, with no way to ask again; the rest is counted and the page can end the pause at any time");
+    let f = fixture();
+    let as_program = |n: usize| {
+        *f.agent.outside.lock().unwrap() = Some(process_of(&format!(r"C:\x\{n}.exe"), Some(&format!("sha256:{n}")), n));
+    };
+    for n in 0..3 {
+        as_program(n);
+        assert_eq!(Some(ERR_DENIED), ask(&f, McpApprovalAnswer::Deny).as_deref());
+    }
+    for n in 3..43 {
+        as_program(n);
+        assert_eq!(Some(ERR_DENIED), code(&f, SEARCH).as_deref());
+        assert_eq!(Some(ERR_DENIED), code(&f, SEARCH).as_deref());
+    }
+    assert_eq!(json!(8), state(&f)["heldMore"], "each once");
+    assert!(!f.call(&mut PortFixture::pub_sess(), "read-access resume").0);
+    let (ok, after, _) = f.call(&mut PortFixture::ui(), "read-access resume");
+    let after = after.unwrap();
+    assert!(ok);
+    assert_eq!((json!(0), json!(0)), (after["pausedMinutes"].clone(), after["heldMore"].clone()));
+    assert_eq!(3, after["denied"].as_array().unwrap().len(), "what the user denied stays denied");
+    assert_eq!(None, ask(&f, McpApprovalAnswer::For15Minutes), "the hidden one asks again");
+}
+
+#[test]
+fn refusals_far_apart_do_not_pause_the_questions() {
+    let _why = br_testwhy::why!("0.8.0 bypass review 5b: three refusals on three different days counted as three in a row and stopped the questions; 10 minutes without a refusal start the count again");
+    let access = ReadAccess::default();
+    let who = |n: usize| {
+        let c = process_of(&format!(r"C:\x\{n}.exe"), Some(&format!("sha256:{n}")), n);
+        ReadSubject::new(c.info, c.process, &c.image, false, false)
+    };
+    let min = 60_000;
+    assert!(!access.deny(&who(1), false) && !access.deny(&who(2), false));
+    access.skip_time_for_test(10 * min);
+    assert!(!access.deny(&who(3), false) && !access.paused());
+    access.skip_time_for_test(9 * min);
+    assert!(!access.deny(&who(4), false));
+    access.skip_time_for_test(9 * min);
+    assert!(access.deny(&who(5), false), "three with less than 10 minutes between them");
+    access.skip_time_for_test(9 * min);
+    assert!(access.paused());
+    access.skip_time_for_test(min);
+    assert!(!access.paused());
 }

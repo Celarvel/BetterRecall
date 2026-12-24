@@ -3,7 +3,8 @@
 
 //! Which other programs may read the history (0.8.0): approvals for 15 minutes, answers and open questions in memory.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use br_contracts::{ReadClient, Settings};
@@ -20,6 +21,7 @@ const WAITING_MAX: usize = 16;
 const WAITING_PER_IMAGE: usize = 3;
 const DENIED_MAX: usize = 256;
 const HELD_MAX: usize = 32;
+const HELD_COUNT_MAX: usize = 1000;
 const PAUSE_AFTER: u32 = 3;
 const PAUSE_MS: i64 = 10 * 60_000;
 
@@ -107,6 +109,8 @@ struct Denied {
 struct State {
     next: u64,
     refused_in_a_row: u32,
+    last_refused: i64,
+    held_more: HashSet<String>,
     paused_until: Option<i64>,
     temporary: Vec<Temporary>,
     denied: Vec<Denied>,
@@ -136,11 +140,13 @@ pub struct ReadAccessState {
     pub denied: Vec<ReadRow>,
     pub waiting: Vec<ReadRow>,
     pub paused_minutes: i64,
+    pub held_more: usize,
 }
 
 #[derive(Default)]
 pub struct ReadAccess {
     st: Mutex<State>,
+    skipped_ms: AtomicI64,
 }
 
 fn same(a: &ReadSubject, b: &ReadSubject) -> bool {
@@ -167,13 +173,23 @@ impl State {
     fn resume(&mut self) {
         self.refused_in_a_row = 0;
         self.paused_until = None;
+        self.held_more.clear();
         self.denied.retain(|d| !d.held);
     }
 }
 
 impl ReadAccess {
+    fn now(&self) -> i64 {
+        tick_count64() + self.skipped_ms.load(Ordering::Relaxed)
+    }
+
+    #[doc(hidden)]
+    pub fn skip_time_for_test(&self, ms: i64) {
+        self.skipped_ms.fetch_add(ms, Ordering::Relaxed);
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
-        let now = tick_count64();
+        let now = self.now();
         let mut st = self.st.lock().unwrap_or_else(|e| e.into_inner());
         st.temporary.retain(|t| now < t.until);
         st.denied.retain(|d| now < d.until);
@@ -214,13 +230,13 @@ impl ReadAccess {
     }
 
     pub fn known_process(&self, pid: i32, created: u64) -> Option<ReadSubject> {
-        let now = tick_count64();
+        let now = self.now();
         let st = self.lock();
         st.seen.get(&(pid, created)).filter(|(_, at)| now - at < SEEN_MS).map(|(s, _)| s.clone())
     }
 
     pub fn remember_process(&self, pid: i32, created: u64, who: &ReadSubject) {
-        let now = tick_count64();
+        let now = self.now();
         let mut st = self.lock();
         st.seen.retain(|_, (_, at)| now - *at < SEEN_MS);
         if st.seen.len() >= SEEN_MAX {
@@ -261,17 +277,21 @@ impl ReadAccess {
         st.temporary.retain(|t| !same(&t.subject, who));
         st.denied.retain(|d| !same(&d.subject, who));
         st.resume();
-        st.temporary.push(Temporary { id, subject: who.clone(), until: tick_count64() + TEMPORARY_MS });
+        st.temporary.push(Temporary { id, subject: who.clone(), until: self.now() + TEMPORARY_MS });
     }
 
     // PRIVACY: true when this was one refusal too many, so no program may open another window for a while.
     pub fn deny(&self, who: &ReadSubject, during_bypass: bool) -> bool {
-        let now = tick_count64();
+        let now = self.now();
         let mut st = self.lock();
         st.add_denied(who, now + DENIED_MS, during_bypass, false);
         if st.paused_until.is_some() {
             return false;
         }
+        if now - st.last_refused >= PAUSE_MS {
+            st.refused_in_a_row = 0;
+        }
+        st.last_refused = now;
         st.refused_in_a_row += 1;
         if st.refused_in_a_row < PAUSE_AFTER {
             return false;
@@ -291,8 +311,13 @@ impl ReadAccess {
             return;
         };
         let known = st.denied.iter().any(|d| same(&d.subject, who) || d.subject.same_file(who));
-        if !known && st.denied.iter().filter(|d| d.held).count() < HELD_MAX {
+        if known {
+            return;
+        }
+        if st.denied.iter().filter(|d| d.held).count() < HELD_MAX {
             st.add_denied(who, until, false, true);
+        } else if st.held_more.len() < HELD_COUNT_MAX {
+            st.held_more.extend(who.id.clone());
         }
     }
 
@@ -341,7 +366,7 @@ impl ReadAccess {
     }
 
     pub fn state(&self, s: &Settings, blocked_now: Vec<BlockedNow>) -> ReadAccessState {
-        let now = tick_count64();
+        let now = self.now();
         let st = self.lock();
         let row = |id: u64, s: &ReadSubject, until: i64, held: bool| ReadRow {
             id: format!("r{id}"),
@@ -359,6 +384,7 @@ impl ReadAccess {
             temporary: st.temporary.iter().map(|t| row(t.id, &t.subject, t.until, false)).collect(),
             denied: st.denied.iter().map(|d| row(d.id, &d.subject, d.until, d.held)).collect(),
             waiting: st.waiting.iter().map(|(id, w)| row(*id, w, now, false)).collect(),
+            held_more: st.held_more.len(),
             paused_minutes: st.paused_until.map_or(0, |t| minutes_left(t, now)),
         }
     }
