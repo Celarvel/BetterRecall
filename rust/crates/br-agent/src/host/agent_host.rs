@@ -5298,7 +5298,7 @@ impl AgentHost {
         if self.core.keys().dpapi_fallback_notice() {
             list.push("key-protection-dpapi".to_string());
         }
-        if self.settings().ui.bypass_notice {
+        if self.settings().ui.bypass_notice && self.core.settings().bypass().active().is_empty() {
             list.push(br_core::ipc::command_processor::BYPASS_REPLACED.to_string());
         }
         if self.settings().security.os_integrity && self.os_integrity.critical_open() {

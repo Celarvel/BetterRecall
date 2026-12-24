@@ -535,10 +535,6 @@ impl MessageWindow {
     }
 
     pub fn notify_raw(&self, title: &str, text: &str) {
-        self.set_notification(title, text);
-    }
-
-    fn set_notification(&self, title: &str, text: &str) {
         if !self.inner.icon_added.load(Ordering::Acquire) {
             return;
         }
@@ -553,8 +549,19 @@ impl MessageWindow {
         }
     }
 
+    // LOCK: runs on the window's thread and holds it for the wait, so a notification sent after it finds the icon again. Windows 10 and 11 show the balloon as a toast, which an empty text does not take away; only removing the icon does.
     pub fn take_back_notification(&self) {
-        self.set_notification("", "");
+        if !self.inner.icon_added.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        let d = new_notify_data(&self.inner);
+        // SAFETY: d is an initialized NOTIFYICONDATAW identifying this window's tray icon.
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_DELETE, &d);
+        }
+        std::thread::sleep(ICON_GONE_FOR);
+        let tip = self.inner.tip.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        show_tray_inner(&self.inner, &tip);
     }
 
     pub fn dispose(&self) {
@@ -703,6 +710,7 @@ fn tray_icon(inner: &WindowInner) -> HICON {
 }
 
 const TRAY_RETRY_MS: i64 = 10_000;
+const ICON_GONE_FOR: std::time::Duration = std::time::Duration::from_millis(200);
 
 fn tray_retry_due(tried_ms: i64, now_ms: i64) -> bool {
     tried_ms != 0 && now_ms - tried_ms >= TRAY_RETRY_MS
