@@ -95,6 +95,10 @@ pub trait KeyframeReader: Send + Sync {
         true
     }
 
+    fn worker_run(&self) -> u64 {
+        0
+    }
+
     fn waiting_lanes_summary(&self) -> Option<String> {
         None
     }
@@ -189,6 +193,10 @@ impl KeyframeReader for WorkerKeyframeReader {
             .supervisor()
             .hello()
             .and_then(|h| h.ocr_model)
+    }
+
+    fn worker_run(&self) -> u64 {
+        u64::from(self.worker.supervisor().pid())
     }
 
     fn worker_free(&self) -> bool {
@@ -348,6 +356,8 @@ struct MaskState {
     read_ok_at: HashMap<i32, i64>,
     checked_stamp: HashMap<i32, i64>,
     hidden: HashSet<i32>,
+    first_read: bool,
+    answered_run: Option<u64>,
 }
 
 #[derive(Default)]
@@ -737,6 +747,20 @@ impl PipelineInner {
         true
     }
 
+    // PRIVACY: the first read of a new worker loads the model and can take long, so the screens that wait for it count as unread again.
+    fn mark_starting_locked(&self, ms: &mut MaskState, monitor: i32, grab_stamp: i64) {
+        self.mark_unchecked_locked(ms, monitor, grab_stamp);
+        let queued: Vec<(i32, i64)> = ms
+            .queued
+            .iter()
+            .filter(|(_, (count, _))| *count > 0)
+            .map(|(&m, &(_, newest))| (m, newest))
+            .collect();
+        for (m, newest) in queued {
+            self.mark_unchecked_locked(ms, m, newest);
+        }
+    }
+
     // PRIVACY: a screen that could not be read is hidden as a whole, because text beside the window in front was not looked for either.
     fn mark_unread_locked(&self, ms: &mut MaskState, monitor: i32, grab_stamp: i64) {
         if self.mark_unchecked_locked(ms, monitor, grab_stamp) {
@@ -1033,6 +1057,8 @@ impl KeyframePipeline {
                 read_ok_at: HashMap::new(),
                 checked_stamp: HashMap::new(),
                 hidden: HashSet::new(),
+                first_read: false,
+                answered_run: None,
             }),
             any_unchecked: AtomicBool::new(true),
             any_unchecked_at_ms: AtomicI64::new(tick_count64()),
@@ -1202,7 +1228,7 @@ impl KeyframePipeline {
                 ch.slots.push(grab);
                 let count = ch.slots.iter().filter(|g| g.monitor == monitor).count();
                 ms.queued.insert(monitor, (count, grab_ticks));
-                if ms.worker_starting {
+                if ms.worker_starting || ms.first_read {
                     self.inner.mark_unchecked_locked(&mut ms, monitor, grab_ticks);
                 }
                 self.inner.channel_cv.notify_one();
@@ -2622,16 +2648,7 @@ fn read_ocr(
         if needs_start {
             let mut ms = inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
             ms.worker_starting = true;
-            inner.mark_unchecked_locked(&mut ms, g.monitor, g.grab_ticks);
-            let queued_pairs: Vec<(i32, i64)> = ms
-                .queued
-                .iter()
-                .filter(|(_, (count, _))| *count > 0)
-                .map(|(&m, &(_, max_s))| (m, max_s))
-                .collect();
-            for (m, max_s) in queued_pairs {
-                inner.mark_unchecked_locked(&mut ms, m, max_s);
-            }
+            inner.mark_starting_locked(&mut ms, g.monitor, g.grab_ticks);
         }
         let ready_res = reader.ready(ct);
         if needs_start {
@@ -2643,6 +2660,14 @@ fn read_ocr(
             return map_worker_err(e, inner.ocr_installed.load(Ordering::Acquire));
         }
 
+        let run = reader.worker_run();
+        {
+            let mut ms = inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
+            ms.first_read = ms.answered_run != Some(run);
+            if ms.first_read {
+                inner.mark_starting_locked(&mut ms, g.monitor, g.grab_ticks);
+            }
+        }
         let wait = Duration::from_millis(inner.ocr_wait_ms.load(Ordering::Acquire));
         let cs = CancelSource::with_timeout(ct, wait);
         let tok = cs.token();
@@ -2661,6 +2686,13 @@ fn read_ocr(
             &tok,
         );
         cs.cancel();
+        {
+            let mut ms = inner.mask_state.lock().unwrap_or_else(|e| e.into_inner());
+            ms.first_read = false;
+            if read_res.is_ok() {
+                ms.answered_run = Some(run);
+            }
+        }
         if !matches!(read_res, Err(WorkerError::Cancelled)) {
             let loading = matches!(read_res, Err(ref e) if e.model_loading());
             inner
