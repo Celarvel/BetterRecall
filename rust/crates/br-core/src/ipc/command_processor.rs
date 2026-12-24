@@ -2297,6 +2297,9 @@ impl CommandProcessor {
                 h.weak = !h.text_match && f64::from(h.cosine.unwrap_or(0.0)) < weak_below;
             }
         }
+        if s.kind == PipeKind::Mcp {
+            mcp::mask_hits(&store, &mut resp, self.max_response_bytes(s.kind));
+        }
         resp.took_ms = sw.elapsed().as_millis() as i64;
         if let Some(locked) = self.lock_error_for(s) {
             if s.http {
@@ -2326,13 +2329,18 @@ impl CommandProcessor {
         let Some(store) = (self.d.store)() else {
             return Reply::err(self.not_open_error());
         };
-        let resp = match store.latest(n, self.max_response_bytes(s.kind)) {
+        let mut resp = match store.latest(n, self.max_response_bytes(s.kind)) {
             Ok(r) => r,
             Err(e) => {
                 Log::error_err("latest failed", &e.to_string());
                 return Reply::err(Self::ERR_INTERNAL);
             }
         };
+        if s.kind == PipeKind::Mcp {
+            resp.results.reverse();
+            mcp::mask_hits(&store, &mut resp, self.max_response_bytes(s.kind));
+            resp.results.reverse();
+        }
         if let Some(locked) = self.lock_error_for(s) {
             return Reply::err(locked);
         }
@@ -2350,10 +2358,15 @@ impl CommandProcessor {
         let Some(store) = (self.d.store)() else {
             return Reply::err(self.not_open_error());
         };
-        let d = match store.get(args[0]) {
+        let mut d = match store.get(args[0]) {
             Ok(v) => v,
             Err(_) => return Reply::err(Self::ERR_INTERNAL),
         };
+        if s.kind == PipeKind::Mcp
+            && let Some(d) = d.as_mut()
+        {
+            mcp::mask_detail(d);
+        }
         if let Some(locked) = self.lock_error_for(s) {
             return Reply::err(locked);
         }

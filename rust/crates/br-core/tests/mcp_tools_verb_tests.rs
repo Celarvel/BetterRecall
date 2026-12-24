@@ -744,3 +744,53 @@ fn a_lock_during_a_read_tool_holds_its_result_back_s21_e11() {
     assert!(!ok, "{data:?}");
     assert_eq!(f.p.lock_error(br_core::PipeKind::Mcp), err.as_deref());
 }
+
+#[test]
+fn mcp_text_answers_hide_private_values_and_other_pipes_do_not() {
+    let _why = br_testwhy::why!("M3 (0.8.0): MCP answers held e-mails, phone numbers and tokens as stored while AI Ask masks them; every MCP answer with history text goes through BasicTextRedactor");
+    let f = PortFixture::new();
+    f.set_settings(json!({"mcp": {"tools": {"get_images": true}}}));
+    let mut mcp = PortFixture::mcp();
+    let base = Utc::now() - ChronoDuration::hours(1);
+    let title = "Mail to anna@example.com";
+    let mut cap = common::screen(base, "outlook.exe", title, true);
+    let filler = "ordinary words here ".repeat(30);
+    cap.text = Some(format!("{filler}\npassword:\nhunter2\nzebra call +1 555 010 4477 now\n{filler}"));
+    let id = f.store.add_screen_capture(&cap).unwrap();
+    f.store.take_pending_embeddings(10).unwrap();
+    f.store.set_embedding(&id, &vec_seeded(1), &vec_info()).unwrap();
+    let aid = f.store.add_audio_capture(&audio(base + ChronoDuration::seconds(5), "write to bob@example.com", "teams.exe")).unwrap();
+    f.store.set_embedding(&aid, &vec_seeded(2), &vec_info()).unwrap();
+
+    let from = iso(base - ChronoDuration::minutes(1));
+    let to = iso(base + ChronoDuration::minutes(5));
+    let lines = [
+        r#"search {"q":"hunter2","mode":"text"}"#.to_string(),
+        r#"search {"q":"zebra","mode":"text"}"#.to_string(),
+        "latest 5".to_string(),
+        format!("get {id}"),
+        format!(r#"tool app_timeline {{"from":"{from}","to":"{to}"}}"#),
+        format!(r#"tool get_transcript {{"from":"{from}","to":"{to}"}}"#),
+        format!(r#"tool capture_neighbors {{"id":"{aid}"}}"#),
+    ];
+    for line in &lines {
+        let (ok, data, err) = f.call(&mut mcp, line);
+        assert!(ok, "{line}: {err:?}");
+        let text = data.unwrap().to_string();
+        assert!(text.contains("[redacted]"), "{line}: {text}");
+        for secret in ["anna@", "bob@", "hunter2", "010 4477"] {
+            assert!(!text.contains(secret), "{line} shows {secret}: {text}");
+        }
+    }
+    let (_, data, _) = f.call(&mut mcp, &lines[1]);
+    let hit = data.unwrap()["results"][0].clone();
+    assert_eq!((id.as_str(), "outlook.exe"), (hit["id"].as_str().unwrap(), hit["app"].as_str().unwrap()));
+    assert!(hit["ts"].as_str().unwrap().starts_with(&iso(base)[..19]), "{hit}");
+    assert!(hit["snippet"].as_str().unwrap().contains("zebra"), "{hit}");
+
+    let mut public = PortFixture::pub_sess();
+    let (ok, data, err) = f.call(&mut public, &format!("get {id}"));
+    assert!(ok, "{err:?}");
+    let text = data.unwrap().to_string();
+    assert!(text.contains("anna@example.com") && text.contains("010 4477"), "{text}");
+}

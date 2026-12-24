@@ -12,23 +12,27 @@ use br_contracts::mcp_prompt;
 use br_contracts::mcp_tools::{
     AppSpan, AppUse, MCP_TOOLS, McpApproval, McpReplay, McpToolDef, McpToolsState, mcp_tool,
 };
-use br_contracts::{CaptureKind, ThumbData};
+use br_contracts::{CaptureDetail, CaptureKind, CaptureMeta, SearchResponse, ThumbData};
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::{Map, Value, json};
 
 use super::{ClientSession, CommandProcessor, PipeKind, Reply};
+use crate::ai::BasicTextRedactor;
 use crate::ai::cloud_describer::OutgoingImage;
 use crate::cancel::CancelToken;
 use crate::core_json::CoreJson;
 use crate::ipc::mcp_gate::{McpApprovalRequest, McpClientInfo};
 use crate::ipc::pipe_stream::PipeStream;
 use crate::log::Log;
+use crate::store::EncryptedStore;
 use crate::{AgentError, GateCall, GateSource};
 
 const MAX_PERIOD: ChronoDuration = ChronoDuration::hours(24);
 const SPAN_GAP_MS: i64 = 5 * 60 * 1000;
 const PERIOD_ROWS: i32 = 50_000;
 const MAX_PAUSE_MINUTES: i64 = 60;
+const MASKED_SNIPPET_CHARS: usize = 300;
+const SNIPPET_CONTEXT_BYTES: usize = 2048;
 
 impl CommandProcessor {
     pub const ERR_TOOL_OFF: &'static str = "This tool is turned off in BetterRecall.";
@@ -369,7 +373,12 @@ impl CommandProcessor {
                 }
             }
             "gate_docs" => Ok(json!({ "docs": GATE_DOCS })),
-            "gate_list" => self.mcp_gate_call(GateCall::List).map(|v| {
+            "gate_list" => self.mcp_gate_call(GateCall::List).map(|mut v| {
+                for r in v.get_mut("rules").and_then(Value::as_array_mut).into_iter().flatten() {
+                    if let Some(Value::String(last)) = r.get_mut("lastResult") {
+                        *last = BasicTextRedactor::mask(last);
+                    }
+                }
                 json!({ "rules": v.get("rules").cloned().unwrap_or(Value::Null), "powerful": v.get("powerful").cloned().unwrap_or(Value::Null) })
             }),
             "gate_get" => match args.get("rule").and_then(Value::as_str) {
@@ -897,6 +906,10 @@ impl CommandProcessor {
             }
             let truncated = spans.len() > max;
             spans.truncate(max);
+            for sp in &mut spans {
+                sp.title = BasicTextRedactor::mask(&sp.title);
+                sp.site = BasicTextRedactor::mask(&sp.site);
+            }
             json!({ "items": spans, "truncated": truncated })
         } else {
             let mut uses = app_uses(&spans);
@@ -933,6 +946,9 @@ impl CommandProcessor {
         }
         let truncated = lines.len() > max;
         lines.truncate(max);
+        for l in &mut lines {
+            l.text = BasicTextRedactor::mask(&l.text);
+        }
         self.audit(s, "mcp get_transcript", lines.len() as i32, "");
         Ok(json!({ "items": lines, "truncated": truncated }))
     }
@@ -984,7 +1000,8 @@ impl CommandProcessor {
             return Err(self.not_open_error().to_string());
         };
         match store.neighbors(id, count) {
-            Ok(Some((before, after))) => {
+            Ok(Some((mut before, mut after))) => {
+                before.iter_mut().chain(&mut after).for_each(mask_meta);
                 self.audit(
                     s,
                     "mcp capture_neighbors",
@@ -1019,7 +1036,54 @@ fn spread<T>(list: &[T], n: usize) -> Vec<&T> {
 }
 
 fn meta_json(c: &br_contracts::CaptureMeta) -> Value {
-    json!({ "id": c.id, "ts": br_contracts::utc_timestamp::format_utc(&c.ts), "app": c.app, "title": c.title })
+    json!({ "id": c.id, "ts": br_contracts::utc_timestamp::format_utc(&c.ts), "app": c.app, "title": BasicTextRedactor::mask(&c.title) })
+}
+
+fn mask_meta(c: &mut CaptureMeta) {
+    c.title = BasicTextRedactor::mask(&c.title);
+    c.site = BasicTextRedactor::mask(&c.site);
+}
+
+// PRIVACY: an MCP client can hand the text to any AI service, so it gets the same masking as AI Ask whatever the user's switches are.
+pub(super) fn mask_detail(d: &mut CaptureDetail) {
+    d.title = BasicTextRedactor::mask(&d.title);
+    d.text = BasicTextRedactor::mask(&d.text);
+    d.site = BasicTextRedactor::mask(&d.site);
+}
+
+pub(super) fn mask_hits(store: &EncryptedStore, resp: &mut SearchResponse, max_bytes: usize) {
+    for h in &mut resp.results {
+        h.snippet = match store.get(&h.id) {
+            Ok(Some(d)) => mask_snippet(&h.snippet, &h.title, &d.text),
+            _ => String::new(),
+        };
+        h.title = BasicTextRedactor::mask(&h.title);
+        h.site = BasicTextRedactor::mask(&h.site);
+    }
+    if EncryptedStore::trim_search_hits(&mut resp.results, resp.took_ms, max_bytes).unwrap_or(false) {
+        resp.truncated = true;
+        resp.has_more = true;
+    }
+    resp.count = resp.results.len() as i32;
+}
+
+fn mask_snippet(snippet: &str, title: &str, text: &str) -> String {
+    let head = if snippet.starts_with('…') { "…" } else { "" };
+    let inner = snippet.strip_prefix('…').unwrap_or(snippet);
+    let (inner, tail) = inner.strip_suffix('…').map_or((inner, ""), |i| (i, "…"));
+    let found = [title, text].into_iter().find_map(|full| full.find(inner).map(|at| (full, at)));
+    match found {
+        Some((full, at)) => {
+            // PRIVACY: the text around the snippet is checked too, cut only at spaces, so a value that starts before the snippet stays hidden in it.
+            let end = at + inner.len();
+            let near = full.floor_char_boundary(at.saturating_sub(SNIPPET_CONTEXT_BYTES));
+            let from = full[..near].rfind(char::is_whitespace).unwrap_or(0);
+            let near = full.ceil_char_boundary(end + SNIPPET_CONTEXT_BYTES);
+            let to = full[near..].find(char::is_whitespace).map_or(full.len(), |n| near + n);
+            format!("{head}{}{tail}", BasicTextRedactor::mask_part(&full[from..to], at - from, end - from))
+        }
+        None => BasicTextRedactor::mask(text).chars().take(MASKED_SNIPPET_CHARS).collect(),
+    }
 }
 
 fn patch_keys(patch: &Value) -> String {

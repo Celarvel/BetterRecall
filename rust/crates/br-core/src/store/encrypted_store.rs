@@ -3052,7 +3052,7 @@ impl EncryptedStore {
         })
     }
 
-    fn trim_search_hits(
+    pub(crate) fn trim_search_hits(
         hits: &mut Vec<SearchHit>,
         took_ms: i64,
         max_response_bytes: usize,

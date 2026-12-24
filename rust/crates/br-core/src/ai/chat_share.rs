@@ -139,6 +139,72 @@ impl TextRedactor for BasicTextRedactor {
     }
 }
 
+impl BasicTextRedactor {
+    // PRIVACY: hides what `checked` hides for AI Ask, also a value split over two lines, but keeps the line breaks of the text.
+    fn share_spans(text: &str) -> Vec<(usize, usize)> {
+        let first = Self::all_spans(text);
+        let mut joined = String::with_capacity(text.len());
+        let mut parts: Vec<(usize, usize, usize)> = Vec::with_capacity(text.len());
+        let mut hidden = first.iter().peekable();
+        let mut skip_to = 0;
+        let mut in_space = false;
+        for (at, c) in text.char_indices() {
+            if at < skip_to {
+                continue;
+            }
+            let end = at + c.len_utf8();
+            if let Some(&(_, e)) = hidden.next_if(|&&(s, _)| s <= at) {
+                parts.push((joined.len(), at, e));
+                joined.push_str(Self::MASK);
+                skip_to = e;
+                in_space = false;
+            } else if c.is_whitespace() {
+                match parts.last_mut() {
+                    Some(p) if in_space => p.2 = end,
+                    _ => {
+                        parts.push((joined.len(), at, end));
+                        joined.push(' ');
+                    }
+                }
+                in_space = true;
+            } else {
+                parts.push((joined.len(), at, end));
+                joined.push(c);
+                in_space = false;
+            }
+        }
+        let mut all = first;
+        for (s, e) in Self::all_spans(&joined) {
+            let from = parts.partition_point(|p| p.0 <= s).saturating_sub(1);
+            let to = parts.partition_point(|p| p.0 < e);
+            if from < to {
+                all.push((parts[from].1, parts[to - 1].2));
+            }
+        }
+        merge(&all, text.len())
+    }
+
+    pub fn mask(text: &str) -> String {
+        Self::mask_part(text, 0, text.len())
+    }
+
+    // PRIVACY: a part is checked together with the text around it, so a cut that drops the label or half of a number hides the rest too.
+    pub fn mask_part(text: &str, from: usize, to: usize) -> String {
+        let mut out = String::with_capacity(to - from);
+        let mut at = from;
+        for (s, e) in Self::share_spans(text) {
+            let (s, e) = (s.max(from), e.min(to));
+            if s < e {
+                out.push_str(&text[at..s]);
+                out.push_str(Self::MASK);
+                at = e;
+            }
+        }
+        out.push_str(&text[at..to]);
+        out
+    }
+}
+
 fn byte_spans(text: &str, spans: &[(usize, usize)]) -> Vec<(usize, usize)> {
     let c2b = char_byte_map(text);
     spans.iter().map(|&(s, e)| (c2b[s], c2b[e])).collect()
