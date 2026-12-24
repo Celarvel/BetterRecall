@@ -333,6 +333,9 @@ impl TurnOnWarning {
             Self::Webhooks => "settings-webhooks-confirm",
             Self::HomeAssistant => "settings-home-assistant-confirm",
             Self::LocalApi => "settings-local-api-confirm",
+            Self::Mcp => "settings-mcp-confirm",
+            Self::Ipc => "settings-ipc-confirm",
+            Self::TextRecognitionOff => "settings-ocr-off-confirm",
         }
     }
 
