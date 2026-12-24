@@ -361,6 +361,16 @@ IDs: F15 and F16 continue the sandbox test. G1, G2, G6 to G8, T1, T2 and U2 to U
 - (low, privacy) `5a18c640` `09cd1c31` (review): When the search for password boxes fails, the boxes found before stay covered for the same window, title and place, at most 60 s of time awake, and the search is repeated after 1 s, three times, then every 5 s. Without known boxes nothing is covered, as before.
 - (low) `ec7ec228`: The free space check measures the data folder itself, so a folder that is a link to another drive is checked on that drive.
 
+### Promises that were not kept in full (2026-12-24)
+
+Found by a check of features that contradict each other. Older versions have all four; 0.7.0 has the same fixes.
+
+- **H3** (high, privacy, wording) `2105cdc5` `5e148d6d` `45b5ea50`: The lock texts said that the history locks when BetterRecall closes, but AI apps and scripts keep reading after an automatic lock while "Keep scripts, MCP and Recall Gate working while BetterRecall locks itself" is on, which is the default. The lock line, the relock settings and the user guide now say so. Lock and the panic key stop them, as before.
+- **H1** (medium, privacy) `a80f0ca6`: The no-network guarantee said "On" while AI assistants (MCP) or scripts (IPC) could read the history. Both now end it and are listed as a reason with a button to their setting. A banner that was closed does not come back because of this.
+- **M7** (medium, privacy) `ef14b8c8` `ca6acc19`: With text recognition switched off, no page said that card numbers and other private text are saved readable. A banner says it now. It can be closed, and stays closed through a pause.
+- **H4** (medium, security) `4124fbf3`: `gate_get` gives an AI client the whole rule, with passwords and tokens in it. The row of the tool says so, and each read is in the audit log with the client and the rule name.
+- (low, accessibility) `b40026f8`: A greyed-out switch is reported as disabled to accessibility tools.
+
 ## Tests and texts
 
 - `8d28b5bf`: The capture interval test follows the worker setting; the desktop handle test runs without an input desktop (A10, A2 of sweep 20).
@@ -384,9 +394,9 @@ IDs: F15 and F16 continue the sandbox test. G1, G2, G6 to G8, T1, T2 and U2 to U
 
 ## Checked
 
-- Code: `9878fc70`; after that only docs changed.
-- Full run at `e3d3da5e` (same code): 3078 passed, 0 failed, 23 ignored, clippy clean, conformance 44 passed, 0 failed.
-- Optiplex, `e6f05685`: updates, F1 to F6, D-18 without a real metered line, pause after the panic key and the black cover after a start passed; nothing failed. The three fixes of the last round are not checked on a PC yet.
+- Code: `b40026f8`; after that only docs changed.
+- Full run at `b40026f8`: 3086 passed, 0 failed, 23 ignored (two that failed under load passed alone), clippy clean, conformance 44 passed, 0 failed.
+- Optiplex, `e6f05685`: updates, F1 to F6, D-18 without a real metered line, pause after the panic key and the black cover after a start passed; nothing failed. The three fixes of the last round passed there with `3a595284`.
 - Windows Sandbox, `e6f05685`: real update 0.7.0 to 0.7.1, silent, in the Setup window and with the window closed before: the window came back each time.
 - Earlier full run at `a9824a3d`: 2917 passed, 0 failed; clippy clean; conformance 44 passed, 0 failed.
 - Optiplex, first pass with `1f5335df`: update from 0.7.0, refused downgrade, pause by an AI client, menus, export, long rule prompt, text recognition in five languages, Lite install, guide, search, MCP tools and greyed settings passed.
