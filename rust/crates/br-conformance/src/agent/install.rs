@@ -13,7 +13,7 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Threading::{CreateMutexW, INFINITE, ReleaseMutex, WaitForSingleObject};
 use windows::core::PCWSTR;
 
-use crate::layout::{layout_dir, test_root, try_delete_tree};
+use crate::layout::{layout_dir, skip_without_layout, test_root, try_delete_tree};
 
 #[derive(Debug)]
 pub struct Install {
@@ -24,19 +24,17 @@ const STAGED_MARKER: &str = ".conformance-staged";
 
 impl Install {
     pub fn get(driver_exe: &str) -> Option<&'static Install> {
-        static INSTALL: OnceLock<Option<Install>> = OnceLock::new();
-        INSTALL
-            .get_or_init(|| {
-                let layout = match layout_dir(InstallLayout::AGENT_EXE) {
-                    Ok(l) => l,
-                    Err(why) => {
-                        eprintln!("br-conformance: skipped, {why}");
-                        return None;
-                    }
-                };
-                Some(stage(&layout, Path::new(driver_exe)))
-            })
-            .as_ref()
+        static INSTALL: OnceLock<Result<Install, String>> = OnceLock::new();
+        let install = INSTALL.get_or_init(|| {
+            layout_dir(InstallLayout::AGENT_EXE).map(|layout| stage(&layout, Path::new(driver_exe)))
+        });
+        match install {
+            Ok(i) => Some(i),
+            Err(why) => {
+                skip_without_layout(why);
+                None
+            }
+        }
     }
 
     pub fn agent_exe(&self) -> PathBuf {

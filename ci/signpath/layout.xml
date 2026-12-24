@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SignPath artifact configuration for release-build's layout-unsigned artifact (draft: check it in the
+     SignPath project before the first release). Signs BetterRecall's own unsigned binaries only; vendor-signed
+     DLLs stay as they are and BetterRecall-Setup.exe (the stub copy) must stay unsigned. ci_release.py seal
+     refuses a layout where one of these is still unsigned. -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <pe-file path="BetterRecall.Agent.exe"><authenticode-sign /></pe-file>
+    <pe-file path="betterrecall.exe"><authenticode-sign /></pe-file>
+    <pe-file path="betterrecall-mcp.exe"><authenticode-sign /></pe-file>
+    <pe-file path="worker/BetterRecall.Worker.exe"><authenticode-sign /></pe-file>
+    <pe-file path="ui/BetterRecall.UI.exe"><authenticode-sign /></pe-file>
+    <pe-file path="avif.dll"><authenticode-sign /></pe-file>
+    <pe-file path="jxl.dll"><authenticode-sign /></pe-file>
+    <pe-file path="jxl_cms.dll"><authenticode-sign /></pe-file>
+    <pe-file path="jxl_threads.dll"><authenticode-sign /></pe-file>
+  </zip-file>
+</artifact-configuration>

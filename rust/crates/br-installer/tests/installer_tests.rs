@@ -1480,7 +1480,7 @@ fn i3_offline_returns_offline() {
 
 #[test]
 fn i3_silent_e2e_verify_failure_exits_9_with_app_installed() {
-    let _why = br_testwhy::why!("documented: silent install exits 9 on corrupted model hash while leaving the installed app intact (agents.md 2.4)");
+    let _why = br_testwhy::why!("documented: silent install exits 9 on corrupted model hash while leaving the installed app intact (agents.md 2.4); pins /edition=full and the Windows build, since a weak PC (GitHub runner, no GPU) preselects Lite and never fetches the corrupted Full model");
     let env = TestEnv::new("i3-verify-fail");
     let (raw_cat, mut files) = tiny_catalog_data();
     files.insert("/comp-min/weights.bin".to_string(), b"CORRUPTED-WEIGHTS!!!".to_vec());
@@ -1503,6 +1503,8 @@ fn i3_silent_e2e_verify_failure_exits_9_with_app_installed() {
             "/S",
             "/norun",
             "/models=minimal",
+            "/edition=full",
+            "/dev-windows-build=26100",
             "--dev-root",
             env.root.to_str().unwrap(),
             "--dev-reg-prefix",

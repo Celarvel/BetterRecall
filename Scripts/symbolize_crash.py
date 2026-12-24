@@ -4,7 +4,9 @@
 
 Input: text holding `Module.exe+0xOFFSET` tokens (the `| stack:` part of a panic or abort() log line), or
 `--module NAME --offset 0xOFFSET` for an Event Viewer "Fault offset". The module is looked up in the release
-layout of the build the tester ran, and its PDB is found by GUID under the cargo target folders.
+layout of the build the tester ran, and its PDB is found by GUID next to it, under the cargo target folders
+and in the symbols folders of CI releases. For a CI release pass its symbols folder, which holds the exes too:
+  python Scripts/symbolize_crash.py --layout artifacts\\release-ci\\<version>\\symbols log.txt
 """
 
 import argparse
@@ -22,7 +24,10 @@ TOKEN = re.compile(r"([\w.\-]+\.(?:exe|dll))\+0x([0-9a-fA-F]+)")
 
 
 def codeview(path):
-    data = Path(path).read_bytes()
+    return codeview_of(Path(path).read_bytes())
+
+
+def codeview_of(data):
     i = data.find(b"RSDS")
     if i < 0:
         return None
@@ -59,7 +64,8 @@ def find_pdb(module_path, roots):
     if not cv:
         return None
     guid, _, name = cv
-    patterns = ["*/crt-static/release", "*/release", "cargo/crt-static/release", "*/*/crt-static/release"]
+    patterns = ["", "release-ci/*/symbols", "*/crt-static/release", "*/release", "cargo/crt-static/release",
+                "*/*/crt-static/release"]
     candidates = [p for root in roots for pat in patterns for p in glob.glob(str(Path(root) / pat / name))]
     candidates.sort(key=lambda p: Path(p).stat().st_mtime, reverse=True)
     for p in candidates:
@@ -118,7 +124,7 @@ class Symbolizer:
     def lookup(self, base, offset):
         addr = ctypes.c_uint64(base + offset)
         s = SymbolInfo()
-        s.SizeOfStruct = 88  # sizeof(SYMBOL_INFOW) with its one-character name; any other size is refused
+        s.SizeOfStruct = ctypes.sizeof(SymbolInfo) - 2000 * 2
         s.MaxNameLen = 2000
         disp = ctypes.c_uint64()
         found = self.dh.SymFromAddrW(self.proc, addr, ctypes.byref(disp), ctypes.byref(s))
@@ -161,7 +167,7 @@ def main():
         key = module.lower()
         if key not in cache:
             hits = [p for p in layout.rglob("*") if p.name.lower() == key]
-            pdb = find_pdb(hits[0], roots) if hits else None
+            pdb = find_pdb(hits[0], [str(hits[0].parent), *roots]) if hits else None
             base = None
             if hits and pdb:
                 try:

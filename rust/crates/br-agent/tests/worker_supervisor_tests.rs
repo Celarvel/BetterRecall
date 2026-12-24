@@ -17,12 +17,15 @@ use br_contracts::{PipeNames, Settings, full_path};
 use br_core::CancelSource;
 use windows::Win32::Foundation::{HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Security::Authorization::{
-    ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
+    ConvertSecurityDescriptorToStringSecurityDescriptorW,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
     SE_KERNEL_OBJECT,
 };
-use windows::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+use windows::Win32::Security::{
+    DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
-use windows::core::PWSTR;
+use windows::core::{PCWSTR, PWSTR};
 
 use br_agent::native::tick_count64;
 use br_agent::worker::worker_supervisor::{SupervisorOptions, create_worker_pipe};
@@ -367,7 +370,7 @@ fn vc_runtime_probe_reports_missing_dlls() {
 
 #[test]
 fn pipe_security_denies_network_and_is_protected() {
-    let _why = br_testwhy::why!("PRIVACY: worker named pipe DACL must be protected (D:P), deny NETWORK (NU), and grant access only to the current user SID (agents.md 2.3)");
+    let _why = br_testwhy::why!("PRIVACY: worker named pipe DACL must be protected (D:P), deny NETWORK (NU), and grant access only to the current user SID (agents.md 2.3); SDDL prints well-known accounts as aliases (built-in Administrator = LA, as on GitHub runners), so the user is matched in SDDL form");
     let sid = PipeNames::user_sid().unwrap();
     let sddl = WorkerSupervisor::pipe_sddl(&sid);
     assert!(sddl.contains("D:P"));
@@ -420,7 +423,49 @@ fn pipe_security_denies_network_and_is_protected() {
     assert!(conv.is_ok(), "ConvertSecurityDescriptorToStringSecurityDescriptorW failed");
     assert!(actual_dacl.contains("D:P"), "actual DACL not protected: {actual_dacl}");
     assert!(actual_dacl.contains("(D;") && actual_dacl.contains(";NU)"), "actual DACL does not deny NETWORK: {actual_dacl}");
-    assert!(actual_dacl.contains(&format!(";{sid})")), "actual DACL does not allow current user {sid}: {actual_dacl}");
+    let user = sddl_trustee(&sid);
+    assert!(actual_dacl.contains(&format!(";{user})")), "actual DACL does not allow current user {sid} ({user}): {actual_dacl}");
+}
+
+fn sddl_trustee(sid: &str) -> String {
+    let wide: Vec<u16> = format!("O:{sid}").encode_utf16().chain(Some(0)).collect();
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: `wide` is a NUL-terminated UTF-16 string and `sd` is a valid stack out-pointer.
+    unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            PCWSTR(wide.as_ptr()),
+            SDDL_REVISION_1,
+            &mut sd,
+            None,
+        )
+    }
+    .expect("parse owner SDDL");
+    let mut out = PWSTR::null();
+    // SAFETY: `sd` was allocated by the call above and `out` is a valid stack out-pointer.
+    let conv = unsafe {
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            sd,
+            SDDL_REVISION_1,
+            OWNER_SECURITY_INFORMATION,
+            &mut out,
+            None,
+        )
+    };
+    let text = if conv.is_ok() {
+        // SAFETY: the conversion succeeded and set `out` to a NUL-terminated UTF-16 string.
+        unsafe { out.to_string().unwrap_or_default() }
+    } else {
+        String::new()
+    };
+    // SAFETY: `out` and `sd` were allocated by the Win32 calls above with LocalAlloc and are freed once here.
+    unsafe {
+        if !out.is_null() {
+            let _ = LocalFree(Some(HLOCAL(out.0.cast())));
+        }
+        let _ = LocalFree(Some(HLOCAL(sd.0)));
+    }
+    conv.expect("print owner SDDL");
+    text.strip_prefix("O:").expect("owner SDDL").to_string()
 }
 
 #[test]
