@@ -974,6 +974,10 @@ impl ModelsList {
     }
 }
 
+pub fn search_models_missing(list: &ModelsList, st: &AgentStatus) -> bool {
+    list.search_models_missing() || st.warnings.iter().any(|w| w == br_contracts::SEARCH_MODEL_MISSING)
+}
+
 pub const SEARCH_MODELS_MISSING_TITLE: &str = "Search models are not installed";
 pub const SEARCH_MODELS_MISSING_TEXT: &str = "New screens do not show in Timeline and Search until the models are installed. Until then, search finds older captures by their words only. Download the models in Settings > Inference & Performance > Models.";
 
@@ -1802,5 +1806,16 @@ mod models_missing_tests {
         assert!(list(&[("embeddinggemma-2", "partial")]).search_models_missing());
         assert!(!list(&[("embeddinggemma-2-lite", "complete")]).search_models_missing());
         assert!(!list(&[("embedder", "complete")]).search_models_missing());
+    }
+
+    #[test]
+    fn a_missing_search_model_in_use_is_told_although_another_is_installed() {
+        let _why = br_testwhy::why!("R5 capture 5: with another search model installed the window said nothing while new screens waited for the missing one; the agent now reports that indexing waits for a model");
+        let other = list(&[("embeddinggemma-2", "missing"), ("embeddinggemma-2-lite", "complete")]);
+        use crate::mock::{AgentApi, MockAgent, MockOptions, search_models_missing};
+        let mut st = MockAgent::new(MockOptions::default()).status();
+        assert!(!search_models_missing(&other, &st));
+        st.warnings = vec![br_contracts::SEARCH_MODEL_MISSING.to_string()];
+        assert!(search_models_missing(&other, &st));
     }
 }

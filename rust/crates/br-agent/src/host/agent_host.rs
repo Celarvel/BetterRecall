@@ -5295,6 +5295,9 @@ impl AgentHost {
         } else if ocr_off_warning(&s) {
             list.push("ocr-off".to_string());
         }
+        if self.scheduler().is_some_and(|sc| sc.last_decision() == "model-missing") {
+            list.push(br_contracts::SEARCH_MODEL_MISSING.to_string());
+        }
         if self.core.keys().tpm_key_at_risk() {
             list.push("tpm-key-at-risk".to_string());
         }
