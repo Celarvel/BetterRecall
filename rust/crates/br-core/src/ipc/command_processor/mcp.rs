@@ -453,7 +453,7 @@ impl CommandProcessor {
     }
 
     pub const ERR_GATE_RULE_NAME: &'static str = "Give the rule name: text without line breaks, up to 128 bytes.";
-    pub const ERR_GATE_PRESENCE: &'static str = "This change adds or changes powerful steps (PowerShell, program, write file, HTTP, pipe, webhook, Home Assistant), running while locked, outside = true, or mcp = true. Only the user can save it, in the Recall Gate Editor on this PC.";
+    pub const ERR_GATE_PRESENCE: &'static str = "This change adds or changes powerful steps (PowerShell, program, write file, HTTP, pipe, webhook, Home Assistant), pause, resume, replay save or gpu, running while locked, outside = true, or mcp = true. Only the user can save it, in the Recall Gate Editor on this PC.";
 
     fn mcp_gate_call(&self, call: GateCall) -> Result<Value, String> {
         match self.d.agent.gate(call) {

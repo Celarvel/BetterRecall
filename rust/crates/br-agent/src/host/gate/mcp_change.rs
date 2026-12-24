@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Checks a rule change of an MCP client: hidden values stay in their step and no other step can read them.
+//! Checks a rule change of an MCP client: hidden values stay in their step, no other step can read them, and pause steps need the user.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -34,7 +34,31 @@ pub(crate) fn check(old: &RuleSet, new: &RuleSet, name: &str, marked: Option<&st
             .ok_or(CommandProcessor::ERR_GATE_SECRET_MOVED)?;
     }
     stays_unread(old, new, name, kept)?;
-    Ok(false)
+    Ok(after.is_some_and(|r| r.enabled && controls(&r.steps) && !before.is_some_and(|b| b.enabled && same_run(b, r))))
+}
+
+fn same_run(a: &RuleDef, b: &RuleDef) -> bool {
+    format!("{:?}{:?}", a.steps, a.trigger) == format!("{:?}{:?}", b.steps, b.trigger)
+}
+
+fn controls(steps: &[StepDef]) -> bool {
+    steps.iter().any(|step| {
+        let here = match &step.action {
+            ActionDef::Ipc { line } => {
+                let start = line.literal_prefix().to_ascii_lowercase();
+                let mut words = start.split_whitespace();
+                match words.next().unwrap_or("") {
+                    "pause" | "resume" | "replay" => true,
+                    "gpu" => line.has_expr() || words.next().is_some(),
+                    _ => line.has_expr() && !start.trim_start().contains(char::is_whitespace),
+                }
+            }
+            ActionDef::ForEach { body, .. } => controls(body),
+            ActionDef::Parallel { branches, .. } => branches.iter().any(|b| controls(b)),
+            _ => false,
+        };
+        here || controls(&step.on_error)
+    })
 }
 
 fn rule_table(text: &str) -> Option<Table> {

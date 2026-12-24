@@ -860,3 +860,17 @@ fn a_new_step_cannot_read_what_a_hidden_value_fills() {
     assert_eq!(Ok(false), mcp_change(&rig, "r", text("{{ n }}")));
     assert_eq!(Ok(false), mcp_change(&rig, "free", text("bye")));
 }
+
+#[test]
+fn an_mcp_change_with_pause_steps_needs_the_user() {
+    let _why = br_testwhy::why!("M6-1 (0.8.0): rules pause without the control switch, so an AI client could save a rule that pauses capture on a trigger after one approval; adding or changing pause, resume, replay save or gpu steps needs presence");
+    let rig = Rig::new("[[rule]]\nname = \"p\"\ntrigger = { manual = true }\nstep = [{ notify = { text = \"hi\" } }]\n[[rule]]\nname = \"q\"\ntrigger = { manual = true }\ncooldown = \"5s\"\nstep = [{ ipc = \"pause 60\" }]\n");
+    for (line, needs) in [("pause 5m", true), ("resume", true), ("replay save", true), ("gpu yield 60 x", true), ("{{ payload.x }}", true), ("gpu", false), ("status", false)] {
+        let new = mcp_change(&rig, "p", |t| t.replace("notify = { text = \"hi\" }", &format!("ipc = \"{line}\"")));
+        assert_eq!(Ok(needs), new, "{line}");
+    }
+    let nested = mcp_change(&rig, "p", |t| t.replace("notify = { text = \"hi\" }", "parallel = [[{ ipc = \"pause\" }]]"));
+    assert_eq!(Ok(true), nested);
+    assert_eq!(Ok(true), mcp_change(&rig, "q", |t| t.replace("pause 60", "pause 600")));
+    assert_eq!(Ok(false), mcp_change(&rig, "q", |t| t.replace("5s", "9s")));
+}
