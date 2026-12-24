@@ -36,7 +36,7 @@ fn program(key: Option<&str>, process: Option<&str>) -> OutsideCaller {
 fn fixture() -> PortFixture {
     let f = PortFixture::new();
     f.agent.approve_reads.store(false, Ordering::Release);
-    f.set_settings(json!({"ipc": {"enabled": true, "allowControl": true, "allowThumbnails": true, "allowPurge": true}, "mcp": {"enabled": true}}));
+    f.set_settings(json!({"ipc": {"enabled": true, "allowControl": true, "allowThumbnails": true, "allowPurge": true, "readClients": []}, "mcp": {"enabled": true}}));
     be(&f, Some("signer:Test|tool.exe"));
     f
 }
@@ -62,6 +62,13 @@ fn settled(f: &PortFixture, asked: usize) {
     while prompts(f) < asked || !state(f)["waiting"].as_array().unwrap().is_empty() {
         assert!(t.elapsed() < Wait::from_secs(10), "no answer: {}", state(f));
         std::thread::sleep(Wait::from_millis(5));
+    }
+}
+
+fn no_pause(f: &PortFixture) {
+    if let Some(row) = state(f)["denied"].as_array().unwrap().first() {
+        let end = format!("read-access end {}", row["id"].as_str().unwrap());
+        assert!(f.call(&mut PortFixture::ui(), &end).0);
     }
 }
 
@@ -107,6 +114,7 @@ fn every_path_to_the_history_asks_other_programs() {
         settled(&f, i + 1);
         assert_eq!(Some(ERR_DENIED), code(&f, line).as_deref(), "{line}");
         assert_eq!(i + 1, prompts(&f), "{line}: one question for 10 minutes");
+        no_pause(&f);
     }
     let asked = prompts(&f);
     be(&f, Some("signer:Test|free.exe"));
@@ -202,11 +210,8 @@ fn always_and_block_are_lasting_and_checked() {
     let (ok, _, err) = f.call(ui, "read-access unblock signer:Test|tool.exe");
     assert!(!ok && err.unwrap().starts_with(CommandProcessor::ERR_PRESENCE_REQUIRED));
     let add = json!({"ipc": {"readClients": [{"key": "signer:Test|x.exe", "name": "x"}]}});
-    let list = json!({"ipc": {"allowClients": [r"C:\tools\client.exe", r"C:\other\tool.exe"]}});
-    for patch in [&add, &list] {
-        let (ok, _, err) = f.call(ui, &format!("settings set {patch}"));
-        assert!(!ok && err.unwrap().starts_with(CommandProcessor::ERR_PRESENCE_REQUIRED), "{patch}");
-    }
+    let (ok, _, err) = f.call(ui, &format!("settings set {add}"));
+    assert!(!ok && err.unwrap().starts_with(CommandProcessor::ERR_PRESENCE_REQUIRED));
     f.confirm_identity();
     assert!(f.call(ui, "read-access unblock signer:Test|tool.exe").0);
     assert_eq!(None, ask(&f, McpApprovalAnswer::Always));
@@ -298,6 +303,7 @@ fn ai_clients_are_asked_before_every_text_tool() {
         assert!(!ok && data.is_none(), "{line}");
         assert_eq!(i + 1, prompts(&f), "{line}");
         assert!(f.agent.mcp_prompts.lock().unwrap()[i].starts_with("read_history|"));
+        no_pause(&f);
     }
     answer(&f, McpApprovalAnswer::For15Minutes);
     *f.agent.mcp_client_key.lock().unwrap() = Some("signer:AI|new.exe".into());
@@ -315,6 +321,7 @@ fn ai_clients_are_asked_before_every_text_tool() {
 fn an_open_question_holds_up_nobody_and_a_lock_decides_nothing() {
     let _why = br_testwhy::why!("0.8.0 D-26: a question on the pipe's own thread would stop every other program until the user answers; and an answer that comes with a lock must neither allow nor deny");
     let f = fixture();
+    common::a3::let_test_programs_read(&f.settings);
     f.agent.hold_prompt.store(true, Ordering::Release);
     answer(&f, McpApprovalAnswer::For15Minutes);
     let t = Instant::now();
@@ -339,4 +346,175 @@ fn an_open_question_holds_up_nobody_and_a_lock_decides_nothing() {
     settled(&f, 1);
     let s = state(&f);
     assert!(s["temporary"].as_array().unwrap().is_empty() && s["denied"].as_array().unwrap().is_empty(), "{s}");
+}
+
+fn process_of(image: &str, key: Option<&str>, n: usize) -> OutsideCaller {
+    let mut who = program(key, Some(&format!("process:{n}:1")));
+    who.image = image.to_string();
+    who
+}
+
+fn notices(f: &PortFixture) -> usize {
+    let calls = f.agent.calls.lock().unwrap();
+    calls.iter().filter(|c| c.contains(CommandProcessor::PAUSED_TITLE)).count()
+}
+
+fn rows(f: &PortFixture, list: &str) -> Vec<Value> {
+    state(f)[list].as_array().unwrap().clone()
+}
+
+#[test]
+fn a_denied_program_file_does_not_ask_again_from_a_new_process() {
+    let _why = br_testwhy::why!("0.8.0 bypass review 3: a program without a lasting key was denied for one process only, so 20 processes of it opened 20 windows; the denial counts for the program file for 10 minutes");
+    let f = fixture();
+    answer(&f, McpApprovalAnswer::Deny);
+    for n in 0..20 {
+        *f.agent.outside.lock().unwrap() = Some(process_of(r"C:\py\python.exe", None, n));
+        let expected = if n == 0 { ERR_PENDING } else { ERR_DENIED };
+        assert_eq!(Some(expected), code(&f, SEARCH).as_deref());
+        settled(&f, 1);
+    }
+    assert_eq!(1, prompts(&f));
+    assert_eq!(1, rows(&f, "denied").len());
+    let id = rows(&f, "denied")[0]["id"].as_str().unwrap().to_string();
+    assert!(f.call(&mut PortFixture::ui(), &format!("read-access block {id}")).0);
+    assert_eq!(Some(ERR_DENIED), code(&f, SEARCH).as_deref(), "a block of one process keeps the denial of the others");
+
+    *f.agent.outside.lock().unwrap() = Some(process_of(r"C:\py\python.exe", Some("script:1"), 30));
+    assert_eq!(None, ask(&f, McpApprovalAnswer::For15Minutes), "a program that can be told apart is asked for itself");
+}
+
+#[test]
+fn three_refusals_in_a_row_pause_the_questions() {
+    let _why = br_testwhy::why!("0.8.0 bypass review 3: programs under changing names could open one window after another; after 3 refusals in a row no new window opens for 10 minutes, approved programs go on, and the user can allow from the page");
+    let f = fixture();
+    let ui = &mut PortFixture::ui();
+    let turn = |n: usize, a: McpApprovalAnswer| {
+        *f.agent.outside.lock().unwrap() = Some(process_of(&format!(r"C:\x\{n}.exe"), Some(&format!("sha256:{n}")), n));
+        ask(&f, a)
+    };
+    for n in [1, 2] {
+        assert_eq!(Some(ERR_DENIED), turn(n, McpApprovalAnswer::Deny).as_deref());
+    }
+    assert_eq!(None, turn(3, McpApprovalAnswer::For15Minutes), "an approval starts the count again");
+    for n in [4, 5, 6] {
+        assert_eq!(0, notices(&f));
+        assert_eq!(Some(ERR_DENIED), turn(n, McpApprovalAnswer::Deny).as_deref());
+    }
+    assert_eq!(1, notices(&f));
+    assert_eq!(Some(10), state(&f)["pausedMinutes"].as_i64());
+
+    for n in 7..60 {
+        *f.agent.outside.lock().unwrap() = Some(process_of(r"C:\x\new.exe", Some(&format!("sha256:{n}")), n));
+        assert_eq!(Some(ERR_DENIED), code(&f, SEARCH).as_deref());
+    }
+    *f.agent.mcp_client_key.lock().unwrap() = Some("signer:Test|ai.exe".into());
+    let mut ai = PortFixture::mcp();
+    assert!(!f.call(&mut ai, SEARCH).0);
+    assert_eq!((6, 1), (prompts(&f), notices(&f)), "no window and no second message");
+    let held: Vec<Value> = rows(&f, "denied").into_iter().filter(|r| r["held"] == json!(true)).collect();
+    assert_eq!(32, held.len(), "a flood does not fill the page");
+    *f.agent.outside.lock().unwrap() = Some(process_of(r"C:\x\3.exe", Some("sha256:3"), 3));
+    assert_eq!(None, code(&f, SEARCH), "an approved program goes on");
+
+    assert_eq!(json!(true), held[0]["canAllow"]);
+    f.confirm_identity();
+    assert!(f.call(ui, &format!("read-access allow {}", held[0]["id"].as_str().unwrap())).0);
+    *f.agent.outside.lock().unwrap() = Some(process_of(r"C:\x\new.exe", Some("sha256:7"), 7));
+    assert_eq!(None, code(&f, SEARCH), "allowed from the page");
+    assert_eq!(Some(0), state(&f)["pausedMinutes"].as_i64(), "and the pause is over");
+    assert_eq!(None, turn(70, McpApprovalAnswer::For15Minutes));
+}
+
+#[test]
+fn a_question_in_the_queue_does_not_open_after_the_pause_began() {
+    let _why = br_testwhy::why!("0.8.0 bypass review 3: up to 16 questions wait in the queue, and each still opened its window after the refusals before it");
+    let f = fixture();
+    f.agent.hold_prompt.store(true, Ordering::Release);
+    answer(&f, McpApprovalAnswer::Deny);
+    for n in 0..8 {
+        *f.agent.outside.lock().unwrap() = Some(process_of(&format!(r"C:\x\{n}.exe"), Some(&format!("sha256:{n}")), n));
+        assert_eq!(Some(ERR_PENDING), code(&f, SEARCH).as_deref());
+    }
+    f.agent.hold_prompt.store(false, Ordering::Release);
+    settled(&f, 3);
+    assert_eq!((3, 1), (prompts(&f), notices(&f)));
+    assert_eq!(8, rows(&f, "denied").len(), "all can be allowed on the page");
+}
+
+#[test]
+fn the_list_of_programs_that_may_connect_does_not_let_them_read() {
+    let _why = br_testwhy::why!("0.8.0 bypass review 4: an entry in ipc.allowClients names a path, and any file put there could read without a question; the list only lets a program connect");
+    let f = fixture();
+    f.set_settings(json!({"ipc": {"allowClients": [r"C:\other\tool.exe"]}}));
+    assert_eq!(None, ask(&f, McpApprovalAnswer::For15Minutes), "asked once like any other");
+    assert_eq!(1, prompts(&f));
+    be(&f, Some("signer:Test|other.exe"));
+    assert_eq!(Some(ERR_DENIED), ask(&f, McpApprovalAnswer::Deny).as_deref(), "another file at the same path");
+}
+
+#[test]
+fn always_is_not_offered_for_a_program_without_a_lasting_key() {
+    let _why = br_testwhy::why!("0.8.0 bypass review 5: 'read-access allow' on a listed program without a lasting key said that it is not in the list any more; the row says canAllow and the answer says why");
+    let f = fixture();
+    let ui = &mut PortFixture::ui();
+    be(&f, None);
+    assert_eq!(Some(ERR_DENIED), ask(&f, McpApprovalAnswer::Deny).as_deref());
+    let row = rows(&f, "denied").remove(0);
+    assert_eq!((json!(false), json!(true)), (row["canAllow"].clone(), row["canBlock"].clone()));
+    f.confirm_identity();
+    let id = row["id"].as_str().unwrap();
+    let (ok, _, err) = f.call(ui, &format!("read-access allow {id}"));
+    assert_eq!((false, Some(CommandProcessor::ERR_NOT_LASTING)), (ok, err.as_deref()));
+    assert_eq!(Some("That program is not in the list any more."), f.call(ui, "read-access allow r999").2.as_deref());
+    assert!(f.call(ui, &format!("read-access end {id}")).0);
+    assert_eq!(None, ask(&f, McpApprovalAnswer::For15Minutes), "asks again once the row is removed");
+}
+
+#[test]
+fn a_waiting_program_can_be_settled_on_the_page() {
+    let _why = br_testwhy::why!("0.8.0 bypass review 3: waiting programs were only names, so the page could not allow or block one while its window was open or did not open; they are rows, and settling one closes its window");
+    let f = fixture();
+    let ui = &mut PortFixture::ui();
+    let wait_for = |n: usize| {
+        let t = Instant::now();
+        while prompts(&f) < n && t.elapsed() < Wait::from_secs(10) {
+            std::thread::sleep(Wait::from_millis(5));
+        }
+        assert_eq!(n, prompts(&f));
+    };
+    f.confirm_identity();
+    f.agent.hold_prompt.store(true, Ordering::Release);
+    answer(&f, McpApprovalAnswer::Deny);
+    assert_eq!(Some(ERR_PENDING), code(&f, SEARCH).as_deref());
+    wait_for(1);
+    be(&f, Some("signer:Test|second.exe"));
+    assert_eq!(Some(ERR_PENDING), code(&f, SEARCH).as_deref());
+    let waiting = rows(&f, "waiting");
+    assert_eq!(2, waiting.len());
+    for (row, key) in waiting.iter().zip(["tool.exe", "second.exe"]) {
+        assert!(row["name"].as_str().unwrap().contains(key), "{row}");
+        assert_eq!((json!(false), json!(true), json!(true)), (row["mcp"].clone(), row["canBlock"].clone(), row["canAllow"].clone()));
+    }
+    let id = |n: usize| waiting[n]["id"].as_str().unwrap().to_string();
+    assert!(f.call(ui, &format!("read-access block {}", id(1))).0);
+    assert_eq!(Some(ERR_BLOCKED), code(&f, SEARCH).as_deref());
+    assert!(f.call(ui, &format!("read-access allow {}", id(0))).0);
+    be(&f, Some("signer:Test|tool.exe"));
+    assert_eq!(None, code(&f, SEARCH));
+    settled(&f, 1);
+    assert_eq!(None, code(&f, SEARCH), "the answer of the closed window counts for nothing");
+    assert!(rows(&f, "denied").is_empty());
+    assert_eq!(1, prompts(&f), "the blocked one is not asked about");
+
+    be(&f, None);
+    assert_eq!(Some(ERR_PENDING), code(&f, SEARCH).as_deref());
+    wait_for(2);
+    let row = rows(&f, "waiting").remove(0);
+    assert_eq!(json!(false), row["canAllow"]);
+    let id = row["id"].as_str().unwrap();
+    assert_eq!(Some(CommandProcessor::ERR_NOT_LASTING), f.call(ui, &format!("read-access allow {id}")).2.as_deref());
+    assert!(f.call(ui, &format!("read-access block {id}")).0);
+    settled(&f, 2);
+    assert_eq!(Some(ERR_BLOCKED), code(&f, SEARCH).as_deref());
 }
