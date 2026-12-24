@@ -45,8 +45,17 @@ pub fn protection_lines(s: &Settings, ctx: ProtectionContext) -> Vec<ProtectionL
     let unlock = !ctx.dev_active && s.security.require_unlock;
     let no_method =
         !ctx.hello_available && !ctx.password_set && s.security.key_protection != "passphrase";
+    let programs_read_on = s.ipc.work_while_locked
+        && (s.mcp.enabled || s.ipc.enabled || crate::views::notices::local_api_on(s));
+    let mut push_lock = |id, mut text: String, key| {
+        if programs_read_on {
+            text.push(' ');
+            text.push_str(tr("AI apps and scripts can still read it until you press Lock or the panic key."));
+        }
+        push(id, text, key);
+    };
     if unlock && no_method {
-        push(
+        push_lock(
             NO_UNLOCK,
             tr("No unlock password is set yet. Your history is encrypted on this PC and stays locked. BetterRecall asks you to set a password when you open your history, or you can set it in Settings > Privacy & Security > Security. Until then, anyone who uses this Windows account can set it and open your history.").to_string(),
             "security.unlockMethod",
@@ -77,7 +86,7 @@ pub fn protection_lines(s: &Settings, ctx: ProtectionContext) -> Vec<ProtectionL
             text.push(' ');
             text.push_str(tr("It also locks when Windows locks."));
         }
-        push("unlock", text, "security.requireUnlock");
+        push_lock("unlock", text, "security.requireUnlock");
     } else {
         push("encrypted", tr("Your history is encrypted on this PC.").to_string(), "security.requireUnlock");
     }
@@ -399,6 +408,34 @@ mod tests {
         assert_eq!(Some("Nothing is redacted while text recognition is off."), text_reading_off_note(&s));
         s.inference.edition = "lite".to_string();
         assert_eq!(None, text_reading_off_note(&s));
+    }
+
+    #[test]
+    fn lock_line_says_that_programs_read_on_h3() {
+        let _why = br_testwhy::why!("H3: the lock line said that the history locks when BetterRecall closes, while AI apps and scripts kept reading with ipc.workWhileLocked on; the line names them when one of them is allowed");
+        let mut base = Settings::default();
+        base.security.require_unlock = true;
+        let says = |s: &Settings, ctx| {
+            let lines = protection_lines(s, ctx);
+            lines.iter().any(|l| (l.id == "unlock" || l.id == NO_UNLOCK) && l.text.contains("until you press Lock"))
+        };
+        let no_method = ProtectionContext { hello_available: false, password_set: false, ..ready() };
+        assert!(!says(&base, ready()));
+        let on: [fn(&mut Settings); 3] = [
+            |s| s.mcp.enabled = true,
+            |s| s.ipc.enabled = true,
+            |s| {
+                s.gate.enabled = true;
+                s.integrations.local_api = true;
+            },
+        ];
+        for turn_on in on {
+            let mut s = base.clone();
+            turn_on(&mut s);
+            assert!(says(&s, ready()) && says(&s, no_method));
+            s.ipc.work_while_locked = false;
+            assert!(!says(&s, ready()) && !says(&s, no_method));
+        }
     }
 
     #[test]
