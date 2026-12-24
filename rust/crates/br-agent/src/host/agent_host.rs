@@ -1184,12 +1184,17 @@ impl AgentHost {
         }
         if StartupRegistration::is_installed(&self.opt.install_dir, &self.opt.home) {
             use br_contracts::{
-                edition::SETUP_EDITION_VALUE, languages::SETUP_LANGUAGE_VALUE, settings::SETUP_THEME_VALUE,
+                edition::{SETUP_EDITION_VALUE, SETUP_MODELS_LATER_VALUE}, languages::SETUP_LANGUAGE_VALUE, settings::SETUP_THEME_VALUE,
             };
             if let Some(edition) = StartupRegistration::read_setup_value(SETUP_EDITION_VALUE)
                 && self.apply_setup_edition(&edition.to_ascii_lowercase())
             {
                 StartupRegistration::clear_setup_value(SETUP_EDITION_VALUE);
+            }
+            if let Some(later) = StartupRegistration::read_setup_value(SETUP_MODELS_LATER_VALUE)
+                && self.apply_setup_models_later(later == "1")
+            {
+                StartupRegistration::clear_setup_value(SETUP_MODELS_LATER_VALUE);
             }
             if let Some(code) = StartupRegistration::read_setup_value(SETUP_LANGUAGE_VALUE)
                 && self.apply_setup_language(&code)
@@ -3129,6 +3134,9 @@ impl AgentHost {
             || old_stored.inference.ner_precision != stored.inference.ner_precision
         {
             let edition_changed = old_stored.inference.edition != stored.inference.edition;
+            if edition_changed {
+                self.forget_models_later();
+            }
             let ocr_by_user = edition_changed
                 || old_stored.ocr.model != stored.ocr.model
                 || old_stored.ocr.precision != stored.ocr.precision
@@ -5449,6 +5457,53 @@ impl AgentHost {
         true
     }
 
+    pub fn apply_setup_models_later(&self, later: bool) -> bool {
+        let Ok((catalog, _)) = self.effective_catalog() else {
+            return false;
+        };
+        let stored = self.core.settings().current();
+        let edition = br_contracts::Edition::parse(&stored.inference.edition);
+        let models_dir = DataPaths::models_dir(&self.opt.home, &stored);
+        let missing = if later && self.is_edition_set_pending() {
+            crate::host::models::edition_set_missing(&models_dir, &catalog, edition)
+        } else {
+            Vec::new()
+        };
+        let mark = (!missing.is_empty()).then(|| edition.as_str().to_string());
+        if let Err(e) = br_contracts::ModelFileList::update(&DataPaths::models_needed(&self.opt.home), |l| {
+            let mut changed = l.later != mark;
+            l.later.clone_from(&mark);
+            for id in &missing {
+                changed |= l.add(id, &[]);
+            }
+            changed
+        }) {
+            AgentLog::warn(&format!("models-needed.json: {e}"));
+            return false;
+        }
+        if mark.is_some() {
+            AgentLog::info(&format!(
+                "edition {}: models later (from Setup), offered: {}",
+                edition.as_str(),
+                missing.join(", ")
+            ));
+        }
+        true
+    }
+
+    fn models_later(&self, edition: br_contracts::Edition) -> bool {
+        br_contracts::ModelFileList::load(&DataPaths::models_needed(&self.opt.home)).later.as_deref()
+            == Some(edition.as_str())
+    }
+
+    fn forget_models_later(&self) {
+        if let Err(e) = br_contracts::ModelFileList::update(&DataPaths::models_needed(&self.opt.home), |l| {
+            l.later.take().is_some()
+        }) {
+            AgentLog::warn(&format!("models-needed.json: {e}"));
+        }
+    }
+
     pub fn audio_models_ready(&self) -> bool {
         let Ok((catalog, _)) = self.effective_catalog() else {
             return true;
@@ -5541,7 +5596,7 @@ impl AgentHost {
         let stored = self.core.settings().current();
         let edition = br_contracts::Edition::parse(&stored.inference.edition);
         let models_dir = DataPaths::models_dir(&self.opt.home, &stored);
-        if !crate::host::models::edition_set_pending(&models_dir, &catalog, edition) {
+        if !crate::host::models::edition_set_pending(&models_dir, &catalog, edition) || self.models_later(edition) {
             return None;
         }
         let target = edition.as_str();
@@ -5760,6 +5815,7 @@ impl AgentHost {
                 .collect();
         let mut targets: Vec<&'static str> = Vec::new();
         if catalog.component(br_contracts::nsfw::FILTER_COMPONENT).is_some()
+            && !self.models_later(br_contracts::Edition::parse(&live.inference.edition))
             && states.get(br_contracts::nsfw::FILTER_COMPONENT)
                 != Some(&br_fetch::ComponentState::Complete)
         {
@@ -7844,6 +7900,9 @@ impl AgentControl for AgentHost {
         }
         if held_done.is_some() {
             self.updater.metered().models_changed();
+            if !self.is_edition_set_pending() {
+                self.forget_models_later();
+            }
         }
         if res.is_ok() {
             if ["lite", "full"].iter().any(|t| target.eq_ignore_ascii_case(t)) {

@@ -7,6 +7,7 @@ pub const MIN_BUILD_LITE: u32 = 19041;
 pub const MIN_BUILD_FULL: u32 = 22000;
 
 pub const SETUP_EDITION_VALUE: &str = "SetupEdition";
+pub const SETUP_MODELS_LATER_VALUE: &str = "SetupModelsLater";
 
 pub const EDITIONS: &[&str] = &["full", "lite"];
 

@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase", default)]
 pub struct ModelFileList {
     pub components: BTreeMap<String, BTreeSet<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub later: Option<String>,
 }
 
 impl ModelFileList {
@@ -25,7 +27,18 @@ impl ModelFileList {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.components.is_empty()
+        self.components.is_empty() && self.later.is_none()
+    }
+
+    pub fn update(path: &Path, change: impl Fn(&mut Self) -> bool) -> io::Result<()> {
+        let mut list = Self::load(path);
+        if !change(&mut list) {
+            return Ok(());
+        }
+        if list.is_empty() {
+            return fs::remove_file(path);
+        }
+        list.save(path)
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {

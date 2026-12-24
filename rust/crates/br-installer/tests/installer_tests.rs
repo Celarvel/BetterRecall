@@ -3995,6 +3995,47 @@ fn lite_setup_edition_registry_round_trip_and_unregister() {
 }
 
 #[test]
+fn models_later_is_handed_over_with_an_edition_change_only() {
+    let _why = br_testwhy::why!("F2 0.8.0 Lite sandbox: the app did not know that Setup promised to download nothing after an edition change; it is told, an update or a repeated Setup with the same edition leaves the app's own download alone, and a model choice takes it back");
+    use br_contracts::Edition;
+    let env = TestEnv::new("models-later");
+    let v1 = env.build_installer("v1", b"MZ-STUB-V1", "0.8.0", &[(InstallLayout::AGENT_EXE, b"agent-v1")]);
+    let value = || read_reg_sz(&env.ctx.reg_key(APP_SUBKEY), "SetupModelsLater").unwrap();
+    let clear = || delete_reg_value(&env.ctx.reg_key(APP_SUBKEY), "SetupModelsLater");
+    let run = |mode, edition, skip| {
+        install(&env.ctx, &v1, &InstallOpts {
+            allow_downgrade: false,
+            model_mode: mode,
+            skip_model_download: skip,
+            edition,
+            catalog: None,
+            trust_root: None,
+        })
+        .unwrap();
+    };
+    run(ModelMode::Later, Some(Edition::Full), false);
+    assert_eq!(None, value());
+    run(ModelMode::Later, Some(Edition::Lite), false);
+    assert_eq!(Some("1".to_string()), value());
+    clear();
+    run(ModelMode::Later, Some(Edition::Lite), false);
+    run(ModelMode::Later, None, true);
+    run(ModelMode::Minimal, None, true);
+    assert_eq!(None, value());
+    let empty = br_fetch::Catalog { components: Vec::new(), ..br_fetch::Catalog::embedded().unwrap() };
+    install(&env.ctx, &v1, &InstallOpts {
+        allow_downgrade: false,
+        model_mode: ModelMode::Minimal,
+        skip_model_download: false,
+        edition: None,
+        catalog: Some(empty),
+        trust_root: None,
+    })
+    .unwrap();
+    assert_eq!(Some("0".to_string()), value());
+}
+
+#[test]
 fn setup_theme_is_handed_over_on_a_new_install_only() {
     let _why = br_testwhy::why!("D-8: the theme picked in Setup never reached the app; it is handed over until the app has a settings file, never over an existing one; T1: Setup run again before the first app start lost the pick");
     use br_installer::hand_over_setup_theme;

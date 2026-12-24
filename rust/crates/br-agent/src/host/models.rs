@@ -446,6 +446,18 @@ pub fn filter_fetch_wanted(models_dir: &Path, catalog: &Catalog) -> bool {
     present(filter) || (others && !removed)
 }
 
+pub fn edition_set_missing(models_dir: &Path, catalog: &Catalog, edition: Edition) -> Vec<String> {
+    let removed = br_fetch::Selection::load(models_dir).removed_components;
+    let states: HashMap<String, ComponentState> = installed_state(models_dir, catalog).into_iter().collect();
+    let set = if edition == Edition::Lite { ModelSet::Lite } else { ModelSet::Full };
+    catalog
+        .components_for(set)
+        .into_iter()
+        .filter(|c| states.get(&c.id) != Some(&ComponentState::Complete) && !removed.contains(&c.id))
+        .map(|c| c.id.clone())
+        .collect()
+}
+
 pub fn edition_set_pending(models_dir: &Path, catalog: &Catalog, edition: Edition) -> bool {
     let state: HashMap<String, ComponentState> =
         installed_state(models_dir, catalog).into_iter().collect();
