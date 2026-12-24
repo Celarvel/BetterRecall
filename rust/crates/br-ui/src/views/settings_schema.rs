@@ -2732,6 +2732,7 @@ impl SettingsEditor {
 
     pub fn refresh(&mut self, fresh: Settings) -> Vec<&'static str> {
         let pending = self.changed_keys();
+        let ai_marks_pending = pending.contains(&"ai.model");
         let ocr_model_pending = self.original.ocr.model != self.working.ocr.model;
         let old_working = std::mem::replace(&mut self.working, fresh.clone());
         self.original = fresh;
@@ -2739,6 +2740,10 @@ impl SettingsEditor {
             if let Some(d) = find_descriptor(key) {
                 copy_setting(&old_working, &mut self.working, d);
             }
+        }
+        if ai_marks_pending {
+            self.working.ai.local_cloud_model = old_working.ai.local_cloud_model;
+            self.working.ai.local_checked_model = old_working.ai.local_checked_model;
         }
         if ocr_model_pending {
             self.working.ocr.model = old_working.ocr.model;
@@ -2859,7 +2864,9 @@ impl SettingsEditor {
     pub fn changed_keys(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
         let (old, new) = (&self.original.ai, &self.working.ai);
-        if old.model == new.model && old.local_cloud_model != new.local_cloud_model {
+        if old.model == new.model
+            && (&old.local_cloud_model, &old.local_checked_model) != (&new.local_cloud_model, &new.local_checked_model)
+        {
             out.push("ai.model");
         }
         for d in ALL_SETTINGS {
@@ -3638,6 +3645,33 @@ mod tests {
         assert_eq!(vec!["ai.model"], e.changed_keys());
         e.working.ai.model = "my-alias".to_string();
         assert_eq!(vec!["ai.model"], e.changed_keys());
+    }
+
+    #[test]
+    fn a_refused_first_save_keeps_the_answer_about_the_model_h2() {
+        let _why = br_testwhy::why!("H2 review: the save that waits for Windows Hello is refused first, and the refresh after it dropped the pending answer about where the model runs, so the second save saved nothing; the answer stays while the model or the answer is pending");
+        let mut saved = Settings::default();
+        saved.ai.provider = "local".to_string();
+        saved.ai.model = "my-alias".to_string();
+        for (cloud, checked) in [("my-alias", ""), ("", "my-alias http://127.0.0.1:11434")] {
+            for model in ["my-alias", "other"] {
+                let mut e = SettingsEditor::new(saved.clone());
+                e.working.ai.model = model.to_string();
+                e.working.ai.local_cloud_model = cloud.to_string();
+                e.working.ai.local_checked_model = checked.to_string();
+                let mut fresh = saved.clone();
+                fresh.ui.theme = "dark".to_string();
+                assert_eq!(vec!["ai.model"], e.refresh(fresh));
+                let ai = &e.working.ai;
+                assert_eq!((model, cloud, checked), (ai.model.as_str(), ai.local_cloud_model.as_str(), ai.local_checked_model.as_str()));
+                assert_eq!(vec!["ai.model"], e.changed_keys());
+            }
+        }
+        let mut e = SettingsEditor::new(saved.clone());
+        let mut fresh = saved;
+        fresh.ai.local_cloud_model = "my-alias".to_string();
+        e.refresh(fresh);
+        assert_eq!("my-alias", e.working.ai.local_cloud_model, "nothing pending: the saved answer counts");
     }
 
     #[test]
