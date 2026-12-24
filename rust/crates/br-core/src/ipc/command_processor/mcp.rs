@@ -25,6 +25,7 @@ use crate::ipc::mcp_gate::{McpApprovalRequest, McpClientInfo};
 use crate::ipc::pipe_stream::PipeStream;
 use crate::log::Log;
 use crate::store::EncryptedStore;
+use crate::text_redaction::RedactionOptions;
 use crate::{AgentError, GateCall, GateSource};
 
 const MAX_PERIOD: ChronoDuration = ChronoDuration::hours(24);
@@ -285,11 +286,15 @@ impl CommandProcessor {
             .or_else(|| gate_out.as_ref().map(|p| p.detail.clone()))
             .or_else(|| (def.group == "images").then(|| mcp_prompt::RedactionLevel::of(&self.live().privacy).note().to_string()));
         // PRIVACY: gate_run asks every call unless the rule opted in with mcp = true (which needed presence to save).
+        let redaction = (def.group == "images").then(|| self.mcp_note_redaction());
         let skip_ask = gate_out.as_ref().is_some_and(|p| p.no_ask);
         if !skip_ask
             && let Err(r) = self.mcp_authorize(s, def, detail.clone(), ct)
         {
             return r;
+        }
+        if redaction.is_some_and(|r| r != self.mcp_note_redaction()) {
+            return Reply::err("Settings changed while waiting for approval. Try again.");
         }
         if let Some(ref prep) = gate_prep {
             match self.mcp_gate_prepare(def.name, &args, &self.mcp_client_of(s).label()) {
@@ -642,6 +647,16 @@ impl CommandProcessor {
     pub const ERR_CLIENT_GONE: &'static str = "The client disconnected before the images were sent.";
     pub const ERR_IMAGE_RATE: &'static str =
         "Too many images: at most 60 images per minute. Try again in a minute.";
+
+    // PRIVACY: "Allow for 15 minutes" was given for the redaction of that moment, so any change of it ends the permission.
+    fn mcp_note_redaction(&self) -> RedactionOptions {
+        let now = RedactionOptions::from_privacy(&self.live().privacy);
+        let mut seen = self.mcp_redaction.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.replace(now).is_some_and(|before| before != now) {
+            self.mcp_gate.clear_temporary();
+        }
+        now
+    }
 
     fn mcp_image_width(&self) -> i32 {
         if self.live().mcp.full_images {

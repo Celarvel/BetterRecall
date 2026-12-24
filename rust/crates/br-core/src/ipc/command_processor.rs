@@ -55,6 +55,7 @@ use crate::store::{CaptureExporter, EncryptedStore, StoreError};
 use crate::traits::{
     AgentControl, AgentError, EmbedError, GateCall, GateSource, QueryEmbedder, Thumbnailer,
 };
+use crate::text_redaction::RedactionOptions;
 use crate::win32;
 
 type PendingRead = (PipeLineReader, Result<Option<String>, LineError>);
@@ -407,6 +408,7 @@ pub struct CommandProcessor {
     d: CommandDeps,
     mcp_gate: Arc<McpGate>,
     mcp_rules_read: Mutex<HashMap<(String, String), String>>,
+    mcp_redaction: Mutex<Option<RedactionOptions>>,
     gate_callers: Arc<GateCallers>,
     local_api: Arc<LocalApiShared>,
     connect_audit: AuditThrottle,
@@ -804,6 +806,7 @@ impl CommandProcessor {
             d: deps,
             mcp_gate,
             mcp_rules_read: Mutex::new(HashMap::new()),
+            mcp_redaction: Mutex::new(None),
             gate_callers,
             local_api,
             connect_audit: AuditThrottle::new(Duration::from_secs(60), 30, 512),

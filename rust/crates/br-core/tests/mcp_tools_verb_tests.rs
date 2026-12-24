@@ -894,6 +894,24 @@ fn a_rule_with_only_the_user_folder_hidden_keeps_it() {
 }
 
 #[test]
+fn changed_redaction_ends_the_15_minute_image_permission() {
+    let _why = br_testwhy::why!("M1 (0.8.0): after 'Allow for 15 minutes' the user could switch redaction off and the AI client got unredacted pictures without a new question");
+    let f = image_fixture(true);
+    f.set_settings(json!({"mcp": {"tools": {"get_images": true}}}));
+    *f.agent.mcp_answer.lock().unwrap() = Some(McpApprovalAnswer::For15Minutes);
+    *f.agent.mcp_client_key.lock().unwrap() = Some("exe:claude".to_string());
+    let mut mcp = PortFixture::mcp();
+    let from = iso(Utc::now() - ChronoDuration::hours(1));
+    let mut asked = || {
+        f.call(&mut mcp, &format!(r#"tool get_images {{"from":"{from}"}}"#));
+        f.agent.mcp_prompts.lock().unwrap().len()
+    };
+    assert_eq!((1, 1), (asked(), asked()));
+    f.set_settings(json!({"privacy": {"redactPasswords": false}}));
+    assert_eq!((2, 2), (asked(), asked()));
+}
+
+#[test]
 fn a_date_with_a_time_is_not_masked() {
     let _why = br_testwhy::why!("M3 (0.8.0): the digits of a date and the hour after it counted as one long number, so '2026-12-24 10:11:12' became '[redacted]:11:12'");
     use br_core::BasicTextRedactor as R;

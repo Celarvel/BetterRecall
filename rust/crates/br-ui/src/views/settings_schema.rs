@@ -1852,7 +1852,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "gate.screenshotsOut", group: "gate", kind: SettingKind::Bool,
         label: "Let rules send screenshots",
-        description: Some("Lets screenshot steps take a redacted screenshot and send it to a file, a local or allowed host, a pipe, or the program that ran the rule. Excluded apps, private windows and explicit images are never sent."),
+        description: Some("Lets screenshot steps take a screenshot and send it to a file, a local or allowed host, a pipe, or the program that ran the rule. Excluded apps, private windows and explicit images are never sent."),
         min: None, max: None, choices: &[], warning: Some("Turning this on ends BetterRecall's no-network guarantee once a rule sends a screenshot to another host."), enabled_when: None,
     },
     SettingDescriptor {

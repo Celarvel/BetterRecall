@@ -854,7 +854,7 @@ const GLYPH_WARNING: &str = "\u{E7BA}";
 
 const TOOL_GROUPS: [(&str, &str, &str); 5] = [
     ("read", "Read", "Search and read text. E-mail addresses, phone numbers, passwords and similar are hidden. Never asks."),
-    ("images", "Images", "Send redacted screenshots. Always asks, even with Bypass on."),
+    ("images", "Images", "Send screenshots. Your redaction settings decide what is hidden. Always asks, even with Bypass on."),
     ("actions", "Actions", "Change what BetterRecall is doing."),
     ("settings", "Settings", "Change allowed settings. Asks every time."),
     ("gate", "Recall Gate", "Read and edit Recall Gate rules. Every change asks; rules with powerful steps or that run while locked stay yours to save."),

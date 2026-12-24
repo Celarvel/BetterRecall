@@ -148,7 +148,7 @@ where
          "required":["id"],"additionalProperties":false},
        "outputSchema":{"type":"object"},
        "annotations":{"readOnlyHint":true,"openWorldHint":false}},
-      {"name":"get_images","title":"Screenshots from a period","description":"Redacted screenshots from the user\u0027s history between two times (at most 24 hours), optionally of one app; at most 20 per call, spread evenly. The user is asked first. Returns image content plus a JSON list (id, ts, app, title); private values in titles are replaced by [redacted].",
+      {"name":"get_images","title":"Screenshots from a period","description":"Screenshots from the user\u0027s history between two times (at most 24 hours), optionally of one app; at most 20 per call, spread evenly. The user's redaction settings decide what is hidden. The user is asked first. Returns image content plus a JSON list (id, ts, app, title); private values in titles are replaced by [redacted].",
        "inputSchema":{"type":"object","properties":{
          "from":{"type":"string","format":"date-time","description":"Start, ISO 8601; UTC without an offset."},
          "to":{"type":"string","format":"date-time","description":"End, ISO 8601, UTC without an offset; default now."},
@@ -156,20 +156,20 @@ where
          "required":["from"],"additionalProperties":false},
        "outputSchema":{"type":"object"},
        "annotations":{"readOnlyHint":true,"openWorldHint":false}},
-      {"name":"get_app_screenshot","title":"Latest screenshot of an app","description":"The stored screenshot of one app nearest before a time (default now, looking back 24 hours), redacted. The user is asked first.",
+      {"name":"get_app_screenshot","title":"Latest screenshot of an app","description":"The stored screenshot of one app nearest before a time (default now, looking back 24 hours). The user's redaction settings decide what is hidden. The user is asked first.",
        "inputSchema":{"type":"object","properties":{
          "app":{"type":"string","description":"App name or part of it, for example chrome."},
          "at":{"type":"string","format":"date-time","description":"ISO 8601; UTC without an offset."}},
          "required":["app"],"additionalProperties":false},
        "outputSchema":{"type":"object"},
        "annotations":{"readOnlyHint":true,"openWorldHint":false}},
-      {"name":"capture_app_now","title":"Capture an app now","description":"A fresh, redacted capture of one app\u0027s window now; refused for excluded apps and private windows. The user is asked first.",
+      {"name":"capture_app_now","title":"Capture an app now","description":"A fresh capture of one app\u0027s window now; refused for excluded apps and private windows. The user's redaction settings decide what is hidden. The user is asked first.",
        "inputSchema":{"type":"object","properties":{
          "app":{"type":"string","description":"App name or part of it."}},
          "required":["app"],"additionalProperties":false},
        "outputSchema":{"type":"object"},
        "annotations":{"readOnlyHint":true,"openWorldHint":false}},
-      {"name":"get_replay_frames","title":"Frames from a replay","description":"Up to 20 redacted frames from a saved replay (id from list_replays). The user is asked first.",
+      {"name":"get_replay_frames","title":"Frames from a replay","description":"Up to 20 frames from a saved replay (id from list_replays). The user's redaction settings decide what is hidden. The user is asked first.",
        "inputSchema":{"type":"object","properties":{
          "id":{"type":"string"},
          "count":{"type":"integer","minimum":1,"maximum":20}},
