@@ -277,3 +277,27 @@ fn a_rule_is_a_program_and_block_turns_it_off() {
         "the rule is turned off"
     );
 }
+
+#[test]
+fn the_suggestion_names_every_kind_and_shows_the_whole_program() {
+    let _why = br_testwhy::why!("bd6882b5 review 1 + 5: kinds read, mcpText and mcpImages lost one text to a dedup, so the window said only 'read your history' while Allow also opened screenshots; and the program was shown by its short name only, with characters that turn the line left in");
+    let f = PortFixture::new();
+    let b = f.settings.bypass();
+    let id = ProgramId::rule("x");
+    for kind in [AskKind::ReadHistory, AskKind::McpText, AskKind::McpImages, AskKind::ReadHistory, AskKind::McpText] {
+        b.note_approved(Some(&id), "tool", kind);
+    }
+    let ask = Bypass::tick(&f.settings, Some(&f.store)).asks.remove(0);
+    let pairs: Vec<_> = ask.kinds.iter().map(String::as_str).zip(ask.what.iter().map(String::as_str)).collect();
+    assert_eq!(3, ask.kinds.len());
+    assert_eq!(
+        vec![("read", "read your history"), ("mcpText", "read your history"), ("mcpImages", "get screenshots from your history")],
+        pairs
+    );
+    let shown = "to\u{202E}ol (C:\\t\nool.exe, not signed)";
+    let info = br_core::ipc::mcp_gate::McpClientInfo { key: Some("sha256:1".into()), display: shown.into(), claim: None, check: br_core::ipc::mcp_gate::McpClientCheck::Unsigned };
+    let who = ProgramId::of(&info, None).unwrap();
+    (0..5).for_each(|_| b.note_approved(Some(&who), shown, AskKind::ReadHistory));
+    let ask = Bypass::tick(&f.settings, Some(&f.store)).asks.remove(0);
+    assert_eq!(("to?ol", "to?ol (C:\\t?ool.exe, not signed)"), (ask.name.as_str(), ask.display.as_str()));
+}

@@ -33,6 +33,7 @@ fn ask(id: &str, name: &str, kinds: &[&str], what: &[&str], rule: bool) -> Progr
     ProgramAsk {
         id: id.into(),
         name: name.into(),
+        display: if rule { String::new() } else { format!("{name} (C:\\Tools\\{name}, not signed)") },
         count: 5,
         minutes: PROGRAM_MINUTES,
         kinds: kinds.iter().map(|k| k.to_string()).collect(),
@@ -80,6 +81,7 @@ impl MockAccess {
             this.programs = vec![ProgramBypass {
                 id: "p1".into(),
                 name: "claude.exe".into(),
+                display: r"claude.exe (C:\Program Files\Claude\claude.exe, signed by Example Corp)".into(),
                 kinds: vec!["mcpImages".into()],
                 what: vec!["get screenshots from your history".into()],
                 until: now + Duration::minutes(4),
@@ -129,6 +131,7 @@ impl MockAccess {
             self.programs.push(ProgramBypass {
                 id: format!("p-{id}"),
                 name: ask.name,
+                display: ask.display,
                 kinds: ask.kinds,
                 what: ask.what,
                 until: now + Duration::minutes(ask.minutes),

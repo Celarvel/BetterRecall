@@ -201,7 +201,7 @@ impl CommandProcessor {
             && req.answers().contains(&answer)
             && self.mcp_gate.record(&client, def, answer);
         if allowed {
-            self.d.settings.bypass().note_approved(who.as_ref(), &client.label(), kind);
+            self.d.settings.bypass().note_approved(who.as_ref(), &client.display, kind);
             Ok(())
         } else {
             self.audit(
@@ -1249,7 +1249,7 @@ fn patch_keys(patch: &Value) -> String {
 }
 
 fn set_claim(s: &mut ClientSession, name: &str) {
-    let clean: String = name.chars().filter(|c| !c.is_control()).take(80).collect();
+    let clean: String = mcp_prompt::plain_name(name).chars().take(80).collect();
     s.mcp_claim = (!clean.trim().is_empty()).then(|| clean.trim().to_string());
     if let Some(c) = s.mcp_client.as_mut() {
         c.claim = s.mcp_claim.clone();

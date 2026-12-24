@@ -5,7 +5,7 @@
 
 use br_contracts::edition::Feature;
 
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, trf, trn};
 use crate::mock::Settings;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,8 +51,9 @@ pub fn protection_lines(s: &Settings, ctx: ProtectionContext) -> Vec<ProtectionL
     let unlock = !ctx.dev_active && s.security.require_unlock;
     let no_method =
         !ctx.hello_available && !ctx.password_set && s.security.key_protection != "passphrase";
+    let programs_allowed = s.mcp.enabled || s.ipc.enabled || crate::views::notices::local_api_on(s);
     let programs_read_on = s.ipc.work_while_locked
-        && (s.mcp.enabled || s.ipc.enabled || crate::views::notices::local_api_on(s));
+        && programs_allowed;
     let mut push_lock = |id, mut text: String, key| {
         if programs_read_on {
             text.push(' ');
@@ -91,6 +92,15 @@ pub fn protection_lines(s: &Settings, ctx: ProtectionContext) -> Vec<ProtectionL
         if s.security.lock_on_session_lock {
             text.push(' ');
             text.push_str(tr("It also locks when Windows locks."));
+        }
+        let open_for = i64::from(s.security.unlock_timeout_min);
+        if programs_allowed && !s.ipc.work_while_locked && open_for > 0 {
+            text.push(' ');
+            text.push_str(&trn(
+                open_for,
+                "AI apps and scripts can still read it for {0} minute after you unlock it, even when BetterRecall is closed.",
+                "AI apps and scripts can still read it for {0} minutes after you unlock it, even when BetterRecall is closed.",
+            ));
         }
         push_lock("unlock", text, "security.requireUnlock");
     } else {
@@ -522,6 +532,11 @@ mod tests {
             s.ipc.work_while_locked = false;
             assert!(!says(&s, ready()) && !says(&s, no_method));
             assert!(minutes.is_enabled(&s));
+            let after = |s: &Settings| protection_lines(s, ready()).iter().any(|l| l.id == "unlock" && l.text.contains("for 15 minutes after you unlock it"));
+            assert!(after(&s), "Optiplex 0.7.0: the line said only that the history locks when BetterRecall closes");
+            s.security.unlock_timeout_min = 0;
+            assert!(!after(&s));
+            assert!(!after(&base), "nothing is allowed");
         }
     }
 

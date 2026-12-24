@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 
 use br_contracts::bypass::{BypassFeature, PROGRAM_MINUTES, ProgramAsk, ProgramBypass};
+use br_contracts::mcp_prompt::plain_name;
 use br_contracts::mcp_tools::mcp_tool;
 use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
@@ -103,6 +104,7 @@ struct Ask {
     n: u64,
     who: ProgramId,
     name: String,
+    display: String,
     kinds: Vec<AskKind>,
     until: i64,
 }
@@ -111,6 +113,7 @@ struct Live {
     n: u64,
     who: ProgramId,
     name: String,
+    display: String,
     kinds: Vec<AskKind>,
     from: DateTime<Utc>,
     until: DateTime<Utc>,
@@ -143,15 +146,15 @@ pub(crate) struct Programs {
     blocked: Vec<BlockedNow>,
 }
 
+const SHOWN_CHARS: usize = 400;
+
 fn clean(name: &str) -> String {
-    let name: String = name.chars().filter(|c| !c.is_control()).take(200).collect();
+    let name: String = plain_name(name).chars().take(SHOWN_CHARS).collect();
     if name.trim().is_empty() { "?".to_string() } else { name }
 }
 
 fn words(kinds: &[AskKind]) -> (Vec<String>, Vec<String>) {
-    let mut what: Vec<String> = kinds.iter().map(AskKind::label).collect();
-    what.dedup();
-    (kinds.iter().map(AskKind::id).collect(), what)
+    (kinds.iter().map(AskKind::id).collect(), kinds.iter().map(AskKind::label).collect())
 }
 
 impl Programs {
@@ -186,7 +189,9 @@ impl Programs {
         self.approved.retain(|a| a.who.id != who.id);
         self.asked_at.insert(who.id.clone(), ticks);
         self.next += 1;
-        let ask = Ask { n: self.next, who: who.clone(), name: clean(name), kinds, until: ticks + ASK_MS };
+        let short = if who.rule { name } else { name.split(" (").next().unwrap_or(name) };
+        let display = if short == name { String::new() } else { clean(name) };
+        let ask = Ask { n: self.next, who: who.clone(), name: clean(short), display, kinds, until: ticks + ASK_MS };
         self.new_asks.push(ask.view());
         self.asks.push(ask);
     }
@@ -221,6 +226,7 @@ impl Programs {
             n: ask.n,
             who: ask.who,
             name: ask.name,
+            display: ask.display,
             kinds: ask.kinds,
             from: now,
             until: now + time,
@@ -234,7 +240,7 @@ impl Programs {
             .iter()
             .map(|l| {
                 let (kinds, what) = words(&l.kinds);
-                ProgramBypass { id: format!("p{}", l.n), name: l.name.clone(), kinds, what, until: l.until }
+                ProgramBypass { id: format!("p{}", l.n), name: l.name.clone(), display: l.display.clone(), kinds, what, until: l.until }
             })
             .collect()
     }
@@ -304,6 +310,7 @@ impl Ask {
         ProgramAsk {
             id: self.wire_id(),
             name: self.name.clone(),
+            display: self.display.clone(),
             count: APPROVALS,
             minutes: PROGRAM_MINUTES,
             kinds,

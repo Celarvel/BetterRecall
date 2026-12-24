@@ -170,7 +170,7 @@ impl GateCallers {
         *n += 1;
         let p = PendingCaller {
             id: format!("c{}", *n),
-            display: info.display.clone(),
+            display: br_contracts::mcp_prompt::plain_name(&info.display),
             script_host: info.check == McpClientCheck::ScriptHost,
             can_pin: info.key.is_some(),
             key: info.key.clone(),

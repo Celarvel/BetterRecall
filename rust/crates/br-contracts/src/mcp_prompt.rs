@@ -83,6 +83,17 @@ impl RedactionLevel {
     }
 }
 
+// PRIVACY: a program or client chooses its own name, so a character that turns or breaks the line could show another name, path or signer.
+pub fn plain_name(name: &str) -> String {
+    name.chars()
+        .map(|c| match c {
+            '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{2028}' | '\u{2029}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => '?',
+            c if c.is_control() => '?',
+            c => c,
+        })
+        .collect()
+}
+
 pub fn fill(template: &str, arg: &str) -> String {
     template.replacen("{0}", arg, 1)
 }

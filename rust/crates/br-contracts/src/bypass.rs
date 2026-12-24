@@ -80,6 +80,8 @@ pub const PROGRAM_MINUTES: i64 = 5;
 pub struct ProgramBypass {
     pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub display: String,
     pub kinds: Vec<String>,
     pub what: Vec<String>,
     #[serde(with = "utc_timestamp")]
@@ -91,6 +93,8 @@ pub struct ProgramBypass {
 pub struct ProgramAsk {
     pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub display: String,
     pub count: usize,
     pub minutes: i64,
     pub kinds: Vec<String>,

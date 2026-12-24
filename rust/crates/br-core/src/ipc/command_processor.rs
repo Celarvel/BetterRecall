@@ -2033,8 +2033,7 @@ impl CommandProcessor {
         if matches!(answer, CallerAnswer::Allow | CallerAnswer::AllowOnce)
             && let Some(p) = asked
         {
-            let name = p.display.split(" (").next().unwrap_or_default();
-            self.d.settings.bypass().note_approved(p.who.as_ref(), name, AskKind::RecallGate);
+            self.d.settings.bypass().note_approved(p.who.as_ref(), &p.display, AskKind::RecallGate);
         }
         let st = self.settings();
         let root = match effect {

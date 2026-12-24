@@ -934,9 +934,9 @@ pub fn prompt_content(main: &str, body: &str) -> String {
 }
 
 pub fn prompt_lines(req: &McpApprovalRequest) -> PromptText {
-    let mut program = vec![PromptLine::with(mcp_prompt::PROGRAM, &req.client.display)];
+    let mut program = vec![PromptLine::with(mcp_prompt::PROGRAM, &mcp_prompt::plain_name(&req.client.display))];
     if let Some(claim) = &req.client.claim {
-        program.push(PromptLine::with(mcp_prompt::CLAIM, claim));
+        program.push(PromptLine::with(mcp_prompt::CLAIM, &mcp_prompt::plain_name(claim)));
     }
     let reads = req.approval == McpApproval::AskRead;
     let note = if reads && req.client.key.is_none() {

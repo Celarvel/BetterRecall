@@ -225,7 +225,7 @@ impl CommandProcessor {
     ) {
         let bypass = self.d.settings.bypass();
         let ended = || ended() || !self.read_access.is_waiting(who);
-        let approved = || bypass.note_approved(who.program().as_ref(), &who.info.label(), kind_of(who));
+        let approved = || bypass.note_approved(who.program().as_ref(), &who.info.display, kind_of(who));
         if ended() {
             self.read_access.stop_waiting(who);
             return;
@@ -511,6 +511,6 @@ impl CommandProcessor {
 }
 
 fn name_of(info: &McpClientInfo) -> String {
-    let name: String = info.display.chars().filter(|c| !c.is_control()).take(200).collect();
+    let name: String = br_contracts::mcp_prompt::plain_name(&info.display).chars().take(400).collect();
     if name.trim().is_empty() { "?".to_string() } else { name }
 }

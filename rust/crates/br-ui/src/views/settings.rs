@@ -242,7 +242,7 @@ pub const LOCAL_AI_ENABLE_TEXT: &str = "Local AI sends your questions and, if yo
 
 pub const MCP_WARNING: &str = "Turning this on lets the connected AI assistant search your history. If the assistant uses a cloud model, it sends the results it reads to its provider. BetterRecall itself does not send them anywhere, but it cannot see what the assistant does with them, so the no-network guarantee is off while this is on.";
 
-pub const IPC_WARNING: &str = "Turning this on lets any program running as you ask BetterRecall about everything you have seen. Malware running as you could then ask questions instead of only stealing an encrypted file. BetterRecall cannot see what a program does with what it reads, so the no-network guarantee is off while this is on. Keep it off unless you need it, and check the audit log.";
+pub const IPC_WARNING: &str = "Turning this on lets any program running as you ask BetterRecall about everything you have seen. BetterRecall asks you before a program reads your history for the first time. Malware running as you could then ask questions instead of only stealing an encrypted file. BetterRecall cannot see what a program does with what it reads, so the no-network guarantee is off while this is on. Keep it off unless you need it, and check the audit log.";
 
 pub const HTTP_ENABLE_TEXT: &str = "Recall Gate rules will be able to send data to the hosts in the allowed hosts list: devices on your home network or servers on the internet.\n\n\
      - BetterRecall's no-network guarantee ends while this is on and a host is allowed.\n\
@@ -265,6 +265,7 @@ pub const HOME_ASSISTANT_ENABLE_TEXT: &str = "Recall Gate rules will be able to 
 
 pub const LOCAL_API_ENABLE_TEXT: &str = "Scripts and tools on this PC will be able to call BetterRecall over HTTP on 127.0.0.1, with an API token.\n\n\
      - Any program on this PC that has the token can check status, search your history and use Recall Gate like other outside programs (allowed programs and rules with outside = true only).\n\
+     - BetterRecall asks you before a program reads your history for the first time.\n\
      - The server listens on 127.0.0.1 only and refuses web pages. BetterRecall cannot see what a program does with what it reads, so the no-network guarantee is off while this is on.\n\
      - The token is shown once when you create it. Only a hash of it is kept, encrypted by Windows for your account.\n\
      - Turn this off to close every connection at once.";

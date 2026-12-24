@@ -24,6 +24,7 @@ use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, body_strong, caption};
 use crate::i18n::{tr, trf};
 use crate::mock::{AgentApi, AgentErrorKind, AgentErrors, AgentStatus, Settings, friendly_error_text};
+use crate::prompt_guard::AllowDelay;
 use crate::views::presence::{PresenceCall, PresencePrompt};
 
 pub const NO_METHOD_TEXT: &str =
@@ -206,6 +207,7 @@ pub struct BypassView {
     agent: Arc<dyn AgentApi>,
     can_turn_on: bool,
     dialog: Option<TurnOn>,
+    long_wait: AllowDelay,
     busy: bool,
     error: Option<String>,
     presence: PresencePrompt,
@@ -216,7 +218,7 @@ impl BypassView {
     pub fn new(agent: Arc<dyn AgentApi>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let presence = PresencePrompt::new(window, cx);
         let enter = presence.subscribe_enter(|v: &mut Self| &mut v.presence, agent.clone(), Self::done, window, cx);
-        Self { agent, can_turn_on: true, dialog: None, busy: false, error: None, presence, _enter: enter }
+        Self { agent, can_turn_on: true, dialog: None, long_wait: AllowDelay::default(), busy: false, error: None, presence, _enter: enter }
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
@@ -269,10 +271,15 @@ impl BypassView {
         let Some(dialog) = self.dialog.as_mut() else {
             return;
         };
+        // PRIVACY: a double click on "Continue" does not reach "Turn on" of the question that follows it.
+        if dialog.confirm_long && !self.long_wait.over() {
+            return;
+        }
         let long_confirmed = match dialog.next() {
             Next::Nothing => return,
             Next::AskAgain => {
                 dialog.confirm_long = true;
+                self.long_wait = AllowDelay::started();
                 cx.notify();
                 return;
             }
@@ -608,6 +615,7 @@ impl Render for BypassView {
                             .min_w_0()
                             .gap(px(2.0))
                             .child(body(trf("Only {0}", &[&p.name])).text_color(t.text_primary))
+                            .when(!p.display.is_empty(), |d| d.child(caption(p.display.clone()).text_color(t.text_secondary)))
                             .child(caption(kinds_text(&p.kinds, &p.what)).text_color(t.text_secondary))
                             .child(caption(on_text(Some(p.until), now)).text_color(t.system_critical)),
                     )

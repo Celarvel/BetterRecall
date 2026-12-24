@@ -1657,7 +1657,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "ipc.allowThumbnails", group: "ipc", kind: SettingKind::Bool,
         label: "Allow previews",
-        description: Some("Scripts get screenshots up to 1280 pixels wide without asking."),
+        description: Some("Scripts get screenshots up to 1280 pixels wide."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {

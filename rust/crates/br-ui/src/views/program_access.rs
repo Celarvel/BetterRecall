@@ -17,7 +17,7 @@ use crate::fluent::controls::{FluentButton, dialog_error, fluent_card};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption};
 use crate::i18n::{tr, trf, trn};
-use crate::mock::{AgentApi, AgentErrorKind, ReadAccessChange, ReadAccessRow, ReadAccessState};
+use crate::mock::{AgentApi, AgentError, AgentErrorKind, ReadAccessChange, ReadAccessRow, ReadAccessState, friendly_error_text};
 use crate::views::bypass::row;
 use crate::views::presence::{PresenceCall, PresencePrompt};
 
@@ -27,6 +27,8 @@ pub struct ProgramAccessView {
     agent: Arc<dyn AgentApi>,
     state: ReadAccessState,
     loading: bool,
+    again: bool,
+    load_error: Option<String>,
     busy: bool,
     drawn: bool,
     polling: bool,
@@ -43,6 +45,8 @@ impl ProgramAccessView {
             agent,
             state: ReadAccessState::default(),
             loading: false,
+            again: false,
+            load_error: None,
             busy: false,
             drawn: false,
             polling: false,
@@ -59,6 +63,7 @@ impl ProgramAccessView {
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         if self.loading {
+            self.again = true;
             return;
         }
         self.loading = true;
@@ -67,12 +72,24 @@ impl ProgramAccessView {
             let res = cx.background_spawn(async move { agent.read_access() }).await;
             let _ = weak.update(cx, |this, cx| {
                 this.loading = false;
-                // PRIVACY: a locked store answers nothing, so the names of the programs leave the page too.
-                this.state = res.unwrap_or_default();
+                this.loaded(res);
+                if std::mem::take(&mut this.again) {
+                    this.reload(cx);
+                }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn loaded(&mut self, res: Result<ReadAccessState, AgentError>) {
+        self.load_error = None;
+        match res {
+            Ok(state) => self.state = state,
+            // PRIVACY: a locked store answers nothing, so the names of the programs leave the page too.
+            Err(e) if e.kind == AgentErrorKind::Locked || self.agent.status().locked => self.state = ReadAccessState::default(),
+            Err(e) => self.load_error = Some(friendly_error_text(e.kind, Some(&e.message))),
+        }
     }
 
     // PRIVACY: a check that is still running when the page is left or BetterRecall locks allows nothing.
@@ -345,7 +362,7 @@ impl Render for ProgramAccessView {
         v_flex()
             .w_full()
             .gap(px(4.0))
-            .when_some(self.error.clone(), |d, e| d.child(dialog_error(e, &t)))
+            .when_some(self.error.clone().or_else(|| self.load_error.clone()), |d, e| d.child(dialog_error(e, &t)))
             .child(allowed)
             .child(blocked)
     }

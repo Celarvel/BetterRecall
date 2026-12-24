@@ -828,7 +828,7 @@ const GLYPH_PERMISSIONS: &str = "\u{E8D7}";
 const GLYPH_PHOTO: &str = "\u{EB9F}";
 
 const TOOL_GROUPS: [(&str, &str, &str); 5] = [
-    ("read", "Read", "Search and read text. E-mail addresses, phone numbers, passwords and similar are hidden. Never asks."),
+    ("read", "Read", "Search and read text. E-mail addresses, phone numbers, passwords and similar are hidden."),
     ("images", "Images", "Send screenshots. Your redaction settings decide what is hidden."),
     ("actions", "Actions", "Change what BetterRecall is doing."),
     ("settings", "Settings", "Change allowed settings. Asks every time."),
@@ -929,8 +929,9 @@ fn expander_shell(t: &FluentTheme) -> gpui::Div {
 impl Render for McpView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = FluentTheme::of(cx);
-        if self.agent.status().locked && !self.approvals.is_empty() {
+        if self.agent.status().locked && !(self.approvals.is_empty() && self.temporary.is_empty()) {
             self.approvals.clear();
+            self.temporary.clear();
         }
         let bypassed = bypass::feature_on(&self.agent.status(), &[BypassFeature::Mcp, BypassFeature::McpImages]);
         let presence_dialog = self.presence.render(

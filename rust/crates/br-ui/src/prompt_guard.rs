@@ -22,6 +22,10 @@ pub struct AllowDelay {
 }
 
 impl AllowDelay {
+    pub fn started() -> Self {
+        Self { active_since: Some(Instant::now()) }
+    }
+
     fn window_active(&mut self, active: bool, now: Instant) {
         self.active_since = active.then(|| self.active_since.unwrap_or(now));
     }

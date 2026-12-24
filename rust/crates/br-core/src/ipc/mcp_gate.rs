@@ -47,7 +47,7 @@ impl McpClientInfo {
 
     pub fn label(&self) -> String {
         let base = self.display.split(" (").next().unwrap_or(&self.display);
-        base.chars().filter(|c| !c.is_control()).take(60).collect()
+        br_contracts::mcp_prompt::plain_name(base).chars().take(60).collect()
     }
 }
 
@@ -267,7 +267,7 @@ impl McpGate {
             .iter()
             .map(|(k, c)| McpStandingApproval {
                 client: k.clone(),
-                display: c.display.clone(),
+                display: br_contracts::mcp_prompt::plain_name(&c.display),
                 tools: c.tools.iter().cloned().collect(),
             })
             .collect()
@@ -283,7 +283,7 @@ impl McpGate {
                 let row = McpTemporaryApproval {
                     id: format!("m{}", g.id),
                     client: client.clone(),
-                    display: g.display.clone(),
+                    display: br_contracts::mcp_prompt::plain_name(&g.display),
                     tool: (*tool).to_string(),
                     minutes_left: minutes_left(g.until, now),
                 };

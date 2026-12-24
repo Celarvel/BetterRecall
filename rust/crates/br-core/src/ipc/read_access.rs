@@ -75,7 +75,7 @@ impl ReadSubject {
     }
 
     pub fn name(&self) -> String {
-        self.info.display.chars().filter(|c| !c.is_control()).take(200).collect()
+        br_contracts::mcp_prompt::plain_name(&self.info.display).chars().take(400).collect()
     }
 }
 
