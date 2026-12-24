@@ -349,9 +349,9 @@ IDs: F15 and F16 continue the sandbox test. G1, G2, G6 to G8, T1, T2 and U2 to U
 ### Sandbox test of 0.8.0 in Lite, faults that 0.7.1 had too
 
 - **F5** (medium) `918e0375`: The window comes back after an update when it was open before. Setup and the agent both asked for Home, and the second request hid it again. Clicking a notification no longer hides it either.
-- **F2** (low) `a1251dd3`: Changing the edition in Setup with "Install models later" downloads nothing by itself; the app offers the missing models. A change with a model download, or in the app, fetches as before.
+- **F2** (low) `a1251dd3` `bd4a5669` (review): Changing the edition in Setup with "Install models later" downloads nothing by itself; the app offers the missing models until they are installed or the edition changes. This also holds for a silent Setup with `/edition` and for text recognition files. A change with a model download, or in the app, fetches as before.
 - **F4** (low) `f7071d30`: With only the data left on the PC, Setup lets you choose the edition, and the Ready page lists only the models that are missing.
-- **F6** (low) `4064c5e4`: `betterrecall ipc resume` and the MCP tool `resume_capture` report an error while the pause after the panic key lasts, exit code 1. A Recall Gate step that resumes fails then, too.
+- **F6** (low) `4064c5e4` `642dcdad`: `betterrecall ipc resume` and the MCP tool `resume_capture` report an error while the pause after the panic key lasts, exit code 1. A Recall Gate step that resumes fails then, too.
 - **F1** (low) `b1467da2`: The language setting no longer says that Setup stays in English.
 - `39fb863e`: The replay page of Lite has no benchmark link.
 
