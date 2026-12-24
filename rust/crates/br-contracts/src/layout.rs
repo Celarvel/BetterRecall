@@ -122,6 +122,8 @@ impl InstallLayout {
     pub const ALLOW_DEFAULT_HOME_FLAG: &'static str = "--allow-default-home";
     pub const FROM_SETUP_FLAG: &'static str = "--from-setup";
     pub const SETUP_RUNNING_EXIT_CODE: i32 = 4;
+    pub const UI_SHOW_FLAG: &'static str = "--show";
+    pub const UI_SHOW_HOME: [&'static str; 3] = ["--page", "home", Self::UI_SHOW_FLAG];
 
     pub fn default_install_dir() -> PathBuf {
         local_app_data().join("Programs").join("BetterRecall")

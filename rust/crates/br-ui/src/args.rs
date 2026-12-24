@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use br_contracts::InstallLayout;
 use chrono::{DateTime, Utc};
 
 use crate::mock::MockOptions;
@@ -108,6 +109,7 @@ pub struct LaunchArgs {
     pub mock_gate_editor: bool,
     pub mock_now: Option<DateTime<Utc>>,
     pub hidden: bool,
+    pub show: bool,
     pub page: Page,
     pub page_explicit: bool,
     pub settings_group: Option<String>,
@@ -155,6 +157,7 @@ impl Default for LaunchArgs {
             mock_gate_editor: false,
             mock_now: None,
             hidden: false,
+            show: false,
             page: Page::Home,
             page_explicit: false,
             settings_group: None,
@@ -249,6 +252,10 @@ pub fn stats_enabled() -> bool {
 }
 
 impl LaunchArgs {
+    pub fn may_hide(&self) -> bool {
+        !self.show && self.settings_group.is_none() && self.replay_link.is_none()
+    }
+
     pub fn parse_from_env() -> Self {
         let raw: Vec<String> = std::env::args().skip(1).collect();
         let parsed = refuse_mock(&raw, br_core::install_integrity::is_release_build())
@@ -444,6 +451,7 @@ impl LaunchArgs {
                 }
                 "--help" | "-h" | "/?" => args.help = true,
                 "--hidden" => args.hidden = true,
+                InstallLayout::UI_SHOW_FLAG => args.show = true,
                 "--stats" => args.stats = true,
                 "--mock-no-shell" => args.mock_no_shell = true,
                 "--mock-tips" => args.mock_tips = true,
@@ -512,6 +520,16 @@ pub fn resolve_demo_assets_dir(explicit: Option<&PathBuf>) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_start_by_setup_or_the_agent_never_hides_the_window() {
+        let _why = br_testwhy::why!("F5 0.8.0 Lite sandbox: after an update both Setup and the agent asked for Home; the second request found it in front and hid the window, so it did not come back. Only the tray and hotkey requests toggle");
+        let args = |a: &[&str]| parse_slice(a).unwrap();
+        let home = args(&InstallLayout::UI_SHOW_HOME);
+        assert!(home.page == Page::Home && home.page_explicit && !home.may_hide());
+        assert!(args(&["--page", "home"]).may_hide(), "the hotkey still toggles");
+        assert!(!args(&["--page", "settings:storage"]).may_hide());
+    }
 
     fn parse_slice(items: &[&str]) -> Result<LaunchArgs, String> {
         LaunchArgs::try_parse(items.iter().map(|s| (*s).to_string()))

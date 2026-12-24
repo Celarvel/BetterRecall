@@ -1275,7 +1275,7 @@ impl AgentHost {
                         "home",
                     )
                 });
-                UiLauncher::start(&install_dir, &["--page", page]);
+                UiLauncher::start(&install_dir, &["--page", page, InstallLayout::UI_SHOW_FLAG]);
             }));
         }
         {
@@ -1722,7 +1722,7 @@ impl AgentHost {
             &s.ui.onboarded,
             env!("CARGO_PKG_VERSION"),
         ) {
-            UiLauncher::start(&self.opt.install_dir, &["--page", "home"]);
+            UiLauncher::start(&self.opt.install_dir, &InstallLayout::UI_SHOW_HOME);
         }
 
         {

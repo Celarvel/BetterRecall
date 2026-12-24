@@ -527,11 +527,12 @@ fn main() {
                                 } else if parsed.page_explicit || parsed.replay_link.is_some() {
                                     if let Some(handle) = main_window {
                                         let shell_opt = ms_slot.borrow().clone();
+                                        let may_hide = parsed.may_hide();
                                         let param =
                                             parsed.settings_group.or(parsed.replay_link);
                                         let mv_hide = mv_sig.clone();
                                         let _ = cx.update_window(handle.into(), |_, window, cx| {
-                                            let same_page = param.is_none()
+                                            let same_page = may_hide
                                                 && shell_opt
                                                     .as_ref()
                                                     .is_some_and(|s| s.read(cx).page() == parsed.page);
