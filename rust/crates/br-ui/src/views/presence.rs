@@ -20,7 +20,7 @@ use gpui_component::{
 
 use crate::fluent::controls::{DialogHandler, render_content_dialog_async, render_fluent_text_box};
 use crate::fluent::tokens::FluentTheme;
-use crate::fluent::typography::{body, caption};
+use crate::fluent::typography::body;
 use crate::i18n::tr;
 use crate::mock::{
     AgentApi, AgentError, AgentErrors, EffectiveUnlockMode, effective_unlock_mode, friendly_error_text,
@@ -141,7 +141,7 @@ pub fn render_presence_password_dialog<V: 'static>(
             cx,
         ))
         .when_some(error, |col, e| {
-            col.child(caption(e).text_color(t.system_critical))
+            col.child(crate::fluent::controls::dialog_error(e, t))
         })
         .into_any_element();
 

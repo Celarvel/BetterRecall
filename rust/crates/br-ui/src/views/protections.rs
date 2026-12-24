@@ -175,13 +175,13 @@ pub fn text_reading_off_note(s: &Settings) -> Option<&'static str> {
     let speech = crate::views::edition::is_on(Feature::Audio, s);
     if p.redact_passwords {
         Some(if speech {
-            tr("Text recognition is off. Redaction covers window titles, speech and password boxes, but not other text in saved pictures.")
+            tr("Text recognition is off. Redaction covers window titles, speech and password boxes, but not other text in saved pictures and saved replays.")
         } else {
             tr("Text recognition is off. Redaction covers window titles and password boxes, but not other text in saved pictures.")
         })
     } else if patterns {
         Some(if speech {
-            tr("Text recognition is off. Redaction covers window titles and speech, but not text in saved pictures.")
+            tr("Text recognition is off. Redaction covers window titles and speech, but not text in saved pictures and saved replays.")
         } else {
             tr("Text recognition is off. Redaction covers window titles, but not text in saved pictures.")
         })
@@ -190,11 +190,13 @@ pub fn text_reading_off_note(s: &Settings) -> Option<&'static str> {
     }
 }
 
-pub fn not_saved_text(windows_engine: bool) -> &'static str {
+pub fn not_saved_text(windows_engine: bool, replays: bool) -> &'static str {
     if windows_engine {
         tr("Windows has no language with text recognition installed, so private text cannot be found. Add a language in Windows Settings > Time & language > Language & region, or choose BetterRecall OCR in Settings > Capture & Search > Text recognition.")
-    } else {
+    } else if replays {
         tr("Text recognition is not installed, so BetterRecall cannot hide passwords, card numbers and other private text. Until you download it in Settings > Inference & Performance > Models, new screens are dropped and replays stay black.")
+    } else {
+        tr("Text recognition is not installed, so BetterRecall cannot hide passwords, card numbers and other private text. Until you download it in Settings > Inference & Performance > Models, new screens are dropped.")
     }
 }
 
@@ -203,7 +205,7 @@ pub fn missing_redaction_note(s: &Settings, ctx: ProtectionContext) -> Option<&'
         return text_reading_off_note(s);
     }
     let redacts = protection_lines(s, ProtectionContext { ocr_ready: true, ..ctx }).iter().any(|l| l.id == "redaction");
-    (redacts && !ctx.ocr_ready).then(|| not_saved_text(s.ocr.engine == "windows"))
+    (redacts && !ctx.ocr_ready).then(|| not_saved_text(s.ocr.engine == "windows", crate::views::edition::is_on(Feature::InstantReplay, s)))
 }
 
 pub fn redaction_limits_bar(id: &'static str) -> crate::fluent::controls::FluentInfoBar {
@@ -243,6 +245,18 @@ mod tests {
             s.ocr.enabled = false;
             assert!(missing_redaction_note(&s, missing).is_some());
             assert_eq!(text_reading_off_note(&s), missing_redaction_note(&s, missing));
+        }
+    }
+
+    #[test]
+    fn the_lite_guide_says_nothing_of_replays() {
+        let _why = br_testwhy::why!("0.8.0 text review: without text recognition the last guide page of Lite, which has no replays, said that replays stay black");
+        for (edition, replays) in [("full", true), ("lite", false)] {
+            let mut s = Settings::default();
+            s.inference.edition = edition.to_string();
+            let note = missing_redaction_note(&s, ProtectionContext { ocr_ready: false, ..ready() }).unwrap();
+            assert!(note.contains("new screens are dropped"), "{note}");
+            assert_eq!(replays, note.contains("replays"), "{note}");
         }
     }
 
@@ -337,8 +351,9 @@ mod tests {
         assert_eq!(None, text_reading_off_note(&s));
         s.ocr.enabled = false;
         assert!(text_reading_off_note(&s).unwrap().contains("speech"));
+        assert!(text_reading_off_note(&s).unwrap().ends_with("saved pictures and saved replays."), "replays have no text masks either");
         s.inference.edition = "lite".to_string();
-        assert!(!text_reading_off_note(&s).unwrap().contains("speech"));
+        assert!(!text_reading_off_note(&s).unwrap().contains("speech") && !text_reading_off_note(&s).unwrap().contains("replays"));
         s.inference.edition = "full".to_string();
         let p = &mut s.privacy;
         for on in [
