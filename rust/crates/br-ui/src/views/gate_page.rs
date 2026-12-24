@@ -1077,6 +1077,7 @@ impl GateView {
         let lines = review_lines(message);
         if lines.is_empty() {
             self.start_presence(window, cx);
+            i.set_placeholder(tr("Unlock password"), window, cx);
             return;
         }
         self.dialog = Some(GateDialog::Review { lines });
