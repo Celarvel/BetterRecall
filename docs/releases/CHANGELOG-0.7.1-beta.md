@@ -355,6 +355,12 @@ IDs: F15 and F16 continue the sandbox test. G1, G2, G6 to G8, T1, T2 and U2 to U
 - **F1** (low) `b1467da2`: The language setting no longer says that Setup stays in English.
 - `39fb863e`: The replay page of Lite has no benchmark link.
 
+### Last Optiplex round (2026-12-24)
+
+- (low, privacy) `9421efb2`: The text recognition time no longer counts time asleep. One read that was running when the PC went to sleep raised the average, and replays were checked for private text only every 60 s instead of every 5 s for some minutes.
+- (low, privacy) `5a18c640` `09cd1c31` (review): When the search for password boxes fails, the boxes found before stay covered for the same window, title and place, at most 60 s of time awake, and the search is repeated after 1 s, three times, then every 5 s. Without known boxes nothing is covered, as before.
+- (low) `ec7ec228`: The free space check measures the data folder itself, so a folder that is a link to another drive is checked on that drive.
+
 ## Tests and texts
 
 - `8d28b5bf`: The capture interval test follows the worker setting; the desktop handle test runs without an input desktop (A10, A2 of sweep 20).
@@ -378,8 +384,10 @@ IDs: F15 and F16 continue the sandbox test. G1, G2, G6 to G8, T1, T2 and U2 to U
 
 ## Checked
 
-- Code: `e6f05685`; after the full run only docs changed.
-- Full run at `e6f05685`: 3074 passed, 0 failed, 23 ignored, clippy clean, conformance 44 passed, 0 failed.
+- Code: `9878fc70`; after that only docs changed.
+- Full run at `e3d3da5e` (same code): 3078 passed, 0 failed, 23 ignored, clippy clean, conformance 44 passed, 0 failed.
+- Optiplex, `e6f05685`: updates, F1 to F6, D-18 without a real metered line, pause after the panic key and the black cover after a start passed; nothing failed. The three fixes of the last round are not checked on a PC yet.
+- Windows Sandbox, `e6f05685`: real update 0.7.0 to 0.7.1, silent, in the Setup window and with the window closed before: the window came back each time.
 - Earlier full run at `a9824a3d`: 2917 passed, 0 failed; clippy clean; conformance 44 passed, 0 failed.
 - Optiplex, first pass with `1f5335df`: update from 0.7.0, refused downgrade, pause by an AI client, menus, export, long rule prompt, text recognition in five languages, Lite install, guide, search, MCP tools and greyed settings passed.
 - Optiplex, `79742fc1`: update over a running agent with settings, history and keys kept, and hand checks 116 to 126 passed. The replay start test (5 of 5 clean) ran on `e53c6df0`. Not checked: the reset question over an open Settings list. Known: when an old key file is put back while the page asks for a new passphrase, the two boxes can stay for up to about 40 s; a text typed there is refused and the file stays.
