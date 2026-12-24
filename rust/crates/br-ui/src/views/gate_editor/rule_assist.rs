@@ -500,7 +500,7 @@ pub fn render_dialog(
                     .w_full(),
                 )
                 .when_some(assist.error.clone(), |d, err| {
-                    d.child(caption(err).text_color(t.system_critical))
+                    d.child(crate::fluent::controls::dialog_error(err, t))
                 });
             render_content_dialog(
                 "gate-assist-compose",

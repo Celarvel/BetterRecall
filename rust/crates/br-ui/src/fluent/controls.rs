@@ -538,6 +538,9 @@ impl RenderOnce for FluentButton {
                 });
         }
 
+        if !disabled && focus_handle.is_focused(window) {
+            base = base.child(focus_mark(&focus_handle));
+        }
         if let Some(child) = self.child {
             base.child(child)
         } else if let Some(label) = self.label {
@@ -2259,15 +2262,17 @@ pub(crate) type DialogHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 struct ModalFrame {
     modal: bool,
+    question: bool,
     dialog: bool,
     opacity: f32,
     faded_out: bool,
     return_focus: Option<FocusHandle>,
+    serial: u64,
 }
 
 impl Default for ModalFrame {
     fn default() -> Self {
-        Self { modal: false, dialog: false, opacity: 1.0, faded_out: false, return_focus: None }
+        Self { modal: false, question: false, dialog: false, opacity: 1.0, faded_out: false, return_focus: None, serial: 0 }
     }
 }
 
@@ -2293,8 +2298,10 @@ impl ModalFrames {
         self.drawing = Some(win);
         let f = self.frame(win);
         f.modal = false;
+        f.question = false;
         f.dialog = false;
         f.opacity = 1.0;
+        f.serial += 1;
     }
 
     fn is_closing(&self, win: gpui::WindowId) -> bool {
@@ -2317,10 +2324,30 @@ thread_local! {
         std::cell::RefCell::new(std::collections::HashSet::new());
     static DIALOG_SCROLLS: std::cell::RefCell<std::collections::HashMap<&'static str, gpui::ScrollHandle>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
+    static BODY_SEEN: std::cell::RefCell<BodySeen> = std::cell::RefCell::new(BodySeen::default());
+    static BODY_REVEAL: std::cell::RefCell<std::collections::HashMap<DialogKey, BodyReveal>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
     static TAB_ACTIONS: std::cell::RefCell<Option<TabActions>> = const { std::cell::RefCell::new(None) };
 
     static TOP_TRAP: std::cell::RefCell<std::collections::HashMap<gpui::WindowId, (FocusHandle, FocusHandle)>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+type Span = (f32, f32);
+
+#[derive(Default)]
+struct BodySeen {
+    focus: Option<(gpui::WeakFocusHandle, Span)>,
+    error: Option<(SharedString, Span)>,
+}
+
+#[derive(Default)]
+struct BodyReveal {
+    serial: u64,
+    focus: Option<gpui::WeakFocusHandle>,
+    error: Option<SharedString>,
+    want_focus: bool,
+    want_error: bool,
 }
 
 type TabActions = Rc<Vec<(Box<dyn gpui::Action>, bool)>>;
@@ -2381,6 +2408,7 @@ pub fn restore_dialog_focus_in(root: &FocusHandle, window: &mut Window, cx: &mut
 }
 
 pub fn forget_window(window: gpui::WindowId) {
+    BODY_REVEAL.with(|m| m.borrow_mut().retain(|(w, _), _| *w != window));
     modals(|m| m.forget(window));
 }
 
@@ -2452,6 +2480,101 @@ fn scroll_dialog(scroll: &gpui::ScrollHandle, key: &str) -> bool {
     };
     scroll.set_offset(gpui::point(at.x, px(-top)));
     true
+}
+
+const DIALOG_REVEAL_PAD: f32 = 8.0;
+
+fn reveal_top(top: f32, view: f32, max: f32, must: Span, also: Option<Span>) -> f32 {
+    let pad = |s: Span| (s.0 - DIALOG_REVEAL_PAD, s.1 + DIALOG_REVEAL_PAD);
+    let (from, to) = also
+        .map(|a| pad((must.0.min(a.0), must.1.max(a.1))))
+        .filter(|(from, to)| to - from <= view)
+        .unwrap_or_else(|| pad(must));
+    let at = if from < top || to - from > view {
+        from
+    } else if to > top + view {
+        to - view
+    } else {
+        top
+    };
+    at.clamp(0.0, max.max(0.0))
+}
+
+fn span_of(bounds: Bounds<Pixels>) -> Span {
+    (f32::from(bounds.top()), f32::from(bounds.bottom()))
+}
+
+fn focus_mark(focus: &FocusHandle) -> impl IntoElement {
+    let focus = focus.downgrade();
+    canvas(
+        move |bounds, _, _| BODY_SEEN.with(|s| s.borrow_mut().focus = Some((focus, span_of(bounds)))),
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
+pub fn dialog_error(text: impl Into<SharedString>, t: &FluentTheme) -> Div {
+    let text: SharedString = text.into();
+    caption(text.clone()).relative().text_color(t.system_critical).child(
+        canvas(
+            move |bounds, _, _| BODY_SEEN.with(|s| s.borrow_mut().error = Some((text, span_of(bounds)))),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0(),
+    )
+}
+
+fn want_reveal(id_prefix: &'static str, window: &Window, error: bool) {
+    BODY_REVEAL.with(|m| {
+        if let Some(r) = m.borrow_mut().get_mut(&(window_id(window), id_prefix)) {
+            if error {
+                r.want_error = true;
+            } else {
+                r.want_focus = true;
+            }
+        }
+    });
+}
+
+fn reveal_in_body(id_prefix: &'static str, scroll: &gpui::ScrollHandle, window: &Window) {
+    let seen = BODY_SEEN.with(|s| std::mem::take(&mut *s.borrow_mut()));
+    let win = window_id(window);
+    let serial = modals(|m| m.frame(win).serial);
+    let (focus, focus_at) = seen.focus.unzip();
+    let (error, error_at) = seen.error.unzip();
+    let (opened, want_error, want_focus) = BODY_REVEAL.with(|m| {
+        let mut m = m.borrow_mut();
+        let old = m.remove(&(win, id_prefix)).filter(|r| serial <= r.serial + 2);
+        let opened = old.is_none();
+        let old = old.unwrap_or_default();
+        let want_error = error.is_some() && (old.want_error || error != old.error);
+        let want_focus = !opened && focus.is_some() && (old.want_focus || focus != old.focus);
+        m.insert((win, id_prefix), BodyReveal { serial, focus, error, ..Default::default() });
+        (opened, want_error, want_focus)
+    });
+    let at = scroll.offset();
+    let shown = -f32::from(at.y);
+    let view = scroll.bounds();
+    let in_body = |s: Span| {
+        let by = shown - f32::from(view.top());
+        (s.0 + by, s.1 + by)
+    };
+    let (focus_at, error_at) = (focus_at.map(in_body), error_at.map(in_body));
+    let (must, also) = match (error_at, focus_at) {
+        (Some(e), f) if want_error => (Some(e), f),
+        (e, Some(f)) if want_focus => (Some(f), e),
+        _ => (None, None),
+    };
+    let from = if opened { 0.0 } else { shown };
+    let to = must.map_or(from, |must| {
+        reveal_top(from, f32::from(view.size.height), f32::from(scroll.max_offset().y), must, also)
+    });
+    if (to - shown).abs() > 0.5 {
+        scroll.set_offset(gpui::point(at.x, px(-to)));
+        window.request_animation_frame();
+    }
 }
 
 fn ensure_dialog_trap(id_prefix: &'static str, use_default_btn: bool, window: &mut Window, cx: &mut App) {
@@ -2576,6 +2699,10 @@ pub fn note_modal() {
 
 pub fn modal_shown(window: &Window) -> bool {
     modals(|m| m.frame(window_id(window)).modal)
+}
+
+pub fn question_shown(window: &Window) -> bool {
+    modals(|m| m.frame(window_id(window)).question)
 }
 
 fn dialog_shown(window: &Window) -> bool {
@@ -2897,6 +3024,7 @@ fn render_content_dialog_with(
     let exit = closing_frame(id_prefix);
     modals(|m| {
         if let Some(d) = m.drawn() {
+            d.question = true;
             d.faded_out = false;
             if let Some((f, _)) = exit {
                 d.opacity = d.opacity.min(f);
@@ -2923,7 +3051,22 @@ fn render_content_dialog_with(
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(scroll)
+            .child(
+                canvas(|_, _, _| BODY_SEEN.with(|s| *s.borrow_mut() = BodySeen::default()), |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_0(),
+            )
             .child(body_el)
+            .child({
+                let scroll = scroll.clone();
+                canvas(move |_, window, _| reveal_in_body(id_prefix, &scroll, window), |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_0()
+            })
             .into_any_element()
     } else {
         body_el
@@ -3005,9 +3148,19 @@ fn render_content_dialog_with(
     }
     if let Some(scroll) = DIALOG_SCROLLS.with(|m| m.borrow().get(id_prefix).cloned()) {
         backdrop = backdrop.on_key_down(move |ev: &KeyDownEvent, window, cx| {
-            if !ev.keystroke.modifiers.modified() && scroll_dialog(&scroll, &ev.keystroke.key) {
+            let m = &ev.keystroke.modifiers;
+            if !m.modified() && scroll_dialog(&scroll, &ev.keystroke.key) {
                 window.refresh();
                 cx.stop_propagation();
+            }
+        });
+        backdrop = backdrop.capture_key_down(move |ev: &KeyDownEvent, window, _| {
+            let m = &ev.keystroke.modifiers;
+            match ev.keystroke.key.as_str() {
+                _ if m.control || m.alt || m.platform => {}
+                "enter" => want_reveal(id_prefix, window, true),
+                key if scrolled_by_key(key, 0.0, 0.0, 0.0).is_none() => want_reveal(id_prefix, window, false),
+                _ => {}
             }
         });
     }
@@ -4384,6 +4537,7 @@ pub fn render_fluent_text_box(
                     t.text_control_border_bottom_rest
                 }),
         )
+        .when(focused, |d| d.child(focus_mark(&gpui::Focusable::focus_handle(state.read(cx), cx))))
 }
 
 pub fn render_fluent_text_area(
@@ -4667,6 +4821,7 @@ impl RenderOnce for FluentCheckBox {
                     })
             })
             .child(box_el)
+            .when(!disabled && focus_handle.is_focused(window), |d| d.child(focus_mark(&focus_handle)))
             .when_some(self.label, |d, lbl| {
                 d.child(body(lbl).text_color(if disabled {
                     t.text_disabled
@@ -4719,6 +4874,17 @@ mod tests {
         assert_eq!((row("down", None), row("down", Some(19)), row("up", Some(0))), (Some(0), Some(19), Some(0)));
         assert_eq!((row("pagedown", Some(15)), row("pageup", Some(5)), row("end", Some(1))), (Some(19), Some(0), Some(19)));
         assert_eq!((row("a", Some(1)), super::list_step("down", None, 0, 8)), (None, None));
+    }
+
+    #[test]
+    fn a_low_dialog_shows_its_error_and_the_focused_field() {
+        let _why = br_testwhy::why!("0.7.1 Optiplex: after a wrong password in a small window the error line was below the visible part, and Tab went into fields out of sight; the dialog scrolls to them");
+        let (field, error) = ((60.0, 92.0), (230.0, 262.0));
+        assert_eq!(super::reveal_top(0.0, 240.0, 30.0, error, Some(field)), 30.0, "both fit");
+        assert_eq!(super::reveal_top(0.0, 150.0, 120.0, error, Some(field)), 120.0, "a new error comes first");
+        assert_eq!(super::reveal_top(120.0, 150.0, 120.0, field, Some(error)), 52.0, "then the field that gets the keys");
+        assert_eq!(super::reveal_top(20.0, 150.0, 120.0, field, None), 20.0, "what is in view does not move");
+        assert_eq!(super::reveal_top(0.0, 40.0, 300.0, (100.0, 200.0), None), 92.0, "a long error starts at its first line");
     }
 
     #[test]

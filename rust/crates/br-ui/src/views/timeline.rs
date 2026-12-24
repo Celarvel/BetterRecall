@@ -115,6 +115,12 @@ fn first_valid_day_start(
     br_contracts::first_valid_local(day.and_hms_opt(0, 0, 0)?, resolve)
 }
 
+const WAITING_REACH_SECS: i64 = 600;
+
+fn waiting_may_be_from(period_end: DateTime<Utc>, now: DateTime<Utc>, wait_secs: Option<i64>) -> bool {
+    wait_secs.is_none_or(|wait| (now - period_end).num_seconds() < wait.max(WAITING_REACH_SECS))
+}
+
 pub(crate) fn local_day_utc_bounds(day: NaiveDate) -> (DateTime<Utc>, DateTime<Utc>) {
     let resolve = |t: chrono::NaiveDateTime| {
         Local
@@ -153,6 +159,7 @@ pub struct TimelineView {
     busy: bool,
     error_message: Option<String>,
     pending_count: i64,
+    pending_wait: Option<i64>,
     truncated: bool,
     card_menu: Option<CardMenuState>,
     dialog: Option<TimelineDialog>,
@@ -227,6 +234,7 @@ impl TimelineView {
             busy: false,
             error_message: None,
             pending_count: 0,
+            pending_wait: None,
             filter: TimelineFilter::default(),
             filter_open: None,
             filter_hi: None,
@@ -495,6 +503,7 @@ impl TimelineView {
         self.card_menu = None;
         let st = self.agent.status();
         self.pending_count = i64::from(st.queue.pending);
+        self.pending_wait = st.index_queue.as_ref().and_then(|q| q.wait_secs);
         if st.locked {
             self.busy = false;
             self.locked = true;
@@ -1075,7 +1084,9 @@ impl TimelineView {
             return String::new();
         }
         if count == 0 {
-            if self.pending_count > 0 {
+            let (day_start, day_end) = local_day_utc_bounds(self.day);
+            let end = self.selected_hour.map_or(day_end, |h| day_start + chrono::Duration::hours(i64::from(h) + 1));
+            if self.pending_count > 0 && waiting_may_be_from(end, self.agent.now(), self.pending_wait) {
                 trf(
                     "Nothing indexed in this period yet. {0} captures are waiting to be indexed.",
                     &[&format_int_commas(self.pending_count)],
@@ -2438,6 +2449,17 @@ mod tests {
         let now = agent.now();
         let meta = agent.timeline(now - chrono::Duration::days(7), now, 1).unwrap().remove(0);
         CaptureItem::from_meta(&meta, now)
+    }
+
+    #[test]
+    fn a_past_day_does_not_claim_the_captures_that_wait_now() {
+        let _why = br_testwhy::why!("0.8.0 text review: a past day without captures said 'Nothing indexed in this period yet' because of captures from the last minutes; only a period they can be from says so");
+        let now = Utc::now();
+        let ago = |h: i64| now - chrono::Duration::hours(h);
+        assert!(waiting_may_be_from(ago(-3), now, Some(20)), "today");
+        assert!(!waiting_may_be_from(ago(30), now, Some(20)), "a past day, short queue");
+        assert!(waiting_may_be_from(ago(1), now, Some(7200)), "a long queue reaches back");
+        assert!(waiting_may_be_from(ago(30), now, None), "nothing is being indexed: the age is unknown");
     }
 
     #[test]

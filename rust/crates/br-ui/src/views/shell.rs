@@ -62,6 +62,12 @@ use crate::views::update_page::SettingsChangedCallback;
 
 pub type ShowLauncherCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 
+const DIALOG_PAGE_MIN_H: f32 = 640.0;
+
+fn fold_banners(dialog: bool, folded: bool, page_h: f32) -> bool {
+    dialog && (folded || page_h < DIALOG_PAGE_MIN_H)
+}
+
 fn banner_stack_max_h(viewport_h: f32) -> f32 {
     let host_h = (viewport_h - crate::fluent::title_bar::FLUENT_TITLE_BAR_HEIGHT).max(0.0);
     (host_h * 0.25).max((host_h * 0.5).min(216.0))
@@ -112,6 +118,7 @@ pub struct MainShell {
     offline_bar_closed: bool,
     store_bar_closed: bool,
     banner_scroll: gpui::ScrollHandle,
+    banners_folded: bool,
     closed_warnings: Vec<(String, std::time::Instant)>,
     reindex_dismissed: bool,
     last_reindex: Option<crate::mock::ReindexStatus>,
@@ -575,6 +582,7 @@ impl MainShell {
             offline_bar_closed: false,
             store_bar_closed: false,
             banner_scroll: gpui::ScrollHandle::new(),
+            banners_folded: false,
             closed_warnings: Vec::new(),
             reindex_dismissed: false,
             last_reindex: None,
@@ -1940,7 +1948,7 @@ impl Render for MainShell {
             }
         }
         let warnings: Vec<WarningBanner> = if show_banners && !is_offline {
-            let lite = st.warnings.iter().any(|c| c == "ocr-missing")
+            let lite = st.warnings.iter().any(|c| matches!(c.as_str(), "ocr-missing" | "ocr-missing-saving" | "ocr-windows-language-saving"))
                 && !crate::views::edition::is_on(br_contracts::Feature::InstantReplay, &self.agent.settings());
             warning_banners(&st.warnings, win_build)
                 .into_iter()
@@ -2553,6 +2561,7 @@ impl Render for MainShell {
             shell_settings.inference.fake,
             br_core::install_integrity::is_release_build(),
         );
+        let folded = self.banners_folded;
         let page_area = div()
             .flex_1()
             .min_w_0()
@@ -2570,7 +2579,27 @@ impl Render for MainShell {
                 }
                 d.child(self.render_donate(&t, cx))
             })
-            .when_some(bench_question, |d, q| d.child(q));
+            .when_some(bench_question, |d, q| d.child(q))
+            .child({
+                let shell = cx.entity().downgrade();
+                gpui::canvas(
+                    move |bounds, window, cx| {
+                        let dialog = crate::fluent::controls::question_shown(window);
+                        let fold = fold_banners(dialog, folded, f32::from(bounds.size.height));
+                        if fold != folded {
+                            window.defer(cx, move |_, cx| {
+                                let _ = shell.update(cx, |this, cx| {
+                                    this.banners_folded = fold;
+                                    cx.notify();
+                                });
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0()
+            });
         let content_host = v_flex()
             .id("content-host")
             .size_full()
@@ -2597,6 +2626,7 @@ impl Render for MainShell {
                         .pt(px(9.0))
                         .px(px(24.0))
                         .flex_shrink_0()
+                        .when(folded, |d| d.pt(px(0.0)).h_0().overflow_hidden())
                         .child(bar.closable(false).available_width(bar_avail_w)),
                 )
             })
@@ -2606,6 +2636,7 @@ impl Render for MainShell {
                         .pt(px(9.0))
                         .px(px(24.0))
                         .flex_shrink_0()
+                        .when(folded, |d| d.pt(px(0.0)).h_0().overflow_hidden())
                         .child(
                             FluentInfoBar::new(
                                 "main-fake-inference-bar",
@@ -2632,6 +2663,7 @@ impl Render for MainShell {
                             .w_full()
                             .flex_shrink_0()
                             .max_h(px(banner_stack_max_h(f32::from(window.viewport_size().height))))
+                            .when(folded, |d| d.max_h(px(0.0)).overflow_hidden())
                             .tab_group()
                             .child(banner_stack)
                             .child(
@@ -3299,6 +3331,10 @@ fn without_replays(mut w: WarningBanner) -> WarningBanner {
     if w.code == "ocr-missing" {
         w.message = tr("Text recognition cannot run: its model (OCR) is not installed. Download it in Settings > Inference & Performance > Models.").to_string();
     }
+    if matches!(w.code.as_str(), "ocr-missing-saving" | "ocr-windows-language-saving") {
+        let windows = w.code == "ocr-windows-language-saving";
+        w.message = crate::views::protections::no_reader_text(windows, true, false).to_string();
+    }
     w
 }
 
@@ -3352,25 +3388,25 @@ pub fn warning_banners(codes: &[String], build: u32) -> Vec<WarningBanner> {
             ),
             "ocr-missing" => (
                 tr("New screens are not being saved").to_string(),
-                crate::views::protections::no_reader_text(false, false).to_string(),
+                crate::views::protections::no_reader_text(false, false, true).to_string(),
                 true,
                 false,
             ),
             "ocr-windows-language" => (
                 tr("New screens are not being saved").to_string(),
-                crate::views::protections::no_reader_text(true, false).to_string(),
+                crate::views::protections::no_reader_text(true, false, true).to_string(),
                 true,
                 false,
             ),
             "ocr-missing-saving" => (
                 tr("Screens are saved without text redaction").to_string(),
-                crate::views::protections::no_reader_text(false, true).to_string(),
+                crate::views::protections::no_reader_text(false, true, true).to_string(),
                 true,
                 false,
             ),
             "ocr-windows-language-saving" => (
                 tr("Screens are saved without text redaction").to_string(),
-                crate::views::protections::no_reader_text(true, true).to_string(),
+                crate::views::protections::no_reader_text(true, true, true).to_string(),
                 true,
                 false,
             ),
@@ -3580,6 +3616,15 @@ mod warning_banner_tests {
     }
 
     #[test]
+    fn banners_make_room_for_a_dialog_in_a_small_page() {
+        let _why = br_testwhy::why!("0.7.1 Optiplex: at 516x488 with a banner above and 'Newer models are installed' below, Change password had only its two buttons left; the banners fold while a dialog is open and come back when it closes");
+        assert!(fold_banners(true, false, 112.0), "room between two banners");
+        assert!(fold_banners(true, true, 900.0), "stays folded while the dialog is open");
+        assert!(!fold_banners(false, true, 400.0), "comes back when the dialog closes");
+        assert!(!fold_banners(true, false, 700.0), "a tall page keeps its banners");
+    }
+
+    #[test]
     fn a_small_window_leaves_room_for_a_whole_banner_u3() {
         let _why = br_testwhy::why!("U3: at 480 px height the banner stack was capped at a quarter of the window (108 px), so the last lines of nearly every banner were hidden behind the status bar; the cap is up to 216 px and at most half of a small window");
         assert!(banner_stack_max_h(480.0) >= 205.0, "a German banner with five lines and a button");
@@ -3742,6 +3787,17 @@ mod warning_banner_tests {
         assert_eq!("New screens are not being saved", b[0].title);
         assert!(!b[0].message.contains("replay") && b[0].message.contains("Settings > Inference & Performance > Models"));
         assert_eq!(failing, b[1].message);
+    }
+
+    #[test]
+    fn the_banner_names_readable_replays_only_where_they_exist() {
+        let _why = br_testwhy::why!("0.8.0: with 'Save only with text recognition' off and no text recognition the red banner named only saved pictures, but saved replays are readable too; Lite has no replays and keeps the text without them");
+        for code in ["ocr-missing-saving", "ocr-windows-language-saving"] {
+            let b = banners(&[code.to_string()]).remove(0);
+            assert!(b.message.contains("saved pictures and saved replays"), "{}", b.message);
+            let lite = without_replays(b);
+            assert!(lite.message.contains("saved pictures") && !lite.message.contains("replays"), "{}", lite.message);
+        }
     }
 
     #[test]
