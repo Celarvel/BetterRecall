@@ -1534,19 +1534,19 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "security.backgroundRelockMin", group: "security", kind: SettingKind::IntChoice,
         label: "Relock after closing or minimizing",
-        description: Some("Time after BetterRecall is closed to the tray or minimized. Instant locks as soon as you close or minimize it."),
+        description: Some("Time after BetterRecall is closed to the tray or minimized. Instant locks as soon as you close or minimize it. AI apps and scripts can go on reading while \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" is on."),
         min: None, max: None, choices: CHOICES_BG_RELOCK, warning: None, enabled_when: None,
     },
     SettingDescriptor {
         key: "security.unlockTimeoutMin", group: "security", kind: SettingKind::Int,
         label: "MCP and command line stay unlocked for (minutes)",
-        description: Some("After each unlock, AI apps and scripts can read your history this long, whether or not BetterRecall is in front."),
+        description: Some("While \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" is on, this time does not stop AI apps and scripts: they can read your history until you press Lock or the panic key. While it is off, they can read it this long after each unlock."),
         min: Some(1.0), max: Some(1440.0), choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
         key: "security.lockOnSessionLock", group: "security", kind: SettingKind::Bool,
         label: "Lock when the PC is locked",
-        description: None,
+        description: Some("AI apps and scripts can go on reading while \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" is on."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
