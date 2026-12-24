@@ -17,7 +17,7 @@ use crate::fluent::controls::{FluentButton, dialog_error, fluent_card};
 use crate::fluent::tokens::FluentTheme;
 use crate::fluent::typography::{body, caption};
 use crate::i18n::{tr, trf, trn};
-use crate::mock::{AgentApi, AgentErrorKind, ReadAccessChange, ReadAccessRow, ReadAccessState, WaitingProgram};
+use crate::mock::{AgentApi, AgentErrorKind, ReadAccessChange, ReadAccessRow, ReadAccessState};
 use crate::views::bypass::row;
 use crate::views::presence::{PresenceCall, PresencePrompt};
 
@@ -94,9 +94,12 @@ impl ProgramAccessView {
         if self.busy {
             return;
         }
+        self.run(Arc::new(move |agent| agent.read_access_change(change, &id).map(|_| ())), window, cx);
+    }
+
+    fn run(&mut self, call: PresenceCall, window: &mut Window, cx: &mut Context<Self>) {
         self.busy = true;
         self.error = None;
-        let call: PresenceCall = Arc::new(move |agent| agent.read_access_change(change, &id).map(|_| ()));
         PresencePrompt::call_with_presence(
             |v: &mut Self| &mut v.presence,
             self.agent.clone(),
@@ -106,6 +109,46 @@ impl ProgramAccessView {
             cx,
         );
         cx.notify();
+    }
+
+    fn pause_row(&self, s: &ReadAccessState, t: &FluentTheme, cx: &mut Context<Self>) -> AnyElement {
+        row(t)
+            .flex_wrap()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(180.0))
+                    .gap(px(2.0))
+                    .child(
+                        body(trf("BetterRecall is not asking about new programs, {0}", &[&minutes_left(s.paused_minutes)]))
+                            .text_color(t.text_primary),
+                    )
+                    .child(
+                        caption(tr("3 questions were denied or not answered. New programs are refused until then. Programs you allowed keep working."))
+                            .text_color(t.text_secondary),
+                    )
+                    .when(s.held_more > 0, |d| {
+                        d.child(
+                            caption(trn(
+                                s.held_more as i64,
+                                "1 more program was refused and is not listed.",
+                                "{0} more programs were refused and are not listed.",
+                            ))
+                            .text_color(t.text_secondary),
+                        )
+                    }),
+            )
+            .child(
+                FluentButton::new("program-access-resume")
+                    .label(tr("Ask again now"))
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if !this.busy {
+                            this.run(Arc::new(|agent| agent.read_access_resume().map(|_| ())), window, cx);
+                        }
+                    })),
+            )
+            .into_any_element()
     }
 
     pub fn render_dialogs(&self, t: &FluentTheme, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -196,13 +239,15 @@ pub fn minutes_left(n: i64) -> String {
     trn(n.max(1), "1 minute left", "{0} minutes left")
 }
 
-fn row_actions(r: &ReadAccessRow) -> Vec<(ReadAccessChange, &str)> {
+fn row_actions(r: &ReadAccessRow, waiting: bool) -> Vec<(ReadAccessChange, &str)> {
     let id = r.id.as_str();
     let mut out = Vec::new();
     if r.can_allow {
         out.push((ReadAccessChange::Allow, id));
     }
-    out.push((ReadAccessChange::End, id));
+    if !waiting {
+        out.push((ReadAccessChange::End, id));
+    }
     if r.can_block {
         out.push((ReadAccessChange::Block, id));
     }
@@ -239,7 +284,10 @@ impl Render for ProgramAccessView {
             "Programs that may read your history",
             "Other programs ask before they search or read what BetterRecall saved. This holds for scripts, the command line, the localhost API and AI clients.",
         );
-        let nothing = s.allowed.is_empty() && s.temporary.is_empty() && s.waiting.is_empty() && s.denied.is_empty();
+        if s.paused_minutes > 0 && !locked && !offline {
+            allowed = allowed.child(self.pause_row(&s, &t, cx));
+        }
+        let nothing = s.paused_minutes == 0 && s.allowed.is_empty() && s.temporary.is_empty() && s.waiting.is_empty() && s.denied.is_empty();
         if locked || offline || nothing {
             allowed = allowed.child(row(&t).child(
                 caption(if offline {
@@ -252,29 +300,26 @@ impl Render for ProgramAccessView {
                 .text_color(t.text_secondary),
             ));
         } else {
-            for w in &s.waiting {
-                let (name, acts) = match w {
-                    WaitingProgram::Name(name) => (name, Vec::new()),
-                    WaitingProgram::Row(r) => {
-                        let mut acts = row_actions(r);
-                        acts.retain(|(c, _)| *c != ReadAccessChange::End);
-                        (&r.name, acts)
-                    }
-                };
+            for r in &s.waiting {
                 let note = tr("Waits for your answer.").to_string();
-                allowed = allowed.child(self.line(name, Some(note), &acts, next(), &t, cx));
+                let acts = row_actions(r, true);
+                allowed = allowed.child(self.line(&r.name, Some(note), &acts, next(), &t, cx));
             }
             for r in &s.temporary {
                 let note = trf("Allowed, {0}", &[&minutes_left(r.minutes_left)]);
-                allowed = allowed.child(self.line(&r.name, Some(note), &row_actions(r), next(), &t, cx));
+                allowed = allowed.child(self.line(&r.name, Some(note), &row_actions(r, false), next(), &t, cx));
             }
             for c in &s.allowed {
                 let acts = [(ReadAccessChange::Remove, c.key.as_str()), (ReadAccessChange::Block, c.key.as_str())];
                 allowed = allowed.child(self.line(&c.name, Some(tr("Always allowed").to_string()), &acts, next(), &t, cx));
             }
             for r in &s.denied {
-                let note = trf("Not allowed. No new question yet: {0}", &[&minutes_left(r.minutes_left)]);
-                allowed = allowed.child(self.line(&r.name, Some(note), &row_actions(r), next(), &t, cx));
+                let note = if r.held {
+                    trf("Refused without a question during the pause, {0}", &[&minutes_left(r.minutes_left)])
+                } else {
+                    trf("Not allowed. No new question yet: {0}", &[&minutes_left(r.minutes_left)])
+                };
+                allowed = allowed.child(self.line(&r.name, Some(note), &row_actions(r, false), next(), &t, cx));
             }
         }
 
@@ -312,20 +357,22 @@ mod tests {
 
     #[test]
     fn a_lasting_approval_is_offered_only_when_the_agent_can_give_one() {
-        let _why = br_testwhy::why!("0.8.0 D-26 verified 2026-12-24: a program without a checked identity can be blocked but not allowed for good; without canAllow the page offers no Always allow, and waiting programs come as a name or as a row");
+        let _why = br_testwhy::why!("0.8.0 D-26 verified 2026-12-24: a program without a checked identity can be blocked but not allowed for good; without canAllow the page offers no Always allow, and a waiting program can only be allowed or blocked");
         let state: ReadAccessState = serde_json::from_str(
             r#"{"temporary":[{"id":"r1","name":"a","minutesLeft":3,"mcp":false,"canBlock":true}],
                 "denied":[{"id":"r2","name":"b","minutesLeft":3,"mcp":false,"canBlock":true,"canAllow":true}],
-                "waiting":["c",{"id":"r3","name":"d","minutesLeft":0,"mcp":false,"canBlock":true,"canAllow":true}]}"#,
+                "waiting":[{"id":"r3","name":"d","minutesLeft":0,"mcp":false,"canBlock":true,"canAllow":true,"held":false}],
+                "pausedMinutes":4,"heldMore":2}"#,
         )
         .unwrap();
-        let kinds = |r: &ReadAccessRow| row_actions(r).into_iter().map(|(c, _)| c).collect::<Vec<_>>();
+        let kinds = |r: &ReadAccessRow| row_actions(r, false).into_iter().map(|(c, _)| c).collect::<Vec<_>>();
         assert_eq!(vec![ReadAccessChange::End, ReadAccessChange::Block], kinds(&state.temporary[0]));
         assert_eq!(
             vec![ReadAccessChange::Allow, ReadAccessChange::End, ReadAccessChange::Block],
             kinds(&state.denied[0])
         );
-        assert_eq!(WaitingProgram::Name("c".into()), state.waiting[0]);
-        assert!(matches!(&state.waiting[1], WaitingProgram::Row(r) if r.can_allow));
+        let waiting: Vec<_> = row_actions(&state.waiting[0], true).into_iter().map(|(c, _)| c).collect();
+        assert_eq!(vec![ReadAccessChange::Allow, ReadAccessChange::Block], waiting, "end does not work on an open question");
+        assert_eq!((4, 2), (state.paused_minutes, state.held_more));
     }
 }

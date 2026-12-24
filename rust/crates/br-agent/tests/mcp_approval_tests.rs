@@ -6,7 +6,7 @@
 use br_agent::host::mcp_approval::{
     FluentPromptUi, McpIdentity, McpPrompter, PROMPT_FOOTER, PROMPT_TIMEOUT_MS, ProcFact,
     answer_from_id, answer_id, answer_label, fluent_request_json, prompt_content, prompt_text,
-    reply_from_line, script_host_key, script_of, split_command_line, verified_parent_of, walk_to_client,
+    pinned_script, pinned_script_key, reply_from_line, script_host_key, script_of, split_command_line, verified_parent_of, walk_to_client,
 };
 use br_contracts::mcp_tools::{McpApproval, mcp_tool};
 use br_core::ipc::mcp_gate::{
@@ -513,4 +513,146 @@ fn a_program_behind_the_command_line_is_named_itself() {
     assert!(!copied.via_cli && copied.info.key.is_none() && copied.image.is_empty());
     assert_eq!(McpClientCheck::RelayCopy, copied.info.check);
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn only_a_script_that_is_all_that_runs_gets_a_lasting_key() {
+    let _why = br_testwhy::why!("PRIVACY / N13 (45948a8) and 0.8.0 bypass review 2: 'node -r evil.js app.js' got the lasting key of 'node app.js', and 'cmd /c name' one key per command text; review 2b: 'python -i' and 'powershell -NoExit' read more code from standard input after the script; only a script file with switches known to load no other code gets one");
+    let key = |host: &str, line: &str| pinned_script(host, &args(line));
+    for (host, line) in [
+        ("node.exe", r"node C:\M\App.js --port 1 -r x"),
+        ("node.exe", r"node --no-warnings --max-old-space-size=4096 C:\m\app.js"),
+        ("python3.12.exe", r"python -u -X utf8 -Wignore C:\m\app.js -m x"),
+        ("py.exe", r"py -3.12 C:\m\app.js"),
+        ("powershell.exe", r"powershell -NoProfile -ExecutionPolicy Bypass -File C:\m\app.js"),
+        ("pwsh.exe", r"pwsh -nop C:\m\app.js"),
+        ("cscript.exe", r"cscript //nologo C:\m\app.js"),
+    ] {
+        assert_eq!(Some(r"c:\m\app.js"), key(host, line).as_deref(), "{line}");
+    }
+    for switch in [
+        "-r C:\\e.js", "--require C:\\e.js", "--require=C:\\e.js", "--import C:\\e.js", "--import=C:\\e.js",
+        "--loader C:\\e.js", "--loader=C:\\e.js", "--experimental-loader C:\\e.js", "--experimental-loader=C:\\e.js",
+        "--env-file=C:\\e", "--inspect", "--some-later-switch", "-e x", "--eval=x", "-p x", "--print x",
+    ] {
+        assert_eq!(None, key("node.exe", &format!(r"node {switch} C:\m\app.js")), "{switch}");
+    }
+    for (host, line) in [
+        ("python.exe", r"python -i C:\m\app.py"),
+        ("python.exe", r"python -ui C:\m\app.py"),
+        ("python.exe", r"python -x C:\m\app.py"),
+        ("powershell.exe", r"powershell -NoProfile -NoExit -File C:\m\app.ps1"),
+        ("powershell.exe", r"powershell -InputFormat XML -File C:\m\app.ps1"),
+        ("pwsh.exe", r"pwsh -noexit C:\m\app.ps1"),
+        ("node.exe", r"node -i C:\m\app.js"),
+        ("node.exe", r"node --preserve-symlinks-main C:\m\app.js"),
+        ("node.exe", r"node app.js"),
+        ("node.exe", r"node run C:\m\app.js"),
+        ("python.exe", r"python -m C:\m\app.py"),
+        ("python.exe", r"python -um x C:\m\app.py"),
+        ("python.exe", r"python -c C:\m\app.py"),
+        ("python.exe", r"python -X pycache_prefix=C:\e C:\m\app.py"),
+        ("python.exe", r"python -W error::evil.Name C:\m\app.py"),
+        ("python.exe", r"python - C:\m\app.py"),
+        ("powershell.exe", r"powershell C:\m\app.ps1"),
+        ("powershell.exe", r"powershell -Command C:\m\app.ps1"),
+        ("pwsh.exe", r"pwsh -c C:\m\app.ps1"),
+        ("pwsh.exe", r"pwsh -EncodedCommand C:\m\app.ps1"),
+        ("pwsh.exe", r"pwsh -SettingsFile C:\e.json -File C:\m\app.ps1"),
+        ("cmd.exe", r"cmd /c C:\m\app.cmd"),
+        ("cmd.exe", r"cmd /c myclient"),
+        ("bun.exe", r"bun run C:\m\app.ts"),
+        ("deno.exe", r"deno run C:\m\app.ts"),
+        ("uv.exe", r"uv run C:\m\app.py"),
+        ("cscript.exe", r"cscript C:\m\app.js //E:other"),
+        ("wsl.exe", r"wsl C:\m\app.js"),
+    ] {
+        assert_eq!(None, key(host, line), "{line}");
+    }
+}
+
+#[test]
+fn a_changed_script_loses_its_lasting_key() {
+    let _why = br_testwhy::why!("0.8.0 bypass review 2: the lasting MCP key of a script named only its path, so another script put in its place kept the approval; the content is part of the key");
+    let dir = std::path::PathBuf::from(std::env::var("BR_TEST_TMP").unwrap_or_else(|_| std::env::temp_dir().display().to_string()))
+        .join(format!("pinned-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("app.js");
+    let host = std::path::Path::new(r"C:\node\node.exe");
+    let key = || pinned_script_key(host, "signer:Test|node.exe", &script.display().to_string());
+    assert_eq!(None, key(), "no file, no key");
+    std::fs::write(&script, "one").unwrap();
+    let one = key();
+    assert!(one.is_some() && one == key());
+    std::fs::write(&script, "two").unwrap();
+    assert!(key().is_some() && one != key());
+    let other = |host_key: &str| pinned_script_key(host, host_key, &script.display().to_string());
+    assert!(other("sha256:1").is_some() && other("sha256:1") != other("sha256:2"), "the host counts too");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn running_script_hosts_are_told_apart() {
+    let _why = br_testwhy::why!("0.8.0 bypass review 2: a real cmd /c client had a lasting MCP key that a client in another folder shared");
+    use br_agent::host::mcp_approval::{McpIdentity, describe_caller};
+    use br_agent::native::{get_process_image_path_and_creation, process_parents};
+    let mut c = std::process::Command::new(r"C:\Windows\System32\cmd.exe")
+        .args(["/c", "ping -n 20 127.0.0.1 >nul"])
+        .stdin(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let find = || process_parents().into_iter().find(|(_, (p, e))| *p == c.id() && e.eq_ignore_ascii_case("ping.exe"));
+    let started = std::time::Instant::now();
+    let mut child = find();
+    while child.is_none() && started.elapsed().as_secs() < 10 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        child = find();
+    }
+    let child = child.map(|(pid, _)| pid);
+    let mcp = child.map(|pid| McpIdentity::new(r"C:\nowhere\betterrecall-mcp.exe".into()).resolve(pid as i32));
+    let own = get_process_image_path_and_creation(c.id())
+        .map(|(image, created)| describe_caller(c.id() as i32, created, &image, std::path::Path::new(r"C:\nowhere")));
+    let _ = std::process::Command::new("taskkill").args(["/F", "/T", "/PID", &c.id().to_string()]).output();
+    let _ = c.wait();
+    let mcp = mcp.expect("ping runs under cmd");
+    assert!(mcp.display.contains("cmd"), "{}", mcp.display);
+    assert_eq!(None, mcp.key);
+    assert_eq!(None, own.unwrap().info.key);
+}
+
+#[test]
+fn a_changed_script_host_loses_the_lasting_key() {
+    let _why = br_testwhy::why!("0.8.0 bypass review 2b: the key of a script named only the path of its host, so a changed node.exe kept the approval; the signer or content of the host is part of the key");
+    use br_agent::host::mcp_approval::describe_caller;
+    use br_agent::native::get_process_image_path_and_creation;
+    use std::os::windows::process::CommandExt;
+    let dir = std::path::PathBuf::from(std::env::var("BR_TEST_TMP").unwrap_or_else(|_| std::env::temp_dir().display().to_string()))
+        .join(format!("host-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (host, script) = (dir.join("node.exe"), dir.join("app.js"));
+    std::fs::write(&script, "x").unwrap();
+    std::fs::copy(std::env::current_exe().unwrap(), &host).unwrap();
+    let key = || {
+        let mut c = std::process::Command::new(&host)
+            .args([&script])
+            .creation_flags(windows::Win32::System::Threading::CREATE_SUSPENDED.0)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let who = get_process_image_path_and_creation(c.id())
+            .map(|(image, created)| describe_caller(c.id() as i32, created, &image, std::path::Path::new(r"C:\nowhere")));
+        let _ = c.kill();
+        let _ = c.wait();
+        who.expect("runs").info.key
+    };
+    let first = key();
+    assert!(first.is_some());
+    assert_eq!(first, key());
+    let mut bytes = std::fs::read(&host).unwrap();
+    bytes.extend_from_slice(b"changed");
+    std::fs::write(&host, bytes).unwrap();
+    let changed = key();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(changed.is_some() && first != changed);
 }

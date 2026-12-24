@@ -574,6 +574,8 @@ impl CommandProcessor {
         "Usage: recovery | recovery create | recovery remove | recovery unlock <json>";
     pub const USAGE_BYPASS: &'static str = "Usage: bypass | bypass {\"features\":[...],\"minutes\":5,\"longConfirmed\":false} | bypass off [all|<feature>,<feature>] | bypass end <id>";
     pub const ERR_BYPASS_LONG: &'static str = "Confirm the long time first.";
+    pub const ERR_BYPASS_END_NOT_SAVED: &'static str =
+        "Bypass permissions is off, but this could not be saved. BetterRecall keeps trying.";
     pub const ERR_NO_METHOD: &'static str = "This needs Windows Hello or an unlock password.";
     pub const USAGE_NOTICE: &'static str = "Usage: notice dismiss <code>";
     pub const USAGE_CAPTURE: &'static str = "Usage: capture recheck";
@@ -812,9 +814,10 @@ impl CommandProcessor {
         let chat_for_panic = chat.clone();
         let store_for_panic = deps.store.clone();
         let settings_for_panic = deps.settings.clone();
+        let store_ends_panic = deps.store.clone();
         guards.push(deps.agent.on_panicked(Arc::new(move || {
             settings_for_panic.bypass().end_all();
-            if let Err(e) = settings_for_panic.end_bypass(&BypassFeature::ALL) {
+            if let Err(e) = settings_for_panic.end_bypass(&BypassFeature::ALL, store_ends_panic().as_deref()) {
                 Log::warn_err("panic: bypass end not saved, tried again", &e);
             }
             pipe_epoch_panic.fetch_add(1, Ordering::AcqRel);
@@ -4678,7 +4681,7 @@ impl CommandProcessor {
 
     fn end_all_bypass(&self) {
         self.d.settings.bypass().end_all();
-        if let Err(e) = self.d.settings.end_bypass(&BypassFeature::ALL) {
+        if let Err(e) = self.d.settings.end_bypass(&BypassFeature::ALL, (self.d.store)().as_deref()) {
             Log::warn_err("bypass: end not saved, tried again", &e);
         }
     }
@@ -4700,13 +4703,10 @@ impl CommandProcessor {
         (!self.recent(&self.last_identity)).then(|| Self::err_presence_required(&[key]))
     }
 
-    // PRIVACY: both lists let a program read without the question. A PC without Windows Hello and password can still limit the pipe to chosen programs.
+    // PRIVACY: a listed reader is never asked about again. ipc.allowClients only limits who may connect.
     fn new_reader_error(&self, old: &Settings, new: &Settings) -> Option<String> {
-        if new.ipc.read_clients.iter().any(|c| !old.ipc.read_clients.contains(c)) {
-            return self.identity_error("ipc.readClients");
-        }
-        let added = new.ipc.allow_clients.iter().any(|c| !old.ipc.allow_clients.contains(c));
-        if added && self.can_check_identity() { self.identity_error("ipc.allowClients") } else { None }
+        let added = new.ipc.read_clients.iter().any(|c| !old.ipc.read_clients.contains(c));
+        if added { self.identity_error("ipc.readClients") } else { None }
     }
 
     fn bypass_verb(&self, s: &ClientSession, rest: &str) -> Reply {
@@ -4742,14 +4742,14 @@ impl CommandProcessor {
                 }
             }
         };
-        let saved = self.d.settings.end_bypass(&features);
+        let saved = self.d.settings.end_bypass(&features, (self.d.store)().as_deref());
         self.audit(s, &format!("bypass off {}", bypass_ids(&features)), 1, "");
         self.d.agent.on_warnings_changed();
         match saved {
             Ok(()) => self.bypass_reply(),
             Err(e) => {
                 Log::warn_err("bypass: end not saved, tried again", &e);
-                self.bypass_reply()
+                Reply::err(Self::ERR_BYPASS_END_NOT_SAVED)
             }
         }
     }
@@ -4803,8 +4803,19 @@ impl CommandProcessor {
         };
         self.audit(s, &format!("bypass on {} {how_long}", bypass_ids(&features)), 1, "");
         self.after_settings_change(s, &before, &self.settings(), &[BYPASS_KEY]);
+        self.forget_bypass_ends(&features, epoch);
         self.d.agent.on_warnings_changed();
         self.bypass_reply()
+    }
+
+    fn forget_bypass_ends(&self, features: &[BypassFeature], epoch: u64) {
+        let (Some(home), Some(db)) = (&self.d.home, (self.d.store)()) else {
+            return;
+        };
+        let signed = crate::settings_guard::bypass_signed(home, &self.d.keys, &self.d.settings, &db, features);
+        if !signed || !self.d.settings.forget_bypass_ends(features, &db, epoch) {
+            Log::warn("bypass: older ends kept, it may be off after a restart");
+        }
     }
 
     // PRIVACY: confirm-presence is accepted only over the trusted UI pipe and gates weakening privacy settings for 60 seconds.

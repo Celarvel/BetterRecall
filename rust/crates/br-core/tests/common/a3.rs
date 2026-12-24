@@ -621,7 +621,8 @@ impl AgentControl for FakeAgent {
         if let Some(caller) = self.outside.lock().unwrap().clone() {
             return caller;
         }
-        let Some(key) = self.gate_caller_key.lock().unwrap().clone() else {
+        let known = is_test_program(image).then(|| TEST_READER_KEY.to_string());
+        let Some(key) = self.gate_caller_key.lock().unwrap().clone().or(known) else {
             return br_core::ipc::gate_callers::OutsideCaller {
                 image: image.to_string(),
                 ..br_core::ipc::gate_callers::OutsideCaller::unknown()
@@ -1205,7 +1206,13 @@ pub fn let_test_programs_read(settings: &SettingsStore) {
     if settings.load_error().is_some() {
         return;
     }
+    let list = serde_json::json!([{ "key": TEST_READER_KEY, "name": "test program" }]);
+    assert_eq!(None, settings.try_update(&serde_json::json!({ "ipc": { "readClients": list } })));
+}
+
+pub const TEST_READER_KEY: &str = "signer:Test|reader.exe";
+
+fn is_test_program(image: &str) -> bool {
     let me = std::env::current_exe().unwrap();
-    let list = serde_json::json!([r"C:\tools\client.exe", me.to_string_lossy()]);
-    assert_eq!(None, settings.try_update(&serde_json::json!({ "ipc": { "allowClients": list } })));
+    image.eq_ignore_ascii_case(r"C:\tools\client.exe") || image.eq_ignore_ascii_case(&me.to_string_lossy())
 }

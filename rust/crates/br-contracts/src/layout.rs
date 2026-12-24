@@ -317,6 +317,10 @@ impl DataPaths {
         home.join("keys").join("settings-guard.json")
     }
 
+    pub fn bypass_ended_file(home: &Path) -> PathBuf {
+        home.join("keys").join("bypass-ended.json")
+    }
+
     pub fn gate_dir(home: &Path) -> PathBuf {
         home.join("gate")
     }

@@ -1070,13 +1070,7 @@ pub struct ReadAccessRow {
     pub mcp: bool,
     pub can_block: bool,
     pub can_allow: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-#[serde(untagged)]
-pub enum WaitingProgram {
-    Name(String),
-    Row(ReadAccessRow),
+    pub held: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
@@ -1094,7 +1088,9 @@ pub struct ReadAccessState {
     pub blocked_now: Vec<BlockedProcess>,
     pub temporary: Vec<ReadAccessRow>,
     pub denied: Vec<ReadAccessRow>,
-    pub waiting: Vec<WaitingProgram>,
+    pub waiting: Vec<ReadAccessRow>,
+    pub paused_minutes: i64,
+    pub held_more: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

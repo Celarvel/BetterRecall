@@ -1640,6 +1640,12 @@ impl AgentApi for MockAgent {
         Ok(self.state.lock().unwrap().access.reads.clone())
     }
 
+    fn read_access_resume(&self) -> Result<ReadAccessState, AgentError> {
+        let mut st = self.state.lock().unwrap();
+        st.access.resume();
+        Ok(st.access.reads.clone())
+    }
+
     fn read_access_change(&self, change: ReadAccessChange, id: &str) -> Result<ReadAccessState, AgentError> {
         let mut st = self.state.lock().unwrap();
         match change {

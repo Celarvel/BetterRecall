@@ -23,6 +23,7 @@ pub fn sweep_home(home: &Path) -> usize {
         home.join(McpGate::FILE),
         home.join("capture-monitors.txt"),
         DataPaths::settings_guard_file(home),
+        DataPaths::bypass_ended_file(home),
         DataPaths::gate_guard_file(home),
         DataPaths::gate_rules_file(home),
         DataPaths::device_cache(home),

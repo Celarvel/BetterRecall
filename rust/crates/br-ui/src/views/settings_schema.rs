@@ -1631,7 +1631,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "ipc.allowClients", group: "ipc", kind: SettingKind::StringList,
         label: "Allowed programs",
-        description: Some("Full paths. Only these programs can connect, also over the localhost API. Empty allows any program running as you. Each program still asks before it reads your history."),
+        description: Some("Full paths of the programs that may connect. Empty lets any program running as you connect. BetterRecall still asks before a program reads your history."),
         min: None, max: None, choices: &[], warning: None,
         enabled_when: Some(("ipc.enabled", "true")),
     },

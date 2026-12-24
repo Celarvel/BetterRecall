@@ -262,31 +262,10 @@ fn process_id(pid: u32, created: u64) -> String {
 fn describe_program(pid: u32, created: u64, image: &str) -> OutsideCaller {
     let path = Path::new(image);
     let cmd = process_command_line(pid);
-    let mut info = describe(path, cmd.as_deref());
+    let info = describe(path, cmd.as_deref());
     let process = Some(process_id(pid, created));
     if info.check == McpClientCheck::RelayCopy {
         return OutsideCaller { info, process, ..OutsideCaller::unknown() };
-    }
-    // PRIVACY: a pinned script is re-hashed on every call, so a changed script asks again.
-    if info.check == McpClientCheck::ScriptHost {
-        let file = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let script = cmd
-            .as_deref()
-            .map(split_command_line)
-            .and_then(|args| script_of(&file, &args));
-        info.key = match script {
-            Some(script) if info.key.is_some() => {
-                let sp = Path::new(script.trim_matches('"'));
-                sp.is_file()
-                    .then(|| file_sha256(sp))
-                    .flatten()
-                    .map(|sha| script_host_key(path, &format!("{script}\n{sha}")))
-            }
-            _ => None,
-        };
     }
     let once_key = info.key.clone().or_else(|| match cmd {
         Some(cmd) => Some(script_host_key(path, &format!("command line:{cmd}"))),
@@ -317,17 +296,17 @@ fn describe(path: &Path, command_line: Option<&str>) -> McpClientInfo {
         .unwrap_or_default();
     // PRIVACY: Scope script-host approvals to one specific script and never grant persistent approval keys to relay copies.
     if is_script_host(&file) {
-        let script = command_line
-            .map(split_command_line)
-            .and_then(|args| script_of(&file, &args));
-        info.key = match (&info.key, &script) {
-            (Some(_), Some(script)) if script_names_one_program(script) => {
-                Some(script_host_key(path, script))
-            }
-            _ => None,
-        };
+        let args = command_line.map(split_command_line).unwrap_or_default();
+        let pinned = pinned_script(&file, &args);
+        let script = script_of(&file, &args);
+        let loads_more = pinned.is_none()
+            && script.as_deref().is_some_and(|s| s.contains(['\\', '/']) && !s.starts_with("cmd:"));
+        info.key = info.key.zip(pinned).and_then(|(host, s)| pinned_script_key(path, &host, &s));
         info.check = McpClientCheck::ScriptHost;
         info.display = match script {
+            Some(_) if loads_more => {
+                format!("{} running {}", info.display, shorten(&args[1..].join(" "), 120))
+            }
             Some(script) => format!("{} running {}", info.display, shorten(&script, 120)),
             None => format!("{} (a script host)", info.display),
         };
@@ -339,20 +318,107 @@ fn describe(path: &Path, command_line: Option<&str>) -> McpClientInfo {
     info
 }
 
-pub fn script_names_one_program(script: &str) -> bool {
-    if script.starts_with("inline:") {
-        return true;
+// PRIVACY: a lasting approval belongs to the signer or content of the script host and to the content of the script, so a change to either asks again.
+pub fn pinned_script_key(host_image: &Path, host_key: &str, script: &str) -> Option<String> {
+    let path = Path::new(script);
+    let sha = path.is_file().then(|| file_sha256(path)).flatten()?;
+    Some(script_host_key(host_image, &format!("{host_key}\n{script}\n{sha}")))
+}
+
+const NODE_PLAIN: &[&str] = &[
+    "--no-warnings", "--trace-warnings", "--no-deprecation", "--trace-deprecation", "--enable-source-maps",
+    "--trace-uncaught", "--expose-gc", "--use-system-ca",
+];
+const PWSH_PLAIN: &[&str] = &["-noprofile", "-nop", "-nologo", "-noninteractive", "-noni", "-sta", "-mta"];
+const PWSH_WITH_VALUE: &[&str] =
+    &["-executionpolicy", "-ep", "-ex", "-windowstyle", "-w", "-outputformat", "-of"];
+const PYTHON_X_PLAIN: &[&str] = &["utf8", "utf8=0", "utf8=1", "dev", "faulthandler", "importtime", "no_debug_ranges"];
+const PYTHON_W_PLAIN: &[&str] = &["default", "error", "always", "module", "once", "ignore"];
+
+// PRIVACY: the one script file that a script host runs, and only when every switch before it is known to load no other code and to read none from standard input. An unknown switch, code on the command line, a module and a command prompt get no lasting key; neither do hosts that take code from the folder they are started in (bun, deno, uv).
+pub fn pinned_script(host_file: &str, args: &[String]) -> Option<String> {
+    let host = host_file.to_ascii_lowercase();
+    let rest = args.get(1..)?;
+    let script = if host.starts_with("node") {
+        pinned_node(rest)
+    } else if host.starts_with("python") || matches!(host.as_str(), "py.exe" | "pyw.exe") {
+        pinned_python(rest, host.starts_with("py.") || host.starts_with("pyw."))
+    } else if host == "powershell.exe" || host == "pwsh.exe" {
+        pinned_powershell(rest, host == "pwsh.exe")
+    } else if host == "wscript.exe" || host == "cscript.exe" {
+        pinned_wscript(rest)
+    } else {
+        None
+    }?;
+    let b = script.as_bytes();
+    let absolute = (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/'))
+        || script.starts_with("\\\\");
+    absolute.then(|| script.trim().to_lowercase())
+}
+
+fn pinned_node(rest: &[String]) -> Option<&str> {
+    let plain = |a: &str| {
+        NODE_PLAIN.contains(&a) || a.starts_with("--max-old-space-size=") || a.starts_with("--stack-size=")
+    };
+    let script = rest.iter().find(|a| !plain(a))?;
+    (!script.starts_with('-')).then_some(script)
+}
+
+fn pinned_wscript(rest: &[String]) -> Option<&str> {
+    let (switches, words): (Vec<&str>, Vec<&str>) =
+        rest.iter().map(|a| a.as_str()).partition(|a| a.starts_with("//"));
+    let plain = |a: &&str| {
+        let a = a.to_ascii_lowercase();
+        matches!(a.as_str(), "//b" | "//nologo" | "//i") || a.starts_with("//t:")
+    };
+    if switches.iter().all(plain) { words.first().copied() } else { None }
+}
+
+fn pinned_python(rest: &[String], launcher: bool) -> Option<&str> {
+    let mut args = rest.iter().map(|a| a.as_str());
+    loop {
+        let a = args.next()?;
+        let Some(flags) = a.strip_prefix('-') else {
+            return Some(a);
+        };
+        if launcher && flags.starts_with(|c: char| c.is_ascii_digit()) {
+            continue;
+        }
+        if flags.is_empty() {
+            return None;
+        }
+        for (j, c) in flags.char_indices() {
+            if matches!(c, 'W' | 'X') {
+                let tail = &flags[j + 1..];
+                let value = if tail.is_empty() { args.next()? } else { tail };
+                let plain = if c == 'W' { PYTHON_W_PLAIN } else { PYTHON_X_PLAIN };
+                if !plain.contains(&value) {
+                    return None;
+                }
+                break;
+            }
+            if !"bBdEIOPqsSuvR".contains(c) {
+                return None;
+            }
+        }
     }
-    if script.starts_with("module:") {
-        return false;
+}
+
+// PRIVACY: Windows PowerShell takes a bare word as a command, PowerShell 7 as a file.
+fn pinned_powershell(rest: &[String], bare_is_file: bool) -> Option<&str> {
+    let mut args = rest.iter().map(|a| a.as_str());
+    loop {
+        let a = args.next()?;
+        let l = a.to_ascii_lowercase();
+        if matches!(l.as_str(), "-file" | "-f") {
+            return args.next();
+        }
+        if PWSH_WITH_VALUE.contains(&l.as_str()) {
+            args.next()?;
+        } else if !PWSH_PLAIN.contains(&l.as_str()) {
+            return (bare_is_file && !a.starts_with(['-', '/'])).then_some(a);
+        }
     }
-    if let Some(cmd) = script.strip_prefix("cmd:") {
-        return !cmd.contains("betterrecall-mcp");
-    }
-    let s = script.trim_matches('"');
-    let b = s.as_bytes();
-    (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/'))
-        || s.starts_with("\\\\")
 }
 
 pub fn script_host_key(host_image: &Path, script: &str) -> String {
@@ -1117,23 +1183,5 @@ mod relay_copy_tests {
         assert!(!is_relay_copy(&other, &relay), "same size, other content");
         assert!(!is_relay_copy(&base.join("missing.exe"), &relay));
         let _ = std::fs::remove_dir_all(&base);
-    }
-}
-
-#[cfg(test)]
-mod script_key_tests {
-    use super::script_names_one_program;
-
-    #[test]
-    fn only_specific_scripts_get_a_key() {
-        let _why = br_testwhy::why!("PRIVACY / N13 (45948a8): generic script invocations shared one Always-allow MCP grant; only specific script paths or inline code may get a key");
-        assert!(script_names_one_program("c:\\tools\\client\\index.js"));
-        assert!(script_names_one_program("inline:ab12"));
-        assert!(script_names_one_program("cmd:node c:\\x\\a.js"));
-        assert!(!script_names_one_program("index.js"));
-        assert!(!script_names_one_program("module:client"));
-        assert!(!script_names_one_program(
-            "cmd:\"c:\\users\\u\\appdata\\local\\betterrecall\\app\\bin\\betterrecall-mcp.exe\""
-        ));
     }
 }

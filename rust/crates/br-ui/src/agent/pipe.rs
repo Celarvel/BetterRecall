@@ -1694,6 +1694,11 @@ impl AgentApi for PipeAgent {
         WireAgentApi::new(&*self.main_client).read_as("read-access", &ct)
     }
 
+    fn read_access_resume(&self) -> Result<ui::ReadAccessState, AgentError> {
+        let ct = self.ct();
+        WireAgentApi::new(&*self.main_client).read_as("read-access resume", &ct)
+    }
+
     fn read_access_change(&self, change: ui::ReadAccessChange, id: &str) -> Result<ui::ReadAccessState, AgentError> {
         let ct = self.ct();
         let line = format!("read-access {} {}", change.verb(), super::convert::one_line(id));

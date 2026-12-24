@@ -24,7 +24,7 @@ use crate::ipc::mcp_gate::{
 use crate::ipc::pipe_stream::PipeStream;
 use crate::ipc::read_access::{
     ERR_BLOCKED, ERR_DENIED, ERR_PENDING, ReadAccess, ReadSubject, ReadVerdict, TEXT_BLOCKED,
-    TEXT_DENIED, TEXT_PENDING, TEXT_UNKNOWN,
+    TEXT_DENIED, TEXT_PAUSED, TEXT_PENDING, TEXT_UNKNOWN,
 };
 use crate::log::Log;
 use crate::program_bypass::{AskKind, ProgramId};
@@ -57,8 +57,11 @@ pub(super) fn may_read(access: &ReadAccess, settings: &SettingsStore, who: &Read
 }
 
 impl CommandProcessor {
-    pub const USAGE_READ_ACCESS: &'static str = "Usage: read-access | read-access allow <id> | read-access remove <key> | read-access block <id or key> | read-access unblock <key> | read-access end <id>";
+    pub const USAGE_READ_ACCESS: &'static str = "Usage: read-access | read-access allow <id> | read-access remove <key> | read-access block <id or key> | read-access unblock <key> | read-access end <id> | read-access resume";
     pub const USAGE_PROGRAM_ASK: &'static str = "Usage: program-ask <id> | program-ask <id> allow | program-ask <id> block";
+    pub const PAUSED_TITLE: &'static str = "BetterRecall stopped asking for 10 minutes";
+    pub const PAUSED_BODY: &'static str = "3 questions about reading your history were denied or not answered. Programs you allowed keep working. You can allow others in Settings.";
+    pub const ERR_NOT_LASTING: &'static str = "BetterRecall cannot recognize this program later, so it cannot always be allowed. You can allow it for 15 minutes when BetterRecall asks. Remove it from the list to be asked again.";
     pub const ALWAYS_HELLO_MESSAGE: &'static str = "Confirm it is you to always allow this program";
 
     // LOCK: a weak link, so an open question never keeps the processor alive.
@@ -114,6 +117,10 @@ impl CommandProcessor {
             ReadVerdict::Waiting if !who.mcp => (ERR_PENDING, TEXT_PENDING),
             ReadVerdict::Blocked => (ERR_BLOCKED, TEXT_BLOCKED),
             ReadVerdict::Unknown => (ERR_DENIED, TEXT_UNKNOWN),
+            ReadVerdict::Paused => {
+                self.read_access.hold(&who);
+                (ERR_DENIED, TEXT_PAUSED)
+            }
             ReadVerdict::Ask | ReadVerdict::Waiting | ReadVerdict::Denied => (ERR_DENIED, TEXT_DENIED),
         };
         let why = code.trim_start_matches("approval_");
@@ -173,8 +180,13 @@ impl CommandProcessor {
                     let _turn = me.read_turn.lock().unwrap_or_else(|e| e.into_inner());
                     let program = asked.program();
                     // PRIVACY: a bypass that started while this question was in the queue makes it needless.
-                    if me.d.settings.bypass().covers(program.as_ref(), &kind_of(&asked)).is_none()
-                        && verdict(&me.read_access, &me.d.settings, &asked) == ReadVerdict::Waiting
+                    if me.d.settings.bypass().covers(program.as_ref(), &kind_of(&asked)).is_some() {
+                        return;
+                    }
+                    // PRIVACY: refusals of the windows before this one count for the queue too.
+                    if me.read_access.paused() {
+                        me.read_access.hold(&asked);
+                    } else if verdict(&me.read_access, &me.d.settings, &asked) == ReadVerdict::Waiting
                     {
                         me.ask_now(&session, &asked, &ended, &CancelToken::none());
                     }
@@ -212,6 +224,7 @@ impl CommandProcessor {
         ct: &CancelToken,
     ) {
         let bypass = self.d.settings.bypass();
+        let ended = || ended() || !self.read_access.is_waiting(who);
         let approved = || bypass.note_approved(who.program().as_ref(), &who.info.label(), kind_of(who));
         if ended() {
             self.read_access.stop_waiting(who);
@@ -226,7 +239,7 @@ impl CommandProcessor {
             via_cli: who.via_cli,
             keep: self.keep_check(),
         };
-        let McpApprovalReply { answer, password } = self.d.agent.mcp_approve(&req, ended);
+        let McpApprovalReply { answer, password } = self.d.agent.mcp_approve(&req, &ended);
         let label = who.info.label();
         let note = |what: &str, n: i32| self.audit(s, &format!("read-access {what} ({label})"), n, "");
         // PRIVACY: an answer that comes with a lock, a switched off way in or a closed connection decides nothing.
@@ -247,6 +260,7 @@ impl CommandProcessor {
                 note(if saved { "always" } else { "always not confirmed" }, i32::from(saved));
                 self.read_access.stop_waiting(who);
                 if saved {
+                    self.read_access.resume();
                     approved();
                 }
                 return;
@@ -256,8 +270,14 @@ impl CommandProcessor {
         if allowed {
             approved();
         } else {
-            self.read_access.deny(who, bypass.covers(who.program().as_ref(), &kind_of(who)).is_some());
+            let during_bypass = bypass.covers(who.program().as_ref(), &kind_of(who)).is_some();
+            let paused = self.read_access.deny(who, during_bypass);
             note("denied", 0);
+            if paused {
+                Log::warn("read approval: 3 questions in a row were denied or not answered, no new ones for 10 minutes");
+                self.audit(s, "read-access paused 10 min", 0, "");
+                self.d.agent.notify_privacy(Self::PAUSED_TITLE, Self::PAUSED_BODY);
+            }
         }
         self.read_access.stop_waiting(who);
     }
@@ -333,6 +353,11 @@ impl CommandProcessor {
         let gone = || Reply::err("That program is not in the list any more.");
         let saved = match (sub.as_str(), what.is_empty()) {
             ("", true) => return self.read_access_reply(),
+            // PRIVACY: ending the pause only lets the questions open again.
+            ("resume", true) => {
+                self.read_access.resume();
+                Ok(())
+            }
             ("end", false) => {
                 if !self.read_access.end(what) {
                     return gone();
@@ -347,16 +372,22 @@ impl CommandProcessor {
                 self.save_readers(s, json!({ "readClients": without(&ipc.read_clients, what) }))
             }
             ("allow", false) => {
-                let Some(who) = self.read_access.subject_of(what).filter(|w| w.info.key.is_some()) else {
+                let Some(who) = self.read_access.subject_of(what) else {
                     return gone();
                 };
+                if !who.lasting() {
+                    return Reply::err(Self::ERR_NOT_LASTING);
+                }
                 if let Some(err) = self.identity_error("ipc.readClients") {
                     return Reply::err(&err);
                 }
                 if !self.keep_reader(s, &who.info) {
                     return Reply::err(Self::ERR_INTERNAL);
                 }
-                self.read_access.end(what);
+                if let Some(id) = &who.id {
+                    self.read_access.forget(id);
+                }
+                self.read_access.resume();
                 Ok(())
             }
             ("block", false) => {
@@ -400,12 +431,13 @@ impl CommandProcessor {
         let bypass = self.d.settings.bypass();
         bypass.end_program(who);
         self.gate_callers.forget(who);
-        self.read_access.forget(&who.id);
         if let Some(rule) = who.rule_name() {
+            self.read_access.forget(&who.id);
             let off = GateCall::Enable { rule: rule.to_string(), on: false, presence_ok: false };
             return self.d.agent.gate(off).map(|_| ()).map_err(|e| e.to_string());
         }
         bypass.block_now(who, name);
+        self.read_access.forget(&who.id);
         if !who.lasting {
             return Ok(());
         }

@@ -295,6 +295,12 @@ pub fn friendly_server_error(error: Option<&str>) -> String {
         Some("That program is not in the list any more.") => {
             tr("That program is not in the list any more.").to_string()
         }
+        Some(CommandProcessor::ERR_BYPASS_END_NOT_SAVED) => {
+            tr("Bypass permissions is off, but this could not be saved. BetterRecall keeps trying.").to_string()
+        }
+        Some(CommandProcessor::ERR_NOT_LASTING) => {
+            tr("BetterRecall cannot recognize this program later, so it cannot always be allowed. Choose Ask again now, then allow it for 15 minutes when BetterRecall asks.").to_string()
+        }
         Some(CommandProcessor::ERR_NO_METHOD) => {
             tr("This needs Windows Hello or an unlock password.").to_string()
         }
@@ -644,6 +650,9 @@ pub trait AgentApi: Send + Sync {
         Ok(ReadAccessState::default())
     }
     fn read_access_change(&self, _change: ReadAccessChange, _id: &str) -> Result<ReadAccessState, AgentError> {
+        Err(AgentError::server("Not supported."))
+    }
+    fn read_access_resume(&self) -> Result<ReadAccessState, AgentError> {
         Err(AgentError::server("Not supported."))
     }
     fn pauses(

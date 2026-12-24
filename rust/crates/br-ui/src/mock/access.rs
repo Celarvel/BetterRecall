@@ -22,7 +22,7 @@ pub struct MockAccess {
 }
 
 fn row(id: &str, name: &str, minutes_left: i64, mcp: bool, can_block: bool) -> ReadAccessRow {
-    ReadAccessRow { id: id.into(), name: name.into(), minutes_left, mcp, can_block, can_allow: can_block && !mcp }
+    ReadAccessRow { id: id.into(), name: name.into(), minutes_left, mcp, can_block, can_allow: can_block && !mcp, held: false }
 }
 
 fn client(key: &str, name: &str) -> ReadClient {
@@ -61,8 +61,10 @@ impl MockAccess {
                 blocked: vec![client("sha256:mock-scraper", "scraper.exe")],
                 blocked_now: vec![BlockedProcess { id: "b1".into(), name: "python.exe".into() }],
                 temporary: vec![row("r1", "Windows PowerShell, through the BetterRecall command line", 12, false, true), row("r2", "claude.exe", 4, true, true)],
-                denied: vec![row("r3", "clipper.exe", 7, false, true), row("r4", "python.exe, unknown script", 9, false, false)],
-                waiting: vec![WaitingProgram::Name("notepad++.exe".into())],
+                denied: vec![row("r3", "clipper.exe", 7, false, true), row("r4", "python.exe, unknown script", 9, false, false), ReadAccessRow { held: true, ..row("r6", "sync.exe", 6, false, true) }],
+                waiting: vec![row("r5", "notepad++.exe", 0, false, true)],
+                paused_minutes: 6,
+                held_more: 2,
             };
             this.mcp_temporary = vec![McpTemporaryApproval {
                 id: "m1".into(),
@@ -137,9 +139,15 @@ impl MockAccess {
         Ok(())
     }
 
+    pub fn resume(&mut self) {
+        self.reads.paused_minutes = 0;
+        self.reads.held_more = 0;
+        self.reads.denied.retain(|d| !d.held);
+    }
+
     pub fn change(&mut self, change: ReadAccessChange, id: &str) -> Result<ReadAccessState, AgentError> {
         let r = &mut self.reads;
-        let row = r.temporary.iter().chain(&r.denied).find(|x| x.id == id).map(|x| client(&format!("sha256:mock-{id}"), &x.name));
+        let row = r.temporary.iter().chain(&r.denied).chain(&r.waiting).find(|x| x.id == id).map(|x| client(&format!("sha256:mock-{id}"), &x.name));
         let listed = r.allowed.iter().find(|c| c.key == id).cloned();
         let blocked = r.blocked.iter().any(|c| c.key == id) || r.blocked_now.iter().any(|b| b.id == id);
         let known = match change {
@@ -149,6 +157,11 @@ impl MockAccess {
         if !known {
             return Err(AgentError::server(GONE));
         }
+        if change == ReadAccessChange::End && r.denied.iter().any(|x| x.id == id) {
+            self.resume();
+        }
+        let r = &mut self.reads;
+        r.waiting.retain(|x| x.id != id);
         r.temporary.retain(|x| x.id != id);
         r.denied.retain(|x| x.id != id);
         match change {

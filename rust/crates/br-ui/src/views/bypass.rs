@@ -298,6 +298,7 @@ impl BypassView {
             let res = cx.background_spawn(async move { call(agent.as_ref()) }).await;
             let _ = weak.update(cx, |this, cx| {
                 this.error = res.err().map(|e| e.message);
+                this.reload(cx);
                 cx.notify();
             });
         })

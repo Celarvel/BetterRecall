@@ -3477,7 +3477,7 @@ impl AgentHost {
         self.gate.lock_by_user();
         self.gate_lock_now();
         self.save_holds();
-        if let Err(err) = self.core.settings().end_bypass(&BypassFeature::ALL) {
+        if let Err(err) = self.core.settings().end_bypass(&BypassFeature::ALL, self.store().as_deref()) {
             AgentLog::warn(&format!("panic: bypass is off, not saved yet: {err}"));
         }
         let listeners: Vec<PanicListener> = self
@@ -4571,7 +4571,7 @@ impl AgentHost {
             return;
         }
         bypass.end_all();
-        if let Err(e) = self.core.settings().end_bypass(&BypassFeature::ALL) {
+        if let Err(e) = self.core.settings().end_bypass(&BypassFeature::ALL, self.store().as_deref()) {
             AgentLog::warn_err("bypass: end not saved, tried again", &e);
         }
         self.audit_agent("bypass off tray");

@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::atomic_file;
+use crate::bypass_ends::{self, Saved};
 use crate::crypto::KeyVault;
 use crate::log::Log;
 use crate::settings_store::SettingsStore;
@@ -157,7 +158,7 @@ impl SettingsGuard {
         drop_unsigned_bypass(home, keys, settings_store, db);
         let outcome = Self::reconcile(home, keys, settings_store, db);
         if matches!(outcome, GuardCheckOutcome::BadMac | GuardCheckOutcome::FirstUseWritten) {
-            end_bypass(settings_store, "its signature is missing or damaged");
+            end_bypass(settings_store, db, "its signature is missing or damaged");
         }
         load_bypass(home, keys, settings_store, db);
         if !changing
@@ -460,12 +461,12 @@ impl SettingsGuard {
     }
 }
 
-fn end_bypass(settings: &SettingsStore, why: &str) {
+fn end_bypass(settings: &SettingsStore, db: Option<&EncryptedStore>, why: &str) {
     if settings.current().security.bypass.is_empty() && settings.bypass().active().is_empty() {
         return;
     }
     Log::warn(&format!("bypass permissions ended: {why}"));
-    if let Err(e) = settings.end_bypass(&BypassFeature::ALL) {
+    if let Err(e) = settings.end_bypass(&BypassFeature::ALL, db) {
         Log::warn_err("bypass: end not saved, tried again", &e);
     }
 }
@@ -499,7 +500,7 @@ fn drop_unsigned_bypass(
         None => newest_valid(home, &subkey, None).is_some_and(|g| g.values.contains_key(BYPASS_KEY)),
     };
     if !signed {
-        end_bypass(settings, "it was never signed");
+        end_bypass(settings, db, "it was never signed");
     }
 }
 
@@ -518,15 +519,60 @@ fn load_bypass(
     let Ok(subkey) = keys.derive(GUARD_KEY_LABEL) else {
         return;
     };
-    let stored = settings.current().security.bypass;
-    if !stored.is_empty() {
-        if signed_bypass(home, &subkey, db).as_ref() != Some(&stored) {
-            end_bypass(settings, "the stored value is not the signed one");
-        } else if settings.bypass().clock_went_back(db) {
-            end_bypass(settings, "the PC clock was set back");
-        }
+    let mut stored = settings.current().security.bypass;
+    if !stored.is_empty()
+        && let Some(why) = bypass_is_void(home, &subkey, settings, db, &stored)
+    {
+        end_bypass(settings, Some(db), why);
+        stored = BypassTerms::default();
     }
-    settings.bypass().load(&settings.current().security.bypass);
+    let over = match bypass_ends::read(home, db) {
+        Some(mut kept) => {
+            settings.bypass().unsaved_ends().iter().for_each(|(f, at)| bypass_ends::add(&mut kept, f, *at));
+            bypass_ends::ended(&kept, &stored)
+        }
+        None => BypassFeature::ALL.to_vec(),
+    };
+    if !over.is_empty() {
+        Log::warn("bypass permissions ended: they were turned off before, or the record of that cannot be read");
+        if let Err(e) = settings.end_bypass(&over, Some(db)) {
+            Log::warn_err("bypass: end not saved, tried again", &e);
+        }
+        over.iter().for_each(|f| {
+            stored.remove(*f);
+        });
+    }
+    if bypass_ends::save(home, Some(db), &settings.bypass().unsaved_ends()) != Saved::History {
+        Log::warn("bypass: end not saved in the history, tried again");
+    }
+    settings.bypass().load(&stored);
+}
+
+pub(crate) fn bypass_signed(
+    home: &Path,
+    keys: &KeyVault,
+    settings: &SettingsStore,
+    db: &EncryptedStore,
+    features: &[BypassFeature],
+) -> bool {
+    let Some(signed) = keys.derive(GUARD_KEY_LABEL).ok().and_then(|k| signed_bypass(home, &k, db)) else {
+        return false;
+    };
+    let now = settings.current().security.bypass;
+    features.iter().all(|f| signed.get(*f).is_some() && signed.get(*f) == now.get(*f))
+}
+
+fn bypass_is_void(
+    home: &Path,
+    subkey: &[u8],
+    settings: &SettingsStore,
+    db: &EncryptedStore,
+    stored: &BypassTerms,
+) -> Option<&'static str> {
+    if signed_bypass(home, subkey, db).as_ref() != Some(stored) {
+        return Some("the stored value is not the signed one");
+    }
+    settings.bypass().clock_went_back(db).then_some("the PC clock was set back")
 }
 
 fn read_guard_file(path: &Path) -> std::io::Result<String> {
