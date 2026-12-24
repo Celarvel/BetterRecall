@@ -2097,6 +2097,21 @@ impl Render for MainShell {
                 );
                 d.child(div().pb(px(9.0)).px(px(24.0)).child(bar))
             })
+            .when_some(self.danger_view.read(cx).panic_ask(), |d, minutes| {
+                let danger = self.danger_view.clone();
+                let bar = FluentInfoBar::new(
+                    "main-panic-bar",
+                    InfoBarSeverity::Warning,
+                    tr("BetterRecall is locked"),
+                    trf("Delete the last {0} minutes as well? Nothing is deleted if you do not answer within 10 seconds.", &[&minutes]),
+                )
+                .closable(false)
+                .available_width(bar_avail_w)
+                .action(tr("Delete"), move |_, window, cx| {
+                    danger.update(cx, |v, cx| v.run_panic(window, cx));
+                });
+                d.child(div().pb(px(9.0)).px(px(24.0)).child(bar))
+            })
             .when_some(
                 self.bench_view
                     .read(cx)

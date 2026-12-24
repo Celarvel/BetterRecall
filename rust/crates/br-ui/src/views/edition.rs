@@ -89,17 +89,21 @@ pub fn shown_warning(key: &str, warning: Option<&'static str>, s: &Settings) -> 
     warning.filter(|_| usable(key, s))
 }
 
-pub fn panic_text(s: &Settings) -> &'static str {
-    if is_on(Feature::InstantReplay, s) {
-        tr("Clears the replay buffer, queues and preview cache from memory and flushes the database log. If panic purge minutes is set, it also deletes that many recent minutes.")
+pub fn panic_text(s: &Settings) -> String {
+    let minutes = s.privacy.panic_purge_minutes;
+    if minutes > 0 {
+        trf(
+            "Locks your history, pauses capture and clears memory. Used again within 10 seconds, it deletes the last {0} minutes.",
+            &[&minutes],
+        )
     } else {
-        tr("Clears queues and the preview cache from memory and flushes the database log. If panic purge minutes is set, it also deletes that many recent minutes.")
+        tr("Locks your history, pauses capture and clears memory.").to_string()
     }
 }
 
-pub fn shortcut_text(spec: &crate::views::settings_schema::ShortcutSpec, s: &Settings) -> &'static str {
-    if spec.action == "panic" && !is_on(Feature::InstantReplay, s) {
-        tr("Clear the queues from memory at once.")
+pub fn shortcut_text(spec: &crate::views::settings_schema::ShortcutSpec, s: &Settings) -> String {
+    if spec.action == "panic" {
+        panic_text(s)
     } else {
         tr(spec.description)
     }
@@ -253,9 +257,8 @@ mod tests {
         let mut s = Settings::default();
         for lite in [false, true] {
             s.inference.edition = if lite { "lite" } else { "full" }.to_string();
-            for text in [panic_text(&s), shortcut_text(panic, &s), category_text(cat.id, cat.description, &s)] {
-                assert_eq!(!lite, text.contains("replay"), "{text}");
-            }
+            assert_eq!(!lite, category_text(cat.id, cat.description, &s).contains("replay"));
+            assert!(!panic_text(&s).contains("replay") && !shortcut_text(panic, &s).contains("replay"));
         }
     }
 

@@ -103,7 +103,7 @@ const SHORTCUT_ACTIONS: [(&str, &str, bool); 7] = [
     ("pause", "Pause and resume", true),
     ("replay", "Save instant replay", true),
     ("lock", "Lock history", false),
-    ("panic", "Panic flush", true),
+    ("panic", "Panic", true),
 ];
 
 pub type NavigateFn = Rc<dyn Fn(Page, Option<String>, &mut Window, &mut App)>;

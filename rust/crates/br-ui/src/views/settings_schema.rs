@@ -1308,7 +1308,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "privacy.panicPurgeMinutes", group: "privacy", kind: SettingKind::Int,
         label: "Panic purge (minutes)",
-        description: Some("Panic flush also deletes this many recent minutes. 0 keeps stored data."),
+        description: Some("Panic locks your history at once. Used again within 10 seconds, it also deletes this many recent minutes. 0 keeps stored data."),
         min: Some(0.0), max: Some(1440.0), choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
@@ -1555,8 +1555,9 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "security.unlockTimeoutMin", group: "security", kind: SettingKind::Int,
         label: "MCP and command line stay unlocked for (minutes)",
-        description: Some("After each unlock, AI apps and scripts can read your history this long, whether or not BetterRecall is in front."),
-        min: Some(1.0), max: Some(1440.0), choices: &[], warning: None, enabled_when: None,
+        description: Some("While \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" is on, this time does not stop AI apps and scripts: they can read your history until you press Lock or the panic key. While it is off, they can read it this long after each unlock."),
+        min: Some(1.0), max: Some(1440.0), choices: &[], warning: None,
+        enabled_when: Some(("ipc.workWhileLocked", "false")),
     },
     SettingDescriptor {
         key: "security.lockOnSessionLock", group: "security", kind: SettingKind::Bool,
@@ -1771,8 +1772,8 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     },
     SettingDescriptor {
         key: "notifications.show.panic", group: "notifications", kind: SettingKind::Bool,
-        label: "Panic shortcut",
-        description: Some("What the panic shortcut did."),
+        label: "Panic",
+        description: Some("What Panic did, and how to delete recent minutes."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
@@ -2964,8 +2965,8 @@ pub const SHORTCUT_SPECS: &[ShortcutSpec] = &[
     ShortcutSpec {
         action: "panic",
         key: "hotkeys.panic",
-        label: "Panic flush",
-        description: "Clear the replay buffer and queues from memory at once.",
+        label: "Panic",
+        description: "Locks your history, pauses capture and clears memory.",
     },
 ];
 

@@ -1364,6 +1364,7 @@ impl AgentHost {
                         perf_mode: active.as_str().to_string(),
                         on_battery: ctx.on_battery,
                         has_battery: ctx.has_battery,
+                        panic: h.tray_panic_text(),
                     }
                 } else {
                     MenuStateSnapshot {
@@ -1373,6 +1374,7 @@ impl AgentHost {
                         perf_mode: "normal".to_string(),
                         on_battery: false,
                         has_battery: false,
+                        panic: "Panic: lock and clear memory".to_string(),
                     }
                 }
             }));
@@ -3322,7 +3324,7 @@ impl AgentHost {
                 }
             }
             "replay" => self.save_replay_from_hotkey(),
-            "panic" => self.panic_hotkey(),
+            "panic" => self.panic_off_loop(format!("Press {}", self.settings().hotkeys.panic)),
             "timeline" => {
                 UiLauncher::start(&self.opt.install_dir, &["--page", "timeline"]);
             }
@@ -3353,16 +3355,14 @@ impl AgentHost {
             });
     }
 
-    fn panic_off_loop(self: &Arc<Self>) {
-        let me = self.clone();
-        let _ = thread::Builder::new()
-            .name("BetterRecall.Panic".to_string())
-            .spawn(move || me.panic());
+    fn panic_off_loop(self: &Arc<Self>, again: String) {
+        let act = self.panic_press(again);
+        let _ = thread::Builder::new().name("BetterRecall.Panic".to_string()).spawn(act);
     }
 
-    fn panic_hotkey(self: &Arc<Self>) {
-        let s = self.settings();
-        let minutes = s.privacy.panic_purge_minutes.max(0);
+    // PRIVACY: hotkey, tray and Danger zone share these presses: the first locks at once, only a second one within the window deletes.
+    fn panic_press(self: &Arc<Self>, again: String) -> impl FnOnce() + Send + 'static {
+        let minutes = self.settings().privacy.panic_purge_minutes.max(0);
         let now = Instant::now();
         let action = self
             .panic_presses
@@ -3371,39 +3371,48 @@ impl AgentHost {
             .press(now, minutes);
         AgentLog::info(&format!("panic press: {action:?}"));
         let me = self.clone();
-        let key = s.hotkeys.panic.clone();
-        let _ = thread::Builder::new()
-            .name("BetterRecall.Panic".to_string())
-            .spawn(move || match action {
-                PressAction::Ignore => {}
-                PressAction::LockOnly => {
-                    me.panic_lock();
-                    me.panic_notify("BetterRecall is locked. Memory flushed.");
-                }
-                PressAction::LockAndArm => {
-                    me.panic_lock();
-                    let text = format!(
-                        "BetterRecall is locked. Press {key} again within {} seconds to delete the last {minutes} min.",
-                        PanicPresses::WINDOW.as_secs()
-                    );
-                    me.panic_notify(&text);
-                    me.panic_tip(&format!(
-                        "BetterRecall: locked. Press {key} again to delete the last {minutes} min."
-                    ));
-                    me.panic_arm_timeout(now);
-                }
-                PressAction::Purge => {
-                    let (purged, text) = me.panic_purge(minutes, "Locked");
-                    me.panic_presses
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .purge_done();
-                    AgentLog::info(&format!("panic purge: {purged} rows"));
-                    me.panic_notify(&text);
-                    me.raise_status(true);
-                    me.panic_tip_restore();
-                }
-            });
+        move || match action {
+            PressAction::Ignore => {}
+            PressAction::LockOnly => {
+                me.panic_lock();
+                me.panic_notify("BetterRecall is locked. Memory cleared.");
+            }
+            PressAction::LockAndArm => {
+                me.panic_lock();
+                let text = format!(
+                    "BetterRecall is locked. {again} again within {} seconds to delete the last {minutes} min.",
+                    PanicPresses::WINDOW.as_secs()
+                );
+                me.panic_notify(&text);
+                me.panic_tip(&format!("BetterRecall: locked. {again} again to delete the last {minutes} min."));
+                me.panic_arm_timeout(now);
+            }
+            PressAction::Purge => {
+                let (purged, text) = me.panic_purge(minutes, "Locked");
+                me.panic_presses
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .purge_done();
+                AgentLog::info(&format!("panic purge: {purged} rows"));
+                me.panic_notify(&text);
+                me.raise_status(true);
+                me.panic_tip_restore();
+            }
+        }
+    }
+
+    fn panic_armed(&self) -> bool {
+        let armed = self.panic_presses.lock().unwrap_or_else(|e| e.into_inner()).armed_at();
+        armed.is_some_and(|at| at.elapsed() <= PanicPresses::WINDOW)
+    }
+
+    fn tray_panic_text(&self) -> String {
+        let minutes = self.settings().privacy.panic_purge_minutes;
+        if minutes > 0 && self.panic_armed() {
+            format!("Panic: delete the last {minutes} min")
+        } else {
+            "Panic: lock and clear memory".to_string()
+        }
     }
 
     fn panic_arm_timeout(self: &Arc<Self>, armed: Instant) {
@@ -3650,7 +3659,7 @@ impl AgentHost {
             TrayCommand::PauseUntilResume => self.pause(None, "user"),
             TrayCommand::Resume => self.resume("user"),
             TrayCommand::SaveReplay => self.save_replay_from_hotkey(),
-            TrayCommand::Panic => self.panic_off_loop(),
+            TrayCommand::Panic => self.panic_off_loop("Choose Panic".to_string()),
             TrayCommand::Settings => {
                 UiLauncher::start(&self.opt.install_dir, &["--settings"]);
             }
@@ -4507,12 +4516,7 @@ impl AgentHost {
     }
 
     fn status_tip(&self) -> Option<String> {
-        let armed = self
-            .panic_presses
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .armed_at();
-        if armed.is_some_and(|at| at.elapsed() <= PanicPresses::WINDOW) {
+        if self.panic_armed() {
             return None;
         }
         Some(format!("BetterRecall: {}", self.status_line()))
@@ -7825,16 +7829,11 @@ impl AgentControl for AgentHost {
     }
 
     fn panic(&self) {
-        let sw = Instant::now();
-        self.panic_lock();
-        let minutes = self.settings().privacy.panic_purge_minutes.max(0);
-        let (purged, text) = self.panic_purge(minutes, "Memory flushed");
-        AgentLog::info(&format!(
-            "panic flush in {} ms, purged {purged} rows",
-            sw.elapsed().as_millis()
-        ));
-        self.panic_notify(&text);
-        self.raise_status(true);
+        let me = self.weak_self.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
+        match me {
+            Some(me) => me.panic_press("Choose Panic".to_string())(),
+            None => self.panic_lock(),
+        }
     }
 
     fn bench(&self, ct: &CancelToken) -> Result<BenchResult, AgentError> {
@@ -9188,6 +9187,50 @@ mod tray_text_tests {
         assert_eq!(b"new".to_vec(), std::fs::read(&path).unwrap());
         assert_eq!(1, host.list_replays().iter().filter(|c| c.id == id).count());
         assert_eq!(3, host.list_replays().len());
+        host.shutdown();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn network_folders_are_reported_h1() {
+        let _why = br_testwhy::why!("H1: rules and unencrypted replays could be saved to a network folder while the no-network guarantee read On; the agent names the setting that does it");
+        let mut s = Settings::default();
+        s.replay.enabled = true;
+        s.gate.write_folders = vec![r"C:\Out".to_string(), r"\\server\share".to_string()];
+        assert_eq!(None, network_folder_key(&s), "Recall Gate is off");
+        s.gate.enabled = true;
+        assert_eq!(Some("gate.writeFolders"), network_folder_key(&s));
+        s.gate.write_folders.pop();
+        s.replay.export_dir = r"\\server\share".to_string();
+        s.replay.encrypt_exports = true;
+        assert_eq!(None, network_folder_key(&s), "encrypted replays do not use this folder");
+        s.replay.encrypt_exports = false;
+        assert_eq!(Some("replay.exportDir"), network_folder_key(&s));
+    }
+
+    #[test]
+    fn panic_from_the_tray_or_danger_zone_deletes_only_on_the_second_press_m9() {
+        let _why = br_testwhy::why!("M9: one click on Panic in the tray or Danger zone deleted the last minutes at once, the key needs two presses; every way now shares the presses of the key, and the first one still locks at once");
+        let base = std::env::var_os("BR_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let home = base.join(format!("panic-two-steps-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let core = CoreHost::create_with_hello_probe(
+            br_contracts::CoreHostOptions { home: home.clone(), install_dir: home.clone() },
+            false,
+        );
+        assert_eq!(None, core.settings().try_update(&serde_json::json!({"privacy": {"panicPurgeMinutes": 5}})));
+        let host = AgentHost::new(
+            core,
+            AgentOptions { install_dir: home.clone(), home: home.clone(), autostart: false },
+        );
+        let owed = || host.owed_purges.lock().unwrap().len();
+        assert_eq!("Panic: lock and clear memory", host.tray_panic_text());
+        AgentControl::panic(&*host);
+        assert!(host.gate.is_user_locked() && host.pause.has("panic"));
+        assert_eq!(0, owed(), "nothing is deleted yet");
+        assert_eq!("Panic: delete the last 5 min", host.tray_panic_text());
+        AgentControl::panic(&*host);
+        assert_eq!(1, owed(), "the delete waits for the store, which is closed here");
         host.shutdown();
         let _ = std::fs::remove_dir_all(&home);
     }

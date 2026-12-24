@@ -45,6 +45,15 @@ pub fn protection_lines(s: &Settings, ctx: ProtectionContext) -> Vec<ProtectionL
     let unlock = !ctx.dev_active && s.security.require_unlock;
     let no_method =
         !ctx.hello_available && !ctx.password_set && s.security.key_protection != "passphrase";
+    let programs_read_on = s.ipc.work_while_locked
+        && (s.mcp.enabled || s.ipc.enabled || crate::views::notices::local_api_on(s));
+    let mut push_lock = |id, mut text: String, key| {
+        if programs_read_on {
+            text.push(' ');
+            text.push_str(tr("AI apps and scripts can still read it until you press Lock or the panic key."));
+        }
+        push(id, text, key);
+    };
     if unlock && no_method {
         push(
             NO_UNLOCK,
