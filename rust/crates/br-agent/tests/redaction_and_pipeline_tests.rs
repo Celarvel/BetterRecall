@@ -255,13 +255,120 @@ fn boxes_follow_character_cuts_with_padding() {
     assert_eq!(1, r.boxes.len());
     assert_eq!(
         PixelBox::new(
-            200 - Redactor::PAD,
+            193 - Redactor::PAD,
             50 - Redactor::PAD,
-            70 + 2 * Redactor::PAD,
+            77 + 2 * Redactor::PAD,
             20 + 2 * Redactor::PAD
         ),
         r.boxes[0]
     );
+}
+
+#[test]
+fn boxes_cover_the_first_and_last_character_when_cuts_are_late() {
+    let _why = br_testwhy::why!("O-BAR: the black bar over an e-mail address, password or card number left up to half of the first character visible, because text recognition reports characters late in proportion to the line height and the box only added 2 px; the box now reaches a share of the line height into the neighbour character");
+    for h in [12, 20, 40, 90] {
+        let at = |share: i32| h * share / 100;
+        let line = |text: &str, cuts: Vec<i32>| OcrLine {
+            text: text.to_string(),
+            x: 0,
+            y: 0,
+            w: cuts.iter().copied().max().unwrap_or(0),
+            h,
+            confidence: 0.99,
+            cuts,
+            entities: None,
+        };
+        let (left, right) = (h * 3, h * 5);
+        let spaced = line("a bc d", vec![0, left - at(30), left + at(30), h * 4, right - at(8), right + at(30), h * 6]);
+        let b = Redactor::span_box(&spaced, 2, 4);
+        assert!(b.x <= left && b.right() >= right, "h {h}: spaces, {b:?}");
+        assert!(b.x >= left - at(30) - Redactor::PAD, "h {h}: the word before stays, {b:?}");
+        assert!(b.right() <= right + at(10) + 1 + Redactor::PAD, "h {h}: the word after stays, {b:?}");
+        let marks = line("a:bc,d", vec![0, left - at(20), left + at(45), h * 4, right - at(40), right + at(20), h * 6]);
+        let b = Redactor::span_box(&marks, 2, 4);
+        assert!(b.x <= left && b.right() >= right, "h {h}: marks, {b:?}");
+        assert!(
+            b.x >= left - at(20) - Redactor::PAD && b.right() <= right + at(20) + Redactor::PAD,
+            "h {h}: at most the mark itself, {b:?}"
+        );
+        let falling = line("d cb a", spaced.cuts.iter().rev().copied().collect());
+        assert_eq!(Redactor::span_box(&spaced, 2, 4), Redactor::span_box(&falling, 2, 4), "h {h}: falling cuts");
+    }
+}
+
+fn late_line(text: &str, w: i32, h: i32, cuts: Vec<i32>) -> OcrLine {
+    OcrLine {
+        text: text.to_string(),
+        x: 0,
+        y: 0,
+        w,
+        h,
+        confidence: 0.99,
+        cuts,
+        entities: None,
+    }
+}
+
+#[test]
+fn boxes_cover_the_first_character_next_to_a_narrow_neighbour() {
+    let _why = br_testwhy::why!("O-BAR Y2: a space, colon, dot or bracket with little or no width in the character cuts stopped the black bar at its own late cut, so part of the first character stayed visible; the bar now always reaches a least share of the line height");
+    for h in [12, 20, 40, 90] {
+        for mark in [' ', ':', '.', '('] {
+            for width in [0, 1] {
+                let (left, right) = (h * 3, h * 5);
+                let near = left + h * 23 / 100;
+                let cuts = vec![0, near - width, near, h * 4, right, right + width, h * 6];
+                let line = late_line(&format!("a{mark}bc{mark}d"), h * 6, h, cuts.clone());
+                let b = Redactor::span_box(&line, 2, 4);
+                assert!(b.x <= left && b.right() >= right + h / 10, "h {h} {mark:?} {width}: {b:?}");
+                assert!(b.x >= left - h / 20 - 1 - Redactor::PAD, "h {h} {mark:?} {width}: the character before stays, {b:?}");
+                let falling = late_line(&format!("d{mark}cb{mark}a"), h * 6, h, cuts.into_iter().rev().collect());
+                assert_eq!(b, Redactor::span_box(&falling, 2, 4), "h {h} {mark:?} {width}: falling cuts");
+            }
+        }
+    }
+}
+
+#[test]
+fn numbers_with_a_long_dash_are_found_and_ranges_are_not() {
+    let _why = br_testwhy::why!("O-DASH: text recognition reads some hyphens as longer dashes, so a card number, social security number, id or birth date written with hyphens got no black bar; a long dash between two digits now counts as a hyphen, ranges of years, times and amounts stay readable and a number found without that stays found (D1)");
+    let d = RedactionOptions::from_privacy(&PrivacySettings::default());
+    let read = |t: &str| Redactor::apply(&[ocr_line(t, 0, 0, 20, None)], &[], d, "").text;
+    for dash in ['\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2015}', '\u{2212}', '\u{FE63}', '\u{FF0D}'] {
+        for (t, want) in [
+            ("pay 5336~6342-7540~1271 now", "pay now"),
+            ("pay 5336~6342~7540~1271 now", "pay now"),
+            ("by 259~93-4545 from", "by from"),
+            ("ID number: 12~3456~789 ok", "ID number: ok"),
+            ("Date of birth: 12~03~1991 ok", "Date of birth: ok"),
+        ] {
+            assert_eq!(want, read(&t.replace('~', &dash.to_string())), "{dash:?} {t}");
+        }
+        for t in [
+            "open 2020~2024 and 2021~2023",
+            "from 10:00~12:30 and 14~16",
+            "years 2018~2019 2019~2028",
+            "pay 4539~5781~2046~9984 now",
+            "costs 3000~3500 4000~4502 each",
+            "sums 2000000~3000003 total",
+            "passport valid 2020~2030",
+            "ask~uncharacteristically long words",
+            "pages 100~120, 5~6",
+        ] {
+            let t = t.replace('~', &dash.to_string());
+            assert_eq!(t, read(&t), "{dash:?}");
+        }
+        for (t, want) in [
+            ("4111 1111 1111 1111~3", "~3"),
+            ("4111 1111 1111 1111~18", "~18"),
+            ("26~4111 1111 1111 1111", "26~"),
+            ("Date of birth: 5~12-03-1991", "Date of birth:"),
+        ] {
+            let read = read(&t.replace('~', &dash.to_string()));
+            assert_eq!(want.replace('~', &dash.to_string()), read, "{dash:?} {t}: found before, still found");
+        }
+    }
 }
 
 #[test]

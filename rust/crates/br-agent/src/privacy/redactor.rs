@@ -69,6 +69,11 @@ fn utf16_offset_to_char_index(chars: &[char], utf16_offset: usize) -> usize {
 
 impl Redactor {
     pub const PAD: i32 = 2;
+    const REACH_LEFT_SPACE: i32 = 35;
+    const REACH_RIGHT_SPACE: i32 = 10;
+    const REACH_GLYPH: i32 = 50;
+    const REACH_LEFT_LEAST: i32 = 25;
+    const REACH_RIGHT_LEAST: i32 = 10;
 
     pub fn apply(
         lines: &[OcrLine],
@@ -369,7 +374,7 @@ impl Redactor {
         best
     }
 
-    // PRIVACY: Fail closed to the full OCR line width when per-character cuts are absent or mismatched, and pad all sides by PAD px.
+    // PRIVACY: Fail closed to the full OCR line width when per-character cuts are absent or mismatched, and pad all sides by PAD px. Text recognition reports characters late, so each side reaches a share (percent) of the line height towards the neighbour character's far cut, which is late too, so a least share always applies.
     pub fn span_box(l: &OcrLine, s: usize, e: usize) -> PixelBox {
         let mut x0 = l.x;
         let mut x1 = l.x + l.w;
@@ -380,6 +385,21 @@ impl Redactor {
         {
             x0 = cuts[s].min(cuts[e]);
             x1 = cuts[s].max(cuts[e]);
+            let before = s.checked_sub(1).map(|i| (i, cuts[i]));
+            let after = cuts.get(e + 1).map(|&c| (e, c));
+            let (left, right) = if cuts[s] <= cuts[e] { (before, after) } else { (after, before) };
+            let reach = |share: i32| (l.h.max(0) * share + 99) / 100;
+            let share = |i: usize, space: i32| {
+                if l.text.chars().nth(i).is_some_and(char::is_whitespace) { space } else { Self::REACH_GLYPH }
+            };
+            if let Some((i, far)) = left {
+                let near = x0;
+                x0 = far.max(near - reach(share(i, Self::REACH_LEFT_SPACE))).min(near - reach(Self::REACH_LEFT_LEAST));
+            }
+            if let Some((i, far)) = right {
+                let near = x1;
+                x1 = far.min(near + reach(share(i, Self::REACH_RIGHT_SPACE))).max(near + reach(Self::REACH_RIGHT_LEAST));
+            }
         }
         PixelBox::new(
             x0 - Self::PAD,
