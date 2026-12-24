@@ -10,6 +10,9 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use br_contracts::bypass::{BypassFeature, UNTIL_OFF, bypass_ids};
+use br_core::program_bypass::{AskKind, ProgramId};
+use br_core::bypass::Bypass;
 use br_contracts::{
     AgentStatus, AudioState, BenchReport, BenchResult, CaptureDrops, CaptureMeta, DataPaths,
     Hotkey, HotkeySettings, InstallLayout, ModelsList, ModelsProgress, OsIntegrityState, PerfMode,
@@ -443,6 +446,7 @@ pub struct AgentHost {
     // LOCK: held during the whole store-open step list so two threads never run it together; taken before every other lock.
     store_open_done: Mutex<Weak<EncryptedStore>>,
     privacy_guard_notice: Mutex<Option<(bool, Vec<String>)>>,
+    bypass_notice_shown: AtomicBool,
     setup_lowered: AtomicBool,
     last_tpm_health_check: Mutex<Option<DateTime<Utc>>>,
     os_integrity: Arc<OsIntegrityService>,
@@ -479,7 +483,7 @@ pub struct AgentHost {
     ocr_drop_balloon: Mutex<(bool, Option<Instant>)>,
     fallback_gen_seen: AtomicU64,
     capture_stall_balloon: Mutex<(bool, Option<Instant>)>,
-    balloon_click_page: Mutex<&'static str>,
+    balloon_click_page: Mutex<String>,
     gate_stays_on_due: AtomicBool,
     notify_held: AtomicU32,
     security_notice: Mutex<Option<(String, u64)>>,
@@ -684,7 +688,7 @@ impl AgentHost {
         is_balloon_quiet_state(SystemProbe::notification())
     }
 
-    fn notify(&self, kind: Notification, title: &str, body: &str, click_page: Option<&'static str>) -> bool {
+    fn notify(&self, kind: Notification, title: &str, body: &str, click_page: Option<&str>) -> bool {
         let ns = self.settings().notifications;
         let fullscreen = ns.quiet_fullscreen && ns.is_on(kind) && Self::fullscreen_now();
         match br_contracts::notifications::decide_for(&ns, kind, fullscreen) {
@@ -703,7 +707,7 @@ impl AgentHost {
         }
     }
 
-    fn show_balloon(&self, title: &str, body: &str, click_page: &'static str) -> bool {
+    fn show_balloon(&self, title: &str, body: &str, click_page: &str) -> bool {
         let Some(win) = self
             .window
             .lock()
@@ -718,7 +722,7 @@ impl AgentHost {
         *self
             .balloon_click_page
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = click_page;
+            .unwrap_or_else(|e| e.into_inner()) = click_page.to_string();
         let (title, body) = (title.to_string(), body.to_string());
         let win2 = win.clone();
         win.invoke(move || win2.notify_raw(&title, &body));
@@ -908,6 +912,7 @@ impl AgentHost {
             key_lost_detail: Mutex::new(None),
             store_open_done: Mutex::new(Weak::new()),
             privacy_guard_notice: Mutex::new(None),
+            bypass_notice_shown: AtomicBool::new(false),
             setup_lowered: AtomicBool::new(false),
             last_tpm_health_check: Mutex::new(None),
             os_integrity,
@@ -947,7 +952,7 @@ impl AgentHost {
             ocr_drop_balloon: Mutex::new((false, None)),
             fallback_gen_seen: AtomicU64::new(0),
             capture_stall_balloon: Mutex::new((false, None)),
-            balloon_click_page: Mutex::new("home"),
+            balloon_click_page: Mutex::new("home".to_string()),
             gate_stays_on_due: AtomicBool::new(false),
             notify_held: AtomicU32::new(0),
             security_notice: Mutex::new(None),
@@ -1309,13 +1314,17 @@ impl AgentHost {
             let me = Arc::downgrade(self);
             let install_dir = self.opt.install_dir.clone();
             window.set_on_balloon_clicked(Arc::new(move || {
-                let page = me.upgrade().map_or("home", |h| {
+                let page = me.upgrade().map_or_else(|| "home".to_string(), |h| {
                     std::mem::replace(
                         &mut *h.balloon_click_page.lock().unwrap_or_else(|e| e.into_inner()),
-                        "home",
+                        "home".to_string(),
                     )
                 });
-                UiLauncher::start(&install_dir, &["--page", page, InstallLayout::UI_SHOW_FLAG]);
+                if let Some(ask) = page.strip_prefix(PROGRAM_ASK_CLICK) {
+                    UiLauncher::start(&install_dir, &["--program-ask", ask]);
+                    return;
+                }
+                UiLauncher::start(&install_dir, &["--page", &page, InstallLayout::UI_SHOW_FLAG]);
             }));
         }
         {
@@ -1364,6 +1373,7 @@ impl AgentHost {
                         perf_mode: active.as_str().to_string(),
                         on_battery: ctx.on_battery,
                         has_battery: ctx.has_battery,
+                        bypass: bypass_line(&h.bypass_ends(), Local::now()),
                     }
                 } else {
                     MenuStateSnapshot {
@@ -1373,6 +1383,7 @@ impl AgentHost {
                         perf_mode: "normal".to_string(),
                         on_battery: false,
                         has_battery: false,
+                        bypass: None,
                     }
                 }
             }));
@@ -3445,9 +3456,10 @@ impl AgentHost {
         self.panic_tip(&format!("BetterRecall: {}", self.status_line()));
     }
 
-    // PRIVACY: Pause capture, wipe in-RAM rings/samples/thumbs/scheduler/audio, lock the read gate, and disable AI/MCP bypass permissions on panic.
+    // PRIVACY: Pause capture, wipe in-RAM rings/samples/thumbs/scheduler/audio, lock the read gate, and ask for every permission again on panic.
     fn panic_lock(&self) {
         let sw = Instant::now();
+        self.core.settings().bypass().end_all();
         if let Some(g) = self.gate_rt() {
             g.cancel_shots();
         }
@@ -3465,17 +3477,8 @@ impl AgentHost {
         self.gate.lock_by_user();
         self.gate_lock_now();
         self.save_holds();
-        let s = self.settings();
-        if s.ai.bypass_permissions || s.mcp.bypass_permissions {
-            let patch = serde_json::json!({
-                "ai": { "bypassPermissions": false },
-                "mcp": { "bypassPermissions": false },
-            });
-            if let Some(err) = self.core.settings().try_update(&patch) {
-                AgentLog::warn(&format!(
-                    "panic could not turn Bypass Permissions off: {err}"
-                ));
-            }
+        if let Err(err) = self.core.settings().end_bypass(&BypassFeature::ALL) {
+            AgentLog::warn(&format!("panic: bypass is off, not saved yet: {err}"));
         }
         let listeners: Vec<PanicListener> = self
             .panic_listeners
@@ -3656,6 +3659,7 @@ impl AgentHost {
             }
             TrayCommand::Quit => self.request_quit_with_source("tray"),
             TrayCommand::Status => {}
+            TrayCommand::AskAgain => self.ask_again(),
             other => {
                 if let Some(mode) = other.perf_mode() {
                     let ctx = self.core.settings().perf_context();
@@ -4278,7 +4282,13 @@ impl AgentHost {
         if !s.gate.screenshots_out_confirm {
             return Ok(false);
         }
-        crate::host::gate_host::ask_shot_prompt(
+        let bypass = self.core.settings().bypass();
+        let (who, kind) = (ProgramId::rule(rule), AskKind::SendScreenshots(shot_target(dest)));
+        if let Some(by) = bypass.covers(Some(&who), &kind) {
+            self.audit_agent(&format!("gate screenshot bypass {by} (rule {rule})"));
+            return Ok(false);
+        }
+        let answer = crate::host::gate_host::ask_shot_prompt(
             &self.opt.install_dir,
             rule,
             dest,
@@ -4287,7 +4297,11 @@ impl AgentHost {
             &s.ui.catppuccin_accent,
             &s.ui.language,
             cancel,
-        )
+        );
+        if answer == Ok(true) {
+            bypass.note_approved(Some(&who), rule, kind);
+        }
+        answer
     }
 
     fn gate_init(self: &Arc<Self>) {
@@ -4475,6 +4489,7 @@ impl AgentHost {
             AgentLog::info("store open, found by the status check");
         }
         self.gate_tick(&s, store_open);
+        self.bypass_tick();
         self.raise_status(false);
         let check_lock = self.connect_checks_left.load(Ordering::Acquire) != 0;
         if let Some(win) = self
@@ -4506,6 +4521,79 @@ impl AgentHost {
         }
     }
 
+    // PRIVACY: what ran out says so once; the suggestion never turns anything on, it only opens the page for the features that asked.
+    fn bypass_tick(&self) {
+        let store = self.store();
+        let tick = Bypass::tick(self.core.settings(), store.as_deref());
+        if !tick.timed_out.is_empty() {
+            self.audit_agent(&format!("bypass ended time {}", bypass_ids(&tick.timed_out)));
+            let names: Vec<&str> = tick.timed_out.iter().map(|f| f.label()).collect();
+            self.notify_privacy(
+                "BetterRecall asks again",
+                &format!("The time without asking is over: {}.", names.join(", ")),
+            );
+            self.raise_status(true);
+        }
+        if self.settings().ui.bypass_notice && !self.bypass_notice_shown.swap(true, Ordering::AcqRel) {
+            self.notify(Notification::Privacy, "Bypass permissions was turned off", BYPASS_NOTICE_TEXT, Some("settings:security"));
+        }
+        if !tick.programs_ended.is_empty() {
+            self.audit_agent(&format!("bypass ended time program ({})", tick.programs_ended.join(", ")));
+            self.raise_status(true);
+        }
+        let can_allow = || {
+            self.core.keys().hello_available() || br_core::crypto::UnlockPassword::new(&self.opt.home).is_set()
+        };
+        for ask in tick.asks.into_iter().filter(|_| can_allow()) {
+            self.notify(
+                Notification::BypassHint,
+                "BetterRecall",
+                &format!(
+                    "{} asked {} times in a minute. Block it, or allow only this program for {} minutes?",
+                    ask.name, ask.count, ask.minutes
+                ),
+                Some(&format!("{PROGRAM_ASK_CLICK}{}", ask.id)),
+            );
+        }
+    }
+
+    fn bypass_ends(&self) -> Vec<BypassEnd> {
+        let bypass = self.core.settings().bypass();
+        let features = bypass.active().into_iter().filter_map(|b| {
+            BypassFeature::parse(&b.feature).map(|f| (f.label().to_string(), b.until))
+        });
+        features.chain(bypass.programs().into_iter().map(|p| (p.name, Some(p.until)))).collect()
+    }
+
+    fn ask_again(&self) {
+        let bypass = self.core.settings().bypass();
+        if bypass.active().is_empty() && bypass.programs().is_empty() {
+            return;
+        }
+        bypass.end_all();
+        if let Err(e) = self.core.settings().end_bypass(&BypassFeature::ALL) {
+            AgentLog::warn_err("bypass: end not saved, tried again", &e);
+        }
+        self.audit_agent("bypass off tray");
+        self.raise_status(true);
+    }
+
+    fn audit_agent(&self, verb: &str) {
+        if let Some(st) = self.store()
+            && let Err(e) = st.append_audit(&br_contracts::AuditEntry {
+                ts: Utc::now(),
+                pipe: "agent".to_string(),
+                client_pid: std::process::id() as i32,
+                client_image: String::new(),
+                verb: verb.to_string(),
+                result_count: 1,
+                query_sha256: String::new(),
+            })
+        {
+            AgentLog::warn_err("audit append failed", &e.to_string());
+        }
+    }
+
     fn status_tip(&self) -> Option<String> {
         let armed = self
             .panic_presses
@@ -4515,7 +4603,11 @@ impl AgentHost {
         if armed.is_some_and(|at| at.elapsed() <= PanicPresses::WINDOW) {
             return None;
         }
-        Some(format!("BetterRecall: {}", self.status_line()))
+        let bypass = bypass_until(&self.bypass_ends(), Local::now());
+        Some(match bypass {
+            Some(until) => format!("BetterRecall: {until}. {}", self.status_line()),
+            None => format!("BetterRecall: {}", self.status_line()),
+        })
     }
 
     pub fn sync_key_lock_pause(pause: &PauseController, store_open: bool, needs_passphrase: bool) {
@@ -4674,7 +4766,7 @@ impl AgentHost {
             })
             .unwrap_or_default();
         let key = format!(
-            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}|{reindex_key}|{gpu_key}|{:?}|{:?}|{}|{}",
+            "{}|{}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{pipes_open}|{warnings_str}|{reindex_key}|{gpu_key}|{:?}|{:?}|{}|{}|{:?}|{:?}",
             st.capturing,
             st.paused,
             st.pause_reason,
@@ -4687,7 +4779,9 @@ impl AgentHost {
             st.wgc_border,
             st.amd_ep,
             super::fallbacks::generation(),
-            st.excluded_visible
+            st.excluded_visible,
+            st.bypass,
+            st.bypass_programs
         );
         {
             let mut last = self
@@ -4928,6 +5022,12 @@ impl AgentHost {
             if !self.dev_guard_logged.swap(true, Ordering::AcqRel) {
                 AgentLog::warn("dev mode: guard not enforced");
             }
+            br_core::SettingsGuard::settle_bypass(
+                &self.opt.home,
+                self.core.keys(),
+                self.core.settings(),
+                self.store().as_deref(),
+            );
             return;
         }
         use br_core::{GuardCheckOutcome, SettingsGuard};
@@ -5159,6 +5259,9 @@ impl AgentHost {
         }
         if self.core.keys().dpapi_fallback_notice() {
             list.push("key-protection-dpapi".to_string());
+        }
+        if self.settings().ui.bypass_notice {
+            list.push(br_core::ipc::command_processor::BYPASS_REPLACED.to_string());
         }
         if self.settings().security.os_integrity && self.os_integrity.critical_open() {
             list.push("os-integrity".to_string());
@@ -7177,6 +7280,8 @@ impl AgentControl for AgentHost {
             },
             fallbacks: Some(super::fallbacks::snapshot()).filter(|f| !f.is_empty()),
             excluded_visible: self.capture().is_some_and(|c| c.excluded_visible()),
+            bypass: Some(self.core.settings().bypass().active()).filter(|b| !b.is_empty()),
+            bypass_programs: Some(self.core.settings().bypass().programs()).filter(|b| !b.is_empty()),
         }
     }
 
@@ -7646,7 +7751,7 @@ impl AgentControl for AgentHost {
         &self,
         req: &br_core::ipc::mcp_gate::McpApprovalRequest,
         abandoned: &dyn Fn() -> bool,
-    ) -> br_core::ipc::mcp_gate::McpApprovalAnswer {
+    ) -> br_core::ipc::mcp_gate::McpApprovalReply {
         let s = self.settings();
         let ui = crate::host::mcp_approval::FluentPromptUi {
             install_dir: &self.opt.install_dir,
@@ -7654,13 +7759,14 @@ impl AgentControl for AgentHost {
             accent: &s.ui.catppuccin_accent,
             language: &s.ui.language,
         };
-        let answer = self.mcp_prompter.ask(req, abandoned, Some(ui));
+        let reply = self.mcp_prompter.ask(req, abandoned, Some(ui));
         AgentLog::info(&format!(
-            "mcp: {} by {}: {answer:?}",
+            "approval: {} by {}: {:?}",
             req.tool,
-            req.client.label()
+            req.client.label(),
+            reply.answer
         ));
-        answer
+        reply
     }
 
     fn os_integrity_state(&self) -> Result<OsIntegrityState, AgentError> {
@@ -8568,6 +8674,40 @@ fn security_update_text(version: &str, bytes: u64, done: bool) -> String {
         "BetterRecall {version} ({} MB) {what} on a metered connection, because the key that signed the installed version has been withdrawn.",
         bytes.div_ceil(1_000_000)
     )
+}
+
+const BYPASS_NOTICE_TEXT: &str = "Bypass permissions now has one switch for each feature, a time limit, and covers more questions. Turn it on again if you still want it.";
+
+const PROGRAM_ASK_CLICK: &str = "program-ask:";
+
+type BypassEnd = (String, Option<DateTime<Utc>>);
+
+fn shot_target(dest: &crate::host::gate::shots::ShotDest) -> String {
+    use crate::host::gate::shots::ShotDest;
+    match dest {
+        ShotDest::Http { host } => host.clone(),
+        ShotDest::File { path } => path.clone(),
+        ShotDest::Pipe { name } => name.clone(),
+        ShotDest::Caller { display } => display.clone(),
+    }
+}
+
+fn bypass_until(active: &[BypassEnd], now: DateTime<Local>) -> Option<String> {
+    if active.is_empty() {
+        return None;
+    }
+    let ends: Option<Vec<DateTime<Utc>>> = active.iter().map(|(_, until)| *until).collect();
+    let Some(last) = ends.and_then(|e| e.into_iter().max()) else {
+        return Some(format!("Without asking: {UNTIL_OFF}"));
+    };
+    let last = last.with_timezone(&Local);
+    let how = if last.date_naive() == now.date_naive() { "%H:%M" } else { "%Y-%m-%d %H:%M" };
+    Some(format!("Without asking until {}", last.format(how)))
+}
+
+fn bypass_line(active: &[BypassEnd], now: DateTime<Local>) -> Option<String> {
+    let names: Vec<&str> = active.iter().map(|(name, _)| name.as_str()).collect();
+    bypass_until(active, now).map(|until| format!("{until} ({})", names.join(", ")))
 }
 
 pub fn balloon_click_page_for(kind: Notification) -> &'static str {
@@ -9482,6 +9622,23 @@ mod tray_text_tests {
         assert!(!f.1.held_by_user());
         stop(f);
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_tray_line_names_what_runs_without_asking_and_until_when() {
+        let _why = br_testwhy::why!("0.8.0 bypass section 6: the tray shows the latest end of all switches, with the date when it is another day, and never a time while one of them has no end");
+        let now = Local::now();
+        let at = now.date_naive().and_hms_opt(12, 0, 0).unwrap().and_local_timezone(Local).unwrap();
+        let on = |name: &str, until: Option<DateTime<Local>>| (name.to_string(), until.map(|u| u.with_timezone(&Utc)));
+        assert_eq!(None, bypass_line(&[], at));
+        let soon = at + ChronoDuration::minutes(5);
+        let two = [on("Other programs", Some(soon)), on("Claude", Some(soon + ChronoDuration::minutes(5)))];
+        assert_eq!(Some("Without asking until 12:10 (Other programs, Claude)".to_string()), bypass_line(&two, at));
+        let next = at + ChronoDuration::days(1);
+        let day = next.format("%Y-%m-%d 12:00");
+        assert_eq!(Some(format!("Without asking until {day}")), bypass_until(&[on("x", Some(next))], at));
+        let open = [on("x", Some(soon)), on("y", None)];
+        assert_eq!(Some("Without asking: Until I turn it off".to_string()), bypass_until(&open, at));
     }
 
     #[test]

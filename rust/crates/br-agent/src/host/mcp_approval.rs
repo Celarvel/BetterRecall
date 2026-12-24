@@ -13,8 +13,9 @@ use std::time::Duration;
 use br_contracts::InstallLayout;
 use br_core::ipc::gate_callers::OutsideCaller;
 use br_contracts::mcp_prompt::{self, PromptLine, PromptText};
+use br_contracts::mcp_tools::McpApproval;
 use br_core::ipc::mcp_gate::{
-    McpApprovalAnswer, McpApprovalRequest, McpClientCheck, McpClientInfo,
+    KeepCheck, McpApprovalAnswer, McpApprovalReply, McpApprovalRequest, McpClientCheck, McpClientInfo,
 };
 use br_osintegrity::{SigState, SystemProvider, WindowsProvider};
 use sha2::{Digest, Sha256};
@@ -142,16 +143,7 @@ impl McpIdentity {
             return McpClientInfo::unknown();
         };
         let snap = process_parents();
-        let lookup = |pid: u32| -> Option<ProcFact> {
-            let (parent, exe) = snap.get(&pid)?.clone();
-            let (image, created) = get_process_image_path_and_creation(pid)?;
-            Some(ProcFact {
-                parent,
-                exe,
-                image,
-                created: created?,
-            })
-        };
+        let lookup = |pid: u32| snapshot_lookup(&snap, pid);
         let Some((pid, f)) = walk_to_client(server_pid, &self.relay, &lookup) else {
             return McpClientInfo::unknown();
         };
@@ -183,16 +175,30 @@ impl McpIdentity {
     }
 }
 
-const INSTALL_CLI_KEY: &str = "install:betterrecall.exe";
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CliKind {
+    Own,
+    Copy,
+    Other,
+}
 
-// PRIVACY: only this install's own betterrecall.exe with an intact install check gets the fixed key; copies elsewhere and files accepted through developer mode keep the key of their own signature or hash.
-fn install_cli_key(
-    image: &Path,
-    install_dir: &Path,
-    verified: impl FnOnce() -> bool,
-) -> Option<String> {
-    (same_file(&image.to_string_lossy(), &install_dir.join(InstallLayout::CLI_EXE)) && verified())
-        .then(|| INSTALL_CLI_KEY.to_string())
+// PRIVACY: only this install's own betterrecall.exe with an intact install check speaks for the program that started it; a copy or a changed file never does.
+fn cli_kind(image: &Path, install_dir: &Path, verified: impl FnOnce() -> bool) -> CliKind {
+    let own = install_dir.join(InstallLayout::CLI_EXE);
+    let named = image.file_name().zip(own.file_name()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
+    if same_file(&image.to_string_lossy(), &own) {
+        if verified() { CliKind::Own } else { CliKind::Copy }
+    } else if named || is_relay_copy(image, &own) {
+        CliKind::Copy
+    } else {
+        CliKind::Other
+    }
+}
+
+fn snapshot_lookup(snap: &HashMap<u32, (u32, String)>, pid: u32) -> Option<ProcFact> {
+    let (parent, exe) = snap.get(&pid)?.clone();
+    let (image, created) = get_process_image_path_and_creation(pid)?;
+    Some(ProcFact { parent, exe, image, created: created? })
 }
 
 pub fn describe_caller(
@@ -207,23 +213,59 @@ pub fn describe_caller(
     let Some((image, now_created)) = get_process_image_path_and_creation(pid) else {
         return OutsideCaller::unknown();
     };
-    if created.is_none()
-        || now_created != created
-        || (!connected_image.is_empty() && !image.eq_ignore_ascii_case(connected_image))
-    {
+    let Some(created) = created.filter(|c| now_created == Some(*c)) else {
+        return OutsideCaller::unknown();
+    };
+    if !connected_image.is_empty() && !image.eq_ignore_ascii_case(connected_image) {
         return OutsideCaller::unknown();
     }
-    let path = Path::new(&image);
+    let verified = || br_core::install_integrity::verify_install_file(install_dir, InstallLayout::CLI_EXE);
+    match cli_kind(Path::new(&image), install_dir, verified) {
+        CliKind::Other => describe_program(pid, created, &image),
+        CliKind::Copy => {
+            let info = McpClientInfo {
+                key: None,
+                display: format!("A copy of the BetterRecall command line ({image})"),
+                claim: None,
+                check: McpClientCheck::RelayCopy,
+            };
+            OutsideCaller {
+                info,
+                process: Some(process_id(pid, created)),
+                ..OutsideCaller::unknown()
+            }
+        }
+        // PRIVACY: the approval belongs to the program that started the command line, never to betterrecall.exe itself, which any program can start.
+        CliKind::Own => {
+            let snap = process_parents();
+            let parent = verified_parent_of(pid, created, &|p| snapshot_lookup(&snap, p));
+            match parent {
+                Some((parent, f)) => OutsideCaller {
+                    via_cli: true,
+                    ..describe_program(parent, f.created, &f.image)
+                },
+                None => OutsideCaller {
+                    once_key: Some(process_id(pid, created)),
+                    process: Some(process_id(pid, created)),
+                    via_cli: true,
+                    ..OutsideCaller::unknown()
+                },
+            }
+        }
+    }
+}
+
+fn process_id(pid: u32, created: u64) -> String {
+    format!("process:{pid}:{created}")
+}
+
+fn describe_program(pid: u32, created: u64, image: &str) -> OutsideCaller {
+    let path = Path::new(image);
     let cmd = process_command_line(pid);
     let mut info = describe(path, cmd.as_deref());
+    let process = Some(process_id(pid, created));
     if info.check == McpClientCheck::RelayCopy {
-        return OutsideCaller { info, once_key: None };
-    }
-    if let Some(key) = install_cli_key(path, install_dir, || {
-        br_core::install_integrity::verify_install_file(install_dir, InstallLayout::CLI_EXE)
-            && !br_core::install_integrity::dev_mode_bypassed()
-    }) {
-        info.key = Some(key);
+        return OutsideCaller { info, process, ..OutsideCaller::unknown() };
     }
     // PRIVACY: a pinned script is re-hashed on every call, so a changed script asks again.
     if info.check == McpClientCheck::ScriptHost {
@@ -246,13 +288,11 @@ pub fn describe_caller(
             _ => None,
         };
     }
-    let once_key = info.key.clone().or_else(|| {
-        Some(match cmd {
-            Some(cmd) => script_host_key(path, &format!("command line:{cmd}")),
-            None => format!("process:{pid}:{}", now_created?),
-        })
+    let once_key = info.key.clone().or_else(|| match cmd {
+        Some(cmd) => Some(script_host_key(path, &format!("command line:{cmd}"))),
+        None => process.clone(),
     });
-    OutsideCaller { info, once_key }
+    OutsideCaller { info, once_key, image: image.to_string(), process, via_cli: false }
 }
 
 const SCRIPT_HOSTS: &[&str] = &[
@@ -741,6 +781,29 @@ pub fn answer_from_id(line: &str, offered: &[McpApprovalAnswer]) -> Option<McpAp
     offered.iter().copied().find(|a| answer_id(*a) == id)
 }
 
+// PRIVACY: "always" may be followed by one space and the unlock password, which the core checks before it saves anything.
+pub fn reply_from_line(line: &str, offered: &[McpApprovalAnswer]) -> Option<McpApprovalReply> {
+    let line = line.trim_end_matches(['\r', '\n']);
+    match line.split_once(' ') {
+        Some((id, typed)) if id == answer_id(McpApprovalAnswer::Always) && !typed.is_empty() => {
+            let answer = answer_from_id(id, offered)?;
+            Some(McpApprovalReply { answer, password: Some(Zeroizing::new(typed.to_string())) })
+        }
+        _ => answer_from_id(line, offered).map(McpApprovalReply::from),
+    }
+}
+
+fn keep_needs(req: &McpApprovalRequest) -> Option<&'static str> {
+    if !req.answers().contains(&McpApprovalAnswer::Always) {
+        return None;
+    }
+    match req.keep {
+        KeepCheck::No => None,
+        KeepCheck::Hello => Some("hello"),
+        KeepCheck::Password => Some("password"),
+    }
+}
+
 pub fn fluent_request_json(req: &McpApprovalRequest, theme: &str, accent: &str, language: &str) -> String {
     let (main, body) = prompt_text(req);
     let answers: Vec<serde_json::Value> = req
@@ -754,6 +817,7 @@ pub fn fluent_request_json(req: &McpApprovalRequest, theme: &str, accent: &str, 
         "text": prompt_lines(req),
         "footer": PROMPT_FOOTER,
         "answers": answers,
+        "keepNeeds": keep_needs(req),
         "timeoutMs": PROMPT_TIMEOUT_MS,
         "theme": theme,
         "accent": accent,
@@ -770,7 +834,7 @@ pub struct FluentPromptUi<'a> {
 }
 
 enum FluentOutcome {
-    Answered(McpApprovalAnswer),
+    Answered(McpApprovalReply),
     Unavailable,
 }
 
@@ -783,11 +847,11 @@ fn ask_fluent(
     let limit = Duration::from_millis(PROMPT_TIMEOUT_MS as u64);
     match run_ui_prompt(ui.install_dir, "--approval-prompt", request, limit, abandoned) {
         PromptOutcome::Answer(line) => FluentOutcome::Answered(
-            answer_from_id(&line, &req.answers()).unwrap_or(McpApprovalAnswer::Deny),
+            reply_from_line(&line, &req.answers()).unwrap_or(McpApprovalAnswer::Deny.into()),
         ),
         // PRIVACY: Fail closed to Deny when the caller disconnects or the 60-second prompt timeout expires.
         PromptOutcome::Cancelled | PromptOutcome::TimedOut => {
-            FluentOutcome::Answered(McpApprovalAnswer::Deny)
+            FluentOutcome::Answered(McpApprovalAnswer::Deny.into())
         }
         PromptOutcome::Ended(status) => {
             AgentLog::warn(&format!(
@@ -808,14 +872,26 @@ pub fn prompt_lines(req: &McpApprovalRequest) -> PromptText {
     if let Some(claim) = &req.client.claim {
         program.push(PromptLine::with(mcp_prompt::CLAIM, claim));
     }
-    program.extend(check_note(&req.client).map(PromptLine::text));
+    let reads = req.approval == McpApproval::AskRead;
+    let note = if reads && req.client.key.is_none() {
+        Some(mcp_prompt::NOTE_READ_UNKNOWN)
+    } else {
+        check_note(&req.client)
+    };
+    program.extend(note.map(PromptLine::text));
+    if req.via_cli {
+        program.push(PromptLine::text(mcp_prompt::NOTE_CLI));
+    }
     let mut body = vec![program];
     body.extend(req.detail.as_deref().map(mcp_prompt::detail_lines));
     match req.approval {
-        br_contracts::mcp_tools::McpApproval::AskImages => {
+        McpApproval::AskRead => {
+            body.push(vec![PromptLine::text(mcp_prompt::NOTE_READ)]);
+        }
+        McpApproval::AskImages => {
             body.push(vec![PromptLine::text(mcp_prompt::NOTE_IMAGES)]);
         }
-        br_contracts::mcp_tools::McpApproval::AskEveryCall => {
+        McpApproval::AskEveryCall => {
             body.push(vec![PromptLine::text(mcp_prompt::NOTE_EVERY_CALL)]);
         }
         _ => {}
@@ -869,10 +945,10 @@ impl McpPrompter {
         req: &McpApprovalRequest,
         abandoned: &dyn Fn() -> bool,
         ui: Option<FluentPromptUi<'_>>,
-    ) -> McpApprovalAnswer {
+    ) -> McpApprovalReply {
         let _one = self.one_at_a_time.lock().unwrap_or_else(|e| e.into_inner());
         if abandoned() {
-            return McpApprovalAnswer::Deny;
+            return McpApprovalAnswer::Deny.into();
         }
         if let Some(ui) = ui
             && let FluentOutcome::Answered(a) = ask_fluent(req, abandoned, &ui)
@@ -880,9 +956,9 @@ impl McpPrompter {
             return a;
         }
         if abandoned() {
-            return McpApprovalAnswer::Deny;
+            return McpApprovalAnswer::Deny.into();
         }
-        Self::ask_task_dialog(req, abandoned)
+        Self::ask_task_dialog(req, abandoned).into()
     }
 
     fn ask_task_dialog(req: &McpApprovalRequest, abandoned: &dyn Fn() -> bool) -> McpApprovalAnswer {
@@ -891,6 +967,8 @@ impl McpPrompter {
         let labels: Vec<(i32, McpApprovalAnswer, Vec<u16>)> = req
             .answers()
             .into_iter()
+            // PRIVACY: this dialog has no password field, so it offers "Always allow" only where Windows Hello confirms it.
+            .filter(|a| *a != McpApprovalAnswer::Always || req.keep == KeepCheck::Hello)
             .map(|a| {
                 let id = match a {
                     McpApprovalAnswer::Once => ID_ONCE,
@@ -986,15 +1064,34 @@ mod install_cli_tests {
     use super::*;
 
     #[test]
-    fn only_the_installed_cli_gets_the_fixed_key() {
-        let _why = br_testwhy::why!("PRIVACY / R15: the Recall Gate Allow for betterrecall.exe was tied to its hash or Windows signature, so updates asked again; only this install's own verified file gets the fixed key");
+    fn only_the_installed_cli_speaks_for_its_parent() {
+        let _why = br_testwhy::why!("0.8.0 bypass design 3: any program can start betterrecall.exe, so an approval for it opened the history to all of them; only the verified file of this install is looked through to its parent, and copies get no lasting key");
         let dir = Path::new(r"C:\Apps\BetterRecall\app");
         let own = Path::new(r"c:\apps\betterrecall\APP\betterrecall.exe");
-        assert_eq!(Some("install:betterrecall.exe".to_string()), install_cli_key(own, dir, || true));
-        assert_eq!(None, install_cli_key(own, dir, || false), "failed install check");
-        for other in [r"C:\Temp\betterrecall.exe", r"C:\Apps\BetterRecall\app\bin\betterrecall.exe", r"C:\Apps\BetterRecall\app\other.exe"] {
-            assert_eq!(None, install_cli_key(Path::new(other), dir, || panic!("not checked")), "{other}");
+        assert_eq!(CliKind::Own, cli_kind(own, dir, || true));
+        assert_eq!(CliKind::Copy, cli_kind(own, dir, || false), "failed install check");
+        for other in [r"C:\Temp\betterrecall.exe", r"C:\Apps\BetterRecall\app\bin\BetterRecall.exe"] {
+            assert_eq!(CliKind::Copy, cli_kind(Path::new(other), dir, || panic!("not checked")), "{other}");
         }
+        assert_eq!(CliKind::Other, cli_kind(Path::new(r"C:\Apps\BetterRecall\app\other.exe"), dir, || panic!("not checked")));
+    }
+
+    #[test]
+    fn a_copy_under_another_name_is_found_by_its_content() {
+        let _why = br_testwhy::why!("0.8.0 bypass design 3: a renamed copy of betterrecall.exe would get a lasting key that every program can use; copies are found by size and SHA-256");
+        let base = std::env::var_os("BR_TEST_TMP")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join(format!("cli-copy-{}", std::process::id()));
+        let own = base.join(InstallLayout::CLI_EXE);
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        let copy = base.join("helper.exe");
+        std::fs::write(&own, b"cli bytes").unwrap();
+        std::fs::write(&copy, b"cli bytes").unwrap();
+        assert_eq!(CliKind::Copy, cli_kind(&copy, &base, || panic!("not checked")));
+        std::fs::write(&copy, b"cli bytez").unwrap();
+        assert_eq!(CliKind::Other, cli_kind(&copy, &base, || panic!("not checked")));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
 

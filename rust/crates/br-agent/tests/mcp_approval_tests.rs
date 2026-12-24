@@ -6,11 +6,11 @@
 use br_agent::host::mcp_approval::{
     FluentPromptUi, McpIdentity, McpPrompter, PROMPT_FOOTER, PROMPT_TIMEOUT_MS, ProcFact,
     answer_from_id, answer_id, answer_label, fluent_request_json, prompt_content, prompt_text,
-    script_host_key, script_of, split_command_line, verified_parent_of, walk_to_client,
+    reply_from_line, script_host_key, script_of, split_command_line, verified_parent_of, walk_to_client,
 };
 use br_contracts::mcp_tools::{McpApproval, mcp_tool};
 use br_core::ipc::mcp_gate::{
-    McpApprovalAnswer, McpApprovalRequest, McpClientCheck, McpClientInfo,
+    KeepCheck, McpApprovalAnswer, McpApprovalRequest, McpClientCheck, McpClientInfo,
 };
 
 #[test]
@@ -18,7 +18,7 @@ fn prompt_buttons_and_content_match_the_in_app_dialogs() {
     let _why = br_testwhy::why!("V27 (4a30d72): MCP approval prompt used mismatched button labels and layout; buttons and request-first text must match in-app dialogs");
     assert_eq!("Allow once", answer_label(McpApprovalAnswer::Once));
     assert_eq!(
-        "Always allow this program",
+        "Always allow",
         answer_label(McpApprovalAnswer::Always)
     );
     assert_eq!(
@@ -48,6 +48,8 @@ fn fluent_prompt_request_and_answers_v27() {
             check: McpClientCheck::Signed,
         },
         detail: None,
+        via_cli: false,
+        keep: KeepCheck::Hello,
     };
     let v: serde_json::Value =
         serde_json::from_str(&fluent_request_json(&req, "system", "mauve", "de")).unwrap();
@@ -65,7 +67,7 @@ fn fluent_prompt_request_and_answers_v27() {
         .map(|a| a["id"].as_str().unwrap())
         .collect();
     assert_eq!(ids, ["once", "always", "deny"]);
-    assert_eq!(v["answers"][1]["label"], "Always allow this program");
+    assert_eq!(v["answers"][1]["label"], "Always allow");
 
     let offered = req.answers();
     assert_eq!(Some(McpApprovalAnswer::Always), answer_from_id("always\r\n", &offered));
@@ -93,6 +95,8 @@ fn fluent_prompt_without_ui_exe_keeps_the_abandoned_rule_v27() {
         approval: McpApproval::Ask,
         client: McpClientInfo::unknown(),
         detail: None,
+        via_cli: false,
+        keep: KeepCheck::Hello,
     };
     let dir = std::path::Path::new(r"C:\nowhere-betterrecall-v27");
     let answer = McpPrompter::default().ask(
@@ -105,7 +109,7 @@ fn fluent_prompt_without_ui_exe_keeps_the_abandoned_rule_v27() {
             language: "",
         }),
     );
-    assert_eq!(McpApprovalAnswer::Deny, answer);
+    assert_eq!(McpApprovalAnswer::Deny, answer.answer);
 }
 
 #[test]
@@ -149,6 +153,8 @@ fn prompt_names_the_verified_program_first_and_the_claim_second() {
             check: McpClientCheck::Signed,
         },
         detail: None,
+        via_cli: false,
+        keep: KeepCheck::Hello,
     };
     let (main, body) = prompt_text(&req);
     assert_eq!("Claude wants to get screenshots from your history", main);
@@ -165,11 +171,13 @@ fn prompt_names_the_verified_program_first_and_the_claim_second() {
         approval: McpApproval::AskEveryCall,
         client: McpClientInfo::unknown(),
         detail: None,
+        via_cli: false,
+        keep: KeepCheck::Hello,
     };
     let (main, body) = prompt_text(&req);
     assert_eq!("An unknown program wants to pause capture", main);
     assert!(body.contains("could not check this program"));
-    assert!(body.contains("even with Bypass Permissions on"));
+    assert!(body.contains("asks every time"));
 }
 
 fn body_for(client: McpClientInfo) -> String {
@@ -180,6 +188,8 @@ fn body_for(client: McpClientInfo) -> String {
         approval: McpApproval::Ask,
         client,
         detail: None,
+        via_cli: false,
+        keep: KeepCheck::Hello,
     })
     .1
 }
@@ -381,6 +391,8 @@ fn unknown_clients_get_per_request_prompts_only() {
             },
             client: McpClientInfo::unknown(),
             detail: None,
+            via_cli: false,
+            keep: KeepCheck::Hello,
         };
         assert_eq!(
             vec![McpApprovalAnswer::Once, McpApprovalAnswer::Deny],
@@ -401,6 +413,104 @@ fn unknown_clients_get_per_request_prompts_only() {
         approval: McpApproval::AskImages,
         client: host_without_script,
         detail: None,
+        via_cli: false,
+        keep: KeepCheck::Hello,
     };
     assert!(!req.answers().contains(&McpApprovalAnswer::For15Minutes));
+}
+
+fn read_request(key: Option<&str>, keep: KeepCheck, via_cli: bool) -> McpApprovalRequest {
+    McpApprovalRequest {
+        tool: "read_history",
+        action: "read your history",
+        approval: McpApproval::AskRead,
+        client: McpClientInfo {
+            key: key.map(str::to_string),
+            display: r"Tool (C:\t\tool.exe, signed by X)".into(),
+            claim: None,
+            check: McpClientCheck::Signed,
+        },
+        detail: None,
+        via_cli,
+        keep,
+    }
+}
+
+#[test]
+fn the_read_question_says_what_is_allowed_and_how_always_is_checked() {
+    let _why = br_testwhy::why!("0.8.0 D-26, L8: the question before a program reads the history names what it can read and the command line; Always is offered only with a check, and an unidentified program never gets it");
+    let json = |r: &McpApprovalRequest| -> serde_json::Value {
+        serde_json::from_str(&fluent_request_json(r, "", "", "en")).unwrap()
+    };
+    let ids = |v: &serde_json::Value| -> Vec<String> {
+        v["answers"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap().to_string()).collect()
+    };
+    let known = read_request(Some("signer:X|tool.exe"), KeepCheck::Password, true);
+    let (main, body) = prompt_text(&known);
+    assert_eq!("Tool wants to read your history", main);
+    assert!(body.contains("search and read everything") && body.contains("command line"), "{body}");
+    let v = json(&known);
+    assert_eq!((vec!["15min", "always", "deny"], "password"), (ids(&v).iter().map(String::as_str).collect(), v["keepNeeds"].as_str().unwrap()));
+    assert_eq!("hello", json(&read_request(Some("k"), KeepCheck::Hello, false))["keepNeeds"]);
+    for r in [read_request(None, KeepCheck::Hello, false), read_request(Some("k"), KeepCheck::No, false)] {
+        let v = json(&r);
+        assert_eq!(vec!["15min", "deny"], ids(&v));
+        assert!(v["keepNeeds"].is_null());
+    }
+    let (_, body) = prompt_text(&read_request(None, KeepCheck::Hello, false));
+    assert!(body.contains("ends when the program closes") && !body.contains("command line"), "{body}");
+}
+
+#[test]
+fn the_password_comes_only_with_always() {
+    let _why = br_testwhy::why!("0.8.0 L8: the window sends the unlock password behind Always allow; nothing else may carry one, and spaces belong to it");
+    let offered = read_request(Some("k"), KeepCheck::Password, false).answers();
+    let r = reply_from_line("always  my pass \r\n", &offered).unwrap();
+    assert_eq!((McpApprovalAnswer::Always, " my pass "), (r.answer, r.password.unwrap().as_str()));
+    let r = reply_from_line("15min\r\n", &offered).unwrap();
+    assert!(r.answer == McpApprovalAnswer::For15Minutes && r.password.is_none());
+    for line in ["15min secret", "deny x", "once", "alwaysx", ""] {
+        assert!(reply_from_line(line, &offered).is_none(), "{line}");
+    }
+    let unknown = read_request(None, KeepCheck::Password, false).answers();
+    assert!(reply_from_line("always secret", &unknown).is_none());
+}
+
+#[test]
+fn a_program_behind_the_command_line_is_named_itself() {
+    let _why = br_testwhy::why!("0.8.0 bypass design 3: an approval for betterrecall.exe opened the history to every program that starts it; the caller is the program that started it, and a copy of the command line gets no lasting key");
+    use br_agent::host::mcp_approval::describe_caller;
+    let base = std::env::var_os("BR_TEST_TMP")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join(format!("cli-parent-{}", std::process::id()));
+    let install = base.join("app");
+    let own = install.join(br_contracts::InstallLayout::CLI_EXE);
+    let copy = base.join("elsewhere").join("betterrecall.exe");
+    let ping = std::path::Path::new(&std::env::var("SystemRoot").unwrap()).join(r"System32\PING.EXE");
+    let me = std::env::current_exe().unwrap().to_string_lossy().into_owned();
+    let run = |exe: &std::path::Path| {
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::copy(&ping, exe).unwrap();
+        let mut child = std::process::Command::new(exe)
+            .args(["-n", "20", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let created = br_agent::native::get_process_image_path_and_creation(child.id()).unwrap().1;
+        let who = describe_caller(child.id() as i32, created, "", &install);
+        let reused = describe_caller(child.id() as i32, created.map(|c| c + 1), "", &install);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(br_core::ipc::gate_callers::OutsideCaller::unknown(), reused, "another process with this id");
+        who
+    };
+    let through = run(&own);
+    assert!(through.via_cli);
+    assert!(through.image.eq_ignore_ascii_case(&me), "{}", through.image);
+    assert!(through.info.key.as_deref().is_some_and(|k| !k.contains("betterrecall.exe")), "{:?}", through.info);
+    let copied = run(&copy);
+    assert!(!copied.via_cli && copied.info.key.is_none() && copied.image.is_empty());
+    assert_eq!(McpClientCheck::RelayCopy, copied.info.check);
+    let _ = std::fs::remove_dir_all(&base);
 }
