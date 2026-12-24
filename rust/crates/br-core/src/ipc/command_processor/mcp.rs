@@ -325,8 +325,10 @@ impl CommandProcessor {
             }
             "resume_capture" => {
                 self.d.agent.resume("mcp");
-                self.audit(s, &format!("mcp resume_capture ({label})"), 1, "");
-                if self.d.agent.is_panic_paused() {
+                let refused = self.d.agent.is_panic_paused();
+                let what = if refused { "resume_capture refused" } else { "resume_capture" };
+                self.audit(s, &format!("mcp {what} ({label})"), i32::from(!refused), "");
+                if refused {
                     return Reply::err(Self::ERR_RESUME_LOCKED);
                 }
                 Ok(json!({ "paused": false }))
