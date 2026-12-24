@@ -581,6 +581,25 @@ impl AgentHost {
                 super::fallbacks::clear("capture-wgc");
             }
         }
+        // PRIVACY: tell the user when a memory-isolation step that protects captured screens did not
+        // take effect, and clear the alert when the step recovers or memory isolation is turned off.
+        let mem_iso = self.settings().security.memory_isolation;
+        let skipped = MemoryIsolation::skipped();
+        let dacl_failed = skipped.iter().any(|e| e.starts_with("process-dacl"));
+        let wer_failed = skipped.iter().any(|e| e.starts_with("wer-exclusion"));
+        let ring_failed = self
+            .capture()
+            .and_then(|c| c.engine())
+            .is_some_and(|e| e.any_ring_lock_failed());
+        for (id, label, active) in
+            isolation_alert_states(mem_iso, dacl_failed, wer_failed, ring_failed)
+        {
+            if active {
+                super::fallbacks::set(id, label, None, 1);
+            } else {
+                super::fallbacks::clear(id);
+            }
+        }
         let fb_gen = super::fallbacks::generation();
         if self.fallback_gen_seen.swap(fb_gen, Ordering::AcqRel) != fb_gen {
             self.raise_status(true);
@@ -606,8 +625,8 @@ impl AgentHost {
             (t.to_string(), b)
         } else {
             (
-                "BetterRecall is running on fallbacks".to_string(),
-                format!("{} parts of BetterRecall keep failing and run on a fallback. Open BetterRecall for details.", due.len()),
+                "BetterRecall needs your attention".to_string(),
+                format!("{} BetterRecall alerts need your attention. Open BetterRecall for details.", due.len()),
             )
         };
         let ids: Vec<&str> = due.iter().map(|f| f.id.as_str()).collect();
@@ -8337,6 +8356,47 @@ pub fn capture_stall_balloon_step(
             show: false,
             next_was_shown: was_shown,
             next_stalled_since: Some(since),
+        }
+    }
+}
+
+// PRIVACY: decide which memory-isolation failures to alert on. Pure so the set/clear logic is tested.
+// Each tuple is (fallback id, short log label, active). Active only while memory isolation is on and
+// that step actually failed, so the banner clears when the step recovers or the setting is turned off.
+pub fn isolation_alert_states(
+    memory_isolation: bool,
+    dacl_failed: bool,
+    wer_failed: bool,
+    ring_lock_failed: bool,
+) -> [(&'static str, &'static str, bool); 3] {
+    [
+        ("isolation-process-dacl", "process memory is not locked down", memory_isolation && dacl_failed),
+        ("isolation-wer", "crash reports are not opted out", memory_isolation && wer_failed),
+        ("isolation-replay-lock", "replay video can be paged to disk", memory_isolation && ring_lock_failed),
+    ]
+}
+
+#[cfg(test)]
+mod isolation_alert_tests {
+    use super::*;
+
+    fn active(states: &[(&'static str, &'static str, bool); 3], id: &str) -> bool {
+        states.iter().find(|(i, _, _)| *i == id).unwrap().2
+    }
+
+    #[test]
+    fn isolation_alert_sets_and_clears() {
+        let _why = br_testwhy::why!(
+            "F1 review HIGH: the memory-isolation alert only set and never cleared, and the banner is closable:false, so it stayed until the agent restarted; it must clear when the step recovers, when replay is off (no ring), and when memory isolation is turned off"
+        );
+        assert!(active(&isolation_alert_states(true, true, false, false), "isolation-process-dacl"));
+        assert!(active(&isolation_alert_states(true, false, true, false), "isolation-wer"));
+        assert!(active(&isolation_alert_states(true, false, false, true), "isolation-replay-lock"));
+        for s in isolation_alert_states(true, false, false, false) {
+            assert!(!s.2, "{} must clear once the step recovers", s.0);
+        }
+        for s in isolation_alert_states(false, true, true, true) {
+            assert!(!s.2, "{} must clear when memory isolation is off", s.0);
         }
     }
 }

@@ -3327,11 +3327,19 @@ pub fn fallback_banners(active: &[br_contracts::ActiveFallback]) -> Vec<WarningB
                         &[&what],
                     )
                 }
+                "isolation-process-dacl" => tr("BetterRecall could not lock down its process memory, so other programs running as you on this PC may be able to read captured screens from memory. The log has details.").to_string(),
+                "isolation-wer" => tr("BetterRecall could not opt out of Windows crash reporting, so a Windows crash report could include captured screen data. The log has details.").to_string(),
+                "isolation-replay-lock" => tr("BetterRecall could not keep recent replay video in memory only, so recent replay video could be written to the page file on disk. The log has details.").to_string(),
                 _ => tr("Part of BetterRecall keeps failing and runs on a fallback. The log has details.").to_string(),
+            };
+            let title = if f.component.starts_with("isolation-") {
+                tr("A protection could not be turned on").to_string()
+            } else {
+                tr("Running on a fallback").to_string()
             };
             WarningBanner {
                 code: format!("fallback:{}", f.id),
-                title: tr("Running on a fallback").to_string(),
+                title,
                 message,
                 severity: InfoBarSeverity::Warning,
                 can_reset: false,

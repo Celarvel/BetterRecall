@@ -234,6 +234,11 @@ impl ReplayEngine {
             .collect()
     }
 
+    // PRIVACY: true once a replay ring could not be VirtualLock'd, so recent replay video may reach the page file.
+    pub fn any_ring_lock_failed(&self) -> bool {
+        self.streams().iter().any(|s| s.ring().lock_failed())
+    }
+
     pub fn last_error(&self) -> Option<String> {
         self.shared
             .state
