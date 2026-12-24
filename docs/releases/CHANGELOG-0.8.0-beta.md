@@ -259,5 +259,5 @@ Collected in `docs\v0.8.0-plan.md` section 4.
 ## Checked
 
 - Code: `3098998e`; later commits change docs only.
-- Full run at `0cd74fcf`: 3158 passed, 0 failed, 23 ignored; clippy clean; conformance 44 passed, 0 failed.
+- Full run at `14522c54`: 3171 passed, 0 failed, 23 ignored; clippy clean; conformance 44 passed, 0 failed.
 - Not tested by hand: the checks in `docs\v0.8.0-plan.md` section 5.
