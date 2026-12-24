@@ -329,6 +329,7 @@ def cmd_update(a: argparse.Namespace) -> None:
         raise SystemExit(f"ci_sign: run {a.run} is a {run.get('event')} on {run.get('head_branch')}; release-pack "
                          f"runs count from main (release) or a {SIG_PREFIX['test']}/ branch (dry run) only")
     staging = download(a.run, "release", TMP / f"release-{a.run}")
+    attest(staging / "build-info.json", PACK_WORKFLOW, run["head_sha"])
     info = json.loads((staging / "build-info.json").read_text(encoding="utf-8"))
     version, kind = info["version"], info["trustKind"]
     if kind != source:
@@ -464,7 +465,7 @@ def logged(fn, a: argparse.Namespace) -> None:
 def _self_test() -> None:
     import types
     g = globals()
-    saved = {k: g[k] for k in ("sh", "subprocess", "time")}
+    saved = {k: g[k] for k in ("sh", "subprocess", "time", "download")}
     calls: list[str] = []
     answers: dict[str, list] = {}
 
@@ -547,6 +548,13 @@ def _self_test() -> None:
             answers["runs/30"] = [pack_run(event, branch)]
             assert "count from main" in refused(cmd_update, argparse.Namespace(run="30")), \
                 "s20 C2: a release-pack run from a pushed branch is never signed as a release"
+        answers.clear()
+        answers["runs/30"] = [{**pack_run("workflow_dispatch", "main"), "head_sha": "a" * 40}]
+        answers["attestation verify"] = [SystemExit("no attestation")]
+        g["download"] = lambda *a: Path("no-such-folder")
+        calls.clear()
+        assert refused(cmd_update, argparse.Namespace(run="30")) == "no attestation" and "build-info.json" in calls[-1], \
+            "review of fix080-ci M2: the symbol records come from build-info.json, so it is attested before it is read"
     finally:
         g.update(saved)
     import tempfile
