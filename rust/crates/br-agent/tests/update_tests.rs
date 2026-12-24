@@ -730,6 +730,274 @@ fn an_automatic_update_download_waits_for_an_unmetered_connection() {
 }
 
 #[test]
+fn an_update_for_a_withdrawn_key_downloads_on_a_metered_connection_with_one_notice() {
+    let _why = br_testwhy::why!("D-18 an update that replaces a withdrawn signing key waited on a metered connection; it downloads, the user is told once per version, also after a restart, and a connection that becomes metered does not stop it; with automatic updates off nothing is downloaded");
+    use br_agent::host::metered::Connection;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = TempDir::new("upd-metered-revoked");
+    let (a, b) = (KeyPair::generate(), KeyPair::generate());
+    let install = dir.path().join("install");
+    fs::create_dir_all(&install).unwrap();
+    let files = br#"{"format":1,"version":"0.2.0","files":[]}"#;
+    fs::write(install.join(br_integrity::INTEGRITY_JSON), files).unwrap();
+    fs::write(install.join(br_integrity::INTEGRITY_SIG_JSON), sign_manifest(files, &a.priv_pem).unwrap()).unwrap();
+    let mut chain = TestChain::new(&[(&a, "Alice (@alice)"), (&b, "Bob (@bob)")], FAR);
+    let root = root_of(&chain);
+    chain.next(FAR, |tf| set_status(tf, &a.id, KeyStatus::Revoked));
+    let server = LocalHttpServer::start(HashMap::new());
+    serve_trust(&server, &chain, 2, 2);
+    serve_release(&server, "0.3.0", &b, false);
+    let now = Utc.with_ymd_and_hms(2026, 11, 22, 12, 0, 0).unwrap();
+    let metered = Arc::new(AtomicBool::new(true));
+    let notices = Mutex::new(Vec::new());
+    let start = || {
+        let host = make_test_host(&dir);
+        host.set_update_test_config(Some(k3_config(&server, &root, "0.2.0", None)));
+        let probe = metered.clone();
+        host.updater().metered().set_probe_for_test(
+            Arc::new(move || if probe.load(Ordering::SeqCst) { Connection::Metered } else { Connection::Free }),
+            Duration::from_millis(10),
+        );
+        host
+    };
+    let step = |host: &br_agent::host::AgentHost, auto: bool| {
+        host.updater().auto_step_with(
+            now,
+            &|| (60_000, false),
+            auto,
+            &|v, bytes| {
+                notices.lock().unwrap().push((v.to_string(), bytes));
+                host.updater().metered_notice_told(v);
+            },
+            &CancelToken::none(),
+        )
+    };
+    let state = DataPaths::updates_dir(&dir.path().join("home")).join("state.json");
+    let forget_download = || {
+        let mut v: serde_json::Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+        v["downloaded"] = serde_json::Value::Null;
+        fs::write(&state, v.to_string()).unwrap();
+        fs::remove_dir_all(state.parent().unwrap().join("0.3.0")).unwrap();
+    };
+
+    let host = start();
+    assert_eq!(step(&host, false), AutoStepOutcome::Disabled);
+    assert_eq!(step(&host, true), AutoStepOutcome::Downloaded);
+    assert!(host.updater().installed_key_revoked());
+    assert_eq!(vec![("0.3.0".to_string(), 12)], *notices.lock().unwrap());
+    host.shutdown();
+    drop(host);
+
+    forget_download();
+    let host = start();
+    assert!(!host.updater().status(true).waits_for_unmetered);
+    assert_eq!(step(&host, true), AutoStepOutcome::Downloaded);
+    assert_eq!(1, notices.lock().unwrap().len());
+    host.shutdown();
+    drop(host);
+
+    forget_download();
+    metered.store(false, Ordering::SeqCst);
+    let asset = "/releases/download/v0.3.0/Setup.exe";
+    server.set_slow(asset, 4, Duration::from_millis(1500));
+    let before = server.request_paths().iter().filter(|p| *p == asset).count();
+    let host = start();
+    thread::scope(|s| {
+        s.spawn(|| {
+            until(|| server.request_paths().iter().filter(|p| *p == asset).count() > before, Duration::from_secs(20));
+            metered.store(true, Ordering::SeqCst);
+        });
+        assert_eq!(step(&host, true), AutoStepOutcome::Downloaded);
+    });
+    assert!(server.request_paths().iter().filter(|p| *p == asset).count() > before + 1);
+    host.shutdown();
+}
+
+const REVOKED_ASSET: &str = "/releases/download/v0.3.0/Setup.exe";
+
+struct RevokedRig {
+    dir: TempDir,
+    server: LocalHttpServer,
+    root: TrustRoot,
+    key: KeyPair,
+    metered: Arc<std::sync::atomic::AtomicBool>,
+    told: Mutex<Vec<String>>,
+}
+
+impl RevokedRig {
+    fn new(name: &str) -> Self {
+        let dir = TempDir::new(name);
+        let (a, b) = (KeyPair::generate(), KeyPair::generate());
+        let install = dir.path().join("install");
+        fs::create_dir_all(&install).unwrap();
+        let files = br#"{"format":1,"version":"0.2.0","files":[]}"#;
+        fs::write(install.join(br_integrity::INTEGRITY_JSON), files).unwrap();
+        fs::write(install.join(br_integrity::INTEGRITY_SIG_JSON), sign_manifest(files, &a.priv_pem).unwrap()).unwrap();
+        let mut chain = TestChain::new(&[(&a, "Alice (@alice)"), (&b, "Bob (@bob)")], FAR);
+        let root = root_of(&chain);
+        chain.next(FAR, |tf| set_status(tf, &a.id, KeyStatus::Revoked));
+        let server = LocalHttpServer::start(HashMap::new());
+        serve_trust(&server, &chain, 2, 2);
+        let metered = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        Self { dir, server, root, key: b, metered, told: Mutex::new(Vec::new()) }
+    }
+
+    fn serve(&self, ver: &str, size: usize) -> Vec<u8> {
+        let payload: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+        let rel = make_signed_release(ver, "Setup.exe", payload.clone(), &self.key.priv_pem);
+        let entry = populate_release(&self.server, &format!("v{ver}"), &rel, ReleaseOpts::signed());
+        self.server.set_file("/releases", serde_json::to_vec(&vec![entry]).unwrap());
+        payload
+    }
+
+    fn host(&self) -> Arc<br_agent::host::AgentHost> {
+        use br_agent::host::metered::Connection;
+        let host = make_test_host(&self.dir);
+        host.set_update_test_config(Some(k3_config(&self.server, &self.root, "0.2.0", None)));
+        let probe = self.metered.clone();
+        host.updater().metered().set_probe_for_test(
+            Arc::new(move || if probe.load(std::sync::atomic::Ordering::SeqCst) { Connection::Metered } else { Connection::Free }),
+            Duration::from_secs(30),
+        );
+        host
+    }
+
+    fn step(&self, host: &br_agent::host::AgentHost, hours: i64) -> AutoStepOutcome {
+        let now = Utc.with_ymd_and_hms(2026, 11, 22, 12, 0, 0).unwrap() + chrono::Duration::hours(hours);
+        let tell = |v: &str, _: u64| self.told.lock().unwrap().push(v.to_string());
+        host.updater().auto_step_with(now, &|| (60_000, false), true, &tell, &CancelToken::none())
+    }
+
+    fn loads(&self) -> usize {
+        self.server.request_paths().iter().filter(|p| *p == REVOKED_ASSET).count()
+    }
+}
+
+#[test]
+fn failed_downloads_on_a_metered_connection_stop_after_two() {
+    let _why = br_testwhy::why!("D-18 M1 review: an update for a withdrawn key that failed its checksum was loaded in full five times on the first day of a metered connection and then daily; after two failures of a version, also across a restart, it waits for an unmetered connection and says so");
+    let rig = RevokedRig::new("upd-metered-bad");
+    let mut bad = rig.serve("0.3.0", 4096);
+    bad[7] ^= 1;
+    rig.server.set_file(REVOKED_ASSET, bad);
+    let host = rig.host();
+    assert_eq!(AutoStepOutcome::Failed, rig.step(&host, 0));
+    assert!(!host.updater().status(true).waits_for_unmetered);
+    host.shutdown();
+    drop(host);
+    let host = rig.host();
+    assert_eq!(AutoStepOutcome::Failed, rig.step(&host, 25));
+    assert_eq!(2, rig.loads());
+    host.shutdown();
+    drop(host);
+    let host = rig.host();
+    for day in 2..6 {
+        assert_eq!(AutoStepOutcome::Deferred, rig.step(&host, 25 * day));
+    }
+    assert_eq!(2, rig.loads());
+    assert!(host.updater().status(true).waits_for_unmetered);
+    rig.metered.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(AutoStepOutcome::Failed, rig.step(&host, 200));
+    assert_eq!(3, rig.loads(), "an unmetered connection tries again as before");
+    host.shutdown();
+}
+
+#[test]
+fn a_server_that_never_resumes_costs_little_on_a_metered_connection() {
+    let _why = br_testwhy::why!("D-18 M1 review: a server that broke off and ignored the resume request was asked nine times every 15 minutes on a metered connection, each time from the start, and no failure was counted; one download loads at most twice its size and two of them end it");
+    let rig = RevokedRig::new("upd-metered-cut");
+    rig.serve("0.3.0", 200_000);
+    rig.server.ignore_range(REVOKED_ASSET);
+    rig.server.cut_at(REVOKED_ASSET, 120_000);
+    let host = rig.host();
+    assert_eq!(AutoStepOutcome::Failed, rig.step(&host, 0));
+    let first = rig.loads();
+    assert!((2..=4).contains(&first), "{first}");
+    assert_eq!(AutoStepOutcome::Failed, rig.step(&host, 1));
+    let both = rig.loads();
+    assert!(both <= 8, "{both}");
+    assert_eq!(AutoStepOutcome::Deferred, rig.step(&host, 2));
+    assert_eq!(both, rig.loads());
+    assert!(host.updater().status(true).waits_for_unmetered);
+    host.shutdown();
+}
+
+#[test]
+fn a_metered_download_that_resumes_goes_on() {
+    let _why = br_testwhy::why!("D-18 M1 review: the limit of two failures must not stop a download that breaks off again and again but goes on from the partial file, because it loads nothing twice");
+    let rig = RevokedRig::new("upd-metered-resume");
+    rig.serve("0.3.0", 200_000);
+    let host = rig.host();
+    for part in 1..=4 {
+        rig.server.cut_at(REVOKED_ASSET, part * 40_000);
+        assert_eq!(AutoStepOutcome::Failed, rig.step(&host, part as i64), "part {part}");
+    }
+    assert!(!host.updater().status(true).waits_for_unmetered);
+    rig.server.cut_at(REVOKED_ASSET, 200_000);
+    assert_eq!(AutoStepOutcome::Downloaded, rig.step(&host, 6));
+    host.shutdown();
+}
+
+#[test]
+fn the_metered_notice_names_the_loaded_version_and_waits_until_it_can_be_shown() {
+    let _why = br_testwhy::why!("D-18 L1 L2 review: the notification named the version of the last check although a newer one was downloaded, and counted as given while full screen held it back or the tray was missing; it comes once, as soon as it can be shown, and not at all when it is turned off");
+    let rig = RevokedRig::new("upd-metered-notice");
+    let host = rig.host();
+    let now = Utc.with_ymd_and_hms(2026, 11, 22, 12, 0, 0).unwrap();
+    rig.serve("0.3.0", 1000);
+    host.updater().check_at(now, true, &CancelToken::none()).unwrap();
+    rig.serve("0.4.0", 1000);
+    rig.server.set_slow("/releases/download/v0.4.0/Setup.exe", 100, Duration::from_millis(1500));
+    thread::scope(|s| {
+        let h = s.spawn(|| rig.step(&host, 1));
+        let loads = || {
+            let st = host.updater().status(true);
+            (st.metered_download && st.state == "downloading").then_some(st.latest_version)
+        };
+        assert!(until(|| loads().is_some(), Duration::from_secs(20)));
+        assert_eq!(Some(Some("0.4.0".to_string())), loads());
+        assert_eq!(AutoStepOutcome::Downloaded, h.join().unwrap());
+    });
+    assert!(!host.updater().status(true).metered_download);
+    assert_eq!(vec!["0.4.0".to_string()], *rig.told.lock().unwrap());
+
+    let shown = Mutex::new(Vec::new());
+    let show = |on: bool| {
+        let shown = &shown;
+        move |_: &str, body: &str| {
+            if on {
+                shown.lock().unwrap().push(body.to_string());
+            }
+            on
+        }
+    };
+    let state = DataPaths::updates_dir(&rig.dir.path().join("home")).join("state.json");
+    let told = || {
+        let v: serde_json::Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+        v["meteredNoticeVersion"].as_str().map(str::to_string)
+    };
+    host.notify_security_update("0.4.0", 1000);
+    assert_eq!(None, told(), "no tray icon yet");
+    host.flush_security_notice_with(&|| true, &show(true));
+    host.flush_security_notice_with(&|| false, &show(false));
+    assert!(shown.lock().unwrap().is_empty() && told().is_none());
+    host.flush_security_notice_with(&|| false, &show(true));
+    host.flush_security_notice_with(&|| false, &show(true));
+    assert_eq!(Some("0.4.0".to_string()), told());
+    assert_eq!(1, shown.lock().unwrap().len());
+    assert!(shown.lock().unwrap()[0].starts_with("BetterRecall 0.4.0 (1 MB) was downloaded on a metered connection"));
+
+    host.updater().metered_notice_told("");
+    host.shutdown();
+    drop(host);
+    fs::write(DataPaths::settings_file(&rig.dir.path().join("home")), r#"{"notifications":{"muted":["securityUpdate"]}}"#).unwrap();
+    let host = rig.host();
+    host.notify_security_update("0.4.0", 1000);
+    assert_eq!(Some("0.4.0".to_string()), told(), "turned off counts as told");
+    host.shutdown();
+}
+
+#[test]
 fn an_update_download_that_the_user_starts_runs_on_a_metered_connection() {
     let _why = br_testwhy::why!("D-7 the automatic update download waits on a metered connection; the one that the user starts must not wait");
     let dir = TempDir::new("upd-metered-user");
@@ -2468,14 +2736,14 @@ fn a_pause_during_the_download_stops_the_silent_install() {
     };
     assert_eq!(measure(), (IDLE, false));
     let t0 = Utc.with_ymd_and_hms(2026, 11, 22, 12, 0, 0).unwrap();
-    let out = host.updater().auto_step_with(t0, &measure, true, &CancelToken::none());
+    let out = host.updater().auto_step_with(t0, &measure, true, &|_, _| {}, &CancelToken::none());
     assert_eq!(out, AutoStepOutcome::Downloaded);
     assert!(launches.lock().unwrap().is_empty(), "no install while paused");
 
     host.resume("user");
     let resumed = || host.idle_and_busy_for_auto_update(IDLE);
     let later = t0 + chrono::Duration::minutes(15);
-    let out = host.updater().auto_step_with(later, &resumed, true, &CancelToken::none());
+    let out = host.updater().auto_step_with(later, &resumed, true, &|_, _| {}, &CancelToken::none());
     assert_eq!(out, AutoStepOutcome::Applied);
     assert_eq!(launches.lock().unwrap().len(), 1);
     host.shutdown();

@@ -3,7 +3,7 @@
 
 //! Signed auto-update against GitHub Releases (R8, stage I5).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -65,6 +65,8 @@ pub const AUTO_CHECK_AGE_HOURS: i64 = 12;
 pub const AUTO_IDLE_THRESHOLD_MS: i64 = 10 * 60 * 1000;
 
 const MAX_DENIED_IN_A_ROW: u32 = 3;
+const MAX_METERED_FAILURES: u32 = 2;
+const MAX_METERED_LOADS: u64 = 2;
 const PROGRESS_MIN_INTERVAL: Duration = Duration::from_millis(250);
 const HASH_BUF_LEN: usize = 1024 * 1024;
 const STATE_FILE_NAME: &str = "state.json";
@@ -130,6 +132,12 @@ struct PersistedState {
     failed_at: Option<DateTime<Utc>>,
     #[serde(default)]
     last_install_handled_utc: Option<String>,
+    #[serde(default)]
+    metered_notice_version: Option<String>,
+    #[serde(default)]
+    metered_failed_version: Option<String>,
+    #[serde(default)]
+    metered_failed_count: u32,
 }
 
 impl PersistedState {
@@ -141,6 +149,22 @@ impl PersistedState {
             self.failed_count = 1;
         }
         self.failed_at = Some(now);
+    }
+
+    fn record_metered_failure(&mut self, version: &str) {
+        if self.metered_failed_version.as_deref() != Some(version) {
+            self.metered_failed_version = Some(version.to_string());
+            self.metered_failed_count = 0;
+        }
+        self.metered_failed_count = self.metered_failed_count.saturating_add(1);
+    }
+
+    fn metered_failures(&self, version: Option<&str>) -> u32 {
+        if version.is_some() && self.metered_failed_version.as_deref() == version {
+            self.metered_failed_count
+        } else {
+            0
+        }
     }
 }
 
@@ -255,6 +279,7 @@ struct RuntimeState {
     error: Option<String>,
     install_error: bool,
     denied_in_a_row: u32,
+    metered_download: bool,
     persisted: PersistedState,
 }
 
@@ -374,6 +399,7 @@ impl UpdateManager {
                 error: initial_error,
                 install_error: initial_install_error,
                 denied_in_a_row: 0,
+                metered_download: false,
                 persisted,
             })),
             update_downloading,
@@ -393,8 +419,21 @@ impl UpdateManager {
             && st.can_install
             && st.downloaded_version != st.latest_version
             && !matches!(st.state.as_str(), "downloading" | "applying")
+            && self.waits_when_metered(st.latest_version.as_deref())
             && self.metered.is_metered();
+        st.metered_download = st.metered_download && st.state == "downloading" && self.metered.is_metered();
         st
+    }
+
+    fn waits_when_metered(&self, version: Option<&str>) -> bool {
+        !self.installed_key_revoked()
+            || self
+                .runtime
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .persisted
+                .metered_failures(version)
+                >= MAX_METERED_FAILURES
     }
 
     pub fn with_install_dir(mut self, dir: PathBuf) -> Self {
@@ -636,6 +675,16 @@ impl UpdateManager {
         emit: &mut dyn FnMut(UpdateProgress),
         ct: &CancelToken,
     ) -> Result<(), AgentError> {
+        self.download_on(false, now, emit, ct)
+    }
+
+    fn download_on(
+        &self,
+        metered: bool,
+        now: DateTime<Utc>,
+        emit: &mut dyn FnMut(UpdateProgress),
+        ct: &CancelToken,
+    ) -> Result<(), AgentError> {
         let cfg = self.effective_config();
         if let Some(reason) = cfg.install_refusal() {
             return Err(AgentError::InvalidOperation(reason.to_string()));
@@ -860,7 +909,22 @@ impl UpdateManager {
             "update download start: version={ver_str}, size={}",
             rel.manifest.size
         ));
-        self.set_state("downloading", None);
+        let latest = PersistedLatest {
+            version: ver_str.clone(),
+            notes_url: rel.notes_url,
+            published_at: rel.published_at,
+            installer_bytes: Some(rel.manifest.size),
+            signed_by: (!rel.signed_by.is_empty()).then_some(rel.signed_by),
+        };
+        {
+            let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+            rt.metered_download = metered;
+            if metered {
+                rt.persisted.latest = Some(latest.clone());
+                let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
+            }
+            rt.settle("downloading", None);
+        }
         sink.init_progress(part_len, rel.manifest.size);
         sink.emit_now(UpdateProgress {
             phase: "downloading".to_string(),
@@ -870,8 +934,10 @@ impl UpdateManager {
         });
 
         let downloader = make_installer_downloader(cfg.fast_retries);
-        let cancel = || ct.is_cancelled();
-        match downloader.download_file(
+        let max_received = rel.manifest.size.saturating_mul(MAX_METERED_LOADS);
+        let cancel = || ct.is_cancelled() || (metered && sink.received() > max_received);
+        let part_start = fs::metadata(&part_path).map_or(0, |m| m.len());
+        let result = match downloader.download_file(
             &rel.installer_url,
             &installer_path,
             rel.manifest.size,
@@ -879,6 +945,13 @@ impl UpdateManager {
             &sink,
             &cancel,
         ) {
+            Err(FetchError::Cancelled) if !ct.is_cancelled() => Err(FetchError::Io {
+                context: format!("downloading {}", rel.installer_url),
+                source: io::Error::other("the same bytes were loaded again and again"),
+            }),
+            r => r,
+        };
+        match result {
             Ok(()) => {
                 let _ = fs::remove_file(&meta_path);
                 sink.emit_now(UpdateProgress {
@@ -890,13 +963,7 @@ impl UpdateManager {
                 {
                     let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
                     rt.persisted.last_check = Some(now);
-                    rt.persisted.latest = Some(PersistedLatest {
-                        version: ver_str.clone(),
-                        notes_url: rel.notes_url,
-                        published_at: rel.published_at,
-                        installer_bytes: Some(rel.manifest.size),
-                        signed_by: (!rel.signed_by.is_empty()).then_some(rel.signed_by),
-                    });
+                    rt.persisted.latest = Some(latest);
                     rt.denied_in_a_row = 0;
                     rt.persisted.downloaded = Some(ver_str.clone());
                     rt.settle("ready", None);
@@ -935,6 +1002,14 @@ impl UpdateManager {
             }
             Err(e) => {
                 let bad_bytes = matches!(e, FetchError::Verify { .. });
+                let received = sink.received();
+                let nothing_twice = received > 0
+                    && fs::metadata(&part_path).is_ok_and(|m| m.len() == part_start + received);
+                if metered && (bad_bytes || !nothing_twice) {
+                    let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+                    rt.persisted.record_metered_failure(&ver_str);
+                    let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
+                }
                 if bad_bytes {
                     let _ = fs::remove_file(&part_path);
                     let _ = fs::remove_file(&meta_path);
@@ -1236,6 +1311,7 @@ impl UpdateManager {
         rt.denied_in_a_row = 0;
         rt.persisted.downloaded = None;
         rt.persisted.record_failure(version, now);
+        rt.persisted.record_metered_failure(version);
         rt.settle("error", Some(msg.to_string()));
         rt.install_error = true;
         let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
@@ -1251,7 +1327,7 @@ impl UpdateManager {
         auto_enabled: bool,
         ct: &CancelToken,
     ) -> AutoStepOutcome {
-        self.auto_step_with(now, &|| (idle_ms, is_busy), auto_enabled, ct)
+        self.auto_step_with(now, &|| (idle_ms, is_busy), auto_enabled, &|_, _| {}, ct)
     }
 
     // PRIVACY: `idle_and_busy` is asked again right before the install, because a check or download before it can take minutes.
@@ -1260,6 +1336,7 @@ impl UpdateManager {
         now: DateTime<Utc>,
         idle_and_busy: &dyn Fn() -> (i64, bool),
         auto_enabled: bool,
+        on_metered_download: &dyn Fn(&str, u64),
         ct: &CancelToken,
     ) -> AutoStepOutcome {
         if !auto_enabled || !self.can_install() || ct.is_cancelled() {
@@ -1310,19 +1387,35 @@ impl UpdateManager {
             if idle_and_busy().1 {
                 return AutoStepOutcome::Deferred;
             }
-            if self.metered.is_metered() {
+            let metered = self.metered.is_metered();
+            if metered && self.waits_when_metered(latest_ver.as_deref()) {
                 AgentLog::info("auto-update: the download waits for an unmetered connection");
                 return AutoStepOutcome::Deferred;
             }
             let mut last_phase = String::new();
-            let (res, stopped) = self
-                .metered
-                .run_unmetered("update", ct, |ct| self.download_at(now, &mut |p| last_phase = p.phase, ct));
+            let (res, stopped) = if metered {
+                let mut emit = |p: UpdateProgress| {
+                    if p.phase == "downloading"
+                        && last_phase != "downloading"
+                        && let Some(version) = self.untold_metered_version()
+                    {
+                        on_metered_download(&version, p.total_bytes);
+                    }
+                    last_phase = p.phase;
+                };
+                (self.download_on(true, now, &mut emit, ct), false)
+            } else {
+                self.metered
+                    .run_unmetered("update", ct, |ct| self.download_at(now, &mut |p| last_phase = p.phase, ct))
+            };
             if let Err(e) = res {
                 AgentLog::warn(&format!("auto-update download refused: {e}"));
                 return AutoStepOutcome::Deferred;
             }
             if stopped && last_phase == "cancelled" {
+                if self.installed_key_revoked() {
+                    return self.auto_step_with(now, idle_and_busy, auto_enabled, on_metered_download, ct);
+                }
                 return AutoStepOutcome::Deferred;
             }
             if last_phase != "done" {
@@ -1345,6 +1438,30 @@ impl UpdateManager {
                 AgentLog::warn(&format!("auto-update apply failed: {e}"));
                 AutoStepOutcome::Failed
             }
+        }
+    }
+
+    fn untold_metered_version(&self) -> Option<String> {
+        let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        let version = rt.persisted.latest.as_ref()?.version.clone();
+        AgentLog::info(&format!(
+            "auto-update: {version} replaces a withdrawn signing key and downloads on a metered connection"
+        ));
+        (rt.persisted.metered_notice_version.as_deref() != Some(version.as_str())).then_some(version)
+    }
+
+    pub fn metered_notice_told(&self, version: &str) {
+        let mut rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        rt.persisted.metered_notice_version = Some(version.to_string());
+        let _ = save_state(&updates_state_path(&self.home), &rt.persisted);
+    }
+
+    pub fn is_downloaded(&self, version: &str) -> Option<bool> {
+        let rt = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
+        if rt.persisted.downloaded.as_deref() == Some(version) {
+            Some(true)
+        } else {
+            (rt.state == "downloading").then_some(false)
         }
     }
 
@@ -1491,6 +1608,7 @@ impl UpdateManager {
             installed_signed_by,
             latest_signed_by,
             waits_for_unmetered: false,
+            metered_download: rt.metered_download,
         }
     }
 
@@ -1902,6 +2020,7 @@ struct UpdateProgressSink<'a> {
     emit: RefCell<&'a mut dyn FnMut(UpdateProgress)>,
     done: RefCell<u64>,
     actual: RefCell<u64>,
+    received: Cell<u64>,
     total: RefCell<u64>,
     last_emit: RefCell<Option<Instant>>,
 }
@@ -1912,6 +2031,7 @@ impl<'a> UpdateProgressSink<'a> {
             emit: RefCell::new(emit),
             done: RefCell::new(0),
             actual: RefCell::new(0),
+            received: Cell::new(0),
             total: RefCell::new(0),
             last_emit: RefCell::new(None),
         }
@@ -1926,6 +2046,10 @@ impl<'a> UpdateProgressSink<'a> {
     fn emit_now(&self, p: UpdateProgress) {
         (self.emit.borrow_mut())(p);
         *self.last_emit.borrow_mut() = Some(Instant::now());
+    }
+
+    fn received(&self) -> u64 {
+        self.received.get()
     }
 
     fn snapshot(&self) -> (u64, u64) {
@@ -1947,6 +2071,7 @@ impl FetchProgress for UpdateProgressSink<'_> {
     }
 
     fn bytes(&self, delta: u64) {
+        self.received.set(self.received.get().saturating_add(delta));
         let done = {
             let mut a = self.actual.borrow_mut();
             *a = a.saturating_add(delta);

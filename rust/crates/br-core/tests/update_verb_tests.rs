@@ -36,6 +36,7 @@ fn sample_update_status(state: &str) -> UpdateStatus {
         installed_signed_by: None,
         latest_signed_by: None,
         waits_for_unmetered: false,
+        metered_download: false,
     }
 }
 
