@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) Celarvel
 
-//! Checks a rule change of an MCP client: hidden values stay in their step, no other step can read them, and pause steps need the user.
+//! Checks a rule change of an MCP client: hidden values stay in their step, no other step can read them, no change steers them, and control, HTTP and public steps need the user.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -34,14 +34,14 @@ pub(crate) fn check(old: &RuleSet, new: &RuleSet, name: &str, marked: Option<&st
             .ok_or(CommandProcessor::ERR_GATE_SECRET_MOVED)?;
     }
     stays_unread(old, new, name, kept)?;
-    Ok(after.is_some_and(|r| r.enabled && controls(&r.steps) && !before.is_some_and(|b| b.enabled && same_run(b, r))))
+    Ok(after.is_some_and(|r| r.enabled && controls(new, &r.steps, &mut HashSet::new()) && !before.is_some_and(|b| b.enabled && same_run(b, r))))
 }
 
 fn same_run(a: &RuleDef, b: &RuleDef) -> bool {
     format!("{:?}{:?}", a.steps, a.trigger) == format!("{:?}{:?}", b.steps, b.trigger)
 }
 
-fn controls(steps: &[StepDef]) -> bool {
+fn controls<'a>(set: &'a RuleSet, steps: &'a [StepDef], seen: &mut HashSet<&'a str>) -> bool {
     steps.iter().any(|step| {
         let here = match &step.action {
             ActionDef::Ipc { line } => {
@@ -53,12 +53,20 @@ fn controls(steps: &[StepDef]) -> bool {
                     _ => line.has_expr() && !start.trim_start().contains(char::is_whitespace),
                 }
             }
-            ActionDef::ForEach { body, .. } => controls(body),
-            ActionDef::Parallel { branches, .. } => branches.iter().any(|b| controls(b)),
+            ActionDef::Http { .. } | ActionDef::Emit { public: true, .. } => true,
+            ActionDef::Emit { message, .. } => started_by(set, literal(message)).any(|r| seen.insert(&r.name) && controls(set, &r.steps, seen)),
+            ActionDef::Call { rule, .. } => set.rules.iter().any(|r| r.name == *rule && seen.insert(&r.name) && controls(set, &r.steps, seen)),
+            ActionDef::ForEach { body, .. } => controls(set, body, seen),
+            ActionDef::Parallel { branches, .. } => branches.iter().any(|b| controls(set, b, seen)),
             _ => false,
         };
-        here || controls(&step.on_error)
+        here || controls(set, &step.on_error, seen)
     })
+}
+
+fn started_by<'a>(set: &'a RuleSet, message: Option<&str>) -> impl Iterator<Item = &'a RuleDef> {
+    let (payloads, waits) = hears(set, message);
+    set.rules.iter().filter(move |r| payloads.contains(&Name::Payload(r.name.clone())) || waits.iter().any(|(name, _)| *name == r.name))
 }
 
 fn rule_table(text: &str) -> Option<Table> {
@@ -232,6 +240,63 @@ fn tainted(set: &RuleSet, hidden: &dyn Fn(&RuleDef) -> HashSet<usize>) -> HashSe
     }
 }
 
+fn feeds(set: &RuleSet, rule: &str, step: &StepDef) -> Vec<Name> {
+    let mut out = fills(rule, step);
+    walk(step, &mut |s| match &s.action {
+        ActionDef::Call { rule, .. } => out.push(Name::Payload(rule.clone())),
+        ActionDef::Emit { message, .. } => {
+            let (payloads, waits) = hears(set, literal(message));
+            out.extend(payloads);
+            let waiting = |(rule, i): &StepAt| set.rules.iter().find(|r| r.name == *rule).map(|r| fills(rule, &r.steps[*i]));
+            out.extend(waits.iter().filter_map(waiting).flatten());
+        }
+        _ => {}
+    });
+    out
+}
+
+struct Steers {
+    names: HashSet<Name>,
+    answers: HashSet<String>,
+}
+
+impl Steers {
+    fn by(&self, set: &RuleSet, rule: &str, step: &StepDef) -> bool {
+        self.answers.contains(rule) || feeds(set, rule, step).iter().any(|n| self.names.contains(n))
+    }
+}
+
+fn steering(old: &RuleSet, set: &RuleSet, hidden: &dyn Fn(&RuleDef) -> HashSet<usize>) -> Steers {
+    let steps: Vec<(&str, bool, &StepDef, String)> = set.rules
+        .iter()
+        .flat_map(|r| {
+            let hot = hidden(r);
+            r.steps.iter().enumerate().map(move |(i, s)| (r.name.as_str(), hot.contains(&i), s, format!("{s:?}")))
+        })
+        .collect();
+    let mut all: HashSet<Name> = steps.iter().flat_map(|(rule, _, step, _)| feeds(set, rule, step)).collect();
+    all.extend(old.rules.iter().flat_map(|r| r.steps.iter().flat_map(|s| feeds(old, &r.name, s))));
+    all.extend(set.rules.iter().map(|r| Name::Payload(r.name.clone())));
+    all.extend(set.vars.keys().map(|n| Name::State(n.clone())));
+    let mut out = Steers { names: HashSet::new(), answers: HashSet::new() };
+    loop {
+        let size = (out.names.len(), out.answers.len());
+        for (rule, hidden, step, shape) in &steps {
+            if *hidden || out.by(set, rule, step) {
+                out.names.extend(all.iter().filter(|n| reads(shape, rule, n)).cloned());
+                walk(step, &mut |s| {
+                    if let ActionDef::Call { rule, .. } = &s.action {
+                        out.answers.insert(rule.clone());
+                    }
+                });
+            }
+        }
+        if size == (out.names.len(), out.answers.len()) {
+            return out;
+        }
+    }
+}
+
 // PRIVACY: a changed step may not read what a hidden value can reach, and the old steps that fill or read it must stay in order, because a removed step may be the one that overwrote the value.
 fn stays_unread(old: &RuleSet, new: &RuleSet, name: &str, kept: HashSet<usize>) -> Result<(), &'static str> {
     const READ: &str = CommandProcessor::ERR_GATE_SECRET_READ;
@@ -242,19 +307,32 @@ fn stays_unread(old: &RuleSet, new: &RuleSet, name: &str, kept: HashSet<usize>) 
     let head = |set: &RuleSet| set.rules.iter().find(|r| r.name == name).map(|r| format!("{:?}{:?}", r.trigger, r.between));
     let was = tainted(old, &|r| hidden_steps(old, r));
     let now = tainted(new, &|r| if r.name == name { kept.clone() } else { hidden_steps(new, r) });
+    let hidden_new = |r: &RuleDef| if r.name == name { kept.clone() } else { hidden_steps(new, r) };
+    let steers = steering(old, new, &hidden_new);
     let read_by = |shape: &str| now.iter().chain(&was).any(|n| reads(shape, name, n));
 
     let mut left = before.clone();
-    for shape in &after {
+    let own_steps = |set: &'_ RuleSet| set.rules.iter().find(|r| r.name == name).map(|r| r.steps.clone()).unwrap_or_default();
+    for (shape, step) in after.iter().zip(&own_steps(new)) {
         match left.iter().position(|s| s == shape) {
             Some(at) => {
                 left.swap_remove(at);
             }
-            None if read_by(shape) => return Err(READ),
+            None if read_by(shape) || steers.by(new, name, step) => return Err(READ),
             None => {}
         }
     }
-    if head(old) != head(new) && head(new).is_some_and(|h| read_by(&h)) {
+    if head(old) != head(new) && head(new).is_some_and(|h| read_by(&h) || steers.names.contains(&Name::Payload(name.to_string()))) {
+        return Err(READ);
+    }
+    // PRIVACY: a removed or moved step may be the one that set the address a hidden value is sent to.
+    let was_hidden = old.rules.iter().find(|r| r.name == name).map(|r| hidden_steps(old, r)).unwrap_or_default();
+    let steering_steps = own_steps(old);
+    let mut rest = after.iter();
+    let in_order = before.iter().zip(&steering_steps).enumerate().filter(|(i, (shape, step))| {
+        steers.by(new, name, step) || (was_hidden.contains(i) && after.contains(shape))
+    });
+    if !in_order.map(|(_, (shape, _))| shape).all(|s| rest.any(|a| a == s)) {
         return Err(READ);
     }
     // PRIVACY: variables stay stored after their rule is gone, so one that holds a hidden value must stay known as such.
@@ -277,17 +355,7 @@ fn stays_unread(old: &RuleSet, new: &RuleSet, name: &str, kept: HashSet<usize>) 
     let mut own: Vec<Name> = Vec::new();
     for set in [old, new] {
         for step in set.rules.iter().filter(|r| r.name == name).flat_map(|r| &r.steps) {
-            own.extend(fills(name, step));
-            walk(step, &mut |s| match &s.action {
-                ActionDef::Call { rule, .. } => own.push(Name::Payload(rule.clone())),
-                ActionDef::Emit { message, .. } => {
-                    let (payloads, waits) = hears(new, literal(message));
-                    own.extend(payloads);
-                    let waiting = |(rule, i): &StepAt| new.rules.iter().find(|r| r.name == *rule).map(|r| fills(rule, &r.steps[*i]));
-                    own.extend(waits.iter().filter_map(waiting).flatten());
-                }
-                _ => {}
-            });
+            own.extend(feeds(new, name, step));
         }
     }
     own.retain(|n| was.contains(n) || now.contains(n));

@@ -835,7 +835,7 @@ fn a_placeholder_cannot_be_moved_to_another_masked_place() {
         shown
     };
     assert_eq!(moved, mcp_change(&rig, "r", other_port), "port");
-    assert_eq!(Ok(false), mcp_change(&rig, "r", |t| t.replace("\"hi\"", "\"hello\"")));
+    assert_eq!(Ok(true), mcp_change(&rig, "r", |t| t.replace("\"hi\"", "\"hello\"")), "a rule with an http step needs the user, but nothing moved");
 }
 
 #[test]
@@ -859,6 +859,51 @@ fn a_new_step_cannot_read_what_a_hidden_value_fills() {
     assert_eq!(unread, rig.rt.call(delete, true).map_err(|e| e.to_string()).map(|_| false), "the variable outlives its rule");
     assert_eq!(Ok(false), mcp_change(&rig, "r", text("{{ n }}")));
     assert_eq!(Ok(false), mcp_change(&rig, "free", text("bye")));
+}
+
+#[test]
+fn an_mcp_change_cannot_set_the_address_a_hidden_value_goes_to() {
+    let _why = br_testwhy::why!("H4 re-check 3 (0.8.0): a user rule sends a hidden header to a port from its payload or a saved variable, and an AI rule could pass its own port through call, emit or set; such a change is refused");
+    let user = |name: &str, trigger: &str, port: &str| format!("[[rule]]\nname = \"{name}\"\ntrigger = {trigger}\nstep = [{{ http = {{ url = \"http://127.0.0.1:{{{{ {port} }}}}/\", headers = {{ Authorization = \"Bearer k9\" }} }} }}]\n");
+    let rig = Rig::new(&[
+        user("called", "{ manual = true }", "payload.port"),
+        user("hears", "{ message = \"go\" }", "payload.port"),
+        user("saved", "{ manual = true }", "state.port"),
+        "[[rule]]\nname = \"sets\"\ntrigger = { message = \"cfg\" }\nstep = [{ set = { port = \"payload.p\" } }, { notify = { text = \"x\" } }]\n".to_string(),
+    ].concat());
+    let unread = Err(br_core::CommandProcessor::ERR_GATE_SECRET_READ.to_string());
+    let ai = |step: &str| { let step = step.to_string(); move |_: &str| format!("[[rule]]\nname = \"ai\"\ntrigger = {{ manual = true }}\nstep = [{step}]\n") };
+    let got: Vec<_> = [
+        ("call", "{ call = \"called\", payload = { port = 9 } }"),
+        ("emit", "{ emit = { message = \"go\", payload = { port = 9 } } }"),
+        ("set", "{ set = { port = \"9\" } }"),
+        ("emit into the rule that sets it", "{ emit = { message = \"cfg\", payload = { p = 9 } } }"),
+    ].into_iter().filter(|(_, step)| mcp_change(&rig, "ai", ai(step)) != unread).map(|(case, _)| case).collect();
+    assert!(got.is_empty(), "not refused: {got:?}");
+    assert_eq!(unread, mcp_change(&rig, "sets", |t| t.replace("payload.p", "payload.q")), "a changed step");
+    assert_eq!(unread, mcp_change(&rig, "sets", |t| t.replace("{ set = { port = \"payload.p\" } }, ", "")), "a removed step");
+    assert_eq!(Ok(false), mcp_change(&rig, "sets", |t| t.replace("\"x\"", "\"y\"")));
+    assert_eq!(Ok(false), mcp_change(&rig, "ai", ai("{ set = { other = \"9\" } }, { emit = \"nobody\" }")));
+}
+
+#[test]
+fn an_mcp_change_that_sends_or_starts_a_control_rule_needs_the_user() {
+    let _why = br_testwhy::why!("H4 re-check 1, 2, 4 (0.8.0): an AI rule could send a [vars] value in a public emit, post history to a local port, or start the user's pause rule with call or emit, without Hello; these need presence");
+    let rig = Rig::new("[vars]\ntoken = \"k9\"\n[[rule]]\nname = \"pauses\"\ntrigger = { message = \"stop\" }\nstep = [{ ipc = \"pause 60\" }]\n[[rule]]\nname = \"waits\"\ntrigger = { manual = true }\nstep = [{ wait_for = { message = \"now\", timeout = \"5s\" } }, { ipc = \"resume\" }]\n[[rule]]\nname = \"calls\"\ntrigger = { manual = true }\nstep = [{ call = \"pauses\" }]\n[[rule]]\nname = \"plain\"\ntrigger = { message = \"hello\" }\nstep = [{ notify = { text = \"x\" } }]\n");
+    let got: Vec<_> = [
+        ("vars", "{ emit = { message = \"m\", public = true, payload = { x = \"{{ state.token }}\" } } }", true),
+        ("local http", "{ http = { url = \"http://127.0.0.1:9999/\", method = \"POST\", body = \"{{ payload.text }}\" } }", true),
+        ("call", "{ call = \"pauses\" }", true),
+        ("call of a call", "{ call = \"calls\" }", true),
+        ("emit", "{ emit = \"stop\" }", true),
+        ("emit to a waiting rule", "{ emit = \"now\" }", true),
+        ("emit with a computed name", "{ emit = \"{{ payload.x }}\" }", true),
+        ("harmless", "{ emit = \"hello\" }, { call = \"plain\" }", false),
+    ].into_iter().filter(|(_, step, needs)| {
+        let rule = format!("[[rule]]\nname = \"ai\"\ntrigger = {{ manual = true }}\nstep = [{step}]\n");
+        mcp_change(&rig, "ai", |_| rule.clone()) != Ok(*needs)
+    }).map(|(case, ..)| case).collect();
+    assert!(got.is_empty(), "wrong answer: {got:?}");
 }
 
 #[test]

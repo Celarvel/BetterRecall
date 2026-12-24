@@ -458,7 +458,7 @@ impl CommandProcessor {
     }
 
     pub const ERR_GATE_RULE_NAME: &'static str = "Give the rule name: text without line breaks, up to 128 bytes.";
-    pub const ERR_GATE_PRESENCE: &'static str = "This change adds or changes powerful steps (PowerShell, program, write file, HTTP, pipe, webhook, Home Assistant), pause, resume, replay save or gpu, running while locked, outside = true, or mcp = true. Only the user can save it, in the Recall Gate Editor on this PC.";
+    pub const ERR_GATE_PRESENCE: &'static str = "This change adds or changes powerful steps (PowerShell, program, write file, HTTP, pipe, webhook, Home Assistant), pause, resume, replay save, gpu or a public emit, a call or emit that starts a rule with such steps, running while locked, outside = true, or mcp = true. Only the user can save it, in the Recall Gate Editor on this PC.";
 
     fn mcp_gate_call(&self, call: GateCall) -> Result<Value, String> {
         match self.d.agent.gate(call) {
@@ -478,7 +478,7 @@ impl CommandProcessor {
     pub const ERR_GATE_SECRET_UNKNOWN: &'static str = "This rule has a placeholder such as <secret-1> that does not belong to the saved rule with this name. Read the rule with gate_get, keep its placeholders exactly as they are, and never make up new ones.";
     pub const ERR_GATE_SECRET_STALE: &'static str = "The placeholders in this rule are out of date. Read the rule again with gate_get, then send the change.";
     pub const ERR_GATE_SECRET_MOVED: &'static str = "A placeholder was moved, or its step or trigger was changed. Leave every step and trigger with a placeholder exactly as gate_get showed it.";
-    pub const ERR_GATE_SECRET_READ: &'static str = "This change could make a hidden value readable: a step uses a variable or result that can hold it, or a step was removed or moved that such a value depends on. Only the user can make this change, in the Recall Gate Editor on this PC.";
+    pub const ERR_GATE_SECRET_READ: &'static str = "This change could make a hidden value readable: a step uses a variable or result that can hold it, a step sets a variable or payload that a step with a hidden value uses, or a step was removed or moved that such a value depends on. Only the user can make this change, in the Recall Gate Editor on this PC.";
     pub const ERR_GATE_SECRET_INVALID: &'static str = "The rule is not valid with its hidden values put back. Leave the parts with placeholders as gate_get showed them.";
 
     fn mcp_rules_read(&self) -> std::sync::MutexGuard<'_, HashMap<(String, String), String>> {
