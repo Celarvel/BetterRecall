@@ -1738,6 +1738,21 @@ fn missing_entities_are_reported_only_when_names_or_addresses_were_asked() {
 }
 
 #[test]
+fn a_screen_without_text_says_nothing_about_the_name_detector() {
+    let _why = br_testwhy::why!("D-36 (0.8.0): the worker answers entitiesMissing=false for a screen without text, so a blank screen ended the warning about readable names and would have ended Ignore; only a read with text counts as a working detector");
+    let h = OcrHealth::default();
+    let with_text = |missing| card_ocr_result(0, 0, missing);
+    let blank = || OcrResult { lines: Vec::new(), ..with_text(false) };
+    let _ = h.read_result(true, &with_text(true));
+    let _ = h.read_result(true, &blank());
+    assert!(h.entities_missing() && !h.take_entities_worked());
+    let _ = h.read_result(true, &with_text(false));
+    assert!(!h.entities_missing() && h.take_entities_worked() && !h.take_entities_worked());
+    let _ = h.read_result(false, &with_text(false));
+    assert!(!h.take_entities_worked(), "nobody asked the detector");
+}
+
+#[test]
 fn persistent_ocr_error_is_reported_instead_of_silently_dropping_every_keyframe() {
     let _why = br_testwhy::why!("aafcc58: repeated OCR device errors silently dropped every keyframe; pipeline must flip ocr_health().failing() after FAILING_AFTER drops");
     let mut s = Settings::default();

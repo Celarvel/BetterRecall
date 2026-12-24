@@ -38,6 +38,7 @@ use crate::mock::{
 };
 use crate::views::about::{AboutEvent, AboutView};
 use crate::views::notices::{hide_notice, notice_is_hidden};
+use br_contracts::notices::NAMES_READABLE;
 use crate::views::presence::PresencePrompt;
 use crate::views::donate::DonateFocus;
 use crate::views::audit::AuditView;
@@ -1397,6 +1398,20 @@ impl MainShell {
         cx.notify();
     }
 
+    fn ignore_readable_names(&mut self, cx: &mut Context<Self>) {
+        let agent = self.agent.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = cx.background_spawn(async move { hide_notice(&*agent, NAMES_READABLE) }).await;
+            let _ = weak.update(cx, |this, cx| {
+                if let Err(e) = res {
+                    this.action_bar = Some((InfoBarSeverity::Warning, friendly_error_text(e.kind, Some(&e.message))));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn cancel_bench(&mut self, cx: &mut Context<Self>) {
         self.bench_view.update(cx, |v, cx| v.cancel_run(cx));
         let agent = self.agent.clone();
@@ -2013,6 +2028,7 @@ impl Render for MainShell {
             warning_banners(&st.warnings, win_build)
                 .into_iter()
                 .map(|w| if lite { without_replays(w) } else { w })
+                .filter_map(|w| names_banner(w, &st.warnings, &self.agent.settings()))
                 .filter(|w| !self.closed_warnings.iter().any(|(c, _)| *c == w.code))
                 .chain(fallback_banners(&st.fallbacks))
                 .collect()
@@ -2437,6 +2453,16 @@ impl Render for MainShell {
                                 this.navigate(Page::Settings, Some("models".to_string()), window, cx);
                             }),
                         );
+                    }
+                    if w.code == "ner-unavailable" {
+                        bar = bar
+                            .action(
+                                tr("Open Models"),
+                                cx.listener(|this, _, window, cx| {
+                                    this.navigate(Page::Settings, Some("models".to_string()), window, cx);
+                                }),
+                            )
+                            .secondary_action(tr("Ignore"), cx.listener(|this, _, _, cx| this.ignore_readable_names(cx)));
                     }
                     if w.code.starts_with("ocr-windows-language") {
                         bar = bar.action(
@@ -3217,7 +3243,7 @@ fn key_lost_texts(
 pub fn is_text_recognition_warning(code: &str) -> bool {
     matches!(
         code,
-        "replay-text-unchecked" | "ocr-failing" | "ocr-failing-dropping" | "ner-unavailable"
+        "replay-text-unchecked" | "ocr-failing" | "ocr-failing-dropping"
     )
 }
 
@@ -3458,6 +3484,38 @@ pub fn fallback_banners(active: &[br_contracts::ActiveFallback]) -> Vec<WarningB
         .collect()
 }
 
+// PRIVACY: Ignore hides only this banner; the list of protections still leaves out names and addresses.
+fn names_banner(mut w: WarningBanner, codes: &[String], s: &crate::mock::Settings) -> Option<WarningBanner> {
+    if w.code != "ner-unavailable" {
+        return Some(w);
+    }
+    let (names, addresses) = (s.privacy.redact_names, s.privacy.redact_addresses);
+    if !(names || addresses) || codes.iter().any(|c| c.starts_with("ocr-")) || notice_is_hidden(&s.ui.notices_hidden, NAMES_READABLE) {
+        return None;
+    }
+    let (title, what) = match (names, addresses) {
+        (true, false) => (tr("Names are saved readable"), tr("Names stay readable in saved screens and text, because the model that finds them is not installed or does not load.")),
+        (false, true) => (tr("Addresses are saved readable"), tr("Addresses stay readable in saved screens and text, because the model that finds them is not installed or does not load.")),
+        _ => (tr("Names and addresses are saved readable"), tr("Names and addresses stay readable in saved screens and text, because the model that finds them is not installed or does not load.")),
+    };
+    let still: Vec<&str> = [
+        (s.privacy.redact_emails, tr("email addresses")),
+        (s.privacy.redact_phones, tr("phone numbers")),
+        (s.privacy.redact_cards, tr("card numbers")),
+        (s.privacy.redact_passwords, tr("passwords next to a label such as \"Password:\"")),
+    ]
+    .into_iter()
+    .filter_map(|(on, name)| on.then_some(name))
+    .collect();
+    w.title = title.to_string();
+    w.message = if still.is_empty() {
+        what.to_string()
+    } else {
+        format!("{what} {}", trf("BetterRecall still hides what it finds without that model: {0}.", &[&still.join(", ")]))
+    };
+    Some(w)
+}
+
 fn without_replays(mut w: WarningBanner) -> WarningBanner {
     if w.code == "ocr-missing" {
         w.message = tr("Text recognition cannot run: its model (OCR) is not installed. Download it in Settings > Inference & Performance > Models.").to_string();
@@ -3488,9 +3546,9 @@ pub fn warning_banners(codes: &[String], build: u32) -> Vec<WarningBanner> {
                 true,
             ),
             "ner-unavailable" => (
-                tr("Names and addresses are not redacted").to_string(),
-                tr("Name or address redaction is on, but its detector model is missing or broken, so names and addresses on screen are stored as they are. Reinstall the models, or turn these options off in Settings > Privacy & Security > Redaction.").to_string(),
-                true,
+                tr("Names and addresses are saved readable").to_string(),
+                tr("Names and addresses stay readable in saved screens and text, because the model that finds them is not installed or does not load.").to_string(),
+                false,
                 false,
             ),
             "files-damaged" => (
@@ -3691,7 +3749,8 @@ pub fn warning_banners(codes: &[String], build: u32) -> Vec<WarningBanner> {
         };
         let closable = !matches!(
             c,
-            "ocr-failing-dropping"
+            "ner-unavailable"
+                | "ocr-failing-dropping"
                 | "ocr-missing"
                 | "ocr-missing-saving"
                 | "ocr-windows-language"
@@ -3831,6 +3890,29 @@ mod warning_banner_tests {
     }
 
     #[test]
+    fn readable_names_banner_says_what_is_on_and_can_be_ignored_d36() {
+        let _why = br_testwhy::why!("D-36 (0.8.0) verified 2026-12-25: with the name detector missing, the banner names only the kinds that are switched on, waits while text recognition itself has a warning, and Ignore hides the banner but leaves the warning for the list of protections");
+        let codes = |c: &[&str]| c.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let only = codes(&["ner-unavailable"]);
+        let banner = |codes: &[String], s: &crate::mock::Settings| {
+            warning_banners(codes, 26100).into_iter().find(|w| w.code == "ner-unavailable").and_then(|w| names_banner(w, codes, s))
+        };
+        let mut s = crate::mock::Settings::default();
+        (s.privacy.redact_names, s.privacy.redact_addresses) = (true, false);
+        (s.privacy.redact_emails, s.privacy.redact_phones, s.privacy.redact_cards, s.privacy.redact_passwords) = (true, false, true, false);
+        let b = banner(&only, &s).unwrap();
+        assert!(!b.closable && b.title == "Names are saved readable");
+        assert!(b.message.ends_with("without that model: email addresses, card numbers."), "{}", b.message);
+        assert!(!b.message.to_lowercase().contains("addresses stay"), "{}", b.message);
+        assert!(banner(&codes(&["ocr-failing", "ner-unavailable"]), &s).is_none());
+        s.ui.notices_hidden = format!("captureBorder,{NAMES_READABLE}");
+        assert!(banner(&only, &s).is_none() && crate::views::protections::names_missing(&only));
+        s.ui.notices_hidden.clear();
+        s.privacy.redact_names = false;
+        assert!(banner(&only, &s).is_none(), "nothing asked for");
+    }
+
+    #[test]
     fn closed_warning_survives_a_status_without_it_and_expires_after_grace() {
         let _why = br_testwhy::why!("86e9aac: closed warning banners reappeared on page changes; closed warnings must survive brief status gaps and expire only after grace");
         let t0 = std::time::Instant::now();
@@ -3880,10 +3962,10 @@ mod warning_banner_tests {
     #[test]
     fn text_recognition_codes_get_retry_and_retry_results_read_right() {
         let _why = br_testwhy::why!("documented: text-recognition warning codes offer OCR retry and report missing OCR/NER models with Settings path (agents.md 3.12)");
-        for c in ["replay-text-unchecked", "ocr-failing", "ocr-failing-dropping", "ner-unavailable"] {
+        for c in ["replay-text-unchecked", "ocr-failing", "ocr-failing-dropping"] {
             assert!(is_text_recognition_warning(c), "{c}");
         }
-        for c in ["settings-unreadable", "tpm-key-at-risk", "os-integrity", ""] {
+        for c in ["settings-unreadable", "tpm-key-at-risk", "os-integrity", "ner-unavailable", ""] {
             assert!(!is_text_recognition_warning(c), "{c}");
         }
         let ok = br_contracts::OcrRetry { retried: true, models_missing: Vec::new() };

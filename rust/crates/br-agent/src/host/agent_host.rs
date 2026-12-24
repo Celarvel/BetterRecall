@@ -449,6 +449,7 @@ pub struct AgentHost {
     privacy_guard_notice: Mutex<Option<(bool, Vec<String>)>>,
     bypass_notice_shown: AtomicBool,
     bypass_balloon: AtomicBool,
+    names_ignore_over: AtomicBool,
     setup_lowered: AtomicBool,
     last_tpm_health_check: Mutex<Option<DateTime<Utc>>>,
     os_integrity: Arc<OsIntegrityService>,
@@ -926,6 +927,7 @@ impl AgentHost {
             privacy_guard_notice: Mutex::new(None),
             bypass_notice_shown: AtomicBool::new(false),
             bypass_balloon: AtomicBool::new(false),
+            names_ignore_over: AtomicBool::new(false),
             setup_lowered: AtomicBool::new(false),
             last_tpm_health_check: Mutex::new(None),
             os_integrity,
@@ -3236,6 +3238,9 @@ impl AgentHost {
         if let Some(kf) = self.keyframes() {
             kf.set_budget(&s.budget);
         }
+        if hiding_turned_on(&old_stored.privacy, &stored.privacy) {
+            self.names_ignore_over.store(true, Ordering::Release);
+        }
         if old_stored.ocr.model != stored.ocr.model
             || old_stored.ocr.precision != stored.ocr.precision
             || old_stored.ocr.device != stored.ocr.device
@@ -4523,6 +4528,7 @@ impl AgentHost {
         }
         self.gate_tick(&s, store_open);
         self.bypass_tick();
+        self.names_ignore_tick();
         self.raise_status(false);
         let check_lock = self.connect_checks_left.load(Ordering::Acquire) != 0;
         if let Some(win) = self
@@ -4593,6 +4599,21 @@ impl AgentHost {
                 ),
                 Some(&format!("{PROGRAM_ASK_CLICK}{}", ask.id)),
             );
+        }
+    }
+
+    // PRIVACY: "Ignore" holds for one outage. It ends when the detector has worked or when hiding names or addresses is switched on again.
+    fn names_ignore_tick(&self) {
+        let worked = self.keyframes().is_some_and(|k| k.take_entities_worked());
+        if !self.names_ignore_over.swap(false, Ordering::AcqRel) && !worked {
+            return;
+        }
+        let Some(left) = br_contracts::notices::without(&self.settings().ui.notices_hidden, br_contracts::notices::NAMES_READABLE) else {
+            return;
+        };
+        if let Some(err) = self.core.settings().try_update(&serde_json::json!({ "ui": { "noticesHidden": left } })) {
+            AgentLog::warn(&format!("notice about readable names not reset, tried again: {err}"));
+            self.names_ignore_over.store(true, Ordering::Release);
         }
     }
 
@@ -5286,7 +5307,7 @@ impl AgentHost {
             } else if self.keyframes().is_some_and(|k| k.ocr_failing()) {
                 list.push(ocr_failure_warning_code(&s).to_string());
             }
-            if self.keyframes().is_some_and(|k| k.entities_missing()) {
+            if (s.privacy.redact_names || s.privacy.redact_addresses) && self.keyframes().is_some_and(|k| k.entities_missing()) {
                 list.push("ner-unavailable".to_string());
             }
         } else if ocr_off_warning(&s) {
@@ -8734,6 +8755,10 @@ fn security_update_text(version: &str, bytes: u64, done: bool) -> String {
     )
 }
 
+fn hiding_turned_on(old: &br_contracts::PrivacySettings, new: &br_contracts::PrivacySettings) -> bool {
+    (new.redact_names && !old.redact_names) || (new.redact_addresses && !old.redact_addresses)
+}
+
 const BYPASS_NOTICE_TEXT: &str = "Bypass permissions now has one switch for each feature, a time limit, and covers more questions. Turn it on again if you still want it.";
 
 const PROGRAM_ASK_CLICK: &str = "program-ask:";
@@ -9457,6 +9482,30 @@ mod tray_text_tests {
             assert_eq!(Some(&detail.map(str::to_string)), heard.lock().unwrap().last(), "the window hears of the new reason");
         }
         host.shutdown();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn ignore_of_readable_names_ends_when_hiding_is_switched_on_again_d36() {
+        let _why = br_testwhy::why!("D-36 (0.8.0) verified 2026-12-25: Ignore on the banner about readable names stays over ticks and other settings, and ends when hiding names or addresses is switched on again; other hidden notices stay hidden");
+        let base = std::env::var_os("BR_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let home = base.join(format!("names-ignore-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let core = CoreHost::create_with_hello_probe(
+            br_contracts::CoreHostOptions { home: home.clone(), install_dir: home.clone() },
+            false,
+        );
+        let host = AgentHost::new(core, AgentOptions { install_dir: home.clone(), home: home.clone(), autostart: false });
+        let set = |patch: serde_json::Value| {
+            assert_eq!(None, host.core.settings().try_update(&patch));
+            host.on_settings_changed(host.core.settings().current());
+            host.names_ignore_tick();
+            host.core.settings().current().ui.notices_hidden
+        };
+        assert_eq!("a,namesReadable", set(serde_json::json!({"ui": {"noticesHidden": "a,namesReadable"}})));
+        assert_eq!("a,namesReadable", set(serde_json::json!({"privacy": {"redactNames": false}})));
+        assert_eq!("a", set(serde_json::json!({"privacy": {"redactNames": true}})));
+        drop(host);
         let _ = std::fs::remove_dir_all(&home);
     }
 
