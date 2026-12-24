@@ -30,6 +30,7 @@ pub const BTN_DARK_THEME: &str = "Dark theme";
 pub const BTN_LIGHT_THEME: &str = "Light theme";
 
 pub const CHOOSE_HEADER: &str = "BetterRecall Is Already Installed";
+pub const CHOOSE_HEADER_DATA_ONLY: &str = "BetterRecall Data Found";
 pub const CHOOSE_UPGRADE_DESC: &str = "Keeps your data, settings and models.";
 pub const CHOOSE_FULL: &str = "Full setup";
 pub const CHOOSE_FULL_DESC: &str =

@@ -253,6 +253,7 @@ impl WizardModel {
 
     pub fn header(&self, page: PageId) -> &'static str {
         match page {
+            PageId::Choose if self.data_only => strings::CHOOSE_HEADER_DATA_ONLY,
             PageId::UninstallConfirm if self.deletes_only_data() => strings::DELETE_DATA_HEADER,
             PageId::Progress if self.deletes_only_data() => strings::PROGRESS_HEADER_DELETE_DATA,
             PageId::Finish if self.deletes_only_data() => strings::FINISH_HEADER_DELETE_DATA,
@@ -815,6 +816,8 @@ mod tests {
         m.delete_understood = true;
         assert!(m.buttons_for(PageId::UninstallConfirm).next);
         assert_eq!(strings::DELETE_DATA_HEADER, m.header(PageId::UninstallConfirm));
+        assert_eq!(strings::CHOOSE_HEADER_DATA_ONLY, m.header(PageId::Choose), "F3: the title said that BetterRecall is already installed");
+        assert_eq!(strings::CHOOSE_HEADER, WizardModel::new(WizardInit { installed: true, ..Default::default() }).header(PageId::Choose));
         let done = |data_left| Outcome::Uninstalled {
             reboot_required: false,
             data_folder_kept: None,
