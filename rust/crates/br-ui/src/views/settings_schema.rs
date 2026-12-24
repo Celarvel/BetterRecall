@@ -1535,25 +1535,25 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "security.foregroundRelockMin", group: "security", kind: SettingKind::IntChoice,
         label: "Relock while open after",
-        description: Some("Time with no mouse or keyboard input while a BetterRecall window is open, even behind other programs."),
+        description: Some("Time with no mouse or keyboard input while a BetterRecall window is open, even behind other programs. AI apps and scripts can go on reading while \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" is on."),
         min: None, max: None, choices: CHOICES_FG_RELOCK, warning: None, enabled_when: None,
     },
     SettingDescriptor {
         key: "security.backgroundRelockMin", group: "security", kind: SettingKind::IntChoice,
         label: "Relock after closing or minimizing",
-        description: Some("Time after BetterRecall is closed to the tray or minimized. Instant locks as soon as you close or minimize it."),
+        description: Some("Time after BetterRecall is closed to the tray or minimized. Instant locks as soon as you close or minimize it. AI apps and scripts can go on reading while \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" is on."),
         min: None, max: None, choices: CHOICES_BG_RELOCK, warning: None, enabled_when: None,
     },
     SettingDescriptor {
         key: "security.unlockTimeoutMin", group: "security", kind: SettingKind::Int,
         label: "MCP and command line stay unlocked for (minutes)",
-        description: Some("After each unlock, AI apps and scripts can read your history this long, whether or not BetterRecall is in front."),
+        description: Some("While \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" is on, this time does not stop AI apps and scripts: they can read your history until you press Lock or the panic key. While it is off, they can read it this long after each unlock."),
         min: Some(1.0), max: Some(1440.0), choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
         key: "security.lockOnSessionLock", group: "security", kind: SettingKind::Bool,
         label: "Lock when the PC is locked",
-        description: None,
+        description: Some("AI apps and scripts can go on reading while \"Keep scripts, MCP and Recall Gate working while BetterRecall locks itself\" is on."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {
@@ -1582,7 +1582,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         label: "Allow scripts (IPC)",
         description: Some("Opens a local pipe for betterrecall.exe and other programs running as you."),
         min: None, max: None, choices: &[],
-        warning: Some("Turning this on lets any program running as you ask BetterRecall about everything you have seen. Malware running as you could then ask questions instead of only stealing an encrypted file. Keep it off unless you need it, and check the audit log."),
+        warning: Some("Turning this on lets any program running as you ask BetterRecall about everything you have seen. Malware running as you could then ask questions instead of only stealing an encrypted file. BetterRecall cannot see what a program does with what it reads, so the no-network guarantee no longer fully holds. Keep it off unless you need it, and check the audit log."),
         enabled_when: None,
     },
     SettingDescriptor {
@@ -1590,7 +1590,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
         label: "Allow AI assistants (MCP)",
         description: Some("Lets betterrecall-mcp.exe search your history for an assistant such as Claude Desktop."),
         min: None, max: None, choices: &[],
-        warning: Some("Turning this on lets the connected AI assistant search your history. If the assistant uses a cloud model, it sends the results it reads to its provider. BetterRecall itself does not send them anywhere."),
+        warning: Some("Turning this on lets the connected AI assistant search your history. If the assistant uses a cloud model, it sends the results it reads to its provider. BetterRecall itself does not send them anywhere, but it cannot see what the assistant does with them, so the no-network guarantee no longer fully holds."),
         enabled_when: None,
     },
     SettingDescriptor {

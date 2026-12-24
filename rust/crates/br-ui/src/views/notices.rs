@@ -17,6 +17,8 @@ pub enum DataExit {
     Integrations,
     LocalApi,
     Screenshots,
+    Mcp,
+    Ipc,
 }
 
 pub fn data_exits(s: &Settings) -> Vec<DataExit> {
@@ -27,27 +29,30 @@ pub fn data_exits(s: &Settings) -> Vec<DataExit> {
         (DataExit::Integrations, integrations_reach_network(s)),
         (DataExit::LocalApi, local_api_on(s)),
         (DataExit::Screenshots, screenshots_reach_network(s)),
+        (DataExit::Mcp, s.mcp.enabled),
+        (DataExit::Ipc, s.ipc.enabled),
     ]
     .into_iter()
     .filter_map(|(exit, on)| on.then_some(exit))
     .collect()
 }
 
-// PRIVACY: Local AI and MCP clients are separate programs that can send on what they read, so neither counts as staying on this PC.
+// PRIVACY: Local AI is a separate program that can send on what it gets, so it does not count as staying on this PC.
 pub fn captures_stay_here(s: &Settings) -> bool {
-    !s.ai.enabled && !s.mcp.enabled && data_exits(s).is_empty()
+    !s.ai.enabled && data_exits(s).is_empty()
 }
 
 pub fn guarantee_notice_id(s: &Settings) -> Option<String> {
     let reasons: String = data_exits(s)
         .into_iter()
-        .map(|e| match e {
-            DataExit::CloudAi => 'c',
-            DataExit::LocalCloudModel => 'm',
-            DataExit::GateHosts => 'g',
-            DataExit::Integrations => 'i',
-            DataExit::LocalApi => 'l',
-            DataExit::Screenshots => 's',
+        .filter_map(|e| match e {
+            DataExit::CloudAi => Some('c'),
+            DataExit::LocalCloudModel => Some('m'),
+            DataExit::GateHosts => Some('g'),
+            DataExit::Integrations => Some('i'),
+            DataExit::LocalApi => Some('l'),
+            DataExit::Screenshots => Some('s'),
+            DataExit::Mcp | DataExit::Ipc => None,
         })
         .collect();
     (!reasons.is_empty()).then(|| format!("nonet{reasons}"))
@@ -72,6 +77,8 @@ pub fn guarantee_status(s: &Settings) -> GuaranteeStatus {
             DataExit::GateHosts => (tr("Off: Recall Gate can reach the internet"), "integrations"),
             DataExit::Integrations => (tr("Off: integrations can reach the network"), "integrations"),
             DataExit::LocalApi => (tr("Off: the localhost API is on"), "integrations"),
+            DataExit::Mcp => (tr("Off: AI assistants (MCP) are allowed"), "mcp.enabled"),
+            DataExit::Ipc => (tr("Off: scripts (IPC) are allowed"), "ipc.enabled"),
         })
         .collect();
     match off.first() {
@@ -141,6 +148,32 @@ pub fn snooze(snoozed: &str, id: &str, now: DateTime<Utc>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_and_scripts_end_the_guarantee_h1() {
+        let _why = br_testwhy::why!("H1: the no-network guarantee read On while AI assistants (MCP) or scripts (IPC) could read the history, although the localhost API ended it; both end it now, open their own setting and bring back no banner the user closed");
+        let base = Settings::default();
+        assert!(guarantee_status(&base).on && captures_stay_here(&base));
+        let mut both = base.clone();
+        for (key, turn_on) in [
+            ("mcp.enabled", (|s| s.mcp.enabled = true) as fn(&mut Settings)),
+            ("ipc.enabled", |s| s.ipc.enabled = true),
+        ] {
+            let mut s = base.clone();
+            turn_on(&mut s);
+            turn_on(&mut both);
+            let st = guarantee_status(&s);
+            assert!(!st.on && st.group == key && st.lines.len() == 1, "{key}");
+            assert!(crate::views::settings_schema::sub_of_key(st.group).is_some(), "{key}");
+            assert!(!captures_stay_here(&s), "{key}");
+            assert_eq!(None, guarantee_notice_id(&s), "{key}");
+        }
+        assert_eq!(2, guarantee_status(&both).lines.len());
+        both.ai.enabled = true;
+        both.ai.provider = "gemini".to_string();
+        assert_eq!(Some("nonetc"), guarantee_notice_id(&both).as_deref());
+        assert_eq!("ai", guarantee_status(&both).group);
+    }
 
     #[test]
     fn a_local_ai_cloud_model_ends_the_guarantee_s20_r12() {
