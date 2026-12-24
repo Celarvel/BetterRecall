@@ -50,7 +50,7 @@ fn rules_cannot_use_thumb_or_timeline() {
         "{ ipc = { line = \" THUMB {{ payload.id }}\" } }",
         "{ ipc = \"timeline\" }",
         "{ parallel = [[{ ipc = \"thumb s_1\" }]] }",
-        "{ for_each = \"[1]\", do = [{ ipc = \"thumb s_1\" }] }",
+        "{ for_each = \"payload.items\", do = [{ ipc = \"thumb s_1\" }] }",
         "{ ipc = \"status\", on_error = [{ ipc = \"thumb s_1\" }] }",
     ] {
         let rules = set(step);
