@@ -3398,13 +3398,13 @@ pub fn warning_banners(codes: &[String], build: u32) -> Vec<WarningBanner> {
             ),
             "ocr-missing" => (
                 tr("New screens are not being saved").to_string(),
-                crate::views::protections::not_saved_text(false).to_string(),
+                crate::views::protections::not_saved_text(false, true).to_string(),
                 true,
                 false,
             ),
             "ocr-windows-language" => (
                 tr("New screens are not being saved").to_string(),
-                crate::views::protections::not_saved_text(true).to_string(),
+                crate::views::protections::not_saved_text(true, true).to_string(),
                 true,
                 false,
             ),
