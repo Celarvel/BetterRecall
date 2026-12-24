@@ -312,6 +312,11 @@ impl OcrMath {
                 let mut next = p.glyphs.iter().filter(|g| g.centre() >= mid).peekable();
                 if all.last().is_some_and(|g| g.ch == ' ') {
                     while next.next_if(|g| g.ch == ' ').is_some() {}
+                } else if let (Some(a), Some(b)) = (all.last().copied(), next.peek())
+                    && b.ch != ' '
+                    && b.start - a.end > h as f64
+                {
+                    all.push(Glyph { ch: ' ', start: a.end, end: b.start });
                 }
                 all.extend(next);
             }
