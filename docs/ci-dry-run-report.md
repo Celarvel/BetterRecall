@@ -101,7 +101,7 @@ Ran on GitHub for the first time in the dry run of section 7.
 - Same 1111 files, 1106 byte-identical. The 10 runtime DLLs and the notice line now match.
 - Only our 5 exes still differ. The linker and every C/C++ tool version recorded in them are the same, and so is the size of the code section.
 - Found difference: the folder of the Rust packages is embedded in panic messages (`C:\Users\<name>\.cargo\...`, 1806 times in the UI exe), and it has another length on GitHub, which shifts the data after it. Build times differ too. Not proven to be the only cause: that needs a build with the paths mapped to a fixed name.
-- An installer built on the PC therefore contains the Windows user name of the builder; one built by GitHub does not. Done since 0.7.0 (966c960b): release builds map these folders to fixed names, and the build stops when a shipped program still names one. The two builds have not been compared again since.
+- An installer built on the PC therefore contains the Windows user name of the builder; one built by GitHub does not. Since 0.7.0 (`966c960b`) release builds leave such paths out (`--remap-path-prefix`), on the PC and in CI. The two builds have not been compared again since.
 - Hand-test the CI installer before publishing all the same.
 
 ## 8. Cost of a release (2026-12-22)
