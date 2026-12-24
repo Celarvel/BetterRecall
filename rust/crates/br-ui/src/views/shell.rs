@@ -1905,6 +1905,7 @@ impl Render for MainShell {
         }
         let show_banners = !self.show_intro_wizard && self.active_page != Page::Consent;
         let win_build = crate::views::edition::build();
+        let (storage_title, storage_text) = crate::mock::types::storage_bar_texts(&st);
         let show_storage_bar = storage_paused && !self.storage_bar_closed && show_banners;
         let store_reason = st
             .pause_reason
@@ -2500,8 +2501,8 @@ impl Render for MainShell {
                         FluentInfoBar::new(
                             "main-storage-bar",
                             InfoBarSeverity::Warning,
-                            tr("Capture is paused: storage limit"),
-                            tr("Free up space on the data drive, raise the maximum size, or turn on Overwrite oldest."),
+                            storage_title,
+                            storage_text,
                         )
                         .closable(true)
                         .available_width(bar_avail_w)
