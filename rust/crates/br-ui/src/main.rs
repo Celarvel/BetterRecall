@@ -539,10 +539,11 @@ fn main() {
                                         v.show_launcher(Some(&q), parsed.mock_menu, window, cx);
                                     });
                                 } else if parsed.page_explicit || parsed.replay_link.is_some() {
+                                    let may_hide = parsed.may_hide();
                                     let param = parsed.settings_group.or(parsed.replay_link);
                                     let hide = main_win
                                         .try_with(cx, |s, window, cx| {
-                                            let same_page = param.is_none() && s.page() == parsed.page;
+                                            let same_page = may_hide && s.page() == parsed.page;
                                             if same_page && mv_sig.get() && window.is_window_active() {
                                                 let hook = s.hide_main_hook.borrow().clone();
                                                 if hook.is_some() {

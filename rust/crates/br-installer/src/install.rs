@@ -1367,7 +1367,7 @@ fn start_ui(ctx: &Ctx) {
         return;
     }
     let mut cmd = Command::new(&ui);
-    cmd.args(["--page", "home"])
+    cmd.args(InstallLayout::UI_SHOW_HOME)
         .current_dir(br_contracts::DataPaths::ensure_run_dir(&ctx.home));
     if let Err(e) = cmd.spawn() {
         log_line(&ctx.home, &format!("reopening the UI failed: {e}"));
