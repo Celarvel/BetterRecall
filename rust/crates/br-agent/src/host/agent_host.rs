@@ -552,6 +552,15 @@ impl AgentHost {
         if self.fallback_gen_seen.swap(fb_gen, Ordering::AcqRel) != fb_gen {
             self.raise_status(true);
         }
+        let tray_ready = self
+            .window
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|w| w.can_notify());
+        if !tray_ready {
+            return;
+        }
         let due = super::fallbacks::due_notifications(Instant::now());
         if due.is_empty() {
             return;
@@ -577,8 +586,6 @@ impl AgentHost {
         let ids: Vec<&str> = due.iter().map(|f| f.id.as_str()).collect();
         if self.notify(kind, &title, &body, Some("home")) {
             AgentLog::info(&format!("fallback tray balloon shown: {}", ids.join(",")));
-        } else {
-            super::fallbacks::unmark(&ids);
         }
     }
 
@@ -7483,15 +7490,12 @@ mod isolation_alert_tests {
         let _why = br_testwhy::why!(
             "F1 review HIGH: the memory-isolation alert only set and never cleared, and the banner is closable:false, so it stayed until the agent restarted; it must clear when the step recovers, when replay is off (no ring), and when memory isolation is turned off"
         );
-        // A step failed while memory isolation is on -> alert active.
         assert!(active(&isolation_alert_states(true, true, false, false), "isolation-process-dacl"));
         assert!(active(&isolation_alert_states(true, false, true, false), "isolation-wer"));
         assert!(active(&isolation_alert_states(true, false, false, true), "isolation-replay-lock"));
-        // Good again, or replay off, or buffer rebuilt fine (all map to the failure flags being false) -> cleared.
         for s in isolation_alert_states(true, false, false, false) {
             assert!(!s.2, "{} must clear once the step recovers", s.0);
         }
-        // Memory isolation turned off -> every alert clears even if a step is still marked failed.
         for s in isolation_alert_states(false, true, true, true) {
             assert!(!s.2, "{} must clear when memory isolation is off", s.0);
         }

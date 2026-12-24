@@ -181,16 +181,6 @@ pub fn due_notifications(now: Instant) -> Vec<ActiveFallback> {
     })
 }
 
-// Roll back the "already notified" mark for ids whose tray balloon could not be shown
-// (for example at sign-in before the tray icon exists), so the next tick tries again.
-pub fn unmark(ids: &[&str]) {
-    with(|s| {
-        for id in ids {
-            s.notified.remove(*id);
-        }
-    });
-}
-
 pub fn balloon_text(f: &ActiveFallback) -> (&'static str, String) {
     let body = match f.component.as_str() {
         "capture-wgc" => "Desktop duplication keeps failing, so Windows screen capture is used instead.".to_string(),
