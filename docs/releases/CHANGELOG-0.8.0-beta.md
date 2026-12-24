@@ -261,7 +261,7 @@ Decisions of the user (D-24 to D-34), and a check of features that contradict ea
 - (low) `32bbb7aa`: A wrong password at "Always allow" went back to the first question without a word. It now says so and asks again.
 - (low) `fa44ad1c`: A long program path ran under the buttons of the program list.
 - (low) `e77eb97e`: The Security page kept an empty strip after a bypass ended by itself.
-- (low) `3820b5e4`: The notice about the old bypass switch stayed on screen while a new bypass was on.
+- (low) `3820b5e4`: The notice about the old bypass switch stayed on screen while a new bypass was on. Not cured in the sandbox check; still open, see the plan.
 - (low, 0.7.x too) `05db9add`: The audit log cut off long requests. The selected row is shown in full below the list.
 
 ### Features that contradicted each other
