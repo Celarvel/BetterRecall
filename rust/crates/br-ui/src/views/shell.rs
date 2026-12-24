@@ -931,6 +931,7 @@ impl MainShell {
             }
         } else {
             self.explicit_unlock_overlay = false;
+            self.danger_view.update(cx, |d, _| d.end_panic_ask());
             self.unlock_view.update(cx, |v, cx| v.wipe_inputs(window, cx));
             self.close_recovery(window, cx);
             self.reload_active_data_page(window, cx);

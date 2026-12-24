@@ -751,6 +751,10 @@ impl DangerZoneView {
         self.panic_ask.map(|(_, minutes)| minutes)
     }
 
+    pub fn end_panic_ask(&mut self) {
+        self.panic_ask = None;
+    }
+
     pub fn run_panic(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.panic_busy {
             return;
@@ -780,7 +784,7 @@ impl DangerZoneView {
                 cx.notify();
             });
             if armed {
-                cx.background_executor().timer(std::time::Duration::from_secs(10)).await;
+                cx.background_executor().timer(std::time::Duration::from_secs(10).saturating_sub(asked.elapsed())).await;
                 let _ = weak.update_in(cx, |this, window, cx| {
                     if this.panic_ask.is_some_and(|(at, _)| at == asked) {
                         this.panic_ask = None;

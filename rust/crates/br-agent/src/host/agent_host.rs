@@ -3388,6 +3388,7 @@ impl AgentHost {
                 me.panic_arm_timeout(now);
             }
             PressAction::Purge => {
+                me.panic_lock();
                 let (purged, text) = me.panic_purge(minutes, "Locked");
                 me.panic_presses
                     .lock()
@@ -3399,6 +3400,12 @@ impl AgentHost {
                 me.panic_tip_restore();
             }
         }
+    }
+
+    // PRIVACY: a panic after an unlock is a first press again: it locks and deletes nothing.
+    fn end_panic(&self) {
+        self.pause.clear("panic");
+        self.panic_presses.lock().unwrap_or_else(|e| e.into_inner()).disarm();
     }
 
     fn panic_armed(&self) -> bool {
@@ -7379,7 +7386,7 @@ impl AgentControl for AgentHost {
         if !br_contracts::developer::effective_require_unlock(&s) {
             self.gate.release_user_lock();
             if !self.core.keys().needs_passphrase() {
-                self.pause.clear("panic");
+                self.end_panic();
             }
             self.save_holds();
             self.raise_status(true);
@@ -7404,7 +7411,7 @@ impl AgentControl for AgentHost {
                 .gate
                 .open_since(locks, s.security.unlock_timeout_min, ui_relock(&s))
             {
-                self.pause.clear("panic");
+                self.end_panic();
                 self.save_holds();
             } else {
                 AgentLog::info("unlock: BetterRecall was locked meanwhile and stays locked");
@@ -7727,7 +7734,7 @@ impl AgentControl for AgentHost {
         {
             return false;
         }
-        self.pause.clear("panic");
+        self.end_panic();
         self.save_holds();
         self.raise_status(true);
         true
@@ -9239,6 +9246,36 @@ mod tray_text_tests {
         s.replay.enabled = true;
         s.gate.write_folders = vec![r"C:\Out".to_string(), r"\\server\share".to_string()];
         assert_eq!(None, network_folder_key(&s), "Recall Gate is off");
+    #[test]
+    fn a_panic_after_an_unlock_locks_and_deletes_nothing_m9() {
+        let _why = br_testwhy::why!("M9 review: Panic, unlock and Panic again within 10 seconds deleted the last minutes, did not lock and let capture go on while the notification said Locked; an unlock ends the first press, and the press that deletes locks first");
+        let base = std::env::var_os("BR_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let home = base.join(format!("panic-unlock-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let core = CoreHost::create_with_hello_probe(
+            br_contracts::CoreHostOptions { home: home.clone(), install_dir: home.clone() },
+            false,
+        );
+        assert_eq!(None, core.settings().try_update(&serde_json::json!({"privacy": {"panicPurgeMinutes": 5}})));
+        let host = AgentHost::new(
+            core,
+            AgentOptions { install_dir: home.clone(), home: home.clone(), autostart: false },
+        );
+        let owed = || host.owed_purges.lock().unwrap().len();
+        let locked = || host.gate.is_user_locked() && host.pause.has("panic");
+        AgentControl::panic(&*host);
+        AgentControl::open_read_gate(&*host);
+        assert!(!locked());
+        AgentControl::panic(&*host);
+        assert!(locked() && owed() == 0, "a first press again");
+        host.gate.release_user_lock();
+        host.pause.clear("panic");
+        AgentControl::panic(&*host);
+        assert!(locked() && owed() == 1, "the press that deletes locks too");
+        host.shutdown();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
         s.gate.enabled = true;
         assert_eq!(Some("gate.writeFolders"), network_folder_key(&s));
         s.gate.write_folders.pop();
