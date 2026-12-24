@@ -72,7 +72,9 @@ impl BasicTextRedactor {
                 .into_iter()
                 .filter(|&(s, e)| {
                     let m = &gap[s..e];
-                    !is_date(p, m) && m.chars().filter(|c| c.is_numeric()).count() >= 8
+                    let hour = gap[e..].starts_with(':').then(|| m.rsplit_once(' ')).flatten();
+                    !is_date(p, m)
+                        && !hour.is_some_and(|(day, h)| h.len() <= 2 && is_date(p, day)) && m.chars().filter(|c| c.is_numeric()).count() >= 8
                 })
                 .collect()
         });

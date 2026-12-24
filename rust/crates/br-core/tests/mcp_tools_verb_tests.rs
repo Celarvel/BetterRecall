@@ -863,3 +863,15 @@ fn the_image_prompt_says_when_redaction_is_off() {
     }}));
     assert_eq!(br_contracts::mcp_prompt::NOTE_REDACTION_OFF, asked());
 }
+
+#[test]
+fn a_date_with_a_time_is_not_masked() {
+    let _why = br_testwhy::why!("M3 (0.8.0): the digits of a date and the hour after it counted as one long number, so '2026-12-24 10:11:12' became '[redacted]:11:12'");
+    use br_core::BasicTextRedactor as R;
+    for text in ["2026-12-24 10:11:12", "at 24.12.2026 9:05, ok"] {
+        assert_eq!(text, R::mask(text));
+    }
+    for text in ["2026-12-24 1011", "555 010 4477 10:11", "2026-12-24 10 555:1"] {
+        assert!(R::mask(text).contains("[redacted]"), "{text}");
+    }
+}
