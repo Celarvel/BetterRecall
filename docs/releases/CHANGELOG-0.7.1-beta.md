@@ -319,7 +319,7 @@ IDs: F15 and F16 continue the sandbox test. G1, G2, G6 to G8, T1, T2 and U2 to U
 - **Timeline filter** (low) `be4f2f68`: The box says "Filter by title, app or website". It promised text, which the filter never searched.
 - **Current password** (low) `dd810f45`: Enter goes to the next box.
 - **Log** (low) `dce325f3` `2db93596`: In Lite, a dropped image is logged with the filter level that applied, and no replay sample interval is logged while replay is off.
-- **From 0.7.0** (medium, privacy): long lines read in parts `f71a0b01` `6908973b`, black bar over the first and last character `ec117ba3` `1530f3d9`, long dashes in card numbers and IDs `b37bb6a4` `6370eaec`. Described in the changelog of 0.7.0 (O-WIDE, O-BAR, O-DASH).
+- **From 0.7.0** (medium, privacy): long lines read in parts `f71a0b01` `6908973b`, black bar over the first and last character `ec117ba3` `1530f3d9`, long dashes in card numbers and IDs `b37bb6a4` `6370eaec`, card numbers that lost one digit when read `c94b5209` `e1968ce5`, replay cover of unread screens `4e7c2ae6` `1b8e023c`. Described in the changelog of 0.7.0 (O-WIDE, O-BAR, O-DASH, O-LOST, O-COVER, O-LATE).
 - **Two banners and a dialog** (low) `90893cd8` `b3880de4` `5b99ee1e`: At the smallest window size with two banners, change password showed only its buttons. In a low window the banners fold while a question is open, but not while a picture or a replay is open. The dialog scrolls to an error and to the box with the focus.
 - **Texts** (low) `2f24ae52`: With "Read text in screenshots" off, the notes also name saved replays. The guide in Lite no longer names replays, and the benchmark page in Lite no longer names a change of the search model. A past day without captures says so instead of naming waiting captures.
 - **First page** (low, since the Rust port or earlier) `6e5fdf58` `e87460f3`: When a new window opened straight on Models, the list stayed empty until Refresh. The window never loaded the page it started with. Other Settings sections had the same fault, for example OS Integrity with a grey switch. The first page is loaded now, and the shown section again after a lost connection comes back. "Store is locked." on Integrations goes away after an unlock.
@@ -369,8 +369,8 @@ IDs: F15 and F16 continue the sandbox test. G1, G2, G6 to G8, T1, T2 and U2 to U
 
 ## Checked
 
-- Code: `08461a1d`; after the full run only docs changed.
-- Full run at `08461a1d`: 3047 passed, 0 failed, 23 ignored, clippy clean, conformance 44 passed, 0 failed.
+- Code: `c1a0d908`; after the full run only docs changed.
+- Full run at `c1a0d908`: 3050 passed, 0 failed, 23 ignored, clippy clean, conformance 44 passed, 0 failed.
 - Earlier full run at `a9824a3d`: 2917 passed, 0 failed; clippy clean; conformance 44 passed, 0 failed.
 - Optiplex, first pass with `1f5335df`: update from 0.7.0, refused downgrade, pause by an AI client, menus, export, long rule prompt, text recognition in five languages, Lite install, guide, search, MCP tools and greyed settings passed.
 - Optiplex, `79742fc1`: update over a running agent with settings, history and keys kept, and hand checks 116 to 126 passed. The replay start test (5 of 5 clean) ran on `e53c6df0`. Not checked: the reset question over an open Settings list. Known: when an old key file is put back while the page asks for a new passphrase, the two boxes can stay for up to about 40 s; a text typed there is refused and the file stays.
