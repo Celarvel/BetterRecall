@@ -344,8 +344,19 @@ Sources: sweep 22, sandbox test of Lite (F1 to F18), first pass on the Optiplex 
 - **D-4** `966c960b` `e429e036`: Program files name no account or folder of the build PC, and the build stops when one still does. Crash addresses still resolve to function names. The public GitHub owner name stays in the trust file.
 - `6dd72d63`: The licence list includes the crates in `rust/vendor` (the user interface library was missing).
 
+### Promises that were not kept in full (2026-12-24)
+
+Found by a check of features that contradict each other. Older versions have all four.
+
+- **H3** (high, privacy, wording) `4ba24b2d` `b3536d7c` `274b2b9d`: The lock texts said that the history locks when BetterRecall closes, but AI apps and scripts keep reading after an automatic lock while "Keep scripts, MCP and Recall Gate working while BetterRecall locks itself" is on, which is the default. The lock line, the relock settings and the user guide now say so. Lock and the panic key stop them, as before.
+- **H1** (medium, privacy) `53a05b1a`: The no-network guarantee said "On" while AI assistants (MCP) or scripts (IPC) could read the history. Both now end it and are listed as a reason with a button to their setting. A banner that was closed does not come back because of this.
+- **M7** (medium, privacy) `117d2c20` `e9881df4`: With text recognition switched off, no page said that card numbers and other private text are saved readable. A banner says it now. It can be closed, and stays closed through a pause.
+- **H4** (medium, security) `432ad613`: `gate_get` gives an AI client the whole rule, with passwords and tokens in it. The row of the tool says so, and each read is in the audit log with the client and the rule name.
+- (low, accessibility) `0e8e6bda`: A greyed-out switch is reported as disabled to accessibility tools.
+
 ## Tests and harness
 
+- Hand-check builds (`build_installer.py --handcheck`): own key, "Evaluation Build Only" in the name, no updates. Ported from 0.7.1. A release does not accept that key.
 - Crashed test programs are reported as crashed `7ae167a3`; race fixes in tests: `931d7219` `fda6c9a8` `fbb9bbff`.
 - Conformance harness raced on worker start (`wait_for_worker_warm` returned on device "starting") and on agent exit (UI driver killed with exit 0, next call panicked); now waits for a real device and respawns the driver once. `7fa02cd`
 - Fixtures follow the merged Settings and MCP tools. `7d3f616`
@@ -367,8 +378,9 @@ Sources: sweep 22, sandbox test of Lite (F1 to F18), first pass on the Optiplex 
 ## Checked
 
 - Sweep 19 findings confirmed by reading the code; no tester run.
-- Final code commit: `135bc95d`. It adds the memory protection alerts and the block of foreign extensions (F1, F2) to `bf665617`, which added card numbers that lost a digit and the cover of unread screens (O-LOST, O-COVER, O-LATE, also after a start) to `8a275fa1`, which added long lines, the black bar and long dashes (O-WIDE, O-BAR, O-DASH) to `f5307419`, which added the new passphrase that is asked twice and the pages that load after a passphrase unlock to `f52ac161`, which added the recovery code on the locked screen and the refused code of an earlier key to `8e9ea5cc`, which added the key passphrase without Windows Hello to `a528c62d`, which added B21 and B22 to `4ff3baf4`. After it only docs changed.
-- Full run at `135bc95d`: 2745 passed, 0 failed, 23 ignored; clippy clean; conformance 44 passed, 0 failed. Before, at `f5307419`: 2731 passed, 0 failed. No user name found in the programs built at `f5307419`.
+- Final code commit: `b340d745`. It adds the promise texts, the no-network guarantee (H1, H3, M7, H4) and hand-check builds to `135bc95d`, which added the memory protection alerts and the block of foreign extensions (F1, F2) to `bf665617`, which added card numbers that lost a digit and the cover of unread screens (O-LOST, O-COVER, O-LATE, also after a start) to `8a275fa1`, which added long lines, the black bar and long dashes (O-WIDE, O-BAR, O-DASH) to `f5307419`, which added the new passphrase that is asked twice and the pages that load after a passphrase unlock to `f52ac161`, which added the recovery code on the locked screen and the refused code of an earlier key to `8e9ea5cc`, which added the key passphrase without Windows Hello to `a528c62d`, which added B21 and B22 to `4ff3baf4`. After it only docs changed.
+- Full run at `b340d745`: 2758 passed, 0 failed, 23 ignored; clippy clean; conformance 44 passed, 0 failed.
+- Before, at `135bc95d`: 2745 passed, 0 failed, 23 ignored; clippy clean; conformance 44 passed, 0 failed. Before, at `f5307419`: 2731 passed, 0 failed. No user name found in the programs built at `f5307419`.
 - Optiplex, first pass with `1beb364a`: install, onboarding, capture, private windows and exclusions in replays, pause across a restart, outside callers, webhook alerts, screenshots out, panic key, MCP, themes and AI Ask with a local server passed. Second pass with `616e44de`: B1, B3, B4, B5, B6, B11, B12, B14 and B17 passed; that a rule waits for the image check (B4) was not shown separately. B18 was not run again with its fix. B19 was found in this pass.
 - Optiplex, `a528c62d`: B21 passed in 13 of 13 starts with the page in front (5 of 8 failed before). B22 passed with both kinds of protected window; no screen was saved while one was visible. Captures, Timeline, search, saving, exporting and playing a replay passed. Agent CPU as before. Not checked: B22 with a second monitor, and Lite with this build.
 - Optiplex, `c76f1539` (code of `f52ac161`): update with 546 captures kept, passphrase, recovery code in the main window, search window and Recall Gate Editor (also at the smallest size, English and German), an old code refused, 5 of 5 starts without a readable replay picture, replay saved and exported, search, Timeline, CPU as before, fresh install and uninstall passed. Not checked: leaving Settings while Windows Hello is open (no Windows Hello on that PC), the German search window at its smallest size.
