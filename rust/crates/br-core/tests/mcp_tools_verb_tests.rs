@@ -794,3 +794,53 @@ fn mcp_text_answers_hide_private_values_and_other_pipes_do_not() {
     let text = data.unwrap().to_string();
     assert!(text.contains("anna@example.com") && text.contains("010 4477"), "{text}");
 }
+
+#[test]
+fn gate_rules_reach_mcp_without_their_secrets_and_keep_them() {
+    let _why = br_testwhy::why!("H4 (0.8.0): gate_get sent header tokens and match patterns to the AI client, without an audit row; placeholders go out, and gate_set puts the real values back or refuses");
+    let f = PortFixture::new();
+    f.set_settings(json!({"gate": {"enabled": true}, "mcp": {"tools": {"gate_get": true, "gate_set": true}}}));
+    *f.agent.mcp_answer.lock().unwrap() = Some(McpApprovalAnswer::Once);
+    let rule = "[[rule]]\nname = \"Door\"\n[rule.trigger.capture]\ntext_contains = \"secret plan\"\n[[rule.step]]\nnotify = \"hi\"\n[[rule.step]]\n[rule.step.http]\nurl = \"http://127.0.0.1/a?key=k9\"\nport = 12345678901\n[rule.step.http.headers]\nX-Auth = 'pw\"1'\n";
+    *f.agent.gate_rule.lock().unwrap() = Some(rule.to_string());
+    let secrets = ["secret plan", "k9", "pw\"1", "pw\\\"1", "12345678901"];
+    let mut mcp = PortFixture::mcp();
+    let mut call = |tool: &str, args: serde_json::Value| {
+        let r = f.call(&mut mcp, &format!("tool {tool} {args}"));
+        let text = format!("{:?}{:?}", r.1, r.2);
+        for s in secrets {
+            assert!(!text.contains(s), "{tool} shows {s}: {text}");
+        }
+        r
+    };
+    let set = |toml: &str| json!({ "toml": toml });
+
+    let made_up = rule.replace("secret plan", "<secret-1>");
+    assert_eq!(Some(CommandProcessor::ERR_GATE_SECRET_STALE.to_string()), call("gate_set", set(&made_up)).2);
+
+    let (ok, data, err) = call("gate_get", json!({ "rule": "Door" }));
+    assert!(ok, "{err:?}");
+    let shown = data.unwrap()["toml"].as_str().unwrap().to_string();
+    assert!(shown.contains("name = \"Door\"") && shown.contains("notify = \"hi\""), "{shown}");
+    assert!(f.store.read_audit(20).unwrap().iter().any(|a| a.verb.starts_with("mcp gate_get")));
+
+    let placeholder = &shown[shown.find("<secret-").unwrap()..][..10];
+    let refused = [
+        (shown.replace(placeholder, "<secret-99>"), CommandProcessor::ERR_GATE_SECRET_UNKNOWN),
+        (shown.replace(placeholder, "<secret-x>"), CommandProcessor::ERR_GATE_SECRET_UNKNOWN),
+        (shown.replace("Door", "Copy"), CommandProcessor::ERR_GATE_SECRET_UNKNOWN),
+        (shown.replace("\"hi\"", &format!("\"{placeholder}\"")), CommandProcessor::ERR_GATE_SECRET_MOVED),
+        (shown.replace("X-Auth", "X-wrong"), "Unknown key."),
+    ];
+    for (toml, want) in refused {
+        let err = call("gate_set", set(&toml)).2;
+        assert_eq!(Some(want.to_string()), err, "{toml}");
+        assert_eq!(rule, f.agent.gate_rule.lock().unwrap().as_deref().unwrap());
+    }
+
+    let (ok, _, err) = call("gate_set", set(&shown.replace("\"hi\"", "\"hello\"")));
+    assert!(ok, "{err:?}");
+    assert_eq!(rule.replace("\"hi\"", "\"hello\""), f.agent.gate_rule.lock().unwrap().as_deref().unwrap());
+    assert!(f.agent.mcp_details.lock().unwrap().last().unwrap().contains("secret plan"));
+    assert_eq!(Some(CommandProcessor::ERR_GATE_SECRET_STALE.to_string()), call("gate_set", set(&shown)).2);
+}

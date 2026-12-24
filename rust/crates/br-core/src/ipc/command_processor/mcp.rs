@@ -17,7 +17,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::{Map, Value, json};
 
 use super::{ClientSession, CommandProcessor, PipeKind, Reply};
-use crate::ai::BasicTextRedactor;
+use crate::ai::{BasicTextRedactor, rule_assist};
 use crate::ai::cloud_describer::OutgoingImage;
 use crate::cancel::CancelToken;
 use crate::core_json::CoreJson;
@@ -31,6 +31,7 @@ const MAX_PERIOD: ChronoDuration = ChronoDuration::hours(24);
 const SPAN_GAP_MS: i64 = 5 * 60 * 1000;
 const PERIOD_ROWS: i32 = 50_000;
 const MAX_PAUSE_MINUTES: i64 = 60;
+const MAX_RULES_READ: usize = 256;
 const MASKED_SNIPPET_CHARS: usize = 300;
 const SNIPPET_CONTEXT_BYTES: usize = 2048;
 
@@ -264,7 +265,7 @@ impl CommandProcessor {
             return Reply::err("Recall Gate is off. Turn it on in Settings > Recall Gate first.");
         }
         let gate_prep = match def.name {
-            "gate_set" | "gate_delete" => match self.mcp_gate_prepare(def.name, &args) {
+            "gate_set" | "gate_delete" => match self.mcp_gate_prepare(def.name, &args, &self.mcp_client_of(s).label()) {
                 Ok(p) => Some(p),
                 Err(msg) => return Reply::err(&msg),
             },
@@ -290,7 +291,7 @@ impl CommandProcessor {
             return r;
         }
         if let Some(ref prep) = gate_prep {
-            match self.mcp_gate_prepare(def.name, &args) {
+            match self.mcp_gate_prepare(def.name, &args, &self.mcp_client_of(s).label()) {
                 Ok(again) if again.detail == prep.detail => {}
                 Ok(_) => return Reply::err("The rules changed while waiting for approval. Try again."),
                 Err(msg) => return Reply::err(&msg),
@@ -383,7 +384,9 @@ impl CommandProcessor {
             }),
             "gate_get" => match args.get("rule").and_then(Value::as_str) {
                 Some(rule) if gate_rule_name_ok(rule) => {
-                    self.mcp_gate_call(GateCall::GetRule { rule: rule.to_string() })
+                    let res = self.mcp_gate_get(&label, rule);
+                    self.audit(s, &format!("mcp gate_get ({label})"), i32::from(res.is_ok()), "");
+                    res
                 }
                 _ => Err(Self::ERR_GATE_RULE_NAME.to_string()),
             },
@@ -409,11 +412,10 @@ impl CommandProcessor {
             },
             "gate_set" | "gate_delete" => {
                 let prep = gate_prep.unwrap_or_default();
-                let call = match def.name {
-                    "gate_set" => GateCall::SetRule { toml: prep.toml, presence_ok: false, dry: false },
-                    _ => GateCall::DeleteRule { rule: prep.rule, presence_ok: false, dry: false },
+                let res = match def.name {
+                    "gate_set" => self.mcp_set_rule(&prep.toml, prep.without_secrets.as_deref(), false),
+                    _ => self.mcp_gate_call(GateCall::DeleteRule { rule: prep.rule, presence_ok: false, dry: false }),
                 };
-                let res = self.mcp_gate_call(call);
                 if res.is_ok() {
                     self.audit(s, &format!("mcp {} ({label})", def.name), 1, "");
                 }
@@ -465,6 +467,65 @@ impl CommandProcessor {
         }
     }
 
+    pub const ERR_GATE_SECRET_UNKNOWN: &'static str = "This rule has a placeholder such as <secret-1> that does not belong to the saved rule with this name. Read the rule with gate_get, keep its placeholders exactly as they are, and never make up new ones.";
+    pub const ERR_GATE_SECRET_STALE: &'static str = "The placeholders in this rule are out of date. Read the rule again with gate_get, then send the change.";
+    pub const ERR_GATE_SECRET_MOVED: &'static str = "A placeholder was moved to a place where its hidden value would be readable. Leave every placeholder where gate_get showed it.";
+    pub const ERR_GATE_SECRET_INVALID: &'static str = "The rule is not valid with its hidden values put back. Leave the parts with placeholders as gate_get showed them.";
+
+    fn mcp_rules_read(&self) -> std::sync::MutexGuard<'_, HashMap<(String, String), String>> {
+        self.mcp_rules_read.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn mcp_gate_get(&self, client: &str, rule: &str) -> Result<Value, String> {
+        let v = self.mcp_gate_call(GateCall::GetRule { rule: rule.to_string() })?;
+        let toml = v.get("toml").and_then(Value::as_str).ok_or(Self::ERR_INTERNAL)?;
+        let red = rule_assist::redact_for_mcp(toml);
+        let mut read = self.mcp_rules_read();
+        if read.len() >= MAX_RULES_READ {
+            read.clear();
+        }
+        read.insert((client.to_string(), rule.to_string()), crate::rules_hash(toml));
+        Ok(json!({ "rule": rule, "toml": red.text, "hidden": red.count }))
+    }
+
+    // PRIVACY: placeholders are filled only from the exact rule text this client read, so a number never stands for another secret, and only where the value stays hidden from the client.
+    fn mcp_fill_secrets(&self, client: &str, toml: &str) -> Result<(String, String, String), String> {
+        if rule_assist::has_broken_placeholder(toml) {
+            return Err(Self::ERR_GATE_SECRET_UNKNOWN.to_string());
+        }
+        let name = rule_name_of(toml).ok_or(Self::ERR_GATE_SECRET_UNKNOWN)?;
+        let read = self.mcp_rules_read().get(&(client.to_string(), name.clone())).cloned();
+        let saved = self
+            .mcp_gate_call(GateCall::GetRule { rule: name.clone() })
+            .map_err(|_| Self::ERR_GATE_SECRET_UNKNOWN)?;
+        let saved = saved.get("toml").and_then(Value::as_str).ok_or(Self::ERR_INTERNAL)?;
+        if read.as_deref() != Some(crate::rules_hash(saved).as_str()) {
+            return Err(Self::ERR_GATE_SECRET_STALE.to_string());
+        }
+        let red = rule_assist::redact_for_mcp(saved);
+        let back = red.restore(toml);
+        if !back.invented.is_empty() {
+            return Err(Self::ERR_GATE_SECRET_UNKNOWN.to_string());
+        }
+        if !rule_assist::stays_hidden(&back) {
+            return Err(Self::ERR_GATE_SECRET_MOVED.to_string());
+        }
+        let numbers = red.secrets.keys().map(|n| (*n, n.to_string())).collect();
+        Ok((name, back.text, rule_assist::restore(toml, &numbers).text))
+    }
+
+    // PRIVACY: an error can quote the rule, so with secrets in it only the lines that the same rule gives without them go to the client.
+    fn mcp_set_rule(&self, toml: &str, without_secrets: Option<&str>, dry: bool) -> Result<Value, String> {
+        let call = |toml: &str, dry| self.mcp_gate_call(GateCall::SetRule { toml: toml.to_string(), presence_ok: false, dry });
+        let err = match (call(toml, dry), without_secrets) {
+            (Err(e), Some(plain)) if e != Self::ERR_GATE_PRESENCE => (e, plain),
+            (res, _) => return res,
+        };
+        let safe = call(err.1, true).err().unwrap_or_default();
+        let lines: Vec<&str> = err.0.lines().filter(|l| safe.lines().any(|s| s == *l)).collect();
+        Err(if lines.is_empty() { Self::ERR_GATE_SECRET_INVALID.to_string() } else { lines.join("\n") })
+    }
+
     fn mcp_gate_outside_prepare(&self, tool: &str, args: &Map<String, Value>) -> Result<GateOutPrep, String> {
         let payload = match args.get("payload") {
             None | Some(Value::Null) => None,
@@ -500,8 +561,9 @@ impl CommandProcessor {
         })
     }
 
-    fn mcp_gate_prepare(&self, tool: &str, args: &Map<String, Value>) -> Result<GatePrep, String> {
-        let (call, rule, toml) = if tool == "gate_set" {
+    fn mcp_gate_prepare(&self, tool: &str, args: &Map<String, Value>, client: &str) -> Result<GatePrep, String> {
+        let mut without_secrets = None;
+        let (v, rule, toml) = if tool == "gate_set" {
             let toml = args
                 .get("toml")
                 .and_then(Value::as_str)
@@ -510,16 +572,25 @@ impl CommandProcessor {
             if toml.len() > GATE_RULE_MAX_BYTES {
                 return Err("This rule is too large (limit 60 KB).".to_string());
             }
-            (GateCall::SetRule { toml: toml.to_string(), presence_ok: false, dry: true }, String::new(), toml.to_string())
+            let (mut named, mut toml) = (None, toml.to_string());
+            if rule_assist::has_placeholder(&toml) {
+                let (name, full, plain) = self.mcp_fill_secrets(client, &toml)?;
+                (named, toml, without_secrets) = (Some(name), full, Some(plain));
+            }
+            let v = self.mcp_set_rule(&toml, without_secrets.as_deref(), true)?;
+            if named.is_some_and(|n| v.get("rule").and_then(Value::as_str) != Some(n.as_str())) {
+                return Err(Self::ERR_GATE_SECRET_UNKNOWN.to_string());
+            }
+            (v, String::new(), toml)
         } else {
             let rule = args
                 .get("rule")
                 .and_then(Value::as_str)
                 .filter(|r| gate_rule_name_ok(r))
                 .ok_or(Self::ERR_GATE_RULE_NAME)?;
-            (GateCall::DeleteRule { rule: rule.to_string(), presence_ok: false, dry: true }, rule.to_string(), String::new())
+            let v = self.mcp_gate_call(GateCall::DeleteRule { rule: rule.to_string(), presence_ok: false, dry: true })?;
+            (v, rule.to_string(), String::new())
         };
-        let v = self.mcp_gate_call(call)?;
         if v.get("needsPresence").and_then(Value::as_bool).unwrap_or(false) {
             return Err(Self::ERR_GATE_PRESENCE.to_string());
         }
@@ -537,7 +608,7 @@ impl CommandProcessor {
         };
         let head = mcp_prompt::fill(head, &name);
         let diff = gate_diff(old, new, same_meaning).ok_or(Self::ERR_GATE_DIFF)?;
-        Ok(GatePrep { rule: name, toml, detail: format!("{head}\n{diff}") })
+        Ok(GatePrep { rule: name, toml, without_secrets, detail: format!("{head}\n{diff}") })
     }
 
     pub const ERR_GATE_DIFF: &'static str = "This change is too large to show for approval. Split the rule into smaller rules.";
@@ -1187,7 +1258,20 @@ const GATE_RULE_MAX_BYTES: usize = 60 * 1024;
 struct GatePrep {
     rule: String,
     toml: String,
+    without_secrets: Option<String>,
     detail: String,
+}
+
+fn rule_name_of(toml: &str) -> Option<String> {
+    let mut lines = toml.lines().map(str::trim).skip_while(|l| !l.starts_with("[[")).skip(1);
+    let value = lines.by_ref().take_while(|l| !l.starts_with('[')).find_map(|l| {
+        let (key, value) = l.split_once('=')?;
+        (key.trim() == "name").then(|| value.trim())
+    })?;
+    if let Some(v) = value.strip_prefix('\'') {
+        return Some(v.split_once('\'')?.0.to_string());
+    }
+    serde_json::Deserializer::from_str(value).into_iter::<String>().next()?.ok()
 }
 
 #[derive(Default)]

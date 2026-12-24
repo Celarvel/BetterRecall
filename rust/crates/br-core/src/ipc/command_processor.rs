@@ -398,6 +398,7 @@ struct LeavePassphrase {
 pub struct CommandProcessor {
     d: CommandDeps,
     mcp_gate: Arc<McpGate>,
+    mcp_rules_read: Mutex<HashMap<(String, String), String>>,
     gate_callers: Arc<GateCallers>,
     local_api: Arc<LocalApiShared>,
     connect_audit: AuditThrottle,
@@ -794,6 +795,7 @@ impl CommandProcessor {
         Self {
             d: deps,
             mcp_gate,
+            mcp_rules_read: Mutex::new(HashMap::new()),
             gate_callers,
             local_api,
             connect_audit: AuditThrottle::new(Duration::from_secs(60), 30, 512),

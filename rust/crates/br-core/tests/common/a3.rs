@@ -320,6 +320,7 @@ pub struct FakeAgent {
     pub gate_caller_key: Mutex<Option<String>>,
     pub gate_calls: Mutex<Vec<br_core::GateCall>>,
     pub mcp_details: Mutex<Vec<String>>,
+    pub gate_rule: Mutex<Option<String>>,
     pub lock_during_prompt: AtomicBool,
     pub lock_during_replay_list: AtomicBool,
     pub abandoned_seen: AtomicBool,
@@ -397,6 +398,7 @@ impl FakeAgent {
             gate_caller_key: Mutex::new(None),
             gate_calls: Mutex::new(Vec::new()),
             mcp_details: Mutex::new(Vec::new()),
+            gate_rule: Mutex::new(None),
             lock_during_prompt: AtomicBool::new(false),
             lock_during_replay_list: AtomicBool::new(false),
             abandoned_seen: AtomicBool::new(false),
@@ -456,6 +458,32 @@ impl FakeAgent {
 }
 
 impl AgentControl for FakeAgent {
+    fn gate(&self, call: br_core::GateCall) -> Result<String, AgentError> {
+        self.gate_calls.lock().unwrap().push(call.clone());
+        let mut saved = self.gate_rule.lock().unwrap();
+        let Some(old) = saved.clone() else {
+            return Err(AgentError::NotSupported);
+        };
+        match call {
+            br_core::GateCall::GetRule { rule } if old.contains(&format!("name = \"{rule}\"")) => {
+                Ok(serde_json::json!({ "rule": rule, "toml": old }).to_string())
+            }
+            br_core::GateCall::GetRule { .. } => Err(AgentError::InvalidOperation("No such rule.".into())),
+            br_core::GateCall::SetRule { toml, dry, .. } => {
+                if let Some(bad) = toml.lines().find(|l| l.contains("wrong")) {
+                    return Err(AgentError::InvalidOperation(format!("Unknown key.\nBad line: {bad}")));
+                }
+                let name = toml.split("name = \"").nth(1).and_then(|t| t.split('"').next()).unwrap_or("").to_string();
+                if !dry {
+                    *saved = Some(toml.clone());
+                    return Ok(serde_json::json!({ "rule": name, "added": false }).to_string());
+                }
+                Ok(serde_json::json!({ "rule": name, "old": old, "new": toml, "needsPresence": false, "added": false }).to_string())
+            }
+            _ => Err(AgentError::NotSupported),
+        }
+    }
+
     fn get_status(&self) -> AgentStatus {
         self.status.lock().unwrap().clone()
     }
@@ -613,11 +641,6 @@ impl AgentControl for FakeAgent {
             },
             once_key: Some(key),
         }
-    }
-
-    fn gate(&self, call: br_core::GateCall) -> Result<String, AgentError> {
-        self.gate_calls.lock().unwrap().push(call);
-        Err(AgentError::NotSupported)
     }
 
     fn mcp_approve(
