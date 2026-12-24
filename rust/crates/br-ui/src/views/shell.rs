@@ -3416,6 +3416,12 @@ pub fn warning_banners(codes: &[String], build: u32) -> Vec<WarningBanner> {
                 true,
                 false,
             ),
+            "ocr-off" => (
+                tr("Private text is saved readable").to_string(),
+                tr("Text recognition is off, so BetterRecall cannot find card numbers and other private text on screen. They stay readable in what it saves. Only password boxes in the active window can still be hidden. Turn it on in Settings > Capture & Search > Text recognition.").to_string(),
+                false,
+                false,
+            ),
             "ocr-failing" => (
                 tr("Text recognition is failing").to_string(),
                 tr("Screens are saved without their text, so text search and on-screen redaction miss them. Retry, or open the log for details.").to_string(),
@@ -3799,6 +3805,17 @@ mod warning_banner_tests {
         assert_eq!(InfoBarSeverity::Error, b[0].severity);
         assert!(b[0].message.contains("Language & region") && b[0].message.contains("BetterRecall OCR"));
         assert!(!b[0].closable && !is_text_recognition_warning("ocr-windows-language"));
+    }
+
+    #[test]
+    fn text_recognition_off_has_its_own_banner_m7() {
+        let _why = br_testwhy::why!("M7: with text recognition switched off no page said that card numbers are saved readable; the banner says it, can be closed because off is a choice, and offers no retry");
+        let b = banners(&["ocr-off".to_string()]);
+        assert_eq!(1, b.len());
+        assert_eq!("Private text is saved readable", b[0].title);
+        assert!(b[0].message.contains("card numbers") && b[0].message.contains("password boxes"));
+        assert!(b[0].severity == InfoBarSeverity::Warning && b[0].closable && !b[0].can_reset);
+        assert!(!is_text_recognition_warning("ocr-off"));
     }
 
     #[test]
