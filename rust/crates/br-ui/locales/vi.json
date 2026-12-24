@@ -978,7 +978,7 @@
  "Label results below this score as weak matches (0 turns it off)": "Đánh dấu kết quả dưới điểm này là khớp yếu (0 để tắt)",
  "Language": "Ngôn ngữ",
  "Language of the BetterRecall windows.": "Ngôn ngữ hiển thị cho các cửa sổ BetterRecall.",
- "Language of the BetterRecall windows. Dates, times and numbers follow the Windows Regional Format. The installer stays in English.": "Ngôn ngữ cho các cửa sổ BetterRecall. Ngày, giờ và số theo Định dạng Vùng của Windows. Trình cài đặt vẫn dùng tiếng Anh.",
+ "Language of the BetterRecall windows. Dates, times and numbers follow the Windows Regional Format.": "Ngôn ngữ cho các cửa sổ BetterRecall. Ngày, giờ và số theo Định dạng Vùng của Windows.",
  "Language, theme, accent color, startup": "Ngôn ngữ, chủ đề, màu nhấn, khởi động",
  "Languages": "Ngôn ngữ",
  "Laptop without a graphics card": "Laptop không có card rời",
