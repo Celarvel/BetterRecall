@@ -15,7 +15,7 @@ use windows::Win32::UI::Accessibility::{
 };
 
 use crate::guardrails::WindowInspector;
-use crate::native::{Rect, tick_count64};
+use crate::native::{Rect, liveness_now_ms, tick_count64};
 use crate::util::AgentLog;
 
 pub struct PasswordFieldProbe {
@@ -60,16 +60,16 @@ impl PasswordBoxes {
         self.failures > 0
     }
 
-    // PRIVACY: after a failed search the boxes found before stay, but only for the same window and title, while the window has not moved, and for at most KEEP_MS.
+    // PRIVACY: after a failed search the boxes found before stay, but only for the same window and title, while the window has not moved, and for at most KEEP_MS of time awake. `now` gives the time with and without sleep.
     pub fn find(
         &mut self,
-        now: &dyn Fn() -> i64,
+        now: &dyn Fn() -> (i64, i64),
         hwnd: isize,
         title: &str,
         bounds: Option<Rect>,
         search: impl FnOnce() -> Option<Vec<Rect>>,
     ) -> Option<Vec<Rect>> {
-        let at = now();
+        let (at, awake) = now();
         let th = title_hash(title);
         let same_hwnd = hwnd == self.last_hwnd && self.last_at != i64::MIN;
         let same_title = th == self.last_title;
@@ -95,11 +95,11 @@ impl PasswordBoxes {
             self.last_at = at;
             if found.is_some() {
                 self.failures = 0;
-                self.found_at = at;
+                self.found_at = awake;
                 self.found_bounds = bounds;
                 self.last = found;
             } else {
-                self.last_at = now();
+                self.last_at = now().0;
                 self.failures = if same_hwnd { self.failures.saturating_add(1) } else { 1 };
                 if !same_hwnd || !same_title {
                     self.last = None;
@@ -112,7 +112,7 @@ impl PasswordBoxes {
         if self.failed()
             && (bounds.is_none()
                 || bounds != self.found_bounds
-                || at.saturating_sub(self.found_at) >= Self::KEEP_MS)
+                || awake.saturating_sub(self.found_at) >= Self::KEEP_MS)
         {
             self.last = None;
         }
@@ -171,7 +171,7 @@ impl PasswordFieldProbe {
     pub fn find_for(&mut self, hwnd: isize, title: &str) -> Option<Vec<Rect>> {
         let Self { uia, cond, boxes, last_ms } = self;
         let bounds = WindowInspector::try_get_bounds(hwnd);
-        boxes.find(&tick_count64, hwnd, title, bounds, || {
+        boxes.find(&|| (tick_count64(), liveness_now_ms()), hwnd, title, bounds, || {
             let t0 = Instant::now();
             let r = Self::probe(uia, cond, hwnd);
             *last_ms = t0.elapsed().as_secs_f64() * 1000.0;
