@@ -1617,15 +1617,15 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     },
     SettingDescriptor {
         key: "ipc.allowControl", group: "ipc", kind: SettingKind::Bool,
-        label: "Allow pause and resume",
-        description: None,
+        label: "Allow control",
+        description: Some("Scripts may pause, resume, save a replay and free the graphics card."),
         min: None, max: None, choices: &[], warning: None,
         enabled_when: Some(("ipc.enabled", "true")),
     },
     SettingDescriptor {
         key: "ipc.allowPurge", group: "ipc", kind: SettingKind::Bool,
         label: "Allow deleting",
-        description: Some("Needs pause and resume allowed."),
+        description: Some("Needs Allow control."),
         min: None, max: None, choices: &[], warning: None,
         enabled_when: Some(("ipc.allowControl", "true")),
     },
@@ -1639,7 +1639,7 @@ pub const ALL_SETTINGS: &[SettingDescriptor] = &[
     SettingDescriptor {
         key: "ipc.allowThumbnails", group: "ipc", kind: SettingKind::Bool,
         label: "Allow previews",
-        description: None,
+        description: Some("Scripts get screenshots up to 1280 pixels wide without asking."),
         min: None, max: None, choices: &[], warning: None, enabled_when: None,
     },
     SettingDescriptor {

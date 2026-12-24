@@ -184,7 +184,7 @@ pub fn guarded_key_label(key: &str) -> Option<&'static str> {
         "ai.localVision" => "Local model can read images",
         "ai.rulePlaceholders" => "Hide secrets in rules sent to Local AI",
         "ipc.enabled" => "Allow scripts (IPC)",
-        "ipc.allowControl" => "Allow pause and resume",
+        "ipc.allowControl" => "Allow control",
         "ipc.allowPurge" => "Allow deleting",
         "ipc.allowThumbnails" => "Allow previews",
         "ipc.workWhileLocked" => "Keep scripts, MCP and Recall Gate working while BetterRecall locks itself",
