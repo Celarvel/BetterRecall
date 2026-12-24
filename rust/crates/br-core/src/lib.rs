@@ -9,6 +9,7 @@
 pub mod ai;
 pub mod atomic_file;
 pub mod bypass;
+pub mod bypass_ends;
 pub mod program_bypass;
 pub mod cancel;
 pub mod core_host;

@@ -5,6 +5,7 @@
 
 mod common;
 
+use std::os::windows::fs::OpenOptionsExt;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -279,3 +280,93 @@ fn old_switches_are_not_carried_over() {
     }
 }
 
+
+fn signed_and_on(features: &[&str]) -> PortFixture {
+    let f = PortFixture::new();
+    SettingsGuard::check_and_reconcile(f.home.path(), &f.vault, &f.settings, Some(&f.store));
+    f.bypass_on(features, 0);
+    f
+}
+
+fn hold_settings(f: &PortFixture) -> std::fs::File {
+    let path = br_contracts::DataPaths::settings_file(f.home.path());
+    std::fs::OpenOptions::new().read(true).share_mode(1).open(path).unwrap()
+}
+
+fn live_after_restart(f: &PortFixture) -> usize {
+    restart(f, Utc::now()).bypass().active().len()
+}
+
+#[test]
+fn an_end_counts_after_a_restart_when_settings_json_cannot_be_written() {
+    let _why = br_testwhy::why!("0.8.0 bypass review 1: with settings.json held open by another program, Turn off and the panic key ended the bypass only until the next start, and Turn off answered success; the end is recorded in the encrypted history first and wins over the older signed state");
+    let f = signed_and_on(&["programs", "mcp"]);
+    let held = hold_settings(&f);
+    assert_eq!(2, live_after_restart(&f), "it is on and signed");
+    let (ok, _, err) = f.call(&mut PortFixture::ui(), "bypass off");
+    assert!(!ok, "a failed save is said");
+    assert_eq!(Some(CommandProcessor::ERR_BYPASS_END_NOT_SAVED), err.as_deref());
+    assert!(active(&f).is_empty(), "off at once all the same");
+    assert_eq!(0, live_after_restart(&f), "Turn off");
+    drop(held);
+    let _ = Bypass::tick(&f.settings, Some(&f.store));
+    assert!(f.settings.current().security.bypass.is_empty(), "saved once the file is free");
+    assert_eq!(0, live_after_restart(&f));
+
+    let f = signed_and_on(&["programs", "mcp"]);
+    let held = hold_settings(&f);
+    assert!(!f.call(&mut PortFixture::ui(), "bypass off mcp").0);
+    let next = restart(&f, Utc::now());
+    assert!(next.bypass().on(BypassFeature::Programs) && !next.bypass().on(BypassFeature::Mcp), "only what was ended");
+    let _ = f.p.handle(&mut PortFixture::ui(), "panic", &CancelToken::none());
+    assert_eq!(0, live_after_restart(&f), "panic");
+    drop(held);
+
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let f = signed_and_on(&["mcp"]);
+    assert!(f.call(&mut PortFixture::ui(), "bypass off").0);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    f.bypass_on(&["mcp"], 0);
+    assert_eq!(1, live_after_restart(&f), "a new start after the end is kept");
+}
+
+#[test]
+fn an_end_without_the_data_key_waits_for_it() {
+    let _why = br_testwhy::why!("0.8.0 bypass review 1: a panic before the data key was loaded cleaned settings.json but not its signed copy, so the old file put back turned the bypass on again; the end waits in a file and goes into the encrypted history with the key");
+    let f = signed_and_on(&["mcp"]);
+    let path = br_contracts::DataPaths::settings_file(f.home.path());
+    let waiting = br_contracts::DataPaths::bypass_ended_file(f.home.path());
+    let old = std::fs::read(&path).unwrap();
+    let locked = SettingsStore::load(f.home.path());
+    locked.bypass().end_all();
+    locked.end_bypass(&BypassFeature::ALL, None).unwrap();
+    assert!(waiting.exists());
+    std::fs::write(&path, &old).unwrap();
+    assert_eq!(0, live_after_restart(&f));
+    assert!(!waiting.exists(), "kept in the history from now on");
+    std::fs::write(&path, &old).unwrap();
+    assert_eq!(0, live_after_restart(&f), "and it stays there");
+
+    let f = signed_and_on(&["mcp"]);
+    let waiting = br_contracts::DataPaths::bypass_ended_file(f.home.path());
+    std::fs::write(&waiting, "broken").unwrap();
+    assert_eq!(0, live_after_restart(&f), "a record that cannot be read ends everything");
+    assert!(!waiting.exists());
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    f.settings.bypass().set_clocks_for_test(Utc::now, || 1_000);
+    f.bypass_on(&["mcp"], 0);
+    assert_eq!(1, live_after_restart(&f), "and only once");
+}
+
+#[test]
+fn an_unsigned_value_is_never_used_while_settings_json_is_held_open() {
+    let _why = br_testwhy::why!("0.8.0 bypass review 1: an edited settings.json that could not be cleaned was still read from memory, so an unsigned bypass started; only checked terms are started");
+    let f = PortFixture::new();
+    SettingsGuard::check_and_reconcile(f.home.path(), &f.vault, &f.settings, Some(&f.store));
+    edit_file(&f, |v| {
+        v["security"]["bypass"] = json!({"mcp": {"from": "2026-01-01T00:00:00Z", "until": "forever"}});
+    });
+    let _held = hold_settings(&f);
+    assert_eq!(0, live_after_restart(&f));
+    assert_eq!(0, live_after_restart(&f), "nor signed on the way");
+}

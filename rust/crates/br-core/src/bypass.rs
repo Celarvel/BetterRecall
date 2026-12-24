@@ -4,11 +4,13 @@
 //! Bypass permissions in the running agent: which features run without asking now, when that ends, and when to suggest it.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use br_contracts::bypass::{BypassActive, BypassFeature, BypassTerm, BypassTerms, ProgramAsk, ProgramBypass};
 use chrono::{DateTime, Utc};
 
+use crate::bypass_ends::{self, Ends, Saved};
 use crate::log::Log;
 use crate::program_bypass::{AskKind, BlockedNow, ProgramId, Programs};
 use crate::settings_store::SettingsStore;
@@ -42,7 +44,16 @@ struct State {
     timed_out: Vec<BypassFeature>,
     epoch: u64,
     seen_at: Option<i64>,
+    unsaved_ends: Ends,
+    ends_wait_in_file: bool,
     programs: Programs,
+}
+
+impl State {
+    fn note_end(&mut self, f: BypassFeature, at: i64) {
+        bypass_ends::add(&mut self.unsaved_ends, f.id(), at);
+        self.ends_wait_in_file = false;
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -99,7 +110,9 @@ impl Bypass {
             .map(|(f, _)| *f)
             .collect();
         for f in over {
-            st.live.remove(&f);
+            if let Some(l) = st.live.remove(&f) {
+                st.note_end(f, now.max(l.term.from).timestamp_millis());
+            }
             st.timed_out.push(f);
         }
         st.programs.end_overdue(now, ticks);
@@ -180,8 +193,19 @@ impl Bypass {
     }
 
     pub fn end(&self, features: &[BypassFeature]) {
+        self.end_stored(features, &BypassTerms::default());
+    }
+
+    // PRIVACY: an end is noted at the start of the term or later, so it also wins when the clock was set back.
+    pub(crate) fn end_stored(&self, features: &[BypassFeature], stored: &BypassTerms) {
+        let now = self.time().0;
         let mut st = self.lock();
         st.epoch += 1;
+        for f in features {
+            let live = st.live.get(f).map(|l| l.term.from);
+            let from = live.max(stored.get(*f).map(|t| t.from));
+            st.note_end(*f, from.map_or(now, |t| t.max(now)).timestamp_millis());
+        }
         st.live.retain(|f, _| !features.contains(f));
         st.timed_out.retain(|f| !features.contains(f));
     }
@@ -192,6 +216,33 @@ impl Bypass {
         let mut st = self.lock();
         st.loaded = true;
         st.programs.end_all();
+    }
+
+    pub(crate) fn unsaved_ends(&self) -> Ends {
+        self.lock().unsaved_ends.clone()
+    }
+
+    // LOCK: the state lock is not held while the history or the file is written.
+    pub(crate) fn save_ends(&self, home: &Path, db: Option<&EncryptedStore>) -> Saved {
+        let ends = {
+            let st = self.lock();
+            if st.unsaved_ends.is_empty() {
+                return Saved::History;
+            }
+            if db.is_none() && st.ends_wait_in_file {
+                return Saved::File;
+            }
+            st.unsaved_ends.clone()
+        };
+        let saved = bypass_ends::save(home, db, &ends);
+        let mut st = self.lock();
+        if st.unsaved_ends == ends {
+            st.ends_wait_in_file = saved == Saved::File;
+            if saved == Saved::History {
+                st.unsaved_ends.clear();
+            }
+        }
+        saved
     }
 
     fn with_programs<R>(&self, f: impl FnOnce(&mut Programs, DateTime<Utc>, i64) -> R) -> R {
@@ -305,7 +356,7 @@ impl Bypass {
                 programs_ended: st.programs.take_ended(),
             }
         };
-        settings.save_ended_bypass();
+        settings.save_ended_bypass(db);
         b.keep_seen(db);
         out
     }

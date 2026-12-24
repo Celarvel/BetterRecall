@@ -21,9 +21,11 @@ use windows::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ, FI
 use br_contracts::bypass::{BypassFeature, BypassTerms};
 
 use crate::bypass::{Bypass, BypassToken};
+use crate::bypass_ends::Saved;
 use crate::cancel::ListenerGuard;
 use crate::core_json::CoreJson;
 use crate::log::Log;
+use crate::store::EncryptedStore;
 use crate::win32;
 
 type ChangedHandler = Arc<dyn Fn(&Settings) + Send + Sync>;
@@ -181,7 +183,7 @@ impl SettingsStore {
                 return false;
             }
         };
-        let home = self.path.parent().unwrap_or(Path::new(""));
+        let home = self.home();
         match Self::parse_file(home, &json) {
             Ok((loaded, changed, lost)) => {
                 if changed && let Err(e) = self.write_file(&loaded, &lost) {
@@ -306,17 +308,25 @@ impl SettingsStore {
         Err("Bypass permissions stayed off.".to_string())
     }
 
-    pub fn end_bypass(&self, features: &[BypassFeature]) -> Result<(), String> {
-        self.bypass.end(features);
+    // PRIVACY: the end is recorded beside settings.json first, so it also counts after a restart when another program holds that file.
+    pub fn end_bypass(&self, features: &[BypassFeature], db: Option<&EncryptedStore>) -> Result<(), String> {
+        self.bypass.end_stored(features, &self.current().security.bypass);
+        let kept = self.bypass.save_ends(self.home(), db) != Saved::No;
         self.change_bypass(|t| {
             features.iter().for_each(|f| {
                 t.remove(*f);
             });
-        })
+        })?;
+        if kept { Ok(()) } else { Err(Self::ERR_WRITE.to_string()) }
+    }
+
+    fn home(&self) -> &Path {
+        self.path.parent().unwrap_or(Path::new(""))
     }
 
     // PRIVACY: what is over goes out of the file and its signed copy too; a save that failed is tried again on the next tick.
-    pub(crate) fn save_ended_bypass(&self) {
+    pub(crate) fn save_ended_bypass(&self, db: Option<&EncryptedStore>) {
+        self.bypass.save_ends(self.home(), db);
         let _saving = self.bypass_saving.lock().unwrap_or_else(|e| e.into_inner());
         self.drop_ended_bypass();
     }
