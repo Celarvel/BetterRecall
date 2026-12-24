@@ -430,6 +430,11 @@ fn the_evaluation_key_and_name_stay_out_of_a_release_chain() {
     let update = ["update", "--installer", &setup, "--version", "1.0.0", "--key", &eval.0, "--trust", &eval_dir, "--out", &out];
     check(&update, Some("does not sign updates"));
     assert!(!d.join("out").exists());
+    let manifest = br_integrity::UpdateManifest::from_installer(&d.join("setup.exe"), "1.0.0").unwrap();
+    fs::write(d.join("update.json"), manifest.to_bytes().unwrap()).unwrap();
+    let file = p("update.json");
+    let sign_file = ["sign-file", &file, "--kind", "update", "--key", &eval.0, "--trust", &eval_dir, "--version", "1.0.0"];
+    check(&sign_file, Some("does not sign updates"));
 
     let chain = p("chain");
     let alice = ["--owner", "Alice (@alice)"];

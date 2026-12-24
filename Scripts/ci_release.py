@@ -163,7 +163,7 @@ def cmd_seal(a: argparse.Namespace) -> None:
     sign, stub = tools_of(out)
     version = read_version()
     stamp = json.loads((out / "build-stamp.json").read_text(encoding="utf-8"))
-    if stamp.get("version") != version or stamp.get("dev"):
+    if stamp.get("version") != version or stamp.get("dev") or stamp.get("handcheck"):
         raise SystemExit(f"ci_release: layout stamp {stamp} does not match release {version}")
     if a.require_authenticode:
         require_authenticode([layout / rel for rel in OWN_BINARIES])
